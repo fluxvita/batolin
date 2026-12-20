@@ -42,6 +42,37 @@ import {
   statusView,
 } from "./model.js";
 import {
+  animateCanvasLineEnter,
+  dissolveButtonIntoCanvas,
+  drawImageThumb,
+  hideOverlaySurface as hideMotionSurface,
+  morphButtonInPlace,
+  morphSurfaceWithTrigger,
+  playNotificationChime as playWebAudioChime,
+  prefersReducedMotion,
+  showOverlaySurface as showMotionSurface,
+  triggerShake,
+  updateSegmentedSlider,
+} from "./motion.js";
+import {
+  activeSnoozeEntries,
+  buildHandoverPrompt,
+  collectReviewItems,
+  DEFAULT_SNOOZE_MS,
+  fireBackgroundDesktopNotification as fireDesktopNotif,
+  formatHistoryTime,
+  isSnoozed,
+  recordDecisionHistory,
+  showLiveNudgeBar,
+  snoozeKey,
+} from "./notify.js";
+import {
+  createOverlayController,
+  isOverlaySurface,
+  nativeOverlayBridge,
+  postNativeOverlay,
+} from "./overlay.js";
+import {
   attachCommandFor,
   captureSvgRects,
   emitTargetRipple,
@@ -49,7 +80,6 @@ import {
   initCanvasPanZoom,
   launchSignalPulse,
   playSvgFlip,
-  prefersReducedMotion,
   renderCanvasMiniMap,
   renderConstellationCosmos,
   renderPermissionInspector,
@@ -69,7 +99,6 @@ import {
   dispatchGuard,
   extractSeatArtifacts,
   extractWorktreeStatus,
-  findMatchingWildcard,
   isValidSeatName,
   nextPriority,
   nextWildcardSeatName,
@@ -78,7 +107,6 @@ import {
   overdueAttentionItems,
   parseInlineTarget,
   parseLinks,
-  priorityRank,
   seatAttentionKey,
   sharedResourceGraph,
   shouldNudgeInQuietMode,
@@ -112,7 +140,7 @@ function captureFocusTarget() {
 
 /** Restores focus back to a previously saved element if still connected and visible. @param {HTMLElement | null} node */
 function restoreFocusTarget(node) {
-  if (node !== null && node.isConnected && !node.hidden && node.getClientRects().length > 0) {
+  if (node?.isConnected && !node.hidden && node.getClientRects().length > 0) {
     requestAnimationFrame(() => node.focus());
   }
 }
@@ -364,8 +392,18 @@ const page = {
   /** @type {number} */
   liveNudgeTimer: 0,
   liveNudgeSeq: 0,
-  /** @type {AudioContext | null} */
-  audioCtx: null,
+  /** Session-scoped snoozed blocker keys (`key -> epochMs`). @type {Map<string, number>} */
+  snoozedUntil: new Map(),
+  /** Accepted completed-task review keys (`line|threadId`). @type {Set<string>} */
+  acceptedReviews: new Set(),
+  /** Chronological audit log of committed decisions, reviews, handovers & snoozes. @type {import("./notify.js").DecisionHistoryEntry[]} */
+  decisionHistory: [],
+  reviewPopoverOpen: false,
+  historyPopoverOpen: false,
+  /** Currently open inline reject form inside `#review-popover`. @type {string | null} */
+  reviewRejectKey: null,
+  /** Expanded context box state inside Decision Sheet (`Space` shortcut). */
+  decisionCtxExpanded: false,
   /** @type {ReturnType<typeof refresher> | null} */
   queueRefresh: null,
   queueTickets: latestOnly(),
@@ -469,7 +507,7 @@ const page = {
   /** Collab thread archive instant search & status filter. */
   collabSearch: "",
   collabStatus: /** @type {"all" | "needs_you" | "active" | "done"} */ ("all"),
-  /** Active 4-second undoable dispatch safety buffer. @type {{ label: string, delayMs: number, timer: number, commit: () => Promise<void>, cancel?: () => void } | null} */
+  /** Active 4-second undoable dispatch safety buffer. @type {{ label: string, commitLabel?: string, delayMs: number, timer: number, commit: () => Promise<void>, cancel?: () => void } | null} */
   pendingUndo: null,
   /** @type {string | null} */
   hoverAccount: null,
@@ -517,8 +555,6 @@ let refreshingAllLines = false;
 let receiptTimer = 0;
 let constDiveToken = 0;
 let entryTransToken = 0;
-/** @type {WeakMap<HTMLElement, number>} */
-const surfaceHideTimers = new WeakMap();
 /** Remembers which trigger button opened `#cmd-palette` for shared-element return morph. @type {Element | null} */
 let lastPaletteTrigger = null;
 
@@ -528,76 +564,23 @@ function syncDepthLayer() {
     (page.drawerOpen ||
       page.paletteOpen ||
       page.activeProposal !== null ||
-      page.activeJoin !== null);
+      page.activeJoin !== null ||
+      page.activeDecision !== null ||
+      page.activeSpawn !== null);
   document.body.classList.toggle("has-depth-layer", active);
 }
 
-/** Smoothly opens an animated overlay surface + optional backdrop. @param {HTMLElement} surface @param {HTMLElement | null} [backdrop] @param {"palette" | "drawer"} [_kind] */
+/** @param {HTMLElement} surface @param {HTMLElement | null} [backdrop] @param {"palette" | "drawer"} [_kind] */
 function showOverlaySurface(surface, backdrop = null, _kind = "palette") {
-  const prevTimer = surfaceHideTimers.get(surface);
-  if (prevTimer !== undefined) {
-    clearTimeout(prevTimer);
-    surfaceHideTimers.delete(surface);
-  }
-  const wasHidden = surface.hidden;
-  if (backdrop !== null) backdrop.hidden = false;
-  surface.hidden = false;
-  syncDepthLayer();
-  if (wasHidden) {
-    surface.classList.remove("is-open");
-    backdrop?.classList.remove("is-open");
-    requestAnimationFrame(() => {
-      surface.classList.add("is-open");
-      backdrop?.classList.add("is-open");
-    });
-  } else {
-    surface.classList.add("is-open");
-    backdrop?.classList.add("is-open");
-  }
+  showMotionSurface(surface, backdrop, syncDepthLayer);
 }
 
-/** Smoothly closes an animated overlay surface before hiding it. @param {HTMLElement} surface @param {HTMLElement | null} [backdrop] @param {"palette" | "drawer"} [_kind] */
+/** @param {HTMLElement} surface @param {HTMLElement | null} [backdrop] @param {"palette" | "drawer"} [_kind] */
 function hideOverlaySurface(surface, backdrop = null, _kind = "palette") {
-  syncDepthLayer();
-  if (surface.hidden) return;
-  surface.classList.remove("is-open");
-  backdrop?.classList.remove("is-open");
-  const delay =
-    prefersReducedMotion() || (isOverlaySurface && surface.id === "proposal-sheet") ? 0 : 210;
-  const prevTimer = surfaceHideTimers.get(surface);
-  if (prevTimer !== undefined) clearTimeout(prevTimer);
-  if (delay === 0) {
-    surface.hidden = true;
-    if (backdrop !== null) backdrop.hidden = true;
-    surfaceHideTimers.delete(surface);
-    return;
-  }
-  const tid = window.setTimeout(() => {
-    if (!surface.classList.contains("is-open")) {
-      surface.hidden = true;
-      if (backdrop !== null) backdrop.hidden = true;
-    }
-    surfaceHideTimers.delete(surface);
-  }, delay);
-  surfaceHideTimers.set(surface, tid);
-}
-
-/** Slides any segmented pill slider cleanly beneath its active button (transform-immune layout metrics!). @param {string} sliderId @param {string} activeSelector @param {string} [extraClass] */
-function updateSegmentedSlider(sliderId, activeSelector, extraClass = "") {
-  const slider = document.getElementById(sliderId);
-  const active = document.querySelector(activeSelector);
-  if (slider === null || !(active instanceof HTMLElement)) return;
-  const w = active.offsetWidth;
-  if (w <= 0) {
-    slider.style.opacity = "0";
-    return;
-  }
-  slider.style.opacity = "1";
-  slider.style.width = `${w}px`;
-  slider.style.transform = `translateX(${active.offsetLeft}px)`;
-  if (sliderId !== "nav-slider") {
-    slider.className = extraClass ? `seg-slider ${extraClass}` : "seg-slider";
-  }
+  hideMotionSurface(surface, backdrop, {
+    immediate: isOverlaySurface && surface.id === "proposal-sheet",
+    onDepthSync: syncDepthLayer,
+  });
 }
 
 /** Slides the top navigation active indicator pill cleanly beneath the selected view button. */
@@ -628,227 +611,10 @@ function syncAmbientMood() {
   );
 }
 
-/**
- * In-place FLIP button morph: smoothly stretches/contracts a button's geometry and shifts its
- * chromatic tone (cerulean <-> sunlit gold) when transforming into another button state!
- * @param {HTMLElement | null} btn
- * @param {Node[] | null} nextNodes
- * @param {{ morphClass?: string, revertMs?: number }} [opts]
- */
-function morphButtonInPlace(btn, nextNodes, opts = {}) {
-  if (btn === null) return;
-  const before = btn.getBoundingClientRect();
-  const prevNodes = nextNodes !== null ? [...btn.childNodes] : null;
-  if (opts.morphClass) btn.classList.add(opts.morphClass);
-  if (nextNodes !== null) btn.replaceChildren(...nextNodes);
-  const after = btn.getBoundingClientRect();
-  if (
-    !prefersReducedMotion() &&
-    typeof btn.animate === "function" &&
-    before.width > 0 &&
-    after.width > 0
-  ) {
-    const sx = Math.max(0.72, Math.min(1.45, before.width / after.width));
-    const sy = Math.max(0.84, Math.min(1.22, before.height / Math.max(1, after.height)));
-    btn.animate(
-      [
-        { transform: `scale(${sx.toFixed(3)}, ${sy.toFixed(3)})` },
-        { transform: "scale(1.03, 0.98)", offset: 0.62 },
-        { transform: "scale(1, 1)" },
-      ],
-      { duration: 280, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-    );
-  }
-  if (opts.revertMs !== undefined && opts.revertMs > 0) {
-    window.setTimeout(() => {
-      if (!btn.isConnected) return;
-      const b2 = btn.getBoundingClientRect();
-      if (opts.morphClass) btn.classList.remove(opts.morphClass);
-      if (prevNodes !== null) btn.replaceChildren(...prevNodes);
-      const a2 = btn.getBoundingClientRect();
-      if (
-        !prefersReducedMotion() &&
-        typeof btn.animate === "function" &&
-        b2.width > 0 &&
-        a2.width > 0
-      ) {
-        const rx = Math.max(0.72, Math.min(1.45, b2.width / a2.width));
-        btn.animate([{ transform: `scaleX(${rx.toFixed(3)})` }, { transform: "scaleX(1)" }], {
-          duration: 240,
-          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-        });
-      }
-    }, opts.revertMs);
-  }
-}
-
-/**
- * Shared-element Button -> Surface FLIP morph: expands a floating panel directly out of the
- * trigger button's screen rectangle (or collapses it back into that button on close).
- * @param {Element | null} triggerEl
- * @param {HTMLElement} surface
- * @param {boolean} [reverse]
- */
-function morphSurfaceWithTrigger(triggerEl, surface, reverse = false) {
-  if (prefersReducedMotion() || triggerEl === null || typeof surface.animate !== "function") return;
-  const from = triggerEl.getBoundingClientRect();
-  const to = surface.getBoundingClientRect();
-  if (from.width <= 0 || to.width <= 0 || to.height <= 0) return;
-  const dx = from.left + from.width / 2 - (to.left + to.width / 2);
-  const dy = from.top + from.height / 2 - (to.top + to.height / 2);
-  const sx = Math.max(0.18, Math.min(1.1, from.width / to.width));
-  const sy = Math.max(0.16, Math.min(1.1, from.height / to.height));
-  const isCentered = surface.id === "cmd-palette";
-  const baseT = isCentered ? "translateX(-50%) " : "";
-  const compact = `${baseT}translate(${Math.round(dx)}px, ${Math.round(dy)}px) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`;
-  const expanded = `${baseT}translate(0px, 0px) scale(1, 1)`;
-  surface.animate(
-    reverse
-      ? [
-          { transform: expanded, opacity: 1, borderRadius: "10px" },
-          { transform: compact, opacity: 0, borderRadius: "6px" },
-        ]
-      : [
-          { transform: compact, opacity: 0.25, borderRadius: "6px" },
-          { transform: expanded, opacity: 1, borderRadius: "10px" },
-        ],
-    { duration: reverse ? 200 : 280, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-  );
-}
-
-/**
- * Resolves the live screen-space center of a canvas anchor (`__person__` or `@seat`) for
- * button-to-scene dissolve flights.
- * @param {string} targetSeat
- */
-function screenPointForCanvasAnchor(targetSeat) {
-  const graph = document.getElementById("territory-graph");
-  if (graph !== null) {
-    const sel =
-      targetSeat === "__person__"
-        ? '[data-drag-key="__person__"]'
-        : `[data-seat="${CSS.escape(targetSeat)}"]`;
-    const node = graph.querySelector(sel);
-    if (node !== null) {
-      const r = node.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) {
-        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-      }
-    }
-  }
-  const stage = document.getElementById("canvas-stage");
-  if (stage !== null) {
-    const sr = stage.getBoundingClientRect();
-    return { x: sr.left + sr.width * 0.5, y: sr.top + sr.height * 0.44 };
-  }
-  return { x: window.innerWidth * 0.5, y: window.innerHeight * 0.44 };
-}
-
-/**
- * Signature Motion: morphs a clicked action button into a luminous cerulean->gold orb pill that
- * detaches from the button's exact rect, arcs into the target seat on canvas, and dissolves
- * seamlessly into the live canvas FX scene!
- * @param {Element | null} btn
- * @param {string} targetSeat
- * @param {"blue" | "gold"} [tone]
- */
-function dissolveButtonIntoCanvas(btn, targetSeat, tone = "blue") {
-  if (prefersReducedMotion() || btn === null) return;
-  const layer = document.getElementById("morph-layer");
-  if (layer === null) return;
-  const from = btn.getBoundingClientRect();
-  if (from.width <= 0 || from.height <= 0) return;
-  const dest = screenPointForCanvasAnchor(targetSeat);
-  const orb = document.createElement("div");
-  orb.className = `morph-orb${tone === "gold" ? " is-gold" : ""}`;
-  layer.append(orb);
-
-  const startX = from.left;
-  const startY = from.top;
-  const midX = (startX + from.width / 2 + dest.x) / 2 - 11;
-  const midY = Math.min(startY, dest.y) - 36;
-  const endX = dest.x - 7;
-  const endY = dest.y - 7;
-
-  if (typeof orb.animate !== "function") {
-    orb.remove();
-    return;
-  }
-  const anim = orb.animate(
-    [
-      {
-        transform: `translate(${Math.round(startX)}px, ${Math.round(startY)}px)`,
-        width: `${Math.round(from.width)}px`,
-        height: `${Math.round(from.height)}px`,
-        opacity: 0.96,
-        backgroundPosition: "15% 50%",
-      },
-      {
-        transform: `translate(${Math.round(midX)}px, ${Math.round(midY)}px)`,
-        width: "22px",
-        height: "22px",
-        opacity: 1,
-        backgroundPosition: "62% 50%",
-        offset: 0.34,
-      },
-      {
-        transform: `translate(${Math.round(endX)}px, ${Math.round(endY)}px)`,
-        width: "14px",
-        height: "14px",
-        opacity: 0.95,
-        backgroundPosition: "100% 50%",
-        offset: 0.84,
-      },
-      {
-        transform: `translate(${Math.round(endX)}px, ${Math.round(endY)}px) scale(2.3)`,
-        width: "14px",
-        height: "14px",
-        opacity: 0,
-        backgroundPosition: "100% 50%",
-      },
-    ],
-    { duration: 430, easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "forwards" },
-  );
-  anim.onfinish = () => orb.remove();
-  window.setTimeout(() => orb.remove(), 520);
-}
-
 /** Returns the persistent SVG FX overlay layer (immune to WebSocket graph redraws!). */
 function fxLayerEl() {
   return /** @type {SVGElement | null} */ (
     /** @type {unknown} */ (document.getElementById("canvas-fx-layer"))
-  );
-}
-
-/** Triggers a crisp 240ms horizontal wobble when clicking send with an empty field. @param {HTMLElement} target */
-function triggerShake(target) {
-  if (prefersReducedMotion()) return;
-  target.classList.remove("is-shake");
-  void target.offsetWidth;
-  target.classList.add("is-shake");
-  setTimeout(() => target.classList.remove("is-shake"), 280);
-}
-
-/** Triggers a subtle 180ms spring pop when toggling a mode or target chip. @param {HTMLElement} target */
-function triggerChipPop(target) {
-  if (prefersReducedMotion()) return;
-  target.classList.remove("is-chip-pop");
-  void target.offsetWidth;
-  target.classList.add("is-chip-pop");
-  setTimeout(() => target.classList.remove("is-chip-pop"), 200);
-}
-
-/** Plays a subtle scale+fade cross-enter on the canvas graph when switching lines. */
-function animateCanvasLineEnter() {
-  if (prefersReducedMotion()) return;
-  const g = el("territory-graph");
-  if (typeof g.animate !== "function") return;
-  g.animate(
-    [
-      { opacity: 0.15, transform: "scale(0.972)" },
-      { opacity: 1, transform: "scale(1)" },
-    ],
-    { duration: 210, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
   );
 }
 
@@ -980,7 +746,7 @@ function renderUndoToast() {
   nowBtn.type = "button";
   nowBtn.id = "undo-flush-btn";
   nowBtn.className = "btn-gold sm";
-  nowBtn.textContent = "立即发送";
+  nowBtn.textContent = u.commitLabel ?? "立即生效";
   nowBtn.addEventListener("click", () => void flushPendingUndo());
 
   acts.append(undoBtn, nowBtn);
@@ -1019,7 +785,7 @@ async function flushPendingUndo() {
 
 /**
  * Buffers a high-impact decision send for 4 seconds with 1-click / ⌘Z cancel safety.
- * @param {{ label: string, delayMs?: number, commit: () => Promise<void>, cancel?: () => void }} opts
+ * @param {{ label: string, commitLabel?: string, delayMs?: number, commit: () => Promise<void>, cancel?: () => void }} opts
  */
 function queueUndoableAction(opts) {
   if (page.pendingUndo !== null) {
@@ -1031,6 +797,7 @@ function queueUndoableAction(opts) {
   }, delayMs);
   page.pendingUndo = {
     label: opts.label,
+    ...(opts.commitLabel !== undefined ? { commitLabel: opts.commitLabel } : {}),
     delayMs,
     timer,
     commit: opts.commit,
@@ -2008,15 +1775,26 @@ function collectAllLineSnapshots() {
   return snaps;
 }
 
+/** Returns merged hidden alert keys (`archivedAlerts` + active `snoozedUntil`). */
+function effectiveHiddenAlertKeys(nowMs = Date.now()) {
+  const merged = new Set(page.archivedAlerts);
+  for (const [k, until] of page.snoozedUntil.entries()) {
+    if (until > nowMs) merged.add(k);
+    else page.snoozedUntil.delete(k);
+  }
+  return merged;
+}
+
 /** Collects blockers waiting on OTHER lines so `#triage-dock` never leaves cross-line blockers blind. */
 function collectOtherLineBlockers() {
+  const nowMs = Date.now();
   /** @type {{ line: string, seat: string, kind: string, detail: string }[]} */
   const out = [];
   for (const [ln, snap] of page.allLines) {
     if (ln === page.line) continue;
     const archived = readSetPref(`${PREF_ARCHIVED_PREFIX}${ln}`);
     const items = attentionItems(snap.objects, snap.threads, page.localDevice).filter(
-      (it) => !archived.has(it.key),
+      (it) => !archived.has(it.key) && !isSnoozed(page.snoozedUntil, it.key, nowMs),
     );
     for (const it of items) {
       out.push({
@@ -2103,7 +1881,8 @@ function renderAll() {
       curHub !== null && curSeats.includes(curHub) ? curHub : (curSeats[0] ?? "__person__");
   }
 
-  // Floating Multi-Decision Triage Deck + Header Alert Pill
+  // Floating Multi-Decision Triage Deck + Header Alert Pill + Review & History Pills
+  const hiddenAlerts = effectiveHiddenAlertKeys(now);
   renderTriageDock({
     doc: document,
     dockEl: el("triage-dock"),
@@ -2111,7 +1890,7 @@ function renderAll() {
     objects: page.status.objects,
     threads: page.threads,
     localDevice: page.localDevice,
-    archivedAlerts: page.archivedAlerts,
+    archivedAlerts: hiddenAlerts,
     otherLineBlockers: otherBlockers,
     inbox: visibleDecisionInbox(),
     priorityOverrides: page.priorityOverrides,
@@ -2179,7 +1958,7 @@ function renderAll() {
     page.threads,
     page.localDevice,
     page.priorityOverrides,
-  ).filter((it) => !page.archivedAlerts.has(it.key));
+  ).filter((it) => !hiddenAlerts.has(it.key));
   const visibleGov = visibleDecisionInbox();
   const workingCount = [...page.status.objects.values()].filter(
     (o) => isSeat(o) && stateClass(o["state"]) === "working",
@@ -2199,6 +1978,8 @@ function renderAll() {
   const needsPillBtn = el("needs-pill");
   needsPillBtn.classList.toggle("is-pulsing", tabAlert.total > 0);
   needsPillBtn.classList.toggle("is-alert-tone", tabAlert.tone === "alert");
+  renderReviewPill();
+  syncHistoryDot();
   checkWebAppAlerts(visibleItems, visibleGov, now);
 
   // Floating Permission Governance & Live Dry-Run Policy Inspector
@@ -3039,24 +2820,6 @@ function renderNowTray() {
       rm,
     );
     tray.append(chip);
-  }
-}
-
-/** CSP-safe thumbnail rendering via `<canvas>` + `createImageBitmap`. @param {File} file @param {HTMLCanvasElement} canvas */
-async function drawImageThumb(file, canvas) {
-  if (typeof createImageBitmap !== "function") return;
-  try {
-    const bmp = await createImageBitmap(file);
-    const ctx = canvas.getContext("2d");
-    if (ctx !== null) {
-      const scale = Math.max(canvas.width / bmp.width, canvas.height / bmp.height);
-      const dw = bmp.width * scale;
-      const dh = bmp.height * scale;
-      ctx.drawImage(bmp, (canvas.width - dw) / 2, (canvas.height - dh) / 2, dw, dh);
-    }
-    bmp.close();
-  } catch {
-    // Ignore decode failure.
   }
 }
 
@@ -4156,10 +3919,30 @@ function renderSeatDrawer() {
       ? o["session_id"].trim()
       : null;
   const healthSec = el("drawer-health-sec");
-  if (health !== null || wt !== null || sessId !== null || arts !== null) {
+  const showSelfHeal = !isForeign && !isBlackbox && o !== undefined;
+  if (health !== null || wt !== null || sessId !== null || arts !== null || showSelfHeal) {
     healthSec.hidden = false;
     healthSec.className = `drawer-health${health !== null ? ` is-${health.tier}` : ""}`;
     healthSec.replaceChildren();
+    if (health !== null) {
+      const left = document.createElement("div");
+      left.className = "dh-left";
+      const dot = document.createElement("i");
+      dot.className = "dh-dot";
+      const track = document.createElement("span");
+      track.className = "dh-track";
+      const fill = document.createElement("i");
+      fill.className = "dh-fill";
+      fill.style.width = `${health.pct}%`;
+      track.append(fill);
+      left.append(
+        dot,
+        t("span", `${health.pct}%`, { className: "dh-pct" }),
+        track,
+        t("span", health.label, { className: "badge-muted" }),
+      );
+      healthSec.append(left);
+    }
     if (wt !== null || sessId !== null) {
       const wtBar = document.createElement("div");
       wtBar.className = "drawer-wt-bar";
@@ -4184,59 +3967,49 @@ function renderSeatDrawer() {
       }
       healthSec.append(wtBar);
     }
-    if (health !== null) {
-      const left = document.createElement("div");
-      left.className = "dh-left";
-      const dot = document.createElement("i");
-      dot.className = "dh-dot";
-      const track = document.createElement("span");
-      track.className = "dh-track";
-      const fill = document.createElement("i");
-      fill.className = "dh-fill";
-      fill.style.width = `${health.pct}%`;
-      track.append(fill);
-      left.append(
-        dot,
-        t("span", `${health.pct}%`, { className: "dh-pct" }),
-        track,
-        t("span", health.label, { className: "badge-muted" }),
-      );
-      healthSec.append(left);
-      if (!isForeign && (health.tier === "warm" || health.tier === "critical")) {
-        const hBtn = document.createElement("button");
-        hBtn.type = "button";
-        hBtn.className = "btn-gold sm";
-        hBtn.title = "上下文偏满：向总控或该席位派发摘要交接 / 换棒指令";
-        hBtn.append(
-          iconEl(document, "bolt", { size: 11 }),
-          t("span", health.tier === "critical" ? "换棒交接" : "交接"),
+    if (showSelfHeal) {
+      const seatSt = stateClass(o["state"]);
+      const healBar = document.createElement("div");
+      const isUrgentCtx = health !== null && (health.tier === "warm" || health.tier === "critical");
+      healBar.className = `sd-heal-bar${isUrgentCtx ? " is-urgent" : ""}`;
+      const lineNow = page.line ?? "";
+      const nextAuto = previewAutoSpawn(lineNow, page.status.objects);
+      const handoverTarget = nextAuto !== null ? `@${nextAuto.seatName}` : "新席位";
+
+      if (isUrgentCtx || seatSt === "working" || seatSt === "blocked") {
+        const hoBtn = document.createElement("button");
+        hoBtn.type = "button";
+        hoBtn.className = `sd-heal-btn${isUrgentCtx ? " is-handover" : ""}`;
+        hoBtn.dataset["healAction"] = "handover";
+        hoBtn.title = `打包当前工作区与线程进度，一键交接至干净 0% 上下文席位 (${handoverTarget})`;
+        hoBtn.append(
+          iconEl(document, "handover", { size: 12 }),
+          t("span", isUrgentCtx ? `干净接力 → ${handoverTarget}` : `接力 → ${handoverTarget}`),
         );
-        hBtn.addEventListener("click", () => {
-          const hub = hubName();
-          const targetSeat =
-            health.tier === "critical" && hub !== null && hub !== seat ? hub : seat;
-          const sessLabel =
-            typeof o?.["session_name"] === "string" && o["session_name"] !== ""
-              ? o["session_name"]
-              : seat;
-          const dirtyNote = wt?.dirty
-            ? `（注意 ${wt.branch} 有 ${wt.dirtyCount} 处未提交改动，交接前先确认工作区）`
-            : "";
-          closeDrawer();
-          openPalette({ line: page.line ?? undefined, target: targetSeat });
-          const ta = /** @type {HTMLTextAreaElement | null} */ (
-            document.getElementById("now-text")
-          );
-          if (ta !== null) {
-            ta.value =
-              targetSeat !== seat
-                ? `请为高负载会话 @${seat}（${sessLabel}，上下文负载 ${health.pct}%）安排摘要交接与新会话换棒${dirtyNote}。`
-                : `请先总结当前任务进度、已改动文件与剩余待办（上下文已达 ${health.pct}%），准备压缩/交接新会话${dirtyNote}。`;
-            ta.focus();
-          }
-        });
-        healthSec.append(hBtn);
+        hoBtn.addEventListener("click", () => void handoverSeat(seat, lineNow, hoBtn));
+        healBar.append(hoBtn);
       }
+      if (seatSt === "working") {
+        const stopBtn = document.createElement("button");
+        stopBtn.type = "button";
+        stopBtn.className = "sd-heal-btn is-stop";
+        stopBtn.dataset["healAction"] = "interrupt";
+        stopBtn.title = "一键刹车暂停当前轮次（4s 内可 ⌘Z 撤销）";
+        stopBtn.append(iconEl(document, "stop", { size: 11 }), t("span", "一键刹车"));
+        stopBtn.addEventListener("click", () => interruptSeat(seat, lineNow, stopBtn));
+        healBar.append(stopBtn);
+      }
+      if (seatSt === "failed" || seatSt === "blocked") {
+        const recBtn = document.createElement("button");
+        recBtn.type = "button";
+        recBtn.className = "sd-heal-btn is-recover";
+        recBtn.dataset["healAction"] = "recover";
+        recBtn.title = "一键恢复 / 重启该席位（4s 内可 ⌘Z 撤销）";
+        recBtn.append(iconEl(document, "refresh", { size: 11 }), t("span", "重启恢复"));
+        recBtn.addEventListener("click", () => recoverSeat(seat, lineNow, recBtn));
+        healBar.append(recBtn);
+      }
+      if (healBar.childElementCount > 0) healthSec.append(healBar);
     }
     if (arts !== null) {
       const artSec = document.createElement("div");
@@ -4361,10 +4134,19 @@ function renderSeatDrawer() {
 // --- 0034 / #383 Decision Inbox Confirmation Sheet (Proof of Presence) -------------------------
 
 function visibleDecisionInbox() {
+  const nowMs = Date.now();
   return {
     rev: page.inbox.rev,
-    proposals: page.inbox.proposals.filter((p) => !page.resolvedProposalIds.has(p.proposal_id)),
-    joins: page.inbox.joins.filter((j) => !page.resolvedJoinIndices.has(j.index)),
+    proposals: page.inbox.proposals.filter(
+      (p) =>
+        !page.resolvedProposalIds.has(p.proposal_id) &&
+        !isSnoozed(page.snoozedUntil, `proposal|${p.proposal_id}`, nowMs),
+    ),
+    joins: page.inbox.joins.filter(
+      (j) =>
+        !page.resolvedJoinIndices.has(j.index) &&
+        !isSnoozed(page.snoozedUntil, `join|${j.index}`, nowMs),
+    ),
   };
 }
 
@@ -4410,12 +4192,13 @@ function toggleTriageOrDirectOpen(opts = {}) {
     return;
   }
 
+  const hidden = effectiveHiddenAlertKeys();
   const items = attentionItems(
     page.status.objects,
     page.threads,
     page.localDevice,
     page.priorityOverrides,
-  ).filter((it) => !page.archivedAlerts.has(it.key));
+  ).filter((it) => !hidden.has(it.key));
   const gov = visibleDecisionInbox();
   const other = collectOtherLineBlockers();
   const totalAll = items.length + gov.proposals.length + gov.joins.length + other.length;
@@ -4505,19 +4288,79 @@ function openJoinSheet(j) {
  */
 function openDecisionSheet(dec) {
   lastFocusBeforeSheet = captureFocusTarget();
-  closeEntryPopover();
-  closePopover();
+  closeAllTopPopovers();
   hideTooltips();
   page.activeDecision = dec;
   page.activeProposal = null;
   page.activeJoin = null;
   page.activeSpawn = null;
+  page.decisionCtxExpanded = false;
   const recIdx = dec.question.optionItems.findIndex((o) => o.recommended);
   page.decisionSelectedOpt = Math.max(recIdx, 0);
   syncOverlaySheetBodyClass();
   showOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"), "palette");
   renderProposalSheet();
   focusModalSheet();
+}
+
+/** Collects the ordered queue of all actionable multi-option decisions for Inbox-Zero rapid triage. */
+function collectActionableDecisionQueue() {
+  /** @type {NonNullable<typeof page.activeDecision>[]} */
+  const queue = [];
+  if (isOverlaySurface) {
+    for (const b of overlayCtrl.collectData().blockers) {
+      if (b.question !== undefined && b.question.optionItems.length > 0) {
+        queue.push({
+          key: b.key,
+          overlayKey: b.key,
+          line: b.line,
+          seat: b.seat,
+          priority: b.priority,
+          title: b.question.title ?? b.detail,
+          detail: b.question.detail ?? b.question.text ?? b.detail,
+          ...(b.threadId !== undefined ? { threadId: b.threadId } : {}),
+          question: b.question,
+        });
+      }
+    }
+    return queue;
+  }
+  const hidden = effectiveHiddenAlertKeys();
+  const items = attentionItems(
+    page.status.objects,
+    page.threads,
+    page.localDevice,
+    page.priorityOverrides,
+  );
+  for (const it of items) {
+    if (hidden.has(it.key)) continue;
+    if (it.question !== undefined && it.question.optionItems.length > 0) {
+      queue.push({
+        key: it.key,
+        line: page.line ?? "",
+        seat: it.seat ?? it.title.split(" · ")[0] ?? "",
+        priority: it.priority,
+        title: it.question.title ?? it.detail ?? it.title,
+        detail: it.question.detail ?? it.question.text ?? it.detail,
+        ...(it.threadId !== undefined ? { threadId: it.threadId } : {}),
+        question: it.question,
+      });
+    }
+  }
+  return queue;
+}
+
+/** Steps left/right through the Rapid Triage Queue (`ArrowLeft` / `ArrowRight` or clicking progress dots).
+ * @param {number} delta */
+function stepDecisionQueue(delta) {
+  const cur = page.activeDecision;
+  if (cur === null) return;
+  const q = collectActionableDecisionQueue();
+  if (q.length <= 1) return;
+  const idx = q.findIndex((x) => x.key === cur.key);
+  const base = Math.max(idx, 0);
+  const next = q[(base + delta + q.length) % q.length];
+  if (next !== undefined) openDecisionSheet(next);
 }
 
 /**
@@ -4590,6 +4433,8 @@ function closeProposalSheet() {
 
 function renderProposalSheet() {
   const sheet = el("proposal-sheet");
+  sheet.classList.remove("has-dec-scroll");
+  sheet.scrollTop = 0;
   sheet.replaceChildren();
   const sp = page.activeSpawn;
   if (sp !== null) {
@@ -4872,6 +4717,15 @@ function executeDecisionChoice(d, body, opts = {}) {
         }
       }
     }
+    recordDecisionHistory(page.decisionHistory, {
+      kind: "decide",
+      line: d.line || page.line || "",
+      seat: d.seat,
+      summary: body.replace(/^\[决策方案\s+[^\]]+\]\s*/, "").slice(0, 72),
+      blockerKey: d.key,
+      ...(d.threadId !== undefined ? { threadId: d.threadId } : {}),
+    });
+    syncHistoryDot();
     if (isOverlaySurface) {
       overlayState.lastListSig = "";
       showOverlayToast(`已向 @${d.seat} 下发决策`);
@@ -4885,63 +4739,40 @@ function executeDecisionChoice(d, body, opts = {}) {
   const shortBody = body.replace(/^\[决策方案\s+[^\]]+\]\s*/, "").slice(0, 36);
   queueUndoableAction({
     label: `即将发送至 @${d.seat}：${shortBody}`,
+    commitLabel: "立即发送",
     delayMs: 4000,
     commit: commitDecisionNow,
     cancel: () => {
       page.archivedAlerts.delete(d.key);
       if (d.overlayKey !== undefined) overlayState.resolvedKeys.delete(d.overlayKey);
       el("triage-dock").removeAttribute("data-sig");
-      if (isOverlaySurface) renderOverlayShell(true);
-      else draw();
+      if (isOverlaySurface) {
+        renderOverlayShell(true);
+        openDecisionSheet(d);
+      } else {
+        draw();
+        openDecisionSheet(d);
+      }
     },
   });
 
   if (opts.autoAdvance !== true) return;
-  if (isOverlaySurface) {
-    const nextB = collectOverlayData().blockers.find(
-      (b) =>
-        b.key !== d.key &&
-        b.key !== d.overlayKey &&
-        b.question !== undefined &&
-        b.question.optionItems.length > 0,
-    );
-    if (nextB?.question !== undefined) {
-      openDecisionSheet({
-        key: nextB.key,
-        overlayKey: nextB.key,
-        line: nextB.line,
-        seat: nextB.seat,
-        priority: nextB.priority,
-        title: nextB.question.title ?? nextB.detail,
-        detail: nextB.question.detail ?? nextB.question.text ?? nextB.detail,
-        ...(nextB.threadId !== undefined ? { threadId: nextB.threadId } : {}),
-        question: nextB.question,
-      });
-    }
-    return;
-  }
-  const nextPending = attentionItems(
-    page.status.objects,
-    page.threads,
-    page.localDevice,
-    page.priorityOverrides,
-  ).find(
-    (it) =>
-      it.key !== d.key &&
-      !page.archivedAlerts.has(it.key) &&
-      it.question !== undefined &&
-      it.question.optionItems.length > 0,
+  const remaining = collectActionableDecisionQueue().filter(
+    (x) => x.key !== d.key && x.key !== d.overlayKey,
   );
-  if (nextPending?.question !== undefined) {
-    openDecisionSheet({
-      key: nextPending.key,
-      line: page.line ?? "",
-      seat: nextPending.seat ?? "",
-      priority: nextPending.priority,
-      title: nextPending.question.title ?? nextPending.detail ?? nextPending.title,
-      detail: nextPending.question.detail ?? nextPending.question.text ?? nextPending.detail,
-      ...(nextPending.threadId !== undefined ? { threadId: nextPending.threadId } : {}),
-      question: nextPending.question,
+  const nextDec = remaining[0];
+  if (nextDec !== undefined) {
+    openDecisionSheet(nextDec);
+  } else if (isOverlaySurface) {
+    showOverlayToast("全部待决已清空 ✓ · 4s 内可 ⌘Z 撤销");
+  } else {
+    showLiveNudge({
+      tone: "done",
+      priority: "完成",
+      seat: d.seat,
+      title: "全部待决已清空 ✓",
+      sub: "4 秒内按 ⌘Z 可撤回上一条拍板",
+      drainMs: 2600,
     });
   }
 }
@@ -4965,6 +4796,58 @@ function triggerActiveDecisionOption(idx) {
  * @param {NonNullable<typeof page.activeDecision>} d
  */
 function renderMultiOptionDecisionSheet(sheet, d) {
+  // Rapid Triage Queue Rail (Inbox Zero flow: 1 / N progress dots, ←/→ switch, S snooze 15m, Space evidence)
+  const queue = collectActionableDecisionQueue();
+  const qIdx = Math.max(
+    0,
+    queue.findIndex((x) => x.key === d.key),
+  );
+  const rail = document.createElement("div");
+  rail.className = "dec-queue-rail";
+  const railLeft = document.createElement("div");
+  railLeft.className = "dec-q-left";
+  if (queue.length > 1) {
+    const prevBtn = document.createElement("button");
+    prevBtn.type = "button";
+    prevBtn.className = "ic-btn sm";
+    prevBtn.title = "上一条待决 (←)";
+    prevBtn.append(iconEl(document, "chevron-left", { size: 11 }));
+    prevBtn.addEventListener("click", () => stepDecisionQueue(-1));
+    const dots = document.createElement("div");
+    dots.className = "dec-q-dots";
+    queue.slice(0, 8).forEach((item, i) => {
+      const dot = document.createElement("button");
+      dot.type = "button";
+      dot.className = `dec-q-dot${i === qIdx ? " is-cur" : ""}`;
+      dot.title = `@${item.seat} · ${item.title}`;
+      dot.addEventListener("click", () => openDecisionSheet(item));
+      dots.append(dot);
+    });
+    const nextBtn = document.createElement("button");
+    nextBtn.type = "button";
+    nextBtn.className = "ic-btn sm";
+    nextBtn.title = "下一条待决 (→)";
+    nextBtn.append(iconEl(document, "chevron-right", { size: 11 }));
+    nextBtn.addEventListener("click", () => stepDecisionQueue(1));
+    railLeft.append(prevBtn, t("span", `连拍 ${qIdx + 1} / ${queue.length}`), dots, nextBtn);
+  } else {
+    railLeft.append(t("span", "一键决策 · 4s ⌘Z 撤销"));
+  }
+  const railRight = document.createElement("div");
+  railRight.className = "dec-q-right";
+  const snoozeBtn = document.createElement("button");
+  snoozeBtn.type = "button";
+  snoozeBtn.className = "btn-subtle sm";
+  snoozeBtn.dataset["decSnooze"] = "1";
+  snoozeBtn.title = "暂缓 15 分钟后再提醒 (S)";
+  snoozeBtn.append(iconEl(document, "clock", { size: 11 }), t("span", "暂缓 15m (S)"));
+  snoozeBtn.addEventListener("click", () =>
+    snoozeBlocker(d.overlayKey ?? d.key, d.seat, d.line, d.title),
+  );
+  railRight.append(snoozeBtn);
+  rail.append(railLeft, railRight);
+  sheet.append(rail);
+
   const head = document.createElement("div");
   head.className = "prop-head";
   const headInfo = document.createElement("div");
@@ -4986,8 +4869,41 @@ function renderMultiOptionDecisionSheet(sheet, d) {
   head.append(headInfo, closeBtn);
   sheet.append(head);
 
+  sheet.classList.add("has-dec-scroll");
+  const scrollBody = document.createElement("div");
+  scrollBody.className = "dec-sheet-scroll";
+
   if (d.detail && d.detail !== d.title) {
-    sheet.append(t("div", d.detail, { className: "dec-ctx-box", multiline: true }));
+    const ctxWrap = document.createElement("div");
+    ctxWrap.className = "dec-ctx-wrap";
+    const ctxBox = t("div", d.detail, {
+      className: `dec-ctx-box${page.decisionCtxExpanded ? " is-expanded" : ""}`,
+      multiline: true,
+    });
+    ctxBox.title = "点击或按 Space 展开/收起完整上下文";
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.className = "dec-ctx-more";
+    moreBtn.hidden = true;
+    const syncCtxClamp = () => {
+      const clamped = ctxBox.scrollHeight > ctxBox.clientHeight + 2;
+      ctxBox.classList.toggle("is-clamped", clamped);
+      moreBtn.hidden = !clamped && !page.decisionCtxExpanded;
+      moreBtn.textContent = page.decisionCtxExpanded
+        ? "收起上下文 (Space)"
+        : "展开完整上下文 (Space)";
+    };
+    const toggleCtx = () => {
+      page.decisionCtxExpanded = !page.decisionCtxExpanded;
+      ctxBox.classList.toggle("is-expanded", page.decisionCtxExpanded);
+      syncCtxClamp();
+      if (isOverlaySurface) requestAnimationFrame(() => syncOverlayGeometryFromState());
+    };
+    ctxBox.addEventListener("click", toggleCtx);
+    moreBtn.addEventListener("click", toggleCtx);
+    ctxWrap.append(ctxBox, moreBtn);
+    scrollBody.append(ctxWrap);
+    requestAnimationFrame(syncCtxClamp);
   }
 
   // Offline-parsed reference links + L3 visual/prototype evidence chip for the blocking seat
@@ -5028,7 +4944,7 @@ function renderMultiOptionDecisionSheet(sheet, d) {
       artChip.addEventListener("click", () => openArtifactPreview(targetUrl));
       refRow.append(artChip);
     }
-    sheet.append(refRow);
+    scrollBody.append(refRow);
   }
 
   let decisionSending = false;
@@ -5067,13 +4983,21 @@ function renderMultiOptionDecisionSheet(sheet, d) {
       goBadge.className = "dec-opt-go";
       goBadge.append(t("span", "执行"), iconEl(document, "chevron-right", { size: 11 }));
       card.append(key, body, goBadge);
+      card.addEventListener("mouseenter", () => {
+        if (page.decisionSelectedOpt === idx) return;
+        page.decisionSelectedOpt = idx;
+        for (const sib of optList.querySelectorAll(".dec-opt-card")) {
+          sib.classList.toggle("is-picked", sib === card);
+        }
+      });
       card.addEventListener("click", () =>
         dispatchChoice(`[决策方案 ${opt.id}] ${opt.label}`, card),
       );
       optList.append(card);
     });
-    sheet.append(optList);
+    scrollBody.append(optList);
   }
+  sheet.append(scrollBody);
 
   // Fallback custom reply input (never traps human inside fixed options)
   const customForm = document.createElement("form");
@@ -5364,100 +5288,18 @@ function renderSpawnAgentSheet(sheet, sp) {
   requestAnimationFrame(() => promptTa.focus());
 }
 
-/** Plays a clean synthesized Web Audio chime (P1: soft 2-note E5->B5; P0: urgent 3-note A5->D6->E6).
- * @param {boolean} urgent */
+/** @param {boolean} urgent */
 function playNotificationChime(urgent) {
-  if (isOverlaySurface || !page.notifyPrefs.sound) return;
-  try {
-    const AudioCtor =
-      window.AudioContext ??
-      /** @type {typeof AudioContext | undefined} */ (
-        /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (window))[
-          "webkitAudioContext"
-        ]
-      );
-    if (AudioCtor === undefined) return;
-    if (page.audioCtx === null) page.audioCtx = new AudioCtor();
-    const ctx = page.audioCtx;
-    if (ctx.state === "suspended") void ctx.resume().catch(() => {});
-    const nowT = ctx.currentTime;
-    const notes = urgent ? [880, 1174.66, 1318.51] : [659.25, 987.77];
-    notes.forEach((freq, i) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(freq, nowT + i * 0.11);
-      gain.gain.setValueAtTime(0.0001, nowT + i * 0.11);
-      gain.gain.exponentialRampToValueAtTime(urgent ? 0.14 : 0.11, nowT + i * 0.11 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, nowT + i * 0.11 + 0.24);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(nowT + i * 0.11);
-      osc.stop(nowT + i * 0.11 + 0.26);
-    });
-  } catch {
-    // Ignore autoplay restrictions before first gesture.
-  }
+  playWebAudioChime(urgent, !isOverlaySurface && page.notifyPrefs.sound);
 }
 
-/** Fires an optional background-tab desktop Notification (disabled by default to avoid double-nudge with BatolinOverlay).
- * @param {{ title: string, body: string, tag: string, urgent: boolean, onAction?: () => void }} opts */
+/** @param {{ title: string, body: string, tag: string, urgent: boolean, onAction?: () => void }} opts */
 function fireBackgroundDesktopNotification(opts) {
-  if (isOverlaySurface || !page.notifyPrefs.browserPopup || !document.hidden) return;
-  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
-  try {
-    const n = new Notification(opts.title, {
-      body: opts.body,
-      tag: opts.tag,
-      requireInteraction: opts.urgent,
-    });
-    n.onclick = () => {
-      window.focus();
-      opts.onAction?.();
-      n.close();
-    };
-  } catch {
-    // Ignore unsupported Notification options.
-  }
-}
-
-/** Builds a pure-DOM conserved-dot SVG morph icon (`• -> ○ -> ? / ! / ✓`) for the top liquid banner.
- * @param {"question" | "alert" | "done"} tone */
-function makeLiquidMorphSvg(tone) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  const ringColor = tone === "alert" ? "#e11d48" : tone === "done" ? "#10b981" : "#f5b82e";
-  const glyphColor = tone === "alert" ? "#e11d48" : tone === "done" ? "#059669" : "#b86b00";
-
-  const ring = document.createElementNS(ns, "circle");
-  ring.setAttribute("class", "ln-m-ring");
-  ring.setAttribute("cx", "12");
-  ring.setAttribute("cy", "12");
-  ring.setAttribute("r", "8.4");
-  ring.setAttribute("stroke", ringColor);
-
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute("class", "ln-m-stroke");
-  path.setAttribute(
-    "d",
-    tone === "alert"
-      ? "M 12 6.6 L 12 13.4"
-      : tone === "done"
-        ? "M 7.5 12.3 L 10.6 15.4 L 16.6 8.8"
-        : "M 9.1 9.5 C 9.1 6.4 14.9 6.4 14.9 9.5 C 14.9 11.4 12.6 11.9 12 13.3",
-  );
-  path.setAttribute("stroke", glyphColor);
-
-  const dot = document.createElementNS(ns, "circle");
-  dot.setAttribute("class", tone === "done" ? "ln-m-dot is-done-dot" : "ln-m-dot");
-  dot.setAttribute("cx", "12");
-  dot.setAttribute("cy", "12");
-  dot.setAttribute("r", "1.7");
-  dot.setAttribute("fill", ringColor);
-
-  svg.append(ring, path, dot);
-  return svg;
+  fireDesktopNotif({
+    ...opts,
+    enabled: page.notifyPrefs.browserPopup,
+    isOverlay: isOverlaySurface,
+  });
 }
 
 function hideLiveNudge() {
@@ -5469,99 +5311,659 @@ function hideLiveNudge() {
   }
 }
 
-/**
- * Displays the top-center liquid-morph live notification banner (Rhythm A:
- * P1 shows 3.5s preview -> retracts into pulsing top bell; P0 stays until handled; Done 2.5s).
- * @param {{
- *   tone: "question" | "alert" | "done",
- *   priority: "P0" | "P1" | "P2" | "完成",
- *   seat: string,
- *   title: string,
- *   sub?: string,
- *   actionLabel?: string,
- *   sticky?: boolean,
- *   drainMs?: number,
- *   onAction?: () => void,
- * }} cfg
- */
+/** @param {Parameters<typeof showLiveNudgeBar>[0]["cfg"]} cfg */
 function showLiveNudge(cfg) {
-  if (isOverlaySurface) return;
-  const bar = document.getElementById("live-nudge-bar");
-  if (bar === null) return;
-  const mySeq = ++page.liveNudgeSeq;
-  clearTimeout(page.liveNudgeTimer);
+  showLiveNudgeBar({ isOverlay: isOverlaySurface, state: page, cfg });
+}
 
-  bar.className = `live-nudge-bar tone-${cfg.tone}`;
-  bar.hidden = false;
-  bar.replaceChildren();
+// --- Unified Popover Exclusion, Snooze, Review & Reject Inbox, Decision History & Self-Heal ----
 
-  const morph = document.createElement("div");
-  morph.className = "ln-morph";
-  morph.append(makeLiquidMorphSvg(cfg.tone));
-
-  const body = document.createElement("div");
-  body.className = "ln-body";
-  const top = document.createElement("div");
-  top.className = "ln-top";
-  const pClass =
-    cfg.priority === "P0"
-      ? "prio-tag is-p0"
-      : cfg.priority === "P1"
-        ? "prio-tag is-p1"
-        : cfg.priority === "P2"
-          ? "prio-tag is-p2"
-          : "chip st-done";
-  top.append(
-    t("span", cfg.priority, { className: pClass }),
-    ...(cfg.seat ? [t("span", `@${cfg.seat}`, { className: "ln-seat" })] : []),
-    t("span", cfg.title, { className: "ln-title" }),
-  );
-  body.append(top);
-  if (cfg.sub) body.append(t("span", cfg.sub, { className: "ln-sub" }));
-
-  const acts = document.createElement("div");
-  acts.className = "ln-acts";
-  if (cfg.actionLabel && cfg.onAction !== undefined) {
-    const actBtn = document.createElement("button");
-    actBtn.type = "button";
-    actBtn.className = cfg.tone === "alert" ? "btn-gold sm" : "btn-ink sm";
-    actBtn.textContent = visible(cfg.actionLabel);
-    actBtn.addEventListener("click", () => {
-      hideLiveNudge();
-      cfg.onAction?.();
-    });
-    acts.append(actBtn);
+/** Closes all transient topbar/canvas popovers except `keep` so two popovers NEVER overlap.
+ * @param {"notify" | "review" | "history" | "triage" | "entry" | "now" | "wait" | null} [keep] */
+function closeAllTopPopovers(keep = null) {
+  if (keep !== "notify" && page.notifyPopoverOpen) closeNotifyPopover();
+  if (keep !== "review" && page.reviewPopoverOpen) closeReviewPopover();
+  if (keep !== "history" && page.historyPopoverOpen) closeHistoryPopover();
+  if (keep !== "entry" && page.entryPopover.open) closeEntryPopover();
+  if (keep !== "now" && page.popover.kind !== null) closePopover();
+  if (keep !== "wait" && page.waitPickerOpen) {
+    page.waitPickerOpen = false;
+    renderWaitPicker();
   }
+  if (keep !== "triage" && page.triageOpen) {
+    page.triageOpen = false;
+    el("triage-dock").removeAttribute("data-sig");
+    draw();
+  }
+  const acctForm = document.getElementById("account-add-form");
+  if (acctForm !== null && !acctForm.hidden) acctForm.hidden = true;
+}
+
+/** Snoozes a blocker for 15 minutes with 4s Undo + seamless Rapid Triage advance.
+ * @param {string} key @param {string} seat @param {string} line @param {string} detail */
+function snoozeBlocker(key, seat, line, detail) {
+  snoozeKey(page.snoozedUntil, key, DEFAULT_SNOOZE_MS);
+  if (
+    page.activeDecision !== null &&
+    (page.activeDecision.key === key || page.activeDecision.overlayKey === key)
+  ) {
+    const prevDec = page.activeDecision;
+    closeProposalSheet();
+    const remaining = collectActionableDecisionQueue().filter((x) => x.key !== key);
+    if (remaining[0] !== undefined) openDecisionSheet(remaining[0]);
+    queueUndoableAction({
+      label: `已暂缓 @${seat} 15 分钟`,
+      commitLabel: "立即确认",
+      delayMs: 4000,
+      commit: () => {
+        recordDecisionHistory(page.decisionHistory, {
+          kind: "snooze",
+          line: line || page.line || "",
+          seat,
+          summary: `暂缓 15m：${detail.slice(0, 48)}`,
+          blockerKey: key,
+        });
+        syncHistoryDot();
+      },
+      cancel: () => {
+        page.snoozedUntil.delete(key);
+        el("triage-dock").removeAttribute("data-sig");
+        if (isOverlaySurface) renderOverlayShell(true);
+        else draw();
+        openDecisionSheet(prevDec);
+      },
+    });
+  } else {
+    queueUndoableAction({
+      label: `已暂缓 @${seat} 15 分钟`,
+      commitLabel: "立即确认",
+      delayMs: 4000,
+      commit: () => {
+        recordDecisionHistory(page.decisionHistory, {
+          kind: "snooze",
+          line: line || page.line || "",
+          seat,
+          summary: `暂缓 15m：${detail.slice(0, 48)}`,
+          blockerKey: key,
+        });
+        syncHistoryDot();
+      },
+      cancel: () => {
+        page.snoozedUntil.delete(key);
+        el("triage-dock").removeAttribute("data-sig");
+        if (isOverlaySurface) renderOverlayShell(true);
+        else draw();
+      },
+    });
+  }
+  el("triage-dock").removeAttribute("data-sig");
+  if (isOverlaySurface) renderOverlayShell(true);
+  else draw();
+}
+
+function unsnoozeAllBlockers() {
+  page.snoozedUntil.clear();
+  el("triage-dock").removeAttribute("data-sig");
+  if (page.historyPopoverOpen) renderHistoryPopover();
+  if (isOverlaySurface) renderOverlayShell(true);
+  else draw();
+}
+
+/** 1-click accepts & archives a completed task with 4s ⌘Z Undo + Decision History record.
+ * @param {import("./notify.js").ReviewInboxItem} item @param {HTMLButtonElement | null} [btn] */
+function acceptReviewItem(item, btn = null) {
+  if (btn !== null) btn.disabled = true;
+  page.acceptedReviews.add(item.key);
+  if (page.reviewRejectKey === item.key) page.reviewRejectKey = null;
+  if (page.reviewPopoverOpen) renderReviewPopover();
+  if (isOverlaySurface) renderOverlayShell(true);
+  else draw();
+
+  queueUndoableAction({
+    label: `已认可归档 @${item.seat}：${item.title.slice(0, 34)}`,
+    commitLabel: "立即归档",
+    delayMs: 4000,
+    commit: () => {
+      recordDecisionHistory(page.decisionHistory, {
+        kind: "review_ok",
+        line: item.line,
+        seat: item.seat,
+        summary: `认可归档：${item.title.slice(0, 60)}`,
+        threadId: item.threadId,
+      });
+      syncHistoryDot();
+      if (page.historyPopoverOpen) renderHistoryPopover();
+    },
+    cancel: () => {
+      page.acceptedReviews.delete(item.key);
+      if (page.reviewPopoverOpen) renderReviewPopover();
+      if (isOverlaySurface) renderOverlayShell(true);
+      else draw();
+    },
+  });
+}
+
+/** Rejects a completed task with inline feedback and dispatches `[打回重做]` back to the seat.
+ * @param {import("./notify.js").ReviewInboxItem} item @param {string} reason @param {HTMLButtonElement | null} [btn] */
+async function rejectReviewItem(item, reason, btn = null) {
+  if (btn !== null) btn.disabled = true;
+  try {
+    const r = await ask(
+      "msg.publish",
+      {
+        subject: `seat.${item.seat}`,
+        body: `[打回重做] ${reason}`,
+        mode: "turn",
+        refs: [item.threadId],
+      },
+      item.line,
+    );
+    if (!r.ok && !page.demo) {
+      if (isOverlaySurface) showOverlayToast(`打回发送失败: ${r.error.code}`);
+      else setNowNote(`打回发送失败：${r.error.code}`);
+      return false;
+    }
+    page.acceptedReviews.add(item.key);
+    page.reviewRejectKey = null;
+    if (page.demo) {
+      const sObj =
+        item.line === page.line
+          ? page.status.objects.get(item.seat)
+          : page.allLines.get(item.line)?.objects.get(item.seat);
+      if (sObj !== undefined) {
+        const nextObj = { ...sObj, state: "working" };
+        if (item.line === page.line) {
+          page.status.objects.set(item.seat, nextObj);
+          page.statusRev++;
+        } else {
+          page.allLines.get(item.line)?.objects.set(item.seat, nextObj);
+        }
+      }
+    }
+    recordDecisionHistory(page.decisionHistory, {
+      kind: "review_reject",
+      line: item.line,
+      seat: item.seat,
+      summary: `打回重做：${reason.slice(0, 60)}`,
+      threadId: item.threadId,
+    });
+    syncHistoryDot();
+    if (isOverlaySurface) {
+      showOverlayToast(`已打回给 @${item.seat} 重做`);
+      renderOverlayShell(true);
+    } else {
+      if (page.reviewPopoverOpen) renderReviewPopover();
+      showLiveNudge({
+        tone: "question",
+        priority: "P1",
+        seat: item.seat,
+        title: `已打回 @${item.seat} 重做`,
+        sub: reason,
+        drainMs: 2800,
+      });
+      draw();
+    }
+    return true;
+  } finally {
+    if (btn !== null) btn.disabled = false;
+  }
+}
+
+function renderReviewPill() {
+  const pill = document.getElementById("review-pill");
+  if (pill === null || isOverlaySurface) return;
+  const items = collectReviewItems(collectAllLineSnapshots(), page.acceptedReviews);
+  pill.hidden = items.length === 0;
+  if (items.length === 0) {
+    if (page.reviewPopoverOpen) closeReviewPopover();
+    return;
+  }
+  pill.replaceChildren(iconEl(document, "check", { size: 11 }), t("span", `验收 ${items.length}`));
+  if (page.reviewPopoverOpen) renderReviewPopover();
+}
+
+function closeReviewPopover() {
+  if (!page.reviewPopoverOpen) return;
+  page.reviewPopoverOpen = false;
+  page.reviewRejectKey = null;
+  const pop = document.getElementById("review-popover");
+  if (pop !== null) pop.hidden = true;
+}
+
+function renderReviewPopover() {
+  const pop = document.getElementById("review-popover");
+  if (pop === null) return;
+  pop.hidden = !page.reviewPopoverOpen;
+  if (!page.reviewPopoverOpen) return;
+  pop.replaceChildren();
+
+  const items = collectReviewItems(collectAllLineSnapshots(), page.acceptedReviews);
+  const head = document.createElement("div");
+  head.className = "np-head";
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "ic-btn sm";
-  closeBtn.title = "稍后";
+  closeBtn.title = "关闭 (Esc)";
   closeBtn.append(iconEl(document, "close", { size: 11 }));
-  closeBtn.addEventListener("click", hideLiveNudge);
-  acts.append(closeBtn);
+  closeBtn.addEventListener("click", closeReviewPopover);
+  head.append(t("h3", `结案待验收 (${items.length})`), closeBtn);
+  pop.append(head);
 
-  bar.append(morph, body, acts);
+  if (items.length === 0) {
+    pop.append(t("div", "当前全部成果已验收归档 ✓", { className: "rv-empty" }));
+    return;
+  }
 
-  const drainMs = cfg.sticky === true ? 0 : (cfg.drainMs ?? 3500);
-  if (drainMs > 0) {
-    bar.style.setProperty("--ln-ms", `${drainMs}ms`);
-    const drain = document.createElement("div");
-    drain.className = "ln-drain";
-    drain.append(document.createElement("i"));
-    bar.append(drain);
-    const arm = (/** @type {number} */ ms) => {
-      clearTimeout(page.liveNudgeTimer);
-      page.liveNudgeTimer = window.setTimeout(() => {
-        if (page.liveNudgeSeq !== mySeq) return;
-        if (bar.matches(":hover")) {
-          arm(1200);
+  for (const rv of items.slice(0, 8)) {
+    const card = document.createElement("div");
+    card.className = "rv-card";
+    const top = document.createElement("div");
+    top.className = "rv-top";
+    top.append(
+      t("span", `@${rv.seat}`, { className: "rv-seat" }),
+      t("span", rv.line, { className: "rv-line" }),
+    );
+    if (rv.worktree !== null) {
+      top.append(
+        t(
+          "span",
+          rv.worktree.dirty
+            ? `${rv.worktree.branch} · ${rv.worktree.dirtyCount} 改动`
+            : rv.worktree.branch,
+          { className: `rv-chip${rv.worktree.dirty ? " is-warn" : ""}` },
+        ),
+      );
+    }
+    if (rv.checks !== null) {
+      top.append(
+        t("span", rv.checks.label, { className: `rv-chip ${rv.checks.ok ? "is-ok" : "is-warn"}` }),
+      );
+    }
+    card.append(
+      top,
+      t("div", rv.title, { className: "rv-title" }),
+      ...(rv.summary && rv.summary !== rv.title
+        ? [t("div", rv.summary, { className: "rv-summary" })]
+        : []),
+    );
+
+    const acts = document.createElement("div");
+    acts.className = "rv-acts";
+    if (rv.artifacts?.galleryUrl) {
+      const aBtn = document.createElement("button");
+      aBtn.type = "button";
+      aBtn.className = "btn-subtle sm";
+      aBtn.append(
+        iconEl(document, rv.artifacts.videos > 0 ? "film" : "image", { size: 11 }),
+        t("span", `产物 (${rv.artifacts.total})`),
+      );
+      const url = rv.artifacts.galleryUrl;
+      aBtn.addEventListener("click", () => openArtifactPreview(url));
+      acts.append(aBtn);
+    }
+    const okBtn = document.createElement("button");
+    okBtn.type = "button";
+    okBtn.className = "ov-pill-act is-ok";
+    okBtn.textContent = "✓ 认可归档";
+    okBtn.addEventListener("click", () => acceptReviewItem(rv, okBtn));
+
+    const rejBtn = document.createElement("button");
+    rejBtn.type = "button";
+    rejBtn.className = "btn-subtle sm";
+    rejBtn.textContent = page.reviewRejectKey === rv.key ? "取消" : "打回重做";
+    rejBtn.addEventListener("click", () => {
+      page.reviewRejectKey = page.reviewRejectKey === rv.key ? null : rv.key;
+      renderReviewPopover();
+    });
+    acts.append(okBtn, rejBtn);
+    card.append(acts);
+
+    if (page.reviewRejectKey === rv.key) {
+      const form = document.createElement("form");
+      form.className = "rv-reject-form";
+      const inp = document.createElement("input");
+      inp.type = "text";
+      inp.className = "rv-reject-input";
+      inp.placeholder = `输入修改意见发回 @${rv.seat}…`;
+      inp.autocomplete = "off";
+      const goBtn = document.createElement("button");
+      goBtn.type = "submit";
+      goBtn.className = "ov-pill-act is-red";
+      goBtn.textContent = "打回 ↵";
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const reason = inp.value.trim();
+        if (!reason) {
+          triggerShake(form);
+          inp.focus();
           return;
         }
-        hideLiveNudge();
-      }, ms);
-    };
-    arm(drainMs);
+        await rejectReviewItem(rv, reason, goBtn);
+      });
+      form.append(inp, goBtn);
+      card.append(form);
+      requestAnimationFrame(() => inp.focus());
+    }
+    pop.append(card);
   }
+}
+
+function syncHistoryDot() {
+  const btn = document.getElementById("history-toggle-btn");
+  if (btn === null) return;
+  const hasAny =
+    page.decisionHistory.length > 0 || activeSnoozeEntries(page.snoozedUntil).length > 0;
+  btn.classList.toggle("has-hist-dot", hasAny);
+}
+
+function closeHistoryPopover() {
+  if (!page.historyPopoverOpen) return;
+  page.historyPopoverOpen = false;
+  const pop = document.getElementById("history-popover");
+  if (pop !== null) pop.hidden = true;
+  document.getElementById("history-toggle-btn")?.setAttribute("aria-expanded", "false");
+}
+
+function renderHistoryPopover() {
+  const pop = document.getElementById("history-popover");
+  if (pop === null) return;
+  pop.hidden = !page.historyPopoverOpen;
+  document
+    .getElementById("history-toggle-btn")
+    ?.setAttribute("aria-expanded", String(page.historyPopoverOpen));
+  if (!page.historyPopoverOpen) return;
+  pop.replaceChildren();
+
+  const head = document.createElement("div");
+  head.className = "np-head";
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "ic-btn sm";
+  closeBtn.title = "关闭 (Esc)";
+  closeBtn.append(iconEl(document, "close", { size: 11 }));
+  closeBtn.addEventListener("click", closeHistoryPopover);
+  head.append(t("h3", "本次会话决策与操作记录"), closeBtn);
+  pop.append(head);
+
+  const snoozed = activeSnoozeEntries(page.snoozedUntil);
+  if (snoozed.length > 0) {
+    const bar = document.createElement("div");
+    bar.className = "hist-snooze-bar";
+    const restoreBtn = document.createElement("button");
+    restoreBtn.type = "button";
+    restoreBtn.className = "btn-gold sm";
+    restoreBtn.textContent = "全部恢复";
+    restoreBtn.addEventListener("click", unsnoozeAllBlockers);
+    bar.append(
+      t(
+        "span",
+        `当前有 ${snoozed.length} 条待决暂缓中（最早 ${snoozed[0]?.remainingMin ?? 1}m 后复提）`,
+      ),
+      restoreBtn,
+    );
+    pop.append(bar);
+  }
+
+  if (page.decisionHistory.length === 0) {
+    pop.append(t("div", "尚无已提交的拍板、验收或接力记录", { className: "rv-empty" }));
+    return;
+  }
+
+  /** @type {Record<import("./notify.js").HistoryKind, string>} */
+  const labels = {
+    decide: "拍板",
+    gov: "治理",
+    review_ok: "验收",
+    review_reject: "打回",
+    handover: "接力",
+    interrupt: "刹车",
+    recover: "恢复",
+    snooze: "暂缓",
+  };
+  for (const h of page.decisionHistory.slice(0, 20)) {
+    const row = document.createElement("div");
+    row.className = "hist-row";
+    const followBtn = document.createElement("button");
+    followBtn.type = "button";
+    followBtn.className = "btn-subtle sm";
+    const isStillSnoozed =
+      h.kind === "snooze" &&
+      h.blockerKey !== undefined &&
+      isSnoozed(page.snoozedUntil, h.blockerKey);
+    followBtn.textContent = isStillSnoozed ? "恢复" : "跟进";
+    followBtn.addEventListener("click", () => {
+      if (isStillSnoozed && h.blockerKey !== undefined) {
+        page.snoozedUntil.delete(h.blockerKey);
+        renderHistoryPopover();
+        draw();
+        return;
+      }
+      closeHistoryPopover();
+      if (!isOverlaySurface) {
+        openPalette({ line: h.line || (page.line ?? undefined), target: h.seat });
+      }
+    });
+    row.append(
+      t("span", formatHistoryTime(h.ts), { className: "hist-time" }),
+      t("span", labels[h.kind], { className: `hist-tag is-${h.kind}` }),
+      t("span", `@${h.seat} · ${h.summary}`, { className: "hist-main" }),
+      followBtn,
+    );
+    pop.append(row);
+  }
+}
+
+/** 1-click Context Handover: packages context/worktree state and spawns a clean 0%-context seat via 0031 wildcard.
+ * @param {string} seat @param {string} line @param {HTMLButtonElement | null} [btn] */
+async function handoverSeat(seat, line, btn = null) {
+  const targetLine = line || page.line || "my-fleet";
+  const snapObjs =
+    targetLine === page.line
+      ? page.status.objects
+      : (page.allLines.get(targetLine)?.objects ?? new Map());
+  const seatObj = snapObjs.get(seat);
+  const health = seatObj !== undefined ? contextHealth(seatObj) : null;
+  const lineThreads =
+    targetLine === page.line
+      ? [...page.threads.values()]
+      : [...(page.allLines.get(targetLine)?.threads.values() ?? [])];
+  const seatThreads = lineThreads.filter((th) => th.assignees.includes(seat) || th.opener === seat);
+  const prompt = buildHandoverPrompt(seat, seatObj, seatThreads, health?.pct ?? null);
+  const auto = previewAutoSpawn(targetLine, snapObjs);
+  const hub = hubOfRules(
+    targetLine === page.line ? page.rules : (page.allLines.get(targetLine)?.rules ?? null),
+  );
+  const nextSeat = auto !== null ? auto.seatName : hub && hub !== seat ? hub : seat;
+  if (btn !== null) btn.disabled = true;
+
+  const commitHandover = async () => {
+    const r = await ask(
+      "msg.publish",
+      { subject: `seat.${nextSeat}`, body: prompt, mode: "turn" },
+      targetLine,
+    );
+    if (!r.ok && !page.demo) {
+      if (isOverlaySurface) showOverlayToast(`接力失败: ${r.error.code}`);
+      else setNowNote(`接力失败：${r.error.code}`);
+      return;
+    }
+    if (auto !== null) {
+      recordSpawnedNameInLocalStatus(targetLine, auto.pool.prefix, nextSeat);
+    }
+    if (page.demo) {
+      const targetMap =
+        targetLine === page.line
+          ? page.status.objects
+          : (page.allLines.get(targetLine)?.objects ?? null);
+      if (targetMap !== null) {
+        if (nextSeat !== seat && !targetMap.has(nextSeat)) {
+          targetMap.set(nextSeat, {
+            seat: nextSeat,
+            state: "working",
+            host: auto?.pool.kind ?? seatObj?.["host"] ?? "claude-code",
+            device_name: page.localDevice,
+            instance: { pid: Math.floor(20000 + Math.random() * 9000) },
+            signals: { context: { used: 0.04 } },
+          });
+        }
+        if (seatObj !== undefined && nextSeat !== seat) {
+          targetMap.set(seat, { ...seatObj, state: "idle" });
+        }
+        if (targetLine === page.line) page.statusRev++;
+      }
+    }
+    recordDecisionHistory(page.decisionHistory, {
+      kind: "handover",
+      line: targetLine,
+      seat,
+      summary: `交接至干净席位 @${nextSeat}${health ? ` (原 ${health.pct}%)` : ""}`,
+    });
+    syncHistoryDot();
+    if (isOverlaySurface) {
+      showOverlayToast(`已交接 @${seat} → @${nextSeat} (0% 上下文)`);
+      renderOverlayShell(true);
+    } else {
+      showLiveNudge({
+        tone: "done",
+        priority: "完成",
+        seat: nextSeat,
+        title: `已完成干净接力：@${seat} → @${nextSeat}`,
+        sub: "新席位以 0% 上下文接管当前线程与工作区",
+        drainMs: 3000,
+      });
+      draw();
+    }
+  };
+
+  queueUndoableAction({
+    label: `即将交接 @${seat} → @${nextSeat}`,
+    commitLabel: "立即接力",
+    delayMs: 4000,
+    commit: commitHandover,
+    cancel: () => {
+      if (btn !== null) btn.disabled = false;
+    },
+  });
+}
+
+/** 1-click Interrupt / Pause brake for a working seat (respects 0038 dsh `no_now` guardrail).
+ * @param {string} seat @param {string} line @param {HTMLButtonElement | null} [btn] */
+function interruptSeat(seat, line, btn = null) {
+  const targetLine = line || page.line || "";
+  const snapObjs =
+    targetLine === page.line
+      ? page.status.objects
+      : (page.allLines.get(targetLine)?.objects ?? new Map());
+  const seatObj = snapObjs.get(seat);
+  const mode = hostCapabilities(seatObj).canNow ? "now" : "turn";
+  if (btn !== null) btn.disabled = true;
+
+  queueUndoableAction({
+    label: `即将一键刹车暂停 @${seat}`,
+    commitLabel: "立即刹车",
+    delayMs: 4000,
+    commit: async () => {
+      const r = await ask(
+        "msg.publish",
+        {
+          subject: `seat.${seat}`,
+          body: "[暂停刹车] 请立即停下当前步骤并汇报当前状态，等待人工确认后再继续。",
+          mode,
+        },
+        targetLine,
+      );
+      if (!r.ok && !page.demo) {
+        if (isOverlaySurface) showOverlayToast(`暂停失败: ${r.error.code}`);
+        else setNowNote(`暂停失败：${r.error.code}`);
+        return;
+      }
+      if (page.demo && seatObj !== undefined) {
+        const targetMap =
+          targetLine === page.line
+            ? page.status.objects
+            : (page.allLines.get(targetLine)?.objects ?? null);
+        targetMap?.set(seat, { ...seatObj, state: "idle" });
+        if (targetLine === page.line) page.statusRev++;
+      }
+      recordDecisionHistory(page.decisionHistory, {
+        kind: "interrupt",
+        line: targetLine,
+        seat,
+        summary: `一键刹车暂停 (${mode})`,
+      });
+      syncHistoryDot();
+      if (isOverlaySurface) {
+        showOverlayToast(`已刹车暂停 @${seat}`);
+        renderOverlayShell(true);
+      } else {
+        draw();
+      }
+    },
+    cancel: () => {
+      if (btn !== null) btn.disabled = false;
+    },
+  });
+}
+
+/** 1-click Recovery / Restart for a failed or stalled seat.
+ * @param {string} seat @param {string} line @param {HTMLButtonElement | null} [btn] */
+function recoverSeat(seat, line, btn = null) {
+  const targetLine = line || page.line || "";
+  const snapObjs =
+    targetLine === page.line
+      ? page.status.objects
+      : (page.allLines.get(targetLine)?.objects ?? new Map());
+  const seatObj = snapObjs.get(seat);
+  if (btn !== null) btn.disabled = true;
+
+  queueUndoableAction({
+    label: `即将重启恢复 @${seat}`,
+    commitLabel: "立即恢复",
+    delayMs: 4000,
+    commit: async () => {
+      const r = await ask("seat.start", { seat }, targetLine);
+      if (!r.ok && !page.demo) {
+        await ask(
+          "msg.publish",
+          {
+            subject: `seat.${seat}`,
+            body: "[恢复重试] 请检查上次失败原因并恢复执行。",
+            mode: "turn",
+          },
+          targetLine,
+        );
+      }
+      if (page.demo && seatObj !== undefined) {
+        const targetMap =
+          targetLine === page.line
+            ? page.status.objects
+            : (page.allLines.get(targetLine)?.objects ?? null);
+        targetMap?.set(seat, {
+          ...seatObj,
+          state: "working",
+          attention: null,
+          waiting_for: null,
+        });
+        if (targetLine === page.line) page.statusRev++;
+      }
+      recordDecisionHistory(page.decisionHistory, {
+        kind: "recover",
+        line: targetLine,
+        seat,
+        summary: "重启并恢复席位运行",
+      });
+      syncHistoryDot();
+      if (isOverlaySurface) {
+        showOverlayToast(`已重启恢复 @${seat}`);
+        renderOverlayShell(true);
+      } else {
+        draw();
+      }
+    },
+    cancel: () => {
+      if (btn !== null) btn.disabled = false;
+    },
+  });
 }
 
 /** Edge-triggered Web App proactive alert detector (never spams on initial load or line switch).
@@ -7936,8 +8338,22 @@ function wire() {
     };
     followLog();
   });
+  el("review-pill").addEventListener("click", () => {
+    const next = !page.reviewPopoverOpen;
+    closeAllTopPopovers(next ? "review" : null);
+    page.reviewPopoverOpen = next;
+    renderReviewPopover();
+  });
+  el("history-toggle-btn").addEventListener("click", () => {
+    const next = !page.historyPopoverOpen;
+    closeAllTopPopovers(next ? "history" : null);
+    page.historyPopoverOpen = next;
+    renderHistoryPopover();
+  });
   el("notify-toggle-btn").addEventListener("click", () => {
-    page.notifyPopoverOpen = !page.notifyPopoverOpen;
+    const next = !page.notifyPopoverOpen;
+    closeAllTopPopovers(next ? "notify" : null);
+    page.notifyPopoverOpen = next;
     renderNotifyPopover();
   });
   el("quiet-toggle-btn").addEventListener("click", () => setQuietMode(!page.quietMode));
@@ -8083,6 +8499,15 @@ function wire() {
       ) {
         closeNotifyPopover();
       }
+      if (page.reviewPopoverOpen && target.closest("#review-popover, #review-pill") === null) {
+        closeReviewPopover();
+      }
+      if (
+        page.historyPopoverOpen &&
+        target.closest("#history-popover, #history-toggle-btn") === null
+      ) {
+        closeHistoryPopover();
+      }
       const acctForm = document.getElementById("account-add-form");
       if (
         acctForm !== null &&
@@ -8174,6 +8599,10 @@ function wire() {
         closePalette();
       } else if (page.notifyPopoverOpen) {
         closeNotifyPopover();
+      } else if (page.reviewPopoverOpen) {
+        closeReviewPopover();
+      } else if (page.historyPopoverOpen) {
+        closeHistoryPopover();
       } else if (acctForm !== null && !acctForm.hidden) {
         acctForm.hidden = true;
       } else if (page.rulesEditing) {
@@ -8215,6 +8644,28 @@ function wire() {
           e.preventDefault();
           triggerActiveDecisionOption(idx);
         }
+        return;
+      }
+      if (e.key === "s" || e.key === "S") {
+        const d = page.activeDecision;
+        e.preventDefault();
+        snoozeBlocker(d.overlayKey ?? d.key, d.seat, d.line, d.title);
+        return;
+      }
+      if (e.key === " ") {
+        e.preventDefault();
+        page.decisionCtxExpanded = !page.decisionCtxExpanded;
+        renderProposalSheet();
+        return;
+      }
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        stepDecisionQueue(-1);
+        return;
+      }
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        stepDecisionQueue(1);
         return;
       }
       if (optLen > 0 && (e.key === "ArrowDown" || e.key === "j" || e.key === "J")) {
@@ -8307,2166 +8758,71 @@ function wire() {
   requestAnimationFrame(updateNavSlider);
 }
 
-// --- Desktop Top-Center Dynamic Floating Overlay (Menu Bar + ⌥B MVP) ---------------------------
+// --- Desktop Top-Center Dynamic Floating Overlay (Delegated to overlay.js) ---------------------
 
-/** Returns the native macOS WKWebView message handler if hosted inside BatolinOverlay.app. */
-function nativeOverlayBridge() {
-  const wk =
-    /** @type {{ webkit?: { messageHandlers?: { batolinOverlay?: { postMessage: (v: unknown) => void } } } }} */ (
-      /** @type {unknown} */ (window)
-    );
-  return wk.webkit?.messageHandlers?.batolinOverlay ?? null;
-}
-
-/** @param {Record<string, unknown>} payload */
-function postNativeOverlay(payload) {
-  try {
-    nativeOverlayBridge()?.postMessage(payload);
-  } catch {
-    // Ignore when running outside native shell.
-  }
-}
-
-const isOverlaySurface =
-  document.documentElement.dataset["batolinSurface"] === "overlay" ||
-  window.name === "batolin-overlay" ||
-  nativeOverlayBridge() !== null;
-
-/** @typedef {{ key: string, line: string, seat: string, kind: string, priority: "P0" | "P1" | "P2", detail: string, bad: boolean, simulated?: boolean, cmd: string, threadId?: string, canAttach?: boolean, question?: import("./graph.js").SeatQuestion, proposal?: import("./threads.js").DecisionProposal, join?: import("./threads.js").DecisionJoin }} OverlayBlocker */
-
-const overlayState = {
-  /** @type {"hidden" | "bead" | "pill" | "expanded"} */
-  mode: nativeOverlayBridge() !== null ? "hidden" : "expanded",
-  /** @type {"idle" | "question" | "alert" | "done"} */
-  beadGlyph: "idle",
-  beadResting: false,
-  pillSticky: false,
-  tucked: false,
-  absorbing: false,
-  /** @type {{ seat: string, title: string } | null} */
-  doneBanner: null,
-  /** @type {"needs" | "active" | "all"} */
-  tab: "needs",
-  query: "",
-  /** @type {string | null} */
-  replyKey: null,
-  kbIdx: 0,
-  hovered: false,
-  mounted: false,
-  bootNudged: false,
-  doneSeeded: false,
-  retractTimer: 0,
-  hoverTimer: 0,
-  toastTimer: 0,
-  summonTimer: 0,
-  jellyTimer: 0,
-  absorbTimer: 0,
-  /** @type {number[]} */
-  morphTimers: [],
-  morphSeq: 0,
-  simSeq: 1,
-  lastNativeSig: "",
-  lastPillSig: "",
-  /** @type {Set<string>} */
-  seenKeys: new Set(),
-  /** @type {Set<string>} */
-  seenDoneThreads: new Set(),
-  /** @type {Set<string>} */
-  resolvedKeys: new Set(),
-  /** @type {OverlayBlocker[]} */
-  simulated: [],
-  /** @type {OverlayBlocker | null} */
-  activePill: null,
-  lastListSig: "",
-};
-
-/** @param {OverlayBlocker | null | undefined} b */
-function isOverlayAlertBlocker(b) {
-  if (b === null || b === undefined) return false;
-  return (
-    b.priority === "P0" ||
-    b.bad ||
-    b.kind === "failed" ||
-    b.kind === "quota" ||
-    b.kind === "permission"
-  );
-}
-
-/** Builds the persistent conserved-dot SVG morph badge (• -> ○ -> ? / ! / ✓) via pure DOM APIs. */
-function createOverlayMorphSvg() {
-  const ns = "http://www.w3.org/2000/svg";
-  /** @param {string} tag @param {Record<string, string>} attrs */
-  const mk = (tag, attrs) => {
-    const node = document.createElementNS(ns, tag);
-    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
-    return node;
-  };
-  const svg = mk("svg", {
-    id: "ov-morph-svg",
-    class: "ov-morph-svg",
-    viewBox: "0 0 24 24",
-    "aria-hidden": "true",
-  });
-  svg.dataset["glyph"] = "idle";
-  svg.dataset["phase"] = "dot";
-  svg.append(
-    mk("circle", {
-      id: "ov-m-ripple",
-      class: "ov-m-ripple",
-      cx: "12",
-      cy: "12",
-      r: "8.4",
-      stroke: "#f5b82e",
-    }),
-    mk("circle", {
-      id: "ov-m-ring",
-      class: "ov-m-ring",
-      cx: "12",
-      cy: "12",
-      r: "8.4",
-      stroke: "#f5b82e",
-    }),
-    mk("path", {
-      id: "ov-m-q-hook",
-      class: "ov-m-q-hook",
-      d: "M 9.1 9.5 C 9.1 6.4 14.9 6.4 14.9 9.5 C 14.9 11.4 12.6 11.9 12 13.3",
-      stroke: "#b86b00",
-    }),
-    mk("path", {
-      id: "ov-m-bang-bar",
-      class: "ov-m-bang-bar",
-      d: "M 12 6.6 L 12 13.4",
-      stroke: "#e11d48",
-    }),
-    mk("path", {
-      id: "ov-m-check",
-      class: "ov-m-check",
-      d: "M 7.5 12.3 L 10.6 15.4 L 16.6 8.8",
-      stroke: "#059669",
-    }),
-    mk("circle", {
-      id: "ov-m-dot",
-      class: "ov-m-dot",
-      cx: "12",
-      cy: "12",
-      r: "3.4",
-      fill: "#0ea5e9",
-    }),
-  );
-  return svg;
-}
-
-function clearOverlayMorphTimers() {
-  for (const id of overlayState.morphTimers) clearTimeout(id);
-  overlayState.morphTimers = [];
-}
-
-/** @param {"idle" | "question" | "alert" | "done"} glyph */
-function applyOverlayMorphPalette(glyph) {
-  const pal =
-    glyph === "alert"
-      ? { dot: "#e11d48", ring: "#e11d48", stroke: "#e11d48" }
-      : glyph === "done"
-        ? { dot: "#10b981", ring: "#10b981", stroke: "#059669" }
-        : glyph === "question"
-          ? { dot: "#f5b82e", ring: "#f5b82e", stroke: "#b86b00" }
-          : { dot: "#0ea5e9", ring: "#0ea5e9", stroke: "#0284c7" };
-  document.getElementById("ov-m-dot")?.setAttribute("fill", pal.dot);
-  document.getElementById("ov-m-ring")?.setAttribute("stroke", pal.ring);
-  document.getElementById("ov-m-ripple")?.setAttribute("stroke", pal.ring);
-  document.getElementById("ov-m-q-hook")?.setAttribute("stroke", pal.stroke);
-  document.getElementById("ov-m-bang-bar")?.setAttribute("stroke", pal.stroke);
-  document.getElementById("ov-m-check")?.setAttribute("stroke", pal.stroke);
-}
-
-/** Plays the conserved-dot liquid morph (`• → ○ → ? / ! / ✓`) on `#ov-morph-svg`.
- * @param {"idle" | "question" | "alert" | "done"} glyph
- * @param {boolean} [instant]
- * @returns {number} sequence token */
-function playOverlayBeadMorph(glyph, instant = false) {
-  clearOverlayMorphTimers();
-  const seq = ++overlayState.morphSeq;
-  overlayState.beadGlyph = glyph;
-  const svg = document.getElementById("ov-morph-svg");
-  const mDot = document.getElementById("ov-m-dot");
-  const mRipple = document.getElementById("ov-m-ripple");
-  if (svg === null || mDot === null) return seq;
-  applyOverlayMorphPalette(glyph);
-
-  if (instant || prefersReducedMotion() || glyph === "idle") {
-    svg.dataset["glyph"] = glyph;
-    svg.dataset["phase"] = glyph === "idle" ? "dot" : "glyph";
-    if (glyph === "question" || glyph === "alert") {
-      mDot.setAttribute("cy", "17.2");
-      mDot.setAttribute("r", "1.65");
-      mDot.setAttribute("opacity", "1");
-    } else if (glyph === "done") {
-      mDot.setAttribute("cy", "12");
-      mDot.setAttribute("r", "0");
-      mDot.setAttribute("opacity", "0");
-    } else {
-      mDot.setAttribute("cy", "12");
-      mDot.setAttribute("r", "3.4");
-      mDot.setAttribute("opacity", "1");
+const overlayCtrl = createOverlayController({
+  page,
+  el,
+  isImeComposing,
+  isEditableTarget,
+  fmtSize,
+  ask,
+  hubOfRules,
+  collectAllLineSnapshots,
+  refreshAllLinesSnapshot,
+  visibleDecisionInbox,
+  attachCommandFor,
+  wildcardsForLine,
+  previewAutoSpawn,
+  recordSpawnedNameInLocalStatus,
+  openProposalSheet,
+  openJoinSheet,
+  openDecisionSheet,
+  openSpawnAgentSheet,
+  closeProposalSheet,
+  renderProposalSheet,
+  syncOverlaySheetBodyClass,
+  triggerActiveDecisionOption,
+  cancelPendingUndo,
+  openArtifactPreview,
+  copyText,
+  setQuietMode,
+  acceptReviewItem,
+  rejectReviewItem,
+  snoozeBlocker,
+  unsnoozeAllBlockers,
+  handoverSeat,
+  interruptSeat,
+  recoverSeat,
+  openHistorySheet: () => {
+    const next = !page.historyPopoverOpen;
+    page.historyPopoverOpen = next;
+    renderHistoryPopover();
+    if (next && page.decisionHistory.length === 0) {
+      showOverlayToast("当前会话暂无已提交决策记录");
     }
-    return seq;
-  }
-
-  svg.dataset["glyph"] = glyph;
-  svg.dataset["phase"] = "dot";
-  mDot.setAttribute("cy", "12");
-  mDot.setAttribute("r", "3.6");
-  mDot.setAttribute("opacity", "1");
-  if (mRipple instanceof SVGElement) {
-    mRipple.style.animation = "none";
-    void mRipple.getBoundingClientRect();
-    mRipple.style.animation = "";
-  }
-
-  overlayState.morphTimers.push(
-    window.setTimeout(() => {
-      if (seq !== overlayState.morphSeq) return;
-      svg.dataset["phase"] = "ring";
-      mDot.setAttribute("r", "2.6");
-    }, 280),
-  );
-  overlayState.morphTimers.push(
-    window.setTimeout(() => {
-      if (seq !== overlayState.morphSeq) return;
-      svg.dataset["phase"] = "glyph";
-      if (glyph === "question" || glyph === "alert") {
-        mDot.setAttribute("cy", "17.2");
-        mDot.setAttribute("r", "1.65");
-        mDot.setAttribute("opacity", "1");
-      } else if (glyph === "done") {
-        mDot.setAttribute("r", "0");
-        mDot.setAttribute("opacity", "0");
-      }
-    }, 580),
-  );
-  return seq;
-}
-
-/** @param {number} durationMs */
-function startOverlayPillProgress(durationMs) {
-  const bar = document.getElementById("ov-pill-progress");
-  const fill = document.getElementById("ov-pill-progress-fill");
-  if (bar === null || fill === null) return;
-  bar.classList.add("is-running");
-  fill.style.transition = "none";
-  fill.style.transform = "scaleX(1)";
-  void fill.offsetWidth;
-  fill.style.transition = `transform ${Math.round(durationMs)}ms linear`;
-  fill.style.transform = "scaleX(0)";
-}
-
-function stopOverlayPillProgress() {
-  const bar = document.getElementById("ov-pill-progress");
-  const fill = document.getElementById("ov-pill-progress-fill");
-  if (bar === null || fill === null) return;
-  bar.classList.remove("is-running");
-  fill.style.transition = "none";
-  fill.style.transform = "scaleX(0)";
-}
-
-const DEMO_SIM_EVENTS = [
-  {
-    line: "my-fleet",
-    seat: "ios",
-    kind: "question",
-    detail: "发布 0.2.1 证书到期，是否切到 Enterprise 签名继续打包？",
-    bad: false,
   },
-  {
-    line: "scale-fleet",
-    seat: "ops",
-    kind: "permission",
-    detail: "请求执行 kubectl rollout restart deploy/relay（需人工放行）",
-    bad: false,
-  },
-  {
-    line: "team-line",
-    seat: "qa",
-    kind: "failed",
-    detail: "回归套件 2 项失败（WebSocket 重连超时），等待接管排查",
-    bad: true,
-  },
-];
+  stepDecisionQueue,
+});
 
-/** Collects live blockers & seats across all known lines for the desktop floating overlay. */
-function collectOverlayData() {
-  const snaps = collectAllLineSnapshots();
-  /** @type {OverlayBlocker[]} */
-  const blockers = [];
-  /** @type {{ key: string, line: string, seat: string, host: string | null, state: string, ctx: number | null, isHub: boolean, cmd: string, device: string }[]} */
-  const seats = [];
+const overlayState = overlayCtrl.state;
 
-  for (const sim of overlayState.simulated) {
-    if (!overlayState.resolvedKeys.has(sim.key)) blockers.push(sim);
-  }
-
-  // Surface 0034 / #383 LAN Hub governance proposals & device joins right inside Desktop ⌥B Overlay!
-  const gov = visibleDecisionInbox();
-  for (const p of gov.proposals) {
-    const key = `proposal|${p.proposal_id}`;
-    if (overlayState.resolvedKeys.has(key)) continue;
-    const priority = deriveDecisionPriority(
-      { kind: "proposal", title: p.title, widensCount: p.widens.length },
-      page.priorityOverrides.get(key) ?? null,
-    );
-    blockers.push({
-      key,
-      line: p.kind,
-      seat: "治理提案",
-      kind: "proposal",
-      priority,
-      detail: `${p.widens.length > 0 ? `[放宽 ${p.widens.length} 项] ` : ""}${p.title}`,
-      bad: p.widens.length > 0,
-      cmd: `batolin confirm ${p.proposal_id}`,
-      proposal: p,
-    });
-  }
-  for (const j of gov.joins) {
-    const key = `join|${j.index}`;
-    if (overlayState.resolvedKeys.has(key)) continue;
-    blockers.push({
-      key,
-      line: "LAN Hub",
-      seat: j.device_name,
-      kind: "join",
-      priority: deriveDecisionPriority({ kind: "join" }, page.priorityOverrides.get(key) ?? null),
-      detail: `${j.rejoin ? "重连申请" : "新设备加入"}${j.verification_code ? ` · 核对码 ${j.verification_code}` : ""}`,
-      bad: false,
-      cmd: "batolin device approve",
-      join: j,
-    });
-  }
-
-  for (const s of snaps) {
-    const hub = hubOfRules(s.rules);
-    const items = attentionItems(s.objects, s.threads, page.localDevice, page.priorityOverrides);
-    for (const it of items) {
-      const seatName = it.seat ?? it.title.split(" · ")[0] ?? "";
-      const key = `${s.line}|${seatName}|${it.kind}|${it.detail || it.title}`;
-      if (overlayState.resolvedKeys.has(key)) continue;
-      const obj = seatName ? s.objects.get(seatName) : undefined;
-      blockers.push({
-        key,
-        line: s.line,
-        seat: seatName || it.badge,
-        kind: it.kind,
-        priority: it.priority,
-        detail: it.detail || it.title,
-        bad: it.priority === "P0" || it.kind === "failed" || it.kind === "quota",
-        cmd: attachCommandFor(seatName || it.badge, obj),
-        canAttach: hostCapabilities(obj).canAttach,
-        ...(it.question !== undefined ? { question: it.question } : {}),
-        ...(it.threadId !== undefined ? { threadId: it.threadId } : {}),
-      });
-    }
-    for (const o of s.objects.values()) {
-      if (!isSeat(o)) continue;
-      const seatName = String(o["seat"]);
-      const st = stateClass(o["state"]);
-      const host = typeof o["host"] === "string" ? o["host"] : null;
-      const dev =
-        typeof o["device_name"] === "string" && o["device_name"] !== ""
-          ? o["device_name"]
-          : page.localDevice;
-      seats.push({
-        key: `${s.line}|${seatName}`,
-        line: s.line,
-        seat: seatName,
-        host,
-        state: st,
-        ctx: context(o),
-        isHub: seatName === hub,
-        cmd: attachCommandFor(seatName, o),
-        device: dev,
-      });
-    }
-  }
-
-  blockers.sort((a, b) => priorityRank(a.priority) - priorityRank(b.priority));
-  seats.sort((a, b) => {
-    const rank = (/** @type {string} */ st, /** @type {boolean} */ isHub) =>
-      st === "failed" ? 0 : st === "blocked" ? 1 : isHub ? 2 : st === "working" ? 3 : 4;
-    return rank(a.state, a.isHub) - rank(b.state, b.isHub) || a.seat.localeCompare(b.seat);
-  });
-  return { blockers, seats, lineCount: snaps.length };
+/** @param {boolean} [force] */
+function renderOverlayShell(force = false) {
+  overlayCtrl.render(force);
 }
 
-/** Lightweight native geometry sync for toasts & ResizeObserver without rebuilding `#ov-list`. */
 function syncOverlayGeometryFromState() {
-  if (!isOverlaySurface || overlayState.mode === "hidden") return;
-  const { blockers, seats } = collectOverlayData();
-  const wk = seats.filter(
-    (s) => s.state === "working" || s.state === "blocked" || s.state === "failed",
-  ).length;
-  const hasAlert = blockers.some((b) => isOverlayAlertBlocker(b));
-  syncOverlayNativeGeometry(
-    blockers.length,
-    wk,
-    blockers[0] !== undefined ? `@${blockers[0].seat}: ${blockers[0].detail}` : "",
-    hasAlert,
-  );
+  overlayCtrl.syncGeometryFromState();
 }
 
 /** @param {string} msg */
 function showOverlayToast(msg) {
-  const old = document.getElementById("ov-toast");
-  old?.remove();
-  const node = t("div", msg, { className: "ov-toast" });
-  node.id = "ov-toast";
-  const shell = document.getElementById("overlay-shell");
-  if (shell !== null) {
-    const vessel = document.getElementById("ov-vessel");
-    if (vessel !== null && vessel.nextSibling !== null)
-      shell.insertBefore(node, vessel.nextSibling);
-    else shell.append(node);
-  } else {
-    document.body.append(node);
-  }
-  clearTimeout(overlayState.toastTimer);
-  requestAnimationFrame(() => syncOverlayGeometryFromState());
-  overlayState.toastTimer = window.setTimeout(() => {
-    node.remove();
-    requestAnimationFrame(() => syncOverlayGeometryFromState());
-  }, 1800);
+  overlayCtrl.showToast(msg);
 }
 
-/** Triggers the active scheme's signature viscous liquid-glass drop entrance on `#ov-vessel`. */
-function replayOverlaySummon() {
-  if (prefersReducedMotion()) return;
-  const vessel = document.getElementById("ov-vessel");
-  if (vessel === null) return;
-  vessel.classList.remove("is-summoning", "is-jelly");
-  void vessel.offsetWidth;
-  vessel.classList.add("is-summoning");
-  clearTimeout(overlayState.summonTimer);
-  overlayState.summonTimer = window.setTimeout(() => vessel.classList.remove("is-summoning"), 590);
-}
-
-/** Triggers a subtle area-conserving viscous jelly wobble on tab switches & dynamic height morphs. */
-function triggerOverlayJelly() {
-  if (prefersReducedMotion()) return;
-  const vessel = document.getElementById("ov-vessel");
-  if (vessel === null || vessel.classList.contains("is-summoning")) return;
-  vessel.classList.remove("is-jelly");
-  void vessel.offsetWidth;
-  vessel.classList.add("is-jelly");
-  clearTimeout(overlayState.jellyTimer);
-  overlayState.jellyTimer = window.setTimeout(() => vessel.classList.remove("is-jelly"), 470);
-}
-
-/** Measures the floating vessel (or docked sheet) and syncs exact 1:1 bounds to native macOS NSPanel + glassView. */
-function syncOverlayNativeGeometry(
-  pendingCount = 0,
-  workingCount = 0,
-  topBlocker = "",
-  hasAlert = false,
-) {
-  const vessel = document.getElementById("ov-vessel");
-  const sheet = document.getElementById("proposal-sheet");
-  const sheetActive =
-    page.activeDecision !== null ||
-    page.activeSpawn !== null ||
-    page.activeProposal !== null ||
-    page.activeJoin !== null;
-  const sheetVisible = sheet !== null && !sheet.hidden && sheetActive;
-  const hasUndo = page.pendingUndo !== null;
-  const hasOvToast = document.getElementById("ov-toast") !== null;
-  // Measure untransformed layout dimensions (`offsetWidth`/`offsetHeight`), NEVER
-  // `getBoundingClientRect()`, which is shrunk by CSS summon/jelly `scaleY(0.70)` and clips WKWebView!
-  const measuredW =
-    overlayState.mode === "hidden" || vessel === null
-      ? 0
-      : Math.max(vessel.offsetWidth, Math.ceil(vessel.scrollWidth));
-  const measuredH =
-    overlayState.mode === "hidden" || vessel === null
-      ? 0
-      : Math.max(vessel.offsetHeight, Math.ceil(vessel.scrollHeight));
-  const rawSheetW = sheetVisible ? Math.max(sheet.offsetWidth, Math.ceil(sheet.scrollWidth)) : 0;
-  const rawSheetH = sheetVisible ? Math.max(sheet.offsetHeight, Math.ceil(sheet.scrollHeight)) : 0;
-
-  let surfaceW = 576;
-  let surfaceH = 240;
-  let w = 600;
-  let h = 260;
-  const extraBottom = hasUndo ? 68 : hasOvToast ? 44 : 20;
-
-  if (sheetVisible) {
-    surfaceW = Math.max(576, Math.round(rawSheetW));
-    surfaceH = Math.max(120, Math.round(rawSheetH));
-    w = surfaceW + 24;
-    h = surfaceH + extraBottom;
-  } else if (overlayState.mode === "bead") {
-    const multi = pendingCount > 1 && overlayState.doneBanner === null;
-    surfaceW = multi ? 60 : 44;
-    surfaceH = 36;
-    // Generous transparent halo margin around ceramic droplet so soft diffused shadows never clip
-    w = surfaceW + 68;
-    h = surfaceH + (hasOvToast ? 48 : 38);
-  } else if (overlayState.mode === "pill") {
-    surfaceW = 408;
-    surfaceH = 44;
-    w = surfaceW + 56;
-    h = surfaceH + (hasOvToast ? 48 : 40);
-  } else if (overlayState.mode === "expanded") {
-    surfaceW = Math.max(576, Math.round(measuredW || 576));
-    surfaceH = Math.max(120, Math.round(measuredH || 240));
-    w = surfaceW + 24;
-    h = surfaceH + extraBottom;
-  } else {
-    surfaceW = 44;
-    surfaceH = 36;
-    w = 112;
-    h = 74;
-  }
-
-  const nativeSig = `${overlayState.mode}|${w}|${h}|${surfaceW}|${surfaceH}|${sheetVisible ? 1 : 0}|${hasUndo ? 1 : 0}|${hasOvToast ? 1 : 0}|${pendingCount}|${workingCount}|${hasAlert ? 1 : 0}|${topBlocker}`;
-  if (nativeSig === overlayState.lastNativeSig) return;
-  overlayState.lastNativeSig = nativeSig;
-  postNativeOverlay({
-    type: "state",
-    mode: overlayState.mode,
-    topGap: 0,
-    width: w,
-    height: h,
-    vesselW: surfaceW,
-    vesselH: surfaceH,
-    sheetOpen: sheetVisible,
-    pending: pendingCount,
-    working: workingCount,
-    hasAlert,
-    topBlocker,
-  });
-}
-
-/** Schedules L1 pill retraction back into the resting L0.5 Frosted Alabaster bead (Rhythm A).
- * @param {number} [delayMs] */
-function armOverlayPillRetract(delayMs = 3500) {
-  clearTimeout(overlayState.retractTimer);
-  if (overlayState.mode !== "pill" || overlayState.pillSticky) return;
-  startOverlayPillProgress(delayMs);
-  overlayState.retractTimer = window.setTimeout(() => {
-    if (overlayState.mode !== "pill" || overlayState.hovered || overlayState.pillSticky) return;
-    stopOverlayPillProgress();
-    if (overlayState.doneBanner !== null) {
-      overlayState.doneBanner = null;
-      const { blockers } = collectOverlayData();
-      const hasAlert = blockers.some((b) => isOverlayAlertBlocker(b));
-      if (blockers.length > 0 && !overlayState.tucked && (!page.quietMode || hasAlert)) {
-        overlayState.mode = "bead";
-        overlayState.beadResting = true;
-        playOverlayBeadMorph(hasAlert ? "alert" : "question", true);
-        renderOverlayShell(true);
-      } else {
-        absorbOverlayToHidden();
-      }
-      return;
-    }
-    const { blockers } = collectOverlayData();
-    if (blockers.length > 0) {
-      overlayState.mode = "bead";
-      overlayState.beadResting = true;
-      renderOverlayShell(true);
-    } else {
-      absorbOverlayToHidden();
-    }
-  }, delayMs);
-}
-
-/** Smoothly pinches and absorbs the ceramic droplet upward into the top Menu Bar. */
-function absorbOverlayToHidden() {
-  if (overlayState.mode === "hidden") return;
-  clearTimeout(overlayState.retractTimer);
-  clearTimeout(overlayState.hoverTimer);
-  clearTimeout(overlayState.absorbTimer);
-  clearOverlayMorphTimers();
-  stopOverlayPillProgress();
-  overlayState.pillSticky = false;
-  overlayState.doneBanner = null;
-  overlayState.beadResting = false;
-
-  const vessel = document.getElementById("ov-vessel");
-  if (vessel === null || prefersReducedMotion()) {
-    overlayState.absorbing = false;
-    setOverlayMode("hidden");
-    return;
-  }
-  overlayState.absorbing = true;
-  overlayState.mode = "bead";
-  vessel.classList.remove("is-pill", "is-expanded", "is-resting", "is-bead-drop", "is-p0-pulse");
-  vessel.classList.add("is-bead", "is-bead-absorb");
-  overlayState.absorbTimer = window.setTimeout(() => {
-    overlayState.absorbing = false;
-    vessel.classList.remove("is-bead-absorb");
-    setOverlayMode("hidden");
-  }, 340);
-}
-
-/** Collapses L2 back into L0.5 Frosted Alabaster bead when blockers remain (or hidden if clear/tucked).
- * @param {boolean} [forceHidden] */
-function collapseOverlaySmart(forceHidden = false) {
-  if (!forceHidden && !overlayState.tucked) {
-    const { blockers } = collectOverlayData();
-    const hasAlert = blockers.some((b) => isOverlayAlertBlocker(b));
-    if (blockers.length > 0 && (!page.quietMode || hasAlert)) {
-      overlayState.pillSticky = false;
-      overlayState.doneBanner = null;
-      overlayState.beadResting = true;
-      setOverlayMode("bead");
-      playOverlayBeadMorph(hasAlert ? "alert" : "question", true);
-      return;
-    }
-  }
-  setOverlayMode("hidden");
-}
-
-/**
- * Triggers the full Frosted Alabaster liquid drop entrance (`• → ○ → ? / ! / ✓`) + Rhythm A cadence.
- * @param {"question" | "alert" | "done"} glyph
- * @param {{ autoExpandMs?: number, stickyPill?: boolean, autoFinishDone?: boolean, notifyNative?: boolean, skipRender?: boolean, priority?: "P0" | "P1" | "P2", seat?: string, line?: string, key?: string, summary?: string }} [opts]
- */
-function triggerOverlaySignal(glyph, opts = {}) {
-  clearTimeout(overlayState.retractTimer);
-  clearTimeout(overlayState.hoverTimer);
-  clearTimeout(overlayState.absorbTimer);
-  clearOverlayMorphTimers();
-  stopOverlayPillProgress();
-  overlayState.absorbing = false;
-  overlayState.mode = "bead";
-  overlayState.beadGlyph = glyph;
-  overlayState.beadResting = false;
-  overlayState.pillSticky = opts.stickyPill === true;
-  overlayState.lastPillSig = "";
-
-  const vessel = document.getElementById("ov-vessel");
-  if (vessel !== null) {
-    vessel.classList.remove("is-bead-absorb", "is-summoning", "is-jelly", "is-bead-drop");
-    if (!prefersReducedMotion()) {
-      void vessel.offsetWidth;
-      vessel.classList.add("is-bead-drop");
-    }
-  }
-  if (!opts.skipRender) renderOverlayShell(true);
-  const seq = playOverlayBeadMorph(glyph, false);
-
-  if (opts.notifyNative) {
-    postNativeOverlay({
-      type: "nudge",
-      mode: "bead",
-      priority: opts.priority ?? (glyph === "alert" ? "P0" : "P1"),
-      key: opts.key ?? "",
-      seat: opts.seat ?? "",
-      line: opts.line ?? "",
-      summary: opts.summary ?? "",
-    });
-  }
-
-  const dropSettleMs = glyph === "alert" ? 860 : 920;
-  overlayState.morphTimers.push(
-    window.setTimeout(() => {
-      if (seq !== overlayState.morphSeq) return;
-      document.getElementById("ov-vessel")?.classList.remove("is-bead-drop");
-      if (overlayState.mode !== "bead") return;
-      const expandMs = opts.autoExpandMs ?? 0;
-      if (expandMs > 0) {
-        overlayState.mode = "pill";
-        renderOverlayShell(true);
-        armOverlayPillRetract(expandMs);
-      } else if (opts.stickyPill === true) {
-        overlayState.mode = "pill";
-        overlayState.pillSticky = true;
-        stopOverlayPillProgress();
-        renderOverlayShell(true);
-      } else {
-        overlayState.beadResting = true;
-        renderOverlayShell(true);
-      }
-    }, dropSettleMs),
-  );
-}
-
-/** Opens the top blocker with 1-click precision (directly into decision/proposal/join sheet or inline reply).
- * @param {OverlayBlocker | null} topB */
-function openTopOverlayBlocker(topB) {
-  if (topB === null) {
-    overlayState.tab = "active";
-    setOverlayMode("expanded");
-    return;
-  }
-  const isQ = topB.kind === "question" || topB.kind === "person_msg";
-  const isGov = topB.kind === "proposal" || topB.kind === "join";
-  const topOpts = topB.question?.optionItems.length ?? 0;
-  overlayState.tab = "needs";
-  if (isGov) {
-    setOverlayMode("expanded");
-    if (topB.proposal !== undefined) openProposalSheet(topB.proposal);
-    else if (topB.join !== undefined) openJoinSheet(topB.join);
-  } else if (topOpts > 0 && topB.question !== undefined) {
-    setOverlayMode("expanded");
-    openDecisionSheet({
-      key: topB.key,
-      overlayKey: topB.key,
-      line: topB.line,
-      seat: topB.seat,
-      priority: topB.priority,
-      title: topB.question.title ?? topB.detail,
-      detail: topB.question.detail ?? topB.question.text ?? topB.detail,
-      ...(topB.threadId !== undefined ? { threadId: topB.threadId } : {}),
-      question: topB.question,
-    });
-  } else if (isQ) {
-    overlayState.replyKey = topB.key;
-    setOverlayMode("expanded");
-  } else {
-    setOverlayMode("expanded");
-  }
-}
-
-/** @param {"hidden" | "bead" | "pill" | "expanded"} nextMode */
-function setOverlayMode(nextMode) {
-  const prev = overlayState.mode;
-  overlayState.mode = nextMode;
-  clearTimeout(overlayState.retractTimer);
-  clearTimeout(overlayState.hoverTimer);
-  clearTimeout(overlayState.absorbTimer);
-  overlayState.absorbing = false;
-  document.getElementById("ov-vessel")?.classList.remove("is-bead-absorb");
-  if (nextMode !== "pill") stopOverlayPillProgress();
-  if (nextMode === "expanded") {
-    clearOverlayMorphTimers();
-    overlayState.tucked = false;
-    overlayState.doneBanner = null;
-    overlayState.pillSticky = false;
-    overlayState.beadResting = false;
-  }
-  if (nextMode !== "expanded") {
-    overlayState.replyKey = null;
-    if (
-      page.activeDecision !== null ||
-      page.activeSpawn !== null ||
-      page.activeProposal !== null ||
-      page.activeJoin !== null
-    ) {
-      page.activeProposal = null;
-      page.activeJoin = null;
-      page.activeDecision = null;
-      page.activeSpawn = null;
-      syncOverlaySheetBodyClass();
-      hideOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"), "palette");
-    }
-  }
-  renderOverlayShell(true);
-  if (nextMode === "expanded" && prev !== "expanded") {
-    replayOverlaySummon();
-    postNativeOverlay({ type: "expand" });
-    requestAnimationFrame(() => {
-      if (
-        page.activeDecision !== null ||
-        page.activeSpawn !== null ||
-        page.activeProposal !== null ||
-        page.activeJoin !== null
-      ) {
-        return;
-      }
-      const inp = /** @type {HTMLInputElement | null} */ (document.getElementById("ov-search"));
-      inp?.focus();
-    });
-  } else if (nextMode === "hidden" && prev !== "hidden") {
-    postNativeOverlay({ type: "collapse" });
-  }
-}
-
-/** Injects a fresh live demo blocker (P1 Rhythm A or P0 Alert) and triggers the Frosted Alabaster liquid drop!
- * @param {"P0" | "P1" | "P2"} [prioOverride] */
-function simulateOverlayBlocker(prioOverride) {
-  const pool =
-    prioOverride === "P0"
-      ? DEMO_SIM_EVENTS.filter((e) => e.bad || e.kind === "permission")
-      : prioOverride === "P1"
-        ? DEMO_SIM_EVENTS.filter((e) => !e.bad)
-        : DEMO_SIM_EVENTS;
-  const src = pool.length > 0 ? pool : DEMO_SIM_EVENTS;
-  const pick = src[(overlayState.simSeq - 1) % src.length] ?? DEMO_SIM_EVENTS[0];
-  if (pick === undefined) return;
-  const id = overlayState.simSeq++;
-  const prio = /** @type {"P0" | "P1" | "P2"} */ (prioOverride ?? (pick.bad ? "P0" : "P1"));
-  const isAlert = prio === "P0" || pick.bad || pick.kind === "permission";
-  const b = {
-    key: `sim|${id}|${pick.line}|${pick.seat}`,
-    line: pick.line,
-    seat: pick.seat,
-    kind: prio === "P0" && !isAlert ? "failed" : pick.kind,
-    priority: prio,
-    detail: pick.detail,
-    bad: isAlert,
-    simulated: true,
-    cmd: `batolin attach ${pick.seat}`,
-  };
-  overlayState.simulated.unshift(b);
-  overlayState.activePill = b;
-  overlayState.seenKeys.add(b.key);
-  overlayState.tucked = false;
-  overlayState.doneBanner = null;
-  overlayState.tab = "needs";
-  overlayState.lastListSig = "";
-  triggerOverlaySignal(isAlert ? "alert" : "question", {
-    autoExpandMs: isAlert ? 0 : prio === "P2" ? 0 : 3500,
-    stickyPill: isAlert,
-    notifyNative: true,
-    priority: prio,
-    key: b.key,
-    seat: b.seat,
-    line: b.line,
-    summary: `[${prio}] @${b.seat} · ${b.detail}`,
-  });
-}
-
-/** Demonstrates a fresh task completion (`✓` emerald liquid morph -> 2s summary -> absorb). */
-function simulateOverlayDone() {
-  overlayState.tucked = false;
-  overlayState.doneBanner = {
-    seat: "qa",
-    title: "回归验收套件 24/24 全绿，截图已归档",
-  };
-  triggerOverlaySignal("done", {
-    autoExpandMs: 2000,
-    stickyPill: false,
-    autoFinishDone: true,
-    notifyNative: true,
-    priority: "P1",
-    seat: "qa",
-    summary: "@qa · 回归验收套件 24/24 全绿",
-  });
-}
-
-/** Builds persistent overlay DOM skeleton once so morph transitions & focus never reset. */
 function ensureOverlayDom() {
-  if (overlayState.mounted) return;
-  overlayState.mounted = true;
-  document.documentElement.dataset["batolinSurface"] = "overlay";
-  if (nativeOverlayBridge() === null) {
-    document.body.classList.add("is-overlay-preview");
-  }
-
-  const shell = el("overlay-shell");
-  shell.hidden = false;
-  shell.replaceChildren();
-
-  const vessel = document.createElement("div");
-  vessel.id = "ov-vessel";
-  vessel.className = "ov-vessel";
-  if (typeof ResizeObserver === "function") {
-    const ro = new ResizeObserver(() => {
-      if (overlayState.mode === "hidden") return;
-      const { blockers, seats } = collectOverlayData();
-      const wk = seats.filter(
-        (s) => s.state === "working" || s.state === "blocked" || s.state === "failed",
-      ).length;
-      const hasAlert = blockers.some((b) => isOverlayAlertBlocker(b));
-      syncOverlayNativeGeometry(blockers.length, wk, blockers[0]?.detail ?? "", hasAlert);
-    });
-    ro.observe(vessel);
-    const sheetEl = document.getElementById("proposal-sheet");
-    if (sheetEl !== null) ro.observe(sheetEl);
-  }
-  vessel.addEventListener("mouseenter", () => {
-    overlayState.hovered = true;
-    clearTimeout(overlayState.retractTimer);
-    clearTimeout(overlayState.hoverTimer);
-    if (overlayState.mode === "pill") stopOverlayPillProgress();
-    vessel.style.setProperty("--ov-glint", "0.92");
-    if (overlayState.mode === "bead" && !overlayState.absorbing) {
-      overlayState.hoverTimer = window.setTimeout(() => {
-        if (overlayState.hovered && overlayState.mode === "bead" && !overlayState.absorbing) {
-          overlayState.mode = "pill";
-          overlayState.beadResting = false;
-          renderOverlayShell(true);
-        }
-      }, 180);
-    }
-  });
-  vessel.addEventListener("mouseleave", () => {
-    overlayState.hovered = false;
-    clearTimeout(overlayState.hoverTimer);
-    vessel.classList.remove("is-squishing");
-    vessel.style.setProperty("--ov-glint", "0.48");
-    if (
-      overlayState.mode === "pill" &&
-      !overlayState.pillSticky &&
-      overlayState.doneBanner === null
-    ) {
-      overlayState.hoverTimer = window.setTimeout(() => {
-        if (
-          !overlayState.hovered &&
-          overlayState.mode === "pill" &&
-          !overlayState.pillSticky &&
-          overlayState.doneBanner === null
-        ) {
-          const { blockers } = collectOverlayData();
-          if (blockers.length > 0) {
-            overlayState.mode = "bead";
-            overlayState.beadResting = true;
-            renderOverlayShell(true);
-          } else {
-            absorbOverlayToHidden();
-          }
-        }
-      }, 260);
-    } else if (overlayState.mode === "pill" && overlayState.doneBanner !== null) {
-      armOverlayPillRetract(1200);
-    }
-  });
-  vessel.addEventListener("contextmenu", (e) => {
-    if (overlayState.mode !== "bead" && overlayState.mode !== "pill") return;
-    e.preventDefault();
-    overlayState.tucked = true;
-    absorbOverlayToHidden();
-  });
-  vessel.addEventListener(
-    "pointermove",
-    (e) => {
-      const r = vessel.getBoundingClientRect();
-      vessel.style.setProperty("--ov-mx", `${Math.round(e.clientX - r.left)}px`);
-      vessel.style.setProperty("--ov-my", `${Math.round(e.clientY - r.top)}px`);
-    },
-    { passive: true },
-  );
-  vessel.addEventListener("pointerdown", () => {
-    if (!prefersReducedMotion()) vessel.classList.add("is-squishing");
-  });
-  vessel.addEventListener("pointerup", () => vessel.classList.remove("is-squishing"));
-  vessel.addEventListener("pointercancel", () => vessel.classList.remove("is-squishing"));
-
-  // Unified L0.5 Frosted Alabaster Bead <-> L1 Flow Bar (single conserved-dot SVG node!)
-  const signalBar = document.createElement("div");
-  signalBar.id = "ov-signal-bar";
-  signalBar.className = "ov-signal-bar";
-  signalBar.title = "悬停预览 · 左键直达决策 · 右键暂收至菜单栏";
-  const morphBadge = document.createElement("div");
-  morphBadge.className = "ov-morph-badge";
-  morphBadge.append(createOverlayMorphSvg());
-  const beadCount = document.createElement("span");
-  beadCount.id = "ov-bead-count";
-  beadCount.className = "ov-bead-count";
-  beadCount.hidden = true;
-  const pillContent = document.createElement("div");
-  pillContent.id = "ov-pill-content";
-  pillContent.className = "ov-pill-content";
-  const pillProgress = document.createElement("div");
-  pillProgress.id = "ov-pill-progress";
-  pillProgress.className = "ov-pill-progress";
-  const pillProgressFill = document.createElement("i");
-  pillProgressFill.id = "ov-pill-progress-fill";
-  pillProgress.append(pillProgressFill);
-  signalBar.append(morphBadge, beadCount, pillContent, pillProgress);
-  signalBar.addEventListener("click", (e) => {
-    const target = /** @type {Element | null} */ (e.target);
-    if (target !== null && target.closest("button") !== null) return;
-    if (overlayState.doneBanner !== null) {
-      absorbOverlayToHidden();
-      return;
-    }
-    const { blockers } = collectOverlayData();
-    const topB =
-      (overlayState.activePill !== null &&
-      blockers.some((b) => b.key === overlayState.activePill?.key)
-        ? overlayState.activePill
-        : blockers[0]) ?? null;
-    if (blockers.length === 1 && topB !== null) {
-      openTopOverlayBlocker(topB);
-    } else {
-      overlayState.tab = blockers.length > 0 ? "needs" : "active";
-      setOverlayMode("expanded");
-    }
-  });
-
-  // L2 Expanded Card Body
-  const cardBody = document.createElement("div");
-  cardBody.id = "ov-card-body";
-  cardBody.className = "ov-card-body";
-
-  // Top Search / Direct Dispatch Row
-  const searchRow = document.createElement("div");
-  searchRow.className = "ov-search-row";
-  const searchBeacon = document.createElement("span");
-  searchBeacon.id = "ov-search-beacon";
-  searchBeacon.className = "ov-beacon";
-  const searchInput = document.createElement("input");
-  searchInput.id = "ov-search";
-  searchInput.type = "text";
-  searchInput.className = "ov-search-input";
-  searchInput.placeholder = "任务自动新建 Agent · @seat 指定…";
-  searchInput.autocomplete = "off";
-  const quickSendBtn = document.createElement("button");
-  quickSendBtn.id = "ov-quick-send";
-  quickSendBtn.type = "button";
-  quickSendBtn.className = "btn-gold sm";
-  quickSendBtn.hidden = true;
-  const ovAddBtn = document.createElement("button");
-  ovAddBtn.id = "ov-add-agent-btn";
-  ovAddBtn.type = "button";
-  ovAddBtn.className = "ov-add-btn";
-  ovAddBtn.title = "新建 Agent";
-  ovAddBtn.setAttribute("aria-label", "新建 Agent");
-  ovAddBtn.append(iconEl(document, "plus", { size: 12 }));
-  ovAddBtn.addEventListener("click", () =>
-    openSpawnAgentSheet({ line: page.line ?? page.current ?? page.lineOrder[0] ?? "my-fleet" }),
-  );
-  const kbdChip = t("kbd", "⌥B / Esc", { className: "ov-kbd-chip" });
-  kbdChip.id = "ov-kbd-chip";
-  searchRow.append(searchBeacon, searchInput, quickSendBtn, ovAddBtn, kbdChip);
-
-  const resolveOverlayQuickCommand = () => {
-    const raw = searchInput.value.trim();
-    if (raw === "") return null;
-    const { seats } = collectOverlayData();
-    const defaultLine = page.line ?? page.current ?? page.lineOrder[0] ?? "my-fleet";
-    const lineSnap =
-      defaultLine === page.line
-        ? page.status.objects
-        : (page.allLines.get(defaultLine)?.objects ?? new Map());
-    const atMatch = /^@([A-Za-z0-9._-]+)\s+([\s\S]+)$/.exec(raw);
-    if (atMatch !== null) {
-      const seatName = (atMatch[1] ?? "").toLowerCase();
-      const msgBody = (atMatch[2] ?? "").trim();
-      if (!seatName || !msgBody) return null;
-      const hit = seats.find((s) => s.seat === seatName);
-      if (hit !== undefined) {
-        return { line: hit.line, seat: seatName, body: msgBody, isNew: false, pool: null };
-      }
-      const pools = wildcardsForLine(defaultLine);
-      const matched = findMatchingWildcard(pools, seatName);
-      if (matched !== null && !matched.full) {
-        return {
-          line: defaultLine,
-          seat: seatName,
-          body: msgBody,
-          isNew: true,
-          pool: matched.pool,
-        };
-      }
-      return { line: defaultLine, seat: seatName, body: msgBody, isNew: false, pool: null };
-    }
-    if (raw.startsWith("@") || raw.startsWith("/")) return null;
-    const auto = previewAutoSpawn(defaultLine, lineSnap);
-    if (auto !== null) {
-      return {
-        line: defaultLine,
-        seat: auto.seatName,
-        body: raw,
-        isNew: true,
-        pool: auto.pool,
-      };
-    }
-    const lineRules =
-      defaultLine === page.line ? page.rules : (page.allLines.get(defaultLine)?.rules ?? null);
-    const hub = hubOfRules(lineRules);
-    const seatNames = [...lineSnap.values()].filter(isSeat).map((o) => String(o["seat"]));
-    const fallbackSeat = hub !== null && seatNames.includes(hub) ? hub : (seatNames[0] ?? null);
-    if (fallbackSeat === null) return null;
-    return {
-      line: defaultLine,
-      seat: fallbackSeat,
-      body: raw,
-      isNew: false,
-      pool: null,
-    };
-  };
-
-  const runQuickDispatch = async () => {
-    if (page.sending.overlay) return;
-    const cmd = resolveOverlayQuickCommand();
-    if (cmd === null) return;
-    page.sending.overlay = true;
-    quickSendBtn.disabled = true;
-    /** @type {Awaited<ReturnType<typeof ask>>} */
-    let r;
-    try {
-      r = await ask(
-        "msg.publish",
-        { subject: `seat.${cmd.seat}`, body: cmd.body, mode: "turn" },
-        cmd.line,
-      );
-    } finally {
-      page.sending.overlay = false;
-      quickSendBtn.disabled = false;
-    }
-    if (r.ok) {
-      if (cmd.isNew && cmd.pool !== null) {
-        recordSpawnedNameInLocalStatus(cmd.line, cmd.pool.prefix, cmd.seat);
-      }
-      morphButtonInPlace(
-        quickSendBtn,
-        [iconEl(document, "check", { size: 11 }), t("span", cmd.isNew ? "已新建" : "已派发")],
-        {
-          morphClass: "is-morphed-gold",
-          revertMs: 750,
-        },
-      );
-      searchInput.value = "";
-      overlayState.query = "";
-      showOverlayToast(
-        cmd.isNew
-          ? `已自动新建并派发至 ${cmd.line} / @${cmd.seat}`
-          : `已派发至 ${cmd.line} / @${cmd.seat}`,
-      );
-      window.setTimeout(() => {
-        if (searchInput.value.trim() === "") {
-          quickSendBtn.hidden = true;
-          kbdChip.hidden = false;
-        }
-        void refreshAllLinesSnapshot().then(() => renderOverlayShell(true));
-      }, 780);
-    } else {
-      showOverlayToast(`派发失败: ${r.error.code}`);
-    }
-  };
-  quickSendBtn.addEventListener("click", () => void runQuickDispatch());
-
-  searchInput.addEventListener("input", () => {
-    overlayState.query = searchInput.value;
-    overlayState.kbIdx = 0;
-    const cmd = resolveOverlayQuickCommand();
-    if (cmd !== null) {
-      quickSendBtn.hidden = false;
-      quickSendBtn.replaceChildren(
-        iconEl(document, cmd.isNew ? "plus" : "send", { size: 11 }),
-        t("span", cmd.isNew ? `新建 @${cmd.seat}` : `派给 @${cmd.seat}`),
-      );
-      kbdChip.hidden = true;
-    } else {
-      quickSendBtn.hidden = true;
-      kbdChip.hidden = false;
-    }
-    renderOverlayShell(true);
-  });
-
-  searchInput.addEventListener("keydown", (e) => {
-    if (isImeComposing(e)) return;
-    if (e.key === "Escape") {
-      e.preventDefault();
-      if (searchInput.value !== "") {
-        searchInput.value = "";
-        overlayState.query = "";
-        quickSendBtn.hidden = true;
-        kbdChip.hidden = false;
-        renderOverlayShell(true);
-      } else {
-        collapseOverlaySmart(false);
-      }
-    } else if (e.key === "ArrowDown") {
-      e.preventDefault();
-      overlayState.kbIdx++;
-      renderOverlayShell(true);
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      overlayState.kbIdx = Math.max(0, overlayState.kbIdx - 1);
-      renderOverlayShell(true);
-    } else if (e.key === "Enter") {
-      const cmd = resolveOverlayQuickCommand();
-      if (!quickSendBtn.hidden && cmd !== null) {
-        const isShortSeatFilter =
-          !searchInput.value.trim().startsWith("@") &&
-          !cmd.body.includes(" ") &&
-          /^[a-z0-9_-]{1,14}$/i.test(cmd.body) &&
-          document.querySelector("#ov-list .ov-row.is-kb-focus button") !== null;
-        if (!isShortSeatFilter) {
-          e.preventDefault();
-          void runQuickDispatch();
-          return;
-        }
-      }
-      const focused =
-        document.querySelector("#ov-list .ov-row.is-kb-focus [data-ov-primary='1']") ??
-        document.querySelector("#ov-list .ov-row.is-kb-focus button");
-      if (focused instanceof HTMLButtonElement) {
-        e.preventDefault();
-        focused.click();
-      }
-    }
-  });
-
-  // Segmented Tabs Bar + Live Connection Indicator
-  const barRow = document.createElement("div");
-  barRow.id = "ov-bar-row";
-  barRow.className = "ov-bar-row";
-  const tabs = document.createElement("div");
-  tabs.id = "ov-tabs";
-  tabs.className = "ov-tabs";
-  const tabSlider = document.createElement("span");
-  tabSlider.id = "ov-tab-slider";
-  tabSlider.className = "seg-slider";
-  tabs.append(tabSlider);
-  /** @type {{ id: "needs" | "active" | "all", icon: string, label: string }[]} */
-  const tabDefs = [
-    { id: "needs", icon: "bell", label: "待决" },
-    { id: "active", icon: "bolt", label: "活跃" },
-    { id: "all", icon: "orbit", label: "全线" },
-  ];
-  for (const def of tabDefs) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.id = `ov-tab-${def.id}`;
-    b.className = "ov-tab";
-    b.title = def.label;
-    b.setAttribute("aria-label", def.label);
-    b.append(iconEl(document, def.icon, { size: 11 }), t("span", "0", { className: "ov-tab-cnt" }));
-    b.addEventListener("click", () => {
-      const changed = overlayState.tab !== def.id;
-      overlayState.tab = def.id;
-      overlayState.kbIdx = 0;
-      overlayState.replyKey = null;
-      renderOverlayShell(true);
-      if (changed) triggerOverlayJelly();
-    });
-    tabs.append(b);
-  }
-  const connPill = document.createElement("span");
-  connPill.id = "ov-conn-pill";
-  connPill.className = "ov-conn-pill";
-  connPill.append(document.createElement("i"), t("span", "demo"));
-  barRow.append(tabs, connPill);
-
-  // Action List
-  const list = document.createElement("div");
-  list.id = "ov-list";
-  list.className = "ov-list";
-
-  // Footer
-  const foot = document.createElement("div");
-  foot.id = "ov-foot";
-  foot.className = "ov-foot";
-  const footLeft = document.createElement("div");
-  footLeft.className = "ov-foot-left";
-  const simBtn = document.createElement("button");
-  simBtn.id = "ov-sim-btn";
-  simBtn.type = "button";
-  simBtn.className = "ov-foot-btn";
-  simBtn.title = "模拟新卡点 (L0 → L1 顶部轻浮岛)";
-  simBtn.setAttribute("aria-label", "模拟新卡点");
-  simBtn.append(iconEl(document, "bell-plus", { size: 12 }));
-  simBtn.addEventListener("click", () => simulateOverlayBlocker());
-  const quietBtn = document.createElement("button");
-  quietBtn.id = "ov-quiet-btn";
-  quietBtn.type = "button";
-  quietBtn.className = `ov-foot-btn${page.quietMode ? " is-quiet-on" : ""}`;
-  quietBtn.title = "分级静默模式（压制 P1/P2 弹窗，保留 P0 紧急提醒）";
-  quietBtn.setAttribute("aria-label", "分级静默模式");
-  quietBtn.setAttribute("aria-pressed", String(page.quietMode));
-  quietBtn.append(iconEl(document, "sleep", { size: 12 }));
-  quietBtn.addEventListener("click", () => {
-    setQuietMode(!page.quietMode);
-    showOverlayToast(page.quietMode ? "分级静默已开（仅 P0 弹窗）" : "已恢复全部提醒");
-  });
-  const summaryTxt = t("span", "", { className: "hint mono" });
-  summaryTxt.id = "ov-summary";
-  footLeft.append(simBtn, quietBtn, summaryTxt);
-
-  const openFullBtn = document.createElement("button");
-  openFullBtn.id = "ov-open-full";
-  openFullBtn.type = "button";
-  openFullBtn.className = "ov-foot-btn is-primary";
-  openFullBtn.title = "打开完整 Batolin 画布";
-  openFullBtn.append(
-    iconEl(document, "canvas", { size: 12 }),
-    iconEl(document, "external-arrow", { size: 11 }),
-  );
-  openFullBtn.addEventListener("click", () => {
-    if (nativeOverlayBridge() !== null) {
-      postNativeOverlay({ type: "openFull" });
-      setOverlayMode("hidden");
-    } else {
-      window.name = "";
-      delete document.documentElement.dataset["batolinSurface"];
-      document.body.classList.remove("is-overlay-preview");
-      location.reload();
-    }
-  });
-  foot.append(footLeft, openFullBtn);
-
-  cardBody.append(searchRow, barRow, list, foot);
-  vessel.append(signalBar, cardBody);
-  shell.append(vessel);
-
-  // Browser-only preview controls mounted on body
-  if (nativeOverlayBridge() === null) {
-    document.getElementById("ov-preview-dock")?.remove();
-    const dock = document.createElement("div");
-    dock.id = "ov-preview-dock";
-    dock.className = "ov-preview-dock";
-    dock.append(t("span", "雾白瓷滴浮层"));
-    const mk = (/** @type {string} */ label, /** @type {() => void} */ fn) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "ov-foot-btn";
-      b.textContent = label;
-      b.addEventListener("click", fn);
-      return b;
-    };
-    dock.append(
-      mk("L0.5 雾白瓷滴", () => {
-        const { blockers } = collectOverlayData();
-        const isAlert = blockers.some((b) => isOverlayAlertBlocker(b));
-        triggerOverlaySignal(isAlert ? "alert" : "question", { autoExpandMs: 0 });
-      }),
-      mk("P1 方案 A (?)", () => simulateOverlayBlocker("P1")),
-      mk("P0 预警 (!)", () => simulateOverlayBlocker("P0")),
-      mk("完成 (✓)", () => simulateOverlayDone()),
-      mk("L2 展开 ⌥B", () => setOverlayMode("expanded")),
-      mk("L0 隐形", () => absorbOverlayToHidden()),
-    );
-    document.body.append(dock);
-  }
-
-  // Expose host command receiver for native macOS shell (⌥B hotkey & Menu Bar actions)
-  /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (window))["__batolinOverlay"] = {
-    /** @param {string} cmd */
-    onCommand: (cmd) => {
-      if (cmd === "toggle") {
-        if (overlayState.mode === "expanded") collapseOverlaySmart(false);
-        else setOverlayMode("expanded");
-      } else if (cmd === "expand") {
-        setOverlayMode("expanded");
-      } else if (cmd === "collapse") {
-        collapseOverlaySmart(false);
-      } else if (cmd === "forceHide") {
-        overlayState.tucked = true;
-        setOverlayMode("hidden");
-      } else if (cmd === "bead") {
-        const { blockers } = collectOverlayData();
-        const isAlert = blockers.some((b) => isOverlayAlertBlocker(b));
-        triggerOverlaySignal(isAlert ? "alert" : "question", { autoExpandMs: 0 });
-      } else if (cmd === "pill") {
-        setOverlayMode("pill");
-      } else if (cmd === "simulateBlocker") {
-        simulateOverlayBlocker("P1");
-      } else if (cmd === "simulateAlert") {
-        simulateOverlayBlocker("P0");
-      } else if (cmd === "simulateDone") {
-        simulateOverlayDone();
-      } else if (cmd === "replaySummon") {
-        replayOverlaySummon();
-      }
-    },
-  };
-
-  el("proposal-backdrop").addEventListener("click", closeProposalSheet);
-  document.addEventListener(
-    "pointerdown",
-    (e) => {
-      if (!isOverlaySurface || overlayState.replyKey === null) return;
-      const target = /** @type {Element | null} */ (e.target);
-      if (
-        target !== null &&
-        target.closest(
-          ".ov-inline-form, [data-ov-reply-btn], #proposal-sheet, #proposal-backdrop",
-        ) === null
-      ) {
-        overlayState.replyKey = null;
-        renderOverlayShell(true);
-      }
-    },
-    true,
-  );
-  window.addEventListener("keydown", (e) => {
-    if (!isOverlaySurface || isImeComposing(e)) return;
-    if (e.altKey && e.code === "KeyB") {
-      e.preventDefault();
-      if (overlayState.mode === "expanded") collapseOverlaySmart(false);
-      else setOverlayMode("expanded");
-    } else if (e.key === "Escape") {
-      if (
-        page.activeSpawn !== null ||
-        page.activeDecision !== null ||
-        page.activeProposal !== null ||
-        page.activeJoin !== null
-      ) {
-        e.preventDefault();
-        closeProposalSheet();
-        return;
-      }
-      if (overlayState.replyKey !== null) {
-        e.preventDefault();
-        overlayState.replyKey = null;
-        renderOverlayShell(true);
-        return;
-      }
-      if (overlayState.mode === "expanded") {
-        const active = document.activeElement;
-        if (active?.id !== "ov-search") {
-          e.preventDefault();
-          collapseOverlaySmart(false);
-        }
-      } else if (overlayState.mode === "pill") {
-        e.preventDefault();
-        overlayState.pillSticky = false;
-        collapseOverlaySmart(false);
-      }
-    } else if (
-      (e.metaKey || e.ctrlKey) &&
-      !e.altKey &&
-      !e.shiftKey &&
-      e.key.toLowerCase() === "z" &&
-      page.pendingUndo !== null &&
-      !isEditableTarget(e.target)
-    ) {
-      e.preventDefault();
-      cancelPendingUndo();
-    } else if (page.activeDecision !== null && (e.metaKey || e.ctrlKey) && e.key === "Enter") {
-      e.preventDefault();
-      triggerActiveDecisionOption(page.decisionSelectedOpt);
-    } else if (
-      page.activeDecision !== null &&
-      !e.metaKey &&
-      !e.ctrlKey &&
-      !e.altKey &&
-      !isEditableTarget(e.target)
-    ) {
-      const optLen = page.activeDecision.question.optionItems.length;
-      if (e.key >= "1" && e.key <= "9") {
-        const idx = Number(e.key) - 1;
-        if (idx < optLen) {
-          e.preventDefault();
-          triggerActiveDecisionOption(idx);
-        }
-      } else if (optLen > 0 && (e.key === "ArrowDown" || e.key === "j" || e.key === "J")) {
-        e.preventDefault();
-        page.decisionSelectedOpt = (page.decisionSelectedOpt + 1) % optLen;
-        renderProposalSheet();
-      } else if (optLen > 0 && (e.key === "ArrowUp" || e.key === "k" || e.key === "K")) {
-        e.preventDefault();
-        page.decisionSelectedOpt = (page.decisionSelectedOpt - 1 + optLen) % optLen;
-        renderProposalSheet();
-      } else if (e.key === "Enter" && optLen > 0) {
-        e.preventDefault();
-        triggerActiveDecisionOption(page.decisionSelectedOpt);
-      }
-    }
-  });
-}
-
-/** @param {boolean} [force] */
-function renderOverlayShell(force = false) {
-  ensureOverlayDom();
-  const ovSearch = /** @type {HTMLInputElement | null} */ (document.getElementById("ov-search"));
-  if (ovSearch !== null) {
-    const defLine = page.line ?? page.current ?? page.lineOrder[0] ?? "my-fleet";
-    const defSnap =
-      defLine === page.line
-        ? page.status.objects
-        : (page.allLines.get(defLine)?.objects ?? new Map());
-    const hasAuto = previewAutoSpawn(defLine, defSnap) !== null;
-    if (hasAuto) {
-      ovSearch.placeholder = "任务自动新建 Agent · @seat 指定…";
-    } else {
-      const defRules =
-        defLine === page.line ? page.rules : (page.allLines.get(defLine)?.rules ?? null);
-      const defHub = hubOfRules(defRules);
-      ovSearch.placeholder = defHub
-        ? `向 @${defHub} 派发 · 或 @seat 指定…`
-        : "@seat 指定派发或检索席位…";
-    }
-  }
-  const { blockers, seats, lineCount } = collectOverlayData();
-  const workingSeats = seats.filter(
-    (s) => s.state === "working" || s.state === "blocked" || s.state === "failed",
-  );
-  const hasAlert = blockers.some((b) => isOverlayAlertBlocker(b));
-
-  // Track fresh `status === "done"` thread completions across all lines for emerald ✓ liquid drop
-  const allSnaps = collectAllLineSnapshots();
-  /** @type {{ id: string, seat: string, title: string }[]} */
-  const currentDone = [];
-  for (const s of allSnaps) {
-    for (const th of s.threads.values()) {
-      if (th.status === "done") {
-        currentDone.push({
-          id: `${s.line}|${th.id}`,
-          seat: th.assignees[0] ?? th.opener ?? "agent",
-          title: th.title || "阶段任务已结案",
-        });
-      }
-    }
-  }
-  const hasLiveState = seats.length > 0 || blockers.length > 0 || currentDone.length > 0;
-  if (!overlayState.doneSeeded && hasLiveState) {
-    overlayState.doneSeeded = true;
-    for (const d of currentDone) overlayState.seenDoneThreads.add(d.id);
-  } else if (overlayState.doneSeeded) {
-    const newlyDone = currentDone.filter((d) => !overlayState.seenDoneThreads.has(d.id));
-    for (const d of currentDone) overlayState.seenDoneThreads.add(d.id);
-    if (
-      newlyDone.length > 0 &&
-      overlayState.mode !== "expanded" &&
-      !page.quietMode &&
-      !hasAlert &&
-      !overlayState.pillSticky
-    ) {
-      const doneHit = newlyDone[0];
-      if (doneHit !== undefined) {
-        overlayState.doneBanner = { seat: doneHit.seat, title: doneHit.title };
-        triggerOverlaySignal("done", {
-          autoExpandMs: 2000,
-          stickyPill: false,
-          autoFinishDone: true,
-          notifyNative: true,
-          skipRender: true,
-          priority: "P1",
-          seat: doneHit.seat,
-          summary: `@${doneHit.seat} · ${doneHit.title}`,
-        });
-      }
-    }
-  }
-
-  // First-load dedupe seed: quietly drop Frosted Alabaster bead if existing blockers wait (zero wide-bar spam!)
-  if (!overlayState.bootNudged && hasLiveState) {
-    overlayState.bootNudged = true;
-    for (const b of blockers) overlayState.seenKeys.add(b.key);
-    overlayState.activePill = blockers[0] ?? null;
-    if (blockers.length > 0 && overlayState.mode === "hidden") {
-      const firstB = blockers[0];
-      if (firstB !== undefined) {
-        const isFirstAlert = isOverlayAlertBlocker(firstB);
-        if (!page.quietMode || isFirstAlert) {
-          triggerOverlaySignal(isFirstAlert ? "alert" : "question", {
-            autoExpandMs: 0,
-            stickyPill: false,
-            notifyNative: true,
-            skipRender: true,
-            priority: firstB.priority,
-            key: firstB.key,
-            seat: firstB.seat,
-            line: firstB.line,
-            summary: `[${firstB.priority}] @${firstB.seat} · ${firstB.detail}`,
-          });
-        }
-      }
-    }
-  } else if (overlayState.bootNudged) {
-    for (const b of blockers) {
-      if (!overlayState.seenKeys.has(b.key)) {
-        overlayState.seenKeys.add(b.key);
-        overlayState.activePill = b;
-        overlayState.tucked = false;
-        overlayState.doneBanner = null;
-        if (
-          overlayState.mode !== "expanded" &&
-          shouldNudgeInQuietMode(b.priority, page.quietMode)
-        ) {
-          const isAlert = isOverlayAlertBlocker(b);
-          triggerOverlaySignal(isAlert ? "alert" : "question", {
-            autoExpandMs: isAlert ? 0 : b.priority === "P2" ? 0 : 3500,
-            stickyPill: isAlert,
-            notifyNative: true,
-            skipRender: true,
-            priority: b.priority,
-            key: b.key,
-            seat: b.seat,
-            line: b.line,
-            summary: `[${b.priority}] @${b.seat} · ${b.detail}`,
-          });
-        }
-      }
-    }
-  }
-
-  // Auto-absorb ceramic bead cleanly upward once all blockers clear (working state stays Menu Bar only!)
-  if (
-    blockers.length === 0 &&
-    overlayState.doneBanner === null &&
-    !overlayState.absorbing &&
-    (overlayState.mode === "bead" || overlayState.mode === "pill")
-  ) {
-    absorbOverlayToHidden();
-  }
-
-  const topB =
-    (overlayState.activePill !== null &&
-    blockers.some((b) => b.key === overlayState.activePill?.key)
-      ? overlayState.activePill
-      : blockers[0]) ?? null;
-
-  // Keep glyph & tone synchronized if remaining blocker priority changes while idle in bead/pill
-  const activeTone =
-    overlayState.doneBanner !== null
-      ? "done"
-      : topB === null
-        ? "idle"
-        : isOverlayAlertBlocker(topB)
-          ? "alert"
-          : "question";
-  if (
-    (overlayState.mode === "bead" || overlayState.mode === "pill") &&
-    overlayState.morphTimers.length === 0 &&
-    overlayState.beadGlyph !== activeTone
-  ) {
-    playOverlayBeadMorph(activeTone, true);
-  }
-
-  const vessel = el("ov-vessel");
-  const signalBar = el("ov-signal-bar");
-  const cardBody = el("ov-card-body");
-  const keepSummoning = vessel.classList.contains("is-summoning");
-  const keepJelly = vessel.classList.contains("is-jelly");
-  const keepDrop = vessel.classList.contains("is-bead-drop");
-  const keepAbsorb = vessel.classList.contains("is-bead-absorb");
-  const multiBead =
-    overlayState.mode === "bead" && blockers.length > 1 && overlayState.doneBanner === null;
-  vessel.className = [
-    "ov-vessel",
-    `is-${overlayState.mode}`,
-    overlayState.mode === "bead" || overlayState.mode === "pill" ? `tone-${activeTone}` : "",
-    multiBead ? "has-multi" : "",
-    overlayState.mode === "bead" && overlayState.beadResting && !keepDrop ? "is-resting" : "",
-    (overlayState.mode === "bead" || overlayState.mode === "pill") &&
-    activeTone === "alert" &&
-    !keepDrop &&
-    !keepAbsorb
-      ? "is-p0-pulse"
-      : "",
-    keepSummoning ? "is-summoning" : "",
-    keepJelly ? "is-jelly" : "",
-    keepDrop ? "is-bead-drop" : "",
-    keepAbsorb ? "is-bead-absorb" : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-  signalBar.hidden = overlayState.mode !== "bead" && overlayState.mode !== "pill";
-  cardBody.hidden = overlayState.mode !== "expanded";
-
-  // 1. Render Unified L0.5 Frosted Alabaster Bead + L1 Flow Summary Content
-  const beadCountEl = el("ov-bead-count");
-  beadCountEl.hidden = !(blockers.length > 1 && overlayState.doneBanner === null);
-  beadCountEl.textContent = blockers.length > 1 ? String(blockers.length) : "";
-
-  if (overlayState.mode === "bead" || overlayState.mode === "pill") {
-    const done = overlayState.doneBanner;
-    const pillSig =
-      done !== null
-        ? `done|${done.seat}|${done.title}`
-        : topB !== null
-          ? `b|${topB.key}|${topB.priority}|${topB.detail}|${blockers.length}`
-          : `ok|${lineCount}|${workingSeats.length}`;
-    if (force || pillSig !== overlayState.lastPillSig) {
-      overlayState.lastPillSig = pillSig;
-      const pillContent = el("ov-pill-content");
-      pillContent.replaceChildren();
-      if (done !== null) {
-        const viewBtn = document.createElement("button");
-        viewBtn.type = "button";
-        viewBtn.className = "ov-pill-act is-ok";
-        viewBtn.textContent = "查看";
-        viewBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          overlayState.doneBanner = null;
-          overlayState.tab = "all";
-          setOverlayMode("expanded");
-        });
-        const laterBtn = document.createElement("button");
-        laterBtn.type = "button";
-        laterBtn.className = "ov-pill-later";
-        laterBtn.textContent = "×";
-        laterBtn.title = "收起";
-        laterBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          absorbOverlayToHidden();
-        });
-        pillContent.append(
-          t("span", "完成", { className: "ov-pill-prio is-ok" }),
-          t("span", `@${done.seat}`, { className: "ov-pill-seat" }),
-          t("span", done.title, { className: "ov-pill-msg" }),
-          viewBtn,
-          laterBtn,
-        );
-      } else if (topB !== null) {
-        const isAlertTop = isOverlayAlertBlocker(topB);
-        const isQ = topB.kind === "question" || topB.kind === "person_msg";
-        const isGovTop = topB.kind === "proposal" || topB.kind === "join";
-        const topOpts = topB.question?.optionItems.length ?? 0;
-        const prioCls = isAlertTop ? "is-p0" : topB.priority === "P2" ? "is-p2" : "is-p1";
-        const act = document.createElement("button");
-        act.type = "button";
-        act.className = `ov-pill-act ${isAlertTop ? "is-red" : "is-gold"}`;
-        act.textContent = isGovTop
-          ? topB.kind === "proposal"
-            ? "核对"
-            : "认领"
-          : topOpts > 0
-            ? `决策 (${topOpts})`
-            : isQ
-              ? "回复"
-              : "处理";
-        act.addEventListener("click", (e) => {
-          e.stopPropagation();
-          if (isGovTop || (topOpts > 0 && topB.question !== undefined) || isQ) {
-            openTopOverlayBlocker(topB);
-          } else {
-            postNativeOverlay({
-              type: "enterSeat",
-              seat: topB.seat,
-              line: topB.line,
-              command: topB.cmd,
-            });
-            copyText(topB.cmd, act);
-            showOverlayToast(`已呼起 @${topB.seat} 终端接入命令`);
-          }
-        });
-        const laterBtn = document.createElement("button");
-        laterBtn.type = "button";
-        laterBtn.className = "ov-pill-later";
-        laterBtn.textContent = "×";
-        laterBtn.title = "收束回雾白瓷滴（右键可暂收至菜单栏）";
-        laterBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          overlayState.pillSticky = false;
-          stopOverlayPillProgress();
-          clearTimeout(overlayState.retractTimer);
-          overlayState.mode = "bead";
-          overlayState.beadResting = true;
-          renderOverlayShell(true);
-        });
-        pillContent.append(
-          t("span", topB.priority, { className: `ov-pill-prio ${prioCls}` }),
-          t("span", `@${topB.seat}`, { className: "ov-pill-seat" }),
-          t("span", topB.detail, { className: "ov-pill-msg" }),
-          ...(blockers.length > 1
-            ? [t("span", `+${blockers.length - 1}`, { className: "ov-pill-more" })]
-            : []),
-          act,
-          laterBtn,
-        );
-      } else {
-        pillContent.append(
-          t("span", "batolin", { className: "ov-pill-seat" }),
-          t("span", `${lineCount} 条线运行平稳 · ${workingSeats.length} 席活跃`, {
-            className: "ov-pill-msg",
-          }),
-        );
-      }
-    }
-  }
-
-  // 2. Render L2 Expanded Command & Triage Floating Card
-  if (overlayState.mode === "expanded") {
-    const sBeacon = el("ov-search-beacon");
-    sBeacon.className = `ov-beacon${blockers.length === 0 ? " is-ok" : ""}`;
-    const connLbl = el("ov-conn-pill").lastElementChild;
-    if (connLbl !== null) connLbl.textContent = page.demo ? "demo" : "online";
-    el("ov-summary").replaceChildren(
-      iconEl(document, "orbit", { size: 11 }),
-      t("span", ` ${lineCount} · `),
-      iconEl(document, "bolt", { size: 11 }),
-      t("span", ` ${workingSeats.length}`),
-    );
-
-    /** @type {Record<"needs" | "active" | "all", number>} */
-    const counts = { needs: blockers.length, active: workingSeats.length, all: seats.length };
-    for (const tid of /** @type {const} */ (["needs", "active", "all"])) {
-      const tb = el(`ov-tab-${tid}`);
-      const on = overlayState.tab === tid;
-      tb.classList.toggle("is-on", on);
-      tb.classList.toggle("is-gold-tab", on && tid === "needs" && blockers.length > 0);
-      const cntNode = tb.querySelector(".ov-tab-cnt");
-      if (cntNode !== null) cntNode.textContent = String(counts[tid]);
-    }
-    requestAnimationFrame(() => {
-      updateSegmentedSlider(
-        "ov-tab-slider",
-        `#ov-tab-${overlayState.tab}`,
-        overlayState.tab === "needs" && blockers.length > 0 ? "is-gold" : "",
-      );
-    });
-
-    const listEl = el("ov-list");
-    const activeInList = document.activeElement !== null && listEl.contains(document.activeElement);
-    const q = overlayState.query.trim().toLowerCase();
-    const listSig = JSON.stringify({
-      tab: overlayState.tab,
-      q,
-      replyKey: overlayState.replyKey,
-      kbIdx: overlayState.kbIdx,
-      bKeys: blockers.map((b) => b.key),
-      sKeys: seats.slice(0, 12).map((s) => `${s.key}:${s.state}`),
-    });
-
-    if (force || (!activeInList && listSig !== overlayState.lastListSig)) {
-      overlayState.lastListSig = listSig;
-      listEl.replaceChildren();
-
-      if (overlayState.tab === "needs") {
-        const filtered = blockers.filter(
-          (b) =>
-            !q ||
-            b.seat.toLowerCase().includes(q) ||
-            b.line.toLowerCase().includes(q) ||
-            b.detail.toLowerCase().includes(q),
-        );
-        if (filtered.length === 0) {
-          listEl.append(
-            t("div", q ? "没有匹配的待决项" : "全部畅通，当前无阻塞席位", {
-              className: "ov-empty",
-            }),
-          );
-        } else {
-          const shown = filtered.slice(0, 5);
-          overlayState.kbIdx = Math.min(overlayState.kbIdx, shown.length - 1);
-          shown.forEach((b, idx) => {
-            const row = document.createElement("div");
-            row.className = `ov-row is-blocker is-clickable${b.bad ? " is-bad" : ""}${idx === overlayState.kbIdx ? " is-kb-focus" : ""}`;
-            const mainRow = document.createElement("div");
-            mainRow.className = "ov-row-main";
-            const dot = document.createElement("span");
-            dot.className = `ov-row-dot ${b.bad ? "is-failed" : "is-blocked"}`;
-            const acts = document.createElement("div");
-            acts.className = "ov-row-acts";
-
-            const isQ = b.kind === "question" || b.kind === "person_msg";
-            const isGov = b.kind === "proposal" || b.kind === "join";
-            const optCount = b.question?.optionItems.length ?? 0;
-            const bSeatObj =
-              b.line === page.line
-                ? page.status.objects.get(b.seat)
-                : page.allLines.get(b.line)?.objects.get(b.seat);
-            const bArts = !isGov ? extractSeatArtifacts(bSeatObj) : null;
-            if (bArts?.galleryUrl) {
-              const aBtn = document.createElement("button");
-              aBtn.type = "button";
-              aBtn.className = "ov-art-btn";
-              aBtn.title = `查看 @${b.seat} 产物 (${bArts.total}) → L3 验收台`;
-              aBtn.append(
-                iconEl(document, bArts.videos > 0 ? "film" : "image", { size: 11 }),
-                t("span", String(bArts.total)),
-              );
-              const u = bArts.galleryUrl;
-              aBtn.addEventListener("click", (ev) => {
-                ev.stopPropagation();
-                openArtifactPreview(u);
-              });
-              acts.append(aBtn);
-            }
-            /** @type {() => void} */
-            let runPrimary = () => {};
-            if (isGov) {
-              runPrimary = () => {
-                if (b.proposal !== undefined) openProposalSheet(b.proposal);
-                else if (b.join !== undefined) openJoinSheet(b.join);
-              };
-              const gBtn = document.createElement("button");
-              gBtn.type = "button";
-              gBtn.className = "btn-gold sm";
-              gBtn.dataset["ovPrimary"] = "1";
-              gBtn.title = b.kind === "proposal" ? "核对并确认治理提案" : "认领新设备加入";
-              gBtn.setAttribute("aria-label", b.kind === "proposal" ? "核对" : "认领");
-              gBtn.append(iconEl(document, b.kind === "proposal" ? "key" : "shield", { size: 12 }));
-              gBtn.addEventListener("click", (ev) => {
-                ev.stopPropagation();
-                runPrimary();
-              });
-              acts.append(gBtn);
-            } else if (optCount > 0 && b.question !== undefined) {
-              const decQ = b.question;
-              runPrimary = () =>
-                openDecisionSheet({
-                  key: b.key,
-                  overlayKey: b.key,
-                  line: b.line,
-                  seat: b.seat,
-                  priority: b.priority,
-                  title: decQ.title ?? b.detail,
-                  detail: decQ.detail ?? decQ.text ?? b.detail,
-                  ...(b.threadId !== undefined ? { threadId: b.threadId } : {}),
-                  question: decQ,
-                });
-              const dBtn = document.createElement("button");
-              dBtn.type = "button";
-              dBtn.className = "btn-gold sm";
-              dBtn.dataset["ovPrimary"] = "1";
-              dBtn.title = `展开 ${optCount} 方案决策卡`;
-              dBtn.setAttribute("aria-label", "多选决策");
-              dBtn.append(iconEl(document, "layers", { size: 12 }), t("span", String(optCount)));
-              dBtn.addEventListener("click", (ev) => {
-                ev.stopPropagation();
-                runPrimary();
-              });
-              acts.append(dBtn);
-            } else if (isQ) {
-              runPrimary = () => {
-                overlayState.replyKey = overlayState.replyKey === b.key ? null : b.key;
-                renderOverlayShell(true);
-                triggerOverlayJelly();
-              };
-              const rBtn = document.createElement("button");
-              rBtn.type = "button";
-              rBtn.className = "btn-gold sm";
-              rBtn.dataset["ovPrimary"] = "1";
-              rBtn.dataset["ovReplyBtn"] = "1";
-              rBtn.title = overlayState.replyKey === b.key ? "收起回复框" : `直接回复 @${b.seat}`;
-              rBtn.setAttribute("aria-label", "回复");
-              rBtn.append(
-                iconEl(document, overlayState.replyKey === b.key ? "close" : "reply", { size: 12 }),
-              );
-              rBtn.addEventListener("click", (ev) => {
-                ev.stopPropagation();
-                runPrimary();
-              });
-              acts.append(rBtn);
-            } else {
-              const eBtn = document.createElement("button");
-              eBtn.type = "button";
-              eBtn.className = "btn-gold sm";
-              eBtn.dataset["ovPrimary"] = "1";
-              eBtn.title =
-                b.canAttach === false ? "dsh 席位（只读 0036 会话）" : `进入 @${b.seat} 终端`;
-              eBtn.setAttribute("aria-label", b.canAttach === false ? "看会话" : "进入");
-              eBtn.append(
-                iconEl(document, b.canAttach === false ? "transcript" : "terminal", { size: 12 }),
-              );
-              runPrimary = () => {
-                if (b.canAttach === false) {
-                  showOverlayToast(
-                    `${b.seat} 为 dsh 席位（no_attach），请打开完整画布查看 0036 会话记录`,
-                  );
-                  return;
-                }
-                postNativeOverlay({
-                  type: "enterSeat",
-                  seat: b.seat,
-                  line: b.line,
-                  command: b.cmd,
-                });
-                copyText(b.cmd, eBtn);
-                showOverlayToast(`已接入 @${b.seat}（${b.line}）`);
-                if (b.simulated) {
-                  overlayState.resolvedKeys.add(b.key);
-                  window.setTimeout(() => renderOverlayShell(true), 650);
-                }
-              };
-              eBtn.addEventListener("click", (ev) => {
-                ev.stopPropagation();
-                runPrimary();
-              });
-              acts.append(eBtn);
-            }
-            row.addEventListener("click", (ev) => {
-              const target = /** @type {Element | null} */ (ev.target);
-              if (target !== null && target.closest("button, input, form, a") !== null) return;
-              runPrimary();
-            });
-
-            mainRow.append(
-              dot,
-              t("span", b.priority, { className: `prio-tag is-${b.priority.toLowerCase()}` }),
-              t("span", `@${b.seat}`, { className: "ov-row-seat" }),
-              t("span", b.line, { className: "ov-row-line" }),
-              t("span", b.detail, { className: "ov-row-text" }),
-              acts,
-            );
-            row.append(mainRow);
-
-            if (isQ && overlayState.replyKey === b.key) {
-              const form = document.createElement("form");
-              form.className = "ov-inline-form";
-              const inp = document.createElement("input");
-              inp.type = "text";
-              inp.className = "ov-inline-input";
-              inp.placeholder = `直接回复 @${b.seat} 并解除阻塞…`;
-              inp.autocomplete = "off";
-              inp.addEventListener("keydown", (ev) => {
-                if (isImeComposing(ev)) return;
-                if (ev.key === "Escape") {
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  overlayState.replyKey = null;
-                  renderOverlayShell(true);
-                }
-              });
-              const sendBtn = document.createElement("button");
-              sendBtn.type = "submit";
-              sendBtn.className = "btn-gold sm";
-              sendBtn.append(iconEl(document, "send", { size: 11 }), t("span", "发送 ↵"));
-              let inlineSending = false;
-              form.addEventListener("submit", async (e) => {
-                e.preventDefault();
-                if (inlineSending) return;
-                const val = inp.value.trim();
-                if (!val) {
-                  triggerShake(form);
-                  inp.focus();
-                  return;
-                }
-                inlineSending = true;
-                sendBtn.disabled = true;
-                try {
-                  if (!b.simulated) {
-                    const r = await ask(
-                      "msg.publish",
-                      {
-                        subject: `seat.${b.seat}`,
-                        body: val,
-                        mode: "turn",
-                        ...(b.threadId !== undefined ? { refs: [b.threadId] } : {}),
-                      },
-                      b.line,
-                    );
-                    if (!r.ok) {
-                      showOverlayToast(`发送失败: ${r.error.code}`);
-                      return;
-                    }
-                  }
-                  morphButtonInPlace(
-                    sendBtn,
-                    [iconEl(document, "check", { size: 11 }), t("span", "已回复")],
-                    { morphClass: "is-morphed-gold" },
-                  );
-                  overlayState.resolvedKeys.add(b.key);
-                  overlayState.replyKey = null;
-                  showOverlayToast(`已回复 @${b.seat}，待决已解除`);
-                  window.setTimeout(() => renderOverlayShell(true), 420);
-                } finally {
-                  inlineSending = false;
-                  sendBtn.disabled = false;
-                }
-              });
-              form.append(inp, sendBtn);
-              row.append(form);
-              requestAnimationFrame(() => inp.focus());
-            }
-            listEl.append(row);
-          });
-        }
-      } else {
-        const pool = overlayState.tab === "active" ? workingSeats : seats;
-        const filtered = pool.filter(
-          (s) =>
-            !q ||
-            s.seat.toLowerCase().includes(q) ||
-            s.line.toLowerCase().includes(q) ||
-            s.device.toLowerCase().includes(q),
-        );
-        if (filtered.length === 0) {
-          listEl.append(t("div", "没有匹配的席位", { className: "ov-empty" }));
-        } else {
-          const shown = filtered.slice(0, 6);
-          overlayState.kbIdx = Math.min(overlayState.kbIdx, shown.length - 1);
-          shown.forEach((s, idx) => {
-            const row = document.createElement("div");
-            row.className = `ov-row is-clickable${idx === overlayState.kbIdx ? " is-kb-focus" : ""}`;
-            const mainRow = document.createElement("div");
-            mainRow.className = "ov-row-main";
-            const dot = document.createElement("span");
-            dot.className = `ov-row-dot is-${s.state}`;
-            const acts = document.createElement("div");
-            acts.className = "ov-row-acts";
-
-            const focusSeatDispatch = () => {
-              const inp = /** @type {HTMLInputElement | null} */ (
-                document.getElementById("ov-search")
-              );
-              if (inp !== null) {
-                inp.value = `@${s.seat} `;
-                inp.focus();
-                inp.dispatchEvent(new Event("input"));
-              }
-            };
-            const dispBtn = document.createElement("button");
-            dispBtn.type = "button";
-            dispBtn.className = "ov-foot-btn";
-            dispBtn.dataset["ovPrimary"] = "1";
-            dispBtn.title = `向 @${s.seat} 直接派发`;
-            dispBtn.setAttribute("aria-label", "直派");
-            dispBtn.append(iconEl(document, "send", { size: 11 }));
-            dispBtn.addEventListener("click", (ev) => {
-              ev.stopPropagation();
-              focusSeatDispatch();
-            });
-            row.addEventListener("click", (ev) => {
-              const target = /** @type {Element | null} */ (ev.target);
-              if (target !== null && target.closest("button, input, form, a") !== null) return;
-              focusSeatDispatch();
-            });
-
-            const enterBtn = document.createElement("button");
-            enterBtn.type = "button";
-            enterBtn.className = "ov-foot-btn is-primary";
-            enterBtn.title = `进入 @${s.seat} 终端`;
-            enterBtn.setAttribute("aria-label", "进入");
-            enterBtn.append(iconEl(document, "terminal", { size: 11 }));
-            enterBtn.addEventListener("click", () => {
-              postNativeOverlay({
-                type: "enterSeat",
-                seat: s.seat,
-                line: s.line,
-                command: s.cmd,
-              });
-              copyText(s.cmd, enterBtn);
-              showOverlayToast(`已接入 @${s.seat}`);
-            });
-            const sObj =
-              s.line === page.line
-                ? page.status.objects.get(s.seat)
-                : page.allLines.get(s.line)?.objects.get(s.seat);
-            const sArts = extractSeatArtifacts(sObj);
-            if (sArts?.galleryUrl) {
-              const aBtn = document.createElement("button");
-              aBtn.type = "button";
-              aBtn.className = "ov-art-btn";
-              aBtn.title = `查看 @${s.seat} 产物 (${sArts.total}) → L3 验收台`;
-              aBtn.append(
-                iconEl(document, sArts.videos > 0 ? "film" : sArts.htmls > 0 ? "globe" : "image", {
-                  size: 11,
-                }),
-                t("span", String(sArts.total)),
-              );
-              const u = sArts.galleryUrl;
-              aBtn.addEventListener("click", (ev) => {
-                ev.stopPropagation();
-                openArtifactPreview(u);
-              });
-              acts.append(aBtn);
-            }
-            acts.append(dispBtn, enterBtn);
-
-            const isPrim = page.primarySeats.get(s.line)?.has(s.seat) === true;
-            const sHealth = s.ctx !== null ? contextHealth(s.ctx) : null;
-            mainRow.append(
-              dot,
-              iconEl(document, s.isHub ? "hub" : hostIconName(s.host), { size: 12 }),
-              ...(isPrim
-                ? [iconEl(document, "star-solid", { size: 10, className: "t-primary-star" })]
-                : []),
-              t("span", `@${s.seat}`, { className: "ov-row-seat" }),
-              t("span", s.line, { className: "ov-row-line" }),
-              t("span", s.device, { className: "ov-row-text" }),
-              ...(sHealth !== null
-                ? [
-                    t("span", `${sHealth.pct}%`, {
-                      className: `ov-ctx-pill is-${sHealth.tier}`,
-                    }),
-                  ]
-                : []),
-              acts,
-            );
-            row.append(mainRow);
-            listEl.append(row);
-          });
-        }
-      }
-    }
-  }
-
-  requestAnimationFrame(() =>
-    syncOverlayNativeGeometry(
-      blockers.length,
-      workingSeats.length,
-      topB !== null ? `@${topB.seat}: ${topB.detail}` : "",
-      hasAlert,
-    ),
-  );
+  overlayCtrl.ensureDom();
 }
 
 async function main() {

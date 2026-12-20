@@ -23,6 +23,16 @@ import {
 } from "../src/ui/page/graph.js";
 import { hostIconName } from "../src/ui/page/icons.js";
 import {
+  activeSnoozeEntries,
+  buildHandoverPrompt,
+  collectReviewItems,
+  extractSeatChecks,
+  formatHistoryTime,
+  isSnoozed,
+  recordDecisionHistory,
+  snoozeKey,
+} from "../src/ui/page/notify.js";
+import {
   accountQuotaPools,
   activeFlowEdges,
   attentionItems,
@@ -1711,5 +1721,100 @@ describe("batolin ui: worktree telemetry, collab archive search & urgency smart 
       quietMode: false,
     });
     assert.equal(dueCapped.length, 0);
+  });
+
+  it("manages snooze expiry, audit history ring buffer, review inbox & handover packets", () => {
+    const snoozes = new Map<string, number>();
+    const t0 = 5_000_000;
+    snoozeKey(snoozes, "k1", 15 * 60_000, t0);
+    assert.equal(isSnoozed(snoozes, "k1", t0 + 5 * 60_000), true);
+    assert.equal(activeSnoozeEntries(snoozes, t0 + 5 * 60_000).length, 1);
+    assert.equal(activeSnoozeEntries(snoozes, t0 + 5 * 60_000)[0]?.remainingMin, 10);
+    assert.equal(isSnoozed(snoozes, "k1", t0 + 16 * 60_000), false);
+    assert.equal(snoozes.size, 0, "expired snooze entry is pruned automatically");
+
+    const hist: import("../src/ui/page/notify.js").DecisionHistoryEntry[] = [];
+    for (let i = 0; i < 65; i++) {
+      recordDecisionHistory(hist, {
+        kind: "decide",
+        line: "my-fleet",
+        seat: `s-${i}`,
+        summary: `opt ${i}`,
+        ts: t0 + i * 1000,
+      });
+    }
+    assert.equal(hist.length, 60, "history capped at 60 entries");
+    assert.equal(hist[0]?.seat, "s-64", "newest entry first");
+    assert.match(formatHistoryTime(t0), /^\d{2}:\d{2}:\d{2}$/);
+
+    const objs = new Map<string, Record<string, unknown>>([
+      [
+        "bench",
+        {
+          seat: "bench",
+          state: "idle",
+          instance: {},
+          signals: {
+            worktree: { branch: "perf/wait", dirty_count: 0 },
+            checks: { label: "24/24 pass", ok: true },
+          },
+        },
+      ],
+    ]);
+    assert.deepEqual(extractSeatChecks(objs.get("bench")), { label: "24/24 pass", ok: true });
+    const doneThreads = buildThreads(
+      [
+        {
+          id: "m1",
+          ts: "2026-12-20T01:00:00.000Z",
+          subject: "seat.bench",
+          from: { kind: "seat", name: "orch" },
+          origin: "session",
+          reply_to: null,
+          refs: [],
+          body: "跑基准测试",
+        },
+        {
+          id: "m2",
+          ts: "2026-12-20T01:05:00.000Z",
+          subject: "seat.orch",
+          from: { kind: "seat", name: "bench" },
+          origin: "session",
+          kind: "done",
+          reply_to: "m1",
+          refs: [],
+          body: "p50 降到 28ms，全部通过",
+        },
+      ],
+      objs,
+    );
+    const reviews = collectReviewItems(
+      [{ line: "my-fleet", objects: objs, threads: doneThreads }],
+      new Set(),
+    );
+    assert.equal(reviews.length, 1);
+    assert.equal(reviews[0]?.seat, "bench");
+    assert.equal(reviews[0]?.checks?.label, "24/24 pass");
+    assert.equal(reviews[0]?.worktree?.branch, "perf/wait");
+
+    const afterAccept = collectReviewItems(
+      [{ line: "my-fleet", objects: objs, threads: doneThreads }],
+      new Set(["my-fleet|m1"]),
+    );
+    assert.equal(afterAccept.length, 0);
+
+    const prompt = buildHandoverPrompt(
+      "build",
+      {
+        seat: "build",
+        signals: { worktree: { branch: "release/0.2.0", dirty_count: 3 } },
+      },
+      [],
+      83,
+    );
+    assert.ok(prompt.includes("@build"));
+    assert.ok(prompt.includes("83%"));
+    assert.ok(prompt.includes("release/0.2.0"));
+    assert.ok(prompt.includes("3 处未提交改动"));
   });
 });

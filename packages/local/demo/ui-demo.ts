@@ -326,15 +326,52 @@ const fleet = line("my-fleet", { version: 2, star: { hub: "orch" } }, [
     device_name: "mac-studio",
     host: "codex",
     account: "~/.codex",
-    signals: { context: { used: 0.32 }, quota: { level: "ok", used: 0.46 } },
+    state: "blocked",
+    attention: { kind: "question", since: new Date(Date.now() - 11 * 60_000).toISOString() },
+    waiting_for: "问你：Relay 网关限流缓存策略 3 选 1",
+    signals: {
+      context: { used: 0.44 },
+      quota: { level: "ok", used: 0.46 },
+      worktree: { branch: "feat/relay-rate-limit", dirty_count: 2 },
+      question: {
+        kind: "question",
+        priority: "P1",
+        tool: null,
+        ref: "fluxvita/batolin#380",
+        url: "https://github.com/fluxvita/batolin/pull/380",
+        title: "Relay 网关限流缓存策略（需拍板）",
+        text: "多线 board.follow 并发拉流时，限流窗口采用哪种缓存降级方案？",
+        detail:
+          "压测 40 个并发席位时，滑动窗口令牌桶在突发重连下会触发 429；需要在本地内存 LRU 与分段令牌桶之间确认默认策略。",
+        options: [
+          {
+            id: "sliding_burst_lru",
+            label: "启用分段令牌桶 + 30s 突发宽限窗口（推荐）",
+            desc: "兼顾防刷与断线重连突发流量，p99 延迟增加 <2ms，无需额外依赖。",
+            recommended: true,
+          },
+          {
+            id: "strict_fixed_window",
+            label: "维持严格固定窗口，仅把上限翻倍",
+            desc: "改动最小，但在极端重连风暴下仍可能出现短时限流抖动。",
+          },
+          {
+            id: "defer_api_cache",
+            label: "暂缓改造，先只加监控告警指标",
+            desc: "先观察线上真实流量分布，不改现有限流器。",
+          },
+        ],
+      },
+    },
   }),
   seat("build", {
     device_name: "linux-box",
     host: "codex",
     account: "~/.codex",
     signals: {
-      context: { used: 0.39 },
+      context: { used: 0.83 },
       quota: { level: "ok", used: 0.46 },
+      worktree: { branch: "release/0.2.0", dirty_count: 3 },
       activity: { last_tool: "bash", steps_this_turn: 7 },
       steps: {
         done: 4,
@@ -354,7 +391,12 @@ const fleet = line("my-fleet", { version: 2, star: { hub: "orch" } }, [
   seat("bench", {
     device_name: "linux-box",
     account: "~/.claude",
-    signals: { context: { used: 0.22 }, quota: { level: "ok", used: 0.34 } },
+    signals: {
+      context: { used: 0.22 },
+      quota: { level: "ok", used: 0.34 },
+      worktree: { branch: "perf/wait-latency", dirty_count: 0 },
+      checks: { label: "24/24 pass", ok: true },
+    },
   }),
   seat("crawler", {
     device_name: "linux-box",

@@ -25,6 +25,60 @@ final class OverlayPanel: NSPanel {
   override var canBecomeMain: Bool { false }
 }
 
+final class DropOverlayContentView: NSView {
+  var onDropReceived: (([String: Any]) -> Void)?
+  var onDragExit: (() -> Void)?
+
+  override init(frame frameRect: NSRect) {
+    super.init(frame: frameRect)
+    registerForDraggedTypes([.fileURL, .URL, .string])
+  }
+
+  required init?(coder: NSCoder) {
+    super.init(coder: coder)
+    registerForDraggedTypes([.fileURL, .URL, .string])
+  }
+
+  override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    .copy
+  }
+
+  override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+    .copy
+  }
+
+  override func draggingExited(_ sender: NSDraggingInfo?) {
+    onDragExit?()
+  }
+
+  override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    let pb = sender.draggingPasteboard
+    var files: [[String: Any]] = []
+    if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
+      for u in urls {
+        let ext = u.pathExtension.lowercased()
+        let isImg = ["png", "jpg", "jpeg", "webp", "gif", "heic", "svg"].contains(ext)
+        files.append([
+          "name": u.lastPathComponent,
+          "path": u.path,
+          "isImage": isImg,
+        ])
+      }
+    }
+    var payload: [String: Any] = [:]
+    if !files.isEmpty {
+      payload["files"] = files
+    } else if let urlStr = pb.string(forType: .URL), !urlStr.isEmpty {
+      payload["url"] = urlStr
+    } else if let txt = pb.string(forType: .string), !txt.isEmpty {
+      payload["text"] = txt
+    }
+    if payload.isEmpty { return false }
+    onDropReceived?(payload)
+    return true
+  }
+}
+
 @MainActor
 final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
   static var shared: OverlayAppController?
@@ -35,6 +89,7 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
   private var webView: WKWebView!
   private var hotKeyRef: EventHotKeyRef?
   private var globalClickMonitor: Any?
+  private var globalDragMonitor: Any?
 
   private var demoPort: Int = 4700
   private var explicitUrl: String?
@@ -46,10 +101,16 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
   private var workingCount: Int = 0
   private var hasAlert: Bool = false
   private var mutedNudges: Bool = false
+  private var smartSilenceEnabled: Bool = true
+  private var webAppInForeground: Bool = false
+  private var openedBrowserBundleId: String?
+  private var dropZoneActive: Bool = false
+  private var lastIdleDragCount: Int = NSPasteboard(name: .drag).changeCount
   private var targetWidth: CGFloat = 112
   private var targetHeight: CGFloat = 74
   private var vesselWidth: CGFloat = 44
   private var vesselHeight: CGFloat = 36
+  private var bottomPad: CGFloat = 20
   private var sheetOpen: Bool = false
   private var webLoaded: Bool = false
   private var lastStatusVisualKey: String = ""
@@ -82,6 +143,8 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     setupPanelAndWebView()
     registerOptionBHotKey()
     setupGlobalClickMonitor()
+    setupGlobalDragMonitor()
+    setupWorkspaceAndScreenObservers()
     connectOverlaySession()
   }
 
@@ -94,6 +157,12 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
       NSEvent.removeMonitor(mon)
       globalClickMonitor = nil
     }
+    if let dmon = globalDragMonitor {
+      NSEvent.removeMonitor(dmon)
+      globalDragMonitor = nil
+    }
+    NSWorkspace.shared.notificationCenter.removeObserver(self)
+    NotificationCenter.default.removeObserver(self)
   }
 
   func applicationDidResignActive(_ notification: Notification) {
@@ -256,6 +325,15 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     muteItem.state = mutedNudges ? .on : .off
     menu.addItem(muteItem)
 
+    let focusSilenceItem = NSMenuItem(
+      title: "焦点感知静音（看画布时隐藏微珠）",
+      action: #selector(menuToggleSmartSilence),
+      keyEquivalent: "",
+    )
+    focusSilenceItem.target = self
+    focusSilenceItem.state = smartSilenceEnabled ? .on : .off
+    menu.addItem(focusSilenceItem)
+
     menu.addItem(.separator())
 
     let liveItem = NSMenuItem(
@@ -343,6 +421,10 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     }
     updateStatusItemVisual()
   }
+  @objc private func menuToggleSmartSilence() {
+    smartSilenceEnabled.toggle()
+    evaluateForegroundFocusSilence()
+  }
   @objc private func menuSwitchLocalBridge() { switchSourcePort(4701) }
   @objc private func menuSwitchDemo() { switchSourcePort(4700) }
   @objc private func menuOpenFull() { openFullConsoleInBrowser() }
@@ -407,8 +489,21 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     let cfg = WKWebViewConfiguration()
     cfg.userContentController = contentController
 
-    guard let contentView = panel.contentView else { return }
-    contentView.wantsLayer = true
+    let dropRoot = DropOverlayContentView(frame: NSRect(origin: .zero, size: initialFrame.size))
+    dropRoot.wantsLayer = true
+    dropRoot.onDropReceived = { [weak self] payload in
+      guard let self else { return }
+      self.dropZoneActive = false
+      self.showExpandedFocused()
+      self.sendWebDropPayload(payload)
+    }
+    dropRoot.onDragExit = { [weak self] in
+      guard let self, self.dropZoneActive else { return }
+      self.dropZoneActive = false
+      self.sendWebDropHover(false)
+    }
+    panel.contentView = dropRoot
+    let contentView: NSView = dropRoot
 
     // True macOS behind-window Liquid Glass vibrancy synced strictly to `.ov-vessel` layout bounds
     glassView = NSVisualEffectView(frame: .zero)
@@ -448,7 +543,8 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     glassView.isHidden = !show
     if !show { return }
     let vw = min(vesselWidth, panelSize.width)
-    let vh = min(vesselHeight, panelSize.height)
+    let maxGlassH = max(32, panelSize.height - (sheetOpen ? bottomPad : 0))
+    let vh = min(vesselHeight, maxGlassH)
     let gx = round((panelSize.width - vw) / 2)
     let gy = round(panelSize.height - vh)
     glassView.layer?.cornerRadius = 12
@@ -492,6 +588,10 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
 
   private func showFloatingNonActivating(deferShrink: Bool = false, breakthrough: Bool = false) {
     if mutedNudges && !hasAlert && !breakthrough { return }
+    if smartSilenceEnabled && webAppInForeground && !hasAlert && !breakthrough && currentMode != "drop" {
+      panel.orderOut(nil)
+      return
+    }
     shrinkWorkItem?.cancel()
     shrinkWorkItem = nil
     panel.allowKeyFocus = false
@@ -609,6 +709,172 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     }
   }
 
+  private func setupWorkspaceAndScreenObservers() {
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self,
+      selector: #selector(handleWorkspaceAppOrSpaceChange(_:)),
+      name: NSWorkspace.didActivateApplicationNotification,
+      object: nil,
+    )
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self,
+      selector: #selector(handleWorkspaceAppOrSpaceChange(_:)),
+      name: NSWorkspace.activeSpaceDidChangeNotification,
+      object: nil,
+    )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleScreenParamsChanged(_:)),
+      name: NSApplication.didChangeScreenParametersNotification,
+      object: nil,
+    )
+  }
+
+  @objc private func handleScreenParamsChanged(_ note: Notification) {
+    if currentMode != "hidden" && panel.isVisible {
+      lastPanelFrame = .zero
+      applyPanelGeometry()
+    }
+  }
+
+  @objc private func handleWorkspaceAppOrSpaceChange(_ note: Notification) {
+    evaluateForegroundFocusSilence()
+    if currentMode != "hidden" && panel.isVisible {
+      lastPanelFrame = .zero
+      applyPanelGeometry()
+    }
+  }
+
+  private func isBatolinWebAppFrontmost() -> Bool {
+    guard let front = NSWorkspace.shared.frontmostApplication else { return false }
+    if front.bundleIdentifier == Bundle.main.bundleIdentifier { return false }
+
+    // 1. Check active window title if accessible (matches dynamic Batolin titles)
+    if let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+      for win in info {
+        guard let pid = win[kCGWindowOwnerPID as String] as? pid_t,
+              pid == front.processIdentifier,
+              let layer = win[kCGWindowLayer as String] as? Int,
+              layer == 0
+        else { continue }
+        if let name = win[kCGWindowName as String] as? String {
+          let lower = name.lowercased()
+          if lower.contains("batolin") || name.contains("待拍板") || name.contains("含预警") {
+            return true
+          }
+        }
+      }
+    }
+
+    // 2. Zero-permission fallback: if user just opened full WebApp via BatolinOverlay, stay silent
+    // while that browser stays frontmost; clear the moment user switches away to IDE/Terminal/other app.
+    if let bid = openedBrowserBundleId {
+      if front.bundleIdentifier == bid { return true }
+      openedBrowserBundleId = nil
+    }
+    return false
+  }
+
+  private func evaluateForegroundFocusSilence() {
+    let frontIsWeb = isBatolinWebAppFrontmost()
+    let prev = webAppInForeground
+    webAppInForeground = frontIsWeb
+    if !smartSilenceEnabled {
+      if prev && (currentMode == "bead" || currentMode == "pill") && !mutedNudges {
+        showFloatingNonActivating(deferShrink: false)
+      }
+      return
+    }
+    if frontIsWeb && !hasAlert && (currentMode == "bead" || currentMode == "pill") {
+      panel.orderOut(nil)
+    } else if !frontIsWeb && prev && (currentMode == "bead" || currentMode == "pill") && !mutedNudges {
+      showFloatingNonActivating(deferShrink: false)
+    }
+  }
+
+  private func setupGlobalDragMonitor() {
+    globalDragMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { ev in
+      DispatchQueue.main.async {
+        guard let ctrl = OverlayAppController.shared else { return }
+        if ev.type == .leftMouseUp {
+          ctrl.lastIdleDragCount = NSPasteboard(name: .drag).changeCount
+          if ctrl.dropZoneActive {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak ctrl] in
+              guard let ctrl, ctrl.dropZoneActive else { return }
+              ctrl.dropZoneActive = false
+              ctrl.sendWebDropHover(false)
+            }
+          }
+          return
+        }
+        guard ctrl.webLoaded, ctrl.currentMode != "expanded" else { return }
+        let curDragCount = NSPasteboard(name: .drag).changeCount
+        guard curDragCount != ctrl.lastIdleDragCount else { return }
+        let mouse = NSEvent.mouseLocation
+        let vf = ctrl.activeScreen().visibleFrame
+        let nearTopCenter = mouse.y >= vf.maxY - 22 && abs(mouse.x - vf.midX) <= 185
+        let farAway = mouse.y < vf.maxY - 120 || abs(mouse.x - vf.midX) > 260
+        if nearTopCenter && !ctrl.dropZoneActive {
+          ctrl.dropZoneActive = true
+          ctrl.currentMode = "drop"
+          ctrl.targetWidth = 396
+          ctrl.targetHeight = 96
+          ctrl.vesselWidth = 340
+          ctrl.vesselHeight = 56
+          ctrl.showFloatingNonActivating(deferShrink: false, breakthrough: true)
+          ctrl.sendWebDropHover(true)
+        } else if farAway && ctrl.dropZoneActive {
+          ctrl.dropZoneActive = false
+          ctrl.sendWebDropHover(false)
+        }
+      }
+    }
+  }
+
+  private func sendWebDropHover(_ active: Bool) {
+    let js = "window.__batolinOverlay && window.__batolinOverlay.onDropHover && window.__batolinOverlay.onDropHover(\(active ? "true" : "false"));"
+    webView.evaluateJavaScript(js, completionHandler: nil)
+  }
+
+  private func sendWebDropPayload(_ payload: [String: Any]) {
+    guard let data = try? JSONSerialization.data(withJSONObject: payload),
+          let json = String(data: data, encoding: .utf8)
+    else { return }
+    let js = "window.__batolinOverlay && window.__batolinOverlay.onDropPayload && window.__batolinOverlay.onDropPayload(\(json));"
+    webView.evaluateJavaScript(js, completionHandler: nil)
+  }
+
+  private func launchSafeTerminalCommand(_ cmd: String) {
+    // Strict allowlist: only launch safe single-token `batolin attach|seat enter <seat>` commands.
+    let pattern = "^batolin (attach|seat enter) [A-Za-z0-9._-]+$"
+    guard cmd.range(of: pattern, options: .regularExpression) != nil else { return }
+    let escaped = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+    let script: String
+    if NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.googlecode.iterm2") != nil {
+      script = """
+      tell application "iTerm"
+        activate
+        if (count of windows) = 0 then
+          create window with default profile command "\(escaped)"
+        else
+          tell current window to create tab with default profile command "\(escaped)"
+        end if
+      end tell
+      """
+    } else {
+      script = """
+      tell application "Terminal"
+        activate
+        do script "\(escaped)"
+      end tell
+      """
+    }
+    if let appleScript = NSAppleScript(source: script) {
+      var err: NSDictionary?
+      appleScript.executeAndReturnError(&err)
+    }
+  }
+
   private func sendWebCommand(_ cmd: String) {
     guard let data = try? JSONSerialization.data(withJSONObject: [cmd]),
           let arr = String(data: data, encoding: .utf8)
@@ -687,6 +953,7 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
       if let h = dict["height"] as? Double { targetHeight = max(48, CGFloat(h)) }
       if let vw = dict["vesselW"] as? Double { vesselWidth = max(40, CGFloat(vw)) }
       if let vh = dict["vesselH"] as? Double { vesselHeight = max(32, CGFloat(vh)) }
+      if let bp = dict["bottomPad"] as? Double { bottomPad = max(0, CGFloat(bp)) }
       if let so = dict["sheetOpen"] as? Bool { sheetOpen = so }
       if let p = dict["pending"] as? Int { pendingCount = p }
       if let wk = dict["working"] as? Int { workingCount = wk }
@@ -701,11 +968,11 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
         } else {
           applyPanelGeometry()
         }
-      } else if nextMode == "bead" || nextMode == "pill" {
-        if !mutedNudges || hasAlert {
+      } else if nextMode == "bead" || nextMode == "pill" || nextMode == "drop" {
+        if !mutedNudges || hasAlert || nextMode == "drop" {
           let shouldDeferShrink =
-            nextMode == "bead" && (prevMode == "pill" || prevMode == "expanded")
-          showFloatingNonActivating(deferShrink: shouldDeferShrink)
+            nextMode == "bead" && (prevMode == "pill" || prevMode == "expanded" || prevMode == "drop")
+          showFloatingNonActivating(deferShrink: shouldDeferShrink, breakthrough: nextMode == "drop")
         } else {
           glassView.isHidden = true
           panel.orderOut(nil)
@@ -763,6 +1030,10 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
       if let cmd = dict["command"] as? String {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(cmd, forType: .string)
+        let isLive = (dict["live"] as? Bool) ?? false
+        if isLive {
+          launchSafeTerminalCommand(cmd)
+        }
       }
 
     default:
@@ -772,6 +1043,11 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
 
   private func openFullConsoleInBrowser() {
     if let url = URL(string: "http://127.0.0.1:\(demoPort)/") {
+      if let appUrl = NSWorkspace.shared.urlForApplication(toOpen: url),
+         let bundle = Bundle(url: appUrl)
+      {
+        openedBrowserBundleId = bundle.bundleIdentifier
+      }
       NSWorkspace.shared.open(url)
     }
   }
