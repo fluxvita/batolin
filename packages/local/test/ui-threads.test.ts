@@ -52,6 +52,7 @@ import {
   effectiveKind,
   evaluatePermissions,
   extractSeatArtifacts,
+  extractSeatSignalsMeta,
   extractWorktreeStatus,
   filterThreads,
   findMatchingWildcard,
@@ -62,6 +63,7 @@ import {
   nextPriority,
   nextWildcardSeatName,
   normalizeDecisionInbox,
+  normalizeLinkRules,
   normalizeWildcardPools,
   openGates,
   overdueAttentionItems,
@@ -1816,5 +1818,56 @@ describe("batolin ui: worktree telemetry, collab archive search & urgency smart 
     assert.ok(prompt.includes("83%"));
     assert.ok(prompt.includes("release/0.2.0"));
     assert.ok(prompt.includes("3 处未提交改动"));
+  });
+
+  it("supports Phase 1 declarative link rules and safe signals.badges / signals.links", () => {
+    const rules = normalizeLinkRules([
+      { host: "https://git.acme.internal/", provider: "Acme Git", kind: "gitlab" },
+      { host: "issues.acme.internal", provider: "Acme Issue", kind: "issue" },
+      { host: "", provider: "Invalid" },
+      "not-an-object",
+    ]);
+    assert.equal(rules.length, 2);
+    const parsed = parseLinks(
+      "请看 https://git.acme.internal/core/api/-/merge_requests/42 和 https://issues.acme.internal/browse/ENG-108 以及 https://github.com/fluxvita/batolin/pull/387",
+      rules,
+    );
+    assert.deepEqual(
+      parsed.map((x) => ({ provider: x.provider, label: x.label })),
+      [
+        { provider: "Acme Git", label: "core/api !42" },
+        { provider: "Acme Issue", label: "ENG-108" },
+        { provider: "GitHub", label: "fluxvita/batolin #387" },
+      ],
+    );
+
+    const meta = extractSeatSignalsMeta({
+      signals: {
+        badges: [
+          { label: "CI 24/24", tone: "ok" },
+          { label: "drift", tone: "warn" },
+          { label: "bad-tone-fallback", tone: "unknown" },
+        ],
+        links: [
+          {
+            label: "MR !42",
+            provider: "Acme Git",
+            url: "https://git.acme.internal/core/api/-/merge_requests/42",
+          },
+          { label: "xss", url: "javascript:alert(1)" },
+          { label: "data-uri", url: "data:text/html,hi" },
+          { label: "local-file", url: "file:///etc/passwd" },
+        ],
+      },
+    });
+    assert.ok(meta !== null);
+    assert.deepEqual(meta.badges, [
+      { label: "CI 24/24", tone: "ok" },
+      { label: "drift", tone: "warn" },
+      { label: "bad-tone-fallback", tone: "info" },
+    ]);
+    assert.equal(meta.links.length, 1);
+    assert.equal(meta.links[0]?.provider, "Acme Git");
+    assert.equal(meta.links[0]?.label, "MR !42");
   });
 });

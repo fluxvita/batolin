@@ -4848,6 +4848,25 @@ html[data-batolin-surface="overlay"] .undo-toast {
   align-items: center;
   gap: 6px;
 }
+.drawer-sig-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.sig-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font: 600 10.5px var(--mono);
+  background: rgba(14, 165, 233, .10);
+  color: #0369a1;
+}
+.sig-badge.is-ok { background: rgba(16, 185, 129, .14); color: #047857; }
+.sig-badge.is-warn { background: rgba(245, 184, 46, .20); color: var(--gold-ink); }
+.sig-badge.is-bad { background: rgba(225, 29, 72, .12); color: #be123c; }
 .drawer-wt-pill {
   display: inline-flex;
   align-items: center;

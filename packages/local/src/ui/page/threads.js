@@ -1071,15 +1071,115 @@ export function buildDieTiles(objects, localDevice) {
 }
 
 /**
- * Zero-egress offline link parser for structured link chips inside the composer.
- * Recognizes GitHub, GitLab, Feishu/Lark, Figma, Linear, and generic HTTP/HTTPS links
- * without making any external network request (preserves strict `connect-src 'self'` CSP).
+ * Normalizes declarative Phase 1 `ui.link_rules` (e.g. self-hosted GitLab, internal issue trackers,
+ * or doc portals configured in local `config.json`) without executing user scripts.
+ *
+ * @typedef {{ host: string, provider: string, kind: "gitlab" | "github" | "issue" | "doc" | "generic" }} CustomLinkRule
+ * @param {unknown} raw
+ * @returns {CustomLinkRule[]}
+ */
+export function normalizeLinkRules(raw) {
+  if (!Array.isArray(raw)) return [];
+  /** @type {CustomLinkRule[]} */
+  const out = [];
+  const validKinds = new Set(["gitlab", "github", "issue", "doc", "generic"]);
+  for (const item of raw) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+    const o = /** @type {Record<string, unknown>} */ (item);
+    const host =
+      typeof o["host"] === "string"
+        ? o["host"]
+            .trim()
+            .toLowerCase()
+            .replace(/^https?:\/\//, "")
+            .replace(/\/.*$/, "")
+        : "";
+    const provider = typeof o["provider"] === "string" ? o["provider"].trim().slice(0, 24) : "";
+    if (!host || !provider) continue;
+    const rawKind = typeof o["kind"] === "string" ? o["kind"].trim().toLowerCase() : "generic";
+    const kind = /** @type {CustomLinkRule["kind"]} */ (
+      validKinds.has(rawKind) ? rawKind : "generic"
+    );
+    out.push({ host, provider, kind });
+    if (out.length >= 24) break;
+  }
+  return out;
+}
+
+/**
+ * Extracts Phase 1 declarative `signals.badges` and `signals.links` published by local Connectors
+ * or adapters (pure JSON data; strictly `http:`/`https:` URLs only, zero script execution).
+ *
+ * @typedef {{ label: string, tone: "ok" | "warn" | "bad" | "info" }} SeatSignalBadge
+ * @typedef {{ label: string, url: string, provider: string }} SeatSignalLink
+ * @param {Record<string, unknown> | undefined} obj
+ * @returns {{ badges: SeatSignalBadge[], links: SeatSignalLink[] } | null}
+ */
+export function extractSeatSignalsMeta(obj) {
+  const sig = /** @type {Record<string, unknown> | undefined} */ (obj?.["signals"]);
+  if (sig === undefined || sig === null || typeof sig !== "object") return null;
+  /** @type {SeatSignalBadge[]} */
+  const badges = [];
+  const validTones = new Set(["ok", "warn", "bad", "info"]);
+  if (Array.isArray(sig["badges"])) {
+    for (const item of sig["badges"]) {
+      if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+      const b = /** @type {Record<string, unknown>} */ (item);
+      const label = typeof b["label"] === "string" ? b["label"].trim().slice(0, 40) : "";
+      if (!label) continue;
+      const rawTone = typeof b["tone"] === "string" ? b["tone"].trim().toLowerCase() : "info";
+      const tone = /** @type {SeatSignalBadge["tone"]} */ (
+        validTones.has(rawTone) ? rawTone : "info"
+      );
+      badges.push({ label, tone });
+      if (badges.length >= 6) break;
+    }
+  }
+  /** @type {SeatSignalLink[]} */
+  const links = [];
+  /** @type {Set<string>} */
+  const seenUrls = new Set();
+  if (Array.isArray(sig["links"])) {
+    for (const item of sig["links"]) {
+      if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+      const l = /** @type {Record<string, unknown>} */ (item);
+      const rawUrl = typeof l["url"] === "string" ? l["url"].trim() : "";
+      if (!rawUrl || seenUrls.has(rawUrl)) continue;
+      let parsed;
+      try {
+        parsed = new URL(rawUrl);
+      } catch {
+        continue;
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") continue;
+      seenUrls.add(rawUrl);
+      const provider =
+        typeof l["provider"] === "string" && l["provider"].trim() !== ""
+          ? l["provider"].trim().slice(0, 24)
+          : parsed.hostname.replace(/^www\./, "");
+      const label =
+        typeof l["label"] === "string" && l["label"].trim() !== ""
+          ? l["label"].trim().slice(0, 48)
+          : parsed.pathname.replace(/^\/+/, "").slice(0, 32) || parsed.hostname;
+      links.push({ label, url: rawUrl, provider });
+      if (links.length >= 6) break;
+    }
+  }
+  if (badges.length === 0 && links.length === 0) return null;
+  return { badges, links };
+}
+
+/**
+ * Zero-egress offline link parser for structured link chips inside the composer & decision sheet.
+ * Supports Phase 1 declarative `customRules` (for self-hosted GitLab/issue/doc portals) plus
+ * built-in GitHub, GitLab, Feishu/Lark, Figma, and Linear recognition with zero network egress.
  *
  * @typedef {{ url: string, host: string, provider: string, label: string }} ParsedLink
  * @param {string} text
+ * @param {readonly CustomLinkRule[]} [customRules]
  * @returns {ParsedLink[]}
  */
-export function parseLinks(text) {
+export function parseLinks(text, customRules = []) {
   const re = /https?:\/\/[^\s<>()[\]"']+/g;
   /** @type {ParsedLink[]} */
   const out = [];
@@ -1100,7 +1200,32 @@ export function parseLinks(text) {
     let provider = host.replace(/^www\./, "");
     let label = segs.slice(0, 3).join("/") || host;
 
-    if (host === "github.com" && segs.length >= 2) {
+    const customHit = customRules.find((r) => host === r.host || host.endsWith(`.${r.host}`));
+    if (customHit !== undefined) {
+      provider = customHit.provider;
+      if (customHit.kind === "gitlab" && segs.length >= 2) {
+        const mrIdx = segs.indexOf("merge_requests");
+        const issIdx = segs.indexOf("issues");
+        if (mrIdx >= 0 && segs[mrIdx + 1] !== undefined) {
+          label = `${segs[0]}/${segs[1]} !${segs[mrIdx + 1]}`;
+        } else if (issIdx >= 0 && segs[issIdx + 1] !== undefined) {
+          label = `${segs[0]}/${segs[1]} #${segs[issIdx + 1]}`;
+        } else {
+          label = `${segs[0]}/${segs[1]}`;
+        }
+      } else if (customHit.kind === "github" && segs.length >= 2) {
+        const repo = `${segs[0]}/${segs[1]}`;
+        label =
+          (segs[2] === "pull" || segs[2] === "issues") && segs[3] !== undefined
+            ? `${repo} #${segs[3]}`
+            : repo;
+      } else if (customHit.kind === "issue") {
+        const key = segs.find((s) => /^[A-Z][A-Z0-9]+-\d+$/.test(s));
+        label = key ?? (segs.slice(0, 2).join("/") || host);
+      } else if (label.length > 32) {
+        label = `${label.slice(0, 31)}…`;
+      }
+    } else if (host === "github.com" && segs.length >= 2) {
       provider = "GitHub";
       const repo = `${segs[0]}/${segs[1]}`;
       if ((segs[2] === "pull" || segs[2] === "issues") && segs[3] !== undefined) {

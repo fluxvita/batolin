@@ -98,11 +98,13 @@ import {
   deriveDecisionPriority,
   dispatchGuard,
   extractSeatArtifacts,
+  extractSeatSignalsMeta,
   extractWorktreeStatus,
   isValidSeatName,
   nextPriority,
   nextWildcardSeatName,
   normalizeDecisionInbox,
+  normalizeLinkRules,
   normalizeWildcardPools,
   overdueAttentionItems,
   parseInlineTarget,
@@ -336,6 +338,8 @@ const page = {
   lastThreadsSig: "",
   /** 0034 `primary.list` owned primary seats per line. @type {Map<string, Set<string>>} */
   primarySeats: new Map(),
+  /** Phase 1 declarative link matcher rules from local config / `ui.info`. @type {import("./threads.js").CustomLinkRule[]} */
+  linkRules: [],
   /** Ops inline rules editor state. */
   rulesEditing: false,
   rulesRawJson: "",
@@ -2801,7 +2805,7 @@ function renderWaitPicker() {
 function renderNowTray() {
   const tray = el("now-tray");
   const ta = /** @type {HTMLTextAreaElement} */ (el("now-text"));
-  const links = parseLinks(ta.value).filter((l) => !page.dismissedLinks.has(l.url));
+  const links = parseLinks(ta.value, page.linkRules).filter((l) => !page.dismissedLinks.has(l.url));
   const ctx = paletteLineCtx();
   const targetObj = page.nowTarget !== "" ? ctx.objects.get(page.nowTarget) : undefined;
   const isRemoteTarget = typeof targetObj?.["device_name"] === "string";
@@ -3988,13 +3992,21 @@ function renderSeatDrawer() {
   const health = !isBlackbox && o !== undefined ? contextHealth(o) : null;
   const wt = !isBlackbox ? extractWorktreeStatus(o) : null;
   const arts = !isBlackbox ? extractSeatArtifacts(o) : null;
+  const sigMeta = !isBlackbox ? extractSeatSignalsMeta(o) : null;
   const sessId =
     !isBlackbox && typeof o?.["session_id"] === "string" && o["session_id"].trim() !== ""
       ? o["session_id"].trim()
       : null;
   const healthSec = el("drawer-health-sec");
   const showSelfHeal = !isForeign && !isBlackbox && o !== undefined;
-  if (health !== null || wt !== null || sessId !== null || arts !== null || showSelfHeal) {
+  if (
+    health !== null ||
+    wt !== null ||
+    sessId !== null ||
+    arts !== null ||
+    sigMeta !== null ||
+    showSelfHeal
+  ) {
     healthSec.hidden = false;
     healthSec.className = `drawer-health${health !== null ? ` is-${health.tier}` : ""}`;
     healthSec.replaceChildren();
@@ -4040,6 +4052,27 @@ function renderSeatDrawer() {
         wtBar.append(cidBtn);
       }
       healthSec.append(wtBar);
+    }
+    if (sigMeta !== null) {
+      const metaRow = document.createElement("div");
+      metaRow.className = "drawer-sig-meta";
+      for (const b of sigMeta.badges) {
+        metaRow.append(t("span", b.label, { className: `sig-badge is-${b.tone}` }));
+      }
+      for (const lk of sigMeta.links) {
+        const lBtn = document.createElement("button");
+        lBtn.type = "button";
+        lBtn.className = "dec-ref-chip";
+        lBtn.title = `复制链接: ${lk.url}`;
+        lBtn.append(
+          iconEl(document, "link", { size: 10 }),
+          t("span", `${lk.provider} · ${lk.label}`),
+          iconEl(document, "copy", { size: 10 }),
+        );
+        lBtn.addEventListener("click", () => copyText(lk.url, lBtn));
+        metaRow.append(lBtn);
+      }
+      if (metaRow.childElementCount > 0) healthSec.append(metaRow);
     }
     if (showSelfHeal) {
       const seatSt = stateClass(o["state"]);
@@ -4980,17 +5013,26 @@ function renderMultiOptionDecisionSheet(sheet, d) {
     requestAnimationFrame(syncCtxClamp);
   }
 
-  // Offline-parsed reference links + L3 visual/prototype evidence chip for the blocking seat
+  // Offline-parsed reference links + Phase 1 declarative `signals.links` / `signals.badges` + L3 artifacts
   const rawLinkSrc = [d.question.url ?? "", d.detail, d.title].join("\n");
-  const links = parseLinks(rawLinkSrc);
   const decSeatObj =
     d.line === page.line
       ? page.status.objects.get(d.seat)
       : page.allLines.get(d.line)?.objects.get(d.seat);
+  const decSigMeta = extractSeatSignalsMeta(decSeatObj);
+  const parsedLinks = parseLinks(rawLinkSrc, page.linkRules);
+  const seenRefUrls = new Set(parsedLinks.map((x) => x.url));
+  const links = [
+    ...parsedLinks,
+    ...(decSigMeta?.links ?? []).filter((x) => !seenRefUrls.has(x.url)),
+  ];
   const decArts = extractSeatArtifacts(decSeatObj);
-  if (links.length > 0 || decArts !== null) {
+  if (links.length > 0 || decArts !== null || (decSigMeta?.badges.length ?? 0) > 0) {
     const refRow = document.createElement("div");
     refRow.className = "dec-ref-row";
+    for (const b of decSigMeta?.badges ?? []) {
+      refRow.append(t("span", b.label, { className: `sig-badge is-${b.tone}` }));
+    }
     for (const lk of links.slice(0, 4)) {
       const chip = document.createElement("button");
       chip.type = "button";
@@ -7271,11 +7313,16 @@ async function onState(state) {
     }
     const primRaw = /** @type {{ primary_seats?: unknown }} */ (result).primary_seats;
     if (Array.isArray(primRaw)) applyPrimaryList(primRaw);
+    const lrRaw =
+      /** @type {{ ui?: { link_rules?: unknown }, link_rules?: unknown }} */ (result).ui
+        ?.link_rules ?? /** @type {{ link_rules?: unknown }} */ (result).link_rules;
+    if (Array.isArray(lrRaw)) page.linkRules = normalizeLinkRules(lrRaw);
   }
   const info = await ask("ui.info");
   if (info.ok) {
-    const inf = /** @type {{ api?: unknown }} */ (info.result);
+    const inf = /** @type {{ api?: unknown, link_rules?: unknown }} */ (info.result);
     if (typeof inf?.api === "number" && inf.api >= 1) page.uiApiV1 = true;
+    if (Array.isArray(inf?.link_rules)) page.linkRules = normalizeLinkRules(inf.link_rules);
   }
   say(page.demo ? "demo" : "live", "on");
   await loadLines();
@@ -7746,7 +7793,9 @@ function applyEntryPopoverItem(item) {
 function renderEntryTray() {
   const tray = el("entry-tray");
   const ta = /** @type {HTMLTextAreaElement} */ (el("entry-text"));
-  const links = parseLinks(ta.value).filter((l) => !page.entryDismissedLinks.has(l.url));
+  const links = parseLinks(ta.value, page.linkRules).filter(
+    (l) => !page.entryDismissedLinks.has(l.url),
+  );
   if (page.entryAttachments.length === 0 && links.length === 0) {
     tray.hidden = true;
     tray.replaceChildren();

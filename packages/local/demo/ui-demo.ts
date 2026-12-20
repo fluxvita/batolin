@@ -396,6 +396,17 @@ const fleet = line("my-fleet", { version: 2, star: { hub: "orch" } }, [
       quota: { level: "ok", used: 0.34 },
       worktree: { branch: "perf/wait-latency", dirty_count: 0 },
       checks: { label: "24/24 pass", ok: true },
+      badges: [
+        { label: "p50 28ms", tone: "ok" },
+        { label: "0 regressions", tone: "info" },
+      ],
+      links: [
+        {
+          provider: "GitHub",
+          label: "fluxvita/batolin #380",
+          url: "https://github.com/fluxvita/batolin/pull/380",
+        },
+      ],
     },
   }),
   seat("crawler", {
@@ -1701,7 +1712,15 @@ const backend: UiBackend = {
     const l = lineOf(lineName);
     switch (op) {
       case "ui.info":
-        return { api: 1, version: "0.2.1-demo", presence: [] };
+        return {
+          api: 1,
+          version: "0.2.1-demo",
+          presence: [],
+          link_rules: [
+            { host: "git.acme.internal", provider: "Acme Git", kind: "gitlab" },
+            { host: "issues.acme.internal", provider: "Acme Issue", kind: "issue" },
+          ],
+        };
       case "primary.list":
         return [
           { line: "my-fleet", seat: "orch", why: "star" },
