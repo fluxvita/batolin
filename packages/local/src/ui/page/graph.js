@@ -664,6 +664,42 @@ export function context(o) {
 }
 
 /**
+ * Normalizes an explicit priority token (`P0` / `P1` / `P2`) or leading `[P0]`/`[P1]`/`[P2]` tag.
+ * Strictly explicit: never guesses priority from arbitrary prose.
+ * @param {unknown} raw
+ * @returns {"P0" | "P1" | "P2" | null}
+ */
+export function normalizePriority(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  const exact = /^(P[012])$/i.exec(trimmed);
+  if (exact !== null) return /** @type {"P0" | "P1" | "P2"} */ (exact[1].toUpperCase());
+  const tag = /^\[(P[012])(?:\s|\]|:|-)/i.exec(trimmed);
+  if (tag !== null) return /** @type {"P0" | "P1" | "P2"} */ (tag[1].toUpperCase());
+  return null;
+}
+
+/**
+ * 3-tier Context Window Health grading derived honestly from 0038 `context_window.used_percentage`.
+ * Returns `null` when context usage is unreported.
+ * @param {StateObject | number | null | undefined} input
+ * @returns {{ pct: number, ratio: number, tier: "healthy" | "warm" | "critical", label: string } | null}
+ */
+export function contextHealth(input) {
+  let ratio = null;
+  if (typeof input === "number" && Number.isFinite(input) && input >= 0) {
+    ratio = Math.min(input > 1 ? input / 100 : input, 1);
+  } else if (input !== null && input !== undefined && typeof input === "object") {
+    ratio = context(input);
+  }
+  if (ratio === null) return null;
+  const pct = Math.round(ratio * 100);
+  if (pct >= 82) return { pct, ratio, tier: "critical", label: "过载" };
+  if (pct >= 65) return { pct, ratio, tier: "warm", label: "拥挤" };
+  return { pct, ratio, tier: "healthy", label: "充裕" };
+}
+
+/**
  * Host runtime capabilities derived from decision records 0036 & 0038.
  * @param {StateObject | undefined} o
  * @returns {{ host: string, canAttach: boolean, canSteerNow: boolean, supportsTranscript: boolean, defaultAccountExplicit: boolean }}
@@ -685,37 +721,102 @@ export function hostCapabilities(o) {
 }
 
 /**
+ * @typedef {{ id: string, label: string, desc: string, recommended: boolean }} DecisionOption
+ * @typedef {{
+ *   kind: "permission" | "question" | "other",
+ *   tool: string | null,
+ *   toolUseId: string | null,
+ *   title: string | null,
+ *   text: string | null,
+ *   detail: string | null,
+ *   priority: "P0" | "P1" | "P2" | null,
+ *   ref: string | null,
+ *   url: string | null,
+ *   options: string[],
+ *   optionItems: DecisionOption[],
+ * }} SeatQuestion
+ */
+
+/**
  * Extracts structured adapter question/approval signal (`#373`, `#389`, `#391`, `0034`) alongside
- * legacy `attention` / `waiting_for` fields.
+ * legacy `attention` / `waiting_for` fields. Accepts both plain `string[]` options and structured
+ * multi-option objects (`{ id, label, desc, recommended }`) for high-context human approvals.
  * @param {StateObject | undefined} o
- * @returns {{ kind: "permission" | "question" | "other", tool: string | null, toolUseId: string | null, text: string | null, options: string[] } | null}
+ * @returns {SeatQuestion | null}
  */
 export function seatQuestion(o) {
   if (o === undefined) return null;
-  const signals =
-    /** @type {{ question?: { kind?: unknown, tool?: unknown, tool_use_id?: unknown, text?: unknown, options?: unknown } | null } | undefined} */ (
-      o["signals"]
-    );
+  const signals = /** @type {{ question?: Record<string, unknown> | null } | undefined} */ (
+    o["signals"]
+  );
   const q = signals?.question;
   if (q !== null && q !== undefined && typeof q === "object") {
-    const k = q.kind === "permission" ? "permission" : q.kind === "question" ? "question" : "other";
-    const tool = str(q.tool);
-    const toolUseId = str(q.tool_use_id);
-    const text = str(q.text) ?? str(o["waiting_for"]);
-    const options = Array.isArray(q.options)
-      ? q.options.filter((x) => typeof x === "string" && x !== "")
-      : [];
-    return { kind: k, tool, toolUseId, text, options };
+    const k =
+      q["kind"] === "permission" ? "permission" : q["kind"] === "question" ? "question" : "other";
+    const tool = str(q["tool"]);
+    const toolUseId = str(q["tool_use_id"]);
+    const title = str(q["title"]);
+    const text = str(q["text"]) ?? title ?? str(o["waiting_for"]);
+    const detail = str(q["detail"]);
+    const ref = str(q["ref"]);
+    const url = str(q["url"]);
+    const priority =
+      normalizePriority(q["priority"]) ?? normalizePriority(title) ?? normalizePriority(text);
+    /** @type {string[]} */
+    const options = [];
+    /** @type {DecisionOption[]} */
+    const optionItems = [];
+    if (Array.isArray(q["options"])) {
+      q["options"].forEach((rawOpt, idx) => {
+        if (typeof rawOpt === "string" && rawOpt.trim() !== "") {
+          const lbl = rawOpt.trim();
+          options.push(lbl);
+          optionItems.push({ id: `opt_${idx}`, label: lbl, desc: "", recommended: false });
+        } else if (rawOpt !== null && typeof rawOpt === "object") {
+          const ro = /** @type {Record<string, unknown>} */ (rawOpt);
+          const lbl = str(ro["label"]) ?? str(ro["title"]) ?? str(ro["id"]);
+          if (lbl !== null) {
+            options.push(lbl);
+            optionItems.push({
+              id: str(ro["id"]) ?? `opt_${idx}`,
+              label: lbl,
+              desc: str(ro["desc"]) ?? str(ro["description"]) ?? "",
+              recommended: Boolean(ro["recommended"]),
+            });
+          }
+        }
+      });
+    }
+    return {
+      kind: k,
+      tool,
+      toolUseId,
+      title,
+      text,
+      detail,
+      priority,
+      ref,
+      url,
+      options,
+      optionItems,
+    };
   }
   if (o["state"] === "blocked") {
     const att = /** @type {{ kind?: unknown } | undefined} */ (o["attention"]);
     const k = att?.kind === "question" ? "question" : "permission";
+    const text = str(o["waiting_for"]);
     return {
       kind: k,
       tool: null,
       toolUseId: null,
-      text: str(o["waiting_for"]),
+      title: null,
+      text,
+      detail: null,
+      priority: normalizePriority(text),
+      ref: null,
+      url: null,
       options: [],
+      optionItems: [],
     };
   }
   return null;

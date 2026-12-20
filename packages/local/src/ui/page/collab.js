@@ -10,7 +10,8 @@
 // - Keyed DOM updates via `dom.js` to preserve scroll/focus/disclosures.
 
 import { keyedList } from "./dom.js";
-import { clip, isSeat, stateClass, topology } from "./graph.js";
+import { clip, isSeat, seatQuestion, stateClass, topology } from "./graph.js";
+import { iconEl } from "./icons.js";
 import { textElement, visible } from "./text.js";
 import {
   agoText,
@@ -18,12 +19,14 @@ import {
   descendants,
   deviceCoverage,
   effectiveKind,
+  filterThreads,
   isStaleQuiet,
   KIND_TEXT,
   recipient,
   relations,
   STATUS_TEXT,
   seatActivity,
+  seatAttentionKey,
   senderName,
   threadOrder,
 } from "./threads.js";
@@ -73,10 +76,15 @@ const DELIVERY_TEXT = {
  *   selected: string | null,
  *   now: number,
  *   demo: boolean,
+ *   searchQuery?: string,
+ *   statusFilter?: "all" | "needs_you" | "active" | "done",
+ *   archivedAlerts?: Set<string>,
  *   onSelect: (id: string | null) => void,
  *   onClear: (seat: string) => void,
  *   onToggleClose: (id: string) => void,
  *   onFocusReply: (seat: string) => void,
+ *   onChooseOption?: (seat: string, o: Record<string, unknown>, opt: import("./graph.js").SeatQuestionOption, btn?: HTMLButtonElement | null) => void,
+ *   onOpenDecision?: (seat: string, o: Record<string, unknown>) => void,
  * }} View
  */
 
@@ -136,36 +144,56 @@ export function renderTasks(target, coverageBanner, v) {
   }
 
   const all = [...v.threads.values()];
-  const roots = all.filter((x) => x.parent === null || !v.threads.has(x.parent)).sort(threadOrder);
+  const allRoots = all
+    .filter((x) => x.parent === null || !v.threads.has(x.parent))
+    .sort(threadOrder);
 
-  if (roots.length === 0) {
+  if (allRoots.length === 0) {
     target.replaceChildren(
       t("li", "还没有消息线程。在右侧发第一条消息吧。", { className: "empty" }),
     );
     return;
   }
 
-  const activeRoots = roots.filter((r) => r.status !== "done" && !isStaleQuiet(r, v.now));
-  const staleQuiet = roots.filter((r) => isStaleQuiet(r, v.now));
-  const doneRoots = roots.filter((r) => r.status === "done");
+  const query = (v.searchQuery ?? "").trim();
+  const stFilter = v.statusFilter ?? "all";
+  const filtering = query !== "" || stFilter !== "all";
+  const roots = filtering ? filterThreads(allRoots, query, stFilter, v.threads) : allRoots;
+
+  if (roots.length === 0) {
+    target.replaceChildren(
+      t("li", query !== "" ? `没有匹配「${query}」的线程。` : "当前状态下暂无线程。", {
+        className: "empty",
+      }),
+    );
+    return;
+  }
 
   /** @type {{ key: string, kind: "root" | "group", thread?: Thread, label?: string, items?: Thread[] }[]} */
-  const entries = activeRoots.map((r) => ({ key: `t:${r.id}`, kind: "root", thread: r }));
-  if (staleQuiet.length > 0) {
-    entries.push({
-      key: "group:stale",
-      kind: "group",
-      label: `较早静默 (${staleQuiet.length})`,
-      items: staleQuiet,
-    });
-  }
-  if (doneRoots.length > 0) {
-    entries.push({
-      key: "group:done",
-      kind: "group",
-      label: `已结束 (${doneRoots.length})`,
-      items: doneRoots,
-    });
+  let entries;
+  if (filtering) {
+    entries = roots.map((r) => ({ key: `t:${r.id}`, kind: "root", thread: r }));
+  } else {
+    const activeRoots = roots.filter((r) => r.status !== "done" && !isStaleQuiet(r, v.now));
+    const staleQuiet = roots.filter((r) => isStaleQuiet(r, v.now));
+    const doneRoots = roots.filter((r) => r.status === "done");
+    entries = activeRoots.map((r) => ({ key: `t:${r.id}`, kind: "root", thread: r }));
+    if (staleQuiet.length > 0) {
+      entries.push({
+        key: "group:stale",
+        kind: "group",
+        label: `较早静默 (${staleQuiet.length})`,
+        items: staleQuiet,
+      });
+    }
+    if (doneRoots.length > 0) {
+      entries.push({
+        key: "group:done",
+        kind: "group",
+        label: `已结束 (${doneRoots.length})`,
+        items: doneRoots,
+      });
+    }
   }
 
   keyedList(
@@ -245,7 +273,11 @@ function fillThreadListItem(li, x, depth, v) {
   const kids = x.children
     .map((c) => v.threads.get(c))
     .filter((c) => c !== undefined)
-    .sort((a, b2) => String(a.messages[0]?.ts).localeCompare(String(b2.messages[0]?.ts)));
+    .sort((a, b2) => {
+      const ta = String(a.messages[0]?.ts ?? "");
+      const tb = String(b2.messages[0]?.ts ?? "");
+      return ta < tb ? -1 : ta > tb ? 1 : 0;
+    });
   let sub = /** @type {HTMLElement | null} */ (li.querySelector(":scope > ul.subtasks"));
   if (kids.length > 0) {
     if (sub === null) {
@@ -281,15 +313,18 @@ export function renderRoster(target, v) {
     text.append(t("b", name), t("small", clip(what, 34)));
     b.append(avatar(name, kindOf(v, name)), text, h("i", "presence"));
     if (hub) b.append(t("span", "总控", { className: "tag" }));
-    // Jump to latest open thread involving this seat if one exists.
+    // Jump to latest open thread involving this seat, or focus composer to message this seat directly!
     const latest = [...v.threads.values()]
       .filter(
         (th) =>
           th.status !== "done" && (th.assignees.includes(name) || th.participants.includes(name)),
       )
-      .sort((a, b2) => b2.updated.localeCompare(a.updated))[0];
-    if (latest !== undefined) b.addEventListener("click", () => v.onSelect(latest.id));
-    else b.disabled = true;
+      .sort((a, b2) => (b2.updated < a.updated ? -1 : b2.updated > a.updated ? 1 : 0))[0];
+    b.title = latest !== undefined ? `查看 @${name} 最近线程并定位回复` : `直接向 @${name} 发消息`;
+    b.addEventListener("click", () => {
+      if (latest !== undefined) v.onSelect(latest.id);
+      v.onFocusReply(name);
+    });
     return b;
   };
   if (topo.hub?.obj) nodes.push(member(topo.hub.obj, true));
@@ -311,7 +346,11 @@ export function renderRoster(target, v) {
     row.append(avatar(String(src["seat"]), "source"), text);
     nodes.push(row);
   }
-  target.replaceChildren(...nodes);
+  target.replaceChildren(
+    ...(nodes.length > 0
+      ? nodes
+      : [t("p", "暂无在线席位 · 发消息将自动新建", { className: "empty" })]),
+  );
 }
 
 /** @param {Record<string, unknown>} o */
@@ -407,13 +446,16 @@ export function renderThread(target, v) {
     if (k === undefined) continue;
     items.push({ key: `sp:${k.id}`, ts: k.messages[0]?.ts ?? "", kind: "spawn", child: k });
   }
-  items.sort((a, b) => a.ts.localeCompare(b.ts));
+  items.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
 
   // Hard blockers on this thread (never guessed from text!).
   for (const seat of th.assignees) {
     const o = v.states.get(seat);
     if (o === undefined) continue;
     if (o["state"] === "blocked" || o["state"] === "failed" || o["state"] === "start_failed") {
+      if (o["state"] === "blocked" && v.archivedAlerts?.has(seatAttentionKey(seat, o))) {
+        continue;
+      }
       items.push({
         key: `gate:${seat}:${String(o["state"])}:${String(o["waiting_for"] ?? "")}`,
         ts: "9999",
@@ -530,8 +572,41 @@ function decision(seat, o, v) {
     ),
   );
 
+  const sq = !isFailed ? seatQuestion(o) : null;
+  const hasOpts = sq !== null && sq.optionItems.length > 0 && v.onChooseOption !== undefined;
+  if (hasOpts && sq !== null) {
+    const optBox = h("div", "decision-opts");
+    sq.optionItems.forEach((opt, idx) => {
+      const optBtn = h("button", `drawer-q-opt${opt.recommended ? " is-rec" : ""}`);
+      /** @type {HTMLButtonElement} */ (optBtn).type = "button";
+      optBtn.title = `点击立即执行方案 ${idx + 1}（4s 内可 ⌘Z 撤销）${opt.desc ? `\n${opt.desc}` : ""}`;
+      const goWrap = h("span", "drawer-q-opt-go");
+      goWrap.append(iconEl(document, "chevron-right", { size: 11 }));
+      optBtn.append(
+        t("span", String(idx + 1), { className: "dec-opt-key" }),
+        ...(opt.recommended
+          ? [iconEl(document, "star-solid", { size: 9, className: "t-primary-star" })]
+          : []),
+        t("span", opt.label, { className: "drawer-q-opt-lbl" }),
+        goWrap,
+      );
+      optBtn.addEventListener("click", () =>
+        v.onChooseOption?.(seat, o, opt, /** @type {HTMLButtonElement} */ (optBtn)),
+      );
+      optBox.append(optBtn);
+    });
+    card.append(optBox);
+  }
+
   const row = h("div", "decision-actions");
-  if (isQuestion) {
+  if (hasOpts) {
+    row.append(t("span", "点击上方方案立即执行（4s 内可 ⌘Z 撤销）。", { className: "hint" }));
+    if (v.onOpenDecision !== undefined) {
+      const detBtn = t("button", "完整上下文", { className: "btn-line sm" });
+      detBtn.addEventListener("click", () => v.onOpenDecision?.(seat, o));
+      row.append(detBtn);
+    }
+  } else if (isQuestion) {
     row.append(t("span", "在下方直接回复即可送入它的会话。", { className: "hint" }));
     const focus = t("button", `回复 ${seat}`, { className: "btn-ink sm" });
     focus.addEventListener("click", () => v.onFocusReply(seat));
@@ -656,7 +731,7 @@ export function renderRelations(target, v) {
       t("p", "选中一条线程，查看它的因果拆分关系（refs）与同席位并发提示。", { className: "hint" }),
     );
     target.list.replaceChildren(...openList(open, v, null));
-    target.people.replaceChildren();
+    target.people.replaceChildren(t("li", "暂无参与者。", { className: "empty" }));
     return;
   }
 

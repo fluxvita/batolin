@@ -31,20 +31,31 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
 
   private var statusItem: NSStatusItem!
   private var panel: OverlayPanel!
+  private var glassView: NSVisualEffectView!
   private var webView: WKWebView!
   private var hotKeyRef: EventHotKeyRef?
   private var globalClickMonitor: Any?
 
   private var demoPort: Int = 4700
   private var explicitUrl: String?
+  private var reconnectDelay: TimeInterval = 1.0
+  private var connectGeneration: Int = 0
   private var currentMode: String = "hidden"
   private var topGap: CGFloat = 0
   private var pendingCount: Int = 0
   private var workingCount: Int = 0
+  private var hasAlert: Bool = false
   private var mutedNudges: Bool = false
-  private var targetWidth: CGFloat = 484
-  private var targetHeight: CGFloat = 82
+  private var targetWidth: CGFloat = 112
+  private var targetHeight: CGFloat = 74
+  private var vesselWidth: CGFloat = 44
+  private var vesselHeight: CGFloat = 36
+  private var sheetOpen: Bool = false
   private var webLoaded: Bool = false
+  private var lastStatusVisualKey: String = ""
+  private var lastPanelFrame: NSRect = .zero
+  private var glyphCache: [String: NSImage] = [:]
+  private var shrinkWorkItem: DispatchWorkItem?
 
   override init() {
     super.init()
@@ -93,33 +104,59 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
 
   // MARK: - Menu Bar Status Item (Cerulean Healthy <-> Sunlit Gold Pending)
 
+  private func activeSourceLabel() -> String {
+    if explicitUrl != nil { return "自定义连接" }
+    return demoPort == 4701 ? "本地实时桥接 (:4701)" : "Batolin Demo (:\(demoPort))"
+  }
+
+  private func updateStatusTooltip() {
+    statusItem?.button?.toolTip = "Batolin 悬浮指挥台 · \(activeSourceLabel()) (⌥B 唤起 · 右键切换数据源)"
+  }
+
   private func setupStatusItem() {
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     if let btn = statusItem.button {
       btn.target = self
       btn.action = #selector(handleStatusClick(_:))
       btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
-      btn.toolTip = "Batolin 悬浮指挥台 (⌥B 唤起 · 右键菜单)"
     }
+    updateStatusTooltip()
     updateStatusItemVisual()
   }
 
   private func updateStatusItemVisual() {
+    let key = "\(pendingCount):\(workingCount):\(hasAlert ? 1 : 0):\(mutedNudges ? 1 : 0)"
+    if key == lastStatusVisualKey { return }
+    lastStatusVisualKey = key
     guard let btn = statusItem.button else { return }
-    btn.image = makeStatusGlyph(pending: pendingCount, muted: mutedNudges)
+    let glyphState = hasAlert ? "a" : (pendingCount > 0 ? "p" : (workingCount > 0 ? "w" : "i"))
+    let glyphKey = "\(glyphState):\(mutedNudges ? 1 : 0)"
+    if let cached = glyphCache[glyphKey] {
+      btn.image = cached
+    } else {
+      let img = makeStatusGlyph(
+        pending: pendingCount,
+        working: workingCount,
+        hasAlert: hasAlert,
+        muted: mutedNudges,
+      )
+      glyphCache[glyphKey] = img
+      btn.image = img
+    }
     btn.imagePosition = .imageLeading
     if pendingCount > 0 {
+      let activeColor = hasAlert
+        ? NSColor(calibratedRed: 0.882, green: 0.114, blue: 0.282, alpha: 1.0)
+        : NSColor(calibratedRed: 0.77, green: 0.51, blue: 0.03, alpha: 1.0)
       let attrs: [NSAttributedString.Key: Any] = [
         .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .bold),
-        .foregroundColor: mutedNudges
-          ? NSColor.secondaryLabelColor
-          : NSColor(calibratedRed: 0.78, green: 0.48, blue: 0.02, alpha: 1.0),
+        .foregroundColor: (mutedNudges && !hasAlert) ? NSColor.secondaryLabelColor : activeColor,
       ]
       btn.attributedTitle = NSAttributedString(string: " \(pendingCount)", attributes: attrs)
     } else if workingCount > 0 {
       let attrs: [NSAttributedString.Key: Any] = [
         .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold),
-        .foregroundColor: NSColor(calibratedRed: 0.05, green: 0.56, blue: 0.84, alpha: 1.0),
+        .foregroundColor: NSColor(calibratedRed: 0.01, green: 0.52, blue: 0.78, alpha: 1.0),
       ]
       btn.attributedTitle = NSAttributedString(string: " \(workingCount)", attributes: attrs)
     } else {
@@ -127,27 +164,39 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     }
   }
 
-  private func makeStatusGlyph(pending: Int, muted: Bool) -> NSImage {
+  private func makeStatusGlyph(pending: Int, working: Int, hasAlert: Bool, muted: Bool) -> NSImage {
     let size = NSSize(width: 17, height: 17)
     let img = NSImage(size: size)
     img.lockFocus()
     defer { img.unlockFocus() }
 
-    let cerulean = NSColor(calibratedRed: 0.055, green: 0.647, blue: 0.914, alpha: 1.0)
-    let gold = NSColor(calibratedRed: 0.961, green: 0.722, blue: 0.180, alpha: 1.0)
-    let mutedSlate = NSColor(calibratedRed: 0.54, green: 0.62, blue: 0.72, alpha: 0.85)
+    let obsidian = NSColor(calibratedRed: 0.067, green: 0.075, blue: 0.094, alpha: 0.88)
+    let cerulean = NSColor(calibratedRed: 0.008, green: 0.518, blue: 0.780, alpha: 1.0)
+    let gold = NSColor(calibratedRed: 0.898, green: 0.631, blue: 0.098, alpha: 1.0)
+    let crimson = NSColor(calibratedRed: 0.882, green: 0.114, blue: 0.282, alpha: 1.0)
+    let mutedSlate = NSColor(calibratedRed: 0.52, green: 0.54, blue: 0.59, alpha: 0.85)
 
-    let outer = NSBezierPath(ovalIn: NSRect(x: 2.0, y: 2.0, width: 13.0, height: 13.0))
-    outer.lineWidth = 1.6
-    let strokeColor = muted ? mutedSlate : (pending > 0 ? gold : cerulean)
-    strokeColor.setStroke()
-    strokeColor.withAlphaComponent(0.14).setFill()
-    outer.fill()
-    outer.stroke()
-
-    let core = NSBezierPath(ovalIn: NSRect(x: 5.7, y: 5.7, width: 5.6, height: 5.6))
-    (muted ? mutedSlate : (pending > 0 ? gold : cerulean)).setFill()
-    core.fill()
+    // Pure borderless optical dot / hollow ring signifier (zero outer box border)
+    if hasAlert && (!muted || pending > 0) {
+      crimson.withAlphaComponent(0.24).setFill()
+      NSBezierPath(ovalIn: NSRect(x: 2.8, y: 2.8, width: 11.4, height: 11.4)).fill()
+      crimson.setFill()
+      NSBezierPath(ovalIn: NSRect(x: 5.2, y: 5.2, width: 6.6, height: 6.6)).fill()
+    } else if pending > 0 && !muted {
+      gold.withAlphaComponent(0.26).setFill()
+      NSBezierPath(ovalIn: NSRect(x: 2.8, y: 2.8, width: 11.4, height: 11.4)).fill()
+      gold.setFill()
+      NSBezierPath(ovalIn: NSRect(x: 5.2, y: 5.2, width: 6.6, height: 6.6)).fill()
+    } else if working > 0 && !muted {
+      let ring = NSBezierPath(ovalIn: NSRect(x: 4.2, y: 4.2, width: 8.6, height: 8.6))
+      ring.lineWidth = 1.85
+      cerulean.setStroke()
+      ring.stroke()
+    } else {
+      let coreColor = muted ? mutedSlate : obsidian
+      coreColor.setFill()
+      NSBezierPath(ovalIn: NSRect(x: 5.5, y: 5.5, width: 6.0, height: 6.0)).fill()
+    }
 
     img.isTemplate = false
     return img
@@ -175,15 +224,31 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     menu.addItem(toggleItem)
 
     let simItem = NSMenuItem(
-      title: "触发演示卡点 (L1 顶部轻浮岛)",
+      title: "演示：P1 提问雾白瓷滴 (方案 A)",
       action: #selector(menuSimulateBlocker),
       keyEquivalent: "",
     )
     simItem.target = self
     menu.addItem(simItem)
 
+    let alertItem = NSMenuItem(
+      title: "演示：P0 预警红线 (!)",
+      action: #selector(menuSimulateAlert),
+      keyEquivalent: "",
+    )
+    alertItem.target = self
+    menu.addItem(alertItem)
+
+    let doneItem = NSMenuItem(
+      title: "演示：任务完成提示 (✓)",
+      action: #selector(menuSimulateDone),
+      keyEquivalent: "",
+    )
+    doneItem.target = self
+    menu.addItem(doneItem)
+
     let muteItem = NSMenuItem(
-      title: "静音自动轻浮岛（仅留菜单栏角标）",
+      title: "静音自动提示（仅留菜单栏角标）",
       action: #selector(menuToggleMute),
       keyEquivalent: "",
     )
@@ -193,16 +258,54 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
 
     menu.addItem(.separator())
 
+    let liveItem = NSMenuItem(
+      title: "数据源：本地实时桥接 (:4701)",
+      action: #selector(menuSwitchLocalBridge),
+      keyEquivalent: "",
+    )
+    liveItem.target = self
+    liveItem.state = (explicitUrl == nil && demoPort == 4701) ? .on : .off
+    menu.addItem(liveItem)
+
+    let demoItem = NSMenuItem(
+      title: "数据源：Batolin Demo (:4700)",
+      action: #selector(menuSwitchDemo),
+      keyEquivalent: "",
+    )
+    demoItem.target = self
+    demoItem.state = (explicitUrl == nil && demoPort == 4700) ? .on : .off
+    menu.addItem(demoItem)
+
+    menu.addItem(.separator())
+
     let openItem = NSMenuItem(
-      title: "打开完整 Batolin 画布",
+      title: "打开完整 Batolin 画布 (\(activeSourceLabel()))",
       action: #selector(menuOpenFull),
       keyEquivalent: "",
     )
     openItem.target = self
     menu.addItem(openItem)
 
+    if explicitUrl == nil && demoPort == 4701 {
+      let previewItem = NSMenuItem(
+        title: "打开产物验收台 (L3 截图 / 视频 / 原型)",
+        action: #selector(menuOpenPreview),
+        keyEquivalent: "",
+      )
+      previewItem.target = self
+      menu.addItem(previewItem)
+    }
+
+    let labItem = NSMenuItem(
+      title: "打开水滴样式实验室 (/signal-lab)",
+      action: #selector(menuOpenSignalLab),
+      keyEquivalent: "",
+    )
+    labItem.target = self
+    menu.addItem(labItem)
+
     let reloadItem = NSMenuItem(
-      title: "重新连接本机 Demo",
+      title: "重新连接当前数据源",
       action: #selector(menuReconnect),
       keyEquivalent: "",
     )
@@ -225,16 +328,53 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     mutedNudges = false
     sendWebCommand("simulateBlocker")
   }
+  @objc private func menuSimulateAlert() {
+    mutedNudges = false
+    sendWebCommand("simulateAlert")
+  }
+  @objc private func menuSimulateDone() {
+    mutedNudges = false
+    sendWebCommand("simulateDone")
+  }
   @objc private func menuToggleMute() {
     mutedNudges.toggle()
-    if mutedNudges && currentMode == "pill" {
-      sendWebCommand("collapse")
+    if mutedNudges && (currentMode == "pill" || currentMode == "bead") {
+      sendWebCommand("forceHide")
     }
     updateStatusItemVisual()
   }
+  @objc private func menuSwitchLocalBridge() { switchSourcePort(4701) }
+  @objc private func menuSwitchDemo() { switchSourcePort(4700) }
   @objc private func menuOpenFull() { openFullConsoleInBrowser() }
-  @objc private func menuReconnect() { connectOverlaySession() }
+  @objc private func menuOpenPreview() {
+    if let url = URL(string: "http://127.0.0.1:\(demoPort)/preview") {
+      NSWorkspace.shared.open(url)
+    }
+  }
+  @objc private func menuOpenSignalLab() {
+    if let url = URL(string: "http://127.0.0.1:\(demoPort)/signal-lab") {
+      NSWorkspace.shared.open(url)
+    }
+  }
+  @objc private func menuReconnect() {
+    reconnectDelay = 1.0
+    connectOverlaySession()
+  }
   @objc private func menuQuit() { NSApp.terminate(nil) }
+
+  private func switchSourcePort(_ port: Int) {
+    explicitUrl = nil
+    demoPort = port
+    pendingCount = 0
+    workingCount = 0
+    hasAlert = false
+    lastStatusVisualKey = ""
+    reconnectDelay = 1.0
+    webLoaded = false
+    updateStatusTooltip()
+    updateStatusItemVisual()
+    connectOverlaySession()
+  }
 
   // MARK: - Borderless Transparent Top-Center NSPanel + WKWebView
 
@@ -267,15 +407,52 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     let cfg = WKWebViewConfiguration()
     cfg.userContentController = contentController
 
-    webView = WKWebView(frame: panel.contentView!.bounds, configuration: cfg)
-    webView.autoresizingMask = [.width, .height]
+    guard let contentView = panel.contentView else { return }
+    contentView.wantsLayer = true
+
+    // True macOS behind-window Liquid Glass vibrancy synced strictly to `.ov-vessel` layout bounds
+    glassView = NSVisualEffectView(frame: .zero)
+    glassView.material = .popover
+    glassView.blendingMode = .behindWindow
+    glassView.state = .active
+    glassView.appearance = NSAppearance(named: .aqua)
+    glassView.wantsLayer = true
+    glassView.layer?.masksToBounds = true
+    glassView.layer?.cornerRadius = 12
+    glassView.layer?.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+    glassView.alphaValue = 0.92
+    glassView.isHidden = true
+
+    webView = WKWebView(frame: contentView.bounds, configuration: cfg)
+    webView.translatesAutoresizingMaskIntoConstraints = false
     webView.navigationDelegate = self
     webView.setValue(false, forKey: "drawsBackground")
     if #available(macOS 13.3, *) {
       webView.isInspectable = true
     }
 
-    panel.contentView?.addSubview(webView)
+    contentView.addSubview(glassView)
+    contentView.addSubview(webView)
+    NSLayoutConstraint.activate([
+      webView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+      webView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+      webView.topAnchor.constraint(equalTo: contentView.topAnchor),
+      webView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+    ])
+  }
+
+  private func syncGlassLayer(for panelSize: NSSize) {
+    // Only show behind-window vibrancy in L2 expanded mode; L0.5 bead & L1 pill use borderless
+    // Frosted Alabaster ceramic translucency directly in WKWebView (zero glass-box flash on morph!).
+    let show = currentMode == "expanded"
+    glassView.isHidden = !show
+    if !show { return }
+    let vw = min(vesselWidth, panelSize.width)
+    let vh = min(vesselHeight, panelSize.height)
+    let gx = round((panelSize.width - vw) / 2)
+    let gy = round(panelSize.height - vh)
+    glassView.layer?.cornerRadius = 12
+    glassView.frame = NSRect(x: gx, y: gy, width: vw, height: vh)
   }
 
   private func activeScreen() -> NSScreen {
@@ -295,36 +472,68 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     return NSRect(x: x, y: y, width: w, height: h)
   }
 
-  private func applyPanelGeometry(animated: Bool) {
+  private func applyPanelGeometry() {
     let next = topCenterFrame(width: targetWidth, height: targetHeight)
-    if animated && panel.isVisible {
-      NSAnimationContext.runAnimationGroup { ctx in
-        ctx.duration = 0.26
-        ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-        panel.animator().setFrame(next, display: true)
-      }
-    } else {
+    let frameChanged =
+      !panel.isVisible ||
+      abs(next.origin.x - lastPanelFrame.origin.x) >= 0.5 ||
+      abs(next.origin.y - lastPanelFrame.origin.y) >= 0.5 ||
+      abs(next.size.width - lastPanelFrame.size.width) >= 0.5 ||
+      abs(next.size.height - lastPanelFrame.size.height) >= 0.5
+    if frameChanged {
+      lastPanelFrame = next
+      // Resize NSPanel synchronously so WKWebView's remote IOSurface never clips/shears behind glassView.
       panel.setFrame(next, display: true)
+      panel.contentView?.layoutSubtreeIfNeeded()
+      webView.needsDisplay = true
     }
+    syncGlassLayer(for: next.size)
   }
 
-  private func showPillNonActivating() {
-    if mutedNudges { return }
+  private func showFloatingNonActivating(deferShrink: Bool = false, breakthrough: Bool = false) {
+    if mutedNudges && !hasAlert && !breakthrough { return }
+    shrinkWorkItem?.cancel()
+    shrinkWorkItem = nil
     panel.allowKeyFocus = false
-    applyPanelGeometry(animated: panel.isVisible)
+    glassView.isHidden = true
+
+    let next = topCenterFrame(width: targetWidth, height: targetHeight)
+    let isShrinking =
+      deferShrink &&
+      panel.isVisible &&
+      (next.size.width < lastPanelFrame.size.width - 1 || next.size.height < lastPanelFrame.size.height - 1)
+    if isShrinking {
+      let item = DispatchWorkItem { [weak self] in
+        guard let self else { return }
+        if self.currentMode == "bead" {
+          self.applyPanelGeometry()
+        }
+      }
+      shrinkWorkItem = item
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.38, execute: item)
+    } else {
+      applyPanelGeometry()
+    }
     panel.orderFrontRegardless()
   }
 
   private func showExpandedFocused() {
+    shrinkWorkItem?.cancel()
+    shrinkWorkItem = nil
     panel.allowKeyFocus = true
-    applyPanelGeometry(animated: panel.isVisible)
+    if targetWidth < 580 { targetWidth = 600 }
+    if targetHeight < 200 { targetHeight = 260 }
+    applyPanelGeometry()
     NSApp.activate(ignoringOtherApps: true)
     panel.makeKeyAndOrderFront(nil)
   }
 
   private func hidePanel() {
+    shrinkWorkItem?.cancel()
+    shrinkWorkItem = nil
     panel.allowKeyFocus = false
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+    glassView.isHidden = true
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) { [weak self] in
       guard let self else { return }
       if self.currentMode == "hidden" {
         self.panel.orderOut(nil)
@@ -411,6 +620,8 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
   // MARK: - Session Connection (Demo `/direct-url` or Explicit One-Time `--url`)
 
   private func connectOverlaySession() {
+    connectGeneration += 1
+    let gen = connectGeneration
     if let urlStr = explicitUrl, let url = URL(string: urlStr) {
       webView.load(URLRequest(url: url))
       return
@@ -427,11 +638,19 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
          raw.hasPrefix("http://127.0.0.1:")
       {
         DispatchQueue.main.async {
-          self?.webView.load(URLRequest(url: targetUrl))
+          guard let self, self.connectGeneration == gen else { return }
+          self.reconnectDelay = 1.0
+          self.webView.load(URLRequest(url: targetUrl))
         }
       } else {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-          self?.connectOverlaySession()
+        DispatchQueue.main.async {
+          guard let self, self.connectGeneration == gen else { return }
+          let delay = self.reconnectDelay
+          self.reconnectDelay = min(8.0, self.reconnectDelay * 1.8)
+          DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.connectGeneration == gen else { return }
+            self.connectOverlaySession()
+          }
         }
       }
     }.resume()
@@ -439,6 +658,18 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     webLoaded = true
+    reconnectDelay = 1.0
+  }
+
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    webLoaded = false
+    let gen = connectGeneration
+    let delay = reconnectDelay
+    reconnectDelay = min(8.0, reconnectDelay * 1.8)
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+      guard let self, self.connectGeneration == gen else { return }
+      self.connectOverlaySession()
+    }
   }
 
   // MARK: - JS -> Native Bridge (`window.webkit.messageHandlers.batolinOverlay`)
@@ -452,10 +683,14 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     case "state":
       let nextMode = (dict["mode"] as? String) ?? currentMode
       if let gap = dict["topGap"] as? Double { topGap = max(0, CGFloat(gap)) }
-      if let w = dict["width"] as? Double { targetWidth = max(340, CGFloat(w)) }
-      if let h = dict["height"] as? Double { targetHeight = max(72, CGFloat(h)) }
+      if let w = dict["width"] as? Double { targetWidth = max(64, CGFloat(w)) }
+      if let h = dict["height"] as? Double { targetHeight = max(48, CGFloat(h)) }
+      if let vw = dict["vesselW"] as? Double { vesselWidth = max(40, CGFloat(vw)) }
+      if let vh = dict["vesselH"] as? Double { vesselHeight = max(32, CGFloat(vh)) }
+      if let so = dict["sheetOpen"] as? Bool { sheetOpen = so }
       if let p = dict["pending"] as? Int { pendingCount = p }
       if let wk = dict["working"] as? Int { workingCount = wk }
+      if let alert = dict["hasAlert"] as? Bool { hasAlert = alert }
       updateStatusItemVisual()
 
       let prevMode = currentMode
@@ -464,12 +699,15 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
         if prevMode != "expanded" || !panel.isVisible {
           showExpandedFocused()
         } else {
-          applyPanelGeometry(animated: true)
+          applyPanelGeometry()
         }
-      } else if nextMode == "pill" {
-        if !mutedNudges {
-          showPillNonActivating()
+      } else if nextMode == "bead" || nextMode == "pill" {
+        if !mutedNudges || hasAlert {
+          let shouldDeferShrink =
+            nextMode == "bead" && (prevMode == "pill" || prevMode == "expanded")
+          showFloatingNonActivating(deferShrink: shouldDeferShrink)
         } else {
+          glassView.isHidden = true
           panel.orderOut(nil)
         }
       } else {
@@ -477,14 +715,28 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
       }
 
     case "nudge":
-      if !mutedNudges && currentMode != "expanded" {
-        currentMode = "pill"
-        showPillNonActivating()
+      let prio = (dict["priority"] as? String) ?? "P1"
+      let nudgeMode = (dict["mode"] as? String) ?? "bead"
+      let allowBreakthrough = !mutedNudges || prio == "P0"
+      if allowBreakthrough && currentMode != "expanded" {
+        if prio == "P0" { hasAlert = true }
+        currentMode = nudgeMode
+        showFloatingNonActivating(deferShrink: false, breakthrough: prio == "P0")
+      }
+
+    case "quietMode":
+      if let enabled = dict["enabled"] as? Bool {
+        mutedNudges = enabled
+        if mutedNudges && (currentMode == "pill" || currentMode == "bead") && !hasAlert {
+          sendWebCommand("forceHide")
+        }
+        updateStatusItemVisual()
       }
 
     case "expand":
+      let wasExpanded = currentMode == "expanded" && panel.isVisible
       currentMode = "expanded"
-      showExpandedFocused()
+      if !wasExpanded { showExpandedFocused() }
 
     case "collapse":
       currentMode = "hidden"
@@ -492,6 +744,14 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
 
     case "openFull":
       openFullConsoleInBrowser()
+
+    case "openPreview":
+      if let raw = dict["url"] as? String,
+         (raw.hasPrefix("http://127.0.0.1:") || raw.hasPrefix("http://localhost:")),
+         let url = URL(string: raw)
+      {
+        NSWorkspace.shared.open(url)
+      }
 
     case "copy":
       if let text = dict["text"] as? String {

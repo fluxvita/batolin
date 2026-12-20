@@ -15,6 +15,7 @@
 // Open http://127.0.0.1:4700/ . Every visit there starts a fresh UiServer and redirects to its
 // one-time link, so the page can be opened any number of times.
 
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { uiAssets } from "../src/ui/assets.ts";
 import { type UiBackend, UiServer } from "../src/ui/server.ts";
@@ -145,7 +146,7 @@ const fleet = line("my-fleet", { version: 2, star: { hub: "orch" } }, [
     host: "antigravity",
     account: "antigravity",
     signals: {
-      context: { used: 0.56 },
+      context: { used: 0.86 },
       activity: { last_tool: "edit_file", steps_this_turn: 4 },
       steps: {
         done: 3,
@@ -246,9 +247,24 @@ const fleet = line("my-fleet", { version: 2, star: { hub: "orch" } }, [
       quota: { level: "ok", used: 0.34 },
       question: {
         kind: "question",
+        priority: "P2",
         tool: null,
+        title: "落地页首屏标语定稿",
         text: "初稿：「你的 Agent，不止在一台电脑上。」确认保留主标语还是换极简两行版？",
-        options: ["保留主标语", "换极简两行版"],
+        detail: "两版均已通过桌面与 390px 移动端首屏折行检查，仅影响视觉节奏与字数密度。",
+        options: [
+          {
+            id: "keep_main",
+            label: "保留主标语「你的 Agent，不止在一台电脑上。」",
+            desc: "跨设备心智最直接，首屏转化信息完整，推荐用于 0.2.0 首发页。",
+            recommended: true,
+          },
+          {
+            id: "minimal_two_line",
+            label: "切换极简两行版（短标题 + 副标题）",
+            desc: "留白更大，但需要副标题补足多机协同说明。",
+          },
+        ],
       },
       transcript: [
         {
@@ -272,7 +288,39 @@ const fleet = line("my-fleet", { version: 2, star: { hub: "orch" } }, [
   seat("ios", {
     device_name: "mac-studio",
     account: "~/.claude-work",
-    signals: { context: { used: 0.64 }, quota: { level: "near", used: 0.84 } },
+    signals: {
+      context: { used: 0.71 },
+      quota: { level: "near", used: 0.84 },
+      question: {
+        kind: "question",
+        priority: "P1",
+        tool: null,
+        ref: "fluxvita/batolin-ios!100",
+        url: "https://github.com/fluxvita/batolin/pull/100",
+        title: "TestFlight 打包与 Bundle ID 决策",
+        text: "TestFlight 用哪个 bundle id？（检测到 2 个可用签名配置）",
+        detail:
+          "Release 0.2.0 (build 214) 与旧版 TestFlight 通道存在 Bundle ID 分叉，零源码冲突，仅决定内测灰度组归属与通知证书。",
+        options: [
+          {
+            id: "use_beta_bundle",
+            label: "使用 ai.fluxvita.batolin.beta 并自动推送内测组（推荐）",
+            desc: "与线上生产 App 隔离安装，保留历史 213 灰度用户并自动触发回归校验。",
+            recommended: true,
+          },
+          {
+            id: "use_prod_bundle",
+            label: "使用正式 ai.fluxvita.batolin 打包但暂不发外部测试",
+            desc: "仅上传 App Store Connect 内部测试，避免正式通道误触推送。",
+          },
+          {
+            id: "manual_sign",
+            label: "暂缓上传，由我本机手动核对证书后处理",
+            desc: "保留当前构建产物在 mac-studio，不触碰 TestFlight 状态。",
+          },
+        ],
+      },
+    },
   }),
   seat("api", {
     device_name: "mac-studio",
@@ -1304,6 +1352,304 @@ function onPersonMessage(l: Line, m: Msg) {
   });
 }
 
+interface DemoWildcard {
+  line: string;
+  prefix: string;
+  kind: string;
+  argv: string[];
+  cwd: string;
+  permission_mode: string | null;
+  max_running: number;
+  max_names: number;
+  running: number;
+  names: string[];
+  hold: "local" | "pending" | "held" | "refused";
+  hold_problem: string | null;
+}
+
+interface DemoRemoteWildcard {
+  line: string;
+  prefix: string;
+  kind: string;
+  device_name: string;
+  max_running: number;
+  max_names: number;
+  running: number;
+  names: string[];
+}
+
+const DEMO_SEAT_NAME_RE = /^[a-z0-9_-]+$/;
+
+const demoWildcards: DemoWildcard[] = [
+  {
+    line: "starter",
+    prefix: "agent-",
+    kind: "claude-code",
+    argv: ["claude", "--background"],
+    cwd: "~/workspace/app",
+    permission_mode: null,
+    max_running: 4,
+    max_names: 16,
+    running: 0,
+    names: [],
+    hold: "local",
+    hold_problem: null,
+  },
+  {
+    line: "starter",
+    prefix: "dsh-",
+    kind: "dsh",
+    argv: ["dsh", "run"],
+    cwd: "~/workspace/app",
+    permission_mode: null,
+    max_running: 4,
+    max_names: 16,
+    running: 0,
+    names: [],
+    hold: "local",
+    hold_problem: null,
+  },
+  {
+    line: "fresh",
+    prefix: "agent-",
+    kind: "claude-code",
+    argv: ["claude", "--background"],
+    cwd: "~/workspace",
+    permission_mode: null,
+    max_running: 4,
+    max_names: 16,
+    running: 0,
+    names: [],
+    hold: "local",
+    hold_problem: null,
+  },
+  {
+    line: "fresh",
+    prefix: "ag-",
+    kind: "antigravity",
+    argv: ["antigravity", "session"],
+    cwd: "~/workspace",
+    permission_mode: null,
+    max_running: 4,
+    max_names: 16,
+    running: 0,
+    names: [],
+    hold: "local",
+    hold_problem: null,
+  },
+  {
+    line: "default",
+    prefix: "agent-",
+    kind: "claude-code",
+    argv: ["claude", "--background"],
+    cwd: "~/workspace/batolin",
+    permission_mode: null,
+    max_running: 4,
+    max_names: 16,
+    running: 0,
+    names: [],
+    hold: "local",
+    hold_problem: null,
+  },
+  {
+    line: "default",
+    prefix: "codex-",
+    kind: "codex",
+    argv: ["codex", "exec"],
+    cwd: "~/workspace/batolin",
+    permission_mode: null,
+    max_running: 4,
+    max_names: 16,
+    running: 0,
+    names: [],
+    hold: "local",
+    hold_problem: null,
+  },
+  {
+    line: "solo-desk",
+    prefix: "agent-",
+    kind: "claude-code",
+    argv: ["claude", "--background"],
+    cwd: "~/workspace/product",
+    permission_mode: null,
+    max_running: 4,
+    max_names: 16,
+    running: 0,
+    names: [],
+    hold: "local",
+    hold_problem: null,
+  },
+  {
+    line: "solo-desk",
+    prefix: "qa-",
+    kind: "dsh",
+    argv: ["dsh", "run"],
+    cwd: "~/workspace/product",
+    permission_mode: null,
+    max_running: 4,
+    max_names: 16,
+    running: 0,
+    names: [],
+    hold: "local",
+    hold_problem: null,
+  },
+  {
+    line: "my-fleet",
+    prefix: "agent-",
+    kind: "claude-code",
+    argv: ["claude", "--background"],
+    cwd: "~/workspace/batolin",
+    permission_mode: null,
+    max_running: 6,
+    max_names: 16,
+    running: 0,
+    names: [],
+    hold: "held",
+    hold_problem: null,
+  },
+  {
+    line: "my-fleet",
+    prefix: "dsh-",
+    kind: "dsh",
+    argv: ["dsh", "run"],
+    cwd: "~/workspace/batolin",
+    permission_mode: null,
+    max_running: 4,
+    max_names: 16,
+    running: 1,
+    names: ["dsh-qa"],
+    hold: "held",
+    hold_problem: null,
+  },
+  {
+    line: "my-fleet",
+    prefix: "ag-",
+    kind: "antigravity",
+    argv: ["antigravity", "session"],
+    cwd: "~/workspace/batolin",
+    permission_mode: null,
+    max_running: 4,
+    max_names: 16,
+    running: 0,
+    names: [],
+    hold: "held",
+    hold_problem: null,
+  },
+  {
+    line: "scale-fleet",
+    prefix: "worker-",
+    kind: "claude-code",
+    argv: ["claude", "--background"],
+    cwd: "~/workspace/fleet",
+    permission_mode: null,
+    max_running: 12,
+    max_names: 32,
+    running: 2,
+    names: [],
+    hold: "held",
+    hold_problem: null,
+  },
+  {
+    line: "team-line",
+    prefix: "agent-",
+    kind: "claude-code",
+    argv: ["claude", "--background"],
+    cwd: "~/workspace/team",
+    permission_mode: null,
+    max_running: 6,
+    max_names: 16,
+    running: 0,
+    names: [],
+    hold: "held",
+    hold_problem: null,
+  },
+];
+
+const demoRemoteWildcards: DemoRemoteWildcard[] = [
+  {
+    line: "my-fleet",
+    prefix: "gpu-",
+    kind: "dsh",
+    device_name: "linux-box",
+    max_running: 4,
+    max_names: 16,
+    running: 0,
+    names: [],
+  },
+];
+
+function accountForHost(host: string): string {
+  if (host === "dsh") return "~/.dsh";
+  if (host === "antigravity") return "antigravity";
+  if (host === "codex") return "~/.codex";
+  return "~/.claude";
+}
+
+/** 0031 Wildcard Seat materialization: derives & broadcasts a brand-new Agent seat on first message. */
+function materializeWildcardSeat(l: Line, seatName: string, standby: boolean): Obj | null {
+  if (
+    !DEMO_SEAT_NAME_RE.test(seatName) ||
+    seatName.length > 64 ||
+    seatName === "system" ||
+    l.objects.has(seatName)
+  ) {
+    return null;
+  }
+  const localPool = demoWildcards.find(
+    (w) =>
+      w.line === l.name &&
+      w.hold !== "refused" &&
+      seatName.length > w.prefix.length &&
+      seatName.startsWith(w.prefix),
+  );
+  const remotePool =
+    localPool === undefined
+      ? demoRemoteWildcards.find(
+          (w) =>
+            w.line === l.name && seatName.length > w.prefix.length && seatName.startsWith(w.prefix),
+        )
+      : undefined;
+  const pool = localPool ?? remotePool;
+  if (pool === undefined) return null;
+  if (pool.names.length >= pool.max_names) {
+    throw Object.assign(new Error(`wildcard ${pool.prefix}* limit_reached (${pool.max_names})`), {
+      code: "limit_reached",
+    });
+  }
+  const newObj = seat(seatName, {
+    host: pool.kind,
+    account: accountForHost(pool.kind),
+    state: standby ? "idle" : "working",
+    ...(remotePool !== undefined ? { device_name: remotePool.device_name } : {}),
+    launcher: {
+      declared: true,
+      wildcard: pool.prefix,
+      transient: true,
+      ...(localPool !== undefined ? { cwd: localPool.cwd } : {}),
+    },
+    signals: {
+      context: { used: standby ? 0.02 : 0.04 },
+      quota: { level: "ok", used: 0.22 },
+      activity: { last_tool: standby ? "ready" : "boot", steps_this_turn: 1 },
+      transcript: [
+        {
+          at: new Date().toISOString(),
+          kind: "batolin",
+          text: `[0031 wildcard ${pool.prefix}*] 已按通配声明自动派生新席位 @${seatName}（${pool.kind}${remotePool ? ` · ${remotePool.device_name}` : ""}）。`,
+        },
+      ],
+    },
+  });
+  l.objects.set(seatName, newObj);
+  if (!pool.names.includes(seatName)) pool.names.push(seatName);
+  pool.running = Math.min(pool.max_running, pool.running + 1);
+  for (const li of listeners.get(l.name) ?? []) {
+    if (li.kind === "status") li.onEvent({ event: "state", status: { ...newObj } });
+  }
+  record(l, { type: "state", seat: seatName, action: standby ? "idle" : "working" });
+  return newObj;
+}
+
 const backend: UiBackend = {
   async request(op, params, lineName) {
     const l = lineOf(lineName);
@@ -1356,6 +1702,15 @@ const backend: UiBackend = {
               },
             ],
           },
+          primary_seats: [
+            { line: "my-fleet", seat: "orch" },
+            { line: "my-fleet", seat: "dsh-qa" },
+            { line: "starter", seat: "claude" },
+            { line: "solo-desk", seat: "lead" },
+            { line: "team-line", seat: "pm" },
+          ],
+          wildcard_seats: demoWildcards.map((w) => ({ ...w, names: [...w.names] })),
+          remote_wildcard_seats: demoRemoteWildcards.map((w) => ({ ...w, names: [...w.names] })),
         };
       case "line.list":
         return lines.map((x) => {
@@ -1390,8 +1745,19 @@ const backend: UiBackend = {
       }
       case "msg.publish": {
         const subject = String(params["subject"] ?? "");
-        if (!subject.startsWith("seat.") || !l.objects.has(subject.slice(5))) {
-          throw Object.assign(new Error(`no seat ${subject}`), { code: "bad_request" });
+        const targetSeat = subject.startsWith("seat.") ? subject.slice(5) : "";
+        const rawBody = String(params["body"] ?? "");
+        const isStandbyBoot = rawBody.trim() === "初始化待命";
+        if (!subject.startsWith("seat.")) {
+          throw Object.assign(new Error(`invalid subject ${subject}`), { code: "bad_request" });
+        }
+        let spawned = false;
+        if (!l.objects.has(targetSeat)) {
+          const created = materializeWildcardSeat(l, targetSeat, isStandbyBoot);
+          if (created === null) {
+            throw Object.assign(new Error(`no seat ${subject}`), { code: "bad_request" });
+          }
+          spawned = true;
         }
         // Prototype demo action: immediate manual release of a held conditional dispatch
         if (typeof params["release_id"] === "string" && params["release_id"] !== "") {
@@ -1399,7 +1765,7 @@ const backend: UiBackend = {
           return {
             id: released?.id ?? params["release_id"],
             duplicate: false,
-            deliveries: [{ seat: subject.slice(5), mode: "turn", limited_by: null }],
+            deliveries: [{ seat: targetSeat, mode: "turn", limited_by: null }],
           };
         }
         // Prototype demo action: cascade cancel a root task's `refs` subtree
@@ -1408,7 +1774,7 @@ const backend: UiBackend = {
           return {
             id: params["cancel_tree"],
             duplicate: false,
-            deliveries: [{ seat: subject.slice(5), mode: "passive", limited_by: null }],
+            deliveries: [{ seat: targetSeat, mode: "passive", limited_by: null }],
           };
         }
         const mode = typeof params["mode"] === "string" ? params["mode"] : "turn";
@@ -1416,18 +1782,22 @@ const backend: UiBackend = {
           ? (params["wait_for"] as unknown[]).filter((x): x is string => typeof x === "string")
           : [];
         const isConditional = waitFor.length > 0;
-        const m = send(l, P, subject, String(params["body"] ?? ""), {
+        const m = send(l, P, subject, rawBody, {
           reply_to: typeof params["reply_to"] === "string" ? params["reply_to"] : null,
           refs: Array.isArray(params["refs"]) ? (params["refs"] as string[]) : [],
           mode,
           stage: isConditional ? "conditional" : "handed",
           ...(isConditional ? { wait_for: waitFor } : {}),
         });
-        if (!isConditional && mode !== "passive") later(300, () => onPersonMessage(l, m));
+        if (!isConditional && mode !== "passive" && !isStandbyBoot) {
+          later(300, () => onPersonMessage(l, m));
+        }
         return {
           id: m.id,
           duplicate: false,
-          deliveries: [{ seat: subject.slice(5), mode, limited_by: null }],
+          spawned,
+          seat: targetSeat,
+          deliveries: [{ seat: targetSeat, mode, limited_by: null }],
         };
       }
       case "seat.clear": {
@@ -1500,7 +1870,11 @@ const backend: UiBackend = {
             code: "demo",
             message: "this page runs on made-up data (packages/local/demo/ui-demo.ts)",
           },
-          { level: "info", code: "local_ok", message: "the local process answers; 4 lines" },
+          {
+            level: "info",
+            code: "local_ok",
+            message: `the local process answers; ${lines.length} lines`,
+          },
         ];
       default:
         throw Object.assign(new Error(`${op} is not in the demo`), { code: "not_supported" });
@@ -1556,6 +1930,17 @@ const launcher = createServer(async (req, res) => {
     res
       .writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" })
       .end(ui.url);
+    return;
+  }
+  if (req.url === "/signal-lab") {
+    const labHtml = readFileSync(new URL("./signal-bead-lab.html", import.meta.url));
+    res
+      .writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      })
+      .end(labHtml);
     return;
   }
   if (req.url === "/overlay") {

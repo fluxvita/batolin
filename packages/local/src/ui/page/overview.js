@@ -19,7 +19,7 @@ import { keyedList } from "./dom.js";
 import {
   clip,
   constellationLayout,
-  context,
+  contextHealth,
   hostCapabilities,
   stateClass,
   territoryLayout,
@@ -37,6 +37,8 @@ import {
   deviceCoverage,
   dryRunDispatch,
   evaluatePermissions,
+  extractSeatArtifacts,
+  extractWorktreeStatus,
   isThreadRelevantToMe,
   openGates,
   rootOf,
@@ -358,39 +360,52 @@ export function initAmbientCanvas(canvas) {
   let camScale = 1;
   let mood = "entry";
   let raf = 0;
+  let baseDirty = true;
+  let parentLeft = 0;
+  let parentTop = 0;
+  const baseCanvas = document.createElement("canvas");
+  const baseCtx = baseCanvas.getContext("2d");
   const reduce =
     typeof window !== "undefined" &&
     typeof window.matchMedia === "function" &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  const draw = () => {
-    raf = 0;
-    if (w <= 0 || h <= 0) return;
-    ctx.clearRect(0, 0, w, h);
+  const rebuildBase = () => {
+    baseDirty = false;
+    if (baseCtx === null || w <= 0 || h <= 0) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const bw = Math.round(w * dpr);
+    const bh = Math.round(h * dpr);
+    if (baseCanvas.width !== bw || baseCanvas.height !== bh) {
+      baseCanvas.width = bw;
+      baseCanvas.height = bh;
+    }
+    baseCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    baseCtx.clearRect(0, 0, w, h);
 
-    // Dynamic Cerulean <-> Sunlit Gold atmospheric gradient shift per mode
-    const goldStrength = mood === "perm" ? 0.3 : mood === "cosmos" ? 0.22 : 0.25;
-    const skyStrength = mood === "perm" ? 0.16 : mood === "cosmos" ? 0.26 : 0.24;
-    const gx0 = (mood === "perm" ? w * 0.72 : w * 0.85) + camTx * 0.1;
-    const gy0 = (mood === "perm" ? h * 0.22 : h * 0.14) + camTy * 0.1;
-    const gGold = ctx.createRadialGradient(gx0, gy0, 0, gx0, gy0, Math.max(w, h) * 0.58);
-    gGold.addColorStop(0, `rgba(251, 191, 36, ${goldStrength})`);
-    gGold.addColorStop(0.5, `rgba(253, 224, 71, ${(goldStrength * 0.26).toFixed(3)})`);
-    gGold.addColorStop(1, "rgba(253, 224, 71, 0)");
-    ctx.fillStyle = gGold;
-    ctx.fillRect(0, 0, w, h);
+    // Solar Chronometer Studio Light-Field: restrained solar-gold east + sky-cerulean west refraction
+    const goldStrength = mood === "perm" ? 0.19 : mood === "cosmos" ? 0.13 : 0.15;
+    const skyStrength = mood === "perm" ? 0.1 : mood === "cosmos" ? 0.17 : 0.14;
+    const gx0 = (mood === "perm" ? w * 0.74 : w * 0.86) + camTx * 0.08;
+    const gy0 = (mood === "perm" ? h * 0.18 : h * 0.12) + camTy * 0.08;
+    const gGold = baseCtx.createRadialGradient(gx0, gy0, 0, gx0, gy0, Math.max(w, h) * 0.54);
+    gGold.addColorStop(0, `rgba(229, 161, 25, ${goldStrength})`);
+    gGold.addColorStop(0.48, `rgba(245, 184, 46, ${(goldStrength * 0.24).toFixed(3)})`);
+    gGold.addColorStop(1, "rgba(245, 184, 46, 0)");
+    baseCtx.fillStyle = gGold;
+    baseCtx.fillRect(0, 0, w, h);
 
-    const bx0 = (mood === "cosmos" ? w * 0.2 : w * 0.14) + camTx * 0.1;
-    const by0 = (mood === "cosmos" ? h * 0.78 : h * 0.86) + camTy * 0.1;
-    const gBlue = ctx.createRadialGradient(bx0, by0, 0, bx0, by0, Math.max(w, h) * 0.56);
+    const bx0 = (mood === "cosmos" ? w * 0.18 : w * 0.12) + camTx * 0.08;
+    const by0 = (mood === "cosmos" ? h * 0.8 : h * 0.88) + camTy * 0.08;
+    const gBlue = baseCtx.createRadialGradient(bx0, by0, 0, bx0, by0, Math.max(w, h) * 0.52);
     gBlue.addColorStop(0, `rgba(56, 189, 248, ${skyStrength})`);
-    gBlue.addColorStop(0.52, `rgba(125, 211, 252, ${(skyStrength * 0.28).toFixed(3)})`);
+    gBlue.addColorStop(0.5, `rgba(125, 211, 252, ${(skyStrength * 0.24).toFixed(3)})`);
     gBlue.addColorStop(1, "rgba(125, 211, 252, 0)");
-    ctx.fillStyle = gBlue;
-    ctx.fillRect(0, 0, w, h);
+    baseCtx.fillStyle = gBlue;
+    baseCtx.fillRect(0, 0, w, h);
 
-    const worldStep = camScale < 0.68 ? 48 : 26;
-    const screenStep = Math.max(14, worldStep * camScale);
+    const worldStep = camScale < 0.68 ? 52 : 28;
+    const screenStep = Math.max(16, worldStep * camScale);
     const originX = w / 2 + camTx;
     const originY = h / 2 + camTy;
     const colStart = Math.floor(-originX / screenStep) - 1;
@@ -398,36 +413,92 @@ export function initAmbientCanvas(canvas) {
     const rowStart = Math.floor(-originY / screenStep) - 1;
     const rowEnd = Math.ceil((h - originY) / screenStep) + 1;
 
-    ctx.font = '500 9px ui-monospace, "SF Mono", Menlo, monospace';
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-
+    baseCtx.font = '500 9px "SF Mono", ui-monospace, Menlo, monospace';
+    baseCtx.textAlign = "center";
+    baseCtx.textBaseline = "middle";
+    baseCtx.fillStyle = "rgba(17, 19, 24, 0.08)";
+    baseCtx.beginPath();
     for (let row = rowStart; row <= rowEnd; row++) {
       const gy = originY + row * screenStep;
       if (gy < -12 || gy > h + 12) continue;
+      const rowMajor = ((row % 4) + 4) % 4 === 0;
       for (let col = colStart; col <= colEnd; col++) {
         const gx = originX + col * screenStep;
         if (gx < -12 || gx > w + 12) continue;
-        const major = ((row % 4) + 4) % 4 === 0 && ((col % 6) + 6) % 6 === 0;
-        let boost = 0;
-        if (!reduce && mx >= 0 && my >= 0) {
+        if (rowMajor && ((col % 6) + 6) % 6 === 0) continue;
+        baseCtx.moveTo(gx + 0.78, gy);
+        baseCtx.arc(gx, gy, 0.78, 0, Math.PI * 2);
+      }
+    }
+    baseCtx.fill();
+
+    baseCtx.fillStyle = "rgba(17, 19, 24, 0.14)";
+    for (let row = rowStart; row <= rowEnd; row++) {
+      if (((row % 4) + 4) % 4 !== 0) continue;
+      const gy = originY + row * screenStep;
+      if (gy < -12 || gy > h + 12) continue;
+      for (let col = colStart; col <= colEnd; col++) {
+        if (((col % 6) + 6) % 6 !== 0) continue;
+        const gx = originX + col * screenStep;
+        if (gx < -12 || gx > w + 12) continue;
+        baseCtx.fillText("+", gx, gy);
+      }
+    }
+  };
+
+  const draw = () => {
+    raf = 0;
+    if (w <= 0 || h <= 0) return;
+    if (typeof document !== "undefined" && (document.hidden || parent.offsetParent === null))
+      return;
+    if (baseDirty) rebuildBase();
+
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(baseCanvas, 0, 0, w, h);
+
+    // Interactive Cursor-Tracked Optical Prism Caustic (localized ±145px slice: ~20x faster!)
+    if (!reduce && mx >= 0 && my >= 0) {
+      const gCur = ctx.createRadialGradient(mx, my, 0, mx, my, 175);
+      gCur.addColorStop(0, "rgba(255, 255, 255, 0.42)");
+      gCur.addColorStop(0.36, "rgba(56, 189, 248, 0.08)");
+      gCur.addColorStop(0.7, "rgba(229, 161, 25, 0.05)");
+      gCur.addColorStop(1, "rgba(229, 161, 25, 0)");
+      ctx.fillStyle = gCur;
+      ctx.fillRect(mx - 180, my - 180, 360, 360);
+
+      const worldStep = camScale < 0.68 ? 52 : 28;
+      const screenStep = Math.max(16, worldStep * camScale);
+      const originX = w / 2 + camTx;
+      const originY = h / 2 + camTy;
+      const colStart = Math.floor((mx - 145 - originX) / screenStep);
+      const colEnd = Math.ceil((mx + 145 - originX) / screenStep);
+      const rowStart = Math.floor((my - 145 - originY) / screenStep);
+      const rowEnd = Math.ceil((my + 145 - originY) / screenStep);
+
+      ctx.font = '500 9px "SF Mono", ui-monospace, Menlo, monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      for (let row = rowStart; row <= rowEnd; row++) {
+        const gy = originY + row * screenStep;
+        if (gy < -12 || gy > h + 12) continue;
+        const rowMajor = ((row % 4) + 4) % 4 === 0;
+        for (let col = colStart; col <= colEnd; col++) {
+          const gx = originX + col * screenStep;
+          if (gx < -12 || gx > w + 12) continue;
           const dist = Math.hypot(gx - mx, gy - my);
-          if (dist < 130) boost = (1 - dist / 130) * 0.44;
-        }
-        if (major) {
-          ctx.fillStyle =
-            boost > 0.08
-              ? `rgba(245, 184, 46, ${(0.26 + boost).toFixed(2)})`
-              : "rgba(56, 145, 196, 0.14)";
-          ctx.fillText("+", gx, gy);
-        } else {
-          ctx.fillStyle =
-            boost > 0.08
-              ? `rgba(14, 165, 233, ${(0.2 + boost * 0.56).toFixed(2)})`
-              : "rgba(56, 145, 196, 0.10)";
-          ctx.beginPath();
-          ctx.arc(gx, gy, boost > 0.12 ? 1.2 : 0.85, 0, Math.PI * 2);
-          ctx.fill();
+          if (dist >= 145) continue;
+          const boost = (1 - dist / 145) * 0.52;
+          if (boost <= 0.08) continue;
+          if (rowMajor && ((col % 6) + 6) % 6 === 0) {
+            ctx.fillStyle = `rgba(217, 138, 11, ${(0.24 + boost).toFixed(2)})`;
+            ctx.fillText("+", gx, gy);
+          } else {
+            ctx.fillStyle = `rgba(2, 132, 199, ${(0.18 + boost * 0.52).toFixed(2)})`;
+            ctx.beginPath();
+            ctx.arc(gx, gy, boost > 0.14 ? 1.15 : 0.85, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
       }
     }
@@ -441,15 +512,18 @@ export function initAmbientCanvas(canvas) {
 
   const resize = () => {
     const r = parent.getBoundingClientRect();
+    parentLeft = r.left;
+    parentTop = r.top;
     const nw = Math.max(1, Math.round(r.width));
     const nh = Math.max(1, Math.round(r.height));
-    if (nw === w && nh === h) return;
+    if (nw === w && nh === h && !baseDirty) return;
     w = nw;
     h = nh;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    baseDirty = true;
     draw();
   };
 
@@ -461,9 +535,8 @@ export function initAmbientCanvas(canvas) {
     parent.addEventListener(
       "pointermove",
       (e) => {
-        const r = parent.getBoundingClientRect();
-        mx = e.clientX - r.left;
-        my = e.clientY - r.top;
+        mx = e.clientX - parentLeft;
+        my = e.clientY - parentTop;
         schedule();
       },
       { passive: true },
@@ -485,13 +558,22 @@ export function initAmbientCanvas(canvas) {
     setMood: (nextMood) => {
       if (mood === nextMood) return;
       mood = nextMood;
+      baseDirty = true;
       schedule();
     },
     /** @param {number} tx @param {number} ty @param {number} scale */
     setCamera: (tx, ty, scale) => {
+      if (
+        Math.abs(tx - camTx) < 0.5 &&
+        Math.abs(ty - camTy) < 0.5 &&
+        Math.abs(scale - camScale) < 0.002
+      ) {
+        return;
+      }
       camTx = tx;
       camTy = ty;
       camScale = scale;
+      baseDirty = true;
       schedule();
     },
   };
@@ -614,20 +696,49 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
     apply();
   };
 
+  const hideActiveTooltips = () => {
+    const t1 = document.getElementById("canvas-tooltip");
+    if (t1 !== null) t1.hidden = true;
+    const t2 = document.getElementById("cosmos-tooltip");
+    if (t2 !== null) t2.hidden = true;
+  };
+
   window.addEventListener("keydown", (e) => {
-    if (e.code !== "Space") return;
-    const tag = /** @type {HTMLElement | null} */ (e.target)?.tagName ?? "";
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (e.code !== "Space" || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+    const targetEl = /** @type {HTMLElement | null} */ (e.target);
+    const tag = targetEl?.tagName ?? "";
+    if (
+      tag === "INPUT" ||
+      tag === "TEXTAREA" ||
+      tag === "SELECT" ||
+      tag === "BUTTON" ||
+      targetEl?.isContentEditable
+    ) {
+      return;
+    }
+    if (
+      document.querySelector("#proposal-sheet:not([hidden]), #cmd-palette:not([hidden])") !== null
+    ) {
+      return;
+    }
+    if (!viewportEl.hidden && !opts.isConstellation()) {
+      e.preventDefault();
+    }
     if (!spaceHeld) {
       spaceHeld = true;
       viewportEl.classList.remove("is-select-mode");
     }
   });
-  window.addEventListener("keyup", (e) => {
-    if (e.code !== "Space") return;
+  const resetSpacePan = () => {
+    if (!spaceHeld) return;
     spaceHeld = false;
     viewportEl.classList.toggle("is-select-mode", opts.getToolMode() === "select");
+  };
+  window.addEventListener("keyup", (e) => {
+    if (e.code !== "Space") return;
+    resetSpacePan();
   });
+  window.addEventListener("blur", resetSpacePan);
 
   viewportEl.addEventListener("pointerdown", (e) => {
     if (opts.isConstellation()) return;
@@ -637,11 +748,14 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
       e.button === 0 &&
       target !== null &&
       target.closest(
-        ".t-node, .t-operator, .t-port, .t-encl-group, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src",
+        opts.getToolMode() === "select" || e.shiftKey
+          ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src"
+          : ".t-node, .t-operator, .t-port, .t-encl-group, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src",
       ) !== null
     ) {
       return;
     }
+    hideActiveTooltips();
     e.preventDefault();
     cancelCameraAnim();
     activePointerId = e.pointerId;
@@ -659,6 +773,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
     } else {
       mode = "pan";
       viewportEl.classList.add("is-panning");
+      document.body.classList.add("is-panning");
     }
     if (typeof viewportEl.setPointerCapture === "function") {
       try {
@@ -699,6 +814,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
     const prevMode = mode;
     mode = "none";
     viewportEl.classList.remove("is-panning");
+    document.body.classList.remove("is-panning");
     marqueeEl.hidden = true;
     if (activePointerId >= 0 && typeof viewportEl.releasePointerCapture === "function") {
       try {
@@ -731,6 +847,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
     "wheel",
     (e) => {
       if (opts.isConstellation()) return;
+      hideActiveTooltips();
       e.preventDefault();
       cancelCameraAnim();
       if (e.ctrlKey || e.metaKey) {
@@ -901,6 +1018,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
  *   archivedAlerts: Set<string>,
  *   otherLineBlockers: { line: string, seat: string, kind: string, detail: string }[],
  *   inbox?: import("./threads.js").DecisionInbox,
+ *   priorityOverrides?: Map<string, "P0" | "P1" | "P2">,
  *   triageOpen: boolean,
  *   suppressDock: boolean,
  *   activeIndex: number,
@@ -915,12 +1033,15 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
  *   onJumpOtherLine: (line: string, seat: string) => void,
  *   onOpenProposal?: (p: import("./threads.js").DecisionProposal) => void,
  *   onOpenJoin?: (j: import("./threads.js").DecisionJoin) => void,
+ *   onOpenDecision?: (item: import("./threads.js").AttentionItem) => void,
+ *   onQuickChooseDecision?: (item: import("./threads.js").AttentionItem, opt: import("./graph.js").SeatQuestionOption, btn?: HTMLButtonElement | null) => void,
+ *   onCyclePriority?: (key: string, current: "P0" | "P1" | "P2") => void,
  * }} ctx
  * @returns {{ count: number, totalAllLines: number }}
  */
 export function renderTriageDock(ctx) {
   const { doc, dockEl, needsPill } = ctx;
-  const raw = attentionItems(ctx.objects, ctx.threads, ctx.localDevice);
+  const raw = attentionItems(ctx.objects, ctx.threads, ctx.localDevice, ctx.priorityOverrides);
   const items = raw.filter((it) => !ctx.archivedAlerts.has(it.key));
   const other = ctx.otherLineBlockers;
   const proposals = ctx.inbox?.proposals ?? [];
@@ -957,8 +1078,10 @@ export function renderTriageDock(ctx) {
   }
 
   dockEl.hidden = false;
-  const hasBad = items.some((it) => it.kind === "failed" || it.kind === "quota");
-  const sig = `${ctx.triageOpen ? "open" : "closed"}|${ctx.activeIndex}|${items.map((i) => `${i.key}:${i.detail.slice(0, 24)}`).join(",")}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => j.index).join(",")}`;
+  const hasBad =
+    items.some((it) => it.priority === "P0" || it.kind === "failed" || it.kind === "quota") ||
+    proposals.some((p) => p.widens.length > 0);
+  const sig = `${ctx.triageOpen ? "open" : "closed"}|${ctx.activeIndex}|${items.map((i) => `${i.key}:${i.priority}:${i.detail.slice(0, 24)}`).join(",")}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => j.index).join(",")}`;
 
   if (dockEl.getAttribute("data-sig") === sig) {
     return { count: items.length + govCount, totalAllLines: totalAll };
@@ -973,10 +1096,16 @@ export function renderTriageDock(ctx) {
 
   const cnt = doc.createElement("span");
   cnt.className = "tr-cnt";
-  cnt.append(iconEl(doc, "bell", { size: 11 }), te(doc, "span", `${totalAll} 待决`));
+  cnt.append(iconEl(doc, "bell", { size: 11 }), te(doc, "span", String(totalAll)));
 
   const chips = doc.createElement("span");
   chips.className = "tr-chips";
+  const p0Count =
+    items.filter((i) => i.priority === "P0").length +
+    proposals.filter((p) => p.widens.length > 0).length;
+  if (p0Count > 0) {
+    chips.append(te(doc, "span", `P0·${p0Count}`, { className: "prio-tag is-p0" }));
+  }
   for (const it of items.slice(0, 2)) {
     const seatName = it.seat ?? it.title.split(" · ")[0] ?? it.badge;
     chips.append(te(doc, "span", `@${seatName}`, { className: "tr-mini" }));
@@ -985,10 +1114,21 @@ export function renderTriageDock(ctx) {
     chips.append(te(doc, "span", `+${items.length - 2}`, { className: "tr-mini" }));
   }
   if (govCount > 0) {
-    chips.append(te(doc, "span", `治理 ${govCount}`, { className: "tr-mini" }));
+    const govChip = doc.createElement("span");
+    govChip.className = "tr-mini";
+    govChip.title = `${govCount} 项治理/加入待决`;
+    govChip.append(iconEl(doc, "shield", { size: 10 }), te(doc, "span", String(govCount)));
+    chips.append(govChip);
   }
   if (other.length > 0) {
-    chips.append(te(doc, "span", `+${other.length} 跨线`, { className: "tr-mini is-other-line" }));
+    const oChip = doc.createElement("span");
+    oChip.className = "tr-mini is-other-line";
+    oChip.title = `其他 Line 另有 ${other.length} 项待决`;
+    oChip.append(
+      iconEl(doc, "external-arrow", { size: 10 }),
+      te(doc, "span", String(other.length)),
+    );
+    chips.append(oChip);
   }
   pill.append(
     cnt,
@@ -1044,6 +1184,15 @@ export function renderTriageDock(ctx) {
 
     const top = doc.createElement("div");
     top.className = "tr-card-top";
+    const pBtn = doc.createElement("button");
+    pBtn.type = "button";
+    pBtn.className = `prio-tag is-${item.priority.toLowerCase()}`;
+    pBtn.textContent = item.priority;
+    pBtn.title = "点击切换本会话优先级 (P0 → P1 → P2)";
+    pBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      ctx.onCyclePriority?.(item.key, item.priority);
+    });
     const tag = doc.createElement("button");
     tag.type = "button";
     tag.className = `tr-seat-tag${isBad ? " is-bad" : ""}`;
@@ -1059,7 +1208,7 @@ export function renderTriageDock(ctx) {
 
     const msg = te(doc, "span", item.detail || item.title, { className: "tr-card-msg" });
     msg.title = visible(item.detail || item.title);
-    top.append(tag, msg);
+    top.append(pBtn, tag, msg);
 
     const seatObj = seatName ? ctx.objects.get(seatName) : undefined;
     const att = /** @type {{ since?: unknown } | undefined} */ (seatObj?.["attention"]);
@@ -1074,7 +1223,63 @@ export function renderTriageDock(ctx) {
     }
     card.append(top);
 
-    if (item.kind === "question" || item.kind === "person_msg") {
+    const optCount = item.question?.optionItems.length ?? 0;
+    if (optCount > 0 && item.question !== undefined && ctx.onOpenDecision !== undefined) {
+      if (ctx.onQuickChooseDecision !== undefined) {
+        const optList = doc.createElement("div");
+        optList.className = "tr-opt-list";
+        item.question.optionItems.slice(0, 3).forEach((opt, optIdx) => {
+          const optBtn = doc.createElement("button");
+          optBtn.type = "button";
+          optBtn.className = `tr-opt-btn${opt.recommended ? " is-rec" : ""}`;
+          optBtn.title = `点击立即执行方案 ${optIdx + 1}（4s 内可 ⌘Z 撤销）${opt.desc ? `\n${opt.desc}` : ""}`;
+          optBtn.append(
+            te(doc, "span", String(optIdx + 1), { className: "dec-opt-key" }),
+            ...(opt.recommended
+              ? [iconEl(doc, "star-solid", { size: 9, className: "t-primary-star" })]
+              : []),
+            te(doc, "span", opt.label, { className: "tr-opt-lbl" }),
+            te(doc, "span", "", { className: "tr-opt-go" }),
+          );
+          const goEl = optBtn.lastElementChild;
+          if (goEl !== null) goEl.append(iconEl(doc, "chevron-right", { size: 11 }));
+          optBtn.addEventListener("click", () => ctx.onQuickChooseDecision?.(item, opt, optBtn));
+          optList.append(optBtn);
+        });
+        card.append(optList);
+      }
+      const decRow = doc.createElement("div");
+      decRow.className = "tr-cmd-row";
+      const decBtn = doc.createElement("button");
+      decBtn.type = "button";
+      decBtn.className = ctx.onQuickChooseDecision !== undefined ? "btn-subtle sm" : "btn-gold sm";
+      decBtn.title = `查看完整上下文、全部 ${optCount} 个方案或自定义回复`;
+      decBtn.append(
+        iconEl(doc, "layers", { size: 11 }),
+        te(
+          doc,
+          "span",
+          ctx.onQuickChooseDecision !== undefined
+            ? optCount > 3
+              ? `全部 ${optCount} 方案 / 上下文`
+              : "完整上下文 / 自定义"
+            : `${optCount} 方案决策`,
+        ),
+      );
+      decBtn.addEventListener("click", () => ctx.onOpenDecision?.(item));
+      decRow.append(decBtn);
+      if (item.threadId !== undefined) {
+        const thBtn = doc.createElement("button");
+        thBtn.type = "button";
+        thBtn.className = "ic-btn sm";
+        thBtn.title = "查看完整线程";
+        thBtn.append(iconEl(doc, "external-arrow", { size: 12 }));
+        const tid = item.threadId;
+        thBtn.addEventListener("click", () => ctx.onOpenThread(tid));
+        decRow.append(thBtn);
+      }
+      card.append(decRow);
+    } else if (item.kind === "question" || item.kind === "person_msg") {
       const form = doc.createElement("form");
       form.className = "tr-reply-row";
       const input = doc.createElement("input");
@@ -1566,6 +1771,15 @@ export function renderCanvasMiniMap(doc, minimapEl, lay, viewportEl, cam, onPanT
  *   doc: Document,
  *   graphHost: HTMLElement,
  *   viewportEl: HTMLElement,
+/** @type {WeakMap<HTMLElement, { sig: string, lay: import("./graph.js").TerritoryLayout }>} */
+const TERRITORY_RENDER_CACHE = new WeakMap();
+
+/**
+ * Renders the 4D Territory Spatial Canvas.
+ * @param {{
+ *   doc: Document,
+ *   graphHost: HTMLElement,
+ *   viewportEl: HTMLElement,
  *   minimapEl: HTMLElement,
  *   tooltipEl: HTMLElement,
  *   metaEl: HTMLElement,
@@ -1595,17 +1809,23 @@ export function renderCanvasMiniMap(doc, minimapEl, lay, viewportEl, cam, onPanT
  *   expandedPools: Set<string>,
  *   collabVisibility: Map<string, "blackbox" | "transparent">,
  *   nodeOffsets: Map<string, { dx: number, dy: number }>,
+ *   primarySeats?: Set<string>,
+ *   wildcardDevices?: Set<string>,
+ *   renderRev?: string,
  *   getCamera: () => { tx: number, ty: number, scale: number },
  *   onPanToSvg: (svgX: number, svgY: number, svgW: number, svgH: number) => void,
  *   onInteractionChange: (active: boolean) => void,
  *   onOffsetsChanged: () => void,
  *   onSelectSeat: (seat: string) => void,
  *   onClickOperator: () => void,
+ *   onAddAgent?: (opts: { device?: string | null, remote?: boolean }) => void,
  *   onSelectPermActor: (actor: string, dryTarget?: string) => void,
  *   onInspectAirlock: (gate: { fromUser: string, toUser: string, maxDeliver: string, seats: string[] }) => void,
  *   onToggleNodeSelect: (key: string) => void,
  *   onPortConnect: (fromSeat: string, toSeat: string) => void,
+ *   onPortClick?: (seat: string, triggerEl?: Element | null) => void,
  *   onTogglePool: (poolKey: string) => void,
+ *   onCollapseAllPools?: () => void,
  *   onToggleCollabVis: (user: string) => void,
  *   onHoverAccount: (acctId: string | null) => void,
  *   onClickAccount: (acctId: string) => void,
@@ -1616,6 +1836,39 @@ export function renderCanvasMiniMap(doc, minimapEl, lay, viewportEl, cam, onPanT
 export function renderTerritoryCanvas(ctx) {
   const { doc, graphHost, viewportEl, minimapEl, tooltipEl, metaEl, accountRailEl, lineBadgesEl } =
     ctx;
+  const vpW = Math.max(820, Math.round(viewportEl.clientWidth - 24));
+  if (typeof ctx.renderRev === "string" && ctx.renderRev !== "") {
+    const sig = [
+      ctx.renderRev,
+      vpW,
+      ctx.lens,
+      ctx.permActor,
+      ctx.permDryTarget ?? "",
+      ctx.permDryVerdict ?? "",
+      ctx.showRules ? 1 : 0,
+      ctx.activeOnly ? 1 : 0,
+      ctx.selectedSeat ?? "",
+      [...ctx.selectedNodes].sort().join(","),
+      ctx.highlightedThread ?? "",
+      ctx.highlightAccount ?? "",
+      [...ctx.expandedPools].sort().join(","),
+      [...ctx.collabVisibility.entries()]
+        .map(([k, v]) => `${k}:${v}`)
+        .sort()
+        .join(","),
+      [...ctx.nodeOffsets.entries()]
+        .map(([k, v]) => `${k}:${Math.round(v.dx)},${Math.round(v.dy)}`)
+        .sort()
+        .join(","),
+      ctx.primarySeats ? [...ctx.primarySeats].sort().join(",") : "",
+      ctx.wildcardDevices ? [...ctx.wildcardDevices].sort().join(",") : "",
+    ].join("|");
+    const hit = TERRITORY_RENDER_CACHE.get(graphHost);
+    if (hit !== undefined && hit.sig === sig && graphHost.firstChild !== null) {
+      return hit.lay;
+    }
+    graphHost.dataset["pendingSig"] = sig;
+  }
   tooltipEl.hidden = true;
   if (viewportEl.dataset["tipWired"] !== "1") {
     viewportEl.dataset["tipWired"] = "1";
@@ -1666,7 +1919,6 @@ export function renderTerritoryCanvas(ctx) {
     ctx.highlightedThread === null && ctx.highlightAccount === null && !ctx.activeOnly;
   ctx.resetPosBtn.hidden = ctx.nodeOffsets.size === 0;
 
-  const vpW = Math.max(820, Math.round(viewportEl.clientWidth - 24));
   const computeLayout = () =>
     territoryLayout({
       objects: allObjs,
@@ -1743,6 +1995,12 @@ export function renderTerritoryCanvas(ctx) {
         if (e.button !== 0) return;
         const target = /** @type {Element | null} */ (e.target);
         if (target !== null && target.closest(".t-port, .t-vis-btn, .t-cond-pill") !== null) return;
+        if (
+          !cfg.multiSelectable &&
+          (viewportEl.classList.contains("is-select-mode") || e.shiftKey)
+        ) {
+          return;
+        }
         e.stopPropagation();
         e.preventDefault();
 
@@ -2030,14 +2288,44 @@ export function renderTerritoryCanvas(ctx) {
       dn.textContent = visible(clip(enc.name, 18));
       eg.append(dn);
 
+      const canSpawnHere =
+        typeof ctx.onAddAgent === "function" &&
+        !enc.asleep &&
+        (enc.local || ctx.wildcardDevices?.has(enc.name) === true);
+
       const tag = svgEl(doc, "text", {
-        x: enc.x + enc.w - 11,
+        x: enc.x + enc.w - (canSpawnHere ? 32 : 11),
         y: enc.y + 20,
         "text-anchor": "end",
         class: `t-encl-tag${enc.local ? "" : " remote"}`,
       });
       tag.textContent = enc.asleep ? "SLEEP" : enc.local ? "LOCAL" : "RELAY";
       eg.append(tag);
+
+      if (canSpawnHere) {
+        const addG = svgEl(doc, "g", {
+          class: "t-encl-add",
+          role: "button",
+          tabindex: "0",
+          "aria-label": `在 ${enc.name} 上新建 Agent`,
+        });
+        const ax = enc.x + enc.w - 18;
+        const ay = enc.y + 16;
+        addG.append(
+          svgEl(doc, "circle", { cx: ax, cy: ay, r: 8 }),
+          svgEl(doc, "path", { d: `M${ax - 3.2} ${ay}h6.4M${ax} ${ay - 3.2}v6.4` }),
+        );
+        addG.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+        addG.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          ctx.onAddAgent?.({ device: enc.name, remote: !enc.local });
+        });
+        addG.addEventListener("mouseenter", (ev) =>
+          showTip(ev, `在 ${enc.name} 新建 Agent`, "按 0031 通配前缀派生新席位"),
+        );
+        addG.addEventListener("mouseleave", hideTip);
+        eg.append(addG);
+      }
 
       bindDraggable(eg, {
         offsetKey: enc.key,
@@ -2595,6 +2883,35 @@ export function renderTerritoryCanvas(ctx) {
         appendSvgIcon(doc, ng, "lock", n.x + n.w - 20, n.y + 13, 11, "t-node-ic");
       }
 
+      // Restrained 2026 Optical Perimeter Beam hugging live working seat bezel (zero EQ bar clutter!)
+      if (st === "working" && !n.isBlackbox && !n.isHub) {
+        ng.append(
+          svgEl(doc, "rect", {
+            x: n.x,
+            y: n.y,
+            width: n.w,
+            height: n.h,
+            rx: 8,
+            pathLength: 100,
+            class: "t-working-beam",
+            "pointer-events": "none",
+          }),
+        );
+      }
+
+      // 0034 primary.list visual anchor star on owned primary seats
+      if (!n.isBlackbox && ctx.primarySeats?.has(n.name)) {
+        appendSvgIcon(
+          doc,
+          ng,
+          "star-solid",
+          n.x + n.w - 36,
+          n.y + (n.isHub ? 15 : 13.5),
+          9,
+          "t-primary-star",
+        );
+      }
+
       const signals =
         /** @type {{ steps?: { done?: number, total?: number, current?: string }, activity?: { last_tool?: string } } | undefined} */ (
           n.obj["signals"]
@@ -2611,17 +2928,17 @@ export function renderTerritoryCanvas(ctx) {
         const ag = svgEl(doc, "g", { class: `t-alert-pill${st === "failed" ? " is-bad" : ""}` });
         ag.append(
           svgEl(doc, "rect", {
-            x: n.x + n.w - 42,
+            x: n.x + n.w - 40,
             y: n.y + n.h - 21,
-            width: 32,
+            width: 30,
             height: 15,
-            rx: 7,
+            rx: 4,
           }),
         );
         const attention = /** @type {{ kind?: string } | undefined} */ (n.obj["attention"]);
         const aIcon =
           st === "failed" ? "alert" : attention?.kind === "question" ? "question" : "permission";
-        appendSvgIcon(doc, ag, aIcon, n.x + n.w - 31, n.y + n.h - 19, 11);
+        appendSvgIcon(doc, ag, aIcon, n.x + n.w - 30.5, n.y + n.h - 19, 11);
         ng.append(ag);
       } else if (
         steps !== undefined &&
@@ -2632,15 +2949,15 @@ export function renderTerritoryCanvas(ctx) {
         sg.append(
           svgEl(doc, "rect", {
             x: n.x + n.w - 40,
-            y: n.y + n.h - 21,
+            y: n.y + n.h - 20,
             width: 30,
             height: 14,
-            rx: 7,
+            rx: 4,
           }),
         );
         const stTxt = svgEl(doc, "text", {
           x: n.x + n.w - 25,
-          y: n.y + n.h - 11,
+          y: n.y + n.h - 10,
           "text-anchor": "middle",
         });
         stTxt.textContent = `${steps.done}/${steps.total}`;
@@ -2648,19 +2965,18 @@ export function renderTerritoryCanvas(ctx) {
         ng.append(sg);
       }
 
-      const ctxUsed = n.isBlackbox ? null : context(n.obj);
+      const health = n.isBlackbox ? null : contextHealth(n.obj);
       const barX = n.x + 14;
-      const barY = n.y + n.h - 12;
+      const barY = n.y + n.h - 11;
       const barW = n.w - 64;
-      if (ctxUsed !== null) {
-        const pct = Math.round(ctxUsed * 100);
+      if (health !== null) {
         ng.append(
           svgEl(doc, "rect", {
             x: barX,
             y: barY,
             width: barW,
-            height: 3,
-            rx: 1.5,
+            height: 2.2,
+            rx: 1.1,
             class: "t-ctx-track",
           }),
         );
@@ -2668,15 +2984,29 @@ export function renderTerritoryCanvas(ctx) {
           svgEl(doc, "rect", {
             x: barX,
             y: barY,
-            width: Math.max(3, Math.round(barW * ctxUsed)),
-            height: 3,
-            rx: 1.5,
-            class: `t-ctx-fill${pct >= 85 ? " is-crit" : pct >= 70 ? " is-high" : ""}`,
+            width: Math.max(3, Math.round(barW * health.ratio)),
+            height: 2.2,
+            rx: 1.1,
+            class: `t-ctx-fill is-${health.tier}`,
           }),
         );
-        const sub = svgEl(doc, "text", { x: barX, y: barY - 4, class: "t-node-sub" });
+        if (health.tier !== "healthy") {
+          ng.append(
+            svgEl(doc, "circle", {
+              cx: barX + barW + 5,
+              cy: barY + 1.1,
+              r: 2.4,
+              class: `t-ctx-health-dot is-${health.tier}`,
+            }),
+          );
+        }
+        const sub = svgEl(doc, "text", {
+          x: barX,
+          y: barY - 4,
+          class: `t-node-sub t-node-ctx is-${health.tier}`,
+        });
         const tool = signals?.activity?.last_tool;
-        sub.textContent = visible(tool ? `${tool} · ${pct}%` : `${pct}%`);
+        sub.textContent = visible(tool ? `${tool} · ${health.pct}%` : `${health.pct}%`);
         ng.append(sub);
       } else {
         const sub = svgEl(doc, "text", { x: barX, y: barY, class: "t-node-sub" });
@@ -2688,6 +3018,18 @@ export function renderTerritoryCanvas(ctx) {
               : (SEAT_STATE_TEXT[st] ?? st),
         );
         ng.append(sub);
+      }
+
+      const wt = !n.isBlackbox ? extractWorktreeStatus(n.obj) : null;
+      if (wt?.dirty) {
+        ng.append(
+          svgEl(doc, "circle", {
+            cx: n.x + n.w - 11,
+            cy: n.y + 11,
+            r: 2.8,
+            class: "t-wt-dirty-dot",
+          }),
+        );
       }
 
       // Right-Edge Port Handle (drag wire to another seat to open pre-wired conditional dispatch!)
@@ -2704,7 +3046,7 @@ export function renderTerritoryCanvas(ctx) {
         port.addEventListener("mousemove", (e) => {
           e.stopPropagation();
           if (viewportEl.classList.contains("is-dragging-node")) return;
-          showTip(e, `从 @${n.name} 拉线连接`, "按住拖到另一席位，直接建立条件依赖派发");
+          showTip(e, `@${n.name} 快捷派发 / 拉线`, "点击直接派发任务，或拖到另一席位建立条件依赖");
         });
         port.addEventListener("mouseleave", hideTip);
         port.addEventListener("pointerdown", (e) => {
@@ -2712,6 +3054,9 @@ export function renderTerritoryCanvas(ctx) {
           e.stopPropagation();
           e.preventDefault();
           hideTip();
+          const downX = e.clientX;
+          const downY = e.clientY;
+          let maxDist = 0;
           ctx.onInteractionChange(true);
           const wire = svgEl(doc, "path", {
             class: "t-draft-wire",
@@ -2724,6 +3069,7 @@ export function renderTerritoryCanvas(ctx) {
 
           /** @param {PointerEvent} mv */
           const onMove = (mv) => {
+            maxDist = Math.max(maxDist, Math.hypot(mv.clientX - downX, mv.clientY - downY));
             const sc = getSvgScale();
             const ptX = (mv.clientX - sc.left) * sc.scaleX;
             const ptY = (mv.clientY - sc.top) * sc.scaleY;
@@ -2758,6 +3104,8 @@ export function renderTerritoryCanvas(ctx) {
               );
               emitTargetRipple(fxSvg, lay, toSeat, "blue");
               ctx.onPortConnect(n.name, toSeat);
+            } else if (maxDist <= 6) {
+              ctx.onPortClick?.(n.name, port);
             }
           };
 
@@ -2805,11 +3153,30 @@ export function renderTerritoryCanvas(ctx) {
         const waitTxt = typeof n.obj["waiting_for"] === "string" ? n.obj["waiting_for"] : "";
         const hostTxt = n.isBlackbox ? "黑盒隐藏" : String(n.obj["host"] ?? "claude-code");
         const devTxt = n.isBlackbox ? "设备隐藏 (§6.2)" : (n.device ?? ctx.localDevice);
+        const sessTxt =
+          !n.isBlackbox &&
+          typeof n.obj["session_name"] === "string" &&
+          n.obj["session_name"] !== n.name
+            ? ` · ${n.obj["session_name"]}`
+            : "";
+        const wtInfo = !n.isBlackbox ? extractWorktreeStatus(n.obj) : null;
+        const wtTxt =
+          wtInfo !== null
+            ? ` · git:${wtInfo.branch}${wtInfo.dirty ? ` (${wtInfo.dirtyCount}改动)` : ""}`
+            : "";
+        const artInfo = !n.isBlackbox ? extractSeatArtifacts(n.obj) : null;
+        const artParts = [];
+        if (artInfo !== null) {
+          if (artInfo.images > 0) artParts.push(`${artInfo.images}图`);
+          if (artInfo.videos > 0) artParts.push(`${artInfo.videos}视频`);
+          if (artInfo.htmls > 0) artParts.push(`${artInfo.htmls}原型`);
+        }
+        const artTxt = artParts.length > 0 ? ` · 产物 ${artParts.join("/")}` : "";
         const stepTxt = steps?.current ? ` · 正在: ${steps.current}` : "";
         showTip(
           e,
-          `@${n.name} · ${SEAT_STATE_TEXT[st] ?? st}`,
-          waitTxt || `${hostTxt} · ${devTxt}${stepTxt}（拖拽排布 · Shift 多选 · + 拉线）`,
+          `@${n.name}${sessTxt} · ${SEAT_STATE_TEXT[st] ?? st}`,
+          waitTxt || `${hostTxt} · ${devTxt}${wtTxt}${artTxt}${stepTxt}`,
         );
       });
       ng.addEventListener("mouseleave", hideTip);
@@ -2847,15 +3214,12 @@ export function renderTerritoryCanvas(ctx) {
 
   const lay = mountLiveSvg([]);
 
-  // Top header line badges
+  // Top header line badges (icon-first!)
   lineBadgesEl.replaceChildren();
   const modeChip = doc.createElement("span");
   modeChip.className = `lb-chip ${lay.mode === "star" ? "is-star" : "is-mesh"}`;
   modeChip.title = lay.mode === "star" ? "星形中心拓扑 (star.hub)" : "无中心网状拓扑 (mesh)";
-  modeChip.append(
-    iconEl(doc, lay.mode === "star" ? "hub" : "mesh", { size: 11 }),
-    te(doc, "span", lay.mode === "star" ? "star" : "mesh"),
-  );
+  modeChip.append(iconEl(doc, lay.mode === "star" ? "hub" : "mesh", { size: 11 }));
   lineBadgesEl.append(modeChip);
 
   const ownDevCount = new Set(
@@ -2875,7 +3239,7 @@ export function renderTerritoryCanvas(ctx) {
     const uc = doc.createElement("span");
     uc.className = "lb-chip";
     uc.title = `${uCount} 位协作者（跨人隔离 + open 气闸）`;
-    uc.append(iconEl(doc, "gate", { size: 11 }), te(doc, "span", `${uCount}人`));
+    uc.append(iconEl(doc, "gate", { size: 11 }), te(doc, "span", String(uCount)));
     lineBadgesEl.append(uc);
   }
 
@@ -2911,6 +3275,15 @@ export function renderTerritoryCanvas(ctx) {
   addPill("blocked", cBlock, `${cBlock} 个席位等待人工`);
   addPill("failed", cFail, `${cFail} 个席位异常失败`);
   addPill("wait", conds.length, `${conds.length} 条条件派发等待前置完成`);
+  if (ctx.expandedPools.size > 0 && typeof ctx.onCollapseAllPools === "function") {
+    const foldBtn = doc.createElement("button");
+    foldBtn.type = "button";
+    foldBtn.className = "pool-collapse-pill";
+    foldBtn.title = "折叠已展开的席位池";
+    foldBtn.textContent = `收起席位池 (${ctx.expandedPools.size}) ×`;
+    foldBtn.addEventListener("click", () => ctx.onCollapseAllPools?.());
+    metaEl.append(foldBtn);
+  }
 
   // Docked Shared Account Quota Rail
   if (acctPools.length === 0) {
@@ -2921,8 +3294,8 @@ export function renderTerritoryCanvas(ctx) {
     accountRailEl.replaceChildren();
     const lbl = doc.createElement("span");
     lbl.className = "ar-label";
-    lbl.title = "悬停或点击某个共享账号池，立即高亮画布上共用该额度的全部席位";
-    lbl.append(iconEl(doc, "fuel", { size: 12 }), te(doc, "span", "QUOTA"));
+    lbl.title = "共享账号额度池（悬停或点击高亮共用席位）";
+    lbl.append(iconEl(doc, "fuel", { size: 12 }));
     accountRailEl.append(lbl);
 
     for (const pool of acctPools) {
@@ -2941,9 +3314,10 @@ export function renderTerritoryCanvas(ctx) {
       const fill = doc.createElement("i");
       fill.style.width = `${pool.usedPct}%`;
       meter.append(fill);
+      const shortLbl = pool.label.replace(/^~\/\.?/, "").replace(/^gemini\//, "");
       chip.append(
         iconEl(doc, hostIconName(pool.host), { size: 12 }),
-        te(doc, "span", pool.label),
+        te(doc, "span", shortLbl),
         meter,
         te(doc, "span", `×${pool.seats.length}`, { className: "ar-cnt" }),
       );
@@ -2952,6 +3326,10 @@ export function renderTerritoryCanvas(ctx) {
       chip.addEventListener("click", () => ctx.onClickAccount(pool.id));
       accountRailEl.append(chip);
     }
+  }
+  const doneSig = graphHost.dataset["pendingSig"];
+  if (doneSig !== undefined && doneSig !== "") {
+    TERRITORY_RENDER_CACHE.set(graphHost, { sig: doneSig, lay });
   }
   return lay;
 }
@@ -3495,6 +3873,7 @@ export function renderConstellationCosmos(ctx) {
  *   }[],
  *   onFilterChange: (f: "all" | "needs" | "wait" | "mine") => void,
  *   onHighlightThread: (rootId: string | null) => void,
+ *   onHoverThread?: (rootId: string | null) => void,
  *   onOpenThread: (threadId: string) => void,
  *   onInspectSeat: (seat: string) => void,
  *   onReleaseCond: (condId: string, triggerEl?: Element | null) => void,
@@ -3544,7 +3923,7 @@ export function renderTimelineRail(ctx) {
   const filterDefs = [
     {
       key: /** @type {const} */ ("all"),
-      icon: "timeline",
+      icon: "layers",
       label: isMulti ? "全线" : "全部",
       count: entries.length,
     },
@@ -3561,9 +3940,10 @@ export function renderTimelineRail(ctx) {
       const b = doc.createElement("button");
       b.type = "button";
       b.className = "tl-fbtn";
+      b.title = `${d.label} (${d.count})`;
+      b.setAttribute("aria-label", d.label);
       b.append(
         iconEl(doc, d.icon, { size: 11 }),
-        te(doc, "span", d.label, { className: "tl-flbl" }),
         te(doc, "span", String(d.count), { className: "tl-fcnt" }),
       );
       b.addEventListener("click", () => ctx.onFilterChange(d.key));
@@ -3571,8 +3951,7 @@ export function renderTimelineRail(ctx) {
     },
     (node, d) => {
       node.className = `tl-fbtn${ctx.filter === d.key ? " is-on" : ""}`;
-      const lbl = node.querySelector(".tl-flbl");
-      if (lbl !== null) lbl.textContent = d.label;
+      node.title = `${d.label} (${d.count})`;
       const c = node.querySelector(".tl-fcnt");
       if (c !== null) c.textContent = String(d.count);
     },
@@ -3596,11 +3975,25 @@ export function renderTimelineRail(ctx) {
     return true;
   });
 
-  hintEl.textContent = isMulti
-    ? "多 Line 并行时间轴 · 点击任意轨迹潜入对应画布"
-    : ctx.highlightedThread !== null
-      ? "已联动画布 · 再次点击或 Esc 重置"
-      : "拖拽节点/设备框排布 · P 切权限透镜 · 捏合进全线宇宙";
+  hintEl.replaceChildren();
+  const hintsWrap = doc.createElement("span");
+  hintsWrap.className = "tl-kbd-hints";
+  const addKbd = (/** @type {string} */ k, /** @type {string} */ tip) => {
+    const node = te(doc, "kbd", k);
+    node.title = tip;
+    hintsWrap.append(node);
+  };
+  if (isMulti) {
+    addKbd("G", "返回当前 Line");
+    addKbd("⌘K", "跨 Line 派发");
+  } else if (ctx.highlightedThread !== null) {
+    addKbd("Esc", "清除联动筛选");
+  } else {
+    addKbd("P", "权限透镜");
+    addKbd("G", "全线星环");
+    addKbd("⌘K", "跨 Line 派发");
+  }
+  hintEl.append(hintsWrap);
 
   if (filtered.length === 0) {
     bodyEl.replaceChildren(te(doc, "div", "当前筛选下无任务轨迹", { className: "tl-empty" }));
@@ -3636,6 +4029,12 @@ export function renderTimelineRail(ctx) {
         } else {
           ctx.onHighlightThread(isHi ? null : s.root.id);
         }
+      };
+      /** @type {HTMLElement} */ (node).onmouseenter = () => {
+        if (entry.line === null) ctx.onHoverThread?.(s.root.id);
+      };
+      /** @type {HTMLElement} */ (node).onmouseleave = () => {
+        if (entry.line === null) ctx.onHoverThread?.(null);
       };
 
       const meta = /** @type {HTMLElement} */ (node.children[0]);

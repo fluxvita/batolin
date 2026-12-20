@@ -18,6 +18,7 @@ import { renderRelations, renderRoster, renderTasks, renderThread } from "./coll
 import { coalesceRender, keyedList } from "./dom.js";
 import {
   context,
+  contextHealth,
   hostCapabilities,
   isSeat,
   normalizeTranscript,
@@ -26,7 +27,6 @@ import {
 } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import {
-  accountGroups,
   applyStatus,
   doctorGroups,
   latestOnly,
@@ -62,25 +62,113 @@ import { textElement, visible } from "./text.js";
 import {
   attentionItems,
   buildThreads,
+  classifyWebAlertState,
+  computeUrgencyLayoutOffsets,
   conditionalTasks,
+  deriveDecisionPriority,
   dispatchGuard,
+  extractSeatArtifacts,
+  extractWorktreeStatus,
+  findMatchingWildcard,
+  isValidSeatName,
+  nextPriority,
+  nextWildcardSeatName,
   normalizeDecisionInbox,
+  normalizeWildcardPools,
+  overdueAttentionItems,
+  parseInlineTarget,
   parseLinks,
+  priorityRank,
+  seatAttentionKey,
   sharedResourceGraph,
+  shouldNudgeInQuietMode,
   subtreeImpact,
   taskTreeSummary,
   threadOrder,
 } from "./threads.js";
 
+const AUTO_NEW_TARGET = "__auto__";
+
 const MAX_LOG_ROWS = 500;
 const MAX_INLINE_BYTES = 3072;
 const PREF_DEFAULT_VIEW = "batolin.ui.defaultView";
+const PREF_QUIET_MODE = "batolin.ui.quietMode";
+const PREF_NOTIFY_PREFS = "batolin.ui.notifyPrefs";
 const PREF_CLOSED_PREFIX = "batolin.ui.closed.";
 const PREF_ARCHIVED_PREFIX = "batolin.ui.archived.";
+const PREF_OFFSETS_PREFIX = "batolin.ui.offsets.";
+
+/** Last focused element before opening a modal sheet/palette/drawer, for clean keyboard focus return. @type {HTMLElement | null} */
+let lastFocusBeforeSheet = null;
+/** @type {HTMLElement | null} */
+let lastFocusBeforePalette = null;
+/** @type {HTMLElement | null} */
+let lastFocusBeforeDrawer = null;
+
+/** Saves the current active element before opening a modal overlay. */
+function captureFocusTarget() {
+  return document.activeElement instanceof HTMLElement ? document.activeElement : null;
+}
+
+/** Restores focus back to a previously saved element if still connected and visible. @param {HTMLElement | null} node */
+function restoreFocusTarget(node) {
+  if (node !== null && node.isConnected && !node.hidden && node.getClientRects().length > 0) {
+    requestAnimationFrame(() => node.focus());
+  }
+}
 
 /** @param {string} id */
 function el(id) {
   return /** @type {HTMLElement} */ (document.getElementById(id));
+}
+
+/** True during IME composition (e.g. Chinese/Japanese Pinyin input) so Enter/Esc never misfire. @param {KeyboardEvent} e */
+function isImeComposing(e) {
+  return Boolean(e.isComposing) || e.keyCode === 229;
+}
+
+/** @param {EventTarget | null} target */
+function isEditableTarget(target) {
+  const node = /** @type {HTMLElement | null} */ (target);
+  if (node === null) return false;
+  const tag = node.tagName;
+  return (
+    tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(node.isContentEditable)
+  );
+}
+
+/** True when any modal sheet or command palette is open above the workspace. */
+function isModalOpen() {
+  return (
+    page.paletteOpen ||
+    page.activeSpawn !== null ||
+    page.activeDecision !== null ||
+    page.activeProposal !== null ||
+    page.activeJoin !== null
+  );
+}
+
+/** Hides floating canvas/cosmos tooltips immediately on pan, zoom, modal open, or route change. */
+function hideTooltips() {
+  const t1 = document.getElementById("canvas-tooltip");
+  if (t1 !== null) t1.hidden = true;
+  const t2 = document.getElementById("cosmos-tooltip");
+  if (t2 !== null) t2.hidden = true;
+}
+
+/** Keeps the active line's `<option>` label count synchronized live when seats spawn/exit. */
+function syncActiveLineOptionCount() {
+  if (isOverlaySurface || page.line === null) return;
+  const select = /** @type {HTMLSelectElement | null} */ (document.getElementById("line-select"));
+  if (select === null) return;
+  const count = [...page.status.objects.values()].filter(isSeat).length;
+  for (const opt of select.options) {
+    if (opt.value === page.line) {
+      const nextText = visible(`${page.line} (${count})`);
+      if (opt.textContent !== nextText) opt.textContent = nextText;
+      break;
+    }
+  }
 }
 
 /** @param {string} tag @param {unknown} text @param {{ multiline?: boolean, className?: string }} [o] */
@@ -121,6 +209,28 @@ function writeSetPref(key, set) {
   writePref(key, JSON.stringify([...set]));
 }
 
+/** @returns {{ sound: boolean, browserPopup: boolean, overdueRemind: boolean }} */
+function loadNotifyPrefs() {
+  const raw = readPref(PREF_NOTIFY_PREFS);
+  if (raw === null) return { sound: true, browserPopup: false, overdueRemind: true };
+  try {
+    const parsed = /** @type {Record<string, unknown>} */ (JSON.parse(raw));
+    return {
+      sound: parsed["sound"] !== false,
+      browserPopup: parsed["browserPopup"] === true,
+      overdueRemind: parsed["overdueRemind"] !== false,
+    };
+  } catch {
+    return { sound: true, browserPopup: false, overdueRemind: true };
+  }
+}
+
+/** @param {Partial<{ sound: boolean, browserPopup: boolean, overdueRemind: boolean }>} patch */
+function saveNotifyPrefs(patch) {
+  page.notifyPrefs = { ...page.notifyPrefs, ...patch };
+  writePref(PREF_NOTIFY_PREFS, JSON.stringify(page.notifyPrefs));
+}
+
 /** @returns {"now" | "collab"} */
 function loadDefaultView() {
   return readPref(PREF_DEFAULT_VIEW) === "collab" ? "collab" : "now";
@@ -144,7 +254,13 @@ function fmtSize(bytes) {
  *   textContent: string | null,
  *   inlineText: boolean,
  * }} AttachmentItem
- * @typedef {{ kind: "seat" | "ref" | "cmd", id: string, label: string, sub: string }} PopoverItem
+ * @typedef {{
+ *   kind: "auto" | "spawn-custom" | "seat" | "ref" | "cmd",
+ *   id: string,
+ *   label: string,
+ *   sub: string,
+ *   prefix?: string,
+ * }} PopoverItem
  * @typedef {{
  *   line: string,
  *   objects: Map<string, Record<string, unknown>>,
@@ -179,6 +295,23 @@ const page = {
   logId: null,
   /** @type {number | null} */
   watchId: null,
+  /** @type {number | null} */
+  boardId: null,
+  /** @type {number | null} */
+  localFollowId: null,
+  /** In-flight send locks to prevent duplicate Agent spawns or double messages on rapid clicks/⌘↵. */
+  sending: { entry: false, now: false, collab: false, overlay: false, spawn: false },
+  /** In-flight flag for live status snapshot fetches. */
+  statusRev: 0,
+  msgRev: 0,
+  rulesRev: 0,
+  lastThreadsSig: "",
+  /** 0034 `primary.list` owned primary seats per line. @type {Map<string, Set<string>>} */
+  primarySeats: new Map(),
+  /** Ops inline rules editor state. */
+  rulesEditing: false,
+  rulesRawJson: "",
+  rulesSourceHeading: "",
   filters: { seat: "", subject: "" },
   /** Selected seat for slide-over inspector drawer. @type {string | null} */
   queueSeat: null,
@@ -199,10 +332,40 @@ const page = {
   resolvedProposalIds: new Set(),
   /** Demo-mode locally resolved join indices. @type {Set<number>} */
   resolvedJoinIndices: new Set(),
+  /** Raw `local.status` payload (includes 0031 `wildcard_seats` & `remote_wildcard_seats`). @type {Record<string, unknown> | null} */
+  localRawStatus: null,
   /** Active confirmation sheet target. @type {import("./threads.js").DecisionProposal | null} */
   activeProposal: null,
   /** Active device join target. @type {import("./threads.js").DecisionJoin | null} */
   activeJoin: null,
+  /** Active high-context multi-option decision sheet target. @type {{ key: string, overlayKey?: string, line: string, seat: string, priority: "P0" | "P1" | "P2", title: string, detail: string, threadId?: string, question: import("./graph.js").SeatQuestion } | null} */
+  activeDecision: null,
+  /** Active "+ 新建 Agent" sheet state (0031 wildcard derivation). @type {{ line: string, poolPrefix: string, suffix: string, prompt: string, deviceHint: string | null, remoteHint: boolean | null } | null} */
+  activeSpawn: null,
+  decisionSelectedOpt: 0,
+  /** Session-only user priority overrides (`key -> P0/P1/P2`). @type {Map<string, "P0" | "P1" | "P2">} */
+  priorityOverrides: new Map(),
+  /** Quiet-hours / Focus DND mode (suppresses P1/P2 auto-popups, preserves P0 emergencies). */
+  quietMode: readPref(PREF_QUIET_MODE) === "1",
+  /** Proactive Web App notification preferences (sound on for P0/P1, browser popup opt-in to prevent overlay double-nudge). */
+  notifyPrefs: loadNotifyPrefs(),
+  notifyPopoverOpen: false,
+  /** Edge-triggered alert tracking (prevents reload spam; tracks SLA overdue reminders). @type {Set<string>} */
+  seenAlertKeys: new Set(),
+  seenAlertsSeeded: false,
+  /** @type {Set<string>} */
+  seenDoneThreads: new Set(),
+  seenDoneSeeded: false,
+  /** @type {Map<string, number>} */
+  alertLastNotifiedAt: new Map(),
+  /** @type {Map<string, number>} */
+  alertRemindCount: new Map(),
+  lastFaviconHref: "icon.svg",
+  /** @type {number} */
+  liveNudgeTimer: 0,
+  liveNudgeSeq: 0,
+  /** @type {AudioContext | null} */
+  audioCtx: null,
   /** @type {ReturnType<typeof refresher> | null} */
   queueRefresh: null,
   queueTickets: latestOnly(),
@@ -232,6 +395,7 @@ const page = {
   paletteOpen: false,
   palLine: "",
   nowTarget: "",
+  nowTargetPoolPrefix: "",
   nowDeliverMode: /** @type {"turn" | "now"} */ ("turn"),
   waitPickerOpen: false,
   /** @type {Set<string>} */
@@ -249,17 +413,32 @@ const page = {
       items: [],
       idx: 0,
     }),
-  /** @type {{ id: string, line: string, target: string, mode: string, cc: string, waitCount: number } | null} */
+  /** @type {{ id: string, line: string, target: string, mode: string, cc: string, waitCount: number, spawned?: boolean } | null} */
   receipt: null,
 
   // Minimal Entry Command Desk state (serene default first-open surface)
   entryMode: true,
   entryTarget: "",
+  entryTargetPinned: false,
+  entryTargetPoolPrefix: "",
   entryDeliverMode: /** @type {"turn" | "now"} */ ("turn"),
+  entryPopover:
+    /** @type {{ open: boolean, query: string, items: PopoverItem[], idx: number }} */ ({
+      open: false,
+      query: "",
+      items: [],
+      idx: 0,
+    }),
   /** @type {AttachmentItem[]} */
   entryAttachments: [],
   /** @type {Set<string>} */
   entryDismissedLinks: new Set(),
+  /** Raw accounts list cached for unified Ops add/remove re-rendering. @type {{ host?: string, config_dir?: string, default?: boolean, default_account?: string, hook?: string, sessions?: string | number }[]} */
+  rawAccountsList: [],
+  /** Currently selected Run Log message ID in Ops view. @type {string | null} */
+  activeLogMsgId: null,
+  /** Suppresses immediate hover re-highlight right after clicking an account chip to unlock it. @type {string | null} */
+  suppressHoverAccount: null,
   /** Raw accounts from `account.list` for honest Day-0 host probe in Entry Desk. @type {{ host: string, config_dir?: string, hook?: string }[]} */
   localAccounts: [],
 
@@ -285,6 +464,13 @@ const page = {
   activeOnly: false,
   /** @type {string | null} */
   highlightedThread: null,
+  /** Transient causal path focus on Timeline row hover (never overrides locked click). @type {string | null} */
+  hoverThread: null,
+  /** Collab thread archive instant search & status filter. */
+  collabSearch: "",
+  collabStatus: /** @type {"all" | "needs_you" | "active" | "done"} */ ("all"),
+  /** Active 4-second undoable dispatch safety buffer. @type {{ label: string, delayMs: number, timer: number, commit: () => Promise<void>, cancel?: () => void } | null} */
+  pendingUndo: null,
   /** @type {string | null} */
   hoverAccount: null,
   /** @type {string | null} */
@@ -331,24 +517,32 @@ let refreshingAllLines = false;
 let receiptTimer = 0;
 let constDiveToken = 0;
 let entryTransToken = 0;
-let paletteHideTimer = 0;
-let drawerHideTimer = 0;
+/** @type {WeakMap<HTMLElement, number>} */
+const surfaceHideTimers = new WeakMap();
 /** Remembers which trigger button opened `#cmd-palette` for shared-element return morph. @type {Element | null} */
 let lastPaletteTrigger = null;
 
-/** Smoothly opens an animated overlay surface + optional backdrop. @param {HTMLElement} surface @param {HTMLElement | null} [backdrop] @param {"palette" | "drawer"} [kind] */
-function showOverlaySurface(surface, backdrop = null, kind = "palette") {
-  if (kind === "palette" && paletteHideTimer !== 0) {
-    clearTimeout(paletteHideTimer);
-    paletteHideTimer = 0;
-  }
-  if (kind === "drawer" && drawerHideTimer !== 0) {
-    clearTimeout(drawerHideTimer);
-    drawerHideTimer = 0;
+function syncDepthLayer() {
+  const active =
+    !isOverlaySurface &&
+    (page.drawerOpen ||
+      page.paletteOpen ||
+      page.activeProposal !== null ||
+      page.activeJoin !== null);
+  document.body.classList.toggle("has-depth-layer", active);
+}
+
+/** Smoothly opens an animated overlay surface + optional backdrop. @param {HTMLElement} surface @param {HTMLElement | null} [backdrop] @param {"palette" | "drawer"} [_kind] */
+function showOverlaySurface(surface, backdrop = null, _kind = "palette") {
+  const prevTimer = surfaceHideTimers.get(surface);
+  if (prevTimer !== undefined) {
+    clearTimeout(prevTimer);
+    surfaceHideTimers.delete(surface);
   }
   const wasHidden = surface.hidden;
   if (backdrop !== null) backdrop.hidden = false;
   surface.hidden = false;
+  syncDepthLayer();
   if (wasHidden) {
     surface.classList.remove("is-open");
     backdrop?.classList.remove("is-open");
@@ -362,27 +556,30 @@ function showOverlaySurface(surface, backdrop = null, kind = "palette") {
   }
 }
 
-/** Smoothly closes an animated overlay surface before hiding it. @param {HTMLElement} surface @param {HTMLElement | null} [backdrop] @param {"palette" | "drawer"} [kind] */
-function hideOverlaySurface(surface, backdrop = null, kind = "palette") {
+/** Smoothly closes an animated overlay surface before hiding it. @param {HTMLElement} surface @param {HTMLElement | null} [backdrop] @param {"palette" | "drawer"} [_kind] */
+function hideOverlaySurface(surface, backdrop = null, _kind = "palette") {
+  syncDepthLayer();
   if (surface.hidden) return;
   surface.classList.remove("is-open");
   backdrop?.classList.remove("is-open");
-  const delay = prefersReducedMotion() ? 0 : 210;
+  const delay =
+    prefersReducedMotion() || (isOverlaySurface && surface.id === "proposal-sheet") ? 0 : 210;
+  const prevTimer = surfaceHideTimers.get(surface);
+  if (prevTimer !== undefined) clearTimeout(prevTimer);
+  if (delay === 0) {
+    surface.hidden = true;
+    if (backdrop !== null) backdrop.hidden = true;
+    surfaceHideTimers.delete(surface);
+    return;
+  }
   const tid = window.setTimeout(() => {
     if (!surface.classList.contains("is-open")) {
       surface.hidden = true;
       if (backdrop !== null) backdrop.hidden = true;
     }
-    if (kind === "palette") paletteHideTimer = 0;
-    else drawerHideTimer = 0;
+    surfaceHideTimers.delete(surface);
   }, delay);
-  if (kind === "palette") {
-    if (paletteHideTimer !== 0) clearTimeout(paletteHideTimer);
-    paletteHideTimer = tid;
-  } else {
-    if (drawerHideTimer !== 0) clearTimeout(drawerHideTimer);
-    drawerHideTimer = tid;
-  }
+  surfaceHideTimers.set(surface, tid);
 }
 
 /** Slides any segmented pill slider cleanly beneath its active button (transform-immune layout metrics!). @param {string} sliderId @param {string} activeSelector @param {string} [extraClass] */
@@ -707,15 +904,139 @@ function hubName() {
   return hubOfRules(page.rules);
 }
 
-/** Gets (or creates) the dragged-node offset map for the current line. */
+/** Gets (or hydrates from sessionStorage) the dragged-node offset map for the current line. */
 function currentNodeOffsets() {
   const key = page.line ?? "default";
   let m = page.nodeOffsetsByLine.get(key);
   if (m === undefined) {
     m = new Map();
+    const saved = readPref(`${PREF_OFFSETS_PREFIX}${key}`);
+    if (saved !== null) {
+      try {
+        const obj = /** @type {Record<string, unknown>} */ (JSON.parse(saved));
+        if (obj !== null && typeof obj === "object") {
+          for (const [k, v] of Object.entries(obj)) {
+            if (v !== null && typeof v === "object") {
+              const p = /** @type {{ dx?: unknown, dy?: unknown }} */ (v);
+              if (typeof p.dx === "number" && typeof p.dy === "number") {
+                m.set(k, { dx: p.dx, dy: p.dy });
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore corrupted preference payload.
+      }
+    }
     page.nodeOffsetsByLine.set(key, m);
   }
   return m;
+}
+
+function persistNodeOffsets() {
+  const key = page.line ?? "default";
+  const m = page.nodeOffsetsByLine.get(key);
+  if (m === undefined || m.size === 0) {
+    writePref(`${PREF_OFFSETS_PREFIX}${key}`, "");
+    return;
+  }
+  /** @type {Record<string, { dx: number, dy: number }>} */
+  const out = {};
+  for (const [k, v] of m) out[k] = v;
+  writePref(`${PREF_OFFSETS_PREFIX}${key}`, JSON.stringify(out));
+}
+
+function renderUndoToast() {
+  const box = document.getElementById("undo-toast");
+  if (box === null) return;
+  const u = page.pendingUndo;
+  document.body.classList.toggle("has-undo-toast", u !== null);
+  if (u === null) {
+    box.hidden = true;
+    box.replaceChildren();
+    if (isOverlaySurface) requestAnimationFrame(() => syncOverlayGeometryFromState());
+    return;
+  }
+  box.hidden = false;
+  box.style.setProperty("--undo-ms", `${u.delayMs}ms`);
+  box.replaceChildren();
+
+  const row = document.createElement("div");
+  row.className = "undo-toast-row";
+  const msg = document.createElement("div");
+  msg.className = "undo-toast-msg";
+  msg.append(iconEl(document, "clock", { size: 13 }), t("span", u.label));
+
+  const acts = document.createElement("div");
+  acts.className = "undo-toast-acts";
+  const undoBtn = document.createElement("button");
+  undoBtn.type = "button";
+  undoBtn.id = "undo-cancel-btn";
+  undoBtn.className = "btn-subtle sm";
+  undoBtn.append(iconEl(document, "undo", { size: 11 }), t("span", "撤销"), t("kbd", "⌘Z"));
+  undoBtn.addEventListener("click", () => cancelPendingUndo());
+
+  const nowBtn = document.createElement("button");
+  nowBtn.type = "button";
+  nowBtn.id = "undo-flush-btn";
+  nowBtn.className = "btn-gold sm";
+  nowBtn.textContent = "立即发送";
+  nowBtn.addEventListener("click", () => void flushPendingUndo());
+
+  acts.append(undoBtn, nowBtn);
+  row.append(msg, acts);
+
+  const bar = document.createElement("div");
+  bar.className = "undo-toast-bar";
+  const fill = document.createElement("i");
+  fill.className = "undo-toast-fill";
+  bar.append(fill);
+
+  box.append(row, bar);
+  if (isOverlaySurface) requestAnimationFrame(() => syncOverlayGeometryFromState());
+}
+
+/** Cancels any active 4-second buffered send BEFORE it writes to backend/inbox. */
+function cancelPendingUndo() {
+  const u = page.pendingUndo;
+  if (u === null) return;
+  clearTimeout(u.timer);
+  page.pendingUndo = null;
+  u.cancel?.();
+  renderUndoToast();
+  if (isOverlaySurface) showOverlayToast("已撤销发送");
+}
+
+/** Immediately commits any active buffered send. */
+async function flushPendingUndo() {
+  const u = page.pendingUndo;
+  if (u === null) return;
+  clearTimeout(u.timer);
+  page.pendingUndo = null;
+  renderUndoToast();
+  await u.commit();
+}
+
+/**
+ * Buffers a high-impact decision send for 4 seconds with 1-click / ⌘Z cancel safety.
+ * @param {{ label: string, delayMs?: number, commit: () => Promise<void>, cancel?: () => void }} opts
+ */
+function queueUndoableAction(opts) {
+  if (page.pendingUndo !== null) {
+    void flushPendingUndo();
+  }
+  const delayMs = opts.delayMs ?? 4000;
+  const timer = window.setTimeout(() => {
+    void flushPendingUndo();
+  }, delayMs);
+  page.pendingUndo = {
+    label: opts.label,
+    delayMs,
+    timer,
+    commit: opts.commit,
+    ...(opts.cancel !== undefined ? { cancel: opts.cancel } : {}),
+  };
+  renderUndoToast();
 }
 
 /** Resolves the live data context for whichever line is active inside the Global ⌘K Command Palette. */
@@ -758,6 +1079,17 @@ function seatSnapshot(seat, objs = page.status.objects) {
   const questionSince =
     att?.kind === "question" ? String(att.since ?? o?.["waiting_for"] ?? "") : "";
   return { seat, instanceKey, questionSince };
+}
+
+/** Opens an L3 Artifact Preview Studio URL cleanly (via native macOS bridge when inside Overlay).
+ * @param {string} url */
+function openArtifactPreview(url) {
+  if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(url)) return;
+  if (nativeOverlayBridge() !== null) {
+    postNativeOverlay({ type: "openPreview", url });
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
 }
 
 /** @param {string} text @param {HTMLButtonElement | null} [btn] */
@@ -922,6 +1254,9 @@ async function refreshAllLinesSnapshot() {
 
 /** @param {string} line @param {{ highlightThread?: string | null, inspectSeat?: string | null, openTriage?: boolean }} [opts] */
 function selectLine(line, opts = {}) {
+  if (page.pendingUndo !== null) {
+    void flushPendingUndo();
+  }
   page.line = line;
   const select = /** @type {HTMLSelectElement} */ (el("line-select"));
   if ([...select.options].some((o) => o.value === line)) select.value = line;
@@ -931,6 +1266,10 @@ function selectLine(line, opts = {}) {
   }
   page.status = statusView();
   page.rules = null;
+  page.rulesEditing = false;
+  page.statusRev++;
+  page.msgRev++;
+  page.rulesRev++;
   page.queueSeat = opts.inspectSeat ?? null;
   page.drawerOpen = opts.inspectSeat !== undefined && opts.inspectSeat !== null;
   page.messages = new Map();
@@ -945,6 +1284,23 @@ function selectLine(line, opts = {}) {
   page.decisionIndex = 0;
   page.triageOpen = opts.openTriage ?? false;
   page.nowTarget = "";
+  page.nowTargetPoolPrefix = "";
+  page.entryTarget = "";
+  page.entryTargetPinned = false;
+  page.entryTargetPoolPrefix = "";
+  msgFetchQueue.length = 0;
+  page.entryPopover = { open: false, query: "", items: [], idx: 0 };
+  if (document.getElementById("entry-popover") !== null) el("entry-popover").hidden = true;
+  if (page.popover.kind !== null) closePopover();
+  if (
+    page.activeSpawn !== null ||
+    page.activeDecision !== null ||
+    page.activeProposal !== null ||
+    page.activeJoin !== null
+  ) {
+    closeProposalSheet();
+  }
+  hideTooltips();
   page.nowDeliverMode = "turn";
   page.waitPickerOpen = false;
   page.waitForIds = new Set();
@@ -952,6 +1308,11 @@ function selectLine(line, opts = {}) {
   page.attachedRefs = [];
   page.dismissedLinks = new Set();
   page.highlightedThread = opts.highlightThread ?? null;
+  page.hoverThread = null;
+  page.collabSearch = "";
+  page.collabStatus = "all";
+  const tsInp = /** @type {HTMLInputElement | null} */ (document.getElementById("tasks-search"));
+  if (tsInp !== null) tsInp.value = "";
   page.hoverAccount = null;
   page.lockedAccount = null;
   page.permActor = "";
@@ -965,11 +1326,18 @@ function selectLine(line, opts = {}) {
   page.staleAck = { now: "", collab: "" };
   page.closedThreads = readSetPref(`${PREF_CLOSED_PREFIX}${line}`);
   page.archivedAlerts = readSetPref(`${PREF_ARCHIVED_PREFIX}${line}`);
+  page.seenAlertKeys.clear();
+  page.seenAlertsSeeded = false;
+  page.seenDoneThreads.clear();
+  page.seenDoneSeeded = false;
+  hideLiveNudge();
   lastCollabTargetKey = "";
   el("triage-dock").removeAttribute("data-sig");
   el("tl-cascade-bar").hidden = true;
   el("canvas-tooltip").hidden = true;
   el("message").replaceChildren();
+  page.activeLogMsgId = null;
+  if (document.getElementById("rules-verdict") !== null) el("rules-verdict").hidden = true;
   el("log").replaceChildren();
   setNowNote("");
   el("composer-note").textContent = "";
@@ -1018,11 +1386,18 @@ async function backfillLine(line) {
   draw();
 }
 
+/** Fast lexicographic string comparator (avoids ICU localeCompare overhead on hot paths).
+ * @param {string} a @param {string} b */
+function cmpStr(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 /** @param {Record<string, unknown>} record */
 function ingestWatchRecord(record) {
   const type = typeof record["type"] === "string" ? record["type"] : "";
   const mid = typeof record["message_id"] === "string" ? record["message_id"] : null;
   if (mid !== null) {
+    let stageChanged = false;
     if (
       type === "accepted" ||
       type === "queued" ||
@@ -1035,14 +1410,25 @@ function ingestWatchRecord(record) {
       type === "cancelled" ||
       type === "failed"
     ) {
+      const prevStage = page.deliveries.get(mid);
+      if (prevStage !== undefined && prevStage !== type) stageChanged = true;
       page.deliveries.set(mid, type);
       const existing = page.messages.get(mid);
       if (existing !== undefined) {
+        const curStage =
+          typeof (
+            /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (existing))["stage"]
+          ) === "string"
+            ? String(
+                /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (existing))["stage"],
+              )
+            : undefined;
+        if (curStage !== type) stageChanged = true;
         /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (existing))["stage"] = type;
         existing.delivery = type;
       }
     }
-    void fetchMessage(mid, type === "handed" || type === "cancelled" || type === "conditional");
+    void fetchMessage(mid, stageChanged);
   }
   const from = /** @type {{ name?: unknown } | undefined} */ (record["from"]);
   const fromName = typeof from?.name === "string" ? from.name : null;
@@ -1050,24 +1436,51 @@ function ingestWatchRecord(record) {
   if (fromName !== null && toSeat !== null) page.seenPairs.add(`${fromName}->${toSeat}`);
 }
 
+const MAX_CONCURRENT_MSG_FETCH = 4;
+let activeMsgFetches = 0;
+/** @type {{ id: string, line: string }[]} */
+const msgFetchQueue = [];
+
+function pumpMsgFetchQueue() {
+  while (activeMsgFetches < MAX_CONCURRENT_MSG_FETCH && msgFetchQueue.length > 0) {
+    const job = msgFetchQueue.shift();
+    if (job === undefined) break;
+    if (page.line !== job.line) {
+      page.fetching.delete(job.id);
+      continue;
+    }
+    activeMsgFetches++;
+    void ask("msg.get", { message_id: job.id }, job.line)
+      .then((r) => {
+        page.fetching.delete(job.id);
+        if (!r.ok || page.line !== job.line) return;
+        const m = /** @type {Record<string, unknown>} */ (r.result);
+        const stg =
+          page.deliveries.get(job.id) ?? (typeof m["stage"] === "string" ? m["stage"] : undefined);
+        page.messages.set(
+          job.id,
+          /** @type {import("./threads.js").Envelope} */ ({
+            ...m,
+            ...(stg !== undefined ? { delivery: stg, stage: stg } : {}),
+          }),
+        );
+        page.msgRev++;
+        draw();
+      })
+      .finally(() => {
+        activeMsgFetches--;
+        pumpMsgFetchQueue();
+      });
+  }
+}
+
 /** @param {string} id @param {boolean} [refresh] */
 async function fetchMessage(id, refresh = false) {
   if ((!refresh && page.messages.has(id)) || page.fetching.has(id) || page.line === null) return;
   const line = page.line;
   page.fetching.add(id);
-  const r = await ask("msg.get", { message_id: id }, line);
-  page.fetching.delete(id);
-  if (!r.ok || page.line !== line) return;
-  const m = /** @type {Record<string, unknown>} */ (r.result);
-  const stg = page.deliveries.get(id) ?? (typeof m["stage"] === "string" ? m["stage"] : undefined);
-  page.messages.set(
-    id,
-    /** @type {import("./threads.js").Envelope} */ ({
-      ...m,
-      ...(stg !== undefined ? { delivery: stg, stage: stg } : {}),
-    }),
-  );
-  draw();
+  msgFetchQueue.push({ id, line });
+  pumpMsgFetchQueue();
 }
 
 function follow() {
@@ -1079,11 +1492,31 @@ function follow() {
   page.statusId = page.nextId++;
   page.watchId = page.nextId++;
   page.status = statusView();
+  page.statusRev++;
   draw();
   ws.send(
     JSON.stringify({ follow: "status.follow", id: page.statusId, line: page.line, params: {} }),
   );
   ws.send(JSON.stringify({ follow: "log.follow", id: page.watchId, line: page.line, params: {} }));
+  if (page.uiApiV1) {
+    if (page.boardId === null) {
+      page.boardId = page.nextId++;
+      ws.send(
+        JSON.stringify({
+          follow: "board.follow",
+          id: page.boardId,
+          line: null,
+          params: { lines: "all" },
+        }),
+      );
+    }
+    if (page.localFollowId === null) {
+      page.localFollowId = page.nextId++;
+      ws.send(
+        JSON.stringify({ follow: "local.follow", id: page.localFollowId, line: null, params: {} }),
+      );
+    }
+  }
   followLog();
 }
 
@@ -1113,6 +1546,7 @@ function onPush(m) {
     const sName = typeof stObj?.["seat"] === "string" ? stObj["seat"] : null;
     const prevSt = sName !== null ? stateClass(page.status.objects.get(sName)?.["state"]) : null;
     if (applyStatus(page.status, event)) {
+      page.statusRev++;
       const nextSt = sName !== null ? stateClass(stObj?.["state"]) : null;
       draw();
       if (
@@ -1129,6 +1563,65 @@ function onPush(m) {
       }
       if (page.drawerOpen) renderSeatDrawer();
     }
+    return;
+  }
+  if (m["type"] === "event" && m["id"] === page.boardId) {
+    const bType = typeof event["type"] === "string" ? event["type"] : "";
+    if (bType === "inbox") {
+      page.inbox = normalizeDecisionInbox(event);
+      draw();
+    } else if (bType === "status" && typeof event["line"] === "string") {
+      const ln = event["line"];
+      const stObj = /** @type {Record<string, unknown> | undefined} */ (event["status"]);
+      const seatName = typeof stObj?.["seat"] === "string" ? stObj["seat"] : null;
+      if (seatName !== null && stObj !== undefined) {
+        const snap = page.allLines.get(ln);
+        if (snap !== undefined) {
+          snap.objects.set(seatName, stObj);
+          if (ln === page.line) page.statusRev++;
+          draw();
+        }
+      }
+    } else if (
+      bType === "gone" &&
+      typeof event["line"] === "string" &&
+      typeof event["seat"] === "string"
+    ) {
+      const snap = page.allLines.get(event["line"]);
+      if (snap !== undefined) {
+        snap.objects.delete(event["seat"]);
+        draw();
+      }
+    } else if (bType === "lines") {
+      void loadLines();
+    }
+    return;
+  }
+  if (m["type"] === "event" && m["id"] === page.localFollowId) {
+    if (event["accounts_changed"] === true || event["type"] === "accounts.changed") {
+      void loadAccounts();
+    }
+    if (event["wildcard_seats"] !== undefined || event["remote_wildcard_seats"] !== undefined) {
+      page.localRawStatus = {
+        ...(page.localRawStatus ?? {}),
+        ...(event["wildcard_seats"] !== undefined
+          ? { wildcard_seats: event["wildcard_seats"] }
+          : {}),
+        ...(event["remote_wildcard_seats"] !== undefined
+          ? { remote_wildcard_seats: event["remote_wildcard_seats"] }
+          : {}),
+      };
+      draw();
+    }
+    if (event["inbox"] !== undefined) {
+      page.inbox = normalizeDecisionInbox(event["inbox"]);
+      draw();
+    }
+    return;
+  }
+  if (m["type"] === "ended" && (m["id"] === page.boardId || m["id"] === page.localFollowId)) {
+    if (m["id"] === page.boardId) page.boardId = null;
+    if (m["id"] === page.localFollowId) page.localFollowId = null;
     return;
   }
   if (m["type"] === "event" && m["id"] === page.watchId) {
@@ -1242,6 +1735,16 @@ function setCanvasLens(lens, actor, dryTarget) {
  * @param {{ pulseFrom?: string, pulseTo?: string }} [opts]
  */
 function setEntryMode(on, opts = {}) {
+  if (page.paletteOpen) closePalette(true);
+  if (
+    page.activeSpawn !== null ||
+    page.activeDecision !== null ||
+    page.activeProposal !== null ||
+    page.activeJoin !== null
+  ) {
+    closeProposalSheet();
+  }
+  hideTooltips();
   if (page.entryMode === on && !page.constellationMode) return;
   const tok = ++entryTransToken;
   const desk = el("entry-desk");
@@ -1280,11 +1783,12 @@ function setEntryMode(on, opts = {}) {
   }
 
   page.entryMode = false;
+  closeEntryPopover();
+  hideTooltips();
   document.body.classList.remove("is-entry-mode");
-  morphButtonInPlace(el("desk-toggle-btn"), [
-    iconEl(document, "canvas", { size: 13 }),
-    t("span", "指令台", { id: "desk-toggle-label" }),
-  ]);
+  const deskLbl = t("span", "指令台", { className: "sr-only" });
+  deskLbl.id = "desk-toggle-label";
+  morphButtonInPlace(el("desk-toggle-btn"), [iconEl(document, "desk", { size: 13 }), deskLbl]);
   syncAmbientMood();
   vp.hidden = page.constellationMode;
   renderAll();
@@ -1349,6 +1853,9 @@ function setEntryMode(on, opts = {}) {
  * @param {{ cx: number, cy: number } | null} [origin]
  */
 function setConstellationMode(on, origin = null) {
+  closeEntryPopover();
+  if (page.paletteOpen) closePalette(true);
+  hideTooltips();
   if (on && page.view !== "now") showView("now");
   const wasOn = page.constellationMode;
   const wasEntry = page.entryMode;
@@ -1372,10 +1879,13 @@ function setConstellationMode(on, origin = null) {
   const tr = document.querySelector(".canvas-float-tr");
   if (tr !== null) /** @type {HTMLElement} */ (tr).hidden = on || page.entryMode;
   el("overview-toggle-btn").classList.toggle("is-on", on);
+  const ovLbl = t("span", on ? "回到单线" : "全线", { className: "sr-only" });
+  ovLbl.id = "overview-toggle-label";
   morphButtonInPlace(el("overview-toggle-btn"), [
     iconEl(document, on ? "zoom-in" : "overview", { size: 13 }),
-    t("span", on ? "回到单线" : "全线", { id: "overview-toggle-label" }),
+    ovLbl,
   ]);
+  el("overview-toggle-btn").title = on ? "回到单线画布 (G)" : "全线星环总览 (G)";
   el("zoom-const-btn").classList.toggle("is-on", on);
   syncAmbientMood();
 
@@ -1531,18 +2041,20 @@ const draw = coalesceRender(() => {
 });
 
 function renderAll() {
-  page.threads = buildThreads(page.messages.values(), page.status.objects, {
-    closedIds: page.closedThreads,
-  });
+  const thSig = `${page.line ?? ""}|${page.msgRev}|${page.statusRev}|${page.closedThreads.size}`;
+  if (thSig !== page.lastThreadsSig) {
+    page.lastThreadsSig = thSig;
+    page.threads = buildThreads(page.messages.values(), page.status.objects, {
+      closedIds: page.closedThreads,
+    });
+  }
 
   if (!page.picked) {
     const all = [...page.threads.values()];
     const pick =
       all.find((x) => x.status === "needs_you") ??
-      all
-        .filter((x) => x.status === "active")
-        .sort((a, b) => b.updated.localeCompare(a.updated))[0] ??
-      all.filter((x) => x.status === "quiet").sort((a, b) => b.updated.localeCompare(a.updated))[0];
+      all.filter((x) => x.status === "active").sort((a, b) => cmpStr(b.updated, a.updated))[0] ??
+      all.filter((x) => x.status === "quiet").sort((a, b) => cmpStr(b.updated, a.updated))[0];
     page.thread = pick?.id ?? null;
   }
 
@@ -1551,6 +2063,7 @@ function renderAll() {
     renderOverlayShell();
     return;
   }
+  syncActiveLineOptionCount();
   const otherBlockers = collectOtherLineBlockers();
 
   // Keep Global ⌘K Palette target valid for its selected line
@@ -1559,11 +2072,21 @@ function renderAll() {
     .filter((o) => isSeat(o))
     .map((o) => String(o["seat"]))
     .sort((a, b) => a.localeCompare(b));
-  if (page.nowTarget === "" || !palSeats.includes(page.nowTarget)) {
+  const palAuto = previewAutoSpawn(palCtx.line, palCtx.objects, page.nowTargetPoolPrefix);
+  if (
+    page.nowTarget === "" ||
+    (page.nowTarget !== AUTO_NEW_TARGET && !palSeats.includes(page.nowTarget))
+  ) {
     page.nowTarget =
-      palCtx.hub !== null && palSeats.includes(palCtx.hub) ? palCtx.hub : (palSeats[0] ?? "");
+      palAuto !== null
+        ? AUTO_NEW_TARGET
+        : palCtx.hub !== null && palSeats.includes(palCtx.hub)
+          ? palCtx.hub
+          : (palSeats[0] ?? "");
     page.snapshots.now =
-      page.nowTarget !== "" ? seatSnapshot(page.nowTarget, palCtx.objects) : null;
+      page.nowTarget !== "" && page.nowTarget !== AUTO_NEW_TARGET
+        ? seatSnapshot(page.nowTarget, palCtx.objects)
+        : null;
   }
 
   // Keep Permission Lens actor valid for current line
@@ -1581,7 +2104,7 @@ function renderAll() {
   }
 
   // Floating Multi-Decision Triage Deck + Header Alert Pill
-  const triage = renderTriageDock({
+  renderTriageDock({
     doc: document,
     dockEl: el("triage-dock"),
     needsPill: /** @type {HTMLButtonElement} */ (el("needs-pill")),
@@ -1591,24 +2114,13 @@ function renderAll() {
     archivedAlerts: page.archivedAlerts,
     otherLineBlockers: otherBlockers,
     inbox: visibleDecisionInbox(),
+    priorityOverrides: page.priorityOverrides,
     triageOpen:
       page.triageOpen && !page.constellationMode && !page.entryMode && page.canvasLens === "flow",
     suppressDock: page.constellationMode || page.entryMode || page.canvasLens === "perm",
     activeIndex: page.decisionIndex,
     now,
-    onToggleOpen: () => {
-      const pillEl = el("triage-dock").querySelector(".triage-pill");
-      const opening = !page.triageOpen;
-      page.triageOpen = opening;
-      el("triage-dock").removeAttribute("data-sig");
-      draw();
-      if (opening && pillEl !== null) {
-        const stack = /** @type {HTMLElement | null} */ (
-          el("triage-dock").querySelector(".triage-stack")
-        );
-        if (stack !== null) morphSurfaceWithTrigger(pillEl, stack, false);
-      }
-    },
+    onToggleOpen: () => toggleTriageOrDirectOpen(),
     onReply: (item, body, btn) => sendInlineDecisionReply(item, body, btn ?? null),
     onClear: (seat) => void clearSeat(seat),
     onOpenThread: (tid) => {
@@ -1625,8 +2137,69 @@ function renderAll() {
     },
     onOpenProposal: (p) => openProposalSheet(p),
     onOpenJoin: (j) => openJoinSheet(j),
+    onOpenDecision: (it) => {
+      if (it.question !== undefined) {
+        openDecisionSheet({
+          key: it.key,
+          line: page.line ?? "",
+          seat: it.seat ?? it.title.split(" · ")[0] ?? "",
+          priority: it.priority,
+          title: it.question.title ?? it.detail ?? it.title,
+          detail: it.question.detail ?? it.question.text ?? it.detail,
+          ...(it.threadId !== undefined ? { threadId: it.threadId } : {}),
+          question: it.question,
+        });
+      }
+    },
+    onQuickChooseDecision: (it, opt, btn) => {
+      if (it.question === undefined) return;
+      executeDecisionChoice(
+        {
+          key: it.key,
+          line: page.line ?? "",
+          seat: it.seat ?? it.title.split(" · ")[0] ?? "",
+          priority: it.priority,
+          title: it.question.title ?? it.detail ?? it.title,
+          detail: it.question.detail ?? it.question.text ?? it.detail,
+          ...(it.threadId !== undefined ? { threadId: it.threadId } : {}),
+          question: it.question,
+        },
+        `[决策方案 ${opt.id}] ${opt.label}`,
+        { btn: btn ?? null, autoAdvance: false },
+      );
+    },
+    onCyclePriority: (key, cur) => {
+      page.priorityOverrides.set(key, nextPriority(cur));
+      el("triage-dock").removeAttribute("data-sig");
+      draw();
+    },
   });
-  document.title = triage.totalAllLines > 0 ? `(${triage.totalAllLines}) batolin` : "batolin";
+  const visibleItems = attentionItems(
+    page.status.objects,
+    page.threads,
+    page.localDevice,
+    page.priorityOverrides,
+  ).filter((it) => !page.archivedAlerts.has(it.key));
+  const visibleGov = visibleDecisionInbox();
+  const workingCount = [...page.status.objects.values()].filter(
+    (o) => isSeat(o) && stateClass(o["state"]) === "working",
+  ).length;
+  const tabAlert = classifyWebAlertState(
+    visibleItems,
+    visibleGov,
+    otherBlockers.length,
+    workingCount,
+  );
+  document.title = tabAlert.title;
+  const fav = /** @type {HTMLLinkElement | null} */ (document.getElementById("app-favicon"));
+  if (fav !== null && page.lastFaviconHref !== tabAlert.favicon) {
+    page.lastFaviconHref = tabAlert.favicon;
+    fav.href = tabAlert.favicon;
+  }
+  const needsPillBtn = el("needs-pill");
+  needsPillBtn.classList.toggle("is-pulsing", tabAlert.total > 0);
+  needsPillBtn.classList.toggle("is-alert-tone", tabAlert.tone === "alert");
+  checkWebAppAlerts(visibleItems, visibleGov, now);
 
   // Floating Permission Governance & Live Dry-Run Policy Inspector
   const permDry = renderPermissionInspector({
@@ -1772,6 +2345,11 @@ function renderAll() {
         page.canvasLens === "perm" ? `${page.line ?? ""}|perm|${page.permActor}` : "flow";
       const permAnimateDraw = page.canvasLens === "perm" && permSig !== page.lastPermDrawSig;
       page.lastPermDrawSig = permSig;
+      const wcDevices = new Set(
+        wildcardsForLine(page.line)
+          .filter((w) => w.remote && w.deviceName)
+          .map((w) => String(w.deviceName)),
+      );
       lastLayout = renderTerritoryCanvas({
         doc: document,
         graphHost: el("territory-graph"),
@@ -1800,11 +2378,14 @@ function renderAll() {
         activeOnly: page.activeOnly,
         selectedSeat: page.drawerOpen ? page.queueSeat : null,
         selectedNodes: page.selectedNodes,
-        highlightedThread: page.highlightedThread,
+        highlightedThread: page.highlightedThread ?? page.hoverThread,
         highlightAccount: page.hoverAccount ?? page.lockedAccount,
         expandedPools: page.expandedPools,
         collabVisibility: page.collabVisibility,
         nodeOffsets: offsets,
+        primarySeats: page.primarySeats.get(page.line ?? ""),
+        wildcardDevices: wcDevices,
+        renderRev: `${page.line ?? ""}:${page.statusRev}:${page.msgRev}:${page.rulesRev}`,
         getCamera: () => panZoom?.getCamera() ?? { tx: 0, ty: 0, scale: 1 },
         onPanToSvg: (sx, sy, sw, sh) => panZoom?.panToSvgPoint(sx, sy, sw, sh, false),
         onInteractionChange: (active) => {
@@ -1816,6 +2397,7 @@ function renderAll() {
         },
         onOffsetsChanged: () => {
           el("ctrl-reset-pos").hidden = offsets.size === 0;
+          persistNodeOffsets();
           if (page.pendingDraw) {
             page.pendingDraw = false;
             draw();
@@ -1826,6 +2408,12 @@ function renderAll() {
           openPalette({
             line: page.line ?? undefined,
             triggerEl: el("territory-graph").querySelector('[data-drag-key="__person__"]'),
+          }),
+        onAddAgent: (opts) =>
+          openSpawnAgentSheet({
+            line: page.line ?? undefined,
+            device: opts.device ?? null,
+            remote: opts.remote ?? null,
           }),
         onSelectPermActor: (actor, dt) => {
           page.permActor = actor;
@@ -1842,6 +2430,12 @@ function renderAll() {
           draw();
         },
         onPortConnect: (fromSeat, toSeat) => handlePortConnect(fromSeat, toSeat),
+        onPortClick: (seat, triggerEl) =>
+          openPalette({
+            line: page.line ?? undefined,
+            target: seat,
+            triggerEl: triggerEl ?? null,
+          }),
         onTogglePool: (key) => {
           const host = el("territory-graph");
           const before = captureSvgRects(host);
@@ -1854,6 +2448,13 @@ function renderAll() {
           renderAll();
           playSvgFlip(host, before, origin);
         },
+        onCollapseAllPools: () => {
+          const host = el("territory-graph");
+          const before = captureSvgRects(host);
+          page.expandedPools.clear();
+          renderAll();
+          playSvgFlip(host, before);
+        },
         onToggleCollabVis: (user) => {
           const host = el("territory-graph");
           const before = captureSvgRects(host);
@@ -1863,12 +2464,24 @@ function renderAll() {
           playSvgFlip(host, before);
         },
         onHoverAccount: (acctId) => {
+          if (acctId === null) {
+            page.suppressHoverAccount = null;
+          } else if (acctId === page.suppressHoverAccount) {
+            return;
+          }
           if (page.hoverAccount === acctId) return;
           page.hoverAccount = acctId;
           draw();
         },
         onClickAccount: (acctId) => {
-          page.lockedAccount = page.lockedAccount === acctId ? null : acctId;
+          if (page.lockedAccount === acctId) {
+            page.lockedAccount = null;
+            page.hoverAccount = null;
+            page.suppressHoverAccount = acctId;
+          } else {
+            page.lockedAccount = acctId;
+            page.suppressHoverAccount = null;
+          }
           draw();
         },
         onReleaseCond: (cid, triggerEl) => void releaseConditional(cid, triggerEl ?? null),
@@ -1895,6 +2508,13 @@ function renderAll() {
         },
         onHighlightThread: (rootId) => {
           page.highlightedThread = rootId;
+          page.hoverThread = null;
+          draw();
+        },
+        onHoverThread: (rootId) => {
+          if (page.highlightedThread !== null) return;
+          if (page.hoverThread === rootId) return;
+          page.hoverThread = rootId;
           draw();
         },
         onOpenThread: (tid) => {
@@ -1933,7 +2553,7 @@ function handlePortConnect(fromSeat, toSeat) {
     line: page.line ?? undefined,
     target: toSeat,
     waitFor: prereq !== null ? [prereq.id] : [],
-    openWaitPicker: prereq !== null,
+    openWaitPicker: false,
     placeholderHint:
       prereq !== null
         ? `等 @${fromSeat} 完成「${prereq.title.slice(0, 18)}」后自动派给 @${toSeat}…`
@@ -1943,8 +2563,148 @@ function handlePortConnect(fromSeat, toSeat) {
 
 // --- Global Cross-Line ⌘K Floating Command Palette ---------------------------------------------
 
+// --- 0031 Wildcard Seat Discovery & Auto-Spawn When Target Is Unspecified ----------------------
+
+/** @param {string | null | undefined} line */
+function wildcardsForLine(line) {
+  return normalizeWildcardPools(page.localRawStatus, line ?? null);
+}
+
+/**
+ * Picks the best available 0031 wildcard pool on `line` (honoring `preferredPrefix` if still open).
+ * @param {string | null | undefined} line
+ * @param {string} [preferredPrefix]
+ * @returns {import("./threads.js").WildcardPool | null}
+ */
+function defaultWildcardPool(line, preferredPrefix = "") {
+  const pools = wildcardsForLine(line).filter(
+    (p) => p.hold !== "refused" && p.names.length < p.maxNames,
+  );
+  if (pools.length === 0) return null;
+  if (preferredPrefix !== "") {
+    const picked = pools.find((p) => p.prefix === preferredPrefix);
+    if (picked !== undefined) return picked;
+  }
+  return pools[0] ?? null;
+}
+
+/**
+ * Computes the next auto-spawn seat preview (`{ pool, seatName }`) for `line`.
+ * @param {string | null | undefined} line
+ * @param {Map<string, Record<string, unknown>>} objects
+ * @param {string} [preferredPrefix]
+ * @returns {{ pool: import("./threads.js").WildcardPool, seatName: string } | null}
+ */
+function previewAutoSpawn(line, objects, preferredPrefix = "") {
+  const pool = defaultWildcardPool(line, preferredPrefix);
+  if (pool === null) return null;
+  const existing = [...objects.values()].filter(isSeat).map((o) => String(o["seat"]));
+  const seatName = nextWildcardSeatName(pool, existing);
+  if (seatName === null) return null;
+  return { pool, seatName };
+}
+
+/**
+ * Optimistically registers a newly spawned wildcard seat name in cached `localRawStatus`
+ * so consecutive auto-spawns advance cleanly (`agent-1` -> `agent-2` -> …) before the next poll.
+ * @param {string} line
+ * @param {string} prefix
+ * @param {string} seatName
+ */
+function recordSpawnedNameInLocalStatus(line, prefix, seatName) {
+  if (page.localRawStatus === null) return;
+  for (const field of ["wildcard_seats", "remote_wildcard_seats"]) {
+    const arr = page.localRawStatus[field];
+    if (!Array.isArray(arr)) continue;
+    for (const item of arr) {
+      if (item === null || typeof item !== "object") continue;
+      const w = /** @type {Record<string, unknown>} */ (item);
+      if (w["line"] === line && w["prefix"] === prefix) {
+        const names = Array.isArray(w["names"]) ? [...w["names"]] : [];
+        if (!names.includes(seatName)) names.push(seatName);
+        w["names"] = names;
+        if (typeof w["running"] === "number") w["running"] = w["running"] + 1;
+      }
+    }
+  }
+  void ask("local.status").then((res) => {
+    if (res.ok && res.result !== null && typeof res.result === "object") {
+      page.localRawStatus = /** @type {Record<string, unknown>} */ (res.result);
+    }
+  });
+}
+
+/**
+ * Resolves the effective dispatch target from user input + target chip state:
+ * - Explicit leading `@existing` -> routes to that existing Agent.
+ * - Explicit leading `@prefix-custom` matching a 0031 wildcard -> spawns that named Agent.
+ * - No Agent specified (`AUTO_NEW_TARGET` or empty target) -> auto-creates a fresh Agent via 0031!
+ * @param {string} rawText
+ * @param {string} selectedTarget
+ * @param {string | null} line
+ * @param {Map<string, Record<string, unknown>>} objects
+ * @param {string} [preferredPrefix]
+ * @returns {
+ *   | { ok: true, seat: string, body: string, isNew: boolean, pool: import("./threads.js").WildcardPool | null }
+ *   | { ok: false, error: string }
+ * }
+ */
+function resolveAutoOrNamedTarget(rawText, selectedTarget, line, objects, preferredPrefix = "") {
+  const existing = new Set([...objects.values()].filter(isSeat).map((o) => String(o["seat"])));
+  const pools = wildcardsForLine(line);
+  const parsed = parseInlineTarget(rawText, existing, pools);
+
+  if (parsed.mode === "existing") {
+    return { ok: true, seat: parsed.seat, body: parsed.body, isNew: false, pool: null };
+  }
+  if (parsed.mode === "spawn_named") {
+    if (parsed.full) {
+      return {
+        ok: false,
+        error: `通配池 ${parsed.pool.prefix}* 已达上限 (${parsed.pool.maxNames})，请先回收闲置席位或切换其它前缀。`,
+      };
+    }
+    return { ok: true, seat: parsed.seat, body: parsed.body, isNew: true, pool: parsed.pool };
+  }
+  if (parsed.mode === "unknown_target") {
+    const prefixes = pools
+      .filter((p) => p.hold !== "refused")
+      .map((p) => `${p.prefix}*`)
+      .join(" / ");
+    return {
+      ok: false,
+      error:
+        prefixes !== ""
+          ? `未找到席位 @${parsed.seat}；如需直接新建，请使用通配前缀 ${prefixes} 或留空 @ 由系统自动创建。`
+          : `未找到席位 @${parsed.seat}，且当前 Line 未配置 0031 通配前缀。`,
+    };
+  }
+
+  // Unspecified Agent in prompt text: default to creating a brand-new Agent when in AUTO_NEW_TARGET!
+  if (selectedTarget === AUTO_NEW_TARGET || selectedTarget === "") {
+    const preview = previewAutoSpawn(line, objects, preferredPrefix);
+    if (preview !== null) {
+      return {
+        ok: true,
+        seat: preview.seatName,
+        body: parsed.body,
+        isNew: true,
+        pool: preview.pool,
+      };
+    }
+    return {
+      ok: false,
+      error:
+        "当前 Line 未配置可用的 0031 通配席位，无法自动创建新 Agent；请点选已有席位或在配置中开启通配前缀。",
+    };
+  }
+
+  return { ok: true, seat: selectedTarget, body: parsed.body, isNew: false, pool: null };
+}
+
 /**
  * Opens the Global Floating Command Palette above ANY view, targeting ANY line & seat!
+ * When `opts.target` is omitted, defaults to `AUTO_NEW_TARGET` (automatically creating a fresh Agent)!
  * @param {{
  *   line?: string,
  *   target?: string,
@@ -1955,28 +2715,37 @@ function handlePortConnect(fromSeat, toSeat) {
  * }} [opts]
  */
 function openPalette(opts = {}) {
+  lastFocusBeforePalette = captureFocusTarget();
+  closeEntryPopover();
+  hideTooltips();
+  if (page.triageOpen) {
+    page.triageOpen = false;
+    el("triage-dock").removeAttribute("data-sig");
+  }
   page.paletteOpen = true;
   lastPaletteTrigger = opts.triggerEl ?? document.getElementById("quick-dispatch-btn");
-  const prevLine = page.palLine;
   if (opts.line !== undefined && opts.line !== "") {
     page.palLine = opts.line;
   } else {
     page.palLine = page.line ?? page.lineOrder[0] ?? "default";
   }
-  const lineChanged = page.palLine !== prevLine;
   syncPaletteLineSelect();
 
   if (opts.target !== undefined && opts.target !== "") {
     page.nowTarget = opts.target;
   } else {
     const ctx = paletteLineCtx();
+    const auto = previewAutoSpawn(ctx.line, ctx.objects, page.nowTargetPoolPrefix);
     const seats = [...ctx.objects.values()]
       .filter(isSeat)
       .map((o) => String(o["seat"]))
       .sort((a, b) => a.localeCompare(b));
-    if (lineChanged || page.nowTarget === "" || !seats.includes(page.nowTarget)) {
-      page.nowTarget = ctx.hub !== null && seats.includes(ctx.hub) ? ctx.hub : (seats[0] ?? "");
-    }
+    page.nowTarget =
+      auto !== null
+        ? AUTO_NEW_TARGET
+        : ctx.hub !== null && seats.includes(ctx.hub)
+          ? ctx.hub
+          : (seats[0] ?? "");
   }
 
   if (opts.waitFor !== undefined) {
@@ -1987,7 +2756,7 @@ function openPalette(opts = {}) {
   const ta = /** @type {HTMLTextAreaElement} */ (el("now-text"));
   ta.placeholder =
     opts.placeholderHint ??
-    "向任意 Line 的任意席位派发任务…  @ 指定席位或线程  / 切模式  拖入文件或粘贴截图";
+    "直接输入任务将自动新建 Agent；输入 @ 指定已有席位或 # 线程，/ 切模式，拖入文件或粘贴截图…";
 
   showOverlaySurface(el("cmd-palette"), el("palette-backdrop"), "palette");
   requestAnimationFrame(() =>
@@ -2015,22 +2784,66 @@ function closePalette(skipMorph = false) {
   closePopover();
   if (skipMorph !== true) morphSurfaceWithTrigger(lastPaletteTrigger, el("cmd-palette"), true);
   hideOverlaySurface(el("cmd-palette"), el("palette-backdrop"), "palette");
+  const prev = lastFocusBeforePalette;
+  lastFocusBeforePalette = null;
+  if (skipMorph !== true) restoreFocusTarget(prev);
 }
 
 function renderNowCommandSurface() {
   const ctx = paletteLineCtx();
-  const target = page.nowTarget;
+  const ta = /** @type {HTMLTextAreaElement} */ (el("now-text"));
+  const existingSet = new Set(
+    [...ctx.objects.values()].filter(isSeat).map((o) => String(o["seat"])),
+  );
+  const pools = wildcardsForLine(ctx.line);
+  const inline = parseInlineTarget(ta.value, existingSet, pools);
+  const autoPreview = previewAutoSpawn(ctx.line, ctx.objects, page.nowTargetPoolPrefix);
   const hub = ctx.hub;
-  const o = target !== "" ? ctx.objects.get(target) : undefined;
-  const host = typeof o?.["host"] === "string" ? o["host"] : null;
+
+  let effectiveSeat = page.nowTarget;
+  let isAutoNew = false;
+  /** @type {import("./threads.js").WildcardPool | null} */
+  let spawnPool = null;
+  if (inline.mode === "existing") {
+    effectiveSeat = inline.seat;
+  } else if (inline.mode === "spawn_named") {
+    effectiveSeat = inline.seat;
+    isAutoNew = true;
+    spawnPool = inline.pool;
+  } else if (page.nowTarget === AUTO_NEW_TARGET || page.nowTarget === "") {
+    if (autoPreview !== null) {
+      effectiveSeat = autoPreview.seatName;
+      isAutoNew = true;
+      spawnPool = autoPreview.pool;
+    } else {
+      effectiveSeat = "";
+    }
+  }
+
+  const o = !isAutoNew && effectiveSeat !== "" ? ctx.objects.get(effectiveSeat) : undefined;
+  const host = isAutoNew
+    ? (spawnPool?.kind ?? "claude-code")
+    : typeof o?.["host"] === "string"
+      ? o["host"]
+      : null;
 
   const targetBtn = el("now-target-btn");
+  targetBtn.classList.toggle("is-auto-spawn", isAutoNew);
   targetBtn.replaceChildren(
-    iconEl(document, target === hub ? "hub" : hostIconName(host), { size: 12 }),
-    t("span", target !== "" ? `@${target}` : "@选择席位"),
+    iconEl(document, isAutoNew ? "plus" : effectiveSeat === hub ? "hub" : hostIconName(host), {
+      size: 12,
+    }),
+    t(
+      "span",
+      isAutoNew
+        ? `新建 @${effectiveSeat}`
+        : effectiveSeat !== ""
+          ? `@${effectiveSeat}`
+          : "+ 新建 / 选择席位",
+    ),
   );
 
-  const caps = hostCapabilities(o);
+  const caps = hostCapabilities(isAutoNew ? { host: spawnPool?.kind ?? "claude-code" } : o);
   if (!caps.canSteerNow && page.nowDeliverMode === "now") page.nowDeliverMode = "turn";
   const modeBtn = /** @type {HTMLButtonElement} */ (el("now-mode-chip"));
   modeBtn.textContent = page.nowDeliverMode;
@@ -2046,15 +2859,18 @@ function renderNowCommandSurface() {
   waitBtn.className = `chip-btn wait-btn${wCount > 0 ? " is-wait" : ""}`;
 
   const guard =
-    target !== ""
-      ? dispatchGuard(o, target, hub, page.localDevice)
+    !isAutoNew && effectiveSeat !== ""
+      ? dispatchGuard(o, effectiveSeat, hub, page.localDevice)
       : {
           blocked: false,
           level: "none",
-          reason: "",
+          reason:
+            isAutoNew && spawnPool !== null
+              ? `未指定席位 · 将按 0031 通配 (${spawnPool.prefix}*) 自动创建 @${effectiveSeat}（${spawnPool.kind}${spawnPool.remote && spawnPool.deviceName ? ` · ${spawnPool.deviceName}` : " · 本地"}）`
+              : "",
           bypassingHub: false,
-          remote: false,
-          device: page.localDevice,
+          remote: Boolean(spawnPool?.remote),
+          device: spawnPool?.deviceName ?? page.localDevice,
           skipPerm: false,
           canDirectQuestion: false,
         };
@@ -2080,7 +2896,7 @@ function renderNowCommandSurface() {
   guardRow.hidden = guard.reason === "" && !showCc && risks.length === 0;
 
   const sendBtn = /** @type {HTMLButtonElement} */ (el("now-send"));
-  sendBtn.disabled = target === "" || guard.blocked;
+  sendBtn.disabled = effectiveSeat === "" || guard.blocked;
 
   renderNowTray();
 }
@@ -2288,12 +3104,16 @@ function renderReceiptBar() {
   const left = document.createElement("span");
   left.className = "receipt-left";
   left.append(
-    iconEl(document, rec.waitCount > 0 ? "hourglass" : "check", { size: 13 }),
+    iconEl(document, rec.waitCount > 0 ? "hourglass" : rec.spawned ? "plus" : "check", {
+      size: 13,
+    }),
     t(
       "span",
       rec.waitCount > 0
         ? `已挂起条件派发 → ${linePrefix}@${rec.target}（等待 ${rec.waitCount} 项前置）`
-        : `已直派 → ${linePrefix}@${rec.target} (${rec.mode}${rec.cc ? ` · CC @${rec.cc}` : ""})`,
+        : rec.spawned
+          ? `已自动新建并派发 → ${linePrefix}@${rec.target} (${rec.mode})`
+          : `已直派 → ${linePrefix}@${rec.target} (${rec.mode}${rec.cc ? ` · CC @${rec.cc}` : ""})`,
     ),
   );
   const acts = document.createElement("span");
@@ -2335,15 +3155,53 @@ function openPopover(kind, query) {
   /** @type {PopoverItem[]} */
   const items = [];
   if (kind === "at") {
+    const pools = wildcardsForLine(ctx.line);
+    const existingNames = [...ctx.objects.values()].filter(isSeat).map((o) => String(o["seat"]));
+    for (const pool of pools) {
+      if (pool.hold === "refused") continue;
+      const nextName = nextWildcardSeatName(pool, existingNames);
+      if (nextName === null) continue;
+      if (
+        q &&
+        !nextName.toLowerCase().includes(q) &&
+        !pool.kind.toLowerCase().includes(q) &&
+        !"auto".includes(q) &&
+        !"新建".includes(q)
+      ) {
+        continue;
+      }
+      items.push({
+        kind: "auto",
+        id: AUTO_NEW_TARGET,
+        prefix: pool.prefix,
+        label: `+ 自动新建 @${nextName}`,
+        sub: `${pool.kind} · ${pool.remote && pool.deviceName ? pool.deviceName : "本地"} · ${pool.names.length}/${pool.maxNames}`,
+      });
+    }
+    if (!q || "新建".includes(q) || "new".includes(q) || "add".includes(q)) {
+      items.push({
+        kind: "spawn-custom",
+        id: "__spawn_custom__",
+        label: "+ 自定义新建…",
+        sub: "自选宿主与命名",
+      });
+    }
     const seats = [...ctx.objects.values()]
       .filter((o) => isSeat(o))
-      .sort((a, b) => String(a["seat"]).localeCompare(String(b["seat"])));
+      .sort((a, b) => {
+        const na = String(a["seat"]);
+        const nb = String(b["seat"]);
+        if (na === ctx.hub) return -1;
+        if (nb === ctx.hub) return 1;
+        return na.localeCompare(nb);
+      });
     for (const s of seats) {
       const name = String(s["seat"]);
       if (q && !name.toLowerCase().includes(q)) continue;
       const st = SEAT_STATE_TEXT[stateClass(s["state"])] ?? String(s["state"]);
       const dev = typeof s["device_name"] === "string" ? s["device_name"] : page.localDevice;
-      items.push({ kind: "seat", id: name, label: `@${name}`, sub: `${st} · ${dev}` });
+      const hubTag = name === ctx.hub ? " · 中枢" : "";
+      items.push({ kind: "seat", id: name, label: `@${name}`, sub: `${st}${hubTag} · ${dev}` });
     }
     for (const th of [...ctx.threads.values()].sort(threadOrder).slice(0, 6)) {
       if (q && !th.title.toLowerCase().includes(q)) continue;
@@ -2351,6 +3209,7 @@ function openPopover(kind, query) {
     }
   } else {
     const cmds = [
+      { id: "new", label: "/new", sub: "打开新建 Agent 面板" },
       { id: "turn", label: "/turn", sub: "本轮结束后送达（默认）" },
       { id: "now", label: "/now", sub: "高优先级立即插入" },
       { id: "wait", label: "/wait", sub: "添加前置条件依赖" },
@@ -2386,6 +3245,14 @@ function renderPopover() {
       t("span", item.label, { className: "pop-k" }),
       t("span", item.sub, { className: "pop-sub" }),
     );
+    b.addEventListener("mouseenter", () => {
+      if (page.popover.idx !== i) {
+        page.popover.idx = i;
+        for (const [j, node] of [...box.children].entries()) {
+          node.classList.toggle("sel", j === i);
+        }
+      }
+    });
     b.addEventListener("mousedown", (e) => {
       e.preventDefault();
       applyPopoverItem(item);
@@ -2406,7 +3273,18 @@ function applyPopoverItem(item) {
       : before.replace(/(^|\n)\/[^\s]*$/, "$1");
   ta.value = `${cleaned}${after}`;
 
-  if (item.kind === "seat") {
+  if (item.kind === "auto") {
+    page.nowTarget = AUTO_NEW_TARGET;
+    page.nowTargetPoolPrefix = item.prefix ?? "";
+    page.snapshots.now = null;
+    renderNowCommandSurface();
+  } else if (item.kind === "spawn-custom") {
+    const ctx = paletteLineCtx();
+    closePopover();
+    closePalette(true);
+    openSpawnAgentSheet({ line: ctx.line ?? page.line ?? undefined });
+    return;
+  } else if (item.kind === "seat") {
     const ctx = paletteLineCtx();
     page.nowTarget = item.id;
     page.snapshots.now = seatSnapshot(item.id, ctx.objects);
@@ -2417,6 +3295,13 @@ function applyPopoverItem(item) {
     }
     renderNowTray();
   } else if (item.kind === "cmd") {
+    if (item.id === "new") {
+      const ctx = paletteLineCtx();
+      closePopover();
+      closePalette(true);
+      openSpawnAgentSheet({ line: ctx.line ?? page.line ?? undefined });
+      return;
+    }
     if (item.id === "turn" || item.id === "now") {
       page.nowDeliverMode = item.id;
       renderNowCommandSurface();
@@ -2447,15 +3332,27 @@ function composeBodyWithAttachments(rawText) {
 }
 
 async function sendFromNowComposer() {
+  if (page.sending.now) return;
   const ta = /** @type {HTMLTextAreaElement} */ (el("now-text"));
-  const body = composeBodyWithAttachments(ta.value);
   const ctx = paletteLineCtx();
-  const target = page.nowTarget;
-  if (!body || !target || !ctx.line) {
-    if (!body) {
-      triggerShake(el("cmd-palette"));
-      ta.focus();
-    }
+  if (!ctx.line) return;
+  const resolved = resolveAutoOrNamedTarget(
+    ta.value,
+    page.nowTarget,
+    ctx.line,
+    ctx.objects,
+    page.nowTargetPoolPrefix,
+  );
+  if (!resolved.ok) {
+    setNowNote(resolved.error);
+    triggerShake(el("cmd-palette"));
+    return;
+  }
+  const target = resolved.seat;
+  const body = composeBodyWithAttachments(resolved.body);
+  if (!body || !target) {
+    triggerShake(el("cmd-palette"));
+    ta.focus();
     return;
   }
 
@@ -2467,8 +3364,10 @@ async function sendFromNowComposer() {
 
   // Instance staleness check when replying to a blocked question
   const snap = page.snapshots.now;
-  const cur = seatSnapshot(target, ctx.objects);
+  const cur = !resolved.isNew ? seatSnapshot(target, ctx.objects) : null;
   if (
+    !resolved.isNew &&
+    cur !== null &&
     snap !== null &&
     snap.seat === target &&
     snap.questionSince !== "" &&
@@ -2494,7 +3393,17 @@ async function sendFromNowComposer() {
   };
 
   setNowNote("");
-  const r = await ask("msg.publish", params, ctx.line);
+  const sendBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById("now-send"));
+  page.sending.now = true;
+  if (sendBtn !== null) sendBtn.disabled = true;
+  /** @type {Awaited<ReturnType<typeof ask>>} */
+  let r;
+  try {
+    r = await ask("msg.publish", params, ctx.line);
+  } finally {
+    page.sending.now = false;
+    if (sendBtn !== null) sendBtn.disabled = false;
+  }
   if (!r.ok) {
     setNowNote(
       r.error.code === "not_allowed"
@@ -2503,12 +3412,21 @@ async function sendFromNowComposer() {
     );
     return;
   }
+  if (resolved.isNew && resolved.pool !== null) {
+    recordSpawnedNameInLocalStatus(ctx.line, resolved.pool.prefix, target);
+  }
 
   // Optional anti-split-brain passive CC to target line's hub
   const hub = ctx.hub;
   const ccCheck = /** @type {HTMLInputElement} */ (el("now-cc"));
   let ccSeat = "";
-  if (hub !== null && target !== hub && !el("now-cc-wrap").hidden && ccCheck.checked) {
+  if (
+    !resolved.isNew &&
+    hub !== null &&
+    target !== hub &&
+    !el("now-cc-wrap").hidden &&
+    ccCheck.checked
+  ) {
     ccSeat = hub;
     void ask(
       "msg.publish",
@@ -2522,11 +3440,14 @@ async function sendFromNowComposer() {
     );
   }
 
-  const sendBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById("now-send"));
-  morphButtonInPlace(sendBtn, [iconEl(document, "check", { size: 12 }), t("span", "已派发")], {
-    morphClass: "is-morphed-gold",
-    revertMs: 650,
-  });
+  morphButtonInPlace(
+    sendBtn,
+    [iconEl(document, "check", { size: 12 }), t("span", resolved.isNew ? "已新建派发" : "已派发")],
+    {
+      morphClass: "is-morphed-gold",
+      revertMs: 650,
+    },
+  );
   if (ctx.line === page.line && !page.entryMode && !page.constellationMode) {
     dissolveButtonIntoCanvas(sendBtn, target, "blue");
   }
@@ -2547,6 +3468,7 @@ async function sendFromNowComposer() {
     mode: page.nowDeliverMode,
     cc: ccSeat,
     waitCount: waitIds.length,
+    spawned: resolved.isNew,
   };
   clearTimeout(receiptTimer);
   receiptTimer = window.setTimeout(() => {
@@ -2556,11 +3478,15 @@ async function sendFromNowComposer() {
 
   if (ctx.line === page.line && msgId) void fetchMessage(msgId, true);
   else if (ctx.line !== page.line) void fetchLineSnapshot(ctx.line).then(() => draw());
-  draw();
-  if (ctx.line === page.line && !page.entryMode && !page.constellationMode) {
-    window.setTimeout(() => {
-      launchSignalPulse(fxLayerEl(), lastLayout, "__person__", target, "blue");
-    }, 110);
+  if (resolved.isNew && page.entryMode && ctx.line === page.line) {
+    setEntryMode(false, { pulseFrom: "__person__", pulseTo: target });
+  } else {
+    draw();
+    if (ctx.line === page.line && !page.entryMode && !page.constellationMode) {
+      window.setTimeout(() => {
+        launchSignalPulse(fxLayerEl(), lastLayout, "__person__", target, "blue");
+      }, 160);
+    }
   }
 }
 
@@ -2854,6 +3780,13 @@ async function enterSeatAction(seat, line, fallbackCmd, btn = null) {
 
 /** @param {string} seat @param {{ tab?: "overview" | "transcript" }} [opts] */
 function openSeatDrawer(seat, opts = {}) {
+  lastFocusBeforeDrawer = captureFocusTarget();
+  closeEntryPopover();
+  hideTooltips();
+  if (page.triageOpen) {
+    page.triageOpen = false;
+    el("triage-dock").removeAttribute("data-sig");
+  }
   const triggerSeat = document
     .getElementById("territory-graph")
     ?.querySelector(`[data-seat="${CSS.escape(seat)}"]`);
@@ -2886,6 +3819,9 @@ function closeDrawer() {
   }
   hideOverlaySurface(el("seat-drawer"), el("drawer-backdrop"), "drawer");
   draw();
+  const prev = lastFocusBeforeDrawer;
+  lastFocusBeforeDrawer = null;
+  restoreFocusTarget(prev);
 }
 
 function renderSeatTranscript() {
@@ -3035,10 +3971,18 @@ function renderSeatDrawer() {
         ? preview.device_name
         : page.localDevice;
   const isLocal = !isForeign && devName === page.localDevice;
+  const launcherObj =
+    o?.["launcher"] !== null && typeof o?.["launcher"] === "object"
+      ? /** @type {Record<string, unknown>} */ (o["launcher"])
+      : null;
+  const wcTag =
+    typeof launcherObj?.["wildcard"] === "string" && launcherObj["wildcard"] !== ""
+      ? ` · 0031 通配 (${launcherObj["wildcard"]}*)`
+      : "";
   el("drawer-seat-sub").textContent = visible(
     isBlackbox
       ? `@${user} · 仅开放状态`
-      : `${isForeign ? `@${user} · ` : ""}${devName} · ${host ?? preview?.host ?? "claude-code"}`,
+      : `${isForeign ? `@${user} · ` : ""}${devName} · ${host ?? preview?.host ?? "claude-code"}${wcTag}`,
   );
 
   const acts = el("drawer-actions");
@@ -3046,7 +3990,8 @@ function renderSeatDrawer() {
   const sendToBtn = document.createElement("button");
   sendToBtn.type = "button";
   sendToBtn.className = "btn-gold sm";
-  sendToBtn.append(iconEl(document, "send", { size: 12 }), t("span", "向此席位派发"));
+  sendToBtn.title = `向 @${seat} 派发指令`;
+  sendToBtn.append(iconEl(document, "send", { size: 12 }), t("span", "派发"));
   sendToBtn.addEventListener("click", () => {
     closeDrawer();
     openPalette({ line: page.line ?? undefined, target: seat });
@@ -3058,12 +4003,10 @@ function renderSeatDrawer() {
       const cmd = attachCommandFor(seat, o);
       const enterBtn = document.createElement("button");
       enterBtn.type = "button";
-      enterBtn.className = "btn-subtle sm";
-      enterBtn.title = isLocal ? `在终端打开 (${cmd})` : `在 ${devName} 上运行: ${cmd}`;
-      enterBtn.append(
-        iconEl(document, "terminal", { size: 12 }),
-        t("span", isLocal ? "进入终端" : `复制 ${devName} 命令`),
-      );
+      enterBtn.className = "ic-act is-sq";
+      enterBtn.title = isLocal ? `进入终端 (${cmd})` : `复制 ${devName} 接入命令 (${cmd})`;
+      enterBtn.setAttribute("aria-label", "进入终端");
+      enterBtn.append(iconEl(document, "terminal", { size: 12 }));
       enterBtn.addEventListener(
         "click",
         () => void enterSeatAction(seat, page.line ?? "", cmd, enterBtn),
@@ -3072,46 +4015,283 @@ function renderSeatDrawer() {
     } else {
       const txBtn = document.createElement("button");
       txBtn.type = "button";
-      txBtn.className = "btn-subtle sm";
-      txBtn.title = `${caps.host} 不支持外部 attach，直接查看 0036 只读会话记录`;
-      txBtn.append(iconEl(document, "transcript", { size: 12 }), t("span", "实时会话"));
+      txBtn.className = "ic-act is-sq";
+      txBtn.title = `${caps.host} 不支持外部 attach，切换至 0036 只读会话`;
+      txBtn.setAttribute("aria-label", "实时会话");
+      txBtn.append(iconEl(document, "transcript", { size: 12 }));
       txBtn.addEventListener("click", () => setDrawerTab("transcript"));
       acts.append(txBtn);
+    }
+
+    // 0034 Seat Lifecycle Controls (`seat.start` / `seat.stop`) for owned seats
+    if (st === "unknown" || st === "failed" || st === "offline") {
+      const startBtn = document.createElement("button");
+      startBtn.type = "button";
+      startBtn.className = "ic-act is-ok is-sq";
+      startBtn.title = `启动 / 唤醒 @${seat} (seat.start)`;
+      startBtn.setAttribute("aria-label", "启动席位");
+      startBtn.append(iconEl(document, "play", { size: 11 }));
+      startBtn.addEventListener(
+        "click",
+        () => void lifecycleSeatAction("seat.start", seat, startBtn),
+      );
+      acts.append(startBtn);
+    } else if (isLocal) {
+      const stopBtn = document.createElement("button");
+      stopBtn.type = "button";
+      stopBtn.className = "ic-act is-danger is-sq";
+      stopBtn.title = `停止 @${seat} (seat.stop)`;
+      stopBtn.setAttribute("aria-label", "停止席位");
+      stopBtn.append(iconEl(document, "stop", { size: 10 }));
+      stopBtn.addEventListener("click", () => void lifecycleSeatAction("seat.stop", seat, stopBtn));
+      acts.append(stopBtn);
     }
   }
   if (st === "blocked" || st === "failed") {
     const clrBtn = document.createElement("button");
     clrBtn.type = "button";
-    clrBtn.className = "btn-subtle sm";
-    clrBtn.append(iconEl(document, "check", { size: 12 }), t("span", "清除提醒"));
+    clrBtn.className = "ic-act is-ok";
+    clrBtn.title = `清除 @${seat} 阻塞/提醒 (seat.clear)`;
+    clrBtn.append(iconEl(document, "check", { size: 12 }), t("span", "解除"));
     clrBtn.addEventListener("click", () => void clearSeat(seat));
     acts.append(clrBtn);
   }
 
-  // Structured 0038 / #389 adapter question/permission card
+  // Structured 0038 / #389 adapter question/permission card + Multi-Option Decision Sheet launcher
   const sq = !isBlackbox ? seatQuestion(o) : null;
+  const qKey = o !== undefined ? seatAttentionKey(seat, o) : "";
   const qSec = el("drawer-question-sec");
-  if (sq !== null) {
+  if (sq !== null && !page.archivedAlerts.has(qKey)) {
     qSec.hidden = false;
     qSec.replaceChildren();
+    const qPrio = deriveDecisionPriority({
+      kind: sq.kind === "permission" ? "permission" : "question",
+      priority: sq.priority,
+      title: sq.title ?? undefined,
+      detail: sq.text ?? undefined,
+    });
     const qHead = document.createElement("div");
     qHead.className = "drawer-q-head";
     qHead.append(
-      t("span", sq.kind === "permission" ? "等待权限批准" : "等待人工回答"),
+      t("span", qPrio, { className: `prio-tag is-${qPrio.toLowerCase()}` }),
+      t("span", sq.kind === "permission" ? "等待权限批准" : "等待人工决策"),
       ...(sq.tool !== null ? [t("span", sq.tool, { className: "risk-tag" })] : []),
     );
-    qSec.append(qHead, t("p", sq.text ?? "需要人处理", { className: "drawer-q-text" }));
-    if (sq.options.length > 0) {
+    qSec.append(qHead, t("p", sq.title ?? sq.text ?? "需要人处理", { className: "drawer-q-text" }));
+    if (sq.optionItems.length > 0) {
+      const seatThread = [...page.threads.values()]
+        .filter(
+          (th) =>
+            th.status !== "done" && (th.assignees.includes(seat) || th.participants.includes(seat)),
+        )
+        .sort((a, b) => cmpStr(b.updated, a.updated))[0];
+      const decPayload = {
+        key: qKey,
+        line: page.line ?? "",
+        seat,
+        priority: qPrio,
+        title: sq.title ?? sq.text ?? `@${seat} 决策`,
+        detail: sq.detail ?? sq.text ?? "",
+        ...(seatThread !== undefined ? { threadId: seatThread.id } : {}),
+        question: sq,
+      };
       const optRow = document.createElement("div");
       optRow.className = "drawer-q-opts";
-      for (const opt of sq.options) {
-        optRow.append(t("span", opt, { className: "drawer-q-opt" }));
-      }
-      qSec.append(optRow);
+      sq.optionItems.slice(0, 4).forEach((opt, optIdx) => {
+        const optBtn = document.createElement("button");
+        optBtn.type = "button";
+        optBtn.className = `drawer-q-opt${opt.recommended ? " is-rec" : ""}`;
+        optBtn.title = `点击立即执行方案 ${optIdx + 1}（4s 内可 ⌘Z 撤销）${opt.desc ? `\n${opt.desc}` : ""}`;
+        const goWrap = document.createElement("span");
+        goWrap.className = "drawer-q-opt-go";
+        goWrap.append(iconEl(document, "chevron-right", { size: 11 }));
+        optBtn.append(
+          t("span", String(optIdx + 1), { className: "dec-opt-key" }),
+          ...(opt.recommended
+            ? [iconEl(document, "star-solid", { size: 9, className: "t-primary-star" })]
+            : []),
+          t("span", opt.label, { className: "drawer-q-opt-lbl" }),
+          goWrap,
+        );
+        optBtn.addEventListener("click", () =>
+          executeDecisionChoice(decPayload, `[决策方案 ${opt.id}] ${opt.label}`, {
+            btn: optBtn,
+            autoAdvance: false,
+          }),
+        );
+        optRow.append(optBtn);
+      });
+      const qFoot = document.createElement("div");
+      qFoot.className = "drawer-q-foot";
+      const openDecBtn = document.createElement("button");
+      openDecBtn.type = "button";
+      openDecBtn.className = "btn-subtle sm";
+      openDecBtn.append(
+        iconEl(document, "layers", { size: 11 }),
+        t(
+          "span",
+          sq.optionItems.length > 4
+            ? `查看全部 ${sq.optionItems.length} 方案 / 自定义`
+            : "完整上下文 / 自定义",
+        ),
+      );
+      openDecBtn.addEventListener("click", () => openDecisionSheet(decPayload));
+      qFoot.append(
+        t("span", "点击方案直发 · 4s 可撤销", { className: "dec-foot-hint" }),
+        openDecBtn,
+      );
+      qSec.append(optRow, qFoot);
     }
   } else {
     qSec.hidden = true;
     qSec.replaceChildren();
+  }
+
+  // 3-tier Context Window Health Telemetry Strip + Git Worktree & Session ID Copy + L3 Artifacts
+  const health = !isBlackbox && o !== undefined ? contextHealth(o) : null;
+  const wt = !isBlackbox ? extractWorktreeStatus(o) : null;
+  const arts = !isBlackbox ? extractSeatArtifacts(o) : null;
+  const sessId =
+    !isBlackbox && typeof o?.["session_id"] === "string" && o["session_id"].trim() !== ""
+      ? o["session_id"].trim()
+      : null;
+  const healthSec = el("drawer-health-sec");
+  if (health !== null || wt !== null || sessId !== null || arts !== null) {
+    healthSec.hidden = false;
+    healthSec.className = `drawer-health${health !== null ? ` is-${health.tier}` : ""}`;
+    healthSec.replaceChildren();
+    if (wt !== null || sessId !== null) {
+      const wtBar = document.createElement("div");
+      wtBar.className = "drawer-wt-bar";
+      if (wt !== null) {
+        const wtPill = document.createElement("span");
+        wtPill.className = `drawer-wt-pill${wt.dirty ? " is-dirty" : ""}`;
+        wtPill.title = wt.path ?? wt.branch;
+        wtPill.append(
+          iconEl(document, "git-branch", { size: 11 }),
+          t("span", wt.dirty ? `${wt.branch} · ${wt.dirtyCount} 处改动` : `${wt.branch} · 干净`),
+        );
+        wtBar.append(wtPill);
+      }
+      if (sessId !== null) {
+        const cidBtn = document.createElement("button");
+        cidBtn.type = "button";
+        cidBtn.className = "drawer-cid-btn";
+        cidBtn.title = `复制会话 ID：${sessId}`;
+        cidBtn.append(t("span", sessId.slice(0, 8)), iconEl(document, "copy", { size: 10 }));
+        cidBtn.addEventListener("click", () => copyText(sessId, cidBtn));
+        wtBar.append(cidBtn);
+      }
+      healthSec.append(wtBar);
+    }
+    if (health !== null) {
+      const left = document.createElement("div");
+      left.className = "dh-left";
+      const dot = document.createElement("i");
+      dot.className = "dh-dot";
+      const track = document.createElement("span");
+      track.className = "dh-track";
+      const fill = document.createElement("i");
+      fill.className = "dh-fill";
+      fill.style.width = `${health.pct}%`;
+      track.append(fill);
+      left.append(
+        dot,
+        t("span", `${health.pct}%`, { className: "dh-pct" }),
+        track,
+        t("span", health.label, { className: "badge-muted" }),
+      );
+      healthSec.append(left);
+      if (!isForeign && (health.tier === "warm" || health.tier === "critical")) {
+        const hBtn = document.createElement("button");
+        hBtn.type = "button";
+        hBtn.className = "btn-gold sm";
+        hBtn.title = "上下文偏满：向总控或该席位派发摘要交接 / 换棒指令";
+        hBtn.append(
+          iconEl(document, "bolt", { size: 11 }),
+          t("span", health.tier === "critical" ? "换棒交接" : "交接"),
+        );
+        hBtn.addEventListener("click", () => {
+          const hub = hubName();
+          const targetSeat =
+            health.tier === "critical" && hub !== null && hub !== seat ? hub : seat;
+          const sessLabel =
+            typeof o?.["session_name"] === "string" && o["session_name"] !== ""
+              ? o["session_name"]
+              : seat;
+          const dirtyNote = wt?.dirty
+            ? `（注意 ${wt.branch} 有 ${wt.dirtyCount} 处未提交改动，交接前先确认工作区）`
+            : "";
+          closeDrawer();
+          openPalette({ line: page.line ?? undefined, target: targetSeat });
+          const ta = /** @type {HTMLTextAreaElement | null} */ (
+            document.getElementById("now-text")
+          );
+          if (ta !== null) {
+            ta.value =
+              targetSeat !== seat
+                ? `请为高负载会话 @${seat}（${sessLabel}，上下文负载 ${health.pct}%）安排摘要交接与新会话换棒${dirtyNote}。`
+                : `请先总结当前任务进度、已改动文件与剩余待办（上下文已达 ${health.pct}%），准备压缩/交接新会话${dirtyNote}。`;
+            ta.focus();
+          }
+        });
+        healthSec.append(hBtn);
+      }
+    }
+    if (arts !== null) {
+      const artSec = document.createElement("div");
+      artSec.className = "drawer-art-sec";
+      const artHead = document.createElement("div");
+      artHead.className = "drawer-art-head";
+      const sumParts = [];
+      if (arts.images > 0) sumParts.push(`截图 ${arts.images}`);
+      if (arts.videos > 0) sumParts.push(`视频 ${arts.videos}`);
+      if (arts.htmls > 0) sumParts.push(`原型 ${arts.htmls}`);
+      const sumEl = document.createElement("span");
+      sumEl.className = "drawer-art-summary";
+      sumEl.append(
+        iconEl(document, arts.videos > 0 ? "film" : arts.htmls > 0 ? "globe" : "image", {
+          size: 12,
+        }),
+        t("span", `产物验收 · ${sumParts.join(" · ") || `${arts.total} 项`}`),
+      );
+      artHead.append(sumEl);
+      if (arts.galleryUrl !== null) {
+        const openAllBtn = document.createElement("button");
+        openAllBtn.type = "button";
+        openAllBtn.className = "btn-subtle sm";
+        openAllBtn.title = "打开 L3 产物验收台（支持前后对比、视频逐帧与 HTML 视口切换）";
+        openAllBtn.append(t("span", "验收灯箱"), iconEl(document, "external-arrow", { size: 11 }));
+        const gUrl = arts.galleryUrl;
+        openAllBtn.addEventListener("click", () => openArtifactPreview(gUrl));
+        artHead.append(openAllBtn);
+      }
+      const listEl = document.createElement("div");
+      listEl.className = "drawer-art-list";
+      for (const item of arts.items.slice(0, 6)) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = `drawer-art-chip is-${item.kind}`;
+        chip.title = `在 L3 验收台打开 ${item.relPath}`;
+        chip.append(
+          iconEl(
+            document,
+            item.kind === "video" ? "film" : item.kind === "html" ? "globe" : "image",
+            {
+              size: 11,
+            },
+          ),
+          t("span", item.name),
+        );
+        chip.addEventListener("click", () => openArtifactPreview(item.previewUrl));
+        listEl.append(chip);
+      }
+      artSec.append(artHead, listEl);
+      healthSec.append(artSec);
+    }
+  } else {
+    healthSec.hidden = true;
+    healthSec.replaceChildren();
   }
 
   const signals =
@@ -3188,18 +4368,205 @@ function visibleDecisionInbox() {
   };
 }
 
+/** Keeps overlay body state aligned with modal sheet visibility so `.ov-vessel` never peeks behind it. */
+function syncOverlaySheetBodyClass() {
+  if (!isOverlaySurface) return;
+  const open =
+    page.activeProposal !== null ||
+    page.activeJoin !== null ||
+    page.activeDecision !== null ||
+    page.activeSpawn !== null;
+  document.body.classList.toggle("has-ov-sheet", open);
+}
+
+/** Moves focus off background inputs/buttons onto `#proposal-sheet` so `1`–`9`, `Enter`, and `⌘Z` always work. */
+function focusModalSheet() {
+  const sheet = el("proposal-sheet");
+  sheet.tabIndex = -1;
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && !sheet.contains(active)) {
+    active.blur();
+  }
+  requestAnimationFrame(() => {
+    if (!sheet.hidden && !sheet.contains(document.activeElement)) {
+      sheet.focus({ preventScroll: true });
+    }
+  });
+}
+
+/**
+ * Smart 1-click Triage opener: when only 1 pending item exists across all lines and it has
+ * a direct sheet/action (multi-option decision / governance proposal / device join), jump straight
+ * into that sheet without forcing an intermediate 1-item wrapper dock click.
+ * @param {{ forceOpen?: boolean }} [opts]
+ */
+function toggleTriageOrDirectOpen(opts = {}) {
+  const pillEl = el("triage-dock").querySelector(".triage-pill");
+  const opening = opts.forceOpen === true ? true : !page.triageOpen;
+  if (!opening) {
+    page.triageOpen = false;
+    el("triage-dock").removeAttribute("data-sig");
+    draw();
+    return;
+  }
+
+  const items = attentionItems(
+    page.status.objects,
+    page.threads,
+    page.localDevice,
+    page.priorityOverrides,
+  ).filter((it) => !page.archivedAlerts.has(it.key));
+  const gov = visibleDecisionInbox();
+  const other = collectOtherLineBlockers();
+  const totalAll = items.length + gov.proposals.length + gov.joins.length + other.length;
+
+  if (totalAll === 1) {
+    const onlyItem = items[0];
+    if (onlyItem?.question !== undefined && onlyItem.question.optionItems.length > 0) {
+      openDecisionSheet({
+        key: onlyItem.key,
+        line: page.line ?? "",
+        seat: onlyItem.seat ?? onlyItem.title.split(" · ")[0] ?? "",
+        priority: onlyItem.priority,
+        title: onlyItem.question.title ?? onlyItem.detail ?? onlyItem.title,
+        detail: onlyItem.question.detail ?? onlyItem.question.text ?? onlyItem.detail,
+        ...(onlyItem.threadId !== undefined ? { threadId: onlyItem.threadId } : {}),
+        question: onlyItem.question,
+      });
+      return;
+    }
+    const onlyProposal = gov.proposals[0];
+    if (onlyProposal !== undefined) {
+      openProposalSheet(onlyProposal);
+      return;
+    }
+    const onlyJoin = gov.joins[0];
+    if (onlyJoin !== undefined) {
+      openJoinSheet(onlyJoin);
+      return;
+    }
+  }
+
+  page.triageOpen = true;
+  el("triage-dock").removeAttribute("data-sig");
+  draw();
+  if (pillEl !== null) {
+    const stack = /** @type {HTMLElement | null} */ (
+      el("triage-dock").querySelector(".triage-stack")
+    );
+    if (stack !== null) morphSurfaceWithTrigger(pillEl, stack, false);
+  }
+  if (items.length === 1 && (items[0]?.kind === "question" || items[0]?.kind === "person_msg")) {
+    requestAnimationFrame(() => {
+      const inp = /** @type {HTMLInputElement | null} */ (
+        el("triage-dock").querySelector(".tr-reply-input")
+      );
+      inp?.focus();
+    });
+  }
+}
+
 /** @param {import("./threads.js").DecisionProposal} p */
 function openProposalSheet(p) {
+  lastFocusBeforeSheet = captureFocusTarget();
+  closeEntryPopover();
+  closePopover();
+  hideTooltips();
   page.activeProposal = p;
   page.activeJoin = null;
+  page.activeDecision = null;
+  page.activeSpawn = null;
+  syncOverlaySheetBodyClass();
   showOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"), "palette");
   renderProposalSheet();
+  focusModalSheet();
 }
 
 /** @param {import("./threads.js").DecisionJoin} j */
 function openJoinSheet(j) {
+  lastFocusBeforeSheet = captureFocusTarget();
+  closeEntryPopover();
+  closePopover();
+  hideTooltips();
   page.activeJoin = j;
   page.activeProposal = null;
+  page.activeDecision = null;
+  page.activeSpawn = null;
+  syncOverlaySheetBodyClass();
+  showOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"), "palette");
+  renderProposalSheet();
+  focusModalSheet();
+}
+
+/**
+ * Opens the High-Context Multi-Option Decision Sheet (built on 0038 `signals.question.options`).
+ * Works seamlessly in BOTH the full Web App and the Desktop `⌥B` Overlay!
+ * @param {{ key: string, overlayKey?: string, line: string, seat: string, priority: "P0" | "P1" | "P2", title: string, detail: string, threadId?: string, question: import("./graph.js").SeatQuestion }} dec
+ */
+function openDecisionSheet(dec) {
+  lastFocusBeforeSheet = captureFocusTarget();
+  closeEntryPopover();
+  closePopover();
+  hideTooltips();
+  page.activeDecision = dec;
+  page.activeProposal = null;
+  page.activeJoin = null;
+  page.activeSpawn = null;
+  const recIdx = dec.question.optionItems.findIndex((o) => o.recommended);
+  page.decisionSelectedOpt = Math.max(recIdx, 0);
+  syncOverlaySheetBodyClass();
+  showOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"), "palette");
+  renderProposalSheet();
+  focusModalSheet();
+}
+
+/**
+ * Opens the "+ 新建 Agent" modal sheet (powered by 0031 wildcard seat pools, with honest
+ * setup guide when a live daemon has not yet declared a wildcard prefix).
+ * @param {{ line?: string, device?: string | null, remote?: boolean | null, triggerEl?: Element | null }} [opts]
+ */
+function openSpawnAgentSheet(opts = {}) {
+  lastFocusBeforeSheet =
+    opts.triggerEl instanceof HTMLElement ? opts.triggerEl : captureFocusTarget();
+  closeEntryPopover();
+  closePopover();
+  hideTooltips();
+  if (!isOverlaySurface && page.triageOpen) {
+    page.triageOpen = false;
+    el("triage-dock").removeAttribute("data-sig");
+  }
+  const targetLine = opts.line ?? page.line ?? page.lineOrder[0] ?? "default";
+  const pools = wildcardsForLine(targetLine).filter((p) => p.hold !== "refused");
+  let chosen = pools[0] ?? null;
+  if (opts.device) {
+    const devMatch = pools.find((p) => p.deviceName === opts.device);
+    if (devMatch !== undefined) chosen = devMatch;
+  } else if (opts.remote === true) {
+    const remMatch = pools.find((p) => p.remote);
+    if (remMatch !== undefined) chosen = remMatch;
+  } else if (opts.remote === false) {
+    const locMatch = pools.find((p) => !p.remote);
+    if (locMatch !== undefined) chosen = locMatch;
+  }
+  const snapObjs =
+    targetLine === page.line
+      ? page.status.objects
+      : (page.allLines.get(targetLine)?.objects ?? new Map());
+  const existing = [...snapObjs.values()].filter(isSeat).map((o) => String(o["seat"]));
+  const autoName = chosen !== null ? nextWildcardSeatName(chosen, existing) : null;
+  const suffix = chosen !== null && autoName !== null ? autoName.slice(chosen.prefix.length) : "1";
+  page.activeSpawn = {
+    line: targetLine,
+    poolPrefix: chosen?.prefix ?? "",
+    suffix,
+    prompt: "",
+    deviceHint: opts.device ?? null,
+    remoteHint: opts.remote ?? null,
+  };
+  page.activeProposal = null;
+  page.activeJoin = null;
+  page.activeDecision = null;
+  syncOverlaySheetBodyClass();
   showOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"), "palette");
   renderProposalSheet();
 }
@@ -3211,12 +4578,31 @@ function closeProposalSheet() {
   if (passEl !== null) passEl.value = "";
   page.activeProposal = null;
   page.activeJoin = null;
+  page.activeDecision = null;
+  page.activeSpawn = null;
+  syncOverlaySheetBodyClass();
   hideOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"), "palette");
+  const prev = lastFocusBeforeSheet;
+  lastFocusBeforeSheet = null;
+  restoreFocusTarget(prev);
+  if (isOverlaySurface) requestAnimationFrame(() => renderOverlayShell(true));
 }
 
 function renderProposalSheet() {
   const sheet = el("proposal-sheet");
   sheet.replaceChildren();
+  const sp = page.activeSpawn;
+  if (sp !== null) {
+    renderSpawnAgentSheet(sheet, sp);
+    if (isOverlaySurface) requestAnimationFrame(() => renderOverlayShell(true));
+    return;
+  }
+  const d = page.activeDecision;
+  if (d !== null) {
+    renderMultiOptionDecisionSheet(sheet, d);
+    if (isOverlaySurface) requestAnimationFrame(() => renderOverlayShell(true));
+    return;
+  }
   const p = page.activeProposal;
   const j = page.activeJoin;
   if (p === null && j === null) return;
@@ -3431,6 +4817,1153 @@ function renderProposalSheet() {
   }
 }
 
+/**
+ * Shared 1-click multi-option decision executor (used by Decision Sheet, Seat Drawer,
+ * Canvas Triage Cards, and Collab Thread Cards). Buffers write-back for 4s with `⌘Z` Undo!
+ * @param {NonNullable<typeof page.activeDecision>} d
+ * @param {string} body
+ * @param {{ btn?: HTMLButtonElement | null, autoAdvance?: boolean }} [opts]
+ */
+function executeDecisionChoice(d, body, opts = {}) {
+  if (opts.btn !== undefined && opts.btn !== null) opts.btn.disabled = true;
+  page.archivedAlerts.add(d.key);
+  if (d.overlayKey !== undefined) overlayState.resolvedKeys.add(d.overlayKey);
+  if (page.activeDecision !== null && page.activeDecision.key === d.key) {
+    closeProposalSheet();
+  }
+  el("triage-dock").removeAttribute("data-sig");
+  if (isOverlaySurface) renderOverlayShell(true);
+  else draw();
+
+  const commitDecisionNow = async () => {
+    if (d.line && d.seat) {
+      const r = await ask(
+        "msg.publish",
+        {
+          subject: `seat.${d.seat}`,
+          body,
+          mode: "turn",
+          ...(d.threadId !== undefined ? { reply_to: d.threadId, refs: [d.threadId] } : {}),
+        },
+        d.line,
+      );
+      if (!r.ok && !page.demo) {
+        page.archivedAlerts.delete(d.key);
+        if (d.overlayKey !== undefined) overlayState.resolvedKeys.delete(d.overlayKey);
+        if (isOverlaySurface) showOverlayToast(`决策写入失败: ${r.error.code}`);
+        else setNowNote(`决策写入失败：${r.error.code}`);
+        draw();
+        return;
+      }
+      if (page.demo) {
+        const sObj = page.status.objects.get(d.seat);
+        if (sObj !== undefined) {
+          page.status.objects.set(d.seat, {
+            ...sObj,
+            state: "working",
+            attention: null,
+            waiting_for: null,
+            signals: {
+              .../** @type {Record<string, unknown>} */ (sObj["signals"] ?? {}),
+              question: null,
+            },
+          });
+          page.statusRev++;
+        }
+      }
+    }
+    if (isOverlaySurface) {
+      overlayState.lastListSig = "";
+      showOverlayToast(`已向 @${d.seat} 下发决策`);
+      void refreshAllLinesSnapshot().then(() => renderOverlayShell(true));
+    } else {
+      el("triage-dock").removeAttribute("data-sig");
+      draw();
+    }
+  };
+
+  const shortBody = body.replace(/^\[决策方案\s+[^\]]+\]\s*/, "").slice(0, 36);
+  queueUndoableAction({
+    label: `即将发送至 @${d.seat}：${shortBody}`,
+    delayMs: 4000,
+    commit: commitDecisionNow,
+    cancel: () => {
+      page.archivedAlerts.delete(d.key);
+      if (d.overlayKey !== undefined) overlayState.resolvedKeys.delete(d.overlayKey);
+      el("triage-dock").removeAttribute("data-sig");
+      if (isOverlaySurface) renderOverlayShell(true);
+      else draw();
+    },
+  });
+
+  if (opts.autoAdvance !== true) return;
+  if (isOverlaySurface) {
+    const nextB = collectOverlayData().blockers.find(
+      (b) =>
+        b.key !== d.key &&
+        b.key !== d.overlayKey &&
+        b.question !== undefined &&
+        b.question.optionItems.length > 0,
+    );
+    if (nextB?.question !== undefined) {
+      openDecisionSheet({
+        key: nextB.key,
+        overlayKey: nextB.key,
+        line: nextB.line,
+        seat: nextB.seat,
+        priority: nextB.priority,
+        title: nextB.question.title ?? nextB.detail,
+        detail: nextB.question.detail ?? nextB.question.text ?? nextB.detail,
+        ...(nextB.threadId !== undefined ? { threadId: nextB.threadId } : {}),
+        question: nextB.question,
+      });
+    }
+    return;
+  }
+  const nextPending = attentionItems(
+    page.status.objects,
+    page.threads,
+    page.localDevice,
+    page.priorityOverrides,
+  ).find(
+    (it) =>
+      it.key !== d.key &&
+      !page.archivedAlerts.has(it.key) &&
+      it.question !== undefined &&
+      it.question.optionItems.length > 0,
+  );
+  if (nextPending?.question !== undefined) {
+    openDecisionSheet({
+      key: nextPending.key,
+      line: page.line ?? "",
+      seat: nextPending.seat ?? "",
+      priority: nextPending.priority,
+      title: nextPending.question.title ?? nextPending.detail ?? nextPending.title,
+      detail: nextPending.question.detail ?? nextPending.question.text ?? nextPending.detail,
+      ...(nextPending.threadId !== undefined ? { threadId: nextPending.threadId } : {}),
+      question: nextPending.question,
+    });
+  }
+}
+
+/** Immediately executes option `idx` of the active multi-option decision sheet (1-keystroke / Enter).
+ * @param {number} idx */
+function triggerActiveDecisionOption(idx) {
+  const d = page.activeDecision;
+  if (d === null) return false;
+  const opt = d.question.optionItems[idx];
+  if (opt === undefined) return false;
+  executeDecisionChoice(d, `[决策方案 ${opt.id}] ${opt.label}`, { autoAdvance: true });
+  return true;
+}
+
+/**
+ * Renders the High-Context Multi-Option Decision Sheet inside `#proposal-sheet`.
+ * Zero external fetches, pure DOM node construction, 100% CSP safe.
+ * Clicking any option (or pressing `1`–`9`) executes immediately with a 4s Undo safety net!
+ * @param {HTMLElement} sheet
+ * @param {NonNullable<typeof page.activeDecision>} d
+ */
+function renderMultiOptionDecisionSheet(sheet, d) {
+  const head = document.createElement("div");
+  head.className = "prop-head";
+  const headInfo = document.createElement("div");
+  const metaRow = document.createElement("div");
+  metaRow.className = "dec-meta-row";
+  metaRow.append(
+    t("span", d.priority, { className: `prio-tag is-${d.priority.toLowerCase()}` }),
+    t("span", `@${d.seat}`, { className: "eyebrow mono" }),
+    ...(d.line ? [t("span", d.line, { className: "badge-muted mono" })] : []),
+    ...(d.question.ref ? [t("span", d.question.ref, { className: "badge-muted mono" })] : []),
+  );
+  headInfo.append(metaRow, t("h2", d.title, { className: "prop-title" }));
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "ic-btn";
+  closeBtn.title = "关闭 (Esc)";
+  closeBtn.append(iconEl(document, "close", { size: 14 }));
+  closeBtn.addEventListener("click", closeProposalSheet);
+  head.append(headInfo, closeBtn);
+  sheet.append(head);
+
+  if (d.detail && d.detail !== d.title) {
+    sheet.append(t("div", d.detail, { className: "dec-ctx-box", multiline: true }));
+  }
+
+  // Offline-parsed reference links + L3 visual/prototype evidence chip for the blocking seat
+  const rawLinkSrc = [d.question.url ?? "", d.detail, d.title].join("\n");
+  const links = parseLinks(rawLinkSrc);
+  const decSeatObj =
+    d.line === page.line
+      ? page.status.objects.get(d.seat)
+      : page.allLines.get(d.line)?.objects.get(d.seat);
+  const decArts = extractSeatArtifacts(decSeatObj);
+  if (links.length > 0 || decArts !== null) {
+    const refRow = document.createElement("div");
+    refRow.className = "dec-ref-row";
+    for (const lk of links.slice(0, 4)) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "dec-ref-chip";
+      chip.title = `复制链接: ${lk.url}`;
+      chip.append(
+        iconEl(document, "link", { size: 11 }),
+        t("span", `${lk.provider} ${lk.label}`),
+        iconEl(document, "copy", { size: 10 }),
+      );
+      chip.addEventListener("click", () => copyText(lk.url, chip));
+      refRow.append(chip);
+    }
+    if (decArts?.galleryUrl) {
+      const artChip = document.createElement("button");
+      artChip.type = "button";
+      artChip.className = "dec-ref-chip is-art";
+      artChip.title = `在 L3 验收台查看 @${d.seat} 的截图/视频/原型产物（支持前后对比）`;
+      artChip.append(
+        iconEl(document, decArts.videos > 0 ? "film" : "image", { size: 11 }),
+        t("span", `查看 @${d.seat} 视觉产物 (${decArts.total})`),
+        iconEl(document, "external-arrow", { size: 10 }),
+      );
+      const targetUrl = decArts.galleryUrl;
+      artChip.addEventListener("click", () => openArtifactPreview(targetUrl));
+      refRow.append(artChip);
+    }
+    sheet.append(refRow);
+  }
+
+  let decisionSending = false;
+  /** @param {string} body @param {HTMLButtonElement | null} btn */
+  const dispatchChoice = (body, btn) => {
+    if (decisionSending) return;
+    decisionSending = true;
+    executeDecisionChoice(d, body, { btn, autoAdvance: true });
+  };
+
+  const opts = d.question.optionItems;
+  if (opts.length > 0) {
+    const optList = document.createElement("div");
+    optList.className = "dec-opt-list";
+    opts.forEach((opt, idx) => {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = `dec-opt-card${idx === page.decisionSelectedOpt ? " is-picked" : ""}${opt.recommended ? " is-rec" : ""}`;
+      card.setAttribute("data-opt-idx", String(idx));
+      card.title = `点击立即执行方案 ${idx + 1}（快捷键 ${idx + 1} · 4s 内可 ⌘Z 撤销）`;
+      const key = t("span", String(idx + 1), { className: "dec-opt-key" });
+      const body = document.createElement("div");
+      body.className = "dec-opt-body";
+      const top = document.createElement("div");
+      top.className = "dec-opt-top";
+      top.append(t("span", opt.label, { className: "dec-opt-lbl" }));
+      if (opt.recommended) {
+        const rec = document.createElement("span");
+        rec.className = "dec-opt-rec";
+        rec.append(iconEl(document, "star-solid", { size: 9 }), t("span", "推荐"));
+        top.append(rec);
+      }
+      body.append(top);
+      if (opt.desc) body.append(t("span", opt.desc, { className: "dec-opt-desc" }));
+      const goBadge = document.createElement("span");
+      goBadge.className = "dec-opt-go";
+      goBadge.append(t("span", "执行"), iconEl(document, "chevron-right", { size: 11 }));
+      card.append(key, body, goBadge);
+      card.addEventListener("click", () =>
+        dispatchChoice(`[决策方案 ${opt.id}] ${opt.label}`, card),
+      );
+      optList.append(card);
+    });
+    sheet.append(optList);
+  }
+
+  // Fallback custom reply input (never traps human inside fixed options)
+  const customForm = document.createElement("form");
+  customForm.className = "dec-custom-form";
+  const customInp = document.createElement("input");
+  customInp.type = "text";
+  customInp.className = "dec-custom-input";
+  customInp.placeholder = `或直接向 @${d.seat} 输入补充指示，回车立即发送…`;
+  customInp.autocomplete = "off";
+  const customBtn = document.createElement("button");
+  customBtn.type = "submit";
+  customBtn.className = "ic-btn";
+  customBtn.title = "发送自定义回复";
+  customBtn.append(iconEl(document, "send", { size: 12 }));
+  customForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const val = customInp.value.trim();
+    if (!val) {
+      triggerShake(customForm);
+      customInp.focus();
+      return;
+    }
+    dispatchChoice(val, null);
+  });
+  customForm.append(customInp, customBtn);
+  sheet.append(customForm);
+
+  const foot = document.createElement("div");
+  foot.className = "prop-foot";
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "btn-subtle sm";
+  cancelBtn.textContent = "稍后";
+  cancelBtn.addEventListener("click", closeProposalSheet);
+  const hint = t(
+    "span",
+    opts.length > 0
+      ? `点击方案或按 1–${opts.length} 立即执行 · 4s 内可 ⌘Z 撤销`
+      : "回车发送 · 4s 内可 ⌘Z 撤销",
+    { className: "dec-foot-hint" },
+  );
+  foot.append(cancelBtn, hint);
+  sheet.append(foot);
+}
+
+/**
+ * Renders the "+ 新建 Agent" modal sheet inside `#proposal-sheet` (powered by 0031 wildcard seats).
+ * Works cleanly in BOTH Web App and `/overlay`, with an honest CLI/config guide if no wildcard exists.
+ * @param {HTMLElement} sheet
+ * @param {NonNullable<typeof page.activeSpawn>} sp
+ */
+function renderSpawnAgentSheet(sheet, sp) {
+  const pools = wildcardsForLine(sp.line).filter((p) => p.hold !== "refused");
+  const snapObjs =
+    sp.line === page.line
+      ? page.status.objects
+      : (page.allLines.get(sp.line)?.objects ?? new Map());
+  const existingSet = new Set([...snapObjs.values()].filter(isSeat).map((o) => String(o["seat"])));
+
+  const head = document.createElement("div");
+  head.className = "prop-head";
+  const headInfo = document.createElement("div");
+  headInfo.append(
+    t("p", `0031 通配派生 · ${sp.line}`, { className: "eyebrow mono" }),
+    t("h2", "新建 Agent", { className: "prop-title" }),
+  );
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "ic-btn";
+  closeBtn.title = "关闭 (Esc)";
+  closeBtn.append(iconEl(document, "close", { size: 14 }));
+  closeBtn.addEventListener("click", closeProposalSheet);
+  head.append(headInfo, closeBtn);
+  sheet.append(head);
+
+  if (pools.length === 0) {
+    const cliCmd = `BATOLIN_SEAT=${sp.line}:agent-1 claude`;
+    const tomlSnippet = [
+      "[[seats]]",
+      `line = "${sp.line}"`,
+      'name = { prefix = "agent-" }',
+      'kind = "claude-code"',
+      'run = "on_message"',
+      'restart = "transient"',
+    ].join("\n");
+
+    sheet.append(
+      t(
+        "p",
+        "当前 Line 尚未在本机配置 0031 通配席位，网页端不能直接越权执行任意 Shell 命令。可通过以下两种官方方式接入：",
+        { className: "hint" },
+      ),
+    );
+    const cliRow = document.createElement("div");
+    cliRow.className = "prop-verify";
+    cliRow.append(t("code", cliCmd, { className: "mono" }));
+    const copyCli = document.createElement("button");
+    copyCli.type = "button";
+    copyCli.className = "btn-subtle sm";
+    copyCli.append(iconEl(document, "copy", { size: 11 }), t("span", "复制终端启动"));
+    copyCli.addEventListener("click", () => copyText(cliCmd, copyCli));
+    cliRow.append(copyCli);
+
+    const cfgHead = document.createElement("div");
+    cfgHead.className = "prop-foot";
+    cfgHead.append(t("span", "开启零终端自动派生（config.toml）：", { className: "hint" }));
+    const copyCfg = document.createElement("button");
+    copyCfg.type = "button";
+    copyCfg.className = "btn-subtle sm";
+    copyCfg.append(iconEl(document, "copy", { size: 11 }), t("span", "复制配置"));
+    copyCfg.addEventListener("click", () => copyText(tomlSnippet, copyCfg));
+    cfgHead.append(copyCfg);
+
+    sheet.append(cliRow, cfgHead, t("pre", tomlSnippet, { className: "spawn-code-box" }));
+    return;
+  }
+
+  const activePool = pools.find((p) => p.prefix === sp.poolPrefix) ?? pools[0];
+  if (activePool === undefined) return;
+  sp.poolPrefix = activePool.prefix;
+
+  const grid = document.createElement("div");
+  grid.className = "spawn-pool-grid";
+  for (const p of pools) {
+    const full = p.names.length >= p.maxNames;
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = `spawn-pool-card${p.prefix === activePool.prefix ? " is-picked" : ""}`;
+    card.disabled = full;
+    const top = document.createElement("div");
+    top.className = "spawn-pool-top";
+    const topL = document.createElement("span");
+    topL.className = "spawn-pool-top-l";
+    topL.append(iconEl(document, hostIconName(p.kind), { size: 13 }), t("span", `${p.prefix}*`));
+    top.append(
+      topL,
+      t("span", `${p.names.length}/${p.maxNames}`, { className: "spawn-pool-meta" }),
+    );
+    const meta = t(
+      "span",
+      `${p.kind} · ${p.remote && p.deviceName ? p.deviceName : "本地"}${full ? " · 已满" : ""}`,
+      { className: "spawn-pool-meta" },
+    );
+    card.append(top, meta);
+    card.addEventListener("click", () => {
+      sp.poolPrefix = p.prefix;
+      const next = nextWildcardSeatName(p, existingSet);
+      sp.suffix = next !== null ? next.slice(p.prefix.length) : "1";
+      renderProposalSheet();
+    });
+    grid.append(card);
+  }
+  sheet.append(grid);
+
+  const form = document.createElement("form");
+  form.className = "prop-proof";
+
+  const nameRow = document.createElement("div");
+  nameRow.className = "spawn-name-row";
+  const prefChip = t("span", activePool.prefix, { className: "spawn-prefix-chip" });
+  const suffixInput = document.createElement("input");
+  suffixInput.id = "spawn-suffix-input";
+  suffixInput.type = "text";
+  suffixInput.className = "spawn-name-input";
+  suffixInput.value = sp.suffix;
+  suffixInput.placeholder = "1 或 auth / qa";
+  suffixInput.autocomplete = "off";
+  nameRow.append(prefChip, suffixInput);
+
+  const promptTa = document.createElement("textarea");
+  promptTa.id = "spawn-prompt-input";
+  promptTa.className = "spawn-prompt-ta";
+  promptTa.value = sp.prompt;
+  promptTa.placeholder = "首条任务指令（可选；留空则以待命状态创建新 Agent）…";
+
+  const errP = t("p", "", { className: "prop-err" });
+  errP.hidden = true;
+
+  const foot = document.createElement("div");
+  foot.className = "prop-foot";
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "btn-subtle sm";
+  cancelBtn.textContent = "取消";
+  cancelBtn.addEventListener("click", closeProposalSheet);
+
+  const submitBtn = document.createElement("button");
+  submitBtn.id = "spawn-confirm-btn";
+  submitBtn.type = "submit";
+  submitBtn.className = "btn-gold sm";
+
+  const syncSubmitState = () => {
+    const cleanSuffix = suffixInput.value.trim().toLowerCase();
+    sp.suffix = cleanSuffix;
+    sp.prompt = promptTa.value;
+    const fullName = `${activePool.prefix}${cleanSuffix}`;
+    let err = "";
+    if (cleanSuffix === "") err = "请填写席位后缀（例如 1、auth）";
+    else if (!isValidSeatName(fullName)) err = "仅支持小写字母、数字、- 和 _（≤64 字符）";
+    else if (existingSet.has(fullName)) err = `席位 @${fullName} 已存在，请换一个后缀`;
+    else if (activePool.names.length >= activePool.maxNames) {
+      err = `通配池 ${activePool.prefix}* 已达上限 (${activePool.maxNames})`;
+    }
+    errP.textContent = err;
+    errP.hidden = err === "";
+    submitBtn.disabled = err !== "";
+    submitBtn.replaceChildren(
+      iconEl(document, "plus", { size: 12 }),
+      t("span", promptTa.value.trim() !== "" ? `创建 @${fullName} 并派发` : `创建 @${fullName}`),
+    );
+  };
+  suffixInput.addEventListener("input", syncSubmitState);
+  promptTa.addEventListener("input", syncSubmitState);
+  promptTa.addEventListener("keydown", (e) => {
+    if (isImeComposing(e)) return;
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      form.requestSubmit();
+    }
+  });
+  syncSubmitState();
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (page.sending.spawn) return;
+    syncSubmitState();
+    if (submitBtn.disabled) return;
+    const fullName = `${activePool.prefix}${suffixInput.value.trim().toLowerCase()}`;
+    const body = promptTa.value.trim() !== "" ? promptTa.value.trim() : "初始化待命";
+    page.sending.spawn = true;
+    submitBtn.disabled = true;
+    /** @type {Awaited<ReturnType<typeof ask>>} */
+    let r;
+    try {
+      r = await ask("msg.publish", { subject: `seat.${fullName}`, body, mode: "turn" }, sp.line);
+    } finally {
+      page.sending.spawn = false;
+    }
+    if (!r.ok) {
+      errP.textContent = visible(`${r.error.code}: ${r.error.message ?? ""}`);
+      errP.hidden = false;
+      submitBtn.disabled = false;
+      return;
+    }
+    recordSpawnedNameInLocalStatus(sp.line, activePool.prefix, fullName);
+    const msgId = String(/** @type {{ id?: unknown }} */ (r.result)?.id ?? "");
+    closeProposalSheet();
+
+    if (isOverlaySurface) {
+      showOverlayToast(`已新建 ${sp.line} / @${fullName}`);
+      void refreshAllLinesSnapshot().then(() => renderOverlayShell(true));
+      return;
+    }
+
+    page.receipt = {
+      id: msgId,
+      line: sp.line,
+      target: fullName,
+      mode: "turn",
+      cc: "",
+      waitCount: 0,
+      spawned: true,
+    };
+    clearTimeout(receiptTimer);
+    receiptTimer = window.setTimeout(() => {
+      page.receipt = null;
+      renderReceiptBar();
+    }, 9000);
+
+    if (sp.line === page.line && msgId) void fetchMessage(msgId, true);
+    else if (sp.line !== page.line) void fetchLineSnapshot(sp.line).then(() => draw());
+
+    if (page.entryMode && sp.line === page.line) {
+      setEntryMode(false, { pulseFrom: "__person__", pulseTo: fullName });
+    } else {
+      draw();
+      if (sp.line === page.line && !page.constellationMode) {
+        window.setTimeout(() => {
+          launchSignalPulse(fxLayerEl(), lastLayout, "__person__", fullName, "blue");
+        }, 160);
+      }
+    }
+  });
+
+  foot.append(cancelBtn, submitBtn);
+  form.append(nameRow, promptTa, errP, foot);
+  sheet.append(form);
+  requestAnimationFrame(() => promptTa.focus());
+}
+
+/** Plays a clean synthesized Web Audio chime (P1: soft 2-note E5->B5; P0: urgent 3-note A5->D6->E6).
+ * @param {boolean} urgent */
+function playNotificationChime(urgent) {
+  if (isOverlaySurface || !page.notifyPrefs.sound) return;
+  try {
+    const AudioCtor =
+      window.AudioContext ??
+      /** @type {typeof AudioContext | undefined} */ (
+        /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (window))[
+          "webkitAudioContext"
+        ]
+      );
+    if (AudioCtor === undefined) return;
+    if (page.audioCtx === null) page.audioCtx = new AudioCtor();
+    const ctx = page.audioCtx;
+    if (ctx.state === "suspended") void ctx.resume().catch(() => {});
+    const nowT = ctx.currentTime;
+    const notes = urgent ? [880, 1174.66, 1318.51] : [659.25, 987.77];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, nowT + i * 0.11);
+      gain.gain.setValueAtTime(0.0001, nowT + i * 0.11);
+      gain.gain.exponentialRampToValueAtTime(urgent ? 0.14 : 0.11, nowT + i * 0.11 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, nowT + i * 0.11 + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(nowT + i * 0.11);
+      osc.stop(nowT + i * 0.11 + 0.26);
+    });
+  } catch {
+    // Ignore autoplay restrictions before first gesture.
+  }
+}
+
+/** Fires an optional background-tab desktop Notification (disabled by default to avoid double-nudge with BatolinOverlay).
+ * @param {{ title: string, body: string, tag: string, urgent: boolean, onAction?: () => void }} opts */
+function fireBackgroundDesktopNotification(opts) {
+  if (isOverlaySurface || !page.notifyPrefs.browserPopup || !document.hidden) return;
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+  try {
+    const n = new Notification(opts.title, {
+      body: opts.body,
+      tag: opts.tag,
+      requireInteraction: opts.urgent,
+    });
+    n.onclick = () => {
+      window.focus();
+      opts.onAction?.();
+      n.close();
+    };
+  } catch {
+    // Ignore unsupported Notification options.
+  }
+}
+
+/** Builds a pure-DOM conserved-dot SVG morph icon (`• -> ○ -> ? / ! / ✓`) for the top liquid banner.
+ * @param {"question" | "alert" | "done"} tone */
+function makeLiquidMorphSvg(tone) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  const ringColor = tone === "alert" ? "#e11d48" : tone === "done" ? "#10b981" : "#f5b82e";
+  const glyphColor = tone === "alert" ? "#e11d48" : tone === "done" ? "#059669" : "#b86b00";
+
+  const ring = document.createElementNS(ns, "circle");
+  ring.setAttribute("class", "ln-m-ring");
+  ring.setAttribute("cx", "12");
+  ring.setAttribute("cy", "12");
+  ring.setAttribute("r", "8.4");
+  ring.setAttribute("stroke", ringColor);
+
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("class", "ln-m-stroke");
+  path.setAttribute(
+    "d",
+    tone === "alert"
+      ? "M 12 6.6 L 12 13.4"
+      : tone === "done"
+        ? "M 7.5 12.3 L 10.6 15.4 L 16.6 8.8"
+        : "M 9.1 9.5 C 9.1 6.4 14.9 6.4 14.9 9.5 C 14.9 11.4 12.6 11.9 12 13.3",
+  );
+  path.setAttribute("stroke", glyphColor);
+
+  const dot = document.createElementNS(ns, "circle");
+  dot.setAttribute("class", tone === "done" ? "ln-m-dot is-done-dot" : "ln-m-dot");
+  dot.setAttribute("cx", "12");
+  dot.setAttribute("cy", "12");
+  dot.setAttribute("r", "1.7");
+  dot.setAttribute("fill", ringColor);
+
+  svg.append(ring, path, dot);
+  return svg;
+}
+
+function hideLiveNudge() {
+  clearTimeout(page.liveNudgeTimer);
+  const bar = document.getElementById("live-nudge-bar");
+  if (bar !== null) {
+    bar.hidden = true;
+    bar.replaceChildren();
+  }
+}
+
+/**
+ * Displays the top-center liquid-morph live notification banner (Rhythm A:
+ * P1 shows 3.5s preview -> retracts into pulsing top bell; P0 stays until handled; Done 2.5s).
+ * @param {{
+ *   tone: "question" | "alert" | "done",
+ *   priority: "P0" | "P1" | "P2" | "完成",
+ *   seat: string,
+ *   title: string,
+ *   sub?: string,
+ *   actionLabel?: string,
+ *   sticky?: boolean,
+ *   drainMs?: number,
+ *   onAction?: () => void,
+ * }} cfg
+ */
+function showLiveNudge(cfg) {
+  if (isOverlaySurface) return;
+  const bar = document.getElementById("live-nudge-bar");
+  if (bar === null) return;
+  const mySeq = ++page.liveNudgeSeq;
+  clearTimeout(page.liveNudgeTimer);
+
+  bar.className = `live-nudge-bar tone-${cfg.tone}`;
+  bar.hidden = false;
+  bar.replaceChildren();
+
+  const morph = document.createElement("div");
+  morph.className = "ln-morph";
+  morph.append(makeLiquidMorphSvg(cfg.tone));
+
+  const body = document.createElement("div");
+  body.className = "ln-body";
+  const top = document.createElement("div");
+  top.className = "ln-top";
+  const pClass =
+    cfg.priority === "P0"
+      ? "prio-tag is-p0"
+      : cfg.priority === "P1"
+        ? "prio-tag is-p1"
+        : cfg.priority === "P2"
+          ? "prio-tag is-p2"
+          : "chip st-done";
+  top.append(
+    t("span", cfg.priority, { className: pClass }),
+    ...(cfg.seat ? [t("span", `@${cfg.seat}`, { className: "ln-seat" })] : []),
+    t("span", cfg.title, { className: "ln-title" }),
+  );
+  body.append(top);
+  if (cfg.sub) body.append(t("span", cfg.sub, { className: "ln-sub" }));
+
+  const acts = document.createElement("div");
+  acts.className = "ln-acts";
+  if (cfg.actionLabel && cfg.onAction !== undefined) {
+    const actBtn = document.createElement("button");
+    actBtn.type = "button";
+    actBtn.className = cfg.tone === "alert" ? "btn-gold sm" : "btn-ink sm";
+    actBtn.textContent = visible(cfg.actionLabel);
+    actBtn.addEventListener("click", () => {
+      hideLiveNudge();
+      cfg.onAction?.();
+    });
+    acts.append(actBtn);
+  }
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "ic-btn sm";
+  closeBtn.title = "稍后";
+  closeBtn.append(iconEl(document, "close", { size: 11 }));
+  closeBtn.addEventListener("click", hideLiveNudge);
+  acts.append(closeBtn);
+
+  bar.append(morph, body, acts);
+
+  const drainMs = cfg.sticky === true ? 0 : (cfg.drainMs ?? 3500);
+  if (drainMs > 0) {
+    bar.style.setProperty("--ln-ms", `${drainMs}ms`);
+    const drain = document.createElement("div");
+    drain.className = "ln-drain";
+    drain.append(document.createElement("i"));
+    bar.append(drain);
+    const arm = (/** @type {number} */ ms) => {
+      clearTimeout(page.liveNudgeTimer);
+      page.liveNudgeTimer = window.setTimeout(() => {
+        if (page.liveNudgeSeq !== mySeq) return;
+        if (bar.matches(":hover")) {
+          arm(1200);
+          return;
+        }
+        hideLiveNudge();
+      }, ms);
+    };
+    arm(drainMs);
+  }
+}
+
+/** Edge-triggered Web App proactive alert detector (never spams on initial load or line switch).
+ * @param {import("./threads.js").AttentionItem[]} items
+ * @param {{ proposals: import("./threads.js").DecisionProposal[], joins: import("./threads.js").DecisionJoin[] }} gov
+ * @param {number} nowMs */
+function checkWebAppAlerts(items, gov, nowMs) {
+  if (isOverlaySurface || !page.connected || page.status.objects.size === 0) return;
+
+  const currentKeys = new Set([
+    ...items.map((it) => it.key),
+    ...gov.proposals.map((p) => `proposal|${p.proposal_id}`),
+    ...gov.joins.map((j) => `join|${j.index}`),
+  ]);
+
+  if (!page.seenAlertsSeeded) {
+    page.seenAlertsSeeded = true;
+    for (const k of currentKeys) {
+      page.seenAlertKeys.add(k);
+      if (!page.alertLastNotifiedAt.has(k)) page.alertLastNotifiedAt.set(k, nowMs);
+    }
+  } else {
+    const freshItems = items.filter((it) => !page.seenAlertKeys.has(it.key));
+    const freshProposals = gov.proposals.filter(
+      (p) => !page.seenAlertKeys.has(`proposal|${p.proposal_id}`),
+    );
+    const freshJoins = gov.joins.filter((j) => !page.seenAlertKeys.has(`join|${j.index}`));
+    for (const k of currentKeys) {
+      if (!page.seenAlertKeys.has(k)) {
+        page.seenAlertKeys.add(k);
+        page.alertLastNotifiedAt.set(k, nowMs);
+      }
+    }
+
+    const topP = freshProposals[0];
+    const topIt = freshItems[0];
+    const topJ = freshJoins[0];
+
+    if (topP !== undefined) {
+      const isUrgent = topP.widens.length > 0;
+      const prio = isUrgent ? "P0" : "P1";
+      if (shouldNudgeInQuietMode(prio, page.quietMode)) {
+        playNotificationChime(isUrgent);
+        const openIt = () => openProposalSheet(topP);
+        showLiveNudge({
+          tone: isUrgent ? "alert" : "question",
+          priority: prio,
+          seat: "治理提案",
+          title: topP.title,
+          sub: isUrgent ? `放宽 ${topP.widens.length} 项权限，需本机口令核对` : "需人确认治理提案",
+          actionLabel: "核对",
+          sticky: isUrgent,
+          drainMs: 3500,
+          onAction: openIt,
+        });
+        fireBackgroundDesktopNotification({
+          title: `Batolin ${isUrgent ? "权限预警" : "治理提案"} [${prio}]`,
+          body: topP.title,
+          tag: `batolin-prop-${topP.proposal_id}`,
+          urgent: isUrgent,
+          onAction: openIt,
+        });
+      }
+    } else if (topIt !== undefined) {
+      if (shouldNudgeInQuietMode(topIt.priority, page.quietMode)) {
+        const isAlert =
+          topIt.priority === "P0" ||
+          topIt.kind === "failed" ||
+          topIt.kind === "quota" ||
+          topIt.kind === "permission";
+        if (topIt.priority !== "P2") playNotificationChime(isAlert);
+        const seatName = topIt.seat ?? topIt.title.split(" · ")[0] ?? "";
+        const optCount = topIt.question?.optionItems.length ?? 0;
+        const openIt = () => {
+          if (topIt.question !== undefined && optCount > 0) {
+            openDecisionSheet({
+              key: topIt.key,
+              line: page.line ?? "",
+              seat: seatName,
+              priority: topIt.priority,
+              title: topIt.question.title ?? topIt.detail ?? topIt.title,
+              detail: topIt.question.detail ?? topIt.question.text ?? topIt.detail,
+              ...(topIt.threadId !== undefined ? { threadId: topIt.threadId } : {}),
+              question: topIt.question,
+            });
+          } else {
+            if (page.view !== "now") showView("now");
+            if (page.entryMode) setEntryMode(false);
+            toggleTriageOrDirectOpen({ forceOpen: true });
+          }
+        };
+        showLiveNudge({
+          tone: isAlert ? "alert" : "question",
+          priority: topIt.priority,
+          seat: seatName,
+          title: topIt.detail || topIt.title,
+          sub:
+            freshItems.length > 1
+              ? `共新增 ${freshItems.length} 条待你处理 · 4s 可 ⌘Z 撤销`
+              : topIt.priority === "P0"
+                ? "紧急阻塞，等待你的判断"
+                : "3.5 秒后自动收束至顶栏角标",
+          actionLabel: optCount > 0 ? `决策 (${optCount})` : "立即处理",
+          sticky: topIt.priority === "P0",
+          drainMs: topIt.priority === "P2" ? 3000 : 3500,
+          onAction: openIt,
+        });
+        fireBackgroundDesktopNotification({
+          title: `Batolin ${isAlert ? "预警" : "待拍板"} [${topIt.priority}] @${seatName}`,
+          body: topIt.detail || topIt.title,
+          tag: `batolin-att-${topIt.key}`,
+          urgent: topIt.priority === "P0",
+          onAction: openIt,
+        });
+      }
+    } else if (topJ !== undefined && shouldNudgeInQuietMode("P1", page.quietMode)) {
+      playNotificationChime(false);
+      const openIt = () => openJoinSheet(topJ);
+      showLiveNudge({
+        tone: "question",
+        priority: "P1",
+        seat: topJ.device_name,
+        title: `${topJ.rejoin ? "设备重连申请" : "新设备请求加入"}`,
+        sub: topJ.verification_code ? `核对码 ${topJ.verification_code}` : "点击核对并认领",
+        actionLabel: "认领",
+        drainMs: 3500,
+        onAction: openIt,
+      });
+    }
+  }
+
+  // Track fresh `kind=done` thread completions for brief emerald ✓ feedback
+  const doneIds = [...page.threads.values()]
+    .filter((th) => th.status === "done")
+    .map((th) => th.id);
+  if (!page.seenDoneSeeded) {
+    page.seenDoneSeeded = true;
+    for (const id of doneIds) page.seenDoneThreads.add(id);
+  } else {
+    const newlyDone = doneIds.filter((id) => !page.seenDoneThreads.has(id));
+    for (const id of doneIds) page.seenDoneThreads.add(id);
+    if (newlyDone.length > 0 && !page.quietMode) {
+      const th = page.threads.get(newlyDone[0] ?? "");
+      if (th !== undefined) {
+        const seatName = th.assignees[0] ?? th.opener;
+        showLiveNudge({
+          tone: "done",
+          priority: "完成",
+          seat: seatName,
+          title: th.title,
+          sub: "阶段任务已结案",
+          actionLabel: "查看",
+          drainMs: 2500,
+          onAction: () => {
+            showView("collab");
+            selectThread(th.id, true);
+          },
+        });
+      }
+    }
+  }
+}
+
+/** Anti-stall overdue SLA reminder check (runs on 30s tick even when tab is backgrounded). */
+function checkOverdueReminders() {
+  if (isOverlaySurface || !page.connected || !page.notifyPrefs.overdueRemind) return;
+  const nowMs = Date.now();
+  const visibleItems = attentionItems(
+    page.status.objects,
+    page.threads,
+    page.localDevice,
+    page.priorityOverrides,
+  ).filter((it) => !page.archivedAlerts.has(it.key));
+  const due = overdueAttentionItems(
+    visibleItems,
+    page.alertLastNotifiedAt,
+    page.alertRemindCount,
+    nowMs,
+    { quietMode: page.quietMode, maxReminders: 3 },
+  );
+  if (due.length === 0) return;
+  const top = due[0];
+  if (top === undefined) return;
+  for (const it of due) {
+    page.alertLastNotifiedAt.set(it.key, nowMs);
+    page.alertRemindCount.set(it.key, (page.alertRemindCount.get(it.key) ?? 0) + 1);
+  }
+  const seatName = top.seat ?? top.title.split(" · ")[0] ?? "";
+  const isAlert = top.priority === "P0" || top.kind === "failed" || top.kind === "quota";
+  if (top.priority !== "P2") playNotificationChime(isAlert);
+  const optCount = top.question?.optionItems.length ?? 0;
+  const openIt = () => {
+    if (top.question !== undefined && optCount > 0) {
+      openDecisionSheet({
+        key: top.key,
+        line: page.line ?? "",
+        seat: seatName,
+        priority: top.priority,
+        title: top.question.title ?? top.detail ?? top.title,
+        detail: top.question.detail ?? top.question.text ?? top.detail,
+        ...(top.threadId !== undefined ? { threadId: top.threadId } : {}),
+        question: top.question,
+      });
+    } else {
+      if (page.view !== "now") showView("now");
+      if (page.entryMode) setEntryMode(false);
+      toggleTriageOrDirectOpen({ forceOpen: true });
+    }
+  };
+  showLiveNudge({
+    tone: isAlert ? "alert" : "question",
+    priority: top.priority,
+    seat: seatName,
+    title: `超时复提 · ${top.detail || top.title}`,
+    sub: due.length > 1 ? `另有 ${due.length - 1} 项待决已超时` : "防遗忘二次提醒",
+    actionLabel: optCount > 0 ? `决策 (${optCount})` : "立即处理",
+    sticky: top.priority === "P0",
+    drainMs: 3500,
+    onAction: openIt,
+  });
+  fireBackgroundDesktopNotification({
+    title: `Batolin 超时复提 [${top.priority}] @${seatName}`,
+    body: top.detail || top.title,
+    tag: `batolin-overdue-${top.key}`,
+    urgent: top.priority === "P0",
+    onAction: openIt,
+  });
+}
+
+function closeNotifyPopover() {
+  if (!page.notifyPopoverOpen) return;
+  page.notifyPopoverOpen = false;
+  const pop = document.getElementById("notify-popover");
+  if (pop !== null) pop.hidden = true;
+  document.getElementById("notify-toggle-btn")?.setAttribute("aria-expanded", "false");
+}
+
+function renderNotifyPopover() {
+  const pop = document.getElementById("notify-popover");
+  if (pop === null) return;
+  pop.hidden = !page.notifyPopoverOpen;
+  document
+    .getElementById("notify-toggle-btn")
+    ?.setAttribute("aria-expanded", String(page.notifyPopoverOpen));
+  if (!page.notifyPopoverOpen) return;
+  pop.replaceChildren();
+
+  const head = document.createElement("div");
+  head.className = "np-head";
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "ic-btn sm";
+  closeBtn.title = "关闭 (Esc)";
+  closeBtn.append(iconEl(document, "close", { size: 11 }));
+  closeBtn.addEventListener("click", closeNotifyPopover);
+  head.append(t("h3", "主动提醒（顶部主视觉优先）"), closeBtn);
+
+  /** @param {string} title @param {string} sub @param {boolean} on @param {() => void} onToggle */
+  const mkToggleRow = (title, sub, on, onToggle) => {
+    const row = document.createElement("div");
+    row.className = "np-row";
+    const txt = document.createElement("div");
+    txt.className = "np-row-text";
+    txt.append(
+      t("span", title, { className: "np-row-title" }),
+      t("span", sub, { className: "np-row-sub" }),
+    );
+    const sw = document.createElement("button");
+    sw.type = "button";
+    sw.className = `np-toggle${on ? " is-on" : ""}`;
+    sw.setAttribute("aria-pressed", String(on));
+    sw.addEventListener("click", onToggle);
+    row.append(txt, sw);
+    return row;
+  };
+
+  const permState = typeof Notification === "undefined" ? "不支持" : Notification.permission;
+  const popupSub =
+    permState === "denied"
+      ? "浏览器已禁止通知权限，请在站点设置放行"
+      : "仅切走标签页时弹出；默认关闭以防与悬浮主视觉重复";
+
+  const soundRow = mkToggleRow(
+    "合成提示音",
+    "P0 急促三音 · P1 柔和双音 · P2 静音",
+    page.notifyPrefs.sound,
+    () => {
+      saveNotifyPrefs({ sound: !page.notifyPrefs.sound });
+      if (page.notifyPrefs.sound) playNotificationChime(false);
+      renderNotifyPopover();
+    },
+  );
+  const popupRow = mkToggleRow(
+    "后台标签桌面弹窗",
+    popupSub,
+    page.notifyPrefs.browserPopup && permState === "granted",
+    () => {
+      if (typeof Notification === "undefined") return;
+      if (page.notifyPrefs.browserPopup) {
+        saveNotifyPrefs({ browserPopup: false });
+        renderNotifyPopover();
+        return;
+      }
+      if (Notification.permission === "granted") {
+        saveNotifyPrefs({ browserPopup: true });
+        renderNotifyPopover();
+      } else if (Notification.permission !== "denied") {
+        void Notification.requestPermission().then((res) => {
+          saveNotifyPrefs({ browserPopup: res === "granted" });
+          renderNotifyPopover();
+        });
+      }
+    },
+  );
+  const slaRow = mkToggleRow(
+    "防遗忘超时复提",
+    "P0 15m · P1 30m · P2 60m（最多 3 次）",
+    page.notifyPrefs.overdueRemind,
+    () => {
+      saveNotifyPrefs({ overdueRemind: !page.notifyPrefs.overdueRemind });
+      renderNotifyPopover();
+    },
+  );
+
+  const testRow = document.createElement("div");
+  testRow.className = "np-test-row";
+  const testQ = document.createElement("button");
+  testQ.type = "button";
+  testQ.className = "np-test-btn";
+  testQ.textContent = "测试提问 ?";
+  testQ.addEventListener("click", () => {
+    playNotificationChime(false);
+    showLiveNudge({
+      tone: "question",
+      priority: "P1",
+      seat: "ui-ux",
+      title: "示例：440 处产物冲突等待拍板（方案 A · 3.5s 收束）",
+      sub: "点击右侧按钮可直达决策卡",
+      actionLabel: "决策",
+      drainMs: 3500,
+      onAction: () => toggleTriageOrDirectOpen({ forceOpen: true }),
+    });
+    closeNotifyPopover();
+  });
+  const testA = document.createElement("button");
+  testA.type = "button";
+  testA.className = "np-test-btn";
+  testA.textContent = "测试预警 !";
+  testA.addEventListener("click", () => {
+    playNotificationChime(true);
+    showLiveNudge({
+      tone: "alert",
+      priority: "P0",
+      seat: "prod-guard",
+      title: "示例：检测到权限放宽或席位故障（常驻至处理）",
+      sub: "P0 预警不自动消失，点 × 暂收",
+      actionLabel: "查看",
+      sticky: true,
+      onAction: () => toggleTriageOrDirectOpen({ forceOpen: true }),
+    });
+    closeNotifyPopover();
+  });
+  const testOk = document.createElement("button");
+  testOk.type = "button";
+  testOk.className = "np-test-btn";
+  testOk.textContent = "测试完成 ✓";
+  testOk.addEventListener("click", () => {
+    showLiveNudge({
+      tone: "done",
+      priority: "完成",
+      seat: "promo-video",
+      title: "示例：阶段产物生成完成",
+      sub: "2.5 秒后自动收束",
+      drainMs: 2500,
+    });
+    closeNotifyPopover();
+  });
+  testRow.append(testQ, testA, testOk);
+
+  pop.append(head, soundRow, popupRow, slaRow, testRow);
+}
+
+/** Syncs Quiet Mode toggle state across Web App header, Overlay footer, and native macOS app. */
+function setQuietMode(/** @type {boolean} */ enabled) {
+  page.quietMode = enabled;
+  writePref(PREF_QUIET_MODE, enabled ? "1" : "0");
+  const hdrBtn = document.getElementById("quiet-toggle-btn");
+  if (hdrBtn !== null) {
+    hdrBtn.classList.toggle("is-quiet-on", enabled);
+    hdrBtn.setAttribute("aria-pressed", String(enabled));
+    hdrBtn.title = enabled
+      ? "分级静默已开启（仅 P0 弹窗，点击恢复全部提醒）"
+      : "分级静默模式（压制 P1/P2 自动弹窗，保留 P0 紧急提醒）";
+  }
+  const ovBtn = document.getElementById("ov-quiet-btn");
+  if (ovBtn !== null) {
+    ovBtn.classList.toggle("is-quiet-on", enabled);
+    ovBtn.setAttribute("aria-pressed", String(enabled));
+  }
+  postNativeOverlay({ type: "quietMode", enabled });
+}
+
 // --- Secondary View: Collab (`#view-collab`) ---------------------------------------------------
 
 /** @param {string | null} id @param {boolean} explicit */
@@ -3443,6 +5976,29 @@ function selectThread(id, explicit) {
 
 /** @param {number} now */
 function renderCollabView(now) {
+  const pillsEl = document.getElementById("tasks-status-pills");
+  if (pillsEl !== null) {
+    /** @type {{ id: "all" | "needs_you" | "active" | "done", label: string }[]} */
+    const defs = [
+      { id: "all", label: "全部" },
+      { id: "needs_you", label: "待决" },
+      { id: "active", label: "活跃" },
+      { id: "done", label: "已结" },
+    ];
+    pillsEl.replaceChildren(
+      ...defs.map((d) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `tasks-st-pill${page.collabStatus === d.id ? " is-on" : ""}`;
+        b.textContent = d.label;
+        b.addEventListener("click", () => {
+          page.collabStatus = d.id;
+          draw();
+        });
+        return b;
+      }),
+    );
+  }
   const hub = hubName();
   /** @type {import("./collab.js").View} */
   const v = {
@@ -3455,6 +6011,9 @@ function renderCollabView(now) {
     selected: page.thread,
     now,
     demo: page.demo,
+    searchQuery: page.collabSearch,
+    statusFilter: page.collabStatus,
+    archivedAlerts: page.archivedAlerts,
     onSelect: (id) => selectThread(id, true),
     onClear: (seat) => void clearSeat(seat),
     onToggleClose: (id) => {
@@ -3469,6 +6028,50 @@ function renderCollabView(now) {
       updateCollabGuard();
       el("composer-text").focus();
     },
+    onChooseOption: (seat, o, opt, btn) => {
+      const sq = seatQuestion(o);
+      if (sq === null) return;
+      const prio = deriveDecisionPriority({
+        kind: sq.kind === "permission" ? "permission" : "question",
+        priority: sq.priority,
+        title: sq.title ?? undefined,
+        detail: sq.text ?? undefined,
+      });
+      executeDecisionChoice(
+        {
+          key: seatAttentionKey(seat, o),
+          line: page.line ?? "",
+          seat,
+          priority: prio,
+          title: sq.title ?? sq.text ?? `@${seat} 决策`,
+          detail: sq.detail ?? sq.text ?? "",
+          ...(page.thread !== null ? { threadId: page.thread } : {}),
+          question: sq,
+        },
+        `[决策方案 ${opt.id}] ${opt.label}`,
+        { btn: btn ?? null, autoAdvance: false },
+      );
+    },
+    onOpenDecision: (seat, o) => {
+      const sq = seatQuestion(o);
+      if (sq === null) return;
+      const prio = deriveDecisionPriority({
+        kind: sq.kind === "permission" ? "permission" : "question",
+        priority: sq.priority,
+        title: sq.title ?? undefined,
+        detail: sq.text ?? undefined,
+      });
+      openDecisionSheet({
+        key: seatAttentionKey(seat, o),
+        line: page.line ?? "",
+        seat,
+        priority: prio,
+        title: sq.title ?? sq.text ?? `@${seat} 决策`,
+        detail: sq.detail ?? sq.text ?? "",
+        ...(page.thread !== null ? { threadId: page.thread } : {}),
+        question: sq,
+      });
+    },
   };
   renderTasks(el("tasks"), el("tasks-coverage"), v);
   renderRoster(el("roster"), v);
@@ -3477,47 +6080,78 @@ function renderCollabView(now) {
 
   const active = page.thread !== null ? (page.threads.get(page.thread) ?? null) : null;
   const sel = /** @type {HTMLSelectElement} */ (el("composer-to"));
+  const ta = /** @type {HTMLTextAreaElement} */ (el("composer-text"));
   const seats = [...page.status.objects.values()]
     .filter((o) => isSeat(o))
     .map((o) => String(o["seat"]))
     .sort((a, b) => a.localeCompare(b));
-  const targetKey = `${page.thread ?? ""}|${seats.join(",")}`;
+  const autoPreview = previewAutoSpawn(page.line, page.status.objects);
+  const targetKey = `${page.thread ?? ""}|${seats.join(",")}|${autoPreview?.seatName ?? ""}`;
   if (targetKey !== lastCollabTargetKey) {
     lastCollabTargetKey = targetKey;
-    const prevVal = sel.value;
-    sel.replaceChildren(
-      ...seats.map((s) => {
-        const opt = document.createElement("option");
-        opt.value = s;
-        opt.textContent = visible(`@${s}`);
-        return opt;
-      }),
-    );
-    const defaultSeat = active?.assignees[0] ?? hub ?? seats[0] ?? "";
-    sel.value = seats.includes(prevVal) && page.thread === null ? prevVal : defaultSeat;
+    /** @type {HTMLOptionElement[]} */
+    const opts = [];
+    if (autoPreview !== null) {
+      const opt = document.createElement("option");
+      opt.value = AUTO_NEW_TARGET;
+      opt.textContent = visible(`+ 自动新建 @${autoPreview.seatName}`);
+      opts.push(opt);
+    }
+    for (const s of seats) {
+      const opt = document.createElement("option");
+      opt.value = s;
+      opt.textContent = visible(`@${s}`);
+      opts.push(opt);
+    }
+    if (opts.length === 0) {
+      const emptyOpt = document.createElement("option");
+      emptyOpt.value = "";
+      emptyOpt.textContent = "暂无席位（按 N 新建 Agent）";
+      emptyOpt.disabled = true;
+      opts.push(emptyOpt);
+    }
+    sel.replaceChildren(...opts);
+    const defaultSeat =
+      active !== null
+        ? (active.assignees[0] ?? hub ?? seats[0] ?? (autoPreview ? AUTO_NEW_TARGET : ""))
+        : (hub ?? (autoPreview ? AUTO_NEW_TARGET : (seats[0] ?? "")));
+    sel.value = defaultSeat;
   }
+  const canSend = sel.value !== "";
+  ta.disabled = !canSend;
+  ta.placeholder = !canSend
+    ? "当前 Line 暂无可用席位，按 N 新建 Agent…"
+    : sel.value === AUTO_NEW_TARGET
+      ? "直接输入任务将自动新建 Agent 并开启新线程… (⌘↵)"
+      : "回复或输入指令… (⌘↵)";
   updateCollabGuard();
 }
 
 function updateCollabGuard() {
   const sel = /** @type {HTMLSelectElement} */ (el("composer-to"));
   const target = sel.value;
+  const isAuto = target === AUTO_NEW_TARGET;
   const hub = hubName();
   const nowMode = /** @type {HTMLInputElement} */ (el("composer-now-mode")).checked
     ? "now"
     : "turn";
-  const o = page.status.objects.get(target);
-  const g = target
-    ? dispatchGuard(o, target, hub, page.localDevice)
-    : {
-        blocked: false,
-        reason: "",
-        bypassingHub: false,
-        remote: false,
-        device: page.localDevice,
-        skipPerm: false,
-        canDirectQuestion: false,
-      };
+  const autoPreview = isAuto ? previewAutoSpawn(page.line, page.status.objects) : null;
+  const o = !isAuto && target ? page.status.objects.get(target) : undefined;
+  const g =
+    !isAuto && target
+      ? dispatchGuard(o, target, hub, page.localDevice)
+      : {
+          blocked: false,
+          reason:
+            isAuto && autoPreview !== null
+              ? `将按 0031 通配 (${autoPreview.pool.prefix}*) 自动创建 @${autoPreview.seatName}`
+              : "",
+          bypassingHub: false,
+          remote: Boolean(autoPreview?.pool.remote),
+          device: autoPreview?.pool.deviceName ?? page.localDevice,
+          skipPerm: false,
+          canDirectQuestion: false,
+        };
   /** @type {{ text: string, tone: "warn" | "bad" }[]} */
   const risks = [];
   if (g.remote) risks.push({ text: `跨机 · ${g.device}`, tone: "warn" });
@@ -3537,43 +6171,76 @@ function updateCollabGuard() {
 }
 
 async function sendFromCollabComposer() {
+  if (page.sending.collab) return;
   const sel = /** @type {HTMLSelectElement} */ (el("composer-to"));
   const ta = /** @type {HTMLTextAreaElement} */ (el("composer-text"));
-  const body = ta.value.trim();
-  const target = sel.value;
-  if (!body || !target || page.line === null) {
-    if (!body) {
+  const rawBody = ta.value.trim();
+  if (!rawBody || page.line === null) {
+    if (!rawBody) {
       triggerShake(el("composer"));
       ta.focus();
     }
     return;
   }
+  const resolved = resolveAutoOrNamedTarget(rawBody, sel.value, page.line, page.status.objects);
+  if (!resolved.ok) {
+    el("composer-note").textContent = visible(resolved.error);
+    triggerShake(el("composer"));
+    return;
+  }
+  const target = resolved.seat;
+  const body = resolved.body;
+  if (!body || !target) {
+    triggerShake(el("composer"));
+    ta.focus();
+    return;
+  }
   const active = page.thread !== null ? (page.threads.get(page.thread) ?? null) : null;
   const mode = /** @type {HTMLInputElement} */ (el("composer-now-mode")).checked ? "now" : "turn";
-  const lastMsg = active?.messages[active.messages.length - 1];
-  const r = await ask(
-    "msg.publish",
-    {
-      subject: `seat.${target}`,
-      body,
-      mode,
-      ...(lastMsg !== undefined ? { reply_to: lastMsg.id } : {}),
-    },
-    page.line,
+  const lastMsg = !resolved.isNew ? active?.messages[active.messages.length - 1] : undefined;
+  const sendBtn = /** @type {HTMLButtonElement | null} */ (
+    document.getElementById("composer-send")
   );
+  page.sending.collab = true;
+  if (sendBtn !== null) sendBtn.disabled = true;
+  /** @type {Awaited<ReturnType<typeof ask>>} */
+  let r;
+  try {
+    r = await ask(
+      "msg.publish",
+      {
+        subject: `seat.${target}`,
+        body,
+        mode,
+        ...(lastMsg !== undefined ? { reply_to: lastMsg.id } : {}),
+      },
+      page.line,
+    );
+  } finally {
+    page.sending.collab = false;
+    if (sendBtn !== null) sendBtn.disabled = false;
+  }
   if (!r.ok) {
     el("composer-note").textContent = visible(`${r.error.code}: ${r.error.message ?? ""}`);
     return;
+  }
+  if (resolved.isNew && resolved.pool !== null) {
+    recordSpawnedNameInLocalStatus(page.line, resolved.pool.prefix, target);
+    lastCollabTargetKey = "";
   }
   el("composer-note").textContent = "";
   ta.value = "";
   morphButtonInPlace(
     document.getElementById("composer-send"),
-    [iconEl(document, "check", { size: 12 }), t("span", "已送达")],
+    [iconEl(document, "check", { size: 12 }), t("span", resolved.isNew ? "已新建派发" : "已送达")],
     { morphClass: "is-morphed-gold", revertMs: 1100 },
   );
   const msgId = String(/** @type {{ id?: unknown }} */ (r.result)?.id ?? "");
-  if (msgId) void fetchMessage(msgId, true);
+  if (msgId) {
+    void fetchMessage(msgId, true).then(() => {
+      if (page.thread === null && page.threads.has(msgId)) selectThread(msgId, true);
+    });
+  }
   draw();
   requestAnimationFrame(() => {
     const bodyEl = el("thread-body");
@@ -3603,22 +6270,56 @@ function addLogRow(record) {
       li.append(t("time", r.ts.replace(/^.*T/, "").replace(/\..*$/, "")), t("span", ` ${r.text}`));
       if (r.messageId !== null) {
         const id = r.messageId;
+        li.className = "is-clickable";
+        li.dataset["msgId"] = id;
+        li.title = "点击查看完整消息详情";
         li.addEventListener("click", () => void showMessage(id));
       }
       return li;
     },
-    () => {},
+    (li, r) => {
+      li.classList.toggle(
+        "is-selected",
+        r.messageId !== null && r.messageId === page.activeLogMsgId,
+      );
+    },
   );
+}
+
+function closeMessageInspector() {
+  page.activeLogMsgId = null;
+  el("message").replaceChildren();
+  for (const li of el("log").querySelectorAll("li.is-selected")) {
+    li.classList.remove("is-selected");
+  }
 }
 
 /** @param {string} id */
 async function showMessage(id) {
   const target = el("message");
+  if (page.activeLogMsgId === id) {
+    closeMessageInspector();
+    return;
+  }
   const r = await ask("msg.get", { message_id: id }, page.line);
   if (!r.ok) return showError(target, r);
+  page.activeLogMsgId = id;
+  for (const li of el("log").querySelectorAll("li[data-msg-id]")) {
+    li.classList.toggle("is-selected", li.getAttribute("data-msg-id") === id);
+  }
   const m = /** @type {Record<string, unknown>} */ (r.result);
+  const head = document.createElement("div");
+  head.className = "message-head";
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "ic-btn sm";
+  closeBtn.title = "收起消息详情";
+  closeBtn.setAttribute("aria-label", "收起消息详情");
+  closeBtn.append(iconEl(document, "close", { size: 11 }));
+  closeBtn.addEventListener("click", closeMessageInspector);
+  head.append(t("h3", `message ${id}`), closeBtn);
   target.replaceChildren(
-    t("h3", `message ${id}`),
+    head,
     t("pre", JSON.stringify({ ...m, body: undefined }, null, 2), { multiline: true }),
     t("pre", m["body"] ?? "", { multiline: true }),
   );
@@ -3690,23 +6391,192 @@ async function loadQueue() {
   }
 }
 
+/** 0034 Seat lifecycle control (`seat.start` / `seat.stop`) with optimistic visual feedback.
+ * @param {"seat.start" | "seat.stop"} op
+ * @param {string} seat
+ * @param {HTMLButtonElement | null} [btn]
+ */
+async function lifecycleSeatAction(op, seat, btn = null) {
+  if (page.line === null) return;
+  if (page.demo && !page.uiApiV1) {
+    const o = page.status.objects.get(seat);
+    if (o !== undefined) {
+      const nextState = op === "seat.start" ? "idle" : "unknown";
+      page.status.objects.set(seat, {
+        ...o,
+        state: nextState,
+        ...(op === "seat.start" ? { attention: null, waiting_for: null } : {}),
+      });
+      page.statusRev++;
+      if (btn !== null) {
+        morphButtonInPlace(btn, [iconEl(document, "check", { size: 11 })], {
+          morphClass: "is-morphed-gold",
+          revertMs: 900,
+        });
+      }
+      renderSeatDrawer();
+      draw();
+    }
+    return;
+  }
+  const r = await ask(op, { seat }, page.line);
+  if (r.ok) {
+    if (btn !== null) {
+      morphButtonInPlace(btn, [iconEl(document, "check", { size: 11 })], {
+        morphClass: "is-morphed-gold",
+        revertMs: 900,
+      });
+    }
+    page.statusRev++;
+    draw();
+  } else if (btn !== null) {
+    triggerShake(btn);
+    btn.title = `${op}: ${r.error.code}`;
+  }
+}
+
+/** @param {unknown} rawList */
+function applyPrimaryList(rawList) {
+  if (!Array.isArray(rawList)) return;
+  const next = new Map();
+  for (const raw of rawList) {
+    if (raw === null || typeof raw !== "object") continue;
+    const rec = /** @type {Record<string, unknown>} */ (raw);
+    const ln = typeof rec["line"] === "string" ? rec["line"] : (page.line ?? "");
+    const seat = typeof rec["seat"] === "string" ? rec["seat"] : "";
+    if (!ln || !seat) continue;
+    let set = next.get(ln);
+    if (set === undefined) {
+      set = new Set();
+      next.set(ln, set);
+    }
+    set.add(seat);
+  }
+  page.primarySeats = next;
+}
+
+async function loadPrimarySeats() {
+  if (!page.uiApiV1) return;
+  const r = await ask("primary.list");
+  if (!r.ok || !Array.isArray(r.result)) return;
+  applyPrimaryList(r.result);
+  draw();
+}
+
+function renderAccountsRack() {
+  const target = el("accounts");
+  const list = page.rawAccountsList;
+  page.localAccounts = list.map((a) => ({
+    host: String(a.host ?? "claude-code"),
+    ...(typeof a.config_dir === "string" ? { config_dir: a.config_dir } : {}),
+    ...(typeof a.hook === "string" ? { hook: a.hook } : {}),
+  }));
+  if (page.entryMode) renderEntryDesk();
+
+  /** @type {Map<string, typeof list>} */
+  const byHost = new Map();
+  for (const item of list) {
+    const h = typeof item.host === "string" ? item.host : "other";
+    const arr = byHost.get(h) ?? [];
+    arr.push(item);
+    byHost.set(h, arr);
+  }
+
+  const nodes = [];
+  for (const [host, items] of byHost) {
+    const g = document.createElement("div");
+    g.className = "acct-group";
+    g.append(t("h4", host));
+    for (const acc of items) {
+      const dir = typeof acc.config_dir === "string" ? acc.config_dir : "~";
+      const hookStr = typeof acc.hook === "string" ? acc.hook : "";
+      const hookOk = hookStr.includes("installed") && !hookStr.includes("not");
+      const isExplicit =
+        hookStr.includes("explicit") || acc.default_account === "explicit" || host === "dsh";
+      const sessRaw = acc.sessions !== undefined ? String(acc.sessions) : "";
+      const sessNum = /\d+/.exec(sessRaw)?.[0] ?? "0";
+
+      const row = document.createElement("div");
+      row.className = "acct-row-item";
+      row.title = `${host} · ${dir} · ${hookStr || "hook unknown"} · sessions ${sessRaw || "none"}`;
+
+      const left = document.createElement("div");
+      left.className = "acct-row-left";
+      const led = document.createElement("i");
+      led.className = `acct-led${hookOk ? "" : " is-warn"}`;
+      left.append(
+        led,
+        iconEl(document, hostIconName(host), { size: 12 }),
+        t("span", dir, { className: "acct-dir" }),
+      );
+
+      const right = document.createElement("div");
+      right.className = "acct-row-right";
+      if (acc.default === true) {
+        const starTag = document.createElement("span");
+        starTag.className = "acct-tag is-gold";
+        starTag.title = "默认账号";
+        starTag.append(iconEl(document, "star-solid", { size: 9 }));
+        right.append(starTag);
+      }
+      if (isExplicit) {
+        const expTag = document.createElement("span");
+        expTag.className = "acct-tag";
+        expTag.title = "#390 显式接管账号 (default_account: explicit)";
+        expTag.append(iconEl(document, "shield", { size: 9 }), t("span", "exp"));
+        right.append(expTag);
+      }
+      if (!hookOk) {
+        const warnTag = document.createElement("span");
+        warnTag.className = "acct-tag is-warn";
+        warnTag.title = hookStr || "未安装 hook";
+        warnTag.append(iconEl(document, "alert", { size: 9 }));
+        right.append(warnTag);
+      }
+      const cntTag = t("span", sessNum, {
+        className: `acct-tag${sessNum !== "0" ? " is-ok" : ""}`,
+      });
+      cntTag.title = `活跃会话: ${sessRaw || "none"}`;
+      right.append(cntTag);
+
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "ic-btn sm acct-rm-btn";
+      rmBtn.title = `移除接管 ${dir} (account.remove)`;
+      rmBtn.setAttribute("aria-label", `移除 ${dir}`);
+      rmBtn.append(iconEl(document, "trash", { size: 11 }));
+      rmBtn.addEventListener("click", async () => {
+        if (page.demo && !page.uiApiV1) {
+          page.rawAccountsList = page.rawAccountsList.filter(
+            (x) => !(x.host === acc.host && x.config_dir === acc.config_dir),
+          );
+          renderAccountsRack();
+          return;
+        }
+        const res = await ask("account.remove", { host, config_dir: dir });
+        if (res.ok) void loadAccounts();
+        else triggerShake(row);
+      });
+      right.append(rmBtn);
+
+      row.append(left, right);
+      g.append(row);
+    }
+    nodes.push(g);
+  }
+  target.replaceChildren(...(nodes.length > 0 ? nodes : [t("p", "无账号", { className: "hint" })]));
+}
+
 async function loadAccounts() {
   const target = el("accounts");
   const r = await ask("account.list");
   if (!r.ok) return showError(target, r);
-  page.localAccounts = Array.isArray(r.result)
-    ? /** @type {{ host: string, config_dir?: string, hook?: string }[]} */ (r.result)
+  page.rawAccountsList = Array.isArray(r.result)
+    ? /** @type {{ host?: string, config_dir?: string, default?: boolean, default_account?: string, hook?: string, sessions?: string | number }[]} */ (
+        r.result
+      )
     : [];
-  if (page.entryMode) renderEntryDesk();
-  const nodes = [];
-  for (const [host, rows] of accountGroups(/** @type {never} */ (r.result))) {
-    const g = document.createElement("div");
-    g.className = "acct-group";
-    g.append(t("h4", host));
-    for (const row of rows) g.append(t("div", row, { className: "acct-row" }));
-    nodes.push(g);
-  }
-  target.replaceChildren(...(nodes.length > 0 ? nodes : [t("p", "无账号", { className: "hint" })]));
+  renderAccountsRack();
 }
 
 async function loadDoctor() {
@@ -3731,6 +6601,102 @@ async function loadDoctor() {
   target.replaceChildren(...nodes);
 }
 
+function renderRulesPanel() {
+  const target = el("rules");
+  el("rules-edit-btn").hidden = page.rulesEditing;
+  el("rules-save-btn").hidden = !page.rulesEditing;
+  el("rules-cancel-btn").hidden = !page.rulesEditing;
+  if (page.rulesEditing) {
+    const ta = document.createElement("textarea");
+    ta.id = "rules-editor-input";
+    ta.className = "rules-editor";
+    ta.spellcheck = false;
+    ta.value = page.rulesRawJson;
+    target.replaceChildren(t("div", page.rulesSourceHeading, { className: "hint" }), ta);
+    ta.focus();
+  } else {
+    target.replaceChildren(
+      t("div", page.rulesSourceHeading, { className: "hint" }),
+      t("pre", page.rulesRawJson, { multiline: true }),
+    );
+  }
+}
+
+/** @param {boolean} ok @param {string} msg @param {string} [detail] */
+function setRulesVerdict(ok, msg, detail = "") {
+  const v = el("rules-verdict");
+  v.hidden = false;
+  v.className = `rules-verdict${ok ? "" : " is-bad"}`;
+  v.title = detail || msg;
+  v.replaceChildren(iconEl(document, ok ? "check" : "alert", { size: 10 }), t("span", msg));
+}
+
+function clearRulesVerdict() {
+  const v = el("rules-verdict");
+  v.hidden = true;
+  v.title = "";
+  v.replaceChildren();
+}
+
+async function checkCurrentRules() {
+  if (page.line === null) return;
+  let body = page.rulesRawJson;
+  const ed = /** @type {HTMLTextAreaElement | null} */ (
+    document.getElementById("rules-editor-input")
+  );
+  if (page.rulesEditing && ed !== null) body = ed.value;
+  try {
+    JSON.parse(body);
+  } catch (err) {
+    setRulesVerdict(false, "JSON 语法错误", err instanceof Error ? err.message : String(err));
+    return;
+  }
+  const r = await ask("rules.check", { line: page.line, text: body }, page.line);
+  if (r.ok) setRulesVerdict(true, "OK");
+  else setRulesVerdict(false, r.error.code, r.error.message ?? "");
+}
+
+async function saveEditedRules() {
+  if (page.line === null) return;
+  const ed = /** @type {HTMLTextAreaElement | null} */ (
+    document.getElementById("rules-editor-input")
+  );
+  if (ed === null) return;
+  const text = ed.value;
+  /** @type {Record<string, unknown>} */
+  let parsed;
+  try {
+    parsed = /** @type {Record<string, unknown>} */ (JSON.parse(text));
+  } catch (err) {
+    setRulesVerdict(false, "JSON 语法错误", err instanceof Error ? err.message : String(err));
+    triggerShake(ed);
+    return;
+  }
+  if (page.demo && !page.uiApiV1) {
+    page.rulesEditing = false;
+    page.rules = parsed;
+    page.rulesRawJson = JSON.stringify(parsed, null, 2);
+    page.rulesRev++;
+    setRulesVerdict(true, "SAVED");
+    renderRulesPanel();
+    draw();
+    return;
+  }
+  const r = await ask("rules.write", { line: page.line, text, rules: parsed }, page.line);
+  if (!r.ok) {
+    setRulesVerdict(false, r.error.code);
+    triggerShake(ed);
+    return;
+  }
+  page.rulesEditing = false;
+  page.rules = parsed;
+  page.rulesRawJson = JSON.stringify(parsed, null, 2);
+  page.rulesRev++;
+  setRulesVerdict(true, "SAVED");
+  renderRulesPanel();
+  draw();
+}
+
 async function loadRules() {
   const target = el("rules");
   const line = page.line;
@@ -3740,25 +6706,41 @@ async function loadRules() {
   if (!r.ok) return showError(target, r);
   const shown = /** @type {{ rules: Record<string, unknown> | null }} */ (r.result);
   page.rules = shown.rules;
-  draw();
+  page.rulesRev++;
   const v = rulesView(/** @type {never} */ (r.result));
-  target.replaceChildren(
-    t("div", v.heading, { className: "hint" }),
-    t("pre", v.json, { multiline: true }),
-  );
+  page.rulesSourceHeading = v.heading;
+  page.rulesRawJson = v.json;
+  page.rulesEditing = false;
+  el("rules-verdict").hidden = true;
+  renderRulesPanel();
+  draw();
 }
 
 // --- View Switching & Connection ---------------------------------------------------------------
 
 /** @param {"now" | "collab" | "dev"} view */
-function showView(view) {
+/** @param {"now" | "collab" | "dev"} view @param {{ forceCanvas?: boolean }} [opts] */
+function showView(view, opts = {}) {
   const changed = page.view !== view;
+  closeEntryPopover();
+  closePopover();
+  hideTooltips();
   page.view = view;
-  if (view !== "now" && page.entryMode) {
-    page.entryMode = false;
-    document.body.classList.remove("is-entry-mode");
-    el("entry-desk").hidden = true;
-    el("desk-toggle-label").textContent = "指令台";
+  if (view !== "now") {
+    if (page.drawerOpen) closeDrawer();
+    if (page.triageOpen) {
+      page.triageOpen = false;
+      el("triage-dock").removeAttribute("data-sig");
+    }
+    if (page.entryMode) {
+      page.entryMode = false;
+      document.body.classList.remove("is-entry-mode");
+      el("entry-desk").hidden = true;
+      el("desk-toggle-label").textContent = "指令台";
+    }
+  } else if (opts.forceCanvas) {
+    if (page.constellationMode) setConstellationMode(false);
+    if (page.entryMode) setEntryMode(false);
   }
   for (const name of /** @type {const} */ (["now", "collab", "dev"])) {
     const vEl = el(`view-${name}`);
@@ -3800,6 +6782,7 @@ async function onState(state) {
       /** @type {{ current_line: string | null, device_name?: unknown, user?: unknown, version?: unknown, ui_api?: unknown, cloud?: { inbox_rev?: unknown } | null, inbox?: unknown }} */ (
         local.result
       );
+    page.localRawStatus = /** @type {Record<string, unknown>} */ (local.result);
     page.current = result.current_line;
     if (typeof result.user === "string" && result.user !== "") page.me = result.user;
     page.demo = typeof result.version === "string" && result.version.includes("demo");
@@ -3811,11 +6794,21 @@ async function onState(state) {
     if (result.inbox !== undefined) {
       page.inbox = normalizeDecisionInbox(result.inbox);
     }
+    const primRaw = /** @type {{ primary_seats?: unknown }} */ (result).primary_seats;
+    if (Array.isArray(primRaw)) applyPrimaryList(primRaw);
+  }
+  if (page.uiApiV1) {
+    const info = await ask("ui.info");
+    if (info.ok) {
+      const inf = /** @type {{ api?: unknown }} */ (info.result);
+      if (typeof inf?.api === "number" && inf.api >= 1) page.uiApiV1 = true;
+    }
   }
   say(page.demo ? "demo" : "live", "on");
   await loadLines();
   if (page.line !== null) void backfillLine(page.line);
   follow();
+  void loadPrimarySeats();
   void loadQueue();
   void loadAccounts();
   void loadDoctor();
@@ -3849,6 +6842,8 @@ function connect(delay) {
     page.statusId = null;
     page.logId = null;
     page.watchId = null;
+    page.boardId = null;
+    page.localFollowId = null;
     if (page.over) return;
     say("重连", "off");
     setTimeout(() => connect(Math.min(delay * 2, 30_000)), delay);
@@ -3862,14 +6857,55 @@ function renderEntryDesk() {
   desk.hidden = false;
   const seats = [...page.status.objects.values()]
     .filter(isSeat)
-    .sort((a, b) => String(a["seat"]).localeCompare(String(b["seat"])));
+    .sort((a, b) => cmpStr(String(a["seat"]), String(b["seat"])));
   const hub = hubName();
   const seatNames = seats.map((o) => String(o["seat"]));
-  if (page.entryTarget === "" || !seatNames.includes(page.entryTarget)) {
-    page.entryTarget = hub !== null && seatNames.includes(hub) ? hub : (seatNames[0] ?? "");
+  const existingSet = new Set(seatNames);
+  const pools = wildcardsForLine(page.line);
+  const autoPreview = previewAutoSpawn(page.line, page.status.objects, page.entryTargetPoolPrefix);
+
+  if (
+    page.entryTarget === "" ||
+    (page.entryTarget !== AUTO_NEW_TARGET && !seatNames.includes(page.entryTarget)) ||
+    (!page.entryTargetPinned &&
+      autoPreview === null &&
+      hub !== null &&
+      seatNames.includes(hub) &&
+      page.entryTarget !== hub)
+  ) {
+    page.entryTarget =
+      autoPreview !== null
+        ? AUTO_NEW_TARGET
+        : hub !== null && seatNames.includes(hub)
+          ? hub
+          : (seatNames[0] ?? "");
   }
 
-  // 1. Minimal Presence Cluster: Gold YOU medallion <-> Live Ready Seat Pill
+  const ta = /** @type {HTMLTextAreaElement} */ (el("entry-text"));
+  const inline = parseInlineTarget(ta.value, existingSet, pools);
+  let effectiveSeat = page.entryTarget;
+  let isAutoNew = false;
+  /** @type {import("./threads.js").WildcardPool | null} */
+  let spawnPool = null;
+  if (inline.mode === "existing") {
+    effectiveSeat = inline.seat;
+  } else if (inline.mode === "spawn_named") {
+    effectiveSeat = inline.seat;
+    isAutoNew = true;
+    spawnPool = inline.pool;
+  } else if (page.entryTarget === AUTO_NEW_TARGET || page.entryTarget === "") {
+    if (autoPreview !== null) {
+      effectiveSeat = autoPreview.seatName;
+      isAutoNew = true;
+      spawnPool = autoPreview.pool;
+    } else {
+      effectiveSeat = "";
+    }
+  }
+
+  const canSend = effectiveSeat !== "";
+
+  // 1. Minimal Presence Cluster: Gold YOU medallion <-> Live Target / Auto-New Seat Pill
   const pres = el("entry-presence");
   pres.replaceChildren();
   const you = document.createElement("div");
@@ -3881,7 +6917,7 @@ function renderEntryDesk() {
   tether.className = "ed-tether";
   pres.append(you, tether);
 
-  if (seats.length === 0) {
+  if (!canSend) {
     const emptyPill = document.createElement("span");
     emptyPill.className = "ed-seat-pill is-empty";
     const dot = document.createElement("i");
@@ -3892,15 +6928,38 @@ function renderEntryDesk() {
       t("span", "· 等待接入", { className: "ed-seat-sub" }),
     );
     pres.append(emptyPill);
+  } else if (isAutoNew) {
+    const seatPill = document.createElement("button");
+    seatPill.type = "button";
+    seatPill.className = "ed-seat-pill is-auto-spawn";
+    seatPill.title = "未指定 Agent 时将默认自动新建；点击切换已有席位或宿主池";
+    const dot = document.createElement("i");
+    dot.className = "ed-dot";
+    const hostLabel = spawnPool?.kind ?? "claude-code";
+    const locLabel = spawnPool?.remote && spawnPool.deviceName ? spawnPool.deviceName : "自动新建";
+    seatPill.append(
+      dot,
+      t("span", `+ @${effectiveSeat}`),
+      t(
+        "span",
+        `· ${hostLabel} · ${locLabel}${seats.length > 0 ? ` (${seats.length}席在线)` : ""}`,
+        { className: "ed-seat-sub" },
+      ),
+    );
+    seatPill.addEventListener("click", () => {
+      if (page.entryPopover.open) closeEntryPopover();
+      else openEntryPopover("");
+    });
+    pres.append(seatPill);
   } else {
-    const targetObj = page.status.objects.get(page.entryTarget) ?? seats[0];
-    const tName = String(targetObj?.["seat"] ?? page.entryTarget);
+    const targetObj = page.status.objects.get(effectiveSeat) ?? seats[0];
+    const tName = String(targetObj?.["seat"] ?? effectiveSeat);
     const st = stateClass(targetObj?.["state"]);
     const host = typeof targetObj?.["host"] === "string" ? targetObj["host"] : "claude-code";
     const seatPill = document.createElement("button");
     seatPill.type = "button";
     seatPill.className = `ed-seat-pill${st === "working" ? " is-working" : ""}`;
-    seatPill.title = seats.length > 1 ? "点击切换目标席位" : `@${tName} (${host})`;
+    seatPill.title = "点击切换目标席位或改回自动新建";
     const dot = document.createElement("i");
     dot.className = "ed-dot";
     seatPill.append(
@@ -3912,35 +6971,39 @@ function renderEntryDesk() {
         { className: "ed-seat-sub" },
       ),
     );
-    if (seats.length > 1) {
-      seatPill.addEventListener("click", () => {
-        const idx = seatNames.indexOf(page.entryTarget);
-        page.entryTarget = seatNames[(idx + 1) % seatNames.length] ?? seatNames[0] ?? "";
-        renderEntryDesk();
-      });
-    }
+    seatPill.addEventListener("click", () => {
+      if (page.entryPopover.open) closeEntryPopover();
+      else openEntryPopover("");
+    });
     pres.append(seatPill);
   }
 
   // 2. Command Card controls
-  const ta = /** @type {HTMLTextAreaElement} */ (el("entry-text"));
   const wasDisabled = ta.disabled;
-  ta.disabled = seats.length === 0;
+  ta.disabled = !canSend;
   if (wasDisabled && !ta.disabled && document.activeElement === document.body) {
     requestAnimationFrame(() => ta.focus());
   }
-  ta.placeholder =
-    seats.length === 0
-      ? "终端接入首个席位后即可在此直接派发…"
-      : "想让席位做什么…  @ 切席位  拖入文件或粘贴截图";
+  ta.placeholder = !canSend
+    ? "终端接入首个席位后即可派发…"
+    : isAutoNew
+      ? "直接输入任务将自动新建 Agent；输入 @ 指定已有席位，或拖入文件/截图…"
+      : "@seat · 指令 / 拖入文件或粘贴截图…";
 
   const targetBtn = el("entry-target-btn");
-  if (page.entryTarget !== "") {
-    const o = page.status.objects.get(page.entryTarget);
-    const host = typeof o?.["host"] === "string" ? o["host"] : null;
+  targetBtn.classList.toggle("is-auto-spawn", isAutoNew);
+  if (canSend) {
+    const o = !isAutoNew ? page.status.objects.get(effectiveSeat) : undefined;
+    const host = isAutoNew
+      ? (spawnPool?.kind ?? "claude-code")
+      : typeof o?.["host"] === "string"
+        ? o["host"]
+        : null;
     targetBtn.replaceChildren(
-      iconEl(document, page.entryTarget === hub ? "hub" : hostIconName(host), { size: 12 }),
-      t("span", `@${page.entryTarget}`),
+      iconEl(document, isAutoNew ? "plus" : effectiveSeat === hub ? "hub" : hostIconName(host), {
+        size: 12,
+      }),
+      t("span", isAutoNew ? `新建 @${effectiveSeat}` : `@${effectiveSeat}`),
     );
     targetBtn.hidden = false;
   } else {
@@ -3950,16 +7013,16 @@ function renderEntryDesk() {
   const modeBtn = el("entry-mode-btn");
   modeBtn.textContent = page.entryDeliverMode;
   modeBtn.className = `chip-btn mode-btn${page.entryDeliverMode === "now" ? " is-now" : ""}`;
-  modeBtn.hidden = seats.length === 0;
-  el("entry-attach-btn").hidden = seats.length === 0;
+  modeBtn.hidden = !canSend;
+  el("entry-attach-btn").hidden = !canSend;
 
   const sendBtn = /** @type {HTMLButtonElement} */ (el("entry-send-btn"));
-  sendBtn.disabled = seats.length === 0 || page.entryTarget === "";
+  sendBtn.disabled = !canSend;
   syncEntrySendMorphState();
 
-  // 3. Honest Day-0 Local Host Readiness + Copyable CLI Command (shown ONLY when 0 seats!)
+  // 3. Honest Day-0 Local Host Readiness + Copyable CLI Command (shown ONLY when 0 seats AND no wildcard!)
   const zeroBar = el("entry-zero-bar");
-  if (seats.length === 0) {
+  if (!canSend) {
     zeroBar.hidden = false;
     zeroBar.replaceChildren();
     const hostsWrap = document.createElement("div");
@@ -4000,25 +7063,68 @@ function renderEntryDesk() {
   // 4. Quiet Spatial Doorways below the Command Desk (zero noise)
   const doors = el("entry-doorways");
   doors.replaceChildren();
+  const pendingItems = attentionItems(
+    page.status.objects,
+    page.threads,
+    page.localDevice,
+    page.priorityOverrides,
+  ).filter((it) => !page.archivedAlerts.has(it.key));
+  if (pendingItems.length > 0) {
+    const top = pendingItems[0];
+    const alertDoor = document.createElement("button");
+    alertDoor.type = "button";
+    alertDoor.id = "entry-alert-door";
+    alertDoor.className = `ed-door-btn is-alert is-${top.priority.toLowerCase()}`;
+    alertDoor.title = `${top.priority} · ${top.detail}`;
+    alertDoor.append(
+      t("span", top.priority, { className: `prio-tag is-${top.priority.toLowerCase()}` }),
+      t("span", `${pendingItems.length} 待决策`),
+    );
+    alertDoor.addEventListener("click", () => {
+      if (top.question !== undefined && top.question.optionItems.length > 0) {
+        openDecisionSheet({
+          key: top.key,
+          line: page.line ?? "",
+          seat: top.seat ?? top.title.split(" · ")[0] ?? "",
+          priority: top.priority,
+          title: top.question.title ?? top.detail ?? top.title,
+          detail: top.question.detail ?? top.question.text ?? top.detail,
+          ...(top.threadId !== undefined ? { threadId: top.threadId } : {}),
+          question: top.question,
+        });
+      } else {
+        page.triageOpen = true;
+        setEntryMode(false);
+      }
+    });
+    doors.append(alertDoor);
+  }
   if (seats.length > 0) {
     const toCanvas = document.createElement("button");
     toCanvas.type = "button";
     toCanvas.className = "ed-door-btn";
-    toCanvas.append(
-      iconEl(document, "canvas", { size: 12 }),
-      t("span", "进入画布"),
-      t("kbd", "⌘."),
-    );
+    toCanvas.title = "进入空间画布 (⌘.)";
+    toCanvas.append(iconEl(document, "canvas", { size: 12 }), t("span", "画布"), t("kbd", "⌘."));
     toCanvas.addEventListener("click", () => setEntryMode(false));
     doors.append(toCanvas);
   }
+  const addDoor = document.createElement("button");
+  addDoor.type = "button";
+  addDoor.className = "ed-door-btn";
+  addDoor.title = "自定义新建 Agent (N)";
+  addDoor.append(iconEl(document, "plus", { size: 12 }), t("span", "新建 Agent"));
+  addDoor.addEventListener("click", () =>
+    openSpawnAgentSheet({ line: page.line ?? undefined, triggerEl: addDoor }),
+  );
+  doors.append(addDoor);
   if (page.lineOrder.length > 1) {
     const toAll = document.createElement("button");
     toAll.type = "button";
     toAll.className = "ed-door-btn";
+    toAll.title = `全线星环总览 · ${page.lineOrder.length} 条线 (G)`;
     toAll.append(
-      iconEl(document, "overview", { size: 12 }),
-      t("span", `全线星环 · ${page.lineOrder.length}`),
+      iconEl(document, "orbit", { size: 12 }),
+      t("span", String(page.lineOrder.length)),
       t("kbd", "G"),
     );
     toAll.addEventListener("click", () => setConstellationMode(true));
@@ -4037,6 +7143,131 @@ function renderEntryDesk() {
   }
 
   renderEntryTray();
+}
+
+/** Opens the target selector / `@` popover inside the Entry Command Desk. @param {string} query */
+function openEntryPopover(query) {
+  const q = query.toLowerCase();
+  const hub = hubName();
+  const pools = wildcardsForLine(page.line);
+  const existingNames = [...page.status.objects.values()]
+    .filter(isSeat)
+    .map((o) => String(o["seat"]));
+  /** @type {PopoverItem[]} */
+  const items = [];
+  for (const pool of pools) {
+    if (pool.hold === "refused") continue;
+    const nextName = nextWildcardSeatName(pool, existingNames);
+    if (nextName === null) continue;
+    if (
+      q &&
+      !nextName.toLowerCase().includes(q) &&
+      !pool.kind.toLowerCase().includes(q) &&
+      !"auto".includes(q) &&
+      !"新建".includes(q)
+    ) {
+      continue;
+    }
+    items.push({
+      kind: "auto",
+      id: AUTO_NEW_TARGET,
+      prefix: pool.prefix,
+      label: `+ 自动新建 @${nextName}`,
+      sub: `${pool.kind} · ${pool.remote && pool.deviceName ? pool.deviceName : "本地"} · ${pool.names.length}/${pool.maxNames}`,
+    });
+  }
+  if (!q || "新建".includes(q) || "new".includes(q)) {
+    items.push({
+      kind: "spawn-custom",
+      id: "__spawn_custom__",
+      label: "+ 自定义新建…",
+      sub: "自选宿主与命名",
+    });
+  }
+  const seats = [...page.status.objects.values()].filter(isSeat).sort((a, b) => {
+    const na = String(a["seat"]);
+    const nb = String(b["seat"]);
+    if (na === hub) return -1;
+    if (nb === hub) return 1;
+    return na.localeCompare(nb);
+  });
+  for (const s of seats) {
+    const name = String(s["seat"]);
+    if (q && !name.toLowerCase().includes(q)) continue;
+    const st = SEAT_STATE_TEXT[stateClass(s["state"])] ?? String(s["state"]);
+    const dev = typeof s["device_name"] === "string" ? s["device_name"] : page.localDevice;
+    items.push({
+      kind: "seat",
+      id: name,
+      label: `@${name}`,
+      sub: `${st}${name === hub ? " · 中枢" : ""} · ${dev}`,
+    });
+  }
+  page.entryPopover = { open: items.length > 0, query, items, idx: 0 };
+  renderEntryPopover();
+}
+
+function closeEntryPopover() {
+  page.entryPopover = { open: false, query: "", items: [], idx: 0 };
+  el("entry-popover").hidden = true;
+}
+
+function renderEntryPopover() {
+  const box = el("entry-popover");
+  if (!page.entryPopover.open || page.entryPopover.items.length === 0) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.replaceChildren();
+  page.entryPopover.items.forEach((item, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `pop-item${i === page.entryPopover.idx ? " sel" : ""}`;
+    b.append(
+      t("span", item.label, { className: "pop-k" }),
+      t("span", item.sub, { className: "pop-sub" }),
+    );
+    b.addEventListener("mouseenter", () => {
+      if (page.entryPopover.idx !== i) {
+        page.entryPopover.idx = i;
+        for (const [j, node] of [...box.children].entries()) {
+          node.classList.toggle("sel", j === i);
+        }
+      }
+    });
+    b.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      applyEntryPopoverItem(item);
+    });
+    box.append(b);
+  });
+}
+
+/** @param {PopoverItem} item */
+function applyEntryPopoverItem(item) {
+  const ta = /** @type {HTMLTextAreaElement} */ (el("entry-text"));
+  const pos = ta.selectionStart ?? ta.value.length;
+  const before = ta.value.slice(0, pos);
+  const after = ta.value.slice(pos);
+  if (/(?:^|\s)@[^\s]*$/.test(before)) {
+    ta.value = `${before.replace(/(^|\s)@[^\s]*$/, "$1")}${after}`;
+  }
+  if (item.kind === "auto") {
+    page.entryTarget = AUTO_NEW_TARGET;
+    page.entryTargetPinned = true;
+    page.entryTargetPoolPrefix = item.prefix ?? "";
+  } else if (item.kind === "spawn-custom") {
+    closeEntryPopover();
+    openSpawnAgentSheet({ line: page.line ?? undefined });
+    return;
+  } else if (item.kind === "seat") {
+    page.entryTarget = item.id;
+    page.entryTargetPinned = true;
+  }
+  closeEntryPopover();
+  renderEntryDesk();
+  ta.focus();
 }
 
 function renderEntryTray() {
@@ -4135,11 +7366,26 @@ function syncEntrySendMorphState() {
 }
 
 async function sendFromEntryDesk() {
+  if (page.sending.entry) return;
   const ta = /** @type {HTMLTextAreaElement} */ (el("entry-text"));
   const noteEl = el("entry-note");
-  const sendBtn = el("entry-send-btn");
-  const target = page.entryTarget;
-  const parts = [ta.value.trim()].filter(Boolean);
+  const sendBtn = /** @type {HTMLButtonElement} */ (el("entry-send-btn"));
+  if (page.line === null) return;
+  const resolved = resolveAutoOrNamedTarget(
+    ta.value,
+    page.entryTarget,
+    page.line,
+    page.status.objects,
+    page.entryTargetPoolPrefix,
+  );
+  if (!resolved.ok) {
+    noteEl.textContent = visible(resolved.error);
+    noteEl.hidden = false;
+    triggerShake(el("entry-form"));
+    return;
+  }
+  const target = resolved.seat;
+  const parts = [resolved.body].filter(Boolean);
   for (const att of page.entryAttachments) {
     if (att.inlineText && att.textContent !== null) {
       parts.push(`\n--- ${att.name} (${fmtSize(att.size)}) ---\n${att.textContent}`);
@@ -4148,19 +7394,27 @@ async function sendFromEntryDesk() {
     }
   }
   const body = parts.join("\n");
-  if (!body || !target || page.line === null) {
-    if (!body) {
-      triggerShake(el("entry-form"));
-      ta.focus();
-    }
+  if (!body || !target) {
+    triggerShake(el("entry-form"));
+    ta.focus();
     return;
   }
   noteEl.hidden = true;
-  const r = await ask(
-    "msg.publish",
-    { subject: `seat.${target}`, body, mode: page.entryDeliverMode },
-    page.line,
-  );
+  closeEntryPopover();
+  page.sending.entry = true;
+  sendBtn.disabled = true;
+  /** @type {Awaited<ReturnType<typeof ask>>} */
+  let r;
+  try {
+    r = await ask(
+      "msg.publish",
+      { subject: `seat.${target}`, body, mode: page.entryDeliverMode },
+      page.line,
+    );
+  } finally {
+    page.sending.entry = false;
+    sendBtn.disabled = false;
+  }
   if (!r.ok) {
     noteEl.textContent = visible(
       r.error.code === "not_allowed"
@@ -4170,11 +7424,18 @@ async function sendFromEntryDesk() {
     noteEl.hidden = false;
     return;
   }
+  if (resolved.isNew && resolved.pool !== null) {
+    recordSpawnedNameInLocalStatus(page.line, resolved.pool.prefix, target);
+  }
   // Signature Morph: button transforms cerulean -> gold pill and dissolves into canvas!
-  morphButtonInPlace(sendBtn, [iconEl(document, "check", { size: 12 }), t("span", "已派发")], {
-    morphClass: "is-morphed-gold",
-    revertMs: 850,
-  });
+  morphButtonInPlace(
+    sendBtn,
+    [iconEl(document, "check", { size: 12 }), t("span", resolved.isNew ? "已新建派发" : "已派发")],
+    {
+      morphClass: "is-morphed-gold",
+      revertMs: 850,
+    },
+  );
   dissolveButtonIntoCanvas(sendBtn, "__person__", "gold");
 
   const msgId = String(/** @type {{ id?: unknown }} */ (r.result)?.id ?? "");
@@ -4182,6 +7443,20 @@ async function sendFromEntryDesk() {
   page.entryAttachments = [];
   page.entryDismissedLinks.clear();
   syncEntrySendMorphState();
+  page.receipt = {
+    id: msgId,
+    line: page.line,
+    target,
+    mode: page.entryDeliverMode,
+    cc: "",
+    waitCount: 0,
+    spawned: resolved.isNew,
+  };
+  clearTimeout(receiptTimer);
+  receiptTimer = window.setTimeout(() => {
+    page.receipt = null;
+    renderReceiptBar();
+  }, 9000);
   if (msgId) void fetchMessage(msgId, true);
   setEntryMode(false, { pulseFrom: "__person__", pulseTo: target });
 }
@@ -4192,31 +7467,8 @@ function wireEntryDesk() {
   const fileInput = /** @type {HTMLInputElement} */ (el("entry-file-input"));
 
   el("entry-target-btn").addEventListener("click", () => {
-    const seats = [...page.status.objects.values()]
-      .filter(isSeat)
-      .map((o) => String(o["seat"]))
-      .sort((a, b) => a.localeCompare(b));
-    if (seats.length <= 1) return;
-    const idx = seats.indexOf(page.entryTarget);
-    page.entryTarget = seats[(idx + 1) % seats.length] ?? seats[0] ?? "";
-    const btn = el("entry-target-btn");
-    const before = btn.getBoundingClientRect();
-    renderEntryDesk();
-    const after = btn.getBoundingClientRect();
-    if (
-      !prefersReducedMotion() &&
-      typeof btn.animate === "function" &&
-      before.width > 0 &&
-      after.width > 0
-    ) {
-      btn.animate(
-        [
-          { transform: `scaleX(${(before.width / after.width).toFixed(3)})` },
-          { transform: "scaleX(1)" },
-        ],
-        { duration: 220, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-      );
-    }
+    if (page.entryPopover.open) closeEntryPopover();
+    else openEntryPopover("");
   });
   el("entry-mode-btn").addEventListener("click", () => {
     page.entryDeliverMode = page.entryDeliverMode === "turn" ? "now" : "turn";
@@ -4264,10 +7516,42 @@ function wireEntryDesk() {
     }
   });
   ta.addEventListener("input", () => {
-    renderEntryTray();
-    syncEntrySendMorphState();
+    renderEntryDesk();
+    const pos = ta.selectionStart ?? ta.value.length;
+    const before = ta.value.slice(0, pos);
+    const atMatch = /(?:^|\s)@([^\s]*)$/.exec(before);
+    if (atMatch !== null) openEntryPopover(atMatch[1] ?? "");
+    else if (page.entryPopover.open) closeEntryPopover();
   });
   ta.addEventListener("keydown", (e) => {
+    if (isImeComposing(e)) return;
+    if (page.entryPopover.open && page.entryPopover.items.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        page.entryPopover.idx = (page.entryPopover.idx + 1) % page.entryPopover.items.length;
+        renderEntryPopover();
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        page.entryPopover.idx =
+          (page.entryPopover.idx - 1 + page.entryPopover.items.length) %
+          page.entryPopover.items.length;
+        renderEntryPopover();
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        const chosen = page.entryPopover.items[page.entryPopover.idx];
+        if (chosen !== undefined) applyEntryPopoverItem(chosen);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeEntryPopover();
+        return;
+      }
+    }
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       void sendFromEntryDesk();
@@ -4295,29 +7579,30 @@ function wireCommandPalette() {
     if (!ln) return;
     page.palLine = ln;
     page.nowTarget = "";
+    page.nowTargetPoolPrefix = "";
     page.waitForIds.clear();
     page.attachedRefs = [];
     closePopover();
-    if (ln !== page.line && !page.allLines.has(ln)) {
-      void fetchLineSnapshot(ln).then(() => {
-        const ctx = paletteLineCtx();
-        const seats = [...ctx.objects.values()]
-          .filter(isSeat)
-          .map((o) => String(o["seat"]))
-          .sort((a, b) => a.localeCompare(b));
-        page.nowTarget = ctx.hub !== null && seats.includes(ctx.hub) ? ctx.hub : (seats[0] ?? "");
-        renderNowCommandSurface();
-        renderWaitPicker();
-      });
-    } else {
+    const pickDefault = () => {
       const ctx = paletteLineCtx();
+      const auto = previewAutoSpawn(ctx.line, ctx.objects, page.nowTargetPoolPrefix);
       const seats = [...ctx.objects.values()]
         .filter(isSeat)
         .map((o) => String(o["seat"]))
         .sort((a, b) => a.localeCompare(b));
-      page.nowTarget = ctx.hub !== null && seats.includes(ctx.hub) ? ctx.hub : (seats[0] ?? "");
+      page.nowTarget =
+        auto !== null
+          ? AUTO_NEW_TARGET
+          : ctx.hub !== null && seats.includes(ctx.hub)
+            ? ctx.hub
+            : (seats[0] ?? "");
       renderNowCommandSurface();
       renderWaitPicker();
+    };
+    if (ln !== page.line && !page.allLines.has(ln)) {
+      void fetchLineSnapshot(ln).then(pickDefault);
+    } else {
+      pickDefault();
     }
   });
 
@@ -4386,7 +7671,7 @@ function wireCommandPalette() {
   });
 
   ta.addEventListener("input", () => {
-    renderNowTray();
+    renderNowCommandSurface();
     const pos = ta.selectionStart ?? ta.value.length;
     const before = ta.value.slice(0, pos);
     const atMatch = /(?:^|\s)@([^\s]*)$/.exec(before);
@@ -4397,6 +7682,7 @@ function wireCommandPalette() {
   });
 
   ta.addEventListener("keydown", (e) => {
+    if (isImeComposing(e)) return;
     if (page.popover.kind !== null && page.popover.items.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -4479,12 +7765,32 @@ function wire() {
         draw();
       },
       onClearSelection: () => {
-        if (page.selectedNodes.size > 0 || page.hoverAccount !== null) {
+        hideTooltips();
+        let changed = false;
+        if (page.selectedNodes.size > 0) {
           page.selectedNodes.clear();
-          page.hoverAccount = null;
           syncSelectionBadge();
-          draw();
+          changed = true;
         }
+        if (page.hoverAccount !== null || page.lockedAccount !== null) {
+          page.hoverAccount = null;
+          page.lockedAccount = null;
+          changed = true;
+        }
+        if (page.highlightedThread !== null) {
+          page.highlightedThread = null;
+          changed = true;
+        }
+        if (page.cascadeRoot !== null) {
+          page.cascadeRoot = null;
+          renderCascadeBar();
+        }
+        if (page.triageOpen) {
+          page.triageOpen = false;
+          el("triage-dock").removeAttribute("data-sig");
+          changed = true;
+        }
+        if (changed) draw();
       },
     },
   );
@@ -4508,16 +7814,20 @@ function wire() {
   for (const b of document.querySelectorAll(".views button")) {
     b.addEventListener("click", () => {
       const v = String(/** @type {HTMLElement} */ (b).dataset["view"]);
-      if (v === "now" || v === "collab" || v === "dev") showView(v);
+      if (v === "now") showView("now", { forceCanvas: true });
+      else if (v === "collab" || v === "dev") showView(v);
     });
   }
 
   el("needs-pill").addEventListener("click", () => {
     if (page.view !== "now") showView("now");
     if (page.constellationMode) setConstellationMode(false);
-    page.triageOpen = !page.triageOpen;
-    el("triage-dock").removeAttribute("data-sig");
-    draw();
+    if (page.entryMode) {
+      setEntryMode(false);
+      toggleTriageOrDirectOpen({ forceOpen: true });
+    } else {
+      toggleTriageOrDirectOpen();
+    }
   });
 
   el("overview-toggle-btn").addEventListener("click", () => {
@@ -4533,9 +7843,12 @@ function wire() {
     openPalette({ triggerEl: el("skydive-pill") }),
   );
 
-  // Canvas interaction tool pill (Hand Pan H / Marquee Select V) & MiniMap toggle
+  // Canvas interaction tool pill (Hand Pan H / Marquee Select V / + New Agent N) & MiniMap toggle
   el("tool-pan-btn").addEventListener("click", () => setCanvasTool("pan"));
   el("tool-select-btn").addEventListener("click", () => setCanvasTool("select"));
+  el("add-agent-btn").addEventListener("click", () =>
+    openSpawnAgentSheet({ line: page.line ?? undefined, triggerEl: el("add-agent-btn") }),
+  );
   el("sel-count-badge").addEventListener("click", () => {
     page.selectedNodes.clear();
     syncSelectionBadge();
@@ -4565,8 +7878,23 @@ function wire() {
     el("ctrl-active-only").classList.toggle("is-on", page.activeOnly);
     draw();
   });
+  el("ctrl-smart-sort").addEventListener("click", () => {
+    if (lastLayout === null) return;
+    const nextOffsets = computeUrgencyLayoutOffsets(lastLayout.nodes, hubName());
+    const cur = currentNodeOffsets();
+    cur.clear();
+    for (const [k, v] of nextOffsets) cur.set(k, v);
+    persistNodeOffsets();
+    el("ctrl-reset-pos").hidden = cur.size === 0;
+    draw();
+  });
   el("ctrl-reset-pos").addEventListener("click", () => {
     currentNodeOffsets().clear();
+    persistNodeOffsets();
+    if (page.selectedNodes.size > 0) {
+      page.selectedNodes.clear();
+      syncSelectionBadge();
+    }
     draw();
   });
   el("ctrl-clear-focus").addEventListener("click", () => {
@@ -4608,8 +7936,69 @@ function wire() {
     };
     followLog();
   });
+  el("notify-toggle-btn").addEventListener("click", () => {
+    page.notifyPopoverOpen = !page.notifyPopoverOpen;
+    renderNotifyPopover();
+  });
+  el("quiet-toggle-btn").addEventListener("click", () => setQuietMode(!page.quietMode));
+  setQuietMode(page.quietMode);
   el("doctor-again").addEventListener("click", () => void loadDoctor());
   el("accounts-again").addEventListener("click", () => void loadAccounts());
+  el("account-add-btn").addEventListener("click", () => {
+    const form = el("account-add-form");
+    form.hidden = !form.hidden;
+    if (!form.hidden) el("acct-add-dir").focus();
+  });
+  el("acct-add-cancel").addEventListener("click", () => {
+    el("account-add-form").hidden = true;
+  });
+  el("account-add-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const hostSel = /** @type {HTMLSelectElement} */ (el("acct-add-host"));
+    const dirInp = /** @type {HTMLInputElement} */ (el("acct-add-dir"));
+    const dir = dirInp.value.trim();
+    if (!dir) {
+      triggerShake(el("account-add-form"));
+      dirInp.focus();
+      return;
+    }
+    if (page.demo && !page.uiApiV1) {
+      dirInp.value = "";
+      el("account-add-form").hidden = true;
+      const hostName = hostSel.value;
+      const exists = page.rawAccountsList.some((x) => x.host === hostName && x.config_dir === dir);
+      if (!exists) {
+        page.rawAccountsList.push({
+          host: hostName,
+          config_dir: dir,
+          default: false,
+          hook: hostName === "dsh" ? "plugin installed (explicit)" : "installed",
+          sessions: "none",
+        });
+      }
+      renderAccountsRack();
+      return;
+    }
+    const r = await ask("account.add", { host: hostSel.value, config_dir: dir });
+    if (r.ok) {
+      dirInp.value = "";
+      el("account-add-form").hidden = true;
+      void loadAccounts();
+    } else {
+      triggerShake(el("account-add-form"));
+    }
+  });
+  el("rules-check-btn").addEventListener("click", () => void checkCurrentRules());
+  el("rules-edit-btn").addEventListener("click", () => {
+    page.rulesEditing = true;
+    renderRulesPanel();
+  });
+  el("rules-cancel-btn").addEventListener("click", () => {
+    page.rulesEditing = false;
+    clearRulesVerdict();
+    renderRulesPanel();
+  });
+  el("rules-save-btn").addEventListener("click", () => void saveEditedRules());
   el("default-view-btn").addEventListener("click", () => {
     page.defaultView = page.defaultView === "now" ? "collab" : "now";
     writePref(PREF_DEFAULT_VIEW, page.defaultView);
@@ -4619,6 +8008,15 @@ function wire() {
     selectThread(null, true);
     el("composer-text").focus();
   });
+  const tasksSearch = /** @type {HTMLInputElement | null} */ (
+    document.getElementById("tasks-search")
+  );
+  if (tasksSearch !== null) {
+    tasksSearch.addEventListener("input", () => {
+      page.collabSearch = tasksSearch.value;
+      draw();
+    });
+  }
   el("drawer-close").addEventListener("click", closeDrawer);
   el("drawer-backdrop").addEventListener("click", closeDrawer);
   el("drawer-tab-overview").addEventListener("click", () => setDrawerTab("overview"));
@@ -4642,11 +8040,60 @@ function wire() {
     void sendFromCollabComposer();
   });
   el("composer-text").addEventListener("keydown", (e) => {
+    if (isImeComposing(e)) return;
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       void sendFromCollabComposer();
     }
   });
+
+  // Unified outside-click dismissal for all transient popovers, pickers, triage stack & inline forms
+  document.addEventListener(
+    "pointerdown",
+    (e) => {
+      const target = /** @type {Element | null} */ (e.target);
+      if (target === null) return;
+      if (
+        page.entryPopover.open &&
+        target.closest("#entry-popover, #entry-target-btn, .ed-seat-pill") === null
+      ) {
+        closeEntryPopover();
+      }
+      if (
+        page.popover.kind !== null &&
+        target.closest("#now-popover, #now-target-btn, #now-at-btn, #now-slash-btn") === null
+      ) {
+        closePopover();
+      }
+      if (page.waitPickerOpen && target.closest("#now-wait-picker, #now-wait-btn") === null) {
+        page.waitPickerOpen = false;
+        renderWaitPicker();
+      }
+      if (
+        page.triageOpen &&
+        target.closest("#triage-dock, #needs-pill, #proposal-sheet, #proposal-backdrop") === null
+      ) {
+        page.triageOpen = false;
+        el("triage-dock").removeAttribute("data-sig");
+        draw();
+      }
+      if (
+        page.notifyPopoverOpen &&
+        target.closest("#notify-popover, #notify-toggle-btn") === null
+      ) {
+        closeNotifyPopover();
+      }
+      const acctForm = document.getElementById("account-add-form");
+      if (
+        acctForm !== null &&
+        !acctForm.hidden &&
+        target.closest("#account-add-form, #account-add-btn") === null
+      ) {
+        acctForm.hidden = true;
+      }
+    },
+    true,
+  );
 
   page.queueRefresh = refresher(
     {
@@ -4660,8 +8107,10 @@ function wire() {
 
   let resize = 0;
   setInterval(() => {
+    checkOverdueReminders();
+    if (document.hidden) return;
     draw();
-    if (page.constellationMode) void refreshAllLinesSnapshot();
+    if (page.constellationMode && page.boardId === null) void refreshAllLinesSnapshot();
   }, 30_000);
   window.addEventListener("resize", () => {
     clearTimeout(resize);
@@ -4674,30 +8123,69 @@ function wire() {
 
   // Global keyboard shortcuts (including global ⌘K / Ctrl+K and ⌘. Entry Desk toggle!)
   window.addEventListener("keydown", (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === ".") {
+    if (isImeComposing(e)) return;
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ".") {
       e.preventDefault();
       if (page.constellationMode) setConstellationMode(false);
       setEntryMode(!page.entryMode);
       return;
     }
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
       e.preventDefault();
       if (page.paletteOpen) closePalette();
       else openPalette();
       return;
     }
+    if (
+      (e.metaKey || e.ctrlKey) &&
+      !e.altKey &&
+      !e.shiftKey &&
+      e.key.toLowerCase() === "z" &&
+      page.pendingUndo !== null &&
+      !isEditableTarget(e.target)
+    ) {
+      e.preventDefault();
+      cancelPendingUndo();
+      return;
+    }
+    if (page.activeDecision !== null && (e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      triggerActiveDecisionOption(page.decisionSelectedOpt);
+      return;
+    }
     if (e.key === "Escape") {
-      if (page.activeProposal !== null || page.activeJoin !== null) closeProposalSheet();
-      else if (page.popover.kind !== null) closePopover();
-      else if (page.waitPickerOpen) {
+      hideTooltips();
+      const acctForm = document.getElementById("account-add-form");
+      if (
+        page.activeSpawn !== null ||
+        page.activeDecision !== null ||
+        page.activeProposal !== null ||
+        page.activeJoin !== null
+      ) {
+        closeProposalSheet();
+      } else if (page.entryPopover.open) {
+        closeEntryPopover();
+      } else if (page.popover.kind !== null) {
+        closePopover();
+      } else if (page.waitPickerOpen) {
         page.waitPickerOpen = false;
         renderWaitPicker();
-      } else if (page.paletteOpen) closePalette();
-      else if (page.cascadeRoot !== null) {
+      } else if (page.paletteOpen) {
+        closePalette();
+      } else if (page.notifyPopoverOpen) {
+        closeNotifyPopover();
+      } else if (acctForm !== null && !acctForm.hidden) {
+        acctForm.hidden = true;
+      } else if (page.rulesEditing) {
+        page.rulesEditing = false;
+        clearRulesVerdict();
+        renderRulesPanel();
+      } else if (page.cascadeRoot !== null) {
         page.cascadeRoot = null;
         renderCascadeBar();
-      } else if (page.drawerOpen) closeDrawer();
-      else if (page.triageOpen) {
+      } else if (page.drawerOpen) {
+        closeDrawer();
+      } else if (page.triageOpen) {
         page.triageOpen = false;
         el("triage-dock").removeAttribute("data-sig");
         draw();
@@ -4716,22 +8204,60 @@ function wire() {
       }
       return;
     }
-    const tag = /** @type {HTMLElement | null} */ (e.target)?.tagName ?? "";
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    // Never hijack native browser shortcuts (⌘F, ⌘T, ⌘N, ⌘P, ⌘G, ⌘L, ⌘0, Ctrl+C, etc.)
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+    if (page.activeDecision !== null && !isEditableTarget(e.target)) {
+      const optLen = page.activeDecision.question.optionItems.length;
+      if (e.key >= "1" && e.key <= "9") {
+        const idx = Number(e.key) - 1;
+        if (idx < optLen) {
+          e.preventDefault();
+          triggerActiveDecisionOption(idx);
+        }
+        return;
+      }
+      if (optLen > 0 && (e.key === "ArrowDown" || e.key === "j" || e.key === "J")) {
+        e.preventDefault();
+        page.decisionSelectedOpt = (page.decisionSelectedOpt + 1) % optLen;
+        renderProposalSheet();
+        return;
+      }
+      if (optLen > 0 && (e.key === "ArrowUp" || e.key === "k" || e.key === "K")) {
+        e.preventDefault();
+        page.decisionSelectedOpt = (page.decisionSelectedOpt - 1 + optLen) % optLen;
+        renderProposalSheet();
+        return;
+      }
+      if (e.key === "Enter" && optLen > 0) {
+        e.preventDefault();
+        triggerActiveDecisionOption(page.decisionSelectedOpt);
+        return;
+      }
+    }
+    if (isModalOpen() || isEditableTarget(e.target)) return;
 
     if (e.key === "/") {
       e.preventDefault();
       openPalette();
+    } else if (e.key === "n" || e.key === "N") {
+      e.preventDefault();
+      openSpawnAgentSheet({ line: page.line ?? undefined });
     } else if (e.key === "g" || e.key === "G") {
       setConstellationMode(!page.constellationMode);
     } else if (e.key === "t" || e.key === "T") {
+      if (page.view !== "now") showView("now");
       if (page.constellationMode) setConstellationMode(false);
-      page.triageOpen = !page.triageOpen;
-      el("triage-dock").removeAttribute("data-sig");
-      draw();
-    } else if (page.view === "now" && !page.constellationMode) {
+      if (page.entryMode) {
+        setEntryMode(false);
+        toggleTriageOrDirectOpen({ forceOpen: true });
+      } else {
+        toggleTriageOrDirectOpen();
+      }
+    } else if (page.view === "now" && !page.constellationMode && !page.entryMode) {
       if (e.key === "f" || e.key === "F") panZoom?.fitToView();
       else if (e.key === "0") panZoom?.resetView();
+      else if (e.key === "s" || e.key === "S") el("ctrl-smart-sort").click();
       else if (e.key === "p" || e.key === "P")
         setCanvasLens(page.canvasLens === "perm" ? "flow" : "perm");
       else if (e.key === "h" || e.key === "H") setCanvasTool("pan");
@@ -4757,6 +8283,19 @@ function wire() {
 
   wireCommandPalette();
   wireEntryDesk();
+  document.addEventListener(
+    "pointermove",
+    (e) => {
+      const target = /** @type {HTMLElement | null} */ (e.target)?.closest(
+        ".btn-gold, .btn-ink, .hdr-btn.is-gold-soft, .ed-cli-btn, .tl-release-btn, .ov-foot-btn.is-primary",
+      );
+      if (!(target instanceof HTMLElement)) return;
+      const r = target.getBoundingClientRect();
+      target.style.setProperty("--mx", `${Math.round(e.clientX - r.left)}px`);
+      target.style.setProperty("--my", `${Math.round(e.clientY - r.top)}px`);
+    },
+    { passive: true },
+  );
   updateDefaultViewButton();
   if (page.entryMode) {
     document.body.classList.add("is-entry-mode");
@@ -4793,11 +8332,19 @@ const isOverlaySurface =
   window.name === "batolin-overlay" ||
   nativeOverlayBridge() !== null;
 
-/** @typedef {{ key: string, line: string, seat: string, kind: string, detail: string, bad: boolean, simulated?: boolean, cmd: string, threadId?: string, canAttach?: boolean, proposal?: import("./threads.js").DecisionProposal, join?: import("./threads.js").DecisionJoin }} OverlayBlocker */
+/** @typedef {{ key: string, line: string, seat: string, kind: string, priority: "P0" | "P1" | "P2", detail: string, bad: boolean, simulated?: boolean, cmd: string, threadId?: string, canAttach?: boolean, question?: import("./graph.js").SeatQuestion, proposal?: import("./threads.js").DecisionProposal, join?: import("./threads.js").DecisionJoin }} OverlayBlocker */
 
 const overlayState = {
-  /** @type {"hidden" | "pill" | "expanded"} */
-  mode: nativeOverlayBridge() !== null ? "pill" : "expanded",
+  /** @type {"hidden" | "bead" | "pill" | "expanded"} */
+  mode: nativeOverlayBridge() !== null ? "hidden" : "expanded",
+  /** @type {"idle" | "question" | "alert" | "done"} */
+  beadGlyph: "idle",
+  beadResting: false,
+  pillSticky: false,
+  tucked: false,
+  absorbing: false,
+  /** @type {{ seat: string, title: string } | null} */
+  doneBanner: null,
   /** @type {"needs" | "active" | "all"} */
   tab: "needs",
   query: "",
@@ -4807,12 +8354,23 @@ const overlayState = {
   hovered: false,
   mounted: false,
   bootNudged: false,
+  doneSeeded: false,
   retractTimer: 0,
+  hoverTimer: 0,
   toastTimer: 0,
   summonTimer: 0,
+  jellyTimer: 0,
+  absorbTimer: 0,
+  /** @type {number[]} */
+  morphTimers: [],
+  morphSeq: 0,
   simSeq: 1,
+  lastNativeSig: "",
+  lastPillSig: "",
   /** @type {Set<string>} */
   seenKeys: new Set(),
+  /** @type {Set<string>} */
+  seenDoneThreads: new Set(),
   /** @type {Set<string>} */
   resolvedKeys: new Set(),
   /** @type {OverlayBlocker[]} */
@@ -4821,6 +8379,195 @@ const overlayState = {
   activePill: null,
   lastListSig: "",
 };
+
+/** @param {OverlayBlocker | null | undefined} b */
+function isOverlayAlertBlocker(b) {
+  if (b === null || b === undefined) return false;
+  return (
+    b.priority === "P0" ||
+    b.bad ||
+    b.kind === "failed" ||
+    b.kind === "quota" ||
+    b.kind === "permission"
+  );
+}
+
+/** Builds the persistent conserved-dot SVG morph badge (• -> ○ -> ? / ! / ✓) via pure DOM APIs. */
+function createOverlayMorphSvg() {
+  const ns = "http://www.w3.org/2000/svg";
+  /** @param {string} tag @param {Record<string, string>} attrs */
+  const mk = (tag, attrs) => {
+    const node = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    return node;
+  };
+  const svg = mk("svg", {
+    id: "ov-morph-svg",
+    class: "ov-morph-svg",
+    viewBox: "0 0 24 24",
+    "aria-hidden": "true",
+  });
+  svg.dataset["glyph"] = "idle";
+  svg.dataset["phase"] = "dot";
+  svg.append(
+    mk("circle", {
+      id: "ov-m-ripple",
+      class: "ov-m-ripple",
+      cx: "12",
+      cy: "12",
+      r: "8.4",
+      stroke: "#f5b82e",
+    }),
+    mk("circle", {
+      id: "ov-m-ring",
+      class: "ov-m-ring",
+      cx: "12",
+      cy: "12",
+      r: "8.4",
+      stroke: "#f5b82e",
+    }),
+    mk("path", {
+      id: "ov-m-q-hook",
+      class: "ov-m-q-hook",
+      d: "M 9.1 9.5 C 9.1 6.4 14.9 6.4 14.9 9.5 C 14.9 11.4 12.6 11.9 12 13.3",
+      stroke: "#b86b00",
+    }),
+    mk("path", {
+      id: "ov-m-bang-bar",
+      class: "ov-m-bang-bar",
+      d: "M 12 6.6 L 12 13.4",
+      stroke: "#e11d48",
+    }),
+    mk("path", {
+      id: "ov-m-check",
+      class: "ov-m-check",
+      d: "M 7.5 12.3 L 10.6 15.4 L 16.6 8.8",
+      stroke: "#059669",
+    }),
+    mk("circle", {
+      id: "ov-m-dot",
+      class: "ov-m-dot",
+      cx: "12",
+      cy: "12",
+      r: "3.4",
+      fill: "#0ea5e9",
+    }),
+  );
+  return svg;
+}
+
+function clearOverlayMorphTimers() {
+  for (const id of overlayState.morphTimers) clearTimeout(id);
+  overlayState.morphTimers = [];
+}
+
+/** @param {"idle" | "question" | "alert" | "done"} glyph */
+function applyOverlayMorphPalette(glyph) {
+  const pal =
+    glyph === "alert"
+      ? { dot: "#e11d48", ring: "#e11d48", stroke: "#e11d48" }
+      : glyph === "done"
+        ? { dot: "#10b981", ring: "#10b981", stroke: "#059669" }
+        : glyph === "question"
+          ? { dot: "#f5b82e", ring: "#f5b82e", stroke: "#b86b00" }
+          : { dot: "#0ea5e9", ring: "#0ea5e9", stroke: "#0284c7" };
+  document.getElementById("ov-m-dot")?.setAttribute("fill", pal.dot);
+  document.getElementById("ov-m-ring")?.setAttribute("stroke", pal.ring);
+  document.getElementById("ov-m-ripple")?.setAttribute("stroke", pal.ring);
+  document.getElementById("ov-m-q-hook")?.setAttribute("stroke", pal.stroke);
+  document.getElementById("ov-m-bang-bar")?.setAttribute("stroke", pal.stroke);
+  document.getElementById("ov-m-check")?.setAttribute("stroke", pal.stroke);
+}
+
+/** Plays the conserved-dot liquid morph (`• → ○ → ? / ! / ✓`) on `#ov-morph-svg`.
+ * @param {"idle" | "question" | "alert" | "done"} glyph
+ * @param {boolean} [instant]
+ * @returns {number} sequence token */
+function playOverlayBeadMorph(glyph, instant = false) {
+  clearOverlayMorphTimers();
+  const seq = ++overlayState.morphSeq;
+  overlayState.beadGlyph = glyph;
+  const svg = document.getElementById("ov-morph-svg");
+  const mDot = document.getElementById("ov-m-dot");
+  const mRipple = document.getElementById("ov-m-ripple");
+  if (svg === null || mDot === null) return seq;
+  applyOverlayMorphPalette(glyph);
+
+  if (instant || prefersReducedMotion() || glyph === "idle") {
+    svg.dataset["glyph"] = glyph;
+    svg.dataset["phase"] = glyph === "idle" ? "dot" : "glyph";
+    if (glyph === "question" || glyph === "alert") {
+      mDot.setAttribute("cy", "17.2");
+      mDot.setAttribute("r", "1.65");
+      mDot.setAttribute("opacity", "1");
+    } else if (glyph === "done") {
+      mDot.setAttribute("cy", "12");
+      mDot.setAttribute("r", "0");
+      mDot.setAttribute("opacity", "0");
+    } else {
+      mDot.setAttribute("cy", "12");
+      mDot.setAttribute("r", "3.4");
+      mDot.setAttribute("opacity", "1");
+    }
+    return seq;
+  }
+
+  svg.dataset["glyph"] = glyph;
+  svg.dataset["phase"] = "dot";
+  mDot.setAttribute("cy", "12");
+  mDot.setAttribute("r", "3.6");
+  mDot.setAttribute("opacity", "1");
+  if (mRipple instanceof SVGElement) {
+    mRipple.style.animation = "none";
+    void mRipple.getBoundingClientRect();
+    mRipple.style.animation = "";
+  }
+
+  overlayState.morphTimers.push(
+    window.setTimeout(() => {
+      if (seq !== overlayState.morphSeq) return;
+      svg.dataset["phase"] = "ring";
+      mDot.setAttribute("r", "2.6");
+    }, 280),
+  );
+  overlayState.morphTimers.push(
+    window.setTimeout(() => {
+      if (seq !== overlayState.morphSeq) return;
+      svg.dataset["phase"] = "glyph";
+      if (glyph === "question" || glyph === "alert") {
+        mDot.setAttribute("cy", "17.2");
+        mDot.setAttribute("r", "1.65");
+        mDot.setAttribute("opacity", "1");
+      } else if (glyph === "done") {
+        mDot.setAttribute("r", "0");
+        mDot.setAttribute("opacity", "0");
+      }
+    }, 580),
+  );
+  return seq;
+}
+
+/** @param {number} durationMs */
+function startOverlayPillProgress(durationMs) {
+  const bar = document.getElementById("ov-pill-progress");
+  const fill = document.getElementById("ov-pill-progress-fill");
+  if (bar === null || fill === null) return;
+  bar.classList.add("is-running");
+  fill.style.transition = "none";
+  fill.style.transform = "scaleX(1)";
+  void fill.offsetWidth;
+  fill.style.transition = `transform ${Math.round(durationMs)}ms linear`;
+  fill.style.transform = "scaleX(0)";
+}
+
+function stopOverlayPillProgress() {
+  const bar = document.getElementById("ov-pill-progress");
+  const fill = document.getElementById("ov-pill-progress-fill");
+  if (bar === null || fill === null) return;
+  bar.classList.remove("is-running");
+  fill.style.transition = "none";
+  fill.style.transform = "scaleX(0)";
+}
 
 const DEMO_SIM_EVENTS = [
   {
@@ -4863,11 +8610,16 @@ function collectOverlayData() {
   for (const p of gov.proposals) {
     const key = `proposal|${p.proposal_id}`;
     if (overlayState.resolvedKeys.has(key)) continue;
+    const priority = deriveDecisionPriority(
+      { kind: "proposal", title: p.title, widensCount: p.widens.length },
+      page.priorityOverrides.get(key) ?? null,
+    );
     blockers.push({
       key,
       line: p.kind,
       seat: "治理提案",
       kind: "proposal",
+      priority,
       detail: `${p.widens.length > 0 ? `[放宽 ${p.widens.length} 项] ` : ""}${p.title}`,
       bad: p.widens.length > 0,
       cmd: `batolin confirm ${p.proposal_id}`,
@@ -4882,6 +8634,7 @@ function collectOverlayData() {
       line: "LAN Hub",
       seat: j.device_name,
       kind: "join",
+      priority: deriveDecisionPriority({ kind: "join" }, page.priorityOverrides.get(key) ?? null),
       detail: `${j.rejoin ? "重连申请" : "新设备加入"}${j.verification_code ? ` · 核对码 ${j.verification_code}` : ""}`,
       bad: false,
       cmd: "batolin device approve",
@@ -4891,7 +8644,7 @@ function collectOverlayData() {
 
   for (const s of snaps) {
     const hub = hubOfRules(s.rules);
-    const items = attentionItems(s.objects, s.threads, page.localDevice);
+    const items = attentionItems(s.objects, s.threads, page.localDevice, page.priorityOverrides);
     for (const it of items) {
       const seatName = it.seat ?? it.title.split(" · ")[0] ?? "";
       const key = `${s.line}|${seatName}|${it.kind}|${it.detail || it.title}`;
@@ -4902,10 +8655,12 @@ function collectOverlayData() {
         line: s.line,
         seat: seatName || it.badge,
         kind: it.kind,
+        priority: it.priority,
         detail: it.detail || it.title,
-        bad: it.kind === "failed" || it.kind === "quota",
+        bad: it.priority === "P0" || it.kind === "failed" || it.kind === "quota",
         cmd: attachCommandFor(seatName || it.badge, obj),
         canAttach: hostCapabilities(obj).canAttach,
+        ...(it.question !== undefined ? { question: it.question } : {}),
         ...(it.threadId !== undefined ? { threadId: it.threadId } : {}),
       });
     }
@@ -4932,12 +8687,29 @@ function collectOverlayData() {
     }
   }
 
+  blockers.sort((a, b) => priorityRank(a.priority) - priorityRank(b.priority));
   seats.sort((a, b) => {
     const rank = (/** @type {string} */ st, /** @type {boolean} */ isHub) =>
       st === "failed" ? 0 : st === "blocked" ? 1 : isHub ? 2 : st === "working" ? 3 : 4;
     return rank(a.state, a.isHub) - rank(b.state, b.isHub) || a.seat.localeCompare(b.seat);
   });
   return { blockers, seats, lineCount: snaps.length };
+}
+
+/** Lightweight native geometry sync for toasts & ResizeObserver without rebuilding `#ov-list`. */
+function syncOverlayGeometryFromState() {
+  if (!isOverlaySurface || overlayState.mode === "hidden") return;
+  const { blockers, seats } = collectOverlayData();
+  const wk = seats.filter(
+    (s) => s.state === "working" || s.state === "blocked" || s.state === "failed",
+  ).length;
+  const hasAlert = blockers.some((b) => isOverlayAlertBlocker(b));
+  syncOverlayNativeGeometry(
+    blockers.length,
+    wk,
+    blockers[0] !== undefined ? `@${blockers[0].seat}: ${blockers[0].detail}` : "",
+    hasAlert,
+  );
 }
 
 /** @param {string} msg */
@@ -4956,70 +8728,350 @@ function showOverlayToast(msg) {
     document.body.append(node);
   }
   clearTimeout(overlayState.toastTimer);
-  overlayState.toastTimer = window.setTimeout(() => node.remove(), 1800);
+  requestAnimationFrame(() => syncOverlayGeometryFromState());
+  overlayState.toastTimer = window.setTimeout(() => {
+    node.remove();
+    requestAnimationFrame(() => syncOverlayGeometryFromState());
+  }, 1800);
 }
 
-/** Triggers the active scheme's signature summon entrance choreography on `#ov-vessel`. */
+/** Triggers the active scheme's signature viscous liquid-glass drop entrance on `#ov-vessel`. */
 function replayOverlaySummon() {
   if (prefersReducedMotion()) return;
   const vessel = document.getElementById("ov-vessel");
   if (vessel === null) return;
-  vessel.classList.remove("is-summoning");
+  vessel.classList.remove("is-summoning", "is-jelly");
   void vessel.offsetWidth;
   vessel.classList.add("is-summoning");
   clearTimeout(overlayState.summonTimer);
-  overlayState.summonTimer = window.setTimeout(() => vessel.classList.remove("is-summoning"), 480);
+  overlayState.summonTimer = window.setTimeout(() => vessel.classList.remove("is-summoning"), 590);
 }
 
-/** Measures the floating vessel and syncs exact size + badge state to the native macOS NSPanel (Scheme A top-docked flush!). */
-function syncOverlayNativeGeometry(pendingCount = 0, workingCount = 0, topBlocker = "") {
+/** Triggers a subtle area-conserving viscous jelly wobble on tab switches & dynamic height morphs. */
+function triggerOverlayJelly() {
+  if (prefersReducedMotion()) return;
   const vessel = document.getElementById("ov-vessel");
-  const rect = vessel?.getBoundingClientRect();
-  const w = overlayState.mode === "pill" ? 458 : overlayState.mode === "expanded" ? 624 : 458;
-  const h =
-    overlayState.mode === "hidden"
-      ? 68
-      : Math.max(74, Math.round((rect?.height ?? (overlayState.mode === "pill" ? 44 : 340)) + 38));
+  if (vessel === null || vessel.classList.contains("is-summoning")) return;
+  vessel.classList.remove("is-jelly");
+  void vessel.offsetWidth;
+  vessel.classList.add("is-jelly");
+  clearTimeout(overlayState.jellyTimer);
+  overlayState.jellyTimer = window.setTimeout(() => vessel.classList.remove("is-jelly"), 470);
+}
+
+/** Measures the floating vessel (or docked sheet) and syncs exact 1:1 bounds to native macOS NSPanel + glassView. */
+function syncOverlayNativeGeometry(
+  pendingCount = 0,
+  workingCount = 0,
+  topBlocker = "",
+  hasAlert = false,
+) {
+  const vessel = document.getElementById("ov-vessel");
+  const sheet = document.getElementById("proposal-sheet");
+  const sheetActive =
+    page.activeDecision !== null ||
+    page.activeSpawn !== null ||
+    page.activeProposal !== null ||
+    page.activeJoin !== null;
+  const sheetVisible = sheet !== null && !sheet.hidden && sheetActive;
+  const hasUndo = page.pendingUndo !== null;
+  const hasOvToast = document.getElementById("ov-toast") !== null;
+  // Measure untransformed layout dimensions (`offsetWidth`/`offsetHeight`), NEVER
+  // `getBoundingClientRect()`, which is shrunk by CSS summon/jelly `scaleY(0.70)` and clips WKWebView!
+  const measuredW =
+    overlayState.mode === "hidden" || vessel === null
+      ? 0
+      : Math.max(vessel.offsetWidth, Math.ceil(vessel.scrollWidth));
+  const measuredH =
+    overlayState.mode === "hidden" || vessel === null
+      ? 0
+      : Math.max(vessel.offsetHeight, Math.ceil(vessel.scrollHeight));
+  const rawSheetW = sheetVisible ? Math.max(sheet.offsetWidth, Math.ceil(sheet.scrollWidth)) : 0;
+  const rawSheetH = sheetVisible ? Math.max(sheet.offsetHeight, Math.ceil(sheet.scrollHeight)) : 0;
+
+  let surfaceW = 576;
+  let surfaceH = 240;
+  let w = 600;
+  let h = 260;
+  const extraBottom = hasUndo ? 68 : hasOvToast ? 44 : 20;
+
+  if (sheetVisible) {
+    surfaceW = Math.max(576, Math.round(rawSheetW));
+    surfaceH = Math.max(120, Math.round(rawSheetH));
+    w = surfaceW + 24;
+    h = surfaceH + extraBottom;
+  } else if (overlayState.mode === "bead") {
+    const multi = pendingCount > 1 && overlayState.doneBanner === null;
+    surfaceW = multi ? 60 : 44;
+    surfaceH = 36;
+    // Generous transparent halo margin around ceramic droplet so soft diffused shadows never clip
+    w = surfaceW + 68;
+    h = surfaceH + (hasOvToast ? 48 : 38);
+  } else if (overlayState.mode === "pill") {
+    surfaceW = 408;
+    surfaceH = 44;
+    w = surfaceW + 56;
+    h = surfaceH + (hasOvToast ? 48 : 40);
+  } else if (overlayState.mode === "expanded") {
+    surfaceW = Math.max(576, Math.round(measuredW || 576));
+    surfaceH = Math.max(120, Math.round(measuredH || 240));
+    w = surfaceW + 24;
+    h = surfaceH + extraBottom;
+  } else {
+    surfaceW = 44;
+    surfaceH = 36;
+    w = 112;
+    h = 74;
+  }
+
+  const nativeSig = `${overlayState.mode}|${w}|${h}|${surfaceW}|${surfaceH}|${sheetVisible ? 1 : 0}|${hasUndo ? 1 : 0}|${hasOvToast ? 1 : 0}|${pendingCount}|${workingCount}|${hasAlert ? 1 : 0}|${topBlocker}`;
+  if (nativeSig === overlayState.lastNativeSig) return;
+  overlayState.lastNativeSig = nativeSig;
   postNativeOverlay({
     type: "state",
     mode: overlayState.mode,
     topGap: 0,
     width: w,
     height: h,
+    vesselW: surfaceW,
+    vesselH: surfaceH,
+    sheetOpen: sheetVisible,
     pending: pendingCount,
     working: workingCount,
+    hasAlert,
     topBlocker,
   });
 }
 
-/** Schedules L1 auto-retract after 7s unless hovered or expanded. */
-function armOverlayPillRetract() {
+/** Schedules L1 pill retraction back into the resting L0.5 Frosted Alabaster bead (Rhythm A).
+ * @param {number} [delayMs] */
+function armOverlayPillRetract(delayMs = 3500) {
   clearTimeout(overlayState.retractTimer);
-  if (overlayState.mode !== "pill") return;
+  if (overlayState.mode !== "pill" || overlayState.pillSticky) return;
+  startOverlayPillProgress(delayMs);
   overlayState.retractTimer = window.setTimeout(() => {
-    if (overlayState.mode === "pill" && !overlayState.hovered) {
-      setOverlayMode("hidden");
+    if (overlayState.mode !== "pill" || overlayState.hovered || overlayState.pillSticky) return;
+    stopOverlayPillProgress();
+    if (overlayState.doneBanner !== null) {
+      overlayState.doneBanner = null;
+      const { blockers } = collectOverlayData();
+      const hasAlert = blockers.some((b) => isOverlayAlertBlocker(b));
+      if (blockers.length > 0 && !overlayState.tucked && (!page.quietMode || hasAlert)) {
+        overlayState.mode = "bead";
+        overlayState.beadResting = true;
+        playOverlayBeadMorph(hasAlert ? "alert" : "question", true);
+        renderOverlayShell(true);
+      } else {
+        absorbOverlayToHidden();
+      }
+      return;
     }
-  }, 7000);
+    const { blockers } = collectOverlayData();
+    if (blockers.length > 0) {
+      overlayState.mode = "bead";
+      overlayState.beadResting = true;
+      renderOverlayShell(true);
+    } else {
+      absorbOverlayToHidden();
+    }
+  }, delayMs);
 }
 
-/** @param {"hidden" | "pill" | "expanded"} nextMode */
+/** Smoothly pinches and absorbs the ceramic droplet upward into the top Menu Bar. */
+function absorbOverlayToHidden() {
+  if (overlayState.mode === "hidden") return;
+  clearTimeout(overlayState.retractTimer);
+  clearTimeout(overlayState.hoverTimer);
+  clearTimeout(overlayState.absorbTimer);
+  clearOverlayMorphTimers();
+  stopOverlayPillProgress();
+  overlayState.pillSticky = false;
+  overlayState.doneBanner = null;
+  overlayState.beadResting = false;
+
+  const vessel = document.getElementById("ov-vessel");
+  if (vessel === null || prefersReducedMotion()) {
+    overlayState.absorbing = false;
+    setOverlayMode("hidden");
+    return;
+  }
+  overlayState.absorbing = true;
+  overlayState.mode = "bead";
+  vessel.classList.remove("is-pill", "is-expanded", "is-resting", "is-bead-drop", "is-p0-pulse");
+  vessel.classList.add("is-bead", "is-bead-absorb");
+  overlayState.absorbTimer = window.setTimeout(() => {
+    overlayState.absorbing = false;
+    vessel.classList.remove("is-bead-absorb");
+    setOverlayMode("hidden");
+  }, 340);
+}
+
+/** Collapses L2 back into L0.5 Frosted Alabaster bead when blockers remain (or hidden if clear/tucked).
+ * @param {boolean} [forceHidden] */
+function collapseOverlaySmart(forceHidden = false) {
+  if (!forceHidden && !overlayState.tucked) {
+    const { blockers } = collectOverlayData();
+    const hasAlert = blockers.some((b) => isOverlayAlertBlocker(b));
+    if (blockers.length > 0 && (!page.quietMode || hasAlert)) {
+      overlayState.pillSticky = false;
+      overlayState.doneBanner = null;
+      overlayState.beadResting = true;
+      setOverlayMode("bead");
+      playOverlayBeadMorph(hasAlert ? "alert" : "question", true);
+      return;
+    }
+  }
+  setOverlayMode("hidden");
+}
+
+/**
+ * Triggers the full Frosted Alabaster liquid drop entrance (`• → ○ → ? / ! / ✓`) + Rhythm A cadence.
+ * @param {"question" | "alert" | "done"} glyph
+ * @param {{ autoExpandMs?: number, stickyPill?: boolean, autoFinishDone?: boolean, notifyNative?: boolean, skipRender?: boolean, priority?: "P0" | "P1" | "P2", seat?: string, line?: string, key?: string, summary?: string }} [opts]
+ */
+function triggerOverlaySignal(glyph, opts = {}) {
+  clearTimeout(overlayState.retractTimer);
+  clearTimeout(overlayState.hoverTimer);
+  clearTimeout(overlayState.absorbTimer);
+  clearOverlayMorphTimers();
+  stopOverlayPillProgress();
+  overlayState.absorbing = false;
+  overlayState.mode = "bead";
+  overlayState.beadGlyph = glyph;
+  overlayState.beadResting = false;
+  overlayState.pillSticky = opts.stickyPill === true;
+  overlayState.lastPillSig = "";
+
+  const vessel = document.getElementById("ov-vessel");
+  if (vessel !== null) {
+    vessel.classList.remove("is-bead-absorb", "is-summoning", "is-jelly", "is-bead-drop");
+    if (!prefersReducedMotion()) {
+      void vessel.offsetWidth;
+      vessel.classList.add("is-bead-drop");
+    }
+  }
+  if (!opts.skipRender) renderOverlayShell(true);
+  const seq = playOverlayBeadMorph(glyph, false);
+
+  if (opts.notifyNative) {
+    postNativeOverlay({
+      type: "nudge",
+      mode: "bead",
+      priority: opts.priority ?? (glyph === "alert" ? "P0" : "P1"),
+      key: opts.key ?? "",
+      seat: opts.seat ?? "",
+      line: opts.line ?? "",
+      summary: opts.summary ?? "",
+    });
+  }
+
+  const dropSettleMs = glyph === "alert" ? 860 : 920;
+  overlayState.morphTimers.push(
+    window.setTimeout(() => {
+      if (seq !== overlayState.morphSeq) return;
+      document.getElementById("ov-vessel")?.classList.remove("is-bead-drop");
+      if (overlayState.mode !== "bead") return;
+      const expandMs = opts.autoExpandMs ?? 0;
+      if (expandMs > 0) {
+        overlayState.mode = "pill";
+        renderOverlayShell(true);
+        armOverlayPillRetract(expandMs);
+      } else if (opts.stickyPill === true) {
+        overlayState.mode = "pill";
+        overlayState.pillSticky = true;
+        stopOverlayPillProgress();
+        renderOverlayShell(true);
+      } else {
+        overlayState.beadResting = true;
+        renderOverlayShell(true);
+      }
+    }, dropSettleMs),
+  );
+}
+
+/** Opens the top blocker with 1-click precision (directly into decision/proposal/join sheet or inline reply).
+ * @param {OverlayBlocker | null} topB */
+function openTopOverlayBlocker(topB) {
+  if (topB === null) {
+    overlayState.tab = "active";
+    setOverlayMode("expanded");
+    return;
+  }
+  const isQ = topB.kind === "question" || topB.kind === "person_msg";
+  const isGov = topB.kind === "proposal" || topB.kind === "join";
+  const topOpts = topB.question?.optionItems.length ?? 0;
+  overlayState.tab = "needs";
+  if (isGov) {
+    setOverlayMode("expanded");
+    if (topB.proposal !== undefined) openProposalSheet(topB.proposal);
+    else if (topB.join !== undefined) openJoinSheet(topB.join);
+  } else if (topOpts > 0 && topB.question !== undefined) {
+    setOverlayMode("expanded");
+    openDecisionSheet({
+      key: topB.key,
+      overlayKey: topB.key,
+      line: topB.line,
+      seat: topB.seat,
+      priority: topB.priority,
+      title: topB.question.title ?? topB.detail,
+      detail: topB.question.detail ?? topB.question.text ?? topB.detail,
+      ...(topB.threadId !== undefined ? { threadId: topB.threadId } : {}),
+      question: topB.question,
+    });
+  } else if (isQ) {
+    overlayState.replyKey = topB.key;
+    setOverlayMode("expanded");
+  } else {
+    setOverlayMode("expanded");
+  }
+}
+
+/** @param {"hidden" | "bead" | "pill" | "expanded"} nextMode */
 function setOverlayMode(nextMode) {
   const prev = overlayState.mode;
   overlayState.mode = nextMode;
   clearTimeout(overlayState.retractTimer);
+  clearTimeout(overlayState.hoverTimer);
+  clearTimeout(overlayState.absorbTimer);
+  overlayState.absorbing = false;
+  document.getElementById("ov-vessel")?.classList.remove("is-bead-absorb");
+  if (nextMode !== "pill") stopOverlayPillProgress();
+  if (nextMode === "expanded") {
+    clearOverlayMorphTimers();
+    overlayState.tucked = false;
+    overlayState.doneBanner = null;
+    overlayState.pillSticky = false;
+    overlayState.beadResting = false;
+  }
   if (nextMode !== "expanded") {
     overlayState.replyKey = null;
+    if (
+      page.activeDecision !== null ||
+      page.activeSpawn !== null ||
+      page.activeProposal !== null ||
+      page.activeJoin !== null
+    ) {
+      page.activeProposal = null;
+      page.activeJoin = null;
+      page.activeDecision = null;
+      page.activeSpawn = null;
+      syncOverlaySheetBodyClass();
+      hideOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"), "palette");
+    }
   }
   renderOverlayShell(true);
-  if (nextMode !== "hidden" && prev !== nextMode) {
+  if (nextMode === "expanded" && prev !== "expanded") {
     replayOverlaySummon();
-  }
-  if (nextMode === "pill") {
-    armOverlayPillRetract();
-  } else if (nextMode === "expanded") {
-    if (prev !== "expanded") postNativeOverlay({ type: "expand" });
+    postNativeOverlay({ type: "expand" });
     requestAnimationFrame(() => {
+      if (
+        page.activeDecision !== null ||
+        page.activeSpawn !== null ||
+        page.activeProposal !== null ||
+        page.activeJoin !== null
+      ) {
+        return;
+      }
       const inp = /** @type {HTMLInputElement | null} */ (document.getElementById("ov-search"));
       inp?.focus();
     });
@@ -5028,37 +9080,67 @@ function setOverlayMode(nextMode) {
   }
 }
 
-/** Injects a fresh live demo blocker and reveals the L1 Top-Center Dynamic Nudge Pill! */
-function simulateOverlayBlocker() {
-  const pick =
-    DEMO_SIM_EVENTS[(overlayState.simSeq - 1) % DEMO_SIM_EVENTS.length] ?? DEMO_SIM_EVENTS[0];
+/** Injects a fresh live demo blocker (P1 Rhythm A or P0 Alert) and triggers the Frosted Alabaster liquid drop!
+ * @param {"P0" | "P1" | "P2"} [prioOverride] */
+function simulateOverlayBlocker(prioOverride) {
+  const pool =
+    prioOverride === "P0"
+      ? DEMO_SIM_EVENTS.filter((e) => e.bad || e.kind === "permission")
+      : prioOverride === "P1"
+        ? DEMO_SIM_EVENTS.filter((e) => !e.bad)
+        : DEMO_SIM_EVENTS;
+  const src = pool.length > 0 ? pool : DEMO_SIM_EVENTS;
+  const pick = src[(overlayState.simSeq - 1) % src.length] ?? DEMO_SIM_EVENTS[0];
   if (pick === undefined) return;
   const id = overlayState.simSeq++;
+  const prio = /** @type {"P0" | "P1" | "P2"} */ (prioOverride ?? (pick.bad ? "P0" : "P1"));
+  const isAlert = prio === "P0" || pick.bad || pick.kind === "permission";
   const b = {
     key: `sim|${id}|${pick.line}|${pick.seat}`,
     line: pick.line,
     seat: pick.seat,
-    kind: pick.kind,
+    kind: prio === "P0" && !isAlert ? "failed" : pick.kind,
+    priority: prio,
     detail: pick.detail,
-    bad: pick.bad,
+    bad: isAlert,
     simulated: true,
     cmd: `batolin attach ${pick.seat}`,
   };
   overlayState.simulated.unshift(b);
   overlayState.activePill = b;
   overlayState.seenKeys.add(b.key);
+  overlayState.tucked = false;
+  overlayState.doneBanner = null;
   overlayState.tab = "needs";
-  overlayState.mode = "pill";
   overlayState.lastListSig = "";
-  renderOverlayShell(true);
-  postNativeOverlay({
-    type: "nudge",
+  triggerOverlaySignal(isAlert ? "alert" : "question", {
+    autoExpandMs: isAlert ? 0 : prio === "P2" ? 0 : 3500,
+    stickyPill: isAlert,
+    notifyNative: true,
+    priority: prio,
     key: b.key,
     seat: b.seat,
     line: b.line,
-    summary: `@${b.seat} · ${b.detail}`,
+    summary: `[${prio}] @${b.seat} · ${b.detail}`,
   });
-  armOverlayPillRetract();
+}
+
+/** Demonstrates a fresh task completion (`✓` emerald liquid morph -> 2s summary -> absorb). */
+function simulateOverlayDone() {
+  overlayState.tucked = false;
+  overlayState.doneBanner = {
+    seat: "qa",
+    title: "回归验收套件 24/24 全绿，截图已归档",
+  };
+  triggerOverlaySignal("done", {
+    autoExpandMs: 2000,
+    stickyPill: false,
+    autoFinishDone: true,
+    notifyNative: true,
+    priority: "P1",
+    seat: "qa",
+    summary: "@qa · 回归验收套件 24/24 全绿",
+  });
 }
 
 /** Builds persistent overlay DOM skeleton once so morph transitions & focus never reset. */
@@ -5077,20 +9159,130 @@ function ensureOverlayDom() {
   const vessel = document.createElement("div");
   vessel.id = "ov-vessel";
   vessel.className = "ov-vessel";
+  if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver(() => {
+      if (overlayState.mode === "hidden") return;
+      const { blockers, seats } = collectOverlayData();
+      const wk = seats.filter(
+        (s) => s.state === "working" || s.state === "blocked" || s.state === "failed",
+      ).length;
+      const hasAlert = blockers.some((b) => isOverlayAlertBlocker(b));
+      syncOverlayNativeGeometry(blockers.length, wk, blockers[0]?.detail ?? "", hasAlert);
+    });
+    ro.observe(vessel);
+    const sheetEl = document.getElementById("proposal-sheet");
+    if (sheetEl !== null) ro.observe(sheetEl);
+  }
   vessel.addEventListener("mouseenter", () => {
     overlayState.hovered = true;
     clearTimeout(overlayState.retractTimer);
+    clearTimeout(overlayState.hoverTimer);
+    if (overlayState.mode === "pill") stopOverlayPillProgress();
+    vessel.style.setProperty("--ov-glint", "0.92");
+    if (overlayState.mode === "bead" && !overlayState.absorbing) {
+      overlayState.hoverTimer = window.setTimeout(() => {
+        if (overlayState.hovered && overlayState.mode === "bead" && !overlayState.absorbing) {
+          overlayState.mode = "pill";
+          overlayState.beadResting = false;
+          renderOverlayShell(true);
+        }
+      }, 180);
+    }
   });
   vessel.addEventListener("mouseleave", () => {
     overlayState.hovered = false;
-    if (overlayState.mode === "pill") armOverlayPillRetract();
+    clearTimeout(overlayState.hoverTimer);
+    vessel.classList.remove("is-squishing");
+    vessel.style.setProperty("--ov-glint", "0.48");
+    if (
+      overlayState.mode === "pill" &&
+      !overlayState.pillSticky &&
+      overlayState.doneBanner === null
+    ) {
+      overlayState.hoverTimer = window.setTimeout(() => {
+        if (
+          !overlayState.hovered &&
+          overlayState.mode === "pill" &&
+          !overlayState.pillSticky &&
+          overlayState.doneBanner === null
+        ) {
+          const { blockers } = collectOverlayData();
+          if (blockers.length > 0) {
+            overlayState.mode = "bead";
+            overlayState.beadResting = true;
+            renderOverlayShell(true);
+          } else {
+            absorbOverlayToHidden();
+          }
+        }
+      }, 260);
+    } else if (overlayState.mode === "pill" && overlayState.doneBanner !== null) {
+      armOverlayPillRetract(1200);
+    }
   });
+  vessel.addEventListener("contextmenu", (e) => {
+    if (overlayState.mode !== "bead" && overlayState.mode !== "pill") return;
+    e.preventDefault();
+    overlayState.tucked = true;
+    absorbOverlayToHidden();
+  });
+  vessel.addEventListener(
+    "pointermove",
+    (e) => {
+      const r = vessel.getBoundingClientRect();
+      vessel.style.setProperty("--ov-mx", `${Math.round(e.clientX - r.left)}px`);
+      vessel.style.setProperty("--ov-my", `${Math.round(e.clientY - r.top)}px`);
+    },
+    { passive: true },
+  );
+  vessel.addEventListener("pointerdown", () => {
+    if (!prefersReducedMotion()) vessel.classList.add("is-squishing");
+  });
+  vessel.addEventListener("pointerup", () => vessel.classList.remove("is-squishing"));
+  vessel.addEventListener("pointercancel", () => vessel.classList.remove("is-squishing"));
 
-  // L1 Dynamic Pill Bar
-  const pillBar = document.createElement("div");
-  pillBar.id = "ov-pill-bar";
-  pillBar.className = "ov-pill-bar";
-  pillBar.addEventListener("click", () => setOverlayMode("expanded"));
+  // Unified L0.5 Frosted Alabaster Bead <-> L1 Flow Bar (single conserved-dot SVG node!)
+  const signalBar = document.createElement("div");
+  signalBar.id = "ov-signal-bar";
+  signalBar.className = "ov-signal-bar";
+  signalBar.title = "悬停预览 · 左键直达决策 · 右键暂收至菜单栏";
+  const morphBadge = document.createElement("div");
+  morphBadge.className = "ov-morph-badge";
+  morphBadge.append(createOverlayMorphSvg());
+  const beadCount = document.createElement("span");
+  beadCount.id = "ov-bead-count";
+  beadCount.className = "ov-bead-count";
+  beadCount.hidden = true;
+  const pillContent = document.createElement("div");
+  pillContent.id = "ov-pill-content";
+  pillContent.className = "ov-pill-content";
+  const pillProgress = document.createElement("div");
+  pillProgress.id = "ov-pill-progress";
+  pillProgress.className = "ov-pill-progress";
+  const pillProgressFill = document.createElement("i");
+  pillProgressFill.id = "ov-pill-progress-fill";
+  pillProgress.append(pillProgressFill);
+  signalBar.append(morphBadge, beadCount, pillContent, pillProgress);
+  signalBar.addEventListener("click", (e) => {
+    const target = /** @type {Element | null} */ (e.target);
+    if (target !== null && target.closest("button") !== null) return;
+    if (overlayState.doneBanner !== null) {
+      absorbOverlayToHidden();
+      return;
+    }
+    const { blockers } = collectOverlayData();
+    const topB =
+      (overlayState.activePill !== null &&
+      blockers.some((b) => b.key === overlayState.activePill?.key)
+        ? overlayState.activePill
+        : blockers[0]) ?? null;
+    if (blockers.length === 1 && topB !== null) {
+      openTopOverlayBlocker(topB);
+    } else {
+      overlayState.tab = blockers.length > 0 ? "needs" : "active";
+      setOverlayMode("expanded");
+    }
+  });
 
   // L2 Expanded Card Body
   const cardBody = document.createElement("div");
@@ -5107,36 +9299,109 @@ function ensureOverlayDom() {
   searchInput.id = "ov-search";
   searchInput.type = "text";
   searchInput.className = "ov-search-input";
-  searchInput.placeholder = "搜索席位 / Line，或输入 @seat 指令直接派发…";
+  searchInput.placeholder = "任务自动新建 Agent · @seat 指定…";
   searchInput.autocomplete = "off";
   const quickSendBtn = document.createElement("button");
   quickSendBtn.id = "ov-quick-send";
   quickSendBtn.type = "button";
   quickSendBtn.className = "btn-gold sm";
   quickSendBtn.hidden = true;
+  const ovAddBtn = document.createElement("button");
+  ovAddBtn.id = "ov-add-agent-btn";
+  ovAddBtn.type = "button";
+  ovAddBtn.className = "ov-add-btn";
+  ovAddBtn.title = "新建 Agent";
+  ovAddBtn.setAttribute("aria-label", "新建 Agent");
+  ovAddBtn.append(iconEl(document, "plus", { size: 12 }));
+  ovAddBtn.addEventListener("click", () =>
+    openSpawnAgentSheet({ line: page.line ?? page.current ?? page.lineOrder[0] ?? "my-fleet" }),
+  );
   const kbdChip = t("kbd", "⌥B / Esc", { className: "ov-kbd-chip" });
   kbdChip.id = "ov-kbd-chip";
-  searchRow.append(searchBeacon, searchInput, quickSendBtn, kbdChip);
+  searchRow.append(searchBeacon, searchInput, quickSendBtn, ovAddBtn, kbdChip);
+
+  const resolveOverlayQuickCommand = () => {
+    const raw = searchInput.value.trim();
+    if (raw === "") return null;
+    const { seats } = collectOverlayData();
+    const defaultLine = page.line ?? page.current ?? page.lineOrder[0] ?? "my-fleet";
+    const lineSnap =
+      defaultLine === page.line
+        ? page.status.objects
+        : (page.allLines.get(defaultLine)?.objects ?? new Map());
+    const atMatch = /^@([A-Za-z0-9._-]+)\s+([\s\S]+)$/.exec(raw);
+    if (atMatch !== null) {
+      const seatName = (atMatch[1] ?? "").toLowerCase();
+      const msgBody = (atMatch[2] ?? "").trim();
+      if (!seatName || !msgBody) return null;
+      const hit = seats.find((s) => s.seat === seatName);
+      if (hit !== undefined) {
+        return { line: hit.line, seat: seatName, body: msgBody, isNew: false, pool: null };
+      }
+      const pools = wildcardsForLine(defaultLine);
+      const matched = findMatchingWildcard(pools, seatName);
+      if (matched !== null && !matched.full) {
+        return {
+          line: defaultLine,
+          seat: seatName,
+          body: msgBody,
+          isNew: true,
+          pool: matched.pool,
+        };
+      }
+      return { line: defaultLine, seat: seatName, body: msgBody, isNew: false, pool: null };
+    }
+    if (raw.startsWith("@") || raw.startsWith("/")) return null;
+    const auto = previewAutoSpawn(defaultLine, lineSnap);
+    if (auto !== null) {
+      return {
+        line: defaultLine,
+        seat: auto.seatName,
+        body: raw,
+        isNew: true,
+        pool: auto.pool,
+      };
+    }
+    const lineRules =
+      defaultLine === page.line ? page.rules : (page.allLines.get(defaultLine)?.rules ?? null);
+    const hub = hubOfRules(lineRules);
+    const seatNames = [...lineSnap.values()].filter(isSeat).map((o) => String(o["seat"]));
+    const fallbackSeat = hub !== null && seatNames.includes(hub) ? hub : (seatNames[0] ?? null);
+    if (fallbackSeat === null) return null;
+    return {
+      line: defaultLine,
+      seat: fallbackSeat,
+      body: raw,
+      isNew: false,
+      pool: null,
+    };
+  };
 
   const runQuickDispatch = async () => {
-    const raw = searchInput.value.trim();
-    const m = /^@([A-Za-z0-9._-]+)\s+(.+)$/.exec(raw);
-    if (m === null) return;
-    const seatName = m[1] ?? "";
-    const msgBody = (m[2] ?? "").trim();
-    if (!seatName || !msgBody) return;
-    const { seats } = collectOverlayData();
-    const hit = seats.find((s) => s.seat === seatName);
-    const targetLine = hit?.line ?? page.line ?? "my-fleet";
-    const r = await ask(
-      "msg.publish",
-      { subject: `seat.${seatName}`, body: msgBody, mode: "turn" },
-      targetLine,
-    );
+    if (page.sending.overlay) return;
+    const cmd = resolveOverlayQuickCommand();
+    if (cmd === null) return;
+    page.sending.overlay = true;
+    quickSendBtn.disabled = true;
+    /** @type {Awaited<ReturnType<typeof ask>>} */
+    let r;
+    try {
+      r = await ask(
+        "msg.publish",
+        { subject: `seat.${cmd.seat}`, body: cmd.body, mode: "turn" },
+        cmd.line,
+      );
+    } finally {
+      page.sending.overlay = false;
+      quickSendBtn.disabled = false;
+    }
     if (r.ok) {
+      if (cmd.isNew && cmd.pool !== null) {
+        recordSpawnedNameInLocalStatus(cmd.line, cmd.pool.prefix, cmd.seat);
+      }
       morphButtonInPlace(
         quickSendBtn,
-        [iconEl(document, "check", { size: 11 }), t("span", "已派发")],
+        [iconEl(document, "check", { size: 11 }), t("span", cmd.isNew ? "已新建" : "已派发")],
         {
           morphClass: "is-morphed-gold",
           revertMs: 750,
@@ -5144,13 +9409,17 @@ function ensureOverlayDom() {
       );
       searchInput.value = "";
       overlayState.query = "";
-      showOverlayToast(`已派发至 ${targetLine} / @${seatName}`);
+      showOverlayToast(
+        cmd.isNew
+          ? `已自动新建并派发至 ${cmd.line} / @${cmd.seat}`
+          : `已派发至 ${cmd.line} / @${cmd.seat}`,
+      );
       window.setTimeout(() => {
         if (searchInput.value.trim() === "") {
           quickSendBtn.hidden = true;
           kbdChip.hidden = false;
         }
-        renderOverlayShell(true);
+        void refreshAllLinesSnapshot().then(() => renderOverlayShell(true));
       }, 780);
     } else {
       showOverlayToast(`派发失败: ${r.error.code}`);
@@ -5161,12 +9430,12 @@ function ensureOverlayDom() {
   searchInput.addEventListener("input", () => {
     overlayState.query = searchInput.value;
     overlayState.kbIdx = 0;
-    const m = /^@([A-Za-z0-9._-]+)\s+(.+)$/.exec(searchInput.value.trim());
-    if (m !== null) {
+    const cmd = resolveOverlayQuickCommand();
+    if (cmd !== null) {
       quickSendBtn.hidden = false;
       quickSendBtn.replaceChildren(
-        iconEl(document, "send", { size: 11 }),
-        t("span", `派给 @${m[1]}`),
+        iconEl(document, cmd.isNew ? "plus" : "send", { size: 11 }),
+        t("span", cmd.isNew ? `新建 @${cmd.seat}` : `派给 @${cmd.seat}`),
       );
       kbdChip.hidden = true;
     } else {
@@ -5177,6 +9446,7 @@ function ensureOverlayDom() {
   });
 
   searchInput.addEventListener("keydown", (e) => {
+    if (isImeComposing(e)) return;
     if (e.key === "Escape") {
       e.preventDefault();
       if (searchInput.value !== "") {
@@ -5186,7 +9456,7 @@ function ensureOverlayDom() {
         kbdChip.hidden = false;
         renderOverlayShell(true);
       } else {
-        setOverlayMode("hidden");
+        collapseOverlaySmart(false);
       }
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -5197,12 +9467,22 @@ function ensureOverlayDom() {
       overlayState.kbIdx = Math.max(0, overlayState.kbIdx - 1);
       renderOverlayShell(true);
     } else if (e.key === "Enter") {
-      if (!quickSendBtn.hidden) {
-        e.preventDefault();
-        void runQuickDispatch();
-        return;
+      const cmd = resolveOverlayQuickCommand();
+      if (!quickSendBtn.hidden && cmd !== null) {
+        const isShortSeatFilter =
+          !searchInput.value.trim().startsWith("@") &&
+          !cmd.body.includes(" ") &&
+          /^[a-z0-9_-]{1,14}$/i.test(cmd.body) &&
+          document.querySelector("#ov-list .ov-row.is-kb-focus button") !== null;
+        if (!isShortSeatFilter) {
+          e.preventDefault();
+          void runQuickDispatch();
+          return;
+        }
       }
-      const focused = document.querySelector("#ov-list .ov-row.is-kb-focus button");
+      const focused =
+        document.querySelector("#ov-list .ov-row.is-kb-focus [data-ov-primary='1']") ??
+        document.querySelector("#ov-list .ov-row.is-kb-focus button");
       if (focused instanceof HTMLButtonElement) {
         e.preventDefault();
         focused.click();
@@ -5221,23 +9501,27 @@ function ensureOverlayDom() {
   tabSlider.id = "ov-tab-slider";
   tabSlider.className = "seg-slider";
   tabs.append(tabSlider);
-  /** @type {{ id: "needs" | "active" | "all", label: string }[]} */
+  /** @type {{ id: "needs" | "active" | "all", icon: string, label: string }[]} */
   const tabDefs = [
-    { id: "needs", label: "待决" },
-    { id: "active", label: "活跃" },
-    { id: "all", label: "全线" },
+    { id: "needs", icon: "bell", label: "待决" },
+    { id: "active", icon: "bolt", label: "活跃" },
+    { id: "all", icon: "orbit", label: "全线" },
   ];
   for (const def of tabDefs) {
     const b = document.createElement("button");
     b.type = "button";
     b.id = `ov-tab-${def.id}`;
     b.className = "ov-tab";
-    b.append(t("span", def.label), t("span", "0", { className: "ov-tab-cnt" }));
+    b.title = def.label;
+    b.setAttribute("aria-label", def.label);
+    b.append(iconEl(document, def.icon, { size: 11 }), t("span", "0", { className: "ov-tab-cnt" }));
     b.addEventListener("click", () => {
+      const changed = overlayState.tab !== def.id;
       overlayState.tab = def.id;
       overlayState.kbIdx = 0;
       overlayState.replyKey = null;
       renderOverlayShell(true);
+      if (changed) triggerOverlayJelly();
     });
     tabs.append(b);
   }
@@ -5262,18 +9546,35 @@ function ensureOverlayDom() {
   simBtn.id = "ov-sim-btn";
   simBtn.type = "button";
   simBtn.className = "ov-foot-btn";
-  simBtn.title = "注入一条实时待决，演示 L0 -> L1 顶部居中轻浮岛动画";
-  simBtn.append(iconEl(document, "bell", { size: 11 }), t("span", "模拟新卡点"));
+  simBtn.title = "模拟新卡点 (L0 → L1 顶部轻浮岛)";
+  simBtn.setAttribute("aria-label", "模拟新卡点");
+  simBtn.append(iconEl(document, "bell-plus", { size: 12 }));
   simBtn.addEventListener("click", () => simulateOverlayBlocker());
+  const quietBtn = document.createElement("button");
+  quietBtn.id = "ov-quiet-btn";
+  quietBtn.type = "button";
+  quietBtn.className = `ov-foot-btn${page.quietMode ? " is-quiet-on" : ""}`;
+  quietBtn.title = "分级静默模式（压制 P1/P2 弹窗，保留 P0 紧急提醒）";
+  quietBtn.setAttribute("aria-label", "分级静默模式");
+  quietBtn.setAttribute("aria-pressed", String(page.quietMode));
+  quietBtn.append(iconEl(document, "sleep", { size: 12 }));
+  quietBtn.addEventListener("click", () => {
+    setQuietMode(!page.quietMode);
+    showOverlayToast(page.quietMode ? "分级静默已开（仅 P0 弹窗）" : "已恢复全部提醒");
+  });
   const summaryTxt = t("span", "", { className: "hint mono" });
   summaryTxt.id = "ov-summary";
-  footLeft.append(simBtn, summaryTxt);
+  footLeft.append(simBtn, quietBtn, summaryTxt);
 
   const openFullBtn = document.createElement("button");
   openFullBtn.id = "ov-open-full";
   openFullBtn.type = "button";
   openFullBtn.className = "ov-foot-btn is-primary";
-  openFullBtn.append(iconEl(document, "canvas", { size: 11 }), t("span", "完整画布 ↗"));
+  openFullBtn.title = "打开完整 Batolin 画布";
+  openFullBtn.append(
+    iconEl(document, "canvas", { size: 12 }),
+    iconEl(document, "external-arrow", { size: 11 }),
+  );
   openFullBtn.addEventListener("click", () => {
     if (nativeOverlayBridge() !== null) {
       postNativeOverlay({ type: "openFull" });
@@ -5288,7 +9589,7 @@ function ensureOverlayDom() {
   foot.append(footLeft, openFullBtn);
 
   cardBody.append(searchRow, barRow, list, foot);
-  vessel.append(pillBar, cardBody);
+  vessel.append(signalBar, cardBody);
   shell.append(vessel);
 
   // Browser-only preview controls mounted on body
@@ -5297,7 +9598,7 @@ function ensureOverlayDom() {
     const dock = document.createElement("div");
     dock.id = "ov-preview-dock";
     dock.className = "ov-preview-dock";
-    dock.append(t("span", "顶部幕布浮层"));
+    dock.append(t("span", "雾白瓷滴浮层"));
     const mk = (/** @type {string} */ label, /** @type {() => void} */ fn) => {
       const b = document.createElement("button");
       b.type = "button";
@@ -5307,11 +9608,16 @@ function ensureOverlayDom() {
       return b;
     };
     dock.append(
-      mk("L1 顶部轻浮岛", () => setOverlayMode("pill")),
+      mk("L0.5 雾白瓷滴", () => {
+        const { blockers } = collectOverlayData();
+        const isAlert = blockers.some((b) => isOverlayAlertBlocker(b));
+        triggerOverlaySignal(isAlert ? "alert" : "question", { autoExpandMs: 0 });
+      }),
+      mk("P1 方案 A (?)", () => simulateOverlayBlocker("P1")),
+      mk("P0 预警 (!)", () => simulateOverlayBlocker("P0")),
+      mk("完成 (✓)", () => simulateOverlayDone()),
       mk("L2 展开 ⌥B", () => setOverlayMode("expanded")),
-      mk("模拟新卡点", () => simulateOverlayBlocker()),
-      mk("重播唤起", () => replayOverlaySummon()),
-      mk("L0 隐形", () => setOverlayMode("hidden")),
+      mk("L0 隐形", () => absorbOverlayToHidden()),
     );
     document.body.append(dock);
   }
@@ -5321,31 +9627,123 @@ function ensureOverlayDom() {
     /** @param {string} cmd */
     onCommand: (cmd) => {
       if (cmd === "toggle") {
-        setOverlayMode(overlayState.mode === "expanded" ? "hidden" : "expanded");
+        if (overlayState.mode === "expanded") collapseOverlaySmart(false);
+        else setOverlayMode("expanded");
       } else if (cmd === "expand") {
         setOverlayMode("expanded");
       } else if (cmd === "collapse") {
+        collapseOverlaySmart(false);
+      } else if (cmd === "forceHide") {
+        overlayState.tucked = true;
         setOverlayMode("hidden");
+      } else if (cmd === "bead") {
+        const { blockers } = collectOverlayData();
+        const isAlert = blockers.some((b) => isOverlayAlertBlocker(b));
+        triggerOverlaySignal(isAlert ? "alert" : "question", { autoExpandMs: 0 });
       } else if (cmd === "pill") {
         setOverlayMode("pill");
       } else if (cmd === "simulateBlocker") {
-        simulateOverlayBlocker();
+        simulateOverlayBlocker("P1");
+      } else if (cmd === "simulateAlert") {
+        simulateOverlayBlocker("P0");
+      } else if (cmd === "simulateDone") {
+        simulateOverlayDone();
       } else if (cmd === "replaySummon") {
         replayOverlaySummon();
       }
     },
   };
 
+  el("proposal-backdrop").addEventListener("click", closeProposalSheet);
+  document.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (!isOverlaySurface || overlayState.replyKey === null) return;
+      const target = /** @type {Element | null} */ (e.target);
+      if (
+        target !== null &&
+        target.closest(
+          ".ov-inline-form, [data-ov-reply-btn], #proposal-sheet, #proposal-backdrop",
+        ) === null
+      ) {
+        overlayState.replyKey = null;
+        renderOverlayShell(true);
+      }
+    },
+    true,
+  );
   window.addEventListener("keydown", (e) => {
-    if (!isOverlaySurface) return;
+    if (!isOverlaySurface || isImeComposing(e)) return;
     if (e.altKey && e.code === "KeyB") {
       e.preventDefault();
-      setOverlayMode(overlayState.mode === "expanded" ? "hidden" : "expanded");
-    } else if (e.key === "Escape" && overlayState.mode !== "hidden") {
-      const active = document.activeElement;
-      if (active?.id !== "ov-search") {
+      if (overlayState.mode === "expanded") collapseOverlaySmart(false);
+      else setOverlayMode("expanded");
+    } else if (e.key === "Escape") {
+      if (
+        page.activeSpawn !== null ||
+        page.activeDecision !== null ||
+        page.activeProposal !== null ||
+        page.activeJoin !== null
+      ) {
         e.preventDefault();
-        setOverlayMode("hidden");
+        closeProposalSheet();
+        return;
+      }
+      if (overlayState.replyKey !== null) {
+        e.preventDefault();
+        overlayState.replyKey = null;
+        renderOverlayShell(true);
+        return;
+      }
+      if (overlayState.mode === "expanded") {
+        const active = document.activeElement;
+        if (active?.id !== "ov-search") {
+          e.preventDefault();
+          collapseOverlaySmart(false);
+        }
+      } else if (overlayState.mode === "pill") {
+        e.preventDefault();
+        overlayState.pillSticky = false;
+        collapseOverlaySmart(false);
+      }
+    } else if (
+      (e.metaKey || e.ctrlKey) &&
+      !e.altKey &&
+      !e.shiftKey &&
+      e.key.toLowerCase() === "z" &&
+      page.pendingUndo !== null &&
+      !isEditableTarget(e.target)
+    ) {
+      e.preventDefault();
+      cancelPendingUndo();
+    } else if (page.activeDecision !== null && (e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      triggerActiveDecisionOption(page.decisionSelectedOpt);
+    } else if (
+      page.activeDecision !== null &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !isEditableTarget(e.target)
+    ) {
+      const optLen = page.activeDecision.question.optionItems.length;
+      if (e.key >= "1" && e.key <= "9") {
+        const idx = Number(e.key) - 1;
+        if (idx < optLen) {
+          e.preventDefault();
+          triggerActiveDecisionOption(idx);
+        }
+      } else if (optLen > 0 && (e.key === "ArrowDown" || e.key === "j" || e.key === "J")) {
+        e.preventDefault();
+        page.decisionSelectedOpt = (page.decisionSelectedOpt + 1) % optLen;
+        renderProposalSheet();
+      } else if (optLen > 0 && (e.key === "ArrowUp" || e.key === "k" || e.key === "K")) {
+        e.preventDefault();
+        page.decisionSelectedOpt = (page.decisionSelectedOpt - 1 + optLen) % optLen;
+        renderProposalSheet();
+      } else if (e.key === "Enter" && optLen > 0) {
+        e.preventDefault();
+        triggerActiveDecisionOption(page.decisionSelectedOpt);
       }
     }
   });
@@ -5354,110 +9752,302 @@ function ensureOverlayDom() {
 /** @param {boolean} [force] */
 function renderOverlayShell(force = false) {
   ensureOverlayDom();
+  const ovSearch = /** @type {HTMLInputElement | null} */ (document.getElementById("ov-search"));
+  if (ovSearch !== null) {
+    const defLine = page.line ?? page.current ?? page.lineOrder[0] ?? "my-fleet";
+    const defSnap =
+      defLine === page.line
+        ? page.status.objects
+        : (page.allLines.get(defLine)?.objects ?? new Map());
+    const hasAuto = previewAutoSpawn(defLine, defSnap) !== null;
+    if (hasAuto) {
+      ovSearch.placeholder = "任务自动新建 Agent · @seat 指定…";
+    } else {
+      const defRules =
+        defLine === page.line ? page.rules : (page.allLines.get(defLine)?.rules ?? null);
+      const defHub = hubOfRules(defRules);
+      ovSearch.placeholder = defHub
+        ? `向 @${defHub} 派发 · 或 @seat 指定…`
+        : "@seat 指定派发或检索席位…";
+    }
+  }
   const { blockers, seats, lineCount } = collectOverlayData();
   const workingSeats = seats.filter(
     (s) => s.state === "working" || s.state === "blocked" || s.state === "failed",
   );
+  const hasAlert = blockers.some((b) => isOverlayAlertBlocker(b));
 
-  // First-load dedupe seed so existing blockers don't spam L1 repeatedly, while fresh blockers do!
-  if (!overlayState.bootNudged && blockers.length > 0) {
+  // Track fresh `status === "done"` thread completions across all lines for emerald ✓ liquid drop
+  const allSnaps = collectAllLineSnapshots();
+  /** @type {{ id: string, seat: string, title: string }[]} */
+  const currentDone = [];
+  for (const s of allSnaps) {
+    for (const th of s.threads.values()) {
+      if (th.status === "done") {
+        currentDone.push({
+          id: `${s.line}|${th.id}`,
+          seat: th.assignees[0] ?? th.opener ?? "agent",
+          title: th.title || "阶段任务已结案",
+        });
+      }
+    }
+  }
+  const hasLiveState = seats.length > 0 || blockers.length > 0 || currentDone.length > 0;
+  if (!overlayState.doneSeeded && hasLiveState) {
+    overlayState.doneSeeded = true;
+    for (const d of currentDone) overlayState.seenDoneThreads.add(d.id);
+  } else if (overlayState.doneSeeded) {
+    const newlyDone = currentDone.filter((d) => !overlayState.seenDoneThreads.has(d.id));
+    for (const d of currentDone) overlayState.seenDoneThreads.add(d.id);
+    if (
+      newlyDone.length > 0 &&
+      overlayState.mode !== "expanded" &&
+      !page.quietMode &&
+      !hasAlert &&
+      !overlayState.pillSticky
+    ) {
+      const doneHit = newlyDone[0];
+      if (doneHit !== undefined) {
+        overlayState.doneBanner = { seat: doneHit.seat, title: doneHit.title };
+        triggerOverlaySignal("done", {
+          autoExpandMs: 2000,
+          stickyPill: false,
+          autoFinishDone: true,
+          notifyNative: true,
+          skipRender: true,
+          priority: "P1",
+          seat: doneHit.seat,
+          summary: `@${doneHit.seat} · ${doneHit.title}`,
+        });
+      }
+    }
+  }
+
+  // First-load dedupe seed: quietly drop Frosted Alabaster bead if existing blockers wait (zero wide-bar spam!)
+  if (!overlayState.bootNudged && hasLiveState) {
     overlayState.bootNudged = true;
     for (const b of blockers) overlayState.seenKeys.add(b.key);
     overlayState.activePill = blockers[0] ?? null;
-    if (overlayState.mode === "pill") armOverlayPillRetract();
-  } else {
+    if (blockers.length > 0 && overlayState.mode === "hidden") {
+      const firstB = blockers[0];
+      if (firstB !== undefined) {
+        const isFirstAlert = isOverlayAlertBlocker(firstB);
+        if (!page.quietMode || isFirstAlert) {
+          triggerOverlaySignal(isFirstAlert ? "alert" : "question", {
+            autoExpandMs: 0,
+            stickyPill: false,
+            notifyNative: true,
+            skipRender: true,
+            priority: firstB.priority,
+            key: firstB.key,
+            seat: firstB.seat,
+            line: firstB.line,
+            summary: `[${firstB.priority}] @${firstB.seat} · ${firstB.detail}`,
+          });
+        }
+      }
+    }
+  } else if (overlayState.bootNudged) {
     for (const b of blockers) {
       if (!overlayState.seenKeys.has(b.key)) {
         overlayState.seenKeys.add(b.key);
         overlayState.activePill = b;
-        if (overlayState.mode === "hidden") {
-          overlayState.mode = "pill";
-          postNativeOverlay({
-            type: "nudge",
+        overlayState.tucked = false;
+        overlayState.doneBanner = null;
+        if (
+          overlayState.mode !== "expanded" &&
+          shouldNudgeInQuietMode(b.priority, page.quietMode)
+        ) {
+          const isAlert = isOverlayAlertBlocker(b);
+          triggerOverlaySignal(isAlert ? "alert" : "question", {
+            autoExpandMs: isAlert ? 0 : b.priority === "P2" ? 0 : 3500,
+            stickyPill: isAlert,
+            notifyNative: true,
+            skipRender: true,
+            priority: b.priority,
             key: b.key,
             seat: b.seat,
             line: b.line,
-            summary: `@${b.seat} · ${b.detail}`,
+            summary: `[${b.priority}] @${b.seat} · ${b.detail}`,
           });
-          armOverlayPillRetract();
         }
       }
     }
   }
 
-  const vessel = el("ov-vessel");
-  const pillBar = el("ov-pill-bar");
-  const cardBody = el("ov-card-body");
-  const keepSummoning = vessel.classList.contains("is-summoning");
-  vessel.className = ["ov-vessel", `is-${overlayState.mode}`, keepSummoning ? "is-summoning" : ""]
-    .filter(Boolean)
-    .join(" ");
-  pillBar.hidden = overlayState.mode !== "pill";
-  cardBody.hidden = overlayState.mode !== "expanded";
+  // Auto-absorb ceramic bead cleanly upward once all blockers clear (working state stays Menu Bar only!)
+  if (
+    blockers.length === 0 &&
+    overlayState.doneBanner === null &&
+    !overlayState.absorbing &&
+    (overlayState.mode === "bead" || overlayState.mode === "pill")
+  ) {
+    absorbOverlayToHidden();
+  }
 
-  // 1. Render L1 Top-Center Dynamic Nudge Pill
   const topB =
     (overlayState.activePill !== null &&
     blockers.some((b) => b.key === overlayState.activePill?.key)
       ? overlayState.activePill
       : blockers[0]) ?? null;
 
-  if (overlayState.mode === "pill") {
-    pillBar.replaceChildren();
-    const beacon = document.createElement("span");
-    beacon.className = `ov-beacon${topB === null ? " is-ok" : ""}`;
-    pillBar.append(beacon);
-    if (topB !== null) {
-      pillBar.append(
-        t("span", `@${topB.seat}`, { className: "ov-pill-seat" }),
-        t("span", topB.detail, { className: "ov-pill-msg" }),
-      );
-      if (blockers.length > 1) {
-        pillBar.append(t("span", `+${blockers.length - 1}`, { className: "ov-pill-more" }));
-      }
-      const act = document.createElement("button");
-      act.type = "button";
-      act.className = "btn-gold sm";
-      const isQ = topB.kind === "question" || topB.kind === "person_msg";
-      act.append(
-        iconEl(document, isQ ? "reply" : "terminal", { size: 11 }),
-        t("span", isQ ? "回复" : "进入"),
-      );
-      act.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (isQ) {
-          overlayState.tab = "needs";
-          overlayState.replyKey = topB.key;
+  // Keep glyph & tone synchronized if remaining blocker priority changes while idle in bead/pill
+  const activeTone =
+    overlayState.doneBanner !== null
+      ? "done"
+      : topB === null
+        ? "idle"
+        : isOverlayAlertBlocker(topB)
+          ? "alert"
+          : "question";
+  if (
+    (overlayState.mode === "bead" || overlayState.mode === "pill") &&
+    overlayState.morphTimers.length === 0 &&
+    overlayState.beadGlyph !== activeTone
+  ) {
+    playOverlayBeadMorph(activeTone, true);
+  }
+
+  const vessel = el("ov-vessel");
+  const signalBar = el("ov-signal-bar");
+  const cardBody = el("ov-card-body");
+  const keepSummoning = vessel.classList.contains("is-summoning");
+  const keepJelly = vessel.classList.contains("is-jelly");
+  const keepDrop = vessel.classList.contains("is-bead-drop");
+  const keepAbsorb = vessel.classList.contains("is-bead-absorb");
+  const multiBead =
+    overlayState.mode === "bead" && blockers.length > 1 && overlayState.doneBanner === null;
+  vessel.className = [
+    "ov-vessel",
+    `is-${overlayState.mode}`,
+    overlayState.mode === "bead" || overlayState.mode === "pill" ? `tone-${activeTone}` : "",
+    multiBead ? "has-multi" : "",
+    overlayState.mode === "bead" && overlayState.beadResting && !keepDrop ? "is-resting" : "",
+    (overlayState.mode === "bead" || overlayState.mode === "pill") &&
+    activeTone === "alert" &&
+    !keepDrop &&
+    !keepAbsorb
+      ? "is-p0-pulse"
+      : "",
+    keepSummoning ? "is-summoning" : "",
+    keepJelly ? "is-jelly" : "",
+    keepDrop ? "is-bead-drop" : "",
+    keepAbsorb ? "is-bead-absorb" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  signalBar.hidden = overlayState.mode !== "bead" && overlayState.mode !== "pill";
+  cardBody.hidden = overlayState.mode !== "expanded";
+
+  // 1. Render Unified L0.5 Frosted Alabaster Bead + L1 Flow Summary Content
+  const beadCountEl = el("ov-bead-count");
+  beadCountEl.hidden = !(blockers.length > 1 && overlayState.doneBanner === null);
+  beadCountEl.textContent = blockers.length > 1 ? String(blockers.length) : "";
+
+  if (overlayState.mode === "bead" || overlayState.mode === "pill") {
+    const done = overlayState.doneBanner;
+    const pillSig =
+      done !== null
+        ? `done|${done.seat}|${done.title}`
+        : topB !== null
+          ? `b|${topB.key}|${topB.priority}|${topB.detail}|${blockers.length}`
+          : `ok|${lineCount}|${workingSeats.length}`;
+    if (force || pillSig !== overlayState.lastPillSig) {
+      overlayState.lastPillSig = pillSig;
+      const pillContent = el("ov-pill-content");
+      pillContent.replaceChildren();
+      if (done !== null) {
+        const viewBtn = document.createElement("button");
+        viewBtn.type = "button";
+        viewBtn.className = "ov-pill-act is-ok";
+        viewBtn.textContent = "查看";
+        viewBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          overlayState.doneBanner = null;
+          overlayState.tab = "all";
           setOverlayMode("expanded");
-        } else {
-          postNativeOverlay({
-            type: "enterSeat",
-            seat: topB.seat,
-            line: topB.line,
-            command: topB.cmd,
-          });
-          copyText(topB.cmd, act);
-          showOverlayToast(`已呼起 @${topB.seat} 终端接入命令`);
-        }
-      });
-      const exp = document.createElement("button");
-      exp.type = "button";
-      exp.className = "ov-pill-expand";
-      exp.textContent = "⌥B";
-      exp.title = "展开悬浮指令台 (⌥B)";
-      exp.addEventListener("click", (e) => {
-        e.stopPropagation();
-        setOverlayMode("expanded");
-      });
-      pillBar.append(act, exp);
-    } else {
-      pillBar.append(
-        t("span", "batolin", { className: "ov-pill-seat" }),
-        t("span", `${lineCount} 条线运行平稳 · ${workingSeats.length} 席活跃`, {
-          className: "ov-pill-msg",
-        }),
-        t("span", "⌥B", { className: "ov-pill-expand" }),
-      );
+        });
+        const laterBtn = document.createElement("button");
+        laterBtn.type = "button";
+        laterBtn.className = "ov-pill-later";
+        laterBtn.textContent = "×";
+        laterBtn.title = "收起";
+        laterBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          absorbOverlayToHidden();
+        });
+        pillContent.append(
+          t("span", "完成", { className: "ov-pill-prio is-ok" }),
+          t("span", `@${done.seat}`, { className: "ov-pill-seat" }),
+          t("span", done.title, { className: "ov-pill-msg" }),
+          viewBtn,
+          laterBtn,
+        );
+      } else if (topB !== null) {
+        const isAlertTop = isOverlayAlertBlocker(topB);
+        const isQ = topB.kind === "question" || topB.kind === "person_msg";
+        const isGovTop = topB.kind === "proposal" || topB.kind === "join";
+        const topOpts = topB.question?.optionItems.length ?? 0;
+        const prioCls = isAlertTop ? "is-p0" : topB.priority === "P2" ? "is-p2" : "is-p1";
+        const act = document.createElement("button");
+        act.type = "button";
+        act.className = `ov-pill-act ${isAlertTop ? "is-red" : "is-gold"}`;
+        act.textContent = isGovTop
+          ? topB.kind === "proposal"
+            ? "核对"
+            : "认领"
+          : topOpts > 0
+            ? `决策 (${topOpts})`
+            : isQ
+              ? "回复"
+              : "处理";
+        act.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (isGovTop || (topOpts > 0 && topB.question !== undefined) || isQ) {
+            openTopOverlayBlocker(topB);
+          } else {
+            postNativeOverlay({
+              type: "enterSeat",
+              seat: topB.seat,
+              line: topB.line,
+              command: topB.cmd,
+            });
+            copyText(topB.cmd, act);
+            showOverlayToast(`已呼起 @${topB.seat} 终端接入命令`);
+          }
+        });
+        const laterBtn = document.createElement("button");
+        laterBtn.type = "button";
+        laterBtn.className = "ov-pill-later";
+        laterBtn.textContent = "×";
+        laterBtn.title = "收束回雾白瓷滴（右键可暂收至菜单栏）";
+        laterBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          overlayState.pillSticky = false;
+          stopOverlayPillProgress();
+          clearTimeout(overlayState.retractTimer);
+          overlayState.mode = "bead";
+          overlayState.beadResting = true;
+          renderOverlayShell(true);
+        });
+        pillContent.append(
+          t("span", topB.priority, { className: `ov-pill-prio ${prioCls}` }),
+          t("span", `@${topB.seat}`, { className: "ov-pill-seat" }),
+          t("span", topB.detail, { className: "ov-pill-msg" }),
+          ...(blockers.length > 1
+            ? [t("span", `+${blockers.length - 1}`, { className: "ov-pill-more" })]
+            : []),
+          act,
+          laterBtn,
+        );
+      } else {
+        pillContent.append(
+          t("span", "batolin", { className: "ov-pill-seat" }),
+          t("span", `${lineCount} 条线运行平稳 · ${workingSeats.length} 席活跃`, {
+            className: "ov-pill-msg",
+          }),
+        );
+      }
     }
   }
 
@@ -5467,7 +10057,12 @@ function renderOverlayShell(force = false) {
     sBeacon.className = `ov-beacon${blockers.length === 0 ? " is-ok" : ""}`;
     const connLbl = el("ov-conn-pill").lastElementChild;
     if (connLbl !== null) connLbl.textContent = page.demo ? "demo" : "online";
-    el("ov-summary").textContent = `${lineCount} 线 · ${workingSeats.length} 忙`;
+    el("ov-summary").replaceChildren(
+      iconEl(document, "orbit", { size: 11 }),
+      t("span", ` ${lineCount} · `),
+      iconEl(document, "bolt", { size: 11 }),
+      t("span", ` ${workingSeats.length}`),
+    );
 
     /** @type {Record<"needs" | "active" | "all", number>} */
     const counts = { needs: blockers.length, active: workingSeats.length, all: seats.length };
@@ -5522,7 +10117,7 @@ function renderOverlayShell(force = false) {
           overlayState.kbIdx = Math.min(overlayState.kbIdx, shown.length - 1);
           shown.forEach((b, idx) => {
             const row = document.createElement("div");
-            row.className = `ov-row is-blocker${b.bad ? " is-bad" : ""}${idx === overlayState.kbIdx ? " is-kb-focus" : ""}`;
+            row.className = `ov-row is-blocker is-clickable${b.bad ? " is-bad" : ""}${idx === overlayState.kbIdx ? " is-kb-focus" : ""}`;
             const mainRow = document.createElement("div");
             mainRow.className = "ov-row-main";
             const dot = document.createElement("span");
@@ -5532,41 +10127,106 @@ function renderOverlayShell(force = false) {
 
             const isQ = b.kind === "question" || b.kind === "person_msg";
             const isGov = b.kind === "proposal" || b.kind === "join";
+            const optCount = b.question?.optionItems.length ?? 0;
+            const bSeatObj =
+              b.line === page.line
+                ? page.status.objects.get(b.seat)
+                : page.allLines.get(b.line)?.objects.get(b.seat);
+            const bArts = !isGov ? extractSeatArtifacts(bSeatObj) : null;
+            if (bArts?.galleryUrl) {
+              const aBtn = document.createElement("button");
+              aBtn.type = "button";
+              aBtn.className = "ov-art-btn";
+              aBtn.title = `查看 @${b.seat} 产物 (${bArts.total}) → L3 验收台`;
+              aBtn.append(
+                iconEl(document, bArts.videos > 0 ? "film" : "image", { size: 11 }),
+                t("span", String(bArts.total)),
+              );
+              const u = bArts.galleryUrl;
+              aBtn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                openArtifactPreview(u);
+              });
+              acts.append(aBtn);
+            }
+            /** @type {() => void} */
+            let runPrimary = () => {};
             if (isGov) {
+              runPrimary = () => {
+                if (b.proposal !== undefined) openProposalSheet(b.proposal);
+                else if (b.join !== undefined) openJoinSheet(b.join);
+              };
               const gBtn = document.createElement("button");
               gBtn.type = "button";
               gBtn.className = "btn-gold sm";
-              gBtn.append(
-                iconEl(document, b.kind === "proposal" ? "key" : "shield", { size: 11 }),
-                t("span", b.kind === "proposal" ? "核对" : "认领"),
-              );
-              gBtn.addEventListener("click", () => {
-                if (b.proposal !== undefined) openProposalSheet(b.proposal);
-                else if (b.join !== undefined) openJoinSheet(b.join);
+              gBtn.dataset["ovPrimary"] = "1";
+              gBtn.title = b.kind === "proposal" ? "核对并确认治理提案" : "认领新设备加入";
+              gBtn.setAttribute("aria-label", b.kind === "proposal" ? "核对" : "认领");
+              gBtn.append(iconEl(document, b.kind === "proposal" ? "key" : "shield", { size: 12 }));
+              gBtn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                runPrimary();
               });
               acts.append(gBtn);
+            } else if (optCount > 0 && b.question !== undefined) {
+              const decQ = b.question;
+              runPrimary = () =>
+                openDecisionSheet({
+                  key: b.key,
+                  overlayKey: b.key,
+                  line: b.line,
+                  seat: b.seat,
+                  priority: b.priority,
+                  title: decQ.title ?? b.detail,
+                  detail: decQ.detail ?? decQ.text ?? b.detail,
+                  ...(b.threadId !== undefined ? { threadId: b.threadId } : {}),
+                  question: decQ,
+                });
+              const dBtn = document.createElement("button");
+              dBtn.type = "button";
+              dBtn.className = "btn-gold sm";
+              dBtn.dataset["ovPrimary"] = "1";
+              dBtn.title = `展开 ${optCount} 方案决策卡`;
+              dBtn.setAttribute("aria-label", "多选决策");
+              dBtn.append(iconEl(document, "layers", { size: 12 }), t("span", String(optCount)));
+              dBtn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                runPrimary();
+              });
+              acts.append(dBtn);
             } else if (isQ) {
+              runPrimary = () => {
+                overlayState.replyKey = overlayState.replyKey === b.key ? null : b.key;
+                renderOverlayShell(true);
+                triggerOverlayJelly();
+              };
               const rBtn = document.createElement("button");
               rBtn.type = "button";
               rBtn.className = "btn-gold sm";
+              rBtn.dataset["ovPrimary"] = "1";
+              rBtn.dataset["ovReplyBtn"] = "1";
+              rBtn.title = overlayState.replyKey === b.key ? "收起回复框" : `直接回复 @${b.seat}`;
+              rBtn.setAttribute("aria-label", "回复");
               rBtn.append(
-                iconEl(document, "reply", { size: 11 }),
-                t("span", overlayState.replyKey === b.key ? "收起" : "回复"),
+                iconEl(document, overlayState.replyKey === b.key ? "close" : "reply", { size: 12 }),
               );
-              rBtn.addEventListener("click", () => {
-                overlayState.replyKey = overlayState.replyKey === b.key ? null : b.key;
-                renderOverlayShell(true);
+              rBtn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                runPrimary();
               });
               acts.append(rBtn);
             } else {
               const eBtn = document.createElement("button");
               eBtn.type = "button";
               eBtn.className = "btn-gold sm";
+              eBtn.dataset["ovPrimary"] = "1";
+              eBtn.title =
+                b.canAttach === false ? "dsh 席位（只读 0036 会话）" : `进入 @${b.seat} 终端`;
+              eBtn.setAttribute("aria-label", b.canAttach === false ? "看会话" : "进入");
               eBtn.append(
-                iconEl(document, b.canAttach === false ? "transcript" : "terminal", { size: 11 }),
-                t("span", b.canAttach === false ? "看会话" : "进入 ↗"),
+                iconEl(document, b.canAttach === false ? "transcript" : "terminal", { size: 12 }),
               );
-              eBtn.addEventListener("click", () => {
+              runPrimary = () => {
                 if (b.canAttach === false) {
                   showOverlayToast(
                     `${b.seat} 为 dsh 席位（no_attach），请打开完整画布查看 0036 会话记录`,
@@ -5585,12 +10245,22 @@ function renderOverlayShell(force = false) {
                   overlayState.resolvedKeys.add(b.key);
                   window.setTimeout(() => renderOverlayShell(true), 650);
                 }
+              };
+              eBtn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                runPrimary();
               });
               acts.append(eBtn);
             }
+            row.addEventListener("click", (ev) => {
+              const target = /** @type {Element | null} */ (ev.target);
+              if (target !== null && target.closest("button, input, form, a") !== null) return;
+              runPrimary();
+            });
 
             mainRow.append(
               dot,
+              t("span", b.priority, { className: `prio-tag is-${b.priority.toLowerCase()}` }),
               t("span", `@${b.seat}`, { className: "ov-row-seat" }),
               t("span", b.line, { className: "ov-row-line" }),
               t("span", b.detail, { className: "ov-row-text" }),
@@ -5606,43 +10276,61 @@ function renderOverlayShell(force = false) {
               inp.className = "ov-inline-input";
               inp.placeholder = `直接回复 @${b.seat} 并解除阻塞…`;
               inp.autocomplete = "off";
+              inp.addEventListener("keydown", (ev) => {
+                if (isImeComposing(ev)) return;
+                if (ev.key === "Escape") {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  overlayState.replyKey = null;
+                  renderOverlayShell(true);
+                }
+              });
               const sendBtn = document.createElement("button");
               sendBtn.type = "submit";
               sendBtn.className = "btn-gold sm";
               sendBtn.append(iconEl(document, "send", { size: 11 }), t("span", "发送 ↵"));
+              let inlineSending = false;
               form.addEventListener("submit", async (e) => {
                 e.preventDefault();
+                if (inlineSending) return;
                 const val = inp.value.trim();
                 if (!val) {
                   triggerShake(form);
                   inp.focus();
                   return;
                 }
-                if (!b.simulated) {
-                  const r = await ask(
-                    "msg.publish",
-                    {
-                      subject: `seat.${b.seat}`,
-                      body: val,
-                      mode: "turn",
-                      ...(b.threadId !== undefined ? { refs: [b.threadId] } : {}),
-                    },
-                    b.line,
-                  );
-                  if (!r.ok) {
-                    showOverlayToast(`发送失败: ${r.error.code}`);
-                    return;
+                inlineSending = true;
+                sendBtn.disabled = true;
+                try {
+                  if (!b.simulated) {
+                    const r = await ask(
+                      "msg.publish",
+                      {
+                        subject: `seat.${b.seat}`,
+                        body: val,
+                        mode: "turn",
+                        ...(b.threadId !== undefined ? { refs: [b.threadId] } : {}),
+                      },
+                      b.line,
+                    );
+                    if (!r.ok) {
+                      showOverlayToast(`发送失败: ${r.error.code}`);
+                      return;
+                    }
                   }
+                  morphButtonInPlace(
+                    sendBtn,
+                    [iconEl(document, "check", { size: 11 }), t("span", "已回复")],
+                    { morphClass: "is-morphed-gold" },
+                  );
+                  overlayState.resolvedKeys.add(b.key);
+                  overlayState.replyKey = null;
+                  showOverlayToast(`已回复 @${b.seat}，待决已解除`);
+                  window.setTimeout(() => renderOverlayShell(true), 420);
+                } finally {
+                  inlineSending = false;
+                  sendBtn.disabled = false;
                 }
-                morphButtonInPlace(
-                  sendBtn,
-                  [iconEl(document, "check", { size: 11 }), t("span", "已回复")],
-                  { morphClass: "is-morphed-gold" },
-                );
-                overlayState.resolvedKeys.add(b.key);
-                overlayState.replyKey = null;
-                showOverlayToast(`已回复 @${b.seat}，待决已解除`);
-                window.setTimeout(() => renderOverlayShell(true), 420);
               });
               form.append(inp, sendBtn);
               row.append(form);
@@ -5667,21 +10355,15 @@ function renderOverlayShell(force = false) {
           overlayState.kbIdx = Math.min(overlayState.kbIdx, shown.length - 1);
           shown.forEach((s, idx) => {
             const row = document.createElement("div");
-            row.className = `ov-row${idx === overlayState.kbIdx ? " is-kb-focus" : ""}`;
+            row.className = `ov-row is-clickable${idx === overlayState.kbIdx ? " is-kb-focus" : ""}`;
             const mainRow = document.createElement("div");
             mainRow.className = "ov-row-main";
             const dot = document.createElement("span");
             dot.className = `ov-row-dot is-${s.state}`;
-            const stText = SEAT_STATE_TEXT[s.state] ?? s.state;
-            const ctxTxt = s.ctx !== null ? ` · 上下文 ${Math.round(s.ctx * 100)}%` : "";
             const acts = document.createElement("div");
             acts.className = "ov-row-acts";
 
-            const dispBtn = document.createElement("button");
-            dispBtn.type = "button";
-            dispBtn.className = "ov-foot-btn";
-            dispBtn.textContent = "直派";
-            dispBtn.addEventListener("click", () => {
+            const focusSeatDispatch = () => {
               const inp = /** @type {HTMLInputElement | null} */ (
                 document.getElementById("ov-search")
               );
@@ -5690,12 +10372,30 @@ function renderOverlayShell(force = false) {
                 inp.focus();
                 inp.dispatchEvent(new Event("input"));
               }
+            };
+            const dispBtn = document.createElement("button");
+            dispBtn.type = "button";
+            dispBtn.className = "ov-foot-btn";
+            dispBtn.dataset["ovPrimary"] = "1";
+            dispBtn.title = `向 @${s.seat} 直接派发`;
+            dispBtn.setAttribute("aria-label", "直派");
+            dispBtn.append(iconEl(document, "send", { size: 11 }));
+            dispBtn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              focusSeatDispatch();
+            });
+            row.addEventListener("click", (ev) => {
+              const target = /** @type {Element | null} */ (ev.target);
+              if (target !== null && target.closest("button, input, form, a") !== null) return;
+              focusSeatDispatch();
             });
 
             const enterBtn = document.createElement("button");
             enterBtn.type = "button";
             enterBtn.className = "ov-foot-btn is-primary";
-            enterBtn.textContent = "进入 ↗";
+            enterBtn.title = `进入 @${s.seat} 终端`;
+            enterBtn.setAttribute("aria-label", "进入");
+            enterBtn.append(iconEl(document, "terminal", { size: 11 }));
             enterBtn.addEventListener("click", () => {
               postNativeOverlay({
                 type: "enterSeat",
@@ -5706,14 +10406,49 @@ function renderOverlayShell(force = false) {
               copyText(s.cmd, enterBtn);
               showOverlayToast(`已接入 @${s.seat}`);
             });
+            const sObj =
+              s.line === page.line
+                ? page.status.objects.get(s.seat)
+                : page.allLines.get(s.line)?.objects.get(s.seat);
+            const sArts = extractSeatArtifacts(sObj);
+            if (sArts?.galleryUrl) {
+              const aBtn = document.createElement("button");
+              aBtn.type = "button";
+              aBtn.className = "ov-art-btn";
+              aBtn.title = `查看 @${s.seat} 产物 (${sArts.total}) → L3 验收台`;
+              aBtn.append(
+                iconEl(document, sArts.videos > 0 ? "film" : sArts.htmls > 0 ? "globe" : "image", {
+                  size: 11,
+                }),
+                t("span", String(sArts.total)),
+              );
+              const u = sArts.galleryUrl;
+              aBtn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                openArtifactPreview(u);
+              });
+              acts.append(aBtn);
+            }
             acts.append(dispBtn, enterBtn);
 
+            const isPrim = page.primarySeats.get(s.line)?.has(s.seat) === true;
+            const sHealth = s.ctx !== null ? contextHealth(s.ctx) : null;
             mainRow.append(
               dot,
               iconEl(document, s.isHub ? "hub" : hostIconName(s.host), { size: 12 }),
+              ...(isPrim
+                ? [iconEl(document, "star-solid", { size: 10, className: "t-primary-star" })]
+                : []),
               t("span", `@${s.seat}`, { className: "ov-row-seat" }),
               t("span", s.line, { className: "ov-row-line" }),
-              t("span", `${stText} · ${s.device}${ctxTxt}`, { className: "ov-row-text" }),
+              t("span", s.device, { className: "ov-row-text" }),
+              ...(sHealth !== null
+                ? [
+                    t("span", `${sHealth.pct}%`, {
+                      className: `ov-ctx-pill is-${sHealth.tier}`,
+                    }),
+                  ]
+                : []),
               acts,
             );
             row.append(mainRow);
@@ -5729,6 +10464,7 @@ function renderOverlayShell(force = false) {
       blockers.length,
       workingSeats.length,
       topB !== null ? `@${topB.seat}: ${topB.detail}` : "",
+      hasAlert,
     ),
   );
 }
@@ -5745,6 +10481,9 @@ async function main() {
   page.credential = started.credential;
   const first = await ask("local.status");
   if (!first.ok && first.status === 403) return;
+  if (first.ok && first.result !== null && typeof first.result === "object") {
+    page.localRawStatus = /** @type {Record<string, unknown>} */ (first.result);
+  }
   if (isOverlaySurface) {
     ensureOverlayDom();
     draw();

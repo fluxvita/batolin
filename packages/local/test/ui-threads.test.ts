@@ -12,8 +12,10 @@ import { keyedList } from "../src/ui/page/dom.js";
 import {
   constellationLayout,
   context,
+  contextHealth,
   hostCapabilities,
   layout,
+  normalizePriority,
   normalizeTranscript,
   seatQuestion,
   territoryLayout,
@@ -28,26 +30,42 @@ import {
   buildFleetModel,
   buildThreads,
   campaigns,
+  classifyWebAlertState,
+  computeUrgencyLayoutOffsets,
   conditionalTasks,
   DIE_PIP_SLOTS,
+  deriveDecisionPriority,
   descendants,
   deviceCoverage,
   dispatchGuard,
   dryRunDispatch,
   effectiveKind,
   evaluatePermissions,
+  extractSeatArtifacts,
+  extractWorktreeStatus,
+  filterThreads,
+  findMatchingWildcard,
   fleetTier,
   isStaleQuiet,
   isThreadRelevantToMe,
+  isValidSeatName,
+  nextPriority,
+  nextWildcardSeatName,
   normalizeDecisionInbox,
+  normalizeWildcardPools,
   openGates,
+  overdueAttentionItems,
+  parseInlineTarget,
   parseLinks,
   participantsExcludingHub,
+  priorityRank,
   recipient,
   relations,
   rootOf,
   STALE_QUIET_MIN,
+  seatAttentionKey,
   sharedResourceGraph,
+  shouldNudgeInQuietMode,
   subtreeImpact,
   taskTreeSummary,
   threadOrder,
@@ -1202,8 +1220,17 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
       kind: "permission",
       tool: "Bash",
       toolUseId: "call_1",
+      title: null,
       text: "pnpm test",
+      detail: null,
+      priority: null,
+      ref: null,
+      url: null,
       options: ["allow", "deny"],
+      optionItems: [
+        { id: "opt_0", label: "allow", desc: "", recommended: false },
+        { id: "opt_1", label: "deny", desc: "", recommended: false },
+      ],
     });
 
     const items = attentionItems(new Map([["dsh-qa", dshSeat]]), new Map(), "zyr-thinkpad");
@@ -1264,5 +1291,425 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
     assert.deepEqual(inbox.proposals[0]?.widens, ["passive -> turn"]);
     assert.equal(inbox.joins.length, 1);
     assert.equal(inbox.joins[0]?.verification_code, "A7F2-91C4");
+  });
+});
+
+describe("batolin ui: priority P0/P1/P2, context health, multi-option decisions & quiet mode", () => {
+  it("grades context_window into 3 honest health tiers and returns null when unreported", () => {
+    assert.equal(contextHealth({ seat: "a", instance: {} }), null);
+    assert.deepEqual(contextHealth({ signals: { context_window: { used_percentage: 47 } } }), {
+      pct: 47,
+      ratio: 0.47,
+      tier: "healthy",
+      label: "充裕",
+    });
+    assert.deepEqual(contextHealth({ signals: { context: { used: 0.71 } } }), {
+      pct: 71,
+      ratio: 0.71,
+      tier: "warm",
+      label: "拥挤",
+    });
+    assert.deepEqual(contextHealth({ signals: { context: { used: 0.86 } } }), {
+      pct: 86,
+      ratio: 0.86,
+      tier: "critical",
+      label: "过载",
+    });
+  });
+
+  it("normalizes high-context multi-option approval payloads directly onto 0038 signals.question", () => {
+    const migratedSeat = {
+      seat: "ui-ux",
+      host: "antigravity",
+      state: "blocked",
+      instance: { pid: 901 },
+      signals: {
+        context: { used: 0.84 },
+        question: {
+          kind: "question",
+          priority: "P2",
+          ref: "acme/web!100",
+          url: "https://gitlab.example.com/acme/web/-/merge_requests/100",
+          title: "[P2 再次冲突] web!100：440 个 public/ 产物冲突",
+          detail:
+            "零源码冲突，全部 440 处均为生成的 public/ 静态页；rebase 重建时需跑通 home-performance。",
+          options: [
+            {
+              id: "dispatch_ui_rebase_and_assign_reviewer",
+              label: "派「UI · 控制台」rebase 并指派 @reviewer（推荐）",
+              desc: "零源码冲突，重跑构建后强推并提审。",
+              recommended: true,
+            },
+            {
+              id: "dispatch_ui_rebase_only",
+              label: "仅 rebase + 重构建推送",
+              desc: "暂不指派 Reviewer。",
+            },
+          ],
+        },
+      },
+    };
+    const sq = seatQuestion(migratedSeat);
+    assert.ok(sq !== null);
+    assert.equal(sq.priority, "P2");
+    assert.equal(sq.ref, "acme/web!100");
+    assert.equal(sq.optionItems.length, 2);
+    assert.equal(sq.optionItems[0]?.recommended, true);
+    assert.equal(sq.optionItems[0]?.id, "dispatch_ui_rebase_and_assign_reviewer");
+
+    const failedSeat = { seat: "build", state: "failed", instance: { pid: 902 } };
+    const items = attentionItems(
+      new Map([
+        ["ui-ux", migratedSeat],
+        ["build", failedSeat],
+      ]),
+      new Map(),
+      "zyr-thinkpad",
+    );
+    assert.equal(items.length, 2);
+    assert.equal(items[0]?.seat, "build", "P0 failed seat sorts ahead of P2 multi-option decision");
+    assert.equal(items[0]?.priority, "P0");
+    assert.equal(items[1]?.seat, "ui-ux");
+    assert.equal(items[1]?.priority, "P2");
+    assert.equal(items[1]?.actionType, "decide");
+  });
+
+  it("derives explicit/hard-signal priorities, supports session overrides, and gates quiet mode", () => {
+    assert.equal(normalizePriority("[P0] emergency stop"), "P0");
+    assert.equal(normalizePriority("ordinary sentence"), null);
+    assert.equal(deriveDecisionPriority({ kind: "proposal", widensCount: 2 }), "P0");
+    assert.equal(deriveDecisionPriority({ kind: "join" }), "P2");
+    assert.equal(deriveDecisionPriority({ kind: "join" }, "P0"), "P0");
+    assert.equal(nextPriority("P0"), "P1");
+    assert.equal(nextPriority("P1"), "P2");
+    assert.equal(nextPriority("P2"), "P0");
+    assert.ok(priorityRank("P0") < priorityRank("P1") && priorityRank("P1") < priorityRank("P2"));
+    assert.equal(shouldNudgeInQuietMode("P0", true), true);
+    assert.equal(shouldNudgeInQuietMode("P1", true), false);
+    assert.equal(shouldNudgeInQuietMode("P2", true), false);
+    assert.equal(shouldNudgeInQuietMode("P2", false), true);
+  });
+});
+
+describe("batolin ui: 0031 wildcard agent creation & auto-spawn on unspecified target", () => {
+  const sampleLocal = {
+    device_name: "zyr-thinkpad",
+    wildcard_seats: [
+      {
+        line: "my-fleet",
+        prefix: "agent-",
+        kind: "claude-code",
+        cwd: "~/workspace",
+        permission_mode: null,
+        max_running: 4,
+        max_names: 8,
+        running: 1,
+        names: ["agent-1"],
+        hold: "local",
+        hold_problem: null,
+      },
+      {
+        line: "my-fleet",
+        prefix: "refused-",
+        kind: "dsh",
+        cwd: "~/workspace",
+        permission_mode: null,
+        max_running: 2,
+        max_names: 4,
+        running: 0,
+        names: [],
+        hold: "refused",
+        hold_problem: "name_taken",
+      },
+      {
+        line: "other-line",
+        prefix: "other-",
+        kind: "codex",
+        cwd: "~/other",
+        permission_mode: null,
+        max_running: 2,
+        max_names: 4,
+        running: 0,
+        names: [],
+        hold: "local",
+        hold_problem: null,
+      },
+    ],
+    remote_wildcard_seats: [
+      { line: "my-fleet", prefix: "gpu-", device_name: "linux-box", kind: "dsh" },
+    ],
+  };
+
+  it("normalizes local + remote 0031 wildcard pools and generates collision-free seat names", () => {
+    const pools = normalizeWildcardPools(sampleLocal, "my-fleet");
+    assert.equal(pools.length, 3);
+    assert.equal(pools[0]?.prefix, "agent-");
+    assert.equal(pools[0]?.remote, false);
+    assert.equal(pools[2]?.prefix, "gpu-");
+    assert.equal(pools[2]?.remote, true);
+
+    assert.ok(pools[0] !== undefined && pools[1] !== undefined);
+    assert.equal(nextWildcardSeatName(pools[0], ["orch", "agent-1"]), "agent-2");
+    assert.equal(nextWildcardSeatName(pools[1], ["orch"]), null, "refused pool cannot spawn");
+    assert.equal(isValidSeatName("agent-2"), true);
+    assert.equal(isValidSeatName("system"), false);
+    assert.equal(isValidSeatName("Bad Space"), false);
+  });
+
+  it("parses unspecified prompts, existing @seats, and named wildcard @prefix-name spawns", () => {
+    const pools = normalizeWildcardPools(sampleLocal, "my-fleet");
+    const existing = new Set(["orch", "dsh-qa", "agent-1"]);
+
+    const unspec = parseInlineTarget("帮我排查 Safari 白屏问题", existing, pools);
+    assert.equal(unspec.mode, "unspecified");
+    assert.equal(unspec.seat, null);
+    assert.equal(unspec.body, "帮我排查 Safari 白屏问题");
+
+    const hit = parseInlineTarget("@dsh-qa 跑一下单测", existing, pools);
+    assert.equal(hit.mode, "existing");
+    assert.equal(hit.seat, "dsh-qa");
+    assert.equal(hit.body, "跑一下单测");
+
+    const namedSpawn = parseInlineTarget("@agent-auth 修一下登录态", existing, pools);
+    assert.equal(namedSpawn.mode, "spawn_named");
+    assert.equal(namedSpawn.seat, "agent-auth");
+    assert.equal(namedSpawn.body, "修一下登录态");
+
+    const matched = findMatchingWildcard(pools, "gpu-train1");
+    assert.ok(matched !== null && matched.pool.remote === true && matched.full === false);
+
+    const bad = parseInlineTarget("@ghost-1 你好", existing, pools);
+    assert.equal(bad.mode, "unknown_target");
+  });
+});
+
+describe("batolin ui: worktree telemetry, collab archive search & urgency smart sort", () => {
+  it("extracts git worktree branch and dirty count cleanly", () => {
+    assert.equal(extractWorktreeStatus(undefined), null);
+    assert.equal(extractWorktreeStatus({ seat: "a", signals: {} }), null);
+    const clean = extractWorktreeStatus({
+      seat: "ui-ux",
+      signals: { worktree: { branch: "main", dirty_count: 0, path: "/tmp/repo" } },
+    });
+    assert.deepEqual(clean, { branch: "main", dirtyCount: 0, dirty: false, path: "/tmp/repo" });
+    const dirty = extractWorktreeStatus({
+      seat: "artifact",
+      signals: { worktree: { branch: "feat/renderer", dirty_count: 4 } },
+    });
+    assert.deepEqual(dirty, { branch: "feat/renderer", dirtyCount: 4, dirty: true, path: null });
+  });
+
+  it("filters collab threads by multi-token keyword and status across parent + child messages", () => {
+    const states = new Map<string, Record<string, unknown>>([
+      ["router", { seat: "router", state: "idle", instance: {} }],
+      ["ui-ux", { seat: "ui-ux", state: "idle", instance: {} }],
+      ["qa", { seat: "qa", state: "idle", instance: {} }],
+    ]);
+    const msgs = [
+      {
+        id: "m1",
+        ts: "2026-12-19T10:00:00.000Z",
+        subject: "seat.router",
+        from: { kind: "source", name: "gitlab" },
+        origin: "external",
+        reply_to: null,
+        refs: [],
+        body: "[acme/web!100] 首页性能回归修复",
+      },
+      {
+        id: "m2",
+        ts: "2026-12-19T10:01:00.000Z",
+        subject: "seat.ui-ux",
+        from: { kind: "seat", name: "router" },
+        origin: "session",
+        reply_to: null,
+        refs: ["m1"],
+        body: "请 rebase web!100 并重跑构建",
+      },
+      {
+        id: "m3",
+        ts: "2026-12-19T10:05:00.000Z",
+        subject: "seat.router",
+        from: { kind: "seat", name: "qa" },
+        origin: "session",
+        kind: "done",
+        reply_to: null,
+        refs: [],
+        body: "Console v0.1.1-rc.123 回归验证通过",
+      },
+    ];
+    const threads = buildThreads(msgs, states);
+    const roots = [...threads.values()].filter((th) => th.parent === null);
+
+    const byMr = filterThreads(roots, "!100 ui-ux", "all", threads);
+    assert.equal(byMr.length, 1);
+    assert.equal(byMr[0]?.id, "m1");
+
+    const doneOnly = filterThreads(roots, "", "done", threads);
+    assert.equal(doneOnly.length, 1);
+    assert.equal(doneOnly[0]?.id, "m3");
+
+    const none = filterThreads(roots, "nonexistent-token", "all", threads);
+    assert.equal(none.length, 0);
+  });
+
+  it("permutes non-hub seats by urgency into existing spatial slots without overlaps", () => {
+    const nodes = [
+      { name: "router", x: 100, y: 200, w: 160, h: 52, obj: { seat: "router", state: "idle" } },
+      {
+        name: "idle-a",
+        x: 320,
+        y: 80,
+        w: 160,
+        h: 52,
+        obj: { seat: "idle-a", state: "idle", signals: { context: { used: 0.2 } } },
+      },
+      {
+        name: "heavy-b",
+        x: 320,
+        y: 180,
+        w: 160,
+        h: 52,
+        obj: { seat: "heavy-b", state: "idle", signals: { context: { used: 0.9 } } },
+      },
+      {
+        name: "blocked-c",
+        x: 320,
+        y: 280,
+        w: 160,
+        h: 52,
+        obj: { seat: "blocked-c", state: "blocked", signals: { context: { used: 0.5 } } },
+      },
+    ];
+    const offsets = computeUrgencyLayoutOffsets(nodes, "router");
+    assert.equal(offsets.has("router"), false, "hub stays anchored");
+    assert.deepEqual(
+      offsets.get("blocked-c"),
+      { dx: 0, dy: -200 },
+      "blocked seat promoted to top slot",
+    );
+    assert.deepEqual(offsets.get("idle-a"), { dx: 0, dy: 200 }, "idle seat moved to bottom slot");
+  });
+
+  it("extracts seat L3 artifact capsules and rejects non-loopback URLs", () => {
+    assert.equal(extractSeatArtifacts(undefined), null);
+    const parsed = extractSeatArtifacts({
+      seat: "promo-video",
+      signals: {
+        artifacts: {
+          total: 2,
+          images: 1,
+          videos: 1,
+          htmls: 0,
+          gallery_url: "http://127.0.0.1:4701/preview?seat=promo-video",
+          items: [
+            {
+              id: "art_1",
+              kind: "video",
+              name: "promo.mp4",
+              previewUrl: "http://127.0.0.1:4701/preview?seat=promo-video&id=art_1",
+            },
+            {
+              id: "art_evil",
+              kind: "html",
+              name: "evil.html",
+              previewUrl: "https://evil.example.com/phish.html",
+            },
+          ],
+        },
+      },
+    });
+    assert.ok(parsed !== null);
+    assert.equal(parsed.videos, 1);
+    assert.equal(parsed.items.length, 1, "external non-loopback artifact URL rejected");
+    assert.equal(parsed.items[0]?.id, "art_1");
+  });
+
+  it("produces identical seatAttentionKey across Seat Drawer, Collab, and attentionItems", () => {
+    const uiObj = {
+      seat: "ui-ux",
+      state: "blocked",
+      instance: { pid: 1 },
+      waiting_for: "[P2 再次冲突] web!100",
+      attention: { kind: "question", since: "2026-12-19T14:39:00.000Z" },
+      signals: {
+        question: {
+          kind: "question",
+          priority: "P2",
+          title: "[P2 再次冲突] web!100",
+          text: "[P2 再次冲突] web!100",
+          options: [{ id: "opt1", label: "Rebase", recommended: true }],
+        },
+      },
+    };
+    const items = attentionItems(new Map([["ui-ux", uiObj]]), new Map(), "mac-mini");
+    assert.equal(items.length, 1);
+    assert.equal(seatAttentionKey("ui-ux", uiObj), items[0]?.key);
+    assert.equal(items[0]?.key, "seat:ui-ux:question:2026-12-19T14:39:00.000Z");
+  });
+
+  it("classifies Web App alert states and evaluates SLA overdue reminders", () => {
+    const emptyGov = { proposals: [], joins: [] };
+    assert.equal(classifyWebAlertState([], emptyGov, 0, 0).favicon, "icon.svg");
+    assert.equal(classifyWebAlertState([], emptyGov, 0, 2).favicon, "icon-working.svg");
+
+    const p1Item = {
+      key: "seat:ui-ux:question:1",
+      kind: "question" as const,
+      priority: "P1" as const,
+      badge: "等你回答",
+      title: "ui-ux",
+      detail: "440 处冲突",
+      where: "mac",
+      actionLabel: "决策",
+      actionType: "decide" as const,
+    };
+    const p0Item = {
+      ...p1Item,
+      key: "seat:db:failed:1",
+      kind: "failed" as const,
+      priority: "P0" as const,
+    };
+    const qState = classifyWebAlertState([p1Item], emptyGov, 0, 1);
+    assert.equal(qState.tone, "question");
+    assert.equal(qState.favicon, "icon-question.svg");
+    assert.ok(qState.title.includes("❓"));
+
+    const aState = classifyWebAlertState([p1Item, p0Item], emptyGov, 0, 1);
+    assert.equal(aState.tone, "alert");
+    assert.equal(aState.favicon, "icon-alert.svg");
+    assert.ok(aState.title.includes("🔴"));
+
+    const t0 = 1_000_000;
+    const seenAt = new Map([
+      [p1Item.key, t0],
+      [p0Item.key, t0],
+    ]);
+    const remCounts = new Map<string, number>();
+    const due16 = overdueAttentionItems([p1Item, p0Item], seenAt, remCounts, t0 + 16 * 60_000, {
+      quietMode: false,
+    });
+    assert.deepEqual(
+      due16.map((x) => x.key),
+      [p0Item.key],
+    );
+    const due35Quiet = overdueAttentionItems(
+      [p1Item, p0Item],
+      seenAt,
+      remCounts,
+      t0 + 35 * 60_000,
+      {
+        quietMode: true,
+      },
+    );
+    assert.deepEqual(
+      due35Quiet.map((x) => x.key),
+      [p0Item.key],
+    );
+    remCounts.set(p0Item.key, 3);
+    const dueCapped = overdueAttentionItems([p0Item], seenAt, remCounts, t0 + 60 * 60_000, {
+      quietMode: false,
+    });
+    assert.equal(dueCapped.length, 0);
   });
 });

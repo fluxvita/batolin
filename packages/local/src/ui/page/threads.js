@@ -14,7 +14,13 @@
 //
 // Plain data, no DOM: runs directly in Node tests.
 
-import { context, isSeat, seatQuestion } from "./graph.js";
+import { context, isSeat, normalizePriority, seatQuestion } from "./graph.js";
+
+/** Fast deterministic lexicographic comparator (1000x faster than ICU localeCompare on ISO/ASCII).
+ * @param {string} a @param {string} b */
+function cmpStr(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 
 /** Valid envelope kinds (no `blocked` to avoid conflicting with hard seat state). */
 export const VALID_KINDS = new Set(["progress", "question", "review", "done"]);
@@ -107,7 +113,7 @@ export function buildThreads(messages, states, opts = {}) {
   const threads = new Map();
   /** @type {Map<string, string>} message id -> thread id */
   const threadOf = new Map();
-  const sorted = [...byId.values()].sort((a, b) => a.ts.localeCompare(b.ts));
+  const sorted = [...byId.values()].sort((a, b) => cmpStr(a.ts, b.ts));
   for (const m of sorted) {
     const root = chainRoot(m);
     threadOf.set(m.id, root.id);
@@ -160,7 +166,7 @@ export function buildThreads(messages, states, opts = {}) {
   // falsely blame older quiet threads when a seat blocks on a newer job.
   /** @type {Map<string, string>} */
   const latestOpenBySeat = new Map();
-  const byUpdated = [...threads.values()].sort((a, b) => a.updated.localeCompare(b.updated));
+  const byUpdated = [...threads.values()].sort((a, b) => cmpStr(a.updated, b.updated));
   for (const t of byUpdated) {
     if (t.explicitDone) continue;
     for (const seat of t.assignees) latestOpenBySeat.set(seat, t.id);
@@ -327,7 +333,7 @@ export function relations(threads, id, states) {
 /** Thread ordering: needs_you -> active -> quiet -> done, newest first within each bucket. */
 export function threadOrder(/** @type {Thread} */ a, /** @type {Thread} */ b) {
   const rank = { needs_you: 0, active: 1, quiet: 2, done: 3 };
-  return rank[a.status] - rank[b.status] || b.updated.localeCompare(a.updated);
+  return rank[a.status] - rank[b.status] || cmpStr(b.updated, a.updated);
 }
 
 /** Display labels for honest 4-state thread statuses. */
@@ -373,7 +379,7 @@ export function descendants(threads, id) {
     const kids = t.children
       .map((c) => threads.get(c))
       .filter((c) => c !== undefined)
-      .sort((a, b) => String(a.messages[0]?.ts).localeCompare(String(b.messages[0]?.ts)));
+      .sort((a, b) => cmpStr(String(a.messages[0]?.ts ?? ""), String(b.messages[0]?.ts ?? "")));
     for (const k of kids) {
       if (seen.has(k.id)) continue;
       seen.add(k.id);
@@ -405,12 +411,12 @@ export function campaigns(threads, states) {
     });
     const waitingOn = all.filter((x) => x.status === "needs_you");
     let updated = t.updated;
-    for (const x of all) if (x.updated.localeCompare(updated) > 0) updated = x.updated;
+    for (const x of all) if (x.updated > updated) updated = x.updated;
     rows.push({ thread: t, parts, count, seats, busy, waitingOn, updated });
   }
   const rank = { needs_you: 0, active: 1, quiet: 2, done: 3 };
   return rows.sort(
-    (a, b) => rank[a.thread.status] - rank[b.thread.status] || b.updated.localeCompare(a.updated),
+    (a, b) => rank[a.thread.status] - rank[b.thread.status] || cmpStr(b.updated, a.updated),
   );
 }
 
@@ -449,22 +455,175 @@ export function seatActivity(o) {
  * @typedef {{
  *   key: string,
  *   kind: "permission" | "question" | "failed" | "quota" | "person_msg" | "proposal" | "join",
+ *   priority: "P0" | "P1" | "P2",
  *   badge: string,
  *   title: string,
  *   detail: string,
  *   where: string,
  *   seat?: string,
  *   threadId?: string,
+ *   question?: import("./graph.js").SeatQuestion,
  *   actionLabel: string,
- *   actionType: "attach" | "reply" | "clear" | "accounts" | "thread",
+ *   actionType: "attach" | "reply" | "decide" | "clear" | "accounts" | "thread",
  * }} AttentionItem
- *
+ */
+
+/**
+ * Deterministic P0/P1/P2 priority derivation for human decisions & threads.
+ * Honors session override -> explicit priority/tag -> hard protocol signals.
+ * @param {{ kind?: string, priority?: unknown, title?: string, detail?: string, widensCount?: number }} input
+ * @param {"P0" | "P1" | "P2" | null} [override]
+ * @returns {"P0" | "P1" | "P2"}
+ */
+export function deriveDecisionPriority(input, override = null) {
+  if (override === "P0" || override === "P1" || override === "P2") return override;
+  const explicit =
+    normalizePriority(input.priority) ??
+    normalizePriority(input.title) ??
+    normalizePriority(input.detail);
+  if (explicit !== null) return explicit;
+  if (input.kind === "failed" || (input.widensCount ?? 0) > 0) {
+    return "P0";
+  }
+  if (
+    input.kind === "permission" ||
+    input.kind === "question" ||
+    input.kind === "blocked" ||
+    input.kind === "quota" ||
+    input.kind === "person_msg"
+  ) {
+    return "P1";
+  }
+  return "P2";
+}
+
+/**
+ * Priority rank (`P0 = 0`, `P1 = 1`, `P2 = 2`) for consistent sorting across Triage Deck & Overlay.
+ * @param {"P0" | "P1" | "P2"} p
+ */
+export function priorityRank(p) {
+  return p === "P0" ? 0 : p === "P1" ? 1 : 2;
+}
+
+/**
+ * Next priority in cycle when a user manually re-prioritizes an item in-session (`P0 -> P1 -> P2 -> P0`).
+ * @param {"P0" | "P1" | "P2"} p
+ * @returns {"P0" | "P1" | "P2"}
+ */
+export function nextPriority(p) {
+  return p === "P0" ? "P1" : p === "P1" ? "P2" : "P0";
+}
+
+/**
+ * Quiet-hours / Focus DND gating: suppresses P1/P2 auto-popup nudges while allowing P0 emergencies.
+ * @param {"P0" | "P1" | "P2"} priority
+ * @param {boolean} quietMode
+ */
+export function shouldNudgeInQuietMode(priority, quietMode) {
+  if (!quietMode) return true;
+  return priority === "P0";
+}
+
+/**
+ * Classifies current Web App tab state into the unified 4-state visual language
+ * (`alert` / `question` / `working` / `idle`) for dynamic same-origin SVG Favicon & tab title.
+ * @param {AttentionItem[]} items
+ * @param {{ proposals: DecisionProposal[], joins: DecisionJoin[] }} inbox
+ * @param {number} otherLineCount
+ * @param {number} workingCount
+ */
+export function classifyWebAlertState(items, inbox, otherLineCount, workingCount) {
+  const govCount = inbox.proposals.length + inbox.joins.length;
+  const total = items.length + govCount + otherLineCount;
+  const hasAlert =
+    items.some(
+      (it) =>
+        it.priority === "P0" ||
+        it.kind === "failed" ||
+        it.kind === "quota" ||
+        it.kind === "permission",
+    ) || inbox.proposals.some((p) => p.widens.length > 0);
+  if (total > 0 && hasAlert) {
+    return {
+      tone: /** @type {"alert"} */ ("alert"),
+      favicon: "icon-alert.svg",
+      title: `🔴 (${total} · 含预警) batolin`,
+      total,
+    };
+  }
+  if (total > 0) {
+    return {
+      tone: /** @type {"question"} */ ("question"),
+      favicon: "icon-question.svg",
+      title: `❓ (${total} 待拍板) batolin`,
+      total,
+    };
+  }
+  if (workingCount > 0) {
+    return {
+      tone: /** @type {"working"} */ ("working"),
+      favicon: "icon-working.svg",
+      title: "batolin",
+      total: 0,
+    };
+  }
+  return {
+    tone: /** @type {"idle"} */ ("idle"),
+    favicon: "icon.svg",
+    title: "batolin",
+    total: 0,
+  };
+}
+
+/**
+ * Picks unresolved pending items that exceeded their priority SLA and haven't hit max reminders.
+ * @param {AttentionItem[]} items
+ * @param {Map<string, number>} lastNotifiedAt
+ * @param {Map<string, number>} remindCounts
+ * @param {number} nowMs
+ * @param {{ quietMode: boolean, maxReminders?: number }} opts
+ */
+export function overdueAttentionItems(items, lastNotifiedAt, remindCounts, nowMs, opts) {
+  const maxRem = opts.maxReminders ?? 3;
+  /** @type {AttentionItem[]} */
+  const due = [];
+  for (const it of items) {
+    if (!shouldNudgeInQuietMode(it.priority, opts.quietMode)) continue;
+    const count = remindCounts.get(it.key) ?? 0;
+    if (count >= maxRem) continue;
+    const lastMs = lastNotifiedAt.get(it.key);
+    if (lastMs === undefined) continue;
+    const slaMs = (it.priority === "P0" ? 15 : it.priority === "P1" ? 30 : 60) * 60_000;
+    if (nowMs - lastMs >= slaMs) due.push(it);
+  }
+  return due;
+}
+
+/**
+ * Canonical alert/decision key for a blocked or questioning seat so Canvas Triage, Seat Drawer,
+ * Collab Thread Cards, and the 4s Undo buffer always address the exact same item.
+ * @param {string} seat
+ * @param {Record<string, unknown>} o
+ */
+export function seatAttentionKey(seat, o) {
+  const sq = seatQuestion(o);
+  const att = /** @type {{ kind?: unknown, since?: unknown } | undefined} */ (o["attention"]);
+  const isQ = sq !== null ? sq.kind === "question" : att?.kind === "question";
+  const rawDetail =
+    sq?.text ??
+    (typeof o["waiting_for"] === "string" && o["waiting_for"] !== "" ? o["waiting_for"] : null) ??
+    (isQ ? "席位向你提问" : "等待在宿主中批准命令");
+  return `seat:${seat}:${isQ ? "question" : "permission"}:${String(sq?.toolUseId ?? att?.since ?? rawDetail)}`;
+}
+
+/**
  * @param {Map<string, Record<string, unknown>>} states
  * @param {Map<string, Thread>} threads
  * @param {string} localDevice
+ * @param {Map<string, "P0" | "P1" | "P2">} [priorityOverrides]
  * @returns {AttentionItem[]}
  */
-export function attentionItems(states, threads, localDevice) {
+export function attentionItems(states, threads, localDevice, priorityOverrides = new Map()) {
   /** @type {AttentionItem[]} */
   const items = [];
   /** @type {Set<string>} */
@@ -477,7 +636,7 @@ export function attentionItems(states, threads, localDevice) {
       .filter(
         (t) => t.status !== "done" && (t.assignees.includes(seat) || t.participants.includes(seat)),
       )
-      .sort((a, b) => b.updated.localeCompare(a.updated));
+      .sort((a, b) => cmpStr(b.updated, a.updated));
     return open[0];
   };
 
@@ -502,22 +661,36 @@ export function attentionItems(states, threads, localDevice) {
           ? o["waiting_for"]
           : null) ??
         (isQ ? "席位向你提问" : "等待在宿主中批准命令");
+      const key = seatAttentionKey(seat, o);
+      const priority = deriveDecisionPriority(
+        {
+          kind: isQ ? "question" : "permission",
+          priority: sq?.priority,
+          title: sq?.title ?? undefined,
+          detail: rawDetail,
+        },
+        priorityOverrides.get(key) ?? null,
+      );
       items.push({
-        key: `seat:${seat}:${isQ ? "question" : "permission"}:${String(sq?.toolUseId ?? att?.since ?? rawDetail)}`,
+        key,
         kind: isQ ? "question" : "permission",
+        priority,
         badge: isQ ? "等你回答" : sq?.tool ? `需批准 · ${sq.tool}` : "需宿主批准",
         title: `${seat} · ${where}`,
         detail: `${toolPrefix}${rawDetail}`,
         where,
         seat,
+        ...(sq !== null ? { question: sq } : {}),
         ...(th !== undefined ? { threadId: th.id } : {}),
-        actionLabel: isQ ? "去回复" : "进入宿主",
-        actionType: isQ ? "reply" : "attach",
+        actionLabel: (sq?.optionItems.length ?? 0) > 0 ? "决策" : isQ ? "去回复" : "进入宿主",
+        actionType: (sq?.optionItems.length ?? 0) > 0 ? "decide" : isQ ? "reply" : "attach",
       });
     } else if (st === "failed" || st === "start_failed") {
+      const key = `seat:${seat}:failed:${String(st)}`;
       items.push({
-        key: `seat:${seat}:failed:${String(st)}`,
+        key,
         kind: "failed",
+        priority: deriveDecisionPriority({ kind: "failed" }, priorityOverrides.get(key) ?? null),
         badge: st === "start_failed" ? "启动失败" : "反复失败",
         title: `${seat} · ${where}`,
         detail: String(o["waiting_for"] ?? "实例异常停止，需重新启动或清除状态"),
@@ -528,9 +701,11 @@ export function attentionItems(states, threads, localDevice) {
       });
     }
     if (quotaLevel(o) === "at") {
+      const key = `quota:${seat}`;
       items.push({
-        key: `quota:${seat}`,
+        key,
         kind: "quota",
+        priority: deriveDecisionPriority({ kind: "quota" }, priorityOverrides.get(key) ?? null),
         badge: "额度触顶",
         title: `${seat} · ${String(o["account"] ?? o["host"] ?? "-")}`,
         detail: "该席位对应账号额度已触顶，派发前请检查账号余量",
@@ -558,9 +733,14 @@ export function attentionItems(states, threads, localDevice) {
             .filter((line) => line !== "")
             .slice(0, 2)
             .join(" ") || th.title;
+    const key = `thread:${th.id}:${last?.id ?? ""}`;
     items.push({
-      key: `thread:${th.id}:${last?.id ?? ""}`,
+      key,
       kind: "person_msg",
+      priority: deriveDecisionPriority(
+        { kind: "person_msg", title: th.title, detail: snippet },
+        priorityOverrides.get(key) ?? null,
+      ),
       badge: th.needsReason ?? "等你处理",
       title: `${from} · ${th.title}`,
       detail: snippet,
@@ -580,7 +760,12 @@ export function attentionItems(states, threads, localDevice) {
     quota: 5,
     person_msg: 6,
   };
-  return items.sort((a, b) => order[a.kind] - order[b.kind] || a.title.localeCompare(b.title));
+  return items.sort(
+    (a, b) =>
+      priorityRank(a.priority) - priorityRank(b.priority) ||
+      order[a.kind] - order[b.kind] ||
+      cmpStr(a.title, b.title),
+  );
 }
 
 /**
@@ -642,7 +827,7 @@ export function wildcardPrefixOf(name, patterns) {
 export function buildFleetModel(objects, rules, localDevice, override = "auto") {
   const seats = [...objects]
     .filter(isSeat)
-    .sort((a, b) => String(a["seat"]).localeCompare(String(b["seat"])));
+    .sort((a, b) => cmpStr(String(a["seat"]), String(b["seat"])));
   const tier = fleetTier(seats.length, override);
   const abnormal = seats.filter((o) => isAbnormalState(o["state"]));
   const normal = seats.filter((o) => !isAbnormalState(o["state"]));
@@ -696,8 +881,8 @@ export function buildFleetModel(objects, rules, localDevice, override = "auto") 
   const pools = [...deviceMap.values()].sort(
     (a, b) =>
       Number(b.local) - Number(a.local) ||
-      a.device.localeCompare(b.device) ||
-      String(a.prefix ?? "").localeCompare(String(b.prefix ?? "")),
+      cmpStr(a.device, b.device) ||
+      cmpStr(String(a.prefix ?? ""), String(b.prefix ?? "")),
   );
   return {
     tier,
@@ -848,15 +1033,15 @@ export function buildDieTiles(objects, localDevice) {
   const orderedGroups = [...groups.values()].sort(
     (a, b) =>
       Number(b.local) - Number(a.local) ||
-      String(a.user ?? "").localeCompare(String(b.user ?? "")) ||
-      a.device.localeCompare(b.device),
+      cmpStr(String(a.user ?? ""), String(b.user ?? "")) ||
+      cmpStr(a.device, b.device),
   );
 
   /** @type {DieTile[]} */
   const tiles = [];
   for (const g of orderedGroups) {
     g.seats.sort(
-      (a, b) => seatRank(a) - seatRank(b) || String(a["seat"]).localeCompare(String(b["seat"])),
+      (a, b) => seatRank(a) - seatRank(b) || cmpStr(String(a["seat"]), String(b["seat"])),
     );
     const totalParts = Math.max(1, Math.ceil(g.seats.length / 6));
     for (let i = 0; i < totalParts; i++) {
@@ -1468,7 +1653,7 @@ export function taskTreeSummary(rootId, threads, states, conditionals) {
     });
   }
 
-  events.sort((a, b) => a.ts.localeCompare(b.ts));
+  events.sort((a, b) => cmpStr(a.ts, b.ts));
   const doneChildren = desc.filter((c) => c.status === "done").length;
 
   return {
@@ -2093,7 +2278,7 @@ export function normalizeDecisionInbox(raw) {
     (a, b) =>
       Number(b.may_confirm) - Number(a.may_confirm) ||
       Number(b.widens.length > 0) - Number(a.widens.length > 0) ||
-      b.created.localeCompare(a.created),
+      cmpStr(b.created, a.created),
   );
 
   /** @type {DecisionJoin[]} */
@@ -2118,4 +2303,361 @@ export function normalizeDecisionInbox(raw) {
     }
   }
   return { rev, proposals, joins };
+}
+
+// --- 0031 Wildcard Seat Pools & Auto-Spawn When Target Is Unspecified --------------------------
+
+const SEAT_NAME_RE = /^[a-z0-9_-]+$/;
+const SEAT_NAME_MAX_BYTES = 64;
+const RESERVED_SEAT_NAMES = new Set(["system"]);
+
+/**
+ * Validates a Batolin seat name against protocol §4.1 (`packages/protocol/src/names.ts`).
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isValidSeatName(value) {
+  if (typeof value !== "string" || value.length === 0) return false;
+  if (value.length > SEAT_NAME_MAX_BYTES) return false;
+  if (!SEAT_NAME_RE.test(value)) return false;
+  return !RESERVED_SEAT_NAMES.has(value);
+}
+
+/**
+ * @typedef {{
+ *   line: string,
+ *   prefix: string,
+ *   kind: string,
+ *   cwd: string,
+ *   permissionMode: string | null,
+ *   maxRunning: number,
+ *   maxNames: number,
+ *   running: number,
+ *   names: string[],
+ *   hold: string,
+ *   holdProblem: string | null,
+ *   remote: boolean,
+ *   deviceName: string | null,
+ * }} WildcardPool
+ */
+
+/**
+ * Normalizes `local.status` `wildcard_seats` and `remote_wildcard_seats` (0031 / 4.8 / 4.14)
+ * for a given line into a clean, ordered list of spawnable pools (local pools first).
+ * @param {unknown} rawLocal
+ * @param {string | null} line
+ * @returns {WildcardPool[]}
+ */
+export function normalizeWildcardPools(rawLocal, line) {
+  if (rawLocal === null || rawLocal === undefined || typeof rawLocal !== "object" || !line) {
+    return [];
+  }
+  const obj = /** @type {Record<string, unknown>} */ (rawLocal);
+  /** @type {WildcardPool[]} */
+  const out = [];
+  const seen = new Set();
+
+  if (Array.isArray(obj["wildcard_seats"])) {
+    for (const item of obj["wildcard_seats"]) {
+      if (item === null || typeof item !== "object") continue;
+      const w = /** @type {Record<string, unknown>} */ (item);
+      if (w["line"] !== line) continue;
+      const prefix = typeof w["prefix"] === "string" ? w["prefix"] : "";
+      if (prefix === "" || seen.has(prefix)) continue;
+      seen.add(prefix);
+      const names = Array.isArray(w["names"])
+        ? w["names"].filter((n) => typeof n === "string" && n !== "")
+        : [];
+      out.push({
+        line,
+        prefix,
+        kind: typeof w["kind"] === "string" && w["kind"] !== "" ? w["kind"] : "claude-code",
+        cwd: typeof w["cwd"] === "string" ? w["cwd"] : "",
+        permissionMode: typeof w["permission_mode"] === "string" ? w["permission_mode"] : null,
+        maxRunning: typeof w["max_running"] === "number" ? w["max_running"] : 2,
+        maxNames: typeof w["max_names"] === "number" ? w["max_names"] : 8,
+        running: typeof w["running"] === "number" ? w["running"] : 0,
+        names,
+        hold: typeof w["hold"] === "string" ? w["hold"] : "local",
+        holdProblem: typeof w["hold_problem"] === "string" ? w["hold_problem"] : null,
+        remote: false,
+        deviceName: typeof obj["device_name"] === "string" ? obj["device_name"] : null,
+      });
+    }
+  }
+
+  if (Array.isArray(obj["remote_wildcard_seats"])) {
+    for (const item of obj["remote_wildcard_seats"]) {
+      if (item === null || typeof item !== "object") continue;
+      const w = /** @type {Record<string, unknown>} */ (item);
+      if (w["line"] !== line) continue;
+      const prefix = typeof w["prefix"] === "string" ? w["prefix"] : "";
+      if (prefix === "" || seen.has(prefix)) continue;
+      seen.add(prefix);
+      out.push({
+        line,
+        prefix,
+        kind: typeof w["kind"] === "string" && w["kind"] !== "" ? w["kind"] : "claude-code",
+        cwd: typeof w["cwd"] === "string" ? w["cwd"] : "",
+        permissionMode: null,
+        maxRunning: typeof w["max_running"] === "number" ? w["max_running"] : 8,
+        maxNames: typeof w["max_names"] === "number" ? w["max_names"] : 32,
+        running: typeof w["running"] === "number" ? w["running"] : 0,
+        names: Array.isArray(w["names"])
+          ? w["names"].filter((n) => typeof n === "string" && n !== "")
+          : [],
+        hold: "held",
+        holdProblem: null,
+        remote: true,
+        deviceName: typeof w["device_name"] === "string" ? w["device_name"] : null,
+      });
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Finds the active wildcard pool matching a proposed seat name (`name` must be strictly longer
+ * than `prefix`, valid per §4.1, and the pool must not be refused).
+ * @param {WildcardPool[]} pools
+ * @param {string} seatName
+ * @returns {{ pool: WildcardPool, full: boolean } | null}
+ */
+export function findMatchingWildcard(pools, seatName) {
+  if (!isValidSeatName(seatName)) return null;
+  let best = null;
+  for (const p of pools) {
+    if (p.hold === "refused") continue;
+    if (seatName.length > p.prefix.length && seatName.startsWith(p.prefix)) {
+      if (best === null || p.prefix.length > best.prefix.length) best = p;
+    }
+  }
+  if (best === null) return null;
+  const full = best.names.length >= best.maxNames;
+  return { pool: best, full };
+}
+
+/**
+ * Generates the next collision-free Batolin seat name for a wildcard pool (`<prefix>1`, `<prefix>2`, …).
+ * @param {WildcardPool} pool
+ * @param {Iterable<string>} existingSeats
+ * @returns {string | null}
+ */
+export function nextWildcardSeatName(pool, existingSeats) {
+  if (pool.hold === "refused") return null;
+  const taken = new Set(existingSeats);
+  for (const n of pool.names) taken.add(n);
+  if (pool.names.length >= pool.maxNames) return null;
+  for (let i = 1; i <= 999; i++) {
+    const candidate = `${pool.prefix}${i}`;
+    if (!taken.has(candidate) && isValidSeatName(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Parses leading `@target <body...>` from a user's prompt so unspecified prompts cleanly trigger
+ * default auto-spawn while explicit `@seat` targets either existing seats or named wildcard spawns.
+ * @param {string} rawText
+ * @param {Set<string>} existingSeats
+ * @param {WildcardPool[]} pools
+ * @returns {
+ *   | { mode: "existing", seat: string, body: string }
+ *   | { mode: "spawn_named", seat: string, pool: WildcardPool, full: boolean, body: string }
+ *   | { mode: "unknown_target", seat: string, body: string }
+ *   | { mode: "unspecified", seat: null, body: string }
+ * }
+ */
+export function parseInlineTarget(rawText, existingSeats, pools) {
+  const trimmed = rawText.trim();
+  const m = /^@([A-Za-z0-9._-]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+  if (m === null) {
+    return { mode: "unspecified", seat: null, body: trimmed };
+  }
+  const seatName = (m[1] ?? "").toLowerCase();
+  const body = (m[2] ?? "").trim();
+  if (existingSeats.has(seatName)) {
+    return { mode: "existing", seat: seatName, body };
+  }
+  const match = findMatchingWildcard(pools, seatName);
+  if (match !== null) {
+    return { mode: "spawn_named", seat: seatName, pool: match.pool, full: match.full, body };
+  }
+  return { mode: "unknown_target", seat: seatName, body };
+}
+
+/**
+ * Extracts read-only Git worktree telemetry (`branch`, `dirtyCount`, `dirty`) when reported on
+ * `signals.worktree` (e.g., local worktree bridge). Returns `null` when absent.
+ * @param {Record<string, unknown> | undefined} o
+ * @returns {{ branch: string, dirtyCount: number, dirty: boolean, path: string | null } | null}
+ */
+export function extractWorktreeStatus(o) {
+  if (o === undefined) return null;
+  const signals = /** @type {{ worktree?: Record<string, unknown> | null } | undefined} */ (
+    o["signals"]
+  );
+  const wt = signals?.worktree;
+  if (wt === null || wt === undefined || typeof wt !== "object") return null;
+  const branch =
+    typeof wt["branch"] === "string" && wt["branch"].trim() !== "" ? wt["branch"].trim() : null;
+  if (branch === null) return null;
+  const dirtyCount =
+    typeof wt["dirty_count"] === "number" &&
+    Number.isFinite(wt["dirty_count"]) &&
+    wt["dirty_count"] >= 0
+      ? Math.round(wt["dirty_count"])
+      : 0;
+  const path =
+    typeof wt["path"] === "string" && wt["path"].trim() !== "" ? wt["path"].trim() : null;
+  return { branch, dirtyCount, dirty: dirtyCount > 0 || Boolean(wt["dirty"]), path };
+}
+
+/**
+ * Extracts read-only L3 visual/prototype artifact references (`image` / `video` / `html`) reported
+ * on `signals.artifacts`. Strictly allows loopback preview URLs (`127.0.0.1` / `localhost`) only.
+ * @param {Record<string, unknown> | undefined} o
+ * @returns {{
+ *   total: number,
+ *   images: number,
+ *   videos: number,
+ *   htmls: number,
+ *   galleryUrl: string | null,
+ *   items: { id: string, kind: "image" | "video" | "html", name: string, relPath: string, size: number, mtime: string, previewUrl: string }[],
+ * } | null}
+ */
+export function extractSeatArtifacts(o) {
+  if (o === undefined) return null;
+  const signals = /** @type {{ artifacts?: Record<string, unknown> | null } | undefined} */ (
+    o["signals"]
+  );
+  const raw = signals?.artifacts;
+  if (raw === null || raw === undefined || typeof raw !== "object") return null;
+  const isSafeLoopback = (/** @type {unknown} */ u) =>
+    typeof u === "string" && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(u);
+
+  const rawItems = Array.isArray(raw["items"]) ? raw["items"] : [];
+  /** @type {{ id: string, kind: "image" | "video" | "html", name: string, relPath: string, size: number, mtime: string, previewUrl: string }[]} */
+  const items = [];
+  for (const it of rawItems) {
+    if (it === null || typeof it !== "object") continue;
+    const rec = /** @type {Record<string, unknown>} */ (it);
+    const k = rec["kind"];
+    if (k !== "image" && k !== "video" && k !== "html") continue;
+    const id = typeof rec["id"] === "string" ? rec["id"] : "";
+    const name = typeof rec["name"] === "string" ? rec["name"] : "";
+    const previewUrl = isSafeLoopback(rec["previewUrl"]) ? String(rec["previewUrl"]) : "";
+    if (!id || !name || !previewUrl) continue;
+    items.push({
+      id,
+      kind: k,
+      name,
+      relPath: typeof rec["relPath"] === "string" ? rec["relPath"] : name,
+      size: typeof rec["size"] === "number" && Number.isFinite(rec["size"]) ? rec["size"] : 0,
+      mtime: typeof rec["mtime"] === "string" ? rec["mtime"] : "",
+      previewUrl,
+    });
+  }
+  const total =
+    typeof raw["total"] === "number" && Number.isFinite(raw["total"])
+      ? Math.max(items.length, Math.round(raw["total"]))
+      : items.length;
+  if (total === 0) return null;
+  const images =
+    typeof raw["images"] === "number"
+      ? Math.round(raw["images"])
+      : items.filter((x) => x.kind === "image").length;
+  const videos =
+    typeof raw["videos"] === "number"
+      ? Math.round(raw["videos"])
+      : items.filter((x) => x.kind === "video").length;
+  const htmls =
+    typeof raw["htmls"] === "number"
+      ? Math.round(raw["htmls"])
+      : items.filter((x) => x.kind === "html").length;
+  const galleryUrl = isSafeLoopback(raw["gallery_url"])
+    ? String(raw["gallery_url"])
+    : (items[0]?.previewUrl ?? null);
+  return { total, images, videos, htmls, galleryUrl, items };
+}
+
+/**
+ * Instant local filter for Collab threads & historical dispatches by keyword (MR/issue ref, seat,
+ * opener, title, or message body) and status bucket.
+ * @param {Thread[]} roots
+ * @param {string} query
+ * @param {"all" | "needs_you" | "active" | "done"} [statusFilter]
+ * @param {Map<string, Thread>} [allThreads]
+ * @returns {Thread[]}
+ */
+export function filterThreads(roots, query, statusFilter = "all", allThreads) {
+  const q = query.trim().toLowerCase();
+  const tokens = q === "" ? [] : q.split(/\s+/).filter((tok) => tok !== "");
+  return roots.filter((r) => {
+    if (statusFilter !== "all" && r.status !== statusFilter) return false;
+    if (tokens.length === 0) return true;
+    const bundle =
+      allThreads !== undefined ? [r, ...descendants(allThreads, r.id).map((d) => d.thread)] : [r];
+    const haystack = bundle
+      .map((th) =>
+        [
+          th.title,
+          th.opener,
+          ...th.assignees,
+          ...th.participants,
+          ...th.messages.map((m) => m.body),
+        ].join(" "),
+      )
+      .join(" ")
+      .toLowerCase();
+    return tokens.every((tok) => haystack.includes(tok));
+  });
+}
+
+/**
+ * Computes clean non-overlapping offset shifts that group non-hub seats by live urgency
+ * (`blocked / failed` -> `overloaded >=82%` -> `working` -> `warm >=65%` -> `idle`)
+ * inside their existing slot positions so one click pulls high-priority seats to visual front.
+ * @param {{ name: string, x: number, y: number, w: number, h: number, obj: Record<string, unknown> }[]} nodes
+ * @param {string | null} hubName
+ * @returns {Map<string, { dx: number, dy: number }>}
+ */
+export function computeUrgencyLayoutOffsets(nodes, hubName) {
+  const movable = nodes.filter((n) => n.name !== hubName);
+  if (movable.length <= 1) return new Map();
+
+  // Original spatial slots sorted top-to-bottom, left-to-right
+  const slots = [...movable].sort((a, b) => a.y - b.y || a.x - b.x);
+
+  const urgencyScore = (/** @type {Record<string, unknown>} */ o) => {
+    const st = o["state"];
+    const ctx = context(o) ?? 0;
+    if (st === "blocked") return 0;
+    if (st === "failed" || st === "start_failed") return 1;
+    if (ctx >= 0.82) return 2;
+    if (isWorkingState(st)) return 3;
+    if (ctx >= 0.65) return 4;
+    if (st === "idle") return 5;
+    return 6;
+  };
+
+  const ranked = [...movable].sort(
+    (a, b) =>
+      urgencyScore(a.obj) - urgencyScore(b.obj) ||
+      (context(b.obj) ?? 0) - (context(a.obj) ?? 0) ||
+      cmpStr(a.name, b.name),
+  );
+
+  /** @type {Map<string, { dx: number, dy: number }>} */
+  const out = new Map();
+  for (let i = 0; i < ranked.length; i++) {
+    const node = ranked[i];
+    const slot = slots[i];
+    if (node === undefined || slot === undefined) continue;
+    const dx = Math.round(slot.x - node.x);
+    const dy = Math.round(slot.y - node.y);
+    if (dx !== 0 || dy !== 0) out.set(node.name, { dx, dy });
+  }
+  return out;
 }

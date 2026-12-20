@@ -274,6 +274,89 @@ const SHAPES = {
     ["circle", { cx: 8, cy: 8, r: 5.5 }],
     ["path", { d: "M8 2.5v11M4.5 8h7" }],
   ],
+  stop: [
+    [
+      "rect",
+      { x: 4.2, y: 4.2, width: 7.6, height: 7.6, rx: 1.4, fill: "currentColor", stroke: "none" },
+    ],
+  ],
+  star: [["path", { d: "M8 2.1 9.8 6l4.2.5-3.1 2.9.8 4.2L8 11.5l-3.7 2.1.8-4.2L2 6.5 6.2 6Z" }]],
+  "star-solid": [
+    [
+      "path",
+      {
+        d: "M8 2.1 9.8 6l4.2.5-3.1 2.9.8 4.2L8 11.5l-3.7 2.1.8-4.2L2 6.5 6.2 6Z",
+        fill: "currentColor",
+        stroke: "none",
+      },
+    ],
+  ],
+  edit: [
+    ["path", { d: "M11.2 2.6 13.4 4.8 6.2 12H4V9.8Z" }],
+    ["path", { d: "M9.6 4.2 11.8 6.4" }],
+  ],
+  save: [
+    ["path", { d: "M3 2.5h8.2L13.5 4.8V13a.8.8 0 0 1-.8.8H3.8A.8.8 0 0 1 3 13Z" }],
+    ["path", { d: "M5.5 2.5v3.5h4.5V2.5M5.5 13.5v-4h5v4" }],
+  ],
+  trash: [
+    [
+      "path",
+      { d: "M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.6a.9.9 0 0 0 .9.9h4a.9.9 0 0 0 .9-.9l.6-8.6" },
+    ],
+  ],
+  refresh: [["path", { d: "M13 8a5 5 0 1 1-1.4-3.5M13 2.5v2.6h-2.6" }]],
+  desk: [
+    ["rect", { x: 2.2, y: 3, width: 11.6, height: 10, rx: 1.5 }],
+    ["path", { d: "M4.8 9.8h6.4M4.8 6.4h3.2" }],
+  ],
+  orbit: [
+    ["circle", { cx: 8, cy: 8, r: 2.2 }],
+    ["ellipse", { cx: 8, cy: 8, rx: 6.2, ry: 3.1, transform: "rotate(-26 8 8)" }],
+    ["circle", { cx: 12.6, cy: 5.5, r: 1, fill: "currentColor", stroke: "none" }],
+  ],
+  chat: [["path", { d: "M2.6 3.5h10.8v7.6H6.8L3.8 13.5v-2.4H2.6Z" }]],
+  tool: [
+    [
+      "path",
+      {
+        d: "M10.4 2.8a3.2 3.2 0 0 0-3.7 4.4L3 10.9a1.4 1.4 0 1 0 2 2l3.7-3.7a3.2 3.2 0 0 0 4.4-3.7l-1.9 1.9-1.7-1.7Z",
+      },
+    ],
+  ],
+  "bell-plus": [
+    ["path", { d: "M3.8 10.5h7.6l-.9-1.4V6.6a2.8 2.8 0 1 0-5.6 0v2.5Z" }],
+    ["path", { d: "M6.3 12.2a1.5 1.5 0 0 0 2.8 0M12.5 2.5v3.6M10.7 4.3h3.6" }],
+  ],
+  info: [
+    ["circle", { cx: 8, cy: 8, r: 5.8 }],
+    ["path", { d: "M8 7.4v3.4" }],
+    ["circle", { cx: 8, cy: 5.2, r: 0.7, fill: "currentColor", stroke: "none" }],
+  ],
+  bolt: [["path", { d: "M8.8 2 3.8 8.8h4L7.2 14l5-6.8h-4Z" }]],
+  "git-branch": [
+    ["circle", { cx: 4.5, cy: 3.5, r: 1.5 }],
+    ["circle", { cx: 4.5, cy: 12.5, r: 1.5 }],
+    ["circle", { cx: 11.5, cy: 5.5, r: 1.5 }],
+    ["path", { d: "M4.5 5v6M11.5 7c0 2.6-2 3.8-7 3.8" }],
+  ],
+  search: [
+    ["circle", { cx: 7.2, cy: 7.2, r: 4.4 }],
+    ["path", { d: "m10.5 10.5 3.1 3.1" }],
+  ],
+  undo: [
+    ["path", { d: "M5 5.5 2.5 8 5 10.5" }],
+    ["path", { d: "M3 8h6.2a3.3 3.3 0 1 1 0 6.6H7.2" }],
+  ],
+  film: [
+    ["rect", { x: 2.2, y: 3, width: 11.6, height: 10, rx: 1.8 }],
+    ["path", { d: "M5.2 3v10M10.8 3v10M2.2 6.3h3M10.8 6.3h3M2.2 9.7h3M10.8 9.7h3" }],
+  ],
+  globe: [
+    ["circle", { cx: 8, cy: 8, r: 5.8 }],
+    ["ellipse", { cx: 8, cy: 8, rx: 2.6, ry: 5.8 }],
+    ["path", { d: "M2.4 8h11.2" }],
+  ],
 };
 
 /**
