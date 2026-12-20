@@ -9,6 +9,7 @@
 
 import { RequestError } from "../../client.ts";
 import { type Command, UsageError } from "../command.ts";
+import { bodyOrRefused } from "./send.ts";
 
 interface Delivery {
   seat: string;
@@ -23,7 +24,7 @@ export const reply: Command = {
     const [id, ...rest] = positionals;
     if (id === undefined || rest.length > 0) throw new UsageError("give one message id");
     const client = await ctx.connect();
-    let message: { from?: { kind?: string; name?: string } };
+    let message: { id?: string; from?: { kind?: string; name?: string } };
     try {
       message = (await client.request(
         "msg.get",
@@ -44,12 +45,13 @@ export const reply: Command = {
         message: `message ${id} is from ${who}, which cannot receive messages`,
       });
     }
-    const body = await ctx.readStdin();
+    const body = bodyOrRefused(await ctx.readStdin());
     let result: { id: string; duplicate: boolean; deliveries: Delivery[] };
     try {
       result = (await client.request(
         "msg.publish",
-        { subject: `seat.${from.name}`, body, reply_to: id },
+        // The whole id the lookup found: `id` may be a short one (4.6, 0037).
+        { subject: `seat.${from.name}`, body, reply_to: message.id ?? id },
         { signal: ctx.signal },
       )) as typeof result;
     } catch (err) {

@@ -353,3 +353,41 @@ describe("who the caller is (5.10)", () => {
     assert.equal(codeOf(reply), "not_owner");
   });
 });
+
+describe("account.report and account.list through the control channel (5.10, 0033)", () => {
+  // Fails if account.report and account.list are not served on the control channel, or a
+  // device's sync.ready does not forget what it reported before (it reports each again: an
+  // account taken out would otherwise be listed on, and hold one of its 32).
+  it("served; forgotten at the device's next sync.ready", async (t) => {
+    const r = await rig(t);
+    const a1 = await connect(r, "a1");
+    const a2 = await connect(r, "a2");
+    const quota = { state: "unknown", reason: "not_read" };
+    const report = await a1.ask("account.report", {
+      account_ref: "QWxpY2VBY2NvdW50UmVmMDE",
+      host: "claude-code",
+      account_label: "work",
+      quota,
+    });
+    assert.equal(report["ok"], true, JSON.stringify(report));
+    const listed = (await a2.ask("account.list"))["result"] as { account_label: string }[];
+    assert.deepEqual(
+      listed.map((a) => a.account_label),
+      ["work"],
+    );
+    assert.deepEqual((await a1.ask("sync.ready"))["result"], {});
+    assert.deepEqual((await a2.ask("account.list"))["result"], [], "forgotten at a1's ready");
+  });
+});
+
+describe("device.lines.leave through the control channel (5.10, 0035)", () => {
+  // Fails if device.lines.leave is not served on the control channel (no proposal, no
+  // confirmation), or the device is still on the line after it.
+  it("served: the device is off the line", async (t) => {
+    const r = await rig(t);
+    const a1 = await connect(r, "a1");
+    assert.deepEqual((await a1.ask("device.lines.leave", { line: "team" }))["result"], {});
+    const pulled = await a1.ask("sync.pull", { lines: ["team"] });
+    assert.equal((pulled["error"] as Record<string, unknown>)?.["code"], "not_joined");
+  });
+});

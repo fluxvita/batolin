@@ -78,6 +78,10 @@ export type ControlChannel = Pick<
   | "statusReport"
   | "statusGet"
   | "statusList"
+  | "accountReport"
+  | "deviceLinesLeave"
+  | "accountsReady"
+  | "accountList"
   | "statusFollow"
 >;
 
@@ -200,6 +204,8 @@ export const FROZEN_OPS: ReadonlySet<string> = new Set([
   "join.claim",
   "join.reject",
   "device.withdraw",
+  // A leave changes the device's lines (0035): the new hub's snapshot must have it.
+  "device.lines.leave",
   "name.register",
   "name.unregister",
   "name.hold",
@@ -254,6 +260,16 @@ export interface DeviceServerOptions {
    * goes to those accounts' devices online, at most once a PROPOSALS_CHANGED_MIN_MS each.
    */
   onProposalsChanged?: (listener: (users: readonly string[]) => void) => () => void;
+  /**
+   * A LAN hub's joins waiting for approval changing (5.11): `{"event":"joins.changed"}` to every
+   * member device online, at most once a PROPOSALS_CHANGED_MIN_MS each.
+   */
+  onJoinsChanged?: (listener: () => void) => () => void;
+  /**
+   * The accounts a device reported changing (5.11): `{"event":"accounts.changed"}` to its user's
+   * other devices online, at most once a PROPOSALS_CHANGED_MIN_MS each.
+   */
+  onAccountsChanged?: (listener: (user: string, device: string) => void) => () => void;
   now?: () => number;
   timers?: Timers;
   log?: (line: string) => void;
@@ -318,8 +334,8 @@ export class DeviceServer {
   private readonly all = new Set<Conn>();
   /** Each device's connections past the handshake and waiting for their hello. */
   private readonly waiting = new Map<string, number>();
-  /** Per device: when proposals.changed last went, and the one merged to go after it. */
-  private readonly proposalsChanged = new Map<string, { at: number; later: unknown | null }>();
+  /** Per event and device: when it last went, and the one merged to go after it. */
+  private readonly changedSent = new Map<string, { at: number; later: unknown | null }>();
 
   constructor(o: DeviceServerOptions) {
     this.o = o;
@@ -342,7 +358,19 @@ export class DeviceServer {
     off(
       o.onProposalsChanged?.((users) => {
         for (const c of this.current.values())
-          if (users.includes(c.user)) this.tellProposals(c.device);
+          if (users.includes(c.user)) this.tellChanged(c.device, "proposals.changed");
+      }),
+    );
+    off(
+      o.onJoinsChanged?.(() => {
+        for (const c of this.current.values()) this.tellChanged(c.device, "joins.changed");
+      }),
+    );
+    off(
+      o.onAccountsChanged?.((user, device) => {
+        for (const c of this.current.values())
+          if (c.user === user && c.device !== device)
+            this.tellChanged(c.device, "accounts.changed");
       }),
     );
     off(
@@ -359,25 +387,27 @@ export class DeviceServer {
   private readonly unsubscribers: (() => unknown)[] = [];
 
   /**
-   * `{"event":"proposals.changed"}` to the device's current connection (5.11): at once, or, within
-   * PROPOSALS_CHANGED_MIN_MS of the last, once that is up (any more meanwhile merged into it).
-   * Flow control, not a security measure.
+   * `{"event": <event>}` (proposals.changed, joins.changed, accounts.changed) to the device's
+   * current connection (5.11): at once, or, within PROPOSALS_CHANGED_MIN_MS of the last of the
+   * same event, once that is up (any more meanwhile merged into it). Flow control, not a security
+   * measure.
    */
-  private tellProposals(device: string): void {
+  private tellChanged(device: string, event: string): void {
     const now = this.now();
-    const had = this.proposalsChanged.get(device);
+    const key = `${event}\u0000${device}`;
+    const had = this.changedSent.get(key);
     if (had?.later != null) return;
     const send = () => {
       const c = this.current.get(device);
-      if (c !== undefined) this.send(c, { event: "proposals.changed" });
-      this.proposalsChanged.set(device, { at: this.now(), later: null });
+      if (c !== undefined) this.send(c, { event });
+      this.changedSent.set(key, { at: this.now(), later: null });
     };
     const wait = had === undefined ? 0 : had.at + PROPOSALS_CHANGED_MIN_MS - now;
     if (wait <= 0) {
       send();
       return;
     }
-    this.proposalsChanged.set(device, {
+    this.changedSent.set(key, {
       at: had?.at ?? now,
       later: this.timers.setTimeout(send, wait),
     });
@@ -464,10 +494,10 @@ export class DeviceServer {
   close(code: EndCode = "internal"): void {
     this.detachServer();
     for (const u of this.unsubscribers.splice(0)) u();
-    for (const t of this.proposalsChanged.values()) {
+    for (const t of this.changedSent.values()) {
       if (t.later !== null) this.timers.clearTimeout(t.later);
     }
-    this.proposalsChanged.clear();
+    this.changedSent.clear();
     if (this.noticeTimer !== null) this.timers.clearTimeout(this.noticeTimer);
     this.noticeTimer = null;
     for (const c of [...this.all]) this.end(c, code, "the server is stopping");
@@ -1032,6 +1062,8 @@ export class DeviceServer {
       case "sync.ready":
         // What the relay holds for the device is pushed from here on (5.10).
         if (c.link !== null) this.o.relay?.ready(c.link);
+        // Its accounts are reported again from here (account.report): the old ones go.
+        ch().accountsReady(caller);
         return {};
       case "msg.send":
       case "msg.ack":
@@ -1079,6 +1111,14 @@ export class DeviceServer {
         return ch().statusGet(caller, p);
       case "status.list":
         return ch().statusList(caller, p);
+      case "device.lines.leave":
+        ch().deviceLinesLeave(caller, p);
+        return {};
+      case "account.report":
+        ch().accountReport(caller, f);
+        return {};
+      case "account.list":
+        return ch().accountList(caller);
       case "status.follow":
         return this.follow(c, id, ch(), caller, p);
       case "stream.close": {

@@ -308,14 +308,16 @@ async function call(conn: RawConn, op: string, params: Record<string, unknown> =
 }
 
 describe("registering seats (4.14 seat.register)", () => {
-  // Fails if a seat may be registered by the reserved name system (4.3).
-  it("system is not a seat's name", async (t) => {
+  // Fails if a seat may be registered by a reserved name: system (4.3), source (0037).
+  it("system and source are not a seat's name", async (t) => {
     const { sb } = await serve(t);
     const { conn } = await hello(sb);
     t.after(() => conn.close());
-    const r = await call(conn, "seat.register", { name: "system" });
-    assert.equal((r["error"] as { code: string } | undefined)?.code, "bad_request");
-    assert.match(JSON.stringify(r), /reserved/);
+    for (const name of ["system", "source"]) {
+      const r = await call(conn, "seat.register", { name });
+      assert.equal((r["error"] as { code: string } | undefined)?.code, "bad_request", name);
+      assert.match(JSON.stringify(r), /reserved/);
+    }
   });
 
   // Fails if the operator gets no credential, or the credential does not identify the seat.

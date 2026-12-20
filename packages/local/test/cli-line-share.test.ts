@@ -115,7 +115,13 @@ describe("line share and device lines: who, and the file (4.13, 4.2)", () => {
     ] as const) {
       await assert.rejects(
         command.run(r.ctx, { values: {} as never, positionals: [...positionals] }),
-        code("not_allowed"),
+        (e: Error) => {
+          assert.ok(code("not_allowed")(e), command.name);
+          // Said to the person; nothing an agent could follow around the guardrail.
+          assert.match(e.message, /run it in your own terminal/, command.name);
+          assert.doesNotMatch(e.message, /\b(clear|unset|env -u)\b/i, command.name);
+          return true;
+        },
         command.name,
       );
     }
@@ -220,7 +226,7 @@ describe("waiting for a line's rules to be pulled here (5.0)", () => {
   });
 });
 
-describe("device lines add and remove: base (0029)", () => {
+describe("device lines add: base (0029)", () => {
   // Fails if the whole list is sent without the lines it was made against (cloud.lines as they
   // are), or a proposal failed for lines_changed is not said as one to run again.
   it("base is cloud.lines; lines_changed: run it again", async (t) => {
@@ -235,13 +241,57 @@ describe("device lines add and remove: base (0029)", () => {
       lines: ["alpha"],
       decided: { state: "failed", reason: "lines_changed" },
     });
-    const remove = deviceLinesChangeCommand("remove", { sleep: async () => {} });
+    const again = deviceLinesChangeCommand("add", { sleep: async () => {} });
     await assert.rejects(
-      remove.run(changed.ctx, { values: {} as never, positionals: ["alpha"] }),
+      again.run(changed.ctx, { values: {} as never, positionals: ["team"] }),
       (e: RequestError) =>
         e.details["reason"] === "lines_changed" &&
-        /run batolin device lines remove alpha again/.test(e.message),
+        /run batolin device lines add team again/.test(e.message),
     );
-    assert.deepEqual(changed.proposed[0]?.["params"], { device: K1, lines: [], base: ["alpha"] });
+    assert.deepEqual(changed.proposed[0]?.["params"], {
+      device: K1,
+      lines: ["alpha", "team"],
+      base: ["alpha"],
+    });
+  });
+});
+
+describe("device lines remove: here at once (0035)", () => {
+  // Fails if it submits a proposal (it asks for no passphrase and waits for no hub), does not
+  // ask the local process to leave the line, or does not say whether the hub has it yet.
+  it("cloud.leave, no proposal; says whether the hub has it", async (t) => {
+    const sb = new Sandbox(t);
+    const asked: string[] = [];
+    let told = false;
+    const out: unknown[] = [];
+    const ctx = {
+      env: { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin" },
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      signal: new AbortController().signal,
+      json: false,
+      inHostSession: async () => false,
+      connect: async () =>
+        ({
+          caller: { kind: "operator" },
+          request: async (op: string, params: Record<string, unknown>) => {
+            asked.push(`${op}:${String(params["line"] ?? "")}`);
+            if (op === "cloud.leave") return { line: params["line"], told };
+            throw new Error(`not expected: ${op}`);
+          },
+        }) as unknown as Client,
+      emit: (_json: unknown, text: () => string) => out.push(text()),
+      readStdin: async () => "",
+    } as unknown as CommandContext;
+    await deviceLinesRemove.run(ctx, { values: {} as never, positionals: ["team"] });
+    told = true;
+    await deviceLinesRemove.run(ctx, { values: {} as never, positionals: ["team"] });
+    assert.deepEqual(asked, ["cloud.leave:team", "cloud.leave:team"]);
+    assert.match(
+      String(out[0]),
+      /no longer takes part in team here; .* is told when it is reached/,
+    );
+    assert.match(String(out[1]), /no longer takes part in team; its names there are released/);
   });
 });

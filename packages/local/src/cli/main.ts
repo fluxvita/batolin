@@ -62,6 +62,8 @@ import { seatUnregister } from "./commands/seat-unregister.ts";
 import { send } from "./commands/send.ts";
 import { start } from "./commands/start.ts";
 import { seatShow, status, wait } from "./commands/status.ts";
+import { statuslineRun } from "./commands/statusline.ts";
+import { statuslineInstall, statuslineUninstall } from "./commands/statusline-setup.ts";
 import { subAdd, subLs, subRm } from "./commands/sub.ts";
 import { ui } from "./commands/ui.ts";
 import { uninstall } from "./commands/uninstall.ts";
@@ -91,6 +93,9 @@ export const COMMANDS: readonly Command[] = [
   guide,
   guideRules,
   hookClaudeCode,
+  statuslineRun,
+  statuslineInstall,
+  statuslineUninstall,
   hookAntigravity,
   hookInstall,
   hookPrint,
@@ -354,6 +359,14 @@ function report(e: unknown, command: Command, json: boolean, io: Io): number {
     if (json) asJson(e.code, e.message, e.details);
     // A message may come from the hub, through the local process: shown as data.
     else err(`batolin: ${visible(e.code)}: ${visible(e.message)}`);
+    // A short id that is more than one message (4.6, 0037): a usage error, the whole ids listed.
+    if (e.code === "ambiguous") {
+      const candidates = e.details["candidates"];
+      if (!json && Array.isArray(candidates)) {
+        for (const c of candidates) if (typeof c === "string") err(`  ${visible(c)}`);
+      }
+      return EXIT.usage;
+    }
     return e.code === "timeout" ? EXIT.timeout : EXIT.error;
   }
   if (e instanceof DisabledError) {

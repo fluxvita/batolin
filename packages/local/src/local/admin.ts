@@ -11,12 +11,14 @@ import {
   partyOf,
 } from "@fluxvita/batolin-protocol/rules.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
+import type { RemoteAccount } from "../cloud/account-link.ts";
 import type { CloudStatus, ConnectResult } from "../cloud/cloud-link.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import { isUnknownUser } from "../cloud/parties.ts";
 import { type Config, checkAgainstAdapter } from "../protocol/config.ts";
 import type { AdapterDeclaration } from "../protocol/hello.ts";
 import { compareVersions } from "../semver.ts";
+import { AccountRefs, type ConfiguredAccount } from "./account-refs.ts";
 import { accountDir } from "./accounts.ts";
 import { hostFacts } from "./adapter-declarations.ts";
 import type { BuiltinState } from "./builtin-adapters.ts";
@@ -29,6 +31,15 @@ import type { RunEvent } from "./store/store.ts";
 import type { WildcardStatus } from "./wildcard.ts";
 
 /** 4.14 `local.status`. */
+/** An adapter online as local.status gives it (4.14): its declaration's fields too. */
+export interface OnlineAdapterStatus {
+  host: string;
+  version: string | null;
+  builtin: boolean;
+  online_since: string;
+  [field: string]: unknown;
+}
+
 export interface LocalStatus {
   pid: number;
   version: string;
@@ -44,9 +55,17 @@ export interface LocalStatus {
    * 4.15 `adapters`): for each host it names, its `env`, then each `scan` entry. Null when no
    * config.json is adopted (it is invalid).
    */
-  configured_accounts:
-    | { host: string; env: Record<string, string>; config_dir: string | null }[]
-    | null;
+  configured_accounts: ConfiguredAccountStatus[] | null;
+  /**
+   * The accounts taken in, with their quotas (4.14 `accounts`, decision record 0033):
+   * `config_dir` only for operators (null for anyone else).
+   */
+  accounts: AccountStatus[];
+  /**
+   * The accounts this user's other devices reported (5.10 account.list, 0033), each with its
+   * device's name; empty when not connected, or the cloud does not keep them.
+   */
+  remote_accounts: RemoteAccount[];
   /**
    * Every session-only variable the local process keeps (4.11): from its built-in list
    * (`builtin`), or declared by an adapter of `host`, online or not.
@@ -56,6 +75,10 @@ export interface LocalStatus {
   resident_processes: ResidentProcess[];
   /** The adapters that come with batolin, one per host (4.13, 4.14). */
   builtin_adapters: BuiltinState[];
+  /** The accounts paused (4.16): `[{kind, host_env, reason, since, until, seat}]`; none yet. */
+  paused_accounts: Record<string, unknown>[];
+  /** The adapters online: each one's declaration as it said hello, and what it scans (4.14). */
+  adapters: OnlineAdapterStatus[];
   /**
    * This device's cloud (4.15 cloud.json, 5.10): `none`, or the connection's state; and the
    * remote seats whose $sys.seat is not followed for the cap (5.10, !237).
@@ -64,6 +87,14 @@ export interface LocalStatus {
     remote_follow_dropped: { line: string; seat: string }[];
     /** The lines on the cloud this device takes part in, by name (hello's lines, 4.14). */
     lines: string[];
+    /** Why leaving.json cannot be read (0035): no line is newly taken part in meanwhile. */
+    leaving_problem: string | null;
+    /** The latest user.reset notice's time (Unix seconds), or null (5.11 "忘了口令"). */
+    user_reset_at: number | null;
+    /** The joins waiting on a LAN hub (join.list's count), or null (4.14). */
+    joins_waiting: number | null;
+    /** Bumped on each proposals.changed and joins.changed (batolin ui's inbox), or null. */
+    inbox_rev: number | null;
     /**
      * How many pending proposals this device may confirm now, on a LAN hub (4.13 "等这台设备
      * 确认的提案"); null when not known (not asked yet, not connected, not a LAN hub).
@@ -87,7 +118,8 @@ export interface AdminOptions {
   declarations: { all(): AdapterDeclaration[] } | null;
   /** Every session-only variable the adapters declared, as the store keeps them (4.11). */
   sessionOnlyEnv?: () => readonly string[];
-  status: () => LocalStatus | Promise<LocalStatus>;
+  /** local.status for `caller` (an operator sees the accounts' directories). */
+  status: (caller: Caller) => LocalStatus | Promise<LocalStatus>;
   /** Stops the local process once the reply has been sent (4.13). */
   stop: () => void;
   /** This local process's version: a session's local.stop must report a higher one (4.14). */
@@ -113,14 +145,118 @@ export interface AdminOptions {
   forgotten?: (line: string) => void;
 }
 
-/** local.status's configured_accounts (4.14) from the adopted config.json, or null. */
+/** One of local.status's configured_accounts (4.14). */
+export interface ConfiguredAccountStatus {
+  host: string;
+  env: Record<string, string>;
+  config_dir: string | null;
+  /** Its opaque identifier and display name (4.13, accounts.json); null without the file. */
+  account_ref: string | null;
+  account_label: string | null;
+}
+
+/** An account's quota (4.14 local.status `accounts`); unknown until one is read. */
+export type AccountQuota =
+  | {
+      state: "known";
+      windows: {
+        group: string | null;
+        name: string;
+        used_percent: number;
+        resets_at: string | null;
+      }[];
+      level: "ok" | "near" | "at";
+      source: string;
+      observed_at: string;
+    }
+  | { state: "limited"; since: string; source: string }
+  | { state: "unknown"; reason: string };
+
+/** One of local.status's accounts (4.14). */
+export interface AccountStatus {
+  account_ref: string;
+  host: string;
+  account_label: string;
+  config_dir: string | null;
+  quota: AccountQuota;
+}
+
+/** The accounts of the adopted config.json, each once: each host's `env`, then its `scan`. */
+function accountsOf(config: Config): (ConfiguredAccount & { env: Record<string, string> })[] {
+  return [...config.adapters.entries()].flatMap(([host, s]) =>
+    [s.env, ...s.scan].map((env, i) => ({
+      host,
+      env: { ...env },
+      config_dir: accountDir(host, env),
+      default: i === 0,
+    })),
+  );
+}
+
+/**
+ * local.status's configured_accounts (4.14) from the adopted config.json, or null; with each
+ * account's identifier and display name when `refs` is given (accounts.json brought in step).
+ */
 export function configuredAccounts(
   config: Config | null,
-): { host: string; env: Record<string, string>; config_dir: string | null }[] | null {
+  refs: AccountRefs | null = null,
+): ConfiguredAccountStatus[] | null {
   if (config === null) return null;
-  return [...config.adapters.entries()].flatMap(([host, s]) =>
-    [s.env, ...s.scan].map((env) => ({ host, env: { ...env }, config_dir: accountDir(host, env) })),
-  );
+  const all = accountsOf(config);
+  const known = refs?.sync(all) ?? null;
+  return all.map((a) => {
+    const r = known === null ? null : AccountRefs.of(known, a.host, a.config_dir);
+    return {
+      host: a.host,
+      env: a.env,
+      config_dir: a.config_dir,
+      account_ref: r?.account_ref ?? null,
+      account_label: r?.label ?? null,
+    };
+  });
+}
+
+/**
+ * The identifier and display name of the account of `host` with `hostEnv` among those taken in
+ * (4.13), or null when it is none of them (or nothing is adopted).
+ */
+export function accountRefOf(
+  config: Config | null,
+  refs: AccountRefs | null,
+  host: string,
+  hostEnv: Record<string, string>,
+): { account_ref: string; label: string } | null {
+  const configured = configuredAccounts(config, refs);
+  const dir = accountDir(host, hostEnv);
+  const a = configured?.find((x) => x.host === host && x.config_dir === dir);
+  return a?.account_ref == null || a.account_label == null
+    ? null
+    : { account_ref: a.account_ref, label: a.account_label };
+}
+
+/**
+ * local.status's accounts (4.14): the accounts taken in, each once, with its quota as last read
+ * (`quota`; unknown until then); `config_dir` for operators only.
+ */
+export function accountStatuses(
+  configured: readonly ConfiguredAccountStatus[] | null,
+  operator: boolean,
+  quota: (accountRef: string) => AccountQuota | null = () => null,
+): AccountStatus[] {
+  const seen = new Set<string>();
+  const out: AccountStatus[] = [];
+  for (const a of configured ?? []) {
+    if (a.account_ref === null || a.account_label === null || seen.has(a.account_ref)) continue;
+    seen.add(a.account_ref);
+    out.push({
+      account_ref: a.account_ref,
+      host: a.host,
+      account_label: a.account_label,
+      config_dir: operator ? a.config_dir : null,
+      quota: quota(a.account_ref) ?? { state: "unknown", reason: "not_read" },
+    });
+  }
+  return out;
 }
 
 /** Seats, unclaimed sessions and operators: "S、U、O" in 4.14's table. */
@@ -157,7 +293,7 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
       "local.status",
       ({ caller }: RequestContext) => {
         sessionOrOperator(caller, "local.status");
-        return o.status();
+        return o.status(caller);
       },
     ],
     [

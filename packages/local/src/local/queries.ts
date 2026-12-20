@@ -23,7 +23,8 @@ import {
 } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { Conn, RequestContext, StreamHandler } from "./connections.ts";
-import { formatRetrieved } from "./format.ts";
+import { formatRetrieved, shortIds } from "./format.ts";
+import { resolveMessageId } from "./message-ids.ts";
 import { currentMode, type RulesSource } from "./messages.ts";
 import { ownSetupEvent, type SessionOf } from "./setup.ts";
 import type { Stage } from "./store/messaging.ts";
@@ -105,13 +106,22 @@ export class Queries {
   private msgGet(ctx: RequestContext): unknown {
     const caller = this.reader(ctx.caller);
     const p = ctx.request.frame;
-    const id = p[MSG_GET_ID];
-    if (typeof id !== "string") throw bad(`${MSG_GET_ID} must be a string`);
+    const given = p[MSG_GET_ID];
+    if (typeof given !== "string") throw bad(`${MSG_GET_ID} must be a string`);
     const as = p["as"] ?? "object";
     if (as !== "object" && as !== "text") throw bad("as must be object or text");
     const markRead = p["mark_read"] ?? true;
     if (typeof markRead !== "boolean") throw bad("mark_read must be true or false");
-    const notFound = new ProtocolError("not_found", `no message ${id}`);
+    // A short id (4.6, 0037): a prefix or suffix unique among the messages the caller sees.
+    const id = resolveMessageId(
+      given,
+      (part, limit) => this.o.store.messageIdsMatching(caller.line, part, limit),
+      (found) => {
+        const m = this.o.store.getMessage(found);
+        return m !== null && this.sight(caller, m) !== "none";
+      },
+    );
+    const notFound = new ProtocolError("not_found", `no message ${given}`);
     if (!isCanonicalUlid(id)) throw notFound;
     const message = this.o.store.getMessage(id);
     if (message === null) throw notFound;
@@ -130,6 +140,7 @@ export class Queries {
       const text = formatRetrieved(message, {
         hostTags: this.o.store.messaging.hostTags(),
         envelopeOnly: seen === "envelope",
+        ...shortIds(this.o.store, message.line, caller.kind === "seat" ? caller.name : null),
         ...(caller.kind === "seat" ? { recipient: caller.name } : {}),
       });
       if (text === null) throw notFound;

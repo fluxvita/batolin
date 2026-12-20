@@ -26,7 +26,10 @@
 
 ```sh
 npm install --global @fluxvita/batolin@next
+btl --version
 ```
+
+`btl --version` 打出的版本应当和 `npm view @fluxvita/batolin@next version --prefer-online` 给的一样。打出的是更旧的版本时，是 npm 用了它缓存的元数据：照那个版本号装，`npm install --global @fluxvita/batolin@<版本>`。
 
 `@next` 装的是最新的预发布版，第 8 节（几台电脑）要用它；不带它，npm 装的是最新的正式版。这个包装上 `batolin` 和它的短名 `btl`；这一页用 `btl`。用 Node.js 版本管理器（fnm、nvm）时，装上的东西属于装它时用的那个 Node.js 版本：换了 Node.js 版本之后，要重新装 batolin、执行 `btl start`。要开发 batolin 本身，改为从检出的代码安装：见 README 的 [From a checkout](../../README.md#from-a-checkout)。
 
@@ -98,7 +101,7 @@ batolin status
 
 > Run `batolin guide`. Then ask the review seat to review the change in src/parser.ts, wait until it is done, and tell me what it said.
 
-`orch` 用 `batolin send review -` 发出去，拿到一个消息 id，再用 `batolin wait review --until idle --after <id>` 等。消息在 `review` 会话里出现为一个以 `batolin <id> from seat orch` 开头的块；`review` 做完后用块里给出的那条 `reply:` 回复（`batolin reply <id>`，回复的内容从标准输入给），回复同样送到 `orch`。`review` 正在一轮里时发给它的消息，会放进这一轮。
+`orch` 用 `batolin send review -` 发出去，拿到一个消息 id，再用 `batolin wait review --until idle --after <id>` 等。消息在 `review` 会话里出现在一个以 `[batolin]` 开头的批里，是一个第一行为 `From orch · reply: batolin reply <id>` 的块（`<id>` 是短的，取消息 id 的末尾几位）；`review` 做完后用这条命令回复（回复的内容从标准输入给），回复同样送到 `orch`。`review` 正在一轮里时发给它的消息，会放进这一轮。
 
 一条消息送到时包了两层：batolin 自己的一批（第一行说明消息来自别的 Agent 或来源，不是你），以及 Claude Code 的说明（它来自另一个会话，不是你对任何事的批准）。两层都是为了让收到它的模型把它当成同事的请求，而不是你在说话。
 

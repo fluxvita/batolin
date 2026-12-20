@@ -56,6 +56,12 @@ export interface AdapterDeclaration {
    */
   open_command: string[] | null;
   /**
+   * How to enter a running session (4.14 `attach_command`, optional): an argv template with
+   * `{host_id}` exactly once, filled in literally, never through a shell. Absent when the host
+   * has no such way; kept absent when the declaration leaves it out.
+   */
+  attach_command?: string[] | null;
+  /**
    * How the host keeps accounts (4.14 `accounts`): one per configuration directory, chosen by
    * `account_env` (`config_dir`, the default), or one login with no such choice (`single`).
    * Absent means `config_dir`; kept absent when the declaration leaves it out.
@@ -74,6 +80,11 @@ export interface AdapterDeclaration {
    * claimed notice instead (4.6). Kept absent when the declaration leaves it out.
    */
   session_start_hint?: boolean;
+  /**
+   * 4.14 `transcript`: whether the adapter reads its sessions' records (`seat.transcript.follow`,
+   * decision 0036). Absent means false; kept absent when the declaration leaves it out.
+   */
+  transcript?: boolean;
 }
 
 /** Whether instances of the host this declaration is for are known by their session id alone. */
@@ -196,6 +207,30 @@ function openCommand(value: unknown, present: boolean): string[] | null {
   return [...value];
 }
 
+/**
+ * adapter.attach_command (4.14): optional; null, or an argv template holding `{host_id}` exactly
+ * once in all its elements together, and no `{session_id}` (an instance has a host id to be
+ * entered by, whoever started it). Undefined when absent.
+ */
+function attachCommand(value: unknown, present: boolean): string[] | null | undefined {
+  const field = "adapter.attach_command";
+  if (!present) return undefined;
+  if (value === null) return null;
+  if (!Array.isArray(value) || value.length === 0 || !value.every((a) => typeof a === "string")) {
+    throw bad(`${field} must be null or a non-empty array of strings, not ${echo(value)}`);
+  }
+  if (value[0] === "") throw bad(`${field} must not start with an empty string: ${echo(value)}`);
+  // Its first word is the program: never an option (batolin ui runs it, 4.13 "进入").
+  if ((value[0] as string).startsWith("-")) {
+    throw bad(`${field} must start with a program, not an option: ${echo(value)}`);
+  }
+  const count = (p: string) => value.reduce((n: number, a: string) => n + a.split(p).length - 1, 0);
+  if (count("{host_id}") !== 1 || count("{session_id}") !== 0) {
+    throw bad(`${field} must hold {host_id} exactly once and no {session_id}: ${echo(value)}`);
+  }
+  return [...value];
+}
+
 /** An optional declaration field with a fixed set of values; undefined when absent. */
 function oneOf<T extends string>(
   value: unknown,
@@ -271,6 +306,10 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   if (hint !== undefined && typeof hint !== "boolean") {
     throw bad(`adapter.session_start_hint must be true or false, not ${echo(hint)}`);
   }
+  const transcript = value["transcript"];
+  if (transcript !== undefined && typeof transcript !== "boolean") {
+    throw bad(`adapter.transcript must be true or false, not ${echo(transcript)}`);
+  }
   // One login (4.14): no variable chooses an account, so every instance's host_env is {}.
   if (accounts === "single" && lists.account_env.length > 0) {
     throw bad(`adapter.account_env must be empty when adapter.accounts is single`);
@@ -284,10 +323,18 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     ),
     ...lists,
     open_command: openCommand(value["open_command"], Object.hasOwn(value, "open_command")),
+    ...attachField(value),
     ...(accounts === undefined ? {} : { accounts }),
     ...(instances === undefined ? {} : { instances }),
     ...(hint === undefined ? {} : { session_start_hint: hint }),
+    ...(transcript === undefined ? {} : { transcript }),
   };
+}
+
+/** The declaration's attach_command, as a field to spread: none when absent. */
+function attachField(value: Record<string, unknown>): { attach_command?: string[] | null } {
+  const attach = attachCommand(value["attach_command"], Object.hasOwn(value, "attach_command"));
+  return attach === undefined ? {} : { attach_command: attach };
 }
 
 /**

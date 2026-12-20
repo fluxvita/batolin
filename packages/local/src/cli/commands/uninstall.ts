@@ -7,7 +7,10 @@
 //    each once by real path. First, so no session runs a program that is being taken away.
 // 2. Revoking (only with --purge and cloud.json): the device revoked first, as device reset-key's
 //    first step, through the local process. Not confirmed and no --force: the data directory is
-//    not deleted, the rest goes on. --force: not waited for, its consequences said loudly.
+//    not deleted, the rest goes on. --force: not waited for, its consequences said loudly. The
+//    cloud not reached (offline, or not connected within REACH_MS): not revoked, and the data
+//    directory deleted all the same, once it is said that the device stays registered there and
+//    how to revoke it from another device (decision record 0035).
 // 3. Stopping: the disabled mark written first (from then on nothing starts the local process by
 //    itself, and hooks keep quiet), then local.stop with instances: the launcher, then the
 //    instances batolin started, then the local process; no seat's settings change. Sessions a
@@ -23,6 +26,7 @@ import { PassThrough } from "node:stream";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import { type CloudFile, readCloudFile } from "../../cloud/cloud-file.ts";
 import { lookForIt, upstreamForEnv } from "../../cloud/deployment.ts";
+import { abortableSleep } from "../../cloud/join.ts";
 import { existingDataDirId } from "../../data-id.ts";
 import { DISABLED_FILE, prepareHome, resolveHome } from "../../home.ts";
 import { hubDir, stopHubProcess } from "../../hub/lan/control.ts";
@@ -57,7 +61,12 @@ import { homeAccounts } from "./start.ts";
 export interface UninstallDeps extends WaitDeps {
   /** How long to wait for the local process to go after local.stop (ms). */
   stopWaitMs?: number;
+  /** How long to wait for the cloud to be connected before revoking (ms); REACH_MS. */
+  reachMs?: number;
 }
+
+/** How long --purge waits for the cloud before deleting without the revocation (4.13). */
+export const REACH_MS = 10_000;
 
 /** The warning --force gives (as device reset-key's): the device stays known to the cloud. */
 const unrevokedWarning = (upstream: string) =>
@@ -163,8 +172,11 @@ export interface UninstallResult {
     /** batolin's Antigravity plugin (4.13): absent when it could not be looked at. */
     plugin?: { dir: string; result: string; message: string };
   };
-  /** Step 2: null when not done (no --purge, or no cloud.json). */
-  revoke: "confirmed" | "forced" | "failed" | "timeout" | null;
+  /**
+   * Step 2: null when not done (no --purge, or no cloud.json); unreachable: the cloud could not be
+   * reached, the device not revoked and the data directory deleted all the same.
+   */
+  revoke: "confirmed" | "forced" | "unreachable" | "failed" | "timeout" | null;
   stop: {
     ok: boolean;
     stopping: { line: string; seat: string; instance: string }[];
@@ -214,7 +226,7 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       if (vars.length > 0) {
         throw new RequestError({
           code: "not_allowed",
-          message: `batolin uninstall is for operators, not sessions (this environment has ${vars.join(", ")}): run it in a terminal not started from a session, or clear those variables`,
+          message: `batolin uninstall is for operators, not sessions (this environment has ${vars.join(", ")}, as a terminal started from a session, tmux say, has too): run it in your own terminal`,
         });
       }
       const purge = values["purge"] === true;
@@ -350,12 +362,12 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       if (revoke && cloud.kind === "present") {
         const outcome = await revokeDevice(ctx, client, cloud.file, force, deps, say);
         result.revoke =
-          outcome === "confirmed" || outcome === "forced"
+          outcome === "confirmed" || outcome === "forced" || outcome === "unreachable"
             ? outcome
             : outcome === EXIT.timeout
               ? "timeout"
               : "failed";
-        if (outcome !== "confirmed" && outcome !== "forced") {
+        if (outcome !== "confirmed" && outcome !== "forced" && outcome !== "unreachable") {
           keep = true;
           exit = outcome;
           say("the data directory is kept: the device is not revoked");
@@ -473,9 +485,19 @@ async function revokeDevice(
   client: Client | null,
   file: CloudFile,
   force: boolean,
-  deps: WaitDeps,
+  deps: UninstallDeps,
   say: (text: string) => void,
-): Promise<"confirmed" | "forced" | number> {
+): Promise<"confirmed" | "forced" | "unreachable" | number> {
+  const upstream = upstreamForEnv(ctx.env);
+  // Not reached: the owner's own device is not held back by a cloud that is not there (0035).
+  const unreachable = (why: string): "unreachable" => {
+    ctx.stderr.write(
+      `batolin: ${why}: this device is not revoked. It stays registered on ${file.origin}, its ` +
+        `names still taken, until it is revoked from another device: batolin device revoke ` +
+        `${file.device_name}\n`,
+    );
+    return "unreachable";
+  };
   const unrevoked = (why: string): "forced" | number => {
     if (force) {
       ctx.stderr.write(`batolin: ${why}\n${unrevokedWarning(upstreamForEnv(ctx.env))}\n`);
@@ -485,9 +507,21 @@ async function revokeDevice(
     return EXIT.error;
   };
   let c: Client;
-  let submitted: Submitted;
   try {
     c = client ?? (await ctx.connect({ ignoreDisabled: true }));
+  } catch (err) {
+    if (err instanceof AbortedError) throw err;
+    return unrevoked(
+      `the revocation of ${file.device_id} could not be submitted: ${(err as Error).message}`,
+    );
+  }
+  if (!(await connected(c, ctx.signal, deps))) {
+    return unreachable(
+      `${upstream} could not be reached within ${(deps.reachMs ?? REACH_MS) / 1000} s`,
+    );
+  }
+  let submitted: Submitted;
+  try {
     submitted = (await c.request(
       "cloud.propose",
       { kind: "device.revoke", params: { device: file.device_id } },
@@ -498,6 +532,10 @@ async function revokeDevice(
     const why = (err as Error).message;
     // Offline after the request went out: the proposal may be on the cloud already.
     const maybe = err instanceof RequestError && err.details["sent"] === true;
+    // Gone offline before it went out: as not reached.
+    if (!maybe && err instanceof RequestError && err.code === "offline") {
+      return unreachable(`${upstream} could not be reached: ${why}`);
+    }
     return unrevoked(
       maybe
         ? `the revocation of ${file.device_id} may have been submitted already, but no answer came: ${why}; ${lookForIt(upstreamForEnv(ctx.env))}`
@@ -533,6 +571,33 @@ async function revokeDevice(
       return err.code === "timeout" ? EXIT.timeout : EXIT.error;
     }
     throw err;
+  }
+}
+
+/**
+ * Whether the local process's connection to the cloud is up (local.status cloud.state), waited
+ * for at most `reachMs` (REACH_MS) while it is connecting: a local process just started needs a
+ * moment. Offline: not up, at once.
+ */
+async function connected(c: Client, signal: AbortSignal, deps: UninstallDeps): Promise<boolean> {
+  const now = deps.now ?? Date.now;
+  const sleep = deps.sleep ?? abortableSleep;
+  const deadline = now() + (deps.reachMs ?? REACH_MS);
+  for (;;) {
+    let state: unknown = null;
+    try {
+      const status = (await c.request("local.status", {}, { signal })) as {
+        cloud?: { state?: unknown };
+      };
+      state = status.cloud?.state;
+    } catch (err) {
+      if (err instanceof AbortedError) throw err;
+    }
+    if (state === "connected") return true;
+    // offline: the link found it cannot reach the cloud (it is backing off); waiting is for a
+    // link still connecting (a local process just started).
+    if (state === "offline" || now() >= deadline) return false;
+    await sleep(Math.min(deps.pollMs ?? 250, Math.max(0, deadline - now())), signal);
   }
 }
 

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   chmodSync as fsChmod,
   writeFileSync as fsWrite,
   mkdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   unlinkSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -397,5 +399,134 @@ describe("the current line in the commands (4.13)", () => {
       (await cli(["rules", "show"], env)).stdout,
       /^line proj, from lines\/proj\/rules\.json:/,
     );
+  });
+});
+
+describe("rules.read and rules.write (4.14, 4.13)", () => {
+  const hash = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+
+  // Fails if the file is not read with its text, SHA-256 and state (valid, invalid, absent: text
+  // and hash null), a line that does not exist is not unknown_name, or anyone but an operator may
+  // read it.
+  it("read: text, hash, state", async (t) => {
+    const w = await world(t, { version: 1, limits: { seat_hour: 7 } });
+    const op = await w.open();
+    const path = join(w.sb.home, rulesFileOf("default"));
+    const text = readFileSync(path, "utf8");
+    assert.deepEqual(ok(await op.request("rules.read", { line: "default" })), {
+      path,
+      text,
+      hash: hash(text),
+      state: "valid",
+    });
+    w.writeRules({ version: 1, nope: 1 });
+    const bad = ok(await op.request("rules.read", { line: "default" }));
+    assert.equal(bad["state"], "invalid");
+    assert.match(String(bad["text"]), /nope/);
+    mkdirSync(join(w.sb.home, "lines", "empty"), { mode: 0o700 });
+    assert.deepEqual(ok(await op.request("rules.read", { line: "empty" })), {
+      path: join(w.sb.home, rulesFileOf("empty")),
+      text: null,
+      hash: null,
+      state: "absent",
+    });
+    assert.equal(code(await op.request("rules.read", { line: "nowhere" })), "unknown_name");
+    const bot = await w.seat("bot");
+    assert.equal(code(await bot.request("rules.read", { line: "default" })), "not_allowed");
+  });
+
+  // Fails if a write of valid rules on the file that was read is not written and adopted at once,
+  // its warnings not returned; one that does not pass, or onto a file changed since (an editor),
+  // is written anyway; or a line not here is not made from no file only.
+  it("write: checked, then only over the file that was read; adopted at once", async (t) => {
+    const w = await world(t, { version: 1 });
+    const op = await w.open();
+    const path = join(w.sb.home, rulesFileOf("default"));
+    const before = readFileSync(path, "utf8");
+    const next = `${JSON.stringify({ version: 1, limits: { seat_hour: 9 } }, null, 2)}\n`;
+    const r = ok(
+      await op.request("rules.write", { line: "default", text: next, base_hash: hash(before) }),
+    );
+    assert.equal(r["hash"], hash(next));
+    assert.equal(readFileSync(path, "utf8"), next);
+    const shown = ok(await op.request("rules.show", {}));
+    assert.equal((shown["rules"] as { limits: Record<string, number> }).limits["seat_hour"], 9);
+    // Not valid: refused with its problems, nothing written.
+    const invalid = await op.request("rules.write", {
+      line: "default",
+      text: '{"version": 1, "nope": 1}',
+      base_hash: hash(next),
+    });
+    assert.equal(code(invalid), "bad_request");
+    assert.ok(
+      Array.isArray((invalid["error"] as Record<string, unknown>)["problems"]),
+      JSON.stringify(invalid),
+    );
+    assert.equal(readFileSync(path, "utf8"), next);
+    // Changed by an editor since it was read: file_changed, nothing written.
+    fsWrite(path, '{"version": 1}\n');
+    const stale = await op.request("rules.write", {
+      line: "default",
+      text: next,
+      base_hash: hash(next),
+    });
+    assert.equal(code(stale), "file_changed");
+    assert.equal(readFileSync(path, "utf8"), '{"version": 1}\n');
+    // A line not here yet: made, from no file (base_hash null) only.
+    const made = ok(
+      await op.request("rules.write", { line: "fresh", text: next, base_hash: null }),
+    );
+    assert.equal(made["hash"], hash(next));
+    assert.equal(readFileSync(join(w.sb.home, rulesFileOf("fresh")), "utf8"), next);
+    assert.equal(
+      code(await op.request("rules.write", { line: "other", text: next, base_hash: hash(next) })),
+      "unknown_name",
+    );
+  });
+
+  // Fails if a text over 256 KiB, a malformed base_hash, a rules file that is a symbolic link, or
+  // anyone but an operator is taken.
+  it("write: refusals", async (t) => {
+    const w = await world(t, { version: 1 });
+    const op = await w.open();
+    const path = join(w.sb.home, rulesFileOf("default"));
+    const base = hash(readFileSync(path, "utf8"));
+    // Valid rules, only too long: refused for its size alone.
+    const big = JSON.stringify({ version: 1, $comment: "a".repeat(256 * 1024) });
+    assert.equal(
+      code(await op.request("rules.write", { line: "default", text: big, base_hash: base })),
+      "bad_request",
+    );
+    assert.equal(
+      code(await op.request("rules.write", { line: "default", text: "{}", base_hash: "abc" })),
+      "bad_request",
+    );
+    const bot = await w.seat("bot");
+    assert.equal(
+      code(
+        await bot.request("rules.write", {
+          line: "default",
+          text: '{"version": 1}',
+          base_hash: base,
+        }),
+      ),
+      "not_allowed",
+    );
+    unlinkSync(path);
+    const elsewhere = join(w.sb.home, "elsewhere.json");
+    fsWrite(elsewhere, '{"version": 1}\n');
+    symlinkSync(elsewhere, path);
+    assert.equal(code(await op.request("rules.read", { line: "default" })), "bad_request");
+    assert.equal(
+      code(
+        await op.request("rules.write", {
+          line: "default",
+          text: '{"version": 1}',
+          base_hash: hash('{"version": 1}\n'),
+        }),
+      ),
+      "bad_request",
+    );
+    assert.equal(readFileSync(elsewhere, "utf8"), '{"version": 1}\n', "not written through it");
   });
 });

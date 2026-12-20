@@ -23,8 +23,11 @@
 // and was listed successfully; until it is known (it is learned once the session shows up in a
 // list) the instance is neither reported exited nor stopped, and a log line says so.
 
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { BASE_VARIABLES } from "../../env.ts";
 import { launchSettingsPath } from "../../launch-settings.ts";
+import { AmbiguousRecord, TranscriptStreams } from "../transcript.ts";
 import { ACCOUNT_ENV, declaration, SESSION_ONLY_ENV } from "./declaration.ts";
 import { reconcile } from "./discover.ts";
 import { hookCommand } from "./hook/command.ts";
@@ -33,8 +36,10 @@ import {
   commandEnv,
   findByShortId,
   findStarted,
+  HOOK_TIMEOUT_SECONDS,
   parseBackgroundOutput,
   planStop,
+  QUESTION_MARKER,
   resumeOutcome,
   sessionName,
   sessionSettings,
@@ -48,11 +53,21 @@ import {
   type Host,
   type RawOutput,
   RequestError,
+  type TranscriptOpen,
   type WriteSettings,
 } from "./link.ts";
 import type { HostSession } from "./sessions.ts";
 import { parseSessionList, toAdapterSessions } from "./sessions.ts";
-import type { Capabilities, DeliverEvent, HostEnv, InstanceRef, LaunchEvent } from "./types.ts";
+import { statusLineCommand } from "./statusline.ts";
+import { claudeParser, findTranscript } from "./transcript.ts";
+import type {
+  Capabilities,
+  DeliverEvent,
+  HostEnv,
+  InstanceRef,
+  LaunchEvent,
+  LaunchFailureCode,
+} from "./types.ts";
 import { capabilitiesFor, supportsTurn } from "./version.ts";
 
 export interface AdapterOptions {
@@ -82,6 +97,10 @@ export interface AdapterOptions {
    */
   laterVersions?: () => readonly string[];
   scanIntervalMs?: number;
+  /** Finds a session's record under a configuration directory (4.11 "会话记录"). */
+  findTranscript?: (configDir: string, sessionId: string) => Promise<string | null>;
+  /** How often a followed record is looked at for new lines. */
+  transcriptPollMs?: number;
   /** A full status report for every instance at least this often, changed or not. */
   fullReportMs?: number;
   /**
@@ -184,6 +203,8 @@ export class ClaudeCodeAdapter {
   /** The account environments to scan, by envKey (4.14 `scan`); the default until told. */
   private scanEnvs = new Map<string, HostEnv>([[envKey({}), {}]]);
   private readonly deliveries = new Map<string, Promise<void>>();
+  /** The records being followed for the local process (4.14 `transcript.open`). */
+  private readonly transcripts: TranscriptStreams;
   private lastSessions: HostSession[] = [];
   private stopped = false;
   /** Settles when stop() is called: a connect still pending is abandoned. */
@@ -198,6 +219,8 @@ export class ClaudeCodeAdapter {
       laterVersions: () => [],
       builtin: false,
       scanIntervalMs: 2_000,
+      findTranscript,
+      transcriptPollMs: 500,
       fullReportMs: 30_000,
       launchBudgetMs: 50_000,
       pollIntervalMs: 300,
@@ -211,6 +234,10 @@ export class ClaudeCodeAdapter {
       },
       ...options,
     };
+    this.transcripts = new TranscriptStreams({
+      request: (op, params) => this.request(op, params),
+      pollMs: this.o.transcriptPollMs,
+    });
     this.stopSignal = new Promise<null>((resolve) => {
       this.signalStop = () => resolve(null);
     });
@@ -341,6 +368,8 @@ export class ClaudeCodeAdapter {
       if (this.scanTimer !== null) this.o.timers.clearInterval(this.scanTimer);
       this.scanTimer = null;
       this.link = null;
+      // What was followed for this connection's streams ends with it.
+      this.transcripts.stopAll();
       // Also when attach failed: a half-open link would keep holding the adapter's slot, and
       // every reconnect would be answered `taken`.
       link.close();
@@ -383,12 +412,51 @@ export class ClaudeCodeAdapter {
       case "stop":
         // The event itself, so its host_env reaches stopInstance.
         return this.stopInstance(event).catch((e) => this.o.log(`stop: ${(e as Error).message}`));
+      case "transcript.open":
+        return this.openTranscript(event).catch((e) =>
+          this.o.log(`transcript.open: ${(e as Error).message}`),
+        );
+      case "transcript.close":
+        this.transcripts.stop(event.tid);
+        return Promise.resolve();
       case "end":
         this.link?.close();
         return Promise.resolve();
       default:
         return Promise.resolve();
     }
+  }
+
+  /**
+   * 4.14 `transcript.open`: follows the instance's record, read-only, and hands the entries back
+   * through `adapter.transcript`. An instance this adapter does not hold, or one without a record,
+   * ends at once as `gone`.
+   */
+  private async openTranscript(e: TranscriptOpen): Promise<void> {
+    const owned = [...this.owned.values()].find(
+      (o) => o.ref.instance === e.instance && o.ref.session_id === e.session_id,
+    );
+    let path: string | null;
+    try {
+      path = owned
+        ? await this.o.findTranscript(this.configDir(owned.hostEnv), e.session_id)
+        : null;
+    } catch (error) {
+      // Found in more than one project: which one is meant cannot be told.
+      if (!(error instanceof AmbiguousRecord)) throw error;
+      await this.transcripts.fail(e.tid, "unreadable");
+      return;
+    }
+    await this.transcripts.start(e.tid, e.tail, path, claudeParser);
+  }
+
+  /** An account's configuration directory: its own, else the default account's, else ~/.claude. */
+  private configDir(hostEnv: HostEnv | null): string {
+    const own = hostEnv?.["CLAUDE_CONFIG_DIR"];
+    if (own) return own;
+    const base = this.o.env["CLAUDE_CONFIG_DIR"];
+    if (base) return base;
+    return join(this.o.env["HOME"] || homedir(), ".claude");
   }
 
   /**
@@ -772,8 +840,9 @@ export class ClaudeCodeAdapter {
         await this.tryRequest("adapter.failed", {
           launch: event.launch,
           reason: outcome.reason,
-          // 4.14 (as of !265): the local process marks the seat failed, host_untrusted.
-          ...(outcome.untrusted ? { code: "host_untrusted" } : {}),
+          // 4.14: the failure's class, shared by every host's adapter (host_untrusted: the
+          // local process marks the seat failed; any other: start_failed's reason).
+          code: outcome.code,
         });
         return;
       }
@@ -812,16 +881,16 @@ export class ClaudeCodeAdapter {
     event: LaunchEvent,
   ): Promise<
     | { ok: true; session: HostSession; hostId: string }
-    | { ok: false; reason: string; untrusted?: true }
+    | { ok: false; reason: string; code: LaunchFailureCode }
   > {
     const deadline = this.o.now() + this.o.launchBudgetMs;
     const exe = event.start.argv[0];
-    if (!exe) return { ok: false, reason: "start.argv is empty" };
+    if (!exe) return { ok: false, reason: "start.argv is empty", code: "bad_start" };
     let path: string;
     try {
       path = launchSettingsPath(this.o.home, event.first_launch);
     } catch (error) {
-      return { ok: false, reason: (error as Error).message };
+      return { ok: false, reason: (error as Error).message, code: "bad_start" };
     }
     if (event.resume !== null) {
       // Resuming a session that is still running starts a copy (§8.4); refuse instead, before
@@ -830,10 +899,18 @@ export class ClaudeCodeAdapter {
       try {
         current = await this.o.host.list(commandEnv(event.start.env));
       } catch (error) {
-        return { ok: false, reason: `session list: ${(error as Error).message}` };
+        return {
+          ok: false,
+          reason: `session list: ${(error as Error).message}`,
+          code: "not_started",
+        };
       }
       if (stillRunning(current, event.resume)) {
-        return { ok: false, reason: "the session to resume is still running" };
+        return {
+          ok: false,
+          reason: "the session to resume is still running",
+          code: "still_running",
+        };
       }
     }
     // The session's own settings, from this launch (4.11): its hooks, and its environment with
@@ -843,12 +920,21 @@ export class ClaudeCodeAdapter {
     try {
       await this.o.writeSettings(
         path,
-        sessionSettings(hookCommand(this.o.batolinArgv), event.start.env, SESSION_ONLY_ENV),
+        sessionSettings(
+          hookCommand(this.o.batolinArgv),
+          event.start.env,
+          SESSION_ONLY_ENV,
+          HOOK_TIMEOUT_SECONDS,
+          statusLineCommand(this.o.batolinArgv),
+          // The question marker of this data directory (4.11 PostToolUse).
+          join(this.o.home, QUESTION_MARKER),
+        ),
       );
     } catch (error) {
       return {
         ok: false,
         reason: `cannot write the session settings: ${(error as Error).message}`,
+        code: "settings_unwritable",
       };
     }
 
@@ -868,6 +954,7 @@ export class ClaudeCodeAdapter {
       return {
         ok: false,
         reason: `${message}; a session named ${name} may have been left running`,
+        code: "not_started",
       };
     }
     if (hostUntrusted(output)) return untrustedOutcome(tag, event.start.cwd, this.o.log);
@@ -884,6 +971,7 @@ export class ClaudeCodeAdapter {
       return {
         ok: false,
         reason: `no session id in the host's output; a session named ${name} may have been left running`,
+        code: "no_session",
       };
     }
 
@@ -922,9 +1010,13 @@ export class ClaudeCodeAdapter {
           }
         } else if (outcome === "copy") {
           await this.stopCopy(sessions, short, event);
-          return { ok: false, reason: "resuming started a copy under a new session id" };
+          return {
+            ok: false,
+            reason: "resuming started a copy under a new session id",
+            code: "resume_copy",
+          };
         } else if (outcome !== "not_listed") {
-          return { ok: false, reason: `resume outcome: ${outcome}` };
+          return { ok: false, reason: `resume outcome: ${outcome}`, code: "no_session" };
         }
       }
       if (this.o.now() >= deadline) {
@@ -948,6 +1040,7 @@ export class ClaudeCodeAdapter {
         return {
           ok: false,
           reason: `the started session did not appear in the session list; ${removed}`,
+          code: "no_session",
         };
       }
       await sleep(this.o.pollIntervalMs);
@@ -1164,11 +1257,11 @@ function untrustedOutcome(
   tag: string,
   cwd: string,
   log: (line: string) => void,
-): { ok: false; reason: string; untrusted: true } {
+): { ok: false; reason: string; code: "host_untrusted" } {
   log(`${tag}: the host has not been trusted in ${cwd}; no session was started`);
   return {
     ok: false,
     reason: `the host has not been trusted in ${cwd}: open it there once and accept the trust prompt`,
-    untrusted: true,
+    code: "host_untrusted",
   };
 }

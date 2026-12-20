@@ -33,6 +33,9 @@ export interface CachedSubscription {
 }
 
 /** A message out for the relay (5.3 "本机待发出"). */
+/** Why messages left the outbox unsent (onOutboxDropped): the run log's not_sent reason. */
+export type OutboxDropped = "left_cloud" | "left_line";
+
 export interface OutboxItem {
   messageId: string;
   line: string;
@@ -172,7 +175,9 @@ export class CloudLines {
   private readonly landed = new Map<string, number>();
   private readonly listeners = new Set<(line: string) => void>();
   private readonly goneListeners = new Set<(line: string, gone: CachedSubscription[]) => void>();
-  private readonly droppedListeners = new Set<(messageIds: readonly string[]) => void>();
+  private readonly droppedListeners = new Set<
+    (messageIds: readonly string[], why: OutboxDropped) => void
+  >();
 
   constructor(db: DatabaseSync, now: () => number) {
     this.db = db;
@@ -199,19 +204,28 @@ export class CloudLines {
   }
 
   /**
-   * Calls `listener` with the messages taken out of the outbox unsent because the cache was
-   * forgotten (cloud.json gone, or naming another cloud or device): their senders are told.
+   * Calls `listener` with the messages taken out of the outbox unsent, and why: the cache was
+   * forgotten (cloud.json gone, or naming another cloud or device: left_cloud), or their line is
+   * no longer taken part in (a leave, the hub's word: left_line). Their senders are told.
    */
-  onOutboxDropped(listener: (messageIds: readonly string[]) => void): () => void {
+  onOutboxDropped(
+    listener: (messageIds: readonly string[], why: OutboxDropped) => void,
+  ): () => void {
     this.droppedListeners.add(listener);
     return () => this.droppedListeners.delete(listener);
   }
 
-  private dropped(ids: readonly string[]): void {
+  /**
+   * Whether a message is out for the relay now, its answer awaited (CloudOutbox.sending): a line
+   * left meanwhile does not take it out, its answer does (0035).
+   */
+  sending: (messageId: string) => boolean = () => false;
+
+  private dropped(ids: readonly string[], why: OutboxDropped = "left_cloud"): void {
     if (ids.length === 0) return;
     for (const l of this.droppedListeners) {
       try {
-        l(ids);
+        l(ids, why);
       } catch {
         // A listener's failure is not the store's.
       }
@@ -302,25 +316,33 @@ export class CloudLines {
   }
 
   /**
-   * Sets the lines taken part in (hello's `lines`, lines.changed): the others' rows go, new ones
-   * get an empty row. Returns the lines added and removed.
+   * Sets the lines taken part in (hello's `lines`, lines.changed, a leave): the others' rows go,
+   * new ones get an empty row. The outbox's messages of a line no longer taken part in go
+   * unsent, their senders told (onOutboxDropped). Returns the lines added and removed.
    */
   setJoined(lines: readonly string[]): { added: string[]; removed: string[] } {
     const before = new Set(this.joined());
     const after = new Set(lines);
     const added = [...after].filter((l) => !before.has(l)).sort();
     const removed = [...before].filter((l) => !after.has(l)).sort();
+    const gone = new Set(removed);
+    // Not one out for the relay now: its answer says what became of it (CloudOutbox).
+    const dropped = this.outbox()
+      .filter((i) => gone.has(i.line) && !this.sending(i.messageId))
+      .map((i) => i.messageId);
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const del = this.db.prepare("DELETE FROM cloud_lines WHERE line = ?");
       const undeclare = this.db.prepare("DELETE FROM cloud_declared WHERE line = ?");
       const unqueue = this.db.prepare("DELETE FROM cloud_sub_queue WHERE line = ?");
+      const unsend = this.db.prepare("DELETE FROM cloud_outbox WHERE message_id = ?");
       for (const l of removed) {
         del.run(l);
         undeclare.run(l);
         unqueue.run(l);
         this.landed.delete(l);
       }
+      for (const id of dropped) unsend.run(id);
       const ins = this.db.prepare("INSERT INTO cloud_lines (line) VALUES (?)");
       for (const l of added) ins.run(l);
       this.db.exec("COMMIT");
@@ -330,6 +352,7 @@ export class CloudLines {
       this.db.exec("ROLLBACK");
       throw err;
     }
+    this.dropped(dropped, "left_line");
     return { added, removed };
   }
 

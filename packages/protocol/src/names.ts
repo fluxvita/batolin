@@ -23,6 +23,18 @@ export function isReservedName(name: unknown): boolean {
 export const RESERVED_REASON = "system is reserved: batolin's own notices come from system";
 
 /**
+ * Whether `name` is reserved as a seat name (4.3, 4.6 as of decision record 0037): `system`, and
+ * `source`, as `From source <name>` in the text delivered into a session names a source.
+ */
+export function isReservedSeatName(name: unknown): boolean {
+  return isReservedName(name) || name === "source";
+}
+
+/** Why a reserved seat name is refused. */
+export const RESERVED_SEAT_REASON =
+  "system and source are reserved: batolin's own notices come from system, sources from source <name>";
+
+/**
  * A ULID in canonical form: 26 characters of uppercase Crockford base32 (no I, L, O, U),
  * the first at most `7` so the value fits in 128 bits. Used for message ids and `reply_to`.
  */

@@ -223,11 +223,8 @@ describe("cloud.propose", () => {
     r.replies.push(refusal("not_joined"));
     await assert.rejects(
       propose(),
-      (e: unknown) =>
-        e instanceof ProtocolError &&
-        e.code === "internal" &&
-        e.extra["cloud_code"] === "not_joined" &&
-        /not_joined/.test(e.message),
+      // A code of 4.14 since 0035: passed on as it is.
+      (e: unknown) => e instanceof ProtocolError && e.code === "not_joined",
     );
     r.replies.push(new ProtocolError("offline", "no reply in time", { sent: true }));
     await assert.rejects(

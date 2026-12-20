@@ -14,7 +14,14 @@ import { type DeliveryMode, type LimitName, MODES } from "@fluxvita/batolin-prot
 import type { Capabilities } from "../protocol/hello.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import { Written } from "./connections.ts";
-import { DEFAULT_TRUNCATE_BYTES, formatBlock, joinBlocks, originCategory } from "./format.ts";
+import {
+  DEFAULT_TRUNCATE_BYTES,
+  formatBlock,
+  joinBlocks,
+  NOTE,
+  originCategory,
+  shortIds,
+} from "./format.ts";
 import { currentMode, type Messages } from "./messages.ts";
 import { BUSY } from "./states.ts";
 import type { Handed, Delivery as Row } from "./store/messaging.ts";
@@ -250,6 +257,8 @@ export class Delivery {
     const options = {
       hostTags: store.messaging.hostTags(),
       truncateBytes: this.o.truncateBytes?.() ?? DEFAULT_TRUNCATE_BYTES,
+      // Short ids (4.6, 0037), unique among the seat's line's messages.
+      ...shortIds(store, line, seat),
     };
     const batches: Batch[] = [];
     const handed: Handed[] = [];
@@ -452,6 +461,8 @@ export class Delivery {
     const options = {
       hostTags: store.messaging.hostTags(),
       truncateBytes: this.o.truncateBytes?.() ?? DEFAULT_TRUNCATE_BYTES,
+      // Short ids (4.6, 0037), unique among the seat's line's messages.
+      ...shortIds(store, line, seat),
     };
     for (const mode of ["now", "turn"] as const) {
       for (const external of [false, true]) {
@@ -789,7 +800,10 @@ function batchJsonSize(
   n: number,
   blocks: number,
 ): number {
-  const header = `batolin: ${n === 1 ? "1 message" : `${n} messages`} for seat ${seat} on line ${line}`;
+  // The head as joinBlocks writes it (0037: no seat or line in it; checked there all the same).
+  void seat;
+  void line;
+  const header = `[batolin] ${n === 1 ? "1 message" : `${n} messages`} ${NOTE}`;
   const fixed = Buffer.byteLength(JSON.stringify({ ids: [], mode, text: "" }));
   const ids = n * 28 + (n - 1);
   // header + "\n\n" (escaped: 4) + blocks joined by "\n" (escaped: 2 each)

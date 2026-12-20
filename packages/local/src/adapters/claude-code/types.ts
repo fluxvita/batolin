@@ -59,6 +59,11 @@ export interface AdapterDeclaration {
    */
   open_command: string[] | null;
   /**
+   * How to enter a running session (4.14 `attach_command`): an argv template with `{host_id}`
+   * exactly once; absent when the host has none.
+   */
+  attach_command?: string[] | null;
+  /**
    * The opening tags the host wraps messages in. The local process breaks them in every body so a
    * body cannot forge the host's wrapping (specification 4.6, 4.14).
    */
@@ -69,9 +74,26 @@ export interface AdapterDeclaration {
   instances?: "resident" | "per_batch";
   /** 4.14 `session_start_hint`: left out when the hook hints at a start (Claude Code). */
   session_start_hint?: boolean;
+  /** 4.14 `transcript`: whether the adapter reads its sessions' records. */
+  transcript?: boolean;
 }
 
 /** An instance as named in adapter events: always line, seat and instance together. */
+/**
+ * The failure classes of `adapter.failed`'s `code` (4.14), one list for every host: the same name
+ * means the same on each. host_untrusted marks the seat failed; the others are ordinary failed
+ * starts, given to the person as start_failed's reason (4.7).
+ */
+export type LaunchFailureCode =
+  | "host_untrusted"
+  | "bad_start"
+  | "not_started"
+  | "no_session"
+  | "still_running"
+  | "resume_copy"
+  | "bad_resume"
+  | "settings_unwritable";
+
 export interface InstanceRef {
   line: string;
   seat: string;

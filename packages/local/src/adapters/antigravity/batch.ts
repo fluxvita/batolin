@@ -47,6 +47,8 @@ export interface BatchResult {
   timedOut: boolean;
   /** Why it could not be started (spawn failed), or null. */
   error: string | null;
+  /** The host named a conversation by an id not shaped as its own (taken as none). */
+  invalidId?: boolean;
 }
 
 /**
@@ -157,6 +159,7 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
         const id = event["conversation_id"];
         if (event["event"] === "init" || event["type"] === "init") {
           // An id not shaped as the host makes them is taken as none: it is never put in argv.
+          if (typeof id === "string" && !CONVERSATION_ID.test(id)) result.invalidId = true;
           if (typeof id === "string" && CONVERSATION_ID.test(id) && !named) {
             named = true;
             result.conversationId = id;

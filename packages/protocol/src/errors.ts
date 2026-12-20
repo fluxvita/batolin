@@ -33,6 +33,19 @@ export const ERROR_CODES = [
   // target's).
   "hub_moving",
   "transfer_failed",
+  // 4.14 rules.write: the rules file changed since it was read (base_hash does not match).
+  "file_changed",
+  // 4.14 cloud.leave (decision record 0035): this device does not take part in that line on the
+  // cloud (5.10's code for the same).
+  "not_joined",
+  // 4.6 "短 id" (decision record 0037): a prefix or suffix of a message id that is more than one
+  // of the caller's messages; `candidates` lists whole ids.
+  "ambiguous",
+  // 4.14 seat.transcript.follow (decision record 0036): the seat is on another device; it has no
+  // instance now; its host's adapter does not read records (or is not online).
+  "not_local",
+  "no_instance",
+  "not_available",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 

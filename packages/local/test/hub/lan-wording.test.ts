@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 import { EXIT } from "../../src/cli/command.ts";
 import { noticesText } from "../../src/cli/notices.ts";
 import { upstreamOf } from "../../src/cloud/deployment.ts";
-import { bindable, type Computer, computer } from "./lan-network.ts";
+import { type Computer, computer, freePort } from "./lan-network.ts";
 
 /** What a LAN hub's text never says. */
 const NOT_ON_A_LAN = [
@@ -55,13 +55,6 @@ describe("notices, by deployment", () => {
     assert.equal(upstreamOf(null), "the cloud");
   });
 });
-
-/** A port free on 127.0.0.1 now. */
-async function freePort(): Promise<number> {
-  for (let port = 20000 + Math.floor(Math.random() * 20000); ; port++) {
-    if (await bindable("127.0.0.1", port)) return port;
-  }
-}
 
 /** Standard output and error of a command, run as a person runs it; its exit code checked. */
 async function said(c: Computer, argv: string[], code: number = EXIT.ok): Promise<string> {

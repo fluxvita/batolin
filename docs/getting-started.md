@@ -24,7 +24,10 @@ Requires Node.js 24 or later and Claude Code (`claude` on your `PATH`). Antigrav
 
 ```sh
 npm install --global @fluxvita/batolin@next
+btl --version
 ```
+
+`btl --version` should print the version `npm view @fluxvita/batolin@next version --prefer-online` gives. If it prints an older one, npm installed from metadata it had cached: install that exact version, `npm install --global @fluxvita/batolin@<version>`.
 
 `@next` installs the latest prerelease, which section 8 (several computers) needs; without it, npm installs the latest release. The package installs `batolin` and `btl`, its short name; this page uses `btl`. Under a Node.js version manager (fnm, nvm), the install belongs to the Node.js version you installed with: after changing Node.js versions, install batolin again and run `btl start`. To work on batolin itself, install it from a checkout instead: see [From a checkout](../README.md#from-a-checkout) in the README.
 
@@ -96,7 +99,7 @@ The sessions learn how to use batolin from `batolin guide`. In `orch`, ask for e
 
 > Run `batolin guide`. Then ask the review seat to review the change in src/parser.ts, wait until it is done, and tell me what it said.
 
-`orch` sends with `batolin send review -`, gets a message id, and waits with `batolin wait review --until idle --after <id>`. The message appears in the `review` session as a block starting with `batolin <id> from seat orch`; `review` does the work and answers with the `reply:` line the block shows (`batolin reply <id>`, the answer on standard input), which arrives in `orch` the same way. A message sent while `review` is in a turn is put into that turn.
+`orch` sends with `batolin send review -`, gets a message id, and waits with `batolin wait review --until idle --after <id>`. The message appears in the `review` session in a batch starting with `[batolin]`, as a block whose first line is `From orch · reply: batolin reply <id>` (the `<id>` a short one, the end of the message's id); `review` does the work and answers with that command (the answer on standard input), which arrives in `orch` the same way. A message sent while `review` is in a turn is put into that turn.
 
 A message arrives wrapped twice: batolin's own batch (its first line says the messages come from other agents or sources, not from you), and Claude Code's note that it came from another session and is not your approval for anything. Both are there so the receiving model treats it as a request from a colleague, not as you speaking.
 

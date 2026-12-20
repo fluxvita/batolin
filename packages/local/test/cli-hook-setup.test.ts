@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
-import { HOOK_EVENTS } from "../src/adapters/claude-code/launch.ts";
+import { HOOK_EVENTS, MARKED_EVENTS } from "../src/adapters/claude-code/launch.ts";
 import { entryHookSettings } from "../src/adapters/claude-code/user-settings.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
@@ -110,7 +110,11 @@ describe("batolin hook print", () => {
       (event) => JSON.parse(r.stdout).hooks[event][0].hooks[0].command as string,
     );
     for (const [i, event] of HOOK_EVENTS.entries()) {
-      assert.equal(commands[i], `'${s.sb.home}/bin/batolin' hook claude-code ${event}`);
+      // An event on every tool call first looks for the question marker (4.11).
+      const guard = MARKED_EVENTS.includes(event)
+        ? `[ -e '${s.sb.home}/question-pending' ] || exit 0; exec `
+        : "";
+      assert.equal(commands[i], `${guard}'${s.sb.home}/bin/batolin' hook claude-code ${event}`);
     }
     assert.ok(!r.stdout.includes(process.execPath), "no Node.js path");
     assert.equal(r.stderr, "", "the local process wrote the entry: no warning");
@@ -188,15 +192,17 @@ describe("batolin hook install", () => {
     assert.deepEqual(backups(s.dir), [backup.slice(s.dir.length + 1)]);
     const after = JSON.parse(readFileSync(s.file, "utf8"));
     assert.deepEqual(Object.keys(after), ["model", "hooks", "permissions"]);
+    // The person's own events first, as they were; batolin's missing ones after them.
     assert.deepEqual(Object.keys(after.hooks), [
       "Stop",
       "PreToolUse",
-      "SessionStart",
-      "UserPromptSubmit",
-      "StopFailure",
+      ...HOOK_EVENTS.filter((e) => e !== "Stop" && e !== "PreToolUse"),
     ]);
     assert.deepEqual(after.hooks.Stop, [mine.hooks.Stop[0], ...(s.wanted["Stop"] ?? [])]);
-    assert.deepEqual(after.hooks.PreToolUse, mine.hooks.PreToolUse);
+    assert.deepEqual(after.hooks.PreToolUse, [
+      ...mine.hooks.PreToolUse,
+      ...(s.wanted["PreToolUse"] ?? []),
+    ]);
     assert.deepEqual(after.permissions, mine.permissions);
     assert.equal(statSync(s.file).mode & 0o777, 0o664, "its mode kept");
     const written = readFileSync(s.file, "utf8");

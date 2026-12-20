@@ -9,6 +9,7 @@ import {
   CONFIG_DEFAULTS,
   type Config,
   checkAgainstAdapter,
+  defaultConfig,
   hostEnvOf,
   hostsWithoutAdapter,
   instanceEnv,
@@ -489,6 +490,36 @@ test("the reserved name system (4.3): a declared seat named system is refused", 
   );
 });
 
+// Fails if a seat named source (reserved by 0037) is used, is not an error pointing at its
+// entry, or stops the rest of the file being used (a file valid before the upgrade would leave
+// every declared seat down); or a wildcard prefix that could make source is not used as written.
+test("the reserved name source (0037): only its entry is left out, as an error", () => {
+  const v = validateConfig(
+    JSON.stringify({
+      version: 1,
+      seats: [
+        { ...SEAT, name: "source" },
+        { ...SEAT, name: "dev" },
+        { ...WILD, name: { prefix: "so" } },
+        WILD,
+      ],
+    }),
+  );
+  assert.deepEqual(
+    v.config?.seats.map((s) => s.name),
+    ["dev"],
+  );
+  assert.deepEqual(
+    v.config?.wildcards.map((w) => w.prefix),
+    ["so", "dev"],
+  );
+  assert.deepEqual(
+    v.problems.filter((p) => p.severity === "error").map((p) => p.path),
+    ["/seats/0/name"],
+  );
+  assert.ok(v.problems.every((p) => /reserved/.test(p.message)));
+});
+
 // ---- wildcard seats (4.8, 4.15, decision 0031) ----
 
 const WILD = {
@@ -570,6 +601,11 @@ test("a wildcard seat's names: its prefix and at least one character more", () =
   assert.equal(wildcardMatches(w, "dev"), false, "the prefix alone is not one");
   assert.equal(wildcardMatches(w, "de"), false);
   assert.equal(wildcardMatches(w, "qadev1"), false);
+  // A reserved name is never one (0037): "so" makes solo and sort, not source.
+  assert.equal(wildcardMatches({ prefix: "so" }, "solo"), true);
+  assert.equal(wildcardMatches({ prefix: "so" }, "source"), false);
+  assert.equal(wildcardMatches({ prefix: "sourc" }, "source"), false);
+  assert.equal(wildcardMatches({ prefix: "source" }, "sources"), true);
 });
 
 test("at most 32 wildcard seats on a line (4.8: as many prefixes as a hub lets a device hold)", () => {
@@ -630,4 +666,25 @@ test("adapters.<host>.claim: named or launched, absent unless written", () => {
     rejected({ version: 1, adapters: { antigravity: { claim: "all" } } }).map((p) => p.path),
     ["/adapters/antigravity/claim"],
   );
+});
+
+// Fails if ui.primary (4.15) is not read as <line>:<seat> pairs, or one not of that form (or with
+// a name that is not one) is taken instead of refused at its path.
+test("ui.primary: <line>:<seat> pairs", () => {
+  const v = validateConfig(
+    JSON.stringify({ version: 1, ui: { primary: ["team:orch", "default:lead"] } }),
+  );
+  assert.deepEqual(v.config?.ui.primary, [
+    { line: "team", seat: "orch" },
+    { line: "default", seat: "lead" },
+  ]);
+  assert.deepEqual(defaultConfig().ui.primary, []);
+  for (const bad of ["orch", "team:orch:x", "Team:orch", "team:", 7]) {
+    const errors = rejected({ version: 1, ui: { primary: [bad] } });
+    assert.ok(
+      errors.some((p) => p.path === "/ui/primary/0"),
+      `${JSON.stringify(bad)}: ${JSON.stringify(errors)}`,
+    );
+  }
+  assert.ok(rejected({ version: 1, ui: { other: 1 } }).some((p) => p.path === "/ui/other"));
 });

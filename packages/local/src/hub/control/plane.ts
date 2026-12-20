@@ -43,6 +43,15 @@ import {
   userOfStableId,
 } from "./collaborators.ts";
 import { ControlError } from "./errors.ts";
+import {
+  accountLabel,
+  accountRef,
+  reportedAttachArgv,
+  reportedQuota,
+  reportedSignals,
+  type ShownSignals,
+  signalsForCollaborator,
+} from "./signals-check.ts";
 
 /**
  * The operations a confirmed proposal performs, inside ControlPlane.inTransaction: each only
@@ -146,6 +155,15 @@ export interface SeatStatus {
   waiting_for: string | null;
   capabilities: Record<string, unknown> | null;
   /**
+   * What a manager decides on (4.7 `signals`, 0033): given whole to the user's own devices, to a
+   * collaborator's with the question as `{kind, since}` only (shown).
+   */
+  signals?: ShownSignals;
+  /** The command to attach to it on its device (4.14 `attach`'s argv): the user's own only. */
+  attach_argv?: string[];
+  /** The account it runs in (4.13, opaque): the user's own devices only. */
+  account_ref?: string;
+  /**
    * True on the unknown the control plane writes when the holding device is found gone (5.5),
    * and only there: a device's status.report never carries it (reportedStatus drops it).
    */
@@ -165,6 +183,17 @@ export type FollowEnd = "released" | "not_joined" | "revoked";
  * (5.10, 6.2: another user's devices are not named).
  */
 export type ShownStatus = SeatStatus & { device_name?: string };
+
+/** What account.report keeps of one account (5.10): its device's, for the user's other devices. */
+export interface ReportedAccount {
+  account_ref: string;
+  host: string;
+  account_label: string;
+  quota: Record<string, unknown>;
+}
+
+/** The most accounts one device reports (a guardrail). */
+export const ACCOUNTS_PER_DEVICE = 32;
 
 /** A name of another device as status.list gives it: a seat's status, or a source's. */
 export type ListedStatus = ShownStatus | { line: string; seat: string; state: "unknown" };
@@ -386,6 +415,15 @@ export function newRulesVersion(): string {
   return randomBytes(16).toString("base64url");
 }
 
+/**
+ * What of a reported account counts as a change (5.11 accounts.changed): all of it but when its
+ * quota was read (`observed_at`), so a status line read again with the same numbers is not told.
+ */
+function reportKey(a: ReportedAccount): string {
+  const { observed_at: _at, ...quota } = a.quota as Record<string, unknown>;
+  return JSON.stringify({ ...a, quota });
+}
+
 export class ControlPlane implements ControlView {
   private readonly db: DatabaseSync;
   private readonly toDevice: (device: string, event: DeviceEvent) => void;
@@ -401,6 +439,8 @@ export class ControlPlane implements ControlView {
   private readonly removedListeners = new Set<(line: string, devices: string[]) => void>();
   /** The seats' statuses, by line and seat (5.10: in memory, not kept). */
   private readonly statuses = new Map<string, SeatStatus>();
+  /** By device: the accounts it reported (account.report), in memory only. */
+  private readonly accounts = new Map<string, Map<string, ReportedAccount>>();
   /** The follows, by line and seat (statusKey). */
   private readonly follows = new Map<string, Set<Follow>>();
 
@@ -473,6 +513,26 @@ export class ControlPlane implements ControlView {
    */
   setDeviceLines(device: string, lines: string[]): void {
     this.inTransaction((ops) => ops.setDeviceLines(device, lines));
+  }
+
+  /**
+   * `device.lines.leave` (5.10, decision record 0035): the caller's device stops taking part in
+   * `line`, on its connection alone, with no proposal: it can only narrow (a stolen device key
+   * makes the device leave, no more). As setDeviceLines confirmed: its names, prefixes and
+   * subscriptions there go, lines.changed is told, and a device.lines proposal waiting on the
+   * list before fails on lines_changed. Not taking part in it is no error (a retry).
+   */
+  deviceLinesLeave(c: Caller, p: Record<string, unknown>): void {
+    const line = p["line"];
+    if (!isName(line)) throw new ControlError("bad_request", "line must be a line name");
+    this.inTransaction((ops) => {
+      const now = this.linesOf(c.device);
+      if (!now.includes(line)) return;
+      ops.setDeviceLines(
+        c.device,
+        now.filter((l) => l !== line),
+      );
+    });
   }
 
   /**
@@ -898,6 +958,14 @@ export class ControlPlane implements ControlView {
     return () => {
       for (const r of released) this.changed(r.line, r.version, r.names);
       this.endFollowsOf(device, [], "revoked");
+      // Its accounts' quotas go with it (account.list never gives a revoked device's either); its
+      // user's other devices are told (5.11 accounts.changed).
+      if (this.accounts.delete(device)) {
+        const owner = this.db.prepare("SELECT user FROM devices WHERE id = ?").get(device) as
+          | { user: string }
+          | undefined;
+        if (owner !== undefined) this.accountsChanged(owner.user, device);
+      }
       for (const l of [...this.revokeListeners]) {
         this.guard(`a revoked listener (${device})`, () => l(device));
       }
@@ -1307,7 +1375,11 @@ export class ControlPlane implements ControlView {
     });
   }
 
-  /** `s` as `c` is given it: the holding device's name when it is `c`'s user's (ShownStatus). */
+  /**
+   * `s` as `c` is given it (5.10): to `c`'s user's own devices with the holding device's name,
+   * whole; to anyone else (a collaborator, or a seat with no holder now) without the device's
+   * name, the attach command and the account, and with the question as `{kind, since}` only.
+   */
   private shown(c: Caller, s: SeatStatus): ShownStatus {
     const holder = this.db
       .prepare(
@@ -1315,7 +1387,89 @@ export class ControlPlane implements ControlView {
          WHERE n.line = ? AND n.name = ? AND n.kind = 'seat'`,
       )
       .get(s.line, s.seat) as { user: string; name: string } | undefined;
-    return holder !== undefined && holder.user === c.user ? { ...s, device_name: holder.name } : s;
+    if (holder !== undefined && holder.user === c.user) return { ...s, device_name: holder.name };
+    const { signals, attach_argv: _a, account_ref: _r, ...rest } = s;
+    return signals === undefined ? rest : { ...rest, signals: signalsForCollaborator(signals) };
+  }
+
+  // ---- the accounts' quotas (5.10 account.report, account.list; 0033) ----
+
+  /**
+   * `account.report`: one account of the caller's device and its quota, kept in memory (as
+   * statuses: a restart forgets them until reported again). At most ACCOUNTS_PER_DEVICE accounts
+   * per device (limit_reached past it).
+   */
+  accountReport(c: Caller, p: Record<string, unknown>): null {
+    const host = p["host"];
+    if (typeof host !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(host)) {
+      throw new ControlError("bad_request", "host must be a host kind");
+    }
+    const account: ReportedAccount = {
+      account_ref: accountRef(p["account_ref"]),
+      host,
+      account_label: accountLabel(p["account_label"]),
+      quota: reportedQuota(p["quota"]),
+    };
+    const mine = this.accounts.get(c.device) ?? new Map<string, ReportedAccount>();
+    if (!mine.has(account.account_ref) && mine.size >= ACCOUNTS_PER_DEVICE) {
+      throw new ControlError(
+        "limit_reached",
+        `a device reports at most ${ACCOUNTS_PER_DEVICE} accounts`,
+      );
+    }
+    const before = mine.get(account.account_ref);
+    mine.set(account.account_ref, account);
+    this.accounts.set(c.device, mine);
+    // Its user's other devices are told when it is new or changed (5.11 accounts.changed).
+    if (before === undefined || reportKey(before) !== reportKey(account)) {
+      this.accountsChanged(c.user, c.device);
+    }
+    return null;
+  }
+
+  private readonly accountsListeners = new Set<(user: string, device: string) => void>();
+
+  /**
+   * Called when what a device of `user` reported of its accounts changes: reported anew or
+   * changed, forgotten at its sync.ready, its device revoked (5.11 accounts.changed). Returns what
+   * removes it.
+   */
+  onAccountsChanged(listener: (user: string, device: string) => void): () => void {
+    this.accountsListeners.add(listener);
+    return () => this.accountsListeners.delete(listener);
+  }
+
+  private accountsChanged(user: string, device: string): void {
+    for (const l of [...this.accountsListeners]) {
+      try {
+        l(user, device);
+      } catch {
+        // A listener's failure is not the control plane's.
+      }
+    }
+  }
+
+  /**
+   * The device's connection is ready (5.10 sync.ready): what it reported of its accounts before is
+   * forgotten, it reports each again now (an account taken out is no longer listed, nor holds
+   * one of its ACCOUNTS_PER_DEVICE).
+   */
+  accountsReady(c: Caller): void {
+    if (this.accounts.delete(c.device)) this.accountsChanged(c.user, c.device);
+  }
+
+  /**
+   * `account.list`: the accounts the caller's user's other devices reported, each with its
+   * device's name; never another user's (a collaborator's accounts are not here), nor a revoked
+   * device's.
+   */
+  accountList(c: Caller): (ReportedAccount & { device_name: string })[] {
+    const devices = this.db
+      .prepare("SELECT id, name FROM devices WHERE user = ? AND id != ? AND revoked_at IS NULL")
+      .all(c.user, c.device) as { id: string; name: string }[];
+    return devices.flatMap((d) =>
+      [...(this.accounts.get(d.id)?.values() ?? [])].map((a) => ({ ...a, device_name: d.name })),
+    );
   }
 
   /**
@@ -1329,15 +1483,24 @@ export class ControlPlane implements ControlView {
     listener: FollowListener,
   ): { status: ShownStatus; close(): void } {
     this.read(() => this.visibleSeat(c, p.line, p.seat));
-    // Each status as this follower is given it: the device's name for the user's own (shown).
+    const first = this.shown(c, this.statusOf(p.line, p.seat));
+    // Each status as this follower is given it (shown), and only when that changed: a change of
+    // what it is not given alone (a collaborator, the question's text) is not sent, nor told.
+    let last = JSON.stringify(first);
     const own: FollowListener = {
-      status: (s) => listener.status(this.shown(c, s)),
+      status: (s) => {
+        const given = this.shown(c, s);
+        const said = JSON.stringify(given);
+        if (said === last) return;
+        last = said;
+        listener.status(given);
+      },
       end: (reason) => listener.end(reason),
     };
     const f: Follow = { device: c.device, line: p.line, seat: p.seat, listener: own };
     const key = statusKey(p.line, p.seat);
     this.follows.set(key, (this.follows.get(key) ?? new Set()).add(f));
-    return { status: this.shown(c, this.statusOf(p.line, p.seat)), close: () => this.unfollow(f) };
+    return { status: first, close: () => this.unfollow(f) };
   }
 
   // ---- sync.pull (5.10) ----
@@ -2314,6 +2477,17 @@ function reportedStatus(line: string, seat: string, p: Record<string, unknown>):
       throw bad((err as Error).message);
     }
   }
+  // 0033: the signals, the attach command and the account, each optional; checked whole.
+  const extra: Pick<SeatStatus, "signals" | "attach_argv" | "account_ref"> = {};
+  if (p["signals"] !== undefined && p["signals"] !== null) {
+    extra.signals = reportedSignals(p["signals"]);
+  }
+  if (p["attach_argv"] !== undefined && p["attach_argv"] !== null) {
+    extra.attach_argv = reportedAttachArgv(p["attach_argv"]);
+  }
+  if (p["account_ref"] !== undefined && p["account_ref"] !== null) {
+    extra.account_ref = accountRef(p["account_ref"]);
+  }
   // Only these fields are kept: anything else the device sent is dropped.
   return {
     line,
@@ -2323,6 +2497,7 @@ function reportedStatus(line: string, seat: string, p: Record<string, unknown>):
     instance: (instance ?? null) as string | null,
     waiting_for: (waiting_for ?? null) as string | null,
     capabilities: caps as Record<string, unknown> | null,
+    ...extra,
   };
 }
 

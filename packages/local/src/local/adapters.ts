@@ -10,7 +10,11 @@
 // the seat (4.14 "未确认"), and the launcher is told.
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
-import { isName, isReservedName, RESERVED_REASON } from "@fluxvita/batolin-protocol/names.ts";
+import {
+  isName,
+  isReservedSeatName,
+  RESERVED_SEAT_REASON,
+} from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import type { CloudNames } from "../cloud/names.ts";
@@ -62,6 +66,11 @@ export interface OnlineAdapter {
 }
 
 export interface AdaptersOptions {
+  /**
+   * 4.14 adapter.quota: an account's quota from an adapter (the account of `hostEnv`, or the host
+   * itself for one login); whether it is an account taken in. Absent: refused.
+   */
+  quota?: (host: string, hostEnv: Record<string, string>, quota: unknown) => boolean;
   /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
   upstream?: () => Upstream;
   store: Store;
@@ -173,6 +182,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       ["adapter.started", (ctx) => this.started(ctx)],
       ["adapter.failed", (ctx) => this.failed(ctx)],
       ["adapter.exited", (ctx) => this.exited(ctx)],
+      ["adapter.quota", (ctx) => this.quota(ctx)],
     ];
   }
 
@@ -219,6 +229,37 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     // Its seats are unknown and push falls away, whether the connection or only the stream went.
     this.o.states?.adapterGone(host);
     this.launcher?.adapterGone(host);
+    this.onAdapterGone?.(host);
+    this.onlineChanged();
+  }
+
+  private readonly onlineListeners = new Set<() => void>();
+
+  /** Called when an adapter attaches or goes (local.status adapters, local.follow). */
+  onOnlineChange(listener: () => void): () => void {
+    this.onlineListeners.add(listener);
+    return () => this.onlineListeners.delete(listener);
+  }
+
+  private onlineChanged(): void {
+    for (const l of [...this.onlineListeners]) {
+      try {
+        l();
+      } catch {
+        // A listener's failure is not the adapters'.
+      }
+    }
+  }
+
+  /** Told when an adapter goes (what it was doing for others ends: records being read, 0036). */
+  onAdapterGone: ((host: string) => void) | null = null;
+
+  /** Sends an event on `host`'s adapter.attach stream; false when it is not attached (0036). */
+  emitTo(host: string, event: string, fields: Record<string, unknown>): boolean {
+    const a = this.attached.get(host);
+    if (a === undefined || a.stream.closed) return false;
+    a.stream.emit(event, fields);
+    return true;
   }
 
   /** The adapters online, for local.status (4.14). */
@@ -265,6 +306,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     });
     // An adapter of this kind is online: the launcher may start what was waiting for it.
     this.launcher?.poke();
+    this.onlineChanged();
     return null;
   }
 
@@ -716,6 +758,14 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         reason: "host_list_failed",
       });
     }
+    // The host's own id for each instance, as its session is listed (4.14 `host_id`): also for
+    // a session claimed by its name, which a person may want to enter (4.14 `attach`).
+    for (const { instance } of this.o.store.identities.liveInstancesOf(host)) {
+      const s = list.find((x) => listedAs(instance, x, this.perBatch(host)));
+      if (s?.host_id != null && s.host_id !== instance.hostId) {
+        this.o.store.identities.setHost(instance.seq, { hostId: s.host_id });
+      }
+    }
     // Every instance's environment is in the scan set; one just added may not have reached the
     // adapter before this list was read, which the second list in a row covers.
     for (const { line, seat, instance } of this.o.store.identities.liveInstancesOf(host)) {
@@ -918,8 +968,12 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
 
   /** Names a session may not take by its name (4.2), or config.json invalid: not_allowed. */
   private mayTake(line: string, seat: string): void {
-    // 4.3: never a seat by the name system (batolin's own notices are from system).
-    if (isReservedName(seat)) throw new ProtocolError("not_allowed", RESERVED_REASON);
+    // 4.3: never a seat by the name system or source (0037). A seat named source from before
+    // (its record still here) goes on working until it is released or unregistered.
+    const kept = seat === "source" && this.o.store.identities.seat(line, seat) !== null;
+    if (isReservedSeatName(seat) && !kept) {
+      throw new ProtocolError("not_allowed", RESERVED_SEAT_REASON);
+    }
     const policy = this.o.policy;
     if (policy.hasAdmin(line, seat)) {
       throw new ProtocolError("not_allowed", `${seat} has management rights: it is not claimed`);
@@ -1087,6 +1141,34 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   }
 
   /** adapter.failed (4.8, 4.14). */
+  /**
+   * 4.14 adapter.quota: an account's quota, as the adapter read it (Antigravity's `agy usage`,
+   * 4.11); kept under the account of `host_env`, checked where it is kept (one that does not
+   * pass is unknown). An environment that is no account taken in is refused (not_found).
+   */
+  private quota(ctx: RequestContext): unknown {
+    const host = adapterHost(ctx.caller);
+    const p = ctx.request.frame;
+    const hostEnv = p["host_env"];
+    if (typeof hostEnv !== "object" || hostEnv === null || Array.isArray(hostEnv)) {
+      throw new ProtocolError("bad_request", "host_env must be an object");
+    }
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(hostEnv as Record<string, unknown>)) {
+      if (typeof v !== "string")
+        throw new ProtocolError("bad_request", `host_env.${k} must be a string`);
+      env[k] = v;
+    }
+    if (p["quota"] === undefined) throw new ProtocolError("bad_request", "quota is required");
+    if (this.o.quota === undefined) {
+      throw new ProtocolError("not_allowed", "quotas are not kept by this local process");
+    }
+    if (!this.o.quota(host, env, p["quota"])) {
+      throw new ProtocolError("not_found", `no ${host} account taken in has that environment`);
+    }
+    return null;
+  }
+
   private failed(ctx: RequestContext): unknown {
     adapterHost(ctx.caller);
     const p = ctx.request.frame;

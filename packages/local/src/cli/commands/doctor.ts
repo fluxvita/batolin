@@ -47,6 +47,7 @@ import { wildcardChecks } from "../doctor-wildcard.ts";
 import { hookChecks } from "../hook-check.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
+import { hookState } from "./account.ts";
 import { geminiConfigDir } from "./antigravity-setup.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
 import { doctorProbe } from "./doctor-probe.ts";
@@ -83,6 +84,8 @@ interface CloudStatus {
   mode?: string | null;
   /** Remote seats whose $sys.seat is not followed for the cap (5.10, !237). */
   remote_follow_dropped?: { line: string; seat: string }[];
+  /** Why leaving.json cannot be read (0035); absent from an older local process. */
+  leaving_problem?: string | null;
 }
 
 /** A resident process as local.status gives it (4.11), with the fields doctor reads. */
@@ -240,6 +243,16 @@ export function cloudChecks(c: CloudStatus | undefined): Finding[] {
       message: `cloud.json or the device key cannot be used: ${problem ?? "unknown"}`,
     });
   }
+  if (typeof c.leaving_problem === "string") {
+    out.push({
+      level: "error",
+      code: "cloud_leaving_unreadable",
+      host,
+      message:
+        `${shown(c.leaving_problem)}; no line on ${at} is newly taken part in until that is ` +
+        "fixed (removing leaving.json gives up the leaves not yet told)",
+    });
+  }
   if (c.state === "revoked") {
     out.push({
       level: "error",
@@ -309,6 +322,8 @@ interface SeatObject {
     message?: string;
   } | null;
   name_mismatch?: string | null;
+  /** The instance's account, its configuration directory (an operator's object, 4.14). */
+  account?: string | null;
 }
 
 /**
@@ -319,17 +334,52 @@ interface SeatObject {
 export function seatChecks(
   objects: readonly SeatObject[],
   upstream: Upstream = "the cloud",
+  /**
+   * Whether the instance's host brings messages in at a turn's start: batolin's hook in the
+   * account at `configDir` (Claude Code, account ls), batolin's plugin of this version
+   * (Antigravity, whose one login has no directory of its own here).
+   */
+  hookInstalled: (host: string, configDir: string | null) => boolean = () => false,
 ): Finding[] {
   const found: Finding[] = [];
   for (const o of objects) {
     const where = `seat ${o.seat} on line ${o.line}`;
+    // A seat named source from before the name was reserved (4.3, 0037): a seat's object has
+    // `instance` (null or not); a source's has none, and a source may be named source.
+    if (o.seat === "source" && "instance" in o) {
+      found.push({
+        level: "warning",
+        code: "reserved_seat_name",
+        host: o.host ?? o.line,
+        message:
+          `${where}: source is reserved (\`From source <name>\` names a source); the seat goes on ` +
+          "working until it is released or unregistered, and cannot be taken again: give it another name",
+      });
+    }
     const take = o.capabilities?.take ?? [];
     if (o.instance && o.host && (o.open ?? null) === null && take.length === 0) {
+      // Its account has the hook (Antigravity: the plugin): a session just taken has not had a
+      // turn yet, nothing to fix.
+      if (hookInstalled(o.host, typeof o.account === "string" ? o.account : null)) {
+        found.push({
+          level: "info",
+          code: "not_reported_yet",
+          host: o.host,
+          message: `${where} has not reported yet: it reports at its next turn`,
+        });
+        continue;
+      }
+      // Antigravity has no hook command: its plugin is put there by account add --host.
+      const fix =
+        o.host === "antigravity"
+          ? "put batolin's plugin there with batolin account add --host antigravity"
+          : "install the hook with batolin hook install";
+      const what = o.host === "antigravity" ? "batolin's plugin" : "batolin's hook";
       found.push({
         level: "warning",
         code: "no_hook",
         host: o.host,
-        message: `${where} is a session you opened without batolin's hook (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; install the hook with batolin hook install`,
+        message: `${where} is a session you opened without ${what} (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; ${fix}`,
       });
     }
     // 4.2: renamed, and still this seat: the new name could not be taken (yet), or this kind
@@ -625,6 +675,7 @@ export async function doctorReport(
   }
   // batolin's Antigravity plugin (4.13): read only, as the skill; whether Antigravity is enabled
   // from config.json as it is now.
+  let pluginCurrent = false;
   {
     let enabled = false;
     try {
@@ -635,7 +686,9 @@ export async function doctorReport(
       // Not readable: the rules checks say why.
     }
     const gemini = geminiConfigDir(ctx);
-    const plugin = pluginCheck(gemini, enabled, pluginState(gemini, VERSION, dataId));
+    const state = pluginState(gemini, VERSION, dataId);
+    pluginCurrent = state === "current";
+    const plugin = pluginCheck(gemini, enabled, state);
     if (plugin !== null) checks.push(plugin);
   }
   // The fixed entry those hooks run (4.13): there, its Node.js and entry file there, not in a
@@ -651,7 +704,13 @@ export async function doctorReport(
   for (const { line } of lines.filter((l) => (l.seats ?? 1) > 0)) {
     const there = await ctx.connect({ line });
     const objects = (await there.request("status.get")) as SeatObject[];
-    checks.push(...seatChecks(objects, upstreamOf(cloud?.mode)));
+    checks.push(
+      ...seatChecks(objects, upstreamOf(cloud?.mode), (host, dir) =>
+        host === "antigravity"
+          ? pluginCurrent
+          : dir !== null && hookState(ctx, dir) === "installed",
+      ),
+    );
     if (cloud === undefined || cloud.state === "none") continue;
     for (const o of objects) {
       const l = o.launcher;

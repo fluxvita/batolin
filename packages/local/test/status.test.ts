@@ -131,9 +131,20 @@ describe("the state object (4.14)", () => {
         name_mismatch: null,
         launcher: null,
         open: null,
-        // An operator's only (4.14): no host session here, so neither is known.
+        // An operator's only (4.14): no host session here, so none is known.
         session_name: null,
         account: null,
+        attach: null,
+        // No account taken in that the instance runs in (4.13).
+        account_ref: null,
+        account_label: null,
+        // Nothing read yet (4.7): each unknown, never 0.
+        signals: {
+          question: null,
+          context: { state: "unknown", reason: "not_read" },
+          background: { state: "unknown", reason: "not_read" },
+          quota_level: "unknown",
+        },
       },
     );
     ok(await report(bot, "blocked", { waiting_for: "approval of a command" }));
@@ -536,6 +547,56 @@ describe("status.follow of a whole line (4.14, no seats)", () => {
     assert.deepEqual(unwatched, ["w-2"], "closed: the remote seat no longer watched");
   });
 
+  // Fails if a seat on another device loses what its device reported (0033: its signals, the
+  // attach command, its account's identifier) to this device's own reading (unknown, null).
+  it("a remote seat keeps its device's signals and account", async (t) => {
+    const REF = "QWxpY2VBY2NvdW50UmVmMDE";
+    const f = await lineFollow(t, {
+      isRemote: (_line, seat) => seat === "w-2",
+      get: async (line, seat) => ({
+        line,
+        seat,
+        state: "blocked",
+        since: "2026-12-18T10:00:00.000Z",
+        instance: "2.1",
+        waiting_for: null,
+        capabilities: null,
+        signals: {
+          question: { kind: "permission", since: "2026-12-18T10:00:00.000Z" },
+          context: { state: "unknown", reason: "not_read" },
+          background: { state: "unknown", reason: "not_read" },
+          quota_level: "at",
+        },
+        attach_argv: ["claude", "attach", "x1"],
+        account_ref: REF,
+      }),
+      follow: async () => () => {},
+      wait: async () => null,
+      names: () => [],
+      watch: () => () => {},
+      latest: () => null,
+    });
+    const get = f.status.handlers().find(([op]) => op === "status.get")?.[1];
+    assert.ok(get);
+    for (const caller of [
+      { kind: "operator", line: "default" },
+      { kind: "seat", line: "default", name: "bot" },
+    ]) {
+      const o = (
+        (await get({
+          conn: {} as Conn,
+          caller,
+          request: { id: "g", op: "status.get", frame: { seat: "w-2" } },
+        } as unknown as RequestContext)) as Record<string, unknown>[]
+      )[0] as Record<string, unknown>;
+      const signals = o["signals"] as Record<string, unknown>;
+      assert.equal(signals["quota_level"], "at", caller.kind);
+      assert.equal((signals["question"] as Record<string, unknown>)["kind"], "permission");
+      assert.equal(o["account_ref"], REF, caller.kind);
+      assert.deepEqual(o["attach_argv"], ["claude", "attach", "x1"]);
+    }
+  });
+
   // Fails if status.get naming a seat on another device gives an operator no session_name and
   // account (null: not known here, whatever came with it), or gives a seat either, also when
   // the object came with them.
@@ -715,6 +776,15 @@ describe("seat.wait (4.14)", () => {
     assert.equal(again["state"], "idle");
     assert.equal(again["since"], met["since"]);
     assert.equal(again["seat"], "bot");
+    // A short id (0037): the end of the id, any case, is the same message.
+    const short = ok(
+      await op.request("seat.wait", {
+        seat: "bot",
+        until: ["idle"],
+        after: id.slice(-6).toLowerCase(),
+      }),
+    );
+    assert.equal(short["since"], met["since"]);
   });
 
   // Fails if a push is not waited for along 4.14's turn boundaries: now into a running turn
@@ -1081,6 +1151,59 @@ describe("start_failed (4.14 launcher)", () => {
     const later = await status.currentSeat("default", "bot");
     assert.notEqual(later?.state, "failed");
     assert.deepEqual(later?.launcher, failure("on_message"));
+  });
+});
+
+describe("the account of a seat's instance (4.7, 4.13; 0033)", () => {
+  // Fails if the state object does not give the identifier and display name of the account its
+  // instance runs in to every caller here (all this user's, 0033), gives a seat the account's
+  // path, or gives either for an instance in no account taken in.
+  it("account_ref and account_label to every caller here; the path to operators only", async (t) => {
+    const w = await world(t);
+    await w.seat("bot");
+    const dir = "/home/alice/.claude-accounts/work";
+    const status = new Status({
+      store: w.store,
+      states: w.local.states as States,
+      live: async () => true,
+      connected: () => false,
+      launcher: () => null,
+      declared: () => [],
+      accountOf: (host, env) =>
+        host === "claude-code" && env["CLAUDE_CONFIG_DIR"] === dir
+          ? { account_ref: "Rk9vQmFyQmF6UXV4UXV1eA", label: "work" }
+          : null,
+    });
+    t.after(() => status.stop());
+    const get = status.handlers().find(([op]) => op === "status.get")?.[1];
+    assert.ok(get);
+    const ask = async (caller: Record<string, unknown>) =>
+      (
+        (await get({
+          conn: {} as Conn,
+          caller,
+          request: { id: "g", op: "status.get", frame: { seat: "bot" } },
+        } as unknown as RequestContext)) as Record<string, unknown>[]
+      )[0] as Record<string, unknown>;
+    const setEnv = (env: Record<string, string>) =>
+      raw(w.store)
+        .prepare(
+          "UPDATE instances SET host = 'claude-code', host_env = ? WHERE line = 'default' AND seat = 'bot' AND ended IS NULL",
+        )
+        .run(JSON.stringify(env));
+    setEnv({ CLAUDE_CONFIG_DIR: dir });
+    const op = await ask({ kind: "operator", line: "default" });
+    assert.deepEqual([op["account_ref"], op["account_label"]], ["Rk9vQmFyQmF6UXV4UXV1eA", "work"]);
+    const seat = await ask({ kind: "seat", line: "default", name: "orch" });
+    // A seat here is this user's: the display name too (0033), never the path.
+    assert.deepEqual(
+      [seat["account_ref"], seat["account_label"]],
+      ["Rk9vQmFyQmF6UXV4UXV1eA", "work"],
+    );
+    assert.equal("account" in seat, false);
+    setEnv({ CLAUDE_CONFIG_DIR: "/somewhere/else" });
+    const none = await ask({ kind: "operator", line: "default" });
+    assert.deepEqual([none["account_ref"], none["account_label"]], [null, null]);
   });
 });
 

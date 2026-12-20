@@ -66,6 +66,8 @@ async function rig(
     id: "1",
     ok: true,
   }),
+  /** The lines on the cloud this device is leaving (0035). */
+  leaving: Set<string> = new Set(),
 ) {
   const w = await world(t, rules);
   w.store.cloudLines.claim("https://batolin.example.com", ME);
@@ -90,6 +92,7 @@ async function rig(
   const timers = manual();
   const inbox = new CloudInbox({
     lines: w.store.cloudLines,
+    leaving: (line) => leaving.has(line),
     deviceId: () => ME,
     request: async (op, params) => {
       sent.push({ op, params });
@@ -148,6 +151,31 @@ async function rig(
     },
   };
 }
+
+describe("msg.deliver of a line being left (0035)", () => {
+  // Fails if a message of a line on the cloud this device is leaving is delivered (here into the
+  // line of that name on this device, which is not the cloud's), or refused but not as
+  // not_joined; or one of a line merely not taken part in is anything but not_allowed.
+  it("refused as not_joined, never into the local line of that name", async (t) => {
+    const leaving = new Set<string>();
+    const r = await rig(t, { version: 1 }, undefined, leaving);
+    r.w.store.cloudLines.setJoined([]);
+    leaving.add("default");
+    const m = envelope();
+    r.deliver(m, ["dev"], 1);
+    await until(() => r.acks().length === 1);
+    const rejects = () =>
+      r.sent
+        .filter((s) => s.op === "msg.reject")
+        .map((s) => [s.params["seat"], s.params["reason"]]);
+    assert.deepEqual(rejects(), [["dev", "not_joined"]]);
+    assert.deepEqual(r.queued("dev"), [], "not delivered to the local line's dev");
+    leaving.delete("default");
+    r.deliver(envelope(), ["dev"], 2);
+    await until(() => r.acks().length === 2);
+    assert.deepEqual(rejects().at(-1), ["dev", "not_allowed"]);
+  });
+});
 
 describe("msg.deliver", () => {
   // Fails if a delivery is not made to its seat, the cursor not moved with it, or not

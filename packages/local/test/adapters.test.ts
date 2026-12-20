@@ -149,6 +149,8 @@ describe("adapter.attach (4.14)", () => {
         session_only_env: [],
         host_tags: [],
         open_command: DECLARATION.open_command,
+        // Not declared by this adapter: listed as none.
+        attach_command: null,
         scan: [{ [ACCOUNT]: "" }],
         unlisted: [],
       },
@@ -261,6 +263,29 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     };
     assert.equal(code(await a.conn.request("adapter.claim", claim)), "not_allowed");
     assert.equal(s.store.identities.seat("default", "system"), null);
+  });
+
+  // Fails if a claim may take source as a new seat's name (0037), or one for a seat named source
+  // from before (its record here) is refused: it goes on working until released (4.3).
+  it("a claim for seat source: refused new, taken while its seat is still here", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter();
+    await a.event("instances");
+    const claim = {
+      line: "default",
+      seat: "source",
+      session_id: "s7",
+      pid: 4747,
+      host_env: { [ACCOUNT]: "/acct" },
+      capabilities: { push: ["now"], confirms: false },
+    };
+    assert.equal(code(await a.conn.request("adapter.claim", claim)), "not_allowed");
+    assert.equal(s.store.identities.seat("default", "source"), null);
+    // A seat named source from before the upgrade: its record, as its first instance left it.
+    (s.store as unknown as { db: DatabaseSync }).db
+      .prepare("INSERT INTO seats (line, name, registered_by, created) VALUES (?, ?, ?, ?)")
+      .run("default", "source", "declared", new Date(0).toISOString());
+    assert.match(String(ok(await a.conn.request("adapter.claim", claim))["instance"]), /^1\./);
   });
 
   // Fails if an adapter's claim makes an instance for a name not registered on the cloud yet:
@@ -829,6 +854,68 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
       ok(await op.request("status.get", { seat: "dev" })) as unknown as Record<string, unknown>[]
     )[0];
     assert.equal(object?.["open"], null);
+  });
+
+  // Fails if a session claimed by its name (not batolin's) is given no attach once its adapter
+  // lists its host id (4.14: any instance here with one), if attach is given to anyone but an
+  // operator, or a host id not shaped as one word is put into the command line.
+  it("attach: any instance with a host id; operators only; a host id as one word", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter({
+      ...DECLARATION,
+      attach_command: ["claude", "attach", "{host_id}"],
+    });
+    await a.event("instances");
+    ok(
+      await a.conn.request("adapter.claim", {
+        line: "default",
+        seat: "pal",
+        session_id: "s9",
+        pid: 4242,
+        host_env: { [ACCOUNT]: "/acct" },
+        capabilities: { push: [], confirms: false },
+      }),
+    );
+    const list = (hostId: string) =>
+      a.conn.request("adapter.sessions", {
+        listed: LISTED,
+        sessions: [
+          {
+            session_id: "s9",
+            pid: 4242,
+            name: "default:pal",
+            status: "idle",
+            state: null,
+            host_id: hostId,
+            host_env: { [ACCOUNT]: "/acct" },
+          },
+        ],
+      });
+    ok(await list("ab12cd34"));
+    const op = await s.open();
+    const seen = async (conn: typeof op) =>
+      (
+        ok(await conn.request("status.get", { seat: "pal" })) as unknown as Record<
+          string,
+          unknown
+        >[]
+      )[0];
+    const object = await seen(op);
+    assert.deepEqual(object?.["attach"], {
+      argv: ["claude", "attach", "ab12cd34"],
+      env: { [ACCOUNT]: "/acct" },
+    });
+    assert.equal(object?.["open"], null, "open is for batolin's own only");
+    // What this device reports to its other devices (5.10 status.report) is the operator's
+    // object: attach with it, so attach_argv goes out (the status reporter takes its argv).
+    const reported = await s.local.status?.reportedSeat("default", "pal");
+    assert.deepEqual(reported?.attach?.argv, ["claude", "attach", "ab12cd34"]);
+    ok(await (await s.open()).request("seat.register", { name: "orch" }));
+    const { credential } = s.store.identities.issueCredential("seat", "default", "orch");
+    const orch = await s.open({ credential });
+    assert.equal(Object.hasOwn((await seen(orch)) ?? {}, "attach"), false, "a seat sees none");
+    ok(await list("--settings=/x"));
+    assert.equal((await seen(op))?.["attach"], null, "not one word: none");
   });
 
   // Fails if the sessions an adapter lists do not identify callers: a hello from a listed
@@ -3221,5 +3308,53 @@ describe("instances: per_batch (4.7, 4.14)", () => {
     assert.equal(fe?.sessionId, "c7");
     assert.equal(fe?.hostPid, null);
     assert.equal(fe?.hostStart, null);
+  });
+});
+
+describe("adapter.quota (4.14, 0033)", () => {
+  // Fails if an adapter's quota is not passed on under its host and environment, a caller that
+  // is not an adapter may send one, host_env that is not an object of strings or a missing quota
+  // is taken, or an environment that is no account taken in is anything but not_found.
+  it("passed on by host and environment; refused otherwise", async (t) => {
+    const s = await serve(t);
+    const got: unknown[] = [];
+    const adapters = new Adapters({
+      store: s.store,
+      declarations: new AdapterDeclarations(),
+      states: null,
+      config: () => null,
+      policy: DEFAULT_POLICY,
+      configInvalid: () => false,
+      quota: (host, hostEnv, quota) => {
+        got.push([host, hostEnv, quota]);
+        return Object.keys(hostEnv).length === 0;
+      },
+    });
+    const handler = adapters.handlers().find(([op]) => op === "adapter.quota")?.[1];
+    assert.ok(handler);
+    const send = (caller: Record<string, unknown>, frame: Record<string, unknown>) => {
+      try {
+        handler({
+          conn: {} as Conn,
+          caller,
+          request: { id: "q", op: "adapter.quota", frame },
+        } as unknown as RequestContext);
+        return "ok";
+      } catch (e) {
+        return (e as { code?: string }).code;
+      }
+    };
+    const agy = { kind: "adapter", host: "antigravity" };
+    const quota = { state: "unknown", reason: "agy usage failed" };
+    assert.equal(send(agy, { host_env: {}, quota }), "ok");
+    assert.deepEqual(got, [["antigravity", {}, quota]]);
+    assert.equal(
+      send({ kind: "seat", line: "default", name: "a" }, { host_env: {}, quota }),
+      "not_allowed",
+    );
+    assert.equal(send(agy, { host_env: [], quota }), "bad_request");
+    assert.equal(send(agy, { host_env: { A: 1 }, quota }), "bad_request");
+    assert.equal(send(agy, { host_env: {} }), "bad_request");
+    assert.equal(send(agy, { host_env: { HOME: "/elsewhere" }, quota }), "not_found");
   });
 });

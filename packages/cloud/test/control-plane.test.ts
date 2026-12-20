@@ -1862,3 +1862,281 @@ describe("every path that releases names lets holds go (5.10; #277's second revi
     assert.doesNotThrow(() => r.cp.nameRegister(A2, { line: "team", kind: "seat", name: "wk002" }));
   });
 });
+
+describe("signals, attach and accounts across devices (5.10, 0033)", () => {
+  const SIGNALS = {
+    question: {
+      kind: "permission",
+      tool: "Bash",
+      text: "rm -rf build",
+      options: ["yes", "no"],
+      since: "2026-12-18T10:00:00.000Z",
+    },
+    context: {
+      state: "known",
+      used_percent: 40,
+      window_tokens: 200_000,
+      source: "status_line",
+      observed_at: "2026-12-18T10:00:00.000Z",
+    },
+    background: { state: "unknown", reason: "not_read" },
+    quota_level: "near",
+  };
+  const REF = "QWxpY2VBY2NvdW50UmVmMDE";
+  const ARGV = ["claude", "attach", "abc123"];
+
+  /** team with bob, a collaborator, holding bobs on b1; bob's second device b2 on the line. */
+  function seated(t: TestContext) {
+    const r = rig(t);
+    team(r, { version: 1, names: ["dev", "bobs"] });
+    bobJoins(r);
+    r.cp.nameRegister(B1, { line: "team", kind: "seat", name: "bobs" });
+    r.cp.addDevice({ id: "b2", user: "bob", name: "bobs-mac" });
+    r.db().prepare("INSERT INTO device_lines (device, line) VALUES ('b2', 'team')").run();
+    const report = (over: Record<string, unknown> = {}) =>
+      r.cp.statusReport(B1, {
+        line: "team",
+        seat: "bobs",
+        state: "blocked",
+        since: "2026-12-18T10:00:00.000Z",
+        instance: "1.1",
+        waiting_for: null,
+        capabilities: null,
+        signals: SIGNALS,
+        attach_argv: ARGV,
+        account_ref: REF,
+        ...over,
+      });
+    return { r, report };
+  }
+  const B2 = { device: "b2", user: "bob" };
+  const bobs = { line: "team", seat: "bobs" };
+
+  // Fails if the user's own other device is not given the signals whole, the attach command and
+  // the account; or another user's device (the owner seeing a collaborator's seat, 6.2) is given
+  // the question's text or options, the attach command, the account or the device's name, in
+  // status.get, status.list or status.follow alike; or loses the numbers and levels.
+  it("whole to the user's own devices; to another user's, the question as {kind, since}", (t) => {
+    const { r, report } = seated(t);
+    const seen: Record<string, unknown>[] = [];
+    const f = r.cp.statusFollow(A1, bobs, {
+      status: (s) => seen.push(s as unknown as Record<string, unknown>),
+      end() {},
+    });
+    report();
+    const own = r.cp.statusGet(B2, bobs) as unknown as Record<string, unknown>;
+    assert.deepEqual(own["signals"], SIGNALS);
+    assert.deepEqual(own["attach_argv"], ARGV);
+    assert.equal(own["account_ref"], REF);
+    const listed = r.cp.statusList(A1, { line: "team" }).find((s) => s.seat === "bobs");
+    const got = r.cp.statusGet(A1, bobs) as unknown as Record<string, unknown>;
+    for (const other of [got, listed as unknown as Record<string, unknown>, seen.at(-1)]) {
+      assert.ok(other !== undefined);
+      const s = other["signals"] as Record<string, unknown>;
+      assert.deepEqual(s["question"], { kind: "permission", since: "2026-12-18T10:00:00.000Z" });
+      assert.deepEqual(s["context"], SIGNALS.context, "the numbers stay");
+      assert.equal(s["quota_level"], "near");
+      for (const k of ["attach_argv", "account_ref", "device_name"]) {
+        assert.equal(k in other, false, k);
+      }
+    }
+    f.close();
+  });
+
+  // Fails if a follower is sent (and so told of) a change of what it is not given: a
+  // collaborator's follow must stay quiet when only the question's text changed, and still get a
+  // change it is given; the user's own device gets both.
+  it("follow: no event for a change the follower is not given", (t) => {
+    const { r, report } = seated(t);
+    report();
+    const theirs: unknown[] = [];
+    const own: unknown[] = [];
+    const f1 = r.cp.statusFollow(A1, bobs, { status: (s) => theirs.push(s), end() {} });
+    const f2 = r.cp.statusFollow(B2, bobs, { status: (s) => own.push(s), end() {} });
+    report({ signals: { ...SIGNALS, question: { ...SIGNALS.question, text: "rm -rf /" } } });
+    assert.equal(theirs.length, 0, "only the text changed: nothing for another user");
+    assert.equal(own.length, 1, "the user's own device sees it");
+    report({ state: "working", signals: { ...SIGNALS, question: null } });
+    assert.equal(theirs.length, 1, "a change it is given");
+    f1.close();
+    f2.close();
+  });
+
+  // Fails if text that is not seen as it is gets through (Trojan Source: bidirectional overrides,
+  // zero-width characters, line separators, a lone surrogate), in the signals, the attach
+  // command or an account's label.
+  it("unseen characters refused, not only control ones", (t) => {
+    const { r, report } = seated(t);
+    const q = SIGNALS.question;
+    for (const ch of ["\u202e", "\u200b", "\u2028", "\ud800"]) {
+      assert.equal(
+        code(() => report({ signals: { ...SIGNALS, question: { ...q, text: `a${ch}b` } } })),
+        "bad_request",
+        `text ${JSON.stringify(ch)}`,
+      );
+      assert.equal(
+        code(() => report({ attach_argv: ["claude", `--x${ch}`] })),
+        "bad_request",
+        `argv ${JSON.stringify(ch)}`,
+      );
+      assert.equal(
+        code(() =>
+          r.cp.accountReport(A1, {
+            account_ref: "QWxpY2VBY2NvdW50UmVmMDE",
+            host: "claude-code",
+            account_label: `w${ch}`,
+            quota: { state: "unknown", reason: "not_read" },
+          }),
+        ),
+        "bad_request",
+        `label ${JSON.stringify(ch)}`,
+      );
+    }
+  });
+
+  // Fails if a report whose signals, attach command or account does not fit is taken (shown on
+  // other devices' terminals: a control character, too long, too many), or a status of it is
+  // kept meanwhile.
+  it("what does not fit: bad_request, nothing kept", (t) => {
+    const { r, report } = seated(t);
+    const q = SIGNALS.question;
+    for (const over of [
+      { signals: { ...SIGNALS, question: { ...q, text: "a\u001b[2Jb" } } },
+      { signals: { ...SIGNALS, question: { ...q, text: "x".repeat(201) } } },
+      { signals: { ...SIGNALS, question: { ...q, options: Array(33).fill("o") } } },
+      { signals: { ...SIGNALS, quota_level: "full" } },
+      { signals: { ...SIGNALS, context: { ...SIGNALS.context, used_percent: 101 } } },
+      { attach_argv: Array(17).fill("a") },
+      { attach_argv: ["claude", "x".repeat(513)] },
+      { attach_argv: ["claude", "a\nb"] },
+      { account_ref: "short" },
+    ]) {
+      assert.equal(
+        code(() => report(over)),
+        "bad_request",
+        JSON.stringify(over).slice(0, 80),
+      );
+    }
+    assert.equal(r.cp.statusGet(B2, bobs).state, "unknown", "nothing kept");
+  });
+
+  const QUOTA = {
+    state: "known",
+    windows: [{ group: null, name: "five_hour", used_percent: 85, resets_at: null }],
+    level: "near",
+    source: "status_line",
+    observed_at: "2026-12-18T10:00:00.000Z",
+  };
+  const account = (n: number, over: Record<string, unknown> = {}) => ({
+    account_ref: `QWxpY2VBY2NvdW50UmVm${String(n).padStart(3, "0")}`,
+    host: "claude-code",
+    account_label: "work",
+    quota: QUOTA,
+    ...over,
+  });
+
+  // Fails if account.list gives the user's other devices' accounts without their device's name,
+  // gives the caller's own, another user's (a collaborator's), or a revoked device's; or a
+  // device may report past 32 accounts, or one that does not fit.
+  it("account.report and account.list: the user's other devices only", (t) => {
+    const { r } = seated(t);
+    r.cp.accountReport(A1, account(1));
+    r.cp.accountReport(A1, account(1, { account_label: "work (alice)" }));
+    r.cp.accountReport(B1, account(2));
+    assert.deepEqual(r.cp.accountList(A2), [
+      { ...account(1, { account_label: "work (alice)" }), device_name: "laptop" },
+    ]);
+    assert.deepEqual(r.cp.accountList(A1), [], "not the caller's own");
+    assert.deepEqual(
+      r.cp.accountList(B2).map((a) => a.account_ref),
+      [account(2).account_ref],
+      "bob's: not alice's",
+    );
+    for (const over of [
+      { account_label: "a\u0007b" },
+      { account_label: "x".repeat(65) },
+      { quota: { ...QUOTA, windows: [{ ...QUOTA.windows[0], used_percent: 120 }] } },
+      { quota: { state: "maybe" } },
+      { account_ref: 7 },
+      { host: "Not A Host" },
+    ]) {
+      assert.equal(
+        code(() => r.cp.accountReport(A1, account(3, over))),
+        "bad_request",
+      );
+    }
+    for (let n = 10; n < 41; n++) r.cp.accountReport(A1, account(n));
+    assert.equal(r.cp.accountList(A2).length, 32);
+    assert.equal(
+      code(() => r.cp.accountReport(A1, account(99))),
+      "limit_reached",
+    );
+    // Its next ready forgets them (it reports each again): room for new ones.
+    r.cp.accountsReady(A1);
+    assert.deepEqual(r.cp.accountList(A2), []);
+    r.cp.accountReport(A1, account(99));
+    r.cp.accountReport(A1, account(1, { account_label: "again" }));
+    r.cp.revokeDevice("a1");
+    assert.deepEqual(r.cp.accountList(A2), [], "a revoked device's: gone");
+  });
+  // Fails if accounts.changed (5.11) is not told for an account reported anew or changed, a
+  // device's accounts forgotten at its sync.ready, or its device revoked; or is told for a report
+  // that changed only when its quota was read (observed_at), or one that is the same.
+  it("accounts.changed: on a change, forgetting, revoking; not on observed_at alone", (t) => {
+    const { r } = seated(t);
+    const told: string[] = [];
+    r.cp.onAccountsChanged((user, device) => told.push(`${user}/${device}`));
+    r.cp.accountReport(A1, account(1));
+    assert.deepEqual(told, ["alice/a1"], "reported anew");
+    r.cp.accountReport(A1, account(1));
+    r.cp.accountReport(
+      A1,
+      account(1, { quota: { ...QUOTA, observed_at: "2026-12-19T11:00:00.000Z" } }),
+    );
+    assert.deepEqual(told, ["alice/a1"], "the same, or only read again: not told");
+    r.cp.accountReport(A1, account(1, { account_label: "personal" }));
+    assert.equal(told.length, 2, "changed");
+    r.cp.accountsReady(A1);
+    assert.equal(told.at(-1), "alice/a1", "forgotten at sync.ready");
+    r.cp.accountsReady(A1);
+    assert.equal(told.length, 3, "nothing to forget: not told");
+    r.cp.accountReport(A1, account(2));
+    const before = told.length;
+    r.cp.revokeDevice("a1");
+    assert.equal(told.length, before + 1, "revoked");
+    assert.equal(told.at(-1), "alice/a1");
+  });
+});
+
+describe("device.lines.leave (5.10, 0035)", () => {
+  // Fails if a device's leave, on its connection alone, does not take it off the line as a
+  // confirmed device.lines does (its names released, lines.changed told), touches its other
+  // lines or another device, refuses a line it is not on (a retry) instead of answering, or
+  // takes a line that is not a name.
+  it("off the line, names released, lines.changed; a retry answered", (t) => {
+    const r = rig(t);
+    team(r);
+    r.cp.createLine("alice", { name: "ops", rules: JSON.stringify({ version: 1 }) });
+    r.cp.setDeviceLines("a1", ["ops", "team"]);
+    r.cp.setDeviceLines("a2", ["ops", "team"]);
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
+    r.events.length = 0;
+    r.cp.deviceLinesLeave(A1, { line: "team" });
+    assert.deepEqual(r.cp.linesOf("a1"), ["ops"]);
+    assert.deepEqual(r.cp.linesOf("a2"), ["ops", "team"], "another device untouched");
+    assert.deepEqual(
+      r.events.filter(([d]) => d === "a1"),
+      [["a1", { event: "lines.changed", lines: ["ops"] }]],
+    );
+    // dev is free: another device registers it.
+    r.cp.nameRegister(A2, { line: "team", kind: "seat", name: "dev" });
+    r.events.length = 0;
+    assert.doesNotThrow(() => r.cp.deviceLinesLeave(A1, { line: "team" }));
+    assert.doesNotThrow(() => r.cp.deviceLinesLeave(A1, { line: "nowhere" }));
+    assert.deepEqual(r.events, [], "nothing to do: nothing told");
+    assert.equal(
+      code(() => r.cp.deviceLinesLeave(A1, { line: "Not A Line" })),
+      "bad_request",
+    );
+  });
+});

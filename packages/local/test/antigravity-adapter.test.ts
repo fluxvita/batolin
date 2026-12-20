@@ -2,7 +2,7 @@
 // (4.11 "Antigravity", 4.14). Ids and titles are fictional; nothing under ~/.gemini is read.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -20,6 +20,7 @@ import {
   type AdapterLink,
   RequestError,
 } from "../src/adapters/claude-code/link.ts";
+import type { LaunchEvent } from "../src/adapters/claude-code/types.ts";
 
 const C1 = "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
 const C2 = "7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3";
@@ -690,4 +691,207 @@ test("while our batch runs, working, whatever the index says", async () => {
   await r.adapter.scanOnce();
   assert.equal(reports().at(-1), "idle");
   await r.done();
+});
+
+// Fails if a failed launch is reported without its class (4.14 adapter.failed `code`, the list
+// shared with Claude Code) or with another one's: an empty start, a resume id not the host's,
+// agy not started (its cwd gone included), a conversation named by an id not shaped as its own.
+test("launch: each failure with its code", async () => {
+  type Launch = LaunchEvent & { event: "launch" };
+  const launchOf = (over: Partial<LaunchEvent> = {}): Launch => ({
+    event: "launch",
+    launch: "L9",
+    line: "default",
+    seat: "fe",
+    start: { argv: ["agy"], cwd: "/srv/nowhere", env: {}, prompt: "", permission_mode: null },
+    resume: null,
+    first_launch: "L9",
+    ...over,
+  });
+  const failed = (result: Partial<BatchResult>) => async (): Promise<BatchResult> => ({
+    conversationId: null,
+    status: null,
+    exit: null,
+    signal: null,
+    timedOut: false,
+    error: null,
+    ...result,
+  });
+  const cases: [string, Launch, () => Promise<BatchResult>, string][] = [
+    ["empty argv", launchOf({ start: { ...launchOf().start, argv: [] } }), failed({}), "bad_start"],
+    ["resume not an id", launchOf({ resume: "--settings=/x" }), failed({}), "bad_resume"],
+    ["not started", launchOf(), failed({ error: "spawn agy ENOENT" }), "not_started"],
+    ["ended before init", launchOf(), failed({ exit: 1 }), "not_started"],
+    ["an id not the host's", launchOf(), failed({ exit: 0, invalidId: true }), "no_session"],
+  ];
+  for (const [what, event, runBatch, code] of cases) {
+    const r = await rig(() => null, Date.now, { runBatch });
+    await r.adapter.onEvent(event);
+    const params = r.sent.filter((s) => s.op === "adapter.failed").at(-1)?.params;
+    assert.equal(params?.["code"], code, what);
+    await r.done();
+  }
+});
+
+// ---- the quota (4.11 "额度", 4.14 adapter.quota) ----
+
+const USAGE = "Gemini Models\tWeekly Limit Remaining\t87%\t2026-12-21T00:00:00Z\n";
+
+/** A runUsage that records its calls and answers `out`. */
+function usage(out: string | null = USAGE) {
+  const calls: { exe: string; env: Readonly<Record<string, string>> }[] = [];
+  return {
+    calls,
+    runUsage: async (exe: string, env: Readonly<Record<string, string>>) => {
+      calls.push({ exe, env });
+      return out;
+    },
+  };
+}
+
+// Fails if the quota is not read after a batch ends and reported as adapter.quota (the account's
+// environment empty: one login), or `agy usage` gets anything of an instance's environment, or a
+// second batch ending right after reads it again.
+test("quota: read after a batch, reported; not twice in a row; the adapter's base only", async () => {
+  const p = played();
+  const u = usage();
+  const r = await rig((op) => (op === "adapter.claim" ? { instance: "1.1" } : null), Date.now, {
+    runBatch: p.runBatch,
+    runUsage: u.runUsage,
+    env: { HOME: "/home/a", PATH: "/usr/bin", SECRET: "s", BATOLIN_CREDENTIAL: "bt1.x" },
+  });
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  await r.adapter.onEvent(turn("m1"));
+  await tick();
+  p.release();
+  await tick();
+  await r.adapter.onEvent(turn("m2"));
+  await tick();
+  p.release();
+  await tick();
+  assert.equal(u.calls.length, 1, "once within the gap");
+  assert.equal(u.calls[0]?.exe, "agy");
+  assert.deepEqual(u.calls[0]?.env, { HOME: "/home/a", PATH: "/usr/bin" });
+  const sent = r.sent.filter((s) => s.op === "adapter.quota").map((s) => s.params);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0]?.["host_env"], {});
+  const quota = sent[0]?.["quota"] as { state: string; source: string; windows: unknown[] };
+  assert.equal(quota.state, "known");
+  assert.equal(quota.source, "agy_usage");
+  assert.equal(quota.windows.length, 1);
+  await r.done();
+});
+
+// Fails if the timer reads the quota while the account is not in use (agy usage is a large
+// program, maybe not free), or does not while a claimed conversation's turn runs.
+test("quota: the timer reads only while the account is in use", async () => {
+  const u = usage();
+  const r = await rig((op) => (op === "adapter.claim" ? { instance: "1.1" } : null), Date.now, {
+    runUsage: u.runUsage,
+    usageIntervalMs: 30,
+    usageGapMs: 0,
+  });
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  await tick(120);
+  assert.equal(u.calls.length, 0, "idle: none");
+  r.set({
+    listed: true,
+    conversations: [conv(C1, "default:fe", { status: "CASCADE_RUN_STATUS_RUNNING" })],
+  });
+  await r.adapter.scanOnce();
+  await tick(120);
+  assert.ok(u.calls.length >= 1, "a turn running: read");
+  await r.done();
+});
+
+// Fails if agy usage failing is not reported as unknown, or a local process older than
+// adapter.quota is logged at every reading.
+test("quota: a failure is unknown; an older local process said once", async () => {
+  const u = usage(null);
+  const r = await rig(
+    (op) => {
+      if (op === "adapter.quota") throw new Error("unknown op adapter.quota");
+      return null;
+    },
+    Date.now,
+    { runUsage: u.runUsage, usageGapMs: 0 },
+  );
+  await r.adapter.readQuota();
+  await r.adapter.readQuota();
+  const sent = r.sent.filter((s) => s.op === "adapter.quota").map((s) => s.params["quota"]);
+  assert.deepEqual(sent[0], { state: "unknown", reason: "agy usage did not run, or failed" });
+  assert.equal(r.logs.filter((l) => l.startsWith("adapter.quota")).length, 1);
+  await r.done();
+});
+
+// --- the conversation's record (4.14 transcript.open, decision 0036) -----------------------------
+
+// Fails if the adapter does not look for the record of the conversation it holds (under that
+// conversation's program), follows one it does not hold, or keeps following after the close.
+test("transcript.open follows the held conversation's record; transcript.close stops it", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bl-agy-transcript-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "transcript.jsonl");
+  const stepLine = (text: string) =>
+    `${JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", created_at: "2026-12-18T10:00:00Z", content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` })}\n`;
+  writeFileSync(path, stepLine("one"));
+  const asked: [string, string, string | null][] = [];
+  const r = await rig(
+    () => ({}),
+    Date.now,
+    {
+      transcriptPollMs: 5,
+      findRecord: async (gemini, id, app) => {
+        asked.push([gemini, id, app]);
+        return path;
+      },
+    },
+    {
+      events: [
+        { event: "assigned", line: "default", seat: "fe", instance: "1.1", session_id: C1, pid: 0 },
+      ],
+      listing: { listed: true, conversations: [conv(C1, "default:fe", { appDataDir: APP_DIR })] },
+    },
+  );
+  try {
+    const ops = () => r.sent.filter((s) => s.op === "adapter.transcript").map((s) => s.params);
+    await r.adapter.onEvent({
+      event: "transcript.open",
+      tid: "x",
+      instance: "9.9",
+      session_id: C1,
+      tail: 5,
+    });
+    await r.adapter.onEvent({
+      event: "transcript.open",
+      tid: "t",
+      instance: "1.1",
+      session_id: C1,
+      tail: 5,
+    });
+    assert.deepEqual(asked, [["/nonexistent/.gemini", C1, APP_DIR]], "only the held instance");
+    assert.deepEqual(ops(), [
+      { tid: "x", entries: [], end: { reason: "gone" } },
+      {
+        tid: "t",
+        entries: [{ at: "2026-12-18T10:00:00Z", kind: "user", text: "one" }],
+        synced: true,
+      },
+    ]);
+    appendFileSync(path, stepLine("two"));
+    for (let i = 0; i < 200 && ops().length < 3; i++)
+      await new Promise((res) => setTimeout(res, 5));
+    assert.deepEqual(ops()[2], {
+      tid: "t",
+      entries: [{ at: "2026-12-18T10:00:00Z", kind: "user", text: "two" }],
+    });
+    await r.adapter.onEvent({ event: "transcript.close", tid: "t" });
+    appendFileSync(path, stepLine("three"));
+    await new Promise((res) => setTimeout(res, 40));
+    assert.equal(ops().length, 3, "nothing after the close");
+  } finally {
+    await r.done();
+  }
 });

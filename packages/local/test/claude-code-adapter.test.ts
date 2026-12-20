@@ -3,6 +3,9 @@
 // session list per configuration directory. No real Claude Code runs here.
 
 import assert from "node:assert/strict";
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
   type AdapterOptions,
@@ -968,7 +971,7 @@ const deliver = (over: Record<string, unknown> = {}): AdapterEvent =>
     ...DEV,
     mode: "now",
     ids: ["01JDZ3K8Q2V7W5M9T4N6B1C0XA"],
-    text: "batolin: 1 message for dev on line default.\n",
+    text: "[batolin] 1 message on line default.\n",
     ...over,
   }) as AdapterEvent;
 
@@ -979,7 +982,7 @@ test("deliver: written needs nothing more; the probed version allows turn", asyn
     assert.deepEqual(r.host.writes.at(-1), {
       pid: 88327,
       mode: "turn",
-      text: "batolin: 1 message for dev on line default.\n",
+      text: "[batolin] 1 message on line default.\n",
       turnSupported: true,
     });
     assert.equal(r.link.ops("inbox.ack").length, 0);
@@ -1142,6 +1145,17 @@ test("launch: first start writes the settings, runs the command, reports started
       "/usr/bin/node /opt/batolin/cli.js hook claude-code UserPromptSubmit",
     );
     assert.equal(written.env.BATOLIN_CREDENTIAL, "c");
+    // The tool-call hooks look for this data directory's question marker first (4.11).
+    assert.match(
+      written.hooks.PostToolUse[0].hooks[0].command,
+      /^\[ -e \/home\/alice\/\.batolin\/question-pending \] \|\| exit 0; exec /,
+    );
+    assert.equal(written.hooks.PreToolUse[0].matcher, "AskUserQuestion");
+    // batolin's status line (4.11 "status line"): this session's only, by the same CLI.
+    assert.deepEqual(written.statusLine, {
+      type: "command",
+      command: "/usr/bin/node /opt/batolin/cli.js statusline run",
+    });
     assert.equal(written.env.CLAUDE_CONFIG_DIR, WORK);
     assert.equal(written.env.CLAUDECODE, "");
     assert.equal(written.env.CLAUDE_CODE_CHILD_SESSION, "");
@@ -1387,7 +1401,7 @@ test("launch: no short id, or one shared: nothing stopped, the reason says so", 
       String(r1.link.ops("adapter.failed").at(-1)?.params["reason"]),
       /a session named default:dev may have been left running/,
     );
-    assert.equal("code" in (r1.link.ops("adapter.failed").at(-1)?.params ?? {}), false);
+    assert.equal(r1.link.ops("adapter.failed").at(-1)?.params["code"], "no_session");
     assert.equal(
       noId.commands.some((c) => c.args[0] === "stop" || c.args[0] === "rm"),
       false,
@@ -1404,6 +1418,7 @@ test("launch: no short id, or one shared: nothing stopped, the reason says so", 
   try {
     await r2.link.emit({ event: "launch", ...LAUNCH });
     assert.match(String(r2.link.ops("adapter.failed").at(-1)?.params["reason"]), /was not stopped/);
+    assert.equal(r2.link.ops("adapter.failed").at(-1)?.params["code"], "no_session");
     assert.equal(
       shared.commands.some((c) => c.args[0] === "stop"),
       false,
@@ -1577,6 +1592,7 @@ test("launch: a resume that started a copy fails and the copy is stopped", async
   try {
     await r.link.emit({ event: "launch", ...LAUNCH, resume: S1 });
     assert.match(String(r.link.ops("adapter.failed").at(-1)?.params["reason"]), /copy/);
+    assert.equal(r.link.ops("adapter.failed").at(-1)?.params["code"], "resume_copy");
     const stop = host.commands.find((c) => c.args[0] === "stop");
     assert.deepEqual(stop?.args, ["stop", S2.slice(0, 8)]);
     assert.deepEqual(stop?.env, LAUNCH_COMMAND_ENV);
@@ -1616,11 +1632,52 @@ test("launch: resuming a session that is still running is refused without runnin
   try {
     await r.link.emit({ event: "launch", ...LAUNCH, resume: S1 });
     assert.match(String(r.link.ops("adapter.failed").at(-1)?.params["reason"]), /still running/);
+    assert.equal(r.link.ops("adapter.failed").at(-1)?.params["code"], "still_running");
     assert.equal(host.commands.length, 0);
     // Its settings file is left alone: the running session would reload it.
     assert.deepEqual(r.settings, []);
   } finally {
     await r.done();
+  }
+});
+
+// Fails if a launch failure is reported without its class (4.14 adapter.failed `code`, one list
+// for every host), or with another one's: an empty start, the settings not written, the host's
+// command failing.
+test("launch: each failure with its code", async () => {
+  const cases: [string, Partial<AdapterOptions>, (h: FakeHost) => void, LaunchEvent, string][] = [
+    ["empty argv", {}, () => {}, { ...LAUNCH, start: { ...LAUNCH.start, argv: [] } }, "bad_start"],
+    [
+      "settings unwritable",
+      {
+        writeSettings: async () => {
+          throw new Error("EACCES");
+        },
+      },
+      () => {},
+      LAUNCH,
+      "settings_unwritable",
+    ],
+    [
+      "the host's command fails",
+      {},
+      (h) => {
+        h.runError = new Error("claude: command failed");
+      },
+      LAUNCH,
+      "not_started",
+    ],
+  ];
+  for (const [what, over, setup, event, code] of cases) {
+    const host = new FakeHost();
+    setup(host);
+    const r = await rig(over, host);
+    try {
+      await r.link.emit({ event: "launch", ...event });
+      assert.equal(r.link.ops("adapter.failed").at(-1)?.params["code"], code, what);
+    } finally {
+      await r.done();
+    }
   }
 });
 
@@ -1780,4 +1837,172 @@ test("Limiter runs at most N at once and hands slots over in order", async () =>
     }),
   );
   assert.equal(limiter.running, 0, "a failing task frees its slot");
+});
+
+// --- the session's record (4.14 transcript.open, decision 0036) ------------------------------------
+
+test("hello declares transcript", async () => {
+  const r = await rig();
+  try {
+    assert.equal(r.hellos[0]?.adapter.transcript, true);
+  } finally {
+    await r.done();
+  }
+});
+
+const line = (text: string) =>
+  JSON.stringify({ type: "user", timestamp: "2026-12-18T10:00:00Z", message: { content: text } });
+
+test("transcript.open gives the last entries, follows, and stops on transcript.close", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bl-cc-transcript-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, `${S1}.jsonl`);
+  writeFileSync(path, `${line("one")}\n${line("two")}\n`);
+  const asked: [string, string][] = [];
+  const r = await rig({
+    transcriptPollMs: 5,
+    findTranscript: async (configDir, sessionId) => {
+      asked.push([configDir, sessionId]);
+      return path;
+    },
+  });
+  try {
+    await r.link.emit({
+      event: "instances",
+      instances: [{ ...DEV, host_env: { CLAUDE_CONFIG_DIR: WORK } }],
+      scan: [{}],
+    });
+    await r.link.emit({
+      event: "transcript.open",
+      tid: "t1",
+      instance: "1.1",
+      session_id: S1,
+      tail: 1,
+    });
+    assert.deepEqual(asked, [[WORK, S1]], "looked under the instance's account");
+    assert.deepEqual(r.link.ops("adapter.transcript")[0]?.params, {
+      tid: "t1",
+      entries: [{ at: "2026-12-18T10:00:00Z", kind: "user", text: "two" }],
+      synced: true,
+    });
+    appendFileSync(path, `${line("three")}\n`);
+    await until(() => r.link.ops("adapter.transcript").length === 2);
+    assert.deepEqual(r.link.ops("adapter.transcript")[1]?.params, {
+      tid: "t1",
+      entries: [{ at: "2026-12-18T10:00:00Z", kind: "user", text: "three" }],
+    });
+    await r.link.emit({ event: "transcript.close", tid: "t1" });
+    appendFileSync(path, `${line("four")}\n`);
+    await sleep(40);
+    assert.equal(r.link.ops("adapter.transcript").length, 2, "nothing after the close");
+  } finally {
+    await r.done();
+  }
+});
+
+test("transcript.open ends gone for an instance not held or a session without a record", async () => {
+  const r = await rig({ findTranscript: async () => null });
+  try {
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    await r.link.emit({
+      event: "transcript.open",
+      tid: "a",
+      instance: "9.9",
+      session_id: S1,
+      tail: 5,
+    });
+    await r.link.emit({
+      event: "transcript.open",
+      tid: "b",
+      instance: "1.1",
+      session_id: S1,
+      tail: 5,
+    });
+    assert.deepEqual(
+      r.link.ops("adapter.transcript").map((x) => x.params),
+      [
+        { tid: "a", entries: [], end: { reason: "gone" } },
+        { tid: "b", entries: [], end: { reason: "gone" } },
+      ],
+    );
+  } finally {
+    await r.done();
+  }
+});
+
+test("the default account's record is under the adapter's own configuration directory", async () => {
+  const asked: string[] = [];
+  const r = await rig({
+    env: { ...BASE_ENV, HOME: "/home/alice" },
+    findTranscript: async (configDir) => {
+      asked.push(configDir);
+      return null;
+    },
+  });
+  try {
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    await r.link.emit({
+      event: "transcript.open",
+      tid: "a",
+      instance: "1.1",
+      session_id: S1,
+      tail: 5,
+    });
+    assert.deepEqual(asked, ["/home/alice/.claude"]);
+  } finally {
+    await r.done();
+  }
+});
+
+test("a record followed for a connection stops when the connection goes", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bl-cc-transcript-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, `${S1}.jsonl`);
+  writeFileSync(path, `${line("one")}\n`);
+  const r = await rig({ transcriptPollMs: 5, findTranscript: async () => path });
+  try {
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    await r.link.emit({
+      event: "transcript.open",
+      tid: "t1",
+      instance: "1.1",
+      session_id: S1,
+      tail: 5,
+    });
+    r.link.close();
+    await until(() => r.links.length === 2);
+    const next = r.links[1];
+    assert.ok(next);
+    await next.attached;
+    appendFileSync(path, `${line("two")}\n`);
+    await sleep(40);
+    assert.deepEqual(next.ops("adapter.transcript"), [], "the new connection never opened it");
+  } finally {
+    await r.done();
+  }
+});
+
+test("a record found in two projects ends the stream unreadable", async () => {
+  const { AmbiguousRecord } = await import("../src/adapters/transcript.ts");
+  const r = await rig({
+    findTranscript: async () => {
+      throw new AmbiguousRecord("two projects");
+    },
+  });
+  try {
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    await r.link.emit({
+      event: "transcript.open",
+      tid: "a",
+      instance: "1.1",
+      session_id: S1,
+      tail: 5,
+    });
+    assert.deepEqual(
+      r.link.ops("adapter.transcript").map((x) => x.params),
+      [{ tid: "a", entries: [], end: { reason: "unreadable" } }],
+    );
+  } finally {
+    await r.done();
+  }
 });

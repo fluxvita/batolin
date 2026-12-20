@@ -1197,6 +1197,10 @@ test("the reserved name system (4.3): refused written out; a prefix that would m
     { version: 1, seats: [{ match: ["system"] }] },
     { version: 1, subscriptions: [{ seat: "system", subject: "t.a" }] },
     { version: 1, star: { hub: "system" }, seats: [{ match: ["system"] }] },
+    // source too, as a seat's name (0037: `From source <name>` names a source).
+    { version: 1, names: ["source"] },
+    { version: 1, seats: [{ match: ["source"] }] },
+    { version: 1, subscriptions: [{ seat: "source", subject: "t.a" }] },
   ]) {
     const errors = rejected(doc);
     assert.ok(
@@ -1205,4 +1209,6 @@ test("the reserved name system (4.3): refused written out; a prefix that would m
     );
   }
   rules({ version: 1, names: [{ prefix: "s" }], seats: [{ match: [{ prefix: "sys" }] }] });
+  // A source may be named source: only a seat's name is read as `From <seat>`.
+  rules({ version: 1, sources: { source: { publish: ["t.a.b.>"] } } });
 });

@@ -58,6 +58,15 @@ export function wildcardChecks(
       host: w.kind,
       message: `${where} starts ${starts(w)} for any name it matches a message is sent to (at most ${w.max_running} running, ${w.max_names} names)`,
     });
+    // A prefix that could make source (0037): the name is never made under it.
+    if (w.prefix.length < "source".length && "source".startsWith(w.prefix)) {
+      out.push({
+        level: "info",
+        code: "wildcard_reserved_name",
+        host: w.kind,
+        message: `${where}: source is reserved, so it is never one of its names (its other names are)`,
+      });
+    }
     if (w.hold === "refused") {
       out.push({
         level: "warning",

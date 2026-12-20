@@ -3,7 +3,9 @@ import {
   DEFAULT_LINE,
   isName,
   isReservedName,
+  isReservedSeatName,
   RESERVED_REASON,
+  RESERVED_SEAT_REASON,
 } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { Upstream } from "../cloud/deployment.ts";
@@ -697,7 +699,9 @@ export class Callers {
     const name = frame["name"];
     if (!isName(name))
       throw new ProtocolError("bad_request", "name must be a name: [a-z0-9_-]+, at most 64 bytes");
-    if (isReservedName(name)) throw new ProtocolError("bad_request", `name: ${RESERVED_REASON}`);
+    if (isReservedSeatName(name)) {
+      throw new ProtocolError("bad_request", `name: ${RESERVED_SEAT_REASON}`);
+    }
     const capabilities =
       frame["capabilities"] === undefined
         ? DEFAULT_SEAT_CAPABILITIES

@@ -1146,7 +1146,8 @@ describe("openStream: a stream's events to it alone, in order", () => {
     await assert.rejects(a, { code: "not_found" });
     const b = s.link.openStream("status.follow", {}, s.handlers);
     s.reply({ id: "2", ok: false, error: { code: "not_joined", message: "no" } });
-    await assert.rejects(b, { code: "internal", extra: { cloud_code: "not_joined" } });
+    // A code of 4.14 since 0035: passed on as it is.
+    await assert.rejects(b, { code: "not_joined" });
     s.l.push({ event: "state", stream: "1", n: 1 });
     assert.deepEqual(s.seen, []);
     assert.deepEqual(s.others, [], "nor to the connection's handlers");

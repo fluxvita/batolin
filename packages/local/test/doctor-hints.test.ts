@@ -31,6 +31,62 @@ test("seatChecks: a session you opened without the hook", () => {
   }
 });
 
+// Fails if a session just taken, its account having batolin's hook, is told to install the hook
+// (sending a person or an agent to install it again) instead of an info that it reports at its
+// next turn; or one whose account has no hook, or whose account is not known, is not warned.
+test("seatChecks: taken, no turn yet: the account's hook decides", () => {
+  const opened = {
+    instance: "1.1",
+    host: "claude-code",
+    open: null,
+    capabilities: { take: [] },
+    account: "/home/alice/.claude",
+  };
+  const installed = (host: string, dir: string | null) =>
+    host === "claude-code" && dir === "/home/alice/.claude";
+  const [info] = seatChecks([seat(opened)], "the cloud", installed);
+  assert.deepEqual([info?.level, info?.code], ["info", "not_reported_yet"]);
+  assert.match(
+    info?.message ?? "",
+    /orch on line default has not reported yet: it reports at its next turn/,
+  );
+  assert.doesNotMatch(info?.message ?? "", /hook install/);
+  const other = seatChecks(
+    [seat({ ...opened, account: "/home/alice/.claude-work" })],
+    "the cloud",
+    installed,
+  );
+  assert.deepEqual(
+    other.map((f) => [f.level, f.code]),
+    [["warning", "no_hook"]],
+  );
+  const unknown = seatChecks([seat({ ...opened, account: null })], "the cloud", installed);
+  assert.deepEqual(
+    unknown.map((f) => [f.level, f.code]),
+    [["warning", "no_hook"]],
+  );
+});
+
+// Fails if a just-taken Antigravity seat with batolin's plugin there (of this version) is warned
+// rather than told it has not reported yet; or, without it, the warning points to hook install
+// (Antigravity has none) instead of the plugin and account add --host antigravity.
+test("seatChecks: an Antigravity seat: its plugin decides, the plugin named", () => {
+  const taken = {
+    instance: "1.1",
+    host: "antigravity",
+    open: null,
+    capabilities: { take: [] },
+    account: null,
+  };
+  const [info] = seatChecks([seat(taken)], "the cloud", (host) => host === "antigravity");
+  assert.deepEqual([info?.level, info?.code], ["info", "not_reported_yet"]);
+  const [warning] = seatChecks([seat(taken)], "the cloud", () => false);
+  assert.deepEqual([warning?.level, warning?.code], ["warning", "no_hook"]);
+  assert.match(warning?.message ?? "", /without batolin's plugin/);
+  assert.match(warning?.message ?? "", /batolin account add --host antigravity/);
+  assert.doesNotMatch(warning?.message ?? "", /hook install/);
+});
+
 // Fails if a seat failed with host_untrusted is not told to trust the directory (named) and
 // clear the seat, or a name with control characters is shown as it is.
 test("seatChecks: a seat failed because the host was not trusted", () => {
@@ -121,4 +177,16 @@ test("seatChecks: a session named otherwise than its seat", () => {
     seatChecks([seat({ instance: "1.1", host: "claude-code", open: {}, name_mismatch: null })]),
     [],
   );
+});
+
+// Fails if a seat named source (from before 0037 reserved it) is not a warning telling to rename
+// it, or a source named source (allowed) is warned about.
+test("seatChecks: a seat named source is warned about; a source so named is not", () => {
+  const found = seatChecks([seat({ seat: "source", instance: null, state: "offline" })]);
+  assert.deepEqual(
+    found.map((f) => [f.level, f.code]),
+    [["warning", "reserved_seat_name"]],
+  );
+  assert.match(String(found[0]?.message), /give it another name/);
+  assert.deepEqual(seatChecks([seat({ seat: "source", state: "unknown", since: null })]), []);
 });

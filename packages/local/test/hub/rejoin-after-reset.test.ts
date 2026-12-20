@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../../src/cli/command.ts";
@@ -110,6 +110,11 @@ describe("joining again after device reset-key (5.11)", () => {
     timeout: 180_000,
   }, async (t) => {
     const { box, laptop, port, newPass } = await network(t);
+    // A leave not with the hub yet (0035): a revoked device has none left to tell it.
+    const leavingFile = join(laptop.home, "leaving.json");
+    writeFileSync(leavingFile, `${JSON.stringify({ version: 1, lines: ["gone"] })}\n`, {
+      mode: 0o600,
+    });
     const revoked = await box.cli([
       "device",
       "revoke",
@@ -129,6 +134,7 @@ describe("joining again after device reset-key (5.11)", () => {
       return false;
     })();
     assert.ok(seen, `laptop: ${laptop.cloudState()}`);
+    assert.deepEqual(JSON.parse(readFileSync(leavingFile, "utf8")).lines, [], "leaves forgotten");
     await resetKey(laptop);
     await joinTo(box, laptop, port, "laptop", newPass);
     await confirmsWith(laptop, newPass);

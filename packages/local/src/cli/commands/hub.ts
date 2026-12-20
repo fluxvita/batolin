@@ -50,7 +50,7 @@ async function operatorHubDir(ctx: CommandContext, what: string): Promise<string
   if (await isSession(ctx, null)) {
     throw new RequestError({
       code: "not_allowed",
-      message: `${what} is for an operator: run it in a terminal not started from a session`,
+      message: `${what} is for an operator: run it in your own terminal`,
     });
   }
   return hubDir(prepareHome(resolveHome(ctx.env)).path);

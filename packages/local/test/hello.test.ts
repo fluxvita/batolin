@@ -231,6 +231,53 @@ describe("an adapter's open_command (4.14)", () => {
   });
 });
 
+describe("an adapter's attach_command (4.14)", () => {
+  const withAttach = (attach_command: unknown) => ({ ...FULL, attach_command });
+
+  // Fails if leaving it out is refused (it is optional), or a declaration without it gets one.
+  it("optional: left out, none", () => {
+    assert.equal(Object.hasOwn(hello(FULL).adapter ?? {}, "attach_command"), false);
+    assert.equal(hello(withAttach(null)).adapter?.attach_command, null);
+  });
+
+  // Fails if a template with {host_id} once (as a word or inside one) is refused or changed.
+  it("{host_id} once is accepted as it is", () => {
+    for (const template of [
+      ["claude", "attach", "{host_id}"],
+      ["agy", "--conversation={host_id}"],
+    ]) {
+      assert.deepEqual(hello(withAttach(template)).adapter?.attach_command, template);
+    }
+  });
+
+  // Fails if either adapter's own declaration does not pass with the entering 4.11 and 4.14
+  // give it: Claude Code attaches by the short id, an Antigravity CLI conversation is opened by its
+  // id (its app's conversations have no host id, so none).
+  it("both adapters declare it as the specification gives it", () => {
+    const of = (adapter: unknown) =>
+      parseHello({ op: "hello", v: 1, client: { kind: "adapter", version: "1" }, pid: 1, adapter })
+        .adapter?.attach_command;
+    assert.deepEqual(of(declaration("2.1.330")), ["claude", "attach", "{host_id}"]);
+    assert.deepEqual(of(antigravityDeclaration()), ["agy", "--conversation={host_id}"]);
+  });
+
+  // Fails if a template without {host_id}, with it twice, or with {session_id} (an instance is
+  // entered by its host id) is accepted; or one not an argv.
+  it("{host_id} not once, {session_id}, or no argv: refused", () => {
+    const refusedAs =
+      /adapter\.attach_command must hold \{host_id\} exactly once and no \{session_id\}/;
+    refused(withAttach(["host-cli"]), refusedAs);
+    refused(withAttach(["host-cli", "{host_id}", "{host_id}"]), refusedAs);
+    refused(withAttach(["host-cli", "{host_id}", "{session_id}"]), refusedAs);
+    refused(withAttach(["host-cli", "{session_id}"]), refusedAs);
+    refused(withAttach([]), /adapter\.attach_command must be null or a non-empty array/);
+    refused(withAttach("host-cli {host_id}"), /adapter\.attach_command must be null/);
+    refused(withAttach(["", "{host_id}"]), /must not start with an empty string/);
+    // A first word that is an option: batolin ui runs this command (4.13 "进入").
+    refused(withAttach(["-S", "{host_id}"]), /must start with a program, not an option/);
+  });
+});
+
 describe("an adapter's accounts and instances (4.14)", () => {
   // Fails if a declaration without them gains them on the way (Claude Code's would change in
   // local.status), or the declared values are lost.
@@ -267,6 +314,19 @@ describe("an adapter's accounts and instances (4.14)", () => {
       { ...FULL, accounts: "single" },
       /adapter\.account_env must be empty when adapter\.accounts is single/,
     );
+  });
+});
+
+describe("an adapter's transcript (4.14)", () => {
+  // Fails if a declaration without it gains it, a declared value is lost, or a value that is not
+  // a boolean is accepted.
+  it("absent stays absent; true and false kept; another value refused", () => {
+    assert.equal(Object.hasOwn(hello(FULL).adapter ?? {}, "transcript"), false);
+    for (const v of [true, false]) {
+      assert.equal(hello({ ...FULL, transcript: v }).adapter?.transcript, v);
+    }
+    refused({ ...FULL, transcript: "yes" }, /adapter\.transcript must be true or false/);
+    refused({ ...FULL, transcript: null }, /adapter\.transcript must be true or false/);
   });
 });
 
