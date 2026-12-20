@@ -109,6 +109,7 @@ const DEMO_SIM_EVENTS = [
  *   triggerActiveDecisionOption: (idx: number) => void,
  *   cancelPendingUndo: () => void,
  *   openArtifactPreview: (url: string) => void,
+ *   enterSeatAction: (seat: string, line: string, fallbackCmd: string, btn?: HTMLButtonElement | null) => Promise<void>,
  *   copyText: (text: string, btn?: HTMLElement | null) => void,
  *   setQuietMode: (enabled: boolean) => void,
  *   acceptReviewItem: (item: import("./notify.js").ReviewInboxItem, btn?: HTMLButtonElement | null) => void,
@@ -2094,15 +2095,8 @@ export function createOverlayController(deps) {
             if (isGovTop || (topOpts > 0 && topB.question !== undefined) || isQ) {
               openTopBlocker(topB);
             } else {
-              postNativeOverlay({
-                type: "enterSeat",
-                seat: topB.seat,
-                line: topB.line,
-                command: topB.cmd,
-                live: !page.demo,
-              });
-              deps.copyText(topB.cmd, act);
-              showToast(`已呼起 @${topB.seat} 终端接入命令`);
+              void deps.enterSeatAction(topB.seat, topB.line, topB.cmd, act);
+              showToast(`已呼起 @${topB.seat} 终端接入`);
             }
           });
           const laterBtn = document.createElement("button");
@@ -2384,14 +2378,7 @@ export function createOverlayController(deps) {
                     showToast(`${b.seat} 为 dsh 席位（no_attach），请打开完整画布查看 0036 会话`);
                     return;
                   }
-                  postNativeOverlay({
-                    type: "enterSeat",
-                    seat: b.seat,
-                    line: b.line,
-                    command: b.cmd,
-                    live: !page.demo,
-                  });
-                  deps.copyText(b.cmd, eBtn);
+                  void deps.enterSeatAction(b.seat, b.line, b.cmd, eBtn);
                   showToast(`已接入 @${b.seat}（${b.line}）`);
                   if (b.simulated) {
                     state.resolvedKeys.add(b.key);
@@ -2696,14 +2683,7 @@ export function createOverlayController(deps) {
               enterBtn.append(iconEl(document, "terminal", { size: 11 }));
               enterBtn.addEventListener("click", (ev) => {
                 ev.stopPropagation();
-                postNativeOverlay({
-                  type: "enterSeat",
-                  seat: s.seat,
-                  line: s.line,
-                  command: s.cmd,
-                  live: !page.demo,
-                });
-                deps.copyText(s.cmd, enterBtn);
+                void deps.enterSeatAction(s.seat, s.line, s.cmd, enterBtn);
                 showToast(page.demo ? `已复制 @${s.seat} 接入命令` : `已拉起 @${s.seat} 终端`);
               });
               acts.append(dispBtn, enterBtn);

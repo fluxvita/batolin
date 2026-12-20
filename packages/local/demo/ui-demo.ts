@@ -596,6 +596,7 @@ const current = "starter";
 
 const listeners = new Map<string, Set<Listener>>();
 for (const l of lines) listeners.set(l.name, new Set());
+const boardListeners = new Set<(event: Obj) => void>();
 
 function lineOf(name: string | null): Line {
   return lines.find((l) => l.name === (name ?? current)) ?? (lines[0] as Line);
@@ -618,6 +619,9 @@ function setState(l: Line, name: string, patch: Obj) {
   Object.assign(o, patch);
   for (const li of listeners.get(l.name) ?? []) {
     if (li.kind === "status") li.onEvent({ event: "state", status: { ...o } });
+  }
+  for (const onBoard of boardListeners) {
+    onBoard({ type: "status", line: l.name, status: { ...o } });
   }
   record(l, { type: "state", seat: name, action: String(o["state"]) });
 }
@@ -1696,6 +1700,32 @@ const backend: UiBackend = {
   async request(op, params, lineName) {
     const l = lineOf(lineName);
     switch (op) {
+      case "ui.info":
+        return { api: 1, version: "0.2.1-demo", presence: [] };
+      case "primary.list":
+        return [
+          { line: "my-fleet", seat: "orch", why: "star" },
+          { line: "my-fleet", seat: "dsh-qa", why: "config" },
+          { line: "starter", seat: "claude", why: "star" },
+          { line: "solo-desk", seat: "lead", why: "star" },
+          { line: "team-line", seat: "pm", why: "star" },
+        ];
+      case "seat.enter": {
+        const seatName = String(params["seat"] ?? "");
+        const target = lineOf(typeof params["line"] === "string" ? params["line"] : lineName);
+        const o = target.objects.get(seatName);
+        const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : LOCAL;
+        return {
+          where: dev === LOCAL ? "local" : "remote",
+          opened: false,
+          command: {
+            argv: ["batolin", "attach", seatName],
+            env: {},
+            shell: `batolin attach ${seatName}`,
+            device_name: dev,
+          },
+        };
+      }
       case "local.status":
         return {
           current_line: current,
@@ -1923,13 +1953,62 @@ const backend: UiBackend = {
     }
   },
   async follow(op, params, lineName, onEvent) {
-    const l = lineOf(lineName);
-    const li: Listener = { kind: op === "status.follow" ? "status" : "log", params, onEvent };
-    listeners.get(l.name)?.add(li);
     let endIt: (v: { reason: string }) => void = () => {};
     const ended = new Promise<{ reason: string }>((resolve) => {
       endIt = resolve;
     });
+    if (op === "board.follow") {
+      boardListeners.add(onEvent);
+      const localSt = (await backend.request("local.status", {}, null)) as Obj;
+      const inbox = (localSt["inbox"] as Obj | undefined) ?? { rev: 0, proposals: [], joins: [] };
+      setTimeout(() => {
+        for (const line of lines) {
+          for (const o of line.objects.values()) {
+            onEvent({ type: "status", line: line.name, status: { ...o } });
+          }
+          onEvent({ type: "synced", line: line.name });
+        }
+      }, 10);
+      return {
+        result: { lines: lines.map((x) => x.name), inbox },
+        ended,
+        close() {
+          boardListeners.delete(onEvent);
+          endIt({ reason: "closed" });
+        },
+        async update() {},
+      };
+    }
+    if (op === "local.follow") {
+      const localSt = (await backend.request("local.status", {}, null)) as Obj;
+      return {
+        result: localSt,
+        ended,
+        close() {
+          endIt({ reason: "closed" });
+        },
+      };
+    }
+    if (op === "seat.transcript.follow") {
+      const l = lineOf(lineName);
+      const seatName = String(params["seat"] ?? "");
+      const o = l.objects.get(seatName);
+      const tx = Array.isArray(o?.["transcript"]) ? (o["transcript"] as Obj[]) : [];
+      setTimeout(() => {
+        for (const entry of tx) onEvent({ event: "entry", entry });
+        onEvent({ event: "synced" });
+      }, 10);
+      return {
+        result: null,
+        ended,
+        close() {
+          endIt({ reason: "closed" });
+        },
+      };
+    }
+    const l = lineOf(lineName);
+    const li: Listener = { kind: op === "status.follow" ? "status" : "log", params, onEvent };
+    listeners.get(l.name)?.add(li);
     setTimeout(() => {
       if (li.kind === "status") {
         for (const o of l.objects.values()) onEvent({ event: "state", status: { ...o } });

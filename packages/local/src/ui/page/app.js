@@ -1307,6 +1307,40 @@ function followLog() {
 
 /** @param {Record<string, unknown>} m */
 function onPush(m) {
+  if (m["type"] === "following" && m["id"] === page.boardId) {
+    const res = /** @type {{ lines?: unknown, inbox?: unknown } | undefined} */ (m["result"]);
+    if (res?.inbox !== undefined) {
+      page.inbox = normalizeDecisionInbox(res.inbox);
+    }
+    if (Array.isArray(res?.lines)) {
+      for (const ln of res.lines) {
+        if (typeof ln === "string" && !page.allLines.has(ln)) {
+          page.allLines.set(ln, {
+            line: ln,
+            objects: new Map(),
+            rules: null,
+            messages: new Map(),
+            threads: new Map(),
+          });
+        }
+      }
+    }
+    draw();
+    if (isOverlaySurface) renderOverlayShell(true);
+    return;
+  }
+  if (m["type"] === "following" && m["id"] === page.localFollowId) {
+    const res = m["result"];
+    if (res !== null && typeof res === "object" && !Array.isArray(res)) {
+      page.localRawStatus = {
+        ...(page.localRawStatus ?? {}),
+        .../** @type {Record<string, unknown>} */ (res),
+      };
+      draw();
+      if (isOverlaySurface) renderOverlayShell(true);
+    }
+    return;
+  }
   const event = /** @type {Record<string, unknown>} */ (m["event"] ?? {});
   if (m["type"] === "event" && m["id"] === page.statusId) {
     const stObj = /** @type {Record<string, unknown> | undefined} */ (event["status"]);
@@ -1337,17 +1371,27 @@ function onPush(m) {
     if (bType === "inbox") {
       page.inbox = normalizeDecisionInbox(event);
       draw();
+      if (isOverlaySurface) renderOverlayShell(true);
     } else if (bType === "status" && typeof event["line"] === "string") {
       const ln = event["line"];
       const stObj = /** @type {Record<string, unknown> | undefined} */ (event["status"]);
       const seatName = typeof stObj?.["seat"] === "string" ? stObj["seat"] : null;
       if (seatName !== null && stObj !== undefined) {
-        const snap = page.allLines.get(ln);
-        if (snap !== undefined) {
-          snap.objects.set(seatName, stObj);
-          if (ln === page.line) page.statusRev++;
-          draw();
+        let snap = page.allLines.get(ln);
+        if (snap === undefined) {
+          snap = {
+            line: ln,
+            objects: new Map(),
+            rules: null,
+            messages: new Map(),
+            threads: new Map(),
+          };
+          page.allLines.set(ln, snap);
         }
+        snap.objects.set(seatName, stObj);
+        if (ln === page.line) page.statusRev++;
+        draw();
+        if (isOverlaySurface) renderOverlayShell(true);
       }
     } else if (
       bType === "gone" &&
@@ -1358,31 +1402,49 @@ function onPush(m) {
       if (snap !== undefined) {
         snap.objects.delete(event["seat"]);
         draw();
+        if (isOverlaySurface) renderOverlayShell(true);
       }
+    } else if (bType === "lost" && typeof event["line"] === "string") {
+      page.allLines.get(event["line"])?.objects.clear();
+    } else if (bType === "synced") {
+      draw();
+      if (isOverlaySurface) renderOverlayShell(true);
     } else if (bType === "lines") {
       void loadLines();
     }
     return;
   }
   if (m["type"] === "event" && m["id"] === page.localFollowId) {
-    if (event["accounts_changed"] === true || event["type"] === "accounts.changed") {
+    const rawSt = event["status"];
+    const st =
+      rawSt !== null && typeof rawSt === "object" && !Array.isArray(rawSt)
+        ? /** @type {Record<string, unknown>} */ (rawSt)
+        : event;
+    if (st !== event || Object.keys(st).length > 0) {
+      page.localRawStatus = { ...(page.localRawStatus ?? {}), ...st };
+    }
+    if (
+      st["accounts"] !== undefined ||
+      event["accounts_changed"] === true ||
+      event["type"] === "accounts.changed"
+    ) {
       void loadAccounts();
     }
-    if (event["wildcard_seats"] !== undefined || event["remote_wildcard_seats"] !== undefined) {
-      page.localRawStatus = {
-        ...(page.localRawStatus ?? {}),
-        ...(event["wildcard_seats"] !== undefined
-          ? { wildcard_seats: event["wildcard_seats"] }
-          : {}),
-        ...(event["remote_wildcard_seats"] !== undefined
-          ? { remote_wildcard_seats: event["remote_wildcard_seats"] }
-          : {}),
-      };
-      draw();
+    if (st["lines"] !== undefined) {
+      void loadLines();
     }
-    if (event["inbox"] !== undefined) {
-      page.inbox = normalizeDecisionInbox(event["inbox"]);
+    if (st["inbox"] !== undefined || event["inbox"] !== undefined) {
+      page.inbox = normalizeDecisionInbox(st["inbox"] ?? event["inbox"]);
+    }
+    if (
+      st["wildcard_seats"] !== undefined ||
+      st["remote_wildcard_seats"] !== undefined ||
+      st["cloud"] !== undefined ||
+      st["inbox"] !== undefined ||
+      event["inbox"] !== undefined
+    ) {
       draw();
+      if (isOverlaySurface) renderOverlayShell(true);
     }
     return;
   }
@@ -1408,7 +1470,9 @@ function onPush(m) {
     return;
   }
   if (m["type"] === "event" && m["id"] === page.transcriptId) {
-    const entry = event["entry"] ?? event;
+    if (event["event"] === "synced") return;
+    const entry = event["entry"];
+    if (entry === undefined) return;
     const norm = normalizeTranscript([entry]);
     if (norm.length > 0) {
       page.liveTranscript.push(...norm);
@@ -3519,6 +3583,15 @@ async function enterSeatAction(seat, line, fallbackCmd, btn = null) {
         }
         return;
       }
+      if (res.where === "local" && nativeOverlayBridge() !== null) {
+        postNativeOverlay({
+          type: "enterSeat",
+          seat,
+          line: line || page.line || "",
+          command: shell,
+          live: !page.demo,
+        });
+      }
       if (btn !== null) copyText(shell, btn);
       return;
     }
@@ -3529,6 +3602,7 @@ async function enterSeatAction(seat, line, fallbackCmd, btn = null) {
       seat,
       line: line || page.line || "",
       command: fallbackCmd,
+      live: !page.demo,
     });
   }
   if (btn !== null) copyText(fallbackCmd, btn);
@@ -7191,20 +7265,17 @@ async function onState(state) {
     if (typeof result.device_name === "string" && result.device_name !== "") {
       page.localDevice = result.device_name;
     }
-    page.uiApiV1 =
-      !page.demo && (result.ui_api === 1 || typeof result.cloud?.inbox_rev === "number");
+    page.uiApiV1 = result.ui_api === 1 || typeof result.cloud?.inbox_rev === "number";
     if (result.inbox !== undefined) {
       page.inbox = normalizeDecisionInbox(result.inbox);
     }
     const primRaw = /** @type {{ primary_seats?: unknown }} */ (result).primary_seats;
     if (Array.isArray(primRaw)) applyPrimaryList(primRaw);
   }
-  if (page.uiApiV1) {
-    const info = await ask("ui.info");
-    if (info.ok) {
-      const inf = /** @type {{ api?: unknown }} */ (info.result);
-      if (typeof inf?.api === "number" && inf.api >= 1) page.uiApiV1 = true;
-    }
+  const info = await ask("ui.info");
+  if (info.ok) {
+    const inf = /** @type {{ api?: unknown }} */ (info.result);
+    if (typeof inf?.api === "number" && inf.api >= 1) page.uiApiV1 = true;
   }
   say(page.demo ? "demo" : "live", "on");
   await loadLines();
@@ -8785,6 +8856,7 @@ const overlayCtrl = createOverlayController({
   triggerActiveDecisionOption,
   cancelPendingUndo,
   openArtifactPreview,
+  enterSeatAction,
   copyText,
   setQuietMode,
   acceptReviewItem,
