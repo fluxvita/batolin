@@ -450,7 +450,11 @@ describe("local.follow for the page (4.13)", () => {
 });
 
 describe("board.follow's inbox (4.13)", () => {
-  function inboxBackend(t: TestContext, cloud: Record<string, unknown>) {
+  function inboxBackend(
+    t: TestContext,
+    cloud: Record<string, unknown>,
+    lists: { proposals?: unknown[]; joins?: unknown[] } = {},
+  ) {
     const sb = new Sandbox(t);
     const asked: { op: string; params: unknown }[] = [];
     const client = {
@@ -460,8 +464,8 @@ describe("board.follow's inbox (4.13)", () => {
         if (op === "local.status") return { cloud };
         if (op === "cloud.control") {
           return params["operation"] === "proposal.list"
-            ? [{ proposal_id: "p1", kind: "device.revoke", may_confirm: true }]
-            : [{ index: 3, device_name: "laptop" }];
+            ? (lists.proposals ?? [{ proposal_id: "p1", kind: "device.revoke", may_confirm: true }])
+            : (lists.joins ?? [{ index: 3, device_name: "laptop" }]);
         }
         return null;
       },
@@ -509,6 +513,27 @@ describe("board.follow's inbox (4.13)", () => {
     });
     assert.ok(!off.asked.some((a) => a.op === "cloud.control"), "the hub not asked");
     o.close();
+  });
+  // Fails if what the hub lists (a proposal's id and kind, a joining device's name and address,
+  // the latter its own say) reaches the page with its control characters.
+  it("the lists' strings: control characters replaced", async (t) => {
+    const odd = "x\u001b[2J\u202e\n";
+    const lan = inboxBackend(
+      t,
+      { mode: "lan", state: "connected", inbox_rev: 1 },
+      {
+        proposals: [{ proposal_id: odd, kind: odd, may_confirm: true }],
+        joins: [{ index: 3, device_name: odd, address: odd, rejoin: false }],
+      },
+    );
+    const s = await lan.b.follow("board.follow", { lines: ["a"] }, null, () => {});
+    const shown = "x?[2J??";
+    assert.deepEqual((s.result as { inbox: unknown }).inbox, {
+      rev: 1,
+      proposals: [{ proposal_id: shown, kind: shown, may_confirm: true }],
+      joins: [{ index: 3, device_name: shown, address: shown, rejoin: false }],
+    });
+    s.close();
   });
 });
 
