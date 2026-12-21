@@ -2079,6 +2079,33 @@ describe("signals, attach and accounts across devices (5.10, 0033)", () => {
     r.cp.revokeDevice("a1");
     assert.deepEqual(r.cp.accountList(A2), [], "a revoked device's: gone");
   });
+  // Fails if accounts.changed (5.11) is not told for an account reported anew or changed, a
+  // device's accounts forgotten at its sync.ready, or its device revoked; or is told for a report
+  // that changed only when its quota was read (observed_at), or one that is the same.
+  it("accounts.changed: on a change, forgetting, revoking; not on observed_at alone", (t) => {
+    const { r } = seated(t);
+    const told: string[] = [];
+    r.cp.onAccountsChanged((user, device) => told.push(`${user}/${device}`));
+    r.cp.accountReport(A1, account(1));
+    assert.deepEqual(told, ["alice/a1"], "reported anew");
+    r.cp.accountReport(A1, account(1));
+    r.cp.accountReport(
+      A1,
+      account(1, { quota: { ...QUOTA, observed_at: "2026-12-19T11:00:00.000Z" } }),
+    );
+    assert.deepEqual(told, ["alice/a1"], "the same, or only read again: not told");
+    r.cp.accountReport(A1, account(1, { account_label: "personal" }));
+    assert.equal(told.length, 2, "changed");
+    r.cp.accountsReady(A1);
+    assert.equal(told.at(-1), "alice/a1", "forgotten at sync.ready");
+    r.cp.accountsReady(A1);
+    assert.equal(told.length, 3, "nothing to forget: not told");
+    r.cp.accountReport(A1, account(2));
+    const before = told.length;
+    r.cp.revokeDevice("a1");
+    assert.equal(told.length, before + 1, "revoked");
+    assert.equal(told.at(-1), "alice/a1");
+  });
 });
 
 describe("device.lines.leave (5.10, 0035)", () => {
