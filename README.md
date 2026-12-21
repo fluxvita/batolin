@@ -25,9 +25,9 @@ If either fails, stop and tell your user what is missing. Do not install Node.js
 **2. Install the package.**
 
 ```sh
-npm install --global @fluxvita/batolin@next
+npm install --global @fluxvita/batolin
 btl --version      # prints batolin and the installed version
-npm view @fluxvita/batolin@next version --prefer-online   # the version that should be there
+npm view @fluxvita/batolin version --prefer-online   # the version that should be there
 ```
 
 If the two versions differ, npm installed from metadata it had cached: install the exact version, `npm install --global @fluxvita/batolin@<the version npm view printed>`, and check again.
@@ -131,8 +131,8 @@ The simplest way: ask your Claude Code session to "install https://github.com/fl
 To do it yourself, you need Node.js 24 or later and Claude Code (`claude` on your `PATH`). In your own terminal:
 
 ```sh
-npm install --global @fluxvita/batolin@next   # a prerelease for now, hence @next
-btl start                                     # btl is batolin's short name
+npm install --global @fluxvita/batolin
+btl start          # btl is batolin's short name
 ```
 
 `btl start` starts batolin's local process, finds your Claude accounts and asks once which to take in (it installs batolin's hook into each), asks which line this project is on (here `default`), and checks everything. It also puts a batolin skill into each account, so that sessions read batolin's usage when a task needs it. Then open two Claude Code sessions, in two terminals, and name them: in the first run `/rename default:orch`, in the second `/rename default:review`. A few seconds later `btl status` lists both as seats. Then, in `orch`, ask:
@@ -147,8 +147,7 @@ The full walkthrough, with a second Claude account, a seat batolin starts when a
 
 ## Status and limits
 
-- **0.2.0 is in prerelease.** Its commands and files may still change before the release.
-- **Claude Code only, for now.** Adapters for Codex, Antigravity and dsh are planned for 0.3.0.
+- **Claude Code and Antigravity, for now.** dsh comes in 0.2.1 and Codex in 0.3.0.
 - **Tested on macOS.** Linux should work by design but has not been tried end to end.
 - **One local network.** Several computers join through a LAN hub one of them runs (0.2). The public cloud (colleagues, computers on different networks) is in the code but not ready for use.
 - Within one operating-system user on one computer, batolin's limits are guardrails against a session that goes wrong, not a security boundary: see [`SECURITY.md`](SECURITY.md).
@@ -156,10 +155,10 @@ The full walkthrough, with a second Claude account, a seat batolin starts when a
 ## Install
 
 ```sh
-npm install --global @fluxvita/batolin@next
+npm install --global @fluxvita/batolin
 ```
 
-`@next` installs the latest prerelease; without it, npm installs the latest release. Requires Node.js 24 or later.
+This installs the latest release; `@fluxvita/batolin@next` installs the latest prerelease. Requires Node.js 24 or later.
 
 The package also installs `btl`, a short name for `batolin`: `btl status` is `batolin status`. What batolin writes for you and for sessions (the guide, hints, the hooks it installs) always says `batolin`.
 
@@ -170,7 +169,7 @@ Under a Node.js version manager (fnm, nvm), a global npm install belongs to the 
 **Upgrade:**
 
 ```sh
-npm install --global @fluxvita/batolin@next
+npm install --global @fluxvita/batolin
 btl start
 ```
 
