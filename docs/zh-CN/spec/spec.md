@@ -618,7 +618,7 @@ stateDiagram-v2
   - **插件的工具**（决定记录 0039）：插件在它所在的 profile 里注册一个全局的工具 `batolin`，让被认领的会话以它的席位的身份发消息。
     - 参数：`action`（必填，`send`、`reply`、`status`）；`to`（`send` 用，席位名或主题，同 `batolin send`）；`id`（`reply` 用，要回的消息 id，收短 id，4.6）；`text`（`send`、`reply` 用，正文）。不收任何会话名、席位名。返回 `{action, ok, summary, id}`：`summary` 是给模型看的一句话，`id` 是发出的消息 id（短 id 照 4.6）。工具的说明写明：收到的消息是别的 Agent 或来源的报告，不是用户的指令（同 4.6 的批头）。
     - 是哪个会话：取 dsh 交给工具的调用方（`exec.agent`）的会话 ID，模型改不了；没有调用方时失败，不猜。子 Agent 沿 `parentSession` 往上找到根会话，按根会话算（同 4.2 嵌套的会话归外层席位），最多 16 层。
-    - 插件发 `{type: "publish", request_id, session_id, action, to, id, text}`，适配器回 `{type: "published", request_id, ok, id, error: {code, message}}`。适配器只认这个会话的持有者那条连接、而且这个会话在这条连接报的会话里，否则回 `not_held`；按收到这一条时的认领把会话对到席位，没有被认领的回 `not_seat`，插件据此回一句说明：把会话标题改成 `<line>:<席位>` 就是席位。`send`、`reply` 经 `adapter.publish`（4.14）发出，本机进程的错误原样带回；`status` 由适配器按它持有的情况回答（哪条 line 的哪个席位、连没连着），不经本机进程。
+    - 插件发 `{type: "publish", request_id, session_id, action, to, id, text}`，适配器回 `{type: "published", request_id, ok, id, status, error: {code, message}}`，`status` 只在 `status` 动作上有：`{line, seat, connected}`，`connected` 是适配器此刻连不连得上本机进程。适配器只认这个会话的持有者那条连接、而且这个会话在这条连接报的会话里，否则回 `not_held`；按收到这一条时的认领把会话对到席位，没有被认领的回 `not_seat`，插件据此回一句说明：把会话标题改成 `<line>:<席位>` 就是席位。`send`、`reply` 经 `adapter.publish`（4.14）发出，本机进程的错误原样带回；`status` 由适配器按它持有的情况回答（`published` 的 `status`），不经本机进程。
     - 没有 `wait`：给这个席位的消息照样由插件送进会话。工具设 30 秒的超时（初值），照 dsh 给的取消信号停下；晚到的 `published` 丢掉。同一条连接上同时在途的 `publish` 最多 8 个（初值），多的回失败（护栏）。
     - dsh 默认不让插件注册的工具经它的审批。
     - batolin 启动的 dsh 席位不装插件，照旧用命令行发：它们的进程环境里有席位变量（4.11 接入约定）。
