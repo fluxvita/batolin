@@ -58,7 +58,7 @@ function rig(
     noKey?: boolean;
     /** The addresses of en0 (192.168.1.20 by default). */
     addresses?: string[];
-    /** local.status's configured_accounts ([] by default: no host attached). */
+    /** local.status's configured_accounts ([] by default: no host attached); "fails": it throws. */
     accounts?: unknown;
     /** hub.accept check's under_way. */
     underWay?: unknown;
@@ -122,7 +122,10 @@ function rig(
       },
       local: async (op, params) => {
         local.push({ op, params });
-        if (op === "local.status") return { configured_accounts: o.accounts ?? [] };
+        if (op === "local.status") {
+          if (o.accounts === "fails") throw new RequestError({ code: "internal", message: "x" });
+          return { configured_accounts: o.accounts ?? [] };
+        }
         if (params["check"] === true) return { under_way: o.underWay ?? null };
         return { address: "192.168.1.20:7443", fingerprint: "F", epoch: 2, pid: 99 };
       },
@@ -464,6 +467,60 @@ describe("hub.accept from the page (4.13, 5.11)", () => {
     assert.deepEqual(taken(r.local), []);
     await r.inbox.request("hub.accept", accept(content, { same_user: true }));
     assert.equal(taken(r.local).length, 1);
+  });
+
+  // Fails if a host attached cannot be told (local.status fails) and same_user is not asked for:
+  // what cannot be told is taken as attached, as hub start takes it.
+  it("whether a host is attached cannot be told: same_user needed", async (t) => {
+    let content: Record<string, unknown> = {};
+    const r = rig(t, { content: () => content, accounts: "fails" });
+    content = handover(r.device);
+    assert.equal(await code(r.inbox.request("hub.accept", accept(content))), "not_allowed");
+    assert.deepEqual(taken(r.local), []);
+  });
+
+  // Fails if a hand-over under way for another proposal is gone on with under this one's id
+  // (checked here, not only by the local process).
+  it("under way for another proposal: not_allowed, nothing taken over", async (t) => {
+    let content: Record<string, unknown> = {};
+    const r = rig(t, {
+      content: () => content,
+      underWay: { proposal_id: "O".repeat(22), stage: "transferred" },
+    });
+    content = handover(r.device);
+    assert.equal(await code(r.inbox.request("hub.accept", accept(content))), "not_allowed");
+    assert.ok(!r.ops.some((o) => o.op === "proposal.challenge"));
+    assert.deepEqual(taken(r.local), []);
+  });
+
+  // Fails if proposal.confirm confirms a hand-over of the hub to this device (5.11: only
+  // hub.accept gives that confirmation), or refuses rejecting it, or a hand-over to another
+  // device (an administrator's first confirmation).
+  it("proposal.confirm of a hand-over to this device: not_allowed; reject as ever", async (t) => {
+    let content: Record<string, unknown> = {};
+    const r = rig(t, { content: () => content });
+    content = handover(r.device);
+    const shown = { proposal_id: ID, content_sha256: contentHash(content), proof: passphrase };
+    assert.equal(await code(r.inbox.request("proposal.confirm", shown)), "not_allowed");
+    assert.ok(!r.ops.some((o) => o.op === "proposal.challenge"), "nothing signed");
+    const answer = (p: Promise<unknown>) => p.catch((e: { code?: string }) => ({ error: e.code }));
+    assert.deepEqual(await answer(r.inbox.request("proposal.reject", shown)), {
+      state: "rejected",
+    });
+    // Another device's hand-over, and another kind naming this device: confirmed as ever.
+    for (const other of [
+      handover("Z".repeat(43)),
+      contentOf({ params: { device: r.device, device_name: "box" } }),
+    ]) {
+      content = other;
+      assert.deepEqual(
+        await answer(
+          r.inbox.request("proposal.confirm", { ...shown, content_sha256: contentHash(other) }),
+        ),
+        { state: "confirmed" },
+        String(other["kind"]),
+      );
+    }
   });
 
   // Fails if listen may be anything but one of hub.addresses (or absent with only one).

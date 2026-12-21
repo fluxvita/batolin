@@ -22,7 +22,12 @@
 import { createHash } from "node:crypto";
 import { type NetworkInterfaceInfo, networkInterfaces } from "node:os";
 import { confirmPage, confirmSummary, wideningLines } from "../cli/confirm-page.ts";
-import { answerChallenge, type Control, pendingContent } from "../cli/confirming.ts";
+import {
+  answerChallenge,
+  type Control,
+  pendingContent,
+  refuseHandoverHere,
+} from "../cli/confirming.ts";
 import { visible } from "../cli/picker.ts";
 import { RequestError } from "../client.ts";
 import { readCloudFile } from "../cloud/cloud-file.ts";
@@ -162,6 +167,13 @@ export class UiInbox {
       check: true,
       proposal_id: id,
     })) as { under_way: { proposal_id: string; stage: string } | null };
+    // Gone on with only for this very proposal (the local process checks it too).
+    if (under !== null && under.proposal_id !== id) {
+      throw new RequestError({
+        code: "not_allowed",
+        message: "a hand-over of another proposal is under way here: nothing sent",
+      });
+    }
     if (under === null) {
       const content = await pendingContent(this.o.control, id, "confirm");
       // Only a hand-over of the hub to this very device: anything else refused, nothing sent.
@@ -279,6 +291,7 @@ export class UiInbox {
     const given = hashOf(params);
     const passphrase = passphraseOf(params["proof"]);
     const content = await pendingContent(this.o.control, id, kind);
+    if (kind === "confirm") refuseHandoverHere(content, this.deviceId(), "hub.accept");
     changed(content, given);
     const decided = await this.signed(id, content, kind, passphrase, networkId);
     return {
