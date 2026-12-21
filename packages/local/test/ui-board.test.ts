@@ -1,0 +1,232 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  ALL_LINES_MS,
+  BOARD_LINES_MAX,
+  BOARD_MERGE_MS,
+  type BoardSource,
+  Boards,
+  type Inbox,
+  REOPEN_MS,
+} from "../src/ui/board.ts";
+
+// board.follow (4.13, decision record 0034): one stream for the board, the lines' follows shared
+// by every board, a name's values merged within BOARD_MERGE_MS, the lines changed by an update or
+// by "all", the inbox pushed when local.follow's inbox_rev changes, BOARD_LINES_MAX lines at most.
+
+type Event = Record<string, unknown>;
+
+/** Fake timers: run by hand, in order of when they fall due. */
+function clock() {
+  let now = 0;
+  let n = 0;
+  const due = new Map<number, { at: number; fn: () => void }>();
+  return {
+    timers: {
+      setTimeout: (fn: () => void, ms: number) => {
+        due.set(++n, { at: now + ms, fn });
+        return n;
+      },
+      clearTimeout: (h: unknown) => {
+        due.delete(h as number);
+      },
+    },
+    /** Moves time on by `ms`, running what falls due. */
+    advance: (ms: number) => {
+      now += ms;
+      for (;;) {
+        const next = [...due.entries()]
+          .filter(([, t]) => t.at <= now)
+          .sort((a, b) => a[1].at - b[1].at)[0];
+        if (next === undefined) return;
+        due.delete(next[0]);
+        next[1].fn();
+      }
+    },
+  };
+}
+
+/** A source whose lines' follows are driven by the test. */
+function source() {
+  const followed = new Map<
+    string,
+    { onEvent: (e: Event) => void; end: () => void; closed: boolean }
+  >();
+  const opens: string[] = [];
+  let lines = ["a", "b"];
+  let inbox: Inbox = { rev: 0, proposals: [], joins: [] };
+  const revListeners = new Set<() => void>();
+  const s: BoardSource = {
+    follow: async (line, onEvent) => {
+      opens.push(line);
+      let end: () => void = () => {};
+      const ended = new Promise<{ reason: string }>((r) => {
+        end = () => r({ reason: "closed" });
+      });
+      const f = { onEvent, end, closed: false };
+      followed.set(line, f);
+      return {
+        ended,
+        close: () => {
+          f.closed = true;
+        },
+      };
+    },
+    lines: async () => lines,
+    inbox: async () => inbox,
+    onInboxRev: (l) => {
+      revListeners.add(l);
+      return () => revListeners.delete(l);
+    },
+  };
+  return {
+    s,
+    followed,
+    opens,
+    setLines: (l: string[]) => {
+      lines = l;
+    },
+    setInbox: (i: Inbox) => {
+      inbox = i;
+      for (const l of revListeners) l();
+    },
+  };
+}
+
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+};
+
+const state = (seat: string, value: string) => ({ event: "state", status: { seat, state: value } });
+
+describe("board.follow (4.13)", () => {
+  // Fails if the result is not the lines followed and the inbox, a name's values within
+  // BOARD_MERGE_MS are not merged into the last, synced does not send what waits first, or a gone
+  // name's waiting value is sent after it.
+  it("result; merged per name; synced flushes; gone drops what waits", async () => {
+    const c = clock();
+    const src = source();
+    const boards = new Boards(src.s, c.timers);
+    const events: Event[] = [];
+    const { result } = await boards.open({ lines: ["a"] }, (e) => events.push(e));
+    assert.deepEqual(result, { lines: ["a"], inbox: { rev: 0, proposals: [], joins: [] } });
+    const a = src.followed.get("a");
+    a?.onEvent(state("dev", "working"));
+    a?.onEvent(state("dev", "idle"));
+    a?.onEvent(state("qa", "idle"));
+    assert.deepEqual(events, [], "not before BOARD_MERGE_MS");
+    c.advance(BOARD_MERGE_MS);
+    assert.deepEqual(events, [
+      { type: "status", line: "a", status: { seat: "dev", state: "idle" } },
+      { type: "status", line: "a", status: { seat: "qa", state: "idle" } },
+    ]);
+    events.length = 0;
+    a?.onEvent(state("dev", "blocked"));
+    a?.onEvent({ event: "synced" });
+    assert.deepEqual(events, [
+      { type: "status", line: "a", status: { seat: "dev", state: "blocked" } },
+      { type: "synced", line: "a" },
+    ]);
+    events.length = 0;
+    a?.onEvent(state("qa", "working"));
+    a?.onEvent({ event: "gone", seat: "qa", reason: "released" });
+    c.advance(BOARD_MERGE_MS);
+    assert.deepEqual(events, [{ type: "gone", line: "a", seat: "qa", reason: "released" }]);
+  });
+
+  // Fails if two boards on a line open two follows of it, the second does not get what the line
+  // has given so far (its first screen), or the follow stays once no board is on the line.
+  it("a line's follow shared; the second board gets what it has; closed when none is on it", async () => {
+    const c = clock();
+    const src = source();
+    const boards = new Boards(src.s, c.timers);
+    const one: Event[] = [];
+    const two: Event[] = [];
+    const b1 = await boards.open({ lines: ["a"] }, (e) => one.push(e));
+    src.followed.get("a")?.onEvent(state("dev", "idle"));
+    src.followed.get("a")?.onEvent({ event: "synced" });
+    const b2 = await boards.open({ lines: ["a"] }, (e) => two.push(e));
+    assert.deepEqual(src.opens, ["a"], "one follow of a");
+    assert.deepEqual(two, [
+      { type: "status", line: "a", status: { seat: "dev", state: "idle" } },
+      { type: "synced", line: "a" },
+    ]);
+    b1.board.close();
+    assert.equal(src.followed.get("a")?.closed, false, "the other board is still on it");
+    b2.board.close();
+    assert.equal(src.followed.get("a")?.closed, true);
+  });
+
+  // Fails if an update does not follow the lines added and stop those dropped (told as lines), or
+  // a board following "all" does not follow the device's lines as they change.
+  it("update; all", async () => {
+    const c = clock();
+    const src = source();
+    const boards = new Boards(src.s, c.timers);
+    const events: Event[] = [];
+    const { board } = await boards.open({ lines: ["a"] }, (e) => events.push(e));
+    await board.update(["b"]);
+    assert.deepEqual(events.at(-1), { type: "lines", lines: ["b"] });
+    assert.equal(src.followed.get("a")?.closed, true, "a stopped");
+    assert.ok(src.opens.includes("b"));
+    const all: Event[] = [];
+    const { result } = await boards.open({ lines: "all" }, (e) => all.push(e));
+    assert.deepEqual((result as { lines: string[] }).lines, ["a", "b"]);
+    src.setLines(["a", "b", "c"]);
+    c.advance(ALL_LINES_MS);
+    await settle();
+    assert.deepEqual(all.at(-1), { type: "lines", lines: ["a", "b", "c"] });
+  });
+
+  // Fails if more than BOARD_LINES_MAX lines may be followed at once, by opening or by an update.
+  it("BOARD_LINES_MAX lines at most: limit_reached", async () => {
+    const c = clock();
+    const src = source();
+    const boards = new Boards(src.s, c.timers);
+    const many = Array.from({ length: BOARD_LINES_MAX }, (_, i) => `l${i}`);
+    const { board } = await boards.open({ lines: many }, () => {});
+    await assert.rejects(
+      boards.open({ lines: ["one-more"] }, () => {}),
+      {
+        code: "limit_reached",
+      },
+    );
+    await assert.rejects(board.update([...many, "one-more"]), { code: "limit_reached" });
+    await assert.rejects(
+      boards.open({ lines: [...many, "x"] }, () => {}),
+      { code: "bad_request" },
+    );
+  });
+
+  // Fails if a line's follow that ends is not told to its boards as lost and opened again.
+  it("a follow that ends: lost, then opened again", async () => {
+    const c = clock();
+    const src = source();
+    const boards = new Boards(src.s, c.timers);
+    const events: Event[] = [];
+    await boards.open({ lines: ["a"] }, (e) => events.push(e));
+    src.followed.get("a")?.end();
+    await settle();
+    assert.deepEqual(events.at(-1), { type: "lost", line: "a" });
+    c.advance(REOPEN_MS);
+    await settle();
+    assert.deepEqual(src.opens, ["a", "a"], "opened again");
+  });
+
+  // Fails if the inbox is not pushed whole to every board when it changes.
+  it("the inbox pushed when it changes", async () => {
+    const c = clock();
+    const src = source();
+    const boards = new Boards(src.s, c.timers);
+    const events: Event[] = [];
+    await boards.open({ lines: [] }, (e) => events.push(e));
+    src.setInbox({ rev: 1, proposals: [{ proposal_id: "p" }], joins: [] });
+    await settle();
+    assert.deepEqual(events.at(-1), {
+      type: "inbox",
+      rev: 1,
+      proposals: [{ proposal_id: "p" }],
+      joins: [],
+    });
+  });
+});

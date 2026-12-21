@@ -20,8 +20,10 @@ import { Client, DisabledError, RequestError } from "../client.ts";
 import { readCloudFile } from "../cloud/cloud-file.ts";
 import { readOwnFile } from "../files.ts";
 import { isDisabled } from "../home.ts";
+import { FOLLOWED_FIELDS } from "../local/local-follow.ts";
 import { validateConfig } from "../protocol/config.ts";
 import { VERSION } from "../version.ts";
+import { BOARD_LINES_MAX, type BoardSource, Boards, type Inbox, linesParam } from "./board.ts";
 import type { Timers, UiBackend, UpstreamState } from "./server.ts";
 import { shellLine } from "./shell.ts";
 import type { Terminals } from "./terminal.ts";
@@ -30,7 +32,8 @@ import type { Terminals } from "./terminal.ts";
 export const RECONNECT_MIN_MS = 1_000;
 export const RECONNECT_MAX_MS = 30_000;
 /** The connections kept for lines other than the current one (guardrail). */
-export const MAX_LINE_CONNECTIONS = 8;
+/** One local connection per line followed or asked about (the board's cap, 4.13). */
+export const MAX_LINE_CONNECTIONS = BOARD_LINES_MAX;
 
 /** Opens an operator's connection on `line` (null: the current line), never starting anything. */
 export type Connector = (line: string | null) => Promise<Client>;
@@ -47,6 +50,9 @@ export interface CliBackendOptions {
 
 /** ui.info's `api` (4.13 "页面的接口"): raised only when a request's meaning changes. */
 export const UI_API = 1;
+
+/** How often local.status is asked for a local process without local.follow (initial value). */
+export const LOCAL_POLL_MS = 5_000;
 
 interface LineClient {
   client: Promise<Client>;
@@ -133,6 +139,8 @@ export class CliBackend implements UiBackend {
     line: string | null,
     onEvent: (event: Record<string, unknown>) => void,
   ): Promise<{ result: unknown; ended: Promise<{ reason: string }>; close(): void }> {
+    if (op === "local.follow") return this.localFollow(onEvent);
+    if (op === "board.follow") return this.board(params, onEvent);
     const { client, entry } = await this.clientFor(line);
     if (entry !== null) entry.streams++;
     let released = false;
@@ -159,8 +167,206 @@ export class CliBackend implements UiBackend {
     };
   }
 
+  /**
+   * local.follow for the page (4.13): the stream's result is local.status whole (the local
+   * process's first event), its events `{status: <the fields that changed>}`. A local process
+   * without local.follow (unknown_op) is asked local.status every LOCAL_POLL_MS instead, and what
+   * changed of the same fields is pushed: the page cannot tell.
+   */
+  private async localFollow(
+    onEvent: (event: Record<string, unknown>) => void,
+  ): Promise<{ result: unknown; ended: Promise<{ reason: string }>; close(): void }> {
+    const { client } = await this.clientFor(null);
+    const signal = this.o.ctx.signal;
+    let first: (status: unknown) => void = () => {};
+    const whole = new Promise<unknown>((resolve) => {
+      first = resolve;
+    });
+    let given = false;
+    let stream: Awaited<ReturnType<Client["stream"]>>;
+    try {
+      stream = await client.stream(
+        "local.follow",
+        {},
+        (event) => {
+          if (event["event"] !== "status") return;
+          if (!given) {
+            given = true;
+            first(event["status"]);
+            return;
+          }
+          onEvent({ status: event["status"] });
+        },
+        { signal },
+      );
+    } catch (err) {
+      if (err instanceof RequestError && err.code === "unknown_op") return this.pollLocal(onEvent);
+      throw err;
+    }
+    const result = await Promise.race([whole, stream.ended.then(() => null)]);
+    return { result, ended: stream.ended, close: () => void stream.close().catch(() => {}) };
+  }
+
+  private boards: Boards | null = null;
+
+  /**
+   * board.follow (4.13): the lines' follows shared by every board of this process (Boards), the
+   * inbox from local.follow's cloud.inbox_rev. The stream may be updated (the page's `update`).
+   */
+  private async board(
+    params: Record<string, unknown>,
+    onEvent: (event: Record<string, unknown>) => void,
+  ): Promise<{
+    result: unknown;
+    ended: Promise<{ reason: string }>;
+    close(): void;
+    update(params: Record<string, unknown>): Promise<void>;
+  }> {
+    if (this.main === null || this.current !== "connected") throw notConnected(this.current);
+    this.boards ??= new Boards(this.boardSource(), this.timers);
+    const { result, board } = await this.boards.open(params, onEvent);
+    let end: (r: { reason: string }) => void = () => {};
+    const ended = new Promise<{ reason: string }>((resolve) => {
+      end = resolve;
+    });
+    return {
+      result,
+      ended,
+      close: () => {
+        board.close();
+        end({ reason: "unfollowed" });
+      },
+      update: async (p) => {
+        const lines = linesParam(p);
+        await board.update(lines === "all" ? await this.lineNames() : lines);
+      },
+    };
+  }
+
+  private async lineNames(): Promise<string[]> {
+    const { client } = await this.clientFor(null);
+    const lines = (await client.request("line.list", {}, { signal: this.o.ctx.signal })) as {
+      line: string;
+    }[];
+    return lines.map((l) => l.line);
+  }
+
+  /** What the boards need: lines' status.follow, the lines, the inbox and its changes. */
+  private boardSource(): BoardSource {
+    let inboxRev: unknown;
+    const listeners = new Set<() => void>();
+    let following: { close(): void } | null = null;
+    const followLocal = async () => {
+      const s = await this.localFollow((e) => {
+        const cloud = (e["status"] as { cloud?: { inbox_rev?: unknown } } | undefined)?.cloud;
+        if (cloud === undefined || cloud.inbox_rev === inboxRev) return;
+        inboxRev = cloud.inbox_rev;
+        for (const l of [...listeners]) l();
+      });
+      inboxRev = (s.result as { cloud?: { inbox_rev?: unknown } } | null)?.cloud?.inbox_rev;
+      following = s;
+    };
+    return {
+      follow: async (line, onEvent) => {
+        const s = await this.follow("status.follow", {}, line, onEvent);
+        return { ended: s.ended, close: () => s.close() };
+      },
+      lines: () => this.lineNames(),
+      inbox: () => this.inbox(),
+      onInboxRev: (listener) => {
+        listeners.add(listener);
+        if (following === null) void followLocal().catch(() => {});
+        return () => {
+          listeners.delete(listener);
+          if (listeners.size === 0) {
+            following?.close();
+            following = null;
+          }
+        };
+      },
+    };
+  }
+
+  /**
+   * The decision inbox (4.13 board.follow's `inbox`): the hub's proposal.list and join.list
+   * through cloud.control, with local.status's cloud.inbox_rev; empty lists off a LAN hub.
+   */
+  private async inbox(): Promise<Inbox> {
+    const { client } = await this.clientFor(null);
+    const signal = this.o.ctx.signal;
+    const status = (await client.request("local.status", {}, { signal })) as {
+      cloud?: { mode?: unknown; inbox_rev?: unknown; state?: unknown };
+    };
+    const rev = typeof status.cloud?.inbox_rev === "number" ? status.cloud.inbox_rev : null;
+    if (status.cloud?.mode !== "lan" || status.cloud.state !== "connected") {
+      return { rev, proposals: [], joins: [] };
+    }
+    const list = async (operation: string) => {
+      try {
+        const r = await client.request("cloud.control", { operation, params: {} }, { signal });
+        return Array.isArray(r) ? r : [];
+      } catch {
+        return [];
+      }
+    };
+    return { rev, proposals: await list("proposal.list"), joins: await list("join.list") };
+  }
+
+  /** local.follow for a local process without it: local.status every LOCAL_POLL_MS. */
+  private async pollLocal(
+    onEvent: (event: Record<string, unknown>) => void,
+  ): Promise<{ result: unknown; ended: Promise<{ reason: string }>; close(): void }> {
+    const ask = async () => {
+      const { client } = await this.clientFor(null);
+      return (await client.request("local.status", {}, { signal: this.o.ctx.signal })) as Record<
+        string,
+        unknown
+      >;
+    };
+    const result = await ask();
+    const last = new Map(FOLLOWED_FIELDS.map((k) => [k, JSON.stringify(result[k] ?? null)]));
+    let end: (r: { reason: string }) => void = () => {};
+    const ended = new Promise<{ reason: string }>((resolve) => {
+      end = resolve;
+    });
+    let timer: unknown = null;
+    let closed = false;
+    const tick = async () => {
+      timer = null;
+      if (closed) return;
+      let now: Record<string, unknown>;
+      try {
+        now = await ask();
+      } catch {
+        closed = true;
+        end({ reason: "disconnected" });
+        return;
+      }
+      const changed: Record<string, unknown> = {};
+      for (const k of FOLLOWED_FIELDS) {
+        const v = JSON.stringify(now[k] ?? null);
+        if (last.get(k) === v) continue;
+        last.set(k, v);
+        changed[k] = now[k] ?? null;
+      }
+      if (Object.keys(changed).length > 0) onEvent({ status: changed });
+      if (!closed) timer = this.timers.setTimeout(() => void tick(), LOCAL_POLL_MS);
+    };
+    timer = this.timers.setTimeout(() => void tick(), LOCAL_POLL_MS);
+    return {
+      result,
+      ended,
+      close: () => {
+        closed = true;
+        this.timers.clearTimeout(timer);
+        end({ reason: "unfollowed" });
+      },
+    };
+  }
+
   stop(): void {
     this.stopped = true;
+    this.boards?.stop();
     this.timers.clearTimeout(this.timer);
     this.main?.close();
     this.dropLines();

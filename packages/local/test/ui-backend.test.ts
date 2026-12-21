@@ -8,7 +8,7 @@ import type { Client } from "../src/client.ts";
 import { RequestError } from "../src/client.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { hostIdWord } from "../src/local/status.ts";
-import { CliBackend, UI_API } from "../src/ui/backend.ts";
+import { CliBackend, LOCAL_POLL_MS, UI_API } from "../src/ui/backend.ts";
 import { quoteWord, shellLine } from "../src/ui/shell.ts";
 import { Terminals } from "../src/ui/terminal.ts";
 import { VERSION } from "../src/version.ts";
@@ -355,4 +355,159 @@ it("hostIdWord: one word, never an option", () => {
   for (const no of ["-S", "--help", "a b", "a'b", "", "a".repeat(65)]) {
     assert.equal(hostIdWord(no), false, no);
   }
+});
+
+describe("local.follow for the page (4.13)", () => {
+  /** A backend whose client streams local.follow as `stream` says (or has none: unknown_op). */
+  function followBackend(
+    t: TestContext,
+    o: { events?: Record<string, unknown>[]; status?: () => Record<string, unknown> },
+  ) {
+    const sb = new Sandbox(t);
+    const timers: (() => void)[] = [];
+    const client = {
+      request: async (op: string) => (op === "local.status" ? (o.status?.() ?? {}) : null),
+      stream: async (
+        _op: string,
+        _params: unknown,
+        onEvent: (e: Record<string, unknown>) => void,
+      ) => {
+        if (o.events === undefined) {
+          throw new RequestError({ code: "unknown_op", message: "unknown request" });
+        }
+        const events = o.events;
+        setImmediate(() => {
+          for (const e of events) onEvent(e);
+        });
+        return { id: "s1", result: null, ended: new Promise(() => {}), close: async () => {} };
+      },
+      onClose: () => {},
+      close: () => {},
+    } as unknown as Client;
+    const ctx = {
+      env: { BATOLIN_HOME: sb.home },
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      signal: new AbortController().signal,
+      json: true,
+    } as unknown as CommandContext;
+    const b = new CliBackend({
+      ctx,
+      home: sb.home,
+      connect: async () => client,
+      timers: {
+        setTimeout: (fn) => {
+          timers.push(fn);
+          return timers.length;
+        },
+        clearTimeout: () => {},
+      },
+    });
+    b.begin(client);
+    t.after(() => b.stop());
+    return { b, timers };
+  }
+
+  // Fails if the stream's result is not the local process's first event (local.status whole), or
+  // the later events are not passed as {status: <the fields that changed>}.
+  it("the first event as the result; then each change", async (t) => {
+    const { b } = followBackend(t, {
+      events: [
+        { event: "status", status: { current_line: "a", pid: 1 } },
+        { event: "status", status: { current_line: "b" } },
+      ],
+    });
+    const events: Record<string, unknown>[] = [];
+    const s = await b.follow("local.follow", {}, null, (e) => events.push(e));
+    assert.deepEqual(s.result, { current_line: "a", pid: 1 });
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(events, [{ status: { current_line: "b" } }]);
+  });
+
+  // Fails if, the local process not knowing local.follow (unknown_op), the page's stream does not
+  // start from local.status and push what changed of the followed fields at each poll, nothing
+  // when nothing changed.
+  it("an older local process: local.status every LOCAL_POLL_MS, what changed pushed", async (t) => {
+    let line = "a";
+    const { b, timers } = followBackend(t, {
+      status: () => ({ current_line: line, pid: 1, resident_processes: [] }),
+    });
+    const events: Record<string, unknown>[] = [];
+    const s = await b.follow("local.follow", {}, null, (e) => events.push(e));
+    assert.deepEqual(s.result, { current_line: "a", pid: 1, resident_processes: [] });
+    timers.shift()?.();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(events, [], "nothing changed");
+    line = "b";
+    timers.shift()?.();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(events, [{ status: { current_line: "b" } }]);
+    assert.equal(LOCAL_POLL_MS, 5000);
+    s.close();
+    assert.equal(timers.length, 1, "the last one set before close");
+  });
+});
+
+describe("board.follow's inbox (4.13)", () => {
+  function inboxBackend(t: TestContext, cloud: Record<string, unknown>) {
+    const sb = new Sandbox(t);
+    const asked: { op: string; params: unknown }[] = [];
+    const client = {
+      request: async (op: string, params: Record<string, unknown> = {}) => {
+        asked.push({ op, params });
+        if (op === "line.list") return [{ line: "a" }];
+        if (op === "local.status") return { cloud };
+        if (op === "cloud.control") {
+          return params["operation"] === "proposal.list"
+            ? [{ proposal_id: "p1", kind: "device.revoke", may_confirm: true }]
+            : [{ index: 3, device_name: "laptop" }];
+        }
+        return null;
+      },
+      stream: async (op: string, _p: unknown, onEvent: (e: Record<string, unknown>) => void) => {
+        if (op === "local.follow") {
+          setImmediate(() => onEvent({ event: "status", status: { cloud } }));
+        }
+        return { id: "s", result: null, ended: new Promise(() => {}), close: async () => {} };
+      },
+      onClose: () => {},
+      close: () => {},
+    } as unknown as Client;
+    const ctx = {
+      env: { BATOLIN_HOME: sb.home },
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      signal: new AbortController().signal,
+      json: true,
+    } as unknown as CommandContext;
+    const b = new CliBackend({ ctx, home: sb.home, connect: async () => client });
+    b.begin(client);
+    t.after(() => b.stop());
+    return { b, asked };
+  }
+
+  // Fails if, on a LAN hub, the result's inbox is not the hub's proposal.list and join.list
+  // (through cloud.control) with local.status's inbox_rev; or, off a LAN hub, the hub is asked or
+  // the lists are not empty.
+  it("on a LAN hub: proposal.list and join.list; off one: empty, nothing asked", async (t) => {
+    const lan = inboxBackend(t, { mode: "lan", state: "connected", inbox_rev: 3 });
+    const s = await lan.b.follow("board.follow", { lines: ["a"] }, null, () => {});
+    assert.deepEqual((s.result as { inbox: unknown }).inbox, {
+      rev: 3,
+      proposals: [{ proposal_id: "p1", kind: "device.revoke", may_confirm: true }],
+      joins: [{ index: 3, device_name: "laptop" }],
+    });
+    s.close();
+    const off = inboxBackend(t, { mode: "cloud", state: "connected", inbox_rev: null });
+    const o = await off.b.follow("board.follow", { lines: [] }, null, () => {});
+    assert.deepEqual((o.result as { inbox: unknown }).inbox, {
+      rev: null,
+      proposals: [],
+      joins: [],
+    });
+    assert.ok(!off.asked.some((a) => a.op === "cloud.control"), "the hub not asked");
+    o.close();
+  });
 });
