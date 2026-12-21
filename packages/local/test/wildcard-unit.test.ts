@@ -27,6 +27,7 @@ const DEV: WildcardSeat = {
     env: {},
     env_pass: [],
     requires: [],
+    options: {},
   },
   max_running: 2,
   max_names: 8,

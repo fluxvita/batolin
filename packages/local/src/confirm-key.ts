@@ -23,6 +23,7 @@ import {
   generateKeyPairSync,
   type KeyObject,
   randomBytes,
+  scrypt,
   scryptSync,
   sign,
 } from "node:crypto";
@@ -103,6 +104,9 @@ const MAXMEM = 128 * KDF_N_MAX * KDF_R_MAX + 32 * 1024 * 1024;
 /** The confirm key file, or the private key, cannot be used: one message for every reason. */
 export class ConfirmKeyError extends Error {}
 
+/** The passphrase is not this device's (or the file was changed): batolin ui's bad_passphrase. */
+export class WrongPassphraseError extends ConfirmKeyError {}
+
 /** A public P-256 JWK, as kept in the file. */
 export interface PublicJwk {
   kty: "EC";
@@ -156,11 +160,15 @@ export function deriveKey(passphrase: string, kdf: Kdf, maxmem: number = MAXMEM)
       { N: kdf.N, r: kdf.r, p: kdf.p, maxmem },
     );
   } catch (e) {
-    // Said plainly: the memory scrypt needs, not a passphrase that does not fit.
-    throw new ConfirmKeyError(
-      `the passphrase could not be checked: scrypt with N=${kdf.N}, r=${kdf.r} needs about ${Math.ceil((128 * kdf.N * kdf.r) / 1048576)} MiB (${(e as Error).message})`,
-    );
+    throw scryptError(kdf, e as Error);
   }
+}
+
+/** Said plainly: the memory scrypt needs, not a passphrase that does not fit. */
+function scryptError(kdf: Kdf, e: Error): ConfirmKeyError {
+  return new ConfirmKeyError(
+    `the passphrase could not be checked: scrypt with N=${kdf.N}, r=${kdf.r} needs about ${Math.ceil((128 * kdf.N * kdf.r) / 1048576)} MiB (${e.message})`,
+  );
 }
 
 /** The public JWK of a P-256 key, its four members only. */
@@ -324,9 +332,38 @@ export function readConfirmKey(home: string): ConfirmKeyFile | null {
  * file's public key's.
  */
 export function unlockConfirmKey(file: ConfirmKeyFile, passphrase: string): KeyObject {
+  return openConfirmKey(file, deriveKey(passphrase, file.kdf));
+}
+
+/**
+ * unlockConfirmKey without holding up the process while scrypt runs (batolin ui: other requests
+ * go on meanwhile). The same errors.
+ */
+export async function unlockConfirmKeyAsync(
+  file: ConfirmKeyFile,
+  passphrase: string,
+): Promise<KeyObject> {
+  const key = await new Promise<Buffer>((resolve, reject) => {
+    scrypt(
+      Buffer.from(passphrase.normalize("NFC"), "utf8"),
+      Buffer.from(file.kdf.salt, "base64url"),
+      KEY_BYTES,
+      { N: file.kdf.N, r: file.kdf.r, p: file.kdf.p, maxmem: MAXMEM },
+      (err, derived) => {
+        if (err === null) resolve(derived);
+        else reject(scryptError(file.kdf, err));
+      },
+    );
+  });
+  return openConfirmKey(file, key);
+}
+
+/** The private key in `file` opened with `key` (derived from the passphrase), then cleared. */
+function openConfirmKey(file: ConfirmKeyFile, key: Buffer): KeyObject {
   const wrong = () =>
-    new ConfirmKeyError("the passphrase is not this device's, or the confirm key file was changed");
-  const key = deriveKey(passphrase, file.kdf);
+    new WrongPassphraseError(
+      "the passphrase is not this device's, or the confirm key file was changed",
+    );
   const data = Buffer.from(file.ciphertext, "base64url");
   let plain: Buffer;
   try {

@@ -23,8 +23,21 @@ export interface SetupAccount {
   action: "add" | "remove";
 }
 
-/** Whether `dir` looks like a Claude Code account directory: projects/ or .claude.json in it. */
-export function looksLikeAccount(dir: string): boolean {
+/** The hosts whose account directories batolin knows how to tell (4.13). */
+export type AccountHost = "claude-code" | "dsh";
+
+/**
+ * Whether `dir` looks like an account directory of `host` (4.13): Claude Code's has projects/ or
+ * .claude.json in it; dsh's (a DSH_HOME) has profiles/, which dsh makes the first time it runs.
+ */
+export function looksLikeAccount(dir: string, host: AccountHost = "claude-code"): boolean {
+  if (host === "dsh") {
+    try {
+      return statSync(join(dir, "profiles")).isDirectory();
+    } catch {
+      return false;
+    }
+  }
   try {
     if (statSync(join(dir, "projects")).isDirectory()) return true;
   } catch {
@@ -38,7 +51,11 @@ export function looksLikeAccount(dir: string): boolean {
  * not look like an account directory, or is in a git working tree (a prompt in a message
  * could otherwise have settings and a skill written into a project and committed with it).
  */
-export function refuseSessionDir(dir: string, what: string): void {
+export function refuseSessionDir(
+  dir: string,
+  what: string,
+  host: AccountHost = "claude-code",
+): void {
   const tree = workTreeOf(dir);
   if (tree !== null) {
     throw new RequestError({
@@ -46,10 +63,14 @@ export function refuseSessionDir(dir: string, what: string): void {
       message: `${what}: ${dir} is in a version-controlled working tree (${tree}); a session does not write there: run it in your own terminal if you mean it`,
     });
   }
-  if (!looksLikeAccount(dir)) {
+  if (!looksLikeAccount(dir, host)) {
+    const like =
+      host === "dsh"
+        ? "a dsh home (no profiles/: run dsh with it once first)"
+        : "a Claude Code account directory (no projects/ or .claude.json)";
     throw new RequestError({
       code: "not_allowed",
-      message: `${what}: ${dir} does not look like a Claude Code account directory (no projects/ or .claude.json); a session does not write there: run it in your own terminal if you mean it`,
+      message: `${what}: ${dir} does not look like ${like}; a session does not write there: run it in your own terminal if you mean it`,
     });
   }
 }

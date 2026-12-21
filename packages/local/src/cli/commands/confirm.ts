@@ -13,7 +13,14 @@ import { confirmByOf } from "../../cloud/confirm-by.ts";
 import type { ConfirmKind } from "../../confirm-key.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
-import { type Control, decide, lanDevice, pendingContent, whoConfirms } from "../confirming.ts";
+import {
+  type Control,
+  decide,
+  lanDevice,
+  pendingContent,
+  refuseHandoverHere,
+  whoConfirms,
+} from "../confirming.ts";
 import { chooseOne, type Terminal, visible } from "../picker.ts";
 
 /** A proposal id as the hub makes them. */
@@ -56,6 +63,7 @@ export const confirm: Command = {
     const id = given ?? (await choose(ctx, d.control, kind));
     if (id === null) return EXIT.ok;
     const content = await pendingContent(d.control, id, kind);
+    if (kind === "confirm") refuseHandoverHere(content, d.deviceId, "batolin hub accept");
     // Shown before the passphrase: what is typed for is what is on the screen.
     ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
     const decided = await decide(ctx, d, {

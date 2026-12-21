@@ -269,6 +269,8 @@ async function fake(
   o: {
     answer?: (op: string, params: Record<string, unknown>, n: number) => unknown;
     content?: Record<string, unknown>;
+    /** The content, made knowing this device's id. */
+    contentFor?: (deviceId: string, id: string) => Record<string, unknown>;
     env?: NodeJS.ProcessEnv;
     passFile?: boolean;
     args?: string[];
@@ -287,7 +289,7 @@ async function fake(
     network_id: NETWORK,
   });
   const id = "P".repeat(22);
-  const content = o.content ?? contentOf(id);
+  const content = o.contentFor?.(key.thumbprint, id) ?? o.content ?? contentOf(id);
   const ops: string[] = [];
   const nonces: string[] = [];
   const client = {
@@ -397,6 +399,28 @@ describe("batolin confirm against a hub that answers otherwise", () => {
     const f = await fake(t);
     assert.equal(await f.run(), EXIT.ok, f.err.join(""));
     assert.deepEqual(f.results, [{ proposal_id: f.id, state: "confirmed" }]);
+  });
+
+  // Fails if a hand-over of the hub to this device is confirmed here rather than by batolin hub
+  // accept (5.11: confirmed here, the old hub freezes and no new one starts), or rejecting it is
+  // refused, or a hand-over to another device (an administrator's first confirmation) is.
+  it("a hand-over to this device: not confirmed here; rejected, or another's, as ever", async (t) => {
+    const handover = (device: string, id: string) => ({
+      ...contentOf(id),
+      kind: "hub.handover",
+      params: { device, device_name: "box" },
+    });
+    const mine = await fake(t, { contentFor: (me, id) => handover(me, id) });
+    await assert.rejects(mine.run(), { code: "not_allowed", message: /batolin hub accept/ });
+    assert.deepEqual(mine.ops, ["proposal.show"], "nothing signed");
+    const rejected = await fake(t, { contentFor: (me, id) => handover(me, id), reject: true });
+    const code = (run: () => Promise<number | undefined>) =>
+      run().catch((e: { code?: string }) => `threw ${e.code}`);
+    assert.equal(await code(rejected.run), EXIT.ok, rejected.err.join(""));
+    assert.deepEqual(rejected.results, [{ proposal_id: rejected.id, state: "rejected" }]);
+    const other = await fake(t, { contentFor: (_me, id) => handover("Z".repeat(43), id) });
+    assert.equal(await code(other.run), EXIT.ok, other.err.join(""));
+    assert.deepEqual(other.results, [{ proposal_id: other.id, state: "confirmed" }]);
   });
 
   // Fails if the content of another proposal than the one asked for is signed.

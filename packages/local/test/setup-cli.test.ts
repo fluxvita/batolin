@@ -104,6 +104,23 @@ async function serve(t: TestContext) {
   return { sb, home, op, seat, setups, config };
 }
 
+// Fails if a session taking in a dsh home is judged by Claude Code's marks (a dsh home that
+// dsh has run with, profiles/ in it, refused; 4.13 per host), or a directory without dsh's mark
+// is taken in; or if the refusal does not say what a dsh home has.
+it("account add --host dsh from a session: a dsh home by profiles/", async (t) => {
+  const s = await serve(t);
+  const fresh = join(s.home, "dsh-new");
+  mkdirSync(fresh, { recursive: true });
+  const refused = await cli(["account", "add", "--host", "dsh", fresh, "--yes"], s.seat);
+  assert.equal(refused.code, EXIT.error, refused.stderr);
+  assert.match(refused.stderr, /does not look like a dsh home \(no profiles\//);
+  const home = join(s.home, "dsh-used");
+  mkdirSync(join(home, "profiles", "web"), { recursive: true });
+  const taken = await cli(["account", "add", "--host", "dsh", home, "--yes"], s.seat);
+  assert.equal(taken.code, EXIT.ok, taken.stderr);
+  assert.match(taken.stdout, /batolin takes in .*dsh-used now/);
+});
+
 describe("a session's setup commands: injected directories (4.13)", () => {
   // Fails if a session may write a project's .claude (in a git working tree: committed with the
   // project) or a directory that is no account (~/.ssh), through any of the three commands that

@@ -178,6 +178,64 @@ describe("board.follow (4.13)", () => {
     assert.deepEqual(all.at(-1), { type: "lines", lines: ["a", "b", "c"] });
   });
 
+  // Fails if a board following "all" polls line.list while the run log's line events are
+  // followed, does not look at the lines when one comes, does not look once and poll again when
+  // their follow ends, does not poll when they cannot be followed, or keeps following them after
+  // the last "all" board closed (4.13).
+  it("all: told by the line events; polling only without them", async () => {
+    const c = clock();
+    const src = source();
+    let asked = 0;
+    const lines = src.s.lines;
+    src.s.lines = async () => {
+      asked++;
+      return lines();
+    };
+    let change: () => void = () => {};
+    let end: () => void = () => {};
+    let closed = 0;
+    let refuse = false;
+    src.s.lineEvents = async (onChange) => {
+      if (refuse) throw new Error("unknown_op");
+      change = onChange;
+      const ended = new Promise((r) => {
+        end = () => r({ reason: "closed" });
+      });
+      return { ended, close: () => closed++ };
+    };
+    const boards = new Boards(src.s, c.timers);
+    const all: Event[] = [];
+    const { board } = await boards.open({ lines: "all" }, (e) => all.push(e));
+    const before = asked;
+    c.advance(ALL_LINES_MS * 3);
+    await settle();
+    assert.equal(asked, before, "no polling while the line events are followed");
+    src.setLines(["a", "b", "c"]);
+    change();
+    await settle();
+    assert.deepEqual(all.at(-1), { type: "lines", lines: ["a", "b", "c"] }, "told at once");
+    // The follow ends, and cannot be had again: looked at once, then polled.
+    refuse = true;
+    src.setLines(["a", "c"]);
+    end();
+    await settle();
+    assert.deepEqual(all.at(-1), { type: "lines", lines: ["a", "c"] }, "looked at as it ended");
+    src.setLines(["c"]);
+    c.advance(ALL_LINES_MS);
+    await settle();
+    assert.deepEqual(all.at(-1), { type: "lines", lines: ["c"] }, "polled without them");
+    // They can be had again: the poll stops.
+    refuse = false;
+    c.advance(ALL_LINES_MS);
+    await settle();
+    const again = asked;
+    c.advance(ALL_LINES_MS * 3);
+    await settle();
+    assert.equal(asked, again, "no polling once followed again");
+    board.close();
+    assert.equal(closed, 1, "the last all board closed: the follow closed");
+  });
+
   // Fails if more than BOARD_LINES_MAX lines may be followed at once, by opening or by an update.
   it("BOARD_LINES_MAX lines at most: limit_reached", async () => {
     const c = clock();

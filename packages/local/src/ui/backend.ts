@@ -15,15 +15,19 @@ import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { CommandContext } from "../cli/command.ts";
 import { accountRows } from "../cli/commands/account.ts";
 import { doctorReport } from "../cli/commands/doctor.ts";
+import { visible } from "../cli/picker.ts";
 import { sessionHint } from "../cli/session-env.ts";
 import { Client, DisabledError, RequestError } from "../client.ts";
 import { readCloudFile } from "../cloud/cloud-file.ts";
 import { readOwnFile } from "../files.ts";
 import { isDisabled } from "../home.ts";
+import { listenProblemNow } from "../local/hub-accept.ts";
 import { FOLLOWED_FIELDS } from "../local/local-follow.ts";
 import { validateConfig } from "../protocol/config.ts";
 import { VERSION } from "../version.ts";
 import { BOARD_LINES_MAX, type BoardSource, Boards, type Inbox, linesParam } from "./board.ts";
+import { INBOX_OPS, PRESENCE, UiInbox } from "./inbox.ts";
+import { Presence } from "./presence.ts";
 import type { Timers, UiBackend, UpstreamState } from "./server.ts";
 import { shellLine } from "./shell.ts";
 import type { Terminals } from "./terminal.ts";
@@ -46,6 +50,8 @@ export interface CliBackendOptions {
   connect?: Connector;
   /** Opens a terminal for seat.enter (4.13 "进入"); none: the command is only given. */
   terminals?: Pick<Terminals, "open">;
+  /** A line for the terminal batolin ui runs in (ctx.stderr by default). */
+  say?: (line: string) => void;
 }
 
 /** ui.info's `api` (4.13 "页面的接口"): raised only when a request's meaning changes. */
@@ -87,6 +93,8 @@ export class CliBackend implements UiBackend {
   private timer: unknown = null;
   private stopped = false;
 
+  private readonly presence: Presence;
+
   constructor(options: CliBackendOptions) {
     this.o = options;
     this.timers = options.timers ?? {
@@ -94,6 +102,10 @@ export class CliBackend implements UiBackend {
       clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout),
     };
     this.connect = options.connect ?? connectorFor(options.ctx);
+    // One for the process: wrong passphrases are counted across requests (4.13).
+    this.presence = new Presence({
+      say: options.say ?? ((line) => options.ctx.stderr.write(`${line}\n`)),
+    });
   }
 
   /** Starts on this connection (the command's first), or disabled (null). */
@@ -122,9 +134,11 @@ export class CliBackend implements UiBackend {
     op: string,
     params: Record<string, unknown>,
     line: string | null,
+    session = "",
   ): Promise<unknown> {
-    // ui.info: what this process takes; no proof of presence yet (the decision inbox is not here).
-    if (op === "ui.info") return { api: UI_API, version: VERSION, presence: [] };
+    // ui.info: what this process takes, the proofs of presence among it (the decision inbox).
+    if (op === "ui.info") return { api: UI_API, version: VERSION, presence: [...PRESENCE] };
+    if (INBOX_OPS.has(op)) return this.decisions(session).request(op, params);
     if (op === "doctor") return this.doctor();
     if (op === "seat.enter") return this.enter(params);
     const { client } = await this.clientFor(line);
@@ -272,6 +286,19 @@ export class CliBackend implements UiBackend {
         return { ended: s.ended, close: () => s.close() };
       },
       lines: () => this.lineNames(),
+      // 4.13: the device's lines changing, from the run log's `line` events (an operator gets
+      // every line's, whatever line it follows, 4.14), on a log.follow of its own.
+      lineEvents: async (onChange) => {
+        const s = await this.follow("log.follow", {}, null, (e) => {
+          const record = e["record"] as { type?: unknown; action?: unknown } | undefined;
+          const lost = e["event"] === "lost";
+          const changed =
+            record?.type === "line" &&
+            (record.action === "appeared" || record.action === "removed");
+          if (lost || changed) onChange();
+        });
+        return { ended: s.ended, close: () => s.close() };
+      },
       inbox: () => this.inbox(),
       onInboxRev: (listener) => {
         listeners.add(listener);
@@ -289,7 +316,9 @@ export class CliBackend implements UiBackend {
 
   /**
    * The decision inbox (4.13 board.follow's `inbox`): the hub's proposal.list and join.list
-   * through cloud.control, with local.status's cloud.inbox_rev; empty lists off a LAN hub.
+   * through cloud.control, with local.status's cloud.inbox_rev; empty lists off a LAN hub. Each
+   * entry's strings (a joining device's name and address are its own say) are given with their
+   * control characters replaced (visible), as the command line shows them.
    */
   private async inbox(): Promise<Inbox> {
     const { client } = await this.clientFor(null);
@@ -304,7 +333,7 @@ export class CliBackend implements UiBackend {
     const list = async (operation: string) => {
       try {
         const r = await client.request("cloud.control", { operation, params: {} }, { signal });
-        return Array.isArray(r) ? r : [];
+        return Array.isArray(r) ? r.map(shownEntry) : [];
       } catch {
         return [];
       }
@@ -465,6 +494,28 @@ export class CliBackend implements UiBackend {
     return new Set(
       Array.isArray(a?.account_env) ? a.account_env.filter((v) => typeof v === "string") : [],
     );
+  }
+
+  /** The decision inbox's requests (4.13): cloud.control on the main connection. */
+  private decisions(session: string): UiInbox {
+    return new UiInbox({
+      home: this.o.home,
+      presence: this.presence,
+      session,
+      control: async (operation, params = {}) => {
+        const { client } = await this.clientFor(null);
+        return (await client.request(
+          "cloud.control",
+          { operation, params },
+          { signal: this.o.ctx.signal },
+        )) as Record<string, unknown>;
+      },
+      local: async (op, params) => {
+        const { client } = await this.clientFor(null);
+        return client.request(op, params, { signal: this.o.ctx.signal });
+      },
+      probe: listenProblemNow,
+    });
   }
 
   /** This device's name (cloud.json's), or null when it has joined nothing. */
@@ -630,4 +681,12 @@ function variables(value: unknown, allowed: ReadonlySet<string>): Record<string,
     out[k] = v;
   }
   return out;
+}
+
+/** An entry of the hub's list, its strings with their control characters replaced. */
+function shownEntry(entry: unknown): unknown {
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return entry;
+  return Object.fromEntries(
+    Object.entries(entry).map(([k, v]) => [k, typeof v === "string" ? visible(v) : v]),
+  );
 }

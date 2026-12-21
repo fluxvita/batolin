@@ -1,0 +1,1023 @@
+// The dsh adapter's main loop (4.11 "dsh", 4.14 "适配器"; decision 0038): connect to the local
+// process, attach, and on every scan report its instances' sessions (adapter.sessions) and their
+// state (seat.report). When the connection goes, reconnect with backoff; the one started by the
+// local process stops instead. The adapter never starts the local process.
+//
+// An instance is a dsh session (`per_batch`), known by its id, reported with no pid: between two
+// batches nothing of it runs. Each batch is a process of the seat's profile (batch.ts): a
+// launch's first batch makes the session (its id chosen here) and sends start.prompt; a `deliver`
+// (turn only) resumes it and sends the batch's text, as the local process framed it. One batch at
+// a time in a session. A session a person has open in dsh's web cannot be resumed: a launch then
+// fails `still_running`, a turn batch waits and is tried again at the next scan.
+//
+// Sessions a person opened are not this loop's: they are reached through batolin's dsh plugin.
+
+import { randomUUID } from "node:crypto";
+import { readdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { parseSeatName } from "../claude-code/discover.ts";
+import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
+import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
+import type { DeliverEvent, InstanceRef, LaunchEvent, LaunchStart } from "../claude-code/types.ts";
+import { AmbiguousRecord, TranscriptStreams } from "../transcript.ts";
+import {
+  type BatchOptions,
+  type BatchResult,
+  PERMISSION_PRESETS,
+  runBatch,
+  SESSION_ID,
+} from "./batch.ts";
+import { declaration } from "./declaration.ts";
+import {
+  PluginChannel,
+  type PluginEvent,
+  type PluginPublish,
+  type PluginSession,
+  type PublishAnswer,
+  sessionKey,
+} from "./plugin-channel.ts";
+import { dshParser, findRecord } from "./transcript.ts";
+
+export interface DshOptions {
+  connect: Connect;
+  version: string;
+  pid: number;
+  /** Started by the local process: stops when its connection goes, or when refused `taken`. */
+  builtin?: boolean;
+  log: (line: string) => void;
+  /** The adapter's own environment: `DSH_HOME` and `HOME` find the default account. */
+  env?: Readonly<Record<string, string | undefined>>;
+  scanIntervalMs?: number;
+  /** How often an unchanged state is reported again. */
+  fullReportMs?: number;
+  backoffMinMs?: number;
+  backoffMaxMs?: number;
+  now?: () => number;
+  /** Runs one batch (batch.ts runBatch); replaced in tests. */
+  runBatch?: (o: BatchOptions) => Promise<BatchResult>;
+  /** The longest one batch may run before it is ended. */
+  batchTimeoutMs?: number;
+  /** A new session's id (`session-<uuid>`); replaced in tests. */
+  newSessionId?: () => string;
+  /** Finds a session's record (transcript.ts findRecord); replaced in tests. */
+  findRecord?: (dshHome: string, sessionId: string) => Promise<string | null>;
+  /** How often a followed record is looked at for new frames. */
+  transcriptPollMs?: number;
+  /**
+   * Where batolin's dsh plugin connects (`<data dir>/dsh-plugin.sock`, 4.11 "dsh"), or null for
+   * no plugin channel (tests).
+   */
+  pluginSocket?: string | null;
+}
+
+/** A launch's first prompt when the seat declares no start.prompt: a turn needs one. */
+export const DEFAULT_START_PROMPT = "You are a batolin seat. Run batolin guide.";
+
+interface Instance {
+  line: string;
+  seat: string;
+  instance: string;
+  session_id: string;
+}
+
+/** A session reached through the plugin (a person's), as held: by its DSH_HOME too. */
+interface Held {
+  dshHome: string;
+  /** The tool of the approval it waits on, from the plugin's events. */
+  approval: string | null;
+}
+
+/** How the batches of a batolin-started session run: its launch's start. */
+interface RunInfo {
+  exe: string;
+  extraArgs: string[];
+  cwd: string;
+  env: Record<string, string>;
+  provider: string;
+  model: string;
+  /** `start.options.approvals` is `ask`: approvals wait this long, then are rejected (0038). */
+  approvalTimeoutMs: number | null;
+}
+
+/** How long an approval waits for an answer before it is rejected (0038, initial value). */
+export const APPROVAL_TIMEOUT_SECONDS = 600;
+
+export class DshAdapter {
+  private readonly o: Required<Omit<DshOptions, "builtin">> & { builtin: boolean };
+  private link: AdapterLink | null = null;
+  private stopped = false;
+  private readonly stopSignal: Promise<null>;
+  private signalStop: () => void = () => {};
+  private wake: (() => void) | null = null;
+  private scanTimer: ReturnType<typeof setInterval> | null = null;
+  private scanning: Promise<void> | null = null;
+  /** The instances the adapter is responsible for, by session id. */
+  private readonly owned = new Map<string, Instance>();
+  /** How each batolin-started session runs, by session id. */
+  private readonly launched = new Map<string, RunInfo>();
+  /** The batch running in a session, by its id: one at a time. */
+  private readonly batches = new Map<string, AbortController>();
+  /** Turn batches waiting for their session, by its id, in order. */
+  private readonly pending = new Map<string, DeliverEvent[]>();
+  /** The approval each session's batch waits on, by session id (its tool). */
+  private readonly approvals = new Map<string, string>();
+  /** The records being followed for the local process (4.14 `transcript.open`). */
+  private readonly transcripts: TranscriptStreams;
+  /** The plugin channel, once listening. */
+  private channel: PluginChannel | null = null;
+  /** Sessions held through the plugin, by session id. */
+  private readonly held = new Map<string, Held>();
+  /** The account environments to scan (4.14 `scan`): which DSH_HOMEs are taken in. */
+  private scanEnvs: Record<string, string>[] = [];
+  /** The last refusal logged for a claim, by session id. */
+  private readonly claimRefusals = new Map<string, string>();
+  /** The state last reported for each instance, and when. */
+  private readonly reported = new Map<string, { state: string; at: number }>();
+
+  constructor(options: DshOptions) {
+    this.o = {
+      env: process.env,
+      runBatch,
+      batchTimeoutMs: 2 * 60 * 60 * 1000,
+      builtin: false,
+      scanIntervalMs: 5_000,
+      fullReportMs: 60_000,
+      backoffMinMs: 1_000,
+      backoffMaxMs: 30_000,
+      now: Date.now,
+      newSessionId: () => `session-${randomUUID()}`,
+      findRecord,
+      transcriptPollMs: 500,
+      pluginSocket: null,
+      ...options,
+    };
+    this.transcripts = new TranscriptStreams({
+      request: async (op, params) => {
+        const link = this.link;
+        if (!link) throw new Error("not connected");
+        return link.request(op, params);
+      },
+      pollMs: this.o.transcriptPollMs,
+    });
+    this.stopSignal = new Promise<null>((resolve) => {
+      this.signalStop = () => resolve(null);
+    });
+  }
+
+  /** The instances the adapter is responsible for right now. */
+  instances(): Instance[] {
+    return [...this.owned.values()];
+  }
+
+  hello(): AdapterHello {
+    return {
+      op: "hello",
+      v: 1,
+      client: { kind: "adapter", version: this.o.version },
+      pid: this.o.pid,
+      adapter: declaration(),
+    };
+  }
+
+  /** Runs until stop(): connects, attaches, and reconnects with backoff. */
+  async run(): Promise<void> {
+    await this.listenForPlugins();
+    let backoff = this.o.backoffMinMs;
+    while (!this.stopped) {
+      const startedAt = this.o.now();
+      try {
+        await this.session();
+      } catch (error) {
+        this.o.log(`connection: ${(error as Error).message}`);
+        if (this.o.builtin && error instanceof RequestError && error.code === "taken") {
+          this.o.log("refused taken: the adapter started by the local process stops");
+          this.stop();
+          break;
+        }
+      }
+      if (this.o.builtin && !this.stopped) {
+        this.o.log("the connection inherited from the local process is gone; stopping");
+        this.stop();
+        break;
+      }
+      if (this.stopped) break;
+      if (this.o.now() - startedAt > this.o.backoffMaxMs) backoff = this.o.backoffMinMs;
+      await this.pause(backoff);
+      backoff = Math.min(backoff * 2, this.o.backoffMaxMs);
+    }
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.channel?.close();
+    this.channel = null;
+    // Nothing of batolin's runs on after its adapter: every batch is ended.
+    for (const c of this.batches.values()) c.abort();
+    this.signalStop();
+    this.link?.close();
+    this.wake?.();
+  }
+
+  private pause(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(done, ms);
+      function done() {
+        clearTimeout(timer);
+        resolve();
+      }
+      this.wake = done;
+    }).finally(() => {
+      this.wake = null;
+    });
+  }
+
+  private async session(): Promise<void> {
+    const connecting = this.o.connect(this.hello());
+    const link = await Promise.race([connecting, this.stopSignal]);
+    if (link === null || this.stopped) {
+      link?.close();
+      connecting.then(
+        (late) => late.close(),
+        () => {},
+      );
+      return;
+    }
+    this.link = link;
+    try {
+      await link.attach((event) => this.onEvent(event));
+      if (this.stopped) return;
+      this.scanTimer = setInterval(() => void this.scanOnce(), this.o.scanIntervalMs);
+      void this.scanOnce();
+      await link.closed;
+    } finally {
+      if (this.scanTimer !== null) clearInterval(this.scanTimer);
+      this.scanTimer = null;
+      this.link = null;
+      // A new connection may be to a local process that takes the signals.
+      this.signalsRefused = false;
+      // What was followed for this connection's streams ends with it.
+      this.transcripts.stopAll();
+      link.close();
+    }
+  }
+
+  /** Handles one stream event. Returns when the work it started is done (tests await it). */
+  onEvent(event: AdapterEvent): Promise<void> {
+    switch (event.event) {
+      case "scan":
+        this.scanEnvs = event.scan.map((e) => ({ ...e }));
+        // An account taken out: its plugins are no longer heard.
+        this.channel?.recheck();
+        return Promise.resolve();
+      case "instances":
+        if (event.scan) this.scanEnvs = event.scan.map((e) => ({ ...e }));
+        // Reported anew after a reconnect (4.14); a batolin-started one runs on as launched.
+        this.owned.clear();
+        this.reported.clear();
+        for (const ref of event.instances) {
+          this.own(ref);
+          const start = ref.launch?.start;
+          if (start !== undefined) {
+            const info = runInfo(start);
+            if (typeof info !== "string") this.launched.set(ref.session_id, info);
+          }
+        }
+        return Promise.resolve();
+      case "assigned":
+        this.own(event);
+        return Promise.resolve();
+      case "launch":
+        return this.launch(event);
+      case "stop":
+        return this.stopInstance(event);
+      case "deliver":
+        return this.deliver(event);
+      case "transcript.open":
+        return this.openTranscript(event).catch((e) =>
+          this.o.log(`transcript.open: ${(e as Error).message}`),
+        );
+      case "transcript.close":
+        this.transcripts.stop(event.tid);
+        return Promise.resolve();
+      case "end":
+        this.link?.close();
+        return Promise.resolve();
+      default:
+        return Promise.resolve();
+    }
+  }
+
+  private own(ref: InstanceRef): void {
+    this.owned.set(ref.session_id, {
+      line: ref.line,
+      seat: ref.seat,
+      instance: ref.instance,
+      session_id: ref.session_id,
+    });
+  }
+
+  private async tryRequest(op: string, params: Record<string, unknown>): Promise<unknown> {
+    try {
+      return await this.link?.request(op, params);
+    } catch (error) {
+      this.o.log(`${op}: ${(error as Error).message}`);
+      return undefined;
+    }
+  }
+
+  /**
+   * A launch (4.8, 4.11 "dsh"): a new session (its id chosen here) gets start.prompt; a resume
+   * goes on with the session named. Reported started once dsh has taken the first batch; failed
+   * when it did not, with the class of the failure (4.14 `adapter.failed`).
+   */
+  private async launch(event: LaunchEvent): Promise<void> {
+    const info = runInfo(event.start);
+    if (typeof info === "string") {
+      await this.tryRequest("adapter.failed", {
+        launch: event.launch,
+        reason: info,
+        code: "bad_start",
+      });
+      return;
+    }
+    if (event.resume !== null && !SESSION_ID.test(event.resume)) {
+      await this.tryRequest("adapter.failed", {
+        launch: event.launch,
+        reason: "not a dsh session id",
+        code: "bad_resume",
+      });
+      return;
+    }
+    const sessionId = event.resume ?? this.o.newSessionId();
+    if (this.batches.has(sessionId)) {
+      await this.tryRequest("adapter.failed", {
+        launch: event.launch,
+        reason: "a batch of this session is running",
+        code: "still_running",
+      });
+      return;
+    }
+    const controller = new AbortController();
+    this.batches.set(sessionId, controller);
+    let reported: Promise<unknown> = Promise.resolve();
+    const result = await this.o.runBatch({
+      ...batchBase(info),
+      ...this.approvalHooks(sessionId, info),
+      sessionId,
+      first: event.resume === null,
+      permissionMode: presetOf(event.start.permission_mode),
+      prompt: event.start.prompt === "" ? DEFAULT_START_PROMPT : event.start.prompt,
+      timeoutMs: this.o.batchTimeoutMs,
+      signal: controller.signal,
+      onRead: () => {
+        this.launched.set(sessionId, info);
+        reported = this.reportStarted(event, sessionId);
+      },
+    });
+    await reported;
+    if (!result.read) {
+      await this.tryRequest("adapter.failed", {
+        launch: event.launch,
+        reason: result.error ?? "dsh did not take the first batch",
+        code: result.failure ?? "not_started",
+      });
+    }
+    this.batchDone(sessionId, result, controller);
+  }
+
+  private async reportStarted(event: LaunchEvent, sessionId: string): Promise<void> {
+    const r = (await this.tryRequest("adapter.started", {
+      launch: event.launch,
+      session_id: sessionId,
+      pid: null,
+      capabilities: { push: ["turn"], confirms: false },
+    })) as { instance?: string } | undefined;
+    if (typeof r?.instance === "string") {
+      this.owned.set(sessionId, {
+        line: event.line,
+        seat: event.seat,
+        instance: r.instance,
+        session_id: sessionId,
+      });
+      // What happened while it was being started (an approval already waiting) is said now.
+      await this.reportState(sessionId, this.batches.has(sessionId));
+    }
+  }
+
+  private batchDone(id: string, result: BatchResult, controller: AbortController): void {
+    if (this.batches.get(id) === controller) this.batches.delete(id);
+    if (result.failure !== null || result.turnEnd === "error" || result.timedOut) {
+      const why = result.timedOut ? "timed out" : (result.failure ?? `turn ${result.turnEnd}`);
+      this.o.log(`batch of ${id}: ${why}${result.error ? ` (${result.error})` : ""}`);
+    }
+    void this.reportIdle(id);
+    this.pump(id);
+  }
+
+  /**
+   * A turn batch (4.11 "dsh"): queued for its session, sent in a batch of its own once no batch
+   * of ours runs in it. Only batolin-started sessions run batches here; anything else is acked
+   * failed at once.
+   */
+  private async deliver(event: DeliverEvent): Promise<void> {
+    const held = this.held.get(event.session_id);
+    if (held !== undefined && !this.launched.has(event.session_id)) {
+      await this.deliverThroughPlugin(event, held);
+      return;
+    }
+    if (event.mode !== "turn") {
+      await this.ack(event, "mode_not_supported");
+      return;
+    }
+    if (!this.launched.has(event.session_id)) {
+      await this.ack(event, "not_started_by_batolin");
+      return;
+    }
+    const queue = this.pending.get(event.session_id) ?? [];
+    queue.push(event);
+    this.pending.set(event.session_id, queue);
+    this.pump(event.session_id);
+  }
+
+  private async ack(event: DeliverEvent, reason: string): Promise<void> {
+    this.o.log(`deliver ${event.line}:${event.seat} ${event.instance}: failed (${reason})`);
+    await this.tryRequest("inbox.ack", {
+      line: event.line,
+      seat: event.seat,
+      instance: event.instance,
+      ids: event.ids,
+      stage: "failed",
+      reason,
+    });
+  }
+
+  /** Sends a session's next waiting batch when no batch of ours runs in it. */
+  private pump(id: string): void {
+    if (this.batches.has(id) || this.stopped) return;
+    const queue = this.pending.get(id);
+    const event = queue?.shift();
+    if (event === undefined) return;
+    if (queue?.length === 0) this.pending.delete(id);
+    const info = this.launched.get(id);
+    if (info === undefined) {
+      void this.ack(event, "not_started_by_batolin");
+      return;
+    }
+    const controller = new AbortController();
+    this.batches.set(id, controller);
+    void this.sendBatch(id, event, info, controller);
+  }
+
+  private async sendBatch(
+    id: string,
+    event: DeliverEvent,
+    info: RunInfo,
+    controller: AbortController,
+  ): Promise<void> {
+    await this.reportState(id, true);
+    const result = await this.o.runBatch({
+      ...batchBase(info),
+      ...this.approvalHooks(id, info),
+      sessionId: id,
+      first: false,
+      permissionMode: null,
+      prompt: event.text,
+      timeoutMs: this.o.batchTimeoutMs,
+      signal: controller.signal,
+    });
+    if (!result.read) {
+      if (result.failure === "still_running") {
+        // A person has the session open in dsh's web: kept first in line, tried at the next scan.
+        const queue = this.pending.get(id) ?? [];
+        queue.unshift(event);
+        this.pending.set(id, queue);
+        if (this.batches.get(id) === controller) this.batches.delete(id);
+        void this.reportIdle(id);
+        return;
+      }
+      await this.ack(event, result.failure ?? "not_started");
+    }
+    this.batchDone(id, result, controller);
+  }
+
+  /** stop (4.8): the running batch ended, what waits dropped, the instance reported exited. */
+  private async stopInstance(ref: InstanceRef): Promise<void> {
+    this.batches.get(ref.session_id)?.abort();
+    this.pending.delete(ref.session_id);
+    this.owned.delete(ref.session_id);
+    this.launched.delete(ref.session_id);
+    this.held.delete(ref.session_id);
+    this.reported.delete(ref.session_id);
+    await this.tryRequest("adapter.exited", {
+      line: ref.line,
+      seat: ref.seat,
+      instance: ref.instance,
+    });
+  }
+
+  /** One scan; scans do not overlap. */
+  scanOnce(): Promise<void> {
+    if (this.scanning !== null) return this.scanning;
+    if (this.link === null) return Promise.resolve();
+    const link = this.link;
+    this.scanning = this.scan(link).finally(() => {
+      this.scanning = null;
+    });
+    return this.scanning;
+  }
+
+  /**
+   * Reports the instances' sessions that are still on disk (a session deleted in dsh is missing
+   * from the list, and the local process ends its instance after two lists), then each one's
+   * state, and sends what waits.
+   */
+  private async scan(link: AdapterLink): Promise<void> {
+    try {
+      // batolin's own sessions, each looked for under its own DSH_HOME, only that one: a data
+      // directory that is not an account taken in is never read (4.11 "dsh").
+      const homes = new Map<string, Set<string> | null>();
+      for (const i of this.owned.values()) {
+        if (!this.launched.has(i.session_id)) continue;
+        const home = this.homeOf(i.session_id);
+        if (!homes.has(home)) homes.set(home, sessionsOnDisk(home));
+      }
+      // Sessions a person opened, as the plugin reports them: the held ones and those titled
+      // <line>:<seat> (4.2); every other title stays in this process.
+      const fromPlugin = [...(this.channel?.sessions().values() ?? [])]
+        .filter((s) => this.isAccount(s.dshHome))
+        .filter(
+          (s) =>
+            !this.launched.has(s.sessionId) &&
+            (this.owned.has(s.sessionId) || parseSeatName(s.title) !== null),
+        );
+      const pluginIds = new Set(fromPlugin.map((s) => s.sessionId));
+      await link.request("adapter.sessions", {
+        sessions: [
+          ...[...this.owned.values()]
+            .filter((i) => !pluginIds.has(i.session_id) && this.launched.has(i.session_id))
+            .filter((i) => {
+              const present = homes.get(this.homeOf(i.session_id));
+              return present === null || present === undefined || present.has(i.session_id);
+            })
+            .map((i) => ({
+              session_id: i.session_id,
+              pid: null,
+              name: null,
+              status: null,
+              state: null,
+              host_env: this.envOf(this.homeOf(i.session_id)),
+            })),
+          ...fromPlugin.map((s) => ({
+            session_id: s.sessionId,
+            pid: null,
+            name: s.title,
+            status: s.status,
+            state: null,
+            host_env: this.envOf(s.dshHome),
+          })),
+        ],
+        // Each account whose sessions were read in full; one that could not be read lists no
+        // environment, and ends nothing.
+        listed: [...homes]
+          .filter(([, present]) => present !== null)
+          .map(([home]) => this.envOf(home)),
+      });
+      for (const s of fromPlugin) {
+        if (!this.owned.has(s.sessionId)) await this.claim(link, s);
+        // Held already (an adapter restarted: the instance came back with the list): reached
+        // through the plugin again.
+        else if (!this.held.has(s.sessionId)) {
+          this.held.set(s.sessionId, { dshHome: s.dshHome, approval: null });
+        }
+      }
+      for (const i of this.owned.values()) await this.reportState(i.session_id, false);
+      for (const id of [...this.pending.keys()]) this.pump(id);
+    } catch (error) {
+      this.o.log(`scan: ${(error as Error).message}`);
+    }
+  }
+
+  private reportIdle(id: string): Promise<void> {
+    return this.reportState(id, false);
+  }
+
+  /**
+   * An instance's state (4.7): working while a batch of ours runs, idle between batches. Sent when
+   * it changes, and again every fullReportMs. dsh has no waiting on a person: never blocked
+   * (approval requests are refused at once, 0038).
+   */
+  private async reportState(id: string, force: boolean): Promise<void> {
+    const i = this.owned.get(id);
+    if (i === undefined || this.link === null) return;
+    const held = this.held.get(id);
+    const viaPlugin =
+      held !== undefined && !this.launched.has(id)
+        ? this.channel?.sessions().get(sessionKey(held.dshHome, id))
+        : undefined;
+    const busy =
+      viaPlugin !== undefined ? viaPlugin.status === "running" : this.batches.has(id) || force;
+    const waiting = busy ? (held?.approval ?? this.approvals.get(id)) : undefined;
+    // An approval that waits: blocked on it (4.7), until it is answered or rejected. host_state
+    // takes only working and idle (4.14): the waiting is host_status's to say.
+    const observed =
+      waiting !== undefined
+        ? { host_status: "waiting" as const }
+        : busy
+          ? { host_status: "busy" as const, host_state: "working" as const }
+          : { host_status: "idle" as const, host_state: "idle" as const };
+    const waitingFor = waiting === undefined ? null : `approval of ${waiting}`;
+    const state = JSON.stringify([observed, waitingFor]);
+    const seq = this.o.now();
+    const last = this.reported.get(id);
+    if (last !== undefined && last.state === state && seq - last.at < this.o.fullReportMs) return;
+    try {
+      await this.link.request("seat.report", {
+        line: i.line,
+        seat: i.seat,
+        instance: i.instance,
+        seq,
+        observed,
+        ...(waitingFor === null ? {} : { waiting_for: waitingFor }),
+      });
+      this.reported.set(id, { state, at: seq });
+    } catch (error) {
+      if (error instanceof RequestError && error.code === "not_found") {
+        this.owned.delete(id);
+        this.reported.delete(id);
+        return;
+      }
+      this.o.log(`seat.report ${i.seat}: ${(error as Error).message}`);
+    }
+  }
+
+  /**
+   * What a batch of a session reports as it runs: its approvals, as its state and the question
+   * signal; and its context, from the request's window and the model's usage (4.11 "dsh").
+   */
+  private approvalHooks(id: string, info: RunInfo) {
+    const window = { size: null as number | null };
+    const onEvent = (type: string, data: unknown) => {
+      const d = (data ?? {}) as { contextWindow?: unknown; usage?: unknown };
+      if (type === "request/context" && typeof d.contextWindow === "number") {
+        window.size = d.contextWindow;
+      } else if (type === "assistant/message" && window.size !== null) {
+        const context = contextOf(d.usage, window.size);
+        if (context !== null) void this.reportSignal(id, { context_window: context });
+      }
+    };
+    if (info.approvalTimeoutMs === null) return { onEvent };
+    return {
+      onEvent,
+      approvals: { timeoutMs: info.approvalTimeoutMs },
+      onApproval: (pending: { tool: string; toolUseId: string | null } | null) => {
+        if (pending === null) this.approvals.delete(id);
+        else this.approvals.set(id, pending.tool);
+        void this.reportState(id, true);
+        void this.reportSignal(id, { question: questionOf(pending) });
+      },
+    };
+  }
+
+  /** Whether the local process refused an adapter's signal fields (older than 4.14 allows). */
+  private signalsRefused = false;
+
+  /**
+   * A signal of an instance (4.14 `observed.question`, `context_window`), in a report of its
+   * own: a local process that does not take them refuses the report, never the state's. Once
+   * refused, not sent again on this connection.
+   */
+  private async reportSignal(id: string, observed: Record<string, unknown>): Promise<void> {
+    const i = this.owned.get(id);
+    if (i === undefined || this.link === null || this.signalsRefused) return;
+    try {
+      await this.link.request("seat.report", {
+        line: i.line,
+        seat: i.seat,
+        instance: i.instance,
+        seq: this.o.now(),
+        observed,
+      });
+    } catch (error) {
+      if (error instanceof RequestError && error.code === "not_allowed") {
+        this.signalsRefused = true;
+        this.o.log("the local process takes no signals from this adapter yet; not sent again");
+      } else this.o.log(`seat.report ${i.seat}: ${(error as Error).message}`);
+    }
+  }
+
+  /**
+   * 4.14 `transcript.open`: follows the session's record (zstd frames), read-only, for an instance
+   * this adapter holds; any other ends at once as `gone`, one in two workspaces as `unreadable`.
+   */
+  private async openTranscript(e: {
+    tid: string;
+    instance: string;
+    session_id: string;
+    tail: number;
+  }): Promise<void> {
+    const held = this.owned.get(e.session_id);
+    let path: string | null = null;
+    if (held?.instance === e.instance) {
+      try {
+        path = await this.o.findRecord(this.homeOf(e.session_id), e.session_id);
+      } catch (error) {
+        if (!(error instanceof AmbiguousRecord)) throw error;
+        await this.transcripts.fail(e.tid, "unreadable");
+        return;
+      }
+    }
+    await this.transcripts.start(e.tid, e.tail, path, dshParser, "zstd");
+  }
+
+  /** A session's data directory: its launch's `DSH_HOME`, else the default account's. */
+  private homeOf(id: string): string {
+    return this.launched.get(id)?.env["DSH_HOME"] || this.dshHome();
+  }
+
+  /** Listens for batolin's dsh plugin (4.11 "dsh"); a failure is logged, the adapter goes on. */
+  private async listenForPlugins(): Promise<void> {
+    if (this.o.pluginSocket === null || this.channel !== null) return;
+    const channel = new PluginChannel({
+      path: this.o.pluginSocket,
+      version: this.o.version,
+      log: this.o.log,
+      isAccount: (home) => this.isAccount(home),
+      onSessions: () => void this.scanOnce(),
+      onEvent: (e) => this.onPluginEvent(e),
+      onPublish: (p) => this.publishFor(p),
+    });
+    try {
+      await channel.listen();
+      this.channel = channel;
+    } catch (error) {
+      this.o.log(`dsh plugin channel not listening: ${(error as Error).message}`);
+    }
+  }
+
+  /** Whether `home` is a dsh account taken in: the default one, or one of the scanned. */
+  private isAccount(home: string): boolean {
+    return this.scanEnvs.some((e) => (e["DSH_HOME"] || this.dshHome()) === home);
+  }
+
+  /**
+   * A session's account environment as the local process configured it: the scan list's entry
+   * for this DSH_HOME as it is ({} for the adapter's own default), else the DSH_HOME itself.
+   */
+  private envOf(home: string): Record<string, string> {
+    const configured = this.scanEnvs.find((e) => (e["DSH_HOME"] || this.dshHome()) === home);
+    return configured === undefined ? { DSH_HOME: home } : { ...configured };
+  }
+
+  /**
+   * The tool `batolin` in a session a person opened (decision 0039): sent as the seat the session
+   * is claimed as when the publish arrives, through adapter.publish; `status` answered from what
+   * this adapter holds. A session not claimed (or batolin's own) is `not_seat`.
+   */
+  private async publishFor(p: PluginPublish): Promise<PublishAnswer> {
+    const held = this.held.get(p.sessionId);
+    const i = this.owned.get(p.sessionId);
+    if (
+      held === undefined ||
+      held.dshHome !== p.dshHome ||
+      i === undefined ||
+      this.launched.has(p.sessionId)
+    ) {
+      return {
+        ok: false,
+        code: "not_seat",
+        message: "this session is not a batolin seat: title it <line>:<seat> to make it one",
+      };
+    }
+    // 4.11: which seat on which line, and whether batolin's local process is reached.
+    if (p.action === "status") {
+      return {
+        ok: true,
+        id: null,
+        status: { line: i.line, seat: i.seat, connected: this.link !== null },
+      };
+    }
+    const bad = (message: string): PublishAnswer => ({ ok: false, code: "bad_request", message });
+    if (p.text === null || p.text === "") return bad(`${p.action} needs text`);
+    let target: Record<string, string>;
+    if (p.action === "send") {
+      if (p.to === null || p.to === "") return bad("send needs to: a seat or a subject");
+      target = { subject: p.to.includes(".") ? p.to : `seat.${p.to}` };
+    } else {
+      if (p.id === null || p.id === "") return bad("reply needs id: the message answered");
+      target = { reply_to: p.id };
+    }
+    const link = this.link;
+    if (link === null) {
+      return { ok: false, code: "offline", message: "batolin's local process is not reachable" };
+    }
+    try {
+      const r = (await link.request("adapter.publish", {
+        line: i.line,
+        seat: i.seat,
+        instance: i.instance,
+        ...target,
+        body: p.text,
+      })) as { id?: unknown };
+      return { ok: true, id: typeof r.id === "string" ? r.id : null, status: null };
+    } catch (error) {
+      if (error instanceof RequestError) {
+        return { ok: false, code: error.code, message: error.message };
+      }
+      return { ok: false, code: "internal", message: (error as Error).message };
+    }
+  }
+
+  private onPluginEvent(e: PluginEvent): void {
+    const held = this.held.get(e.sessionId);
+    if (held === undefined || held.dshHome !== e.dshHome) return;
+    if (e.type === "approval/asked") held.approval = e.tool ?? "a tool";
+    else held.approval = null;
+    void this.reportState(e.sessionId, false);
+    void this.reportSignal(e.sessionId, {
+      question:
+        e.type === "approval/asked"
+          ? questionOf({ tool: e.tool ?? "a tool", toolUseId: e.callId })
+          : null,
+    });
+  }
+
+  /** adapter.claim (4.2) for a session titled <line>:<seat>; a refusal is logged once. */
+  private async claim(link: AdapterLink, s: PluginSession): Promise<void> {
+    const name = parseSeatName(s.title);
+    if (name === null) return;
+    try {
+      const result = (await link.request("adapter.claim", {
+        line: name.line,
+        seat: name.seat,
+        session_id: s.sessionId,
+        pid: null,
+        host_env: this.envOf(s.dshHome),
+        // The plugin steers a running session (now) and wakes an idle one (turn), and flushes:
+        // a confirmed delivery (4.11 "dsh").
+        capabilities: { push: ["now", "turn"], confirms: true },
+      })) as { instance: string };
+      this.claimRefusals.delete(s.sessionId);
+      this.owned.set(s.sessionId, {
+        line: name.line,
+        seat: name.seat,
+        instance: result.instance,
+        session_id: s.sessionId,
+      });
+      this.held.set(s.sessionId, { dshHome: s.dshHome, approval: null });
+    } catch (error) {
+      const code = error instanceof RequestError ? error.code : (error as Error).message;
+      const said = `${s.title} ${code}`;
+      if (this.claimRefusals.get(s.sessionId) !== said) {
+        this.claimRefusals.set(s.sessionId, said);
+        this.o.log(`claim ${s.sessionId} as ${s.title}: ${code}`);
+      }
+    }
+  }
+
+  /** A batch for a session a person opened: through the plugin, confirmed once flushed. */
+  private async deliverThroughPlugin(event: DeliverEvent, held: Held): Promise<void> {
+    if (event.mode !== "now" && event.mode !== "turn") {
+      await this.ack(event, "mode_not_supported");
+      return;
+    }
+    const r = (await this.channel?.deliver(
+      held.dshHome,
+      event.session_id,
+      event.mode,
+      event.text,
+    )) ?? {
+      ok: false,
+      error: "no_plugin",
+    };
+    if (!r.ok) {
+      await this.ack(event, r.error ?? "not_delivered");
+      return;
+    }
+    await this.tryRequest("inbox.ack", {
+      line: event.line,
+      seat: event.seat,
+      instance: event.instance,
+      ids: event.ids,
+      stage: "confirmed",
+    });
+  }
+
+  /** The default account's data directory: `DSH_HOME`, else `~/.dsh`. */
+  private dshHome(): string {
+    const set = this.o.env["DSH_HOME"];
+    if (set) return set;
+    return join(this.o.env["HOME"] || homedir(), ".dsh");
+  }
+}
+
+/** A launch's start as a batch's run info, or why it cannot run (4.11 "dsh"). */
+export function runInfo(start: LaunchStart): RunInfo | string {
+  const exe = start.argv[0];
+  if (exe === undefined || exe === "") return "start.argv is empty";
+  const provider = start.options?.["provider"];
+  const model = start.options?.["model"];
+  if (!provider || !model) return "start.options needs provider and model";
+  if (start.permission_mode !== null && presetOf(start.permission_mode) === null) {
+    return `start.permission_mode is not a dsh preset: ${start.permission_mode}`;
+  }
+  const approvals = start.options?.["approvals"];
+  if (approvals !== undefined && approvals !== "ask") {
+    return `start.options.approvals is ask or absent, not ${JSON.stringify(approvals)}`;
+  }
+  const timeout = start.options?.["approval_timeout_seconds"];
+  const seconds = timeout === undefined ? APPROVAL_TIMEOUT_SECONDS : Number(timeout);
+  if (!/^[1-9][0-9]{0,5}$/.test(timeout ?? "600")) {
+    return `start.options.approval_timeout_seconds is a whole number of seconds, not ${JSON.stringify(timeout)}`;
+  }
+  return {
+    exe,
+    extraArgs: start.argv.slice(1),
+    cwd: start.cwd,
+    env: { ...start.env },
+    provider,
+    model,
+    approvalTimeoutMs: approvals === "ask" ? seconds * 1000 : null,
+  };
+}
+
+function batchBase(info: RunInfo) {
+  return {
+    exe: info.exe,
+    extraArgs: info.extraArgs,
+    cwd: info.cwd,
+    env: info.env,
+    provider: info.provider,
+    model: info.model,
+  };
+}
+
+function presetOf(mode: string | null): string | null {
+  return mode !== null && (PERMISSION_PRESETS as readonly string[]).includes(mode) ? mode : null;
+}
+
+/**
+ * The session ids under a data directory's `sessions/<workspace>/`, or null when it cannot be
+ * read (a missing directory is no sessions).
+ */
+export function sessionsOnDisk(home: string): Set<string> | null {
+  const root = join(home, "sessions");
+  let workspaces: string[];
+  try {
+    workspaces = readdirSync(root);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? new Set() : null;
+  }
+  const out = new Set<string>();
+  for (const w of workspaces) {
+    let names: string[];
+    try {
+      if (!statSync(join(root, w)).isDirectory()) continue;
+      names = readdirSync(join(root, w));
+    } catch {
+      continue;
+    }
+    for (const n of names) if (SESSION_ID.test(n)) out.add(n);
+  }
+  return out;
+}
+
+/** An approval as the question signal (4.11 "dsh"): its tool and call id; null when none waits. */
+function questionOf(pending: { tool: string; toolUseId: string | null } | null) {
+  if (pending === null) return null;
+  return {
+    kind: "permission",
+    tool: pending.tool,
+    tool_use_id: pending.toolUseId,
+    text: null,
+    options: null,
+  };
+}
+
+/**
+ * The context signal from a model call's usage and the request's window (4.11 "dsh"), in the
+ * status line's shape the local process takes (4.14 `context_window`): what was sent, its input
+ * and the cached part read or written, over the window. Null when the usage has no input count.
+ */
+export function contextOf(
+  usage: unknown,
+  windowTokens: number,
+): { used_percentage: number; context_window_size: number } | null {
+  if (
+    typeof usage !== "object" ||
+    usage === null ||
+    !Number.isInteger(windowTokens) ||
+    windowTokens <= 0
+  ) {
+    return null;
+  }
+  const u = usage as Record<string, unknown>;
+  const n = (k: string) =>
+    typeof u[k] === "number" && Number.isFinite(u[k]) ? (u[k] as number) : 0;
+  if (typeof u["inputTokens"] !== "number") return null;
+  const used = n("inputTokens") + n("cacheReadTokens") + n("cacheWriteTokens");
+  return {
+    used_percentage: Math.min(100, Math.round((used / windowTokens) * 1000) / 10),
+    context_window_size: windowTokens,
+  };
+}
