@@ -104,6 +104,8 @@ interface Tracked {
   /** What each kind of reporter last said the seat waits for; combined in the view. */
   adapterWaitingFor: string | null;
   ownWaitingFor: string | null;
+  /** The seq of the adapter's latest report taken, of its status or of signals alone. */
+  adapterSeq: number | null;
   /** take expiry: the adapter's raw cycle so far, and whether the hook said turn:start in it. */
   cycle: "none" | "idle" | "busy";
   hookTurnInCycle: boolean;
@@ -284,6 +286,7 @@ export class States {
       const t = this.track(line, seat, instance);
       t.adapter = null;
       t.adapterWaitingFor = null;
+      t.adapterSeq = null;
       this.clearIdleTimer(t);
       t.cycle = "none";
       this.set(t, "unknown");
@@ -388,6 +391,10 @@ export class States {
     const t = this.track(line, seat, instance);
     if (kind === "adapter") {
       const o = observedAdapter(observed);
+      // An older report of the adapter's is dropped, whatever it holds; one with the same seq is
+      // taken (4.11: two changes seen within one ms, the later one counts).
+      if (t.adapterSeq !== null && seq < t.adapterSeq) return null;
+      t.adapterSeq = seq;
       // 4.14: the signals of an instance the adapter holds (a host's question only the adapter
       // sees, as dsh's approvals; the context it computes), as from the seat's own connection.
       if (Object.keys(o.signals).length > 0) {
@@ -399,9 +406,6 @@ export class States {
       }
       // A report of signals alone says nothing of the host's status: the last one stands.
       if (!(o.signalsOnly && waitingFor === null)) {
-        // An older report is dropped; one with the same seq is taken (4.11: two changes seen
-        // within one ms, the later one counts).
-        if (t.adapter !== null && seq < t.adapter.seq) return null;
         const before = t.adapter?.hostStatus ?? null;
         t.adapter = { seq, hostStatus: o.hostStatus, hostState: o.hostState };
         t.adapterWaitingFor = waitingFor;
@@ -735,6 +739,7 @@ export class States {
       waitingFor: null,
       adapterWaitingFor: null,
       ownWaitingFor: null,
+      adapterSeq: null,
       cycle: "none",
       hookTurnInCycle: false,
       // Judged before a restart: it still holds (push stays off).
@@ -824,34 +829,26 @@ function observedAdapter(value: unknown): {
   // Absent when the host gave no status: nothing to go by, so unknown (4.7: never idle unsure).
   const hostStatus = optionalText(o["host_status"], "observed.host_status");
   const hostState = optionalText(o["host_state"], "observed.host_state");
-  // 4.14 `waiting`: what the host waits for, classified; a known field is checked as usual.
-  const waiting = o["waiting"];
-  if (
-    waiting !== undefined &&
-    waiting !== "permission" &&
-    waiting !== "question" &&
-    waiting !== "other"
-  ) {
-    throw bad("observed.waiting must be permission, question or other");
-  }
   // The signals of an instance it holds (4.14), checked where they are synthesized (signals.ts).
   const signals: RawSignals = {};
   for (const k of ADAPTER_SIGNAL_FIELDS) {
     if (k in o) (signals as Record<string, unknown>)[k] = o[k];
   }
   const signalsOnly =
-    Object.keys(signals).length > 0 &&
-    !("host_status" in o) &&
-    !("host_state" in o) &&
-    !("waiting" in o);
+    Object.keys(signals).length > 0 && !("host_status" in o) && !("host_state" in o);
   return { hostStatus, hostState, signals, signalsOnly };
 }
 
 /** The signals an adapter may report for an instance it holds (4.14). */
 const ADAPTER_SIGNAL_FIELDS = ["question", "tool_done", "context_window"];
 
-/** What only a seat's own connection reports (4.14): refused from an adapter (a guardrail). */
+/**
+ * What an adapter may not report: what only a seat's own connection reports (4.14, a guardrail),
+ * and waiting, not in the first version. Refused, never dropped.
+ */
 const OWN_FIELDS = [
+  // Not in the first version (v1-scope §3, 4.16): refused, as before adapters reported signals.
+  "waiting",
   "background_tasks",
   "background",
   "turn",

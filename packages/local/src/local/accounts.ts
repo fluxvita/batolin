@@ -69,6 +69,8 @@ export interface AccountsOptions {
   accountEnv: (host: string) => readonly string[] | undefined;
   /** How an adapter of `host` declared its accounts (4.14 `accounts`), if one did. */
   accounts?: (host: string) => "config_dir" | "single" | undefined;
+  /** How an adapter of `host` declared its default account (4.14 `default_account`), if one did. */
+  defaultAccount?: (host: string) => "implicit" | "explicit" | undefined;
   /** Called between reading config.json and checking it again before writing (tests). */
   beforeWrite?: () => void;
   /**
@@ -354,10 +356,16 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     ],
   ];
 
+  /** The adapter's declared default_account of `host`, as explicitDefault reads it. */
+  function declaredDefault(host: string): { default_account?: "implicit" | "explicit" } {
+    const d = o.defaultAccount?.(host);
+    return d === undefined ? {} : { default_account: d };
+  }
+
   function addAccount(ctx: RequestContext, host: string, env: Env) {
     // dsh (4.11 "dsh"): whether adapters.dsh.env is written says whether the default account
     // (~/.dsh) is taken in; {} is it. Every other DSH_HOME goes into scan, whatever the order.
-    if (explicitDefault(host)) {
+    if (explicitDefault(host, declaredDefault(host))) {
       checkSessionDir(ctx.caller, env);
       const want = key(host, env);
       const isDefault = want === key(host, {});
@@ -422,7 +430,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     const want = key(host, env);
     // dsh: the default account out is adapters.dsh.env out, nothing of scan taking its place;
     // with neither left, adapters.dsh goes, and so does its adapter (4.11 "dsh").
-    if (explicitDefault(host)) {
+    if (explicitDefault(host, declaredDefault(host))) {
       const isDefault = want === key(host, {});
       return edit(
         host,

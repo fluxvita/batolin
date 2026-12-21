@@ -955,10 +955,13 @@ describe("a turn a host error ended (4.11, 4.16)", () => {
     refused(() => s.fromHook({ turn: "end", host_error: 3 }), "bad_request", /host_error/);
     refused(() => s.fromHook({ host_status: "idle" }), "not_allowed", /observed\.host_status/);
     refused(() => s.fromHook({ host_state: "idle" }), "not_allowed", /observed\.host_state/);
-    // 4.14: an adapter reports waiting, classified; anything else in it is refused.
-    s.fromAdapter("waiting", { waiting: "permission" });
-    refused(() => s.fromAdapter("idle", { waiting: "later" }), "bad_request", /observed\.waiting/);
     refused(() => s.fromAdapter("idle", { error: "transient" }), "not_allowed", /observed\.error/);
+    // Not in the first version (v1-scope §3): refused, not taken and dropped.
+    refused(
+      () => s.fromAdapter("waiting", { waiting: "permission" }),
+      "not_allowed",
+      /observed\.waiting/,
+    );
   });
 
   // Fails if a field the seat's own connection reports that this process does not know refuses
@@ -1033,6 +1036,32 @@ describe("a turn a host error ended (4.11, 4.16)", () => {
     assert.equal(signals.view(s.instance.seq, null).question, null);
     signalsOnly({ context_window: { used_percentage: 25, context_window_size: 200_000 } });
     assert.equal(signals.view(s.instance.seq, null).context?.state, "known");
+    // An older report of the adapter's is dropped, signals and all (4.11, 4.14).
+    // Below the test clock's now (a seq ahead of now is cut to it, 4.11).
+    const at = 900_000;
+    s.report(s.adapter, {
+      seq: at,
+      line: "default",
+      seat: "dev",
+      instance: s.instance.instance,
+      observed: { question: null },
+    });
+    s.report(s.adapter, {
+      seq: at - 1,
+      line: "default",
+      seat: "dev",
+      instance: s.instance.instance,
+      observed: { question: { kind: "permission", tool: "old", tool_use_id: null } },
+    });
+    assert.equal(signals.view(s.instance.seq, null).question, null, "the older question dropped");
+    s.report(s.adapter, {
+      seq: at - 1,
+      line: "default",
+      seat: "dev",
+      instance: s.instance.instance,
+      observed: { host_status: "idle", host_state: "idle" },
+    });
+    assert.equal(s.state(), "working", "an older status dropped after newer signals");
     signalsOnly({ something_new: 1 });
     assert.throws(
       () => signalsOnly({ rate_limits: { five_hour: { used_percentage: 90 } } }),

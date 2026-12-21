@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
@@ -200,6 +200,36 @@ describe("dsh's scan list (4.11 dsh)", () => {
       s.adapter(testDeclaration("claude-code", { default_account: "explicit" })),
       /default_account for claude-code is implicit, not explicit/,
     );
+  });
+
+  // Fails if an external adapter's explicit default_account is not followed where accounts are
+  // listed and taken in (4.14): its default account in configured_accounts without
+  // adapters.<host>.env written, or account.add of the default going into scan, or env not
+  // written for it, as for an implicit host.
+  it("an external explicit host: its default only once taken in, as dsh's", async (t) => {
+    const s = await serve(t, { version: 1 });
+    await s.adapter(
+      testDeclaration("other", { account_env: ["OTHER_HOME"], default_account: "explicit" }),
+    );
+    const op = await s.open();
+    const listed = async () =>
+      (
+        ok(await op.request("local.status"))["configured_accounts"] as {
+          host: string;
+          env: Record<string, string>;
+        }[]
+      )
+        .filter((a) => a.host === "other")
+        .map((a) => a.env);
+    const file = () =>
+      JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8")).adapters?.other;
+    // A named account goes into scan: env stays unwritten, the default not taken in.
+    ok(await op.request("account.add", { host: "other", env: { OTHER_HOME: "/w" } }));
+    assert.deepEqual(file(), { scan: [{ OTHER_HOME: "/w" }] });
+    await until(async () => (await listed()).length > 0);
+    assert.deepEqual(await listed(), [{ OTHER_HOME: "/w" }], "the default not taken in");
+    ok(await op.request("account.remove", { host: "other", env: { OTHER_HOME: "/w" } }));
+    assert.equal(file(), undefined, "nothing left: adapters.other out");
   });
 
   // Fails if an explicit host's adapter may claim a session of an account not taken in, a claim

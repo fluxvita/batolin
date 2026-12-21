@@ -543,7 +543,13 @@ export class LocalProcess {
                 quota_level: "unknown",
               },
             accountOf: (host, hostEnv) =>
-              accountRefOf(extra.config?.view().config ?? null, this.accountRefs, host, hostEnv),
+              accountRefOf(
+                extra.config?.view().config ?? null,
+                this.accountRefs,
+                host,
+                hostEnv,
+                (h) => this.declarations.get(h),
+              ),
             openCommand: (host) => this.declarations.get(host)?.open_command ?? null,
             attachCommand: (host) => this.declarations.get(host)?.attach_command ?? null,
           });
@@ -786,6 +792,7 @@ export class LocalProcess {
               const configured = configuredAccounts(
                 extra.config?.view().config ?? null,
                 this.accountRefs,
+                (h) => this.declarations.get(h),
               );
               return {
                 pid: process.pid,
@@ -965,12 +972,17 @@ export class LocalProcess {
                 adoption: this.rules.adoption,
                 accountEnv: (host) => this.declarations.get(host)?.account_env,
                 accounts: (host) => this.declarations.get(host)?.accounts,
+                defaultAccount: (host) => this.declarations.get(host)?.default_account,
                 ...(this.accountRefs === null
                   ? {}
                   : {
                       refs: {
                         sync: () => {
-                          configuredAccounts(extra.config?.view().config ?? null, this.accountRefs);
+                          configuredAccounts(
+                            extra.config?.view().config ?? null,
+                            this.accountRefs,
+                            (h) => this.declarations.get(h),
+                          );
                         },
                         setLabel: (host, dir, label) =>
                           (this.accountRefs as AccountRefs).setLabel(host, dir, label),
@@ -1737,7 +1749,9 @@ export function localParts(
   const signals = new Signals({ home: paths.home, log });
   store.identities.onInstanceEnded((seq) => signals.ended(seq));
   const refOf = (host: string, hostEnv: Record<string, string>) =>
-    accountRefOf(stores.config.view().config, accountRefs, host, hostEnv)?.account_ref ?? null;
+    accountRefOf(stores.config.view().config, accountRefs, host, hostEnv, (h) =>
+      declarations.get(h),
+    )?.account_ref ?? null;
   const states = new States({
     store,
     declarations,
@@ -1863,8 +1877,10 @@ export function localParts(
   // the other devices' for local.status's remote_accounts (account.list).
   const accountLink = new AccountLink({
     accounts: () =>
-      accountStatuses(configuredAccounts(stores.config.view().config, accountRefs), false, (ref) =>
-        signals.quota(ref),
+      accountStatuses(
+        configuredAccounts(stores.config.view().config, accountRefs, (h) => declarations.get(h)),
+        false,
+        (ref) => signals.quota(ref),
       ),
     request: (op, params) => cloud.request(op, params),
     log,
@@ -2202,7 +2218,8 @@ export function hostOffWith(
 export function builtinActive(config: () => Config | null): (host: string) => boolean {
   return (host) => {
     if (host === "antigravity") return config()?.adapters.get(host)?.enabled === true;
-    // A host whose default account is taken in explicitly (4.14): once one is.
+    // A host whose default account is taken in explicitly (4.14): once one is. These are the
+    // builtin hosts only, whose default_account is the registered one whatever a hello says.
     if (explicitDefault(host)) return config()?.adapters.has(host) === true;
     return true;
   };
