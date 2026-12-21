@@ -14,6 +14,9 @@
 
 import { PLUGIN_SOURCE } from "./transcript.ts";
 
+/** The dsh versions the plugin is for: 0.3, its prereleases included. */
+export const DSH_RANGE = ">=0.3.0-0 <0.4.0";
+
 /** The plugin's package name, as dsh records it in the profile's package.json. */
 export const PLUGIN_PACKAGE = "batolin-dsh-plugin";
 
@@ -28,10 +31,12 @@ export function pluginFiles(version: string): Record<string, string> {
         type: "module",
         main: "index.js",
         description: "batolin's dsh plugin: claims sessions titled <line>:<seat> for batolin.",
-        engines: { dsh: ">=0.3.0 <0.4.0" },
+        // 0.3's prereleases too (npm's latest is one): a plain >=0.3.0 leaves them out, and dsh
+        // refuses to install the plugin.
+        engines: { dsh: DSH_RANGE },
         peerDependencies: {
-          "@deepseek-ai/dsh-llm": ">=0.3.0 <0.4.0",
-          "@deepseek-ai/dsh-tools": ">=0.3.0 <0.4.0",
+          "@deepseek-ai/dsh-llm": DSH_RANGE,
+          "@deepseek-ai/dsh-tools": DSH_RANGE,
         },
         dsh: { bundle: { patch: "./cordis.patch.yml" } },
         files: ["index.js", "cordis.patch.yml"],
@@ -95,7 +100,8 @@ function summaryOf(args, r) {
     return \`\${code}: \${r.error?.message ?? "not sent"}\`;
   }
   if (args.action === "status") {
-    return \`This session is seat \${r.status?.seat} on line \${r.status?.line}.\`;
+    const link = r.status?.connected === true ? "batolin is connected" : "batolin is not connected now";
+    return \`This session is seat \${r.status?.seat} on line \${r.status?.line}; \${link}.\`;
   }
   return args.action === "reply" ? \`Replied (id \${r.id}).\` : \`Sent to \${args.to} (id \${r.id}).\`;
 }

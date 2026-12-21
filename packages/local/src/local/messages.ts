@@ -8,7 +8,7 @@
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { messageFields } from "@fluxvita/batolin-protocol/message.ts";
-import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import {
   ceiling,
   DEFAULT_RULES,
@@ -219,11 +219,7 @@ export class Messages {
     const as = { kind: "seat" as const, line, name: seat, instance };
     const frame: Record<string, unknown> = { ...rest };
     if (frame["subject"] === undefined && typeof frame["reply_to"] === "string") {
-      const id = resolveMessageId(
-        frame["reply_to"],
-        (part, limit) => this.o.store.messageIdsMatching(line, part, limit),
-        (m) => this.handedOrSent(m, seat),
-      );
+      const id = this.replyTarget(line, seat, frame["reply_to"]);
       const from = this.o.store.getMessage(id)?.from;
       if (from?.kind !== "seat") {
         throw bad("a message from a source or the system cannot be replied to");
@@ -232,6 +228,27 @@ export class Messages {
       frame["reply_to"] = id;
     }
     return this.publish({ ...ctx, caller: as, request: { ...ctx.request, frame } });
+  }
+
+  /**
+   * The message a seat replies to (4.6, 0037): a whole id or a short one, among the messages on
+   * its line it was handed or sent; any other, or none, is not_found, as batolin reply's msg.get
+   * says. A whole id is checked as a short one is: it never tells of a message the seat does not
+   * see, or one on another line.
+   */
+  private replyTarget(line: string, seat: string, given: string): string {
+    const id = resolveMessageId(
+      given,
+      (part, limit) => this.o.store.messageIdsMatching(line, part, limit),
+      (m) => this.handedOrSent(m, seat),
+    );
+    // Not an id at all: the fields' own check refuses it (bad_request).
+    if (!isCanonicalUlid(id)) return id;
+    const m = this.o.store.getMessage(id);
+    if (m === null || m.line !== line || !this.handedOrSent(id, seat)) {
+      throw new ProtocolError("not_found", `no message ${given}`);
+    }
+    return id;
   }
 
   /** Whether message `id` was handed to `seat`, or sent by it (a short id's scope, 0037). */
@@ -258,11 +275,7 @@ export class Messages {
     const frame = { ...ctx.request.frame };
     // A short reply_to (4.6, 0037): among the messages the seat was handed or sent.
     if (caller.kind === "seat" && typeof frame["reply_to"] === "string") {
-      frame["reply_to"] = resolveMessageId(
-        frame["reply_to"],
-        (part, limit) => this.o.store.messageIdsMatching(caller.line, part, limit),
-        (id) => this.handedOrSent(id, caller.name),
-      );
+      frame["reply_to"] = this.replyTarget(caller.line, caller.name, frame["reply_to"]);
     }
     const {
       subject,

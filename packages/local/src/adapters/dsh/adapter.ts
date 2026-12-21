@@ -789,8 +789,14 @@ export class DshAdapter {
         message: "this session is not a batolin seat: title it <line>:<seat> to make it one",
       };
     }
-    if (p.action === "status")
-      return { ok: true, id: null, status: { line: i.line, seat: i.seat } };
+    // 4.11: which seat on which line, and whether batolin's local process is reached.
+    if (p.action === "status") {
+      return {
+        ok: true,
+        id: null,
+        status: { line: i.line, seat: i.seat, connected: this.link !== null },
+      };
+    }
     const bad = (message: string): PublishAnswer => ({ ok: false, code: "bad_request", message });
     if (p.text === null || p.text === "") return bad(`${p.action} needs text`);
     let target: Record<string, string>;

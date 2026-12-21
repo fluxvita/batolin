@@ -44,7 +44,9 @@ describe("batolin send (4.6, 4.13)", () => {
   // not passed, or the output is not the id and the delivery.
   it("sends standard input to the seat", async (t) => {
     const { w, env } = await setup(t);
-    const parent = "01JDZ3F0R8P2C6X1Z9Y3K7M5QB";
+    // A message the seat sent: one it may reply to (4.6, 0037).
+    const first = await cli(["send", "dev", "-"], env, "first\n");
+    const parent = first.stdout.split("\n")[0] as string;
     const r = await cli(
       ["send", "dev", "--reply-to", parent, "--deliver", "turn", "-"],
       env,

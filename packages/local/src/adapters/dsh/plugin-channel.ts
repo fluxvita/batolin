@@ -57,7 +57,11 @@ export interface PluginPublish {
 
 /** The adapter's answer to a publish. */
 export type PublishAnswer =
-  | { ok: true; id: string | null; status: { line: string; seat: string } | null }
+  | {
+      ok: true;
+      id: string | null;
+      status: { line: string; seat: string; connected: boolean } | null;
+    }
   | { ok: false; code: string; message: string };
 
 export interface PluginSession {

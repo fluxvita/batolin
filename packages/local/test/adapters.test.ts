@@ -3570,6 +3570,28 @@ describe("adapter.publish (4.14, decision 0039)", () => {
     const r = s.store.getMessage(reply.id);
     assert.equal(r?.subject, "seat.orch");
     assert.equal(r?.reply_to, sent.id);
+    // A message orch sent elsewhere, by its whole id: dev never saw it, so not_found (its sender
+    // not told).
+    await claim("ops", "s-ops");
+    const toOps = ok(
+      await a.conn.request("adapter.publish", {
+        line: "default",
+        seat: "orch",
+        instance: orch,
+        subject: "seat.ops",
+        body: "for ops",
+      }),
+    ) as { id: string };
+    const unseen = (
+      await a.conn.request("adapter.publish", {
+        line: "default",
+        seat: "dev",
+        instance: dev,
+        reply_to: toOps.id,
+        body: "x",
+      })
+    )["error"] as { code: string };
+    assert.equal(unseen.code, "not_found");
     // Refusals, one and the same.
     const refused = async (conn: { request: typeof a.conn.request }, params: object) => {
       const e = (
@@ -3591,6 +3613,36 @@ describe("adapter.publish (4.14, decision 0039)", () => {
       await refused(op, { line: "default", seat: "orch", instance: orch }),
       same,
       "an operator",
+    );
+    // The rules apply as to the seat's own publish: dev may not publish under t.secret.
+    mkdirSync(join(s.sb.home, "lines", "default"), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(s.sb.home, "lines", "default", "rules.json"),
+      JSON.stringify({
+        version: 1,
+        seats: [{ match: ["dev"], publish: { deny: ["t.secret.>"] } }],
+      }),
+      { mode: 0o600 },
+    );
+    const secret = () =>
+      a.conn.request("adapter.publish", {
+        line: "default",
+        seat: "dev",
+        instance: dev,
+        subject: "t.secret.plan",
+        body: "x",
+      });
+    await until(async () => (await secret())["ok"] === false);
+    const byRules = (await secret())["error"] as { code: string; message: string };
+    assert.equal(byRules.code, "not_allowed");
+    assert.notEqual(
+      `${byRules.code}: ${byRules.message}`,
+      same,
+      "the rules' refusal, not the hold's",
+    );
+    assert.ok(
+      s.store.events().some((e) => e.type === "rejected" && e.subject === "t.secret.plan"),
+      "recorded as the seat's rejected publish",
     );
     // The instance ended: refused.
     ok(await a.conn.request("adapter.exited", { line: "default", seat: "orch", instance: orch }));

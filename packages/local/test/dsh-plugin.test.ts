@@ -155,7 +155,8 @@ test("the files: a bundle patch inserting the plugin, dsh 0.3 engines, batolin's
   assert.equal(pkg["name"], PLUGIN_PACKAGE);
   assert.equal(pkg["version"], "0.3.1");
   assert.deepEqual(pkg["dsh"], { bundle: { patch: "./cordis.patch.yml" } });
-  assert.deepEqual(pkg["engines"], { dsh: ">=0.3.0 <0.4.0" });
+  // dsh 0.3's prereleases included: npm's latest is 0.3.0-rc.4, and a plain >=0.3.0 is refused.
+  assert.deepEqual(pkg["engines"], { dsh: ">=0.3.0-0 <0.4.0" });
   assert.match(
     files["cordis.patch.yml"] ?? "",
     /- insert:\n {4}- id: batolin\n {6}name: 'batolin-dsh-plugin'/,
@@ -321,7 +322,7 @@ test("the tool: the calling agent's session, a subagent's root; never the argume
     onPublish: async (p) => {
       seen.push(p);
       return p.action === "status"
-        ? { ok: true, id: null, status: { line: "default", seat: "review" } }
+        ? { ok: true, id: null, status: { line: "default", seat: "review", connected: true } }
         : { ok: true, id: "01JABCDEFGHJKMNPQRSTVWXYZ0", status: null };
     },
   });
@@ -350,7 +351,10 @@ test("the tool: the calling agent's session, a subagent's root; never the argume
   );
   const fromChild = await tool.execute({ action: "status" }, { agent: child });
   assert.equal((seen[1] as { sessionId: string }).sessionId, S1, "a subagent counts as its root");
-  assert.equal(fromChild["summary"], "This session is seat review on line default.");
+  assert.equal(
+    fromChild["summary"],
+    "This session is seat review on line default; batolin is connected.",
+  );
   const nobody = await tool.execute({ action: "send", to: "orch", text: "x" }, {});
   assert.equal(nobody["ok"], false);
   assert.equal(seen.length, 2, "no caller: nothing sent");

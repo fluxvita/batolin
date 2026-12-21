@@ -171,13 +171,31 @@ describe("the publish checks, in 4.15's order", () => {
         JSON.stringify(params).slice(0, 80),
       );
     }
-    ok(
-      await orch.request("msg.publish", {
-        subject: "seat.dev",
-        body: "x",
-        reply_to: "01JDZ3F0R8P2C6X1Z9Y3K7M5QB",
-      }),
-    );
+    const sent = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "x" })) as {
+      id: string;
+    };
+    ok(await orch.request("msg.publish", { subject: "seat.dev", body: "x", reply_to: sent.id }));
+  });
+
+  // Fails if a seat may reply, by a whole id, to a message it was neither handed nor sent (it
+  // would learn that message's sender, and hang a reply on it), or to one that is not there: both
+  // are not_found, as for a short id and as batolin reply's msg.get says.
+  it("reply_to by a whole id: only a message the seat was handed or sent", async (t) => {
+    const w = await world(t);
+    const orch = await w.seat("orch");
+    const dev = await w.seat("dev");
+    await w.seat("ops");
+    const toOps = ok(await orch.request("msg.publish", { subject: "seat.ops", body: "x" })) as {
+      id: string;
+    };
+    const reply = (id: string) =>
+      dev.request("msg.publish", { subject: "seat.orch", body: "y", reply_to: id });
+    assert.equal(code(await reply(toOps.id)), "not_found", "another seat's message");
+    assert.equal(code(await reply("01JDZ3F0R8P2C6X1Z9Y3K7M5QB")), "not_found", "none");
+    const toDev = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "x" })) as {
+      id: string;
+    };
+    ok(await reply(toDev.id));
   });
 
   // Fails if a caller that is not a seat or a source can publish, or a rejection by the rules
