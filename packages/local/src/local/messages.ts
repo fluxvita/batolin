@@ -8,7 +8,7 @@
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { messageFields } from "@fluxvita/batolin-protocol/message.ts";
-import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import {
   ceiling,
   DEFAULT_RULES,
@@ -180,12 +180,82 @@ export class Messages {
   handlers(): [string, (ctx: RequestContext) => unknown][] {
     return [
       ["msg.publish", (ctx) => this.publish(ctx)],
+      ["adapter.publish", (ctx) => this.adapterPublish(ctx)],
       ["sub.add", (ctx) => this.subAdd(ctx)],
       ["sub.remove", (ctx) => this.subRemove(ctx)],
       ["sub.list", (ctx) => this.subList(ctx)],
       ["sub.exists", (ctx) => this.subExists(ctx)],
       ["cap.set", (ctx) => this.capSet(ctx)],
     ];
+  }
+
+  // ---- adapter.publish ----
+
+  /**
+   * adapter.publish (4.14, decision 0039): an adapter sends as a seat whose live instance it
+   * holds, for a host that tells only it which session called (dsh's plugin tool, 4.11). Every
+   * check that fails is the same not_allowed, naming none (a guardrail within one OS user, 8.1).
+   * Then it is that seat's own msg.publish: rules, limits, from, origin, short ids, the cloud's
+   * checks. Only reply_to, no subject: to the original's sending seat, as batolin reply.
+   */
+  private adapterPublish(ctx: RequestContext): unknown {
+    const caller = ctx.caller;
+    const refused = () =>
+      new ProtocolError("not_allowed", "this adapter holds no such live instance of that seat");
+    if (caller.kind !== "adapter") throw refused();
+    const { line, seat, instance, ...rest } = ctx.request.frame;
+    if (!isName(line) || !isName(seat) || typeof instance !== "string" || instance === "") {
+      throw bad("line, seat and instance name the instance sent as");
+    }
+    const current = this.o.store.identities.seat(line, seat)?.instance ?? null;
+    if (
+      current === null ||
+      current.ended !== null ||
+      current.instance !== instance ||
+      current.host !== caller.host
+    ) {
+      throw refused();
+    }
+    const as = { kind: "seat" as const, line, name: seat, instance };
+    const frame: Record<string, unknown> = { ...rest };
+    if (frame["subject"] === undefined && typeof frame["reply_to"] === "string") {
+      const id = this.replyTarget(line, seat, frame["reply_to"]);
+      const from = this.o.store.getMessage(id)?.from;
+      if (from?.kind !== "seat") {
+        throw bad("a message from a source or the system cannot be replied to");
+      }
+      frame["subject"] = `seat.${from.name}`;
+      frame["reply_to"] = id;
+    }
+    return this.publish({ ...ctx, caller: as, request: { ...ctx.request, frame } });
+  }
+
+  /**
+   * The message a seat replies to (4.6, 0037): a whole id or a short one, among the messages on
+   * its line it was handed or sent; any other, or none, is not_found, as batolin reply's msg.get
+   * says. A whole id is checked as a short one is: it never tells of a message the seat does not
+   * see, or one on another line.
+   */
+  private replyTarget(line: string, seat: string, given: string): string {
+    const id = resolveMessageId(
+      given,
+      (part, limit) => this.o.store.messageIdsMatching(line, part, limit),
+      (m) => this.handedOrSent(m, seat),
+    );
+    // Not an id at all: the fields' own check refuses it (bad_request).
+    if (!isCanonicalUlid(id)) return id;
+    const m = this.o.store.getMessage(id);
+    if (m === null || m.line !== line || !this.handedOrSent(id, seat)) {
+      throw new ProtocolError("not_found", `no message ${given}`);
+    }
+    return id;
+  }
+
+  /** Whether message `id` was handed to `seat`, or sent by it (a short id's scope, 0037). */
+  private handedOrSent(id: string, seat: string): boolean {
+    if (this.o.store.messaging.delivery(id, seat) !== null) return true;
+    const from = this.o.store.getMessage(id)?.from;
+    return from?.kind === "seat" && from.name === seat;
   }
 
   // ---- msg.publish ----
@@ -205,15 +275,7 @@ export class Messages {
     const frame = { ...ctx.request.frame };
     // A short reply_to (4.6, 0037): among the messages the seat was handed or sent.
     if (caller.kind === "seat" && typeof frame["reply_to"] === "string") {
-      frame["reply_to"] = resolveMessageId(
-        frame["reply_to"],
-        (part, limit) => this.o.store.messageIdsMatching(caller.line, part, limit),
-        (id) => {
-          if (this.o.store.messaging.delivery(id, caller.name) !== null) return true;
-          const from = this.o.store.getMessage(id)?.from;
-          return from?.kind === "seat" && from.name === caller.name;
-        },
-      );
+      frame["reply_to"] = this.replyTarget(caller.line, caller.name, frame["reply_to"]);
     }
     const {
       subject,

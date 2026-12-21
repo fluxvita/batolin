@@ -3519,3 +3519,133 @@ describe("adapter.quota (4.14, 0033)", () => {
     assert.equal(send(agy, { host_env: { HOME: "/elsewhere" }, quota }), "not_found");
   });
 });
+
+describe("adapter.publish (4.14, decision 0039)", () => {
+  // Fails if an adapter can send as a seat whose live instance it does not hold (another host's,
+  // an ended or older instance, a seat with none), a refusal says which check failed, an
+  // operator may call it, or what it sends is not the seat's own: from the seat with its
+  // instance, origin session, the rules applied; or if reply_to without a subject does not go to
+  // the original's sending seat, or a reply to a source's message is taken.
+  it("only the held live instance; as the seat's own msg.publish; a reply by reply_to", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter();
+    await a.event("instances");
+    const claim = async (seat: string, session: string) =>
+      (
+        ok(
+          await a.conn.request("adapter.claim", {
+            line: "default",
+            seat,
+            session_id: session,
+            pid: 4747,
+            host_env: { [ACCOUNT]: "/acct" },
+            capabilities: { push: ["now"], confirms: false },
+          }),
+        ) as { instance: string }
+      ).instance;
+    const orch = await claim("orch", "s-orch");
+    const dev = await claim("dev", "s-dev");
+    const sent = ok(
+      await a.conn.request("adapter.publish", {
+        line: "default",
+        seat: "orch",
+        instance: orch,
+        subject: "seat.dev",
+        body: "please look",
+      }),
+    ) as { id: string };
+    const stored = s.store.getMessage(sent.id);
+    assert.deepEqual(stored?.from, { kind: "seat", name: "orch", instance: orch });
+    assert.equal(stored?.origin, "session");
+    // A reply by reply_to alone: to the original's sending seat.
+    const reply = ok(
+      await a.conn.request("adapter.publish", {
+        line: "default",
+        seat: "dev",
+        instance: dev,
+        reply_to: sent.id,
+        body: "done",
+      }),
+    ) as { id: string };
+    const r = s.store.getMessage(reply.id);
+    assert.equal(r?.subject, "seat.orch");
+    assert.equal(r?.reply_to, sent.id);
+    // A message orch sent elsewhere, by its whole id: dev never saw it, so not_found (its sender
+    // not told).
+    await claim("ops", "s-ops");
+    const toOps = ok(
+      await a.conn.request("adapter.publish", {
+        line: "default",
+        seat: "orch",
+        instance: orch,
+        subject: "seat.ops",
+        body: "for ops",
+      }),
+    ) as { id: string };
+    const unseen = (
+      await a.conn.request("adapter.publish", {
+        line: "default",
+        seat: "dev",
+        instance: dev,
+        reply_to: toOps.id,
+        body: "x",
+      })
+    )["error"] as { code: string };
+    assert.equal(unseen.code, "not_found");
+    // Refusals, one and the same.
+    const refused = async (conn: { request: typeof a.conn.request }, params: object) => {
+      const e = (
+        await conn.request("adapter.publish", { subject: "seat.dev", body: "x", ...params })
+      )["error"] as { code: string; message: string };
+      return `${e.code}: ${e.message}`;
+    };
+    const same = await refused(a.conn, { line: "default", seat: "orch", instance: "9.9" });
+    assert.match(same, /^not_allowed: /);
+    assert.equal(await refused(a.conn, { line: "default", seat: "nobody", instance: orch }), same);
+    const other = await s.adapter(testDeclaration("antigravity", { accounts: "single" }));
+    assert.equal(
+      await refused(other.conn, { line: "default", seat: "orch", instance: orch }),
+      same,
+      "another host's adapter",
+    );
+    const op = await s.open();
+    assert.equal(
+      await refused(op, { line: "default", seat: "orch", instance: orch }),
+      same,
+      "an operator",
+    );
+    // The rules apply as to the seat's own publish: dev may not publish under t.secret.
+    mkdirSync(join(s.sb.home, "lines", "default"), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(s.sb.home, "lines", "default", "rules.json"),
+      JSON.stringify({
+        version: 1,
+        seats: [{ match: ["dev"], publish: { deny: ["t.secret.>"] } }],
+      }),
+      { mode: 0o600 },
+    );
+    const secret = () =>
+      a.conn.request("adapter.publish", {
+        line: "default",
+        seat: "dev",
+        instance: dev,
+        subject: "t.secret.plan",
+        body: "x",
+      });
+    await until(async () => (await secret())["ok"] === false);
+    const byRules = (await secret())["error"] as { code: string; message: string };
+    assert.equal(byRules.code, "not_allowed");
+    assert.notEqual(
+      `${byRules.code}: ${byRules.message}`,
+      same,
+      "the rules' refusal, not the hold's",
+    );
+    assert.ok(
+      s.store.events().some((e) => e.type === "rejected" && e.subject === "t.secret.plan"),
+      "recorded as the seat's rejected publish",
+    );
+    // The instance ended: refused.
+    ok(await a.conn.request("adapter.exited", { line: "default", seat: "orch", instance: orch }));
+    assert.equal(await refused(a.conn, { line: "default", seat: "orch", instance: orch }), same);
+  });
+});
