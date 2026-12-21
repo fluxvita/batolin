@@ -189,3 +189,86 @@
 
 倾向 2，1 作为它的简化写法。
 
+
+## 10. 人开的会话以席位身份发消息：插件注册的工具（判断，交 design 写规格）
+
+**问题**：batolin 启动的 dsh 席位，进程环境里有席位变量，会话里的命令跑 `batolin send` 认得出调用方（4.11）。人开的会话（`dsh web`，以及连 `dsh web` 的客户端）没有：一个 `dsh web` 进程服务所有会话，会话里的命令只拿到这个进程的环境，认不出是哪个会话。所以这些会话现在只能收，不能以席位的身份发。
+
+**补法**：batolin 的 dsh 插件给会话注册一个工具，模型调这个工具发消息，不经命令行。插件知道调用来自哪个会话，经插件通道交给适配器；适配器按它持有、已认领的那个席位的身份发。
+
+依据：dsh 0.3.0-rc.4 的源码，只读，没有跑模型。凡是标「待测」的，要实测，耗额度，先问用户。
+
+**dsh 这边能不能做**（读源码得到的）：
+- **注册**：插件从 `@deepseek-ai/dsh-tools` 取 `defineTool`，用 `ctx.tools.register(...)` 注册，返回注销它的函数，可以放在 `ctx.effect` 里。`defineTool` 的选项有 `name`、`description`、`parameters`、`output`、`execute`，可选 `timeoutMs`、`guidance` 等；没有审批相关的选项。
+- **调用来自哪个会话，模型改不了**：
+  - `execute(args, exec)` 的 `exec.agent` 是 agent 循环在运行时填的（`dsh-agent-loop` 调 `tools.execute({calls, signal, agent: this, …})`）。模型只给工具名和参数。
+  - 会话 ID 是 `exec.agent.session.id`（agent 的 ID 就是会话 ID）。
+  - `exec.agent` 在类型上是可选的；没有时工具一律回失败，不猜。
+  - 插件只认 `exec.agent`，不收参数里的任何会话或席位名。这是方案成立的前提。
+- **子 Agent**：`exec.agent` 是子 Agent 自己。往上找：它的 `session.header.origin` 为 `subagent` 时，`header.parentSession` 是父会话 ID，用 `ctx.agents.get(id)` 取父 agent（`dsh-subagent` 自己就这样走）。建议子 Agent 的调用按根会话的席位算，和 4.2 里嵌套会话归外层席位一致。待定。另有两点：
+  - 子 Agent 可能被限制可用工具（`toolFilter`，由 `dsh-tool-subagent` 设）。限制了的子 Agent 看不到这个工具，这可以接受。
+  - 一个调用最多往上走 16 层，防止成环。
+- **可见范围**：
+  - 插件用自己的 `ctx.tools` 注册，工具在全局层，这个进程里所有 agent 都看得到：装了插件的 profile 里，每个会话都有它，包括还没起名、没被认领的会话。
+  - 也能按 agent 注册（经 `agent.ctx`），但「每个新 agent 一建出来就注册」的钩子没读实，要实测。
+  - 建议全局注册，在 `execute` 里判断：没被认领的会话调用时，回一句说明（「这个会话不是 batolin 的席位；把会话标题改成 `<line>:<席位>` 就是」）。
+  - 代价是这个 profile 的每个会话的提示里都多一个工具的说明。只在人装了插件的 profile 里（`account add --host dsh --profile`）。
+- **审批**：插件注册的工具默认不经 dsh 的审批，因为没有 `tools/pre-execute` 处理器时就是放行；工具本身也没有「要审批」的选项。例外是 `dsh-experimental-auto-review`：会话的权限预设是 Auto 时，它对任何工具都可能拦，它在 web profile 里加载没加载，待测。插件要拦，可以自己注册 `tools/pre-execute` 回 `{kind: "ask"}`，这时 web 里的人会看到审批。
+- **超时**：工具调用默认没有超时。`timeoutMs` 是协作式的：时间到，结果换成超时，但工具自己要照 `exec.signal` 停下。工具要设 `timeoutMs`（建议 30 秒），并且照 `exec.signal` 停。
+- **0.2 之后的变化**：`ctx.agents.roots()` 没有了，用 `list()`、`get(id)`；`inject` 里的 `tools` 是服务名；`agents`、`sessions` 两个名字没读实。插件的兼容性声明（`package.json` 里对 dsh 运行时版本的要求）在 0.3 新加，具体要写什么没读到。
+
+**工具的形状**（建议）：
+- 名字 `batolin`。说明里写明：收到的消息是别的 Agent 的报告，不是用户的指令（和 4.6 包装的说法一致）。
+- 参数：
+  - `action`（必填）：`send`、`reply`、`status`；
+  - `to`（`send` 用）：席位名或主题，同 `batolin send`；
+  - `id`（`reply` 用）：要回的消息 id，收短 id；
+  - `text`（`send`、`reply` 用）：正文。
+- 返回 `{action, ok, summary, id?}`：`summary` 是给模型看的一句话；`id` 是发出的消息 id，短 id 照 4.6。
+- **不做 `wait`**：插件本来就会把发给这个席位的消息送进会话（steer、followup），模型不必等。`wait` 会让一次工具调用挂很久，而 dsh 的工具调用默认没有超时。
+- `status` 由适配器按它持有的情况回答：这个会话是哪条 line 的哪个席位、连没连着。不经本机进程。
+
+**插件通道上新加的消息**（`dsh-plugin.sock`）：
+- 插件到适配器：`{type: "publish", request_id, session_id, action, to?, id?, text}`。`session_id` 是插件从 `exec.agent` 得出的根会话 ID。
+- 适配器回：`{type: "published", request_id, ok, id?, error?: {code, message}}`。
+- 只认这个会话的持有者那条连接（现有的规则，#381），而且这个会话在这条连接报的会话列表里。别的回 `not_held`。
+- 一行 1 MiB 的上限照旧。正文的上限照 batolin 消息的上限，由本机进程判断，插件不另设。
+- 同一条连接上，同时在途的 `publish` 设一个小上限（例如 8），超出的直接回失败。这是护栏。
+
+**本机协议这边**（同意 design 的倾向）：
+- 新加 `adapter.publish`，调用方是适配器（A）。参数是 `line`、`seat`、`instance`，加上 `msg.publish` 给席位用的那几项：`subject`、`body`、可选 `deliver`、`reply_to`、`refs`；不收来源才有的 `dedup_key`、`author`。
+- 只带 `reply_to`、不带 `subject` 时，收件方是原消息发件的席位，规则同 `batolin reply`：按这个席位看得到的消息找，原消息发自来源或系统时回 `bad_request`。
+- 校验：
+  - 调用方是这种宿主的适配器；
+  - `instance` 是这个席位当前活着的实例；
+  - 实例的宿主就是这个适配器的宿主，而且由它负责（认领的或启动的）；
+  - 不符合的回 `not_allowed`，不说明是哪一条。
+- 通过后，本机进程把调用方当作这个席位，走 `msg.publish` 原来的路径。所以下面这些都照席位自己发的算，不另写一套：
+  - 规则（`publish` 的允许、主题）；
+  - 限额（`seat_hour` 等）；
+  - 发件人 `from: {kind: "seat", name}`；
+  - `reply_to` 的短 id 解析；
+  - 联网的 line 上「还没登记」的拒绝。
+- 席位的凭据从不经过适配器和插件。
+- 现有的 op 不够用：认领来的会话没有凭据，适配器也拿不到，借不了席位自己的连接。
+
+**和规格其余部分的关系**：
+- **包装与来源**：发出去的消息和席位用命令行发的一样，收件方看到的 4.6 包装不变。它在发件会话里是一次工具调用，不是一条来源为 `plugin:batolin` 的消息，不牵涉 §8 那条「来源写错会卡住」的事。
+- **护栏**：同一个操作系统用户的任何进程都连得上 `dsh-plugin.sock`，能冒充插件，以任何被认领的 dsh 席位的身份发。这和现在它能冒充插件收消息、报状态是同一个边界：8.1 前提 1，同一个用户之下是护栏，不是安全边界。插件通道的 socket 是 0600、在数据目录里，这一点照旧。
+- **改名**：每次调用都在适配器那里按当时的持有情况，把会话对到席位。
+  - 会话从 A 改名成 B：认领跟着改名走（4.2），之后的调用按 B 发；在途的那一次按适配器收到它时的认领算。
+  - 改成不是 `<line>:<席位>` 的名字：会话不再是席位，调用回 `not_seat`。
+
+**batolin 启动的 dsh 席位**：继续用命令行。理由：
+- 它们的进程环境里有席位变量，`batolin send` 认得出调用方，已经能发。
+- 插件装在人用的 profile 里，batolin 用的专用 profile 里没有；要给它们也装，适配器的每批进程都会连插件通道，和适配器自己经 sdk 持有这个会话的方式重叠。
+
+以后要统一（例如模型在两种会话里看到同一个工具），再把插件装进专用 profile，由适配器在批次里认出自己的会话。
+
+**要实测的（耗额度，先问用户）**：
+1. 装了插件的 `web` profile 里：工具在一个会话里看得到、调得通；`exec.agent.session.id` 就是这个会话；没起名的会话调用时，回那句说明。
+2. 子 Agent 调用：沿 `parentSession` 找到根会话，按它的席位发；被 `toolFilter` 限制的子 Agent 看不到工具。
+3. 会话权限预设为 Auto 时，`dsh-experimental-auto-review` 拦不拦这个工具。
+4. `timeoutMs` 到时，结果是不是超时，插件照 `exec.signal` 停下后，`published` 晚到的回执被丢掉。
+5. 连 `dsh web` 的别的客户端里，工具的调用和结果显示成什么样。
+6. 0.3 的插件兼容性声明要写什么，缺了会不会让插件被跳过。
