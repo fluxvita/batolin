@@ -8,8 +8,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { PluginChannel } from "../src/adapters/dsh/plugin-channel.ts";
+import { type ChannelOptions, PluginChannel } from "../src/adapters/dsh/plugin-channel.ts";
 import { PLUGIN_PACKAGE, pluginFiles } from "../src/adapters/dsh/plugin-files.ts";
+
+/** A tool as the plugin defines it (the stand-in defineTool returns it as given). */
+interface Tool {
+  name: string;
+  timeoutMs?: number;
+  execute: (
+    args: Record<string, unknown>,
+    exec?: Record<string, unknown>,
+  ) => Promise<Record<string, unknown>>;
+}
 
 const S1 = "session-0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
 
@@ -40,11 +50,30 @@ function agent(id: string, status = "idle"): FakeAgent {
   return a;
 }
 
-async function setup(t: TestContext, o: { version?: string; flushError?: string } = {}) {
+async function setup(
+  t: TestContext,
+  o: {
+    version?: string;
+    flushError?: string;
+    onPublish?: ChannelOptions["onPublish"];
+    agents?: Map<string, unknown>;
+    toolTimeoutMs?: number;
+  } = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), "bl-dplg-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const pkg = join(dir, "plugin");
   mkdirSync(join(pkg, "node_modules", "@deepseek-ai", "dsh-llm"), { recursive: true });
+  mkdirSync(join(pkg, "node_modules", "@deepseek-ai", "dsh-tools"), { recursive: true });
+  // A stand-in for dsh's defineTool: the definition as given.
+  writeFileSync(
+    join(pkg, "node_modules", "@deepseek-ai", "dsh-tools", "package.json"),
+    JSON.stringify({ name: "@deepseek-ai/dsh-tools", type: "module", main: "index.js" }),
+  );
+  writeFileSync(
+    join(pkg, "node_modules", "@deepseek-ai", "dsh-tools", "index.js"),
+    "export function defineTool(d) { return d; }\n",
+  );
   for (const [name, text] of Object.entries(pluginFiles(o.version ?? "0.3.0"))) {
     writeFileSync(join(pkg, name), text);
   }
@@ -63,15 +92,29 @@ async function setup(t: TestContext, o: { version?: string; flushError?: string 
     version: "0.3.0",
     log: () => {},
     isAccount: () => true,
+    ...(o.onPublish === undefined ? {} : { onPublish: o.onPublish }),
   });
   const handlers = new Map<string, ((...a: unknown[]) => void)[]>();
   const flushed: string[] = [];
+  const tools: Tool[] = [];
+  let unregistered = 0;
   const ctx = {
     on: (name: string, fn: (...a: unknown[]) => void) => {
       handlers.set(name, [...(handlers.get(name) ?? []), fn]);
     },
     get: (name: string) => {
       if (name === "sessionTitle") return { get: () => ({ title: "default:review" }) };
+      if (name === "tools") {
+        return {
+          register: (tool: Tool) => {
+            tools.push(tool);
+            return () => {
+              unregistered += 1;
+            };
+          },
+        };
+      }
+      if (name === "agents") return { get: (id: string) => o.agents?.get(id) };
       if (name === "sessions") {
         return {
           flush: async (s: { id: string }) => {
@@ -101,8 +144,9 @@ async function setup(t: TestContext, o: { version?: string; flushError?: string 
       env: { DSH_HOME: "/h/dsh" },
       profile: "web",
       retryMs: 20,
+      ...(o.toolTimeoutMs === undefined ? {} : { toolTimeoutMs: o.toolTimeoutMs }),
     });
-  return { channel, start, emit, flushed, mod, pkg };
+  return { channel, start, emit, flushed, mod, pkg, tools, unregistered: () => unregistered };
 }
 
 test("the files: a bundle patch inserting the plugin, dsh 0.3 engines, batolin's version", () => {
@@ -111,7 +155,8 @@ test("the files: a bundle patch inserting the plugin, dsh 0.3 engines, batolin's
   assert.equal(pkg["name"], PLUGIN_PACKAGE);
   assert.equal(pkg["version"], "0.3.1");
   assert.deepEqual(pkg["dsh"], { bundle: { patch: "./cordis.patch.yml" } });
-  assert.deepEqual(pkg["engines"], { dsh: ">=0.3.0 <0.4.0" });
+  // dsh 0.3's prereleases included: npm's latest is 0.3.0-rc.4, and a plain >=0.3.0 is refused.
+  assert.deepEqual(pkg["engines"], { dsh: ">=0.3.0-0 <0.4.0" });
   assert.match(
     files["cordis.patch.yml"] ?? "",
     /- insert:\n {4}- id: batolin\n {6}name: 'batolin-dsh-plugin'/,
@@ -252,4 +297,130 @@ test("while the adapter cannot be reached it retries with a doubling wait, up to
     gaps.slice(3).every((g) => g < 160),
     `capped near 80 ms: ${gaps.join(",")}`,
   );
+});
+
+// --- the tool `batolin` (decision 0039) -------------------------------------------------------
+
+const S2 = "session-1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+
+// Fails if the tool takes its session from anything but the calling agent (an argument naming
+// another session is followed), a subagent is not counted as its root session, a call without a
+// calling agent is sent, or the adapter's answer is not what the tool returns.
+test("the tool: the calling agent's session, a subagent's root; never the arguments", async (t) => {
+  const seen: unknown[] = [];
+  const root = agent(S1);
+  const child = {
+    ...agent("session-child-0000-4000-8000-000000000001"),
+    session: {
+      id: "session-child-0000-4000-8000-000000000001",
+      cwd: "/work",
+      header: { origin: "subagent", parentSession: S1 },
+    },
+  };
+  const s = await setup(t, {
+    agents: new Map<string, unknown>([[S1, root]]),
+    onPublish: async (p) => {
+      seen.push(p);
+      return p.action === "status"
+        ? { ok: true, id: null, status: { line: "default", seat: "review", connected: true } }
+        : { ok: true, id: "01JABCDEFGHJKMNPQRSTVWXYZ0", status: null };
+    },
+  });
+  await s.channel.listen();
+  s.start();
+  s.emit("agent/created", { agent: root });
+  s.emit("agent/created", { agent: agent(S2) });
+  await until(() => s.channel.sessions().size === 2);
+  const tool = s.tools.find((x) => x.name === "batolin");
+  assert.ok(tool, "registered");
+  assert.equal(tool.timeoutMs, 30000);
+  const sent = await tool.execute(
+    { action: "send", to: "orch", text: "hi", session_id: S2, seat: "other" },
+    { agent: root, signal: new AbortController().signal },
+  );
+  assert.deepEqual(sent, {
+    action: "send",
+    ok: true,
+    summary: "Sent to orch (id 01JABCDEFGHJKMNPQRSTVWXYZ0).",
+    id: "01JABCDEFGHJKMNPQRSTVWXYZ0",
+  });
+  assert.equal(
+    (seen[0] as { sessionId: string }).sessionId,
+    S1,
+    "the caller's, not the argument's",
+  );
+  const fromChild = await tool.execute({ action: "status" }, { agent: child });
+  assert.equal((seen[1] as { sessionId: string }).sessionId, S1, "a subagent counts as its root");
+  assert.equal(
+    fromChild["summary"],
+    "This session is seat review on line default; batolin is connected.",
+  );
+  const nobody = await tool.execute({ action: "send", to: "orch", text: "x" }, {});
+  assert.equal(nobody["ok"], false);
+  assert.equal(seen.length, 2, "no caller: nothing sent");
+});
+
+// Fails if a subagent whose parent is not known, or more than 16 levels deep, is counted as some
+// session instead of refused.
+test("rootSessionOf: up the parents, at most 16; unknown: none", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bl-droot-"));
+  try {
+    writeFileSync(
+      join(dir, "index.mjs"),
+      String(pluginFiles("0.3.0")["index.js"]).replace(/^import .*$/gm, ""),
+    );
+    const { rootSessionOf } = (await import(pathToFileURL(join(dir, "index.mjs")).href)) as {
+      rootSessionOf: (a: unknown, byId: (id: string) => unknown) => string | null;
+    };
+    const chain = new Map<string, unknown>();
+    const node = (id: string, parent: string | null) => ({
+      session: { id, header: parent === null ? {} : { origin: "subagent", parentSession: parent } },
+    });
+    chain.set("s0", node("s0", null));
+    for (let i = 1; i <= 17; i++) chain.set(`s${i}`, node(`s${i}`, `s${i - 1}`));
+    const byId = (id: string) => chain.get(id);
+    assert.equal(rootSessionOf(chain.get("s16"), byId), "s0", "16 levels up");
+    assert.equal(rootSessionOf(chain.get("s17"), byId), null, "17: refused");
+    assert.equal(rootSessionOf(node("x", "gone"), byId), null, "an unknown parent");
+    assert.equal(rootSessionOf(undefined, byId), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Fails if a call the adapter never answers hangs past the tool's timeout, a cancelled call is
+// not stopped, a late published is taken by a later call, or the tool stays registered after the
+// plugin is disposed.
+test("the tool: timeout, cancel, a late answer dropped; unregistered on dispose", async (t) => {
+  const answers: ((a: { ok: true; id: string; status: null }) => void)[] = [];
+  const s = await setup(t, {
+    toolTimeoutMs: 50,
+    onPublish: () => new Promise((resolve) => answers.push(resolve)),
+  });
+  await s.channel.listen();
+  s.start();
+  s.emit("agent/created", { agent: agent(S1) });
+  await until(() => s.channel.sessions().size === 1);
+  const tool = s.tools.find((x) => x.name === "batolin");
+  assert.ok(tool);
+  const timedOut = await tool.execute(
+    { action: "send", to: "orch", text: "a" },
+    { agent: agent(S1) },
+  );
+  assert.match(String(timedOut["summary"]), /^timeout: /);
+  const ac = new AbortController();
+  const pending = tool.execute(
+    { action: "send", to: "orch", text: "b" },
+    { agent: agent(S1), signal: ac.signal },
+  );
+  ac.abort();
+  assert.match(String((await pending)["summary"]), /^cancelled: /);
+  // The first call's answer, late: not the next call's.
+  answers[0]?.({ ok: true, id: "late", status: null });
+  const next = tool.execute({ action: "send", to: "orch", text: "c" }, { agent: agent(S1) });
+  await until(() => answers.length === 3);
+  answers[2]?.({ ok: true, id: "third", status: null });
+  assert.equal((await next)["id"], "third");
+  s.emit("dispose");
+  assert.equal(s.unregistered(), 1);
 });

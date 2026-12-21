@@ -9,9 +9,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import {
+  type ChannelOptions,
   CONNECTIONS_MAX,
   PluginChannel,
   type PluginEvent,
+  PUBLISH_IN_FLIGHT_MAX,
   SESSIONS_MAX,
   sessionKey,
 } from "../src/adapters/dsh/plugin-channel.ts";
@@ -27,7 +29,7 @@ async function until(pred: () => boolean, ms = 2000) {
   }
 }
 
-async function channel(t: TestContext) {
+async function channel(t: TestContext, onPublish?: ChannelOptions["onPublish"]) {
   const dir = mkdtempSync(join(tmpdir(), "bl-plg-"));
   const path = join(dir, "dsh-plugin.sock");
   // A stale socket of this user where the socket goes (its adapter was killed): replaced.
@@ -47,6 +49,7 @@ async function channel(t: TestContext) {
       changes += 1;
     },
     onEvent: (e) => events.push(e),
+    ...(onPublish === undefined ? {} : { onPublish }),
   });
   await ch.listen();
   t.after(() => {
@@ -384,4 +387,108 @@ test("recheck: the plugins of a DSH_HOME no longer taken in are closed", async (
   await until(() => ch.sessions().size === 1);
   assert.equal(gone.socket.destroyed || gone.socket.readableEnded, true);
   assert.ok(ch.sessions().has(sessionKey("/k", S2)));
+});
+
+// --- publish (decision 0039) --------------------------------------------------------------------
+
+// Fails if a connection that does not hold the session can publish for it, a publish is not
+// handed to the adapter with the session and the arguments, its answer is not sent back as
+// published, more than PUBLISH_IN_FLIGHT_MAX at once on one connection are taken, or a publish
+// without a request id or with another action is taken.
+test("publish: the holder only, answered as published; at most 8 in flight", async (t) => {
+  const asked: unknown[] = [];
+  const open: (() => void)[] = [];
+  const { ch, path } = await channel(t, (p) => {
+    asked.push(p);
+    if (p.text === "hold") {
+      return new Promise((resolve) =>
+        open.push(() => resolve({ ok: true, id: "held", status: null })),
+      );
+    }
+    return Promise.resolve({ ok: true, id: "01JABCDEFGHJKMNPQRSTVWXYZ0", status: null });
+  });
+  const holder = await plugin(t, path);
+  holder.send({ type: "hello", version: "0.3.0", dsh_home: "/h", profile: "web", pid: 1 });
+  holder.send({
+    type: "sessions",
+    sessions: [{ session_id: S1, title: "default:a", status: "idle" }],
+  });
+  const other = await plugin(t, path);
+  other.send({ type: "hello", version: "0.3.0", dsh_home: "/h", profile: "tui", pid: 2 });
+  other.send({
+    type: "sessions",
+    sessions: [{ session_id: S1, title: "default:a", status: "idle" }],
+  });
+  await until(() => ch.sessions().size === 1 && other.got.length > 0);
+  const answer = async (
+    p: ReturnType<typeof plugin> extends Promise<infer X> ? X : never,
+    id: string,
+  ) => {
+    await until(() => p.got.some((m) => m["request_id"] === id));
+    return p.got.find((m) => m["request_id"] === id) as Record<string, unknown>;
+  };
+  other.send({
+    type: "publish",
+    request_id: "x1",
+    session_id: S1,
+    action: "send",
+    to: "b",
+    text: "hi",
+  });
+  assert.deepEqual((await answer(other, "x1"))["error"], {
+    code: "not_held",
+    message: "this connection does not hold the session",
+  });
+  holder.send({
+    type: "publish",
+    request_id: "h1",
+    session_id: S1,
+    action: "send",
+    to: "b",
+    text: "hi",
+    seat: "zz",
+  });
+  assert.deepEqual(await answer(holder, "h1"), {
+    type: "published",
+    request_id: "h1",
+    ok: true,
+    id: "01JABCDEFGHJKMNPQRSTVWXYZ0",
+    status: null,
+  });
+  assert.deepEqual(asked, [
+    { dshHome: "/h", sessionId: S1, action: "send", to: "b", id: null, text: "hi" },
+  ]);
+  holder.send({ type: "publish", request_id: "h2", session_id: S1, action: "wait", text: "x" });
+  assert.equal(((await answer(holder, "h2"))["error"] as { code: string }).code, "bad_request");
+  for (let i = 0; i < PUBLISH_IN_FLIGHT_MAX; i++) {
+    holder.send({
+      type: "publish",
+      request_id: `w${i}`,
+      session_id: S1,
+      action: "send",
+      to: "b",
+      text: "hold",
+    });
+  }
+  await until(() => open.length === PUBLISH_IN_FLIGHT_MAX);
+  holder.send({
+    type: "publish",
+    request_id: "over",
+    session_id: S1,
+    action: "send",
+    to: "b",
+    text: "x",
+  });
+  assert.equal(((await answer(holder, "over"))["error"] as { code: string }).code, "busy");
+  for (const f of open) f();
+  await answer(holder, `w${PUBLISH_IN_FLIGHT_MAX - 1}`);
+  holder.send({
+    type: "publish",
+    request_id: "after",
+    session_id: S1,
+    action: "send",
+    to: "b",
+    text: "x",
+  });
+  assert.equal((await answer(holder, "after"))["ok"], true, "room again once answered");
 });

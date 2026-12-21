@@ -32,7 +32,9 @@ import { declaration } from "./declaration.ts";
 import {
   PluginChannel,
   type PluginEvent,
+  type PluginPublish,
   type PluginSession,
+  type PublishAnswer,
   sessionKey,
 } from "./plugin-channel.ts";
 import { dshParser, findRecord } from "./transcript.ts";
@@ -743,6 +745,7 @@ export class DshAdapter {
       isAccount: (home) => this.isAccount(home),
       onSessions: () => void this.scanOnce(),
       onEvent: (e) => this.onPluginEvent(e),
+      onPublish: (p) => this.publishFor(p),
     });
     try {
       await channel.listen();
@@ -764,6 +767,65 @@ export class DshAdapter {
   private envOf(home: string): Record<string, string> {
     const configured = this.scanEnvs.find((e) => (e["DSH_HOME"] || this.dshHome()) === home);
     return configured === undefined ? { DSH_HOME: home } : { ...configured };
+  }
+
+  /**
+   * The tool `batolin` in a session a person opened (decision 0039): sent as the seat the session
+   * is claimed as when the publish arrives, through adapter.publish; `status` answered from what
+   * this adapter holds. A session not claimed (or batolin's own) is `not_seat`.
+   */
+  private async publishFor(p: PluginPublish): Promise<PublishAnswer> {
+    const held = this.held.get(p.sessionId);
+    const i = this.owned.get(p.sessionId);
+    if (
+      held === undefined ||
+      held.dshHome !== p.dshHome ||
+      i === undefined ||
+      this.launched.has(p.sessionId)
+    ) {
+      return {
+        ok: false,
+        code: "not_seat",
+        message: "this session is not a batolin seat: title it <line>:<seat> to make it one",
+      };
+    }
+    // 4.11: which seat on which line, and whether batolin's local process is reached.
+    if (p.action === "status") {
+      return {
+        ok: true,
+        id: null,
+        status: { line: i.line, seat: i.seat, connected: this.link !== null },
+      };
+    }
+    const bad = (message: string): PublishAnswer => ({ ok: false, code: "bad_request", message });
+    if (p.text === null || p.text === "") return bad(`${p.action} needs text`);
+    let target: Record<string, string>;
+    if (p.action === "send") {
+      if (p.to === null || p.to === "") return bad("send needs to: a seat or a subject");
+      target = { subject: p.to.includes(".") ? p.to : `seat.${p.to}` };
+    } else {
+      if (p.id === null || p.id === "") return bad("reply needs id: the message answered");
+      target = { reply_to: p.id };
+    }
+    const link = this.link;
+    if (link === null) {
+      return { ok: false, code: "offline", message: "batolin's local process is not reachable" };
+    }
+    try {
+      const r = (await link.request("adapter.publish", {
+        line: i.line,
+        seat: i.seat,
+        instance: i.instance,
+        ...target,
+        body: p.text,
+      })) as { id?: unknown };
+      return { ok: true, id: typeof r.id === "string" ? r.id : null, status: null };
+    } catch (error) {
+      if (error instanceof RequestError) {
+        return { ok: false, code: error.code, message: error.message };
+      }
+      return { ok: false, code: "internal", message: (error as Error).message };
+    }
   }
 
   private onPluginEvent(e: PluginEvent): void {

@@ -59,8 +59,10 @@ async function rig(
   };
   const dshHome = home(t);
   const batches: BatchOptions[] = [];
+  // dropLink(): the local process gone and not back (connects hang from then on).
+  let linkUp = true;
   const adapter = new DshAdapter({
-    connect: async () => link,
+    connect: () => (linkUp ? Promise.resolve(link) : new Promise<AdapterLink>(() => {})),
     version: "0.0.0",
     pid: 1,
     log: () => {},
@@ -83,7 +85,17 @@ async function rig(
     adapter.stop();
     await running;
   });
-  return { adapter, sent, batches, dshHome, ops: (op: string) => sent.filter((s) => s.op === op) };
+  return {
+    adapter,
+    sent,
+    batches,
+    dshHome,
+    ops: (op: string) => sent.filter((s) => s.op === op),
+    dropLink: () => {
+      linkUp = false;
+      closed();
+    },
+  };
 }
 
 const launch = (over: Partial<LaunchEvent> = {}): LaunchEvent => ({
@@ -409,6 +421,7 @@ async function pluginRig(
   for (let i = 0; i < 200 && got.length === 0; i++) await new Promise((x) => setTimeout(x, 2));
   return {
     ...r,
+    sock,
     got,
     send,
     setAnswer: (f: typeof deliverAnswer) => {
@@ -761,4 +774,152 @@ test("a plugin session's approval is a question, cleared when decided", async (t
     },
     { question: null },
   ]);
+});
+
+// --- the tool `batolin`: publish (decision 0039) --------------------------------------------------
+
+// Fails if a publish for a session not claimed is sent (it is not_seat), status is not the
+// claimed seat, send and reply do not go through adapter.publish as the held instance (a seat
+// name to seat.<name>, a subject as it is, a reply by reply_to), the local process's refusal is
+// not passed back as it is, or a publish missing its text or target reaches the local process.
+test("publish: as the claimed seat through adapter.publish; not_seat otherwise", async (t) => {
+  const p = await pluginRig(t, (op, params) => {
+    if (op === "adapter.claim") return { instance: "2.1" };
+    if (op === "adapter.publish") {
+      if (params["subject"] === "seat.nobody") {
+        throw new RequestError("unknown_name", "no seat nobody on line default");
+      }
+      return { id: "01JABCDEFGHJKMNPQRSTVWXYZ0" };
+    }
+    return {};
+  });
+  const UNNAMED = "session-9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  p.send({
+    type: "sessions",
+    sessions: [
+      { session_id: S2, title: "default:review", status: "idle" },
+      { session_id: UNNAMED, title: "notes", status: "idle" },
+    ],
+  });
+  for (let i = 0; i < 200 && p.ops("adapter.claim").length === 0; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  let n = 0;
+  const publish = async (m: object) => {
+    n += 1;
+    const id = `r${n}`;
+    p.send({ type: "publish", request_id: id, ...m });
+    for (let i = 0; i < 300 && !p.got.some((g) => g["request_id"] === id); i++) {
+      await new Promise((x) => setTimeout(x, 2));
+    }
+    return p.got.find((g) => g["request_id"] === id) as Record<string, unknown>;
+  };
+  const code = (r: Record<string, unknown>) => (r["error"] as { code?: string } | undefined)?.code;
+  assert.equal(
+    code(await publish({ session_id: UNNAMED, action: "send", to: "a", text: "x" })),
+    "not_seat",
+  );
+  assert.deepEqual((await publish({ session_id: S2, action: "status" }))["status"], {
+    line: "default",
+    seat: "review",
+    connected: true,
+  });
+  const sent = await publish({ session_id: S2, action: "send", to: "orch", text: "hi" });
+  assert.equal(sent["id"], "01JABCDEFGHJKMNPQRSTVWXYZ0");
+  await publish({ session_id: S2, action: "send", to: "topic.build", text: "hi" });
+  await publish({ session_id: S2, action: "reply", id: "WXYZ0", text: "done" });
+  const asked = p.ops("adapter.publish").map((o) => o.params);
+  assert.deepEqual(asked, [
+    { line: "default", seat: "review", instance: "2.1", subject: "seat.orch", body: "hi" },
+    { line: "default", seat: "review", instance: "2.1", subject: "topic.build", body: "hi" },
+    { line: "default", seat: "review", instance: "2.1", reply_to: "WXYZ0", body: "done" },
+  ]);
+  assert.deepEqual(
+    (await publish({ session_id: S2, action: "send", to: "nobody", text: "x" }))["error"],
+    {
+      code: "unknown_name",
+      message: "no seat nobody on line default",
+    },
+  );
+  assert.equal(code(await publish({ session_id: S2, action: "send", to: "orch" })), "bad_request");
+  assert.equal(code(await publish({ session_id: S2, action: "reply", text: "x" })), "bad_request");
+  assert.equal(p.ops("adapter.publish").length, 4, "the bad ones never reached the local process");
+  // The local process gone: status says so, still answered by the adapter.
+  p.dropLink();
+  for (let i = 0; i < 100; i++) await new Promise((x) => setTimeout(x, 2));
+  assert.deepEqual((await publish({ session_id: S2, action: "status" }))["status"], {
+    line: "default",
+    seat: "review",
+    connected: false,
+  });
+});
+
+// Fails if a session batolin launched, reported by the plugin as well, may publish through the
+// tool (it is batolin's own: its command line sends), or a session held under one DSH_HOME may be
+// published for by a plugin of another DSH_HOME reporting the same session id.
+test("publish: not for batolin's own session, nor from another DSH_HOME's plugin", async (t) => {
+  const p = await pluginRig(t, (op) => {
+    if (op === "adapter.started" || op === "adapter.claim") return { instance: "2.1" };
+    if (op === "adapter.publish") return { id: "01JABCDEFGHJKMNPQRSTVWXYZ0" };
+    return {};
+  });
+  await p.adapter.onEvent({ event: "launch", ...launch() });
+  for (let i = 0; i < 200 && p.ops("adapter.started").length === 0; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  const other = home(t);
+  await p.adapter.onEvent({ event: "scan", scan: [{ DSH_HOME: p.dshHome }, { DSH_HOME: other }] });
+  p.send({
+    type: "sessions",
+    sessions: [
+      { session_id: S1, title: "default:review", status: "idle" },
+      { session_id: S2, title: "default:qa", status: "idle" },
+    ],
+  });
+  for (let i = 0; i < 200 && p.ops("adapter.claim").length === 0; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  const ask = async (
+    conn: { send: (m: object) => void; got: Record<string, unknown>[] },
+    m: object,
+    id: string,
+  ) => {
+    conn.send({ type: "publish", request_id: id, ...m });
+    for (let i = 0; i < 300 && !conn.got.some((g) => g["request_id"] === id); i++) {
+      await new Promise((x) => setTimeout(x, 2));
+    }
+    return (conn.got.find((g) => g["request_id"] === id)?.["error"] as { code?: string })?.code;
+  };
+  assert.equal(
+    await ask(p, { session_id: S1, action: "send", to: "a", text: "x" }, "own"),
+    "not_seat",
+  );
+  // A second plugin, of the other DSH_HOME, reporting S2 as well.
+  const { connect } = await import("node:net");
+  const socket = connect(p.sock);
+  await new Promise<void>((res) => socket.once("connect", () => res()));
+  t.after(() => socket.destroy());
+  const got: Record<string, unknown>[] = [];
+  let buf = "";
+  socket.setEncoding("utf8");
+  socket.on("data", (d: string) => {
+    buf += d;
+    for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
+      got.push(JSON.parse(buf.slice(0, nl)) as Record<string, unknown>);
+      buf = buf.slice(nl + 1);
+    }
+  });
+  const second = { send: (m: object) => socket.write(`${JSON.stringify(m)}\n`), got };
+  second.send({ type: "hello", version: "0.0.0", dsh_home: other, profile: "web", pid: 8 });
+  second.send({
+    type: "sessions",
+    sessions: [{ session_id: S2, title: "default:qa", status: "idle" }],
+  });
+  for (let i = 0; i < 200 && got.length === 0; i++) await new Promise((x) => setTimeout(x, 2));
+  assert.equal(got[0]?.["ok"], true, "the other DSH_HOME is an account");
+  assert.equal(
+    await ask(second, { session_id: S2, action: "send", to: "a", text: "x" }, "other-home"),
+    "not_seat",
+  );
+  assert.equal(p.ops("adapter.publish").length, 0);
 });
