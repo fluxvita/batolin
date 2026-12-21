@@ -43,5 +43,6 @@ export function hostFacts(d: AdapterDeclaration, recorded: readonly string[] = [
     // them (4.11): one touched in env or env_pass is reported, not dropped silently.
     session_only_env: [...new Set([...d.session_only_env, ...recorded])],
     permission_modes: d.permission_modes,
+    start_options: d.start_options ?? [],
   };
 }

@@ -1,0 +1,764 @@
+// The dsh adapter's loop (adapters/dsh/adapter.ts) against an in-memory link and an injected batch
+// runner: what it declares, how a launch and a turn batch run, and what it reports. dsh is never
+// run, and nothing under ~/.dsh is read (DSH_HOME points at a temporary directory).
+
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import {
+  type AdapterEvent,
+  type AdapterLink,
+  RequestError,
+} from "../src/adapters/claude-code/link.ts";
+import type { LaunchEvent } from "../src/adapters/claude-code/types.ts";
+import { contextOf, DshAdapter, type DshOptions, runInfo } from "../src/adapters/dsh/adapter.ts";
+import type { BatchOptions, BatchResult } from "../src/adapters/dsh/batch.ts";
+import { declaration } from "../src/adapters/dsh/declaration.ts";
+
+const S1 = "session-0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
+const S2 = "session-7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3";
+
+const ok = (o: Partial<BatchResult> = {}): BatchResult => ({
+  read: true,
+  failure: null,
+  turnEnd: "completed",
+  timedOut: false,
+  exit: 0,
+  signal: null,
+  error: null,
+  ...o,
+});
+
+function home(t: TestContext): string {
+  const dir = mkdtempSync(join(tmpdir(), "bl-dshhome-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+async function rig(
+  t: TestContext,
+  answer: (op: string, params: Record<string, unknown>) => unknown,
+  over: Partial<DshOptions> = {},
+) {
+  const sent: { op: string; params: Record<string, unknown> }[] = [];
+  let closed: () => void = () => {};
+  const link: AdapterLink = {
+    request: async (op, params) => {
+      sent.push({ op, params });
+      return answer(op, params);
+    },
+    attach: async (onEvent) => {
+      await onEvent({ event: "instances", instances: [], scan: [{}] });
+    },
+    closed: new Promise((resolve) => {
+      closed = resolve;
+    }),
+    close: () => closed(),
+  };
+  const dshHome = home(t);
+  const batches: BatchOptions[] = [];
+  const adapter = new DshAdapter({
+    connect: async () => link,
+    version: "0.0.0",
+    pid: 1,
+    log: () => {},
+    env: { DSH_HOME: dshHome, HOME: "/nonexistent" },
+    scanIntervalMs: 3_600_000,
+    newSessionId: () => S1,
+    runBatch: async (o) => {
+      batches.push(o);
+      o.onRead?.();
+      return ok();
+    },
+    ...over,
+  });
+  const running = adapter.run();
+  for (let i = 0; i < 50 && !sent.some((s) => s.op === "adapter.sessions"); i++) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  sent.length = 0;
+  t.after(async () => {
+    adapter.stop();
+    await running;
+  });
+  return { adapter, sent, batches, dshHome, ops: (op: string) => sent.filter((s) => s.op === op) };
+}
+
+const launch = (over: Partial<LaunchEvent> = {}): LaunchEvent => ({
+  launch: "L1",
+  line: "default",
+  seat: "review",
+  resume: null,
+  first_launch: "L1",
+  ...over,
+  start: {
+    argv: ["dsh", "--profile", "batolin"],
+    cwd: "/work",
+    permission_mode: "workspace-write",
+    prompt: "begin",
+    env: { PATH: "/usr/bin", BATOLIN_SEAT: "review" },
+    options: { provider: "opencode-go", model: "deepseek-v4.1-flash" },
+    ...over.start,
+  },
+});
+
+test("the declaration: per_batch, DSH_HOME, start_options, node running dsh, no open command", () => {
+  const d = declaration();
+  assert.equal(d.instances, "per_batch");
+  assert.deepEqual(d.account_env, ["DSH_HOME"]);
+  assert.deepEqual(d.start_options, ["provider", "model", "approvals", "approval_timeout_seconds"]);
+  assert.equal(d.default_account, "explicit", "~/.dsh only when taken in (4.14)");
+  assert.deepEqual(d.host_process.include_args, ["@deepseek-ai/dsh/lib/bin.js"]);
+  assert.deepEqual(d.host_process.exe, ["dsh", "node"]);
+  assert.equal(d.open_command, null);
+  assert.equal("attach_command" in d, false);
+  assert.deepEqual(d.session_env, []);
+  assert.deepEqual(d.skip_permission_modes, ["danger-full-access"]);
+  assert.deepEqual(d.default_capabilities.push, ["turn"]);
+});
+
+test("a launch: a new session with start.prompt and the preset, reported started", async (t) => {
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  const b = r.batches[0];
+  assert.equal(b?.sessionId, S1);
+  assert.equal(b?.first, true);
+  assert.equal(b?.prompt, "begin");
+  assert.equal(b?.permissionMode, "workspace-write");
+  assert.deepEqual([b?.exe, b?.extraArgs], ["dsh", ["--profile", "batolin"]]);
+  assert.deepEqual([b?.provider, b?.model], ["opencode-go", "deepseek-v4.1-flash"]);
+  assert.equal(b?.env["BATOLIN_SEAT"], "review", "the seat's variables reach the process");
+  assert.deepEqual(r.ops("adapter.started")[0]?.params, {
+    launch: "L1",
+    session_id: S1,
+    pid: null,
+    capabilities: { push: ["turn"], confirms: false },
+  });
+  assert.deepEqual(r.adapter.instances(), [
+    { line: "default", seat: "review", instance: "1.1", session_id: S1 },
+  ]);
+});
+
+test("a launch without provider and model, or with an unknown preset, fails bad_start", async (t) => {
+  const r = await rig(t, () => ({}));
+  const missing = launch();
+  missing.start.options = { provider: "opencode-go" };
+  await r.adapter.onEvent({ event: "launch", ...missing });
+  const odd = launch({ launch: "L2" });
+  odd.start.permission_mode = "yolo";
+  await r.adapter.onEvent({ event: "launch", ...odd });
+  assert.deepEqual(
+    r.ops("adapter.failed").map((s) => [s.params["launch"], s.params["code"]]),
+    [
+      ["L1", "bad_start"],
+      ["L2", "bad_start"],
+    ],
+  );
+  assert.equal(r.batches.length, 0);
+});
+
+test("a launch dsh did not take fails with the batch's class; a resume goes on", async (t) => {
+  const r = await rig(t, () => ({}), {
+    runBatch: async () => ok({ read: false, failure: "still_running", error: "already owned" }),
+  });
+  await r.adapter.onEvent({ event: "launch", ...launch({ resume: S2 }) });
+  assert.deepEqual(r.ops("adapter.failed")[0]?.params, {
+    launch: "L1",
+    reason: "already owned",
+    code: "still_running",
+  });
+  await r.adapter.onEvent({ event: "launch", ...launch({ launch: "L3", resume: "../x" }) });
+  assert.equal(r.ops("adapter.failed")[1]?.params["code"], "bad_resume");
+});
+
+test("a turn batch resumes the session with the batch's text; other modes are refused", async (t) => {
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  const ref = { line: "default", seat: "review", instance: "1.1", session_id: S1, pid: 0 };
+  await r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "batch 1" });
+  for (let i = 0; i < 100 && r.batches.length < 2; i++) await new Promise((x) => setTimeout(x, 2));
+  const b = r.batches[1];
+  assert.deepEqual(
+    [b?.sessionId, b?.first, b?.prompt, b?.permissionMode],
+    [S1, false, "batch 1", null],
+  );
+  await r.adapter.onEvent({ event: "deliver", ...ref, mode: "now", ids: ["m2"], text: "x" });
+  assert.deepEqual(r.ops("inbox.ack").at(-1)?.params, {
+    line: "default",
+    seat: "review",
+    instance: "1.1",
+    ids: ["m2"],
+    stage: "failed",
+    reason: "mode_not_supported",
+  });
+});
+
+test("a session someone has open waits and is tried again; a batch at a time per session", async (t) => {
+  let release: () => void = () => {};
+  let calls = 0;
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
+    runBatch: async (o) => {
+      calls += 1;
+      if (calls === 1) {
+        o.onRead?.();
+        return ok();
+      }
+      if (calls === 2) return ok({ read: false, failure: "still_running" });
+      await new Promise<void>((res) => {
+        release = res;
+      });
+      o.onRead?.();
+      return ok();
+    },
+  });
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  const ref = { line: "default", seat: "review", instance: "1.1", session_id: S1, pid: 0 };
+  await r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "a" });
+  for (let i = 0; i < 100 && calls < 2; i++) await new Promise((x) => setTimeout(x, 2));
+  await new Promise((x) => setTimeout(x, 10));
+  assert.equal(r.ops("inbox.ack").length, 0, "not acked failed: kept for later");
+  await r.adapter.scanOnce();
+  for (let i = 0; i < 100 && calls < 3; i++) await new Promise((x) => setTimeout(x, 2));
+  assert.equal(calls, 3, "tried again at the scan");
+  await r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m2"], text: "b" });
+  await new Promise((x) => setTimeout(x, 20));
+  assert.equal(calls, 3, "the second waits for the running batch");
+  release();
+  for (let i = 0; i < 100 && calls < 4; i++) await new Promise((x) => setTimeout(x, 2));
+  assert.equal(calls, 4);
+});
+
+test("the scan lists sessions still on disk, and a working then idle state", async (t) => {
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  await r.adapter.scanOnce();
+  const listed = r.ops("adapter.sessions").at(-1)?.params;
+  assert.deepEqual(listed, { sessions: [], listed: [{}] }, "not on disk: not listed");
+  mkdirSync(join(r.dshHome, "sessions", "-work-", S1), { recursive: true });
+  await r.adapter.scanOnce();
+  assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params, {
+    sessions: [{ session_id: S1, pid: null, name: null, status: null, state: null, host_env: {} }],
+    listed: [{}],
+  });
+  const states = r
+    .ops("seat.report")
+    .map((s) => (s.params["observed"] as { host_state: string }).host_state);
+  assert.equal(states.at(-1), "idle");
+});
+
+test("stop ends the running batch and reports the instance exited", async (t) => {
+  let aborted = false;
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
+    runBatch: (o) =>
+      new Promise((res) => {
+        o.onRead?.();
+        o.signal?.addEventListener("abort", () => {
+          aborted = true;
+          res(ok({ signal: "SIGTERM" }));
+        });
+      }),
+  });
+  void r.adapter.onEvent({ event: "launch", ...launch() });
+  for (let i = 0; i < 100 && r.ops("adapter.started").length === 0; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  await r.adapter.onEvent({
+    event: "stop",
+    line: "default",
+    seat: "review",
+    instance: "1.1",
+    session_id: S1,
+    pid: 0,
+  } as AdapterEvent);
+  assert.equal(aborted, true);
+  assert.equal(r.ops("adapter.exited").length, 1);
+});
+
+test("runInfo needs the model route; the preset is one of dsh's", () => {
+  const base = launch().start;
+  assert.equal(typeof runInfo(base), "object");
+  assert.equal(runInfo({ ...base, argv: [] }), "start.argv is empty");
+  assert.match(String(runInfo({ ...base, options: {} })), /provider and model/);
+  assert.equal(typeof runInfo({ ...base, permission_mode: null }), "object");
+});
+
+test("runInfo: approvals is ask or absent; its timeout a whole number of seconds", () => {
+  const base = launch().start;
+  const with_ = (options: Record<string, string>) =>
+    runInfo({ ...base, options: { provider: "p", model: "m", ...options } });
+  const off = with_({});
+  assert.equal(typeof off === "object" && off.approvalTimeoutMs, null);
+  const ask = with_({ approvals: "ask" });
+  assert.equal(typeof ask === "object" && ask.approvalTimeoutMs, 600_000);
+  const short = with_({ approvals: "ask", approval_timeout_seconds: "30" });
+  assert.equal(typeof short === "object" && short.approvalTimeoutMs, 30_000);
+  assert.match(String(with_({ approvals: "yes" })), /approvals is ask or absent/);
+  assert.match(String(with_({ approvals: "ask", approval_timeout_seconds: "0" })), /whole number/);
+  assert.match(
+    String(with_({ approvals: "ask", approval_timeout_seconds: "1e3" })),
+    /whole number/,
+  );
+});
+
+test("an approval that waits makes the seat waiting, with what it waits for", async (t) => {
+  let answer: () => void = () => {};
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
+    runBatch: (o) =>
+      new Promise((res) => {
+        o.onRead?.();
+        o.onApproval?.({ tool: "write", toolUseId: "c1" });
+        answer = () => {
+          o.onApproval?.(null);
+          res(ok());
+        };
+      }),
+  });
+  const l = launch();
+  l.start.options = { provider: "p", model: "m", approvals: "ask" };
+  void r.adapter.onEvent({ event: "launch", ...l });
+  for (let i = 0; i < 100 && r.ops("adapter.started").length === 0; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  await new Promise((x) => setTimeout(x, 10));
+  const waiting = r.ops("seat.report").find((s) => s.params["waiting_for"] !== undefined);
+  assert.deepEqual(waiting?.params["observed"], { host_status: "waiting" });
+  assert.equal(waiting?.params["waiting_for"], "approval of write");
+  answer();
+  await new Promise((x) => setTimeout(x, 10));
+  const last = r.ops("seat.report").at(-1)?.params;
+  assert.equal(last?.["waiting_for"], undefined);
+});
+
+test("transcript.open follows a held session's zstd record; others end gone", async (t) => {
+  const { writeFileSync } = await import("node:fs");
+  const { zstdCompressSync } = await import("node:zlib");
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
+    transcriptPollMs: 5,
+    findRecord: async (_home, id) => (id === S1 ? join(r0, "rec.zstd") : null),
+  });
+  const r0 = r.dshHome;
+  const line = JSON.stringify({
+    type: "user/message",
+    time: "2026-12-19T10:00:00.000Z",
+    data: { source: { kind: "user" }, content: [{ type: "text", text: "hello" }] },
+  });
+  writeFileSync(join(r0, "rec.zstd"), zstdCompressSync(Buffer.from(`${line}\n`)));
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  await r.adapter.onEvent({
+    event: "transcript.open",
+    tid: "x",
+    instance: "9.9",
+    session_id: S1,
+    tail: 5,
+  });
+  await r.adapter.onEvent({
+    event: "transcript.open",
+    tid: "t",
+    instance: "1.1",
+    session_id: S1,
+    tail: 5,
+  });
+  assert.deepEqual(
+    r.ops("adapter.transcript").map((s) => s.params),
+    [
+      { tid: "x", entries: [], end: { reason: "gone" } },
+      {
+        tid: "t",
+        entries: [{ at: "2026-12-19T10:00:00.000Z", kind: "user", text: "hello" }],
+        synced: true,
+      },
+    ],
+  );
+  await r.adapter.onEvent({ event: "transcript.close", tid: "t" });
+  assert.equal(declaration().transcript, true);
+});
+
+// --- sessions a person opened, through the plugin (4.11 "dsh") -----------------------------------
+
+async function pluginRig(
+  t: TestContext,
+  answer: (op: string, params: Record<string, unknown>) => unknown,
+) {
+  const { connect } = await import("node:net");
+  const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
+  const r = await rig(t, answer, { pluginSocket: sock });
+  const socket = connect(sock);
+  await new Promise<void>((res) => socket.once("connect", () => res()));
+  t.after(() => socket.destroy());
+  const got: Record<string, unknown>[] = [];
+  let buf = "";
+  let deliverAnswer: (m: Record<string, unknown>) => object = (m) => ({
+    type: "delivered",
+    delivery_id: m["delivery_id"],
+    ok: true,
+  });
+  socket.setEncoding("utf8");
+  socket.on("data", (d: string) => {
+    buf += d;
+    for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
+      const m = JSON.parse(buf.slice(0, nl)) as Record<string, unknown>;
+      buf = buf.slice(nl + 1);
+      got.push(m);
+      if (m["type"] === "deliver") socket.write(`${JSON.stringify(deliverAnswer(m))}\n`);
+    }
+  });
+  const send = (m: object) => socket.write(`${JSON.stringify(m)}\n`);
+  send({ type: "hello", version: "0.0.0", dsh_home: r.dshHome, profile: "web", pid: 7 });
+  for (let i = 0; i < 200 && got.length === 0; i++) await new Promise((x) => setTimeout(x, 2));
+  return {
+    ...r,
+    got,
+    send,
+    setAnswer: (f: typeof deliverAnswer) => {
+      deliverAnswer = f;
+    },
+  };
+}
+
+test("a plugin session titled <line>:<seat> is listed and claimed, now and turn, confirmed", async (t) => {
+  const p = await pluginRig(t, (op) => (op === "adapter.claim" ? { instance: "2.1" } : {}));
+  assert.equal(p.got[0]?.["ok"], true, "hello taken: the default account");
+  p.send({
+    type: "sessions",
+    sessions: [
+      { session_id: S2, title: "default:review", status: "idle", cwd: "/w" },
+      { session_id: S1, title: "Fix the login page", status: "idle", cwd: "/w" },
+    ],
+  });
+  for (let i = 0; i < 200 && p.ops("adapter.claim").length === 0; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  const listed = p.ops("adapter.sessions").at(-1)?.params["sessions"] as {
+    session_id: string;
+    name: string;
+  }[];
+  assert.deepEqual(
+    listed.map((s) => [s.session_id, s.name]),
+    [[S2, "default:review"]],
+    "other titles stay here",
+  );
+  assert.deepEqual(p.ops("adapter.claim")[0]?.params, {
+    line: "default",
+    seat: "review",
+    session_id: S2,
+    pid: null,
+    host_env: {},
+    capabilities: { push: ["now", "turn"], confirms: true },
+  });
+  const ref = { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0 };
+  await p.adapter.onEvent({ event: "deliver", ...ref, mode: "now", ids: ["m1"], text: "hello" });
+  const d = p.got.find((m) => m["type"] === "deliver");
+  assert.deepEqual([d?.["session_id"], d?.["mode"], d?.["text"]], [S2, "now", "hello"]);
+  assert.deepEqual(p.ops("inbox.ack").at(-1)?.params, {
+    line: "default",
+    seat: "review",
+    instance: "2.1",
+    ids: ["m1"],
+    stage: "confirmed",
+  });
+  p.setAnswer((m) => ({
+    type: "delivered",
+    delivery_id: m["delivery_id"],
+    ok: false,
+    error: "flush failed",
+  }));
+  await p.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m2"], text: "x" });
+  assert.deepEqual(p.ops("inbox.ack").at(-1)?.params["stage"], "failed");
+  assert.deepEqual(p.ops("inbox.ack").at(-1)?.params["reason"], "flush failed");
+});
+
+test("a plugin session's state follows the plugin: running, and waiting on an approval", async (t) => {
+  const p = await pluginRig(t, (op) => (op === "adapter.claim" ? { instance: "2.1" } : {}));
+  p.send({
+    type: "sessions",
+    sessions: [{ session_id: S2, title: "default:review", status: "running" }],
+  });
+  for (let i = 0; i < 200 && p.ops("adapter.claim").length === 0; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  await p.adapter.scanOnce();
+  // The state's reports, not the signals' (sent in reports of their own).
+  const last = () =>
+    p
+      .ops("seat.report")
+      .filter((s) => "host_status" in (s.params["observed"] as object))
+      .at(-1)?.params;
+  assert.deepEqual(last()?.["observed"], { host_status: "busy", host_state: "working" });
+  p.send({ type: "approval/asked", session_id: S2, tool: "write", call_id: "c1" });
+  for (let i = 0; i < 200 && last()?.["waiting_for"] === undefined; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  assert.deepEqual(last()?.["observed"], { host_status: "waiting" });
+  assert.equal(last()?.["waiting_for"], "approval of write");
+  p.send({ type: "approval/decided", session_id: S2, tool: "write", call_id: "c1" });
+  p.send({
+    type: "sessions",
+    sessions: [{ session_id: S2, title: "default:review", status: "idle" }],
+  });
+  for (
+    let i = 0;
+    i < 200 && (last()?.["observed"] as { host_status?: string })?.host_status !== "idle";
+    i++
+  ) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  assert.deepEqual(last()?.["observed"], { host_status: "idle", host_state: "idle" });
+});
+
+test("a plugin of a DSH_HOME not taken in is refused", async (t) => {
+  const { connect } = await import("node:net");
+  const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
+  await rig(t, () => ({}), { pluginSocket: sock });
+  const socket = connect(sock);
+  t.after(() => socket.destroy());
+  let got = "";
+  socket.setEncoding("utf8");
+  socket.on("data", (d: string) => {
+    got += d;
+  });
+  await new Promise<void>((res) => socket.once("connect", () => res()));
+  socket.write(
+    `${JSON.stringify({ type: "hello", version: "0.0.0", dsh_home: "/elsewhere", profile: "web", pid: 1 })}\n`,
+  );
+  for (let i = 0; i < 200 && !got.includes("\n"); i++) await new Promise((x) => setTimeout(x, 2));
+  assert.match(got, /"ok":false/);
+});
+
+// Fails if a batolin-started session under another DSH_HOME is looked for under the adapter's
+// own default (a data directory that may not be an account), reported with the default's
+// environment, or that default is listed as read (4.11 "dsh": ~/.dsh only when taken in).
+test("a session under another DSH_HOME is looked for there only, with that environment", async (t) => {
+  const other = mkdtempSync(join(tmpdir(), "bl-dshother-"));
+  t.after(() => rmSync(other, { recursive: true, force: true }));
+  mkdirSync(join(other, "sessions", "-w-", S1), { recursive: true });
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
+  await r.adapter.onEvent({ event: "scan", scan: [{ DSH_HOME: other }] });
+  const l = launch();
+  l.start.env = { ...l.start.env, DSH_HOME: other };
+  await r.adapter.onEvent({ event: "launch", ...l });
+  await r.adapter.scanOnce();
+  assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params, {
+    sessions: [
+      {
+        session_id: S1,
+        pid: null,
+        name: null,
+        status: null,
+        state: null,
+        host_env: { DSH_HOME: other },
+      },
+    ],
+    listed: [{ DSH_HOME: other }],
+  });
+});
+
+// Fails if a session's environment is not the configured entry for its DSH_HOME: the default
+// written as DSH_HOME itself must come back as that, not as {}.
+test("the environment reported is the configured entry for the session's DSH_HOME", async (t) => {
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
+  mkdirSync(join(r.dshHome, "sessions", "-w-", S1), { recursive: true });
+  await r.adapter.onEvent({ event: "scan", scan: [{ DSH_HOME: r.dshHome }] });
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  await r.adapter.scanOnce();
+  const listed = r.ops("adapter.sessions").at(-1)?.params as {
+    sessions: { host_env: unknown }[];
+    listed: unknown[];
+  };
+  assert.deepEqual(listed.sessions[0]?.host_env, { DSH_HOME: r.dshHome });
+  assert.deepEqual(listed.listed, [{ DSH_HOME: r.dshHome }]);
+});
+
+// Fails if, after the adapter restarts, a session a person opened that it held already is not
+// reached through the plugin again (the list gives the instance back; the claim is not redone).
+test("restarted: a held plugin session is reached again", async (t) => {
+  const p = await pluginRig(t, () => ({}));
+  await p.adapter.onEvent({
+    event: "instances",
+    instances: [
+      { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0, host_env: {} },
+    ],
+    scan: [{}],
+  });
+  p.send({
+    type: "sessions",
+    sessions: [{ session_id: S2, title: "default:review", status: "idle" }],
+  });
+  for (let i = 0; i < 200 && p.ops("adapter.sessions").length < 2; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  await p.adapter.scanOnce();
+  assert.equal(p.ops("adapter.claim").length, 0, "held already: not claimed again");
+  const ref = { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0 };
+  await p.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "hi" });
+  assert.equal(p.ops("inbox.ack").at(-1)?.params["stage"], "confirmed");
+});
+
+// Fails if, once its account is taken out (the scan list no longer has it), a plugin's sessions
+// are still listed, or its connection is still heard.
+test("an account taken out: its plugin is closed and its sessions no longer listed", async (t) => {
+  const p = await pluginRig(t, (op) => (op === "adapter.claim" ? { instance: "2.1" } : {}));
+  p.send({
+    type: "sessions",
+    sessions: [{ session_id: S2, title: "default:review", status: "idle" }],
+  });
+  for (let i = 0; i < 200 && p.ops("adapter.claim").length === 0; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  await p.adapter.onEvent({ event: "scan", scan: [{ DSH_HOME: "/elsewhere" }] });
+  await p.adapter.scanOnce();
+  const listed = p.ops("adapter.sessions").at(-1)?.params["sessions"] as unknown[];
+  assert.deepEqual(listed, []);
+});
+
+// Fails if, before the local process has said which accounts are taken in (no scan list yet), a
+// plugin of the adapter's own default DSH_HOME is taken for an account.
+test("no scan list yet: no account, a plugin is refused", async (t) => {
+  const { connect } = await import("node:net");
+  const dir = mkdtempSync(join(tmpdir(), "bl-dshp-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sock = join(dir, "dsh-plugin.sock");
+  const adapter = new DshAdapter({
+    connect: () => new Promise(() => {}),
+    version: "0.0.0",
+    pid: 1,
+    log: () => {},
+    env: { DSH_HOME: dir, HOME: "/nonexistent" },
+    pluginSocket: sock,
+  });
+  const running = adapter.run();
+  t.after(async () => {
+    adapter.stop();
+    await running;
+  });
+  let socket: ReturnType<typeof connect> | null = null;
+  for (let i = 0; i < 200 && socket === null; i++) {
+    try {
+      const s = connect(sock);
+      await new Promise<void>((res, rej) => {
+        s.once("connect", () => res());
+        s.once("error", rej);
+      });
+      socket = s;
+    } catch {
+      await new Promise((x) => setTimeout(x, 5));
+    }
+  }
+  assert.ok(socket);
+  t.after(() => socket?.destroy());
+  let got = "";
+  socket.setEncoding("utf8");
+  socket.on("data", (d: string) => {
+    got += d;
+  });
+  socket.write(
+    `${JSON.stringify({ type: "hello", version: "0.0.0", dsh_home: dir, profile: "web", pid: 1 })}\n`,
+  );
+  for (let i = 0; i < 200 && !got.includes("\n"); i++) await new Promise((x) => setTimeout(x, 2));
+  assert.match(got, /"ok":false/);
+});
+
+// --- signals (4.11 "dsh", 4.14 observed.question and context_window) ----------------------------
+
+test("contextOf: input and the cached part over the window; null without an input count", () => {
+  assert.deepEqual(
+    contextOf(
+      { inputTokens: 1000, cacheReadTokens: 9000, cacheWriteTokens: 0, outputTokens: 50 },
+      100_000,
+    ),
+    { used_percentage: 10, context_window_size: 100_000 },
+  );
+  assert.equal(contextOf({ outputTokens: 5 }, 100_000), null);
+  assert.equal(contextOf({ inputTokens: 5 }, 0), null);
+  assert.equal(contextOf({ inputTokens: 500_000 }, 100_000)?.used_percentage, 100);
+});
+
+const signalsOf = (r: { ops: (op: string) => { params: Record<string, unknown> }[] }) =>
+  r
+    .ops("seat.report")
+    .map((s) => s.params["observed"] as Record<string, unknown>)
+    .filter((o) => "question" in o || "context_window" in o);
+
+test("a batch reports its context, and its approval as a question, each in a report of its own", async (t) => {
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
+    runBatch: async (o) => {
+      o.onRead?.();
+      await new Promise((x) => setTimeout(x, 10));
+      o.onEvent?.("request/context", { provider: "p", model: "m", contextWindow: 200_000 });
+      o.onEvent?.("assistant/message", { usage: { inputTokens: 20_000, cacheReadTokens: 30_000 } });
+      o.onApproval?.({ tool: "write", toolUseId: "c1" });
+      o.onApproval?.(null);
+      await new Promise((x) => setTimeout(x, 10));
+      return ok();
+    },
+  });
+  const l = launch();
+  l.start.options = { provider: "p", model: "m", approvals: "ask" };
+  await r.adapter.onEvent({ event: "launch", ...l });
+  assert.deepEqual(signalsOf(r), [
+    { context_window: { used_percentage: 25, context_window_size: 200_000 } },
+    {
+      question: { kind: "permission", tool: "write", tool_use_id: "c1", text: null, options: null },
+    },
+    { question: null },
+  ]);
+  assert.ok(
+    r.ops("seat.report").every((s) => {
+      const o = s.params["observed"] as Record<string, unknown>;
+      return !("question" in o || "context_window" in o) || !("host_status" in o);
+    }),
+    "never with the state",
+  );
+});
+
+test("a local process that refuses the signals: not sent again, the state still is", async (t) => {
+  const r = await rig(
+    t,
+    (op, params) => {
+      if (op === "adapter.started") return { instance: "1.1" };
+      const o = params["observed"] as Record<string, unknown> | undefined;
+      if (op === "seat.report" && o !== undefined && "context_window" in o) {
+        throw new RequestError("not_allowed", "an adapter does not report observed.context_window");
+      }
+      return {};
+    },
+    {
+      runBatch: async (o) => {
+        o.onRead?.();
+        // The instance known first (adapter.started answered), as in a real batch.
+        await new Promise((x) => setTimeout(x, 10));
+        o.onEvent?.("request/context", { contextWindow: 100 });
+        o.onEvent?.("assistant/message", { usage: { inputTokens: 10 } });
+        await new Promise((x) => setTimeout(x, 10));
+        o.onEvent?.("assistant/message", { usage: { inputTokens: 20 } });
+        await new Promise((x) => setTimeout(x, 10));
+        return ok();
+      },
+    },
+  );
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  assert.equal(signalsOf(r).length, 1, "tried once");
+  assert.ok(r.ops("seat.report").some((s) => "host_status" in (s.params["observed"] as object)));
+});
+
+test("a plugin session's approval is a question, cleared when decided", async (t) => {
+  const p = await pluginRig(t, (op) => (op === "adapter.claim" ? { instance: "2.1" } : {}));
+  p.send({
+    type: "sessions",
+    sessions: [{ session_id: S2, title: "default:review", status: "running" }],
+  });
+  for (let i = 0; i < 200 && p.ops("adapter.claim").length === 0; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  p.send({ type: "approval/asked", session_id: S2, tool: "write", call_id: "c9" });
+  p.send({ type: "approval/decided", session_id: S2, tool: "write", call_id: "c9" });
+  for (let i = 0; i < 200 && signalsOf(p).length < 2; i++)
+    await new Promise((x) => setTimeout(x, 2));
+  assert.deepEqual(signalsOf(p), [
+    {
+      question: { kind: "permission", tool: "write", tool_use_id: "c9", text: null, options: null },
+    },
+    { question: null },
+  ]);
+});

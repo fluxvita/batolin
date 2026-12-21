@@ -102,6 +102,7 @@ export const LISTED: ReadonlySet<string> = new Set([...READ_ONLY, ...CHANGES, ..
 
 /** The streams a WebSocket may follow. */
 export const FOLLOWS: ReadonlySet<string> = new Set([
+  "board.follow",
   "status.follow",
   "log.follow",
   "seat.transcript.follow",
@@ -114,16 +115,29 @@ export type UpstreamState = "connected" | "disconnected" | "disabled";
 export interface UiBackend {
   /**
    * One request of LISTED, its params as the page gave them, asked on `line`'s connection
-   * (null: the current line's).
+   * (null: the current line's), for `session` (the page's session it came in, an opaque id).
    */
-  request(op: string, params: Record<string, unknown>, line: string | null): Promise<unknown>;
-  /** One stream of FOLLOWS on `line`; `onEvent` gets its events, `ended` resolves at its end. */
+  request(
+    op: string,
+    params: Record<string, unknown>,
+    line: string | null,
+    session: string,
+  ): Promise<unknown>;
+  /**
+   * One stream of FOLLOWS on `line`; `onEvent` gets its events, `ended` resolves at its end.
+   * board.follow's may be updated (the page's `update` frame).
+   */
   follow(
     op: string,
     params: Record<string, unknown>,
     line: string | null,
     onEvent: (event: Record<string, unknown>) => void,
-  ): Promise<{ result: unknown; ended: Promise<{ reason: string }>; close(): void }>;
+  ): Promise<{
+    result: unknown;
+    ended: Promise<{ reason: string }>;
+    close(): void;
+    update?(params: Record<string, unknown>): Promise<void>;
+  }>;
   state(): UpstreamState;
   onState(listener: (state: UpstreamState) => void): () => void;
 }
@@ -188,7 +202,10 @@ interface Socketed {
   conn: WebSocketConnection;
   authed: boolean;
   timer: unknown;
-  follows: Map<number, { close(): void } | null>;
+  follows: Map<
+    number,
+    { close(): void; update?(params: Record<string, unknown>): Promise<void> } | null
+  >;
   /** The session it authenticated as (its credential's digest, hex); null before. */
   session: string | null;
 }
@@ -360,8 +377,9 @@ export class UiServer {
     }
     if (!isObject(value)) return this.refuse(res, 400, "bad_request");
     if (name === "session") return this.exchange(res, value);
-    if (!this.credentialOk(req.headers.authorization)) return this.refuse(res, 403, "session");
-    return this.api(res, value);
+    const session = this.sessionOf(req.headers.authorization);
+    if (session === null) return this.refuse(res, 403, "session");
+    return this.api(res, value, session);
   }
 
   /** POST session: the one-time token for a credential. */
@@ -403,9 +421,11 @@ export class UiServer {
     this.refuse(res, 403, code);
   }
 
-  private credentialOk(header: string | undefined): boolean {
-    if (header === undefined || !header.startsWith("Bearer ")) return false;
-    return this.validCredential(header.slice("Bearer ".length));
+  /** The session a request's credential is of (as the WebSocket's: its digest), or null. */
+  private sessionOf(header: string | undefined): string | null {
+    if (header === undefined || !header.startsWith("Bearer ")) return null;
+    const credential = header.slice("Bearer ".length);
+    return this.validCredential(credential) ? digest(credential).toString("hex") : null;
   }
 
   /** Compared with every session's, each in constant time. */
@@ -416,7 +436,11 @@ export class UiServer {
     return found;
   }
 
-  private async api(res: ServerResponse, value: Record<string, unknown>): Promise<void> {
+  private async api(
+    res: ServerResponse,
+    value: Record<string, unknown>,
+    session: string,
+  ): Promise<void> {
     const op = value["op"];
     const params = value["params"] ?? {};
     const line = value["line"] ?? null;
@@ -427,7 +451,7 @@ export class UiServer {
     const state = this.o.backend.state();
     if (state !== "connected") return this.refuse(res, 503, state);
     try {
-      const result = await this.o.backend.request(op, params, line);
+      const result = await this.o.backend.request(op, params, line, session);
       this.json(res, 200, { ok: true, result });
     } catch (err) {
       this.json(res, 200, { ok: false, error: errorOf(err) });
@@ -577,6 +601,23 @@ export class UiServer {
       const id = value["unfollow"];
       s.follows.get(id)?.close();
       s.follows.delete(id);
+      return;
+    }
+    // board.follow's lines changed (4.13): only a board's stream takes it; anything else closes.
+    if (typeof value["update"] === "number") {
+      const id = value["update"];
+      const stream = s.follows.get(id);
+      const params = value["params"] ?? {};
+      if (stream?.update === undefined || !isObject(params)) {
+        this.drop(s, CLOSE.policy, "update is a board's");
+        return;
+      }
+      void stream.update(params).catch((err: unknown) => {
+        if (s.follows.get(id) !== stream) return;
+        s.follows.delete(id);
+        stream.close();
+        this.push(s, { type: "ended", id, error: errorOf(err) });
+      });
       return;
     }
     this.drop(s, CLOSE.policy, "not understood");

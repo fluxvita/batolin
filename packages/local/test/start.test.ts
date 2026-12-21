@@ -612,6 +612,41 @@ describe("batolin start in a terminal: the checklist", () => {
   });
 });
 
+describe("batolin start: dsh (4.11 dsh)", () => {
+  const dshOf = (json: Record<string, unknown> | null) =>
+    ((json?.["accounts"] ?? []) as Record<string, unknown>[]).find((a) => a["host"] === "dsh");
+
+  // Fails if --yes takes dsh in (its adapter would start without the person choosing it), it is
+  // not listed, unselected, once ~/.dsh is found, or it is listed when nothing of it is found.
+  it("--yes: listed when found, never taken in; not listed when not found", async (t) => {
+    const s = await serve(t);
+    const none = await cli(["start", "--yes", "--json"], s.env);
+    assert.equal(dshOf(JSON.parse(none.stdout)), undefined);
+    mkdirSync(join(s.home, ".dsh"), { recursive: true });
+    const r = await cli(["start", "--yes", "--json"], s.env);
+    assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
+    assert.equal(dshOf(JSON.parse(r.stdout))?.["selected"], false);
+    const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
+    assert.equal(config.adapters?.dsh, undefined, "not taken in");
+  });
+
+  // Fails if answering yes for dsh does not take its default account in (adapters.dsh, which
+  // starts its adapter).
+  it("chosen: its default account taken in", async (t) => {
+    const s = await serve(t);
+    mkdirSync(join(s.home, ".dsh"), { recursive: true });
+    const term = terminal({ raw: false });
+    const run = startIn(s, term, []);
+    await term.type("Take in dsh", "y\n");
+    await term.type("Take in", "n\n");
+    await term.type("The current line", "\n");
+    const { json } = await run;
+    assert.equal(dshOf(json)?.["scan"], "added");
+    const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
+    assert.notEqual(config.adapters?.dsh, undefined);
+  });
+});
+
 describe("batolin start: Antigravity, a host with one login (4.13)", () => {
   const antigravityOf = (json: Record<string, unknown> | null) =>
     ((json?.["accounts"] ?? []) as Record<string, unknown>[]).find(

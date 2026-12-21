@@ -111,6 +111,58 @@ describe("line events in the local process", () => {
     ]);
   });
 
+  // Fails if a line joined on the control plane (device lines add, line share: cloud.lines) is
+  // not told of at once as appeared, a leave with nothing of it here as removed, or a leave of a
+  // line with a seat here is told as removed (4.15 "列出的 line"); or if line.list does not list
+  // a line only joined, with local false, joined true and its counts 0.
+  it("joined and left on the control plane: appeared, removed; line.list's local and joined", async (t) => {
+    const { w, lineEvents } = await setup(t);
+    w.store.identities.newInstance("both", "dev", "operator", DEFAULT_SEAT_CAPABILITIES, {
+      host: null,
+      sessionId: null,
+      hostPid: null,
+      hostStart: null,
+    });
+    w.store.cloudLines.setJoined(["shared", "both"]);
+    assert.deepEqual(lineEvents(), [
+      ["both", "appeared"],
+      ["shared", "appeared"],
+    ]);
+    // A message seen on the line from another device: still 0 here, nothing of it being local.
+    w.store.appendEvent({ ts: new Date().toISOString(), type: "accepted", line: "shared" });
+    const op = await w.open();
+    const listed = ok(await op.request("line.list")) as unknown as Record<string, unknown>[];
+    const shared = listed.find((l) => l["line"] === "shared");
+    assert.deepEqual(
+      { ...shared, rules: undefined },
+      {
+        line: "shared",
+        local: false,
+        joined: true,
+        seats: 0,
+        sources: 0,
+        messages_hour: 0,
+        limited_hour: 0,
+        blocked: 0,
+        failed: 0,
+        rules: undefined,
+      },
+    );
+    const both = listed.find((l) => l["line"] === "both");
+    assert.equal(both?.["local"], true);
+    assert.equal(both?.["joined"], true);
+    w.store.cloudLines.setJoined([]);
+    assert.deepEqual(
+      lineEvents(),
+      [
+        ["both", "appeared"],
+        ["shared", "appeared"],
+        ["shared", "removed"],
+      ],
+      "both still has its seat here: not removed",
+    );
+  });
+
   // Fails if a seat registered on a new line does not make it appear at once (without the
   // periodic check).
   it("a seat registered on a new line: appeared at once", async (t) => {

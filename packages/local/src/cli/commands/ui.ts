@@ -42,9 +42,14 @@ export const ui: Command = {
     }
     // seat.enter's terminals (4.13 "进入"): their scripts in the data directory, removed at the end.
     const terminals = home === null ? null : new Terminals({ home });
-    const backend = new CliBackend({ ctx, home, ...(terminals === null ? {} : { terminals }) });
-    let launcher: Launcher | null = null;
     const say = (line: string) => ctx.stderr.write(`${line}\n`);
+    const backend = new CliBackend({
+      ctx,
+      home,
+      say,
+      ...(terminals === null ? {} : { terminals }),
+    });
+    let launcher: Launcher | null = null;
     const server = new UiServer({
       port,
       backend,
