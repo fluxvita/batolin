@@ -614,14 +614,17 @@ function decision(seat, o, v) {
       optBtn.title = `点击立即执行方案 ${idx + 1}（4s 内可 ⌘Z 撤销）${opt.desc ? `\n${opt.desc}` : ""}`;
       const goWrap = h("span", "drawer-q-opt-go");
       goWrap.append(iconEl(document, "chevron-right", { size: 11 }));
-      optBtn.append(
-        t("span", String(idx + 1), { className: "dec-opt-key" }),
-        ...(opt.recommended
-          ? [iconEl(document, "star-solid", { size: 9, className: "t-primary-star" })]
-          : []),
-        t("span", opt.label, { className: "drawer-q-opt-lbl" }),
-        goWrap,
-      );
+      const bodyWrap = h("div", "drawer-q-opt-body");
+      const topWrap = h("div", "drawer-q-opt-top");
+      if (opt.recommended) {
+        topWrap.append(iconEl(document, "star-solid", { size: 9, className: "t-primary-star" }));
+      }
+      topWrap.append(t("span", opt.label, { className: "drawer-q-opt-lbl" }));
+      bodyWrap.append(topWrap);
+      if (opt.desc.trim() !== "") {
+        bodyWrap.append(t("span", opt.desc, { className: "drawer-q-opt-desc" }));
+      }
+      optBtn.append(t("span", String(idx + 1), { className: "dec-opt-key" }), bodyWrap, goWrap);
       optBtn.addEventListener("click", () =>
         v.onChooseOption?.(seat, o, opt, /** @type {HTMLButtonElement} */ (optBtn)),
       );

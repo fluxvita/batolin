@@ -1236,12 +1236,21 @@ export function renderTriageDock(ctx) {
           optBtn.type = "button";
           optBtn.className = `tr-opt-btn${opt.recommended ? " is-rec" : ""}`;
           optBtn.title = `点击立即执行方案 ${optIdx + 1}（4s 内可 ⌘Z 撤销）${opt.desc ? `\n${opt.desc}` : ""}`;
+          const optBody = doc.createElement("div");
+          optBody.className = "tr-opt-body";
+          const optTop = doc.createElement("div");
+          optTop.className = "tr-opt-top";
+          if (opt.recommended) {
+            optTop.append(iconEl(doc, "star-solid", { size: 9, className: "t-primary-star" }));
+          }
+          optTop.append(te(doc, "span", opt.label, { className: "tr-opt-lbl" }));
+          optBody.append(optTop);
+          if (opt.desc.trim() !== "") {
+            optBody.append(te(doc, "span", opt.desc, { className: "tr-opt-desc" }));
+          }
           optBtn.append(
             te(doc, "span", String(optIdx + 1), { className: "dec-opt-key" }),
-            ...(opt.recommended
-              ? [iconEl(doc, "star-solid", { size: 9, className: "t-primary-star" })]
-              : []),
-            te(doc, "span", opt.label, { className: "tr-opt-lbl" }),
+            optBody,
             te(doc, "span", "", { className: "tr-opt-go" }),
           );
           const goEl = optBtn.lastElementChild;
@@ -1774,15 +1783,17 @@ export function renderCanvasMiniMap(doc, minimapEl, lay, viewportEl, cam, onPanT
     const st = stateClass(n.obj["state"]);
     const fill = n.isHub
       ? "#0ea5e9"
-      : st === "working"
-        ? "#38bdf8"
-        : st === "blocked"
-          ? "#f5b82e"
-          : st === "failed"
-            ? "#ef4444"
-            : st === "idle"
-              ? "#10b981"
-              : "#cbd5e1";
+      : n.elevated
+        ? "rgba(229, 161, 25, 0.35)"
+        : st === "working"
+          ? "#38bdf8"
+          : st === "blocked"
+            ? "#f5b82e"
+            : st === "failed"
+              ? "#ef4444"
+              : st === "idle"
+                ? "#10b981"
+                : "#cbd5e1";
     svg.append(svgEl(doc, "rect", { x: n.x, y: n.y, width: n.w, height: n.h, rx: 14, fill }));
   }
 
@@ -1857,6 +1868,8 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  *   metaEl: HTMLElement,
  *   accountRailEl: HTMLElement,
  *   lineBadgesEl: HTMLElement,
+ *   swimlaneEl?: HTMLElement | null,
+ *   stageEl?: HTMLElement | null,
  *   clearFocusBtn: HTMLButtonElement,
  *   resetPosBtn: HTMLButtonElement,
  *   objects: Map<string, Record<string, unknown>>,
@@ -1916,8 +1929,99 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  * @returns {import("./graph.js").TerritoryLayout}
  */
 export function renderTerritoryCanvas(ctx) {
-  const { doc, graphHost, viewportEl, minimapEl, tooltipEl, metaEl, accountRailEl, lineBadgesEl } =
-    ctx;
+  const {
+    doc,
+    graphHost,
+    viewportEl,
+    minimapEl,
+    tooltipEl,
+    metaEl,
+    accountRailEl,
+    lineBadgesEl,
+    swimlaneEl = null,
+    stageEl = null,
+  } = ctx;
+  const isPerm = ctx.lens === "perm";
+  /** @type {((seatName: string | null) => void) | null} */
+  let activeSetHover = null;
+
+  /**
+   * Renders or hides the Docked Left Vertical "Needs You" Swimlane beside the spatial canvas.
+   * @param {import("./graph.js").TerritoryLayout} lay
+   */
+  const syncAttentionSwimlane = (lay) => {
+    if (swimlaneEl === null) return;
+    const lane = !isPerm ? lay.attentionLane : null;
+    if (lane === null || lane.items.length === 0) {
+      swimlaneEl.hidden = true;
+      swimlaneEl.replaceChildren();
+      stageEl?.classList.remove("has-attn-lane");
+      return;
+    }
+    const hasBad = lane.items.some((x) => x.reason === "failed" || x.reason === "critical");
+    const head = doc.createElement("div");
+    head.className = "attn-head";
+    const dot = doc.createElement("span");
+    dot.className = hasBad ? "attn-dot is-bad" : "attn-dot";
+    head.append(
+      dot,
+      te(doc, "span", "需要你", { className: "attn-title" }),
+      te(doc, "span", String(lane.count), { className: "attn-cnt" }),
+      te(doc, "span", "处理后回原位", { className: "attn-hint" }),
+    );
+
+    const rail = doc.createElement("div");
+    rail.className = "attn-rail";
+    for (const item of lane.items) {
+      const card = doc.createElement("button");
+      card.type = "button";
+      card.className = `attn-card is-${item.reason}${ctx.selectedSeat === item.seat ? " is-hi" : ""}`;
+      card.setAttribute("data-seat", item.seat);
+
+      const topRow = doc.createElement("div");
+      topRow.className = "attn-card-top";
+      const stDot = doc.createElement("span");
+      stDot.className = "attn-st-dot";
+      const tagText =
+        item.reason === "failed"
+          ? "失败"
+          : item.reason === "blocked"
+            ? (item.priority ?? "P1")
+            : item.reason === "ask"
+              ? "待回复"
+              : item.pct !== null
+                ? `${item.pct}%`
+                : "高载";
+      topRow.append(
+        stDot,
+        te(doc, "span", item.title, { className: "attn-card-name" }),
+        te(doc, "span", tagText, { className: "attn-tag" }),
+      );
+      card.append(topRow, te(doc, "div", clip(item.subtitle, 76), { className: "attn-card-sub" }));
+
+      if (item.pct !== null && (item.healthTier === "critical" || item.healthTier === "warn")) {
+        const bar = doc.createElement("span");
+        bar.className = "attn-card-bar";
+        const fill = doc.createElement("i");
+        fill.style.width = `${Math.min(100, Math.max(8, item.pct))}%`;
+        bar.append(fill);
+        card.append(bar);
+      }
+
+      card.addEventListener("mouseenter", () => activeSetHover?.(item.seat));
+      card.addEventListener("mouseleave", () => activeSetHover?.(null));
+      card.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        ctx.onSelectSeat(item.seat);
+      });
+      rail.append(card);
+    }
+
+    swimlaneEl.replaceChildren(head, rail);
+    swimlaneEl.hidden = false;
+    stageEl?.classList.add("has-attn-lane");
+  };
+
   const vpW = Math.max(820, Math.round(viewportEl.clientWidth - 24));
   if (typeof ctx.renderRev === "string" && ctx.renderRev !== "") {
     const sig = [
@@ -1960,6 +2064,7 @@ export function renderTerritoryCanvas(ctx) {
     ].join("|");
     const hit = TERRITORY_RENDER_CACHE.get(graphHost);
     if (hit !== undefined && hit.sig === sig && graphHost.firstChild !== null) {
+      syncAttentionSwimlane(hit.lay);
       return hit.lay;
     }
     graphHost.dataset["pendingSig"] = sig;
@@ -1984,7 +2089,6 @@ export function renderTerritoryCanvas(ctx) {
     ctx.localDevice,
   );
   const acctPools = accountQuotaPools(allObjs, ctx.me);
-  const isPerm = ctx.lens === "perm";
   const permMatrix = isPerm
     ? evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.permActor)
     : null;
@@ -2032,6 +2136,7 @@ export function renderTerritoryCanvas(ctx) {
       ...(ctx.seatSquadOverrides !== undefined
         ? { seatSquadOverrides: ctx.seatSquadOverrides }
         : {}),
+      ...(ctx.ackedCompletions !== undefined ? { ackedCompletions: ctx.ackedCompletions } : {}),
     });
 
   /** @param {MouseEvent} e @param {string} title @param {string} sub */
@@ -2056,9 +2161,10 @@ export function renderTerritoryCanvas(ctx) {
   /**
    * Builds and mounts the live Territory SVG + MiniMap at 60fps.
    * @param {{ x1: number, y1: number, x2: number, y2: number }[]} [snapGuides]
+   * @param {string | null} [focusSeat]
    * @returns {import("./graph.js").TerritoryLayout}
    */
-  const mountLiveSvg = (snapGuides = []) => {
+  const mountLiveSvg = (snapGuides = [], focusSeat = null) => {
     const lay = computeLayout();
     const svg = svgEl(doc, "svg", {
       viewBox: `0 0 ${lay.width} ${lay.height}`,
@@ -2224,7 +2330,10 @@ export function renderTerritoryCanvas(ctx) {
           if (rafId === 0) {
             rafId = requestAnimationFrame(() => {
               rafId = 0;
-              mountLiveSvg(pendingGuides);
+              const dragFocus =
+                cfg.seatName ??
+                (lay.nodes.some((nd) => nd.name === cfg.offsetKey) ? cfg.offsetKey : null);
+              mountLiveSvg(pendingGuides, dragFocus);
               if (dropSquadId !== null) {
                 graphHost
                   .querySelector(`.t-squad[data-squad-id="${CSS.escape(dropSquadId)}"]`)
@@ -2284,6 +2393,21 @@ export function renderTerritoryCanvas(ctx) {
       svgEl(doc, "stop", { offset: "100%", "stop-color": "#0ea5e9" }),
     );
     defs.append(hubGrad);
+
+    const flowGrad = svgEl(doc, "linearGradient", {
+      id: "bat-flow-grad",
+      gradientUnits: "userSpaceOnUse",
+      x1: "0",
+      y1: "0",
+      x2: String(Math.max(600, lay.width)),
+      y2: String(Math.max(400, lay.height)),
+    });
+    flowGrad.append(
+      svgEl(doc, "stop", { offset: "0%", "stop-color": "#f5b82e" }),
+      svgEl(doc, "stop", { offset: "50%", "stop-color": "#38bdf8" }),
+      svgEl(doc, "stop", { offset: "100%", "stop-color": "#0ea5e9" }),
+    );
+    defs.append(flowGrad);
 
     const hatch = svgEl(doc, "pattern", {
       id: "bat-hatch",
@@ -2825,7 +2949,14 @@ export function renderTerritoryCanvas(ctx) {
     if (!isPerm) {
       for (const r of lay.rulePaths) {
         const cls = `t-rule${r.kind === "deny" ? " is-deny" : r.kind === "manage" ? " is-manage" : ""}${r.used ? "" : " is-unused"}`;
-        rulesLayer.append(svgEl(doc, "path", { d: r.d, class: cls }));
+        rulesLayer.append(
+          svgEl(doc, "path", {
+            d: r.d,
+            class: cls,
+            "data-from": r.from,
+            "data-to": r.to,
+          }),
+        );
       }
       if (lay.operator.linkPath !== null) {
         rulesLayer.append(svgEl(doc, "path", { d: lay.operator.linkPath, class: "t-op-link" }));
@@ -2962,12 +3093,21 @@ export function renderTerritoryCanvas(ctx) {
         ]
           .filter(Boolean)
           .join(" ");
+        const showArrow = fp.highlighted || fp.conditional || fp.boundary === "cross_user";
         const marker = fp.conditional
           ? "url(#arr-indigo)"
           : fp.boundary === "cross_user"
             ? "url(#arr-gold)"
             : "url(#arr-blue)";
-        flowLayer.append(svgEl(doc, "path", { d: fp.d, class: cls, "marker-end": marker }));
+        flowLayer.append(
+          svgEl(doc, "path", {
+            d: fp.d,
+            class: cls,
+            "data-from": fp.from,
+            "data-to": fp.to,
+            ...(showArrow ? { "marker-end": marker } : {}),
+          }),
+        );
 
         if (fp.conditional && fp.condId !== null) {
           const cg = svgEl(doc, "g", { class: "t-cond-pill", "data-cond-id": fp.condId });
@@ -3221,12 +3361,120 @@ export function renderTerritoryCanvas(ctx) {
       svg.append(pg);
     }
 
+    // Zero-re-render hover & drag silk-filament focus:
+    // Illuminates BOTH live message flows (.t-flow, animated gradient silk) AND static topology links
+    // (.t-rule, soft solid tether) so EVERY managed seat shows its connection to Hub on hover or drag!
+    /** @param {string | null} seatName */
+    const setHoverSeatFocus = (seatName) => {
+      if (isPerm) return;
+      const active = seatName !== null;
+      svg.classList.toggle("is-seat-hover", active);
+      /** @type {Set<string>} */
+      const peers = new Set();
+      /** @type {Set<string>} */
+      const activeFlowPairs = new Set();
+      if (seatName !== null) peers.add(seatName);
+      for (const fpEl of flowLayer.querySelectorAll(".t-flow[data-from]")) {
+        const from = fpEl.getAttribute("data-from") ?? "";
+        const to = fpEl.getAttribute("data-to") ?? "";
+        const hit = seatName !== null && (from === seatName || to === seatName);
+        fpEl.classList.toggle("is-hover-hi", hit);
+        if (hit) {
+          peers.add(from);
+          peers.add(to);
+          activeFlowPairs.add([from, to].sort().join("|"));
+        }
+      }
+      /** @type {Set<string>} */
+      const shownRulePairs = new Set();
+      for (const rEl of rulesLayer.querySelectorAll(".t-rule[data-from]")) {
+        const from = rEl.getAttribute("data-from") ?? "";
+        const to = rEl.getAttribute("data-to") ?? "";
+        const pairKey = [from, to].sort().join("|");
+        const hit =
+          seatName !== null &&
+          (from === seatName || to === seatName) &&
+          !activeFlowPairs.has(pairKey) &&
+          !shownRulePairs.has(pairKey);
+        rEl.classList.toggle("is-hover-hi", hit);
+        if (hit) {
+          peers.add(from);
+          peers.add(to);
+          shownRulePairs.add(pairKey);
+        }
+      }
+      for (const nEl of svg.querySelectorAll(".t-node[data-seat]")) {
+        const s = nEl.getAttribute("data-seat") ?? "";
+        nEl.classList.toggle("is-hover-peer", seatName !== null && peers.has(s));
+      }
+      for (const gEl of svg.querySelectorAll(".t-ghost-slot[data-ghost-seat]")) {
+        const s = gEl.getAttribute("data-ghost-seat") ?? "";
+        gEl.classList.toggle("is-hi", seatName !== null && s === seatName);
+      }
+      if (swimlaneEl !== null) {
+        for (const cEl of swimlaneEl.querySelectorAll(".attn-card[data-seat]")) {
+          const s = cEl.getAttribute("data-seat") ?? "";
+          cEl.classList.toggle("is-hi", seatName !== null && s === seatName);
+        }
+      }
+    };
+    activeSetHover = setHoverSeatFocus;
+
+    // 9b. Fixed Spatial Ghost Footprints for seats elevated into the Top Full-Width Swimlane
+    if (lay.attentionGhosts.length > 0 && !isPerm) {
+      const ghostLayer = svgEl(doc, "g", { class: "t-layer-ghosts" });
+      for (const gh of lay.attentionGhosts) {
+        const gg = svgEl(doc, "g", {
+          class: "t-ghost-slot",
+          "data-seat": gh.seat,
+          "data-ghost-seat": gh.seat,
+        });
+        gg.append(
+          svgEl(doc, "rect", {
+            x: gh.x,
+            y: gh.y,
+            width: gh.w,
+            height: gh.h,
+            rx: 8,
+            class: "t-ghost-box",
+          }),
+        );
+        const gt = svgEl(doc, "text", {
+          x: gh.x + gh.w / 2,
+          y: gh.y + gh.h / 2 + 3.5,
+          "text-anchor": "middle",
+          class: "t-ghost-lbl",
+        });
+        gt.textContent = `↑ ${clip(gh.title, 14)}`;
+        gg.append(gt);
+        gg.addEventListener("mouseenter", () => setHoverSeatFocus(gh.seat));
+        gg.addEventListener("mouseleave", () => {
+          setHoverSeatFocus(null);
+          hideTip();
+        });
+        gg.addEventListener("mousemove", (e) => {
+          showTip(e, `${gh.title} · 已置顶至「需要你」`, "原固定席位保留不变，点击直接打开详情");
+        });
+        gg.addEventListener("pointerdown", (e) => {
+          e.stopPropagation();
+        });
+        gg.addEventListener("click", (e) => {
+          e.stopPropagation();
+          hideTip();
+          ctx.onSelectSeat(gh.seat);
+        });
+        ghostLayer.append(gg);
+      }
+      svg.append(ghostLayer);
+    }
+
     // 10. Hub Command Core (Octagonal Nucleus) & Seat Pods (Tactile Capsules)
     for (const n of lay.nodes) {
+      if (n.elevated && !isPerm) continue;
       const st = stateClass(n.obj["state"]);
       const isSel = ctx.selectedSeat === n.name;
       const isMulti = ctx.selectedNodes.has(n.name);
-      const isHi = hiSeats !== null && hiSeats.has(n.name);
+      const isHi = hiSeats?.has(n.name) ?? false;
       const hasUnreadComp = !n.isBlackbox && isSeatUnreadCompletion(n.obj, ctx.ackedCompletions);
       const unreadComp = hasUnreadComp ? seatCompletion(n.obj) : null;
       const activePass =
@@ -3266,6 +3514,7 @@ export function renderTerritoryCanvas(ctx) {
           "t-node",
           `st-${st}`,
           n.isHub ? "is-hub" : "",
+          n.elevated ? "is-elevated" : "",
           n.isBlackbox ? "is-blackbox" : "",
           hasUnreadComp ? "is-unread-done" : "",
           unreadComp?.kind === "needs_input" ? "is-unread-ask" : "",
@@ -3639,22 +3888,36 @@ export function renderTerritoryCanvas(ctx) {
         ng.append(port);
       }
 
-      bindDraggable(ng, {
-        offsetKey: n.name,
-        multiSelectable: true,
-        leadBox: n,
-        ...(!n.isHub && !n.isForeign ? { seatName: n.name } : {}),
-        onClick: (upEv) => {
+      if (n.elevated) {
+        ng.addEventListener("click", (ev) => {
+          if (ev.target instanceof Element && ev.target.closest(".t-port") !== null) return;
+          ev.stopPropagation();
           hideTip();
-          if (isPerm) {
-            ctx.onSelectPermActor(n.name);
-            return;
-          }
-          if (upEv.shiftKey) ctx.onToggleNodeSelect(n.name);
+          if (isPerm) ctx.onSelectPermActor(n.name);
           else ctx.onSelectSeat(n.name);
-        },
-      });
+        });
+      } else {
+        bindDraggable(ng, {
+          offsetKey: n.name,
+          multiSelectable: true,
+          leadBox: n,
+          ...(!n.isHub && !n.isForeign ? { seatName: n.name } : {}),
+          onClick: (upEv) => {
+            hideTip();
+            if (isPerm) {
+              ctx.onSelectPermActor(n.name);
+              return;
+            }
+            if (upEv.shiftKey) ctx.onToggleNodeSelect(n.name);
+            else ctx.onSelectSeat(n.name);
+          },
+        });
+      }
 
+      ng.addEventListener("mouseenter", () => {
+        if (viewportEl.classList.contains("is-dragging-node")) return;
+        setHoverSeatFocus(n.name);
+      });
       ng.addEventListener("mousemove", (e) => {
         if (viewportEl.classList.contains("is-dragging-node")) return;
         if (isPerm && permMatrix !== null) {
@@ -3699,7 +3962,10 @@ export function renderTerritoryCanvas(ctx) {
           waitTxt || `${hostTxt} · ${devTxt}${wtTxt}${artTxt}${stepTxt}`,
         );
       });
-      ng.addEventListener("mouseleave", hideTip);
+      ng.addEventListener("mouseleave", () => {
+        setHoverSeatFocus(null);
+        hideTip();
+      });
       svg.append(ng);
     }
 
@@ -3719,6 +3985,10 @@ export function renderTerritoryCanvas(ctx) {
       svg.append(sg);
     }
 
+    if (focusSeat !== null) {
+      setHoverSeatFocus(focusSeat);
+    }
+
     svg.append(pillLayer);
     graphHost.replaceChildren(svg);
     // Keep persistent FX layer dimensions synced to live SVG WITHOUT clearing active FX animations!
@@ -3733,6 +4003,7 @@ export function renderTerritoryCanvas(ctx) {
   };
 
   const lay = mountLiveSvg([]);
+  syncAttentionSwimlane(lay);
 
   // Top header line badges (icon-first!)
   lineBadgesEl.replaceChildren();
@@ -4083,12 +4354,12 @@ export function renderConstellationCosmos(ctx) {
         item.el.classList.toggle("is-dim", fk !== null && !isHi);
       }
       for (const item of resEls) {
-        const isHi = hiResources !== null && hiResources.has(item.id);
+        const isHi = hiResources?.has(item.id) ?? false;
         item.el.classList.toggle("is-hi", isHi);
         item.el.classList.toggle("is-dim", hiResources !== null && !isHi);
       }
       for (const item of islandEls) {
-        const isHi = hiLines !== null && hiLines.has(item.line);
+        const isHi = hiLines?.has(item.line) ?? false;
         item.el.classList.toggle("is-hi", isHi);
         item.el.classList.toggle("is-dim", hiLines !== null && !isHi);
       }

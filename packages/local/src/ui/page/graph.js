@@ -959,6 +959,23 @@ const IRREVERSIBLE_OPT_RE =
   /发信|发送邮件|对外发|公开发布|合入\s*main|squash\s*merge|指派\s*@?\w*\s*评审|指派\s*reviewer/i;
 const CODE_REPO_OPT_RE = /代码仓|官网.*博客|\/blog\/|rebase|worktree|开\s*draft\s*mr|强推|改仓/i;
 const DRAFT_ONLY_OPT_RE = /仅出草稿|不外发|仅草稿|先看完|暂不指派|保持待命|保持静默/i;
+const UUID_ROUTE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Extracts a seat's session/conversation UUID if present on the status object.
+ * @param {StateObject} o
+ * @returns {string | null}
+ */
+function seatSessionId(o) {
+  const raw =
+    typeof o["session_id"] === "string"
+      ? o["session_id"]
+      : typeof o["conversation_id"] === "string"
+        ? o["conversation_id"]
+        : null;
+  const trimmed = raw !== null ? raw.trim() : "";
+  return trimmed !== "" ? trimmed : null;
+}
 
 /**
  * Analyzes a multi-option decision choice against live seat telemetry to surface:
@@ -971,13 +988,36 @@ const DRAFT_ONLY_OPT_RE = /仅出草稿|不外发|仅草稿|先看完|暂不指�
  */
 export function analyzeDecisionOption(opt, cardSeat, objectsBySeat) {
   const combined = `${opt.label} ${opt.desc}`;
-  const explicitTarget =
+  const rawExplicit =
     typeof opt.target_route === "string" && opt.target_route.trim() !== ""
       ? opt.target_route.trim()
       : null;
+  const explicitTarget =
+    rawExplicit !== null
+      ? rawExplicit.startsWith("@")
+        ? rawExplicit.slice(1).trim()
+        : rawExplicit
+      : null;
 
   let targetSeat = explicitTarget ?? cardSeat;
-  if (explicitTarget === null && objectsBySeat !== null && objectsBySeat !== undefined) {
+  if (explicitTarget !== null && objectsBySeat !== null && objectsBySeat !== undefined) {
+    if (!objectsBySeat.has(targetSeat)) {
+      const needle = targetSeat.toLowerCase();
+      for (const [seatName, o] of objectsBySeat) {
+        if (!isSeat(o)) continue;
+        const sid = seatSessionId(o)?.toLowerCase() ?? "";
+        if (sid !== "" && (sid === needle || (needle.length >= 8 && sid.startsWith(needle)))) {
+          targetSeat = seatName;
+          break;
+        }
+        const title = seatTitle(o, seatName);
+        if (title !== null && title.toLowerCase() === needle) {
+          targetSeat = seatName;
+          break;
+        }
+      }
+    }
+  } else if (explicitTarget === null && objectsBySeat !== null && objectsBySeat !== undefined) {
     // Infer hidden cross-seat handoff if the option text explicitly names another known seat!
     /** @type {{ seat: string, len: number } | null} */
     let bestHit = null;
@@ -995,7 +1035,9 @@ export function analyzeDecisionOption(opt, cardSeat, objectsBySeat) {
   }
 
   const targetObj = objectsBySeat?.get(targetSeat);
-  const targetTitle = seatTitle(targetObj, targetSeat) ?? `@${targetSeat}`;
+  const targetTitle =
+    seatTitle(targetObj, targetSeat) ??
+    (UUID_ROUTE_RE.test(targetSeat) ? `会话 ${targetSeat.slice(0, 8)}` : `@${targetSeat}`);
   const isCrossSeat = targetSeat !== "" && targetSeat !== cardSeat;
   const targetHealth = targetObj !== undefined ? contextHealth(targetObj) : null;
   const targetPct = targetHealth?.pct ?? null;
@@ -1146,7 +1188,14 @@ const T_PAD = 24;
 
 /**
  * @typedef {{ x: number, y: number, w: number, h: number, name: string, obj: StateObject,
- *   device: string | null, user: string, isHub: boolean, isForeign: boolean, isBlackbox: boolean }} TNode
+ *   device: string | null, user: string, isHub: boolean, isForeign: boolean, isBlackbox: boolean,
+ *   elevated?: boolean }} TNode
+ * @typedef {{ seat: string, title: string, reason: "failed" | "blocked" | "ask" | "critical",
+ *   priority: string | null, subtitle: string, pct: number | null,
+ *   healthTier: "ok" | "warn" | "critical" | null, obj: StateObject }} TAttentionItem
+ * @typedef {{ count: number, seats: string[], items: TAttentionItem[] }} TAttentionLane
+ * @typedef {{ x: number, y: number, w: number, h: number, seat: string, title: string,
+ *   reason: "failed" | "blocked" | "ask" | "critical" }} TAttentionGhost
  * @typedef {{ x: number, y: number, w: number, h: number, key: string, prefix: string,
  *   device: string, seats: StateObject[], working: number, idle: number, stopped: number }} TPool
  * @typedef {{ x: number, y: number, w: number, h: number, key: string, name: string, local: boolean,
@@ -1168,10 +1217,12 @@ const T_PAD = 24;
  *   operator: TOperator,
  *   zones: TZone[], divider: { x: number, y1: number, y2: number } | null, gates: TGate[],
  *   enclosures: TEnclosure[], squads: TSquad[], nodes: TNode[], pools: TPool[],
+ *   attentionLane: TAttentionLane | null,
+ *   attentionGhosts: TAttentionGhost[],
  *   sources: (Box & { name: string, obj: StateObject })[],
  *   anchors: Map<string, Box>,
  *   busPaths: { key: string, d: string }[],
- *   rulePaths: { key: string, kind: string, used: boolean, d: string }[],
+ *   rulePaths: { key: string, from: string, to: string, kind: string, used: boolean, d: string }[],
  *   flowPaths: TFlowPath[] }} TerritoryLayout
  */
 
@@ -1257,6 +1308,7 @@ function foldDeviceSeats(seats, deviceKey, expandedPools) {
  *   squads?: { id: string, name: string, color?: string, collapsed?: boolean }[],
  *   collapsedSquads?: ReadonlySet<string>,
  *   seatSquadOverrides?: ReadonlyMap<string, string | null>,
+ *   ackedCompletions?: ReadonlySet<string>,
  * }} opts
  * @returns {TerritoryLayout}
  */
@@ -2238,9 +2290,99 @@ export function territoryLayout(opts) {
   };
   anchorOf.set("__person__", opBox);
 
+  // ── SCHEME 1: TOP FULL-WIDTH HORIZONTAL "NEEDS YOU" SWIMLANE (zero-shift fixed spatial memory!) ──
+  // Collects blocked / failed / unread needs_input / >=85% critical non-hub seats for the top
+  // viewport-wide horizontal swimlane while keeping EVERY seat's fixed home coordinate untouched
+  // and reserving each elevated seat's exact home cell with a quiet ghost footprint.
+  /** @type {TAttentionLane | null} */
+  let attentionLane = null;
+  /** @type {TAttentionGhost[]} */
+  const attentionGhosts = [];
+  if (!team) {
+    /**
+     * @param {StateObject} o
+     * @returns {{ rank: number, reason: "failed" | "blocked" | "ask" | "critical", priority: string | null, subtitle: string } | null}
+     */
+    const attentionHit = (o) => {
+      const st = stateClass(o["state"]);
+      const sq = seatQuestion(o);
+      if (st === "failed" || st === "start_failed") {
+        const err = typeof o["error"] === "string" ? o["error"].trim() : "";
+        return { rank: 0, reason: "failed", priority: "P0", subtitle: err || "运行异常中断" };
+      }
+      if (st === "blocked") {
+        const p = sq?.priority ?? "P1";
+        const r = p === "P0" ? 0 : p === "P1" ? 1 : 2;
+        const prompt = (sq?.text ?? sq?.title ?? "").trim();
+        return { rank: r, reason: "blocked", priority: p, subtitle: prompt || "等待人工决策" };
+      }
+      if (isSeatUnreadCompletion(o, opts.ackedCompletions)) {
+        const comp = seatCompletion(o);
+        if (comp?.kind === "needs_input") {
+          const sum = typeof comp.summary === "string" ? comp.summary.trim() : "";
+          return { rank: 2.5, reason: "ask", priority: null, subtitle: sum || "等待你回复确认" };
+        }
+      }
+      const health = contextHealth(o);
+      if (health !== null && health.tier === "critical") {
+        const tool = typeof o["tool"] === "string" ? o["tool"] : "";
+        return {
+          rank: 3,
+          reason: "critical",
+          priority: null,
+          subtitle: tool ? `${tool} · 上下文接近上限` : "上下文接近上限，建议压缩或接力",
+        };
+      }
+      return null;
+    };
+
+    const nonHubNodes = nodes.filter((n) => !n.isHub && !n.isForeign && !n.isBlackbox);
+    const elevated = nonHubNodes
+      .map((n) => ({ n, hit: attentionHit(n.obj) }))
+      .filter(
+        /** @returns {x is { n: TNode, hit: { rank: number, reason: "failed" | "blocked" | "ask" | "critical", priority: string | null, subtitle: string } }} */
+        (x) => x.hit !== null,
+      )
+      .sort((a, b) => a.hit.rank - b.hit.rank || a.n.name.localeCompare(b.n.name));
+
+    if (elevated.length > 0 && nonHubNodes.length > 4 && elevated.length < nonHubNodes.length) {
+      /** @type {TAttentionItem[]} */
+      const items = [];
+      for (const { n, hit } of elevated) {
+        const title = seatTitle(n.obj, n.name) ?? n.name;
+        const health = contextHealth(n.obj);
+        n.elevated = true;
+        attentionGhosts.push({
+          x: n.x,
+          y: n.y,
+          w: n.w,
+          h: n.h,
+          seat: n.name,
+          title,
+          reason: hit.reason,
+        });
+        items.push({
+          seat: n.name,
+          title,
+          reason: hit.reason,
+          priority: hit.priority,
+          subtitle: hit.subtitle,
+          pct: health?.pct ?? null,
+          healthTier: health?.tier ?? null,
+          obj: n.obj,
+        });
+      }
+      attentionLane = {
+        count: items.length,
+        seats: items.map((x) => x.seat),
+        items,
+      };
+    }
+  }
+
   // ── STATIC RULE EDGES (allow / deny / manage / subscribe) ──
   const staticEdges = extractStaticEdges(opts.rules, seats, sources, opts.seenPairs ?? new Set());
-  /** @type {{ key: string, kind: string, used: boolean, d: string }[]} */
+  /** @type {{ key: string, from: string, to: string, kind: string, used: boolean, d: string }[]} */
   const rulePaths = [];
   for (let i = 0; i < staticEdges.length; i++) {
     const e = /** @type {StaticRuleEdge} */ (staticEdges[i]);
@@ -2256,6 +2398,8 @@ export function territoryLayout(opts) {
     const my = Math.min(ay, by) + arch;
     rulePaths.push({
       key: `rule-${e.kind}-${e.from}-${e.to}`,
+      from: e.from,
+      to: e.to,
       kind: e.kind,
       used: e.used,
       d: `M ${ax} ${ay} Q ${mx} ${my} ${bx} ${by}`,
@@ -2391,6 +2535,8 @@ export function territoryLayout(opts) {
     squads,
     nodes,
     pools,
+    attentionLane,
+    attentionGhosts,
     sources: srcBoxes,
     anchors: anchorOf,
     busPaths,

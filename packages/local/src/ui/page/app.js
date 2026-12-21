@@ -198,6 +198,189 @@ function hideTooltips() {
   const t2 = document.getElementById("cosmos-tooltip");
   if (t2 !== null) t2.hidden = true;
   hideUiTooltip();
+  closePorcelainMenu();
+}
+
+/** @type {Record<string, string>} */
+const ORG_COLOR_HEX = {
+  sky: "#0ea5e9",
+  gold: "#e5a119",
+  mint: "#10b981",
+  violet: "#8b5cf6",
+  coral: "#f97316",
+  slate: "#64748b",
+};
+
+/** @param {string | undefined} color */
+function orgColorHex(color) {
+  return ORG_COLOR_HEX[color ?? "sky"] ?? "#0ea5e9";
+}
+
+/** @param {Record<string, unknown> | undefined} o */
+function seatDotHex(o) {
+  const st = stateClass(o?.["state"]);
+  if (st === "working") return "#38bdf8";
+  if (st === "blocked") return "#e5a119";
+  if (st === "failed") return "#e11d48";
+  if (st === "idle") return "#10b981";
+  return "#94a3b8";
+}
+
+/**
+ * @typedef {{
+ *   kind?: "option" | "sep" | "action",
+ *   value?: string,
+ *   label?: string,
+ *   sub?: string,
+ *   dot?: string,
+ *   icon?: string,
+ *   selected?: boolean,
+ *   onSelect?: () => void,
+ * }} PorcelainMenuItem
+ */
+
+/** @type {{ trigger: HTMLElement | null, items: PorcelainMenuItem[], hiIdx: number }} */
+const uiMenuState = { trigger: null, items: [], hiIdx: -1 };
+
+function closePorcelainMenu() {
+  const menu = document.getElementById("ui-menu");
+  if (menu !== null) {
+    menu.classList.remove("is-visible");
+    menu.hidden = true;
+    menu.replaceChildren();
+  }
+  if (uiMenuState.trigger !== null) {
+    uiMenuState.trigger.classList.remove("is-open");
+    uiMenuState.trigger.setAttribute("aria-expanded", "false");
+    uiMenuState.trigger = null;
+  }
+  uiMenuState.items = [];
+  uiMenuState.hiIdx = -1;
+}
+
+/**
+ * Opens the unified frosted porcelain-glass custom dropdown menu anchored to `trigger`.
+ * @param {HTMLElement} trigger
+ * @param {PorcelainMenuItem[]} items
+ */
+function openPorcelainMenu(trigger, items) {
+  const menu = document.getElementById("ui-menu");
+  if (menu === null) return;
+  if (uiMenuState.trigger === trigger && !menu.hidden) {
+    closePorcelainMenu();
+    return;
+  }
+  closePorcelainMenu();
+  hideUiTooltip();
+
+  uiMenuState.trigger = trigger;
+  uiMenuState.items = items;
+  uiMenuState.hiIdx = items.findIndex((it) => it.kind !== "sep" && it.selected === true);
+  trigger.classList.add("is-open");
+  trigger.setAttribute("aria-expanded", "true");
+
+  const frag = document.createDocumentFragment();
+  items.forEach((it, idx) => {
+    if (it.kind === "sep") {
+      const sep = document.createElement("div");
+      sep.className = "ui-menu-sep";
+      frag.append(sep);
+      return;
+    }
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.role = "option";
+    btn.dataset["menuIdx"] = String(idx);
+    btn.className = `ui-menu-item${it.selected ? " is-selected" : ""}${it.kind === "action" ? " is-action" : ""}`;
+    btn.setAttribute("aria-selected", String(Boolean(it.selected)));
+    if (it.icon) {
+      btn.append(iconEl(document, it.icon, { size: 12 }));
+    } else if (it.dot) {
+      const dot = document.createElement("span");
+      dot.className = "ui-menu-dot";
+      dot.style.background = it.dot;
+      btn.append(dot);
+    }
+    const tx = document.createElement("span");
+    tx.className = "ui-menu-text";
+    tx.append(t("span", it.label ?? "", { className: "ui-menu-lbl" }));
+    if (it.sub) tx.append(t("span", it.sub, { className: "ui-menu-sub" }));
+    btn.append(tx);
+    if (it.selected) {
+      const chk = document.createElement("span");
+      chk.className = "ui-menu-chk";
+      chk.append(iconEl(document, "check", { size: 12 }));
+      btn.append(chk);
+    }
+    btn.addEventListener("pointerenter", () => {
+      uiMenuState.hiIdx = idx;
+      for (const n of menu.querySelectorAll(".ui-menu-item")) {
+        n.classList.toggle("is-hi", n === btn);
+      }
+    });
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const cb = it.onSelect;
+      closePorcelainMenu();
+      cb?.();
+    });
+    frag.append(btn);
+  });
+
+  menu.replaceChildren(frag);
+  menu.hidden = false;
+  menu.classList.remove("is-visible", "is-above");
+  menu.style.left = "0px";
+  menu.style.top = "0px";
+
+  const tr = trigger.getBoundingClientRect();
+  const minW = Math.max(176, Math.round(tr.width));
+  menu.style.minWidth = `${minW}px`;
+  const mw = menu.offsetWidth;
+  const mh = menu.offsetHeight;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const gap = 6;
+  const placeAbove = tr.bottom + gap + mh > vh - 12 && tr.top - gap - mh >= 12;
+  const top = placeAbove ? tr.top - mh - gap : tr.bottom + gap;
+  const left = Math.max(10, Math.min(vw - mw - 10, tr.left));
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+  menu.classList.toggle("is-above", placeAbove);
+  requestAnimationFrame(() => {
+    if (uiMenuState.trigger === trigger && !menu.hidden) menu.classList.add("is-visible");
+  });
+}
+
+function syncLinePickerButton() {
+  const lblEl = document.getElementById("line-picker-label");
+  const dotEl = document.getElementById("line-picker-dot");
+  const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById("line-select"));
+  if (lblEl === null || sel === null) return;
+  const opt = sel.selectedOptions[0] ?? sel.options[0];
+  const curLine = sel.value || page.line || "default";
+  const meta = projectMetaFor(curLine);
+  lblEl.textContent = visible(opt?.textContent || meta.name || curLine);
+  if (dotEl !== null) dotEl.style.background = orgColorHex(meta.color);
+}
+
+function syncPaletteLinePickerButton() {
+  const lblEl = document.getElementById("pal-line-label");
+  const dotEl = document.getElementById("pal-line-dot");
+  const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById("pal-line-select"));
+  if (lblEl === null || sel === null) return;
+  const curLine = sel.value || page.palLine || page.line || "default";
+  const meta = projectMetaFor(curLine);
+  lblEl.textContent = visible(meta.name || curLine);
+  if (dotEl !== null) dotEl.style.background = orgColorHex(meta.color);
+}
+
+function syncCollabTargetPickerButton() {
+  const lblEl = document.getElementById("composer-to-label");
+  const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById("composer-to"));
+  if (lblEl === null || sel === null) return;
+  const opt = sel.selectedOptions[0] ?? sel.options[0];
+  lblEl.textContent = visible(opt?.textContent || "选择席位");
 }
 
 /** @type {number | null} */
@@ -353,8 +536,23 @@ function wireGlobalTooltips() {
   );
   document.addEventListener("focusout", hideUiTooltip, true);
   document.addEventListener("pointerdown", hideUiTooltip, true);
-  document.addEventListener("scroll", hideUiTooltip, true);
-  window.addEventListener("blur", hideUiTooltip);
+  document.addEventListener(
+    "scroll",
+    (e) => {
+      hideUiTooltip();
+      if (uiMenuState.trigger !== null) {
+        const menu = document.getElementById("ui-menu");
+        if (menu !== null && !(e.target instanceof Node && menu.contains(e.target))) {
+          closePorcelainMenu();
+        }
+      }
+    },
+    true,
+  );
+  window.addEventListener("blur", () => {
+    hideUiTooltip();
+    closePorcelainMenu();
+  });
 }
 
 /** Keeps the active line's `<option>` label count synchronized live when seats spawn/exit. */
@@ -372,6 +570,7 @@ function syncActiveLineOptionCount() {
       break;
     }
   }
+  syncLinePickerButton();
 }
 
 /** @param {string} tag @param {unknown} text @param {{ multiline?: boolean, className?: string }} [o] */
@@ -830,7 +1029,8 @@ function hydrateStaticIcons() {
   for (const node of document.querySelectorAll("[data-icon]")) {
     const name = node.getAttribute("data-icon");
     if (name === null) continue;
-    node.replaceChildren(iconEl(document, name, { size: 13 }));
+    const sz = node.classList.contains("ui-picker-chev") ? 11 : 13;
+    node.replaceChildren(iconEl(document, name, { size: sz }));
   }
 }
 
@@ -1578,6 +1778,7 @@ async function loadLines() {
   } else {
     select.value = page.line;
   }
+  syncLinePickerButton();
   void refreshAllLinesSnapshot();
 }
 
@@ -1597,6 +1798,7 @@ function syncPaletteLineSelect() {
     page.palLine = page.line ?? lines[0] ?? "default";
   }
   sel.value = page.palLine;
+  syncPaletteLinePickerButton();
 }
 
 /** Ingests backend `workspace_org_state` into `page.workspaceOrg` and syncs collapsed folder flags.
@@ -1982,6 +2184,7 @@ function selectLine(line, opts = {}) {
   page.line = line;
   const select = /** @type {HTMLSelectElement} */ (el("line-select"));
   if ([...select.options].some((o) => o.value === line)) select.value = line;
+  syncLinePickerButton();
   if (!page.paletteOpen) {
     page.palLine = line;
     syncPaletteLineSelect();
@@ -2561,6 +2764,9 @@ function setEntryMode(on, opts = {}) {
     desk.style.pointerEvents = "";
     desk.hidden = false;
     vp.hidden = true;
+    const attnLane = document.getElementById("attention-swimlane");
+    if (attnLane !== null) attnLane.hidden = true;
+    el("canvas-stage").classList.remove("has-attn-lane");
     draw();
     if (!reduced && typeof desk.animate === "function") {
       morphSurfaceWithTrigger(plusBtn ?? el("desk-toggle-btn"), el("entry-form"), false);
@@ -2711,6 +2917,9 @@ function setConstellationMode(on, origin = null) {
     el("perm-inspector").hidden = true;
     el("perm-inspector").classList.remove("is-open");
     el("account-rail").hidden = true;
+    const attnLane = document.getElementById("attention-swimlane");
+    if (attnLane !== null) attnLane.hidden = true;
+    stage.classList.remove("has-attn-lane");
     page.cosmosFocus = null;
     page.cosmosAnimateNext = true;
     constView.style.pointerEvents = "";
@@ -2788,6 +2997,7 @@ function setConstellationMode(on, origin = null) {
         constView.hidden = true;
         constView.style.pointerEvents = "";
         diveOut.cancel();
+        if (!page.entryMode) panZoom?.resetView(false);
       }
     };
     if (!vp.hidden && typeof vp.animate === "function") {
@@ -3211,6 +3421,8 @@ function renderAll() {
         metaEl: el("canvas-meta"),
         accountRailEl: el("account-rail"),
         lineBadgesEl: el("line-badges"),
+        swimlaneEl: document.getElementById("attention-swimlane"),
+        stageEl: el("canvas-stage"),
         clearFocusBtn: /** @type {HTMLButtonElement} */ (el("ctrl-clear-focus")),
         resetPosBtn: /** @type {HTMLButtonElement} */ (el("ctrl-reset-pos")),
         objects: activeObjects,
@@ -5159,18 +5371,38 @@ function renderSeatDrawer() {
           ...(isArmed ? [t("span", "确认")] : []),
           iconEl(document, "chevron-right", { size: 11 }),
         );
+        const bodyWrap = document.createElement("div");
+        bodyWrap.className = "drawer-q-opt-body";
+        const topWrap = document.createElement("div");
+        topWrap.className = "drawer-q-opt-top";
+        if (opt.recommended) {
+          topWrap.append(iconEl(document, "star-solid", { size: 9, className: "t-primary-star" }));
+        }
+        topWrap.append(t("span", opt.label, { className: "drawer-q-opt-lbl" }));
+        bodyWrap.append(topWrap);
+        if (opt.desc.trim() !== "") {
+          bodyWrap.append(t("span", opt.desc, { className: "drawer-q-opt-desc" }));
+        }
+        if (meta.isCrossSeat || (meta.isOverloaded && meta.targetPct !== null)) {
+          const metaRow = document.createElement("div");
+          metaRow.className = "drawer-q-opt-meta";
+          if (meta.isCrossSeat) {
+            const crossChip = t("span", `⇄ ${meta.targetTitle}`, {
+              className: "dec-meta-chip is-cross",
+            });
+            crossChip.title = `转派至 ${meta.targetTitle}`;
+            metaRow.append(crossChip);
+          }
+          if (meta.isOverloaded && meta.targetPct !== null) {
+            metaRow.append(
+              t("span", `⚠ ${meta.targetPct}%`, { className: "dec-meta-chip is-overload" }),
+            );
+          }
+          bodyWrap.append(metaRow);
+        }
         optBtn.append(
           t("span", String(optIdx + 1), { className: "dec-opt-key" }),
-          ...(opt.recommended
-            ? [iconEl(document, "star-solid", { size: 9, className: "t-primary-star" })]
-            : []),
-          t("span", opt.label, { className: "drawer-q-opt-lbl" }),
-          ...(meta.isCrossSeat
-            ? [t("span", `⇄ ${meta.targetTitle}`, { className: "dec-meta-chip is-cross" })]
-            : []),
-          ...(meta.isOverloaded && meta.targetPct !== null
-            ? [t("span", `⚠ ${meta.targetPct}%`, { className: "dec-meta-chip is-overload" })]
-            : []),
+          bodyWrap,
           goWrap,
         );
         optBtn.addEventListener("click", () => {
@@ -5289,35 +5521,33 @@ function renderSeatDrawer() {
       );
       healthSec.append(left);
     }
-    if (wt !== null || sessId !== null) {
-      const wtBar = document.createElement("div");
-      wtBar.className = "drawer-wt-bar";
-      if (wt !== null) {
-        const wtPill = document.createElement("span");
-        wtPill.className = `drawer-wt-pill${wt.dirty ? " is-dirty" : ""}`;
-        wtPill.title = wt.path ?? wt.branch;
-        wtPill.append(
-          iconEl(document, "git-branch", { size: 11 }),
-          t("span", wt.dirty ? `${wt.branch} · ${wt.dirtyCount} 处改动` : `${wt.branch} · 干净`),
-        );
-        wtBar.append(wtPill);
-      }
-      if (sessId !== null) {
-        const cidBtn = document.createElement("button");
-        cidBtn.type = "button";
-        cidBtn.className = "drawer-cid-btn";
-        cidBtn.title = `复制会话 ID：${sessId}`;
-        cidBtn.append(t("span", sessId.slice(0, 8)), iconEl(document, "copy", { size: 10 }));
-        cidBtn.addEventListener("click", () => copyText(sessId, cidBtn));
-        wtBar.append(cidBtn);
-      }
-      healthSec.append(wtBar);
+    // Row 2: Unified compact metadata ribbon (Session ID + Worktree + non-redundant badges & links)
+    const metaRibbon = document.createElement("div");
+    metaRibbon.className = "drawer-meta-ribbon";
+    if (sessId !== null) {
+      const cidBtn = document.createElement("button");
+      cidBtn.type = "button";
+      cidBtn.className = "drawer-cid-btn";
+      cidBtn.title = `复制会话 ID：${sessId}`;
+      cidBtn.append(t("span", sessId.slice(0, 8)), iconEl(document, "copy", { size: 10 }));
+      cidBtn.addEventListener("click", () => copyText(sessId, cidBtn));
+      metaRibbon.append(cidBtn);
+    }
+    if (wt !== null) {
+      const wtPill = document.createElement("span");
+      wtPill.className = `drawer-wt-pill${wt.dirty ? " is-dirty" : ""}`;
+      wtPill.title = wt.path ?? wt.branch;
+      wtPill.append(
+        iconEl(document, "git-branch", { size: 11 }),
+        t("span", wt.dirty ? `${wt.branch} · ${wt.dirtyCount}` : wt.branch),
+      );
+      metaRibbon.append(wtPill);
     }
     if (sigMeta !== null) {
-      const metaRow = document.createElement("div");
-      metaRow.className = "drawer-sig-meta";
+      const redundantBadges = new Set(["IDE 会话", "IDE 运行中", "IDE 空闲"]);
       for (const b of sigMeta.badges) {
-        metaRow.append(t("span", b.label, { className: `sig-badge is-${b.tone}` }));
+        if (redundantBadges.has(b.label.trim())) continue;
+        metaRibbon.append(t("span", b.label, { className: `sig-badge is-${b.tone}` }));
       }
       for (const lk of sigMeta.links) {
         const lBtn = document.createElement("button");
@@ -5330,11 +5560,12 @@ function renderSeatDrawer() {
           iconEl(document, "copy", { size: 10 }),
         );
         lBtn.addEventListener("click", () => copyText(lk.url, lBtn));
-        metaRow.append(lBtn);
+        metaRibbon.append(lBtn);
       }
-      if (metaRow.childElementCount > 0) healthSec.append(metaRow);
     }
-    // L1 Project & L2 Squad inline assignment controls (for non-hub, non-foreign seats)
+    if (metaRibbon.childElementCount > 0) healthSec.append(metaRibbon);
+
+    // Row 3: Custom Porcelain Project / Squad breadcrumb pickers (zero native <select>!)
     if (!isForeign && !isBlackbox && o !== undefined && seat !== hubName()) {
       const curLine = page.line ?? page.lineOrder[0] ?? "default";
       const curProjMeta = projectMetaFor(curLine);
@@ -5342,14 +5573,11 @@ function renderSeatDrawer() {
       const effectiveSqId = page.localSeatSquadOverrides.has(seat)
         ? (page.localSeatSquadOverrides.get(seat) ?? "")
         : (curSq?.id ?? "");
-      const orgRow = document.createElement("div");
-      orgRow.className = "drawer-org-row";
+      const activeSq = curProjMeta.squads.find((sq) => sq.id === effectiveSqId) ?? null;
+      const orgBar = document.createElement("div");
+      orgBar.className = "drawer-org-bar";
 
       if (page.workspaceOrg.projects.length > 1 || page.supportsWorkspaceOrg) {
-        orgRow.append(t("span", "项目", { className: "drawer-org-lbl" }));
-        const projSel = document.createElement("select");
-        projSel.className = "drawer-org-sel";
-        projSel.title = "切换该席位所属的大项目（星岛）";
         const projs =
           page.workspaceOrg.projects.length > 0
             ? page.workspaceOrg.projects
@@ -5361,52 +5589,106 @@ function renderSeatDrawer() {
                   squads: curProjMeta.squads,
                 },
               ];
-        for (const p of projs) {
-          const opt = document.createElement("option");
-          opt.value = p.id;
-          opt.textContent = visible(p.name);
-          if (p.id === curLine) opt.selected = true;
-          projSel.append(opt);
-        }
-        projSel.addEventListener("change", () => {
-          const nextProj = projSel.value;
-          if (nextProj && nextProj !== curLine) {
-            void assignSeatOrg(seat, nextProj, null);
-          }
+        const projBtn = document.createElement("button");
+        projBtn.type = "button";
+        projBtn.className = "ui-picker-btn";
+        projBtn.setAttribute("aria-haspopup", "listbox");
+        projBtn.setAttribute("aria-expanded", "false");
+        projBtn.title = "切换所属大项目（星岛）";
+        const pLead = document.createElement("span");
+        pLead.className = "drawer-org-btn-lead";
+        const pDot = document.createElement("span");
+        pDot.className = "ui-picker-dot";
+        pDot.style.background = orgColorHex(curProjMeta.color);
+        pLead.append(pDot, t("span", curProjMeta.name, { className: "ui-picker-lbl" }));
+        const pChev = document.createElement("span");
+        pChev.className = "ui-picker-chev";
+        pChev.append(iconEl(document, "chevron-down", { size: 11 }));
+        projBtn.append(pLead, pChev);
+        projBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          /** @type {PorcelainMenuItem[]} */
+          const items = projs.map((p) => ({
+            value: p.id,
+            label: p.name,
+            sub: p.name !== p.id ? p.id : undefined,
+            dot: orgColorHex(p.color),
+            selected: p.id === curLine,
+            onSelect: () => {
+              if (p.id !== curLine) void assignSeatOrg(seat, p.id, null);
+            },
+          }));
+          items.push(
+            { kind: "sep" },
+            {
+              kind: "action",
+              icon: "plus",
+              label: "新建大项目…",
+              onSelect: () => openOrgModal({ kind: "project-create" }),
+            },
+          );
+          openPorcelainMenu(projBtn, items);
         });
-        orgRow.append(projSel);
+        orgBar.append(projBtn, t("span", "/", { className: "drawer-org-sep" }));
       }
 
-      orgRow.append(t("span", "小团队", { className: "drawer-org-lbl" }));
-      const sqSel = document.createElement("select");
-      sqSel.className = "drawer-org-sel";
-      sqSel.title = "将此席位归入某小团队（Folder）或新建小团队";
-      const noneOpt = document.createElement("option");
-      noneOpt.value = "";
-      noneOpt.textContent = "未分组";
-      if (effectiveSqId === "") noneOpt.selected = true;
-      sqSel.append(noneOpt);
-      for (const sq of curProjMeta.squads) {
-        const opt = document.createElement("option");
-        opt.value = sq.id;
-        opt.textContent = visible(sq.name);
-        if (sq.id === effectiveSqId) opt.selected = true;
-        sqSel.append(opt);
+      const sqBtn = document.createElement("button");
+      sqBtn.type = "button";
+      sqBtn.className = "ui-picker-btn";
+      sqBtn.setAttribute("aria-haspopup", "listbox");
+      sqBtn.setAttribute("aria-expanded", "false");
+      sqBtn.title = "归入小团队分组（Folder）";
+      const sLead = document.createElement("span");
+      sLead.className = `drawer-org-btn-lead${activeSq === null ? " is-empty" : ""}`;
+      if (activeSq !== null) {
+        const sDot = document.createElement("span");
+        sDot.className = "ui-picker-dot";
+        sDot.style.background = orgColorHex(activeSq.color);
+        sLead.append(sDot, t("span", activeSq.name, { className: "ui-picker-lbl" }));
+      } else {
+        sLead.append(
+          iconEl(document, "folder", { size: 12 }),
+          t("span", "未分组", { className: "ui-picker-lbl" }),
+        );
       }
-      const newOpt = document.createElement("option");
-      newOpt.value = "__new__";
-      newOpt.textContent = "+ 新建小团队…";
-      sqSel.append(newOpt);
-      sqSel.addEventListener("change", () => {
-        if (sqSel.value === "__new__") {
-          sqSel.value = effectiveSqId;
-          openOrgModal({ kind: "squad-create", line: curLine });
-          return;
-        }
-        void assignSeatOrg(seat, curLine, sqSel.value === "" ? null : sqSel.value);
+      const sChev = document.createElement("span");
+      sChev.className = "ui-picker-chev";
+      sChev.append(iconEl(document, "chevron-down", { size: 11 }));
+      sqBtn.append(sLead, sChev);
+      sqBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        /** @type {PorcelainMenuItem[]} */
+        const items = [
+          {
+            value: "",
+            label: "未分组",
+            icon: "folder",
+            selected: effectiveSqId === "",
+            onSelect: () => {
+              if (effectiveSqId !== "") void assignSeatOrg(seat, curLine, null);
+            },
+          },
+          ...curProjMeta.squads.map((sq) => ({
+            value: sq.id,
+            label: sq.name,
+            dot: orgColorHex(sq.color),
+            selected: sq.id === effectiveSqId,
+            onSelect: () => {
+              if (sq.id !== effectiveSqId) void assignSeatOrg(seat, curLine, sq.id);
+            },
+          })),
+          { kind: "sep" },
+          {
+            kind: "action",
+            icon: "folder-plus",
+            label: "新建小团队…",
+            onSelect: () => openOrgModal({ kind: "squad-create", line: curLine }),
+          },
+        ];
+        openPorcelainMenu(sqBtn, items);
       });
-      orgRow.append(sqSel);
-      healthSec.append(orgRow);
+      orgBar.append(sqBtn);
+      healthSec.append(orgBar);
     }
     if (showSelfHeal) {
       const seatSt = stateClass(o["state"]);
@@ -8946,6 +9228,7 @@ function renderCollabView(now) {
     onFocusReply: (seat) => {
       const sel = /** @type {HTMLSelectElement} */ (el("composer-to"));
       if ([...sel.options].some((opt) => opt.value === seat)) sel.value = seat;
+      syncCollabTargetPickerButton();
       updateCollabGuard();
       el("composer-text").focus();
     },
@@ -9040,6 +9323,7 @@ function renderCollabView(now) {
         : (hub ?? (autoPreview ? AUTO_NEW_TARGET : (seats[0] ?? "")));
     sel.value = defaultSeat;
   }
+  syncCollabTargetPickerButton();
   const canSend = sel.value !== "";
   ta.disabled = !canSend;
   ta.placeholder = !canSend
@@ -10549,6 +10833,7 @@ function wireCommandPalette() {
     page.palLine = ln;
     page.nowTarget = "";
     page.nowTargetPoolPrefix = "";
+    syncPaletteLinePickerButton();
     page.waitForIds.clear();
     page.attachedRefs = [];
     closePopover();
@@ -10573,6 +10858,30 @@ function wireCommandPalette() {
     } else {
       pickDefault();
     }
+  });
+
+  document.getElementById("pal-line-btn")?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const btn = /** @type {HTMLElement} */ (ev.currentTarget);
+    const lines =
+      page.lineOrder.length > 0 ? page.lineOrder : page.line ? [page.line] : ["default"];
+    openPorcelainMenu(
+      btn,
+      lines.map((ln) => {
+        const meta = projectMetaFor(ln);
+        return {
+          value: ln,
+          label: meta.name,
+          sub: meta.name !== ln ? ln : undefined,
+          dot: orgColorHex(meta.color),
+          selected: ln === page.palLine,
+          onSelect: () => {
+            palLineSel.value = ln;
+            palLineSel.dispatchEvent(new Event("change", { bubbles: true }));
+          },
+        };
+      }),
+    );
   });
 
   el("now-target-btn").addEventListener("click", () => {
@@ -10773,6 +11082,81 @@ function wire() {
       selectLine(nextLine);
       if (page.entryMode && !keepEntry) setEntryMode(false, { stayTerritory: true });
     }
+  });
+
+  document.getElementById("line-picker-btn")?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const btn = /** @type {HTMLElement} */ (ev.currentTarget);
+    /** @type {PorcelainMenuItem[]} */
+    const items = [...lineSel.options].map((opt) => {
+      const ln = opt.value;
+      const meta = projectMetaFor(ln);
+      const m = /\((\d+)\)\s*$/.exec(opt.textContent ?? "");
+      return {
+        value: ln,
+        label: meta.name || ln,
+        sub: m !== null ? `${m[1]} 席` : meta.name !== ln ? ln : undefined,
+        dot: orgColorHex(meta.color),
+        selected: ln === page.line,
+        onSelect: () => {
+          lineSel.value = ln;
+          lineSel.dispatchEvent(new Event("change", { bubbles: true }));
+        },
+      };
+    });
+    if (page.supportsWorkspaceOrg || page.demo) {
+      items.push(
+        { kind: "sep" },
+        {
+          kind: "action",
+          icon: "plus",
+          label: "新建大项目…",
+          onSelect: () => openOrgModal({ kind: "project-create" }),
+        },
+      );
+    }
+    openPorcelainMenu(btn, items);
+  });
+
+  document.getElementById("composer-to-btn")?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const btn = /** @type {HTMLElement} */ (ev.currentTarget);
+    const sel = /** @type {HTMLSelectElement} */ (el("composer-to"));
+    /** @type {PorcelainMenuItem[]} */
+    const items = [...sel.options]
+      .filter((opt) => !opt.disabled && opt.value !== "")
+      .map((opt) => {
+        const val = opt.value;
+        if (val === AUTO_NEW_TARGET) {
+          return {
+            kind: "action",
+            value: val,
+            icon: "plus",
+            label: opt.textContent ?? "自动新建席位",
+            selected: sel.value === val,
+            onSelect: () => {
+              sel.value = val;
+              syncCollabTargetPickerButton();
+              updateCollabGuard();
+            },
+          };
+        }
+        const o = page.status.objects.get(val);
+        const lbl = seatTitle(o, val);
+        return {
+          value: val,
+          label: lbl ?? `@${val}`,
+          sub: lbl && lbl !== val ? `@${val}` : undefined,
+          dot: seatDotHex(o),
+          selected: sel.value === val,
+          onSelect: () => {
+            sel.value = val;
+            syncCollabTargetPickerButton();
+            updateCollabGuard();
+          },
+        };
+      });
+    if (items.length > 0) openPorcelainMenu(btn, items);
   });
 
   document.getElementById("brand-home-btn")?.addEventListener("click", () => {
@@ -11067,6 +11451,14 @@ function wire() {
       const target = /** @type {Element | null} */ (e.target);
       if (target === null) return;
       if (
+        uiMenuState.trigger !== null &&
+        target.closest("#ui-menu") === null &&
+        target !== uiMenuState.trigger &&
+        !uiMenuState.trigger.contains(target)
+      ) {
+        closePorcelainMenu();
+      }
+      if (
         page.entryPopover.open &&
         target.closest("#entry-popover, #entry-target-btn, .ed-seat-pill") === null
       ) {
@@ -11191,7 +11583,42 @@ function wire() {
         return;
       }
     }
+    if (uiMenuState.trigger !== null) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const menu = document.getElementById("ui-menu");
+        if (menu !== null) {
+          const selectable = uiMenuState.items
+            .map((it, i) => (it.kind !== "sep" ? i : -1))
+            .filter((i) => i >= 0);
+          if (selectable.length > 0) {
+            const curPos = selectable.indexOf(uiMenuState.hiIdx);
+            const delta = e.key === "ArrowDown" ? 1 : -1;
+            const nextIdx =
+              selectable[(curPos + delta + selectable.length) % selectable.length] ?? selectable[0];
+            uiMenuState.hiIdx = nextIdx;
+            for (const n of menu.querySelectorAll(".ui-menu-item")) {
+              const isHi = Number(n.getAttribute("data-menu-idx")) === nextIdx;
+              n.classList.toggle("is-hi", isHi);
+              if (isHi) n.scrollIntoView({ block: "nearest" });
+            }
+          }
+        }
+        return;
+      }
+      if (e.key === "Enter" && uiMenuState.hiIdx >= 0) {
+        e.preventDefault();
+        const chosen = uiMenuState.items[uiMenuState.hiIdx];
+        closePorcelainMenu();
+        chosen?.onSelect?.();
+        return;
+      }
+    }
     if (e.key === "Escape") {
+      if (uiMenuState.trigger !== null) {
+        closePorcelainMenu();
+        return;
+      }
       hideTooltips();
       const acctForm = document.getElementById("account-add-form");
       if (

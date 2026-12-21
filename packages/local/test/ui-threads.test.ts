@@ -910,6 +910,55 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
     assert.equal(soloLay.zones.length, 0);
     assert.equal(soloLay.enclosures.length, 0);
     assert.equal(soloLay.mode, "star");
+    assert.equal(soloLay.attentionLane, null, "small healthy line renders zero attention lane");
+    assert.equal(soloLay.attentionGhosts.length, 0);
+
+    // 3b. Scheme 1 Attention Lane: elevates blocked & >=85% critical seats while preserving fixed ghost slots!
+    const sixObjs = [
+      { seat: "router", state: "working", instance: {} },
+      { seat: "a-healthy", state: "idle", instance: {} },
+      { seat: "b-healthy", state: "working", instance: {} },
+      { seat: "c-healthy", state: "idle", instance: {} },
+      { seat: "d-healthy", state: "idle", instance: {} },
+      {
+        seat: "e-crit",
+        session_name: "高载席",
+        state: "working",
+        instance: {},
+        signals: { context_window: { used_percentage: 95 } },
+      },
+      {
+        seat: "f-p1",
+        session_name: "待决席",
+        state: "blocked",
+        instance: {},
+        signals: { question: { priority: "P1", text: "请拍板" } },
+      },
+    ];
+    const attnLay = territoryLayout({
+      objects: sixObjs,
+      rules: { version: 2, star: { hub: "router" } },
+      localDevice: "mac-mini",
+      me: "zyr",
+      width: 1100,
+    });
+    assert.ok(attnLay.attentionLane !== null, "produces top swimlane metadata when alerts exist");
+    assert.deepEqual(attnLay.attentionLane.seats, ["f-p1", "e-crit"]);
+    assert.equal(attnLay.attentionLane.items.length, 2);
+    assert.equal(attnLay.attentionLane.items[0]?.priority, "P1");
+    assert.equal(attnLay.attentionLane.items[1]?.pct, 95);
+    assert.equal(
+      attnLay.attentionGhosts.length,
+      2,
+      "reserves exact ghost slots for elevated seats",
+    );
+    const fNode = attnLay.nodes.find((n) => n.name === "f-p1");
+    const aNode = attnLay.nodes.find((n) => n.name === "a-healthy");
+    const fGhost = attnLay.attentionGhosts.find((g) => g.seat === "f-p1");
+    assert.ok(fNode !== undefined && aNode !== undefined && fGhost !== undefined);
+    assert.equal(fNode.elevated, true);
+    assert.equal(fNode.y, fGhost.y, "fixed spatial grid coordinates never shift");
+    assert.ok(fGhost.y > aNode.y, "ghost footprint preserves exact home slot in row 2");
 
     // 4. Mesh: zero fake hub bus
     const meshLay = territoryLayout({
@@ -1963,6 +2012,66 @@ describe("batolin ui: worktree telemetry, collab archive search & urgency smart 
     );
     assert.equal(ext.isIrreversible, true);
     assert.equal(ext.highRisk, true);
+
+    // Conversation UUID target_route resolves to matching seat's human title & live context (not raw 36-char UUID)
+    const uuidObjs = new Map<string, Record<string, unknown>>([
+      ...objs,
+      [
+        "ide-11387a25",
+        {
+          seat: "ide-11387a25",
+          session_name: "SaveSlot 0.6.0 OSS",
+          session_id: "11387a25-b7ad-4475-a010-ced33db37cde",
+          state: "working",
+          instance: {},
+          signals: { context_window: { used_percentage: 49 } },
+        },
+      ],
+    ]);
+    const uuidKnown = analyzeDecisionOption(
+      {
+        id: "rebase_pr",
+        label: "立即 rebase #1310 & #1311 并续跑 PR 3",
+        desc: "由开源 0.6.0 会话承接。",
+        recommended: true,
+        target_route: "11387a25-b7ad-4475-a010-ced33db37cde",
+      },
+      "social-growth",
+      uuidObjs,
+    );
+    assert.equal(uuidKnown.targetSeat, "ide-11387a25");
+    assert.equal(uuidKnown.targetTitle, "SaveSlot 0.6.0 OSS");
+    assert.equal(uuidKnown.isCrossSeat, true);
+    assert.equal(uuidKnown.targetPct, 49);
+
+    // Same-seat UUID target_route does NOT trigger false cross-seat handoff
+    const uuidSelf = analyzeDecisionOption(
+      {
+        id: "stay_self",
+        label: "本会话直接续跑",
+        desc: "",
+        recommended: false,
+        target_route: "11387a25-b7ad-4475-a010-ced33db37cde",
+      },
+      "ide-11387a25",
+      uuidObjs,
+    );
+    assert.equal(uuidSelf.targetSeat, "ide-11387a25");
+    assert.equal(uuidSelf.isCrossSeat, false);
+
+    // Unmatched raw UUID falls back to compact 8-char label instead of 36-char UUID
+    const uuidUnknown = analyzeDecisionOption(
+      {
+        id: "orphan",
+        label: "转派给离线会话",
+        desc: "",
+        recommended: false,
+        target_route: "deadbeef-1234-5678-90ab-cdef01234567",
+      },
+      "social-growth",
+      uuidObjs,
+    );
+    assert.equal(uuidUnknown.targetTitle, "会话 deadbeef");
   });
 
   it("extracts seatCompletion, evaluates unread state, and merges natural completions into collectReviewItems", () => {
