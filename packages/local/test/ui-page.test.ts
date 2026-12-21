@@ -201,6 +201,7 @@ describe("the page's scripts", () => {
     const files = readdirSync(PAGE).filter((f) => f.endsWith(".js"));
     assert.deepEqual(files.sort(), [
       "app.js",
+      "avatars.js",
       "boot.js",
       "collab.js",
       "dom.js",

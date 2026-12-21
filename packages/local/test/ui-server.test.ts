@@ -402,6 +402,7 @@ describe("batolin ui: the prefix", () => {
     for (const name of [
       "",
       "app.js",
+      "avatars.js",
       "boot.js",
       "collab.js",
       "dom.js",

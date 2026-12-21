@@ -13,6 +13,17 @@
 //
 // Plain DOM text nodes and session-scoped storage only; every string passes through `visible()`.
 
+import {
+  AVATAR_EYEWEAR,
+  AVATAR_HATS,
+  AVATAR_SKINS,
+  createAvatarMedallion,
+  getAvatarRevision,
+  getSeatAvatar,
+  resetSeatAvatarOverride,
+  setSeatAvatarOverride,
+  subscribeAvatarChanges,
+} from "./avatars.js";
 import { call, PROBLEM_TEXT, startSession } from "./boot.js";
 import { renderRelations, renderRoster, renderTasks, renderThread } from "./collab.js";
 import { coalesceRender, keyedList } from "./dom.js";
@@ -271,6 +282,7 @@ function openPorcelainMenu(trigger, items) {
     return;
   }
   closePorcelainMenu();
+  closeAvatarPopover();
   hideUiTooltip();
 
   uiMenuState.trigger = trigger;
@@ -351,6 +363,206 @@ function openPorcelainMenu(trigger, items) {
     if (uiMenuState.trigger === trigger && !menu.hidden) menu.classList.add("is-visible");
   });
 }
+
+// --- Lightweight Batolin-Spec 3-Slot Avatar Popover (body color · headwear · eyewear) --------
+
+/** @type {{ seat: string | null, line: string | null, trigger: Element | null }} */
+const avatarPopoverState = { seat: null, line: null, trigger: null };
+
+function closeAvatarPopover() {
+  const pop = document.getElementById("avatar-popover");
+  if (pop !== null) {
+    pop.classList.remove("is-visible", "is-above");
+    pop.hidden = true;
+    pop.replaceChildren();
+  }
+  if (avatarPopoverState.trigger instanceof HTMLElement) {
+    avatarPopoverState.trigger.classList.remove("is-open");
+  }
+  avatarPopoverState.seat = null;
+  avatarPopoverState.line = null;
+  avatarPopoverState.trigger = null;
+}
+
+/**
+ * Renders the contents of `#avatar-popover` for the currently open seat (locked role silhouette,
+ * customizable skin color, headwear, and eyewear only).
+ */
+function renderAvatarPopoverBody() {
+  const pop = document.getElementById("avatar-popover");
+  const seat = avatarPopoverState.seat;
+  if (pop === null || seat === null) return;
+  const line = avatarPopoverState.line;
+  const o = page.status.objects.get(seat);
+  const st = o === undefined ? "idle" : stateClass(o["state"]);
+  const title = seatTitle(o, seat);
+  const isHub = seat === hubOfRules(page.rules);
+  const cfg = getSeatAvatar(seat, { line, title, isHub });
+
+  const head = document.createElement("div");
+  head.className = "avp-head";
+  const idRow = document.createElement("div");
+  idRow.className = "avp-id";
+  idRow.append(createAvatarMedallion(document, cfg, { size: 34, state: st }));
+  const meta = document.createElement("div");
+  meta.className = "avp-meta";
+  meta.append(
+    t("span", title ?? `@${seat}`, { className: "avp-name" }),
+    t("span", `${cfg.shapeName} · 形状锁定`, { className: "avp-sub" }),
+  );
+  idRow.append(meta);
+
+  const headActs = document.createElement("div");
+  headActs.className = "avp-head-acts";
+  if (cfg.isCustomized) {
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "avp-reset";
+    resetBtn.textContent = "还原";
+    resetBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      resetSeatAvatarOverride(line, seat);
+      renderAvatarPopoverBody();
+    });
+    headActs.append(resetBtn);
+  }
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "ic-btn sm";
+  closeBtn.title = "关闭 (Esc)";
+  closeBtn.append(iconEl(document, "close", { size: 12 }));
+  closeBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    closeAvatarPopover();
+  });
+  headActs.append(closeBtn);
+  head.append(idRow, headActs);
+
+  // Slot 1: Body Color
+  const skinSec = document.createElement("div");
+  skinSec.className = "avp-sec";
+  const curSkin = AVATAR_SKINS.find((s) => s.id === cfg.skin) ?? AVATAR_SKINS[0];
+  const skinLbl = document.createElement("div");
+  skinLbl.className = "avp-lbl";
+  skinLbl.append(t("span", "身体颜色"), t("span", curSkin.name, { className: "avp-lbl-val" }));
+  const skinRow = document.createElement("div");
+  skinRow.className = "avp-skins";
+  for (const sk of AVATAR_SKINS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `avp-skin${cfg.skin === sk.id ? " is-on" : ""}`;
+    b.title = sk.name;
+    b.setAttribute("aria-label", sk.name);
+    b.style.background = sk.hex;
+    if (sk.rim) b.style.borderColor = sk.rim;
+    b.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setSeatAvatarOverride(line, seat, { skin: sk.id });
+      renderAvatarPopoverBody();
+    });
+    skinRow.append(b);
+  }
+  skinSec.append(skinLbl, skinRow);
+
+  // Slot 2: Headwear
+  const hatSec = document.createElement("div");
+  hatSec.className = "avp-sec";
+  hatSec.append(t("div", "头饰", { className: "avp-lbl" }));
+  const hatChips = document.createElement("div");
+  hatChips.className = "avp-chips";
+  for (const h of AVATAR_HATS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `avp-chip${cfg.hat === h.id ? " is-on" : ""}`;
+    b.textContent = h.name;
+    b.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setSeatAvatarOverride(line, seat, { hat: h.id });
+      renderAvatarPopoverBody();
+    });
+    hatChips.append(b);
+  }
+  hatSec.append(hatChips);
+
+  // Slot 3: Eyewear
+  const eyeSec = document.createElement("div");
+  eyeSec.className = "avp-sec";
+  eyeSec.append(t("div", "眼镜", { className: "avp-lbl" }));
+  const eyeChips = document.createElement("div");
+  eyeChips.className = "avp-chips";
+  for (const ew of AVATAR_EYEWEAR) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `avp-chip${cfg.eyewear === ew.id ? " is-on" : ""}`;
+    b.textContent = ew.name;
+    b.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setSeatAvatarOverride(line, seat, { eyewear: ew.id });
+      renderAvatarPopoverBody();
+    });
+    eyeChips.append(b);
+  }
+  eyeSec.append(eyeChips);
+
+  pop.replaceChildren(head, skinSec, hatSec, eyeSec);
+}
+
+/**
+ * Opens the lightweight porcelain avatar popover anchored next to `trigger`.
+ * @param {string} seat
+ * @param {Element | null | undefined} trigger
+ */
+function openAvatarPopover(seat, trigger) {
+  const pop = document.getElementById("avatar-popover");
+  if (pop === null) return;
+  if (avatarPopoverState.seat === seat && avatarPopoverState.trigger === trigger && !pop.hidden) {
+    closeAvatarPopover();
+    return;
+  }
+  closePorcelainMenu();
+  closeAvatarPopover();
+  hideUiTooltip();
+
+  avatarPopoverState.seat = seat;
+  avatarPopoverState.line = page.line;
+  avatarPopoverState.trigger = trigger ?? null;
+  if (trigger instanceof HTMLElement) trigger.classList.add("is-open");
+
+  renderAvatarPopoverBody();
+  pop.hidden = false;
+  pop.classList.remove("is-visible", "is-above");
+  pop.style.left = "0px";
+  pop.style.top = "0px";
+
+  const tr = trigger?.getBoundingClientRect() ?? {
+    left: window.innerWidth / 2 - 134,
+    right: window.innerWidth / 2,
+    top: 80,
+    bottom: 108,
+    width: 28,
+    height: 28,
+  };
+  const pw = pop.offsetWidth || 268;
+  const ph = pop.offsetHeight || 236;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const gap = 8;
+  const placeAbove = tr.bottom + gap + ph > vh - 12 && tr.top - gap - ph >= 12;
+  const top = placeAbove ? tr.top - ph - gap : Math.min(vh - ph - 12, tr.bottom + gap);
+  const left = Math.max(10, Math.min(vw - pw - 10, tr.left));
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(Math.max(10, top))}px`;
+  pop.classList.toggle("is-above", placeAbove);
+  requestAnimationFrame(() => {
+    if (avatarPopoverState.seat === seat && !pop.hidden) pop.classList.add("is-visible");
+  });
+}
+
+subscribeAvatarChanges(() => {
+  draw();
+  if (page.queueSeat !== null) renderSeatDrawer();
+  if (isOverlaySurface) renderOverlayShell(true);
+});
 
 function syncLinePickerButton() {
   const lblEl = document.getElementById("line-picker-label");
@@ -3455,7 +3667,8 @@ function renderAll() {
         ...(page.localSeatSquadOverrides.size > 0
           ? { seatSquadOverrides: page.localSeatSquadOverrides }
           : {}),
-        renderRev: `${page.line ?? ""}:${page.statusRev}:${page.msgRev}:${page.rulesRev}`,
+        renderRev: `${page.line ?? ""}:${page.statusRev}:${page.msgRev}:${page.rulesRev}:${getAvatarRevision()}`,
+        line: page.line,
         getCamera: () => panZoom?.getCamera() ?? { tx: 0, ty: 0, scale: 1 },
         onPanToSvg: (sx, sy, sw, sh) => panZoom?.panToSvgPoint(sx, sy, sw, sh, false),
         onInteractionChange: (active) => {
@@ -3474,6 +3687,7 @@ function renderAll() {
           }
         },
         onSelectSeat: (seat) => openSeatDrawer(seat),
+        onCustomizeAvatar: (seat, triggerEl) => openAvatarPopover(seat, triggerEl),
         onClickOperator: () =>
           openPalette({
             line: page.line ?? undefined,
@@ -4955,6 +5169,7 @@ function openSeatDrawer(seat, opts = {}) {
 }
 
 function closeDrawer() {
+  closeAvatarPopover();
   const seat = page.queueSeat;
   const triggerSeat =
     seat !== null
@@ -5113,9 +5328,23 @@ function renderSeatDrawer() {
   const host = typeof o?.["host"] === "string" ? o["host"] : null;
   const caps = hostCapabilities(o);
   const sTitle = !isBlackbox ? seatTitle(o, seat) : null;
-  el("drawer-host-ic").replaceChildren(
-    iconEl(document, isBlackbox ? "lock" : hostIconName(host), { size: 15 }),
-  );
+  const isHubSeatHeader = seat === hubOfRules(page.rules);
+  if (isBlackbox) {
+    el("drawer-host-ic").replaceChildren(iconEl(document, "lock", { size: 15 }));
+  } else {
+    const avCfg = getSeatAvatar(seat, { line: page.line, title: sTitle, isHub: isHubSeatHeader });
+    const avBtn = createAvatarMedallion(document, avCfg, {
+      size: 34,
+      state: st,
+      interactive: true,
+      title: `点击自定义「${sTitle ?? `@${seat}`}」颜色、头饰与眼镜`,
+    });
+    avBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openAvatarPopover(seat, avBtn);
+    });
+    el("drawer-host-ic").replaceChildren(avBtn, iconEl(document, hostIconName(host), { size: 13 }));
+  }
   el("drawer-seat-name").textContent = visible(sTitle ?? `@${seat}`);
   const pill = el("drawer-seat-state");
   pill.textContent = SEAT_STATE_TEXT[st] ?? st;
@@ -9206,6 +9435,7 @@ function renderCollabView(now) {
   /** @type {import("./collab.js").View} */
   const v = {
     threads: page.threads,
+    line: page.line,
     states: page.status.objects,
     deliveries: page.deliveries,
     rules: page.rules,
@@ -9218,6 +9448,7 @@ function renderCollabView(now) {
     statusFilter: page.collabStatus,
     archivedAlerts: page.archivedAlerts,
     onSelect: (id) => selectThread(id, true),
+    onCustomizeAvatar: (seat, triggerEl) => openAvatarPopover(seat, triggerEl),
     onClear: (seat) => void clearSeat(seat),
     onToggleClose: (id) => {
       if (page.closedThreads.has(id)) page.closedThreads.delete(id);
@@ -9933,6 +10164,7 @@ function showView(view, opts = {}) {
   closePopover();
   hideTooltips();
   page.view = view;
+  closeAvatarPopover();
   if (view !== "now") {
     if (page.drawerOpen) closeDrawer();
     if (page.triageOpen) {
@@ -11459,6 +11691,14 @@ function wire() {
         closePorcelainMenu();
       }
       if (
+        avatarPopoverState.seat !== null &&
+        target.closest("#avatar-popover") === null &&
+        target !== avatarPopoverState.trigger &&
+        !(avatarPopoverState.trigger?.contains(target) ?? false)
+      ) {
+        closeAvatarPopover();
+      }
+      if (
         page.entryPopover.open &&
         target.closest("#entry-popover, #entry-target-btn, .ed-seat-pill") === null
       ) {
@@ -11615,6 +11855,10 @@ function wire() {
       }
     }
     if (e.key === "Escape") {
+      if (avatarPopoverState.seat !== null) {
+        closeAvatarPopover();
+        return;
+      }
       if (uiMenuState.trigger !== null) {
         closePorcelainMenu();
         return;

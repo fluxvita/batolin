@@ -9,6 +9,7 @@
 //   concurrent shared seats shown strictly as honest metadata badges).
 // - Keyed DOM updates via `dom.js` to preserve scroll/focus/disclosures.
 
+import { createCritterPeekSvg, getSeatAvatar } from "./avatars.js";
 import { keyedList } from "./dom.js";
 import { clip, isSeat, seatQuestion, seatTitle, stateClass, topology } from "./graph.js";
 import { iconEl } from "./icons.js";
@@ -68,6 +69,7 @@ const DELIVERY_TEXT = {
  * @typedef {import("./threads.js").Envelope} Envelope
  * @typedef {{
  *   threads: Map<string, Thread>,
+ *   line?: string | null,
  *   states: Map<string, Record<string, unknown>>,
  *   deliveries: Map<string, string>,
  *   rules: Record<string, unknown> | null,
@@ -86,6 +88,7 @@ const DELIVERY_TEXT = {
  *   onCopy?: (text: string, btn?: HTMLButtonElement | null) => void,
  *   onChooseOption?: (seat: string, o: Record<string, unknown>, opt: import("./graph.js").SeatQuestionOption, btn?: HTMLButtonElement | null) => void,
  *   onOpenDecision?: (seat: string, o: Record<string, unknown>) => void,
+ *   onCustomizeAvatar?: (seat: string, triggerEl: Element) => void,
  * }} View
  */
 
@@ -98,9 +101,47 @@ function seatLabel(v, name) {
   return name;
 }
 
-/** A member's avatar: soft circular tinted porcelain medallion. @param {string} name @param {string} kind @param {string} [label] */
-export function avatar(name, kind, label) {
+/**
+ * A member's avatar: GrokBot-style peeking flat shape critter for AI seats, tinted porcelain
+ * monogram for people, sources, and system notices.
+ * @param {string} name
+ * @param {string} kind
+ * @param {string} [label]
+ * @param {{
+ *   line?: string | null,
+ *   state?: string,
+ *   isHub?: boolean,
+ *   size?: number,
+ *   onCustomize?: (seat: string, triggerEl: Element) => void,
+ * }} [opts]
+ */
+export function avatar(name, kind, label, opts) {
   const shown = label && label !== "" ? label : name;
+  const isAiSeat = kind !== "person" && kind !== "source" && kind !== "system";
+  if (isAiSeat) {
+    const cfg = getSeatAvatar(name, {
+      line: opts?.line ?? null,
+      title: label ?? null,
+      isHub: opts?.isHub === true,
+    });
+    const interactive = opts?.onCustomize !== undefined;
+    const a = h("span", `av av-critter av-${kind}${interactive ? " is-interactive" : ""}`);
+    a.append(
+      createCritterPeekSvg(document, cfg, { size: opts?.size ?? 26, state: opts?.state ?? "idle" }),
+    );
+    a.title = visible(
+      label && label !== name
+        ? `${label} (@${name})${interactive ? " · 点击换装" : ""}`
+        : `${name}${interactive ? " · 点击换装" : ""}`,
+    );
+    if (interactive) {
+      a.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        opts.onCustomize?.(name, a);
+      });
+    }
+    return a;
+  }
   const a = h("span", `av av-${kind}`);
   a.textContent = visible(
     shown
@@ -110,6 +151,18 @@ export function avatar(name, kind, label) {
   );
   a.title = visible(label && label !== name ? `${label} (@${name})` : name);
   return a;
+}
+
+/** Helper building seat avatar options from a collab View. @param {View} v @param {string} name @param {number} [size] @param {boolean} [allowEdit] */
+function seatAvOpts(v, name, size = 26, allowEdit = true) {
+  const o = v.states.get(name);
+  return {
+    line: v.line ?? null,
+    state: o !== undefined ? stateClass(o["state"]) : "idle",
+    isHub: name === hubOf(v),
+    size,
+    ...(allowEdit && v.onCustomizeAvatar !== undefined ? { onCustomize: v.onCustomizeAvatar } : {}),
+  };
 }
 
 /** The kind of avatar for a name. @param {View} v @param {string} name */
@@ -279,7 +332,9 @@ function fillThreadListItem(li, x, depth, v) {
   titleEl.textContent = visible(x.title);
   chipWrap.replaceChildren(chip(x.status));
   faces.replaceChildren(
-    ...x.participants.slice(0, 4).map((p) => avatar(p, kindOf(v, p), seatLabel(v, p))),
+    ...x.participants
+      .slice(0, 4)
+      .map((p) => avatar(p, kindOf(v, p), seatLabel(v, p), seatAvOpts(v, p, 19, false))),
   );
   timeEl.textContent = visible(clock(x.updated));
 
@@ -326,7 +381,11 @@ export function renderRoster(target, v) {
     const text = h("span", "member-text");
     const sub = label !== name ? `@${name} · ${clip(what, 24)}` : clip(what, 32);
     text.append(t("b", label), t("small", sub));
-    b.append(avatar(name, kindOf(v, name), label), text, h("i", "presence"));
+    b.append(
+      avatar(name, kindOf(v, name), label, seatAvOpts(v, name, 26, true)),
+      text,
+      h("i", "presence"),
+    );
     if (hub) b.append(t("span", "总控", { className: "tag" }));
     // Jump to latest open thread involving this seat, or focus composer to message this seat directly!
     const latest = [...v.threads.values()]
@@ -442,7 +501,9 @@ export function renderThread(target, v) {
 
   const meta = h("div", "thread-meta");
   const faces = h("span", "faces");
-  for (const p of th.participants) faces.append(avatar(p, kindOf(v, p), seatLabel(v, p)));
+  for (const p of th.participants) {
+    faces.append(avatar(p, kindOf(v, p), seatLabel(v, p), seatAvOpts(v, p, 19, true)));
+  }
   meta.append(
     chip(th.status),
     ...(th.needsReason !== null ? [t("span", th.needsReason, { className: "tag ask" })] : []),
@@ -571,7 +632,7 @@ function message(m, v) {
       onCopy: v.onCopy,
     }),
   );
-  li.append(avatar(from, kindOf(v, from), fromLabel), bubble);
+  li.append(avatar(from, kindOf(v, from), fromLabel, seatAvOpts(v, from, 26, true)), bubble);
   return li;
 }
 
@@ -863,7 +924,7 @@ export function renderRelations(target, v) {
       t("b", p === v.me ? `${label}（你）` : label),
       t("small", o === undefined ? "人 / 外部" : stateWord(o)),
     );
-    li.append(avatar(p, kindOf(v, p), label), text);
+    li.append(avatar(p, kindOf(v, p), label, seatAvOpts(v, p, 26, true)), text);
     return li;
   });
   target.people.replaceChildren(...rows);

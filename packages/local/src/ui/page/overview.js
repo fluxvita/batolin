@@ -15,6 +15,12 @@
 //
 // Pure DOM & SVG node construction (createElementNS) — zero string-to-HTML, 100% CSP compliant.
 
+import {
+  appendSvgPeekingAvatar,
+  createAvatarMedallion,
+  getAvatarRevision,
+  getSeatAvatar,
+} from "./avatars.js";
 import { keyedList } from "./dom.js";
 import {
   clip,
@@ -1873,6 +1879,7 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  *   clearFocusBtn: HTMLButtonElement,
  *   resetPosBtn: HTMLButtonElement,
  *   objects: Map<string, Record<string, unknown>>,
+ *   line?: string | null,
  *   rules: Record<string, unknown> | null,
  *   messages: Map<string, import("./threads.js").Envelope>,
  *   threads: Map<string, import("./threads.js").Thread>,
@@ -1906,6 +1913,7 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  *   onInteractionChange: (active: boolean) => void,
  *   onOffsetsChanged: () => void,
  *   onSelectSeat: (seat: string) => void,
+ *   onCustomizeAvatar?: (seat: string, triggerEl: Element) => void,
  *   onClickOperator: () => void,
  *   onAddAgent?: (opts: { device?: string | null, remote?: boolean }) => void,
  *   onToggleSquadCollapse?: (squadId: string) => void,
@@ -1980,8 +1988,32 @@ export function renderTerritoryCanvas(ctx) {
 
       const topRow = doc.createElement("div");
       topRow.className = "attn-card-top";
-      const stDot = doc.createElement("span");
-      stDot.className = "attn-st-dot";
+      const seatObj = ctx.objects.get(item.seat);
+      const starRule = /** @type {{ hub?: unknown } | undefined} */ (ctx.rules?.["star"]);
+      const isHubSeat = typeof starRule?.hub === "string" && starRule.hub === item.seat;
+      const attState =
+        item.reason === "failed"
+          ? "failed"
+          : item.reason === "blocked" || item.reason === "ask"
+            ? "blocked"
+            : stateClass(seatObj?.["state"]);
+      const avCfg = getSeatAvatar(item.seat, {
+        line: ctx.line ?? null,
+        title: item.title,
+        isHub: isHubSeat,
+      });
+      const avEl = createAvatarMedallion(doc, avCfg, {
+        size: 24,
+        state: attState,
+        interactive: ctx.onCustomizeAvatar !== undefined,
+        title: `${item.title} · 点击换肤/头饰/眼镜`,
+      });
+      if (ctx.onCustomizeAvatar !== undefined) {
+        avEl.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          ctx.onCustomizeAvatar?.(item.seat, avEl);
+        });
+      }
       const tagText =
         item.reason === "failed"
           ? "失败"
@@ -1993,7 +2025,7 @@ export function renderTerritoryCanvas(ctx) {
                 ? `${item.pct}%`
                 : "高载";
       topRow.append(
-        stDot,
+        avEl,
         te(doc, "span", item.title, { className: "attn-card-name" }),
         te(doc, "span", tagText, { className: "attn-tag" }),
       );
@@ -2026,6 +2058,7 @@ export function renderTerritoryCanvas(ctx) {
   if (typeof ctx.renderRev === "string" && ctx.renderRev !== "") {
     const sig = [
       ctx.renderRev,
+      getAvatarRevision(),
       vpW,
       ctx.lens,
       ctx.permActor,
@@ -3595,13 +3628,6 @@ export function renderTerritoryCanvas(ctx) {
         }
       }
 
-      const dotX = n.x + (n.isHub ? 18 : 15);
-      const dotY = n.y + (n.isHub ? 22 : 19);
-      if (st === "working" || st === "blocked" || st === "failed") {
-        ng.append(svgEl(doc, "circle", { cx: dotX, cy: dotY, r: 4, class: `t-beacon ${st}` }));
-      }
-      ng.append(svgEl(doc, "circle", { cx: dotX, cy: dotY, r: 3.5, class: `t-dot-${st}` }));
-
       const liveSeatTitle = !n.isBlackbox ? seatTitle(n.obj, n.name) : null;
       const clipVisual = (/** @type {string} */ s, /** @type {number} */ maxUnits) => {
         let units = 0;
@@ -3614,13 +3640,66 @@ export function renderTerritoryCanvas(ctx) {
         }
         return out;
       };
-      const nm = svgEl(doc, "text", { x: dotX + 10, y: dotY + 4, class: "t-node-name" });
-      nm.textContent = visible(
-        liveSeatTitle !== null
-          ? clipVisual(liveSeatTitle, n.isHub ? 21 : 15.5)
-          : clip(n.name, n.isHub ? 16 : 14),
-      );
-      ng.append(nm);
+
+      let textLeft = n.x + 14;
+      if (!n.isBlackbox) {
+        const avPadY = n.isHub ? 11 : 9;
+        const avSize = Math.max(26, n.h - avPadY * 2);
+        const avX = n.x + (n.isHub ? 13 : 10);
+        const avY = n.y + avPadY;
+        textLeft = avX + avSize + 9;
+        const avCfg = getSeatAvatar(n.name, {
+          line: ctx.line ?? null,
+          title: liveSeatTitle,
+          isHub: n.isHub,
+        });
+        const avSlot = appendSvgPeekingAvatar(doc, ng, avCfg, {
+          x: avX,
+          y: avY,
+          w: avSize,
+          h: avSize,
+          rx: 6,
+          state: st,
+          seat: n.name,
+        });
+        if (ctx.onCustomizeAvatar !== undefined) {
+          avSlot.addEventListener("pointerdown", (e) => {
+            e.stopPropagation();
+          });
+          avSlot.addEventListener("click", (e) => {
+            e.stopPropagation();
+            ctx.onCustomizeAvatar?.(n.name, avSlot);
+          });
+        }
+        const dotX = avX + avSize - 2;
+        const dotY = avY + avSize - 2;
+        if (st === "working" || st === "blocked" || st === "failed") {
+          ng.append(svgEl(doc, "circle", { cx: dotX, cy: dotY, r: 3.6, class: `t-beacon ${st}` }));
+        }
+        ng.append(svgEl(doc, "circle", { cx: dotX, cy: dotY, r: 2.9, class: `t-dot-${st}` }));
+
+        const nm = svgEl(doc, "text", {
+          x: textLeft,
+          y: n.y + (n.isHub ? 25 : 22),
+          class: "t-node-name",
+        });
+        nm.textContent = visible(
+          liveSeatTitle !== null
+            ? clipVisual(liveSeatTitle, n.isHub ? 16 : 11)
+            : clip(n.name, n.isHub ? 13 : 10),
+        );
+        ng.append(nm);
+      } else {
+        const dotX = n.x + (n.isHub ? 18 : 15);
+        const dotY = n.y + (n.isHub ? 22 : 19);
+        if (st === "working" || st === "blocked" || st === "failed") {
+          ng.append(svgEl(doc, "circle", { cx: dotX, cy: dotY, r: 4, class: `t-beacon ${st}` }));
+        }
+        ng.append(svgEl(doc, "circle", { cx: dotX, cy: dotY, r: 3.5, class: `t-dot-${st}` }));
+        const nm = svgEl(doc, "text", { x: dotX + 10, y: dotY + 4, class: "t-node-name" });
+        nm.textContent = visible(clip(n.name, n.isHub ? 16 : 14));
+        ng.append(nm);
+      }
 
       if (showManageRing) {
         appendSvgIcon(doc, ng, "power", n.x + n.w - 22, n.y + 12, 13, "t-node-ic");
@@ -3738,9 +3817,9 @@ export function renderTerritoryCanvas(ctx) {
       }
 
       const health = n.isBlackbox ? null : contextHealth(n.obj);
-      const barX = n.x + 14;
+      const barX = textLeft;
       const barY = n.y + n.h - 11;
-      const barW = n.w - 64;
+      const barW = Math.max(28, n.x + n.w - 48 - barX);
       if (health !== null) {
         ng.append(
           svgEl(doc, "rect", {

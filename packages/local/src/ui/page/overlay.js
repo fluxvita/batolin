@@ -6,6 +6,7 @@
 //   - 4-tab L2 Command Deck (`待决 / 验收 / 活跃 / 全线`) with 1-click self-heal & review/reject
 // Pure DOM nodes only; 100% CSP safe.
 
+import { createAvatarMedallion, getSeatAvatar } from "./avatars.js";
 import {
   context,
   contextHealth,
@@ -3092,8 +3093,20 @@ export function createOverlayController(deps) {
                 className: `ov-row-seat${b.seatTitle ? " is-titled" : ""}`,
               });
               if (b.seatTitle) bSeatSpan.title = `${b.seatTitle} (@${b.seat})`;
+              const bAv =
+                !isGov && b.seat
+                  ? createAvatarMedallion(
+                      document,
+                      getSeatAvatar(b.seat, { line: b.line, title: b.seatTitle ?? null }),
+                      {
+                        size: 20,
+                        state: b.bad ? "failed" : "blocked",
+                        className: "ov-seat-av",
+                      },
+                    )
+                  : null;
               mainRow.append(
-                dot,
+                ...(bAv !== null ? [bAv] : [dot]),
                 t("span", b.priority, { className: `prio-tag is-${b.priority.toLowerCase()}` }),
                 bSeatSpan,
                 ...(lineCount > 1 || isGov
@@ -3551,8 +3564,17 @@ export function createOverlayController(deps) {
               const subMeta = s.title
                 ? `@${s.seat}${multiDevice ? ` · ${s.device}` : ""}`
                 : s.device;
+              const sAv = createAvatarMedallion(
+                document,
+                getSeatAvatar(s.seat, { line: s.line, title: s.title, isHub: s.isHub }),
+                {
+                  size: 20,
+                  state: s.st,
+                  className: "ov-seat-av",
+                },
+              );
               mainRow.append(
-                dot,
+                sAv,
                 iconEl(document, s.isHub ? "hub" : hostIconName(s.host), { size: 12 }),
                 ...(isPrim
                   ? [iconEl(document, "star-solid", { size: 10, className: "t-primary-star" })]
