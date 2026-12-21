@@ -19,6 +19,7 @@ import { join } from "node:path";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
 import type { DeliverEvent, InstanceRef, LaunchEvent, LaunchStart } from "../claude-code/types.ts";
+import { AmbiguousRecord, TranscriptStreams } from "../transcript.ts";
 import {
   type BatchOptions,
   type BatchResult,
@@ -27,6 +28,7 @@ import {
   SESSION_ID,
 } from "./batch.ts";
 import { declaration } from "./declaration.ts";
+import { dshParser, findRecord } from "./transcript.ts";
 
 export interface DshOptions {
   connect: Connect;
@@ -49,6 +51,10 @@ export interface DshOptions {
   batchTimeoutMs?: number;
   /** A new session's id (`session-<uuid>`); replaced in tests. */
   newSessionId?: () => string;
+  /** Finds a session's record (transcript.ts findRecord); replaced in tests. */
+  findRecord?: (dshHome: string, sessionId: string) => Promise<string | null>;
+  /** How often a followed record is looked at for new frames. */
+  transcriptPollMs?: number;
 }
 
 /** A launch's first prompt when the seat declares no start.prompt: a turn needs one. */
@@ -95,6 +101,8 @@ export class DshAdapter {
   private readonly pending = new Map<string, DeliverEvent[]>();
   /** The approval each session's batch waits on, by session id (its tool). */
   private readonly approvals = new Map<string, string>();
+  /** The records being followed for the local process (4.14 `transcript.open`). */
+  private readonly transcripts: TranscriptStreams;
   /** The state last reported for each instance, and when. */
   private readonly reported = new Map<string, { state: string; at: number }>();
 
@@ -110,8 +118,18 @@ export class DshAdapter {
       backoffMaxMs: 30_000,
       now: Date.now,
       newSessionId: () => `session-${randomUUID()}`,
+      findRecord,
+      transcriptPollMs: 500,
       ...options,
     };
+    this.transcripts = new TranscriptStreams({
+      request: async (op, params) => {
+        const link = this.link;
+        if (!link) throw new Error("not connected");
+        return link.request(op, params);
+      },
+      pollMs: this.o.transcriptPollMs,
+    });
     this.stopSignal = new Promise<null>((resolve) => {
       this.signalStop = () => resolve(null);
     });
@@ -203,6 +221,8 @@ export class DshAdapter {
       if (this.scanTimer !== null) clearInterval(this.scanTimer);
       this.scanTimer = null;
       this.link = null;
+      // What was followed for this connection's streams ends with it.
+      this.transcripts.stopAll();
       link.close();
     }
   }
@@ -232,6 +252,13 @@ export class DshAdapter {
         return this.stopInstance(event);
       case "deliver":
         return this.deliver(event);
+      case "transcript.open":
+        return this.openTranscript(event).catch((e) =>
+          this.o.log(`transcript.open: ${(e as Error).message}`),
+        );
+      case "transcript.close":
+        this.transcripts.stop(event.tid);
+        return Promise.resolve();
       case "end":
         this.link?.close();
         return Promise.resolve();
@@ -541,6 +568,35 @@ export class DshAdapter {
         void this.reportState(id, true);
       },
     };
+  }
+
+  /**
+   * 4.14 `transcript.open`: follows the session's record (zstd frames), read-only, for an instance
+   * this adapter holds; any other ends at once as `gone`, one in two workspaces as `unreadable`.
+   */
+  private async openTranscript(e: {
+    tid: string;
+    instance: string;
+    session_id: string;
+    tail: number;
+  }): Promise<void> {
+    const held = this.owned.get(e.session_id);
+    let path: string | null = null;
+    if (held?.instance === e.instance) {
+      try {
+        path = await this.o.findRecord(this.homeOf(e.session_id), e.session_id);
+      } catch (error) {
+        if (!(error instanceof AmbiguousRecord)) throw error;
+        await this.transcripts.fail(e.tid, "unreadable");
+        return;
+      }
+    }
+    await this.transcripts.start(e.tid, e.tail, path, dshParser, "zstd");
+  }
+
+  /** A session's data directory: its launch's `DSH_HOME`, else the default account's. */
+  private homeOf(id: string): string {
+    return this.launched.get(id)?.env["DSH_HOME"] || this.dshHome();
   }
 
   /** The default account's data directory: `DSH_HOME`, else `~/.dsh`. */

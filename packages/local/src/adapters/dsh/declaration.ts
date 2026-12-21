@@ -34,7 +34,7 @@ export const SKIP_PERMISSION_MODES = ["danger-full-access"] as const;
 /**
  * The declaration (4.14): one account per `DSH_HOME`; an instance is a session, run one batch per
  * process of the seat's profile (`per_batch`), woken for a turn only; no command enters a
- * session (dsh's web takes no session argument).
+ * session (dsh's web takes no session argument). Its record is read (0036).
  */
 export function declaration(): AdapterDeclaration {
   return {
@@ -56,5 +56,7 @@ export function declaration(): AdapterDeclaration {
     host_tags: [],
     instances: "per_batch",
     start_options: [...START_OPTIONS],
+    // The session's own record, read-only (4.11 "dsh", decision 0036).
+    transcript: true,
   };
 }

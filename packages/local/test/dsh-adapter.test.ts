@@ -325,3 +325,47 @@ test("an approval that waits makes the seat waiting, with what it waits for", as
   const last = r.ops("seat.report").at(-1)?.params;
   assert.equal(last?.["waiting_for"], undefined);
 });
+
+test("transcript.open follows a held session's zstd record; others end gone", async (t) => {
+  const { writeFileSync } = await import("node:fs");
+  const { zstdCompressSync } = await import("node:zlib");
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
+    transcriptPollMs: 5,
+    findRecord: async (_home, id) => (id === S1 ? join(r0, "rec.zstd") : null),
+  });
+  const r0 = r.dshHome;
+  const line = JSON.stringify({
+    type: "user/message",
+    time: "2026-12-19T10:00:00.000Z",
+    data: { source: { kind: "user" }, content: [{ type: "text", text: "hello" }] },
+  });
+  writeFileSync(join(r0, "rec.zstd"), zstdCompressSync(Buffer.from(`${line}\n`)));
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  await r.adapter.onEvent({
+    event: "transcript.open",
+    tid: "x",
+    instance: "9.9",
+    session_id: S1,
+    tail: 5,
+  });
+  await r.adapter.onEvent({
+    event: "transcript.open",
+    tid: "t",
+    instance: "1.1",
+    session_id: S1,
+    tail: 5,
+  });
+  assert.deepEqual(
+    r.ops("adapter.transcript").map((s) => s.params),
+    [
+      { tid: "x", entries: [], end: { reason: "gone" } },
+      {
+        tid: "t",
+        entries: [{ at: "2026-12-19T10:00:00.000Z", kind: "user", text: "hello" }],
+        synced: true,
+      },
+    ],
+  );
+  await r.adapter.onEvent({ event: "transcript.close", tid: "t" });
+  assert.equal(declaration().transcript, true);
+});
