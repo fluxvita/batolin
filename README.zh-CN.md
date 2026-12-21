@@ -28,8 +28,8 @@ batolin 不调用模型，也不决定谁做什么：由调度方（一个担任
 自己装的话，需要 Node.js 24 或更新的版本，以及 Claude Code（`claude` 在 `PATH` 上）。在你自己的终端里：
 
 ```sh
-npm install --global @fluxvita/batolin@next   # 现在是预发布版，所以带 @next
-btl start                                     # btl 是 batolin 的短名
+npm install --global @fluxvita/batolin
+btl start          # btl 是 batolin 的短名
 ```
 
 `btl start` 启动 batolin 的本机进程，找出你的 Claude 账号、问一次要接入哪些（给每个装上 batolin 的 hook），问这个项目在哪个 line 上（这里用 `default`），最后整体检查一遍。它还在每个账号里放一份 batolin 的 skill，会话遇到派活、等别的会话这类任务时会自己去读用法。然后在两个终端里各开一个 Claude Code 会话，给它们起名：第一个里运行 `/rename default:orch`，第二个里运行 `/rename default:review`。几秒后 `btl status` 会把两个都列成席位。然后在 `orch` 里说：
@@ -44,19 +44,18 @@ btl start                                     # btl 是 batolin 的短名
 
 ## 状态和限制
 
-- **预发布版。** 0.1 以候选版（`@next`）发布；正式发布前，命令和文件还可能变。
-- **只支持 Claude Code。** 目前只有它有适配器。
+- **目前只支持 Claude Code。** 别的宿主的适配器在计划中。
 - **在 macOS 上测过。** Linux 按设计应该能用，但还没有完整实测。
-- **只在一台电脑上。** 云端（多台电脑、同事）代码里有，但还不能用。
+- **一个局域网。** 几台电脑经其中一台开的局域网中枢连起来（0.2）。公网云端（同事、不在同一网络的电脑）代码里有，但还不能用。
 - 同一台电脑、同一个操作系统用户之内，batolin 的限制是防会话出错的护栏，不是安全边界：见 [`SECURITY.md`](SECURITY.md)。
 
 ## 安装
 
 ```sh
-npm install --global @fluxvita/batolin@next
+npm install --global @fluxvita/batolin
 ```
 
-现在只发了预发布版，所以带 `@next`；正式版发布后去掉 `@next`。需要 Node.js 24 或更新的版本。
+装的是最新的正式版；`@fluxvita/batolin@next` 装的是最新的预发布版。需要 Node.js 24 或更新的版本。
 
 同时装上的还有 `btl`，它是 `batolin` 的短名：`btl status` 就是 `batolin status`。batolin 替你和会话写出的命令（用法说明、提示、装的 hook）一律写 `batolin`。
 
@@ -67,7 +66,7 @@ npm install --global @fluxvita/batolin@next
 **升级：**
 
 ```sh
-npm install --global @fluxvita/batolin@next
+npm install --global @fluxvita/batolin
 btl start
 ```
 
