@@ -7,9 +7,13 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import type { AdapterEvent, AdapterLink } from "../src/adapters/claude-code/link.ts";
+import {
+  type AdapterEvent,
+  type AdapterLink,
+  RequestError,
+} from "../src/adapters/claude-code/link.ts";
 import type { LaunchEvent } from "../src/adapters/claude-code/types.ts";
-import { DshAdapter, type DshOptions, runInfo } from "../src/adapters/dsh/adapter.ts";
+import { contextOf, DshAdapter, type DshOptions, runInfo } from "../src/adapters/dsh/adapter.ts";
 import type { BatchOptions, BatchResult } from "../src/adapters/dsh/batch.ts";
 import { declaration } from "../src/adapters/dsh/declaration.ts";
 
@@ -474,7 +478,12 @@ test("a plugin session's state follows the plugin: running, and waiting on an ap
     await new Promise((x) => setTimeout(x, 2));
   }
   await p.adapter.scanOnce();
-  const last = () => p.ops("seat.report").at(-1)?.params;
+  // The state's reports, not the signals' (sent in reports of their own).
+  const last = () =>
+    p
+      .ops("seat.report")
+      .filter((s) => "host_status" in (s.params["observed"] as object))
+      .at(-1)?.params;
   assert.deepEqual(last()?.["observed"], { host_status: "busy", host_state: "working" });
   p.send({ type: "approval/asked", session_id: S2, tool: "write", call_id: "c1" });
   for (let i = 0; i < 200 && last()?.["waiting_for"] === undefined; i++) {
@@ -647,4 +656,108 @@ test("no scan list yet: no account, a plugin is refused", async (t) => {
   );
   for (let i = 0; i < 200 && !got.includes("\n"); i++) await new Promise((x) => setTimeout(x, 2));
   assert.match(got, /"ok":false/);
+});
+
+// --- signals (4.11 "dsh", 4.14 observed.question and context_window) ----------------------------
+
+test("contextOf: input and the cached part over the window; null without an input count", () => {
+  assert.deepEqual(
+    contextOf(
+      { inputTokens: 1000, cacheReadTokens: 9000, cacheWriteTokens: 0, outputTokens: 50 },
+      100_000,
+    ),
+    { used_percentage: 10, context_window_size: 100_000 },
+  );
+  assert.equal(contextOf({ outputTokens: 5 }, 100_000), null);
+  assert.equal(contextOf({ inputTokens: 5 }, 0), null);
+  assert.equal(contextOf({ inputTokens: 500_000 }, 100_000)?.used_percentage, 100);
+});
+
+const signalsOf = (r: { ops: (op: string) => { params: Record<string, unknown> }[] }) =>
+  r
+    .ops("seat.report")
+    .map((s) => s.params["observed"] as Record<string, unknown>)
+    .filter((o) => "question" in o || "context_window" in o);
+
+test("a batch reports its context, and its approval as a question, each in a report of its own", async (t) => {
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
+    runBatch: async (o) => {
+      o.onRead?.();
+      await new Promise((x) => setTimeout(x, 10));
+      o.onEvent?.("request/context", { provider: "p", model: "m", contextWindow: 200_000 });
+      o.onEvent?.("assistant/message", { usage: { inputTokens: 20_000, cacheReadTokens: 30_000 } });
+      o.onApproval?.({ tool: "write", toolUseId: "c1" });
+      o.onApproval?.(null);
+      await new Promise((x) => setTimeout(x, 10));
+      return ok();
+    },
+  });
+  const l = launch();
+  l.start.options = { provider: "p", model: "m", approvals: "ask" };
+  await r.adapter.onEvent({ event: "launch", ...l });
+  assert.deepEqual(signalsOf(r), [
+    { context_window: { used_percentage: 25, context_window_size: 200_000 } },
+    {
+      question: { kind: "permission", tool: "write", tool_use_id: "c1", text: null, options: null },
+    },
+    { question: null },
+  ]);
+  assert.ok(
+    r.ops("seat.report").every((s) => {
+      const o = s.params["observed"] as Record<string, unknown>;
+      return !("question" in o || "context_window" in o) || !("host_status" in o);
+    }),
+    "never with the state",
+  );
+});
+
+test("a local process that refuses the signals: not sent again, the state still is", async (t) => {
+  const r = await rig(
+    t,
+    (op, params) => {
+      if (op === "adapter.started") return { instance: "1.1" };
+      const o = params["observed"] as Record<string, unknown> | undefined;
+      if (op === "seat.report" && o !== undefined && "context_window" in o) {
+        throw new RequestError("not_allowed", "an adapter does not report observed.context_window");
+      }
+      return {};
+    },
+    {
+      runBatch: async (o) => {
+        o.onRead?.();
+        // The instance known first (adapter.started answered), as in a real batch.
+        await new Promise((x) => setTimeout(x, 10));
+        o.onEvent?.("request/context", { contextWindow: 100 });
+        o.onEvent?.("assistant/message", { usage: { inputTokens: 10 } });
+        await new Promise((x) => setTimeout(x, 10));
+        o.onEvent?.("assistant/message", { usage: { inputTokens: 20 } });
+        await new Promise((x) => setTimeout(x, 10));
+        return ok();
+      },
+    },
+  );
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  assert.equal(signalsOf(r).length, 1, "tried once");
+  assert.ok(r.ops("seat.report").some((s) => "host_status" in (s.params["observed"] as object)));
+});
+
+test("a plugin session's approval is a question, cleared when decided", async (t) => {
+  const p = await pluginRig(t, (op) => (op === "adapter.claim" ? { instance: "2.1" } : {}));
+  p.send({
+    type: "sessions",
+    sessions: [{ session_id: S2, title: "default:review", status: "running" }],
+  });
+  for (let i = 0; i < 200 && p.ops("adapter.claim").length === 0; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  p.send({ type: "approval/asked", session_id: S2, tool: "write", call_id: "c9" });
+  p.send({ type: "approval/decided", session_id: S2, tool: "write", call_id: "c9" });
+  for (let i = 0; i < 200 && signalsOf(p).length < 2; i++)
+    await new Promise((x) => setTimeout(x, 2));
+  assert.deepEqual(signalsOf(p), [
+    {
+      question: { kind: "permission", tool: "write", tool_use_id: "c9", text: null, options: null },
+    },
+    { question: null },
+  ]);
 });

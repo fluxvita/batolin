@@ -252,6 +252,8 @@ export class DshAdapter {
       if (this.scanTimer !== null) clearInterval(this.scanTimer);
       this.scanTimer = null;
       this.link = null;
+      // A new connection may be to a local process that takes the signals.
+      this.signalsRefused = false;
       // What was followed for this connection's streams ends with it.
       this.transcripts.stopAll();
       link.close();
@@ -647,17 +649,59 @@ export class DshAdapter {
     }
   }
 
-  /** What a batch of a session reports of its approvals, as its state. */
+  /**
+   * What a batch of a session reports as it runs: its approvals, as its state and the question
+   * signal; and its context, from the request's window and the model's usage (4.11 "dsh").
+   */
   private approvalHooks(id: string, info: RunInfo) {
-    if (info.approvalTimeoutMs === null) return {};
+    const window = { size: null as number | null };
+    const onEvent = (type: string, data: unknown) => {
+      const d = (data ?? {}) as { contextWindow?: unknown; usage?: unknown };
+      if (type === "request/context" && typeof d.contextWindow === "number") {
+        window.size = d.contextWindow;
+      } else if (type === "assistant/message" && window.size !== null) {
+        const context = contextOf(d.usage, window.size);
+        if (context !== null) void this.reportSignal(id, { context_window: context });
+      }
+    };
+    if (info.approvalTimeoutMs === null) return { onEvent };
     return {
+      onEvent,
       approvals: { timeoutMs: info.approvalTimeoutMs },
-      onApproval: (pending: { tool: string } | null) => {
+      onApproval: (pending: { tool: string; toolUseId: string | null } | null) => {
         if (pending === null) this.approvals.delete(id);
         else this.approvals.set(id, pending.tool);
         void this.reportState(id, true);
+        void this.reportSignal(id, { question: questionOf(pending) });
       },
     };
+  }
+
+  /** Whether the local process refused an adapter's signal fields (older than 4.14 allows). */
+  private signalsRefused = false;
+
+  /**
+   * A signal of an instance (4.14 `observed.question`, `context_window`), in a report of its
+   * own: a local process that does not take them refuses the report, never the state's. Once
+   * refused, not sent again on this connection.
+   */
+  private async reportSignal(id: string, observed: Record<string, unknown>): Promise<void> {
+    const i = this.owned.get(id);
+    if (i === undefined || this.link === null || this.signalsRefused) return;
+    try {
+      await this.link.request("seat.report", {
+        line: i.line,
+        seat: i.seat,
+        instance: i.instance,
+        seq: this.o.now(),
+        observed,
+      });
+    } catch (error) {
+      if (error instanceof RequestError && error.code === "not_allowed") {
+        this.signalsRefused = true;
+        this.o.log("the local process takes no signals from this adapter yet; not sent again");
+      } else this.o.log(`seat.report ${i.seat}: ${(error as Error).message}`);
+    }
   }
 
   /**
@@ -728,6 +772,12 @@ export class DshAdapter {
     if (e.type === "approval/asked") held.approval = e.tool ?? "a tool";
     else held.approval = null;
     void this.reportState(e.sessionId, false);
+    void this.reportSignal(e.sessionId, {
+      question:
+        e.type === "approval/asked"
+          ? questionOf({ tool: e.tool ?? "a tool", toolUseId: e.callId })
+          : null,
+    });
   }
 
   /** adapter.claim (4.2) for a session titled <line>:<seat>; a refusal is logged once. */
@@ -868,4 +918,44 @@ export function sessionsOnDisk(home: string): Set<string> | null {
     for (const n of names) if (SESSION_ID.test(n)) out.add(n);
   }
   return out;
+}
+
+/** An approval as the question signal (4.11 "dsh"): its tool and call id; null when none waits. */
+function questionOf(pending: { tool: string; toolUseId: string | null } | null) {
+  if (pending === null) return null;
+  return {
+    kind: "permission",
+    tool: pending.tool,
+    tool_use_id: pending.toolUseId,
+    text: null,
+    options: null,
+  };
+}
+
+/**
+ * The context signal from a model call's usage and the request's window (4.11 "dsh"), in the
+ * status line's shape the local process takes (4.14 `context_window`): what was sent, its input
+ * and the cached part read or written, over the window. Null when the usage has no input count.
+ */
+export function contextOf(
+  usage: unknown,
+  windowTokens: number,
+): { used_percentage: number; context_window_size: number } | null {
+  if (
+    typeof usage !== "object" ||
+    usage === null ||
+    !Number.isInteger(windowTokens) ||
+    windowTokens <= 0
+  ) {
+    return null;
+  }
+  const u = usage as Record<string, unknown>;
+  const n = (k: string) =>
+    typeof u[k] === "number" && Number.isFinite(u[k]) ? (u[k] as number) : 0;
+  if (typeof u["inputTokens"] !== "number") return null;
+  const used = n("inputTokens") + n("cacheReadTokens") + n("cacheWriteTokens");
+  return {
+    used_percentage: Math.min(100, Math.round((used / windowTokens) * 1000) / 10),
+    context_window_size: windowTokens,
+  };
 }
