@@ -15,6 +15,7 @@ import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { CommandContext } from "../cli/command.ts";
 import { accountRows } from "../cli/commands/account.ts";
 import { doctorReport } from "../cli/commands/doctor.ts";
+import { visible } from "../cli/picker.ts";
 import { sessionHint } from "../cli/session-env.ts";
 import { Client, DisabledError, RequestError } from "../client.ts";
 import { readCloudFile } from "../cloud/cloud-file.ts";
@@ -289,7 +290,9 @@ export class CliBackend implements UiBackend {
 
   /**
    * The decision inbox (4.13 board.follow's `inbox`): the hub's proposal.list and join.list
-   * through cloud.control, with local.status's cloud.inbox_rev; empty lists off a LAN hub.
+   * through cloud.control, with local.status's cloud.inbox_rev; empty lists off a LAN hub. Each
+   * entry's strings (a joining device's name and address are its own say) are given with their
+   * control characters replaced (visible), as the command line shows them.
    */
   private async inbox(): Promise<Inbox> {
     const { client } = await this.clientFor(null);
@@ -304,7 +307,7 @@ export class CliBackend implements UiBackend {
     const list = async (operation: string) => {
       try {
         const r = await client.request("cloud.control", { operation, params: {} }, { signal });
-        return Array.isArray(r) ? r : [];
+        return Array.isArray(r) ? r.map(shownEntry) : [];
       } catch {
         return [];
       }
@@ -630,4 +633,12 @@ function variables(value: unknown, allowed: ReadonlySet<string>): Record<string,
     out[k] = v;
   }
   return out;
+}
+
+/** An entry of the hub's list, its strings with their control characters replaced. */
+function shownEntry(entry: unknown): unknown {
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return entry;
+  return Object.fromEntries(
+    Object.entries(entry).map(([k, v]) => [k, typeof v === "string" ? visible(v) : v]),
+  );
 }
