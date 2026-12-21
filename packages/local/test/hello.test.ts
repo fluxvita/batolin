@@ -325,6 +325,23 @@ describe("an adapter's accounts and instances (4.14)", () => {
   });
 });
 
+describe("an adapter's default_account (4.14)", () => {
+  // Fails if a declaration without it gains it, a declared value is lost, or another value is
+  // taken.
+  it("absent stays absent; implicit and explicit kept; another refused", () => {
+    assert.equal(Object.hasOwn(hello(FULL).adapter ?? {}, "default_account"), false);
+    assert.equal(
+      hello({ ...FULL, default_account: "explicit" }).adapter?.default_account,
+      "explicit",
+    );
+    assert.equal(
+      hello({ ...FULL, default_account: "implicit" }).adapter?.default_account,
+      "implicit",
+    );
+    refused({ ...FULL, default_account: "later" }, /default_account/);
+  });
+});
+
 describe("an adapter's start_options and host_process.include_args (4.14)", () => {
   // Fails if a declaration without them gains them, a declared list is lost, or a list that is
   // not distinct non-empty strings is accepted.

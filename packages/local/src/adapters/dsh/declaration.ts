@@ -56,6 +56,8 @@ export function declaration(): AdapterDeclaration {
     host_tags: [],
     instances: "per_batch",
     start_options: [...START_OPTIONS],
+    // 4.11 "dsh": ~/.dsh is taken in only when a person says so (#385).
+    default_account: "explicit",
     // The session's own record, read-only (4.11 "dsh", decision 0036).
     transcript: true,
   };

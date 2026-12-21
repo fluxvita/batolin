@@ -27,6 +27,8 @@ export interface Start {
   env: Record<string, string>;
   env_pass: string[];
   requires: string[];
+  /** 4.15 `start.options`: host-specific strings, keys checked against the adapter's. */
+  options: Record<string, string>;
 }
 
 export interface DeclaredSeat {
@@ -316,7 +318,16 @@ const TOP_KEYS = [
   "ui",
   "templates",
 ];
-const START_KEYS = ["argv", "cwd", "permission_mode", "prompt", "env", "env_pass", "requires"];
+const START_KEYS = [
+  "argv",
+  "cwd",
+  "permission_mode",
+  "prompt",
+  "env",
+  "env_pass",
+  "requires",
+  "options",
+];
 
 function start(c: Checker, value: JsonValue | undefined, path: Path): Start | null {
   const o = c.object(value, path, START_KEYS, ["argv", "cwd"]);
@@ -329,7 +340,22 @@ function start(c: Checker, value: JsonValue | undefined, path: Path): Start | nu
     env: Object.create(null) as Record<string, string>,
     env_pass: [],
     requires: [],
+    options: Object.create(null) as Record<string, string>,
   };
+  if (o["options"] !== undefined) {
+    // 4.15: names to strings, without NUL; which names the adapter takes is checked against its
+    // hello (checkAgainstAdapter).
+    const opts = c.object(o["options"], [...path, "options"], null, []);
+    for (const [k, v] of Object.entries(opts ?? {})) {
+      const where = [...path, "options", k];
+      if (k === "" || k.includes("\u0000")) {
+        c.error(where, "an option's name must be a non-empty string without NUL");
+        continue;
+      }
+      const s = c.text(v, where, true);
+      if (s !== null) out.options[k] = s;
+    }
+  }
   if (o["argv"] !== undefined) {
     const argv = c.array(o["argv"], [...path, "argv"]);
     if (argv !== null && argv.length === 0) c.error([...path, "argv"], "must not be empty");
@@ -624,6 +650,8 @@ export interface AdapterFacts {
   session_only_env: readonly string[];
   /** The permission modes the host knows; null when the adapter does not declare them. */
   permission_modes: readonly string[] | null;
+  /** The names the host takes in `start.options` (4.14 `start_options`; none when absent). */
+  start_options: readonly string[];
 }
 
 /**
@@ -672,6 +700,14 @@ export function checkAgainstAdapter(
         ["seats", i, "start", "permission_mode"],
         `the ${host} adapter does not know the permission mode ${s.permission_mode}`,
       );
+    }
+    for (const k of Object.keys(s.options)) {
+      if (!facts.start_options.includes(k)) {
+        err(
+          ["seats", i, "start", "options", k],
+          `the ${host} adapter does not take the option ${k}`,
+        );
+      }
     }
     for (const k of Object.keys(s.env)) {
       if (sessionOnly.has(k))

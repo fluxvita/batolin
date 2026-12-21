@@ -42,6 +42,8 @@ export interface LaunchEvent {
     permission_mode: string | null;
     prompt: string | null;
     env: Record<string, string>;
+    /** 4.15 `start.options`, as checked against the adapter's declaration. */
+    options: Record<string, string>;
   };
   /** The session to resume, or null for a fresh start. */
   resume: string | null;
@@ -927,6 +929,7 @@ export class Launcher implements AdapterListener {
         cwd: spec.cwd,
         permission_mode: spec.permission_mode,
         prompt: spec.prompt,
+        options: { ...spec.options },
         env: instanceEnv(
           { ...spec, requires: [] },
           this.o.env,
@@ -1016,6 +1019,7 @@ export class Launcher implements AdapterListener {
         permission_mode: start.permission_mode,
         prompt: start.prompt,
         env,
+        options: { ...start.options },
       },
       resume,
       first_launch: firstLaunch,
@@ -1125,6 +1129,7 @@ export interface RunSpec {
   env: Record<string, string>;
   /** By name only: the values are taken again for each batch. */
   env_pass: string[];
+  options: Record<string, string>;
 }
 
 export function runSpecOf(start: NonNullable<DeclaredSeat["start"]>): RunSpec {
@@ -1135,6 +1140,7 @@ export function runSpecOf(start: NonNullable<DeclaredSeat["start"]>): RunSpec {
     prompt: start.prompt,
     env: { ...start.env },
     env_pass: [...start.env_pass],
+    options: { ...start.options },
   };
 }
 
@@ -1162,8 +1168,18 @@ export function parseRunSpec(text: string | null): RunSpec | null {
       prompt: typeof o["prompt"] === "string" ? o["prompt"] : null,
       env: env as Record<string, string>,
       env_pass: o["env_pass"] as string[],
+      // A RunSpec kept before options were: none.
+      options: stringsOnly(o["options"]),
     };
   } catch {
     return null;
   }
+}
+
+/** An object of strings as kept, or none when it is not one. */
+function stringsOnly(value: unknown): Record<string, string> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(value)) if (typeof v === "string") out[k] = v;
+  return out;
 }

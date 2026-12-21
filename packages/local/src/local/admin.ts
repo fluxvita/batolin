@@ -21,7 +21,7 @@ import { compareVersions } from "../semver.ts";
 import { AccountRefs, type ConfiguredAccount } from "./account-refs.ts";
 import { accountDir } from "./accounts.ts";
 import { hostFacts } from "./adapter-declarations.ts";
-import type { BuiltinState } from "./builtin-adapters.ts";
+import { type BuiltinState, explicitDefault } from "./builtin-adapters.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { ResidentProcess } from "./resident.ts";
@@ -181,11 +181,20 @@ export interface AccountStatus {
   quota: AccountQuota;
 }
 
+/**
+ * An adapter's declaration of `host`, for its 4.14 `default_account` (a host without a builtin
+ * adapter counts as implicit until its adapter has said hello).
+ */
+type Declared = (host: string) => { default_account?: "implicit" | "explicit" } | undefined;
+
 /** The accounts of the adopted config.json, each once: each host's `env`, then its `scan`. */
-function accountsOf(config: Config): (ConfiguredAccount & { env: Record<string, string> })[] {
+function accountsOf(
+  config: Config,
+  declared: Declared,
+): (ConfiguredAccount & { env: Record<string, string> })[] {
   return [...config.adapters.entries()].flatMap(([host, s]) => {
-    // dsh's default account (~/.dsh) only when taken in itself: adapters.dsh.env written (4.11).
-    const withDefault = host !== "dsh" || s.envGiven === true;
+    // 4.14 default_account explicit: the default account only once taken in (env written).
+    const withDefault = !explicitDefault(host, declared(host)) || s.envGiven === true;
     return [...(withDefault ? [s.env] : []), ...s.scan].map((env, i) => ({
       host,
       env: { ...env },
@@ -202,9 +211,10 @@ function accountsOf(config: Config): (ConfiguredAccount & { env: Record<string, 
 export function configuredAccounts(
   config: Config | null,
   refs: AccountRefs | null = null,
+  declared: Declared = () => undefined,
 ): ConfiguredAccountStatus[] | null {
   if (config === null) return null;
-  const all = accountsOf(config);
+  const all = accountsOf(config, declared);
   const known = refs?.sync(all) ?? null;
   return all.map((a) => {
     const r = known === null ? null : AccountRefs.of(known, a.host, a.config_dir);
@@ -227,8 +237,9 @@ export function accountRefOf(
   refs: AccountRefs | null,
   host: string,
   hostEnv: Record<string, string>,
+  declared: Declared = () => undefined,
 ): { account_ref: string; label: string } | null {
-  const configured = configuredAccounts(config, refs);
+  const configured = configuredAccounts(config, refs, declared);
   const dir = accountDir(host, hostEnv);
   const a = configured?.find((x) => x.host === host && x.config_dir === dir);
   return a?.account_ref == null || a.account_label == null

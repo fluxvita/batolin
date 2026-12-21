@@ -22,6 +22,7 @@ import type { AdapterListener, AdapterPort, InstanceRef, LaunchEvent } from "../
 import { type Config, wildcardMatches } from "../protocol/config.ts";
 import { type Capabilities, parseCapabilityParts, perBatch } from "../protocol/hello.ts";
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
+import { explicitDefault } from "./builtin-adapters.ts";
 import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { Batch, DeliveryPort } from "./delivery.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
@@ -389,7 +390,9 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   private scanSet(host: string): HostEnv[] {
     const account = this.o.declarations.get(host)?.account_env ?? [];
     const envs = this.configuredEnvs(host);
-    for (const { instance } of this.o.store.identities.liveInstancesOf(host)) {
+    // An explicit host's instances are all of accounts taken in (adapter.claim checks it).
+    const explicit = explicitDefault(host, this.o.declarations.get(host));
+    for (const { instance } of explicit ? [] : this.o.store.identities.liveInstancesOf(host)) {
       if (instance.hostEnv !== null) envs.push(accountOnly(instance.hostEnv, account));
     }
     const seen = new Map<string, HostEnv>();
@@ -405,10 +408,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const account = this.o.declarations.get(host)?.account_env ?? [];
     const config = this.o.config();
     const settings = config?.adapters.get(host);
-    // dsh's default account (~/.dsh) only when taken in itself: adapters.dsh.env written (4.11).
-    const withDefault = host !== "dsh" || settings?.envGiven === true;
+    // 4.14 default_account explicit: the default account only once taken in (env written), and
+    // only the accounts taken in, never a seat's environment.
+    const explicit = explicitDefault(host, this.o.declarations.get(host));
+    const withDefault = !explicit || settings?.envGiven === true;
     const envs: HostEnv[] = withDefault ? [accountOnly(settings?.env ?? {}, account)] : [];
     for (const env of settings?.scan ?? []) envs.push(accountOnly(env, account));
+    if (explicit) return envs;
     for (const d of config?.seats ?? []) {
       if (d.kind !== host || d.start === null) continue;
       const env: Record<string, string> = {};
@@ -840,6 +846,18 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         "not_allowed",
         `${host} is not enabled: its sessions are not claimed`,
       );
+    }
+    // 4.14 default_account explicit: only a session of an account taken in is claimed; a claim
+    // never brings a new environment in (a directory not taken in is neither read nor written).
+    if (explicitDefault(host, this.o.declarations.get(host))) {
+      const account = this.o.declarations.get(host)?.account_env ?? [];
+      const asListed = canonical(accountOnly(hostEnv, account));
+      if (!this.configuredEnvs(host).some((e) => canonical(e) === asListed)) {
+        throw new ProtocolError(
+          "not_allowed",
+          `host_env is not an account of ${host} taken in: its sessions are not claimed`,
+        );
+      }
     }
     const caps = this.pushCaps(p["capabilities"]);
     const identities = this.o.store.identities;

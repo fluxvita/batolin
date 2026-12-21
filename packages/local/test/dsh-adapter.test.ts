@@ -109,6 +109,7 @@ test("the declaration: per_batch, DSH_HOME, start_options, node running dsh, no 
   assert.equal(d.instances, "per_batch");
   assert.deepEqual(d.account_env, ["DSH_HOME"]);
   assert.deepEqual(d.start_options, ["provider", "model", "approvals", "approval_timeout_seconds"]);
+  assert.equal(d.default_account, "explicit", "~/.dsh only when taken in (4.14)");
   assert.deepEqual(d.host_process.include_args, ["@deepseek-ai/dsh/lib/bin.js"]);
   assert.deepEqual(d.host_process.exe, ["dsh", "node"]);
   assert.equal(d.open_command, null);
