@@ -169,7 +169,7 @@ export async function dshAccountAdd(
   const exe = profile === null ? null : await dshOf(ctx, values, dshHome);
   const client = await ctx.connect();
   const session = await isSession(ctx, client);
-  if (session) refuseSessionDir(dshHome, "account add");
+  if (session) refuseSessionDir(dshHome, "account add", "dsh");
   const config = join(resolveHome(ctx.env), "config.json");
   const pluginDir = join(resolveHome(ctx.env), "dsh-plugin");
   const out = (line: string) => {
