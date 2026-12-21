@@ -4,7 +4,7 @@
 
 这份指南分两部分，外加一个附录：
 
-- **第一部分：一台电脑**（第 1–7 节）。两个 Claude Code 会话互相派活，其中一个用第二个 Claude 账号；第三个席位有消息给它时 batolin 才把它拉起来；Antigravity 的对话和 Claude Code 的会话一起参与。
+- **第一部分：一台电脑**（第 1–7 节）。两个 Claude Code 会话互相派活，其中一个用第二个 Claude 账号；第三个席位有消息给它时 batolin 才把它拉起来；Antigravity 的对话、dsh 的会话和 Claude Code 的会话一起参与。
 - **第二部分：几台电脑**（第 8 节）。同一个局域网里的几台电脑经局域网中枢连起来，每台上都可以有 Claude Code 和 Antigravity。
 - **附录：交给你的 Agent。** 可以交给你自己的 Agent（例如 Claude Code）的提示词，让它把它能做的那部分装好；每一部分、每种电脑各一段。
 
@@ -12,7 +12,7 @@
 
 下面用到的词：
 - **席位**是一个会话参与时用的名字，在一条 **line** 上（line 是一组席位；默认的 line 叫 `default`）。
-- **本机进程**是 batolin 在这台机器上、为你这个用户跑的后台进程。命令在需要时把它拉起来；它再拉起 batolin 自带的适配器（Claude Code 的，以及你接入 Antigravity 之后 Antigravity 的），由适配器去找、去起会话。
+- **本机进程**是 batolin 在这台机器上、为你这个用户跑的后台进程。命令在需要时把它拉起来；它再拉起 batolin 自带的适配器（Claude Code 的，以及你接入 Antigravity、dsh 之后它们的），由适配器去找、去起会话。
 
 下面的 `batolin` 命令都在你自己的终端里执行。Claude Code 会话可以替你执行几条接入命令（`start`、`account`、`hook`、`line use`、`line init`）；要让它这样做，见 README 的 [For agents](../../README.md#for-agents-installing-batolin-for-your-user)。其余只给你用的命令照旧只给你用，会话里执行会被 batolin 拒绝，例如 `uninstall`、`ui`、`local stop`、`seat rebind` 和 `doctor --probe`。会话也不能接入看起来不像账号目录的目录、不能接入版本库工作区（git、Mercurial、Jujutsu、Subversion）里的目录，你执行过 `btl uninstall` 之后也不能执行 `btl start`。
 
@@ -22,7 +22,7 @@
 
 **谁来做**：Agent 可以替你做（见 README 的 [For agents](../../README.md#for-agents-installing-batolin-for-your-user)）。
 
-需要 Node.js 24 或更新的版本，以及 Claude Code（`claude` 在你的 `PATH` 上）。Antigravity 可有可无：它的桌面应用、命令行 `agy`，或者两样都有。
+需要 Node.js 24 或更新的版本，以及 Claude Code（`claude` 在你的 `PATH` 上）。Antigravity 可有可无：它的桌面应用、命令行 `agy`，或者两样都有。dsh 0.3 也可有可无（第 7.2 节）。
 
 ```sh
 npm install --global @fluxvita/batolin
@@ -144,7 +144,9 @@ cd /home/alice/projects/app && claude    # accept the trust prompt, then exit
 
 如果它的目录没被信任过，`tester` 显示为失败，`batolin doctor` 也会指出：照上面信任这个目录，再执行 `batolin seat clear tester`。
 
-## 7. 同一台电脑上的 Antigravity
+## 7. 同一台电脑上的 Antigravity 和 dsh
+
+### 7.1 Antigravity
 
 **谁来做**：接不接入 Antigravity 由你选；你吩咐了，Agent 可以替你执行命令。给对话起名由你，或者由那个对话里的 Agent。
 
@@ -192,6 +194,65 @@ batolin 在那个目录里用命令行起这个对话，之后发给这个席位
 **进入**命令行的对话用 `agy --conversation=<conversation id>`；应用的对话在应用里打开。
 
 **只管 batolin 启动的席位。** 不想让 batolin 按标题认领对话，就在 `~/.batolin/config.json` 的 `adapters.antigravity` 下写 `"claim": "launched"`：batolin 只接管它自己启动的对话，不按标题认领任何对话。`claude-code` 也有同样的设置，在那里是不按会话名认领。
+
+### 7.2 dsh
+
+**谁来做**：装 dsh、建它的 profile、配好模型和密钥由你做。接不接入 dsh 由你选；你吩咐了，Agent 可以替你执行命令。给 dsh 的 web 里的会话起名由你。
+
+**装 dsh 0.3。** batolin 配合的是 dsh 0.3（npm 包 `@deepseek-ai/dsh`）：
+
+```sh
+npm install --global @deepseek-ai/dsh
+dsh --version      # should print 0.3.something
+```
+
+如果你的 `PATH` 上排在前面的是另一份 dsh（例如给终端界面用的旧版本），留着它，在下面的 `btl account` 命令里用 `--dsh <路径>` 指明 0.3 的那一份。照 dsh 的提示配好一次模型提供方的密钥（例如在 `dsh web` 里）。batolin 从不读 dsh 的密钥和配置。
+
+**给 batolin 的席位建一个 profile。** batolin 启动的席位在一个专用的 dsh profile 里跑，你日常用的 profile 保持原样。用 dsh 的 `sdk` 模板建一个，只建一次：
+
+```sh
+dsh --profile batolin --from-default-profile sdk < /dev/null
+```
+
+它在 `~/.dsh/profiles/` 下建好 `batolin` 这个 profile 就退出；不带 `< /dev/null` 时，建好后它会等输入，按 Ctrl-D 结束。只执行一次：再执行会用模板的新副本替换这个 profile，你在里面改的都会丢。提供方和模型由 batolin 指明（见下），所以这个 profile 不用配模型；要配的是席位干活需要的权限（见下）。
+
+**接入 dsh：**
+
+```sh
+btl account add --host dsh --profile web
+```
+
+它接入 `~/.dsh` 这个 dsh 账号，并用 dsh 自己的 `dsh plugin` 命令把 batolin 的 dsh 插件装进你指定的 profile：你打开 dsh 的 web 用的那一个（这里是 `web`）。batolin 靠这个插件看到你在那里开的会话。它先列出要改什么，问一次。别的 `DSH_HOME` 就写出它的目录：`btl account add --host dsh <DSH_HOME> --profile web`。不带 `--profile` 时只接入账号：batolin 启动的席位能用，你自己开的会话看不到。`btl account rm --host dsh` 把它拿掉，插件一起拿掉；`btl uninstall` 也会。
+
+`~/.dsh` 是你日常用的 dsh，所以只有你自己接入它，它才算一个账号。`btl start` 会列出 dsh，不勾选；接入别的 `DSH_HOME` 也不会顺带接入 `~/.dsh`。
+
+**有消息才启动的席位**，同第 6 节，写 `"kind": "dsh"`，profile 写在 `argv` 里，模型写在 `options` 里：
+
+```json
+{
+  "seats": [
+    {
+      "name": "coder",
+      "kind": "dsh",
+      "run": "on_message",
+      "start": {
+        "argv": ["dsh", "--profile", "batolin"],
+        "cwd": "/home/alice/projects/app",
+        "prompt": "You are the coder seat. Run batolin guide, then do what the messages ask.",
+        "options": { "provider": "<provider>", "model": "<model>" }
+      }
+    }
+  ]
+}
+```
+
+`provider`、`model` 写 dsh 对它们的叫法。别的 `DSH_HOME` 在 `start` 里加 `"env": { "DSH_HOME": "<它的目录>" }`。每一批消息，batolin 在那个 profile 里起一个 dsh 进程，接着这个席位的会话跑一轮，然后退出。那时你正在 dsh 的 web 里开着这个会话的话，dsh 不让第二个进程进来：batolin 过一会儿再试。
+
+**审批。** 这样的一轮里没有人来批准工具调用，所以本来会问你的，dsh 当场拒绝；Agent 拿到错误接着做，你在席位的会话记录里看得到（见下）。在 `batolin` 这个 profile 里放开席位要用的权限，或者在 `start` 里把 `"permission_mode"` 设成 dsh 的预设之一：`read-only` 或 `workspace-write`。
+
+**你在 dsh 的 web 里开的会话。** 把会话改名为 `<line>:<席位>`，例如 `default:dev`，batolin 就把它认领为那个席位。给它的消息：它在干活时，在当前这一步之后进入这一轮；它空闲时，开始新的一轮。有一个限制：dsh 的 web 在一个进程里跑它所有的会话，不告诉 batolin 一条命令来自哪个会话，所以这种会话里的 Agent 不能以席位的身份发消息。它收得到消息、看得到状态；要一个也能发消息的 dsh 席位，用 batolin 启动的。
+
+**看席位的会话**：`btl seat show coder --follow --transcript`（只读，只在这台电脑上，只给你本人）。没有命令能进入一个 dsh 会话；在 dsh 的 web 里打开它。
 
 # 第二部分：几台电脑
 
@@ -546,17 +607,17 @@ the device "desk" is revoked
 **一台电脑**（第一部分）：
 
 ```text
-请在这台电脑上替我装好 batolin。照 batolin 的 README 里「For agents: installing batolin for your user」那一节做（https://github.com/fluxvita/batolin#for-agents-installing-batolin-for-your-user）。这段话已经回答了它第 3 步的两个问题，不要再问：line 是 <line>，除了默认账号要接入的 Claude 账号是 <配置目录，或者没有>。这些账号都用 --account 写明。正在跑的 Claude Code 会话用的账号也可能被接入，所以告诉我 btl start 接入了哪些账号。这台电脑上用不用 Antigravity：<用/不用>。用的话执行 btl account add --host antigravity --yes；如果它说要先打开 Antigravity，告诉我，等我。核对结果时写明 line：btl status <line>。只做 batolin 允许会话做的步骤。到了要我做的步骤（接受信任提示、batolin 拒绝会话执行的任何命令），停下来，告诉我确切的命令，等我。batolin 拒绝的命令，绝不要找办法绕过去。
+请在这台电脑上替我装好 batolin。照 batolin 的 README 里「For agents: installing batolin for your user」那一节做（https://github.com/fluxvita/batolin#for-agents-installing-batolin-for-your-user）。这段话已经回答了它第 3 步的两个问题，不要再问：line 是 <line>，除了默认账号要接入的 Claude 账号是 <配置目录，或者没有>。这些账号都用 --account 写明。正在跑的 Claude Code 会话用的账号也可能被接入，所以告诉我 btl start 接入了哪些账号。这台电脑上用不用 Antigravity：<用/不用>。用的话执行 btl account add --host antigravity --yes；如果它说要先打开 Antigravity，告诉我，等我。这台电脑上用不用 dsh：<不用，或者我打开 dsh 的 web 用的 profile>。给了 profile 的话执行 btl account add --host dsh --profile <那个 profile> --yes；如果它说 dsh 不是 0.3 或者没有那个 profile，告诉我，等我。核对结果时写明 line：btl status <line>。只做 batolin 允许会话做的步骤。到了要我做的步骤（接受信任提示、batolin 拒绝会话执行的任何命令），停下来，告诉我确切的命令，等我。batolin 拒绝的命令，绝不要找办法绕过去。
 ```
 
 **当中枢的电脑**（第二部分）：
 
 ```text
-请把这台电脑准备成我几台电脑的 batolin 中枢。共享的 line 是 <line>（不能叫 default）。先照一台电脑的做法装好 batolin：照 batolin 的 README 里「For agents: installing batolin for your user」那一节做（https://github.com/fluxvita/batolin#for-agents-installing-batolin-for-your-user），用 line <line>；这台电脑上用不用 Antigravity：<用/不用>（用的话执行 btl account add --host antigravity --yes，如果它说要先打开 Antigravity，告诉我）。然后停下来，把中枢的步骤一步一步交给我，每一步之后等我：(1) 在我自己的终端里执行 btl hub start，选管理员的账号名和口令，记下它打印的 "other devices join with" 那一行。它会提醒这个用户接入了 Claude 账号，问 "Go on? [y/N]"：只有我自己用的中枢，我答 y；别人要依靠的中枢，batolin 入门指南第 8.1 节说要改用一个单独的操作系统用户来跑。(2) 执行 btl line share <line>，用我的口令确认。(3) 有别的电脑加入时，在这里执行 btl device approve，只有核对码和那台电脑上显示的一样才批准。hub start、line share、device approve、confirm，以及任何要口令的命令，你都不能自己执行；batolin 拒绝的命令，绝不要找办法绕过去。这些步骤在 batolin 入门指南的第 8 节。
+请把这台电脑准备成我几台电脑的 batolin 中枢。共享的 line 是 <line>（不能叫 default）。先照一台电脑的做法装好 batolin：照 batolin 的 README 里「For agents: installing batolin for your user」那一节做（https://github.com/fluxvita/batolin#for-agents-installing-batolin-for-your-user），用 line <line>；这台电脑上用不用 Antigravity：<用/不用>（用的话执行 btl account add --host antigravity --yes，如果它说要先打开 Antigravity，告诉我）；这台电脑上用不用 dsh：<不用，或者我打开 dsh 的 web 用的 profile>（给了 profile 的话执行 btl account add --host dsh --profile <那个 profile> --yes，如果它说 dsh 不是 0.3 或者没有那个 profile，告诉我）。然后停下来，把中枢的步骤一步一步交给我，每一步之后等我：(1) 在我自己的终端里执行 btl hub start，选管理员的账号名和口令，记下它打印的 "other devices join with" 那一行。它会提醒这个用户接入了 Claude 账号，问 "Go on? [y/N]"：只有我自己用的中枢，我答 y；别人要依靠的中枢，batolin 入门指南第 8.1 节说要改用一个单独的操作系统用户来跑。(2) 执行 btl line share <line>，用我的口令确认。(3) 有别的电脑加入时，在这里执行 btl device approve，只有核对码和那台电脑上显示的一样才批准。hub start、line share、device approve、confirm，以及任何要口令的命令，你都不能自己执行；batolin 拒绝的命令，绝不要找办法绕过去。这些步骤在 batolin 入门指南的第 8 节。
 ```
 
 **加入中枢的电脑**（第二部分）：
 
 ```text
-请把这台电脑准备好，加入我的 batolin 中枢。共享的 line 是 <line>（不能叫 default）。先照一台电脑的做法装好 batolin：照 batolin 的 README 里「For agents: installing batolin for your user」那一节做（https://github.com/fluxvita/batolin#for-agents-installing-batolin-for-your-user），用 line <line>；这台电脑上用不用 Antigravity：<用/不用>（用的话执行 btl account add --host antigravity --yes，如果它说要先打开 Antigravity，告诉我）。然后停下来，把加入的步骤一步一步交给我，每一步之后等我：(1) 在我自己的终端里执行中枢打印的那条命令 btl device join --lan <中枢地址>，为这台电脑选一个口令，并把核对码和中枢那台电脑上 btl device approve 显示的比对。批准之后它会问 "This device was approved into the account lan:<名字>. Is it yours? [y/N]"：我答 y。(2) 等中枢那台电脑共享了这条 line 之后，执行 btl device lines add <line>，用这台电脑的口令确认。之后你可以给这个会话起一个这条 line 上的名字：batolin seat register <line>:<席位>，再用 btl status <line> 核对。device join、device lines add、confirm，以及任何要口令的命令，你都不能自己执行；batolin 拒绝的命令，绝不要找办法绕过去。这些步骤在 batolin 入门指南的第 8 节。
+请把这台电脑准备好，加入我的 batolin 中枢。共享的 line 是 <line>（不能叫 default）。先照一台电脑的做法装好 batolin：照 batolin 的 README 里「For agents: installing batolin for your user」那一节做（https://github.com/fluxvita/batolin#for-agents-installing-batolin-for-your-user），用 line <line>；这台电脑上用不用 Antigravity：<用/不用>（用的话执行 btl account add --host antigravity --yes，如果它说要先打开 Antigravity，告诉我）；这台电脑上用不用 dsh：<不用，或者我打开 dsh 的 web 用的 profile>（给了 profile 的话执行 btl account add --host dsh --profile <那个 profile> --yes，如果它说 dsh 不是 0.3 或者没有那个 profile，告诉我）。然后停下来，把加入的步骤一步一步交给我，每一步之后等我：(1) 在我自己的终端里执行中枢打印的那条命令 btl device join --lan <中枢地址>，为这台电脑选一个口令，并把核对码和中枢那台电脑上 btl device approve 显示的比对。批准之后它会问 "This device was approved into the account lan:<名字>. Is it yours? [y/N]"：我答 y。(2) 等中枢那台电脑共享了这条 line 之后，执行 btl device lines add <line>，用这台电脑的口令确认。之后你可以给这个会话起一个这条 line 上的名字：batolin seat register <line>:<席位>，再用 btl status <line> 核对。device join、device lines add、confirm，以及任何要口令的命令，你都不能自己执行；batolin 拒绝的命令，绝不要找办法绕过去。这些步骤在 batolin 入门指南的第 8 节。
 ```
