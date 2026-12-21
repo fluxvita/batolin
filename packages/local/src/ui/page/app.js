@@ -191,12 +191,170 @@ function isModalOpen() {
   );
 }
 
-/** Hides floating canvas/cosmos tooltips immediately on pan, zoom, modal open, or route change. */
+/** Hides floating canvas/cosmos/UI tooltips immediately on pan, zoom, modal open, or route change. */
 function hideTooltips() {
   const t1 = document.getElementById("canvas-tooltip");
   if (t1 !== null) t1.hidden = true;
   const t2 = document.getElementById("cosmos-tooltip");
   if (t2 !== null) t2.hidden = true;
+  hideUiTooltip();
+}
+
+/** @type {number | null} */
+let uiTipTimer = null;
+/** @type {HTMLElement | null} */
+let uiTipOwner = null;
+let uiTipLastShownAt = 0;
+
+function hideUiTooltip() {
+  if (uiTipTimer !== null) {
+    clearTimeout(uiTipTimer);
+    uiTipTimer = null;
+  }
+  uiTipOwner = null;
+  const tip = document.getElementById("ui-tooltip");
+  if (tip !== null) {
+    tip.classList.remove("is-visible");
+    tip.hidden = true;
+  }
+}
+
+/**
+ * Splits a tooltip string such as `"按紧急度排序 (S)"` into main text + optional shortcut badge.
+ * @param {string} raw
+ * @returns {{ label: string, kbd: string }}
+ */
+function parseTooltipLabel(raw) {
+  const clean = raw.replace(/\s+/g, " ").trim();
+  const m = /^(.+?)\s*\(([A-Za-z0-9⌘⌥⇧⌃.+\-/]+)\)$/.exec(clean);
+  if (m !== null && m[1] !== undefined && m[2] !== undefined && m[2].length <= 8) {
+    return { label: m[1].trim(), kbd: m[2].trim() };
+  }
+  return { label: clean, kbd: "" };
+}
+
+/**
+ * Positions and reveals the porcelain-obsidian hover tooltip for `target`.
+ * @param {HTMLElement} target
+ * @param {string} rawText
+ */
+function showUiTooltip(target, rawText) {
+  const tip = document.getElementById("ui-tooltip");
+  if (tip === null || !target.isConnected) return;
+  const { label, kbd } = parseTooltipLabel(rawText);
+  if (label === "") return;
+  const explicitKbd = target.getAttribute("data-tip-kbd") ?? "";
+  const shortcut = explicitKbd !== "" ? explicitKbd : kbd;
+
+  tip.replaceChildren(document.createTextNode(visible(label)));
+  if (shortcut !== "") {
+    const kEl = document.createElement("kbd");
+    kEl.textContent = visible(shortcut);
+    tip.append(kEl);
+  }
+  tip.hidden = false;
+  tip.classList.remove("is-visible", "is-above");
+  tip.style.left = "0px";
+  tip.style.top = "0px";
+
+  const tr = target.getBoundingClientRect();
+  const tipW = tip.offsetWidth;
+  const tipH = tip.offsetHeight;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const gap = 8;
+
+  const placeAbove = tr.bottom + gap + tipH > vh - 10 && tr.top - gap - tipH >= 8;
+  const top = placeAbove ? tr.top - tipH - gap : tr.bottom + gap;
+  const rawLeft = tr.left + tr.width / 2 - tipW / 2;
+  const left = Math.max(10, Math.min(vw - tipW - 10, rawLeft));
+
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+  tip.classList.toggle("is-above", placeAbove);
+  uiTipLastShownAt = Date.now();
+  requestAnimationFrame(() => {
+    if (uiTipOwner === target && !tip.hidden) tip.classList.add("is-visible");
+  });
+}
+
+/** Installs global instant hover tooltips (upgrading native `title` to porcelain-obsidian capsules). */
+function wireGlobalTooltips() {
+  /** @param {EventTarget | null} raw */
+  const findTipTarget = (raw) => {
+    if (!(raw instanceof Element)) return null;
+    // Skip SVG canvas/cosmos nodes that already have rich domain hover cards
+    if (raw.closest("#territory-graph, #cosmos-stage")) return null;
+    const hit = raw.closest("[data-tip], [title]");
+    if (!(hit instanceof HTMLElement)) return null;
+    return hit;
+  };
+
+  /** @param {HTMLElement} target */
+  const resolveTipText = (target) => {
+    const liveTitle = target.getAttribute("title");
+    if (liveTitle !== null && liveTitle.trim() !== "") {
+      target.setAttribute("data-tip", liveTitle);
+      target.removeAttribute("title");
+      if (!target.hasAttribute("aria-label") && target.textContent?.trim() === "") {
+        target.setAttribute("aria-label", liveTitle);
+      }
+      return liveTitle;
+    }
+    return target.getAttribute("data-tip") ?? "";
+  };
+
+  /** @param {HTMLElement} target @param {boolean} immediate */
+  const scheduleTip = (target, immediate) => {
+    const text = resolveTipText(target).trim();
+    if (text === "") return;
+    if (uiTipOwner === target && !el("ui-tooltip").hidden) return;
+    if (uiTipTimer !== null) clearTimeout(uiTipTimer);
+    uiTipOwner = target;
+    const warm = Date.now() - uiTipLastShownAt < 450;
+    const delay = immediate ? 40 : warm ? 35 : 155;
+    uiTipTimer = window.setTimeout(() => {
+      uiTipTimer = null;
+      if (uiTipOwner === target) showUiTooltip(target, text);
+    }, delay);
+  };
+
+  document.addEventListener(
+    "pointerover",
+    (e) => {
+      const target = findTipTarget(e.target);
+      if (target === null) {
+        if (uiTipOwner !== null) hideUiTooltip();
+        return;
+      }
+      scheduleTip(target, false);
+    },
+    true,
+  );
+
+  document.addEventListener(
+    "pointerout",
+    (e) => {
+      if (uiTipOwner === null) return;
+      const rel = findTipTarget(e.relatedTarget);
+      if (rel === uiTipOwner) return;
+      hideUiTooltip();
+    },
+    true,
+  );
+
+  document.addEventListener(
+    "focusin",
+    (e) => {
+      const target = findTipTarget(e.target);
+      if (target?.matches(":focus-visible")) scheduleTip(target, true);
+    },
+    true,
+  );
+  document.addEventListener("focusout", hideUiTooltip, true);
+  document.addEventListener("pointerdown", hideUiTooltip, true);
+  document.addEventListener("scroll", hideUiTooltip, true);
+  window.addEventListener("blur", hideUiTooltip);
 }
 
 /** Keeps the active line's `<option>` label count synchronized live when seats spawn/exit. */
@@ -440,6 +598,7 @@ const page = {
   historyPopoverOpen: false,
   /** Currently open inline reject form inside `#review-popover`. @type {string | null} */
   reviewRejectKey: null,
+  reviewRejectDraft: "",
   /** Expanded context box state inside Decision Sheet (`Space` shortcut). */
   decisionCtxExpanded: false,
   /** @type {ReturnType<typeof refresher> | null} */
@@ -492,8 +651,9 @@ const page = {
   /** @type {{ id: string, line: string, target: string, mode: string, cc: string, waitCount: number, spawned?: boolean } | null} */
   receipt: null,
 
-  // Minimal Entry Command Desk state (serene default first-open surface)
-  entryMode: true,
+  // Minimal Entry Command Desk state (opened on demand via top-left `+` button / ⌘.)
+  entryMode: false,
+  entryReturnCosmos: true,
   entryTarget: "",
   entryTargetPinned: false,
   entryTargetPoolPrefix: "",
@@ -518,8 +678,8 @@ const page = {
   /** Raw accounts from `account.list` for honest Day-0 host probe in Entry Desk. @type {{ host: string, config_dir?: string, hook?: string }[]} */
   localAccounts: [],
 
-  // Spatial Canvas, Permission Lens & Orbital Cosmos controls
-  constellationMode: false,
+  // Spatial Canvas, Permission Lens & Orbital Cosmos controls (default landing: Full-Line Star-Island Cosmos!)
+  constellationMode: true,
   cosmosAnimateNext: false,
   canvasLens: /** @type {"flow" | "perm"} */ ("flow"),
   permActor: "",
@@ -1118,7 +1278,7 @@ function openArtifactPreview(url, opts = {}) {
           rawUrl: String(a["rawUrl"] ?? ""),
         }));
         const nextIdx = curId ? lb.items.findIndex((it) => it.id === curId) : 0;
-        lb.index = nextIdx >= 0 ? nextIdx : 0;
+        lb.index = Math.max(nextIdx, 0);
         if (!opts.studio && lb.mode === "studio" && lb.items.length > 0) lb.mode = "media";
         renderArtifactLightbox();
       })
@@ -2334,7 +2494,7 @@ function toggleMiniMap(next) {
 /** Switches canvas between Runtime Flow and Interactive Permission Governance X-Ray (`P`). */
 /** @param {"flow" | "perm"} lens @param {string} [actor] @param {string} [dryTarget] */
 function setCanvasLens(lens, actor, dryTarget) {
-  if (page.entryMode && lens === "perm") setEntryMode(false);
+  if (page.entryMode && lens === "perm") setEntryMode(false, { stayTerritory: true });
   page.canvasLens = lens;
   if (actor !== undefined) page.permActor = actor;
   if (dryTarget !== undefined) page.permDryTarget = dryTarget;
@@ -2359,9 +2519,9 @@ function setCanvasLens(lens, actor, dryTarget) {
 
 /**
  * Transitions smoothly between the Minimal Entry Command Desk (`entryMode = true`)
- * and the full Spatial Territory Canvas (`entryMode = false`).
+ * and the full Spatial Canvas (`entryMode = false`).
  * @param {boolean} on
- * @param {{ pulseFrom?: string, pulseTo?: string }} [opts]
+ * @param {{ pulseFrom?: string, pulseTo?: string, stayTerritory?: boolean }} [opts]
  */
 function setEntryMode(on, opts = {}) {
   if (page.paletteOpen) closePalette(true);
@@ -2380,9 +2540,11 @@ function setEntryMode(on, opts = {}) {
   const desk = el("entry-desk");
   const vp = el("territory-viewport");
   const dock = el("timeline-dock");
+  const plusBtn = document.getElementById("entry-plus-btn");
   const reduced = prefersReducedMotion();
 
   if (on) {
+    page.entryReturnCosmos = page.constellationMode;
     if (page.view !== "now") showView("now");
     if (page.constellationMode) setConstellationMode(false);
     page.entryMode = true;
@@ -2390,12 +2552,18 @@ function setEntryMode(on, opts = {}) {
     if (page.drawerOpen) closeDrawer();
     document.body.classList.add("is-entry-mode");
     el("desk-toggle-label").textContent = "进入画布";
+    if (plusBtn !== null) {
+      plusBtn.classList.add("is-on");
+      plusBtn.setAttribute("aria-pressed", "true");
+      plusBtn.setAttribute("data-tip", "关闭独立派发输入框 (Esc)");
+    }
     syncAmbientMood();
+    desk.style.pointerEvents = "";
     desk.hidden = false;
     vp.hidden = true;
     draw();
     if (!reduced && typeof desk.animate === "function") {
-      morphSurfaceWithTrigger(el("desk-toggle-btn"), el("entry-form"), false);
+      morphSurfaceWithTrigger(plusBtn ?? el("desk-toggle-btn"), el("entry-form"), false);
       desk.animate(
         [
           { opacity: 0, transform: "translateY(20px) scale(0.96)" },
@@ -2416,9 +2584,19 @@ function setEntryMode(on, opts = {}) {
   closeEntryPopover();
   hideTooltips();
   document.body.classList.remove("is-entry-mode");
+  if (plusBtn !== null) {
+    plusBtn.classList.remove("is-on");
+    plusBtn.setAttribute("aria-pressed", "false");
+    plusBtn.setAttribute("data-tip", "独立派发输入框 (⌘.)");
+  }
   const deskLbl = t("span", "指令台", { className: "sr-only" });
   deskLbl.id = "desk-toggle-label";
   morphButtonInPlace(el("desk-toggle-btn"), [iconEl(document, "desk", { size: 13 }), deskLbl]);
+  if (opts.stayTerritory !== true && page.entryReturnCosmos && !page.constellationMode) {
+    desk.hidden = true;
+    setConstellationMode(true);
+    return;
+  }
   syncAmbientMood();
   vp.hidden = page.constellationMode;
   renderAll();
@@ -2428,6 +2606,7 @@ function setEntryMode(on, opts = {}) {
   });
 
   if (!reduced && !desk.hidden && typeof desk.animate === "function") {
+    desk.style.pointerEvents = "none";
     const outAnim = desk.animate(
       [
         { opacity: 1, transform: "translateY(0px) scale(1)" },
@@ -2438,6 +2617,7 @@ function setEntryMode(on, opts = {}) {
     outAnim.onfinish = () => {
       if (tok === entryTransToken && !page.entryMode) {
         desk.hidden = true;
+        desk.style.pointerEvents = "";
         outAnim.cancel();
       }
     };
@@ -2501,6 +2681,12 @@ function setConstellationMode(on, origin = null) {
     page.entryMode = false;
     document.body.classList.remove("is-entry-mode");
     el("desk-toggle-label").textContent = "指令台";
+    const plusBtn = document.getElementById("entry-plus-btn");
+    if (plusBtn !== null) {
+      plusBtn.classList.remove("is-on");
+      plusBtn.setAttribute("aria-pressed", "false");
+      plusBtn.setAttribute("data-tip", "独立派发输入框 (⌘.)");
+    }
   }
 
   el("zoom-hud").hidden = on || page.entryMode;
@@ -2527,6 +2713,7 @@ function setConstellationMode(on, origin = null) {
     el("account-rail").hidden = true;
     page.cosmosFocus = null;
     page.cosmosAnimateNext = true;
+    constView.style.pointerEvents = "";
     constView.hidden = false;
     constView.style.transformOrigin = "50% 45%";
     void refreshAllLinesSnapshot();
@@ -2568,12 +2755,14 @@ function setConstellationMode(on, origin = null) {
   }
 
   // Diving IN from Multi-Line Orbital Cosmos -> Single-Line Canvas!
+  constView.style.pointerEvents = "none";
   vp.hidden = page.entryMode;
   desk.hidden = !page.entryMode;
   draw();
   requestAnimationFrame(() => {
     ambient?.redraw();
     updateNavSlider();
+    if (!page.constellationMode && !page.entryMode) panZoom?.resetView(false);
   });
 
   if (!reduced && wasOn && !constView.hidden && typeof constView.animate === "function") {
@@ -2597,6 +2786,7 @@ function setConstellationMode(on, origin = null) {
     diveOut.onfinish = () => {
       if (tok === constDiveToken && !page.constellationMode) {
         constView.hidden = true;
+        constView.style.pointerEvents = "";
         diveOut.cancel();
       }
     };
@@ -2774,7 +2964,7 @@ function renderAll() {
     onEnterSeat: (seat, cmd, btn) => void enterSeatAction(seat, page.line ?? "", cmd, btn),
     onCopyCmd: (cmd, btn) => copyText(cmd, btn),
     onJumpOtherLine: (ln, seat) => {
-      if (page.entryMode) setEntryMode(false);
+      if (page.entryMode) setEntryMode(false, { stayTerritory: true });
       setConstellationMode(false);
       selectLine(ln, { inspectSeat: seat, openTriage: true });
     },
@@ -4148,7 +4338,7 @@ async function sendFromNowComposer() {
   if (ctx.line === page.line && msgId) void fetchMessage(msgId, true);
   else if (ctx.line !== page.line) void fetchLineSnapshot(ctx.line).then(() => draw());
   if (resolved.isNew && page.entryMode && ctx.line === page.line) {
-    setEntryMode(false, { pulseFrom: "__person__", pulseTo: target });
+    setEntryMode(false, { stayTerritory: true, pulseFrom: "__person__", pulseTo: target });
   } else {
     draw();
     if (ctx.line === page.line && !page.entryMode && !page.constellationMode) {
@@ -7344,7 +7534,7 @@ function renderSpawnAgentSheet(sheet, sp) {
     else if (sp.line !== page.line) void fetchLineSnapshot(sp.line).then(() => draw());
 
     if (page.entryMode && sp.line === page.line) {
-      setEntryMode(false, { pulseFrom: "__person__", pulseTo: fullName });
+      setEntryMode(false, { stayTerritory: true, pulseFrom: "__person__", pulseTo: fullName });
     } else {
       draw();
       if (sp.line === page.line && !page.constellationMode) {
@@ -7569,8 +7759,11 @@ function acceptReviewItem(item, btn = null) {
     return;
   }
   page.acceptedReviews.add(item.key);
-  if (page.reviewRejectKey === item.key) page.reviewRejectKey = null;
-  if (page.reviewPopoverOpen) renderReviewPopover();
+  if (page.reviewRejectKey === item.key) {
+    page.reviewRejectKey = null;
+    page.reviewRejectDraft = "";
+  }
+  if (page.reviewPopoverOpen) renderReviewPopover(true);
   if (isOverlaySurface) renderOverlayShell(true);
   else draw();
 
@@ -7623,6 +7816,8 @@ async function rejectReviewItem(item, reason, btn = null) {
     }
     page.acceptedReviews.add(item.key);
     page.reviewRejectKey = null;
+    page.reviewRejectDraft = "";
+    if (page.reviewPopoverOpen) renderReviewPopover(true);
     if (page.demo) {
       const sObj =
         item.line === page.line
@@ -7693,15 +7888,26 @@ function closeReviewPopover() {
   if (!page.reviewPopoverOpen) return;
   page.reviewPopoverOpen = false;
   page.reviewRejectKey = null;
+  page.reviewRejectDraft = "";
   const pop = document.getElementById("review-popover");
   if (pop !== null) pop.hidden = true;
 }
 
-function renderReviewPopover() {
+/** @param {boolean} [force] */
+function renderReviewPopover(force = false) {
   const pop = document.getElementById("review-popover");
   if (pop === null) return;
   pop.hidden = !page.reviewPopoverOpen;
   if (!page.reviewPopoverOpen) return;
+  const activeInp = /** @type {HTMLInputElement | null} */ (pop.querySelector(".rv-reject-input"));
+  if (
+    !force &&
+    activeInp !== null &&
+    (document.activeElement === activeInp || activeInp.value.trim() !== "")
+  ) {
+    page.reviewRejectDraft = activeInp.value;
+    return;
+  }
   pop.replaceChildren();
 
   const items = collectReviewItems(
@@ -7855,7 +8061,8 @@ function renderReviewPopover() {
       rejBtn.textContent = page.reviewRejectKey === rv.key ? "取消" : "打回重做";
       rejBtn.addEventListener("click", () => {
         page.reviewRejectKey = page.reviewRejectKey === rv.key ? null : rv.key;
-        renderReviewPopover();
+        page.reviewRejectDraft = "";
+        renderReviewPopover(true);
       });
       acts.append(okBtn, rejBtn);
     }
@@ -7869,6 +8076,10 @@ function renderReviewPopover() {
       inp.className = "rv-reject-input";
       inp.placeholder = `输入修改意见发回 @${rv.seat}…`;
       inp.autocomplete = "off";
+      if (page.reviewRejectDraft) inp.value = page.reviewRejectDraft;
+      inp.addEventListener("input", () => {
+        page.reviewRejectDraft = inp.value;
+      });
       const goBtn = document.createElement("button");
       goBtn.type = "submit";
       goBtn.className = "ov-pill-act is-red";
@@ -7881,6 +8092,7 @@ function renderReviewPopover() {
           inp.focus();
           return;
         }
+        page.reviewRejectDraft = "";
         await rejectReviewItem(rv, reason, goBtn);
       });
       form.append(inp, goBtn);
@@ -8312,11 +8524,11 @@ function checkWebAppAlerts(items, gov, nowMs) {
             });
           } else if (isIdeAskTop && seatName !== "" && page.status.objects.has(seatName)) {
             if (page.view !== "now") showView("now");
-            if (page.entryMode) setEntryMode(false);
+            if (page.entryMode) setEntryMode(false, { stayTerritory: true });
             inspectSeat(seatName);
           } else {
             if (page.view !== "now") showView("now");
-            if (page.entryMode) setEntryMode(false);
+            if (page.entryMode) setEntryMode(false, { stayTerritory: true });
             toggleTriageOrDirectOpen({ forceOpen: true });
           }
         };
@@ -8476,7 +8688,7 @@ function checkOverdueReminders() {
       });
     } else {
       if (page.view !== "now") showView("now");
-      if (page.entryMode) setEntryMode(false);
+      if (page.entryMode) setEntryMode(false, { stayTerritory: true });
       toggleTriageOrDirectOpen({ forceOpen: true });
     }
   };
@@ -8737,6 +8949,7 @@ function renderCollabView(now) {
       updateCollabGuard();
       el("composer-text").focus();
     },
+    onCopy: copyText,
     onChooseOption: (seat, o, opt, btn) => {
       const sq = seatQuestion(o);
       if (sq === null) return;
@@ -8809,7 +9022,8 @@ function renderCollabView(now) {
     for (const s of seats) {
       const opt = document.createElement("option");
       opt.value = s;
-      opt.textContent = visible(`@${s}`);
+      const lbl = seatTitle(page.status.objects.get(s), s);
+      opt.textContent = visible(lbl && lbl !== s ? `${lbl} (@${s})` : `@${s}`);
       opts.push(opt);
     }
     if (opts.length === 0) {
@@ -9446,10 +9660,16 @@ function showView(view, opts = {}) {
       document.body.classList.remove("is-entry-mode");
       el("entry-desk").hidden = true;
       el("desk-toggle-label").textContent = "指令台";
+      const plusBtn = document.getElementById("entry-plus-btn");
+      if (plusBtn !== null) {
+        plusBtn.classList.remove("is-on");
+        plusBtn.setAttribute("aria-pressed", "false");
+        plusBtn.setAttribute("data-tip", "独立派发输入框 (⌘.)");
+      }
     }
   } else if (opts.forceCanvas) {
-    if (page.constellationMode) setConstellationMode(false);
-    if (page.entryMode) setEntryMode(false);
+    if (page.entryMode) setEntryMode(false, { stayTerritory: true });
+    if (!changed && page.constellationMode) setConstellationMode(false);
   }
   for (const name of /** @type {const} */ (["now", "collab", "dev"])) {
     const vEl = el(`view-${name}`);
@@ -9840,18 +10060,25 @@ function renderEntryDesk() {
         });
       } else {
         page.triageOpen = true;
-        setEntryMode(false);
+        setEntryMode(false, { stayTerritory: true });
       }
     });
     doors.append(alertDoor);
   }
+  const toCosmos = document.createElement("button");
+  toCosmos.type = "button";
+  toCosmos.className = "ed-door-btn";
+  toCosmos.title = "返回全线星环总览 (G)";
+  toCosmos.append(iconEl(document, "orbit", { size: 12 }), t("span", "全线星环"), t("kbd", "G"));
+  toCosmos.addEventListener("click", () => setConstellationMode(true));
+  doors.append(toCosmos);
   if (seats.length > 0) {
     const toCanvas = document.createElement("button");
     toCanvas.type = "button";
     toCanvas.className = "ed-door-btn";
-    toCanvas.title = "进入空间画布 (⌘.)";
-    toCanvas.append(iconEl(document, "canvas", { size: 12 }), t("span", "画布"), t("kbd", "⌘."));
-    toCanvas.addEventListener("click", () => setEntryMode(false));
+    toCanvas.title = "进入当前项目画布 (⌘.)";
+    toCanvas.append(iconEl(document, "canvas", { size: 12 }), t("span", "当前画布"));
+    toCanvas.addEventListener("click", () => setEntryMode(false, { stayTerritory: true }));
     doors.append(toCanvas);
   }
   const addDoor = document.createElement("button");
@@ -9863,19 +10090,6 @@ function renderEntryDesk() {
     openSpawnAgentSheet({ line: page.line ?? undefined, triggerEl: addDoor }),
   );
   doors.append(addDoor);
-  if (page.lineOrder.length > 1) {
-    const toAll = document.createElement("button");
-    toAll.type = "button";
-    toAll.className = "ed-door-btn";
-    toAll.title = `全线星环总览 · ${page.lineOrder.length} 条线 (G)`;
-    toAll.append(
-      iconEl(document, "orbit", { size: 12 }),
-      t("span", String(page.lineOrder.length)),
-      t("kbd", "G"),
-    );
-    toAll.addEventListener("click", () => setConstellationMode(true));
-    doors.append(toAll);
-  }
   if (seats.length === 0 && page.lineOrder.includes("my-fleet")) {
     const toDemo = document.createElement("button");
     toDemo.type = "button";
@@ -9883,7 +10097,7 @@ function renderEntryDesk() {
     toDemo.append(iconEl(document, "spark", { size: 12 }), t("span", "切到多席编队 (my-fleet)"));
     toDemo.addEventListener("click", () => {
       selectLine("my-fleet");
-      setEntryMode(false);
+      setEntryMode(false, { stayTerritory: true });
     });
     doors.append(toDemo);
   }
@@ -10213,7 +10427,7 @@ async function sendFromEntryDesk() {
     renderReceiptBar();
   }, 9000);
   if (msgId) void fetchMessage(msgId, true);
-  setEntryMode(false, { pulseFrom: "__person__", pulseTo: target });
+  setEntryMode(false, { stayTerritory: true, pulseFrom: "__person__", pulseTo: target });
 }
 
 function wireEntryDesk() {
@@ -10557,12 +10771,20 @@ function wire() {
       const keepEntry = page.entryMode && (nextLine === "starter" || nextLine === "fresh");
       if (page.constellationMode) setConstellationMode(false);
       selectLine(nextLine);
-      if (page.entryMode && !keepEntry) setEntryMode(false);
+      if (page.entryMode && !keepEntry) setEntryMode(false, { stayTerritory: true });
     }
   });
 
+  document.getElementById("brand-home-btn")?.addEventListener("click", () => {
+    if (page.view !== "now") showView("now");
+    setConstellationMode(true);
+  });
+
+  document.getElementById("entry-plus-btn")?.addEventListener("click", () => {
+    setEntryMode(!page.entryMode);
+  });
+
   el("desk-toggle-btn").addEventListener("click", () => {
-    if (page.constellationMode) setConstellationMode(false);
     setEntryMode(!page.entryMode);
   });
 
@@ -10578,7 +10800,7 @@ function wire() {
     if (page.view !== "now") showView("now");
     if (page.constellationMode) setConstellationMode(false);
     if (page.entryMode) {
-      setEntryMode(false);
+      setEntryMode(false, { stayTerritory: true });
       toggleTriageOrDirectOpen({ forceOpen: true });
     } else {
       toggleTriageOrDirectOpen();
@@ -10926,7 +11148,6 @@ function wire() {
     if (isImeComposing(e)) return;
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ".") {
       e.preventDefault();
-      if (page.constellationMode) setConstellationMode(false);
       setEntryMode(!page.entryMode);
       return;
     }
@@ -11011,6 +11232,8 @@ function wire() {
         page.triageOpen = false;
         el("triage-dock").removeAttribute("data-sig");
         draw();
+      } else if (page.entryMode) {
+        setEntryMode(false);
       } else if (page.constellationMode) {
         setConstellationMode(false);
       } else if (page.canvasLens === "perm") {
@@ -11093,7 +11316,7 @@ function wire() {
       if (page.view !== "now") showView("now");
       if (page.constellationMode) setConstellationMode(false);
       if (page.entryMode) {
-        setEntryMode(false);
+        setEntryMode(false, { stayTerritory: true });
         toggleTriageOrDirectOpen({ forceOpen: true });
       } else {
         toggleTriageOrDirectOpen();
@@ -11127,6 +11350,7 @@ function wire() {
 
   wireCommandPalette();
   wireEntryDesk();
+  wireGlobalTooltips();
   document.addEventListener(
     "pointermove",
     (e) => {
@@ -11146,6 +11370,19 @@ function wire() {
     el("entry-desk").hidden = false;
     el("territory-viewport").hidden = true;
     el("desk-toggle-label").textContent = "进入画布";
+  } else if (page.constellationMode) {
+    el("constellation-view").hidden = false;
+    el("territory-viewport").hidden = true;
+    el("entry-desk").hidden = true;
+    el("zoom-hud").hidden = true;
+    el("canvas-tools").hidden = true;
+    el("canvas-minimap").hidden = true;
+    const tr = document.querySelector(".canvas-float-tr");
+    if (tr !== null) /** @type {HTMLElement} */ (tr).hidden = true;
+    el("overview-toggle-btn").classList.add("is-on");
+    el("overview-toggle-btn").setAttribute("data-tip", "返回当前项目画布 (G)");
+    el("zoom-const-btn").classList.add("is-on");
+    syncAmbientMood();
   }
   showView(page.view);
   requestAnimationFrame(updateNavSlider);

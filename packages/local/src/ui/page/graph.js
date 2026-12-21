@@ -1050,7 +1050,8 @@ export function analyzeDecisionOption(opt, cardSeat, objectsBySeat) {
 
 /**
  * Normalizes read-only host session transcript entries (`0036-seeing-the-session`, `#388`).
- * Entries are strictly plain text and capped at 2048 chars per entry.
+ * Tool frames stay capped at 2048 chars; human/assistant replies keep up to 16000 chars so
+ * long structured Markdown answers are not truncated mid-sentence.
  * @param {unknown} raw
  * @returns {{ at: string, kind: "batolin" | "user" | "assistant" | "tool_call" | "tool_result" | "unknown", tool: string | null, text: string }[]}
  */
@@ -1073,7 +1074,8 @@ export function normalizeTranscript(raw) {
     const at = typeof e["at"] === "string" ? e["at"] : "";
     const tool = typeof e["tool"] === "string" && e["tool"] !== "" ? e["tool"] : null;
     const rawText = typeof e["text"] === "string" ? e["text"] : "";
-    const text = rawText.length > 2048 ? `${rawText.slice(0, 2047)}…` : rawText;
+    const cap = kind === "assistant" || kind === "user" || kind === "batolin" ? 16_000 : 2048;
+    const text = rawText.length > cap ? `${rawText.slice(0, cap - 1)}…` : rawText;
     out.push({ at, kind, tool, text });
   }
   return out;

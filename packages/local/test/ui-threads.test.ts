@@ -1256,19 +1256,23 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
     assert.ok(items[0]?.detail.includes("[Bash] pnpm test"));
   });
 
-  it("normalizes 0036 transcript entries including #388 unknown markers and 2048-char cap", () => {
-    const longText = "x".repeat(2500);
+  it("normalizes 0036 transcript entries including #388 unknown markers and role-aware length caps", () => {
+    const longTool = "x".repeat(2500);
+    const longReply = "y".repeat(3200);
     const entries = normalizeTranscript([
       { at: "2026-12-19T10:00:00Z", kind: "batolin", text: "batch 1" },
-      { at: "2026-12-19T10:00:05Z", kind: "tool_call", tool: "shell_exec", text: longText },
-      { at: "2026-12-19T10:00:06Z", kind: "internal_noise", text: "skipped" },
+      { at: "2026-12-19T10:00:05Z", kind: "tool_call", tool: "shell_exec", text: longTool },
+      { at: "2026-12-19T10:00:06Z", kind: "assistant", text: longReply },
+      { at: "2026-12-19T10:00:07Z", kind: "internal_noise", text: "skipped" },
     ]);
-    assert.equal(entries.length, 3);
+    assert.equal(entries.length, 4);
     assert.equal(entries[0]?.kind, "batolin");
     assert.equal(entries[1]?.tool, "shell_exec");
     assert.equal(entries[1]?.text.length, 2048);
     assert.ok(entries[1]?.text.endsWith("…"));
-    assert.equal(entries[2]?.kind, "unknown");
+    assert.equal(entries[2]?.kind, "assistant");
+    assert.equal(entries[2]?.text.length, 3200);
+    assert.equal(entries[3]?.kind, "unknown");
   });
 
   it("normalizes and prioritizes 0034 / #383 decision inbox proposals (widens + confirmable first) and joins", () => {

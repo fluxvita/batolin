@@ -10,9 +10,9 @@
 // - Keyed DOM updates via `dom.js` to preserve scroll/focus/disclosures.
 
 import { keyedList } from "./dom.js";
-import { clip, isSeat, seatQuestion, stateClass, topology } from "./graph.js";
+import { clip, isSeat, seatQuestion, seatTitle, stateClass, topology } from "./graph.js";
 import { iconEl } from "./icons.js";
-import { textElement, visible } from "./text.js";
+import { renderMarkdown, textElement, visible } from "./text.js";
 import {
   agoText,
   clock,
@@ -83,21 +83,32 @@ const DELIVERY_TEXT = {
  *   onClear: (seat: string) => void,
  *   onToggleClose: (id: string) => void,
  *   onFocusReply: (seat: string) => void,
+ *   onCopy?: (text: string, btn?: HTMLButtonElement | null) => void,
  *   onChooseOption?: (seat: string, o: Record<string, unknown>, opt: import("./graph.js").SeatQuestionOption, btn?: HTMLButtonElement | null) => void,
  *   onOpenDecision?: (seat: string, o: Record<string, unknown>) => void,
  * }} View
  */
 
-/** A member's avatar: first letter coloured by host (people amber). @param {string} name @param {string} kind */
-export function avatar(name, kind) {
+/** Human-readable seat display label (falls back to raw id). @param {View} v @param {string} name */
+function seatLabel(v, name) {
+  if (name === v.me) return name;
+  const o = v.states.get(name);
+  const title = seatTitle(o, name);
+  if (title !== null && title !== "") return title;
+  return name;
+}
+
+/** A member's avatar: soft circular tinted porcelain medallion. @param {string} name @param {string} kind @param {string} [label] */
+export function avatar(name, kind, label) {
+  const shown = label && label !== "" ? label : name;
   const a = h("span", `av av-${kind}`);
   a.textContent = visible(
-    name
+    shown
       .replace(/^[^A-Za-z0-9\u4e00-\u9fff]+/, "")
       .slice(0, 1)
       .toUpperCase() || "?",
   );
-  a.title = visible(name);
+  a.title = visible(label && label !== name ? `${label} (@${name})` : name);
   return a;
 }
 
@@ -267,7 +278,9 @@ function fillThreadListItem(li, x, depth, v) {
   const timeEl = /** @type {HTMLElement} */ (b.querySelector(".task-time"));
   titleEl.textContent = visible(x.title);
   chipWrap.replaceChildren(chip(x.status));
-  faces.replaceChildren(...x.participants.slice(0, 4).map((p) => avatar(p, kindOf(v, p))));
+  faces.replaceChildren(
+    ...x.participants.slice(0, 4).map((p) => avatar(p, kindOf(v, p), seatLabel(v, p))),
+  );
   timeEl.textContent = visible(clock(x.updated));
 
   const kids = x.children
@@ -299,6 +312,7 @@ export function renderRoster(target, v) {
   /** @param {Record<string, unknown>} o @param {boolean} hub */
   const member = (o, hub) => {
     const name = String(o["seat"]);
+    const label = seatLabel(v, name);
     const st = stateClass(o["state"]);
     const b = h("button", `member st-${st}${hub ? " hub" : ""}`);
     b.type = "button";
@@ -310,8 +324,9 @@ export function renderRoster(target, v) {
           ? act
           : stateWord(o);
     const text = h("span", "member-text");
-    text.append(t("b", name), t("small", clip(what, 34)));
-    b.append(avatar(name, kindOf(v, name)), text, h("i", "presence"));
+    const sub = label !== name ? `@${name} · ${clip(what, 24)}` : clip(what, 32);
+    text.append(t("b", label), t("small", sub));
+    b.append(avatar(name, kindOf(v, name), label), text, h("i", "presence"));
     if (hub) b.append(t("span", "总控", { className: "tag" }));
     // Jump to latest open thread involving this seat, or focus composer to message this seat directly!
     const latest = [...v.threads.values()]
@@ -320,7 +335,10 @@ export function renderRoster(target, v) {
           th.status !== "done" && (th.assignees.includes(name) || th.participants.includes(name)),
       )
       .sort((a, b2) => (b2.updated < a.updated ? -1 : b2.updated > a.updated ? 1 : 0))[0];
-    b.title = latest !== undefined ? `查看 @${name} 最近线程并定位回复` : `直接向 @${name} 发消息`;
+    b.title =
+      latest !== undefined
+        ? `查看「${label}」最近线程并定位回复`
+        : `直接向「${label}」(@${name}) 发消息`;
     b.addEventListener("click", () => {
       if (latest !== undefined) v.onSelect(latest.id);
       v.onFocusReply(name);
@@ -424,11 +442,11 @@ export function renderThread(target, v) {
 
   const meta = h("div", "thread-meta");
   const faces = h("span", "faces");
-  for (const p of th.participants) faces.append(avatar(p, kindOf(v, p)));
+  for (const p of th.participants) faces.append(avatar(p, kindOf(v, p), seatLabel(v, p)));
   meta.append(
     chip(th.status),
     ...(th.needsReason !== null ? [t("span", th.needsReason, { className: "tag ask" })] : []),
-    t("span", `由 ${th.opener} 发起`),
+    t("span", `由 ${seatLabel(v, th.opener)} 发起`),
     t("span", `${th.assignees.length} 个席位参与`),
     ...(th.children.length > 0 ? [t("span", `拆出 ${th.children.length} 条子线程`)] : []),
     t("span", `更新于 ${agoText(th.updated, v.now)}`, { className: "muted" }),
@@ -502,7 +520,13 @@ function spawnCard(k, v) {
   b.type = "button";
   const chipHost = h("span", "spawn-chip");
   chipHost.append(chip(k.status));
-  b.append(t("span", "refs 拆出", { className: "eyebrow" }), t("b", k.title), chipHost);
+  b.append(
+    iconEl(document, "threads", { size: 12 }),
+    t("span", "refs 拆出", { className: "spawn-eyebrow" }),
+    t("b", k.title),
+    chipHost,
+  );
+  b.title = "点击进入子线程";
   b.addEventListener("click", () => v.onSelect(k.id));
   li.append(b);
   return li;
@@ -511,6 +535,7 @@ function spawnCard(k, v) {
 /** @param {Envelope} m @param {View} v */
 function message(m, v) {
   const from = senderName(m);
+  const fromLabel = seatLabel(v, from);
   const to = recipient(m.subject);
   const mine = m.from?.kind === "person" || from === v.me;
   const kind = effectiveKind(m);
@@ -519,9 +544,10 @@ function message(m, v) {
   const li = h("li", `msg${mine ? " mine" : ""}${needsReply ? " asks" : ""}`);
   const bubble = h("div", "bubble");
   const top = h("p", "msg-top");
-  top.append(t("b", mine ? `${from}（你）` : from));
+  top.append(t("b", mine ? `${fromLabel}（你）` : fromLabel));
   if (to !== null) {
-    top.append(t("span", `→ ${to.name === v.me ? "你" : to.name}`, { className: "to" }));
+    const toLabel = to.name === v.me ? "你" : seatLabel(v, to.name);
+    top.append(t("span", `→ ${toLabel}`, { className: "to" }));
   }
   if (kind !== null) {
     top.append(t("span", KIND_TEXT[kind], { className: `kind-pill k-${kind}` }));
@@ -538,8 +564,14 @@ function message(m, v) {
   );
   stageEl.hidden = stage === undefined;
   top.append(stageEl, t("time", clock(m.ts)));
-  bubble.append(top, t("p", m.body, { multiline: true, className: "msg-body" }));
-  li.append(avatar(from, kindOf(v, from)), bubble);
+  bubble.append(
+    top,
+    renderMarkdown(document, m.body, {
+      className: "msg-body",
+      onCopy: v.onCopy,
+    }),
+  );
+  li.append(avatar(from, kindOf(v, from), fromLabel), bubble);
   return li;
 }
 
@@ -736,12 +768,12 @@ export function renderRelations(target, v) {
   }
 
   const rel = relations(v.threads, th.id, v.states);
-  const W = 310;
-  const NW = 160;
+  const W = 264;
+  const NW = 212;
   const NH = 46;
   const kids = rel.children.slice(0, 4);
-  const top = rel.parent === null ? 16 : 16 + NH + 36;
-  const H = top + NH + (kids.length > 0 ? 38 + NH : 0) + 18;
+  const top = rel.parent === null ? 10 : 10 + NH + 34;
+  const H = top + NH + (kids.length > 0 ? 34 + NH : 0) + 12;
   const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, class: "relmap" });
   const cx = W / 2;
 
@@ -749,10 +781,10 @@ export function renderRelations(target, v) {
   const node = (x, x0, y0, cls) => {
     const g = s("g", { class: `rn ${cls} st-${x.status}`, tabindex: 0, role: "button" });
     g.append(
-      s("rect", { x: x0, y: y0, width: NW, height: NH, rx: 4, class: "rbox" }),
-      s("circle", { cx: x0 + 12, cy: y0 + 15, r: 3.5, class: "rdot" }),
-      s("text", { x: x0 + 22, y: y0 + 19, class: "rtitle" }, clip(x.title, 16)),
-      s("text", { x: x0 + 12, y: y0 + 36, class: "rmeta" }, STATUS_TEXT[x.status]),
+      s("rect", { x: x0, y: y0, width: NW, height: NH, rx: 10, class: "rbox" }),
+      s("circle", { cx: x0 + 14, cy: y0 + 16, r: 3.5, class: "rdot" }),
+      s("text", { x: x0 + 24, y: y0 + 20, class: "rtitle" }, clip(x.title, 20)),
+      s("text", { x: x0 + 24, y: y0 + 36, class: "rmeta" }, STATUS_TEXT[x.status]),
     );
     if (cls !== "me") g.addEventListener("click", () => v.onSelect(x.id));
     return g;
@@ -762,28 +794,30 @@ export function renderRelations(target, v) {
   const nodes = s("g");
   const meX = cx - NW / 2;
   if (rel.parent !== null) {
-    lines.append(s("path", { d: `M${cx} ${16 + NH} V${top}`, class: "rl" }));
-    lines.append(s("text", { x: cx + 6, y: 16 + NH + 22, class: "rlabel" }, "refs 拆出"));
-    nodes.append(node(rel.parent, meX, 16, "parent"));
+    lines.append(s("path", { d: `M${cx} ${10 + NH} V${top}`, class: "rl" }));
+    lines.append(s("text", { x: cx + 7, y: 10 + NH + 21, class: "rlabel" }, "refs 拆出"));
+    nodes.append(node(rel.parent, meX, 10, "parent"));
   }
   kids.forEach((k, i) => {
     const n = kids.length;
-    const kw = Math.min(110, Math.floor((W - 12 - (n - 1) * 6) / n));
+    const kw = n === 1 ? NW : Math.min(126, Math.floor((W - 10 - (n - 1) * 6) / n));
     const kx = Math.round(W / 2 - (n * kw + (n - 1) * 6) / 2 + i * (kw + 6));
-    const ky = top + NH + 38;
+    const ky = top + NH + 34;
+    const tx = kx + kw / 2;
+    const my = Math.round((top + NH + ky) / 2);
     lines.append(
-      s("path", { d: `M${cx} ${top + NH} V${ky - 16} H${kx + kw / 2} V${ky}`, class: "rl" }),
+      s("path", { d: `M${cx} ${top + NH} C${cx} ${my} ${tx} ${my} ${tx} ${ky}`, class: "rl" }),
     );
     const g = s("g", { class: `rn kid st-${k.status}`, tabindex: 0, role: "button" });
     g.append(
-      s("rect", { x: kx, y: ky, width: kw, height: NH, rx: 4, class: "rbox" }),
-      s("circle", { cx: kx + 11, cy: ky + 15, r: 3.5, class: "rdot" }),
+      s("rect", { x: kx, y: ky, width: kw, height: NH, rx: 10, class: "rbox" }),
+      s("circle", { cx: kx + 13, cy: ky + 16, r: 3.5, class: "rdot" }),
       s(
         "text",
-        { x: kx + 20, y: ky + 19, class: "rtitle" },
-        clip(k.title, Math.max(4, Math.floor((kw - 24) / 11))),
+        { x: kx + 22, y: ky + 20, class: "rtitle" },
+        clip(k.title, Math.max(5, Math.floor((kw - 28) / 10))),
       ),
-      s("text", { x: kx + 11, y: ky + 36, class: "rmeta" }, STATUS_TEXT[k.status]),
+      s("text", { x: kx + 22, y: ky + 36, class: "rmeta" }, STATUS_TEXT[k.status]),
     );
     g.addEventListener("click", () => v.onSelect(k.id));
     nodes.append(g);
@@ -802,10 +836,12 @@ export function renderRelations(target, v) {
     for (const sItem of rel.shared.slice(0, 4)) {
       const b = h("button", "shared-row");
       b.type = "button";
+      const seatNames = sItem.seats.map((st) => seatLabel(v, st)).join("、");
       b.append(
-        t("span", `同席位 ${sItem.seats.join("、")}`, { className: "crew-tag" }),
+        t("span", seatNames, { className: "crew-tag" }),
         t("span", clip(sItem.thread.title, 22), { className: "shared-title" }),
       );
+      b.title = `与「${seatNames}」并行进行中：${sItem.thread.title}`;
       b.addEventListener("click", () => v.onSelect(sItem.thread.id));
       sharedBox.append(b);
     }
@@ -818,12 +854,13 @@ export function renderRelations(target, v) {
   const rows = th.participants.map((p) => {
     const li = h("li", "who");
     const o = v.states.get(p);
+    const label = seatLabel(v, p);
     const text = h("span", "member-text");
     text.append(
-      t("b", p === v.me ? `${p}（你）` : p),
+      t("b", p === v.me ? `${label}（你）` : label),
       t("small", o === undefined ? "人 / 外部" : stateWord(o)),
     );
-    li.append(avatar(p, kindOf(v, p)), text);
+    li.append(avatar(p, kindOf(v, p), label), text);
     return li;
   });
   target.people.replaceChildren(...rows);
@@ -844,11 +881,18 @@ function openList(open, v, th) {
         th !== null && x.parent === th.id
           ? "refs 子线程"
           : th !== null && th.parent === x.id
-            ? "refs 上级线程"
+            ? "refs 上级"
             : shared.length > 0
-              ? `同席位 ${shared.join("、")}`
-              : x.assignees.join("、") || x.opener;
-      b.append(chip(x.status), t("span", x.title, { className: "open-title" }), t("small", note));
+              ? seatLabel(v, shared[0] ?? "")
+              : x.assignees.length > 0
+                ? seatLabel(v, x.assignees[0] ?? "")
+                : seatLabel(v, x.opener);
+      b.append(
+        h("i", `open-dot st-${x.status}`),
+        t("span", x.title, { className: "open-title" }),
+        t("small", clip(note, 12)),
+      );
+      b.title = `${STATUS_TEXT[x.status]} · ${x.title}`;
       b.addEventListener("click", () => v.onSelect(x.id));
       li.append(b);
       return li;
