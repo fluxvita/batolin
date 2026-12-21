@@ -203,12 +203,33 @@ export class BuiltinAdapters {
       if (s.child !== null || s.timer !== null) continue;
       this.run(host);
     }
+    // builtin true or false, hosts enabled or not: disabled and waiting_external follow it.
+    this.changed();
   }
 
   /** The adapter started here said hello (`running`), or its connection is gone. */
   connected(host: string, on: boolean): void {
     const s = this.slots.get(host);
     if (s !== undefined) s.connected = on;
+    this.changed();
+  }
+
+  private readonly changeListeners = new Set<() => void>();
+
+  /** Called when what states() gives may have changed (local.follow). Returns what removes it. */
+  onChange(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => this.changeListeners.delete(listener);
+  }
+
+  private changed(): void {
+    for (const l of [...this.changeListeners]) {
+      try {
+        l();
+      } catch {
+        // A listener's failure is not the builtin adapters'.
+      }
+    }
   }
 
   /**
@@ -281,6 +302,7 @@ export class BuiltinAdapters {
     if (child === null || exited === null) return Promise.resolve();
     if (!s.stopping) {
       s.stopping = true;
+      this.changed();
       child.kill("SIGTERM");
       const kill = this.o.timers.set(() => {
         if (s.child !== child) return;
@@ -325,6 +347,7 @@ export class BuiltinAdapters {
         this.o.log(`adapter ${host}: ${HOST_COMMANDS[host] ?? host} is not on PATH; not started`);
       }
       s.unavailable = true;
+      this.changed();
       return;
     }
     s.unavailable = false;
@@ -343,6 +366,7 @@ export class BuiltinAdapters {
     s.connected = false;
     s.stopping = false;
     s.startedAt = this.o.now();
+    this.changed();
     this.o.log(`adapter ${host}: started (pid ${child.pid ?? "?"})`);
     if (child.connection !== null) this.o.adopt(host, child.connection);
     child.onExit((code, signal) => {
@@ -362,6 +386,7 @@ export class BuiltinAdapters {
   private exitedRun(host: string, exit: number | string, how: string, stopped: boolean): void {
     const s = this.slot(host);
     s.lastExit = exit;
+    this.changed();
     // Not to run now (the local process stopping, builtin false, or no longer active): not
     // started again.
     if (this.stopped || !this.active(host) || !this.o.enabled(host)) {
