@@ -829,6 +829,10 @@ function observedAdapter(value: unknown): {
   // Absent when the host gave no status: nothing to go by, so unknown (4.7: never idle unsure).
   const hostStatus = optionalText(o["host_status"], "observed.host_status");
   const hostState = optionalText(o["host_state"], "observed.host_state");
+  // 4.14 `waiting` (4.16's classification) is known but not used in the first version (v1-scope
+  // §3: no attention): checked, a value not one of its own counting as unknown, and dropped. The
+  // report is taken all the same: refusing it would lose what else it says.
+  void waitingOf(o["waiting"]);
   // The signals of an instance it holds (4.14), checked where they are synthesized (signals.ts).
   const signals: RawSignals = {};
   for (const k of ADAPTER_SIGNAL_FIELDS) {
@@ -842,13 +846,8 @@ function observedAdapter(value: unknown): {
 /** The signals an adapter may report for an instance it holds (4.14). */
 const ADAPTER_SIGNAL_FIELDS = ["question", "tool_done", "context_window"];
 
-/**
- * What an adapter may not report: what only a seat's own connection reports (4.14, a guardrail),
- * and waiting, not in the first version. Refused, never dropped.
- */
+/** What only a seat's own connection reports (4.14): refused from an adapter (a guardrail). */
 const OWN_FIELDS = [
-  // Not in the first version (v1-scope §3, 4.16): refused, as before adapters reported signals.
-  "waiting",
   "background_tasks",
   "background",
   "turn",
@@ -952,4 +951,10 @@ function optionalText(value: unknown, field: string): string | null {
 
 function bad(message: string): ProtocolError {
   return new ProtocolError("bad_request", message);
+}
+
+/** An adapter's `waiting` (4.16): permission, question or other; anything else unknown. */
+export function waitingOf(value: unknown): "permission" | "question" | "other" | "unknown" | null {
+  if (value === undefined || value === null) return null;
+  return value === "permission" || value === "question" || value === "other" ? value : "unknown";
 }

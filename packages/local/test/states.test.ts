@@ -10,6 +10,7 @@ import {
   IDLE_SETTLE_MS,
   type SeatState,
   States,
+  waitingOf,
 } from "../src/local/states.ts";
 import type { Store } from "../src/local/store/store.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
@@ -956,12 +957,6 @@ describe("a turn a host error ended (4.11, 4.16)", () => {
     refused(() => s.fromHook({ host_status: "idle" }), "not_allowed", /observed\.host_status/);
     refused(() => s.fromHook({ host_state: "idle" }), "not_allowed", /observed\.host_state/);
     refused(() => s.fromAdapter("idle", { error: "transient" }), "not_allowed", /observed\.error/);
-    // Not in the first version (v1-scope §3): refused, not taken and dropped.
-    refused(
-      () => s.fromAdapter("waiting", { waiting: "permission" }),
-      "not_allowed",
-      /observed\.waiting/,
-    );
   });
 
   // Fails if a field the seat's own connection reports that this process does not know refuses
@@ -1006,6 +1001,22 @@ describe("a turn a host error ended (4.11, 4.16)", () => {
     s.fromHook({ turn: "end", background_tasks: 0, question: { kind: 7 } });
     s.fromAdapter("idle");
     assert.equal(s.state(), "idle", "the turn's end taken, the question dropped");
+  });
+
+  // Fails if an adapter's report with waiting (4.14, not used in the first version) is refused,
+  // whatever its value, or its host_status is not taken with it: a report refused whole loses
+  // what else it says, a turn's end with it.
+  it("an adapter's waiting: checked and dropped, the report taken", async (t) => {
+    const s = await setup(t);
+    s.fromAdapter("busy", { host_state: "working" });
+    s.fromAdapter("waiting", { waiting: "permission" }, { waiting_for: "approval of write" });
+    assert.equal(s.state(), "blocked", "its host_status taken");
+    assert.equal(s.states.view("default", "dev")?.waitingFor, "approval of write");
+    s.fromAdapter("idle", { host_state: "idle", waiting: "later" });
+    assert.equal(s.state(), "idle", "a value not its own: unknown, the report taken");
+    assert.equal(waitingOf("question"), "question");
+    assert.equal(waitingOf("later"), "unknown");
+    assert.equal(waitingOf(undefined), null);
   });
 
   // Fails if an adapter's signals for an instance it holds do not reach its signals (a question
