@@ -336,6 +336,11 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       epoch: hub.file.epoch,
       ...now,
     });
+    // A join's approval decided (or a proposal of it withdrawn) changes the joins waiting; the
+    // first look sets the expiry to wait for (5.11 joins.changed).
+    proposals.onPendingChanged(() => joining.recheck());
+    joining.recheck();
+    cleanup.push(() => joining.close());
     const tokens = new TokenEndpoint(deviceAuth, options.now, registration);
     // Handing over: nothing delivered (5.11); resumed if it is unfrozen.
     const relay = new Relay({
@@ -358,6 +363,10 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       // the change: its confirmer's, and a hand-over's target's (who confirms second).
       onProposalsChanged: (listener) =>
         proposals.onPendingChanged((id) => listener(proposalAccounts(db, proposals, id))),
+      // joins.changed (5.11): to every member; a join's approval decided leaves the list too.
+      onJoinsChanged: (listener) => joining.onChanged(listener),
+      // accounts.changed (5.11): to the user's other devices.
+      onAccountsChanged: (listener) => controlPlane.onAccountsChanged(listener),
       control: controlPlane,
       channel: controlPlane,
       lanOps: lanOpsOf(confirming, joining, {

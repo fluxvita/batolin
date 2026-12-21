@@ -86,9 +86,11 @@ export const LISTED: ReadonlySet<string> = new Set([...READ_ONLY, ...CHANGES]);
 
 /** The streams a WebSocket may follow. */
 export const FOLLOWS: ReadonlySet<string> = new Set([
+  "board.follow",
   "status.follow",
   "log.follow",
   "seat.transcript.follow",
+  "local.follow",
 ]);
 
 export type UpstreamState = "connected" | "disconnected" | "disabled";
@@ -100,13 +102,21 @@ export interface UiBackend {
    * (null: the current line's).
    */
   request(op: string, params: Record<string, unknown>, line: string | null): Promise<unknown>;
-  /** One stream of FOLLOWS on `line`; `onEvent` gets its events, `ended` resolves at its end. */
+  /**
+   * One stream of FOLLOWS on `line`; `onEvent` gets its events, `ended` resolves at its end.
+   * board.follow's may be updated (the page's `update` frame).
+   */
   follow(
     op: string,
     params: Record<string, unknown>,
     line: string | null,
     onEvent: (event: Record<string, unknown>) => void,
-  ): Promise<{ result: unknown; ended: Promise<{ reason: string }>; close(): void }>;
+  ): Promise<{
+    result: unknown;
+    ended: Promise<{ reason: string }>;
+    close(): void;
+    update?(params: Record<string, unknown>): Promise<void>;
+  }>;
   state(): UpstreamState;
   onState(listener: (state: UpstreamState) => void): () => void;
 }
@@ -171,7 +181,10 @@ interface Socketed {
   conn: WebSocketConnection;
   authed: boolean;
   timer: unknown;
-  follows: Map<number, { close(): void } | null>;
+  follows: Map<
+    number,
+    { close(): void; update?(params: Record<string, unknown>): Promise<void> } | null
+  >;
   /** The session it authenticated as (its credential's digest, hex); null before. */
   session: string | null;
 }
@@ -560,6 +573,23 @@ export class UiServer {
       const id = value["unfollow"];
       s.follows.get(id)?.close();
       s.follows.delete(id);
+      return;
+    }
+    // board.follow's lines changed (4.13): only a board's stream takes it; anything else closes.
+    if (typeof value["update"] === "number") {
+      const id = value["update"];
+      const stream = s.follows.get(id);
+      const params = value["params"] ?? {};
+      if (stream?.update === undefined || !isObject(params)) {
+        this.drop(s, CLOSE.policy, "update is a board's");
+        return;
+      }
+      void stream.update(params).catch((err: unknown) => {
+        if (s.follows.get(id) !== stream) return;
+        s.follows.delete(id);
+        stream.close();
+        this.push(s, { type: "ended", id, error: errorOf(err) });
+      });
       return;
     }
     this.drop(s, CLOSE.policy, "not understood");
