@@ -30,6 +30,7 @@ import { parseSeatName } from "../claude-code/discover.ts";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
 import type { DeliverEvent, InstanceRef, LaunchEvent } from "../claude-code/types.ts";
+import { TranscriptStreams } from "../transcript.ts";
 import { type BatchOptions, type BatchResult, runBatch } from "./batch.ts";
 import { declaration } from "./declaration.ts";
 import {
@@ -40,6 +41,8 @@ import {
   reconcileConversations,
 } from "./discover.ts";
 import { CONVERSATION_ID, type Conversation } from "./summaries.ts";
+import { antigravityParser, findRecord } from "./transcript.ts";
+import { parseUsage, runUsage } from "./usage.ts";
 
 export interface AntigravityOptions {
   connect: Connect;
@@ -64,6 +67,20 @@ export interface AntigravityOptions {
   runBatch?: (o: BatchOptions) => Promise<BatchResult>;
   /** The longest one batch may run before it is ended. */
   batchTimeoutMs?: number;
+  /** Runs `agy usage` (usage.ts runUsage); replaced in tests. */
+  runUsage?: (exe: string, env: Readonly<Record<string, string>>) => Promise<string | null>;
+  /** How often the quota is read while the account is in use (4.11: 10 min, initial value). */
+  usageIntervalMs?: number;
+  /** The least time between two readings: a batch ending right after one does not run another. */
+  usageGapMs?: number;
+  /** Finds a conversation's record (transcript.ts findRecord); replaced in tests. */
+  findRecord?: (
+    geminiDir: string,
+    conversationId: string,
+    appDataDir: string | null,
+  ) => Promise<string | null>;
+  /** How often a followed record is looked at for new lines. */
+  transcriptPollMs?: number;
 }
 
 /** A launch's first stdin line when the seat declares no start.prompt: a turn needs one. */
@@ -94,6 +111,8 @@ export class AntigravityAdapter {
     this.signalStop = () => resolve(null);
   });
   private scanTimer: ReturnType<typeof setInterval> | null = null;
+  /** The quota's reading while the account is in use (4.11). */
+  private usageTimer: ReturnType<typeof setInterval> | null = null;
   /** The scan running now, which a scan asked for meanwhile joins. */
   private scanning: Promise<void> | null = null;
   /** The last reason the indexes could not be read, logged once until it changes. */
@@ -116,6 +135,8 @@ export class AntigravityAdapter {
   private readonly pending = new Map<string, DeliverEvent[]>();
   /** A launch resuming a conversation, waiting for it to be idle (it goes before turn batches). */
   private readonly pendingLaunch = new Map<string, LaunchEvent>();
+  /** The records being followed for the local process (4.14 `transcript.open`). */
+  private readonly transcripts: TranscriptStreams;
   /** How batolin's own instances run their batches (from their launch), by conversation id. */
   private readonly launched = new Map<string, RunInfo>();
 
@@ -125,6 +146,11 @@ export class AntigravityAdapter {
       runBatch,
       env: process.env,
       batchTimeoutMs: 2 * 60 * 60 * 1000,
+      runUsage,
+      usageIntervalMs: 10 * 60 * 1000,
+      usageGapMs: 60_000,
+      findRecord,
+      transcriptPollMs: 500,
       builtin: false,
       scanIntervalMs: 5_000,
       fullReportMs: 60_000,
@@ -133,6 +159,14 @@ export class AntigravityAdapter {
       now: Date.now,
       ...options,
     };
+    this.transcripts = new TranscriptStreams({
+      request: async (op, params) => {
+        const link = this.link;
+        if (!link) throw new Error("not connected");
+        return link.request(op, params);
+      },
+      pollMs: this.o.transcriptPollMs,
+    });
   }
 
   /** The instances the adapter is responsible for right now. */
@@ -218,12 +252,19 @@ export class AntigravityAdapter {
       await link.attach((event) => this.onEvent(event));
       if (this.stopped) return;
       this.scanTimer = setInterval(() => void this.scanOnce(), this.o.scanIntervalMs);
+      this.usageTimer = setInterval(() => {
+        if (this.inUse()) void this.readQuota();
+      }, this.o.usageIntervalMs);
       void this.scanOnce();
       await link.closed;
     } finally {
       if (this.scanTimer !== null) clearInterval(this.scanTimer);
+      if (this.usageTimer !== null) clearInterval(this.usageTimer);
+      this.usageTimer = null;
       this.scanTimer = null;
       this.link = null;
+      // What was followed for this connection's streams ends with it.
+      this.transcripts.stopAll();
       link.close();
     }
   }
@@ -259,6 +300,23 @@ export class AntigravityAdapter {
         return this.stopInstance(event);
       case "deliver":
         return this.deliver(event);
+      case "transcript.open": {
+        const held = this.owned.get(event.session_id);
+        const path =
+          held?.instance === event.instance
+            ? this.o.findRecord(
+                this.o.geminiDir,
+                event.session_id,
+                this.rows.get(event.session_id)?.appDataDir ?? null,
+              )
+            : Promise.resolve(null);
+        return path
+          .then((p) => this.transcripts.start(event.tid, event.tail, p, antigravityParser))
+          .catch((e) => this.o.log(`transcript.open: ${(e as Error).message}`));
+      }
+      case "transcript.close":
+        this.transcripts.stop(event.tid);
+        return Promise.resolve();
       case "end":
         this.link?.close();
         return Promise.resolve();
@@ -404,6 +462,50 @@ export class AntigravityAdapter {
       this.o.log(`batch of ${id}: ${result.error ?? result.signal ?? `exit ${result.exit}`}`);
     }
     this.pump(id);
+    // The quota after each batch (4.11): what it used is in it now.
+    void this.readQuota();
+  }
+
+  /** Whether the account is in use: a batch of ours runs, or a claimed conversation's turn. */
+  private inUse(): boolean {
+    if (this.batches.size > 0 || this.starting.size > 0) return true;
+    for (const id of this.owned.keys()) {
+      if (BUSY.has(this.rows.get(id)?.status ?? "")) return true;
+    }
+    return false;
+  }
+
+  private usageRunning = false;
+  private lastUsageAt: number | null = null;
+  private quotaUnsupported = false;
+
+  /**
+   * Reads the quota with `agy usage` and reports it (4.14 `adapter.quota`; 4.11: read seldom, it
+   * starts a large program and may use quota itself): never two at once, nor within usageGapMs
+   * of the last. Run with the adapter's base variables, nothing of an instance's.
+   */
+  async readQuota(): Promise<void> {
+    const now = this.o.now();
+    if (this.usageRunning || this.link === null) return;
+    if (this.lastUsageAt !== null && now - this.lastUsageAt < this.o.usageGapMs) return;
+    this.usageRunning = true;
+    this.lastUsageAt = now;
+    try {
+      const out = await this.o.runUsage("agy", this.baseEnv());
+      const quota =
+        out === null
+          ? ({ state: "unknown", reason: "agy usage did not run, or failed" } as const)
+          : parseUsage(out, new Date(this.o.now()));
+      try {
+        await this.link?.request("adapter.quota", { host_env: {}, quota });
+      } catch (error) {
+        // A local process older than adapter.quota: said once.
+        if (!this.quotaUnsupported) this.o.log(`adapter.quota: ${(error as Error).message}`);
+        this.quotaUnsupported = true;
+      }
+    } finally {
+      this.usageRunning = false;
+    }
   }
 
   /**

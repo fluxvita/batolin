@@ -17,7 +17,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { type AddressInfo, createServer } from "node:net";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -56,6 +56,7 @@ import { localParts } from "../../src/local/process.ts";
 import { ProcessSnapshots } from "../../src/local/proctree.ts";
 import { identity, inProcessWithStore, Sandbox, until } from "../helpers.ts";
 import { type Channel, code, LOOPBACK_TOO, NETWORK, result, rig } from "./lan-rig.ts";
+import { bindable, freePort } from "./ports.ts";
 
 const LISTEN = {
   address: "127.0.0.1",
@@ -64,13 +65,13 @@ const LISTEN = {
   network: null,
   gateway: null,
 };
-/** A port free here now (the new hub's, never listened on in these tests: spawn is a stand-in). */
+/**
+ * A port free here now (the new hub's, never listened on in these tests: spawn is a stand-in),
+ * off the ephemeral range, so nothing running alongside is given it meanwhile (ports.ts).
+ */
 let PORT = 0;
 before(async () => {
-  const s = createServer();
-  await new Promise<void>((r) => s.listen(0, "127.0.0.1", () => r()));
-  PORT = (s.address() as AddressInfo).port;
-  await new Promise((r) => s.close(r));
+  PORT = await freePort("127.0.0.1");
 });
 
 function clock() {
@@ -432,17 +433,6 @@ describe("the new hub's port, found taken in time", () => {
     assert.match(err.join(""), /cannot be listened on/);
   });
 });
-
-/** Whether `address`:`port` can be listened on here now. */
-async function bindable(address: string, port: number): Promise<boolean> {
-  const s = createServer();
-  const ok = await new Promise<boolean>((res) => {
-    s.once("error", () => res(false));
-    s.listen(port, address, () => res(true));
-  });
-  if (ok) await new Promise((res) => s.close(res));
-  return ok;
-}
 
 describe("a hub.moved not for this hand-over", () => {
   // Fails if the commit's answer is taken when it is a hub.moved the old hub signed but for

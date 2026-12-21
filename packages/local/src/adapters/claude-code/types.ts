@@ -41,7 +41,13 @@ export interface AdapterSession {
 export interface AdapterDeclaration {
   host: string;
   /** `resident_args`: what marks the host's resident process among `exclude_args` (4.14). */
-  host_process: { exe: string[]; exclude_args: string[]; resident_args: string[] };
+  host_process: {
+    exe: string[];
+    exclude_args: string[];
+    resident_args: string[];
+    /** 4.14 `include_args`: for a host run by a general interpreter (dsh under `node`). */
+    include_args?: string[];
+  };
   session_env: string[];
   default_capabilities: Capabilities;
   /** The variables that select the host's account and configuration directory (4.14). */
@@ -59,6 +65,11 @@ export interface AdapterDeclaration {
    */
   open_command: string[] | null;
   /**
+   * How to enter a running session (4.14 `attach_command`): an argv template with `{host_id}`
+   * exactly once; absent when the host has none.
+   */
+  attach_command?: string[] | null;
+  /**
    * The opening tags the host wraps messages in. The local process breaks them in every body so a
    * body cannot forge the host's wrapping (specification 4.6, 4.14).
    */
@@ -69,6 +80,12 @@ export interface AdapterDeclaration {
   instances?: "resident" | "per_batch";
   /** 4.14 `session_start_hint`: left out when the hook hints at a start (Claude Code). */
   session_start_hint?: boolean;
+  /** 4.14 `transcript`: whether the adapter reads its sessions' records. */
+  transcript?: boolean;
+  /** 4.14 `start_options`: the keys this host takes in a seat's `start.options` (4.15). */
+  start_options?: string[];
+  /** 4.14 `default_account`: explicit when the default account counts only once taken in. */
+  default_account?: "implicit" | "explicit";
 }
 
 /** An instance as named in adapter events: always line, seat and instance together. */
@@ -109,6 +126,8 @@ export interface LaunchStart {
   permission_mode: string | null;
   prompt: string;
   env: Record<string, string>;
+  /** 4.15 `start.options`: host-specific strings, keys as the adapter declared (absent: none). */
+  options?: Record<string, string>;
 }
 
 /** A `launch` event, without the envelope fields. */

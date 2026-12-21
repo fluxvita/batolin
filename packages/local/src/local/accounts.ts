@@ -34,6 +34,8 @@ import { ACCOUNT_ENV as CLAUDE_CODE_ACCOUNT_ENV } from "../adapters/claude-code/
 import { openOwnFile, readOwnFile, replaceOwnFile } from "../files.ts";
 import { type AdapterSettings, validateConfig } from "../protocol/config.ts";
 import { workTreeOf } from "../work-tree.ts";
+import { labelProblem, PROFILE_NAME } from "./account-refs.ts";
+import { explicitDefault } from "./builtin-adapters.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { AdoptionRecord } from "./rules-store.ts";
@@ -45,6 +47,7 @@ const BACKUP = "config.json.bak";
 const BUILTIN_ACCOUNT_ENV: Record<string, readonly string[]> = {
   "claude-code": CLAUDE_CODE_ACCOUNT_ENV,
   antigravity: [],
+  dsh: ["DSH_HOME"],
 };
 
 /** batolin's own adapters for a host with one login, before any has declared itself. */
@@ -66,11 +69,27 @@ export interface AccountsOptions {
   accountEnv: (host: string) => readonly string[] | undefined;
   /** How an adapter of `host` declared its accounts (4.14 `accounts`), if one did. */
   accounts?: (host: string) => "config_dir" | "single" | undefined;
+  /** How an adapter of `host` declared its default account (4.14 `default_account`), if one did. */
+  defaultAccount?: (host: string) => "implicit" | "explicit" | undefined;
   /** Called between reading config.json and checking it again before writing (tests). */
   beforeWrite?: () => void;
+  /**
+   * The accounts' identifiers and display names (accounts.json, 4.13): brought in step with the
+   * configuration once it changed (an account taken out loses its identifier), and a display name
+   * given with account.add set. Absent: not kept.
+   */
+  refs?: {
+    sync(): void;
+    setLabel(host: string, configDir: string | null, label: string): boolean;
+    addProfile(host: string, configDir: string | null, profile: string): boolean;
+    profilesOf(host: string, configDir: string | null): string[];
+  };
 }
 
 type Env = Record<string, string>;
+
+/** What a change returns to take the host's whole entry out of config.json (dsh only). */
+const DROP = Symbol("drop");
 
 /** A path as compared: its real path, or as resolved when it is not there. */
 function real(path: string): string {
@@ -87,6 +106,8 @@ function completed(host: string, env: Env): Env {
   if (host === "claude-code" && (full["CLAUDE_CONFIG_DIR"] ?? "") === "") {
     full["CLAUDE_CONFIG_DIR"] = join(homedir(), ".claude");
   }
+  // dsh keeps an account's credentials, sessions and storage under DSH_HOME, ~/.dsh unset.
+  if (host === "dsh" && (full["DSH_HOME"] ?? "") === "") full["DSH_HOME"] = join(homedir(), ".dsh");
   return full;
 }
 
@@ -96,6 +117,7 @@ function completed(host: string, env: Env): Env {
  * for a host whose directory variable batolin does not know.
  */
 export function accountDir(host: string, env: Env): string | null {
+  if (host === "dsh") return real(completed(host, env)["DSH_HOME"] as string);
   if (host !== "claude-code") return null;
   return real(completed(host, env)["CLAUDE_CONFIG_DIR"] as string);
 }
@@ -228,7 +250,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     host: string,
     change: (
       settings: AdapterSettings | undefined,
-    ) => ((mine: Record<string, unknown>) => void) | null,
+    ) => ((mine: Record<string, unknown>) => void | typeof DROP) | null,
     onMissing: () => Record<string, unknown> | null,
   ): { changed: boolean; backup: string | null } => {
     if (!present() && !o.adoption.wasAdopted(FILE)) {
@@ -258,8 +280,10 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     const doc = JSON.parse(before) as Record<string, unknown>;
     const adapters = (doc["adapters"] ?? {}) as Record<string, Record<string, unknown>>;
     const mine = { ...(adapters[host] ?? {}) };
-    apply(mine);
-    doc["adapters"] = { ...adapters, [host]: mine };
+    if (apply(mine) === DROP) {
+      const { [host]: _dropped, ...rest } = adapters;
+      doc["adapters"] = rest;
+    } else doc["adapters"] = { ...adapters, [host]: mine };
     const text = `${JSON.stringify(doc, null, 2)}\n`;
     const checked = validateConfig(text, FILE);
     if (checked.config === null) {
@@ -303,29 +327,16 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       (ctx: RequestContext) => {
         setupCallerOnly(ctx.caller, "account.add");
         const { host, env } = params(ctx);
-        // One login: turned on (4.13 `account add --host`), the rest of its settings kept.
-        if (single(host)) {
-          return edit(
-            host,
-            (settings) =>
-              settings?.enabled === true
-                ? null
-                : (mine) => {
-                    mine["enabled"] = true;
-                  },
-            () => ({ enabled: true }),
-          );
-        }
-        checkSessionDir(ctx.caller, env);
-        const want = key(host, env);
-        return editScan(
-          host,
-          (scan, defaultEnv) =>
-            key(host, defaultEnv) === want || scan.some((e) => key(host, e) === want)
-              ? null
-              : [...scan, env],
-          () => (key(host, {}) === want ? null : [env]),
-        );
+        const label = labelOf(ctx);
+        const profile = profileOf(ctx);
+        const result = addAccount(ctx, host, env);
+        // Its identifier made (or kept), then the display name it was given, if any.
+        o.refs?.sync();
+        if (label !== null)
+          o.refs?.setLabel(host, single(host) ? null : accountDir(host, env), label);
+        // dsh: the profile its plugin goes into, recorded to take it out again (4.11 "dsh").
+        if (profile !== null) o.refs?.addProfile(host, accountDir(host, env), profile);
+        return result;
       },
     ],
     [
@@ -333,40 +344,152 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       (ctx: RequestContext) => {
         setupCallerOnly(ctx.caller, "account.remove");
         const { host, env } = params(ctx);
-        // One login: turned off, the key taken out (not written false: off is the default).
-        if (single(host)) {
-          return edit(
-            host,
-            (settings) =>
-              settings?.enabled === undefined
-                ? null
-                : (mine) => {
-                    delete mine["enabled"];
-                  },
-            () => null,
-          );
-        }
-        const want = key(host, env);
-        const refuseDefault = (defaultEnv: Env) => {
-          if (key(host, defaultEnv) === want) {
-            throw bad(
-              `that is the default ${host} account (adapters.${host}.env): change config.json to change it`,
-            );
-          }
-        };
-        return editScan(
-          host,
-          (scan, defaultEnv) => {
-            refuseDefault(defaultEnv);
-            const kept = scan.filter((e) => key(host, e) !== want);
-            return kept.length === scan.length ? null : kept;
-          },
-          () => {
-            refuseDefault({});
-            return null;
-          },
-        );
+        // dsh: read before it goes, the profiles its plugin is in, for the command to take it
+        // out of (4.11 "dsh"). Another host's reply is as it was.
+        const profiles =
+          host === "dsh" ? (o.refs?.profilesOf(host, accountDir(host, env)) ?? []) : null;
+        const result = removeAccount(ctx);
+        // Taken out: its identifier goes with it, and taking it in again gives a new one.
+        o.refs?.sync();
+        return profiles === null ? result : { ...result, profiles };
       },
     ],
   ];
+
+  /** The adapter's declared default_account of `host`, as explicitDefault reads it. */
+  function declaredDefault(host: string): { default_account?: "implicit" | "explicit" } {
+    const d = o.defaultAccount?.(host);
+    return d === undefined ? {} : { default_account: d };
+  }
+
+  function addAccount(ctx: RequestContext, host: string, env: Env) {
+    // dsh (4.11 "dsh"): whether adapters.dsh.env is written says whether the default account
+    // (~/.dsh) is taken in; {} is it. Every other DSH_HOME goes into scan, whatever the order.
+    if (explicitDefault(host, declaredDefault(host))) {
+      checkSessionDir(ctx.caller, env);
+      const want = key(host, env);
+      const isDefault = want === key(host, {});
+      return edit(
+        host,
+        (settings) => {
+          if (isDefault) {
+            if (settings?.envGiven === true) return null;
+            return (mine) => {
+              mine["env"] = {};
+            };
+          }
+          const scan = settings?.scan ?? [];
+          if (scan.some((e) => key(host, e) === want)) return null;
+          return (mine) => {
+            mine["scan"] = [...scan, env];
+          };
+        },
+        () => (isDefault ? { env: {} } : { scan: [env] }),
+      );
+    }
+    // One login: turned on (4.13 `account add --host`), the rest of its settings kept.
+    if (single(host)) {
+      return edit(
+        host,
+        (settings) =>
+          settings?.enabled === true
+            ? null
+            : (mine) => {
+                mine["enabled"] = true;
+              },
+        () => ({ enabled: true }),
+      );
+    }
+    checkSessionDir(ctx.caller, env);
+    const want = key(host, env);
+    return editScan(
+      host,
+      (scan, defaultEnv) =>
+        key(host, defaultEnv) === want || scan.some((e) => key(host, e) === want)
+          ? null
+          : [...scan, env],
+      () => (key(host, {}) === want ? null : [env]),
+    );
+  }
+
+  function removeAccount(ctx: RequestContext) {
+    const { host, env } = params(ctx);
+    // One login: turned off, the key taken out (not written false: off is the default).
+    if (single(host)) {
+      return edit(
+        host,
+        (settings) =>
+          settings?.enabled === undefined
+            ? null
+            : (mine) => {
+                delete mine["enabled"];
+              },
+        () => null,
+      );
+    }
+    const want = key(host, env);
+    // dsh: the default account out is adapters.dsh.env out, nothing of scan taking its place;
+    // with neither left, adapters.dsh goes, and so does its adapter (4.11 "dsh").
+    if (explicitDefault(host, declaredDefault(host))) {
+      const isDefault = want === key(host, {});
+      return edit(
+        host,
+        (settings) => {
+          if (settings === undefined) return null;
+          const scan = settings.scan ?? [];
+          const kept = isDefault ? scan : scan.filter((e) => key(host, e) !== want);
+          const envKept = isDefault ? false : settings.envGiven === true;
+          if (isDefault ? settings.envGiven !== true : kept.length === scan.length) return null;
+          return (mine) => {
+            if (!envKept) delete mine["env"];
+            if (kept.length > 0) mine["scan"] = kept;
+            else delete mine["scan"];
+            // Nothing else written in it (builtin, claim): the entry goes.
+            return Object.keys(mine).length === 0 ? DROP : undefined;
+          };
+        },
+        () => null,
+      );
+    }
+    const refuseDefault = (defaultEnv: Env) => {
+      if (key(host, defaultEnv) === want) {
+        throw bad(
+          `that is the default ${host} account (adapters.${host}.env): change config.json to change it`,
+        );
+      }
+    };
+    return editScan(
+      host,
+      (scan, defaultEnv) => {
+        refuseDefault(defaultEnv);
+        const kept = scan.filter((e) => key(host, e) !== want);
+        return kept.length === scan.length ? null : kept;
+      },
+      () => {
+        refuseDefault({});
+        return null;
+      },
+    );
+  }
+}
+
+/** account.add's display name (4.13 `--label`), or null when it gives none. */
+/** account.add's `profile` (dsh only, 4.11): a dsh profile's name, or null. */
+function profileOf(ctx: RequestContext): string | null {
+  const profile = ctx.request.frame["profile"];
+  if (profile === undefined || profile === null) return null;
+  if (ctx.request.frame["host"] !== "dsh") throw bad("profile is for a dsh account only");
+  if (typeof profile !== "string" || !PROFILE_NAME.test(profile)) {
+    throw bad("profile must be a dsh profile's name");
+  }
+  return profile;
+}
+
+function labelOf(ctx: RequestContext): string | null {
+  const label = ctx.request.frame["label"];
+  if (label === undefined || label === null) return null;
+  if (typeof label !== "string") throw bad("label must be a string");
+  const problem = labelProblem(label);
+  if (problem !== null) throw bad(problem);
+  return label;
 }

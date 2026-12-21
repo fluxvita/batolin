@@ -27,6 +27,8 @@ export interface Start {
   env: Record<string, string>;
   env_pass: string[];
   requires: string[];
+  /** 4.15 `start.options`: host-specific strings, keys checked against the adapter's. */
+  options: Record<string, string>;
 }
 
 export interface DeclaredSeat {
@@ -94,6 +96,11 @@ export interface AdapterSettings {
   claim?: "named" | "launched";
   /** The default account environment for this host's commands (4.11). */
   env: Record<string, string>;
+  /**
+   * Whether `env` is written (even as {}). For dsh it says whether the default account (~/.dsh)
+   * is taken in at all (4.11 "dsh"): unwritten, only the accounts of `scan` are.
+   */
+  envGiven?: boolean;
   /** Further account environments to list sessions in, each shaped like `env` (4.14 `scan`). */
   scan: Record<string, string>[];
 }
@@ -116,6 +123,8 @@ export interface Config {
     history_days: number;
   };
   delivery: { truncate_bytes: number };
+  /** batolin ui (4.13, 4.15 `ui`): the seats its board puts first, as written. */
+  ui: { primary: { line: string; seat: string }[] };
 }
 
 /** The initial values of the settings (4.8, 4.6, 4.12, 4.14; the example of 4.15). */
@@ -139,6 +148,7 @@ export function defaultConfig(): Config {
     launcher: { ...CONFIG_DEFAULTS.launcher },
     retention: { ...CONFIG_DEFAULTS.retention },
     delivery: { ...CONFIG_DEFAULTS.delivery },
+    ui: { primary: [] },
   };
 }
 
@@ -298,8 +308,26 @@ class Checker {
   }
 }
 
-const TOP_KEYS = ["version", "seats", "adapters", "launcher", "retention", "delivery", "templates"];
-const START_KEYS = ["argv", "cwd", "permission_mode", "prompt", "env", "env_pass", "requires"];
+const TOP_KEYS = [
+  "version",
+  "seats",
+  "adapters",
+  "launcher",
+  "retention",
+  "delivery",
+  "ui",
+  "templates",
+];
+const START_KEYS = [
+  "argv",
+  "cwd",
+  "permission_mode",
+  "prompt",
+  "env",
+  "env_pass",
+  "requires",
+  "options",
+];
 
 function start(c: Checker, value: JsonValue | undefined, path: Path): Start | null {
   const o = c.object(value, path, START_KEYS, ["argv", "cwd"]);
@@ -312,7 +340,22 @@ function start(c: Checker, value: JsonValue | undefined, path: Path): Start | nu
     env: Object.create(null) as Record<string, string>,
     env_pass: [],
     requires: [],
+    options: Object.create(null) as Record<string, string>,
   };
+  if (o["options"] !== undefined) {
+    // 4.15: names to strings, without NUL; which names the adapter takes is checked against its
+    // hello (checkAgainstAdapter).
+    const opts = c.object(o["options"], [...path, "options"], null, []);
+    for (const [k, v] of Object.entries(opts ?? {})) {
+      const where = [...path, "options", k];
+      if (k === "" || k.includes("\u0000")) {
+        c.error(where, "an option's name must be a non-empty string without NUL");
+        continue;
+      }
+      const s = c.text(v, where, true);
+      if (s !== null) out.options[k] = s;
+    }
+  }
   if (o["argv"] !== undefined) {
     const argv = c.array(o["argv"], [...path, "argv"]);
     if (argv !== null && argv.length === 0) c.error([...path, "argv"], "must not be empty");
@@ -529,7 +572,10 @@ export function validateConfig(text: string, file = "config.json"): ValidatedCon
         const enabled = c.bool(o["enabled"], [...path, "enabled"]);
         if (enabled !== null) settings.enabled = enabled;
       }
-      if (o["env"] !== undefined) settings.env = c.env(o["env"], [...path, "env"]);
+      if (o["env"] !== undefined) {
+        settings.env = c.env(o["env"], [...path, "env"]);
+        settings.envGiven = true;
+      }
       if (o["claim"] !== undefined) {
         const claim = o["claim"];
         if (claim === "named" || claim === "launched") settings.claim = claim;
@@ -573,6 +619,24 @@ export function validateConfig(text: string, file = "config.json"): ValidatedCon
   });
   section("delivery", { truncate_bytes: true });
 
+  // 4.15 `ui`: `primary`, the seats batolin ui's board puts first, `<line>:<seat>` each. Only how
+  // this device's page is laid out; no right comes with it.
+  if (top["ui"] !== undefined) {
+    const o = c.object(top["ui"], ["ui"], ["primary"]);
+    if (o?.["primary"] !== undefined) {
+      const list = c.array(o["primary"], ["ui", "primary"]) ?? [];
+      for (const [i, item] of list.entries()) {
+        const at = ["ui", "primary", i];
+        const parts = typeof item === "string" ? item.split(":") : [];
+        if (parts.length !== 2 || !isName(parts[0]) || !isName(parts[1])) {
+          c.error(at, "must be <line>:<seat>, each a name: [a-z0-9_-]+, at most 64 bytes");
+          continue;
+        }
+        config.ui.primary.push({ line: parts[0] as string, seat: parts[1] as string });
+      }
+    }
+  }
+
   return { config: c.failed ? null : config, problems: c.problems };
 }
 
@@ -586,6 +650,8 @@ export interface AdapterFacts {
   session_only_env: readonly string[];
   /** The permission modes the host knows; null when the adapter does not declare them. */
   permission_modes: readonly string[] | null;
+  /** The names the host takes in `start.options` (4.14 `start_options`; none when absent). */
+  start_options: readonly string[];
 }
 
 /**
@@ -634,6 +700,14 @@ export function checkAgainstAdapter(
         ["seats", i, "start", "permission_mode"],
         `the ${host} adapter does not know the permission mode ${s.permission_mode}`,
       );
+    }
+    for (const k of Object.keys(s.options)) {
+      if (!facts.start_options.includes(k)) {
+        err(
+          ["seats", i, "start", "options", k],
+          `the ${host} adapter does not take the option ${k}`,
+        );
+      }
     }
     for (const k of Object.keys(s.env)) {
       if (sessionOnly.has(k))

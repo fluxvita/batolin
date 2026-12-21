@@ -612,6 +612,41 @@ describe("batolin start in a terminal: the checklist", () => {
   });
 });
 
+describe("batolin start: dsh (4.11 dsh)", () => {
+  const dshOf = (json: Record<string, unknown> | null) =>
+    ((json?.["accounts"] ?? []) as Record<string, unknown>[]).find((a) => a["host"] === "dsh");
+
+  // Fails if --yes takes dsh in (its adapter would start without the person choosing it), it is
+  // not listed, unselected, once ~/.dsh is found, or it is listed when nothing of it is found.
+  it("--yes: listed when found, never taken in; not listed when not found", async (t) => {
+    const s = await serve(t);
+    const none = await cli(["start", "--yes", "--json"], s.env);
+    assert.equal(dshOf(JSON.parse(none.stdout)), undefined);
+    mkdirSync(join(s.home, ".dsh"), { recursive: true });
+    const r = await cli(["start", "--yes", "--json"], s.env);
+    assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
+    assert.equal(dshOf(JSON.parse(r.stdout))?.["selected"], false);
+    const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
+    assert.equal(config.adapters?.dsh, undefined, "not taken in");
+  });
+
+  // Fails if answering yes for dsh does not take its default account in (adapters.dsh, which
+  // starts its adapter).
+  it("chosen: its default account taken in", async (t) => {
+    const s = await serve(t);
+    mkdirSync(join(s.home, ".dsh"), { recursive: true });
+    const term = terminal({ raw: false });
+    const run = startIn(s, term, []);
+    await term.type("Take in dsh", "y\n");
+    await term.type("Take in", "n\n");
+    await term.type("The current line", "\n");
+    const { json } = await run;
+    assert.equal(dshOf(json)?.["scan"], "added");
+    const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
+    assert.notEqual(config.adapters?.dsh, undefined);
+  });
+});
+
 describe("batolin start: Antigravity, a host with one login (4.13)", () => {
   const antigravityOf = (json: Record<string, unknown> | null) =>
     ((json?.["accounts"] ?? []) as Record<string, unknown>[]).find(
@@ -694,6 +729,29 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
     assert.deepEqual(
       [kept?.["selected"], kept?.["scan"], kept?.["hook"]],
       [true, "unchanged", "unchanged"],
+    );
+    // An older version's plugin (as after an upgrade): start --yes updates it (#297).
+    const older = readFileSync(plugin(s.home), "utf8").replace(
+      `(batolin ${VERSION} `,
+      "(batolin 0.0.1 ",
+    );
+    writeFileSync(plugin(s.home), older);
+    const upgraded = await cli(["start", "--yes", "--json"], s.env);
+    assert.equal(antigravityOf(JSON.parse(upgraded.stdout))?.["hook"], "updated", upgraded.stderr);
+    assert.match(
+      readFileSync(plugin(s.home), "utf8"),
+      new RegExp(`\\(batolin ${VERSION.replaceAll(".", "\\.")} `),
+    );
+    // With --account (only those given, and those taken in already): still listed, and updated.
+    writeFileSync(plugin(s.home), older);
+    const account = join(s.home, ".claude-work");
+    mkdirSync(account, { recursive: true });
+    const withAccount = await cli(["start", "--yes", "--json", "--account", account], s.env);
+    const listed = antigravityOf(JSON.parse(withAccount.stdout));
+    assert.deepEqual(
+      [listed?.["selected"], listed?.["hook"]],
+      [true, "updated"],
+      withAccount.stdout,
     );
   });
 });

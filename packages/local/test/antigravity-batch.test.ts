@@ -119,7 +119,9 @@ test("runBatch: the prompt on stdin only; the conversation named at init", async
 // Fails if a batch that goes on with a conversation does not name it, or one that outlives its
 // time is not ended.
 test("runBatch: --conversation=<id>; ended past its time", async (t) => {
-  const f = fake(t, { delayMs: 5_000 });
+  // The limit leaves the fake agy time to start and record its argv even on a busy machine (all
+  // test files at once): only then does the time run out.
+  const f = fake(t, { delayMs: 30_000 });
   const r = await runBatch({
     exe: process.execPath,
     extraArgs: [f.script],
@@ -127,7 +129,7 @@ test("runBatch: --conversation=<id>; ended past its time", async (t) => {
     env: { PATH: process.env["PATH"] ?? "" },
     conversation: C1,
     prompt: "batolin: messages are waiting for this seat.",
-    timeoutMs: 300,
+    timeoutMs: 3_000,
     killGraceMs: 200,
   });
   assert.ok(f.read().args.includes(`--conversation=${C1}`));
@@ -211,7 +213,7 @@ test("runBatch: ids not shaped as the host's are refused, or taken as none", asy
 // Fails if ending a batch leaves running what agy started: a process of its group that ignores
 // SIGTERM is killed once the grace is over.
 test("runBatch: ending a batch ends its whole process group", async (t) => {
-  const f = fake(t, { delayMs: 5_000, child: true });
+  const f = fake(t, { delayMs: 30_000, child: true });
   let pid: number | null = null;
   t.after(() => {
     try {
@@ -227,7 +229,7 @@ test("runBatch: ending a batch ends its whole process group", async (t) => {
     env: { PATH: process.env["PATH"] ?? "" },
     conversation: null,
     prompt: "x",
-    timeoutMs: 300,
+    timeoutMs: 3_000,
     killGraceMs: 200,
   });
   assert.equal(r.timedOut, true);

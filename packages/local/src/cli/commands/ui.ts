@@ -8,6 +8,7 @@ import { uiAssets } from "../../ui/assets.ts";
 import { CliBackend } from "../../ui/backend.ts";
 import { browserCommand, type Launcher, runProgram, writeLauncher } from "../../ui/open.ts";
 import { TOKEN_TTL_MS, UiServer } from "../../ui/server.ts";
+import { Terminals } from "../../ui/terminal.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { operator, refuseSession } from "./account.ts";
 
@@ -21,7 +22,7 @@ export const uiHooks = {
 
 export const ui: Command = {
   name: "ui",
-  summary: "open batolin's web interface in the browser (read only)",
+  summary: "open batolin's web interface in the browser",
   usage: "batolin ui [--port <port>] [--no-open]",
   options: { port: { type: "string" }, "no-open": { type: "boolean" } },
   async run(ctx, { values, positionals }) {
@@ -39,9 +40,16 @@ export const ui: Command = {
         if (!(err instanceof DisabledError)) throw err;
       }
     }
-    const backend = new CliBackend({ ctx, home });
-    let launcher: Launcher | null = null;
+    // seat.enter's terminals (4.13 "进入"): their scripts in the data directory, removed at the end.
+    const terminals = home === null ? null : new Terminals({ home });
     const say = (line: string) => ctx.stderr.write(`${line}\n`);
+    const backend = new CliBackend({
+      ctx,
+      home,
+      say,
+      ...(terminals === null ? {} : { terminals }),
+    });
+    let launcher: Launcher | null = null;
     const server = new UiServer({
       port,
       backend,
@@ -53,6 +61,7 @@ export const ui: Command = {
       await server.listen();
     } catch (err) {
       backend.stop();
+      terminals?.removeAll();
       const code = (err as NodeJS.ErrnoException).code;
       say(
         code === "EADDRINUSE"
@@ -81,6 +90,7 @@ export const ui: Command = {
     });
     launcher?.remove();
     backend.stop();
+    terminals?.removeAll();
     await server.stop();
     return EXIT.ok;
   },

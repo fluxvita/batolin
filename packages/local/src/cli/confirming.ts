@@ -35,6 +35,8 @@ export type Control = (
 export interface LanDevice {
   home: string;
   networkId: string;
+  /** This device's id (cloud.json's device_id). */
+  deviceId: string;
   control: Control;
 }
 
@@ -76,7 +78,28 @@ export async function lanDevice(
       { operation: op, params },
       { signal: ctx.signal },
     )) as Record<string, unknown>;
-  return { home, networkId: cloud.file.network_id, control };
+  return { home, networkId: cloud.file.network_id, deviceId: cloud.file.device_id, control };
+}
+
+/**
+ * 5.11: the second confirmation of a hand-over of the hub to this device is given only by taking
+ * it over (batolin hub accept, batolin ui's hub.accept): confirmed any other way, the old hub
+ * freezes while no new one starts here, and the hand-over fails 10 minutes later. Throws
+ * RequestError not_allowed (nothing signed) when `content` is such a hand-over to `deviceId`;
+ * rejecting it is not refused.
+ */
+export function refuseHandoverHere(
+  content: Record<string, unknown>,
+  deviceId: string,
+  instead: string,
+): void {
+  const target = (content["params"] as { device?: unknown } | undefined)?.device;
+  if (content["kind"] === "hub.handover" && target === deviceId) {
+    throw new RequestError({
+      code: "not_allowed",
+      message: `a hand-over of the hub to this device is confirmed by taking it over: ${instead} (nothing signed)`,
+    });
+  }
 }
 
 /**
@@ -117,7 +140,7 @@ export async function pendingContent(
  */
 export async function decide(
   ctx: CommandContext,
-  d: LanDevice,
+  d: Pick<LanDevice, "home" | "networkId" | "control">,
   o: {
     id: string;
     content: Record<string, unknown>;
@@ -150,13 +173,25 @@ export async function decide(
     }
     throw e;
   }
+  return answerChallenge(d, { id: o.id, kind: o.kind, hash, key });
+}
+
+/**
+ * The decision sent with `key` unlocked (decide's, batolin ui's): the hub's challenge for
+ * proposal `id` signed over `hash` (the content's, computed here) and answered; a challenge given
+ * on a connection that changed since is asked again, once. The hub's answer.
+ */
+export async function answerChallenge(
+  d: Pick<LanDevice, "networkId" | "control">,
+  o: { id: string; kind: ConfirmKind; hash: Buffer; key: KeyObject },
+): Promise<Record<string, unknown>> {
   for (let attempt = 0; ; attempt++) {
     const { nonce } = (await d.control("proposal.challenge", { proposal_id: o.id })) as {
       nonce: string;
     };
     let signature: string;
     try {
-      signature = signConfirmation(key, o.kind, d.networkId, hash, nonce);
+      signature = signConfirmation(o.key, o.kind, d.networkId, o.hash, nonce);
     } catch (e) {
       if (!(e instanceof ConfirmKeyError)) throw e;
       throw new RequestError({

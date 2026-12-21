@@ -9,6 +9,7 @@ import {
   CONFIG_DEFAULTS,
   type Config,
   checkAgainstAdapter,
+  defaultConfig,
   hostEnvOf,
   hostsWithoutAdapter,
   instanceEnv,
@@ -88,11 +89,12 @@ test("the example of 4.15 is adopted, with the model it describes", () => {
         env: { CLAUDE_CONFIG_DIR: "/home/alice/.claude-work" },
         env_pass: ["HTTPS_PROXY", "SSH_AUTH_SOCK"],
         requires: ["/home/alice/projects/app/.git"],
+        options: {},
       },
     },
   ]);
   assert.deepEqual(JSON.parse(JSON.stringify([...c.adapters])), [
-    ["claude-code", { builtin: true, env: {}, scan: [] }],
+    ["claude-code", { builtin: true, env: {}, envGiven: true, scan: [] }],
   ]);
 });
 
@@ -239,6 +241,45 @@ test("env keys such as __proto__ and constructor are plain variable names", () =
   ]);
 });
 
+// Fails if start.options takes a value that is not a string, one with NUL, or an empty name; or
+// if a name the adapter does not declare (4.14 start_options) is not an error of that host.
+test("start.options: names to strings, checked against the adapter's start_options (4.15)", () => {
+  const ok = config(
+    withSeat({}, { options: { provider: "deepseek", model: "m-1", approvals: "" } }),
+  );
+  assert.deepEqual(
+    { ...ok.seats[0]?.start?.options },
+    {
+      provider: "deepseek",
+      model: "m-1",
+      approvals: "",
+    },
+  );
+  assert.deepEqual({ ...config(withSeat({}, {})).seats[0]?.start?.options }, {});
+  for (const bad of [{ model: 1 }, { model: "a\u0000b" }, { "": "x" }, ["model"]]) {
+    const problems = rejected(withSeat({}, { options: bad }));
+    assert.ok(
+      problems.some((x) => x.path.startsWith("/seats/0/start/options")),
+      JSON.stringify(bad),
+    );
+  }
+  const facts = (start_options: string[]) => ({
+    account_env: [],
+    session_env: [],
+    session_only_env: [],
+    permission_modes: null,
+    start_options,
+  });
+  assert.deepEqual(
+    checkAgainstAdapter(ok, "claude-code", facts(["provider", "model", "approvals"])),
+    [],
+  );
+  assert.deepEqual(
+    checkAgainstAdapter(ok, "claude-code", facts(["provider", "model"])).map((x) => x.path),
+    ["/seats/0/start/options/approvals"],
+  );
+});
+
 test("an empty permission mode is not a rejection: the adapter judges it", () => {
   const c = config(withSeat({}, { permission_mode: "" }));
   assert.equal(c.seats[0]?.start?.permission_mode, "");
@@ -247,6 +288,7 @@ test("an empty permission mode is not a rejection: the adapter judges it", () =>
     session_env: [],
     session_only_env: [],
     permission_modes: ["auto"],
+    start_options: [],
   };
   assert.deepEqual(
     checkAgainstAdapter(c, "claude-code", facts).map((p) => p.path),
@@ -281,6 +323,7 @@ test("host-dependent checks: account_env, permission modes, session_only_env; re
     session_env: ["MY_HOST_ID"],
     session_only_env: ["MY_HOST_MARKER"],
     permission_modes: ["auto", "manual"],
+    start_options: [],
   };
   const p = checkAgainstAdapter(c, "claude-code", facts);
   assert.ok(p.every((x) => x.severity === "error"));
@@ -296,6 +339,7 @@ test("host-dependent checks: account_env, permission modes, session_only_env; re
       session_env: [],
       session_only_env: [],
       permission_modes: null,
+      start_options: [],
     }),
     [],
   );
@@ -313,6 +357,7 @@ const START: Start = {
   env: { CLAUDE_CONFIG_DIR: "/c", PATH: "/opt/bin" },
   env_pass: ["HTTPS_PROXY", "MISSING"],
   requires: [],
+  options: {},
 };
 const LOCAL = {
   HOME: "/home/alice",
@@ -473,6 +518,7 @@ test("host-dependent check: scan entries take only account variables", () => {
     session_env: [],
     session_only_env: [],
     permission_modes: null,
+    start_options: [],
   };
   assert.deepEqual(
     checkAgainstAdapter(c, "claude-code", facts).map((p) => p.path),
@@ -665,4 +711,25 @@ test("adapters.<host>.claim: named or launched, absent unless written", () => {
     rejected({ version: 1, adapters: { antigravity: { claim: "all" } } }).map((p) => p.path),
     ["/adapters/antigravity/claim"],
   );
+});
+
+// Fails if ui.primary (4.15) is not read as <line>:<seat> pairs, or one not of that form (or with
+// a name that is not one) is taken instead of refused at its path.
+test("ui.primary: <line>:<seat> pairs", () => {
+  const v = validateConfig(
+    JSON.stringify({ version: 1, ui: { primary: ["team:orch", "default:lead"] } }),
+  );
+  assert.deepEqual(v.config?.ui.primary, [
+    { line: "team", seat: "orch" },
+    { line: "default", seat: "lead" },
+  ]);
+  assert.deepEqual(defaultConfig().ui.primary, []);
+  for (const bad of ["orch", "team:orch:x", "Team:orch", "team:", 7]) {
+    const errors = rejected({ version: 1, ui: { primary: [bad] } });
+    assert.ok(
+      errors.some((p) => p.path === "/ui/primary/0"),
+      `${JSON.stringify(bad)}: ${JSON.stringify(errors)}`,
+    );
+  }
+  assert.ok(rejected({ version: 1, ui: { other: 1 } }).some((p) => p.path === "/ui/other"));
 });

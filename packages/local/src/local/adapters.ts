@@ -22,6 +22,7 @@ import type { AdapterListener, AdapterPort, InstanceRef, LaunchEvent } from "../
 import { type Config, wildcardMatches } from "../protocol/config.ts";
 import { type Capabilities, parseCapabilityParts, perBatch } from "../protocol/hello.ts";
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
+import { explicitDefault } from "./builtin-adapters.ts";
 import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { Batch, DeliveryPort } from "./delivery.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
@@ -66,6 +67,11 @@ export interface OnlineAdapter {
 }
 
 export interface AdaptersOptions {
+  /**
+   * 4.14 adapter.quota: an account's quota from an adapter (the account of `hostEnv`, or the host
+   * itself for one login); whether it is an account taken in. Absent: refused.
+   */
+  quota?: (host: string, hostEnv: Record<string, string>, quota: unknown) => boolean;
   /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
   upstream?: () => Upstream;
   store: Store;
@@ -177,6 +183,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       ["adapter.started", (ctx) => this.started(ctx)],
       ["adapter.failed", (ctx) => this.failed(ctx)],
       ["adapter.exited", (ctx) => this.exited(ctx)],
+      ["adapter.quota", (ctx) => this.quota(ctx)],
     ];
   }
 
@@ -223,6 +230,37 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     // Its seats are unknown and push falls away, whether the connection or only the stream went.
     this.o.states?.adapterGone(host);
     this.launcher?.adapterGone(host);
+    this.onAdapterGone?.(host);
+    this.onlineChanged();
+  }
+
+  private readonly onlineListeners = new Set<() => void>();
+
+  /** Called when an adapter attaches or goes (local.status adapters, local.follow). */
+  onOnlineChange(listener: () => void): () => void {
+    this.onlineListeners.add(listener);
+    return () => this.onlineListeners.delete(listener);
+  }
+
+  private onlineChanged(): void {
+    for (const l of [...this.onlineListeners]) {
+      try {
+        l();
+      } catch {
+        // A listener's failure is not the adapters'.
+      }
+    }
+  }
+
+  /** Told when an adapter goes (what it was doing for others ends: records being read, 0036). */
+  onAdapterGone: ((host: string) => void) | null = null;
+
+  /** Sends an event on `host`'s adapter.attach stream; false when it is not attached (0036). */
+  emitTo(host: string, event: string, fields: Record<string, unknown>): boolean {
+    const a = this.attached.get(host);
+    if (a === undefined || a.stream.closed) return false;
+    a.stream.emit(event, fields);
+    return true;
   }
 
   /** The adapters online, for local.status (4.14). */
@@ -269,6 +307,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     });
     // An adapter of this kind is online: the launcher may start what was waiting for it.
     this.launcher?.poke();
+    this.onlineChanged();
     return null;
   }
 
@@ -351,7 +390,9 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   private scanSet(host: string): HostEnv[] {
     const account = this.o.declarations.get(host)?.account_env ?? [];
     const envs = this.configuredEnvs(host);
-    for (const { instance } of this.o.store.identities.liveInstancesOf(host)) {
+    // An explicit host's instances are all of accounts taken in (adapter.claim checks it).
+    const explicit = explicitDefault(host, this.o.declarations.get(host));
+    for (const { instance } of explicit ? [] : this.o.store.identities.liveInstancesOf(host)) {
       if (instance.hostEnv !== null) envs.push(accountOnly(instance.hostEnv, account));
     }
     const seen = new Map<string, HostEnv>();
@@ -367,8 +408,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const account = this.o.declarations.get(host)?.account_env ?? [];
     const config = this.o.config();
     const settings = config?.adapters.get(host);
-    const envs: HostEnv[] = [accountOnly(settings?.env ?? {}, account)];
+    // 4.14 default_account explicit: the default account only once taken in (env written), and
+    // only the accounts taken in, never a seat's environment.
+    const explicit = explicitDefault(host, this.o.declarations.get(host));
+    const withDefault = !explicit || settings?.envGiven === true;
+    const envs: HostEnv[] = withDefault ? [accountOnly(settings?.env ?? {}, account)] : [];
     for (const env of settings?.scan ?? []) envs.push(accountOnly(env, account));
+    if (explicit) return envs;
     for (const d of config?.seats ?? []) {
       if (d.kind !== host || d.start === null) continue;
       const env: Record<string, string> = {};
@@ -720,6 +766,14 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         reason: "host_list_failed",
       });
     }
+    // The host's own id for each instance, as its session is listed (4.14 `host_id`): also for
+    // a session claimed by its name, which a person may want to enter (4.14 `attach`).
+    for (const { instance } of this.o.store.identities.liveInstancesOf(host)) {
+      const s = list.find((x) => listedAs(instance, x, this.perBatch(host)));
+      if (s?.host_id != null && s.host_id !== instance.hostId) {
+        this.o.store.identities.setHost(instance.seq, { hostId: s.host_id });
+      }
+    }
     // Every instance's environment is in the scan set; one just added may not have reached the
     // adapter before this list was read, which the second list in a row covers.
     for (const { line, seat, instance } of this.o.store.identities.liveInstancesOf(host)) {
@@ -792,6 +846,18 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         "not_allowed",
         `${host} is not enabled: its sessions are not claimed`,
       );
+    }
+    // 4.14 default_account explicit: only a session of an account taken in is claimed; a claim
+    // never brings a new environment in (a directory not taken in is neither read nor written).
+    if (explicitDefault(host, this.o.declarations.get(host))) {
+      const account = this.o.declarations.get(host)?.account_env ?? [];
+      const asListed = canonical(accountOnly(hostEnv, account));
+      if (!this.configuredEnvs(host).some((e) => canonical(e) === asListed)) {
+        throw new ProtocolError(
+          "not_allowed",
+          `host_env is not an account of ${host} taken in: its sessions are not claimed`,
+        );
+      }
     }
     const caps = this.pushCaps(p["capabilities"]);
     const identities = this.o.store.identities;
@@ -1095,6 +1161,34 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   }
 
   /** adapter.failed (4.8, 4.14). */
+  /**
+   * 4.14 adapter.quota: an account's quota, as the adapter read it (Antigravity's `agy usage`,
+   * 4.11); kept under the account of `host_env`, checked where it is kept (one that does not
+   * pass is unknown). An environment that is no account taken in is refused (not_found).
+   */
+  private quota(ctx: RequestContext): unknown {
+    const host = adapterHost(ctx.caller);
+    const p = ctx.request.frame;
+    const hostEnv = p["host_env"];
+    if (typeof hostEnv !== "object" || hostEnv === null || Array.isArray(hostEnv)) {
+      throw new ProtocolError("bad_request", "host_env must be an object");
+    }
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(hostEnv as Record<string, unknown>)) {
+      if (typeof v !== "string")
+        throw new ProtocolError("bad_request", `host_env.${k} must be a string`);
+      env[k] = v;
+    }
+    if (p["quota"] === undefined) throw new ProtocolError("bad_request", "quota is required");
+    if (this.o.quota === undefined) {
+      throw new ProtocolError("not_allowed", "quotas are not kept by this local process");
+    }
+    if (!this.o.quota(host, env, p["quota"])) {
+      throw new ProtocolError("not_found", `no ${host} account taken in has that environment`);
+    }
+    return null;
+  }
+
   private failed(ctx: RequestContext): unknown {
     adapterHost(ctx.caller);
     const p = ctx.request.frame;

@@ -27,6 +27,7 @@ import { readOwnFile } from "../../files.ts";
 import { DISABLED_FILE, isDisabled, prepareHome, resolveHome } from "../../home.ts";
 import { CLI_ENTRY, hookEntryPath, writeHookEntry } from "../../hook-entry.ts";
 import { rulesFileOf } from "../../local/line-files.ts";
+import { onPath } from "../../path-lookup.ts";
 import { validateConfig } from "../../protocol/config.ts";
 import { VERSION } from "../../version.ts";
 import {
@@ -93,7 +94,11 @@ export interface SingleHost {
 }
 
 /** The hosts with one login start lists (4.13): Antigravity, when found or enabled. */
-export function singleHosts(home: string, homeDir: string): SingleHost[] {
+export function singleHosts(
+  home: string,
+  homeDir: string,
+  path: string | undefined = undefined,
+): SingleHost[] {
   let enabled = false;
   try {
     const text = readOwnFile(join(home, "config.json"));
@@ -105,11 +110,42 @@ export function singleHosts(home: string, homeDir: string): SingleHost[] {
   const found =
     homeDir !== "" &&
     ["antigravity", "antigravity-cli"].some((d) => isDir(join(homeDir, ".gemini", d)));
+  const out: SingleHost[] =
+    !found && !enabled
+      ? []
+      : [
+          {
+            host: "antigravity",
+            label: "Antigravity (one login: the app and agy)",
+            enabled,
+            selected: enabled,
+            scan: null,
+            hook: null,
+          },
+        ];
+  return [...out, ...dshHost(home, homeDir, path)];
+}
+
+/**
+ * dsh in step 2 (4.11 "dsh"): listed when ~/.dsh is there or dsh is on PATH, selected only when
+ * taken in already (config.json has adapters.dsh): its adapter starts once it is taken in, so a
+ * person chooses it. Taking it in here is the default account only; its plugin, for the sessions
+ * a person opens, goes into a profile with account add --host dsh --profile.
+ */
+function dshHost(home: string, homeDir: string, path: string | undefined): SingleHost[] {
+  let enabled = false;
+  try {
+    const text = readOwnFile(join(home, "config.json"));
+    enabled = text !== null && validateConfig(text).config?.adapters.has("dsh") === true;
+  } catch {
+    // Not readable: not taken in, as far as start can tell.
+  }
+  const found = (homeDir !== "" && isDir(join(homeDir, ".dsh"))) || onPath("dsh", path);
   if (!found && !enabled) return [];
   return [
     {
-      host: "antigravity",
-      label: "Antigravity (one login: the app and agy)",
+      host: "dsh",
+      label: "dsh (its default account, ~/.dsh)",
       enabled,
       selected: enabled,
       scan: null,
@@ -528,7 +564,39 @@ export function startCommand(deps: StartDeps = {}): Command {
 
       // 2. The accounts.
       const { accounts, add } = candidates(status, given, homeDir);
-      const singles = given.length > 0 ? [] : singleHosts(home, homeDir);
+      // With --account: those given, and those taken in already (4.13), an enabled host with one
+      // login among them (its plugin updated as without --account).
+      const singles = singleHosts(home, homeDir, ctx.env["PATH"]).filter(
+        (s) => given.length === 0 || s.enabled,
+      );
+      // dsh chosen: its default account taken in (recorded first), as account add --host dsh.
+      const takeInDsh = async (s: SingleHost) => {
+        if (s.enabled) {
+          s.scan = "unchanged";
+          say("dsh: in");
+          return;
+        }
+        const config = join(home, "config.json");
+        const dshHome = join(homeDir, ".dsh");
+        await recorder.before([config], [{ host: "dsh", config_dir: dshHome, action: "add" }]);
+        try {
+          const r = (await client.request(
+            "account.add",
+            { host: "dsh", env: { DSH_HOME: dshHome } },
+            { signal: ctx.signal },
+          )) as { changed: boolean };
+          s.scan = r.changed ? "added" : "unchanged";
+          recorder.changed("dsh taken in");
+          say(
+            "dsh: taken in; for the sessions you open, put batolin's plugin into a profile: batolin account add --host dsh --profile <name>",
+          );
+        } catch (err) {
+          s.scan = "failed";
+          failed = true;
+          await recorder.failed([config], "config.json was not changed");
+          say(`dsh: not taken in: ${(err as Error).message}`);
+        }
+      };
       const term: Terminal = {
         input: ctx.stdin as Terminal["input"],
         output: ctx.stdout,
@@ -613,6 +681,10 @@ export function startCommand(deps: StartDeps = {}): Command {
       // A host with one login chosen (4.13): as account add --host, turned on (recorded first),
       // then its plugin put there or updated.
       for (const s of singles.filter((x) => x.selected)) {
+        if (s.host === "dsh") {
+          await takeInDsh(s);
+          continue;
+        }
         // Not turned on when its plugin cannot be put there (as account add --host).
         const blocked = s.enabled ? null : pluginBlocker(ctx);
         if (blocked !== null) {

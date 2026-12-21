@@ -13,13 +13,7 @@ import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../../src/cli/command.ts";
 import { hubDir } from "../../src/hub/lan/control.ts";
 import { readHub } from "../../src/hub/lan/hub-data.ts";
-import { bindable, type Computer, computer, until } from "./lan-network.ts";
-
-async function freePort(address: string): Promise<number> {
-  for (let port = 20000 + Math.floor(Math.random() * 20000); ; port++) {
-    if ((await bindable("127.0.0.1", port)) && (await bindable(address, port))) return port;
-  }
-}
+import { bindable, type Computer, computer, freePort, until } from "./lan-network.ts";
 
 async function run(c: Computer, argv: string[], code: number = EXIT.ok): Promise<string> {
   const r = await c.cli(argv);
@@ -54,7 +48,7 @@ describe("hub start --listen on a hub set up already (5.11)", () => {
     timeout: 120_000,
   }, async (t) => {
     if (!(await v6())) return t.skip("no ::1 here");
-    const port = await freePort("::1");
+    const port = await freePort("127.0.0.1", "::1");
     const box = await boxOn(t, `127.0.0.1:${port}`);
     const dir = hubDir(box.home);
     const before = readFileSync(join(dir, "hub.json"), "utf8");

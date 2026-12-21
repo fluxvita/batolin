@@ -22,10 +22,22 @@ import { accountDir } from "./accounts.ts";
 import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";
 import { resolveMessageId } from "./message-ids.ts";
 import type { RulesState } from "./rules-store.ts";
+import type { SeatSignals } from "./signals.ts";
 import type { SeatState, States } from "./states.ts";
 import type { InstanceRecord, SeatRecord } from "./store/identities.ts";
 import type { Store } from "./store/store.ts";
 import type { UsageLeft, UsageLimits } from "./usage.ts";
+
+/**
+ * A host id that can go into a command line as one word (4.14 `attach`): never read as an option
+ * (no - first).
+ */
+const HOST_ID = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
+
+/** Whether a host id may be put into an attach command (exported for tests). */
+export function hostIdWord(id: string): boolean {
+  return HOST_ID.test(id);
+}
 
 /** seat.wait's history: at most this many state changes per seat (4.14, initial value). */
 export const STATUS_HISTORY_MAX = 64;
@@ -85,7 +97,33 @@ export interface SeatStatus {
    */
   session_name?: string | null;
   account?: string | null;
+  /**
+   * Operators only, as session_name: how to enter the running session the host's own way (4.14
+   * `attach`), for any instance here with a host id its adapter's attach_command can take.
+   */
+  attach?: { argv: string[]; env: Record<string, string> } | null;
+  /**
+   * The opaque identifier of the account the instance runs in, and its display name (4.13,
+   * accounts.json), null when it is in none taken in (or on another device). Added as the
+   * object goes to its caller; to every caller here (this user's), never its path.
+   */
+  account_ref?: string | null;
+  account_label?: string | null;
+  /**
+   * What a manager decides on whether to switch or hand over a session (4.7, 0033): its live
+   * instance's question, context and background, and its account's quota level; each unknown
+   * when not read. Added as the object goes to its caller.
+   */
+  signals?: SeatSignals;
 }
+
+/** Every signal unknown (4.7): nothing read here (no live instance, or not wired). */
+const UNREAD_SIGNALS: SeatSignals = {
+  question: null,
+  context: { state: "unknown", reason: "not_read" },
+  background: { state: "unknown", reason: "not_read" },
+  quota_level: "unknown",
+};
 
 /** A source's state object (4.14 "状态对象"): `seat` is the source's name. */
 export interface SourceStatus {
@@ -123,6 +161,8 @@ export interface StatusOptions {
   declaredLines?: () => string[];
   /** The lines with a directory under lines/ (4.15): they exist without seats too. */
   lineDirs?: () => string[];
+  /** The lines this device takes part in on the control plane (cloud.lines, 4.15 "列出的 line"). */
+  joinedLines?: () => readonly string[];
   /** A line's rules, for line.list (RulesStore.state); `ok` since never when absent. */
   rulesState?: (line: string) => RulesState;
   /** Same-name sessions an adapter could not claim for the seat (Adapters.sameName). */
@@ -132,10 +172,19 @@ export interface StatusOptions {
   ) => { session_id: string; pid: number | null; name: string | null }[];
   /** The session name its host lists for its live instance (Adapters.sessionName). */
   sessionName?: (line: string, seat: string) => string | null;
+  /** A seat's signals: its live instance's (by seq, or null) and its account's (4.7). */
+  signalsOf?: (instance: number | null, accountRef: string | null) => SeatSignals;
+  /** The identifier and display name of the account of `host` with `hostEnv` (accounts.json). */
+  accountOf?: (
+    host: string,
+    hostEnv: Record<string, string>,
+  ) => { account_ref: string; label: string } | null;
   /** The session name of its instance when it does not match the seat (Adapters.nameMismatch). */
   nameMismatch?: (line: string, seat: string) => string | null;
   /** The `open_command` its adapter declared for a host kind (4.14), or null. */
   openCommand?: (host: string) => readonly string[] | null;
+  /** The `attach_command` its adapter declared for a host kind (4.14), or null. */
+  attachCommand?: (host: string) => readonly string[] | null;
   /** Sends a `$sys.seat` notice to the seats subscribed to it. */
   notify?: (n: SeatNotice) => void;
   /** Told of each change of a state object followers hear of (the status reporter, 5.10). */
@@ -581,6 +630,23 @@ export class Status {
     return { argv, env: { ...(instance.hostEnv ?? {}) } };
   }
 
+  /**
+   * 4.14 `attach`: the adapter's attach_command with this instance's host id put in, and its
+   * account environment; for any instance here, whoever started it. Null without a host id, or
+   * one not shaped as a single word ([A-Za-z0-9_-]{1,64}: it goes into a command line, and must
+   * never become another option there), or without an attach_command.
+   */
+  private attachOf(instance: InstanceRecord): NonNullable<SeatStatus["attach"]> | null {
+    const { host, hostId } = instance;
+    if (host === null || hostId === null || !hostIdWord(hostId)) return null;
+    const template = this.o.attachCommand?.(host) ?? null;
+    if (template === null) return null;
+    return {
+      argv: template.map((a) => a.replaceAll("{host_id}", hostId)),
+      env: { ...(instance.hostEnv ?? {}) },
+    };
+  }
+
   private sourceObject(k: Known): SourceStatus | null {
     if (!this.o.store.identities.sourceExists(k.line, k.name)) return null;
     const before = k.own?.state ?? "disconnected";
@@ -666,19 +732,32 @@ export class Status {
   }
 
   /**
-   * line.list (4.14): an operator sees every line on this device, a seat or an unclaimed session
-   * its own. A line exists while it has a declared seat, a registered seat or a registered
-   * source. Counts: seats (registered or declared) and sources; the run log's accepted and
-   * limited events of the last hour (sliding); the seats whose state is blocked, and failed.
+   * The lines listed on this device (4.15 "列出的 line"): those that exist, and those this device
+   * takes part in on the control plane though nothing of them is here. line.list's, and the
+   * `line` events' (4.14).
+   */
+  listedLines(): string[] {
+    return [...new Set([...this.existingLines(), ...(this.o.joinedLines?.() ?? [])])].sort();
+  }
+
+  /**
+   * line.list (4.14): an operator sees every listed line, a seat or an unclaimed session its own.
+   * `local`: the line exists here; `joined`: this device takes part in it on the control plane.
+   * Counts: seats (registered or declared) and sources; the run log's accepted and limited events
+   * of the last hour (sliding); the seats whose state is blocked, and failed. A line only joined
+   * counts 0 of each; its rules as 5.0 has them (pending before the first pull).
    */
   private async lineList(ctx: RequestContext): Promise<unknown> {
     const caller = this.reader(ctx.caller);
-    const all = this.existingLines();
+    const all = this.listedLines();
+    const here = new Set(this.existingLines());
+    const joined = new Set(this.o.joinedLines?.() ?? []);
     const lines = caller.kind === "operator" ? all : all.filter((l) => l === caller.line);
     const hourAgo = new Date(this.now() - HOUR_MS).toISOString();
     const out = [];
     for (const line of lines) {
-      const seats = this.seatNames(line);
+      const local = here.has(line);
+      const seats = local ? this.seatNames(line) : [];
       let blocked = 0;
       let failed = 0;
       for (const seat of seats) {
@@ -688,10 +767,12 @@ export class Status {
       }
       out.push({
         line,
+        local,
+        joined: joined.has(line),
         seats: seats.length,
-        sources: this.o.store.identities.sourcesOf(line).length,
-        messages_hour: this.o.store.countEvents(line, "accepted", hourAgo),
-        limited_hour: this.o.store.countEvents(line, "limited", hourAgo),
+        sources: local ? this.o.store.identities.sourcesOf(line).length : 0,
+        messages_hour: local ? this.o.store.countEvents(line, "accepted", hourAgo) : 0,
+        limited_hour: local ? this.o.store.countEvents(line, "limited", hourAgo) : 0,
         blocked,
         failed,
         rules: this.o.rulesState?.(line) ?? { state: "ok", since: null },
@@ -740,28 +821,68 @@ export class Status {
    * device or without a live instance here; to others as they are.
    */
   private shownTo(caller: Caller): (o: StatusObject) => StatusObject {
-    // Not an operator: never the two, also from an object that came with them (a remote seat's,
-    // from a peer of another version or one that should not have sent them).
+    const instanceOf = (o: SeatStatus) => {
+      const record = this.o.store.identities.seat(o.line, o.seat);
+      return record?.instance !== null && record?.instance?.ended === null ? record.instance : null;
+    };
+    // The account the live instance here runs in (4.13), null for none or another device's seat.
+    const accountOf = (o: SeatStatus) => {
+      const instance = instanceOf(o);
+      if (instance === null || instance.host === null || instance.hostEnv === null) return null;
+      return this.o.accountOf?.(instance.host, instance.hostEnv) ?? null;
+    };
+    // A seat on another device brings its own (its device's report, 0033); one here is read here.
+    const signalsOf = (o: SeatStatus, accountRef: string | null): SeatSignals => {
+      const instance = instanceOf(o);
+      if (instance === null && o.signals !== undefined) return o.signals;
+      return this.o.signalsOf?.(instance?.seq ?? null, accountRef) ?? UNREAD_SIGNALS;
+    };
+    // The account and signals: of the live instance here, or, for a seat on another device, as
+    // its device reported them (its account's identifier; its display name is not known here).
+    const accountPart = (o: SeatStatus) => {
+      const a = accountOf(o);
+      const remoteRef = instanceOf(o) === null ? (o.account_ref ?? null) : null;
+      const ref = a?.account_ref ?? remoteRef;
+      return {
+        account_ref: ref,
+        account_label: a?.label ?? null,
+        signals: signalsOf(o, ref),
+      };
+    };
+    // Not an operator: never session_name and account, also from an object that came with them
+    // (a remote seat's, from a peer of another version or one that should not have sent them).
+    // The account's identifier and display name, as to an operator: a caller here is this user's
+    // (0033: the display name is for the same user's devices; its path for operators only).
     if (caller.kind !== "operator") {
       return (o) => {
-        if (!("session_name" in o) && !("account" in o)) return o;
-        const { session_name: _n, account: _a, ...rest } = o as SeatStatus;
-        return rest;
+        if (!("instance" in o)) return o;
+        const {
+          session_name: _n,
+          account: _a,
+          attach: _e,
+          account_ref: _r,
+          account_label: _l,
+          ...rest
+        } = o as SeatStatus;
+        return { ...rest, ...accountPart(o) };
       };
     }
     return (o) => {
       if (!("instance" in o)) return o;
-      const record = this.o.store.identities.seat(o.line, o.seat);
-      const instance =
-        record?.instance !== null && record?.instance?.ended === null ? record.instance : null;
-      if (instance === null) return { ...o, session_name: null, account: null };
+      const instance = instanceOf(o);
+      const ref = accountPart(o);
+      if (instance === null) {
+        return { ...o, session_name: null, account: null, attach: null, ...ref };
+      }
       return {
         ...o,
         session_name: this.o.sessionName?.(o.line, o.seat) ?? null,
+        attach: this.attachOf(instance),
         account:
           instance.host === null || instance.hostEnv === null
             ? null
             : accountDir(instance.host, instance.hostEnv),
+        ...ref,
       };
     };
   }
@@ -771,6 +892,15 @@ export class Status {
     if (!this.seatNames(line).includes(seat)) return null;
     const object = await this.current(this.knownOf("seat", line, seat));
     return object !== null && "instance" in object ? object : null;
+  }
+
+  /**
+   * A seat's current state object as this device reports it (5.10 status.report): as an
+   * operator is given it here, with its signals and account (0033); null when it has none.
+   */
+  async reportedSeat(line: string, seat: string): Promise<SeatStatus | null> {
+    const o = await this.currentSeat(line, seat);
+    return o === null ? null : (this.shownTo({ kind: "operator", line })(o) as SeatStatus);
   }
 
   /** The current object, computed in turn with the seat's other computations. */

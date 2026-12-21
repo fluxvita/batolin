@@ -2,13 +2,23 @@
 // in a throwaway copy of the manifests is found.
 
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   allowedImport,
+  changesetProblems,
   importProblems,
   type Manifest,
   moduleSpecifiers,
@@ -475,4 +485,79 @@ test("imports: the ways around it are caught", () => {
     assert.equal(allowedImport(bad), false, bad);
   }
   assert.deepEqual(moduleSpecifiers('import {\n  a,\n} from "node:fs";\n').specifiers, ["node:fs"]);
+});
+
+/** A root with packages/local's version and these changesets (name to front matter's bumps). */
+function changesetRoot(
+  t: { after: (fn: () => void) => void },
+  version: string,
+  changesets: Record<string, Record<string, string>>,
+): string {
+  // Its real path: a script run from it is known as run directly only by its real path.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-changesets-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "packages/local"), { recursive: true });
+  writeFileSync(join(dir, "packages/local/package.json"), JSON.stringify({ version }));
+  mkdirSync(join(dir, ".changeset/pre"), { recursive: true });
+  writeFileSync(join(dir, ".changeset/README.md"), "# Changesets\n");
+  // One a prerelease used, a minor: history, not waiting.
+  writeFileSync(join(dir, ".changeset/pre/lan.md"), '---\n"@fluxvita/batolin": minor\n---\n\nx\n');
+  for (const [name, bumps] of Object.entries(changesets)) {
+    const head = Object.entries(bumps)
+      .map(([p, b]) => `"${p}": ${b}`)
+      .join("\n");
+    writeFileSync(join(dir, `.changeset/${name}.md`), `---\n${head}\n---\n\nA change.\n`);
+  }
+  return dir;
+}
+
+// Fails if a release branch whose line has a release takes a changeset other than a patch
+// (a minor would make 0.3.0 of release/0.2), the first release of a line is refused its minor,
+// a major is ever taken there, or main (or any other branch) is checked at all.
+test("changesets on a release branch: fixes only", (t) => {
+  const pkg = "@fluxvita/batolin";
+  const fix = { fix: { [pkg]: "patch", "@fluxvita/batolin-protocol": "patch" } };
+  assert.deepEqual(changesetProblems(changesetRoot(t, "0.2.0-rc.2", fix), "release/0.2"), []);
+  assert.deepEqual(changesetProblems(changesetRoot(t, "0.2.0", fix), "release/0.2"), []);
+  const minor = changesetRoot(t, "0.2.0-rc.2", { ...fix, feature: { [pkg]: "minor" } });
+  const found = changesetProblems(minor, "release/0.2");
+  assert.equal(found.length, 1);
+  assert.match(
+    found[0] ?? "",
+    /^\.changeset\/feature\.md: @fluxvita\/batolin minor on release\/0\.2, which takes patch only/,
+  );
+  // The line's first release (0.1.x on release/0.2): its minor is what makes 0.2.0.
+  assert.deepEqual(
+    changesetProblems(changesetRoot(t, "0.1.0", { lan: { [pkg]: "minor" } }), "release/0.2"),
+    [],
+  );
+  assert.equal(
+    changesetProblems(changesetRoot(t, "0.1.0", { big: { [pkg]: "major" } }), "release/0.2").length,
+    1,
+  );
+  assert.deepEqual(changesetProblems(minor, "main"), [], "main takes the next minor's changes");
+  assert.deepEqual(changesetProblems(minor, ""), []);
+  // A changeset with no front matter: said, not skipped.
+  const bare = changesetRoot(t, "0.2.0", {});
+  writeFileSync(join(bare, ".changeset/bare.md"), "No front matter.\n");
+  assert.match(changesetProblems(bare, "release/0.2")[0] ?? "", /bare\.md: no front matter/);
+});
+
+// Fails if `pnpm release:version` versions anything on a release branch with a changeset that
+// would leave its line: refused, exit 1, nothing written.
+test("release:version refuses it before writing", (t) => {
+  const root = changesetRoot(t, "0.2.0-rc.2", { feature: { "@fluxvita/batolin": "minor" } });
+  cpSync(join(ROOT, "scripts"), join(root, "scripts"), { recursive: true });
+  const r = spawnSync(process.execPath, [join(root, "scripts/release-version.ts")], {
+    cwd: root,
+    encoding: "utf8",
+    env: { PATH: process.env["PATH"] ?? "", RELEASE_BRANCH: "release/0.2" },
+  });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /feature\.md: @fluxvita\/batolin minor on release\/0\.2/);
+  assert.match(r.stderr, /nothing versioned/);
+  assert.equal(
+    JSON.parse(readFileSync(join(root, "packages/local/package.json"), "utf8")).version,
+    "0.2.0-rc.2",
+  );
 });

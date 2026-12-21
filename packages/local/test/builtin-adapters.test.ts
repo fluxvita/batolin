@@ -328,3 +328,23 @@ test("builtinActive: Antigravity only once enabled; other hosts always", async (
   assert.equal(builtinActive(() => null)("claude-code"), true);
   assert.equal(with_({ "claude-code": { enabled: false } })("claude-code"), true);
 });
+
+// Fails if the dsh adapter is started for a person who never took a dsh account in: it reads
+// dsh's sessions directory, so it waits for `adapters.dsh` in config.json (an account added, or
+// dsh selected in start), never for dsh merely being on PATH.
+test("builtinActive: dsh only once config.json has adapters.dsh", async () => {
+  const { builtinActive } = await import("../src/local/process.ts");
+  const { validateConfig } = await import("../src/protocol/config.ts");
+  const with_ = (adapters: Record<string, unknown> | undefined) => {
+    const parsed = validateConfig(
+      JSON.stringify({ version: 1, ...(adapters ? { adapters } : {}) }),
+    );
+    assert.ok(parsed.config, JSON.stringify(parsed.problems));
+    return builtinActive(() => parsed.config);
+  };
+  assert.equal(builtinActive(() => null)("dsh"), false, "no configuration adopted");
+  assert.equal(with_(undefined)("dsh"), false, "not written");
+  assert.equal(with_({ "claude-code": {} })("dsh"), false, "another host's account");
+  assert.equal(with_({ dsh: {} })("dsh"), true, "the default account taken in");
+  assert.equal(with_({ dsh: { scan: [{ DSH_HOME: "/home/alice/.dsh-work" }] } })("dsh"), true);
+});

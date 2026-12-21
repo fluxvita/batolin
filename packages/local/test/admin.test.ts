@@ -93,6 +93,9 @@ describe("local.status (4.14)", () => {
     });
     const op = await operator(t, sb);
     const r = result(await op.request("local.status"));
+    // A random identifier (accounts.json, 4.13).
+    const ref = (r["configured_accounts"] as { account_ref: string }[])[0]?.account_ref;
+    assert.match(ref ?? "", /^[A-Za-z0-9_-]{22}$/);
     assert.deepEqual(
       { ...r, started_at: undefined },
       {
@@ -107,7 +110,25 @@ describe("local.status (4.14)", () => {
         builtin_adapters: [],
         declared_hosts: [],
         configured_accounts: [
-          { host: "claude-code", env: {}, config_dir: accountDir("claude-code", {}) },
+          {
+            host: "claude-code",
+            env: {},
+            config_dir: accountDir("claude-code", {}),
+            account_ref: ref,
+            account_label: "default",
+          },
+        ],
+        // No cloud: no other device's account (5.10 account.list).
+        remote_accounts: [],
+        // The accounts taken in (4.14, 0033): the default one, its quota not read yet.
+        accounts: [
+          {
+            account_ref: ref,
+            host: "claude-code",
+            account_label: "default",
+            config_dir: accountDir("claude-code", {}),
+            quota: { state: "unknown", reason: "not_read" },
+          },
         ],
         // Every built-in host's, by host (4.11, 4.14).
         session_only_env: BUILTIN_SESSION_VARIABLES.flatMap(({ host, names }) =>
@@ -115,6 +136,7 @@ describe("local.status (4.14)", () => {
         ),
         // No adapter is online: no resident process is read.
         resident_processes: [],
+        paused_accounts: [],
         // No wildcard seat in the configuration (4.8).
         wildcard_seats: [],
         remote_wildcard_seats: [],
@@ -131,6 +153,8 @@ describe("local.status (4.14)", () => {
           lines: [],
           leaving_problem: null,
           confirmable: null,
+          joins_waiting: null,
+          inbox_rev: null,
         },
       },
     );
@@ -205,6 +229,8 @@ describe("device.connect (4.14)", () => {
       lines: [],
       leaving_problem: null,
       confirmable: null,
+      joins_waiting: null,
+      inbox_rev: null,
     });
     assert.equal((await jop.request("device.connect"))["ok"], true);
     assert.equal(reconnects, 1);
@@ -240,6 +266,8 @@ describe("device.connect (4.14)", () => {
       lines: [],
       leaving_problem: null,
       confirmable: null,
+      joins_waiting: null,
+      inbox_rev: null,
     });
   });
 });

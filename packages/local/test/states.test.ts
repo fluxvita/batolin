@@ -4,11 +4,13 @@ import { describe, it, type TestContext } from "node:test";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
 import type { Conn, RequestContext } from "../src/local/connections.ts";
+import { Signals } from "../src/local/signals.ts";
 import {
   BLOCKED_AFTER_PUSH_MS,
   IDLE_SETTLE_MS,
   type SeatState,
   States,
+  waitingOf,
 } from "../src/local/states.ts";
 import type { Store } from "../src/local/store/store.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
@@ -27,7 +29,12 @@ const CC: Capabilities = { push: ["now", "turn"], take: ["passive"], confirms: f
 /** A world with a seat `dev` whose instance is a Claude Code session, and a States on its store. */
 async function setup(
   t: TestContext,
-  options: { declared?: string | null; launched?: boolean } = {},
+  options: {
+    declared?: string | null;
+    launched?: boolean;
+    signals?: Signals;
+    accountRefOf?: (host: string, env: Record<string, string>) => string | null;
+  } = {},
 ) {
   const w = await world(t);
   const instance = w.store.identities.newInstance("default", "dev", "operator", CC, {
@@ -58,6 +65,8 @@ async function setup(
     declarations,
     declaredPermissionMode: () => options.declared ?? null,
     now: () => clock,
+    ...(options.signals === undefined ? {} : { signals: options.signals }),
+    ...(options.accountRefOf === undefined ? {} : { accountRefOf: options.accountRefOf }),
   });
   t.after(() => states.stop());
   const handler = states.handlers()[0]?.[1] as (ctx: RequestContext) => unknown;
@@ -938,20 +947,148 @@ describe("a turn a host error ended (4.11, 4.16)", () => {
   });
 
   // Fails if error or host_error is taken without a turn end, if a malformed one is not refused,
-  // or if retry_at (the account pause, not in the first version) is taken.
+  // or if what only an adapter reports (host_status) is taken from the seat's own connection.
   it("what the seat's own connection may report of it", async (t) => {
     const s = await setup(t);
     refused(() => s.fromHook({ turn: "start", error: "transient" }), "bad_request", /turn: end/);
     refused(() => s.fromHook({ host_error: "server_error" }), "bad_request", /turn: end/);
     refused(() => s.fromHook({ turn: "end", error: 3 }), "bad_request", /observed\.error/);
     refused(() => s.fromHook({ turn: "end", host_error: 3 }), "bad_request", /host_error/);
-    refused(
-      () => s.fromHook({ turn: "end", error: "quota", retry_at: 2_000_000 }),
-      "not_allowed",
-      /observed\.retry_at/,
-    );
-    refused(() => s.fromAdapter("idle", { waiting: "other" }), "not_allowed", /observed\.waiting/);
+    refused(() => s.fromHook({ host_status: "idle" }), "not_allowed", /observed\.host_status/);
+    refused(() => s.fromHook({ host_state: "idle" }), "not_allowed", /observed\.host_state/);
     refused(() => s.fromAdapter("idle", { error: "transient" }), "not_allowed", /observed\.error/);
+  });
+
+  // Fails if a field the seat's own connection reports that this process does not know refuses
+  // the report, losing the turn's end in it (4.14, #326): the field is dropped, the end taken;
+  // retry_at (4.16) likewise taken, not used yet.
+  it("an unknown field is dropped: the turn's end in the same report is taken", async (t) => {
+    const s = await setup(t);
+    s.fromAdapter("busy");
+    s.fromHook({ turn: "start" });
+    assert.doesNotThrow(() =>
+      s.fromHook({ turn: "end", background_tasks: 0, some_later_field: { x: 1 } }),
+    );
+    s.fromAdapter("idle");
+    assert.equal(s.state(), "idle");
+    s.fromHook({ turn: "end", error: "quota", retry_at: 2_000_000 });
+    assert.equal(s.state(), "blocked", "the host error taken, retry_at with it");
+  });
+
+  // Fails if a seat's own raw observations do not reach its signals (a question, its call's end),
+  // rate_limits are not kept under the account the instance runs in, a question that is not one
+  // refuses the report (losing the turn's end with it), or the report's waiting_for is cleared by
+  // a report of signals alone.
+  it("signals from the seat's own reports (4.7, 4.14)", async (t) => {
+    const signals = new Signals({ home: null });
+    const s = await setup(t, {
+      signals,
+      accountRefOf: (host, env) =>
+        host === "claude-code" && env["CLAUDE_CONFIG_DIR"] === "/a" ? "REF" : null,
+    });
+    s.w.store.identities.setHost(s.instance.seq, { hostEnv: { CLAUDE_CONFIG_DIR: "/a" } });
+    s.fromAdapter("waiting");
+    s.fromHook({}, { waiting_for: "approval of a shell command" });
+    s.fromHook({ question: { kind: "permission", tool: "Bash", tool_use_id: null, text: "ls" } });
+    assert.equal(signals.view(s.instance.seq, null).question?.text, "ls");
+    assert.equal(s.states.view("default", "dev")?.waitingFor, "approval of a shell command");
+    s.fromHook({ tool_done: "toolu_7" });
+    assert.equal(signals.view(s.instance.seq, null).question, null);
+    s.fromHook({ rate_limits: { five_hour: { used_percentage: 90 } } });
+    assert.equal(signals.view(null, "REF").quota_level, "near");
+    s.fromAdapter("busy");
+    s.fromHook({ turn: "start" });
+    s.fromHook({ turn: "end", background_tasks: 0, question: { kind: 7 } });
+    s.fromAdapter("idle");
+    assert.equal(s.state(), "idle", "the turn's end taken, the question dropped");
+  });
+
+  // Fails if an adapter's report with waiting (4.14, not used in the first version) is refused,
+  // whatever its value, or its host_status is not taken with it: a report refused whole loses
+  // what else it says, a turn's end with it.
+  it("an adapter's waiting: checked and dropped, the report taken", async (t) => {
+    const s = await setup(t);
+    s.fromAdapter("busy", { host_state: "working" });
+    s.fromAdapter("waiting", { waiting: "permission" }, { waiting_for: "approval of write" });
+    assert.equal(s.state(), "blocked", "its host_status taken");
+    assert.equal(s.states.view("default", "dev")?.waitingFor, "approval of write");
+    s.fromAdapter("idle", { host_state: "idle", waiting: "later" });
+    assert.equal(s.state(), "idle", "a value not its own: unknown, the report taken");
+    assert.equal(waitingOf("question"), "question");
+    assert.equal(waitingOf("later"), "unknown");
+    assert.equal(waitingOf(undefined), null);
+  });
+
+  // Fails if an adapter's signals for an instance it holds do not reach its signals (a question
+  // only the adapter sees, as dsh's approvals; its clearing; the context it computes), a report
+  // of signals alone takes the host's status away, a field only a seat's own connection reports
+  // is taken from an adapter, or a field this process does not know refuses the report.
+  it("signals from the adapter's reports (4.14)", async (t) => {
+    const signals = new Signals({ home: null });
+    const s = await setup(t, { signals });
+    s.fromAdapter("busy", { host_state: "working" });
+    const signalsOnly = (observed: Record<string, unknown>) =>
+      s.report(s.adapter, {
+        seq: Date.now(),
+        line: "default",
+        seat: "dev",
+        instance: s.instance.instance,
+        observed,
+      });
+    signalsOnly({
+      question: { kind: "permission", tool: "write", tool_use_id: "c1", text: null, options: null },
+    });
+    assert.equal(signals.view(s.instance.seq, null).question?.tool, "write");
+    assert.equal(s.state(), "working", "a report of signals alone keeps the host's status");
+    signalsOnly({ tool_done: "c1" });
+    assert.equal(signals.view(s.instance.seq, null).question, null);
+    signalsOnly({ question: { kind: "permission", tool: "write", tool_use_id: null } });
+    signalsOnly({ question: null });
+    assert.equal(signals.view(s.instance.seq, null).question, null);
+    signalsOnly({ context_window: { used_percentage: 25, context_window_size: 200_000 } });
+    assert.equal(signals.view(s.instance.seq, null).context?.state, "known");
+    // An older report of the adapter's is dropped, signals and all (4.11, 4.14).
+    // Below the test clock's now (a seq ahead of now is cut to it, 4.11).
+    const at = 900_000;
+    s.report(s.adapter, {
+      seq: at,
+      line: "default",
+      seat: "dev",
+      instance: s.instance.instance,
+      observed: { question: null },
+    });
+    s.report(s.adapter, {
+      seq: at - 1,
+      line: "default",
+      seat: "dev",
+      instance: s.instance.instance,
+      observed: { question: { kind: "permission", tool: "old", tool_use_id: null } },
+    });
+    assert.equal(signals.view(s.instance.seq, null).question, null, "the older question dropped");
+    s.report(s.adapter, {
+      seq: at - 1,
+      line: "default",
+      seat: "dev",
+      instance: s.instance.instance,
+      observed: { host_status: "idle", host_state: "idle" },
+    });
+    assert.equal(s.state(), "working", "an older status dropped after newer signals");
+    signalsOnly({ something_new: 1 });
+    assert.throws(
+      () => signalsOnly({ rate_limits: { five_hour: { used_percentage: 90 } } }),
+      (e: unknown) => (e as { code?: string }).code === "not_allowed",
+    );
+  });
+
+  // Fails if an instance that ends is not told to the instance-ended listeners (the signals drop
+  // its question and the marker with it), or one already ended is told again.
+  it("an instance ended is told once (onInstanceEnded)", async (t) => {
+    const s = await setup(t);
+    const ended: number[] = [];
+    s.w.store.identities.onInstanceEnded((seq) => ended.push(seq));
+    s.w.store.identities.endInstance(s.instance.seq);
+    s.w.store.identities.endInstance(s.instance.seq);
+    assert.deepEqual(ended, [s.instance.seq]);
   });
 
   // Fails if deliveries do not follow 4.16: a now delivery put into the turn the error ended is

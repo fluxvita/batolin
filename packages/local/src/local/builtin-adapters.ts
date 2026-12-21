@@ -25,15 +25,53 @@ import { onPath } from "../path-lookup.ts";
 
 /**
  * The hosts whose adapter comes with batolin (4.11). Antigravity's runs only once it is enabled
- * (`adapters.antigravity.enabled`, 4.15: a host with one login).
+ * (`adapters.antigravity.enabled`, 4.15: a host with one login); dsh's only once config.json has
+ * `adapters.dsh` (process.ts builtinActive).
  */
-export const BUILTIN_HOSTS = ["claude-code", "antigravity"] as const;
+export const BUILTIN_HOSTS = ["claude-code", "antigravity", "dsh"] as const;
+
+/**
+ * 4.14 `default_account` of the hosts batolin has a builtin adapter for, known before any hello
+ * (when to start one, which environments to scan); a hello that says otherwise is refused.
+ */
+const BUILTIN_DEFAULT_ACCOUNT: Record<string, "implicit" | "explicit"> = {
+  "claude-code": "implicit",
+  antigravity: "implicit",
+  dsh: "explicit",
+};
+
+/**
+ * Whether `host`'s default account counts only once taken in (4.14 `default_account`): for a host
+ * of a builtin adapter, as registered; for another, as its adapter declared, implicit before.
+ */
+export function explicitDefault(
+  host: string,
+  declared?: { default_account?: "implicit" | "explicit" },
+): boolean {
+  return (BUILTIN_DEFAULT_ACCOUNT[host] ?? declared?.default_account ?? "implicit") === "explicit";
+}
+
+/** Why a hello's default_account is refused: it differs from the builtin one; null when not. */
+export function defaultAccountRefusal(declared: {
+  host: string;
+  default_account?: "implicit" | "explicit";
+}): string | null {
+  const builtin = BUILTIN_DEFAULT_ACCOUNT[declared.host];
+  const said = declared.default_account ?? "implicit";
+  if (builtin === undefined || said === builtin) return null;
+  return `adapter.default_account for ${declared.host} is ${builtin}, not ${said}`;
+}
 
 /**
  * The command each builtin host needs on PATH; none for Antigravity, whose adapter reads the
- * programs' data directories and lists nothing while there are none.
+ * programs' data directories and lists nothing while there are none; none for dsh, whose batches
+ * run the executable each seat's start.argv names.
  */
-const HOST_COMMANDS: Record<string, string | null> = { "claude-code": "claude", antigravity: null };
+const HOST_COMMANDS: Record<string, string | null> = {
+  "claude-code": "claude",
+  antigravity: null,
+  dsh: null,
+};
 
 /** A builtin adapter's entry point next to this module (main.ts from source, else .js). */
 const entry = (host: string) =>
@@ -197,12 +235,33 @@ export class BuiltinAdapters {
       if (s.child !== null || s.timer !== null) continue;
       this.run(host);
     }
+    // builtin true or false, hosts enabled or not: disabled and waiting_external follow it.
+    this.changed();
   }
 
   /** The adapter started here said hello (`running`), or its connection is gone. */
   connected(host: string, on: boolean): void {
     const s = this.slots.get(host);
     if (s !== undefined) s.connected = on;
+    this.changed();
+  }
+
+  private readonly changeListeners = new Set<() => void>();
+
+  /** Called when what states() gives may have changed (local.follow). Returns what removes it. */
+  onChange(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => this.changeListeners.delete(listener);
+  }
+
+  private changed(): void {
+    for (const l of [...this.changeListeners]) {
+      try {
+        l();
+      } catch {
+        // A listener's failure is not the builtin adapters'.
+      }
+    }
   }
 
   /**
@@ -275,6 +334,7 @@ export class BuiltinAdapters {
     if (child === null || exited === null) return Promise.resolve();
     if (!s.stopping) {
       s.stopping = true;
+      this.changed();
       child.kill("SIGTERM");
       const kill = this.o.timers.set(() => {
         if (s.child !== child) return;
@@ -319,6 +379,7 @@ export class BuiltinAdapters {
         this.o.log(`adapter ${host}: ${HOST_COMMANDS[host] ?? host} is not on PATH; not started`);
       }
       s.unavailable = true;
+      this.changed();
       return;
     }
     s.unavailable = false;
@@ -337,6 +398,7 @@ export class BuiltinAdapters {
     s.connected = false;
     s.stopping = false;
     s.startedAt = this.o.now();
+    this.changed();
     this.o.log(`adapter ${host}: started (pid ${child.pid ?? "?"})`);
     if (child.connection !== null) this.o.adopt(host, child.connection);
     child.onExit((code, signal) => {
@@ -356,6 +418,7 @@ export class BuiltinAdapters {
   private exitedRun(host: string, exit: number | string, how: string, stopped: boolean): void {
     const s = this.slot(host);
     s.lastExit = exit;
+    this.changed();
     // Not to run now (the local process stopping, builtin false, or no longer active): not
     // started again.
     if (this.stopped || !this.active(host) || !this.o.enabled(host)) {

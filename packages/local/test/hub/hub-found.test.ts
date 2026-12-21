@@ -21,6 +21,7 @@ import { makeCertificate, pemOf } from "../../src/hub/lan/certificate.ts";
 import { signMoved } from "../../src/hub/lan/moved.ts";
 import { Sandbox } from "../helpers.ts";
 import { LOOPBACK_TOO, type Member, NETWORK, rig } from "./lan-rig.ts";
+import { freePort } from "./ports.ts";
 
 async function until(f: () => boolean, ms = 30_000): Promise<boolean> {
   const end = Date.now() + ms;
@@ -28,13 +29,9 @@ async function until(f: () => boolean, ms = 30_000): Promise<boolean> {
   return f();
 }
 
-/** A port nothing listens on now. */
-async function deadPort(): Promise<number> {
-  const s = createServer();
-  await new Promise<void>((r) => s.listen(0, "127.0.0.1", () => r()));
-  const port = (s.address() as { port: number }).port;
-  await new Promise((r) => s.close(r));
-  return port;
+/** A port nothing listens on now, off the ephemeral range (ports.ts): none is given it meanwhile. */
+function deadPort(): Promise<number> {
+  return freePort("127.0.0.1");
 }
 
 /** `m`'s device: its key, a cloud.json pinning `pin` at a dead address, its real link. */

@@ -15,6 +15,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { type Capabilities, parseCapabilityParts } from "../protocol/hello.ts";
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
 import type { RequestContext } from "./connections.ts";
+import type { RawSignals } from "./signals.ts";
 import type { InstanceRecord } from "./store/identities.ts";
 import type { RunEvent, Store } from "./store/store.ts";
 
@@ -61,6 +62,8 @@ interface AdapterReport {
 
 interface OwnReport {
   seq: number;
+  /** The raw observations for the signals (4.7), passed on as they came; not kept here. */
+  signals: RawSignals;
   state: SeatState | null;
   backgroundTasks: number | null;
   turn: "start" | "end" | null;
@@ -101,6 +104,8 @@ interface Tracked {
   /** What each kind of reporter last said the seat waits for; combined in the view. */
   adapterWaitingFor: string | null;
   ownWaitingFor: string | null;
+  /** The seq of the adapter's latest report taken, of its status or of signals alone. */
+  adapterSeq: number | null;
   /** take expiry: the adapter's raw cycle so far, and whether the hook said turn:start in it. */
   cycle: "none" | "idle" | "busy";
   hookTurnInCycle: boolean;
@@ -156,6 +161,21 @@ export interface StatesOptions {
   /** The permission mode a declared seat is started with (config.json `start.permission_mode`). */
   declaredPermissionMode?: (line: string, seat: string) => string | null;
   now?: () => number;
+  /**
+   * A seat's own raw observations for its signals and its account's quota (4.7, 4.14), with
+   * whether the report ended a turn and the instance's account (account_ref, or null).
+   */
+  signals?: {
+    report(
+      instance: number,
+      raw: RawSignals,
+      turnEnd: boolean,
+      accountRef: string | null,
+      seat?: { line: string; seat: string },
+    ): void;
+  };
+  /** The account_ref of the account of `host` with `hostEnv`, or null (accounts.json, 4.13). */
+  accountRefOf?: (host: string, hostEnv: Record<string, string>) => string | null;
 }
 
 export class States {
@@ -266,6 +286,7 @@ export class States {
       const t = this.track(line, seat, instance);
       t.adapter = null;
       t.adapterWaitingFor = null;
+      t.adapterSeq = null;
       this.clearIdleTimer(t);
       t.cycle = "none";
       this.set(t, "unknown");
@@ -370,19 +391,41 @@ export class States {
     const t = this.track(line, seat, instance);
     if (kind === "adapter") {
       const o = observedAdapter(observed);
-      // An older report is dropped; one with the same seq is taken (4.11: two changes seen
-      // within one ms, the later one counts).
-      if (t.adapter !== null && seq < t.adapter.seq) return null;
-      const before = t.adapter?.hostStatus ?? null;
-      t.adapter = { seq, ...o };
-      t.adapterWaitingFor = waitingFor;
-      if (o.hostStatus !== before) this.trackCycle(t, o.hostStatus ?? "");
-      this.hostErrorFromAdapter(t, seq, waitingFor);
+      // An older report of the adapter's is dropped, whatever it holds; one with the same seq is
+      // taken (4.11: two changes seen within one ms, the later one counts).
+      if (t.adapterSeq !== null && seq < t.adapterSeq) return null;
+      t.adapterSeq = seq;
+      // 4.14: the signals of an instance the adapter holds (a host's question only the adapter
+      // sees, as dsh's approvals; the context it computes), as from the seat's own connection.
+      if (Object.keys(o.signals).length > 0) {
+        const accountRef =
+          instance.host === null || instance.hostEnv === null
+            ? null
+            : (this.o.accountRefOf?.(instance.host, instance.hostEnv) ?? null);
+        this.o.signals?.report(instance.seq, o.signals, false, accountRef, { line, seat });
+      }
+      // A report of signals alone says nothing of the host's status: the last one stands.
+      if (!(o.signalsOnly && waitingFor === null)) {
+        const before = t.adapter?.hostStatus ?? null;
+        t.adapter = { seq, hostStatus: o.hostStatus, hostState: o.hostState };
+        t.adapterWaitingFor = waitingFor;
+        if (o.hostStatus !== before) this.trackCycle(t, o.hostStatus ?? "");
+        this.hostErrorFromAdapter(t, seq, waitingFor);
+      }
     } else {
       const own = state !== undefined ? ownState(state) : ownObserved(observed);
       if (t.own !== null && seq < t.own.seq) return null;
+      // A report of signals alone (a question, a tool call's end, the status line's numbers,
+      // sent on their own, 4.14) says nothing of what the seat waits for: that stays.
+      const signalsOnly =
+        Object.keys(own.signals).length > 0 &&
+        own.state === null &&
+        own.turn === null &&
+        own.backgroundTasks === null &&
+        own.permissionMode === null &&
+        waitingFor === null;
+      if (!signalsOnly) t.ownWaitingFor = waitingFor;
       t.own = { seq, ...own };
-      t.ownWaitingFor = waitingFor;
       if (own.turn !== null) t.hookTurns = true;
       if (own.turn === "start") {
         this.turnStart(t);
@@ -400,6 +443,17 @@ export class States {
         t.tasksAtTurnEnd = own.backgroundTasks;
       if (own.turn === "end" && own.backgroundTasks === null) t.tasksAtTurnEnd = null;
       if (own.permissionMode !== null) this.checkPermissionMode(t, instance, own.permissionMode);
+      // 4.7: the signals and the account's quota, from the same report (a newer one only).
+      if (Object.keys(own.signals).length > 0 || own.turn === "end") {
+        const accountRef =
+          instance.host === null || instance.hostEnv === null
+            ? null
+            : (this.o.accountRefOf?.(instance.host, instance.hostEnv) ?? null);
+        this.o.signals?.report(instance.seq, own.signals, own.turn === "end", accountRef, {
+          line,
+          seat,
+        });
+      }
     }
     if (sessionId !== null && !hasSession)
       store.identities.reportSessionId(instance.seq, sessionId);
@@ -685,6 +739,7 @@ export class States {
       waitingFor: null,
       adapterWaitingFor: null,
       ownWaitingFor: null,
+      adapterSeq: null,
       cycle: "none",
       hookTurnInCycle: false,
       // Judged before a restart: it still holds (push stays off).
@@ -756,39 +811,80 @@ export class States {
 function observedAdapter(value: unknown): {
   hostStatus: string | null;
   hostState: string | null;
+  signals: RawSignals;
+  /** It holds signals and nothing of the host's status. */
+  signalsOnly: boolean;
 } {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw bad("an adapter's observed is {host_status?, host_state?}");
+    throw bad("an adapter's observed is {host_status?, host_state?, waiting?, question?, ...}");
   }
   const o = value as Record<string, unknown>;
   for (const k of Object.keys(o)) {
-    if (k !== "host_status" && k !== "host_state") {
+    // 4.14 (a guardrail): what only a seat's own connection says is not an adapter's to say.
+    // Any other field this process does not know is dropped.
+    if (OWN_FIELDS.includes(k)) {
       throw new ProtocolError("not_allowed", `an adapter does not report observed.${k}`);
     }
   }
   // Absent when the host gave no status: nothing to go by, so unknown (4.7: never idle unsure).
   const hostStatus = optionalText(o["host_status"], "observed.host_status");
   const hostState = optionalText(o["host_state"], "observed.host_state");
-  return { hostStatus, hostState };
+  // 4.14 `waiting` (4.16's classification) is known but not used in the first version (v1-scope
+  // §3: no attention): checked, a value not one of its own counting as unknown, and dropped. The
+  // report is taken all the same: refusing it would lose what else it says.
+  void waitingOf(o["waiting"]);
+  // The signals of an instance it holds (4.14), checked where they are synthesized (signals.ts).
+  const signals: RawSignals = {};
+  for (const k of ADAPTER_SIGNAL_FIELDS) {
+    if (k in o) (signals as Record<string, unknown>)[k] = o[k];
+  }
+  const signalsOnly =
+    Object.keys(signals).length > 0 && !("host_status" in o) && !("host_state" in o);
+  return { hostStatus, hostState, signals, signalsOnly };
 }
+
+/** The signals an adapter may report for an instance it holds (4.14). */
+const ADAPTER_SIGNAL_FIELDS = ["question", "tool_done", "context_window"];
+
+/** What only a seat's own connection reports (4.14): refused from an adapter (a guardrail). */
+const OWN_FIELDS = [
+  "background_tasks",
+  "background",
+  "turn",
+  "permission_mode",
+  "error",
+  "host_error",
+  "retry_at",
+  "rate_limits",
+];
+
+/** The raw observations of the signals a seat's own connection may report (4.7, 4.14). */
+const SIGNAL_FIELDS = ["question", "tool_done", "background", "context_window", "rate_limits"];
+
+/** What only an adapter reports (4.14): refused from a seat's own connection (a guardrail). */
+const ADAPTER_FIELDS = ["host_status", "host_state", "waiting"];
 
 function ownObserved(value: unknown): Omit<OwnReport, "seq"> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw bad(
-      "a seat's observed is {background_tasks?, turn?, permission_mode?, error?, host_error?}",
-    );
+    throw bad("a seat's observed is an object");
   }
   const o = value as Record<string, unknown>;
-  const allowed = ["background_tasks", "turn", "permission_mode", "error", "host_error"];
   for (const k of Object.keys(o)) {
-    // retry_at (4.16) belongs to the account pause, not in the first version.
-    if (!allowed.includes(k)) {
-      // 4.14 (a guardrail): a seat's own connection reports only these.
+    // 4.14 (a guardrail): what an adapter reports is not a seat's own connection's to say.
+    // Any other field this process does not know is dropped: it gives nothing, and refusing
+    // the whole report over it would lose the turn's end with it (#326).
+    if (ADAPTER_FIELDS.includes(k)) {
       throw new ProtocolError(
         "not_allowed",
         `a seat's own connection does not report observed.${k}`,
       );
     }
+  }
+  // The signals' raw observations: checked where they are synthesized (signals.ts), one that
+  // does not pass counting as unknown, never refusing the report.
+  const signals: RawSignals = {};
+  for (const k of SIGNAL_FIELDS) {
+    if (k in o) (signals as Record<string, unknown>)[k] = o[k];
   }
   const tasks = o["background_tasks"];
   if (tasks !== undefined && (typeof tasks !== "number" || !Number.isInteger(tasks) || tasks < 0)) {
@@ -813,6 +909,7 @@ function ownObserved(value: unknown): Omit<OwnReport, "seq"> {
     throw bad("observed.host_error must be a string");
   }
   return {
+    signals,
     state: null,
     backgroundTasks: (tasks as number | undefined) ?? null,
     turn: (turn as "start" | "end" | undefined) ?? null,
@@ -831,6 +928,7 @@ function ownState(value: unknown): Omit<OwnReport, "seq"> {
     throw bad(`state must be one of ${[...HARNESS_STATES].join(", ")}`);
   }
   return {
+    signals: {},
     state: value as SeatState,
     backgroundTasks: null,
     turn: null,
@@ -853,4 +951,10 @@ function optionalText(value: unknown, field: string): string | null {
 
 function bad(message: string): ProtocolError {
   return new ProtocolError("bad_request", message);
+}
+
+/** An adapter's `waiting` (4.16): permission, question or other; anything else unknown. */
+export function waitingOf(value: unknown): "permission" | "question" | "other" | "unknown" | null {
+  if (value === undefined || value === null) return null;
+  return value === "permission" || value === "question" || value === "other" ? value : "unknown";
 }
