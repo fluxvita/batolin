@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it, type TestContext } from "node:test";
+import { describe, it, type TestContext, test } from "node:test";
 import {
   AccountRefs,
   type ConfiguredAccount,
@@ -141,4 +141,30 @@ it("accountStatuses: config_dir for operators only; quota unknown", () => {
     },
   ]);
   assert.equal(accountStatuses(configured, false)[0]?.config_dir, null);
+});
+
+// Fails if an entry written before profiles existed is dropped or read as having some, a bad
+// profile list is taken, or a profile is recorded twice (4.11 "dsh", 4.15).
+test("profiles: absent reads as none; recorded once; a bad list drops the entry", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bl-refs-p-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const old = { host: "dsh", config_dir: "/h/.dsh", account_ref: "a".repeat(22), label: "default" };
+  writeFileSync(join(dir, "accounts.json"), JSON.stringify({ version: 1, accounts: [old] }), {
+    mode: 0o600,
+  });
+  const refs = new AccountRefs(dir);
+  assert.deepEqual(refs.profilesOf("dsh", "/h/.dsh"), []);
+  assert.equal(refs.addProfile("dsh", "/h/.dsh", "web"), true);
+  assert.equal(refs.addProfile("dsh", "/h/.dsh", "web"), true);
+  assert.equal(refs.addProfile("dsh", "/h/.dsh", "../x"), false);
+  assert.equal(refs.addProfile("dsh", "/elsewhere", "web"), false, "not an account");
+  assert.deepEqual(refs.profilesOf("dsh", "/h/.dsh"), ["web"]);
+  const saved = JSON.parse(readFileSync(join(dir, "accounts.json"), "utf8"));
+  assert.deepEqual(saved.accounts[0], { ...old, profiles: ["web"] });
+  writeFileSync(
+    join(dir, "accounts.json"),
+    JSON.stringify({ version: 1, accounts: [{ ...old, profiles: ["../x"] }] }),
+    { mode: 0o600 },
+  );
+  assert.deepEqual(new AccountRefs(dir).profilesOf("dsh", "/h/.dsh"), [], "dropped, not trusted");
 });

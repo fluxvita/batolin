@@ -23,6 +23,7 @@ import { isDisabled } from "../home.ts";
 import { FOLLOWED_FIELDS } from "../local/local-follow.ts";
 import { validateConfig } from "../protocol/config.ts";
 import { VERSION } from "../version.ts";
+import { BOARD_LINES_MAX, type BoardSource, Boards, type Inbox, linesParam } from "./board.ts";
 import { INBOX_OPS, PRESENCE, UiInbox } from "./inbox.ts";
 import { Presence } from "./presence.ts";
 import type { Timers, UiBackend, UpstreamState } from "./server.ts";
@@ -33,7 +34,8 @@ import type { Terminals } from "./terminal.ts";
 export const RECONNECT_MIN_MS = 1_000;
 export const RECONNECT_MAX_MS = 30_000;
 /** The connections kept for lines other than the current one (guardrail). */
-export const MAX_LINE_CONNECTIONS = 8;
+/** One local connection per line followed or asked about (the board's cap, 4.13). */
+export const MAX_LINE_CONNECTIONS = BOARD_LINES_MAX;
 
 /** Opens an operator's connection on `line` (null: the current line), never starting anything. */
 export type Connector = (line: string | null) => Promise<Client>;
@@ -134,7 +136,7 @@ export class CliBackend implements UiBackend {
   ): Promise<unknown> {
     // ui.info: what this process takes, the proofs of presence among it (the decision inbox).
     if (op === "ui.info") return { api: UI_API, version: VERSION, presence: [...PRESENCE] };
-    if (INBOX_OPS.has(op)) return this.inbox(session).request(op, params);
+    if (INBOX_OPS.has(op)) return this.decisions(session).request(op, params);
     if (op === "doctor") return this.doctor();
     if (op === "seat.enter") return this.enter(params);
     const { client } = await this.clientFor(line);
@@ -150,6 +152,7 @@ export class CliBackend implements UiBackend {
     onEvent: (event: Record<string, unknown>) => void,
   ): Promise<{ result: unknown; ended: Promise<{ reason: string }>; close(): void }> {
     if (op === "local.follow") return this.localFollow(onEvent);
+    if (op === "board.follow") return this.board(params, onEvent);
     const { client, entry } = await this.clientFor(line);
     if (entry !== null) entry.streams++;
     let released = false;
@@ -216,6 +219,111 @@ export class CliBackend implements UiBackend {
     return { result, ended: stream.ended, close: () => void stream.close().catch(() => {}) };
   }
 
+  private boards: Boards | null = null;
+
+  /**
+   * board.follow (4.13): the lines' follows shared by every board of this process (Boards), the
+   * inbox from local.follow's cloud.inbox_rev. The stream may be updated (the page's `update`).
+   */
+  private async board(
+    params: Record<string, unknown>,
+    onEvent: (event: Record<string, unknown>) => void,
+  ): Promise<{
+    result: unknown;
+    ended: Promise<{ reason: string }>;
+    close(): void;
+    update(params: Record<string, unknown>): Promise<void>;
+  }> {
+    if (this.main === null || this.current !== "connected") throw notConnected(this.current);
+    this.boards ??= new Boards(this.boardSource(), this.timers);
+    const { result, board } = await this.boards.open(params, onEvent);
+    let end: (r: { reason: string }) => void = () => {};
+    const ended = new Promise<{ reason: string }>((resolve) => {
+      end = resolve;
+    });
+    return {
+      result,
+      ended,
+      close: () => {
+        board.close();
+        end({ reason: "unfollowed" });
+      },
+      update: async (p) => {
+        const lines = linesParam(p);
+        await board.update(lines === "all" ? await this.lineNames() : lines);
+      },
+    };
+  }
+
+  private async lineNames(): Promise<string[]> {
+    const { client } = await this.clientFor(null);
+    const lines = (await client.request("line.list", {}, { signal: this.o.ctx.signal })) as {
+      line: string;
+    }[];
+    return lines.map((l) => l.line);
+  }
+
+  /** What the boards need: lines' status.follow, the lines, the inbox and its changes. */
+  private boardSource(): BoardSource {
+    let inboxRev: unknown;
+    const listeners = new Set<() => void>();
+    let following: { close(): void } | null = null;
+    const followLocal = async () => {
+      const s = await this.localFollow((e) => {
+        const cloud = (e["status"] as { cloud?: { inbox_rev?: unknown } } | undefined)?.cloud;
+        if (cloud === undefined || cloud.inbox_rev === inboxRev) return;
+        inboxRev = cloud.inbox_rev;
+        for (const l of [...listeners]) l();
+      });
+      inboxRev = (s.result as { cloud?: { inbox_rev?: unknown } } | null)?.cloud?.inbox_rev;
+      following = s;
+    };
+    return {
+      follow: async (line, onEvent) => {
+        const s = await this.follow("status.follow", {}, line, onEvent);
+        return { ended: s.ended, close: () => s.close() };
+      },
+      lines: () => this.lineNames(),
+      inbox: () => this.inbox(),
+      onInboxRev: (listener) => {
+        listeners.add(listener);
+        if (following === null) void followLocal().catch(() => {});
+        return () => {
+          listeners.delete(listener);
+          if (listeners.size === 0) {
+            following?.close();
+            following = null;
+          }
+        };
+      },
+    };
+  }
+
+  /**
+   * The decision inbox (4.13 board.follow's `inbox`): the hub's proposal.list and join.list
+   * through cloud.control, with local.status's cloud.inbox_rev; empty lists off a LAN hub.
+   */
+  private async inbox(): Promise<Inbox> {
+    const { client } = await this.clientFor(null);
+    const signal = this.o.ctx.signal;
+    const status = (await client.request("local.status", {}, { signal })) as {
+      cloud?: { mode?: unknown; inbox_rev?: unknown; state?: unknown };
+    };
+    const rev = typeof status.cloud?.inbox_rev === "number" ? status.cloud.inbox_rev : null;
+    if (status.cloud?.mode !== "lan" || status.cloud.state !== "connected") {
+      return { rev, proposals: [], joins: [] };
+    }
+    const list = async (operation: string) => {
+      try {
+        const r = await client.request("cloud.control", { operation, params: {} }, { signal });
+        return Array.isArray(r) ? r : [];
+      } catch {
+        return [];
+      }
+    };
+    return { rev, proposals: await list("proposal.list"), joins: await list("join.list") };
+  }
+
   /** local.follow for a local process without it: local.status every LOCAL_POLL_MS. */
   private async pollLocal(
     onEvent: (event: Record<string, unknown>) => void,
@@ -270,6 +378,7 @@ export class CliBackend implements UiBackend {
 
   stop(): void {
     this.stopped = true;
+    this.boards?.stop();
     this.timers.clearTimeout(this.timer);
     this.main?.close();
     this.dropLines();
@@ -370,8 +479,8 @@ export class CliBackend implements UiBackend {
     );
   }
 
-  /** The decision inbox (4.13): cloud.control on the main connection. */
-  private inbox(session: string): UiInbox {
+  /** The decision inbox's requests (4.13): cloud.control on the main connection. */
+  private decisions(session: string): UiInbox {
     return new UiInbox({
       home: this.o.home,
       presence: this.presence,

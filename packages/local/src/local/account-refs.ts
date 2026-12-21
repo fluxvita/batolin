@@ -33,7 +33,12 @@ interface Entry {
   config_dir: string | null;
   account_ref: string;
   label: string;
+  /** dsh: the profiles batolin's plugin was installed into (4.11 "dsh"), to take it out again. */
+  profiles?: string[];
 }
+
+/** A dsh profile's name as batolin takes it: a directory name under DSH_HOME/profiles. */
+export const PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /** Why a display name cannot be taken, or null. */
 export function labelProblem(label: string): string | null {
@@ -123,6 +128,24 @@ export class AccountRefs {
     return true;
   }
 
+  /** Records that the plugin went into `profile` (account add --profile); false when not there. */
+  addProfile(host: string, configDir: string | null, profile: string): boolean {
+    if (!PROFILE_NAME.test(profile)) return false;
+    const entries = this.load();
+    const e = entries.find((x) => keyOf(x.host, x.config_dir) === keyOf(host, configDir));
+    if (e === undefined) return false;
+    if (e.profiles?.includes(profile)) return true;
+    e.profiles = [...(e.profiles ?? []), profile];
+    this.save(entries);
+    return true;
+  }
+
+  /** The profiles recorded for an account (read before it is taken out: sync drops it then). */
+  profilesOf(host: string, configDir: string | null): string[] {
+    const e = this.load().find((x) => keyOf(x.host, x.config_dir) === keyOf(host, configDir));
+    return [...(e?.profiles ?? [])];
+  }
+
   private load(): Entry[] {
     if (this.entries !== null) return this.entries.map((e) => ({ ...e }));
     let text: string | null;
@@ -174,7 +197,10 @@ function parse(text: string, log: (line: string) => void): Entry[] {
       typeof e["account_ref"] === "string" &&
       /^[A-Za-z0-9_-]{22,}$/.test(e["account_ref"]) &&
       typeof e["label"] === "string" &&
-      labelProblem(e["label"]) === null
+      labelProblem(e["label"]) === null &&
+      (e["profiles"] === undefined ||
+        (Array.isArray(e["profiles"]) &&
+          e["profiles"].every((x) => typeof x === "string" && PROFILE_NAME.test(x))))
     );
   });
 }

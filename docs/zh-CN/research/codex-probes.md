@@ -1,6 +1,6 @@
 # Codex 调研记录（只读部分）
 
-> 状态：调研记录（#35），做于 2026-12-18，macOS（Apple Silicon），`codex-cli` 0.177.3（npm 上当时最新是 0.179.0）。只做了不耗额度、不用登录、不装东西的部分：读本机程序的 `--help`，用程序自己的 `codex app-server generate-json-schema` 离线生成协议的 JSON Schema，读官方文档。本机没有登录过 Codex（`~/.codex` 里没有凭据）。每条 `codex` 命令都用临时的 `CODEX_HOME` 跑，跑完核对没有留下 `codex` 进程，临时目录随后删掉，`~/.codex` 前后不变。要耗额度、要登录的实测在 §7，还没做。
+> 状态：调研记录（#35），做于 2026-12-18；§8 到 §10（读源码、实现计划、要实测的）补于 2026-12-19，macOS（Apple Silicon），`codex-cli` 0.177.3（npm 上当时最新是 0.179.0）。只做了不耗额度、不用登录、不装东西的部分：读本机程序的 `--help`，用程序自己的 `codex app-server generate-json-schema` 离线生成协议的 JSON Schema，读官方文档。本机没有登录过 Codex（`~/.codex` 里没有凭据）。每条 `codex` 命令都用临时的 `CODEX_HOME` 跑，跑完核对没有留下 `codex` 进程，临时目录随后删掉，`~/.codex` 前后不变。要耗额度、要登录的实测在 §7，还没做。
 
 ## 结论
 
@@ -86,3 +86,102 @@
 5. 要人批准、向人提问时，会话状态和通知的实际样子。
 6. 常驻服务的 socket 在哪、谁能连（权限）；同一个会话两个客户端同时连时的行为。
 7. `PermissionRequest` 的输入有没有 `tool_use_id`；hook 进程里有没有会话 ID 之类的环境变量。
+
+## 8. 读源码补充的事实
+
+依据：`openai/codex` 仓库的 `rust-v0.179.0` 标签（`codex-rs/`），只读源码，没有装、没有跑。下面的路径都在 `codex-rs/` 下。0.177.3 的源码没有读，和本机程序对不上的地方以实测为准。
+
+- **会话里执行的命令带会话标识**：`CODEX_THREAD_ID`（这个会话的 ID）、`CODEX_SESSION_ID`（根会话的 ID，子代理里和前者不同）、`CODEX_TOOL_CALL_ID`、`CODEX_VERSION`、`CODEX_PERMISSION_PROFILE`；在 macOS 的沙箱里另有 `CODEX_SANDBOX=seatbelt`，关网时有 `CODEX_SANDBOX_NETWORK_DISABLED=1`（`protocol/src/shell_environment.rs`、`core/src/exec_env.rs`、`core/src/spawn.rs`）。
+- **hook 进程的环境**：取运行 hook 的那个 Codex 进程自己的环境（`hooks/src/registry.rs`、`hooks/src/engine/command_runner.rs`），不另加会话 ID；会话 ID 只在 stdin 的 JSON 里（`session_id`）。会话由常驻服务托管时，这就是常驻服务的环境，不是终端界面的。
+- **会话记录**：`$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<时间>-<会话 ID>.jsonl`，按行的 JSON；冷了 7 天的文件会被后台压成 `.jsonl.zst`（`rollout/src/lib.rs`、`rollout/src/compression.rs`）。每行 `{timestamp, type, payload}`：
+  - `type` 有 `session_meta`、`response_item`、`event_msg`、`turn_context`、`compacted`、`token_usage_record` 等。
+  - `response_item` 的 `payload.type`：`message`（`role` 为 `user`、`assistant`、`developer`）；工具调用 `function_call`、`custom_tool_call`、`local_shell_call`；工具结果 `function_call_output`、`custom_tool_call_output`；另有 `reasoning` 等。
+  - `event_msg` 一定存下的有 `token_count`、`turn_started`、`turn_complete`、`turn_aborted`；`user_message`、`agent_message` 只在默认的 `history_mode` 为 Legacy 时存。
+- **会话名**：没有从命令行起会话时给名字的办法（`thread/start` 的参数、`codex exec` 的选项里都没有），只能事后用 `thread/name/set` 或终端界面的 `/rename` 设。名字存在 SQLite（`$CODEX_HOME/state_5.sqlite` 的 `threads` 表）和 `$CODEX_HOME/session_index.jsonl`（只追加，后写的算）。`codex exec resume`、`fork` 能按名字找会话。
+- **常驻服务**：
+  - 托管：终端界面默认把会话交给本地常驻服务托管（`tui/src/startup_orchestration.rs`），所以别的客户端连上常驻服务就够得着人开着的会话。
+  - 例外：用了 `--no-daemon`、`--profile`、除功能开关之外的 `-c` 覆盖、`--dangerously-bypass-hook-trust` 等情况时，终端界面用自己进程内的服务，别的客户端够不着（`tui/src/daemon_startup.rs` 的 `exclusion()`）。
+  - socket：对外的路径是 `$CODEX_HOME/app-server-control/app-server-control.sock`，它是一个符号链接，指向 `/tmp/codex-daemon-<uid>/<哈希>`。目录是 0700、属于本用户，socket 是 0600（`app-server-transport/src/transport/unix_socket.rs`）。
+  - 连法：`codex app-server proxy` 把 stdio 转给这个 socket。
+  - 常驻服务的进程是 `$CODEX_HOME/packages/app-server-daemon/current/bin/codex app-server --listen unix:// …`，另有一个 `codex app-server daemon pid-update-loop` 进程。
+- **经协议送进去的消息**：`thread/queue/add`、`turn/start` 送进去的消息，在会话记录里和人打的一样，是 `role: user` 的 `message`，没有标明来源的字段。唯一的标记是客户端给的 `clientUserMessageId`（记录里 `user_message` 的 `client_id`）。`turn/start` 另有 `turnTrigger`，记在 `turn_started` 的 `turn_attribution` 里；`thread/queue/add` 没有这一项。
+- **`codex exec`**：
+  - 提示：不给提示或给 `-` 时从标准输入读提示，`exec resume <会话 ID 或名字>` 也是。
+  - 事件：`--json` 逐行输出事件：`thread.started {thread_id}`、`turn.started`、`turn.completed {usage}`、`turn.failed {error}`、`item.*`。
+  - 审批：exec 收到审批请求时当场拒绝（`exec/src/lib.rs`），向人提问的请求也拒绝，什么都不等。
+- **经常驻服务的审批**：服务端发出审批请求后一直等客户端回答，没有超时（`app-server/src/bespoke_event_handling.rs`）。
+- **可执行文件**：npm 的 `codex` 是 `bin/codex.js`。它在较新的 Node 上用 `process.execve` 换成平台包里的原生程序 `…/vendor/<平台>/bin/codex`，进程表里只剩原生程序；较旧的 Node 和 Windows 上，`node` 进程留着做父进程。
+
+## 9. 适配器的实现计划（判断，交 design 写规格）
+
+依据是 §2 到 §5 的只读调研、§8 的源码阅读和官方文档，没有实测。标「待定」的是规格要做的选择，标「待测」的要等 §10 的实测。
+
+**宿主声明**（4.14）：
+- `accounts`：`config_dir`，`account_env` 为 `["CODEX_HOME"]`（不设时 `~/.codex`）。凭据（`auth.json`）、会话、常驻服务的 socket 都按 `CODEX_HOME` 分开，一个 `CODEX_HOME` 是一个账号。
+- `default_account`：倾向 `implicit`，和 Claude Code 一样：`~/.codex` 就是人日常用的那份，不像 dsh 那样另有一份要隔开的。待定。
+- `instances`：`per_batch`（见下「batolin 启动的」）。
+- `host_process`：
+  - `exe` 为 `codex`（原生程序）和 `node`，`include_args` 认 `@openai/codex/bin/codex.js`：旧版 Node 上，`node` 进程留着做父进程。
+  - `exclude_args` 为 `app-server`，排除常驻服务和它的更新进程。常驻服务托管会话，环境会传给会话里的命令和 hook，所以 `app-server` 也在 `resident_args` 里（4.11「常驻进程带进来的环境」）。
+- `session_env`：`["CODEX_THREAD_ID"]`。`session_only_env` 还要加上 `CODEX_SESSION_ID`、`CODEX_TOOL_CALL_ID`、`CODEX_PERMISSION_PROFILE`、`CODEX_SANDBOX`、`CODEX_SANDBOX_NETWORK_DISABLED`。会话里的 Agent 调 `batolin` 时，命令行据 `CODEX_THREAD_ID` 填 `session_hint`（4.2），这和 Claude Code 的做法一样，比 dsh 好。
+- `permission_modes`：沙箱模式 `read-only`、`workspace-write`、`danger-full-access`；`skip_permission_modes` 为 `danger-full-access`。
+- `open_command`：`["codex", "resume", "{session_id}"]`。`attach_command`：待测，终端界面 `resume` 一个常驻服务里正在跑的会话，算不算接入（§10 第 6 项）。
+- `start_options`：`model`。
+- `transcript`：`true`（见下）。
+
+**batolin 启动的：每批一个 `codex exec`**（和 dsh 一样）：
+- 第一批：`codex exec --json -C <cwd> -s <沙箱模式> -m <模型> -`，正文从标准输入送，`thread.started` 给出会话 ID；之后每批 `codex exec resume <会话 ID> --json -`。命令里不带正文（4.11）。
+- 席位的环境变量经 exec 进程的环境带进去；exec 不经常驻服务，会话里的命令拿到的就是这一份（待测：exec 确实不连常驻服务）。
+- 审批：exec 收到审批请求当场拒绝，工具拿到失败的结果，模型接着做，什么都不等。这和 dsh 默认不开审批是同一个效果，batolin 不用答审批。要不被拒，席位声明选沙箱模式。
+- 一轮结束：`turn.completed` 或 `turn.failed`，进程退出。`turn.failed` 的 `error.message` 按 4.16 归类，在实测看到额度、网络这几种失败的样子之前，只报一轮结束。
+- 忙时再送：一批没跑完时，下一批等它结束再起（`turn`）。没有 `now`：exec 没有往进行中的一轮插消息的办法。
+- 起名：`codex exec` 不能给会话起名，batolin 启动的实例靠会话 ID 认，不靠名字，不需要起名。
+
+**人自己开的：经常驻服务**：
+- 发现：适配器经 `codex app-server proxy`（`CODEX_HOME` 选账号）连常驻服务，`initialize` 时声明 `experimentalApi`，用 `thread/list` 列会话、按 `name` 为 `<line>:<席位>` 认领（4.2）。人用 `/rename` 起名。
+- 够不着的：终端界面没交给常驻服务托管的会话（§8 的例外），以及常驻服务没起时的会话，batolin 看不见。`batolin doctor` 要说明这一点。
+- 送：
+  - 空闲：`turn/start`，对应 `turn`；
+  - 一轮进行中：`turn/steer`（带 `expectedTurnId`）对应 `now`；`thread/queue/add`（实验性）对应 `turn`，排到下一轮。
+  - 被动：`thread/inject_items` 只注入、不起一轮，可以做 `passive`（待测）。
+  - 不用 hook 送被动消息，因为 hook 要人先信任，见下。
+- 确认：每批带 `clientUserMessageId`（取这一批的 ID），在会话记录里看到 `client_id` 相同的 `user_message` 就是送到了，`confirms` 可以为 `true`（待测：Paginated 模式下不存 `user_message`）。
+- 不经常驻服务的会话（`codex exec` 跑完的，或者常驻服务关着的），适配器可以像 batolin 启动的那样，用 `exec resume` 按需接续；但人正开着它的时候，不能这样做（待测：两边同时写一个会话会怎样）。
+
+**状态**（4.7）：
+- 常驻服务里的会话：从 `thread/status/changed` 合成。`idle`、`active` 对应空闲和忙；`active` 带 `waitingOnApproval` 或 `waitingOnUserInput` 时是 `blocked`；`systemError` 按 4.16。一轮的起止看 `turn/started`、`turn/completed`（`status` 为 `completed`、`interrupted`、`failed`）。
+- 每批一个 exec 的：一批在跑是忙，两批之间是空闲。
+- **适配器绝不回答审批**：经常驻服务连着时，服务端可能也把审批请求发给适配器这条连接（待测：发给哪些连接）。适配器不回答，等人在终端界面里答；它没有超时，不会因为适配器不答而失败。
+
+**信号**（4.14 `observed`）：
+- 问题：审批请求（`item/commandExecution/requestApproval` 的 `command`、`reason`，`item/fileChange/requestApproval`）是 `permission`，`item/tool/requestUserInput` 的 `questions` 是 `question`（`text` 取问题，`options` 取选项的 `label`）。`tool_use_id` 取 `itemId`。
+- 上下文：常驻服务里的会话看 `thread/tokenUsage/updated`，`modelContextWindow` 是分母；exec 的从会话记录里的 `token_count` 事件读（待测：其中有没有窗口大小，没有时用 `session_meta` 的 `context_window`）。
+- 额度：常驻服务的 `account/rateLimits/updated`，按 `CODEX_HOME` 报 `adapter.quota`（4.7）。exec 的：`token_count` 里有没有额度，待测。
+
+**会话记录**（0036 的 `transcript`）：
+- 路径从 `thread/read` 或 `thread/list` 给的 `path` 取，或按会话 ID 在 `sessions/` 下找。按行跟读，用共用的跟读器；压成 `.jsonl.zst` 的是 7 天前的会话，用 zstd 的读法（#377 已有）。
+- 分类：
+  - `response_item` 的 `message`：`role: user` 的是 `user`，开头是 4.6 包装的是 `batolin`；`role: assistant` 的是 `assistant`；`developer` 跳过（Codex 自己加的说明）。
+  - `function_call`、`custom_tool_call`、`local_shell_call` 是 `tool_call`；`*_output` 是 `tool_result`。
+  - 别的跳过。
+- 格式没有版本号，换版本要重新核对。
+
+**被动消息与 hook**：hook 要人先信任才跑（§2），`batolin start` 装了也不会马上生效。建议第一版不依赖 hook：状态和信号都从协议和 exec 的输出来，被动消息用 `thread/inject_items`。需要 hook 时（例如 4.2 的会话开始登记），`batolin start` 要告诉人去 `/hooks` 里信任它。待定。
+
+**和 Claude Code 不同、规格要注意的**：
+- 会话里没有能标出「这条是 batolin 送的」的字段，和 dsh 的 sdk、Antigravity 一样，4.6 的包装是唯一的标记。
+- 常驻服务托管的会话，hook 和命令拿到的是常驻服务的环境（§8）。人开的会话里没有席位变量，靠 `CODEX_THREAD_ID` 认调用方。
+
+## 10. 要实测才能定的（B 级）
+
+用户定了做 rc 测试之后再测。照决定：升级到 0.179.0，由用户自己用订阅登录，hook 的信任开关只在实测的那一次调用里打开（`--dangerously-bypass-hook-trust`），不改用户的 `~/.codex`。每一项要耗额度的先当面问用户。§7 的七项照旧，另加：
+
+1. `codex exec` 连不连常驻服务；会话里的命令拿到的是不是 exec 进程的环境（只记变量名）。
+2. `exec resume` 跑一个正在终端界面里开着的会话会怎样：两边都写一份会话记录，会不会冲突。
+3. 常驻服务把审批请求发给哪些连接；不回答的连接断开时，审批会不会失败。
+4. `thread/inject_items` 能不能做 `passive`：注入的内容下一轮进不进上下文，在会话记录里是什么样子。
+5. Paginated 模式下，会话记录里还有没有 `user_message`，`client_id` 在不在。
+6. 终端界面 `codex resume <ID>` 一个常驻服务里正在跑的会话，是接入同一个，还是另开一份。
+7. `token_count` 事件里有没有窗口大小和额度。
+8. `turn.failed` 在额度用完、网络错误、登录过期时的 `error.message`，用来按 4.16 归类。
+9. 0.177.3 和 0.179.0 在 §8 这些点上有没有不同。

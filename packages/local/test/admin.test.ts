@@ -136,6 +136,7 @@ describe("local.status (4.14)", () => {
         ),
         // No adapter is online: no resident process is read.
         resident_processes: [],
+        paused_accounts: [],
         // No wildcard seat in the configuration (4.8).
         wildcard_seats: [],
         remote_wildcard_seats: [],

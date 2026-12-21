@@ -42,6 +42,7 @@ function fakeBackend() {
     onEvent: (e: Record<string, unknown>) => void;
     end: (r: { reason: string }) => void;
     closed: boolean;
+    updates: Record<string, unknown>[];
   }[] = [];
   let state: UpstreamState = "connected";
   const listeners = new Set<(s: UpstreamState) => void>();
@@ -57,7 +58,7 @@ function fakeBackend() {
       const ended = new Promise<{ reason: string }>((r) => {
         end = r;
       });
-      const s = { op, onEvent, end, closed: false };
+      const s = { op, onEvent, end, closed: false, updates: [] as Record<string, unknown>[] };
       streams.push(s);
       return {
         result: { following: op },
@@ -65,6 +66,14 @@ function fakeBackend() {
         close: () => {
           s.closed = true;
         },
+        // board.follow's only (4.13 update).
+        ...(op === "board.follow"
+          ? {
+              update: async (p: Record<string, unknown>) => {
+                s.updates.push(p);
+              },
+            }
+          : {}),
       };
     },
     state: () => state,
@@ -547,6 +556,7 @@ describe("batolin ui: the lists, as the specification has them", () => {
     ]);
     assert.deepEqual([...LISTED].sort(), [...READ_ONLY, ...CHANGES, ...INBOX].sort());
     assert.deepEqual([...FOLLOWS].sort(), [
+      "board.follow",
       "local.follow",
       "log.follow",
       "seat.transcript.follow",
@@ -669,6 +679,28 @@ describe("batolin ui: the credential and the list", () => {
 });
 
 describe("batolin ui: the WebSocket", () => {
+  // Fails if a board's update frame does not reach its stream (4.13), or an update of a stream
+  // that is not a board's (here status.follow) does not close the connection.
+  it("update: a board's taken; another's closes the connection", async (t) => {
+    const s = await start(t);
+    const credential = await session(s);
+    const c = openWs(s);
+    await c.opened;
+    c.ws.send(JSON.stringify({ auth: credential }));
+    await until(() => c.messages.length > 0, "ready");
+    c.ws.send(JSON.stringify({ follow: "board.follow", id: 1, params: { lines: ["a"] } }));
+    c.ws.send(JSON.stringify({ follow: "status.follow", id: 2, params: {} }));
+    await until(
+      () => c.messages.filter((m) => m["type"] === "following").length === 2,
+      "following",
+    );
+    c.ws.send(JSON.stringify({ update: 1, params: { lines: ["a", "b"] } }));
+    await until(() => (s.fake.streams[0]?.updates.length ?? 0) === 1, "the board's update");
+    assert.deepEqual(s.fake.streams[0]?.updates, [{ lines: ["a", "b"] }]);
+    c.ws.send(JSON.stringify({ update: 2, params: {} }));
+    assert.equal((await c.closed).code, 1008);
+  });
+
   // Fails if one session may keep more than MAX_SOCKETS_PER_SESSION WebSockets open (4.13), or
   // a closed one keeps counting. (A second session needs a second token, which only batolin ui
   // gives: the token is used once.)

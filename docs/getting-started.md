@@ -23,13 +23,13 @@ Run the `batolin` commands below in your own terminal. A Claude Code session can
 Requires Node.js 24 or later and Claude Code (`claude` on your `PATH`). Antigravity is optional: its desktop app, its command line `agy`, or both.
 
 ```sh
-npm install --global @fluxvita/batolin@next
+npm install --global @fluxvita/batolin
 btl --version
 ```
 
-`btl --version` should print the version `npm view @fluxvita/batolin@next version --prefer-online` gives. If it prints an older one, npm installed from metadata it had cached: install that exact version, `npm install --global @fluxvita/batolin@<version>`.
+`btl --version` should print the version `npm view @fluxvita/batolin version --prefer-online` gives. If it prints an older one, npm installed from metadata it had cached: install that exact version, `npm install --global @fluxvita/batolin@<version>`.
 
-`@next` installs the latest prerelease, which section 8 (several computers) needs; without it, npm installs the latest release. The package installs `batolin` and `btl`, its short name; this page uses `btl`. Under a Node.js version manager (fnm, nvm), the install belongs to the Node.js version you installed with: after changing Node.js versions, install batolin again and run `btl start`. To work on batolin itself, install it from a checkout instead: see [From a checkout](../README.md#from-a-checkout) in the README.
+This installs the latest release; `@fluxvita/batolin@next` installs the latest prerelease. The package installs `batolin` and `btl`, its short name; this page uses `btl`. Under a Node.js version manager (fnm, nvm), the install belongs to the Node.js version you installed with: after changing Node.js versions, install batolin again and run `btl start`. To work on batolin itself, install it from a checkout instead: see [From a checkout](../README.md#from-a-checkout) in the README.
 
 ## 2. `btl start`
 

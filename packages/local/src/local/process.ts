@@ -1,6 +1,7 @@
 import { type BigIntStats, chmodSync, lstatSync, readdirSync, renameSync } from "node:fs";
 import type { Socket } from "node:net";
 import { join } from "node:path";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import type { SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
 import { AccountLink } from "../cloud/account-link.ts";
@@ -60,6 +61,8 @@ import {
   BuiltinAdapters,
   type BuiltinOptions,
   builtinLogName,
+  defaultAccountRefusal,
+  explicitDefault,
   hostAvailable,
   spawnBuiltin,
 } from "./builtin-adapters.ts";
@@ -560,7 +563,13 @@ export class LocalProcess {
                 quota_level: "unknown",
               },
             accountOf: (host, hostEnv) =>
-              accountRefOf(extra.config?.view().config ?? null, this.accountRefs, host, hostEnv),
+              accountRefOf(
+                extra.config?.view().config ?? null,
+                this.accountRefs,
+                host,
+                hostEnv,
+                (h) => this.declarations.get(h),
+              ),
             openCommand: (host) => this.declarations.get(host)?.open_command ?? null,
             attachCommand: (host) => this.declarations.get(host)?.attach_command ?? null,
           });
@@ -745,7 +754,11 @@ export class LocalProcess {
     // local.status's reply (4.14), for a caller; without resident_processes when `resident` is
     // false (local.follow's later looks: it reads host processes' environments).
     const localStatus = async (caller: { kind: string }, resident = true): Promise<LocalStatus> => {
-      const configured = configuredAccounts(extra.config?.view().config ?? null, this.accountRefs);
+      const configured = configuredAccounts(
+        extra.config?.view().config ?? null,
+        this.accountRefs,
+        (h) => this.declarations.get(h),
+      );
       return {
         pid: process.pid,
         version: VERSION,
@@ -772,6 +785,8 @@ export class LocalProcess {
           ...(store?.sessionOnlyEnvByHost() ?? []).map((e) => ({ ...e, builtin: false })),
         ],
         resident_processes: resident ? await this.residentProcesses() : [],
+        // The accounts paused (4.16): none until pausing is built (the field is there, empty).
+        paused_accounts: [],
         cloud: {
           ...(this.cloud?.status() ?? {
             state: "none",
@@ -870,6 +885,10 @@ export class LocalProcess {
       log,
       {
         identify: async (hello, conn) => {
+          // 4.14: a builtin host's default_account is known before its hello; one saying
+          // otherwise is a declaration not valid.
+          const refusal = hello.adapter === undefined ? null : defaultAccountRefusal(hello.adapter);
+          if (refusal !== null) throw new ProtocolError("bad_request", refusal);
           const caller = await this.callers.identify(hello, conn);
           // 4.6: the union of every adapter's host tags is kept, online or not.
           if (caller.kind === "adapter" && hello.adapter !== undefined) {
@@ -999,15 +1018,24 @@ export class LocalProcess {
                 adoption: this.rules.adoption,
                 accountEnv: (host) => this.declarations.get(host)?.account_env,
                 accounts: (host) => this.declarations.get(host)?.accounts,
+                defaultAccount: (host) => this.declarations.get(host)?.default_account,
                 ...(this.accountRefs === null
                   ? {}
                   : {
                       refs: {
                         sync: () => {
-                          configuredAccounts(extra.config?.view().config ?? null, this.accountRefs);
+                          configuredAccounts(
+                            extra.config?.view().config ?? null,
+                            this.accountRefs,
+                            (h) => this.declarations.get(h),
+                          );
                         },
                         setLabel: (host, dir, label) =>
                           (this.accountRefs as AccountRefs).setLabel(host, dir, label),
+                        addProfile: (host, dir, profile) =>
+                          (this.accountRefs as AccountRefs).addProfile(host, dir, profile),
+                        profilesOf: (host, dir) =>
+                          (this.accountRefs as AccountRefs).profilesOf(host, dir),
                       },
                     }),
               })),
@@ -1774,7 +1802,9 @@ export function localParts(
   const signals = new Signals({ home: paths.home, log });
   store.identities.onInstanceEnded((seq) => signals.ended(seq));
   const refOf = (host: string, hostEnv: Record<string, string>) =>
-    accountRefOf(stores.config.view().config, accountRefs, host, hostEnv)?.account_ref ?? null;
+    accountRefOf(stores.config.view().config, accountRefs, host, hostEnv, (h) =>
+      declarations.get(h),
+    )?.account_ref ?? null;
   const states = new States({
     store,
     declarations,
@@ -1900,8 +1930,10 @@ export function localParts(
   // the other devices' for local.status's remote_accounts (account.list).
   const accountLink = new AccountLink({
     accounts: () =>
-      accountStatuses(configuredAccounts(stores.config.view().config, accountRefs), false, (ref) =>
-        signals.quota(ref),
+      accountStatuses(
+        configuredAccounts(stores.config.view().config, accountRefs, (h) => declarations.get(h)),
+        false,
+        (ref) => signals.quota(ref),
       ),
     request: (op, params) => cloud.request(op, params),
     log,
@@ -2246,13 +2278,20 @@ export function hostOffWith(
 }
 
 /**
- * Whether a host is to have its builtin adapter at all (BuiltinOptions.active): every host but one
- * with one login, which only once `adapters.<host>.enabled` is true (4.13, 4.15). Not written, or
- * no configuration adopted: not enabled. The default keeps batolin out of a program's
- * conversations until a person turns it on.
+ * Whether a host is to have its builtin adapter at all (BuiltinOptions.active): Claude Code always;
+ * a host with one login only once `adapters.<host>.enabled` is true (4.13, 4.15); dsh only once
+ * config.json has `adapters.dsh` (an account taken in, or selected in start). Not written, or no
+ * configuration adopted: not active. The default keeps batolin out of a program's sessions until
+ * a person turns it on.
  */
 export function builtinActive(config: () => Config | null): (host: string) => boolean {
-  return (host) => host !== "antigravity" || config()?.adapters.get(host)?.enabled === true;
+  return (host) => {
+    if (host === "antigravity") return config()?.adapters.get(host)?.enabled === true;
+    // A host whose default account is taken in explicitly (4.14): once one is. These are the
+    // builtin hosts only, whose default_account is the registered one whatever a hello says.
+    if (explicitDefault(host)) return config()?.adapters.has(host) === true;
+    return true;
+  };
 }
 
 /**

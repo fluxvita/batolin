@@ -448,3 +448,66 @@ describe("local.follow for the page (4.13)", () => {
     assert.equal(timers.length, 1, "the last one set before close");
   });
 });
+
+describe("board.follow's inbox (4.13)", () => {
+  function inboxBackend(t: TestContext, cloud: Record<string, unknown>) {
+    const sb = new Sandbox(t);
+    const asked: { op: string; params: unknown }[] = [];
+    const client = {
+      request: async (op: string, params: Record<string, unknown> = {}) => {
+        asked.push({ op, params });
+        if (op === "line.list") return [{ line: "a" }];
+        if (op === "local.status") return { cloud };
+        if (op === "cloud.control") {
+          return params["operation"] === "proposal.list"
+            ? [{ proposal_id: "p1", kind: "device.revoke", may_confirm: true }]
+            : [{ index: 3, device_name: "laptop" }];
+        }
+        return null;
+      },
+      stream: async (op: string, _p: unknown, onEvent: (e: Record<string, unknown>) => void) => {
+        if (op === "local.follow") {
+          setImmediate(() => onEvent({ event: "status", status: { cloud } }));
+        }
+        return { id: "s", result: null, ended: new Promise(() => {}), close: async () => {} };
+      },
+      onClose: () => {},
+      close: () => {},
+    } as unknown as Client;
+    const ctx = {
+      env: { BATOLIN_HOME: sb.home },
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      signal: new AbortController().signal,
+      json: true,
+    } as unknown as CommandContext;
+    const b = new CliBackend({ ctx, home: sb.home, connect: async () => client });
+    b.begin(client);
+    t.after(() => b.stop());
+    return { b, asked };
+  }
+
+  // Fails if, on a LAN hub, the result's inbox is not the hub's proposal.list and join.list
+  // (through cloud.control) with local.status's inbox_rev; or, off a LAN hub, the hub is asked or
+  // the lists are not empty.
+  it("on a LAN hub: proposal.list and join.list; off one: empty, nothing asked", async (t) => {
+    const lan = inboxBackend(t, { mode: "lan", state: "connected", inbox_rev: 3 });
+    const s = await lan.b.follow("board.follow", { lines: ["a"] }, null, () => {});
+    assert.deepEqual((s.result as { inbox: unknown }).inbox, {
+      rev: 3,
+      proposals: [{ proposal_id: "p1", kind: "device.revoke", may_confirm: true }],
+      joins: [{ index: 3, device_name: "laptop" }],
+    });
+    s.close();
+    const off = inboxBackend(t, { mode: "cloud", state: "connected", inbox_rev: null });
+    const o = await off.b.follow("board.follow", { lines: [] }, null, () => {});
+    assert.deepEqual((o.result as { inbox: unknown }).inbox, {
+      rev: null,
+      proposals: [],
+      joins: [],
+    });
+    assert.ok(!off.asked.some((a) => a.op === "cloud.control"), "the hub not asked");
+    o.close();
+  });
+});

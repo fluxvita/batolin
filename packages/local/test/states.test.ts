@@ -10,6 +10,7 @@ import {
   IDLE_SETTLE_MS,
   type SeatState,
   States,
+  waitingOf,
 } from "../src/local/states.ts";
 import type { Store } from "../src/local/store/store.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
@@ -955,7 +956,6 @@ describe("a turn a host error ended (4.11, 4.16)", () => {
     refused(() => s.fromHook({ turn: "end", host_error: 3 }), "bad_request", /host_error/);
     refused(() => s.fromHook({ host_status: "idle" }), "not_allowed", /observed\.host_status/);
     refused(() => s.fromHook({ host_state: "idle" }), "not_allowed", /observed\.host_state/);
-    refused(() => s.fromAdapter("idle", { waiting: "other" }), "not_allowed", /observed\.waiting/);
     refused(() => s.fromAdapter("idle", { error: "transient" }), "not_allowed", /observed\.error/);
   });
 
@@ -1001,6 +1001,83 @@ describe("a turn a host error ended (4.11, 4.16)", () => {
     s.fromHook({ turn: "end", background_tasks: 0, question: { kind: 7 } });
     s.fromAdapter("idle");
     assert.equal(s.state(), "idle", "the turn's end taken, the question dropped");
+  });
+
+  // Fails if an adapter's report with waiting (4.14, not used in the first version) is refused,
+  // whatever its value, or its host_status is not taken with it: a report refused whole loses
+  // what else it says, a turn's end with it.
+  it("an adapter's waiting: checked and dropped, the report taken", async (t) => {
+    const s = await setup(t);
+    s.fromAdapter("busy", { host_state: "working" });
+    s.fromAdapter("waiting", { waiting: "permission" }, { waiting_for: "approval of write" });
+    assert.equal(s.state(), "blocked", "its host_status taken");
+    assert.equal(s.states.view("default", "dev")?.waitingFor, "approval of write");
+    s.fromAdapter("idle", { host_state: "idle", waiting: "later" });
+    assert.equal(s.state(), "idle", "a value not its own: unknown, the report taken");
+    assert.equal(waitingOf("question"), "question");
+    assert.equal(waitingOf("later"), "unknown");
+    assert.equal(waitingOf(undefined), null);
+  });
+
+  // Fails if an adapter's signals for an instance it holds do not reach its signals (a question
+  // only the adapter sees, as dsh's approvals; its clearing; the context it computes), a report
+  // of signals alone takes the host's status away, a field only a seat's own connection reports
+  // is taken from an adapter, or a field this process does not know refuses the report.
+  it("signals from the adapter's reports (4.14)", async (t) => {
+    const signals = new Signals({ home: null });
+    const s = await setup(t, { signals });
+    s.fromAdapter("busy", { host_state: "working" });
+    const signalsOnly = (observed: Record<string, unknown>) =>
+      s.report(s.adapter, {
+        seq: Date.now(),
+        line: "default",
+        seat: "dev",
+        instance: s.instance.instance,
+        observed,
+      });
+    signalsOnly({
+      question: { kind: "permission", tool: "write", tool_use_id: "c1", text: null, options: null },
+    });
+    assert.equal(signals.view(s.instance.seq, null).question?.tool, "write");
+    assert.equal(s.state(), "working", "a report of signals alone keeps the host's status");
+    signalsOnly({ tool_done: "c1" });
+    assert.equal(signals.view(s.instance.seq, null).question, null);
+    signalsOnly({ question: { kind: "permission", tool: "write", tool_use_id: null } });
+    signalsOnly({ question: null });
+    assert.equal(signals.view(s.instance.seq, null).question, null);
+    signalsOnly({ context_window: { used_percentage: 25, context_window_size: 200_000 } });
+    assert.equal(signals.view(s.instance.seq, null).context?.state, "known");
+    // An older report of the adapter's is dropped, signals and all (4.11, 4.14).
+    // Below the test clock's now (a seq ahead of now is cut to it, 4.11).
+    const at = 900_000;
+    s.report(s.adapter, {
+      seq: at,
+      line: "default",
+      seat: "dev",
+      instance: s.instance.instance,
+      observed: { question: null },
+    });
+    s.report(s.adapter, {
+      seq: at - 1,
+      line: "default",
+      seat: "dev",
+      instance: s.instance.instance,
+      observed: { question: { kind: "permission", tool: "old", tool_use_id: null } },
+    });
+    assert.equal(signals.view(s.instance.seq, null).question, null, "the older question dropped");
+    s.report(s.adapter, {
+      seq: at - 1,
+      line: "default",
+      seat: "dev",
+      instance: s.instance.instance,
+      observed: { host_status: "idle", host_state: "idle" },
+    });
+    assert.equal(s.state(), "working", "an older status dropped after newer signals");
+    signalsOnly({ something_new: 1 });
+    assert.throws(
+      () => signalsOnly({ rate_limits: { five_hour: { used_percentage: 90 } } }),
+      (e: unknown) => (e as { code?: string }).code === "not_allowed",
+    );
   });
 
   // Fails if an instance that ends is not told to the instance-ended listeners (the signals drop

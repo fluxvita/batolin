@@ -400,3 +400,72 @@ describe("batolin uninstall: what it says", () => {
     assert.ok(existsSync(join(asked.sb.home, "config.json")));
   });
 });
+
+describe("batolin uninstall: batolin's dsh plugin (4.11 dsh)", () => {
+  /** A fake dsh, and a dsh account taken in with its plugin put into `web` (account add). */
+  async function prepare(s: Awaited<ReturnType<typeof serve>>, version: string) {
+    const dshHome = join(s.home, ".dsh");
+    mkdirSync(join(dshHome, "profiles", "web"), { recursive: true });
+    const log = join(s.home, "dsh-calls.jsonl");
+    const exe = join(s.home, "dsh");
+    writeFileSync(
+      exe,
+      `#!${process.execPath}
+const { appendFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("0.3.0-rc.4"); process.exit(0); }
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, home: process.env.DSH_HOME }) + "\\n");
+`,
+      { mode: 0o755 },
+    );
+    const calls = () =>
+      existsSync(log)
+        ? readFileSync(log, "utf8")
+            .trim()
+            .split("\n")
+            .map((l) => JSON.parse(l) as unknown)
+        : [];
+    // Taken in with a dsh 0.3 (the fake says 0.3 for this), then the version the test wants.
+    const add = await cli(
+      ["account", "add", "--host", "dsh", "--profile", "web", "--dsh", exe, "--yes"],
+      s.env,
+    );
+    assert.equal(add.code, EXIT.ok, add.stderr);
+    writeFileSync(exe, readFileSync(exe, "utf8").replace("0.3.0-rc.4", version), { mode: 0o755 });
+    const added = calls().length;
+    return { dshHome, exe, calls: () => calls().slice(added) };
+  }
+
+  // Fails if uninstall does not list the dsh plugin, or does not take it out of the profile
+  // accounts.json records, with dsh's own command under that account's DSH_HOME.
+  it("listed, and taken out of the recorded profile", async (t) => {
+    const s = await serve(t);
+    const d = await prepare(s, "0.3.0-rc.4");
+    const r = await cli(["uninstall", "--yes", "--dsh", d.exe], s.env);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.match(
+      r.stdout,
+      new RegExp(`take batolin's dsh plugin out of profile web of ${d.dshHome}`),
+    );
+    assert.deepEqual(d.calls(), [
+      { args: ["plugin", "--profile", "web", "remove", "batolin-dsh-plugin"], home: d.dshHome },
+    ]);
+    await s.local.stopped;
+  });
+
+  // Fails if a dsh other than 0.3 is used to take it out, or the person is not told how to.
+  it("not dsh 0.3: left in, with the command to take it out", async (t) => {
+    const s = await serve(t);
+    const d = await prepare(s, "0.2.2-rc.1");
+    const r = await cli(["uninstall", "--yes", "--json", "--dsh", d.exe], s.env);
+    assert.deepEqual(d.calls(), [], "no plugin command run");
+    assert.match(r.stderr, /dsh plugin is still in web/);
+    assert.match(
+      r.stderr,
+      new RegExp(`DSH_HOME=${d.dshHome} dsh plugin --profile web remove batolin-dsh-plugin`),
+    );
+    const result = JSON.parse(r.stdout) as UninstallResult;
+    assert.equal(result.hooks.dsh?.[0]?.removed, false);
+    await s.local.stopped;
+  });
+});
