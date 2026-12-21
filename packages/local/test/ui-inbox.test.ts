@@ -4,7 +4,7 @@ import { describe, it, type TestContext } from "node:test";
 import { wideningLines } from "../src/cli/confirm-page.ts";
 import { RequestError } from "../src/client.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
-import { createConfirmKey, publicKeyOf } from "../src/confirm-key.ts";
+import { createConfirmKey, publicKeyOf, WrongPassphraseError } from "../src/confirm-key.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { confirmationPreimage } from "../src/hub/lan/confirm-preimage.ts";
 import { canonicalize } from "../src/hub/proposals/jcs.ts";
@@ -53,6 +53,8 @@ function rig(
     cloud?: "lan" | "cloud" | "none";
     content?: () => Record<string, unknown>;
     joins?: Record<string, unknown>[];
+    /** proposal.list's kind (device.revoke by default). */
+    listedKind?: string;
     noKey?: boolean;
   } = {},
 ) {
@@ -99,7 +101,7 @@ function rig(
           return [
             {
               proposal_id: ID,
-              kind: "device.revoke",
+              kind: o.listedKind ?? "device.revoke",
               created: 1,
               expires_at: 2,
               may_confirm: true,
@@ -301,6 +303,20 @@ describe("the decision inbox (4.13)", () => {
     assert.equal(j?.["address"], "10.0.0.9?");
   });
 
+  // Fails if a proposal's kind, as proposals.list or proposal.show gives it, keeps its control
+  // characters (the hub's say: the page shows it as text only).
+  it("proposals.list, proposal.show: the kind's control characters replaced", async (t) => {
+    const odd = "device.revoke\u001b[2J\u202e";
+    const { inbox } = rig(t, { listedKind: odd, content: () => contentOf({ kind: odd }) });
+    const [p] = (await inbox.request("proposals.list", {})) as Record<string, unknown>[];
+    assert.equal(p?.["kind"], "device.revoke?[2J?");
+    const shown = (await inbox.request("proposal.show", { proposal_id: ID })) as Record<
+      string,
+      unknown
+    >;
+    assert.equal(shown["kind"], "device.revoke?[2J?");
+  });
+
   // Fails if the lists do not give their fields, or join.claim and join.reject do not pass the
   // index (only an index of its form).
   it("proposals.list, joins.list, join.claim, join.reject", async (t) => {
@@ -360,6 +376,58 @@ describe("the proof of presence's guardrails (4.13)", () => {
     assert.equal(r.sleeps.length, 8, "no wait after a right one");
     assert.equal((await failure(confirm(r.inbox, wrong)))?.code, "bad_passphrase");
     assert.deepEqual(r.sleeps.slice(8), [1000], "counted from one again");
+  });
+
+  // Fails if a session waiting after its wrong passphrases holds up another session's unlock (the
+  // wait is that session's, before the turn): B's right passphrase is answered while A waits.
+  it("a session waiting does not hold up another", async (t) => {
+    const r = rig(t);
+    let clock = 0;
+    const gates: (() => void)[] = [];
+    const presence = new Presence({
+      say: () => {},
+      now: () => clock,
+      // A's wait ends only when let go.
+      sleep: (ms) =>
+        new Promise<void>((resolve) =>
+          gates.push(() => {
+            clock += ms;
+            resolve();
+          }),
+        ),
+      unlock: async (_file, pass) => {
+        if (pass !== PASS) throw new WrongPassphraseError("wrong");
+        return {} as never;
+      },
+    });
+    const wrong = "not the passphrase at all";
+    await assert.rejects(presence.unlock("a", r.home, wrong), { code: "bad_passphrase" });
+    const a = failure(presence.unlock("a", r.home, wrong));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(gates.length, 1, "A waits");
+    const b = presence.unlock("b", r.home, PASS).then(() => "answered");
+    const held = new Promise((resolve) => setTimeout(() => resolve("held up"), 2000));
+    assert.equal(await Promise.race([b, held]), "answered");
+    gates.shift()?.();
+    assert.equal((await a)?.code, "bad_passphrase");
+  });
+
+  // Fails if the confirm key is unlocked on the event loop (scrypt run synchronously): nothing
+  // else of the process is answered while it runs.
+  it("unlocking does not hold up the process", async (t) => {
+    const r = rig(t);
+    const presence = new Presence({ say: () => {} });
+    let ticks = 0;
+    let done = false;
+    const unlocking = presence.unlock("s", r.home, PASS).finally(() => {
+      done = true;
+    });
+    while (!done) {
+      await new Promise((resolve) => setImmediate(resolve));
+      ticks++;
+    }
+    await unlocking;
+    assert.ok(ticks >= 3, `the event loop turned ${ticks} times while scrypt ran`);
   });
 
   // Fails if a passphrase of a length no passphrase has is unlocked with (scrypt run) rather than

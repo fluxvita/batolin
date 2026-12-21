@@ -6,8 +6,9 @@
 // - one unlock at a time (scrypt takes about 128 MiB), off the event loop; more than
 //   QUEUE_MAX requests waiting: busy;
 // - a wrong passphrase (bad_passphrase) makes the same session wait before its next unlock: 1 s,
-//   doubling, at most 60 s; every FAILURE_HINT in a row the terminal is told, as for failed
-//   session exchanges. A right one clears the count.
+//   doubling, at most 60 s, waited before the turn (another session's unlock goes on meanwhile);
+//   every FAILURE_HINT in a row the terminal is told, as for failed session exchanges. A right
+//   one clears the count.
 //
 // The passphrase and the unlocked key live in the one request: nothing here keeps either.
 // Guardrails, not a security boundary (8): a program that can read the confirm key file can try
@@ -72,6 +73,10 @@ export class Presence {
           "this device has no confirm key: it is made when the device joins a LAN hub (batolin device join --lan)",
       });
     }
+    // The wait after this session's wrong passphrases, before the turn is taken: another
+    // session's unlock is not held up by it (4.13: this session's next one waits).
+    const wait = (this.failures.get(session)?.next ?? 0) - this.now();
+    if (wait > 0) await this.sleep(wait);
     if (this.held) {
       if (this.queue.length >= QUEUE_MAX) {
         throw new RequestError({
@@ -83,9 +88,6 @@ export class Presence {
     }
     this.held = true;
     try {
-      // The wait after this session's wrong passphrases (in the turn: one unlock at a time).
-      const wait = (this.failures.get(session)?.next ?? 0) - this.now();
-      if (wait > 0) await this.sleep(wait);
       if (passphraseProblem(passphrase) !== null) throw this.wrong(session);
       try {
         const key = await (this.o.unlock ?? unlockConfirmKeyAsync)(file, passphrase);
