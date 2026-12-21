@@ -517,6 +517,7 @@ export class LocalProcess {
                 .map((d) => d.name),
             declaredLines: () => (extra.config?.view().config?.seats ?? []).map((d) => d.line),
             lineDirs: () => extra.rules?.lineDirs() ?? [],
+            joinedLines: () => store?.cloudLines.joined() ?? [],
             ...(extra.rules === undefined
               ? {}
               : {
@@ -680,7 +681,7 @@ export class LocalProcess {
       store === null || status === null
         ? null
         : new LineEvents({
-            lines: () => status.existingLines(),
+            lines: () => status.listedLines(),
             append: (event) => store.appendEvent(event),
             ...(extra.lineCheckTimers === undefined ? {} : { timers: extra.lineCheckTimers }),
           });
@@ -688,6 +689,8 @@ export class LocalProcess {
     if (lineEvents !== null && store !== null) {
       store.identities.onSeatChange(() => lineEvents.check());
       store.identities.onSourceAdded(() => lineEvents.check());
+      // Joined or left on the control plane (4.15 "列出的 line": the listed lines).
+      store.cloudLines.onLineChanged(() => lineEvents.check());
       // A rules file's or config.json's state changed: a line directory with it, the file gone
       // with its directory, or the declared seats (config.json adopted, with its files event).
       store.onEvent((e) => {

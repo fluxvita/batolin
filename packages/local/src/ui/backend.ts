@@ -272,6 +272,19 @@ export class CliBackend implements UiBackend {
         return { ended: s.ended, close: () => s.close() };
       },
       lines: () => this.lineNames(),
+      // 4.13: the device's lines changing, from the run log's `line` events (an operator gets
+      // every line's, whatever line it follows, 4.14), on a log.follow of its own.
+      lineEvents: async (onChange) => {
+        const s = await this.follow("log.follow", {}, null, (e) => {
+          const record = e["record"] as { type?: unknown; action?: unknown } | undefined;
+          const lost = e["event"] === "lost";
+          const changed =
+            record?.type === "line" &&
+            (record.action === "appeared" || record.action === "removed");
+          if (lost || changed) onChange();
+        });
+        return { ended: s.ended, close: () => s.close() };
+      },
       inbox: () => this.inbox(),
       onInboxRev: (listener) => {
         listeners.add(listener);

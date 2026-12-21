@@ -75,6 +75,8 @@ describe("line.list (4.14)", () => {
       { ...d, blocked: 1 },
       {
         line: "default",
+        local: true,
+        joined: false,
         seats: 3,
         sources: 1,
         messages_hour: 2,
