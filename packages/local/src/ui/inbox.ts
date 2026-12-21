@@ -9,17 +9,21 @@
 //   nothing is signed. A compromised hub, or the page mixing up two proposals, cannot change what
 //   is signed: what is shown and what is signed are the same content;
 // - the proof of presence is the passphrase of this device's confirm key (`{kind: "passphrase",
-//   passphrase}`): used for that one request (unlocking the key, signing the hub's challenge),
-//   never kept, never logged, never sent on. The local process never sees it.
+//   passphrase}`; another kind: bad_proof): used for that one request, unlocking the key under
+//   the guardrails of Presence (one process-wide), and the hub's challenge signed as batolin
+//   confirm signs it (answerChallenge). Never kept, never logged, never sent on; the local process
+//   never sees it.
+// - what the hub lists that someone else wrote (a joining device's name and address, a kind) is
+//   given with its control characters replaced (visible), as the command line shows it.
 
 import { createHash } from "node:crypto";
-import { PassThrough } from "node:stream";
-import type { CommandContext } from "../cli/command.ts";
 import { confirmPage, confirmSummary, wideningLines } from "../cli/confirm-page.ts";
-import { type Control, decide, pendingContent } from "../cli/confirming.ts";
+import { answerChallenge, type Control, pendingContent } from "../cli/confirming.ts";
+import { visible } from "../cli/picker.ts";
 import { RequestError } from "../client.ts";
 import { readCloudFile } from "../cloud/cloud-file.ts";
 import { canonicalize } from "../hub/proposals/jcs.ts";
+import type { Presence } from "./presence.ts";
 
 /** The inbox's requests (4.13): the page's names. */
 export const INBOX_OPS: ReadonlySet<string> = new Set([
@@ -45,6 +49,10 @@ export interface UiInboxOptions {
   home: string | null;
   /** cloud.control through the local process: an operation's result. */
   control: Control;
+  /** The process's proof-of-presence guardrails (one for the whole batolin ui). */
+  presence: Presence;
+  /** The page's session the request came in (its wrong passphrases are counted by it). */
+  session: string;
 }
 
 export class UiInbox {
@@ -91,8 +99,8 @@ export class UiInbox {
   private async proposals(): Promise<unknown[]> {
     const listed = await this.o.control("proposal.list");
     return (Array.isArray(listed) ? listed : []).map((p: Record<string, unknown>) => ({
-      proposal_id: p["proposal_id"],
-      kind: p["kind"],
+      proposal_id: shown(p["proposal_id"]),
+      kind: shown(p["kind"]),
       created: p["created"],
       expires_at: p["expires_at"],
       may_confirm: p["may_confirm"] === true,
@@ -104,8 +112,8 @@ export class UiInbox {
     const listed = await this.o.control("join.list");
     return (Array.isArray(listed) ? listed : []).map((j: Record<string, unknown>) => ({
       index: j["index"],
-      device_name: j["device_name"],
-      address: j["address"],
+      device_name: shown(j["device_name"]),
+      address: shown(j["address"]),
       created: j["created"],
       rejoin: j["rejoin"] === true,
     }));
@@ -120,17 +128,17 @@ export class UiInbox {
     const content = await pendingContent(this.o.control, id, "show");
     const listed = (await this.proposals()) as { proposal_id: unknown; may_confirm: boolean }[];
     const widens = wideningLines(content);
-    const shown = new Set(widens);
+    const apart = new Set(widens);
     return {
       proposal_id: id,
-      kind: content["kind"],
+      kind: shown(content["kind"]),
       may_confirm: listed.find((p) => p.proposal_id === id)?.may_confirm === true,
       expires_at: content["exp"] ?? null,
       content_sha256: contentHash(content),
       page: {
         title: confirmSummary(content),
         widens,
-        lines: confirmPage(content).filter((l) => !shown.has(l)),
+        lines: confirmPage(content).filter((l) => !apart.has(l)),
       },
     };
   }
@@ -158,15 +166,12 @@ export class UiInbox {
         message: "the proposal's content is not the one shown: nothing signed; show it again",
       });
     }
-    const quiet = {
-      stderr: new PassThrough().resume(),
-    } as unknown as CommandContext;
-    const decided = await decide(
-      quiet,
-      { home: this.o.home as string, networkId, control: this.o.control },
-      { id, content, kind, passphraseFile: undefined, passphrase: async () => passphrase },
+    const key = await this.o.presence.unlock(this.o.session, this.o.home as string, passphrase);
+    const hash = createHash("sha256").update(canonicalize(content)).digest();
+    const decided = await answerChallenge(
+      { networkId, control: this.o.control },
+      { id, kind, hash, key },
     );
-    if (decided === null) throw bad("no passphrase: nothing sent");
     return {
       state: decided["state"],
       ...(decided["confirm_by"] === undefined ? {} : { confirm_by: decided["confirm_by"] }),
@@ -195,14 +200,24 @@ function indexOf(params: Record<string, unknown>): number {
   return index;
 }
 
-/** The proof of presence: `{kind: "passphrase", passphrase}` (PRESENCE). */
+/** The proof of presence: `{kind: "passphrase", passphrase}` (PRESENCE); else bad_proof. */
 function passphraseOf(proof: unknown): string {
   const p = proof as { kind?: unknown; passphrase?: unknown } | null;
-  if (typeof p !== "object" || p === null || p.kind !== "passphrase") {
-    throw bad(`proof must be one of ${PRESENCE.join(", ")}: {"kind": "passphrase", "passphrase"}`);
-  }
-  if (typeof p.passphrase !== "string" || p.passphrase === "") {
-    throw bad("proof.passphrase must be the confirm key's passphrase");
+  if (
+    typeof p !== "object" ||
+    p === null ||
+    !PRESENCE.includes(p.kind as string) ||
+    typeof p.passphrase !== "string"
+  ) {
+    throw new RequestError({
+      code: "bad_proof",
+      message: `proof must be one of the kinds ui.info gives (${PRESENCE.join(", ")}): {"kind": "passphrase", "passphrase"}`,
+    });
   }
   return p.passphrase;
+}
+
+/** A string someone else wrote, its control characters replaced; anything else as it is. */
+function shown(v: unknown): unknown {
+  return typeof v === "string" ? visible(v) : v;
 }

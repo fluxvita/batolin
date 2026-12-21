@@ -150,13 +150,25 @@ export async function decide(
     }
     throw e;
   }
+  return answerChallenge(d, { id: o.id, kind: o.kind, hash, key });
+}
+
+/**
+ * The decision sent with `key` unlocked (decide's, batolin ui's): the hub's challenge for
+ * proposal `id` signed over `hash` (the content's, computed here) and answered; a challenge given
+ * on a connection that changed since is asked again, once. The hub's answer.
+ */
+export async function answerChallenge(
+  d: Pick<LanDevice, "networkId" | "control">,
+  o: { id: string; kind: ConfirmKind; hash: Buffer; key: KeyObject },
+): Promise<Record<string, unknown>> {
   for (let attempt = 0; ; attempt++) {
     const { nonce } = (await d.control("proposal.challenge", { proposal_id: o.id })) as {
       nonce: string;
     };
     let signature: string;
     try {
-      signature = signConfirmation(key, o.kind, d.networkId, hash, nonce);
+      signature = signConfirmation(o.key, o.kind, d.networkId, o.hash, nonce);
     } catch (e) {
       if (!(e instanceof ConfirmKeyError)) throw e;
       throw new RequestError({

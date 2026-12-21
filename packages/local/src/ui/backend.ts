@@ -24,6 +24,7 @@ import { FOLLOWED_FIELDS } from "../local/local-follow.ts";
 import { validateConfig } from "../protocol/config.ts";
 import { VERSION } from "../version.ts";
 import { INBOX_OPS, PRESENCE, UiInbox } from "./inbox.ts";
+import { Presence } from "./presence.ts";
 import type { Timers, UiBackend, UpstreamState } from "./server.ts";
 import { shellLine } from "./shell.ts";
 import type { Terminals } from "./terminal.ts";
@@ -45,6 +46,8 @@ export interface CliBackendOptions {
   connect?: Connector;
   /** Opens a terminal for seat.enter (4.13 "进入"); none: the command is only given. */
   terminals?: Pick<Terminals, "open">;
+  /** A line for the terminal batolin ui runs in (ctx.stderr by default). */
+  say?: (line: string) => void;
 }
 
 /** ui.info's `api` (4.13 "页面的接口"): raised only when a request's meaning changes. */
@@ -86,6 +89,8 @@ export class CliBackend implements UiBackend {
   private timer: unknown = null;
   private stopped = false;
 
+  private readonly presence: Presence;
+
   constructor(options: CliBackendOptions) {
     this.o = options;
     this.timers = options.timers ?? {
@@ -93,6 +98,10 @@ export class CliBackend implements UiBackend {
       clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout),
     };
     this.connect = options.connect ?? connectorFor(options.ctx);
+    // One for the process: wrong passphrases are counted across requests (4.13).
+    this.presence = new Presence({
+      say: options.say ?? ((line) => options.ctx.stderr.write(`${line}\n`)),
+    });
   }
 
   /** Starts on this connection (the command's first), or disabled (null). */
@@ -121,10 +130,11 @@ export class CliBackend implements UiBackend {
     op: string,
     params: Record<string, unknown>,
     line: string | null,
+    session = "",
   ): Promise<unknown> {
     // ui.info: what this process takes, the proofs of presence among it (the decision inbox).
     if (op === "ui.info") return { api: UI_API, version: VERSION, presence: [...PRESENCE] };
-    if (INBOX_OPS.has(op)) return this.inbox().request(op, params);
+    if (INBOX_OPS.has(op)) return this.inbox(session).request(op, params);
     if (op === "doctor") return this.doctor();
     if (op === "seat.enter") return this.enter(params);
     const { client } = await this.clientFor(line);
@@ -361,9 +371,11 @@ export class CliBackend implements UiBackend {
   }
 
   /** The decision inbox (4.13): cloud.control on the main connection. */
-  private inbox(): UiInbox {
+  private inbox(session: string): UiInbox {
     return new UiInbox({
       home: this.o.home,
+      presence: this.presence,
+      session,
       control: async (operation, params = {}) => {
         const { client } = await this.clientFor(null);
         return (await client.request(
