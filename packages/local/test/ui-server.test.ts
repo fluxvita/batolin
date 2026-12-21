@@ -15,6 +15,7 @@ import {
   CHANGES,
   cspFor,
   FOLLOWS,
+  INBOX,
   LISTED,
   MAX_SOCKETS_PER_SESSION,
   READ_ONLY,
@@ -34,6 +35,8 @@ interface Call {
 /** A backend that records every request and stream, and whose state a test sets. */
 function fakeBackend() {
   const calls: Call[] = [];
+  /** The session each request came in. */
+  const sessions: string[] = [];
   const streams: {
     op: string;
     onEvent: (e: Record<string, unknown>) => void;
@@ -44,8 +47,9 @@ function fakeBackend() {
   let state: UpstreamState = "connected";
   const listeners = new Set<(s: UpstreamState) => void>();
   const backend: UiBackend = {
-    request: async (op, params, line) => {
+    request: async (op, params, line, session) => {
       calls.push({ op, params, line });
+      sessions.push(session);
       return { answered: op };
     },
     follow: async (op, params, line, onEvent) => {
@@ -81,6 +85,7 @@ function fakeBackend() {
   return {
     backend,
     calls,
+    sessions,
     streams,
     setState(s: UpstreamState) {
       state = s;
@@ -540,7 +545,16 @@ describe("batolin ui: the lists, as the specification has them", () => {
       "seat.start",
       "seat.stop",
     ]);
-    assert.deepEqual([...LISTED].sort(), [...READ_ONLY, ...CHANGES].sort());
+    assert.deepEqual([...INBOX].sort(), [
+      "join.claim",
+      "join.reject",
+      "joins.list",
+      "proposal.confirm",
+      "proposal.reject",
+      "proposal.show",
+      "proposals.list",
+    ]);
+    assert.deepEqual([...LISTED].sort(), [...READ_ONLY, ...CHANGES, ...INBOX].sort());
     assert.deepEqual([...FOLLOWS].sort(), [
       "board.follow",
       "local.follow",
@@ -644,6 +658,11 @@ describe("batolin ui: the credential and the list", () => {
       s.fake.calls.find((c) => c.op === "local.status"),
       { op: "local.status", params: { seat: "dev" }, line: "ops" },
     );
+    // The session each came in (the inbox counts wrong passphrases by it): the credential's digest,
+    // the same for every request of it, never the credential itself.
+    const ids = new Set(s.fake.sessions);
+    assert.equal(ids.size, 1);
+    assert.deepEqual([...ids], [createHash("sha256").update(credential).digest("hex")]);
   });
 
   // Fails if requests are forwarded while the local process is not connected (disconnected,

@@ -81,8 +81,22 @@ export const CHANGES: ReadonlySet<string> = new Set([
   "seat.enter",
 ]);
 
+/**
+ * The decision inbox (4.13; a LAN hub's): the proposals and joins to decide, decided with a
+ * proof of presence. This process's own (UiInbox), through cloud.control.
+ */
+export const INBOX: ReadonlySet<string> = new Set([
+  "proposals.list",
+  "proposal.show",
+  "proposal.confirm",
+  "proposal.reject",
+  "joins.list",
+  "join.claim",
+  "join.reject",
+]);
+
 /** Every request the page may make: nothing outside these is forwarded (not_listed). */
-export const LISTED: ReadonlySet<string> = new Set([...READ_ONLY, ...CHANGES]);
+export const LISTED: ReadonlySet<string> = new Set([...READ_ONLY, ...CHANGES, ...INBOX]);
 
 /** The streams a WebSocket may follow. */
 export const FOLLOWS: ReadonlySet<string> = new Set([
@@ -99,9 +113,14 @@ export type UpstreamState = "connected" | "disconnected" | "disabled";
 export interface UiBackend {
   /**
    * One request of LISTED, its params as the page gave them, asked on `line`'s connection
-   * (null: the current line's).
+   * (null: the current line's), for `session` (the page's session it came in, an opaque id).
    */
-  request(op: string, params: Record<string, unknown>, line: string | null): Promise<unknown>;
+  request(
+    op: string,
+    params: Record<string, unknown>,
+    line: string | null,
+    session: string,
+  ): Promise<unknown>;
   /**
    * One stream of FOLLOWS on `line`; `onEvent` gets its events, `ended` resolves at its end.
    * board.follow's may be updated (the page's `update` frame).
@@ -356,8 +375,9 @@ export class UiServer {
     }
     if (!isObject(value)) return this.refuse(res, 400, "bad_request");
     if (name === "session") return this.exchange(res, value);
-    if (!this.credentialOk(req.headers.authorization)) return this.refuse(res, 403, "session");
-    return this.api(res, value);
+    const session = this.sessionOf(req.headers.authorization);
+    if (session === null) return this.refuse(res, 403, "session");
+    return this.api(res, value, session);
   }
 
   /** POST session: the one-time token for a credential. */
@@ -399,9 +419,11 @@ export class UiServer {
     this.refuse(res, 403, code);
   }
 
-  private credentialOk(header: string | undefined): boolean {
-    if (header === undefined || !header.startsWith("Bearer ")) return false;
-    return this.validCredential(header.slice("Bearer ".length));
+  /** The session a request's credential is of (as the WebSocket's: its digest), or null. */
+  private sessionOf(header: string | undefined): string | null {
+    if (header === undefined || !header.startsWith("Bearer ")) return null;
+    const credential = header.slice("Bearer ".length);
+    return this.validCredential(credential) ? digest(credential).toString("hex") : null;
   }
 
   /** Compared with every session's, each in constant time. */
@@ -412,7 +434,11 @@ export class UiServer {
     return found;
   }
 
-  private async api(res: ServerResponse, value: Record<string, unknown>): Promise<void> {
+  private async api(
+    res: ServerResponse,
+    value: Record<string, unknown>,
+    session: string,
+  ): Promise<void> {
     const op = value["op"];
     const params = value["params"] ?? {};
     const line = value["line"] ?? null;
@@ -423,7 +449,7 @@ export class UiServer {
     const state = this.o.backend.state();
     if (state !== "connected") return this.refuse(res, 503, state);
     try {
-      const result = await this.o.backend.request(op, params, line);
+      const result = await this.o.backend.request(op, params, line, session);
       this.json(res, 200, { ok: true, result });
     } catch (err) {
       this.json(res, 200, { ok: false, error: errorOf(err) });

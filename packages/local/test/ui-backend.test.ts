@@ -70,14 +70,14 @@ const code = (p: Promise<unknown>) =>
   );
 
 describe("ui.info and primary.list", () => {
-  // Fails if ui.info does not give the api and this version, or claims a proof of presence the
-  // process cannot take yet.
-  it("ui.info: api, version, no presence yet", async (t) => {
+  // Fails if ui.info does not give the api, this version, and the proofs of presence the decision
+  // inbox takes (the passphrase).
+  it("ui.info: api, version, presence", async (t) => {
     const { b, asked } = backend(t, () => ({}));
     assert.deepEqual(await b.request("ui.info", {}, null), {
       api: UI_API,
       version: VERSION,
-      presence: [],
+      presence: ["passphrase"],
     });
     assert.deepEqual(asked, [], "answered here");
   });
