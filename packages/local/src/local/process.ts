@@ -1010,6 +1010,10 @@ export class LocalProcess {
                         },
                         setLabel: (host, dir, label) =>
                           (this.accountRefs as AccountRefs).setLabel(host, dir, label),
+                        addProfile: (host, dir, profile) =>
+                          (this.accountRefs as AccountRefs).addProfile(host, dir, profile),
+                        profilesOf: (host, dir) =>
+                          (this.accountRefs as AccountRefs).profilesOf(host, dir),
                       },
                     }),
               })),

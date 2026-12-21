@@ -162,6 +162,29 @@ describe("adapter.attach (4.14)", () => {
   });
 });
 
+describe("dsh's scan list (4.11 dsh)", () => {
+  const DSH = testDeclaration("dsh", { account_env: ["DSH_HOME"] });
+  // Fails if dsh's default account (~/.dsh) is in its adapter's scan list without being taken in
+  // itself (adapters.dsh.env written), or is left out once it is.
+  it("the default only when adapters.dsh.env is written", async (t) => {
+    const only = await serve(t, {
+      version: 1,
+      adapters: { dsh: { scan: [{ DSH_HOME: "/work" }] } },
+    });
+    const a = await only.adapter(DSH);
+    assert.deepEqual((await a.event("instances"))["scan"], [{ DSH_HOME: "/work" }]);
+    const both = await serve(t, {
+      version: 1,
+      adapters: { dsh: { env: {}, scan: [{ DSH_HOME: "/work" }] } },
+    });
+    const b = await both.adapter(DSH);
+    assert.deepEqual((await b.event("instances"))["scan"], [
+      { DSH_HOME: "" },
+      { DSH_HOME: "/work" },
+    ]);
+  });
+});
+
 describe("a launch through the adapter (4.8, 4.14)", () => {
   // Fails if the launcher's launch does not reach the attached adapter, adapter.started does not
   // make the instance (its account environment from the launch, the host's id, push and

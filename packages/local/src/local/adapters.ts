@@ -405,7 +405,9 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const account = this.o.declarations.get(host)?.account_env ?? [];
     const config = this.o.config();
     const settings = config?.adapters.get(host);
-    const envs: HostEnv[] = [accountOnly(settings?.env ?? {}, account)];
+    // dsh's default account (~/.dsh) only when taken in itself: adapters.dsh.env written (4.11).
+    const withDefault = host !== "dsh" || settings?.envGiven === true;
+    const envs: HostEnv[] = withDefault ? [accountOnly(settings?.env ?? {}, account)] : [];
     for (const env of settings?.scan ?? []) envs.push(accountOnly(env, account));
     for (const d of config?.seats ?? []) {
       if (d.kind !== host || d.start === null) continue;

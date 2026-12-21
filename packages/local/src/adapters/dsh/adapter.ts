@@ -127,7 +127,7 @@ export class DshAdapter {
   /** Sessions held through the plugin, by session id. */
   private readonly held = new Map<string, Held>();
   /** The account environments to scan (4.14 `scan`): which DSH_HOMEs are taken in. */
-  private scanEnvs: Record<string, string>[] = [{}];
+  private scanEnvs: Record<string, string>[] = [];
   /** The last refusal logged for a claim, by session id. */
   private readonly claimRefusals = new Map<string, string>();
   /** The state last reported for each instance, and when. */
@@ -530,8 +530,14 @@ export class DshAdapter {
    */
   private async scan(link: AdapterLink): Promise<void> {
     try {
-      const home = this.dshHome();
-      const present = sessionsOnDisk(home);
+      // batolin's own sessions, each looked for under its own DSH_HOME, only that one: a data
+      // directory that is not an account taken in is never read (4.11 "dsh").
+      const homes = new Map<string, Set<string> | null>();
+      for (const i of this.owned.values()) {
+        if (!this.launched.has(i.session_id)) continue;
+        const home = this.homeOf(i.session_id);
+        if (!homes.has(home)) homes.set(home, sessionsOnDisk(home));
+      }
       // Sessions a person opened, as the plugin reports them: the held ones and those titled
       // <line>:<seat> (4.2); every other title stays in this process.
       const fromPlugin = [...(this.channel?.sessions().values() ?? [])]
@@ -546,14 +552,17 @@ export class DshAdapter {
         sessions: [
           ...[...this.owned.values()]
             .filter((i) => !pluginIds.has(i.session_id) && this.launched.has(i.session_id))
-            .filter((i) => present === null || present.has(i.session_id))
+            .filter((i) => {
+              const present = homes.get(this.homeOf(i.session_id));
+              return present === null || present === undefined || present.has(i.session_id);
+            })
             .map((i) => ({
               session_id: i.session_id,
               pid: null,
               name: null,
               status: null,
               state: null,
-              host_env: {},
+              host_env: this.envOf(this.homeOf(i.session_id)),
             })),
           ...fromPlugin.map((s) => ({
             session_id: s.sessionId,
@@ -564,8 +573,11 @@ export class DshAdapter {
             host_env: this.envOf(s.dshHome),
           })),
         ],
-        // A sessions directory that could not be read lists no environment, and ends nothing.
-        listed: present === null ? [] : [{}],
+        // Each account whose sessions were read in full; one that could not be read lists no
+        // environment, and ends nothing.
+        listed: [...homes]
+          .filter(([, present]) => present !== null)
+          .map(([home]) => this.envOf(home)),
       });
       for (const s of fromPlugin) {
         if (!this.owned.has(s.sessionId)) await this.claim(link, s);
@@ -701,9 +713,13 @@ export class DshAdapter {
     return this.scanEnvs.some((e) => (e["DSH_HOME"] || this.dshHome()) === home);
   }
 
-  /** A session's account environment: {} for the default account, else its DSH_HOME. */
+  /**
+   * A session's account environment as the local process configured it: the scan list's entry
+   * for this DSH_HOME as it is ({} for the adapter's own default), else the DSH_HOME itself.
+   */
   private envOf(home: string): Record<string, string> {
-    return home === this.dshHome() ? {} : { DSH_HOME: home };
+    const configured = this.scanEnvs.find((e) => (e["DSH_HOME"] || this.dshHome()) === home);
+    return configured === undefined ? { DSH_HOME: home } : { ...configured };
   }
 
   private onPluginEvent(e: PluginEvent): void {
