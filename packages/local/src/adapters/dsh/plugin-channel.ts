@@ -9,9 +9,11 @@
 //     turn/end {session_id, reason}
 //     approval/asked, approval/decided {session_id, tool, call_id}
 //     delivered {delivery_id, ok, error}                 the answer to a deliver
+//     publish {request_id, session_id, action, to, id, text}   the tool `batolin` (decision 0039)
 //   adapter → plugin
 //     hello {ok, version} | {ok: false, error}
 //     deliver {session_id, mode, text, delivery_id}      steer (now) or followup (turn), then flush
+//     published {request_id, ok, id, status, error: {code, message}}   the answer to a publish
 //
 // Sessions are keyed by (DSH_HOME, session id): several processes may serve one DSH_HOME. The
 // socket is a guardrail, not a boundary (8.1 premise 1): a process of the same user can connect
@@ -38,6 +40,25 @@ export const SOCKET_PATH_MAX = 104;
 const HELLO_TIMEOUT_MS = 5_000;
 /** How long a deliver waits for the plugin's answer. */
 const DELIVER_TIMEOUT_MS = 30_000;
+/** The most publish requests in flight on one connection; one more fails at once (guardrail). */
+export const PUBLISH_IN_FLIGHT_MAX = 8;
+/** A request id's longest form: the plugin's, echoed back. */
+const REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** A publish from the tool `batolin`, for the session it came from (decision 0039). */
+export interface PluginPublish {
+  dshHome: string;
+  sessionId: string;
+  action: "send" | "reply" | "status";
+  to: string | null;
+  id: string | null;
+  text: string | null;
+}
+
+/** The adapter's answer to a publish. */
+export type PublishAnswer =
+  | { ok: true; id: string | null; status: { line: string; seat: string } | null }
+  | { ok: false; code: string; message: string };
 
 export interface PluginSession {
   dshHome: string;
@@ -69,6 +90,8 @@ export interface ChannelOptions {
   /** How long a connection has to say hello (tests). */
   helloTimeoutMs?: number;
   onEvent?: (event: PluginEvent) => void;
+  /** A publish from the connection holding the session; none: every one fails. */
+  onPublish?: (p: PluginPublish) => Promise<PublishAnswer>;
 }
 
 interface Conn {
@@ -76,6 +99,8 @@ interface Conn {
   hello: { dshHome: string; profile: string | null; pid: number | null } | null;
   sessions: PluginSession[];
   waiting: Map<string, (r: { ok: boolean; error: string | null }) => void>;
+  /** Its publish requests in flight. */
+  publishing: number;
 }
 
 /** The key of a session across processes. */
@@ -208,7 +233,7 @@ export class PluginChannel {
       );
       waiting[0]?.socket.destroy();
     }
-    const conn: Conn = { socket, hello: null, sessions: [], waiting: new Map() };
+    const conn: Conn = { socket, hello: null, sessions: [], waiting: new Map(), publishing: 0 };
     this.conns.add(conn);
     // No hello in time: closed, so connections that never speak cannot keep the plugin out.
     const helloTimer = setTimeout(() => {
@@ -334,6 +359,9 @@ export class PluginChannel {
         }
         return;
       }
+      case "publish":
+        void this.publish(conn, home, m);
+        return;
       case "delivered": {
         const id = m["delivery_id"];
         const w = typeof id === "string" ? conn.waiting.get(id) : undefined;
@@ -344,6 +372,74 @@ export class PluginChannel {
       }
       default:
         return;
+    }
+  }
+
+  /**
+   * A publish (decision 0039): only from the connection holding the session (`not_held`), at
+   * most PUBLISH_IN_FLIGHT_MAX at once per connection (`busy`); answered with `published`.
+   */
+  private async publish(conn: Conn, home: string, m: Record<string, unknown>): Promise<void> {
+    const requestId = m["request_id"];
+    if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) return;
+    const answer = (a: PublishAnswer) => {
+      if (conn.socket.destroyed) return;
+      send(
+        conn.socket,
+        a.ok
+          ? { type: "published", request_id: requestId, ok: true, id: a.id, status: a.status }
+          : {
+              type: "published",
+              request_id: requestId,
+              ok: false,
+              error: { code: a.code, message: a.message },
+            },
+      );
+    };
+    const sessionId = m["session_id"];
+    const action = m["action"];
+    const text = (k: string) => (typeof m[k] === "string" ? (m[k] as string) : null);
+    if (typeof sessionId !== "string" || !SESSION_ID.test(sessionId)) {
+      answer({ ok: false, code: "bad_request", message: "publish needs a session_id" });
+      return;
+    }
+    if (action !== "send" && action !== "reply" && action !== "status") {
+      answer({ ok: false, code: "bad_request", message: "action is send, reply or status" });
+      return;
+    }
+    // Only the connection holding the session: another cannot send as its seat.
+    if (this.holders.get(sessionKey(home, sessionId)) !== conn) {
+      answer({ ok: false, code: "not_held", message: "this connection does not hold the session" });
+      return;
+    }
+    if (conn.publishing >= PUBLISH_IN_FLIGHT_MAX) {
+      answer({
+        ok: false,
+        code: "busy",
+        message: `more than ${PUBLISH_IN_FLIGHT_MAX} messages being sent at once`,
+      });
+      return;
+    }
+    if (this.o.onPublish === undefined) {
+      answer({ ok: false, code: "not_available", message: "this adapter does not send" });
+      return;
+    }
+    conn.publishing += 1;
+    try {
+      answer(
+        await this.o.onPublish({
+          dshHome: home,
+          sessionId,
+          action,
+          to: text("to"),
+          id: text("id"),
+          text: text("text"),
+        }),
+      );
+    } catch (error) {
+      answer({ ok: false, code: "internal", message: (error as Error).message });
+    } finally {
+      conn.publishing -= 1;
     }
   }
 

@@ -762,3 +762,72 @@ test("a plugin session's approval is a question, cleared when decided", async (t
     { question: null },
   ]);
 });
+
+// --- the tool `batolin`: publish (decision 0039) --------------------------------------------------
+
+// Fails if a publish for a session not claimed is sent (it is not_seat), status is not the
+// claimed seat, send and reply do not go through adapter.publish as the held instance (a seat
+// name to seat.<name>, a subject as it is, a reply by reply_to), the local process's refusal is
+// not passed back as it is, or a publish missing its text or target reaches the local process.
+test("publish: as the claimed seat through adapter.publish; not_seat otherwise", async (t) => {
+  const p = await pluginRig(t, (op, params) => {
+    if (op === "adapter.claim") return { instance: "2.1" };
+    if (op === "adapter.publish") {
+      if (params["subject"] === "seat.nobody") {
+        throw new RequestError("unknown_name", "no seat nobody on line default");
+      }
+      return { id: "01JABCDEFGHJKMNPQRSTVWXYZ0" };
+    }
+    return {};
+  });
+  const UNNAMED = "session-9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  p.send({
+    type: "sessions",
+    sessions: [
+      { session_id: S2, title: "default:review", status: "idle" },
+      { session_id: UNNAMED, title: "notes", status: "idle" },
+    ],
+  });
+  for (let i = 0; i < 200 && p.ops("adapter.claim").length === 0; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  let n = 0;
+  const publish = async (m: object) => {
+    n += 1;
+    const id = `r${n}`;
+    p.send({ type: "publish", request_id: id, ...m });
+    for (let i = 0; i < 300 && !p.got.some((g) => g["request_id"] === id); i++) {
+      await new Promise((x) => setTimeout(x, 2));
+    }
+    return p.got.find((g) => g["request_id"] === id) as Record<string, unknown>;
+  };
+  const code = (r: Record<string, unknown>) => (r["error"] as { code?: string } | undefined)?.code;
+  assert.equal(
+    code(await publish({ session_id: UNNAMED, action: "send", to: "a", text: "x" })),
+    "not_seat",
+  );
+  assert.deepEqual((await publish({ session_id: S2, action: "status" }))["status"], {
+    line: "default",
+    seat: "review",
+  });
+  const sent = await publish({ session_id: S2, action: "send", to: "orch", text: "hi" });
+  assert.equal(sent["id"], "01JABCDEFGHJKMNPQRSTVWXYZ0");
+  await publish({ session_id: S2, action: "send", to: "topic.build", text: "hi" });
+  await publish({ session_id: S2, action: "reply", id: "WXYZ0", text: "done" });
+  const asked = p.ops("adapter.publish").map((o) => o.params);
+  assert.deepEqual(asked, [
+    { line: "default", seat: "review", instance: "2.1", subject: "seat.orch", body: "hi" },
+    { line: "default", seat: "review", instance: "2.1", subject: "topic.build", body: "hi" },
+    { line: "default", seat: "review", instance: "2.1", reply_to: "WXYZ0", body: "done" },
+  ]);
+  assert.deepEqual(
+    (await publish({ session_id: S2, action: "send", to: "nobody", text: "x" }))["error"],
+    {
+      code: "unknown_name",
+      message: "no seat nobody on line default",
+    },
+  );
+  assert.equal(code(await publish({ session_id: S2, action: "send", to: "orch" })), "bad_request");
+  assert.equal(code(await publish({ session_id: S2, action: "reply", text: "x" })), "bad_request");
+  assert.equal(p.ops("adapter.publish").length, 4, "the bad ones never reached the local process");
+});
