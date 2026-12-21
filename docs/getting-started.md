@@ -206,7 +206,13 @@ dsh --version      # should print 0.3.something
 
 If another dsh comes first on your `PATH` (an older one for a terminal app, say), keep it, and name the 0.3 one with `--dsh <path>` in the `btl account` commands below. Set up your model provider's key in dsh once, as dsh asks (in `dsh web`, say). batolin never reads dsh's keys or its configuration.
 
-**A profile for batolin's seats.** The seats batolin starts run in a dsh profile of their own, so your everyday profiles stay as they are. Make one from dsh's `sdk` template, for example `dsh --profile batolin --from-default-profile sdk` (`dsh --help` gives the exact form for your version). batolin names the provider and model itself (below), so the profile needs no model setting; what it does need is the permissions the seat's work needs (below).
+**A profile for batolin's seats.** The seats batolin starts run in a dsh profile of their own, so your everyday profiles stay as they are. Make one from dsh's `sdk` template, once:
+
+```sh
+dsh --profile batolin --from-default-profile sdk < /dev/null
+```
+
+This creates the profile `batolin` under `~/.dsh/profiles/` and exits; without `< /dev/null` it then waits for input, and Ctrl-D ends it. Run it only once: running it again replaces the profile with a fresh copy of the template, and your changes to it are lost. batolin names the provider and model itself (below), so the profile needs no model setting; what it does need is the permissions the seat's work needs (below).
 
 **Take dsh in:**
 

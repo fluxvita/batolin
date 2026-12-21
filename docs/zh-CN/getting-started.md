@@ -208,7 +208,13 @@ dsh --version      # should print 0.3.something
 
 如果你的 `PATH` 上排在前面的是另一份 dsh（例如给终端界面用的旧版本），留着它，在下面的 `btl account` 命令里用 `--dsh <路径>` 指明 0.3 的那一份。照 dsh 的提示配好一次模型提供方的密钥（例如在 `dsh web` 里）。batolin 从不读 dsh 的密钥和配置。
 
-**给 batolin 的席位建一个 profile。** batolin 启动的席位在一个专用的 dsh profile 里跑，你日常用的 profile 保持原样。用 dsh 的 `sdk` 模板建一个，例如 `dsh --profile batolin --from-default-profile sdk`（你那个版本的确切写法见 `dsh --help`）。提供方和模型由 batolin 指明（见下），所以这个 profile 不用配模型；要配的是席位干活需要的权限（见下）。
+**给 batolin 的席位建一个 profile。** batolin 启动的席位在一个专用的 dsh profile 里跑，你日常用的 profile 保持原样。用 dsh 的 `sdk` 模板建一个，只建一次：
+
+```sh
+dsh --profile batolin --from-default-profile sdk < /dev/null
+```
+
+它在 `~/.dsh/profiles/` 下建好 `batolin` 这个 profile 就退出；不带 `< /dev/null` 时，建好后它会等输入，按 Ctrl-D 结束。只执行一次：再执行会用模板的新副本替换这个 profile，你在里面改的都会丢。提供方和模型由 batolin 指明（见下），所以这个 profile 不用配模型；要配的是席位干活需要的权限（见下）。
 
 **接入 dsh：**
 
