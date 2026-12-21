@@ -41,7 +41,13 @@ export interface AdapterSession {
 export interface AdapterDeclaration {
   host: string;
   /** `resident_args`: what marks the host's resident process among `exclude_args` (4.14). */
-  host_process: { exe: string[]; exclude_args: string[]; resident_args: string[] };
+  host_process: {
+    exe: string[];
+    exclude_args: string[];
+    resident_args: string[];
+    /** 4.14 `include_args`: for a host run by a general interpreter (dsh under `node`). */
+    include_args?: string[];
+  };
   session_env: string[];
   default_capabilities: Capabilities;
   /** The variables that select the host's account and configuration directory (4.14). */
@@ -76,6 +82,8 @@ export interface AdapterDeclaration {
   session_start_hint?: boolean;
   /** 4.14 `transcript`: whether the adapter reads its sessions' records. */
   transcript?: boolean;
+  /** 4.14 `start_options`: the keys this host takes in a seat's `start.options` (4.15). */
+  start_options?: string[];
 }
 
 /** An instance as named in adapter events: always line, seat and instance together. */
@@ -116,6 +124,8 @@ export interface LaunchStart {
   permission_mode: string | null;
   prompt: string;
   env: Record<string, string>;
+  /** 4.15 `start.options`: host-specific strings, keys as the adapter declared (absent: none). */
+  options?: Record<string, string>;
 }
 
 /** A `launch` event, without the envelope fields. */

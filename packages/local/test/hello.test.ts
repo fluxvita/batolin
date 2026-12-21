@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { declaration as antigravityDeclaration } from "../src/adapters/antigravity/declaration.ts";
 import { declaration } from "../src/adapters/claude-code/declaration.ts";
+import { declaration as dshDeclaration } from "../src/adapters/dsh/declaration.ts";
 import { parseHello } from "../src/protocol/hello.ts";
 import { testDeclaration } from "./helpers.ts";
 
@@ -53,6 +54,13 @@ describe("an adapter's declaration (4.14)", () => {
     const d = antigravityDeclaration();
     assert.deepEqual(hello(d).adapter, d);
     assert.deepEqual(d.open_command, ["agy", "--conversation={session_id}"]);
+  });
+
+  // Fails if the dsh adapter's declaration does not pass unchanged (start_options, include_args
+  // and per_batch kept).
+  it("the built-in dsh adapter's declaration passes", () => {
+    const d = dshDeclaration();
+    assert.deepEqual(hello(d).adapter, d);
   });
 
   // Fails if the declaration of the adapter batolin ships does not pass.
@@ -313,6 +321,35 @@ describe("an adapter's accounts and instances (4.14)", () => {
     refused(
       { ...FULL, accounts: "single" },
       /adapter\.account_env must be empty when adapter\.accounts is single/,
+    );
+  });
+});
+
+describe("an adapter's start_options and host_process.include_args (4.14)", () => {
+  // Fails if a declaration without them gains them, a declared list is lost, or a list that is
+  // not distinct non-empty strings is accepted.
+  it("absent stays absent; lists kept; bad lists refused", () => {
+    const d = hello(FULL).adapter;
+    assert.equal(Object.hasOwn(d ?? {}, "start_options"), false);
+    assert.equal(Object.hasOwn(d?.host_process ?? {}, "include_args"), false);
+    const withBoth = {
+      ...FULL,
+      start_options: ["provider", "model"],
+      host_process: { ...FULL.host_process, include_args: ["@deepseek-ai/dsh/lib/bin.js"] },
+    };
+    const kept = hello(withBoth).adapter;
+    assert.deepEqual(kept?.start_options, ["provider", "model"]);
+    assert.deepEqual(kept?.host_process.include_args, ["@deepseek-ai/dsh/lib/bin.js"]);
+    assert.deepEqual(hello({ ...FULL, start_options: [] }).adapter?.start_options, []);
+    refused(
+      { ...FULL, start_options: ["model", "model"] },
+      /adapter\.start_options lists a value twice/,
+    );
+    refused({ ...FULL, start_options: [""] }, /adapter\.start_options must be an array/);
+    refused({ ...FULL, start_options: "model" }, /adapter\.start_options must be an array/);
+    refused(
+      { ...FULL, host_process: { ...FULL.host_process, include_args: [1] } },
+      /adapter\.host_process\.include_args must be an array/,
     );
   });
 });
