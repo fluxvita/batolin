@@ -21,6 +21,7 @@ import { Client, DisabledError, RequestError } from "../client.ts";
 import { readCloudFile } from "../cloud/cloud-file.ts";
 import { readOwnFile } from "../files.ts";
 import { isDisabled } from "../home.ts";
+import { listenProblemNow } from "../local/hub-accept.ts";
 import { FOLLOWED_FIELDS } from "../local/local-follow.ts";
 import { validateConfig } from "../protocol/config.ts";
 import { VERSION } from "../version.ts";
@@ -509,6 +510,11 @@ export class CliBackend implements UiBackend {
           { signal: this.o.ctx.signal },
         )) as Record<string, unknown>;
       },
+      local: async (op, params) => {
+        const { client } = await this.clientFor(null);
+        return client.request(op, params, { signal: this.o.ctx.signal });
+      },
+      probe: listenProblemNow,
     });
   }
 

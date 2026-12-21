@@ -93,6 +93,8 @@ export const INBOX: ReadonlySet<string> = new Set([
   "joins.list",
   "join.claim",
   "join.reject",
+  "hub.addresses",
+  "hub.accept",
 ]);
 
 /** Every request the page may make: nothing outside these is forwarded (not_listed). */

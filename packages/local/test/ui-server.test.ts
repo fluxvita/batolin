@@ -546,6 +546,8 @@ describe("batolin ui: the lists, as the specification has them", () => {
       "seat.stop",
     ]);
     assert.deepEqual([...INBOX].sort(), [
+      "hub.accept",
+      "hub.addresses",
       "join.claim",
       "join.reject",
       "joins.list",
