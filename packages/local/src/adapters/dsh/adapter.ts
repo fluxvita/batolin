@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { parseSeatName } from "../claude-code/discover.ts";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
 import type { DeliverEvent, InstanceRef, LaunchEvent, LaunchStart } from "../claude-code/types.ts";
@@ -28,6 +29,12 @@ import {
   SESSION_ID,
 } from "./batch.ts";
 import { declaration } from "./declaration.ts";
+import {
+  PluginChannel,
+  type PluginEvent,
+  type PluginSession,
+  sessionKey,
+} from "./plugin-channel.ts";
 import { dshParser, findRecord } from "./transcript.ts";
 
 export interface DshOptions {
@@ -55,6 +62,11 @@ export interface DshOptions {
   findRecord?: (dshHome: string, sessionId: string) => Promise<string | null>;
   /** How often a followed record is looked at for new frames. */
   transcriptPollMs?: number;
+  /**
+   * Where batolin's dsh plugin connects (`<data dir>/dsh-plugin.sock`, 4.11 "dsh"), or null for
+   * no plugin channel (tests).
+   */
+  pluginSocket?: string | null;
 }
 
 /** A launch's first prompt when the seat declares no start.prompt: a turn needs one. */
@@ -65,6 +77,13 @@ interface Instance {
   seat: string;
   instance: string;
   session_id: string;
+}
+
+/** A session reached through the plugin (a person's), as held: by its DSH_HOME too. */
+interface Held {
+  dshHome: string;
+  /** The tool of the approval it waits on, from the plugin's events. */
+  approval: string | null;
 }
 
 /** How the batches of a batolin-started session run: its launch's start. */
@@ -103,6 +122,14 @@ export class DshAdapter {
   private readonly approvals = new Map<string, string>();
   /** The records being followed for the local process (4.14 `transcript.open`). */
   private readonly transcripts: TranscriptStreams;
+  /** The plugin channel, once listening. */
+  private channel: PluginChannel | null = null;
+  /** Sessions held through the plugin, by session id. */
+  private readonly held = new Map<string, Held>();
+  /** The account environments to scan (4.14 `scan`): which DSH_HOMEs are taken in. */
+  private scanEnvs: Record<string, string>[] = [{}];
+  /** The last refusal logged for a claim, by session id. */
+  private readonly claimRefusals = new Map<string, string>();
   /** The state last reported for each instance, and when. */
   private readonly reported = new Map<string, { state: string; at: number }>();
 
@@ -120,6 +147,7 @@ export class DshAdapter {
       newSessionId: () => `session-${randomUUID()}`,
       findRecord,
       transcriptPollMs: 500,
+      pluginSocket: null,
       ...options,
     };
     this.transcripts = new TranscriptStreams({
@@ -152,6 +180,7 @@ export class DshAdapter {
 
   /** Runs until stop(): connects, attaches, and reconnects with backoff. */
   async run(): Promise<void> {
+    await this.listenForPlugins();
     let backoff = this.o.backoffMinMs;
     while (!this.stopped) {
       const startedAt = this.o.now();
@@ -179,6 +208,8 @@ export class DshAdapter {
 
   stop(): void {
     this.stopped = true;
+    this.channel?.close();
+    this.channel = null;
     // Nothing of batolin's runs on after its adapter: every batch is ended.
     for (const c of this.batches.values()) c.abort();
     this.signalStop();
@@ -230,7 +261,13 @@ export class DshAdapter {
   /** Handles one stream event. Returns when the work it started is done (tests await it). */
   onEvent(event: AdapterEvent): Promise<void> {
     switch (event.event) {
+      case "scan":
+        this.scanEnvs = event.scan.map((e) => ({ ...e }));
+        // An account taken out: its plugins are no longer heard.
+        this.channel?.recheck();
+        return Promise.resolve();
       case "instances":
+        if (event.scan) this.scanEnvs = event.scan.map((e) => ({ ...e }));
         // Reported anew after a reconnect (4.14); a batolin-started one runs on as launched.
         this.owned.clear();
         this.reported.clear();
@@ -380,6 +417,11 @@ export class DshAdapter {
    * failed at once.
    */
   private async deliver(event: DeliverEvent): Promise<void> {
+    const held = this.held.get(event.session_id);
+    if (held !== undefined && !this.launched.has(event.session_id)) {
+      await this.deliverThroughPlugin(event, held);
+      return;
+    }
     if (event.mode !== "turn") {
       await this.ack(event, "mode_not_supported");
       return;
@@ -461,6 +503,7 @@ export class DshAdapter {
     this.pending.delete(ref.session_id);
     this.owned.delete(ref.session_id);
     this.launched.delete(ref.session_id);
+    this.held.delete(ref.session_id);
     this.reported.delete(ref.session_id);
     await this.tryRequest("adapter.exited", {
       line: ref.line,
@@ -489,20 +532,49 @@ export class DshAdapter {
     try {
       const home = this.dshHome();
       const present = sessionsOnDisk(home);
+      // Sessions a person opened, as the plugin reports them: the held ones and those titled
+      // <line>:<seat> (4.2); every other title stays in this process.
+      const fromPlugin = [...(this.channel?.sessions().values() ?? [])]
+        .filter((s) => this.isAccount(s.dshHome))
+        .filter(
+          (s) =>
+            !this.launched.has(s.sessionId) &&
+            (this.owned.has(s.sessionId) || parseSeatName(s.title) !== null),
+        );
+      const pluginIds = new Set(fromPlugin.map((s) => s.sessionId));
       await link.request("adapter.sessions", {
-        sessions: [...this.owned.values()]
-          .filter((i) => present === null || present.has(i.session_id))
-          .map((i) => ({
-            session_id: i.session_id,
+        sessions: [
+          ...[...this.owned.values()]
+            .filter((i) => !pluginIds.has(i.session_id) && this.launched.has(i.session_id))
+            .filter((i) => present === null || present.has(i.session_id))
+            .map((i) => ({
+              session_id: i.session_id,
+              pid: null,
+              name: null,
+              status: null,
+              state: null,
+              host_env: {},
+            })),
+          ...fromPlugin.map((s) => ({
+            session_id: s.sessionId,
             pid: null,
-            name: null,
-            status: null,
+            name: s.title,
+            status: s.status,
             state: null,
-            host_env: {},
+            host_env: this.envOf(s.dshHome),
           })),
+        ],
         // A sessions directory that could not be read lists no environment, and ends nothing.
         listed: present === null ? [] : [{}],
       });
+      for (const s of fromPlugin) {
+        if (!this.owned.has(s.sessionId)) await this.claim(link, s);
+        // Held already (an adapter restarted: the instance came back with the list): reached
+        // through the plugin again.
+        else if (!this.held.has(s.sessionId)) {
+          this.held.set(s.sessionId, { dshHome: s.dshHome, approval: null });
+        }
+      }
       for (const i of this.owned.values()) await this.reportState(i.session_id, false);
       for (const id of [...this.pending.keys()]) this.pump(id);
     } catch (error) {
@@ -522,8 +594,14 @@ export class DshAdapter {
   private async reportState(id: string, force: boolean): Promise<void> {
     const i = this.owned.get(id);
     if (i === undefined || this.link === null) return;
-    const busy = this.batches.has(id) || force;
-    const waiting = busy ? this.approvals.get(id) : undefined;
+    const held = this.held.get(id);
+    const viaPlugin =
+      held !== undefined && !this.launched.has(id)
+        ? this.channel?.sessions().get(sessionKey(held.dshHome, id))
+        : undefined;
+    const busy =
+      viaPlugin !== undefined ? viaPlugin.status === "running" : this.batches.has(id) || force;
+    const waiting = busy ? (held?.approval ?? this.approvals.get(id)) : undefined;
     // An approval that waits: blocked on it (4.7), until it is answered or rejected. host_state
     // takes only working and idle (4.14): the waiting is host_status's to say.
     const observed =
@@ -597,6 +675,104 @@ export class DshAdapter {
   /** A session's data directory: its launch's `DSH_HOME`, else the default account's. */
   private homeOf(id: string): string {
     return this.launched.get(id)?.env["DSH_HOME"] || this.dshHome();
+  }
+
+  /** Listens for batolin's dsh plugin (4.11 "dsh"); a failure is logged, the adapter goes on. */
+  private async listenForPlugins(): Promise<void> {
+    if (this.o.pluginSocket === null || this.channel !== null) return;
+    const channel = new PluginChannel({
+      path: this.o.pluginSocket,
+      version: this.o.version,
+      log: this.o.log,
+      isAccount: (home) => this.isAccount(home),
+      onSessions: () => void this.scanOnce(),
+      onEvent: (e) => this.onPluginEvent(e),
+    });
+    try {
+      await channel.listen();
+      this.channel = channel;
+    } catch (error) {
+      this.o.log(`dsh plugin channel not listening: ${(error as Error).message}`);
+    }
+  }
+
+  /** Whether `home` is a dsh account taken in: the default one, or one of the scanned. */
+  private isAccount(home: string): boolean {
+    return this.scanEnvs.some((e) => (e["DSH_HOME"] || this.dshHome()) === home);
+  }
+
+  /** A session's account environment: {} for the default account, else its DSH_HOME. */
+  private envOf(home: string): Record<string, string> {
+    return home === this.dshHome() ? {} : { DSH_HOME: home };
+  }
+
+  private onPluginEvent(e: PluginEvent): void {
+    const held = this.held.get(e.sessionId);
+    if (held === undefined || held.dshHome !== e.dshHome) return;
+    if (e.type === "approval/asked") held.approval = e.tool ?? "a tool";
+    else held.approval = null;
+    void this.reportState(e.sessionId, false);
+  }
+
+  /** adapter.claim (4.2) for a session titled <line>:<seat>; a refusal is logged once. */
+  private async claim(link: AdapterLink, s: PluginSession): Promise<void> {
+    const name = parseSeatName(s.title);
+    if (name === null) return;
+    try {
+      const result = (await link.request("adapter.claim", {
+        line: name.line,
+        seat: name.seat,
+        session_id: s.sessionId,
+        pid: null,
+        host_env: this.envOf(s.dshHome),
+        // The plugin steers a running session (now) and wakes an idle one (turn), and flushes:
+        // a confirmed delivery (4.11 "dsh").
+        capabilities: { push: ["now", "turn"], confirms: true },
+      })) as { instance: string };
+      this.claimRefusals.delete(s.sessionId);
+      this.owned.set(s.sessionId, {
+        line: name.line,
+        seat: name.seat,
+        instance: result.instance,
+        session_id: s.sessionId,
+      });
+      this.held.set(s.sessionId, { dshHome: s.dshHome, approval: null });
+    } catch (error) {
+      const code = error instanceof RequestError ? error.code : (error as Error).message;
+      const said = `${s.title} ${code}`;
+      if (this.claimRefusals.get(s.sessionId) !== said) {
+        this.claimRefusals.set(s.sessionId, said);
+        this.o.log(`claim ${s.sessionId} as ${s.title}: ${code}`);
+      }
+    }
+  }
+
+  /** A batch for a session a person opened: through the plugin, confirmed once flushed. */
+  private async deliverThroughPlugin(event: DeliverEvent, held: Held): Promise<void> {
+    if (event.mode !== "now" && event.mode !== "turn") {
+      await this.ack(event, "mode_not_supported");
+      return;
+    }
+    const r = (await this.channel?.deliver(
+      held.dshHome,
+      event.session_id,
+      event.mode,
+      event.text,
+    )) ?? {
+      ok: false,
+      error: "no_plugin",
+    };
+    if (!r.ok) {
+      await this.ack(event, r.error ?? "not_delivered");
+      return;
+    }
+    await this.tryRequest("inbox.ack", {
+      line: event.line,
+      seat: event.seat,
+      instance: event.instance,
+      ids: event.ids,
+      stage: "confirmed",
+    });
   }
 
   /** The default account's data directory: `DSH_HOME`, else `~/.dsh`. */

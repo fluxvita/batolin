@@ -369,3 +369,191 @@ test("transcript.open follows a held session's zstd record; others end gone", as
   await r.adapter.onEvent({ event: "transcript.close", tid: "t" });
   assert.equal(declaration().transcript, true);
 });
+
+// --- sessions a person opened, through the plugin (4.11 "dsh") -----------------------------------
+
+async function pluginRig(
+  t: TestContext,
+  answer: (op: string, params: Record<string, unknown>) => unknown,
+) {
+  const { connect } = await import("node:net");
+  const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
+  const r = await rig(t, answer, { pluginSocket: sock });
+  const socket = connect(sock);
+  await new Promise<void>((res) => socket.once("connect", () => res()));
+  t.after(() => socket.destroy());
+  const got: Record<string, unknown>[] = [];
+  let buf = "";
+  let deliverAnswer: (m: Record<string, unknown>) => object = (m) => ({
+    type: "delivered",
+    delivery_id: m["delivery_id"],
+    ok: true,
+  });
+  socket.setEncoding("utf8");
+  socket.on("data", (d: string) => {
+    buf += d;
+    for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
+      const m = JSON.parse(buf.slice(0, nl)) as Record<string, unknown>;
+      buf = buf.slice(nl + 1);
+      got.push(m);
+      if (m["type"] === "deliver") socket.write(`${JSON.stringify(deliverAnswer(m))}\n`);
+    }
+  });
+  const send = (m: object) => socket.write(`${JSON.stringify(m)}\n`);
+  send({ type: "hello", version: "0.0.0", dsh_home: r.dshHome, profile: "web", pid: 7 });
+  for (let i = 0; i < 200 && got.length === 0; i++) await new Promise((x) => setTimeout(x, 2));
+  return {
+    ...r,
+    got,
+    send,
+    setAnswer: (f: typeof deliverAnswer) => {
+      deliverAnswer = f;
+    },
+  };
+}
+
+test("a plugin session titled <line>:<seat> is listed and claimed, now and turn, confirmed", async (t) => {
+  const p = await pluginRig(t, (op) => (op === "adapter.claim" ? { instance: "2.1" } : {}));
+  assert.equal(p.got[0]?.["ok"], true, "hello taken: the default account");
+  p.send({
+    type: "sessions",
+    sessions: [
+      { session_id: S2, title: "default:review", status: "idle", cwd: "/w" },
+      { session_id: S1, title: "Fix the login page", status: "idle", cwd: "/w" },
+    ],
+  });
+  for (let i = 0; i < 200 && p.ops("adapter.claim").length === 0; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  const listed = p.ops("adapter.sessions").at(-1)?.params["sessions"] as {
+    session_id: string;
+    name: string;
+  }[];
+  assert.deepEqual(
+    listed.map((s) => [s.session_id, s.name]),
+    [[S2, "default:review"]],
+    "other titles stay here",
+  );
+  assert.deepEqual(p.ops("adapter.claim")[0]?.params, {
+    line: "default",
+    seat: "review",
+    session_id: S2,
+    pid: null,
+    host_env: {},
+    capabilities: { push: ["now", "turn"], confirms: true },
+  });
+  const ref = { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0 };
+  await p.adapter.onEvent({ event: "deliver", ...ref, mode: "now", ids: ["m1"], text: "hello" });
+  const d = p.got.find((m) => m["type"] === "deliver");
+  assert.deepEqual([d?.["session_id"], d?.["mode"], d?.["text"]], [S2, "now", "hello"]);
+  assert.deepEqual(p.ops("inbox.ack").at(-1)?.params, {
+    line: "default",
+    seat: "review",
+    instance: "2.1",
+    ids: ["m1"],
+    stage: "confirmed",
+  });
+  p.setAnswer((m) => ({
+    type: "delivered",
+    delivery_id: m["delivery_id"],
+    ok: false,
+    error: "flush failed",
+  }));
+  await p.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m2"], text: "x" });
+  assert.deepEqual(p.ops("inbox.ack").at(-1)?.params["stage"], "failed");
+  assert.deepEqual(p.ops("inbox.ack").at(-1)?.params["reason"], "flush failed");
+});
+
+test("a plugin session's state follows the plugin: running, and waiting on an approval", async (t) => {
+  const p = await pluginRig(t, (op) => (op === "adapter.claim" ? { instance: "2.1" } : {}));
+  p.send({
+    type: "sessions",
+    sessions: [{ session_id: S2, title: "default:review", status: "running" }],
+  });
+  for (let i = 0; i < 200 && p.ops("adapter.claim").length === 0; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  await p.adapter.scanOnce();
+  const last = () => p.ops("seat.report").at(-1)?.params;
+  assert.deepEqual(last()?.["observed"], { host_status: "busy", host_state: "working" });
+  p.send({ type: "approval/asked", session_id: S2, tool: "write", call_id: "c1" });
+  for (let i = 0; i < 200 && last()?.["waiting_for"] === undefined; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  assert.deepEqual(last()?.["observed"], { host_status: "waiting" });
+  assert.equal(last()?.["waiting_for"], "approval of write");
+  p.send({ type: "approval/decided", session_id: S2, tool: "write", call_id: "c1" });
+  p.send({
+    type: "sessions",
+    sessions: [{ session_id: S2, title: "default:review", status: "idle" }],
+  });
+  for (
+    let i = 0;
+    i < 200 && (last()?.["observed"] as { host_status?: string })?.host_status !== "idle";
+    i++
+  ) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  assert.deepEqual(last()?.["observed"], { host_status: "idle", host_state: "idle" });
+});
+
+test("a plugin of a DSH_HOME not taken in is refused", async (t) => {
+  const { connect } = await import("node:net");
+  const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
+  await rig(t, () => ({}), { pluginSocket: sock });
+  const socket = connect(sock);
+  t.after(() => socket.destroy());
+  let got = "";
+  socket.setEncoding("utf8");
+  socket.on("data", (d: string) => {
+    got += d;
+  });
+  await new Promise<void>((res) => socket.once("connect", () => res()));
+  socket.write(
+    `${JSON.stringify({ type: "hello", version: "0.0.0", dsh_home: "/elsewhere", profile: "web", pid: 1 })}\n`,
+  );
+  for (let i = 0; i < 200 && !got.includes("\n"); i++) await new Promise((x) => setTimeout(x, 2));
+  assert.match(got, /"ok":false/);
+});
+
+// Fails if, after the adapter restarts, a session a person opened that it held already is not
+// reached through the plugin again (the list gives the instance back; the claim is not redone).
+test("restarted: a held plugin session is reached again", async (t) => {
+  const p = await pluginRig(t, () => ({}));
+  await p.adapter.onEvent({
+    event: "instances",
+    instances: [
+      { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0, host_env: {} },
+    ],
+    scan: [{}],
+  });
+  p.send({
+    type: "sessions",
+    sessions: [{ session_id: S2, title: "default:review", status: "idle" }],
+  });
+  for (let i = 0; i < 200 && p.ops("adapter.sessions").length < 2; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  await p.adapter.scanOnce();
+  assert.equal(p.ops("adapter.claim").length, 0, "held already: not claimed again");
+  const ref = { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0 };
+  await p.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "hi" });
+  assert.equal(p.ops("inbox.ack").at(-1)?.params["stage"], "confirmed");
+});
+
+// Fails if, once its account is taken out (the scan list no longer has it), a plugin's sessions
+// are still listed, or its connection is still heard.
+test("an account taken out: its plugin is closed and its sessions no longer listed", async (t) => {
+  const p = await pluginRig(t, (op) => (op === "adapter.claim" ? { instance: "2.1" } : {}));
+  p.send({
+    type: "sessions",
+    sessions: [{ session_id: S2, title: "default:review", status: "idle" }],
+  });
+  for (let i = 0; i < 200 && p.ops("adapter.claim").length === 0; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  await p.adapter.onEvent({ event: "scan", scan: [{ DSH_HOME: "/elsewhere" }] });
+  await p.adapter.scanOnce();
+  const listed = p.ops("adapter.sessions").at(-1)?.params["sessions"] as unknown[];
+  assert.deepEqual(listed, []);
+});
