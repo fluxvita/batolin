@@ -44,7 +44,7 @@ btl start          # btl 是 batolin 的短名
 
 ## 状态和限制
 
-- **目前只支持 Claude Code。** 别的宿主的适配器在计划中。
+- **目前支持 Claude Code 和 Antigravity。** dsh 在 0.2.1，Codex 在 0.3.0。
 - **在 macOS 上测过。** Linux 按设计应该能用，但还没有完整实测。
 - **一个局域网。** 几台电脑经其中一台开的局域网中枢连起来（0.2）。公网云端（同事、不在同一网络的电脑）代码里有，但还不能用。
 - 同一台电脑、同一个操作系统用户之内，batolin 的限制是防会话出错的护栏，不是安全边界：见 [`SECURITY.md`](SECURITY.md)。

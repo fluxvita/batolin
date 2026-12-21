@@ -147,7 +147,7 @@ The full walkthrough, with a second Claude account, a seat batolin starts when a
 
 ## Status and limits
 
-- **Claude Code only, for now.** Adapters for Codex, Antigravity and dsh are planned for 0.3.0.
+- **Claude Code and Antigravity, for now.** dsh comes in 0.2.1 and Codex in 0.3.0.
 - **Tested on macOS.** Linux should work by design but has not been tried end to end.
 - **One local network.** Several computers join through a LAN hub one of them runs (0.2). The public cloud (colleagues, computers on different networks) is in the code but not ready for use.
 - Within one operating-system user on one computer, batolin's limits are guardrails against a session that goes wrong, not a security boundary: see [`SECURITY.md`](SECURITY.md).
