@@ -16,6 +16,8 @@ export interface ConfirmableOptions {
   lan(): boolean;
   log(line: string): void;
   now?: () => number;
+  /** Told when the count may have changed (local.follow). */
+  changed?(): void;
 }
 
 export class Confirmable implements CloudHandler {
@@ -50,6 +52,7 @@ export class Confirmable implements CloudHandler {
     this.generation++;
     this.again = false;
     this.expiries = null;
+    this.o.changed?.();
   }
 
   event(frame: Record<string, unknown>): boolean {
@@ -72,7 +75,10 @@ export class Confirmable implements CloudHandler {
     const asked = ++this.generation;
     void this.ask()
       .then((expiries) => {
-        if (asked === this.generation && expiries !== undefined) this.expiries = expiries;
+        if (asked === this.generation && expiries !== undefined) {
+          this.expiries = expiries;
+          this.o.changed?.();
+        }
       })
       .finally(() => {
         this.asking = false;

@@ -230,6 +230,25 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     this.o.states?.adapterGone(host);
     this.launcher?.adapterGone(host);
     this.onAdapterGone?.(host);
+    this.onlineChanged();
+  }
+
+  private readonly onlineListeners = new Set<() => void>();
+
+  /** Called when an adapter attaches or goes (local.status adapters, local.follow). */
+  onOnlineChange(listener: () => void): () => void {
+    this.onlineListeners.add(listener);
+    return () => this.onlineListeners.delete(listener);
+  }
+
+  private onlineChanged(): void {
+    for (const l of [...this.onlineListeners]) {
+      try {
+        l();
+      } catch {
+        // A listener's failure is not the adapters'.
+      }
+    }
   }
 
   /** Told when an adapter goes (what it was doing for others ends: records being read, 0036). */
@@ -287,6 +306,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     });
     // An adapter of this kind is online: the launcher may start what was waiting for it.
     this.launcher?.poke();
+    this.onlineChanged();
     return null;
   }
 

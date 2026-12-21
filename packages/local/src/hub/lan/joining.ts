@@ -95,6 +95,11 @@ export interface JoiningOptions {
   networkId: string;
   epoch: number;
   now?: () => number;
+  /** For the expiry of a join waiting (joins.changed); real timers otherwise. */
+  timers?: {
+    setTimeout(fn: () => void, ms: number): unknown;
+    clearTimeout(handle: unknown): void;
+  };
 }
 
 const sha256 = (data: Buffer | string) => createHash("sha256").update(data).digest();
@@ -115,10 +120,62 @@ export class Joining implements LanOps {
   readonly ops = JOINING_OPS;
   private readonly o: JoiningOptions;
   private readonly now: () => number;
+  private readonly timers: NonNullable<JoiningOptions["timers"]>;
+  private readonly changeListeners = new Set<() => void>();
+  /** join.list as last told (its rows as JSON): none at first. */
+  private lastSeen = "[]";
+  /** The timer for the earliest expiry of a join waiting. */
+  private expiry: unknown = null;
 
   constructor(options: JoiningOptions) {
     this.o = options;
     this.now = options.now ?? Date.now;
+    this.timers = options.timers ?? {
+      setTimeout: (fn, ms) => setTimeout(fn, ms).unref(),
+      clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout),
+    };
+  }
+
+  /**
+   * Called when the joins waiting for approval (join.list) change: one revealed, claimed,
+   * rejected, decided or expired (5.11 joins.changed). Returns what removes it.
+   */
+  onChanged(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => this.changeListeners.delete(listener);
+  }
+
+  /**
+   * Looks at join.list again: the listeners are told when it differs from the last look, and the
+   * next expiry is waited for. Called after each change here, and on each change of the pending
+   * proposals (a join's approval decided leaves the list).
+   */
+  recheck(): void {
+    const now = this.now();
+    const rows = this.waiting(now);
+    const seen = JSON.stringify(rows);
+    const changed = seen !== this.lastSeen;
+    this.lastSeen = seen;
+    this.timers.clearTimeout(this.expiry);
+    this.expiry = null;
+    if (rows.length > 0) {
+      const next = Math.min(...rows.map((r) => r.expires));
+      this.expiry = this.timers.setTimeout(() => this.recheck(), Math.max(0, next - now) + 1);
+    }
+    if (!changed) return;
+    for (const l of [...this.changeListeners]) {
+      try {
+        l();
+      } catch {
+        // A listener's failure is not Joining's.
+      }
+    }
+  }
+
+  /** Stops waiting for expiries (the hub closing). */
+  close(): void {
+    this.timers.clearTimeout(this.expiry);
+    this.expiry = null;
   }
 
   // ---- POST /lan/join/commit, /lan/join/reveal ----
@@ -149,6 +206,7 @@ export class Joining implements LanOps {
     }
     for (const [name, value] of Object.entries(answer.headers ?? {})) res.setHeader(name, value);
     sendJson(res, answer.status, answer.body);
+    if (path === "/lan/join/reveal" && answer.status === 200) this.recheck();
     return true;
   }
 
@@ -366,12 +424,18 @@ export class Joining implements LanOps {
     switch (op) {
       case "join.list":
         return this.list();
-      case "join.reject":
-        return this.reject(params);
+      case "join.reject": {
+        const done = this.reject(params);
+        this.recheck();
+        return done;
+      }
       case "device.withdraw":
         return this.withdraw(c);
-      default:
-        return this.claim(c, params);
+      default: {
+        const done = this.claim(c, params);
+        this.recheck();
+        return done;
+      }
     }
   }
 
@@ -387,10 +451,12 @@ export class Joining implements LanOps {
     source: string;
     created: number;
     rejoin: number;
+    expires: number;
   }[] {
     return this.o.db
       .prepare(
-        `SELECT j.id AS "index", j.device_name, j.source, j.created, j.rejoin FROM lan_joins j
+        `SELECT j.id AS "index", j.device_name, j.source, j.created, j.rejoin, j.expires
+         FROM lan_joins j
          JOIN device_authorizations a ON a.device_code_hash = j.device_code_hash
          LEFT JOIN proposals p ON p.id = a.proposal_id
          WHERE j.expires > ? AND j.voided IS NULL AND a.consumed IS NULL
@@ -403,6 +469,7 @@ export class Joining implements LanOps {
       source: string;
       created: number;
       rejoin: number;
+      expires: number;
     }[];
   }
 

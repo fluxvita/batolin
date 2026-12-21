@@ -31,6 +31,15 @@ import type { RunEvent } from "./store/store.ts";
 import type { WildcardStatus } from "./wildcard.ts";
 
 /** 4.14 `local.status`. */
+/** An adapter online as local.status gives it (4.14): its declaration's fields too. */
+export interface OnlineAdapterStatus {
+  host: string;
+  version: string | null;
+  builtin: boolean;
+  online_since: string;
+  [field: string]: unknown;
+}
+
 export interface LocalStatus {
   pid: number;
   version: string;
@@ -66,6 +75,10 @@ export interface LocalStatus {
   resident_processes: ResidentProcess[];
   /** The adapters that come with batolin, one per host (4.13, 4.14). */
   builtin_adapters: BuiltinState[];
+  /** The accounts paused (4.16): `[{kind, host_env, reason, since, until, seat}]`; none yet. */
+  paused_accounts: Record<string, unknown>[];
+  /** The adapters online: each one's declaration as it said hello, and what it scans (4.14). */
+  adapters: OnlineAdapterStatus[];
   /**
    * This device's cloud (4.15 cloud.json, 5.10): `none`, or the connection's state; and the
    * remote seats whose $sys.seat is not followed for the cap (5.10, !237).
@@ -76,6 +89,12 @@ export interface LocalStatus {
     lines: string[];
     /** Why leaving.json cannot be read (0035): no line is newly taken part in meanwhile. */
     leaving_problem: string | null;
+    /** The latest user.reset notice's time (Unix seconds), or null (5.11 "忘了口令"). */
+    user_reset_at: number | null;
+    /** The joins waiting on a LAN hub (join.list's count), or null (4.14). */
+    joins_waiting: number | null;
+    /** Bumped on each proposals.changed and joins.changed (batolin ui's inbox), or null. */
+    inbox_rev: number | null;
     /**
      * How many pending proposals this device may confirm now, on a LAN hub (4.13 "等这台设备
      * 确认的提案"); null when not known (not asked yet, not connected, not a LAN hub).
