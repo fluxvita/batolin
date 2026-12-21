@@ -2,6 +2,7 @@
 // Context Handover packets, and Web App proactive live nudges.
 // Pure DOM nodes only; 100% CSP safe.
 
+import { isSeat, isSeatUnreadCompletion, seatCompletion, seatTitle } from "./graph.js";
 import { iconEl } from "./icons.js";
 import { makeLiquidMorphSvg } from "./motion.js";
 import { textElement, visible } from "./text.js";
@@ -30,11 +31,20 @@ function t(tag, text, o) {
 /**
  * @typedef {{
  *   key: string,
+ *   itemKind: "thread" | "completion",
  *   threadId: string,
  *   line: string,
  *   seat: string,
+ *   seatTitle: string | null,
  *   title: string,
  *   summary: string,
+ *   body?: string,
+ *   completionId?: string,
+ *   completionStep?: number,
+ *   completionKind?: "delivered" | "needs_input",
+ *   durationMs?: number,
+ *   toolSteps?: number,
+ *   substantive?: boolean,
  *   updated: string,
  *   worktree: { branch: string, dirtyCount: number, dirty: boolean, path: string | null } | null,
  *   checks: { label: string, ok: boolean } | null,
@@ -145,20 +155,34 @@ export function extractSeatChecks(obj) {
 }
 
 /**
- * Collects completed (`status === "done"`) threads across lines into the Review & Reject Inbox,
- * filtering out already accepted or reopened items.
+ * Collects completed (`status === "done"`) threads AND unread natural turn completions across lines
+ * into the unified Review & Completion Inbox, filtering out already accepted/acked items.
  * @param {{ line: string, objects: Map<string, Record<string, unknown>>, threads: Map<string, import("./threads.js").Thread> }[]} snaps
  * @param {Set<string>} acceptedReviewKeys
+ * @param {ReadonlySet<string>} [ackedCompletions]
+ * @param {string} [reviewBaselineIso]
  * @returns {ReviewInboxItem[]}
  */
-export function collectReviewItems(snaps, acceptedReviewKeys) {
+export function collectReviewItems(
+  snaps,
+  acceptedReviewKeys,
+  ackedCompletions = new Set(),
+  reviewBaselineIso = "",
+) {
+  const baselineMs = reviewBaselineIso !== "" ? Date.parse(reviewBaselineIso) : Number.NaN;
   /** @type {ReviewInboxItem[]} */
   const items = [];
   for (const s of snaps) {
+    /** @type {Map<string, number>} */
+    const threadDoneSeatTs = new Map();
     for (const th of s.threads.values()) {
       if (th.status !== "done") continue;
       const key = `${s.line}|${th.id}`;
       if (acceptedReviewKeys.has(key)) continue;
+      const parsedTs = Date.parse(th.updated);
+      if (!Number.isNaN(baselineMs) && !Number.isNaN(parsedTs) && parsedTs < baselineMs) {
+        continue;
+      }
       const seat = th.assignees[0] ?? th.opener ?? "agent";
       const obj = s.objects.get(seat);
       const lastMsg = th.messages[th.messages.length - 1];
@@ -166,14 +190,57 @@ export function collectReviewItems(snaps, acceptedReviewKeys) {
         typeof lastMsg?.body === "string" && lastMsg.body.trim() !== ""
           ? lastMsg.body.trim().replace(/\s+/g, " ").slice(0, 140)
           : th.title;
+      if (!Number.isNaN(parsedTs)) {
+        const prev = threadDoneSeatTs.get(seat) ?? 0;
+        if (parsedTs > prev) threadDoneSeatTs.set(seat, parsedTs);
+      }
       items.push({
         key,
+        itemKind: "thread",
         threadId: th.id,
         line: s.line,
         seat,
+        seatTitle: seatTitle(obj, seat),
         title: th.title || "阶段任务已结案",
         summary,
         updated: th.updated,
+        worktree: extractWorktreeStatus(obj),
+        checks: extractSeatChecks(obj),
+        artifacts: extractSeatArtifacts(obj),
+      });
+    }
+
+    for (const obj of s.objects.values()) {
+      if (!isSeat(obj)) continue;
+      if (!isSeatUnreadCompletion(obj, ackedCompletions)) continue;
+      const comp = seatCompletion(obj);
+      if (comp === null) continue;
+      const seat = String(obj["seat"]);
+      const key = `comp|${s.line}|${seat}|${comp.id}`;
+      if (acceptedReviewKeys.has(key)) continue;
+      // Avoid duplicating a seat that already has a fresh formal `done` thread within 2 minutes.
+      const doneTs = threadDoneSeatTs.get(seat);
+      const compTs = Date.parse(comp.finishedAt);
+      if (doneTs !== undefined && !Number.isNaN(compTs) && Math.abs(doneTs - compTs) <= 120_000) {
+        continue;
+      }
+      items.push({
+        key,
+        itemKind: "completion",
+        threadId: "",
+        line: s.line,
+        seat,
+        seatTitle: seatTitle(obj, seat),
+        title: comp.title,
+        summary: comp.summary,
+        body: comp.body,
+        completionId: comp.id,
+        completionStep: comp.step,
+        completionKind: comp.kind,
+        durationMs: comp.durationMs,
+        toolSteps: comp.toolSteps,
+        substantive: comp.substantive,
+        updated: comp.finishedAt || new Date().toISOString(),
         worktree: extractWorktreeStatus(obj),
         checks: extractSeatChecks(obj),
         artifacts: extractSeatArtifacts(obj),

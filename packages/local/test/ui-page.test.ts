@@ -13,7 +13,7 @@ import {
   startSession,
   tokenFromHash,
 } from "../src/ui/page/boot.js";
-import { visible } from "../src/ui/page/text.js";
+import { formatDurationShort, renderMarkdown, visible } from "../src/ui/page/text.js";
 
 const PAGE = new URL("../src/ui/page/", import.meta.url);
 const TOKEN = "BBBBBBBBBBBBBBBBBBBBBB";
@@ -218,5 +218,158 @@ describe("the page's scripts", () => {
       const text = readFileSync(new URL(f, PAGE), "utf8");
       for (const re of forbidden) assert.ok(!re.test(text), `${f}: ${re}`);
     }
+  });
+});
+
+describe("renderMarkdown (pure DOM, CSP safe)", () => {
+  type FakeNode = {
+    tag: string;
+    className: string;
+    textContent: string;
+    href?: string;
+    target?: string;
+    rel?: string;
+    type?: string;
+    title?: string;
+    children: FakeNode[];
+    listeners: Record<string, ((ev: { stopPropagation: () => void }) => void)[]>;
+    classList: {
+      set: Set<string>;
+      add: (...c: string[]) => void;
+      remove: (...c: string[]) => void;
+      contains: (c: string) => boolean;
+      toggle: (c: string, force?: boolean) => void;
+    };
+    appendChild: (n: FakeNode) => FakeNode;
+    append: (...ns: FakeNode[]) => void;
+    addEventListener: (ev: string, fn: (e: { stopPropagation: () => void }) => void) => void;
+  };
+
+  function fakeDoc() {
+    const makeEl = (tag: string): FakeNode => {
+      const set = new Set<string>();
+      const node: FakeNode = {
+        tag,
+        className: "",
+        textContent: "",
+        children: [],
+        listeners: {},
+        classList: {
+          set,
+          add: (...cs) => {
+            for (const c of cs) set.add(c);
+          },
+          remove: (...cs) => {
+            for (const c of cs) set.delete(c);
+          },
+          contains: (c) => set.has(c),
+          toggle: (c, force) => {
+            const on = force === undefined ? !set.has(c) : force;
+            if (on) set.add(c);
+            else set.delete(c);
+          },
+        },
+        appendChild: (n) => {
+          node.children.push(n);
+          return n;
+        },
+        append: (...ns) => {
+          node.children.push(...ns);
+        },
+        addEventListener: (ev, fn) => {
+          const list = node.listeners[ev] ?? [];
+          list.push(fn);
+          node.listeners[ev] = list;
+        },
+      };
+      return node;
+    };
+    return {
+      createElement: (tag: string) => makeEl(tag),
+      createTextNode: (txt: string) => ({ ...makeEl("#text"), textContent: txt }),
+    };
+  }
+
+  function findAll(root: FakeNode, pred: (n: FakeNode) => boolean): FakeNode[] {
+    const out: FakeNode[] = [];
+    const walk = (n: FakeNode) => {
+      if (pred(n)) out.push(n);
+      for (const ch of n.children) walk(ch);
+    };
+    walk(root);
+    return out;
+  }
+
+  it("renders headings, lists, code blocks, tables, safe links, file chips, and neutralizes javascript: & bidi", () => {
+    const doc = fakeDoc();
+    const copied: string[] = [];
+    const md = [
+      "## 结案报告",
+      "",
+      "已完成 **核心修改**，详见 [app.js](file:///tmp/demo/app.js) 与 [官网](https://example.com/ok) 以及 [坏链](javascript:alert(1))。",
+      "",
+      "| 项目 | 状态 |",
+      "| --- | --- |",
+      "| 测试 | `55/55 PASS` |",
+      "",
+      "- 项目一 ‮spoof",
+      "- 项目二",
+      "",
+      "```ts",
+      "const ok = true;",
+      "```",
+    ].join("\n");
+
+    const el = renderMarkdown(doc as unknown as Parameters<typeof renderMarkdown>[0], md, {
+      onCopy: (txt) => copied.push(txt),
+    }) as unknown as FakeNode;
+
+    assert.equal(findAll(el, (n) => n.tag === "h4").length, 1);
+    assert.equal(findAll(el, (n) => n.tag === "table").length, 1);
+    assert.equal(findAll(el, (n) => n.tag === "ul").length, 1);
+    assert.equal(findAll(el, (n) => n.tag === "strong").length, 1);
+
+    // Only https:// link becomes <a>; javascript: is never an <a>!
+    const anchors = findAll(el, (n) => n.tag === "a");
+    assert.equal(anchors.length, 1);
+    assert.equal(anchors[0]?.href, "https://example.com/ok");
+    assert.equal(anchors[0]?.rel, "noopener noreferrer");
+
+    // file:// link becomes a clickable chip that copies local path
+    const chips = findAll(el, (n) => n.className === "md-file-chip");
+    assert.equal(chips.length, 1);
+    chips[0]?.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+    assert.equal(copied[0], "/tmp/demo/app.js");
+
+    // Code block has a copy button copying the exact code
+    const copyBtns = findAll(el, (n) => n.className === "md-code-copy");
+    assert.equal(copyBtns.length, 1);
+    copyBtns[0]?.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+    assert.equal(copied[1], "const ok = true;");
+
+    // Bidi control char is escaped via visible()
+    const texts = findAll(el, (n) => n.tag === "#text").map((n) => n.textContent);
+    assert.ok(texts.some((s) => s.includes("⟨U+202E⟩")));
+  });
+
+  it("formats short durations and clamps collapsible long replies", () => {
+    assert.equal(formatDurationShort(15_000), "15s");
+    assert.equal(formatDurationShort(134_000), "2m14s");
+    assert.equal(formatDurationShort(3_660_000), "1h01m");
+
+    const doc = fakeDoc();
+    const longMd = Array.from({ length: 26 }, (_, i) => `- 第 ${i + 1} 行验收结论`).join("\n");
+    const root = renderMarkdown(doc as unknown as Parameters<typeof renderMarkdown>[0], longMd, {
+      collapsible: true,
+      collapseLines: 10,
+    }) as unknown as FakeNode;
+    const content = root.children[0];
+    const toggle = root.children[1];
+    assert.ok(content !== undefined && toggle !== undefined);
+    assert.equal(content.classList.contains("is-clamped"), true);
+    assert.equal(toggle.textContent, "展开全文");
+    toggle.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+    assert.equal(content.classList.contains("is-clamped"), false);
+    assert.equal(toggle.textContent, "收起");
   });
 });

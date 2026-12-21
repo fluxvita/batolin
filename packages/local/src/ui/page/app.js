@@ -17,12 +17,18 @@ import { call, PROBLEM_TEXT, startSession } from "./boot.js";
 import { renderRelations, renderRoster, renderTasks, renderThread } from "./collab.js";
 import { coalesceRender, keyedList } from "./dom.js";
 import {
+  analyzeDecisionOption,
   context,
   contextHealth,
   hostCapabilities,
+  isArchivedSeat,
   isSeat,
+  isSeatUnreadCompletion,
   normalizeTranscript,
+  seatCompletion,
+  seatGroup,
   seatQuestion,
+  seatTitle,
   stateClass,
 } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
@@ -88,7 +94,13 @@ import {
   renderTriageDock,
   SEAT_STATE_TEXT,
 } from "./overview.js";
-import { textElement, visible } from "./text.js";
+import {
+  formatDurationShort,
+  formatRelativeShort,
+  renderMarkdown,
+  textElement,
+  visible,
+} from "./text.js";
 import {
   attentionItems,
   buildThreads,
@@ -172,6 +184,7 @@ function isModalOpen() {
   return (
     page.paletteOpen ||
     page.activeSpawn !== null ||
+    page.activeOrgModal !== null ||
     page.activeDecision !== null ||
     page.activeProposal !== null ||
     page.activeJoin !== null
@@ -194,7 +207,9 @@ function syncActiveLineOptionCount() {
   const count = [...page.status.objects.values()].filter(isSeat).length;
   for (const opt of select.options) {
     if (opt.value === page.line) {
-      const nextText = visible(`${page.line} (${count})`);
+      const meta = projectMetaFor(page.line);
+      const label = meta.name && meta.name !== page.line ? meta.name : page.line;
+      const nextText = visible(`${label} (${count})`);
       if (opt.textContent !== nextText) opt.textContent = nextText;
       break;
     }
@@ -374,6 +389,18 @@ const page = {
   activeDecision: null,
   /** Active "+ 新建 Agent" sheet state (0031 wildcard derivation). @type {{ line: string, poolPrefix: string, suffix: string, prompt: string, deviceHint: string | null, remoteHint: boolean | null } | null} */
   activeSpawn: null,
+  /** Active Project (L1) / Squad (L2) organization modal sheet. @type {{ kind: "project-create" | "project-edit" | "squad-create" | "squad-edit" | "import-seats", line?: string, squadId?: string } | null} */
+  activeOrgModal: null,
+  /** Multi-project (L1) & Squad Folder (L2) workspace structure synced with bridge or local fallback. */
+  supportsWorkspaceOrg: false,
+  /** @type {{ version: number, projects: { id: string, name: string, color: string, squads: { id: string, name: string, color: string, collapsed?: boolean }[] }[], seatProject: Record<string, string>, seatSquad: Record<string, string> }} */
+  workspaceOrg: { version: 1, projects: [], seatProject: {}, seatSquad: {} },
+  /** Locally toggled collapsed L2 squad folder IDs (`${line}:${squadId}` or bare `squadId`). @type {Set<string>} */
+  collapsedSquads: new Set(),
+  /** Local fallback seat->squad overrides when backend has no `workspace_org`. @type {Map<string, string | null>} */
+  localSeatSquadOverrides: new Map(),
+  /** In-page artifact preview lightbox state (zero extra browser tabs). @type {{ url: string, seat: string | null, items: { id: string, kind: "image" | "video" | "html", name: string, relPath: string, previewUrl: string, rawUrl: string }[], index: number, mode: "media" | "studio", zoom: "fit" | "100" | "200", darkMatte: boolean, vp: "desktop" | "tablet" | "mobile", speed: number } | null} */
+  artifactLightbox: null,
   decisionSelectedOpt: 0,
   /** Session-only user priority overrides (`key -> P0/P1/P2`). @type {Map<string, "P0" | "P1" | "P2">} */
   priorityOverrides: new Map(),
@@ -388,6 +415,13 @@ const page = {
   /** @type {Set<string>} */
   seenDoneThreads: new Set(),
   seenDoneSeeded: false,
+  /** @type {Set<string>} */
+  seenCompletions: new Set(),
+  seenCompletionsSeeded: false,
+  /** Optimistic + session-tracked acknowledged natural completion IDs. @type {Set<string>} */
+  ackedCompletions: new Set(),
+  supportsAckCompletion: false,
+  reviewBaselineAt: "",
   /** @type {Map<string, number>} */
   alertLastNotifiedAt: new Map(),
   /** @type {Map<string, number>} */
@@ -513,6 +547,8 @@ const page = {
   collabStatus: /** @type {"all" | "needs_you" | "active" | "done"} */ ("all"),
   /** Active 4-second undoable dispatch safety buffer. @type {{ label: string, commitLabel?: string, delayMs: number, timer: number, commit: () => Promise<void>, cancel?: () => void } | null} */
   pendingUndo: null,
+  /** In-place 2-tap armed state for high-risk decision options (cross-seat / >=85% overload / irreversible). @type {{ key: string, idx: number, timer: number } | null} */
+  decisionArmed: null,
   /** @type {string | null} */
   hoverAccount: null,
   /** @type {string | null} */
@@ -537,6 +573,12 @@ const page = {
   closedThreads: new Set(),
   /** @type {Set<string>} */
   archivedAlerts: new Set(),
+  /** @type {Set<string>} */
+  optimisticArchived: new Set(),
+  archivedTrayOpen: false,
+  /** Loopback launcher URL for automatic recovery after ephemeral UiServer restart. @type {string | null} */
+  launcherUrl: null,
+  wsFailCount: 0,
   /** @type {{ code: string, message: string }[]} */
   doctorWarnings: [],
   /** @type {Record<"now" | "collab", Snapshot | null>} */
@@ -570,7 +612,8 @@ function syncDepthLayer() {
       page.activeProposal !== null ||
       page.activeJoin !== null ||
       page.activeDecision !== null ||
-      page.activeSpawn !== null);
+      page.activeSpawn !== null ||
+      page.activeOrgModal !== null);
   document.body.classList.toggle("has-depth-layer", active);
 }
 
@@ -852,15 +895,463 @@ function seatSnapshot(seat, objs = page.status.objects) {
   return { seat, instanceKey, questionSince };
 }
 
-/** Opens an L3 Artifact Preview Studio URL cleanly (via native macOS bridge when inside Overlay).
- * @param {string} url */
-function openArtifactPreview(url) {
+/**
+ * Returns true if `rawUrl` shares the exact same origin as the current page
+ * (safe for direct inline `<img>` / `<video>` rendering under strict `img-src 'self'`).
+ * @param {string} rawUrl
+ */
+function isSameOriginUrl(rawUrl) {
+  try {
+    return new URL(rawUrl, location.href).origin === location.origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Builds a default-visible horizontal visual artifact carousel strip (images, video frames, HTML cards).
+ * Clicking any card opens `#artifact-lightbox` in-page (never opens a new browser tab).
+ * @param {string} seat
+ * @param {NonNullable<ReturnType<typeof extractSeatArtifacts>>} arts
+ * @param {{ mentionText?: string, compact?: boolean, showHeader?: boolean, limit?: number }} [opts]
+ */
+function buildArtifactCarousel(seat, arts, opts = {}) {
+  const wrap = document.createElement("div");
+  wrap.className = "art-carousel-wrap";
+
+  const mention = opts.mentionText ?? "";
+  const sorted =
+    mention !== "" && arts.items.length > 1
+      ? [...arts.items].sort((a, b) => {
+          const am = mention.includes(a.name) ? 0 : 1;
+          const bm = mention.includes(b.name) ? 0 : 1;
+          return am - bm;
+        })
+      : [...arts.items];
+
+  if (opts.showHeader !== false) {
+    const head = document.createElement("div");
+    head.className = "art-carousel-head";
+    const sumParts = [];
+    if (arts.images > 0) sumParts.push(`截图 ${arts.images}`);
+    if (arts.videos > 0) sumParts.push(`视频 ${arts.videos}`);
+    if (arts.htmls > 0) sumParts.push(`原型 ${arts.htmls}`);
+    const titleEl = document.createElement("span");
+    titleEl.className = "art-carousel-title";
+    titleEl.append(
+      iconEl(document, arts.videos > 0 ? "film" : arts.htmls > 0 ? "globe" : "image", { size: 12 }),
+      t("span", `产物 · ${sumParts.join(" · ") || `${arts.total} 项`}`),
+    );
+    head.append(titleEl);
+    if (arts.galleryUrl !== null) {
+      const allBtn = document.createElement("button");
+      allBtn.type = "button";
+      allBtn.className = "btn-subtle sm";
+      allBtn.title = "页内打开全部产物灯箱（支持缩放、视频播放与前后对比）";
+      allBtn.append(iconEl(document, "layers", { size: 11 }), t("span", `全部 (${arts.total})`));
+      const gUrl = arts.galleryUrl;
+      allBtn.addEventListener("click", () => openArtifactPreview(gUrl, { seat, items: sorted }));
+      head.append(allBtn);
+    }
+    wrap.append(head);
+  }
+
+  const strip = document.createElement("div");
+  strip.className = `art-carousel${opts.compact ? " is-compact" : ""}`;
+  const limit = opts.limit ?? 14;
+  for (const item of sorted.slice(0, limit)) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = `art-card${item.kind === "html" ? " is-html-card" : ""}`;
+    card.title = `页内预览 ${item.relPath || item.name}`;
+    const sameOrg = isSameOriginUrl(item.rawUrl);
+    if (item.kind === "image" && sameOrg) {
+      const img = document.createElement("img");
+      img.className = "art-card-img";
+      img.src = item.rawUrl;
+      img.alt = visible(item.name);
+      img.loading = "lazy";
+      card.append(img);
+    } else if (item.kind === "video" && sameOrg) {
+      const vid = document.createElement("video");
+      vid.className = "art-card-video";
+      vid.src = `${item.rawUrl}#t=0.2`;
+      vid.muted = true;
+      vid.preload = "metadata";
+      vid.playsInline = true;
+      const play = document.createElement("span");
+      play.className = "art-card-play";
+      play.append(iconEl(document, "play", { size: 12 }));
+      card.append(vid, play, t("span", "VIDEO", { className: "art-card-badge is-video" }));
+    } else {
+      const box = document.createElement("div");
+      box.className = "art-card-html";
+      box.append(
+        iconEl(
+          document,
+          item.kind === "video" ? "film" : item.kind === "html" ? "globe" : "image",
+          {
+            size: 18,
+          },
+        ),
+        t("span", item.kind === "html" ? "HTML 原型" : item.kind === "video" ? "视频" : "截图"),
+      );
+      card.append(
+        box,
+        t("span", item.kind.toUpperCase(), { className: `art-card-badge is-${item.kind}` }),
+      );
+    }
+    card.append(t("span", item.name, { className: "art-card-cap" }));
+    const itemId = item.id;
+    card.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openArtifactPreview(item.previewUrl, { seat, itemId, items: sorted });
+    });
+    strip.append(card);
+  }
+  wrap.append(strip);
+  return wrap;
+}
+
+/**
+ * Returns an `onFileClick` handler for `renderMarkdown` that intercepts local artifact paths
+ * (e.g. `demo_preview.mp4`, `qa_sheet.jpg`) and opens them directly
+ * in the in-page `#artifact-lightbox` instead of copying a path or opening a new tab.
+ * @param {string} seat
+ * @param {ReturnType<typeof extractSeatArtifacts>} arts
+ */
+function makeMarkdownFileClickHandler(seat, arts) {
+  return (/** @type {string} */ localPath, /** @type {string} */ label) => {
+    if (arts === null || arts.items.length === 0) return false;
+    const base = localPath.split("/").pop()?.toLowerCase() ?? "";
+    const lbl = label.trim().toLowerCase();
+    const hit = arts.items.find(
+      (it) =>
+        it.name.toLowerCase() === base ||
+        it.name.toLowerCase() === lbl ||
+        (it.relPath !== "" && localPath.toLowerCase().endsWith(it.relPath.toLowerCase())),
+    );
+    if (hit !== undefined) {
+      openArtifactPreview(hit.previewUrl, { seat, itemId: hit.id, items: arts.items });
+      return true;
+    }
+    if (/\.(png|jpe?g|webp|gif|mp4|mov|webm|html?)$/i.test(base) && arts.galleryUrl) {
+      openArtifactPreview(arts.galleryUrl, { seat, items: arts.items });
+      return true;
+    }
+    return false;
+  };
+}
+
+/**
+ * Opens an L3 Artifact Preview in-page inside `#artifact-lightbox` when same-origin
+ * (zero extra browser tabs/windows!), falling back to new tab only for cross-origin URLs.
+ * @param {string} url
+ * @param {{ seat?: string, itemId?: string, items?: { id: string, kind: "image" | "video" | "html", name: string, relPath: string, previewUrl: string, rawUrl: string }[], studio?: boolean }} [opts]
+ */
+function openArtifactPreview(url, opts = {}) {
   if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(url)) return;
-  if (nativeOverlayBridge() !== null) {
-    postNativeOverlay({ type: "openPreview", url });
+  let parsed;
+  try {
+    parsed = new URL(url, location.href);
+  } catch {
     return;
   }
-  window.open(url, "_blank", "noopener,noreferrer");
+  const sameOrigin = parsed.origin === location.origin;
+  if (!sameOrigin) {
+    if (nativeOverlayBridge() !== null) {
+      postNativeOverlay({ type: "openPreview", url });
+      return;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+
+  const seatParam = opts.seat ?? parsed.searchParams.get("seat");
+  const idParam = opts.itemId ?? parsed.searchParams.get("id");
+
+  // Seed immediately from seat signals so lightbox opens in 0ms without network wait
+  /** @type {{ id: string, kind: "image" | "video" | "html", name: string, relPath: string, previewUrl: string, rawUrl: string }[]} */
+  let items = Array.isArray(opts.items) ? [...opts.items] : [];
+  if (items.length === 0 && seatParam) {
+    const obj =
+      page.status.objects.get(seatParam) ??
+      [...page.allLines.values()].map((s) => s.objects.get(seatParam)).find(Boolean);
+    const arts = extractSeatArtifacts(obj);
+    if (arts !== null && arts.items.length > 0) items = [...arts.items];
+  }
+  let idx = idParam ? items.findIndex((it) => it.id === idParam) : 0;
+  if (idx < 0) idx = 0;
+
+  page.artifactLightbox = {
+    url: parsed.href,
+    seat: seatParam,
+    items,
+    index: idx,
+    mode: opts.studio === true || items.length === 0 ? "studio" : "media",
+    zoom: "fit",
+    darkMatte: false,
+    vp: "desktop",
+    speed: 1,
+  };
+  syncOverlaySheetBodyClass();
+  renderArtifactLightbox();
+  if (isOverlaySurface) syncOverlayGeometryFromState();
+
+  // Fetch complete artifact list for this seat on same origin so all attachments appear in filmstrip
+  if (seatParam) {
+    const apiUrl = `${location.origin}/api/artifacts?seat=${encodeURIComponent(seatParam)}`;
+    void fetch(apiUrl)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const lb = page.artifactLightbox;
+        if (lb === null || lb.seat !== seatParam) return;
+        const list = Array.isArray(data?.artifacts) ? data.artifacts : [];
+        if (list.length === 0) return;
+        const curId = lb.items[lb.index]?.id ?? idParam;
+        lb.items = list.map((/** @type {Record<string, unknown>} */ a) => ({
+          id: String(a["id"] ?? ""),
+          kind: a["kind"] === "video" ? "video" : a["kind"] === "html" ? "html" : "image",
+          name: String(a["name"] ?? ""),
+          relPath: String(a["relPath"] ?? a["name"] ?? ""),
+          previewUrl: String(a["previewUrl"] ?? ""),
+          rawUrl: String(a["rawUrl"] ?? ""),
+        }));
+        const nextIdx = curId ? lb.items.findIndex((it) => it.id === curId) : 0;
+        lb.index = nextIdx >= 0 ? nextIdx : 0;
+        if (!opts.studio && lb.mode === "studio" && lb.items.length > 0) lb.mode = "media";
+        renderArtifactLightbox();
+      })
+      .catch(() => {
+        // Keep seeded items cleanly if fetch fails
+      });
+  }
+}
+
+function closeArtifactLightbox() {
+  if (page.artifactLightbox === null) return;
+  page.artifactLightbox = null;
+  const box = document.getElementById("artifact-lightbox");
+  const bd = document.getElementById("artifact-backdrop");
+  if (box !== null) {
+    box.hidden = true;
+    box.replaceChildren();
+  }
+  if (bd !== null) bd.hidden = true;
+  syncOverlaySheetBodyClass();
+  if (isOverlaySurface) syncOverlayGeometryFromState();
+}
+
+/** @param {number} delta */
+function stepArtifactLightbox(delta) {
+  const lb = page.artifactLightbox;
+  if (lb === null || lb.items.length <= 1) return;
+  lb.index = (lb.index + delta + lb.items.length) % lb.items.length;
+  lb.zoom = "fit";
+  if (lb.mode === "studio") lb.mode = "media";
+  renderArtifactLightbox();
+}
+
+function renderArtifactLightbox() {
+  const lb = page.artifactLightbox;
+  const box = document.getElementById("artifact-lightbox");
+  const bd = document.getElementById("artifact-backdrop");
+  if (box === null || bd === null) return;
+  if (lb === null) {
+    box.hidden = true;
+    bd.hidden = true;
+    return;
+  }
+  bd.hidden = false;
+  box.hidden = false;
+  box.replaceChildren();
+
+  const cur = lb.items[lb.index] ?? null;
+  const isStudio = lb.mode === "studio" || cur === null;
+
+  const head = document.createElement("div");
+  head.className = "al-head";
+  const headLeft = document.createElement("div");
+  headLeft.className = "al-head-left";
+  const kindLabel = isStudio
+    ? "灯箱对比台"
+    : cur.kind === "video"
+      ? "视频"
+      : cur.kind === "html"
+        ? "HTML 原型"
+        : "截图";
+  const kindPill = t("span", kindLabel, {
+    className: `al-kind-pill${!isStudio ? ` is-${cur.kind}` : ""}`,
+  });
+  const titleEl = t("span", isStudio ? `${lb.seat ?? "产物"} · 验收灯箱` : cur.name, {
+    className: "al-title",
+  });
+  if (!isStudio && cur.relPath) titleEl.title = cur.relPath;
+  headLeft.append(
+    kindPill,
+    titleEl,
+    ...(lb.items.length > 0
+      ? [t("span", `${lb.index + 1} / ${lb.items.length}`, { className: "al-counter" })]
+      : []),
+  );
+
+  const headActs = document.createElement("div");
+  headActs.className = "al-head-acts";
+  if (!isStudio && cur.kind === "image") {
+    for (const z of /** @type {const} */ (["fit", "100", "200"])) {
+      const zBtn = document.createElement("button");
+      zBtn.type = "button";
+      zBtn.className = `al-btn${lb.zoom === z ? " is-on" : ""}`;
+      zBtn.textContent = z === "fit" ? "适配" : `${z}%`;
+      zBtn.addEventListener("click", () => {
+        lb.zoom = z;
+        renderArtifactLightbox();
+      });
+      headActs.append(zBtn);
+    }
+    const matteBtn = document.createElement("button");
+    matteBtn.type = "button";
+    matteBtn.className = `al-btn${lb.darkMatte ? " is-on" : ""}`;
+    matteBtn.textContent = lb.darkMatte ? "浅底" : "深底";
+    matteBtn.addEventListener("click", () => {
+      lb.darkMatte = !lb.darkMatte;
+      renderArtifactLightbox();
+    });
+    headActs.append(matteBtn);
+  } else if (!isStudio && cur.kind === "video") {
+    for (const sp of [0.5, 1, 1.5, 2]) {
+      const sBtn = document.createElement("button");
+      sBtn.type = "button";
+      sBtn.className = `al-btn${lb.speed === sp ? " is-on" : ""}`;
+      sBtn.textContent = `${sp}x`;
+      sBtn.addEventListener("click", () => {
+        lb.speed = sp;
+        const vid = box.querySelector("video");
+        if (vid instanceof HTMLVideoElement) vid.playbackRate = sp;
+        renderArtifactLightbox();
+      });
+      headActs.append(sBtn);
+    }
+  } else if (!isStudio && cur.kind === "html") {
+    for (const [vpKey, vpLbl] of /** @type {const} */ ([
+      ["desktop", "桌面"],
+      ["tablet", "平板"],
+      ["mobile", "手机"],
+    ])) {
+      const vBtn = document.createElement("button");
+      vBtn.type = "button";
+      vBtn.className = `al-btn${lb.vp === vpKey ? " is-on" : ""}`;
+      vBtn.textContent = vpLbl;
+      vBtn.addEventListener("click", () => {
+        lb.vp = vpKey;
+        renderArtifactLightbox();
+      });
+      headActs.append(vBtn);
+    }
+  }
+  if (lb.items.length > 0) {
+    const studioBtn = document.createElement("button");
+    studioBtn.type = "button";
+    studioBtn.className = `al-btn${isStudio ? " is-on" : ""}`;
+    studioBtn.title = isStudio ? "返回快捷原图预览" : "切换到全功能对比台（支持前后滑动对比）";
+    studioBtn.textContent = isStudio ? "原图预览" : "对比台";
+    studioBtn.addEventListener("click", () => {
+      lb.mode = isStudio ? "media" : "studio";
+      renderArtifactLightbox();
+    });
+    headActs.append(studioBtn);
+  }
+  if (lb.items.length > 1) {
+    const prevBtn = document.createElement("button");
+    prevBtn.type = "button";
+    prevBtn.className = "al-btn";
+    prevBtn.title = "上一个 (←)";
+    prevBtn.append(iconEl(document, "chevron-left", { size: 12 }));
+    prevBtn.addEventListener("click", () => stepArtifactLightbox(-1));
+    const nextBtn = document.createElement("button");
+    nextBtn.type = "button";
+    nextBtn.className = "al-btn";
+    nextBtn.title = "下一个 (→)";
+    nextBtn.append(iconEl(document, "chevron-right", { size: 12 }));
+    nextBtn.addEventListener("click", () => stepArtifactLightbox(1));
+    headActs.append(prevBtn, nextBtn);
+  }
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "ic-btn sm";
+  closeBtn.title = "关闭预览 (Esc)";
+  closeBtn.append(iconEl(document, "close", { size: 12 }));
+  closeBtn.addEventListener("click", closeArtifactLightbox);
+  headActs.append(closeBtn);
+  head.append(headLeft, headActs);
+  box.append(head);
+
+  const stage = document.createElement("div");
+  stage.className = `al-stage${lb.darkMatte ? " is-dark" : ""}${isStudio ? " is-studio" : ""}`;
+  if (isStudio) {
+    const frame = document.createElement("iframe");
+    frame.className = "al-studio-frame";
+    frame.title = "L3 产物验收对比台";
+    frame.src = cur?.previewUrl || lb.url;
+    stage.append(frame);
+  } else if (cur.kind === "image") {
+    const img = document.createElement("img");
+    img.className = `al-img zoom-${lb.zoom}`;
+    img.src = cur.rawUrl;
+    img.alt = visible(cur.name);
+    img.addEventListener("click", () => {
+      lb.zoom = lb.zoom === "fit" ? "100" : "fit";
+      renderArtifactLightbox();
+    });
+    stage.append(img);
+  } else if (cur.kind === "video") {
+    const vid = document.createElement("video");
+    vid.className = "al-video";
+    vid.src = cur.rawUrl;
+    vid.controls = true;
+    vid.autoplay = true;
+    vid.loop = true;
+    vid.playsInline = true;
+    vid.playbackRate = lb.speed;
+    stage.append(vid);
+  } else {
+    const frame = document.createElement("iframe");
+    frame.className = `al-html-frame vp-${lb.vp}`;
+    frame.title = visible(cur.name);
+    frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
+    frame.src = cur.rawUrl;
+    stage.append(frame);
+  }
+  box.append(stage);
+
+  if (lb.items.length > 1) {
+    const strip = document.createElement("div");
+    strip.className = "al-strip";
+    lb.items.forEach((it, idx) => {
+      const th = document.createElement("button");
+      th.type = "button";
+      th.className = `al-thumb${idx === lb.index ? " is-active" : ""}`;
+      th.title = it.relPath || it.name;
+      if (it.kind === "image") {
+        const ti = document.createElement("img");
+        ti.className = "al-thumb-img";
+        ti.src = it.rawUrl;
+        ti.alt = "";
+        th.append(ti);
+      } else {
+        th.append(iconEl(document, it.kind === "video" ? "film" : "globe", { size: 12 }));
+      }
+      th.append(t("span", it.name, { className: "al-thumb-lbl" }));
+      th.addEventListener("click", () => {
+        lb.index = idx;
+        lb.zoom = "fit";
+        if (lb.mode === "studio") lb.mode = "media";
+        renderArtifactLightbox();
+      });
+      strip.append(th);
+    });
+    box.append(strip);
+  }
 }
 
 /** @param {string} text @param {HTMLButtonElement | null} [btn] */
@@ -894,18 +1385,39 @@ async function loadLines() {
   }
   const rows = lineRows(/** @type {never} */ (r.result), page.current);
   page.lineOrder = rows.map((row) => row.line);
+  // Ensure local workspaceOrg tracks all known lines cleanly
+  for (const rawRow of Array.isArray(r.result) ? r.result : []) {
+    if (rawRow !== null && typeof rawRow === "object") {
+      const rr = /** @type {Record<string, unknown>} */ (rawRow);
+      const lid = typeof rr["line"] === "string" ? rr["line"] : "";
+      if (lid !== "" && !page.workspaceOrg.projects.some((p) => p.id === lid)) {
+        page.workspaceOrg.projects.push({
+          id: lid,
+          name:
+            typeof rr["name"] === "string" && rr["name"].trim() !== "" ? rr["name"].trim() : lid,
+          color: typeof rr["color"] === "string" ? rr["color"] : "sky",
+          squads: [],
+        });
+      }
+    }
+  }
   select.replaceChildren(
     ...rows.map((row) => {
       const opt = document.createElement("option");
       opt.value = row.line;
+      const meta = projectMetaFor(row.line);
+      const label = meta.name && meta.name !== row.line ? meta.name : row.line;
       const m = /(\d+)\s+seat/.exec(row.text);
-      opt.textContent = visible(m !== null ? `${row.line} (${m[1]})` : row.line);
+      opt.textContent = visible(m !== null ? `${label} (${m[1]})` : label);
       return opt;
     }),
   );
   syncPaletteLineSelect();
-  if (page.line === null) selectLine(page.current ?? "default");
-  else select.value = page.line;
+  if (page.line === null || !page.lineOrder.includes(page.line)) {
+    selectLine(page.current ?? page.lineOrder[0] ?? "default");
+  } else {
+    select.value = page.line;
+  }
   void refreshAllLinesSnapshot();
 }
 
@@ -916,7 +1428,8 @@ function syncPaletteLineSelect() {
     ...lines.map((ln) => {
       const opt = document.createElement("option");
       opt.value = ln;
-      opt.textContent = visible(ln);
+      const meta = projectMetaFor(ln);
+      opt.textContent = visible(meta.name && meta.name !== ln ? `${meta.name} (${ln})` : ln);
       return opt;
     }),
   );
@@ -924,6 +1437,284 @@ function syncPaletteLineSelect() {
     page.palLine = page.line ?? lines[0] ?? "default";
   }
   sel.value = page.palLine;
+}
+
+/** Ingests backend `workspace_org_state` into `page.workspaceOrg` and syncs collapsed folder flags.
+ * @param {unknown} raw */
+function applyWorkspaceOrgState(raw) {
+  if (raw === null || typeof raw !== "object") return;
+  const rec = /** @type {Record<string, unknown>} */ (raw);
+  const rawProjs = Array.isArray(rec["projects"]) ? rec["projects"] : [];
+  /** @type {typeof page.workspaceOrg.projects} */
+  const projects = [];
+  const nextCollapsed = new Set();
+  for (const rp of rawProjs) {
+    if (rp === null || typeof rp !== "object") continue;
+    const p = /** @type {Record<string, unknown>} */ (rp);
+    const id = typeof p["id"] === "string" ? p["id"].trim() : "";
+    if (id === "") continue;
+    const name = typeof p["name"] === "string" && p["name"].trim() !== "" ? p["name"].trim() : id;
+    const color = typeof p["color"] === "string" && p["color"].trim() !== "" ? p["color"] : "sky";
+    const rawSqs = Array.isArray(p["squads"]) ? p["squads"] : [];
+    const squads = [];
+    for (const rs of rawSqs) {
+      if (rs === null || typeof rs !== "object") continue;
+      const s = /** @type {Record<string, unknown>} */ (rs);
+      const sid = typeof s["id"] === "string" ? s["id"].trim() : "";
+      const sname = typeof s["name"] === "string" ? s["name"].trim() : "";
+      if (sid === "" || sname === "") continue;
+      const collapsed = s["collapsed"] === true;
+      if (collapsed) nextCollapsed.add(sid);
+      squads.push({
+        id: sid,
+        name: sname,
+        color: typeof s["color"] === "string" && s["color"].trim() !== "" ? s["color"] : "sky",
+        collapsed,
+      });
+    }
+    projects.push({ id, name, color, squads });
+  }
+  page.workspaceOrg = {
+    version: 1,
+    projects,
+    seatProject:
+      rec["seatProject"] !== null && typeof rec["seatProject"] === "object"
+        ? { .../** @type {Record<string, string>} */ (rec["seatProject"]) }
+        : {},
+    seatSquad:
+      rec["seatSquad"] !== null && typeof rec["seatSquad"] === "object"
+        ? { .../** @type {Record<string, string>} */ (rec["seatSquad"]) }
+        : {},
+  };
+  page.collapsedSquads = nextCollapsed;
+}
+
+/** Returns normalized L1 project metadata + L2 squads for `line`.
+ * @param {string | null | undefined} line */
+function projectMetaFor(line) {
+  const ln = line ?? page.line ?? "default";
+  const found = page.workspaceOrg.projects.find((p) => p.id === ln);
+  if (found !== undefined) return found;
+  const rObj = ln === page.line ? page.rules : (page.allLines.get(ln)?.rules ?? null);
+  const squads = Array.isArray(rObj?.["squads"])
+    ? /** @type {{ id: string, name: string, color: string, collapsed?: boolean }[]} */ (
+        rObj["squads"]
+      )
+    : [];
+  const name =
+    typeof rObj?.["project_name"] === "string" && rObj["project_name"].trim() !== ""
+      ? rObj["project_name"].trim()
+      : ln;
+  const color =
+    typeof rObj?.["project_color"] === "string" && rObj["project_color"].trim() !== ""
+      ? rObj["project_color"].trim()
+      : "sky";
+  return { id: ln, name, color, squads };
+}
+
+/**
+ * Persists L1 Project / L2 Squad mutations via `rules.write` (`workspace_action`) on live bridges,
+ * with clean in-memory fallback for Demo / non-org daemons.
+ * @param {string} action
+ * @param {Record<string, unknown>} payload
+ */
+async function mutateWorkspaceOrg(action, payload) {
+  const targetLine =
+    typeof payload["line"] === "string" && payload["line"].trim() !== ""
+      ? payload["line"].trim()
+      : (page.line ?? page.lineOrder[0] ?? "default");
+  if (page.supportsWorkspaceOrg && !page.demo) {
+    const r = await ask("rules.write", { workspace_action: action, ...payload }, targetLine);
+    if (!r.ok) {
+      setNowNote(`操作失败：${r.error.message || r.error.code}`);
+      return { ok: false, result: null };
+    }
+    const res = /** @type {Record<string, unknown>} */ (r.result ?? {});
+    if (res["workspace_org_state"] !== undefined) {
+      applyWorkspaceOrgState(res["workspace_org_state"]);
+    }
+    await loadLines();
+    if (page.line !== null) {
+      await loadRules();
+      await fetchLineSnapshot(page.line);
+      // Sync live page.status.objects from freshly fetched current line snapshot
+      const curSnap = page.allLines.get(page.line);
+      if (curSnap !== undefined) {
+        page.status.objects = new Map(curSnap.objects);
+        page.statusRev++;
+      }
+    }
+    await refreshAllLinesSnapshot();
+    draw();
+    return { ok: true, result: res };
+  }
+
+  // Demo / offline local fallback
+  const ensureProj = (/** @type {string} */ pid) => {
+    let p = page.workspaceOrg.projects.find((x) => x.id === pid);
+    if (p === undefined) {
+      p = { id: pid, name: pid, color: "sky", squads: [] };
+      page.workspaceOrg.projects.push(p);
+    }
+    return p;
+  };
+  if (action === "project.create") {
+    const name = String(payload["name"] ?? "").trim();
+    if (!name) return { ok: false, result: null };
+    const slug =
+      name
+        .toLowerCase()
+        .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, "-")
+        .replace(/^-+|-+$/g, "") || `proj-${Date.now().toString(36).slice(-4)}`;
+    const id = page.lineOrder.includes(slug)
+      ? `${slug}-${Date.now().toString(36).slice(-3)}`
+      : slug;
+    const proj = { id, name, color: String(payload["color"] ?? "emerald"), squads: [] };
+    page.workspaceOrg.projects.push(proj);
+    if (!page.lineOrder.includes(id)) page.lineOrder.push(id);
+    page.allLines.set(id, {
+      line: id,
+      objects: new Map(),
+      rules: { version: 2, grants: [], project_name: name, project_color: proj.color, squads: [] },
+      messages: new Map(),
+      threads: new Map(),
+    });
+    syncPaletteLineSelect();
+    draw();
+    return { ok: true, result: { project: proj } };
+  }
+  if (action === "project.update") {
+    const p = ensureProj(targetLine);
+    if (typeof payload["name"] === "string" && payload["name"].trim() !== "") {
+      p.name = payload["name"].trim();
+    }
+    if (typeof payload["color"] === "string") p.color = payload["color"];
+    draw();
+    return { ok: true, result: { project: p } };
+  }
+  if (action === "project.delete") {
+    const idx = page.workspaceOrg.projects.findIndex((p) => p.id === targetLine);
+    if (idx > 0) {
+      page.workspaceOrg.projects.splice(idx, 1);
+      page.lineOrder = page.lineOrder.filter((x) => x !== targetLine);
+      page.allLines.delete(targetLine);
+      if (page.line === targetLine) selectLine(page.lineOrder[0] ?? "default");
+      draw();
+      return { ok: true, result: { deleted: targetLine } };
+    }
+    return { ok: false, result: null };
+  }
+  if (action === "squad.create") {
+    const p = ensureProj(targetLine);
+    const name = String(payload["name"] ?? "").trim();
+    if (!name) return { ok: false, result: null };
+    const sq = {
+      id: `sq-${Date.now().toString(36).slice(-5)}`,
+      name,
+      color: String(payload["color"] ?? "sky"),
+      collapsed: false,
+    };
+    p.squads.push(sq);
+    page.rulesRev++;
+    draw();
+    return { ok: true, result: { squad: sq } };
+  }
+  if (action === "squad.update") {
+    const p = ensureProj(targetLine);
+    const sq = p.squads.find((s) => s.id === payload["squad_id"]);
+    if (sq === undefined) return { ok: false, result: null };
+    if (typeof payload["name"] === "string" && payload["name"].trim() !== "") {
+      sq.name = payload["name"].trim();
+    }
+    if (typeof payload["color"] === "string") sq.color = payload["color"];
+    if (typeof payload["collapsed"] === "boolean") {
+      sq.collapsed = payload["collapsed"];
+      if (sq.collapsed) page.collapsedSquads.add(sq.id);
+      else page.collapsedSquads.delete(sq.id);
+    }
+    page.rulesRev++;
+    draw();
+    return { ok: true, result: { squad: sq } };
+  }
+  if (action === "squad.delete") {
+    const p = ensureProj(targetLine);
+    const sqId = String(payload["squad_id"] ?? "");
+    p.squads = p.squads.filter((s) => s.id !== sqId);
+    for (const [k, v] of page.localSeatSquadOverrides) {
+      if (v === sqId) page.localSeatSquadOverrides.set(k, null);
+    }
+    page.rulesRev++;
+    draw();
+    return { ok: true, result: { deleted: sqId } };
+  }
+  if (action === "seat.assign") {
+    const seat = String(payload["seat"] ?? "");
+    if (!seat) return { ok: false, result: null };
+    const sqId =
+      typeof payload["squad_id"] === "string" && payload["squad_id"] !== ""
+        ? payload["squad_id"]
+        : null;
+    page.localSeatSquadOverrides.set(seat, sqId);
+    page.statusRev++;
+    draw();
+    return { ok: true, result: { seat, squad_id: sqId } };
+  }
+  return { ok: false, result: null };
+}
+
+/** Toggles L2 Squad Folder collapse with smooth FLIP transition and persists state.
+ * @param {string} squadId */
+function toggleSquadCollapse(squadId) {
+  const host = el("territory-graph");
+  const before = captureSvgRects(host);
+  const sqNode = host.querySelector(`[data-squad-id="${CSS.escape(squadId)}"]`);
+  const sr = sqNode?.getBoundingClientRect();
+  const origin = sr !== undefined ? { x: sr.left + sr.width / 2, y: sr.top + sr.height / 2 } : null;
+  const nextCollapsed = !page.collapsedSquads.has(squadId);
+  if (nextCollapsed) page.collapsedSquads.add(squadId);
+  else page.collapsedSquads.delete(squadId);
+  const meta = projectMetaFor(page.line);
+  const sq = meta.squads.find((s) => s.id === squadId);
+  if (sq !== undefined) sq.collapsed = nextCollapsed;
+  renderAll();
+  playSvgFlip(host, before, origin);
+  if (squadId !== "__ungrouped__" && page.line !== null) {
+    void mutateWorkspaceOrg("squad.update", {
+      line: page.line,
+      squad_id: squadId,
+      collapsed: nextCollapsed,
+    });
+  }
+}
+
+/** Moves a seat to a target L1 Project and/or L2 Squad Folder.
+ * @param {string} seat @param {string | null} targetLine @param {string | null | undefined} squadId */
+async function assignSeatOrg(seat, targetLine, squadId) {
+  const curLine = page.line ?? page.lineOrder[0] ?? "default";
+  const destLine = targetLine ?? curLine;
+  const payload = /** @type {Record<string, unknown>} */ ({
+    seat,
+    line: curLine,
+    target_line: destLine,
+  });
+  if (squadId !== undefined) payload["squad_id"] = squadId;
+  const res = await mutateWorkspaceOrg("seat.assign", payload);
+  if (res.ok) {
+    currentNodeOffsets().delete(seat);
+    persistNodeOffsets();
+    const destMeta = projectMetaFor(destLine);
+    const sqName = squadId
+      ? (destMeta.squads.find((s) => s.id === squadId)?.name ?? squadId)
+      : "未分组";
+    showLiveNudge({
+      tone: "done",
+      priority: "完成",
+      seat,
+      title: destLine !== curLine ? `已迁至项目「${destMeta.name}」` : `已归入「${sqName}」`,
+      sub: "编组已同步保存",
+      drainMs: 2200,
+    });
+  }
 }
 
 /** Lightweight snapshot fetcher for a single line using strictly READ_ONLY RPCs. @param {string} line */
@@ -1065,6 +1856,7 @@ function selectLine(line, opts = {}) {
   if (page.popover.kind !== null) closePopover();
   if (
     page.activeSpawn !== null ||
+    page.activeOrgModal !== null ||
     page.activeDecision !== null ||
     page.activeProposal !== null ||
     page.activeJoin !== null
@@ -1101,6 +1893,8 @@ function selectLine(line, opts = {}) {
   page.seenAlertsSeeded = false;
   page.seenDoneThreads.clear();
   page.seenDoneSeeded = false;
+  page.seenCompletions.clear();
+  page.seenCompletionsSeeded = false;
   hideLiveNudge();
   lastCollabTargetKey = "";
   el("triage-dock").removeAttribute("data-sig");
@@ -1573,6 +2367,7 @@ function setEntryMode(on, opts = {}) {
   if (page.paletteOpen) closePalette(true);
   if (
     page.activeSpawn !== null ||
+    page.activeOrgModal !== null ||
     page.activeDecision !== null ||
     page.activeProposal !== null ||
     page.activeJoin !== null
@@ -1975,6 +2770,7 @@ function renderAll() {
       selectThread(tid, true);
     },
     onInspectSeat: (seat) => openSeatDrawer(seat),
+    onRecoverSeat: (seat, btn) => recoverSeat(seat, page.line ?? "", btn),
     onEnterSeat: (seat, cmd, btn) => void enterSeatAction(seat, page.line ?? "", cmd, btn),
     onCopyCmd: (cmd, btn) => copyText(cmd, btn),
     onJumpOtherLine: (ln, seat) => {
@@ -2099,8 +2895,12 @@ function renderAll() {
         const conds = conditionalTasks(s.messages.values(), s.threads);
         const alerts = attentionItems(s.objects, s.threads, page.localDevice);
         const allThreads = [...s.threads.values()];
+        const pMeta = projectMetaFor(s.line);
         return {
           line: s.line,
+          displayName: pMeta.name,
+          color: pMeta.color,
+          squads: pMeta.squads.map((sq) => ({ id: sq.id, name: sq.name, color: sq.color })),
           mode: /** @type {"star" | "mesh"} */ (hub !== null ? "star" : "mesh"),
           team: users.size > 1,
           hubName: hub,
@@ -2136,6 +2936,8 @@ function renderAll() {
         },
         onQuickDispatchLine: (ln, triggerEl) =>
           openPalette({ line: ln, triggerEl: triggerEl ?? null }),
+        onCreateProject: () => openOrgModal({ kind: "project-create" }),
+        onEditProject: (ln) => openOrgModal({ kind: "project-edit", line: ln }),
       });
 
       // Build Multi-Line Parallel Timeline rows across ALL lines!
@@ -2199,6 +3001,17 @@ function renderAll() {
           .filter((w) => w.remote && w.deviceName)
           .map((w) => String(w.deviceName)),
       );
+      const activeObjects = new Map();
+      /** @type {{ seat: string, obj: Record<string, unknown> }[]} */
+      const archivedSeats = [];
+      for (const [k, o] of page.status.objects) {
+        if (isSeat(o) && isSeatArchivedEffective(page.line ?? "", k, o)) {
+          archivedSeats.push({ seat: k, obj: o });
+        } else {
+          activeObjects.set(k, o);
+        }
+      }
+      renderArchivedDock(archivedSeats);
       lastLayout = renderTerritoryCanvas({
         doc: document,
         graphHost: el("territory-graph"),
@@ -2210,7 +3023,7 @@ function renderAll() {
         lineBadgesEl: el("line-badges"),
         clearFocusBtn: /** @type {HTMLButtonElement} */ (el("ctrl-clear-focus")),
         resetPosBtn: /** @type {HTMLButtonElement} */ (el("ctrl-reset-pos")),
-        objects: page.status.objects,
+        objects: activeObjects,
         rules: page.rules,
         messages: page.messages,
         threads: page.threads,
@@ -2234,6 +3047,12 @@ function renderAll() {
         nodeOffsets: offsets,
         primarySeats: page.primarySeats.get(page.line ?? ""),
         wildcardDevices: wcDevices,
+        ackedCompletions: page.ackedCompletions,
+        squads: projectMetaFor(page.line).squads,
+        collapsedSquads: page.collapsedSquads,
+        ...(page.localSeatSquadOverrides.size > 0
+          ? { seatSquadOverrides: page.localSeatSquadOverrides }
+          : {}),
         renderRev: `${page.line ?? ""}:${page.statusRev}:${page.msgRev}:${page.rulesRev}`,
         getCamera: () => panZoom?.getCamera() ?? { tx: 0, ty: 0, scale: 1 },
         onPanToSvg: (sx, sy, sw, sh) => panZoom?.panToSvgPoint(sx, sy, sw, sh, false),
@@ -2264,6 +3083,17 @@ function renderAll() {
             device: opts.device ?? null,
             remote: opts.remote ?? null,
           }),
+        onToggleSquadCollapse: (sqId) => toggleSquadCollapse(sqId),
+        onCreateSquad: () => openOrgModal({ kind: "squad-create", line: page.line ?? undefined }),
+        onEditSquad: (sqId) =>
+          openOrgModal({ kind: "squad-edit", line: page.line ?? undefined, squadId: sqId }),
+        onDeleteSquad: (sqId) => {
+          if (page.line !== null) {
+            void mutateWorkspaceOrg("squad.delete", { line: page.line, squad_id: sqId });
+          }
+        },
+        onAssignSeatSquad: (seat, sqId) => void assignSeatOrg(seat, page.line, sqId),
+        onImportSeats: () => openOrgModal({ kind: "import-seats", line: page.line ?? undefined }),
         onSelectPermActor: (actor, dt) => {
           page.permActor = actor;
           if (dt !== undefined && dt !== "") page.permDryTarget = dt;
@@ -3018,7 +3848,7 @@ function openPopover(kind, query) {
       });
     }
     const seats = [...ctx.objects.values()]
-      .filter((o) => isSeat(o))
+      .filter((o) => isSeat(o) && !isSeatArchivedEffective(ctx.line ?? "", String(o["seat"]), o))
       .sort((a, b) => {
         const na = String(a["seat"]);
         const nb = String(b["seat"]);
@@ -3028,11 +3858,19 @@ function openPopover(kind, query) {
       });
     for (const s of seats) {
       const name = String(s["seat"]);
-      if (q && !name.toLowerCase().includes(q)) continue;
+      const title = seatTitle(s, name);
+      if (q && !name.toLowerCase().includes(q) && !(title ?? "").toLowerCase().includes(q)) {
+        continue;
+      }
       const st = SEAT_STATE_TEXT[stateClass(s["state"])] ?? String(s["state"]);
       const dev = typeof s["device_name"] === "string" ? s["device_name"] : page.localDevice;
       const hubTag = name === ctx.hub ? " · 中枢" : "";
-      items.push({ kind: "seat", id: name, label: `@${name}`, sub: `${st}${hubTag} · ${dev}` });
+      items.push({
+        kind: "seat",
+        id: name,
+        label: title ?? `@${name}`,
+        sub: title ? `@${name} · ${st}${hubTag}` : `${st}${hubTag} · ${dev}`,
+      });
     }
     for (const th of [...ctx.threads.values()].sort(threadOrder).slice(0, 6)) {
       if (q && !th.title.toLowerCase().includes(q)) continue;
@@ -3543,17 +4381,72 @@ function followSeatTranscript(seat) {
   );
 }
 
+/** @param {string} line @param {string} seat @param {Record<string, unknown> | null | undefined} obj */
+function isSeatArchivedEffective(line, seat, obj) {
+  return page.optimisticArchived.has(`${line}|${seat}`) || isArchivedSeat(obj);
+}
+
+/** @param {{ seat: string, obj: Record<string, unknown> }[]} archivedSeats */
+function renderArchivedDock(archivedSeats) {
+  const dock = document.getElementById("archived-dock");
+  const btn = document.getElementById("archived-toggle-btn");
+  const lbl = document.getElementById("archived-toggle-label");
+  const pop = document.getElementById("archived-popover");
+  if (dock === null || btn === null || lbl === null || pop === null) return;
+  if (archivedSeats.length === 0) {
+    dock.hidden = true;
+    page.archivedTrayOpen = false;
+    pop.hidden = true;
+    btn.setAttribute("aria-expanded", "false");
+    return;
+  }
+  dock.hidden = false;
+  lbl.textContent = `已归档 (${archivedSeats.length})`;
+  btn.setAttribute("aria-expanded", String(page.archivedTrayOpen));
+  pop.hidden = !page.archivedTrayOpen;
+  if (!page.archivedTrayOpen) return;
+  pop.replaceChildren();
+  const ln = page.line ?? "";
+  for (const item of archivedSeats) {
+    const title = seatTitle(item.obj, item.seat);
+    const row = document.createElement("div");
+    row.className = "arch-row";
+    const info = document.createElement("div");
+    info.className = "arch-row-info";
+    info.title = "查看归档会话记录";
+    info.append(
+      t("span", title ?? `@${item.seat}`, { className: "arch-row-title" }),
+      t("span", `@${item.seat}`, { className: "arch-row-sub" }),
+    );
+    info.addEventListener("click", () => {
+      page.archivedTrayOpen = false;
+      openSeatDrawer(item.seat);
+    });
+    const resBtn = document.createElement("button");
+    resBtn.type = "button";
+    resBtn.className = "btn-subtle sm";
+    resBtn.title = "恢复此会话（同步取消 IDE 归档）";
+    resBtn.append(iconEl(document, "restore", { size: 11 }), t("span", "恢复"));
+    resBtn.addEventListener("click", () => void restoreSeat(item.seat, ln, resBtn));
+    row.append(info, resBtn);
+    pop.append(row);
+  }
+}
+
 /** @param {"overview" | "transcript"} tab */
 function setDrawerTab(tab) {
   page.drawerTab = tab;
+  const wide = window.innerWidth >= 720;
+  const drawerEl = el("seat-drawer");
+  drawerEl.classList.toggle("is-focus-transcript", tab === "transcript");
   el("drawer-tab-overview").classList.toggle("is-on", tab === "overview");
   el("drawer-tab-overview").setAttribute("aria-selected", String(tab === "overview"));
   el("drawer-tab-transcript").classList.toggle("is-on", tab === "transcript");
   el("drawer-tab-transcript").setAttribute("aria-selected", String(tab === "transcript"));
-  el("drawer-overview-pane").hidden = tab !== "overview";
-  el("drawer-transcript-pane").hidden = tab !== "transcript";
+  el("drawer-overview-pane").hidden = !wide && tab !== "overview";
+  el("drawer-transcript-pane").hidden = !wide && tab !== "transcript";
   requestAnimationFrame(() => updateSegmentedSlider("drawer-tab-slider", `#drawer-tab-${tab}`, ""));
-  if (tab === "transcript") renderSeatTranscript();
+  if (wide || tab === "transcript") renderSeatTranscript();
 }
 
 /**
@@ -3574,7 +4467,7 @@ async function enterSeatAction(seat, line, fallbackCmd, btn = null) {
     const r = await ask("seat.enter", { line: line || page.line, seat }, line || page.line);
     if (r.ok) {
       const res =
-        /** @type {{ where?: string, opened?: boolean, command?: { shell?: string, device_name?: string } }} */ (
+        /** @type {{ where?: string, opened?: boolean, label?: string, command?: { shell?: string, device_name?: string } }} */ (
           r.result
         );
       const shell = res.command?.shell ?? fallbackCmd;
@@ -3582,7 +4475,7 @@ async function enterSeatAction(seat, line, fallbackCmd, btn = null) {
         if (btn !== null) {
           morphButtonInPlace(btn, [
             iconEl(document, "check", { size: 11 }),
-            t("span", "已打开终端"),
+            t("span", res.label ?? "已打开终端"),
           ]);
         }
         return;
@@ -3623,6 +4516,7 @@ async function enterSeatAction(seat, line, fallbackCmd, btn = null) {
 function openSeatDrawer(seat, opts = {}) {
   lastFocusBeforeDrawer = captureFocusTarget();
   closeEntryPopover();
+  closeReviewPopover();
   hideTooltips();
   if (page.triageOpen) {
     page.triageOpen = false;
@@ -3634,6 +4528,10 @@ function openSeatDrawer(seat, opts = {}) {
   page.queueSeat = seat;
   page.drawerOpen = true;
   page.drawerTab = opts.tab ?? "overview";
+  const openObj = page.status.objects.get(seat);
+  const openComp = seatCompletion(openObj);
+  // Opening a seat marks its natural turn completion as read immediately across Web & Overlay.
+  ackSeatCompletion(page.line ?? "", seat, openObj);
   followSeatTranscript(seat);
   showOverlaySurface(el("seat-drawer"), el("drawer-backdrop"), "drawer");
   renderSeatDrawer();
@@ -3642,6 +4540,15 @@ function openSeatDrawer(seat, opts = {}) {
   draw();
   if (triggerSeat !== null && triggerSeat !== undefined) {
     requestAnimationFrame(() => morphSurfaceWithTrigger(triggerSeat, el("seat-drawer"), false));
+  }
+  if (
+    openComp?.kind === "needs_input" &&
+    !isSeatArchivedEffective(page.line ?? "", seat, openObj)
+  ) {
+    requestAnimationFrame(() => {
+      const inp = document.getElementById("drawer-compose-input");
+      if (inp instanceof HTMLTextAreaElement && !inp.disabled) inp.focus();
+    });
   }
 }
 
@@ -3775,7 +4682,18 @@ function renderSeatTranscript() {
     head.append(t("span", kindLabel[e.kind], { className: "tx-kind" }));
     if (e.tool !== null) head.append(t("span", e.tool, { className: "tx-tool" }));
     if (e.at !== "") head.append(t("span", e.at.slice(11, 19) || e.at, { className: "tx-at" }));
-    li.append(head, t("p", e.text, { multiline: true, className: "tx-body" }));
+    if (e.kind === "assistant") {
+      li.append(
+        head,
+        renderMarkdown(document, e.text, {
+          className: "tx-body",
+          onCopy: copyText,
+          onFileClick: makeMarkdownFileClickHandler(seat, extractSeatArtifacts(o)),
+        }),
+      );
+    } else {
+      li.append(head, t("p", e.text, { multiline: true, className: "tx-body" }));
+    }
     listEl.append(li);
   }
 }
@@ -3792,10 +4710,11 @@ function renderSeatDrawer() {
 
   const host = typeof o?.["host"] === "string" ? o["host"] : null;
   const caps = hostCapabilities(o);
+  const sTitle = !isBlackbox ? seatTitle(o, seat) : null;
   el("drawer-host-ic").replaceChildren(
     iconEl(document, isBlackbox ? "lock" : hostIconName(host), { size: 15 }),
   );
-  el("drawer-seat-name").textContent = visible(`@${seat}`);
+  el("drawer-seat-name").textContent = visible(sTitle ?? `@${seat}`);
   const pill = el("drawer-seat-state");
   pill.textContent = SEAT_STATE_TEXT[st] ?? st;
   pill.className = `state-pill st-${st}`;
@@ -3823,79 +4742,125 @@ function renderSeatDrawer() {
   el("drawer-seat-sub").textContent = visible(
     isBlackbox
       ? `@${user} · 仅开放状态`
-      : `${isForeign ? `@${user} · ` : ""}${devName} · ${host ?? preview?.host ?? "claude-code"}${wcTag}`,
+      : `${sTitle ? `@${seat} · ` : ""}${isForeign ? `@${user} · ` : ""}${devName} · ${host ?? preview?.host ?? "claude-code"}${wcTag}`,
   );
 
   const acts = el("drawer-actions");
   acts.replaceChildren();
-  const sendToBtn = document.createElement("button");
-  sendToBtn.type = "button";
-  sendToBtn.className = "btn-gold sm";
-  sendToBtn.title = `向 @${seat} 派发指令`;
-  sendToBtn.append(iconEl(document, "send", { size: 12 }), t("span", "派发"));
-  sendToBtn.addEventListener("click", () => {
-    closeDrawer();
-    openPalette({ line: page.line ?? undefined, target: seat });
-  });
-  acts.append(sendToBtn);
+  const isArchived = isSeatArchivedEffective(page.line ?? "", seat, o);
+  const isHubSeat = seat === hubOfRules(page.rules);
+  const sigObj = /** @type {Record<string, unknown> | undefined} */ (o?.["signals"]);
+  const abortObj =
+    sigObj?.["abort"] !== null && typeof sigObj?.["abort"] === "object"
+      ? /** @type {{ kind?: string, summary?: string, at?: string }} */ (sigObj["abort"])
+      : null;
 
-  if (!isForeign) {
-    if (caps.canAttach) {
-      const cmd = attachCommandFor(seat, o);
-      const enterBtn = document.createElement("button");
-      enterBtn.type = "button";
-      enterBtn.className = "ic-act is-sq";
-      enterBtn.title = isLocal ? `进入终端 (${cmd})` : `复制 ${devName} 接入命令 (${cmd})`;
-      enterBtn.setAttribute("aria-label", "进入终端");
-      enterBtn.append(iconEl(document, "terminal", { size: 12 }));
-      enterBtn.addEventListener(
-        "click",
-        () => void enterSeatAction(seat, page.line ?? "", cmd, enterBtn),
-      );
-      acts.append(enterBtn);
-    } else {
-      const txBtn = document.createElement("button");
-      txBtn.type = "button";
-      txBtn.className = "ic-act is-sq";
-      txBtn.title = `${caps.host} 不支持外部 attach，切换至 0036 只读会话`;
-      txBtn.setAttribute("aria-label", "实时会话");
-      txBtn.append(iconEl(document, "transcript", { size: 12 }));
-      txBtn.addEventListener("click", () => setDrawerTab("transcript"));
-      acts.append(txBtn);
+  if (isArchived) {
+    pill.textContent = "已归档";
+    pill.className = "state-pill";
+    const resBtn = document.createElement("button");
+    resBtn.type = "button";
+    resBtn.className = "btn-gold sm";
+    resBtn.title = "恢复会话（同步取消 Antigravity IDE 归档并回到活跃画布）";
+    resBtn.append(iconEl(document, "restore", { size: 12 }), t("span", "恢复会话"));
+    resBtn.addEventListener("click", () => void restoreSeat(seat, page.line ?? "", resBtn));
+    acts.append(resBtn);
+  } else {
+    if (abortObj !== null) {
+      const resumeBtn = document.createElement("button");
+      resumeBtn.type = "button";
+      resumeBtn.className = "btn-gold sm";
+      resumeBtn.title = "发送续跑指令继续刚才异常中断的任务";
+      resumeBtn.append(iconEl(document, "refresh", { size: 12 }), t("span", "继续执行"));
+      resumeBtn.addEventListener("click", () => recoverSeat(seat, page.line ?? "", resumeBtn));
+      acts.append(resumeBtn);
     }
+    if (!isForeign) {
+      if (caps.canAttach) {
+        const cmd = attachCommandFor(seat, o);
+        const isIdeHost = host === "antigravity";
+        const enterBtn = document.createElement("button");
+        enterBtn.type = "button";
+        enterBtn.className = isIdeHost ? "ic-act" : "ic-act is-sq";
+        enterBtn.title = isIdeHost
+          ? "切回 Antigravity IDE 接管此会话"
+          : isLocal
+            ? `进入终端 (${cmd})`
+            : `复制 ${devName} 接入命令 (${cmd})`;
+        enterBtn.setAttribute("aria-label", isIdeHost ? "打开 IDE" : "进入终端");
+        enterBtn.append(
+          iconEl(document, isIdeHost ? "antigravity" : "terminal", { size: 12 }),
+          ...(isIdeHost ? [t("span", "打开 IDE")] : []),
+        );
+        enterBtn.addEventListener(
+          "click",
+          () => void enterSeatAction(seat, page.line ?? "", cmd, enterBtn),
+        );
+        acts.append(enterBtn);
+      } else {
+        const txBtn = document.createElement("button");
+        txBtn.type = "button";
+        txBtn.className = "ic-act is-sq";
+        txBtn.title = `${caps.host} 不支持外部 attach，查看 0036 实时会话`;
+        txBtn.setAttribute("aria-label", "实时会话");
+        txBtn.append(iconEl(document, "transcript", { size: 12 }));
+        txBtn.addEventListener("click", () => setDrawerTab("transcript"));
+        acts.append(txBtn);
+      }
 
-    // 0034 Seat Lifecycle Controls (`seat.start` / `seat.stop`) for owned seats
-    if (st === "unknown" || st === "failed" || st === "offline") {
-      const startBtn = document.createElement("button");
-      startBtn.type = "button";
-      startBtn.className = "ic-act is-ok is-sq";
-      startBtn.title = `启动 / 唤醒 @${seat} (seat.start)`;
-      startBtn.setAttribute("aria-label", "启动席位");
-      startBtn.append(iconEl(document, "play", { size: 11 }));
-      startBtn.addEventListener(
-        "click",
-        () => void lifecycleSeatAction("seat.start", seat, startBtn),
-      );
-      acts.append(startBtn);
-    } else if (isLocal) {
-      const stopBtn = document.createElement("button");
-      stopBtn.type = "button";
-      stopBtn.className = "ic-act is-danger is-sq";
-      stopBtn.title = `停止 @${seat} (seat.stop)`;
-      stopBtn.setAttribute("aria-label", "停止席位");
-      stopBtn.append(iconEl(document, "stop", { size: 10 }));
-      stopBtn.addEventListener("click", () => void lifecycleSeatAction("seat.stop", seat, stopBtn));
-      acts.append(stopBtn);
+      if (st === "unknown" || st === "failed" || st === "offline") {
+        const startBtn = document.createElement("button");
+        startBtn.type = "button";
+        startBtn.className = "ic-act is-ok is-sq";
+        startBtn.title = `启动 / 恢复 @${seat} (seat.start)`;
+        startBtn.setAttribute("aria-label", "启动席位");
+        startBtn.append(iconEl(document, "play", { size: 11 }));
+        startBtn.addEventListener(
+          "click",
+          () => void lifecycleSeatAction("seat.start", seat, startBtn),
+        );
+        acts.append(startBtn);
+      } else if (isLocal && !isHubSeat) {
+        const archBtn = document.createElement("button");
+        archBtn.type = "button";
+        archBtn.className = "ic-act";
+        archBtn.title = `归档「${sTitle ?? `@${seat}`}」（同步归档 IDE 会话并退出自动调度 · 4s 可撤销）`;
+        archBtn.append(iconEl(document, "archive", { size: 12 }), t("span", "归档"));
+        archBtn.addEventListener("click", () => archiveSeat(seat, page.line ?? "", archBtn));
+        acts.append(archBtn);
+      }
+    }
+    if (st === "blocked" || st === "failed") {
+      const clrBtn = document.createElement("button");
+      clrBtn.type = "button";
+      clrBtn.className = "ic-act is-ok";
+      clrBtn.title = `清除 @${seat} 阻塞/异常提醒 (seat.clear)`;
+      clrBtn.append(iconEl(document, "check", { size: 12 }), t("span", "解除"));
+      clrBtn.addEventListener("click", () => void clearSeat(seat));
+      acts.append(clrBtn);
     }
   }
-  if (st === "blocked" || st === "failed") {
-    const clrBtn = document.createElement("button");
-    clrBtn.type = "button";
-    clrBtn.className = "ic-act is-ok";
-    clrBtn.title = `清除 @${seat} 阻塞/提醒 (seat.clear)`;
-    clrBtn.append(iconEl(document, "check", { size: 12 }), t("span", "解除"));
-    clrBtn.addEventListener("click", () => void clearSeat(seat));
-    acts.append(clrBtn);
+
+  // Update pinned inline direct follow-up composer
+  const dInput = /** @type {HTMLTextAreaElement | null} */ (
+    document.getElementById("drawer-compose-input")
+  );
+  const dSend = /** @type {HTMLButtonElement | null} */ (
+    document.getElementById("drawer-compose-send")
+  );
+  const dHint = document.getElementById("drawer-compose-hint");
+  if (dInput !== null && dSend !== null) {
+    const canCompose = !isArchived && !isBlackbox;
+    dInput.disabled = !canCompose;
+    dSend.disabled = !canCompose;
+    dInput.placeholder = isArchived
+      ? "会话已归档，点击右上角「恢复会话」后即可继续派发任务"
+      : `直接向「${sTitle ?? `@${seat}`}」追加任务或指令… (Enter 发送 · Shift+Enter 换行)`;
+    if (dHint !== null) {
+      dHint.textContent = isArchived
+        ? "归档保留完整历史，随时可恢复"
+        : `直发至 @${seat}，无需退出当前会话视图`;
+    }
   }
 
   // Structured 0038 / #389 adapter question/permission card + Multi-Option Decision Sheet launcher
@@ -3911,15 +4876,63 @@ function renderSeatDrawer() {
       title: sq.title ?? undefined,
       detail: sq.text ?? undefined,
     });
+    const isIdeAsk = sq.tool === "ask_question";
     const qHead = document.createElement("div");
     qHead.className = "drawer-q-head";
     qHead.append(
       t("span", qPrio, { className: `prio-tag is-${qPrio.toLowerCase()}` }),
-      t("span", sq.kind === "permission" ? "等待权限批准" : "等待人工决策"),
-      ...(sq.tool !== null ? [t("span", sq.tool, { className: "risk-tag" })] : []),
+      t(
+        "span",
+        isIdeAsk
+          ? "IDE 交互提问（等待在 Antigravity 中点选）"
+          : sq.kind === "permission"
+            ? "等待权限批准"
+            : "等待人工决策",
+      ),
+      ...(isIdeAsk && sq.ref !== null
+        ? [t("span", sq.ref, { className: "risk-tag" })]
+        : sq.tool !== null
+          ? [t("span", sq.tool, { className: "risk-tag" })]
+          : []),
     );
-    qSec.append(qHead, t("p", sq.title ?? sq.text ?? "需要人处理", { className: "drawer-q-text" }));
-    if (sq.optionItems.length > 0) {
+    qSec.append(qHead);
+    if (isIdeAsk) {
+      if (sq.detail) {
+        qSec.append(
+          renderMarkdown(document, sq.detail, {
+            className: "drawer-q-md",
+            collapsible: false,
+            onCopy: copyText,
+          }),
+        );
+      } else {
+        qSec.append(
+          t("p", sq.title ?? sq.text ?? "IDE 正在等待你回答提问", { className: "drawer-q-text" }),
+        );
+      }
+      const askFoot = document.createElement("div");
+      askFoot.className = "drawer-q-foot";
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.className = "btn-subtle sm";
+      dismissBtn.textContent = "忽略提醒";
+      dismissBtn.addEventListener("click", () => void clearSeat(seat));
+      const ideBtn = document.createElement("button");
+      ideBtn.type = "button";
+      ideBtn.className = "btn-gold sm";
+      ideBtn.append(
+        iconEl(document, "antigravity", { size: 11 }),
+        t("span", "打开 Antigravity IDE 回答"),
+      );
+      ideBtn.addEventListener("click", () => {
+        void enterSeatAction(seat, page.line ?? "", attachCommandFor(seat, o), ideBtn);
+      });
+      askFoot.append(dismissBtn, ideBtn);
+      qSec.append(askFoot);
+    } else {
+      qSec.append(t("p", sq.title ?? sq.text ?? "需要人处理", { className: "drawer-q-text" }));
+    }
+    if (!isIdeAsk && sq.optionItems.length > 0) {
       const seatThread = [...page.threads.values()]
         .filter(
           (th) =>
@@ -3939,27 +4952,55 @@ function renderSeatDrawer() {
       const optRow = document.createElement("div");
       optRow.className = "drawer-q-opts";
       sq.optionItems.slice(0, 4).forEach((opt, optIdx) => {
+        const meta = analyzeDecisionOption(opt, seat, page.status.objects);
+        const isArmed =
+          page.decisionArmed !== null &&
+          page.decisionArmed.key === `drawer:${qKey}` &&
+          page.decisionArmed.idx === optIdx;
         const optBtn = document.createElement("button");
         optBtn.type = "button";
-        optBtn.className = `drawer-q-opt${opt.recommended ? " is-rec" : ""}`;
-        optBtn.title = `点击立即执行方案 ${optIdx + 1}（4s 内可 ⌘Z 撤销）${opt.desc ? `\n${opt.desc}` : ""}`;
+        optBtn.className = `drawer-q-opt${opt.recommended ? " is-rec" : ""}${isArmed ? " is-armed" : ""}`;
+        optBtn.title = meta.highRisk
+          ? `高风险选项（${meta.confirmPrompt}）· 需二次点击确认`
+          : `点击立即执行方案 ${optIdx + 1}（4s 内可 ⌘Z 撤销）${opt.desc ? `\n${opt.desc}` : ""}`;
         const goWrap = document.createElement("span");
         goWrap.className = "drawer-q-opt-go";
-        goWrap.append(iconEl(document, "chevron-right", { size: 11 }));
+        goWrap.append(
+          ...(isArmed ? [t("span", "确认")] : []),
+          iconEl(document, "chevron-right", { size: 11 }),
+        );
         optBtn.append(
           t("span", String(optIdx + 1), { className: "dec-opt-key" }),
           ...(opt.recommended
             ? [iconEl(document, "star-solid", { size: 9, className: "t-primary-star" })]
             : []),
           t("span", opt.label, { className: "drawer-q-opt-lbl" }),
+          ...(meta.isCrossSeat
+            ? [t("span", `⇄ ${meta.targetTitle}`, { className: "dec-meta-chip is-cross" })]
+            : []),
+          ...(meta.isOverloaded && meta.targetPct !== null
+            ? [t("span", `⚠ ${meta.targetPct}%`, { className: "dec-meta-chip is-overload" })]
+            : []),
           goWrap,
         );
-        optBtn.addEventListener("click", () =>
+        optBtn.addEventListener("click", () => {
+          if (meta.highRisk) {
+            const armedNow =
+              page.decisionArmed !== null &&
+              page.decisionArmed.key === `drawer:${qKey}` &&
+              page.decisionArmed.idx === optIdx;
+            if (!armedNow) {
+              armHighRiskDecision(`drawer:${qKey}`, optIdx, () => renderSeatDrawer());
+              return;
+            }
+            disarmHighRiskDecision();
+          }
           executeDecisionChoice(decPayload, `[决策方案 ${opt.id}] ${opt.label}`, {
             btn: optBtn,
             autoAdvance: false,
-          }),
-        );
+            ...(meta.highRisk ? { delayMs: 6000 } : {}),
+          });
+        });
         optRow.append(optBtn);
       });
       const qFoot = document.createElement("div");
@@ -3983,6 +5024,35 @@ function renderSeatDrawer() {
       );
       qSec.append(optRow, qFoot);
     }
+  } else if (abortObj !== null && !isArchived) {
+    qSec.hidden = false;
+    qSec.replaceChildren();
+    const aHead = document.createElement("div");
+    aHead.className = "drawer-q-head";
+    aHead.append(
+      t("span", "P1", { className: "prio-tag is-p1" }),
+      t("span", "检测到非主动异常中断"),
+    );
+    const aFoot = document.createElement("div");
+    aFoot.className = "drawer-q-foot";
+    const resumeBtn = document.createElement("button");
+    resumeBtn.type = "button";
+    resumeBtn.className = "btn-gold sm";
+    resumeBtn.append(iconEl(document, "refresh", { size: 11 }), t("span", "继续刚才中断的任务"));
+    resumeBtn.addEventListener("click", () => recoverSeat(seat, page.line ?? "", resumeBtn));
+    const dismissBtn = document.createElement("button");
+    dismissBtn.type = "button";
+    dismissBtn.className = "btn-subtle sm";
+    dismissBtn.textContent = "忽略提醒";
+    dismissBtn.addEventListener("click", () => void clearSeat(seat));
+    aFoot.append(dismissBtn, resumeBtn);
+    qSec.append(
+      aHead,
+      t("p", abortObj.summary ?? "任务在执行中途异常停止，请核对右侧会话上下文后决定是否续跑。", {
+        className: "drawer-q-text",
+      }),
+      aFoot,
+    );
   } else {
     qSec.hidden = true;
     qSec.replaceChildren();
@@ -4074,6 +5144,80 @@ function renderSeatDrawer() {
       }
       if (metaRow.childElementCount > 0) healthSec.append(metaRow);
     }
+    // L1 Project & L2 Squad inline assignment controls (for non-hub, non-foreign seats)
+    if (!isForeign && !isBlackbox && o !== undefined && seat !== hubName()) {
+      const curLine = page.line ?? page.lineOrder[0] ?? "default";
+      const curProjMeta = projectMetaFor(curLine);
+      const curSq = seatGroup(o);
+      const effectiveSqId = page.localSeatSquadOverrides.has(seat)
+        ? (page.localSeatSquadOverrides.get(seat) ?? "")
+        : (curSq?.id ?? "");
+      const orgRow = document.createElement("div");
+      orgRow.className = "drawer-org-row";
+
+      if (page.workspaceOrg.projects.length > 1 || page.supportsWorkspaceOrg) {
+        orgRow.append(t("span", "项目", { className: "drawer-org-lbl" }));
+        const projSel = document.createElement("select");
+        projSel.className = "drawer-org-sel";
+        projSel.title = "切换该席位所属的大项目（星岛）";
+        const projs =
+          page.workspaceOrg.projects.length > 0
+            ? page.workspaceOrg.projects
+            : [
+                {
+                  id: curLine,
+                  name: curProjMeta.name,
+                  color: curProjMeta.color,
+                  squads: curProjMeta.squads,
+                },
+              ];
+        for (const p of projs) {
+          const opt = document.createElement("option");
+          opt.value = p.id;
+          opt.textContent = visible(p.name);
+          if (p.id === curLine) opt.selected = true;
+          projSel.append(opt);
+        }
+        projSel.addEventListener("change", () => {
+          const nextProj = projSel.value;
+          if (nextProj && nextProj !== curLine) {
+            void assignSeatOrg(seat, nextProj, null);
+          }
+        });
+        orgRow.append(projSel);
+      }
+
+      orgRow.append(t("span", "小团队", { className: "drawer-org-lbl" }));
+      const sqSel = document.createElement("select");
+      sqSel.className = "drawer-org-sel";
+      sqSel.title = "将此席位归入某小团队（Folder）或新建小团队";
+      const noneOpt = document.createElement("option");
+      noneOpt.value = "";
+      noneOpt.textContent = "未分组";
+      if (effectiveSqId === "") noneOpt.selected = true;
+      sqSel.append(noneOpt);
+      for (const sq of curProjMeta.squads) {
+        const opt = document.createElement("option");
+        opt.value = sq.id;
+        opt.textContent = visible(sq.name);
+        if (sq.id === effectiveSqId) opt.selected = true;
+        sqSel.append(opt);
+      }
+      const newOpt = document.createElement("option");
+      newOpt.value = "__new__";
+      newOpt.textContent = "+ 新建小团队…";
+      sqSel.append(newOpt);
+      sqSel.addEventListener("change", () => {
+        if (sqSel.value === "__new__") {
+          sqSel.value = effectiveSqId;
+          openOrgModal({ kind: "squad-create", line: curLine });
+          return;
+        }
+        void assignSeatOrg(seat, curLine, sqSel.value === "" ? null : sqSel.value);
+      });
+      orgRow.append(sqSel);
+      healthSec.append(orgRow);
+    }
     if (showSelfHeal) {
       const seatSt = stateClass(o["state"]);
       const healBar = document.createElement("div");
@@ -4121,52 +5265,15 @@ function renderSeatDrawer() {
     if (arts !== null) {
       const artSec = document.createElement("div");
       artSec.className = "drawer-art-sec";
-      const artHead = document.createElement("div");
-      artHead.className = "drawer-art-head";
-      const sumParts = [];
-      if (arts.images > 0) sumParts.push(`截图 ${arts.images}`);
-      if (arts.videos > 0) sumParts.push(`视频 ${arts.videos}`);
-      if (arts.htmls > 0) sumParts.push(`原型 ${arts.htmls}`);
-      const sumEl = document.createElement("span");
-      sumEl.className = "drawer-art-summary";
-      sumEl.append(
-        iconEl(document, arts.videos > 0 ? "film" : arts.htmls > 0 ? "globe" : "image", {
-          size: 12,
+      const compBodyForOrder = seatCompletion(o)?.body ?? "";
+      artSec.append(
+        buildArtifactCarousel(seat, arts, {
+          mentionText: compBodyForOrder,
+          compact: true,
+          showHeader: true,
+          limit: 12,
         }),
-        t("span", `产物验收 · ${sumParts.join(" · ") || `${arts.total} 项`}`),
       );
-      artHead.append(sumEl);
-      if (arts.galleryUrl !== null) {
-        const openAllBtn = document.createElement("button");
-        openAllBtn.type = "button";
-        openAllBtn.className = "btn-subtle sm";
-        openAllBtn.title = "打开 L3 产物验收台（支持前后对比、视频逐帧与 HTML 视口切换）";
-        openAllBtn.append(t("span", "验收灯箱"), iconEl(document, "external-arrow", { size: 11 }));
-        const gUrl = arts.galleryUrl;
-        openAllBtn.addEventListener("click", () => openArtifactPreview(gUrl));
-        artHead.append(openAllBtn);
-      }
-      const listEl = document.createElement("div");
-      listEl.className = "drawer-art-list";
-      for (const item of arts.items.slice(0, 6)) {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = `drawer-art-chip is-${item.kind}`;
-        chip.title = `在 L3 验收台打开 ${item.relPath}`;
-        chip.append(
-          iconEl(
-            document,
-            item.kind === "video" ? "film" : item.kind === "html" ? "globe" : "image",
-            {
-              size: 11,
-            },
-          ),
-          t("span", item.name),
-        );
-        chip.addEventListener("click", () => openArtifactPreview(item.previewUrl));
-        listEl.append(chip);
-      }
-      artSec.append(artHead, listEl);
       healthSec.append(artSec);
     }
   } else {
@@ -4235,7 +5342,337 @@ function renderSeatDrawer() {
     dl.replaceChildren(...cells.flatMap(([k, v]) => [t("dt", k), t("dd", v)]));
   }
 
-  if (page.drawerTab === "transcript") renderSeatTranscript();
+  // Auto-ack if a fresh natural turn completion arrives while the user is already viewing this seat
+  if (page.drawerOpen && isSeatUnreadCompletion(o, page.ackedCompletions)) {
+    ackSeatCompletion(page.line ?? "", seat, o);
+  }
+
+  // Render Top "本轮结案结果" Card with Pure-DOM Markdown + 4-Action Closure Bar
+  const resultSec = document.getElementById("drawer-result-sec");
+  const comp = !isBlackbox ? seatCompletion(o) : null;
+  if (resultSec !== null) {
+    if (comp !== null && st !== "working" && st !== "failed") {
+      resultSec.hidden = false;
+      resultSec.className = `drawer-result-sec${comp.kind === "needs_input" ? " is-needs-input" : ""}`;
+      resultSec.replaceChildren();
+
+      const head = document.createElement("div");
+      head.className = "dr-head";
+      const headLeft = document.createElement("div");
+      headLeft.className = "dr-head-left";
+      const badge = document.createElement("span");
+      badge.className = "dr-badge";
+      badge.append(
+        iconEl(document, comp.kind === "needs_input" ? "question" : "check", { size: 11 }),
+        t("span", comp.kind === "needs_input" ? "本轮结束 · 等你回复" : "本轮已完成"),
+      );
+      /** @type {string[]} */
+      const metaBits = [];
+      const rel = formatRelativeShort(comp.finishedAt);
+      if (rel) metaBits.push(rel);
+      const dur = formatDurationShort(comp.durationMs);
+      if (dur) metaBits.push(`耗时 ${dur}`);
+      if (comp.toolSteps > 0) metaBits.push(`${comp.toolSteps} 步工具调用`);
+      headLeft.append(
+        badge,
+        ...(metaBits.length > 0 ? [t("span", metaBits.join(" · "), { className: "dr-meta" })] : []),
+      );
+
+      const copyBodyBtn = document.createElement("button");
+      copyBodyBtn.type = "button";
+      copyBodyBtn.className = "btn-subtle sm";
+      copyBodyBtn.append(iconEl(document, "copy", { size: 11 }), t("span", "复制结论"));
+      copyBodyBtn.addEventListener("click", () => copyText(comp.body, copyBodyBtn));
+      head.append(headLeft, copyBodyBtn);
+      resultSec.append(head);
+
+      if (comp.promptPreview !== "") {
+        resultSec.append(t("div", `问：${comp.promptPreview}`, { className: "dr-prompt" }));
+      }
+
+      resultSec.append(
+        renderMarkdown(document, comp.body, {
+          className: "dr-body",
+          collapsible: true,
+          collapseChars: 2400,
+          collapseLines: 34,
+          onCopy: copyText,
+          onFileClick: makeMarkdownFileClickHandler(seat, arts),
+        }),
+      );
+
+      if (arts !== null && arts.items.length > 0) {
+        resultSec.append(
+          buildArtifactCarousel(seat, arts, {
+            mentionText: comp.body,
+            compact: false,
+            showHeader: true,
+            limit: 14,
+          }),
+        );
+      }
+
+      if (sigMeta !== null && sigMeta.links.length > 0) {
+        const extras = document.createElement("div");
+        extras.className = "dr-extras";
+        for (const lk of sigMeta.links.slice(0, 3)) {
+          const a = document.createElement("a");
+          a.className = "dec-ref-chip";
+          a.href = lk.url;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.append(
+            iconEl(document, "link", { size: 10 }),
+            t("span", `${lk.provider} · ${lk.label}`),
+          );
+          extras.append(a);
+        }
+        resultSec.append(extras);
+      }
+
+      const closure = document.createElement("div");
+      closure.className = "dr-closure-bar";
+      const cLeft = document.createElement("div");
+      cLeft.className = "dr-closure-left";
+      const readTag = document.createElement("span");
+      readTag.className = "dr-read-tag";
+      readTag.append(iconEl(document, "check", { size: 11 }), t("span", "已阅"));
+      const doneCloseBtn = document.createElement("button");
+      doneCloseBtn.type = "button";
+      doneCloseBtn.className = "btn-subtle sm";
+      doneCloseBtn.textContent = "收起返回";
+      doneCloseBtn.addEventListener("click", closeDrawer);
+      cLeft.append(readTag, doneCloseBtn);
+
+      const cRight = document.createElement("div");
+      cRight.className = "dr-closure-right";
+      if (!isForeign && caps.canAttach) {
+        const cmd = attachCommandFor(seat, o);
+        const ideBtn = document.createElement("button");
+        ideBtn.type = "button";
+        ideBtn.className = "btn-subtle sm";
+        ideBtn.append(
+          iconEl(document, host === "antigravity" ? "antigravity" : "terminal", { size: 11 }),
+          t("span", host === "antigravity" ? "打开 IDE" : "进入终端"),
+        );
+        ideBtn.addEventListener(
+          "click",
+          () => void enterSeatAction(seat, page.line ?? "", cmd, ideBtn),
+        );
+        cRight.append(ideBtn);
+      }
+      if (!isArchived && !isForeign && isLocal && !isHubSeat) {
+        const archBtn = document.createElement("button");
+        archBtn.type = "button";
+        archBtn.className = "btn-subtle sm";
+        archBtn.append(iconEl(document, "archive", { size: 11 }), t("span", "归档会话"));
+        archBtn.addEventListener("click", () => {
+          archiveSeat(seat, page.line ?? "", archBtn);
+          closeDrawer();
+        });
+        cRight.append(archBtn);
+      }
+      closure.append(cLeft, cRight);
+      resultSec.append(closure);
+    } else {
+      resultSec.hidden = true;
+      resultSec.replaceChildren();
+    }
+  }
+
+  if (window.innerWidth >= 720 || page.drawerTab === "transcript") {
+    renderSeatTranscript();
+    if (comp === null) {
+      const txList = document.getElementById("drawer-tx-list");
+      if (txList !== null) {
+        requestAnimationFrame(() => {
+          txList.scrollTop = txList.scrollHeight;
+        });
+      }
+    }
+  }
+}
+
+async function sendFromDrawerComposer() {
+  const seat = page.queueSeat;
+  const line = page.line ?? "";
+  if (!seat || !line) return;
+  const inp = /** @type {HTMLTextAreaElement | null} */ (
+    document.getElementById("drawer-compose-input")
+  );
+  const sendBtn = /** @type {HTMLButtonElement | null} */ (
+    document.getElementById("drawer-compose-send")
+  );
+  const nowChk = /** @type {HTMLInputElement | null} */ (
+    document.getElementById("drawer-compose-now")
+  );
+  if (inp === null) return;
+  const body = inp.value.trim();
+  if (!body) {
+    triggerShake(el("drawer-composer"));
+    inp.focus();
+    return;
+  }
+  const mode = nowChk?.checked ? "now" : "turn";
+  if (sendBtn !== null) sendBtn.disabled = true;
+  try {
+    const r = await ask("msg.publish", { subject: `seat.${seat}`, body, mode }, line);
+    if (!r.ok) {
+      showReceipt(`派发失败：${r.error.code}`, true);
+      return;
+    }
+    const label = seatTitle(page.status.objects.get(seat), seat) ?? `@${seat}`;
+    inp.value = "";
+    if (sendBtn !== null) {
+      morphButtonInPlace(sendBtn, [iconEl(document, "check", { size: 12 }), t("span", "已追加")], {
+        morphClass: "is-morphed-gold",
+        revertMs: 900,
+      });
+    }
+    showReceipt(`已向「${label}」直接追加任务`);
+    void loadQueue();
+    page.statusRev++;
+    draw();
+  } finally {
+    if (sendBtn !== null) sendBtn.disabled = false;
+  }
+}
+
+/** 2-way Sync Archive for a single seat (Batolin <-> Antigravity IDE <-> backend state) with 4s ⌘Z Undo.
+ * @param {string} seat @param {string} line @param {HTMLButtonElement | null} [btn] */
+function archiveSeat(seat, line, btn = null) {
+  const targetLine = line || page.line || "";
+  const snapObjs =
+    targetLine === page.line
+      ? page.status.objects
+      : (page.allLines.get(targetLine)?.objects ?? new Map());
+  const lineRules =
+    targetLine === page.line ? page.rules : (page.allLines.get(targetLine)?.rules ?? null);
+  const hub = hubOfRules(lineRules);
+  if (hub !== null && seat === hub) {
+    const msg = "总控调度中枢不可归档";
+    if (isOverlaySurface) showOverlayToast(msg);
+    else showReceipt(msg, true);
+    return;
+  }
+  const seatObj = snapObjs.get(seat);
+  const st = stateClass(seatObj?.["state"]);
+  if (st === "blocked") {
+    const msg = "该会话尚有未决待拍板项，请先处理后再归档";
+    if (isOverlaySurface) showOverlayToast(msg);
+    else showReceipt(msg, true);
+    return;
+  }
+  const label = seatTitle(seatObj, seat) ?? `@${seat}`;
+  const optKey = `${targetLine}|${seat}`;
+  if (btn !== null) btn.disabled = true;
+  page.optimisticArchived.add(optKey);
+  if (page.drawerOpen && page.queueSeat === seat) closeDrawer();
+  if (isOverlaySurface) renderOverlayShell(true);
+  else draw();
+
+  queueUndoableAction({
+    label:
+      st === "working"
+        ? `即将归档运行中会话「${label}」（同步 IDE）`
+        : `即将归档会话「${label}」（同步 IDE · 退出自动调度）`,
+    commitLabel: "立即归档",
+    delayMs: 4000,
+    commit: async () => {
+      const r = await ask("seat.stop", { seat }, targetLine);
+      page.optimisticArchived.delete(optKey);
+      if (!r.ok) {
+        const msg =
+          r.error.code === "has_pending_approval"
+            ? "归档拦截：该会话存在未决待拍板项"
+            : `归档失败：${r.error.code}`;
+        if (isOverlaySurface) showOverlayToast(msg);
+        else showReceipt(msg, true);
+      } else {
+        if (page.demo && seatObj !== undefined) {
+          const targetMap =
+            targetLine === page.line
+              ? page.status.objects
+              : (page.allLines.get(targetLine)?.objects ?? null);
+          const prevSig = /** @type {Record<string, unknown>} */ (seatObj["signals"] ?? {});
+          targetMap?.set(seat, {
+            ...seatObj,
+            state: "stopped",
+            signals: { ...prevSig, archived: true, archived_at: new Date().toISOString() },
+          });
+          if (targetLine === page.line) page.statusRev++;
+        }
+        recordDecisionHistory(page.decisionHistory, {
+          kind: "snooze",
+          line: targetLine,
+          seat,
+          summary: `归档会话「${label}」（同步 IDE）`,
+        });
+        syncHistoryDot();
+        if (isOverlaySurface) showOverlayToast(`已归档「${label}」`);
+        else showReceipt(`已归档会话「${label}」（随时可在已归档区一键恢复）`);
+      }
+      if (isOverlaySurface) renderOverlayShell(true);
+      else draw();
+    },
+    cancel: () => {
+      page.optimisticArchived.delete(optKey);
+      if (btn !== null) btn.disabled = false;
+      if (isOverlaySurface) renderOverlayShell(true);
+      else draw();
+    },
+  });
+}
+
+/** 1-click Restore / Unarchive for a single seat (syncs Antigravity IDE archived=false + backend state).
+ * @param {string} seat @param {string} line @param {HTMLButtonElement | null} [btn] */
+async function restoreSeat(seat, line, btn = null) {
+  const targetLine = line || page.line || "";
+  const snapObjs =
+    targetLine === page.line
+      ? page.status.objects
+      : (page.allLines.get(targetLine)?.objects ?? new Map());
+  const seatObj = snapObjs.get(seat);
+  const label = seatTitle(seatObj, seat) ?? `@${seat}`;
+  page.optimisticArchived.delete(`${targetLine}|${seat}`);
+  if (btn !== null) btn.disabled = true;
+  try {
+    const r = await ask("seat.start", { seat }, targetLine);
+    if (!r.ok && !page.demo) {
+      const msg = `恢复失败：${r.error.code}`;
+      if (isOverlaySurface) showOverlayToast(msg);
+      else showReceipt(msg, true);
+      return;
+    }
+    if (page.demo && seatObj !== undefined) {
+      const targetMap =
+        targetLine === page.line
+          ? page.status.objects
+          : (page.allLines.get(targetLine)?.objects ?? null);
+      const prevSig = { .../** @type {Record<string, unknown>} */ (seatObj["signals"] ?? {}) };
+      delete prevSig["archived"];
+      delete prevSig["archived_at"];
+      targetMap?.set(seat, { ...seatObj, state: "idle", signals: prevSig });
+      if (targetLine === page.line) page.statusRev++;
+    }
+    recordDecisionHistory(page.decisionHistory, {
+      kind: "recover",
+      line: targetLine,
+      seat,
+      summary: `恢复归档会话「${label}」`,
+    });
+    syncHistoryDot();
+    if (isOverlaySurface) {
+      showOverlayToast(`已恢复会话「${label}」`);
+      renderOverlayShell(true);
+    } else {
+      showReceipt(`已恢复会话「${label}」`);
+      if (page.drawerOpen && page.queueSeat === seat) renderSeatDrawer();
+      draw();
+    }
+  } finally {
+    if (btn !== null) btn.disabled = false;
+  }
 }
 
 // --- 0034 / #383 Decision Inbox Confirmation Sheet (Proof of Presence) -------------------------
@@ -4264,7 +5701,9 @@ function syncOverlaySheetBodyClass() {
     page.activeProposal !== null ||
     page.activeJoin !== null ||
     page.activeDecision !== null ||
-    page.activeSpawn !== null;
+    page.activeSpawn !== null ||
+    page.activeOrgModal !== null ||
+    page.artifactLightbox !== null;
   document.body.classList.toggle("has-ov-sheet", open);
 }
 
@@ -4366,6 +5805,7 @@ function openProposalSheet(p) {
   page.activeJoin = null;
   page.activeDecision = null;
   page.activeSpawn = null;
+  page.activeOrgModal = null;
   syncOverlaySheetBodyClass();
   showOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"), "palette");
   renderProposalSheet();
@@ -4382,6 +5822,7 @@ function openJoinSheet(j) {
   page.activeProposal = null;
   page.activeDecision = null;
   page.activeSpawn = null;
+  page.activeOrgModal = null;
   syncOverlaySheetBodyClass();
   showOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"), "palette");
   renderProposalSheet();
@@ -4401,6 +5842,7 @@ function openDecisionSheet(dec) {
   page.activeProposal = null;
   page.activeJoin = null;
   page.activeSpawn = null;
+  page.activeOrgModal = null;
   page.decisionCtxExpanded = false;
   const recIdx = dec.question.optionItems.findIndex((o) => o.recommended);
   page.decisionSelectedOpt = Math.max(recIdx, 0);
@@ -4516,6 +5958,7 @@ function openSpawnAgentSheet(opts = {}) {
   page.activeProposal = null;
   page.activeJoin = null;
   page.activeDecision = null;
+  page.activeOrgModal = null;
   syncOverlaySheetBodyClass();
   showOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"), "palette");
   renderProposalSheet();
@@ -4530,6 +5973,7 @@ function closeProposalSheet() {
   page.activeJoin = null;
   page.activeDecision = null;
   page.activeSpawn = null;
+  page.activeOrgModal = null;
   syncOverlaySheetBodyClass();
   hideOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"), "palette");
   const prev = lastFocusBeforeSheet;
@@ -4538,11 +5982,420 @@ function closeProposalSheet() {
   if (isOverlaySurface) requestAnimationFrame(() => renderOverlayShell(true));
 }
 
+/** Opens the Project (L1) / Squad (L2) organization modal sheet inside `#proposal-sheet`.
+ * @param {NonNullable<typeof page.activeOrgModal>} spec */
+function openOrgModal(spec) {
+  lastFocusBeforeSheet = captureFocusTarget();
+  closeAllTopPopovers();
+  hideTooltips();
+  page.activeOrgModal = spec;
+  page.activeProposal = null;
+  page.activeJoin = null;
+  page.activeDecision = null;
+  page.activeSpawn = null;
+  syncOverlaySheetBodyClass();
+  showOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"), "palette");
+  renderProposalSheet();
+}
+
+const ORG_SWATCHES = [
+  { id: "sky", label: "天青", hex: "#0ea5e9" },
+  { id: "gold", label: "暖金", hex: "#f5b82e" },
+  { id: "emerald", label: "翠绿", hex: "#10b981" },
+  { id: "violet", label: "紫晶", hex: "#8b5cf6" },
+  { id: "coral", label: "珊瑚", hex: "#f97316" },
+  { id: "slate", label: "石板", hex: "#64748b" },
+];
+
+/** Renders the Create/Edit Project, Create/Edit Squad, or Import Seats modal sheet.
+ * @param {HTMLElement} sheet @param {NonNullable<typeof page.activeOrgModal>} spec */
+function renderOrgModalSheet(sheet, spec) {
+  const targetLine = spec.line ?? page.line ?? page.lineOrder[0] ?? "default";
+  const projMeta = projectMetaFor(targetLine);
+  const existingSq =
+    spec.squadId !== undefined
+      ? (projMeta.squads.find((s) => s.id === spec.squadId) ?? null)
+      : null;
+
+  const head = document.createElement("div");
+  head.className = "prop-head";
+  const headInfo = document.createElement("div");
+  const eyebrowTxt =
+    spec.kind === "project-create" || spec.kind === "project-edit"
+      ? "L1 大项目 · 独立星岛"
+      : spec.kind === "import-seats"
+        ? `跨项目调入席位 → ${projMeta.name}`
+        : `L2 小团队 · ${projMeta.name}`;
+  const titleTxt =
+    spec.kind === "project-create"
+      ? "新建大项目"
+      : spec.kind === "project-edit"
+        ? `编辑项目「${projMeta.name}」`
+        : spec.kind === "squad-create"
+          ? "新建小团队（Folder）"
+          : spec.kind === "squad-edit"
+            ? `编辑小团队「${existingSq?.name ?? ""}」`
+            : "从其他项目调入席位";
+  headInfo.append(
+    t("p", eyebrowTxt, { className: "eyebrow" }),
+    t("h2", titleTxt, { className: "prop-title" }),
+  );
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "ic-btn";
+  closeBtn.title = "关闭 (Esc)";
+  closeBtn.append(iconEl(document, "close", { size: 14 }));
+  closeBtn.addEventListener("click", closeProposalSheet);
+  head.append(headInfo, closeBtn);
+  sheet.append(head);
+
+  const form = document.createElement("form");
+  form.className = "org-form";
+
+  if (spec.kind === "import-seats") {
+    const snaps = collectAllLineSnapshots();
+    /** @type {{ line: string, lineName: string, seat: string, title: string | null }[]} */
+    const candidates = [];
+    for (const sn of snaps) {
+      if (sn.line === targetLine) continue;
+      const hub = hubOfRules(sn.rules);
+      const lm = projectMetaFor(sn.line);
+      for (const o of sn.objects.values()) {
+        if (!isSeat(o)) continue;
+        const sName = String(o["seat"]);
+        if (sName === hub || sName === "router") continue;
+        candidates.push({
+          line: sn.line,
+          lineName: lm.name,
+          seat: sName,
+          title: seatTitle(o, sName),
+        });
+      }
+    }
+    const picked = new Set();
+    const listWrap = document.createElement("div");
+    listWrap.className = "org-seat-list";
+    if (candidates.length === 0) {
+      listWrap.append(t("p", "当前其他项目没有可调入的非总控席位。", { className: "hint" }));
+    } else {
+      for (const c of candidates) {
+        const lbl = document.createElement("label");
+        lbl.className = "org-seat-item";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.addEventListener("change", () => {
+          if (cb.checked) picked.add(c.seat);
+          else picked.delete(c.seat);
+        });
+        lbl.append(
+          cb,
+          t("span", c.title ? `${c.title} (@${c.seat})` : `@${c.seat}`),
+          t("span", c.lineName, { className: "org-seat-meta" }),
+        );
+        listWrap.append(lbl);
+      }
+    }
+    form.append(listWrap);
+    const foot = document.createElement("div");
+    foot.className = "prop-foot";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn-subtle sm";
+    cancelBtn.textContent = "取消";
+    cancelBtn.addEventListener("click", closeProposalSheet);
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "submit";
+    saveBtn.className = "btn-ink sm";
+    saveBtn.textContent = "确认调入";
+    saveBtn.disabled = candidates.length === 0;
+    foot.append(cancelBtn, saveBtn);
+    form.append(foot);
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (picked.size === 0) {
+        closeProposalSheet();
+        return;
+      }
+      saveBtn.disabled = true;
+      for (const sName of picked) {
+        await mutateWorkspaceOrg("seat.assign", {
+          seat: sName,
+          target_line: targetLine,
+          squad_id: null,
+        });
+      }
+      closeProposalSheet();
+    });
+    sheet.append(form);
+    return;
+  }
+
+  let pickedColor =
+    spec.kind === "project-edit"
+      ? projMeta.color
+      : spec.kind === "squad-edit" && existingSq !== null
+        ? existingSq.color
+        : spec.kind === "project-create"
+          ? "emerald"
+          : "sky";
+
+  const nameField = document.createElement("div");
+  nameField.className = "org-field";
+  nameField.append(
+    t("span", spec.kind.startsWith("project") ? "大项目名称" : "小团队名称", {
+      className: "org-field-lbl",
+    }),
+  );
+  const nameInp = document.createElement("input");
+  nameInp.type = "text";
+  nameInp.className = "org-input";
+  nameInp.placeholder = spec.kind.startsWith("project")
+    ? "例如：Core Platform、Web Studio、个人实验…"
+    : "例如：增长与传播、控制台 UI、内核与 QA…";
+  nameInp.value =
+    spec.kind === "project-edit"
+      ? projMeta.name
+      : spec.kind === "squad-edit" && existingSq !== null
+        ? existingSq.name
+        : "";
+  nameField.append(nameInp);
+  form.append(nameField);
+
+  const colorField = document.createElement("div");
+  colorField.className = "org-field";
+  colorField.append(
+    t("span", spec.kind.startsWith("project") ? "星岛色调" : "分组标识色", {
+      className: "org-field-lbl",
+    }),
+  );
+  const swRow = document.createElement("div");
+  swRow.className = "org-swatch-row";
+  for (const sw of ORG_SWATCHES) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `org-swatch${sw.id === pickedColor ? " is-on" : ""}`;
+    const dot = document.createElement("i");
+    dot.style.background = sw.hex;
+    b.append(dot, t("span", sw.label));
+    b.addEventListener("click", () => {
+      pickedColor = sw.id;
+      for (const sib of swRow.querySelectorAll(".org-swatch")) {
+        sib.classList.toggle("is-on", sib === b);
+      }
+    });
+    swRow.append(b);
+  }
+  colorField.append(swRow);
+  form.append(colorField);
+
+  // For Squad Create/Edit: let user tick member seats right inside the same modal!
+  /** @type {Set<string>} */
+  const checkedSeats = new Set();
+  /** @type {Set<string>} */
+  const initialMembers = new Set();
+  if (spec.kind === "squad-create" || spec.kind === "squad-edit") {
+    const lineObjs =
+      targetLine === page.line
+        ? page.status.objects
+        : (page.allLines.get(targetLine)?.objects ?? new Map());
+    const hub = hubOfRules(
+      targetLine === page.line ? page.rules : (page.allLines.get(targetLine)?.rules ?? null),
+    );
+    const seatList = [...lineObjs.values()]
+      .filter((o) => isSeat(o) && !isArchivedSeat(o) && String(o["seat"]) !== hub)
+      .sort((a, b) => String(a["seat"]).localeCompare(String(b["seat"])));
+
+    if (seatList.length > 0) {
+      const mField = document.createElement("div");
+      mField.className = "org-field";
+      mField.append(
+        t("span", `成员席位（可选，创建后也可在画布直接拖拽归入）`, { className: "org-field-lbl" }),
+      );
+      const listWrap = document.createElement("div");
+      listWrap.className = "org-seat-list";
+      for (const o of seatList) {
+        const sName = String(o["seat"]);
+        const sTitle = seatTitle(o, sName);
+        const curG = seatGroup(o);
+        const isInThis =
+          spec.kind === "squad-edit" &&
+          existingSq !== null &&
+          (page.localSeatSquadOverrides.has(sName)
+            ? page.localSeatSquadOverrides.get(sName) === existingSq.id
+            : curG?.id === existingSq.id);
+        if (isInThis) {
+          checkedSeats.add(sName);
+          initialMembers.add(sName);
+        }
+        const lbl = document.createElement("label");
+        lbl.className = "org-seat-item";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = isInThis;
+        cb.addEventListener("change", () => {
+          if (cb.checked) checkedSeats.add(sName);
+          else checkedSeats.delete(sName);
+        });
+        lbl.append(
+          cb,
+          t("span", sTitle ? `${sTitle} (@${sName})` : `@${sName}`),
+          ...(curG !== null && !isInThis
+            ? [t("span", `现属：${curG.name}`, { className: "org-seat-meta" })]
+            : []),
+        );
+        listWrap.append(lbl);
+      }
+      mField.append(listWrap);
+      form.append(mField);
+    }
+  }
+
+  const foot = document.createElement("div");
+  foot.className = "prop-foot";
+  const leftActs = document.createElement("div");
+  leftActs.className = "dec-actions";
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "btn-subtle sm";
+  cancelBtn.textContent = "取消";
+  cancelBtn.addEventListener("click", closeProposalSheet);
+  leftActs.append(cancelBtn);
+
+  const primaryLineId = page.workspaceOrg.projects[0]?.id ?? page.current ?? "default";
+  if (spec.kind === "project-edit" && targetLine !== primaryLineId) {
+    const delProjBtn = document.createElement("button");
+    delProjBtn.type = "button";
+    delProjBtn.className = "btn-subtle sm";
+    delProjBtn.textContent = "解散项目";
+    delProjBtn.title = "删除该项目星岛，内部席位自动回迁主项目";
+    delProjBtn.addEventListener("click", async () => {
+      delProjBtn.disabled = true;
+      await mutateWorkspaceOrg("project.delete", { line: targetLine });
+      closeProposalSheet();
+    });
+    leftActs.append(delProjBtn);
+  } else if (spec.kind === "squad-edit" && existingSq !== null) {
+    const delSqBtn = document.createElement("button");
+    delSqBtn.type = "button";
+    delSqBtn.className = "btn-subtle sm";
+    delSqBtn.textContent = "解散小组";
+    delSqBtn.addEventListener("click", async () => {
+      delSqBtn.disabled = true;
+      await mutateWorkspaceOrg("squad.delete", { line: targetLine, squad_id: existingSq.id });
+      closeProposalSheet();
+    });
+    leftActs.append(delSqBtn);
+  }
+
+  const submitBtn = document.createElement("button");
+  submitBtn.type = "submit";
+  submitBtn.className = "btn-ink sm";
+  submitBtn.textContent =
+    spec.kind === "project-create"
+      ? "创建项目星岛"
+      : spec.kind === "squad-create"
+        ? "创建小团队"
+        : "保存修改";
+  foot.append(leftActs, submitBtn);
+  form.append(foot);
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const nm = nameInp.value.trim();
+    if (!nm) {
+      triggerShake(nameInp);
+      nameInp.focus();
+      return;
+    }
+    submitBtn.disabled = true;
+    try {
+      if (spec.kind === "project-create") {
+        const res = await mutateWorkspaceOrg("project.create", { name: nm, color: pickedColor });
+        if (res.ok) {
+          closeProposalSheet();
+          showLiveNudge({
+            tone: "done",
+            priority: "完成",
+            seat: "",
+            title: `已创建大项目「${nm}」`,
+            sub: "点击新星岛即可潜入创建小团队或调入席位",
+            drainMs: 2600,
+          });
+        }
+      } else if (spec.kind === "project-edit") {
+        await mutateWorkspaceOrg("project.update", {
+          line: targetLine,
+          name: nm,
+          color: pickedColor,
+        });
+        closeProposalSheet();
+      } else if (spec.kind === "squad-create") {
+        const res = await mutateWorkspaceOrg("squad.create", {
+          line: targetLine,
+          name: nm,
+          color: pickedColor,
+        });
+        const newSq = /** @type {{ id?: string } | undefined} */ (res.result?.["squad"]);
+        if (res.ok && newSq?.id) {
+          for (const sName of checkedSeats) {
+            await mutateWorkspaceOrg("seat.assign", {
+              seat: sName,
+              line: targetLine,
+              target_line: targetLine,
+              squad_id: newSq.id,
+            });
+          }
+          closeProposalSheet();
+        }
+      } else if (spec.kind === "squad-edit" && existingSq !== null) {
+        await mutateWorkspaceOrg("squad.update", {
+          line: targetLine,
+          squad_id: existingSq.id,
+          name: nm,
+          color: pickedColor,
+        });
+        for (const sName of checkedSeats) {
+          if (!initialMembers.has(sName)) {
+            await mutateWorkspaceOrg("seat.assign", {
+              seat: sName,
+              line: targetLine,
+              target_line: targetLine,
+              squad_id: existingSq.id,
+            });
+          }
+        }
+        for (const sName of initialMembers) {
+          if (!checkedSeats.has(sName)) {
+            await mutateWorkspaceOrg("seat.assign", {
+              seat: sName,
+              line: targetLine,
+              target_line: targetLine,
+              squad_id: null,
+            });
+          }
+        }
+        closeProposalSheet();
+      }
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  sheet.append(form);
+  requestAnimationFrame(() => nameInp.focus());
+}
+
 function renderProposalSheet() {
   const sheet = el("proposal-sheet");
   sheet.classList.remove("has-dec-scroll");
   sheet.scrollTop = 0;
   sheet.replaceChildren();
+  const orgSpec = page.activeOrgModal;
+  if (orgSpec !== null) {
+    renderOrgModalSheet(sheet, orgSpec);
+    if (isOverlaySurface) requestAnimationFrame(() => renderOverlayShell(true));
+    return;
+  }
   const sp = page.activeSpawn;
   if (sp !== null) {
     renderSpawnAgentSheet(sheet, sp);
@@ -4769,14 +6622,35 @@ function renderProposalSheet() {
   }
 }
 
+/** @param {string} key @param {number} idx @param {() => void} onUpdate */
+function armHighRiskDecision(key, idx, onUpdate) {
+  if (page.decisionArmed !== null) clearTimeout(page.decisionArmed.timer);
+  const timer = window.setTimeout(() => {
+    if (page.decisionArmed?.key === key && page.decisionArmed.idx === idx) {
+      page.decisionArmed = null;
+      onUpdate();
+    }
+  }, 4500);
+  page.decisionArmed = { key, idx, timer };
+  onUpdate();
+}
+
+function disarmHighRiskDecision() {
+  if (page.decisionArmed !== null) {
+    clearTimeout(page.decisionArmed.timer);
+    page.decisionArmed = null;
+  }
+}
+
 /**
  * Shared 1-click multi-option decision executor (used by Decision Sheet, Seat Drawer,
- * Canvas Triage Cards, and Collab Thread Cards). Buffers write-back for 4s with `⌘Z` Undo!
+ * Canvas Triage Cards, and Collab Thread Cards). Buffers write-back for 4s (6s for high-risk) with `⌘Z` Undo!
  * @param {NonNullable<typeof page.activeDecision>} d
  * @param {string} body
- * @param {{ btn?: HTMLButtonElement | null, autoAdvance?: boolean }} [opts]
+ * @param {{ btn?: HTMLButtonElement | null, autoAdvance?: boolean, delayMs?: number }} [opts]
  */
 function executeDecisionChoice(d, body, opts = {}) {
+  disarmHighRiskDecision();
   if (opts.btn !== undefined && opts.btn !== null) opts.btn.disabled = true;
   page.archivedAlerts.add(d.key);
   if (d.overlayKey !== undefined) overlayState.resolvedKeys.add(d.overlayKey);
@@ -4847,7 +6721,7 @@ function executeDecisionChoice(d, body, opts = {}) {
   queueUndoableAction({
     label: `即将发送至 @${d.seat}：${shortBody}`,
     commitLabel: "立即发送",
-    delayMs: 4000,
+    delayMs: opts.delayMs ?? 4000,
     commit: commitDecisionNow,
     cancel: () => {
       page.archivedAlerts.delete(d.key);
@@ -4884,14 +6758,32 @@ function executeDecisionChoice(d, body, opts = {}) {
   }
 }
 
-/** Immediately executes option `idx` of the active multi-option decision sheet (1-keystroke / Enter).
+/** Executes option `idx` of the active multi-option decision sheet (1-click for safe options, 2-tap in-place confirm for high-risk!).
  * @param {number} idx */
 function triggerActiveDecisionOption(idx) {
   const d = page.activeDecision;
   if (d === null) return false;
   const opt = d.question.optionItems[idx];
   if (opt === undefined) return false;
-  executeDecisionChoice(d, `[决策方案 ${opt.id}] ${opt.label}`, { autoAdvance: true });
+  const lineObjs =
+    d.line === page.line ? page.status.objects : (page.allLines.get(d.line)?.objects ?? null);
+  const meta = analyzeDecisionOption(opt, d.seat, lineObjs);
+  if (meta.highRisk) {
+    const armedNow =
+      page.decisionArmed !== null &&
+      page.decisionArmed.key === d.key &&
+      page.decisionArmed.idx === idx;
+    if (!armedNow) {
+      page.decisionSelectedOpt = idx;
+      armHighRiskDecision(d.key, idx, () => renderProposalSheet());
+      return false;
+    }
+    disarmHighRiskDecision();
+  }
+  executeDecisionChoice(d, `[决策方案 ${opt.id}] ${opt.label}`, {
+    autoAdvance: true,
+    ...(meta.highRisk ? { delayMs: 6000 } : {}),
+  });
   return true;
 }
 
@@ -4958,11 +6850,18 @@ function renderMultiOptionDecisionSheet(sheet, d) {
   const head = document.createElement("div");
   head.className = "prop-head";
   const headInfo = document.createElement("div");
+  const dSeatObj =
+    d.line === page.line
+      ? page.status.objects.get(d.seat)
+      : page.allLines.get(d.line)?.objects.get(d.seat);
+  const dSeatTitle = seatTitle(dSeatObj, d.seat);
   const metaRow = document.createElement("div");
   metaRow.className = "dec-meta-row";
   metaRow.append(
     t("span", d.priority, { className: `prio-tag is-${d.priority.toLowerCase()}` }),
-    t("span", `@${d.seat}`, { className: "eyebrow mono" }),
+    t("span", dSeatTitle ? `${dSeatTitle} (@${d.seat})` : `@${d.seat}`, {
+      className: dSeatTitle ? "eyebrow" : "eyebrow mono",
+    }),
     ...(d.line ? [t("span", d.line, { className: "badge-muted mono" })] : []),
     ...(d.question.ref ? [t("span", d.question.ref, { className: "badge-muted mono" })] : []),
   );
@@ -5072,15 +6971,24 @@ function renderMultiOptionDecisionSheet(sheet, d) {
   };
 
   const opts = d.question.optionItems;
+  const lineObjsForDec =
+    d.line === page.line ? page.status.objects : (page.allLines.get(d.line)?.objects ?? null);
   if (opts.length > 0) {
     const optList = document.createElement("div");
     optList.className = "dec-opt-list";
     opts.forEach((opt, idx) => {
+      const meta = analyzeDecisionOption(opt, d.seat, lineObjsForDec);
+      const isArmed =
+        page.decisionArmed !== null &&
+        page.decisionArmed.key === d.key &&
+        page.decisionArmed.idx === idx;
       const card = document.createElement("button");
       card.type = "button";
-      card.className = `dec-opt-card${idx === page.decisionSelectedOpt ? " is-picked" : ""}${opt.recommended ? " is-rec" : ""}`;
+      card.className = `dec-opt-card${idx === page.decisionSelectedOpt ? " is-picked" : ""}${opt.recommended ? " is-rec" : ""}${isArmed ? " is-armed" : ""}`;
       card.setAttribute("data-opt-idx", String(idx));
-      card.title = `点击立即执行方案 ${idx + 1}（快捷键 ${idx + 1} · 4s 内可 ⌘Z 撤销）`;
+      card.title = meta.highRisk
+        ? `高风险保护：${meta.confirmPrompt}（需再次点击确认 · 6s 可 ⌘Z 撤销）`
+        : `点击立即执行方案 ${idx + 1}（快捷键 ${idx + 1} · 4s 内可 ⌘Z 撤销）`;
       const key = t("span", String(idx + 1), { className: "dec-opt-key" });
       const body = document.createElement("div");
       body.className = "dec-opt-body";
@@ -5095,9 +7003,40 @@ function renderMultiOptionDecisionSheet(sheet, d) {
       }
       body.append(top);
       if (opt.desc) body.append(t("span", opt.desc, { className: "dec-opt-desc" }));
+
+      // Layer 1: Explicit Execution Target, Live Health & Action Scope Chips
+      const metaStrip = document.createElement("div");
+      metaStrip.className = "dec-opt-meta";
+      metaStrip.append(
+        t("span", meta.isCrossSeat ? `⇄ 转派 ${meta.targetTitle}` : `→ ${meta.targetTitle}`, {
+          className: `dec-meta-chip${meta.isCrossSeat ? " is-cross" : ""}`,
+        }),
+      );
+      if (meta.isWarm && meta.targetPct !== null) {
+        metaStrip.append(
+          t("span", `⚠ 上下文 ${meta.targetPct}%`, {
+            className: `dec-meta-chip${meta.isOverloaded ? " is-overload" : " is-cross"}`,
+          }),
+        );
+      }
+      if (meta.targetRunning) {
+        metaStrip.append(t("span", "⚡ 运行中", { className: "dec-meta-chip is-running" }));
+      }
+      if (meta.actionLabel !== null) {
+        metaStrip.append(
+          t("span", meta.actionLabel, {
+            className: `dec-meta-chip${meta.actionScope === "external" ? " is-ext" : meta.actionScope === "code" ? " is-code" : ""}`,
+          }),
+        );
+      }
+      body.append(metaStrip);
+
       const goBadge = document.createElement("span");
       goBadge.className = "dec-opt-go";
-      goBadge.append(t("span", "执行"), iconEl(document, "chevron-right", { size: 11 }));
+      goBadge.append(
+        t("span", isArmed ? meta.confirmPrompt : "执行"),
+        iconEl(document, "chevron-right", { size: 11 }),
+      );
       card.append(key, body, goBadge);
       card.addEventListener("mouseenter", () => {
         if (page.decisionSelectedOpt === idx) return;
@@ -5106,9 +7045,27 @@ function renderMultiOptionDecisionSheet(sheet, d) {
           sib.classList.toggle("is-picked", sib === card);
         }
       });
-      card.addEventListener("click", () =>
-        dispatchChoice(`[决策方案 ${opt.id}] ${opt.label}`, card),
-      );
+      card.addEventListener("click", () => {
+        if (meta.highRisk) {
+          const armedNow =
+            page.decisionArmed !== null &&
+            page.decisionArmed.key === d.key &&
+            page.decisionArmed.idx === idx;
+          if (!armedNow) {
+            page.decisionSelectedOpt = idx;
+            armHighRiskDecision(d.key, idx, () => renderProposalSheet());
+            return;
+          }
+          disarmHighRiskDecision();
+          executeDecisionChoice(d, `[决策方案 ${opt.id}] ${opt.label}`, {
+            btn: card,
+            autoAdvance: true,
+            delayMs: 6000,
+          });
+          return;
+        }
+        dispatchChoice(`[决策方案 ${opt.id}] ${opt.label}`, card);
+      });
       optList.append(card);
     });
     scrollBody.append(optList);
@@ -5525,10 +7482,92 @@ function unsnoozeAllBlockers() {
   else draw();
 }
 
-/** 1-click accepts & archives a completed task with 4s ⌘Z Undo + Decision History record.
+/**
+ * Marks a seat's unread natural turn completion as read across both Web and Overlay.
+ * Opening a seat calls this immediately ("打开就是已阅"), syncing to the local bridge when supported.
+ * @param {string} line
+ * @param {string} seat
+ * @param {Record<string, unknown> | undefined} obj
+ * @returns {boolean}
+ */
+function ackSeatCompletion(line, seat, obj) {
+  const comp = seatCompletion(obj);
+  if (comp === null || !comp.unread || page.ackedCompletions.has(comp.id)) return false;
+  page.ackedCompletions.add(comp.id);
+  page.seenCompletions.add(comp.id);
+  if (page.supportsAckCompletion && !page.demo) {
+    void ask(
+      "seat.clear",
+      { seat, ack_only: true, ack_completion: comp.id, ack_step: comp.step },
+      line || page.line,
+    );
+  }
+  renderReviewPill();
+  if (isOverlaySurface) renderOverlayShell(true);
+  return true;
+}
+
+/** Marks all currently unread completions & done reviews as read across Web and Overlay. */
+function ackAllCompletions() {
+  const items = collectReviewItems(
+    collectAllLineSnapshots(),
+    page.acceptedReviews,
+    page.ackedCompletions,
+    page.reviewBaselineAt,
+  );
+  if (items.length === 0) return;
+  let hadComp = false;
+  /** @type {string[]} */
+  const revKeys = [];
+  for (const it of items) {
+    if (it.itemKind === "completion" && it.completionId) {
+      page.ackedCompletions.add(it.completionId);
+      page.seenCompletions.add(it.completionId);
+      hadComp = true;
+    } else {
+      page.acceptedReviews.add(it.key);
+      revKeys.push(it.key);
+    }
+  }
+  if ((hadComp || revKeys.length > 0) && page.supportsAckCompletion && !page.demo) {
+    void ask("seat.clear", { seat: "*", ack_all: true, review_keys: revKeys }, page.line);
+  }
+  renderReviewPill();
+  if (page.reviewPopoverOpen) closeReviewPopover();
+  if (isOverlaySurface) {
+    showOverlayToast(`已全部标记已阅 (${items.length})`);
+    renderOverlayShell(true);
+  } else {
+    draw();
+  }
+}
+
+/** 1-click accepts & archives a completed task (or marks a natural completion read).
  * @param {import("./notify.js").ReviewInboxItem} item @param {HTMLButtonElement | null} [btn] */
 function acceptReviewItem(item, btn = null) {
   if (btn !== null) btn.disabled = true;
+  if (item.itemKind === "completion") {
+    const sObj =
+      item.line === page.line
+        ? page.status.objects.get(item.seat)
+        : page.allLines.get(item.line)?.objects.get(item.seat);
+    ackSeatCompletion(item.line, item.seat, sObj);
+    recordDecisionHistory(page.decisionHistory, {
+      kind: "review_ok",
+      line: item.line,
+      seat: item.seat,
+      summary: `已阅结案：${item.title.slice(0, 60)}`,
+    });
+    syncHistoryDot();
+    if (page.reviewPopoverOpen) renderReviewPopover();
+    if (isOverlaySurface) {
+      showOverlayToast(`已阅「${item.seatTitle ?? `@${item.seat}`}」`);
+      renderOverlayShell(true);
+    } else {
+      draw();
+    }
+    return;
+  }
   page.acceptedReviews.add(item.key);
   if (page.reviewRejectKey === item.key) page.reviewRejectKey = null;
   if (page.reviewPopoverOpen) renderReviewPopover();
@@ -5540,6 +7579,9 @@ function acceptReviewItem(item, btn = null) {
     commitLabel: "立即归档",
     delayMs: 4000,
     commit: () => {
+      if (page.supportsAckCompletion && !page.demo) {
+        void ask("seat.clear", { ack_review: item.key }, item.line);
+      }
       recordDecisionHistory(page.decisionHistory, {
         kind: "review_ok",
         line: item.line,
@@ -5628,13 +7670,22 @@ async function rejectReviewItem(item, reason, btn = null) {
 function renderReviewPill() {
   const pill = document.getElementById("review-pill");
   if (pill === null || isOverlaySurface) return;
-  const items = collectReviewItems(collectAllLineSnapshots(), page.acceptedReviews);
+  const items = collectReviewItems(
+    collectAllLineSnapshots(),
+    page.acceptedReviews,
+    page.ackedCompletions,
+    page.reviewBaselineAt,
+  );
   pill.hidden = items.length === 0;
   if (items.length === 0) {
     if (page.reviewPopoverOpen) closeReviewPopover();
     return;
   }
-  pill.replaceChildren(iconEl(document, "check", { size: 11 }), t("span", `验收 ${items.length}`));
+  const hasNatural = items.some((i) => i.itemKind === "completion");
+  pill.replaceChildren(
+    iconEl(document, "check", { size: 11 }),
+    t("span", `${hasNatural ? "刚完成" : "验收"} ${items.length}`),
+  );
   if (page.reviewPopoverOpen) renderReviewPopover();
 }
 
@@ -5653,31 +7704,63 @@ function renderReviewPopover() {
   if (!page.reviewPopoverOpen) return;
   pop.replaceChildren();
 
-  const items = collectReviewItems(collectAllLineSnapshots(), page.acceptedReviews);
+  const items = collectReviewItems(
+    collectAllLineSnapshots(),
+    page.acceptedReviews,
+    page.ackedCompletions,
+    page.reviewBaselineAt,
+  );
   const head = document.createElement("div");
   head.className = "np-head";
+  const headActs = document.createElement("div");
+  headActs.className = "rv-head-acts";
+  if (items.length > 0) {
+    const allBtn = document.createElement("button");
+    allBtn.type = "button";
+    allBtn.className = "btn-subtle sm";
+    allBtn.textContent = "全部已阅";
+    allBtn.addEventListener("click", () => ackAllCompletions());
+    headActs.append(allBtn);
+  }
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "ic-btn sm";
   closeBtn.title = "关闭 (Esc)";
   closeBtn.append(iconEl(document, "close", { size: 11 }));
   closeBtn.addEventListener("click", closeReviewPopover);
-  head.append(t("h3", `结案待验收 (${items.length})`), closeBtn);
+  headActs.append(closeBtn);
+  head.append(t("h3", `刚完成 / 待查看 (${items.length})`), headActs);
   pop.append(head);
 
   if (items.length === 0) {
-    pop.append(t("div", "当前全部成果已验收归档 ✓", { className: "rv-empty" }));
+    pop.append(t("div", "当前全部成果已查看清空 ✓", { className: "rv-empty" }));
     return;
   }
 
-  for (const rv of items.slice(0, 8)) {
+  const hubSeat = hubOfRules(page.rules);
+  for (const rv of items.slice(0, 10)) {
+    const isComp = rv.itemKind === "completion";
+    const isAsk = rv.completionKind === "needs_input";
     const card = document.createElement("div");
-    card.className = "rv-card";
+    card.className = `rv-card${isComp ? " is-completion" : ""}${isAsk ? " is-needs-input" : ""}`;
+    const openThisSeat = () => {
+      closeReviewPopover();
+      if (rv.line === page.line) openSeatDrawer(rv.seat);
+      else void switchLine(rv.line).then(() => openSeatDrawer(rv.seat));
+    };
+    if (isComp) {
+      card.addEventListener("click", (ev) => {
+        const target = /** @type {Element | null} */ (ev.target);
+        if (target !== null && target.closest("button, input, form, a") !== null) return;
+        openThisSeat();
+      });
+    }
     const top = document.createElement("div");
     top.className = "rv-top";
     top.append(
-      t("span", `@${rv.seat}`, { className: "rv-seat" }),
-      t("span", rv.line, { className: "rv-line" }),
+      t("span", rv.seatTitle ?? `@${rv.seat}`, { className: "rv-seat" }),
+      ...(isAsk ? [t("span", "等你回复", { className: "ov-unread-pill is-ask" })] : []),
+      ...(rv.seatTitle ? [t("span", `@${rv.seat}`, { className: "rv-line" })] : []),
     );
     if (rv.worktree !== null) {
       top.append(
@@ -5695,11 +7778,21 @@ function renderReviewPopover() {
         t("span", rv.checks.label, { className: `rv-chip ${rv.checks.ok ? "is-ok" : "is-warn"}` }),
       );
     }
+    /** @type {string[]} */
+    const metaBits = [];
+    const rel = formatRelativeShort(rv.updated);
+    if (rel) metaBits.push(rel);
+    const dur = formatDurationShort(rv.durationMs ?? 0);
+    if (dur) metaBits.push(`耗时 ${dur}`);
+    if ((rv.toolSteps ?? 0) > 0) metaBits.push(`${rv.toolSteps}步`);
     card.append(
       top,
       t("div", rv.title, { className: "rv-title" }),
       ...(rv.summary && rv.summary !== rv.title
         ? [t("div", rv.summary, { className: "rv-summary" })]
+        : []),
+      ...(metaBits.length > 0
+        ? [t("div", metaBits.join(" · "), { className: "rv-meta-row" })]
         : []),
     );
 
@@ -5714,24 +7807,58 @@ function renderReviewPopover() {
         t("span", `产物 (${rv.artifacts.total})`),
       );
       const url = rv.artifacts.galleryUrl;
-      aBtn.addEventListener("click", () => openArtifactPreview(url));
+      aBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openArtifactPreview(url);
+      });
       acts.append(aBtn);
     }
-    const okBtn = document.createElement("button");
-    okBtn.type = "button";
-    okBtn.className = "ov-pill-act is-ok";
-    okBtn.textContent = "✓ 认可归档";
-    okBtn.addEventListener("click", () => acceptReviewItem(rv, okBtn));
+    if (isComp) {
+      const viewBtn = document.createElement("button");
+      viewBtn.type = "button";
+      viewBtn.className = "ov-pill-act is-ok";
+      viewBtn.textContent = isAsk ? "去回复" : "查看结果";
+      viewBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openThisSeat();
+      });
+      const ackBtn = document.createElement("button");
+      ackBtn.type = "button";
+      ackBtn.className = "btn-subtle sm";
+      ackBtn.textContent = "✓ 已阅";
+      ackBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        acceptReviewItem(rv, ackBtn);
+      });
+      acts.append(viewBtn, ackBtn);
+      if (rv.seat !== hubSeat) {
+        const archBtn = document.createElement("button");
+        archBtn.type = "button";
+        archBtn.className = "btn-subtle sm";
+        archBtn.textContent = "归档";
+        archBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          archiveSeat(rv.seat, rv.line, archBtn);
+        });
+        acts.append(archBtn);
+      }
+    } else {
+      const okBtn = document.createElement("button");
+      okBtn.type = "button";
+      okBtn.className = "ov-pill-act is-ok";
+      okBtn.textContent = "✓ 认可归档";
+      okBtn.addEventListener("click", () => acceptReviewItem(rv, okBtn));
 
-    const rejBtn = document.createElement("button");
-    rejBtn.type = "button";
-    rejBtn.className = "btn-subtle sm";
-    rejBtn.textContent = page.reviewRejectKey === rv.key ? "取消" : "打回重做";
-    rejBtn.addEventListener("click", () => {
-      page.reviewRejectKey = page.reviewRejectKey === rv.key ? null : rv.key;
-      renderReviewPopover();
-    });
-    acts.append(okBtn, rejBtn);
+      const rejBtn = document.createElement("button");
+      rejBtn.type = "button";
+      rejBtn.className = "btn-subtle sm";
+      rejBtn.textContent = page.reviewRejectKey === rv.key ? "取消" : "打回重做";
+      rejBtn.addEventListener("click", () => {
+        page.reviewRejectKey = page.reviewRejectKey === rv.key ? null : rv.key;
+        renderReviewPopover();
+      });
+      acts.append(okBtn, rejBtn);
+    }
     card.append(acts);
 
     if (page.reviewRejectKey === rv.key) {
@@ -6032,22 +8159,39 @@ function recoverSeat(seat, line, btn = null) {
   const seatObj = snapObjs.get(seat);
   if (btn !== null) btn.disabled = true;
 
+  const sigObj = /** @type {Record<string, unknown> | undefined} */ (seatObj?.["signals"]);
+  const hasAbort = sigObj?.["abort"] !== null && typeof sigObj?.["abort"] === "object";
+  const label = seatTitle(seatObj, seat) ?? `@${seat}`;
+
   queueUndoableAction({
-    label: `即将重启恢复 @${seat}`,
-    commitLabel: "立即恢复",
+    label: hasAbort ? `即将向「${label}」发送续跑指令` : `即将重启恢复 ${label}`,
+    commitLabel: hasAbort ? "立即续跑" : "立即恢复",
     delayMs: 4000,
     commit: async () => {
-      const r = await ask("seat.start", { seat }, targetLine);
-      if (!r.ok && !page.demo) {
+      if (hasAbort) {
+        await ask("seat.clear", { seat }, targetLine);
         await ask(
           "msg.publish",
           {
             subject: `seat.${seat}`,
-            body: "[恢复重试] 请检查上次失败原因并恢复执行。",
+            body: "[异常中断恢复] 上一轮执行在中途发生非主动中断，请核对当前工作进度并继续完成刚才未完成的任务。",
             mode: "turn",
           },
           targetLine,
         );
+      } else {
+        const r = await ask("seat.start", { seat }, targetLine);
+        if (!r.ok && !page.demo) {
+          await ask(
+            "msg.publish",
+            {
+              subject: `seat.${seat}`,
+              body: "[恢复重试] 请检查上次失败原因并恢复执行。",
+              mode: "turn",
+            },
+            targetLine,
+          );
+        }
       }
       if (page.demo && seatObj !== undefined) {
         const targetMap =
@@ -6153,6 +8297,7 @@ function checkWebAppAlerts(items, gov, nowMs) {
         if (topIt.priority !== "P2") playNotificationChime(isAlert);
         const seatName = topIt.seat ?? topIt.title.split(" · ")[0] ?? "";
         const optCount = topIt.question?.optionItems.length ?? 0;
+        const isIdeAskTop = topIt.question?.tool === "ask_question";
         const openIt = () => {
           if (topIt.question !== undefined && optCount > 0) {
             openDecisionSheet({
@@ -6165,6 +8310,10 @@ function checkWebAppAlerts(items, gov, nowMs) {
               ...(topIt.threadId !== undefined ? { threadId: topIt.threadId } : {}),
               question: topIt.question,
             });
+          } else if (isIdeAskTop && seatName !== "" && page.status.objects.has(seatName)) {
+            if (page.view !== "now") showView("now");
+            if (page.entryMode) setEntryMode(false);
+            inspectSeat(seatName);
           } else {
             if (page.view !== "now") showView("now");
             if (page.entryMode) setEntryMode(false);
@@ -6179,10 +8328,12 @@ function checkWebAppAlerts(items, gov, nowMs) {
           sub:
             freshItems.length > 1
               ? `共新增 ${freshItems.length} 条待你处理 · 4s 可 ⌘Z 撤销`
-              : topIt.priority === "P0"
-                ? "紧急阻塞，等待你的判断"
-                : "3.5 秒后自动收束至顶栏角标",
-          actionLabel: optCount > 0 ? `决策 (${optCount})` : "立即处理",
+              : isIdeAskTop
+                ? "Antigravity IDE 原生提问，点击查看全部选项"
+                : topIt.priority === "P0"
+                  ? "紧急阻塞，等待你的判断"
+                  : "3.5 秒后自动收束至顶栏角标",
+          actionLabel: optCount > 0 ? `决策 (${optCount})` : isIdeAskTop ? "查看提问" : "立即处理",
           sticky: topIt.priority === "P0",
           drainMs: topIt.priority === "P2" ? 3000 : 3500,
           onAction: openIt,
@@ -6237,6 +8388,46 @@ function checkWebAppAlerts(items, gov, nowMs) {
             showView("collab");
             selectThread(th.id, true);
           },
+        });
+      }
+    }
+  }
+
+  // Track fresh substantive natural turn completions for brief emerald ✓ feedback
+  /** @type {{ id: string, seat: string, seatTitle: string | null, comp: import("./graph.js").SeatCompletion }[]} */
+  const unreadComps = [];
+  for (const [seatId, obj] of page.status.objects) {
+    if (!isSeat(obj) || !isSeatUnreadCompletion(obj, page.ackedCompletions)) continue;
+    const comp = seatCompletion(obj);
+    if (comp === null) continue;
+    // If user is already viewing this seat in the open modal, silently auto-ack without nudging!
+    if (page.drawerOpen && page.queueSeat === seatId) {
+      ackSeatCompletion(page.line ?? "", seatId, obj);
+      continue;
+    }
+    unreadComps.push({ id: comp.id, seat: seatId, seatTitle: seatTitle(obj, seatId), comp });
+  }
+  if (!page.seenCompletionsSeeded && page.status.objects.size > 0) {
+    page.seenCompletionsSeeded = true;
+    for (const c of unreadComps) page.seenCompletions.add(c.id);
+  } else if (page.seenCompletionsSeeded) {
+    const freshSubs = unreadComps.filter(
+      (c) => !page.seenCompletions.has(c.id) && c.comp.substantive,
+    );
+    for (const c of unreadComps) page.seenCompletions.add(c.id);
+    if (freshSubs.length > 0 && !page.quietMode) {
+      const hit = freshSubs[0];
+      if (hit !== undefined) {
+        const isAsk = hit.comp.kind === "needs_input";
+        showLiveNudge({
+          tone: isAsk ? "question" : "done",
+          priority: isAsk ? "等你回复" : "完成",
+          seat: hit.seatTitle ?? hit.seat,
+          title: hit.comp.title,
+          sub: hit.comp.summary,
+          actionLabel: isAsk ? "去回复" : "查看结果",
+          drainMs: 2800,
+          onAction: () => openSeatDrawer(hit.seat),
         });
       }
     }
@@ -7320,9 +9511,29 @@ async function onState(state) {
   }
   const info = await ask("ui.info");
   if (info.ok) {
-    const inf = /** @type {{ api?: unknown, link_rules?: unknown }} */ (info.result);
+    const inf =
+      /** @type {{ api?: unknown, link_rules?: unknown, launcher_url?: unknown, ack_completion?: unknown, workspace_org?: unknown, workspace_org_state?: unknown, review_baseline_at?: unknown, acked_reviews?: unknown }} */ (
+        info.result
+      );
     if (typeof inf?.api === "number" && inf.api >= 1) page.uiApiV1 = true;
+    if (inf?.ack_completion === true) page.supportsAckCompletion = true;
+    if (inf?.workspace_org === true) page.supportsWorkspaceOrg = true;
+    if (inf?.workspace_org_state !== undefined) applyWorkspaceOrgState(inf.workspace_org_state);
+    if (typeof inf?.review_baseline_at === "string" && inf.review_baseline_at !== "") {
+      page.reviewBaselineAt = inf.review_baseline_at;
+    }
+    if (Array.isArray(inf?.acked_reviews)) {
+      for (const rk of inf.acked_reviews) {
+        if (typeof rk === "string" && rk !== "") page.acceptedReviews.add(rk);
+      }
+    }
     if (Array.isArray(inf?.link_rules)) page.linkRules = normalizeLinkRules(inf.link_rules);
+    if (
+      typeof inf?.launcher_url === "string" &&
+      /^http:\/\/127\.0\.0\.1:\d+\/$/.test(inf.launcher_url)
+    ) {
+      page.launcherUrl = inf.launcher_url;
+    }
   }
   say(page.demo ? "demo" : "live", "on");
   await loadLines();
@@ -7352,6 +9563,7 @@ function connect(delay) {
     }
     if (m["type"] === "ready" || m["type"] === "state") {
       delay = 1000;
+      page.wsFailCount = 0;
       void onState(String(m["state"]));
     } else if (m["type"] === "revoked") end(PROBLEM_TEXT.forbidden);
     else onPush(m);
@@ -7365,6 +9577,19 @@ function connect(delay) {
     page.boardId = null;
     page.localFollowId = null;
     if (page.over) return;
+    page.wsFailCount += 1;
+    if (!isOverlaySurface && page.wsFailCount >= 2) {
+      if (page.launcherUrl !== null) {
+        say("服务已重启 · 自动重连中…", "off");
+        setTimeout(() => {
+          if (!page.connected && !page.over && page.launcherUrl !== null) {
+            location.replace(page.launcherUrl);
+          }
+        }, 900);
+        return;
+      }
+      showReceipt("与本地服务连接已断开，当前界面数据可能已过期，请重新打开工作台", true);
+    }
     say("重连", "off");
     setTimeout(() => connect(Math.min(delay * 2, 30_000)), delay);
   });
@@ -7474,6 +9699,7 @@ function renderEntryDesk() {
   } else {
     const targetObj = page.status.objects.get(effectiveSeat) ?? seats[0];
     const tName = String(targetObj?.["seat"] ?? effectiveSeat);
+    const tTitle = seatTitle(targetObj, tName);
     const st = stateClass(targetObj?.["state"]);
     const host = typeof targetObj?.["host"] === "string" ? targetObj["host"] : "claude-code";
     const seatPill = document.createElement("button");
@@ -7484,10 +9710,10 @@ function renderEntryDesk() {
     dot.className = "ed-dot";
     seatPill.append(
       dot,
-      t("span", `@${tName}`),
+      t("span", tTitle ?? `@${tName}`),
       t(
         "span",
-        `· ${host} · ${st === "idle" ? "就绪" : (SEAT_STATE_TEXT[st] ?? st)}${seats.length > 1 ? ` (${seats.length}席)` : ""}`,
+        `· ${tTitle ? `@${tName} · ` : `${host} · `}${st === "idle" ? "就绪" : (SEAT_STATE_TEXT[st] ?? st)}${seats.length > 1 ? ` (${seats.length}席)` : ""}`,
         { className: "ed-seat-sub" },
       ),
     );
@@ -7704,23 +9930,30 @@ function openEntryPopover(query) {
       sub: "自选宿主与命名",
     });
   }
-  const seats = [...page.status.objects.values()].filter(isSeat).sort((a, b) => {
-    const na = String(a["seat"]);
-    const nb = String(b["seat"]);
-    if (na === hub) return -1;
-    if (nb === hub) return 1;
-    return na.localeCompare(nb);
-  });
+  const seats = [...page.status.objects.values()]
+    .filter((o) => isSeat(o) && !isSeatArchivedEffective(page.line ?? "", String(o["seat"]), o))
+    .sort((a, b) => {
+      const na = String(a["seat"]);
+      const nb = String(b["seat"]);
+      if (na === hub) return -1;
+      if (nb === hub) return 1;
+      return na.localeCompare(nb);
+    });
   for (const s of seats) {
     const name = String(s["seat"]);
-    if (q && !name.toLowerCase().includes(q)) continue;
+    const title = seatTitle(s, name);
+    if (q && !name.toLowerCase().includes(q) && !(title ?? "").toLowerCase().includes(q)) {
+      continue;
+    }
     const st = SEAT_STATE_TEXT[stateClass(s["state"])] ?? String(s["state"]);
     const dev = typeof s["device_name"] === "string" ? s["device_name"] : page.localDevice;
     items.push({
       kind: "seat",
       id: name,
-      label: `@${name}`,
-      sub: `${st}${name === hub ? " · 中枢" : ""} · ${dev}`,
+      label: title ?? `@${name}`,
+      sub: title
+        ? `@${name} · ${st}${name === hub ? " · 中枢" : ""}`
+        : `${st}${name === hub ? " · 中枢" : ""} · ${dev}`,
     });
   }
   page.entryPopover = { open: items.length > 0, query, items, idx: 0 };
@@ -8356,6 +10589,12 @@ function wire() {
     setConstellationMode(!page.constellationMode);
   });
   el("const-exit-btn").addEventListener("click", () => setConstellationMode(false));
+  document.getElementById("const-new-proj-btn")?.addEventListener("click", () => {
+    openOrgModal({ kind: "project-create" });
+  });
+  document.getElementById("ctrl-new-squad")?.addEventListener("click", () => {
+    openOrgModal({ kind: "squad-create", line: page.line ?? undefined });
+  });
 
   el("quick-dispatch-btn").addEventListener("click", () => {
     if (page.paletteOpen) closePalette();
@@ -8555,8 +10794,24 @@ function wire() {
   }
   el("drawer-close").addEventListener("click", closeDrawer);
   el("drawer-backdrop").addEventListener("click", closeDrawer);
+  el("artifact-backdrop").addEventListener("click", closeArtifactLightbox);
   el("drawer-tab-overview").addEventListener("click", () => setDrawerTab("overview"));
   el("drawer-tab-transcript").addEventListener("click", () => setDrawerTab("transcript"));
+  el("drawer-composer").addEventListener("submit", (e) => {
+    e.preventDefault();
+    void sendFromDrawerComposer();
+  });
+  el("drawer-compose-input").addEventListener("keydown", (e) => {
+    if (isImeComposing(e)) return;
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void sendFromDrawerComposer();
+    }
+  });
+  document.getElementById("archived-toggle-btn")?.addEventListener("click", () => {
+    page.archivedTrayOpen = !page.archivedTrayOpen;
+    draw();
+  });
   el("drawer-tx-filters").addEventListener("click", (e) => {
     const btn = /** @type {HTMLElement | null} */ (e.target)?.closest("[data-tx-filter]");
     if (btn === null || btn === undefined) return;
@@ -8698,11 +10953,29 @@ function wire() {
       triggerActiveDecisionOption(page.decisionSelectedOpt);
       return;
     }
+    if (page.artifactLightbox !== null) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeArtifactLightbox();
+        return;
+      }
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        stepArtifactLightbox(-1);
+        return;
+      }
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        stepArtifactLightbox(1);
+        return;
+      }
+    }
     if (e.key === "Escape") {
       hideTooltips();
       const acctForm = document.getElementById("account-add-form");
       if (
         page.activeSpawn !== null ||
+        page.activeOrgModal !== null ||
         page.activeDecision !== null ||
         page.activeProposal !== null ||
         page.activeJoin !== null
@@ -8905,16 +11178,25 @@ const overlayCtrl = createOverlayController({
   triggerActiveDecisionOption,
   cancelPendingUndo,
   openArtifactPreview,
+  buildArtifactCarousel,
+  makeMarkdownFileClickHandler,
+  closeArtifactLightbox,
+  stepArtifactLightbox,
   enterSeatAction,
   copyText,
   setQuietMode,
   acceptReviewItem,
   rejectReviewItem,
+  ackSeatCompletion,
+  ackAllCompletions,
   snoozeBlocker,
   unsnoozeAllBlockers,
   handoverSeat,
   interruptSeat,
   recoverSeat,
+  archiveSeat,
+  restoreSeat,
+  isSeatArchivedEffective,
   openHistorySheet: () => {
     const next = !page.historyPopoverOpen;
     page.historyPopoverOpen = next;

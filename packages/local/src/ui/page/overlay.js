@@ -6,7 +6,18 @@
 //   - 4-tab L2 Command Deck (`待决 / 验收 / 活跃 / 全线`) with 1-click self-heal & review/reject
 // Pure DOM nodes only; 100% CSP safe.
 
-import { context, contextHealth, hostCapabilities, isSeat, stateClass } from "./graph.js";
+import {
+  context,
+  contextHealth,
+  hostCapabilities,
+  isSeat,
+  isSeatUnreadCompletion,
+  normalizeTranscript,
+  seatCompletion,
+  seatGroup,
+  seatTitle,
+  stateClass,
+} from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import {
   drawImageThumb,
@@ -17,11 +28,13 @@ import {
   updateSegmentedSlider,
 } from "./motion.js";
 import { activeSnoozeEntries, collectReviewItems, formatHistoryTime, isSnoozed } from "./notify.js";
-import { textElement } from "./text.js";
+import { formatDurationShort, formatRelativeShort, renderMarkdown, textElement } from "./text.js";
 import {
   attentionItems,
   deriveDecisionPriority,
   extractSeatArtifacts,
+  extractSeatSignalsMeta,
+  extractWorktreeStatus,
   findMatchingWildcard,
   priorityRank,
   shouldNudgeInQuietMode,
@@ -32,7 +45,7 @@ function t(tag, text, o) {
   return textElement(document, tag, text, o);
 }
 
-/** @typedef {{ key: string, line: string, seat: string, kind: string, priority: "P0" | "P1" | "P2", detail: string, bad: boolean, simulated?: boolean, cmd: string, threadId?: string, canAttach?: boolean, question?: import("./graph.js").SeatQuestion, proposal?: import("./threads.js").DecisionProposal, join?: import("./threads.js").DecisionJoin }} OverlayBlocker */
+/** @typedef {{ key: string, line: string, seat: string, seatTitle?: string | null, kind: string, priority: "P0" | "P1" | "P2", detail: string, fullBody?: string, bad: boolean, simulated?: boolean, cmd: string, threadId?: string, canAttach?: boolean, question?: import("./graph.js").SeatQuestion, proposal?: import("./threads.js").DecisionProposal, join?: import("./threads.js").DecisionJoin }} OverlayBlocker */
 
 /** @typedef {{ id: string, name: string, size: number, isImage: boolean, file?: File, path?: string, text?: string }} OverlayAttachment */
 
@@ -109,16 +122,25 @@ const DEMO_SIM_EVENTS = [
  *   triggerActiveDecisionOption: (idx: number) => void,
  *   cancelPendingUndo: () => void,
  *   openArtifactPreview: (url: string) => void,
+ *   buildArtifactCarousel: (seat: string, arts: NonNullable<ReturnType<typeof extractSeatArtifacts>>, opts?: { mentionText?: string, compact?: boolean, showHeader?: boolean, limit?: number }) => HTMLElement,
+ *   makeMarkdownFileClickHandler: (seat: string, arts: ReturnType<typeof extractSeatArtifacts>) => (localPath: string, label: string, btn: HTMLButtonElement) => boolean,
+ *   closeArtifactLightbox: () => void,
+ *   stepArtifactLightbox: (delta: number) => void,
  *   enterSeatAction: (seat: string, line: string, fallbackCmd: string, btn?: HTMLButtonElement | null) => Promise<void>,
  *   copyText: (text: string, btn?: HTMLElement | null) => void,
  *   setQuietMode: (enabled: boolean) => void,
  *   acceptReviewItem: (item: import("./notify.js").ReviewInboxItem, btn?: HTMLButtonElement | null) => void,
  *   rejectReviewItem: (item: import("./notify.js").ReviewInboxItem, reason: string, btn?: HTMLButtonElement | null) => Promise<boolean>,
+ *   ackSeatCompletion: (line: string, seat: string, obj: Record<string, unknown> | undefined) => boolean,
+ *   ackAllCompletions: () => void,
  *   snoozeBlocker: (key: string, seat: string, line: string, detail: string) => void,
  *   unsnoozeAllBlockers: () => void,
  *   handoverSeat: (seat: string, line: string, btn?: HTMLButtonElement | null) => Promise<void>,
  *   interruptSeat: (seat: string, line: string, btn?: HTMLButtonElement | null) => void,
  *   recoverSeat: (seat: string, line: string, btn?: HTMLButtonElement | null) => void,
+ *   archiveSeat: (seat: string, line: string, btn?: HTMLButtonElement | null) => void,
+ *   restoreSeat: (seat: string, line: string, btn?: HTMLButtonElement | null) => Promise<void>,
+ *   isSeatArchivedEffective: (line: string, seat: string, obj: Record<string, unknown> | null | undefined) => boolean,
  *   openHistorySheet: () => void,
  *   stepDecisionQueue: (delta: number) => void,
  * }} deps
@@ -135,10 +157,13 @@ export function createOverlayController(deps) {
     pillSticky: false,
     tucked: false,
     absorbing: false,
-    /** @type {{ seat: string, title: string } | null} */
+    /** @type {{ line?: string, seat: string, seatTitle?: string | null, title: string, kind?: "delivered" | "needs_input" } | null} */
     doneBanner: null,
     /** @type {"needs" | "review" | "active" | "all"} */
     tab: "needs",
+    /** @type {{ line: string, seat: string } | null} */
+    inspectedSeat: null,
+    showArchived: false,
     showHistory: false,
     query: "",
     /** @type {string | null} */
@@ -372,8 +397,10 @@ export function createOverlayController(deps) {
     const nowMs = Date.now();
     /** @type {OverlayBlocker[]} */
     const blockers = [];
-    /** @type {{ key: string, line: string, seat: string, host: string | null, state: string, ctx: number | null, isHub: boolean, cmd: string, device: string }[]} */
+    /** @type {{ key: string, line: string, seat: string, title: string | null, host: string | null, state: string, ctx: number | null, isHub: boolean, cmd: string, device: string, obj: Record<string, unknown> }[]} */
     const seats = [];
+    /** @type {{ key: string, line: string, seat: string, title: string | null, host: string | null, state: string, ctx: number | null, isHub: boolean, cmd: string, device: string, obj: Record<string, unknown> }[]} */
+    const archivedSeats = [];
 
     for (const sim of state.simulated) {
       if (!state.resolvedKeys.has(sim.key) && !isSnoozed(page.snoozedUntil, sim.key, nowMs)) {
@@ -421,7 +448,16 @@ export function createOverlayController(deps) {
       const hub = deps.hubOfRules(s.rules);
       const items = attentionItems(s.objects, s.threads, page.localDevice, page.priorityOverrides);
       for (const it of items) {
-        const seatName = it.seat ?? it.title.split(" · ")[0] ?? "";
+        const thObj = it.threadId !== undefined ? s.threads.get(it.threadId) : undefined;
+        let seatName = it.seat ?? "";
+        if (seatName === "" && thObj !== undefined) {
+          seatName =
+            thObj.assignees.find((a) => s.objects.has(a)) ??
+            thObj.participants.find((p) => s.objects.has(p)) ??
+            thObj.assignees[0] ??
+            "";
+        }
+        if (seatName === "") seatName = it.title.split(" · ")[0] ?? "";
         const key = `${s.line}|${seatName}|${it.kind}|${it.detail || it.title}`;
         if (
           state.resolvedKeys.has(key) ||
@@ -432,13 +468,26 @@ export function createOverlayController(deps) {
           continue;
         }
         const obj = seatName ? s.objects.get(seatName) : undefined;
+        if (seatName && deps.isSeatArchivedEffective(s.line, seatName, obj)) continue;
+        const threadFullBody =
+          thObj !== undefined && thObj.messages.length > 0
+            ? thObj.messages
+                .slice(-3)
+                .map((m) => String(m.body ?? "").trim())
+                .filter(Boolean)
+                .join("\n\n---\n\n")
+            : "";
+        const fullBody =
+          it.question?.detail || it.question?.text || threadFullBody || it.detail || it.title;
         blockers.push({
           key,
           line: s.line,
           seat: seatName || it.badge,
+          seatTitle: seatName ? seatTitle(obj, seatName) : null,
           kind: it.kind,
           priority: it.priority,
           detail: it.detail || it.title,
+          fullBody,
           bad: it.priority === "P0" || it.kind === "failed" || it.kind === "quota",
           cmd: deps.attachCommandFor(seatName || it.badge, obj),
           canAttach: hostCapabilities(obj).canAttach,
@@ -455,28 +504,61 @@ export function createOverlayController(deps) {
           typeof o["device_name"] === "string" && o["device_name"] !== ""
             ? o["device_name"]
             : page.localDevice;
-        seats.push({
+        const hasUnreadComp = isSeatUnreadCompletion(o, page.ackedCompletions);
+        const unreadComp = hasUnreadComp ? seatCompletion(o) : null;
+        const entry = {
           key: `${s.line}|${seatName}`,
           line: s.line,
           seat: seatName,
+          title: seatTitle(o, seatName),
           host,
           state: st,
           ctx: context(o),
           isHub: seatName === hub,
+          hasUnreadComp,
+          unreadCompKind: unreadComp?.kind ?? null,
           cmd: deps.attachCommandFor(seatName, o),
           device: dev,
-        });
+          obj: o,
+        };
+        if (deps.isSeatArchivedEffective(s.line, seatName, o)) {
+          archivedSeats.push(entry);
+        } else {
+          seats.push(entry);
+        }
       }
     }
 
     blockers.sort((a, b) => priorityRank(a.priority) - priorityRank(b.priority));
     seats.sort((a, b) => {
-      const rank = (/** @type {string} */ st, /** @type {boolean} */ isHub) =>
-        st === "failed" ? 0 : st === "blocked" ? 1 : isHub ? 2 : st === "working" ? 3 : 4;
-      return rank(a.state, a.isHub) - rank(b.state, b.isHub) || a.seat.localeCompare(b.seat);
+      const rank = (
+        /** @type {string} */ st,
+        /** @type {boolean} */ isHub,
+        /** @type {boolean} */ unread,
+      ) =>
+        st === "failed"
+          ? 0
+          : st === "blocked"
+            ? 1
+            : isHub
+              ? 2
+              : st === "working"
+                ? 3
+                : unread
+                  ? 4
+                  : 5;
+      return (
+        rank(a.state, a.isHub, a.hasUnreadComp) - rank(b.state, b.isHub, b.hasUnreadComp) ||
+        a.seat.localeCompare(b.seat)
+      );
     });
-    const reviews = collectReviewItems(snaps, page.acceptedReviews);
-    return { blockers, reviews, seats, lineCount: snaps.length, snaps };
+    const reviews = collectReviewItems(
+      snaps,
+      page.acceptedReviews,
+      page.ackedCompletions,
+      page.reviewBaselineAt,
+    );
+    return { blockers, reviews, seats, archivedSeats, lineCount: snaps.length, snaps };
   }
 
   /** Lightweight native geometry sync for toasts & ResizeObserver without rebuilding `#ov-list`. */
@@ -490,7 +572,9 @@ export function createOverlayController(deps) {
     syncNativeGeometry(
       blockers.length,
       wk,
-      blockers[0] !== undefined ? `@${blockers[0].seat}: ${blockers[0].detail}` : "",
+      blockers[0] !== undefined
+        ? `${blockers[0].seatTitle ?? `@${blockers[0].seat}`}: ${blockers[0].detail}`
+        : "",
       hasAlert,
     );
   }
@@ -548,12 +632,14 @@ export function createOverlayController(deps) {
   ) {
     const vessel = document.getElementById("ov-vessel");
     const sheet = document.getElementById("proposal-sheet");
+    const lbEl = document.getElementById("artifact-lightbox");
+    const lbVisible = lbEl !== null && !lbEl.hidden && page.artifactLightbox !== null;
     const sheetActive =
       page.activeDecision !== null ||
       page.activeSpawn !== null ||
       page.activeProposal !== null ||
       page.activeJoin !== null;
-    const sheetVisible = sheet !== null && !sheet.hidden && sheetActive;
+    const sheetVisible = !lbVisible && sheet !== null && !sheet.hidden && sheetActive;
     const hasUndo = page.pendingUndo !== null;
     const hasOvToast = document.getElementById("ov-toast") !== null;
     const measuredW =
@@ -581,7 +667,14 @@ export function createOverlayController(deps) {
     let h = 260;
     const extraBottom = hasUndo ? 76 : !sheetVisible && hasOvToast ? 44 : 20;
 
-    if (sheetVisible) {
+    if (lbVisible) {
+      const availW = window.screen?.availWidth || 1280;
+      const availH = window.screen?.availHeight || 860;
+      surfaceW = Math.min(820, availW - 48);
+      surfaceH = Math.min(580, availH - 72);
+      w = surfaceW + 24;
+      h = surfaceH + 24;
+    } else if (sheetVisible) {
       const availH = window.screen?.availHeight || 860;
       const maxSheetH = Math.max(360, Math.min(760, availH - extraBottom - 76));
       const desiredSheetH = Math.max(120, Math.min(maxSheetH, Math.round(rawSheetH)));
@@ -610,7 +703,8 @@ export function createOverlayController(deps) {
       w = surfaceW + 56;
       h = surfaceH + (hasOvToast ? 48 : 40);
     } else if (state.mode === "expanded") {
-      surfaceW = Math.max(576, Math.round(measuredW || 576));
+      const wantW = state.inspectedSeat !== null ? 720 : 576;
+      surfaceW = state.inspectedSeat !== null ? wantW : Math.max(576, Math.round(measuredW || 576));
       surfaceH = Math.max(120, Math.round(measuredH || 240));
       w = surfaceW + 24;
       h = surfaceH + extraBottom;
@@ -1094,16 +1188,24 @@ export function createOverlayController(deps) {
       return text ? `${text}\n\n${att}` : `请处理拖入/粘贴的内容：\n${att}`;
     };
 
-    const atMatch = /^@([A-Za-z0-9._-]+)(?:\s+([\s\S]*))?$/.exec(raw);
+    const atMatch = /^@([^\s]+)(?:\s+([\s\S]*))?$/.exec(raw);
     if (atMatch !== null) {
-      const seatName = (atMatch[1] ?? "").toLowerCase();
+      const targetRaw = (atMatch[1] ?? "").trim();
+      const seatName = targetRaw.toLowerCase();
       const msgBody = (atMatch[2] ?? "").trim();
       if (!seatName || (msgBody === "" && !hasAtt)) return null;
-      const hit = seats.find((s) => s.seat === seatName);
+      const hit = seats.find(
+        (s) =>
+          s.seat.toLowerCase() === seatName ||
+          (s.title !== null &&
+            (s.title.toLowerCase() === seatName ||
+              s.title.replace(/\s+/g, "").toLowerCase() === seatName)),
+      );
       if (hit !== undefined) {
         return {
           line: hit.line,
-          seat: seatName,
+          seat: hit.seat,
+          title: hit.title,
           body: buildBody(msgBody),
           isNew: false,
           pool: null,
@@ -1115,6 +1217,7 @@ export function createOverlayController(deps) {
         return {
           line: defaultLine,
           seat: seatName,
+          title: null,
           body: buildBody(msgBody),
           isNew: true,
           pool: matched.pool,
@@ -1123,6 +1226,7 @@ export function createOverlayController(deps) {
       return {
         line: defaultLine,
         seat: seatName,
+        title: null,
         body: buildBody(msgBody),
         isNew: false,
         pool: null,
@@ -1134,6 +1238,7 @@ export function createOverlayController(deps) {
       return {
         line: defaultLine,
         seat: auto.seatName,
+        title: null,
         body: buildBody(raw),
         isNew: true,
         pool: auto.pool,
@@ -1148,6 +1253,7 @@ export function createOverlayController(deps) {
     return {
       line: defaultLine,
       seat: fallbackSeat,
+      title: seatTitle(lineSnap.get(fallbackSeat), fallbackSeat),
       body: buildBody(raw),
       isNew: false,
       pool: null,
@@ -1161,9 +1267,10 @@ export function createOverlayController(deps) {
     const cmd = resolveQuickCommand();
     if (cmd !== null) {
       quickSendBtn.hidden = false;
+      const targetLabel = cmd.title ?? `@${cmd.seat}`;
       quickSendBtn.replaceChildren(
         iconEl(document, cmd.isNew ? "plus" : "send", { size: 11 }),
-        t("span", cmd.isNew ? `新建 @${cmd.seat}` : `派给 @${cmd.seat}`),
+        t("span", cmd.isNew ? `新建 @${cmd.seat}` : `派给 ${targetLabel}`),
       );
       kbdChip.hidden = true;
     } else {
@@ -1315,8 +1422,13 @@ export function createOverlayController(deps) {
       const target = /** @type {Element | null} */ (e.target);
       if (target !== null && target.closest("button") !== null) return;
       if (state.doneBanner !== null) {
+        const doneHit = state.doneBanner;
         state.doneBanner = null;
+        const targetLine = doneHit.line ?? page.line ?? page.current ?? page.lineOrder[0] ?? "";
         state.tab = "review";
+        if (doneHit.seat) {
+          state.inspectedSeat = { line: targetLine, seat: doneHit.seat };
+        }
         setMode("expanded");
         return;
       }
@@ -1352,6 +1464,7 @@ export function createOverlayController(deps) {
     cardBody.className = "ov-card-body";
 
     const searchRow = document.createElement("div");
+    searchRow.id = "ov-search-row";
     searchRow.className = "ov-search-row";
     const searchBeacon = document.createElement("span");
     searchBeacon.id = "ov-search-beacon";
@@ -1497,11 +1610,18 @@ export function createOverlayController(deps) {
       } else if (e.key === "Enter") {
         const cmd = resolveQuickCommand();
         if (!quickSendBtn.hidden && cmd !== null) {
+          const lowBody = cmd.body.toLowerCase();
+          const matchesSeatName = collectData().seats.some(
+            (s) =>
+              s.seat.toLowerCase().includes(lowBody) ||
+              s.title?.toLowerCase().includes(lowBody) === true,
+          );
           const isShortSeatFilter =
             state.attachments.length === 0 &&
             !searchInput.value.trim().startsWith("@") &&
             !cmd.body.includes(" ") &&
-            /^[a-z0-9_-]{1,14}$/i.test(cmd.body) &&
+            cmd.body.length <= 14 &&
+            (/^[a-z0-9_-]{1,14}$/i.test(cmd.body) || matchesSeatName) &&
             document.querySelector("#ov-list .ov-row.is-kb-focus button") !== null;
           if (!isShortSeatFilter) {
             e.preventDefault();
@@ -1533,7 +1653,7 @@ export function createOverlayController(deps) {
     /** @type {{ id: "needs" | "review" | "active" | "all", icon: string, label: string }[]} */
     const tabDefs = [
       { id: "needs", icon: "bell", label: "待决" },
-      { id: "review", icon: "inbox-check", label: "待验收" },
+      { id: "review", icon: "inbox-check", label: "刚完成 / 待查看" },
       { id: "active", icon: "bolt", label: "活跃" },
       { id: "all", icon: "orbit", label: "全线" },
     ];
@@ -1715,6 +1835,7 @@ export function createOverlayController(deps) {
     };
 
     el("proposal-backdrop").addEventListener("click", deps.closeProposalSheet);
+    el("artifact-backdrop").addEventListener("click", deps.closeArtifactLightbox);
     document.addEventListener(
       "pointerdown",
       (e) => {
@@ -1737,6 +1858,23 @@ export function createOverlayController(deps) {
 
     window.addEventListener("keydown", (e) => {
       if (!isOverlaySurface || deps.isImeComposing(e)) return;
+      if (page.artifactLightbox !== null) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          deps.closeArtifactLightbox();
+          return;
+        }
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          deps.stepArtifactLightbox(-1);
+          return;
+        }
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          deps.stepArtifactLightbox(1);
+          return;
+        }
+      }
       if (e.altKey && e.code === "KeyB") {
         e.preventDefault();
         if (state.mode === "expanded") collapseSmart(false);
@@ -1750,6 +1888,13 @@ export function createOverlayController(deps) {
         ) {
           e.preventDefault();
           deps.closeProposalSheet();
+          return;
+        }
+        if (state.inspectedSeat !== null) {
+          e.preventDefault();
+          state.inspectedSeat = null;
+          render(true);
+          triggerJelly();
           return;
         }
         if (state.showHistory) {
@@ -1851,30 +1996,59 @@ export function createOverlayController(deps) {
         const defRules =
           defLine === page.line ? page.rules : (page.allLines.get(defLine)?.rules ?? null);
         const defHub = deps.hubOfRules(defRules);
+        const defHubTitle = defHub ? seatTitle(defSnap.get(defHub), defHub) : null;
         ovSearch.placeholder = defHub
-          ? `向 @${defHub} 派发 · @seat 指定 · ⌘V 贴图…`
-          : "@seat 指定派发或检索席位 · ⌘V 贴图…";
+          ? `向 ${defHubTitle ?? `@${defHub}`} 派发 · 搜会话或 @seat 指定…`
+          : "@seat 指定派发或检索会话 · ⌘V 贴图…";
       }
     }
 
-    const { blockers, reviews, seats, lineCount, snaps } = collectData();
+    const { blockers, reviews, seats, archivedSeats, lineCount, snaps } = collectData();
     const workingSeats = seats.filter(
       (s) => s.state === "working" || s.state === "blocked" || s.state === "failed",
     );
     const hasAlert = blockers.some((b) => isAlertBlocker(b));
 
-    // Track fresh `status === "done"` thread completions across all lines for emerald ✓ liquid drop
-    /** @type {{ id: string, seat: string, title: string }[]} */
+    // Track fresh `status === "done"` threads AND substantive natural turn completions for emerald ✓ liquid drop
+    /** @type {{ id: string, line: string, seat: string, seatTitle: string | null, title: string, kind: "delivered" | "needs_input" }[]} */
     const currentDone = [];
     for (const s of snaps) {
       for (const th of s.threads.values()) {
         if (th.status === "done") {
+          const dSeat = th.assignees[0] ?? th.opener ?? "agent";
           currentDone.push({
             id: `${s.line}|${th.id}`,
-            seat: th.assignees[0] ?? th.opener ?? "agent",
+            line: s.line,
+            seat: dSeat,
+            seatTitle: seatTitle(s.objects.get(dSeat), dSeat),
             title: th.title || "阶段任务已结案",
+            kind: "delivered",
           });
         }
+      }
+      for (const [seatId, obj] of s.objects) {
+        if (!isSeat(obj) || !isSeatUnreadCompletion(obj, page.ackedCompletions)) continue;
+        const comp = seatCompletion(obj);
+        if (comp === null) continue;
+        // If user is already inspecting this exact seat right now, silently mark read without popping bead!
+        if (
+          state.mode === "expanded" &&
+          state.inspectedSeat !== null &&
+          state.inspectedSeat.line === s.line &&
+          state.inspectedSeat.seat === seatId
+        ) {
+          deps.ackSeatCompletion(s.line, seatId, obj);
+          continue;
+        }
+        if (!comp.substantive) continue;
+        currentDone.push({
+          id: `comp|${s.line}|${seatId}|${comp.id}`,
+          line: s.line,
+          seat: seatId,
+          seatTitle: seatTitle(obj, seatId),
+          title: comp.title,
+          kind: comp.kind,
+        });
       }
     }
     const hasLiveState = seats.length > 0 || blockers.length > 0 || currentDone.length > 0;
@@ -1894,16 +2068,22 @@ export function createOverlayController(deps) {
       ) {
         const doneHit = newlyDone[0];
         if (doneHit !== undefined) {
-          state.doneBanner = { seat: doneHit.seat, title: doneHit.title };
+          state.doneBanner = {
+            line: doneHit.line,
+            seat: doneHit.seat,
+            seatTitle: doneHit.seatTitle,
+            title: doneHit.title,
+            kind: doneHit.kind,
+          };
           triggerSignal("done", {
-            autoExpandMs: 2000,
+            autoExpandMs: 2500,
             stickyPill: false,
             autoFinishDone: true,
             notifyNative: true,
             skipRender: true,
             priority: "P1",
             seat: doneHit.seat,
-            summary: `@${doneHit.seat} · ${doneHit.title}`,
+            summary: `${doneHit.seatTitle ?? `@${doneHit.seat}`} · ${doneHit.title}`,
           });
         }
       }
@@ -1928,7 +2108,7 @@ export function createOverlayController(deps) {
               key: firstB.key,
               seat: firstB.seat,
               line: firstB.line,
-              summary: `[${firstB.priority}] @${firstB.seat} · ${firstB.detail}`,
+              summary: `[${firstB.priority}] ${firstB.seatTitle ?? `@${firstB.seat}`} · ${firstB.detail}`,
             });
           }
         }
@@ -1955,7 +2135,7 @@ export function createOverlayController(deps) {
               key: b.key,
               seat: b.seat,
               line: b.line,
-              summary: `[${b.priority}] @${b.seat} · ${b.detail}`,
+              summary: `[${b.priority}] ${b.seatTitle ?? `@${b.seat}`} · ${b.detail}`,
             });
           }
         }
@@ -2002,9 +2182,11 @@ export function createOverlayController(deps) {
     const keepAbsorb = vessel.classList.contains("is-bead-absorb");
     const keepDrag = vessel.classList.contains("is-drag-over");
     const multiBead = state.mode === "bead" && blockers.length > 1 && state.doneBanner === null;
+    const inspecting = state.mode === "expanded" && state.inspectedSeat !== null;
     vessel.className = [
       "ov-vessel",
       `is-${state.mode}`,
+      inspecting ? "is-inspecting" : "",
       state.mode === "bead" || state.mode === "pill" ? `tone-${activeTone}` : "",
       multiBead ? "has-multi" : "",
       state.mode === "bead" && state.beadResting && !keepDrop ? "is-resting" : "",
@@ -2035,23 +2217,28 @@ export function createOverlayController(deps) {
       const done = state.doneBanner;
       const pillSig =
         done !== null
-          ? `done|${done.seat}|${done.title}`
+          ? `done|${done.seat}|${done.seatTitle ?? ""}|${done.title}`
           : topB !== null
-            ? `b|${topB.key}|${topB.priority}|${topB.detail}|${blockers.length}`
+            ? `b|${topB.key}|${topB.seatTitle ?? ""}|${topB.priority}|${topB.detail}|${blockers.length}`
             : `ok|${lineCount}|${workingSeats.length}`;
       if (force || pillSig !== state.lastPillSig) {
         state.lastPillSig = pillSig;
         const pillContent = el("ov-pill-content");
         pillContent.replaceChildren();
         if (done !== null) {
+          const isAsk = done.kind === "needs_input";
           const viewBtn = document.createElement("button");
           viewBtn.type = "button";
           viewBtn.className = "ov-pill-act is-ok";
-          viewBtn.textContent = "去验收";
+          viewBtn.textContent = isAsk ? "去回复" : "查看结果";
           viewBtn.addEventListener("click", (e) => {
             e.stopPropagation();
+            const targetLine = done.line ?? page.line ?? page.current ?? page.lineOrder[0] ?? "";
             state.doneBanner = null;
             state.tab = "review";
+            if (done.seat) {
+              state.inspectedSeat = { line: targetLine, seat: done.seat };
+            }
             setMode("expanded");
           });
           const laterBtn = document.createElement("button");
@@ -2064,8 +2251,12 @@ export function createOverlayController(deps) {
             absorbToHidden();
           });
           pillContent.append(
-            t("span", "完成", { className: "ov-pill-prio is-ok" }),
-            t("span", `@${done.seat}`, { className: "ov-pill-seat" }),
+            t("span", isAsk ? "等你回复" : "完成", {
+              className: `ov-pill-prio ${isAsk ? "is-p1" : "is-ok"}`,
+            }),
+            t("span", done.seatTitle ?? `@${done.seat}`, {
+              className: `ov-pill-seat${done.seatTitle ? " is-titled" : ""}`,
+            }),
             t("span", done.title, { className: "ov-pill-msg" }),
             viewBtn,
             laterBtn,
@@ -2079,6 +2270,7 @@ export function createOverlayController(deps) {
           const act = document.createElement("button");
           act.type = "button";
           act.className = `ov-pill-act ${isAlertTop ? "is-red" : "is-gold"}`;
+          const isIdeAskTop = topB.question?.tool === "ask_question";
           act.textContent = isGovTop
             ? topB.kind === "proposal"
               ? "核对"
@@ -2087,9 +2279,11 @@ export function createOverlayController(deps) {
               ? blockers.length > 1
                 ? `连拍 (${blockers.length})`
                 : `决策 (${topOpts})`
-              : isQ
-                ? "回复"
-                : "处理";
+              : isIdeAskTop
+                ? "看提问"
+                : isQ
+                  ? "回复"
+                  : "处理";
           act.addEventListener("click", (e) => {
             e.stopPropagation();
             if (isGovTop || (topOpts > 0 && topB.question !== undefined) || isQ) {
@@ -2115,7 +2309,9 @@ export function createOverlayController(deps) {
           });
           pillContent.append(
             t("span", topB.priority, { className: `ov-pill-prio ${prioCls}` }),
-            t("span", `@${topB.seat}`, { className: "ov-pill-seat" }),
+            t("span", topB.seatTitle ?? `@${topB.seat}`, {
+              className: `ov-pill-seat${topB.seatTitle ? " is-titled" : ""}`,
+            }),
             t("span", topB.detail, { className: "ov-pill-msg" }),
             ...(blockers.length > 1
               ? [t("span", `+${blockers.length - 1}`, { className: "ov-pill-more" })]
@@ -2134,8 +2330,24 @@ export function createOverlayController(deps) {
       }
     }
 
-    // 2. Render L2 Expanded Command, Rapid Triage & Review Card
+    // 2. Render L2 Expanded Command, Rapid Triage, In-Place Session Inspector & Review Card
     if (state.mode === "expanded") {
+      const searchRowEl = document.getElementById("ov-search-row");
+      const barRowEl = document.getElementById("ov-bar-row");
+      const allSeatsCombined = [...seats, ...archivedSeats];
+      const inspTarget =
+        state.inspectedSeat !== null
+          ? (allSeatsCombined.find(
+              (x) => x.line === state.inspectedSeat?.line && x.seat === state.inspectedSeat?.seat,
+            ) ?? null)
+          : null;
+      if (state.inspectedSeat !== null && inspTarget === null) {
+        state.inspectedSeat = null;
+      }
+      const isInsp = inspTarget !== null;
+      if (searchRowEl !== null) searchRowEl.hidden = isInsp;
+      if (barRowEl !== null) barRowEl.hidden = isInsp;
+
       const sBeacon = el("ov-search-beacon");
       sBeacon.className = `ov-beacon${blockers.length === 0 ? " is-ok" : ""}`;
       const connLbl = el("ov-conn-pill").lastElementChild;
@@ -2175,13 +2387,15 @@ export function createOverlayController(deps) {
           : state.tab === "review" && reviews.length > 0
             ? "is-ok"
             : "";
-      const activeTabEl = document.getElementById(`ov-tab-${state.tab}`);
-      if (activeTabEl !== null && activeTabEl.offsetWidth > 0) {
-        updateSegmentedSlider("ov-tab-slider", `#ov-tab-${state.tab}`, sliderTone);
-      } else {
-        requestAnimationFrame(() => {
+      if (!isInsp) {
+        const activeTabEl = document.getElementById(`ov-tab-${state.tab}`);
+        if (activeTabEl !== null && activeTabEl.offsetWidth > 0) {
           updateSegmentedSlider("ov-tab-slider", `#ov-tab-${state.tab}`, sliderTone);
-        });
+        } else {
+          requestAnimationFrame(() => {
+            updateSegmentedSlider("ov-tab-slider", `#ov-tab-${state.tab}`, sliderTone);
+          });
+        }
       }
 
       const listEl = el("ov-list");
@@ -2192,24 +2406,472 @@ export function createOverlayController(deps) {
         state.attachments.length > 0 || rawQ.includes(" ") || rawQ.startsWith("@")
           ? ""
           : rawQ.toLowerCase();
+      const inspSig =
+        inspTarget !== null
+          ? `${inspTarget.key}:${inspTarget.state}:${inspTarget.ctx ?? ""}:${JSON.stringify(inspTarget.obj["signals"] ?? {}).length}`
+          : "";
       const listSig = JSON.stringify({
         tab: state.tab,
+        inspSig,
+        showArchived: state.showArchived,
         showHistory: state.showHistory,
         histLen: page.decisionHistory.length,
         q,
         replyKey: state.replyKey,
         rejectKey: state.rejectKey,
         kbIdx: state.kbIdx,
-        bKeys: blockers.map((b) => b.key),
-        rKeys: reviews.map((r) => r.key),
-        sKeys: seats.slice(0, 12).map((s) => `${s.key}:${s.state}:${s.ctx ?? ""}`),
+        bKeys: blockers.map((b) => `${b.key}:${b.seatTitle ?? ""}`),
+        rKeys: reviews.map((r) => `${r.key}:${r.seatTitle ?? ""}:${r.itemKind}`),
+        sKeys: seats.map(
+          (s) => `${s.key}:${s.title ?? ""}:${s.state}:${s.ctx ?? ""}:${s.hasUnreadComp ? 1 : 0}`,
+        ),
+        aKeys: archivedSeats.map((s) => `${s.key}:${s.title ?? ""}`),
       });
 
       if (force || (!activeInList && listSig !== state.lastListSig)) {
         state.lastListSig = listSig;
         listEl.replaceChildren();
+        listEl.style.maxHeight = isInsp ? "none" : "";
 
-        if (state.showHistory) {
+        if (inspTarget !== null) {
+          const s = inspTarget;
+          const isArch = deps.isSeatArchivedEffective(s.line, s.seat, s.obj);
+          const comp = seatCompletion(s.obj);
+          // Opening the in-place inspector immediately marks this seat's completion as read across Web & Overlay.
+          if (state.mode === "expanded" && isSeatUnreadCompletion(s.obj, page.ackedCompletions)) {
+            deps.ackSeatCompletion(s.line, s.seat, s.obj);
+          }
+          const sigObj = /** @type {Record<string, unknown> | undefined} */ (s.obj["signals"]);
+          const abortObj =
+            sigObj?.["abort"] !== null && typeof sigObj?.["abort"] === "object"
+              ? /** @type {{ summary?: string }} */ (sigObj["abort"])
+              : null;
+          const stepsObj =
+            sigObj?.["steps"] !== null && typeof sigObj?.["steps"] === "object"
+              ? /** @type {{ items?: { text: string, done?: boolean, active?: boolean }[] }} */ (
+                  sigObj["steps"]
+                )
+              : null;
+          const txItems = normalizeTranscript(sigObj?.["transcript"]).slice(-14);
+          const sigMeta = extractSeatSignalsMeta(s.obj);
+          const wt = extractWorktreeStatus(s.obj);
+          const arts = extractSeatArtifacts(s.obj);
+          const sHealth = s.ctx !== null ? contextHealth(s.ctx) : null;
+          const matchingBlocker = blockers.find((b) => b.line === s.line && b.seat === s.seat);
+
+          const wrap = document.createElement("div");
+          wrap.className = "ov-inspector";
+
+          const head = document.createElement("div");
+          head.className = "ov-insp-head";
+          const headLeft = document.createElement("div");
+          headLeft.className = "ov-insp-head-left";
+          const backBtn = document.createElement("button");
+          backBtn.type = "button";
+          backBtn.className = "ov-foot-btn";
+          backBtn.title = "返回会话列表 (Esc)";
+          backBtn.append(iconEl(document, "chevron-left", { size: 12 }), t("span", "返回"));
+          backBtn.addEventListener("click", () => {
+            state.inspectedSeat = null;
+            render(true);
+            triggerJelly();
+          });
+          const dot = document.createElement("span");
+          dot.className = `ov-row-dot is-${s.state}`;
+          headLeft.append(
+            backBtn,
+            dot,
+            t("span", s.title ?? `@${s.seat}`, { className: "ov-insp-title" }),
+            t("span", `@${s.seat}`, { className: "ov-insp-handle" }),
+            ...(sHealth !== null
+              ? [t("span", `${sHealth.pct}%`, { className: `ov-ctx-pill is-${sHealth.tier}` })]
+              : []),
+          );
+
+          const headActs = document.createElement("div");
+          headActs.className = "ov-insp-acts";
+          if (arts?.galleryUrl) {
+            const aBtn = document.createElement("button");
+            aBtn.type = "button";
+            aBtn.className = "ov-art-btn";
+            aBtn.title = `产物灯箱 (${arts.total})`;
+            aBtn.append(
+              iconEl(document, arts.videos > 0 ? "film" : "image", { size: 11 }),
+              t("span", String(arts.total)),
+            );
+            const gUrl = arts.galleryUrl;
+            aBtn.addEventListener("click", () => deps.openArtifactPreview(gUrl));
+            headActs.append(aBtn);
+          }
+          if (isArch) {
+            const resBtn = document.createElement("button");
+            resBtn.type = "button";
+            resBtn.className = "btn-gold sm";
+            resBtn.append(iconEl(document, "restore", { size: 11 }), t("span", "恢复会话"));
+            resBtn.addEventListener("click", () => void deps.restoreSeat(s.seat, s.line, resBtn));
+            headActs.append(resBtn);
+          } else {
+            if (!s.isHub) {
+              const archBtn = document.createElement("button");
+              archBtn.type = "button";
+              archBtn.className = "ov-foot-btn";
+              archBtn.title = "归档此会话（同步归档 Antigravity IDE 并退出自动调度 · 4s 可撤销）";
+              archBtn.append(iconEl(document, "archive", { size: 11 }), t("span", "归档"));
+              archBtn.addEventListener("click", () => {
+                state.inspectedSeat = null;
+                deps.archiveSeat(s.seat, s.line, archBtn);
+              });
+              headActs.append(archBtn);
+            }
+            if (hostCapabilities(s.obj).canAttach) {
+              const isIdeHost = s.host === "antigravity";
+              const ideBtn = document.createElement("button");
+              ideBtn.type = "button";
+              ideBtn.className = "ov-foot-btn";
+              ideBtn.title = isIdeHost ? "切回 Antigravity IDE 接管此会话" : `接入终端 (${s.cmd})`;
+              ideBtn.append(
+                iconEl(document, isIdeHost ? "antigravity" : "terminal", { size: 11 }),
+                t("span", isIdeHost ? "IDE" : "终端"),
+              );
+              ideBtn.addEventListener("click", () => {
+                void deps.enterSeatAction(s.seat, s.line, s.cmd, ideBtn);
+              });
+              headActs.append(ideBtn);
+            }
+            if (s.state === "working") {
+              const stopBtn = document.createElement("button");
+              stopBtn.type = "button";
+              stopBtn.className = "ov-foot-btn";
+              stopBtn.title = "一键刹车暂停当前轮次";
+              stopBtn.append(iconEl(document, "stop", { size: 11 }));
+              stopBtn.addEventListener("click", () => deps.interruptSeat(s.seat, s.line, stopBtn));
+              headActs.append(stopBtn);
+            }
+          }
+          head.append(headLeft, headActs);
+          wrap.append(head);
+
+          if (abortObj !== null && !isArch) {
+            const abortBar = document.createElement("div");
+            abortBar.className = "ov-insp-abort";
+            const resumeBtn = document.createElement("button");
+            resumeBtn.type = "button";
+            resumeBtn.className = "ov-pill-act is-red";
+            resumeBtn.textContent = "继续执行";
+            resumeBtn.addEventListener("click", () => deps.recoverSeat(s.seat, s.line, resumeBtn));
+            abortBar.append(
+              t("span", `⚠ 非主动异常中断：${abortObj.summary ?? "任务执行中途停止"}`),
+              resumeBtn,
+            );
+            wrap.append(abortBar);
+          } else if (matchingBlocker !== undefined && !isArch) {
+            if (matchingBlocker.question?.tool === "ask_question") {
+              const askCard = document.createElement("div");
+              askCard.className = "ov-insp-ask";
+              const askHead = document.createElement("div");
+              askHead.className = "ov-insp-ask-head";
+              askHead.append(
+                t("span", matchingBlocker.priority, {
+                  className: `prio-tag is-${matchingBlocker.priority.toLowerCase()}`,
+                }),
+                t("span", matchingBlocker.question.ref ?? "IDE 交互提问", {
+                  className: "ov-inline-detail-lbl",
+                }),
+              );
+              const askActs = document.createElement("div");
+              askActs.className = "ov-inline-actions";
+              const dismissAskBtn = document.createElement("button");
+              dismissAskBtn.type = "button";
+              dismissAskBtn.className = "ov-foot-btn";
+              dismissAskBtn.textContent = "忽略";
+              dismissAskBtn.addEventListener("click", async () => {
+                await deps.ask("seat.clear", { seat: s.seat, dismiss_ask: true }, s.line);
+                state.resolvedKeys.add(matchingBlocker.key);
+                render(true);
+                showToast("已忽略本次 IDE 提问提醒");
+              });
+              const ideAskBtn = document.createElement("button");
+              ideAskBtn.type = "button";
+              ideAskBtn.className = "btn-gold sm";
+              ideAskBtn.append(
+                iconEl(document, "antigravity", { size: 11 }),
+                t("span", "打开 Antigravity IDE 回答"),
+              );
+              ideAskBtn.addEventListener("click", () => {
+                void deps.enterSeatAction(s.seat, s.line, s.cmd, ideAskBtn);
+                showToast(`已切至 Antigravity IDE · 请在「${s.title ?? `@${s.seat}`}」中完成点选`);
+              });
+              askActs.append(dismissAskBtn, ideAskBtn);
+              askHead.append(askActs);
+              askCard.append(
+                askHead,
+                renderMarkdown(document, matchingBlocker.fullBody || matchingBlocker.detail, {
+                  className: "ov-inline-detail-body",
+                  collapsible: false,
+                  onCopy: deps.copyText,
+                }),
+              );
+              wrap.append(askCard);
+            } else {
+              const decBar = document.createElement("div");
+              decBar.className = "ov-row is-blocker";
+              const decMain = document.createElement("div");
+              decMain.className = "ov-row-main";
+              const openBtn = document.createElement("button");
+              openBtn.type = "button";
+              openBtn.className = "btn-gold sm";
+              openBtn.textContent = "去拍板";
+              openBtn.addEventListener("click", () => openTopBlocker(matchingBlocker));
+              decMain.append(
+                t("span", matchingBlocker.priority, {
+                  className: `prio-tag is-${matchingBlocker.priority.toLowerCase()}`,
+                }),
+                t("span", matchingBlocker.detail, { className: "ov-row-text" }),
+                openBtn,
+              );
+              decBar.append(decMain);
+              wrap.append(decBar);
+            }
+          }
+
+          const bodyGrid = document.createElement("div");
+          bodyGrid.className = "ov-insp-body";
+
+          const leftCol = document.createElement("div");
+          leftCol.className = "ov-insp-col";
+          leftCol.append(t("span", "当前进度与状态", { className: "ov-insp-sec-lbl" }));
+          if (sigMeta !== null && sigMeta.badges.length > 0) {
+            const bRow = document.createElement("div");
+            bRow.className = "ov-insp-badges";
+            for (const b of sigMeta.badges) {
+              bRow.append(t("span", b.label, { className: `sig-badge is-${b.tone}` }));
+            }
+            leftCol.append(bRow);
+          }
+          if (wt !== null) {
+            leftCol.append(
+              t("span", `git: ${wt.branch}${wt.dirty ? ` (${wt.dirtyCount} 改动)` : " (干净)"}`, {
+                className: "badge-muted mono",
+              }),
+            );
+          }
+          if (stepsObj?.items && stepsObj.items.length > 0) {
+            for (const item of stepsObj.items) {
+              const sRow = document.createElement("div");
+              sRow.className = `ov-insp-step${item.done ? " is-done" : item.active ? " is-now" : ""}`;
+              sRow.append(
+                iconEl(document, item.done ? "check" : item.active ? "pulse" : "clock", {
+                  size: 11,
+                }),
+                t("span", item.text),
+              );
+              leftCol.append(sRow);
+            }
+          } else {
+            leftCol.append(
+              t("span", "暂无结构化步骤，请查看右侧实时会话流", { className: "hint" }),
+            );
+          }
+          if (sigMeta !== null && sigMeta.links.length > 0) {
+            for (const lk of sigMeta.links.slice(0, 3)) {
+              const lBtn = document.createElement("button");
+              lBtn.type = "button";
+              lBtn.className = "dec-ref-chip";
+              lBtn.title = `复制链接: ${lk.url}`;
+              lBtn.append(
+                iconEl(document, "link", { size: 10 }),
+                t("span", `${lk.provider} · ${lk.label}`),
+              );
+              lBtn.addEventListener("click", () => deps.copyText(lk.url, lBtn));
+              leftCol.append(lBtn);
+            }
+          }
+
+          const rightCol = document.createElement("div");
+          rightCol.className = "ov-insp-col";
+          const showResultCard = comp !== null && s.state !== "working" && s.state !== "failed";
+          if (showResultCard && comp !== null) {
+            const resCard = document.createElement("div");
+            resCard.className = `ov-insp-result${comp.kind === "needs_input" ? " is-needs-input" : ""}`;
+            const rHead = document.createElement("div");
+            rHead.className = "dr-head";
+            const rLeft = document.createElement("div");
+            rLeft.className = "dr-head-left";
+            const rBadge = document.createElement("span");
+            rBadge.className = "dr-badge";
+            rBadge.append(
+              iconEl(document, comp.kind === "needs_input" ? "question" : "check", { size: 11 }),
+              t("span", comp.kind === "needs_input" ? "本轮结束 · 等你回复" : "本轮已完成"),
+            );
+            /** @type {string[]} */
+            const rBits = [];
+            const rRel = formatRelativeShort(comp.finishedAt);
+            if (rRel) rBits.push(rRel);
+            const rDur = formatDurationShort(comp.durationMs);
+            if (rDur) rBits.push(`耗时 ${rDur}`);
+            if (comp.toolSteps > 0) rBits.push(`${comp.toolSteps} 步`);
+            rLeft.append(
+              rBadge,
+              ...(rBits.length > 0 ? [t("span", rBits.join(" · "), { className: "dr-meta" })] : []),
+            );
+            const cpBtn = document.createElement("button");
+            cpBtn.type = "button";
+            cpBtn.className = "ov-foot-btn";
+            cpBtn.append(iconEl(document, "copy", { size: 10 }), t("span", "复制"));
+            cpBtn.addEventListener("click", () => deps.copyText(comp.body, cpBtn));
+            rHead.append(rLeft, cpBtn);
+            resCard.append(rHead);
+            if (comp.promptPreview !== "") {
+              resCard.append(t("div", `问：${comp.promptPreview}`, { className: "dr-prompt" }));
+            }
+            resCard.append(
+              renderMarkdown(document, comp.body, {
+                collapsible: true,
+                collapseChars: 1200,
+                collapseLines: 18,
+                onCopy: deps.copyText,
+                onFileClick: deps.makeMarkdownFileClickHandler(s.seat, arts),
+              }),
+            );
+            if (arts !== null && arts.items.length > 0) {
+              resCard.append(
+                deps.buildArtifactCarousel(s.seat, arts, {
+                  mentionText: comp.body,
+                  compact: true,
+                  showHeader: true,
+                  limit: 10,
+                }),
+              );
+            }
+            rightCol.append(resCard);
+          }
+
+          const renderTxItemsInto = (/** @type {HTMLElement} */ host) => {
+            for (const item of txItems) {
+              const isAb = item.kind === "unknown" && item.tool === "system_abort";
+              const isTool = item.kind === "tool_call" || item.kind === "tool_result";
+              const card = document.createElement("div");
+              card.className = `ov-insp-tx-item${item.kind === "user" ? " is-user" : isAb ? " is-abort" : isTool ? " is-tool" : ""}`;
+              const roleLabel =
+                item.kind === "user"
+                  ? "你"
+                  : item.kind === "assistant"
+                    ? (s.title ?? `@${s.seat}`)
+                    : isAb
+                      ? "系统异常"
+                      : item.tool || item.kind.toUpperCase();
+              card.append(t("span", roleLabel, { className: "ov-insp-tx-meta" }));
+              if (item.kind === "assistant") {
+                card.append(
+                  renderMarkdown(document, item.text, {
+                    className: "ov-insp-tx-body",
+                    onCopy: deps.copyText,
+                    onFileClick: deps.makeMarkdownFileClickHandler(s.seat, arts),
+                  }),
+                );
+              } else {
+                card.append(
+                  t("div", item.text.slice(0, isTool ? 280 : 900), {
+                    className: "ov-insp-tx-body",
+                    multiline: !isTool,
+                  }),
+                );
+              }
+              host.append(card);
+            }
+          };
+
+          if (showResultCard) {
+            if (txItems.length > 0) {
+              const fold = document.createElement("details");
+              fold.className = "ov-insp-tx-fold";
+              const sum = document.createElement("summary");
+              sum.textContent = `过程与历史记录 (${txItems.length} 条) ▸`;
+              fold.append(sum);
+              renderTxItemsInto(fold);
+              rightCol.append(fold);
+            }
+          } else {
+            rightCol.append(
+              t("span", `近期多轮会话 (${txItems.length})`, { className: "ov-insp-sec-lbl" }),
+            );
+            if (txItems.length === 0) {
+              rightCol.append(
+                t("span", "该会话暂无本地多轮记录帧，直接发送指令即可开始。", {
+                  className: "hint",
+                }),
+              );
+            } else {
+              renderTxItemsInto(rightCol);
+              requestAnimationFrame(() => {
+                rightCol.scrollTop = rightCol.scrollHeight;
+              });
+            }
+          }
+
+          bodyGrid.append(leftCol, rightCol);
+          wrap.append(bodyGrid);
+
+          if (!isArch) {
+            const form = document.createElement("form");
+            form.className = "ov-insp-compose";
+            const inp = document.createElement("input");
+            inp.type = "text";
+            inp.className = "ov-insp-input";
+            inp.placeholder = `直接向「${s.title ?? `@${s.seat}`}」追加任务或指令… (Enter 发送)`;
+            inp.autocomplete = "off";
+            inp.addEventListener("keydown", (ev) => {
+              if (deps.isImeComposing(ev)) return;
+              if (ev.key === "Escape") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                state.inspectedSeat = null;
+                render(true);
+              }
+            });
+            const sendBtn = document.createElement("button");
+            sendBtn.type = "submit";
+            sendBtn.className = "btn-gold sm";
+            sendBtn.append(iconEl(document, "send", { size: 11 }), t("span", "追加派发"));
+            let sending = false;
+            form.addEventListener("submit", async (e) => {
+              e.preventDefault();
+              if (sending) return;
+              const val = inp.value.trim();
+              if (!val) {
+                triggerShake(form);
+                inp.focus();
+                return;
+              }
+              sending = true;
+              sendBtn.disabled = true;
+              try {
+                const r = await deps.ask(
+                  "msg.publish",
+                  { subject: `seat.${s.seat}`, body: val, mode: "turn" },
+                  s.line,
+                );
+                if (!r.ok) {
+                  showToast(`派发失败: ${r.error.code}`);
+                  return;
+                }
+                inp.value = "";
+                showToast(`已向「${s.title ?? `@${s.seat}`}」追加任务`);
+                void deps.refreshAllLinesSnapshot().then(() => render(true));
+              } finally {
+                sending = false;
+                sendBtn.disabled = false;
+              }
+            });
+            form.append(inp, sendBtn);
+            wrap.append(form);
+            if (comp?.kind === "needs_input") {
+              requestAnimationFrame(() => inp.focus());
+            }
+          }
+
+          listEl.append(wrap);
+        } else if (state.showHistory) {
           /** @type {Record<import("./notify.js").HistoryKind, string>} */
           const labels = {
             decide: "拍板",
@@ -2240,6 +2902,7 @@ export function createOverlayController(deps) {
             (b) =>
               !q ||
               b.seat.toLowerCase().includes(q) ||
+              (b.seatTitle ?? "").toLowerCase().includes(q) ||
               b.line.toLowerCase().includes(q) ||
               b.detail.toLowerCase().includes(q),
           );
@@ -2344,6 +3007,7 @@ export function createOverlayController(deps) {
                 });
                 acts.append(dBtn);
               } else if (isQ) {
+                const isIdeAsk = b.question?.tool === "ask_question";
                 runPrimary = () => {
                   state.replyKey = state.replyKey === b.key ? null : b.key;
                   render(true);
@@ -2354,15 +3018,42 @@ export function createOverlayController(deps) {
                 rBtn.className = "btn-gold sm";
                 rBtn.dataset["ovPrimary"] = "1";
                 rBtn.dataset["ovReplyBtn"] = "1";
-                rBtn.title = state.replyKey === b.key ? "收起回复框" : `直接回复 @${b.seat}`;
+                rBtn.title = isIdeAsk
+                  ? state.replyKey === b.key
+                    ? "收起提问详情"
+                    : "展开查看全部提问并切至 IDE 回答"
+                  : state.replyKey === b.key
+                    ? "收起回复框"
+                    : `直接回复 @${b.seat}`;
                 rBtn.append(
-                  iconEl(document, state.replyKey === b.key ? "close" : "reply", { size: 12 }),
+                  iconEl(
+                    document,
+                    state.replyKey === b.key ? "close" : isIdeAsk ? "question" : "reply",
+                    { size: 12 },
+                  ),
                 );
                 rBtn.addEventListener("click", (ev) => {
                   ev.stopPropagation();
                   runPrimary();
                 });
                 acts.append(rBtn);
+              } else if (bSeatObj !== undefined && !b.simulated) {
+                const inspBtn = document.createElement("button");
+                inspBtn.type = "button";
+                inspBtn.className = "btn-gold sm";
+                inspBtn.dataset["ovPrimary"] = "1";
+                inspBtn.title = `查看「${b.seatTitle ?? `@${b.seat}`}」中断详情与多轮上下文`;
+                inspBtn.append(iconEl(document, "transcript", { size: 12 }), t("span", "查看详情"));
+                runPrimary = () => {
+                  state.inspectedSeat = { line: b.line, seat: b.seat };
+                  render(true);
+                  triggerJelly();
+                };
+                inspBtn.addEventListener("click", (ev) => {
+                  ev.stopPropagation();
+                  runPrimary();
+                });
+                acts.append(inspBtn);
               } else {
                 const eBtn = document.createElement("button");
                 eBtn.type = "button";
@@ -2397,83 +3088,164 @@ export function createOverlayController(deps) {
                 runPrimary();
               });
 
+              const bSeatSpan = t("span", b.seatTitle ?? `@${b.seat}`, {
+                className: `ov-row-seat${b.seatTitle ? " is-titled" : ""}`,
+              });
+              if (b.seatTitle) bSeatSpan.title = `${b.seatTitle} (@${b.seat})`;
               mainRow.append(
                 dot,
                 t("span", b.priority, { className: `prio-tag is-${b.priority.toLowerCase()}` }),
-                t("span", `@${b.seat}`, { className: "ov-row-seat" }),
-                t("span", b.line, { className: "ov-row-line" }),
+                bSeatSpan,
+                ...(lineCount > 1 || isGov
+                  ? [t("span", b.line, { className: "ov-row-line" })]
+                  : []),
                 t("span", b.detail, { className: "ov-row-text" }),
                 acts,
               );
               row.append(mainRow);
 
               if (isQ && state.replyKey === b.key) {
-                const form = document.createElement("form");
-                form.className = "ov-inline-form";
-                const inp = document.createElement("input");
-                inp.type = "text";
-                inp.className = "ov-inline-input";
-                inp.placeholder = `直接回复 @${b.seat} 并解除阻塞…`;
-                inp.autocomplete = "off";
-                inp.addEventListener("keydown", (ev) => {
-                  if (deps.isImeComposing(ev)) return;
-                  if (ev.key === "Escape") {
-                    ev.preventDefault();
+                const isIdeAsk = b.question?.tool === "ask_question";
+                const detailBox = document.createElement("div");
+                detailBox.className = "ov-inline-detail";
+                const dHead = document.createElement("div");
+                dHead.className = "ov-inline-detail-head";
+                dHead.append(
+                  t(
+                    "span",
+                    `${b.seatTitle ?? `@${b.seat}`} · ${isIdeAsk ? (b.question?.ref ?? "IDE 交互提问") : "完整内容"}`,
+                    {
+                      className: "ov-inline-detail-lbl",
+                    },
+                  ),
+                );
+                if (bSeatObj !== undefined) {
+                  const openSeatBtn = document.createElement("button");
+                  openSeatBtn.type = "button";
+                  openSeatBtn.className = "ov-foot-btn";
+                  openSeatBtn.textContent = "查看完整会话";
+                  openSeatBtn.addEventListener("click", (ev) => {
                     ev.stopPropagation();
                     state.replyKey = null;
+                    state.inspectedSeat = { line: b.line, seat: b.seat };
                     render(true);
-                  }
-                });
-                const sendBtn = document.createElement("button");
-                sendBtn.type = "submit";
-                sendBtn.className = "btn-gold sm";
-                sendBtn.append(iconEl(document, "send", { size: 11 }), t("span", "发送 ↵"));
-                let inlineSending = false;
-                form.addEventListener("submit", async (e) => {
-                  e.preventDefault();
-                  if (inlineSending) return;
-                  const val = inp.value.trim();
-                  if (!val) {
-                    triggerShake(form);
-                    inp.focus();
-                    return;
-                  }
-                  inlineSending = true;
-                  sendBtn.disabled = true;
-                  try {
+                    triggerJelly();
+                  });
+                  dHead.append(openSeatBtn);
+                }
+                detailBox.append(
+                  dHead,
+                  renderMarkdown(document, b.fullBody || b.detail, {
+                    className: "ov-inline-detail-body",
+                    collapsible: !isIdeAsk,
+                    collapseChars: 750,
+                    collapseLines: 12,
+                    onCopy: deps.copyText,
+                  }),
+                );
+                row.append(detailBox);
+
+                if (isIdeAsk) {
+                  const askActs = document.createElement("div");
+                  askActs.className = "ov-inline-actions";
+                  const dismissBtn = document.createElement("button");
+                  dismissBtn.type = "button";
+                  dismissBtn.className = "ov-foot-btn";
+                  dismissBtn.textContent = "忽略提醒";
+                  dismissBtn.addEventListener("click", async (ev) => {
+                    ev.stopPropagation();
                     if (!b.simulated) {
-                      const r = await deps.ask(
-                        "msg.publish",
-                        {
-                          subject: `seat.${b.seat}`,
-                          body: val,
-                          mode: "turn",
-                          ...(b.threadId !== undefined ? { refs: [b.threadId] } : {}),
-                        },
-                        b.line,
-                      );
-                      if (!r.ok) {
-                        showToast(`发送失败: ${r.error.code}`);
-                        return;
-                      }
+                      await deps.ask("seat.clear", { seat: b.seat, dismiss_ask: true }, b.line);
                     }
-                    morphButtonInPlace(
-                      sendBtn,
-                      [iconEl(document, "check", { size: 11 }), t("span", "已回复")],
-                      { morphClass: "is-morphed-gold" },
-                    );
                     state.resolvedKeys.add(b.key);
                     state.replyKey = null;
-                    showToast(`已回复 @${b.seat}，待决已解除`);
-                    window.setTimeout(() => render(true), 420);
-                  } finally {
-                    inlineSending = false;
-                    sendBtn.disabled = false;
-                  }
-                });
-                form.append(inp, sendBtn);
-                row.append(form);
-                requestAnimationFrame(() => inp.focus());
+                    render(true);
+                    showToast("已忽略本次 IDE 提问提醒");
+                  });
+                  const ideBtn = document.createElement("button");
+                  ideBtn.type = "button";
+                  ideBtn.className = "btn-gold sm";
+                  ideBtn.append(
+                    iconEl(document, "antigravity", { size: 11 }),
+                    t("span", "打开 Antigravity IDE 回答"),
+                  );
+                  ideBtn.addEventListener("click", (ev) => {
+                    ev.stopPropagation();
+                    void deps.enterSeatAction(b.seat, b.line, b.cmd, ideBtn);
+                    showToast(
+                      `已切至 Antigravity IDE · 请在「${b.seatTitle ?? `@${b.seat}`}」中完成点选`,
+                    );
+                  });
+                  askActs.append(dismissBtn, ideBtn);
+                  row.append(askActs);
+                } else {
+                  const form = document.createElement("form");
+                  form.className = "ov-inline-form";
+                  const inp = document.createElement("input");
+                  inp.type = "text";
+                  inp.className = "ov-inline-input";
+                  inp.placeholder = `直接回复 @${b.seat} 并解除阻塞…`;
+                  inp.autocomplete = "off";
+                  inp.addEventListener("keydown", (ev) => {
+                    if (deps.isImeComposing(ev)) return;
+                    if (ev.key === "Escape") {
+                      ev.preventDefault();
+                      ev.stopPropagation();
+                      state.replyKey = null;
+                      render(true);
+                    }
+                  });
+                  const sendBtn = document.createElement("button");
+                  sendBtn.type = "submit";
+                  sendBtn.className = "btn-gold sm";
+                  sendBtn.append(iconEl(document, "send", { size: 11 }), t("span", "发送 ↵"));
+                  let inlineSending = false;
+                  form.addEventListener("submit", async (e) => {
+                    e.preventDefault();
+                    if (inlineSending) return;
+                    const val = inp.value.trim();
+                    if (!val) {
+                      triggerShake(form);
+                      inp.focus();
+                      return;
+                    }
+                    inlineSending = true;
+                    sendBtn.disabled = true;
+                    try {
+                      if (!b.simulated) {
+                        const r = await deps.ask(
+                          "msg.publish",
+                          {
+                            subject: `seat.${b.seat}`,
+                            body: val,
+                            mode: "turn",
+                            ...(b.threadId !== undefined ? { refs: [b.threadId] } : {}),
+                          },
+                          b.line,
+                        );
+                        if (!r.ok) {
+                          showToast(`发送失败: ${r.error.code}`);
+                          return;
+                        }
+                      }
+                      morphButtonInPlace(
+                        sendBtn,
+                        [iconEl(document, "check", { size: 11 }), t("span", "已回复")],
+                        { morphClass: "is-morphed-gold" },
+                      );
+                      state.resolvedKeys.add(b.key);
+                      state.replyKey = null;
+                      showToast(`已回复 @${b.seat}，待决已解除`);
+                      window.setTimeout(() => render(true), 420);
+                    } finally {
+                      inlineSending = false;
+                      sendBtn.disabled = false;
+                    }
+                  });
+                  form.append(inp, sendBtn);
+                  row.append(form);
+                  requestAnimationFrame(() => inp.focus());
+                }
               }
               listEl.append(row);
             });
@@ -2483,23 +3255,50 @@ export function createOverlayController(deps) {
             (r) =>
               !q ||
               r.seat.toLowerCase().includes(q) ||
+              (r.seatTitle ?? "").toLowerCase().includes(q) ||
               r.line.toLowerCase().includes(q) ||
               r.title.toLowerCase().includes(q),
           );
           if (filtered.length === 0) {
             listEl.append(
-              t("div", q ? "没有匹配的待验收项" : "当前没有待验收的结案成果", {
+              t("div", q ? "没有匹配的刚完成项" : "当前全部结果已查看清空 ✓", {
                 className: "ov-empty",
               }),
             );
           } else {
-            filtered.slice(0, 5).forEach((rv) => {
+            if (filtered.length > 1) {
+              const bar = document.createElement("div");
+              bar.className = "ov-review-head-bar";
+              const allBtn = document.createElement("button");
+              allBtn.type = "button";
+              allBtn.className = "ov-foot-btn";
+              allBtn.textContent = "✓ 全部已阅";
+              allBtn.addEventListener("click", () => deps.ackAllCompletions());
+              bar.append(t("span", `${filtered.length} 条未读结果 · 点开即已阅`), allBtn);
+              listEl.append(bar);
+            }
+            const hub = deps.hubOfRules(page.rules);
+            filtered.forEach((rv) => {
+              const isComp = rv.itemKind === "completion";
+              const isAsk = rv.completionKind === "needs_input";
               const row = document.createElement("div");
-              row.className = "ov-row is-review";
+              row.className = `ov-row is-review${isComp ? " is-clickable" : ""}${isAsk ? " is-needs-input" : ""}`;
+              const openRvInspector = () => {
+                state.inspectedSeat = { line: rv.line, seat: rv.seat };
+                render(true);
+                triggerJelly();
+              };
+              if (isComp) {
+                row.addEventListener("click", (ev) => {
+                  const target = /** @type {Element | null} */ (ev.target);
+                  if (target !== null && target.closest("button, input, form, a") !== null) return;
+                  openRvInspector();
+                });
+              }
               const mainRow = document.createElement("div");
               mainRow.className = "ov-row-main";
               const dot = document.createElement("span");
-              dot.className = "ov-row-dot";
+              dot.className = `ov-row-dot${isAsk ? " is-blocked" : ""}`;
               const acts = document.createElement("div");
               acts.className = "ov-row-acts";
 
@@ -2519,31 +3318,73 @@ export function createOverlayController(deps) {
                 });
                 acts.append(aBtn);
               }
-              const rejBtn = document.createElement("button");
-              rejBtn.type = "button";
-              rejBtn.className = "ov-foot-btn";
-              rejBtn.dataset["ovRejectBtn"] = "1";
-              rejBtn.textContent = "打回";
-              rejBtn.addEventListener("click", (ev) => {
-                ev.stopPropagation();
-                state.rejectKey = state.rejectKey === rv.key ? null : rv.key;
-                render(true);
-              });
-              const okBtn = document.createElement("button");
-              okBtn.type = "button";
-              okBtn.className = "ov-pill-act is-ok";
-              okBtn.dataset["ovPrimary"] = "1";
-              okBtn.textContent = "✓ 归档";
-              okBtn.addEventListener("click", (ev) => {
-                ev.stopPropagation();
-                deps.acceptReviewItem(rv, okBtn);
-              });
-              acts.append(rejBtn, okBtn);
+              if (isComp) {
+                const ackBtn = document.createElement("button");
+                ackBtn.type = "button";
+                ackBtn.className = "ov-foot-btn";
+                ackBtn.title = "直接标记已阅";
+                ackBtn.textContent = "✓ 已阅";
+                ackBtn.addEventListener("click", (ev) => {
+                  ev.stopPropagation();
+                  deps.acceptReviewItem(rv, ackBtn);
+                });
+                const viewBtn = document.createElement("button");
+                viewBtn.type = "button";
+                viewBtn.className = "ov-pill-act is-ok";
+                viewBtn.dataset["ovPrimary"] = "1";
+                viewBtn.textContent = isAsk ? "去回复" : "查看";
+                viewBtn.addEventListener("click", (ev) => {
+                  ev.stopPropagation();
+                  openRvInspector();
+                });
+                acts.append(ackBtn);
+                if (rv.seat !== hub) {
+                  const archBtn = document.createElement("button");
+                  archBtn.type = "button";
+                  archBtn.className = "ov-foot-btn";
+                  archBtn.title = "归档此会话";
+                  archBtn.append(iconEl(document, "archive", { size: 11 }));
+                  archBtn.addEventListener("click", (ev) => {
+                    ev.stopPropagation();
+                    deps.archiveSeat(rv.seat, rv.line, archBtn);
+                  });
+                  acts.append(archBtn);
+                }
+                acts.append(viewBtn);
+              } else {
+                const rejBtn = document.createElement("button");
+                rejBtn.type = "button";
+                rejBtn.className = "ov-foot-btn";
+                rejBtn.dataset["ovRejectBtn"] = "1";
+                rejBtn.textContent = "打回";
+                rejBtn.addEventListener("click", (ev) => {
+                  ev.stopPropagation();
+                  state.rejectKey = state.rejectKey === rv.key ? null : rv.key;
+                  render(true);
+                });
+                const okBtn = document.createElement("button");
+                okBtn.type = "button";
+                okBtn.className = "ov-pill-act is-ok";
+                okBtn.dataset["ovPrimary"] = "1";
+                okBtn.textContent = "✓ 归档";
+                okBtn.addEventListener("click", (ev) => {
+                  ev.stopPropagation();
+                  deps.acceptReviewItem(rv, okBtn);
+                });
+                acts.append(rejBtn, okBtn);
+              }
 
+              const rvSeatSpan = t("span", rv.seatTitle ?? `@${rv.seat}`, {
+                className: `ov-row-seat${rv.seatTitle ? " is-titled" : ""}`,
+              });
+              if (rv.seatTitle) rvSeatSpan.title = `${rv.seatTitle} (@${rv.seat})`;
+              const durLabel = formatDurationShort(rv.durationMs ?? 0);
               mainRow.append(
                 dot,
-                t("span", `@${rv.seat}`, { className: "ov-row-seat" }),
-                t("span", rv.line, { className: "ov-row-line" }),
+                rvSeatSpan,
+                ...(isAsk ? [t("span", "等你回复", { className: "ov-unread-pill is-ask" })] : []),
+                ...(lineCount > 1 ? [t("span", rv.line, { className: "ov-row-line" })] : []),
+                ...(durLabel ? [t("span", durLabel, { className: "ov-ctx-pill is-ok" })] : []),
                 ...(rv.checks !== null
                   ? [
                       t("span", rv.checks.label, {
@@ -2556,7 +3397,7 @@ export function createOverlayController(deps) {
               );
               row.append(mainRow);
 
-              if (state.rejectKey === rv.key) {
+              if (!isComp && state.rejectKey === rv.key) {
                 const form = document.createElement("form");
                 form.className = "ov-inline-form";
                 const inp = document.createElement("input");
@@ -2591,19 +3432,37 @@ export function createOverlayController(deps) {
           }
         } else {
           const pool = state.tab === "active" ? workingSeats : seats;
+          const multiDevice = new Set(seats.map((s) => s.device)).size > 1;
           const filtered = pool.filter(
             (s) =>
               !q ||
               s.seat.toLowerCase().includes(q) ||
+              (s.title ?? "").toLowerCase().includes(q) ||
               s.line.toLowerCase().includes(q) ||
               s.device.toLowerCase().includes(q),
           );
           if (filtered.length === 0) {
             listEl.append(t("div", "没有匹配的席位", { className: "ov-empty" }));
           } else {
-            const shown = filtered.slice(0, 6);
+            const shown = filtered;
             state.kbIdx = Math.min(state.kbIdx, shown.length - 1);
-            shown.forEach((s, idx) => {
+            const hasGroupedSeats = shown.some((s) => seatGroup(s.obj) !== null);
+            const sqDotHex = (/** @type {string} */ c) =>
+              c === "gold"
+                ? "#f5b82e"
+                : c === "emerald"
+                  ? "#10b981"
+                  : c === "violet"
+                    ? "#8b5cf6"
+                    : c === "coral"
+                      ? "#f97316"
+                      : c === "slate"
+                        ? "#94a3b8"
+                        : "#0ea5e9";
+            const renderSeatListItem = (
+              /** @type {(typeof shown)[number]} */ s,
+              /** @type {number} */ idx,
+            ) => {
               const row = document.createElement("div");
               row.className = `ov-row is-clickable${idx === state.kbIdx ? " is-kb-focus" : ""}`;
               const mainRow = document.createElement("div");
@@ -2613,15 +3472,10 @@ export function createOverlayController(deps) {
               const acts = document.createElement("div");
               acts.className = "ov-row-acts";
 
-              const focusSeatDispatch = () => {
-                const inp = /** @type {HTMLInputElement | null} */ (
-                  document.getElementById("ov-search")
-                );
-                if (inp !== null) {
-                  inp.value = `@${s.seat} `;
-                  inp.focus();
-                  inp.dispatchEvent(new Event("input"));
-                }
+              const openInspector = () => {
+                state.inspectedSeat = { line: s.line, seat: s.seat };
+                render(true);
+                triggerJelly();
               };
               const sHealth = s.ctx !== null ? contextHealth(s.ctx) : null;
               if (sHealth !== null && (sHealth.tier === "warm" || sHealth.tier === "critical")) {
@@ -2640,7 +3494,7 @@ export function createOverlayController(deps) {
                 const stopBtn = document.createElement("button");
                 stopBtn.type = "button";
                 stopBtn.className = "ov-foot-btn";
-                stopBtn.title = `一键刹车暂停 @${s.seat}`;
+                stopBtn.title = `一键刹车暂停 ${s.title ?? `@${s.seat}`}`;
                 stopBtn.append(iconEl(document, "stop", { size: 11 }));
                 stopBtn.addEventListener("click", (ev) => {
                   ev.stopPropagation();
@@ -2651,7 +3505,7 @@ export function createOverlayController(deps) {
                 const recBtn = document.createElement("button");
                 recBtn.type = "button";
                 recBtn.className = "ov-foot-btn";
-                recBtn.title = `重启恢复 @${s.seat}`;
+                recBtn.title = `继续 / 恢复 ${s.title ?? `@${s.seat}`}`;
                 recBtn.append(iconEl(document, "refresh", { size: 11 }));
                 recBtn.addEventListener("click", (ev) => {
                   ev.stopPropagation();
@@ -2659,45 +3513,62 @@ export function createOverlayController(deps) {
                 });
                 acts.append(recBtn);
               }
+              if (!s.isHub) {
+                const archBtn = document.createElement("button");
+                archBtn.type = "button";
+                archBtn.className = "ov-foot-btn";
+                archBtn.title = `归档「${s.title ?? `@${s.seat}`}」（同步归档 IDE 会话并退出自动调度 · 4s 可撤销）`;
+                archBtn.append(iconEl(document, "archive", { size: 11 }));
+                archBtn.addEventListener("click", (ev) => {
+                  ev.stopPropagation();
+                  deps.archiveSeat(s.seat, s.line, archBtn);
+                });
+                acts.append(archBtn);
+              }
 
               const dispBtn = document.createElement("button");
               dispBtn.type = "button";
-              dispBtn.className = "ov-foot-btn";
+              dispBtn.className = "ov-foot-btn is-primary";
               dispBtn.dataset["ovPrimary"] = "1";
-              dispBtn.title = `向 @${s.seat} 直接派发`;
-              dispBtn.append(iconEl(document, "send", { size: 11 }));
+              dispBtn.title = `查看「${s.title ?? `@${s.seat}`}」当前进度、多轮会话并追加派发`;
+              dispBtn.append(iconEl(document, "transcript", { size: 11 }));
               dispBtn.addEventListener("click", (ev) => {
                 ev.stopPropagation();
-                focusSeatDispatch();
+                openInspector();
               });
               row.addEventListener("click", (ev) => {
                 const target = /** @type {Element | null} */ (ev.target);
                 if (target !== null && target.closest("button, input, form, a") !== null) return;
-                focusSeatDispatch();
+                openInspector();
               });
-
-              const enterBtn = document.createElement("button");
-              enterBtn.type = "button";
-              enterBtn.className = "ov-foot-btn is-primary";
-              enterBtn.title = `进入 @${s.seat} 终端`;
-              enterBtn.append(iconEl(document, "terminal", { size: 11 }));
-              enterBtn.addEventListener("click", (ev) => {
-                ev.stopPropagation();
-                void deps.enterSeatAction(s.seat, s.line, s.cmd, enterBtn);
-                showToast(page.demo ? `已复制 @${s.seat} 接入命令` : `已拉起 @${s.seat} 终端`);
-              });
-              acts.append(dispBtn, enterBtn);
+              acts.append(dispBtn);
 
               const isPrim = page.primarySeats.get(s.line)?.has(s.seat) === true;
+              const seatLabelSpan = t("span", s.title ?? `@${s.seat}`, {
+                className: `ov-row-seat${s.title ? " is-titled" : ""}`,
+              });
+              if (s.title) seatLabelSpan.title = `${s.title} (@${s.seat})`;
+              const subMeta = s.title
+                ? `@${s.seat}${multiDevice ? ` · ${s.device}` : ""}`
+                : s.device;
               mainRow.append(
                 dot,
                 iconEl(document, s.isHub ? "hub" : hostIconName(s.host), { size: 12 }),
                 ...(isPrim
                   ? [iconEl(document, "star-solid", { size: 10, className: "t-primary-star" })]
                   : []),
-                t("span", `@${s.seat}`, { className: "ov-row-seat" }),
-                t("span", s.line, { className: "ov-row-line" }),
-                t("span", s.device, { className: "ov-row-text" }),
+                seatLabelSpan,
+                ...(s.hasUnreadComp
+                  ? [
+                      t("span", s.unreadCompKind === "needs_input" ? "等你回复" : "✓ 新结果", {
+                        className: `ov-unread-pill${s.unreadCompKind === "needs_input" ? " is-ask" : ""}`,
+                      }),
+                    ]
+                  : []),
+                ...(lineCount > 1 ? [t("span", s.line, { className: "ov-row-line" })] : []),
+                t("span", subMeta, {
+                  className: `ov-row-text${s.title ? " is-handle" : ""}`,
+                }),
                 ...(sHealth !== null
                   ? [t("span", `${sHealth.pct}%`, { className: `ov-ctx-pill is-${sHealth.tier}` })]
                   : []),
@@ -2705,7 +3576,115 @@ export function createOverlayController(deps) {
               );
               row.append(mainRow);
               listEl.append(row);
+            };
+
+            if (hasGroupedSeats && !q) {
+              /** @type {Map<string, { name: string, color: string, items: { s: (typeof shown)[number], idx: number }[] }>} */
+              const bySq = new Map();
+              /** @type {{ s: (typeof shown)[number], idx: number }[]} */
+              const ungrouped = [];
+              shown.forEach((s, idx) => {
+                const g = seatGroup(s.obj);
+                if (g !== null) {
+                  const key = `${s.line}:${g.id}`;
+                  let bucket = bySq.get(key);
+                  if (bucket === undefined) {
+                    bucket = {
+                      name: lineCount > 1 ? `${s.line} · ${g.name}` : g.name,
+                      color: g.color,
+                      items: [],
+                    };
+                    bySq.set(key, bucket);
+                  }
+                  bucket.items.push({ s, idx });
+                } else {
+                  ungrouped.push({ s, idx });
+                }
+              });
+              for (const bucket of bySq.values()) {
+                const sh = document.createElement("div");
+                sh.className = "ov-sq-head";
+                const sd = document.createElement("span");
+                sd.className = "ov-sq-dot";
+                sd.style.background = sqDotHex(bucket.color);
+                sh.append(
+                  sd,
+                  t("span", bucket.name),
+                  t("span", String(bucket.items.length), { className: "ov-sq-cnt" }),
+                );
+                listEl.append(sh);
+                for (const item of bucket.items) renderSeatListItem(item.s, item.idx);
+              }
+              if (ungrouped.length > 0) {
+                const uh = document.createElement("div");
+                uh.className = "ov-sq-head";
+                const ud = document.createElement("span");
+                ud.className = "ov-sq-dot";
+                ud.style.background = "#94a3b8";
+                uh.append(
+                  ud,
+                  t("span", "未分组 / 总控"),
+                  t("span", String(ungrouped.length), { className: "ov-sq-cnt" }),
+                );
+                listEl.append(uh);
+                for (const item of ungrouped) renderSeatListItem(item.s, item.idx);
+              }
+            } else {
+              shown.forEach((s, idx) => {
+                renderSeatListItem(s, idx);
+              });
+            }
+          }
+
+          if (state.tab === "all" && archivedSeats.length > 0) {
+            const archWrap = document.createElement("div");
+            archWrap.className = "ov-archived-wrap";
+            const togBtn = document.createElement("button");
+            togBtn.type = "button";
+            togBtn.className = "ov-archived-toggle";
+            togBtn.append(
+              iconEl(document, "archive", { size: 11 }),
+              t("span", `已归档会话 (${archivedSeats.length}) ${state.showArchived ? "▾" : "▸"}`),
+            );
+            togBtn.addEventListener("click", () => {
+              state.showArchived = !state.showArchived;
+              render(true);
             });
+            archWrap.append(togBtn);
+            if (state.showArchived) {
+              for (const s of archivedSeats) {
+                const aRow = document.createElement("div");
+                aRow.className = "ov-row is-archived is-clickable";
+                const aMain = document.createElement("div");
+                aMain.className = "ov-row-main";
+                const resBtn = document.createElement("button");
+                resBtn.type = "button";
+                resBtn.className = "ov-foot-btn is-primary";
+                resBtn.title = "恢复此会话（同步取消 IDE 归档）";
+                resBtn.append(iconEl(document, "restore", { size: 11 }), t("span", "恢复"));
+                resBtn.addEventListener("click", (ev) => {
+                  ev.stopPropagation();
+                  void deps.restoreSeat(s.seat, s.line, resBtn);
+                });
+                aRow.addEventListener("click", (ev) => {
+                  const target = /** @type {Element | null} */ (ev.target);
+                  if (target !== null && target.closest("button") !== null) return;
+                  state.inspectedSeat = { line: s.line, seat: s.seat };
+                  render(true);
+                });
+                aMain.append(
+                  iconEl(document, "archive", { size: 11 }),
+                  t("span", s.title ?? `@${s.seat}`, {
+                    className: `ov-row-seat${s.title ? " is-titled" : ""}`,
+                  }),
+                  t("span", `@${s.seat}`, { className: "ov-row-text is-handle" }),
+                  resBtn,
+                );
+                aRow.append(aMain);
+                archWrap.append(aRow);
+              }
+            }
+            listEl.append(archWrap);
           }
         }
       }
@@ -2715,7 +3694,7 @@ export function createOverlayController(deps) {
       syncNativeGeometry(
         blockers.length,
         workingSeats.length,
-        topB !== null ? `@${topB.seat}: ${topB.detail}` : "",
+        topB !== null ? `${topB.seatTitle ?? `@${topB.seat}`}: ${topB.detail}` : "",
         hasAlert,
       ),
     );

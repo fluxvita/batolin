@@ -21,6 +21,10 @@ import {
   constellationLayout,
   contextHealth,
   hostCapabilities,
+  isSeatUnreadCompletion,
+  seatCompletion,
+  seatGroup,
+  seatTitle,
   stateClass,
   territoryLayout,
 } from "./graph.js";
@@ -1028,6 +1032,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
  *   onClear: (seat: string) => void,
  *   onOpenThread: (threadId: string) => void,
  *   onInspectSeat: (seat: string) => void,
+ *   onRecoverSeat?: (seat: string, btn?: HTMLButtonElement | null) => void,
  *   onEnterSeat?: (seat: string, cmd: string, btn: HTMLButtonElement) => void,
  *   onCopyCmd: (cmd: string, btn: HTMLButtonElement) => void,
  *   onJumpOtherLine: (line: string, seat: string) => void,
@@ -1193,14 +1198,13 @@ export function renderTriageDock(ctx) {
       e.stopPropagation();
       ctx.onCyclePriority?.(item.key, item.priority);
     });
+    const seatObj = seatName ? ctx.objects.get(seatName) : undefined;
+    const displaySeat = seatName ? (seatTitle(seatObj, seatName) ?? `@${seatName}`) : item.badge;
     const tag = doc.createElement("button");
     tag.type = "button";
     tag.className = `tr-seat-tag${isBad ? " is-bad" : ""}`;
-    tag.title = seatName ? `检查席位 @${seatName}` : item.badge;
-    tag.append(
-      iconEl(doc, kindIcon, { size: 11 }),
-      te(doc, "span", seatName ? `@${seatName}` : item.badge),
-    );
+    tag.title = seatName ? `查看「${displaySeat}」详情与上下文` : item.badge;
+    tag.append(iconEl(doc, kindIcon, { size: 11 }), te(doc, "span", displaySeat));
     tag.addEventListener("click", () => {
       if (seatName && ctx.objects.has(seatName)) ctx.onInspectSeat(seatName);
       else if (item.threadId !== undefined) ctx.onOpenThread(item.threadId);
@@ -1210,7 +1214,6 @@ export function renderTriageDock(ctx) {
     msg.title = visible(item.detail || item.title);
     top.append(pBtn, tag, msg);
 
-    const seatObj = seatName ? ctx.objects.get(seatName) : undefined;
     const att = /** @type {{ since?: unknown } | undefined} */ (seatObj?.["attention"]);
     const sinceTs =
       typeof att?.since === "string"
@@ -1279,6 +1282,45 @@ export function renderTriageDock(ctx) {
         decRow.append(thBtn);
       }
       card.append(decRow);
+    } else if (item.question?.tool === "ask_question") {
+      const row = doc.createElement("div");
+      row.className = "tr-cmd-row";
+      const acts = doc.createElement("div");
+      acts.className = "dec-actions";
+      const cmd = attachCommandFor(seatName, seatObj);
+
+      const viewBtn = doc.createElement("button");
+      viewBtn.type = "button";
+      viewBtn.className = "btn-subtle sm";
+      viewBtn.title = "展开查看完整提问与全部选项";
+      viewBtn.append(iconEl(doc, "transcript", { size: 11 }), te(doc, "span", "查看全部提问"));
+      viewBtn.addEventListener("click", () => {
+        if (seatName) ctx.onInspectSeat(seatName);
+      });
+      acts.append(viewBtn);
+
+      if (ctx.onEnterSeat !== undefined && seatName) {
+        const ideBtn = doc.createElement("button");
+        ideBtn.type = "button";
+        ideBtn.className = "btn-gold sm";
+        ideBtn.title = "切至 Antigravity IDE 完成点选（回答后此处自动消除）";
+        ideBtn.append(iconEl(doc, "antigravity", { size: 11 }), te(doc, "span", "打开 IDE 回答"));
+        ideBtn.addEventListener("click", () => ctx.onEnterSeat?.(seatName, cmd, ideBtn));
+        acts.append(ideBtn);
+      }
+
+      const clearBtn = doc.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "btn-subtle sm";
+      clearBtn.title = "忽略本次提问提醒";
+      clearBtn.append(iconEl(doc, "check", { size: 11 }), te(doc, "span", "忽略"));
+      clearBtn.addEventListener("click", () => {
+        if (seatName) ctx.onClear(seatName);
+      });
+      acts.append(clearBtn);
+
+      row.append(acts);
+      card.append(row);
     } else if (item.kind === "question" || item.kind === "person_msg") {
       const form = doc.createElement("form");
       form.className = "tr-reply-row";
@@ -1319,57 +1361,87 @@ export function renderTriageDock(ctx) {
       const row = doc.createElement("div");
       row.className = "tr-cmd-row";
       const caps = hostCapabilities(seatObj);
+      const isAntigravity = caps.host === "antigravity";
       const cmd = attachCommandFor(seatName, seatObj);
       const acts = doc.createElement("div");
       acts.className = "dec-actions";
 
-      if (caps.canAttach) {
-        const cmdPill = doc.createElement("span");
-        cmdPill.className = "dec-cmd-pill";
-        cmdPill.append(iconEl(doc, "terminal", { size: 11 }), te(doc, "code", cmd));
-        row.append(cmdPill);
-
-        if (ctx.onEnterSeat !== undefined) {
-          const enterBtn = doc.createElement("button");
-          enterBtn.type = "button";
-          enterBtn.className = "btn-subtle sm";
-          enterBtn.append(iconEl(doc, "terminal", { size: 11 }), te(doc, "span", "进入"));
-          enterBtn.addEventListener("click", () => ctx.onEnterSeat?.(seatName, cmd, enterBtn));
-          acts.append(enterBtn);
-        } else {
-          const copyBtn = doc.createElement("button");
-          copyBtn.type = "button";
-          copyBtn.className = "btn-subtle sm";
-          copyBtn.append(iconEl(doc, "copy", { size: 11 }), te(doc, "span", "复制"));
-          copyBtn.addEventListener("click", () => ctx.onCopyCmd(cmd, copyBtn));
-          acts.append(copyBtn);
-        }
-      } else {
-        const txNote = te(doc, "span", `${caps.host} 不支持外部 attach · 可直接查看会话记录`, {
-          className: "hint mono",
-        });
-        row.append(txNote);
-        const viewTx = doc.createElement("button");
-        viewTx.type = "button";
-        viewTx.className = "btn-subtle sm";
-        viewTx.append(iconEl(doc, "transcript", { size: 11 }), te(doc, "span", "看会话"));
-        viewTx.addEventListener("click", () => {
+      if (isAntigravity) {
+        const viewBtn = doc.createElement("button");
+        viewBtn.type = "button";
+        viewBtn.className = "btn-gold sm";
+        viewBtn.append(iconEl(doc, "transcript", { size: 11 }), te(doc, "span", "查看详情"));
+        viewBtn.addEventListener("click", () => {
           if (seatName) ctx.onInspectSeat(seatName);
         });
-        acts.append(viewTx);
-      }
+        acts.append(viewBtn);
+        if (item.kind === "failed" && ctx.onRecoverSeat !== undefined) {
+          const recBtn = doc.createElement("button");
+          recBtn.type = "button";
+          recBtn.className = "btn-subtle sm";
+          recBtn.append(iconEl(doc, "refresh", { size: 11 }), te(doc, "span", "继续执行"));
+          recBtn.addEventListener("click", () => {
+            if (seatName) ctx.onRecoverSeat?.(seatName, recBtn);
+          });
+          acts.append(recBtn);
+        }
+        const clearBtn = doc.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "btn-subtle sm";
+        clearBtn.append(iconEl(doc, "check", { size: 11 }), te(doc, "span", "忽略"));
+        clearBtn.addEventListener("click", () => {
+          if (seatName) ctx.onClear(seatName);
+        });
+        acts.append(clearBtn);
+      } else {
+        if (caps.canAttach) {
+          const cmdPill = doc.createElement("span");
+          cmdPill.className = "dec-cmd-pill";
+          cmdPill.append(iconEl(doc, "terminal", { size: 11 }), te(doc, "code", cmd));
+          row.append(cmdPill);
 
-      const clearBtn = doc.createElement("button");
-      clearBtn.type = "button";
-      clearBtn.className = "btn-gold sm";
-      clearBtn.append(
-        iconEl(doc, "check", { size: 11 }),
-        te(doc, "span", item.kind === "permission" ? "已批准" : "清除"),
-      );
-      clearBtn.addEventListener("click", () => {
-        if (seatName) ctx.onClear(seatName);
-      });
-      acts.append(clearBtn);
+          if (ctx.onEnterSeat !== undefined) {
+            const enterBtn = doc.createElement("button");
+            enterBtn.type = "button";
+            enterBtn.className = "btn-subtle sm";
+            enterBtn.append(iconEl(doc, "terminal", { size: 11 }), te(doc, "span", "进入"));
+            enterBtn.addEventListener("click", () => ctx.onEnterSeat?.(seatName, cmd, enterBtn));
+            acts.append(enterBtn);
+          } else {
+            const copyBtn = doc.createElement("button");
+            copyBtn.type = "button";
+            copyBtn.className = "btn-subtle sm";
+            copyBtn.append(iconEl(doc, "copy", { size: 11 }), te(doc, "span", "复制"));
+            copyBtn.addEventListener("click", () => ctx.onCopyCmd(cmd, copyBtn));
+            acts.append(copyBtn);
+          }
+        } else {
+          const txNote = te(doc, "span", `${caps.host} 不支持外部 attach · 可直接查看会话记录`, {
+            className: "hint mono",
+          });
+          row.append(txNote);
+          const viewTx = doc.createElement("button");
+          viewTx.type = "button";
+          viewTx.className = "btn-subtle sm";
+          viewTx.append(iconEl(doc, "transcript", { size: 11 }), te(doc, "span", "看会话"));
+          viewTx.addEventListener("click", () => {
+            if (seatName) ctx.onInspectSeat(seatName);
+          });
+          acts.append(viewTx);
+        }
+
+        const clearBtn = doc.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "btn-gold sm";
+        clearBtn.append(
+          iconEl(doc, "check", { size: 11 }),
+          te(doc, "span", item.kind === "permission" ? "已批准" : "清除"),
+        );
+        clearBtn.addEventListener("click", () => {
+          if (seatName) ctx.onClear(seatName);
+        });
+        acts.append(clearBtn);
+      }
       row.append(acts);
       card.append(row);
     }
@@ -1811,6 +1883,10 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  *   nodeOffsets: Map<string, { dx: number, dy: number }>,
  *   primarySeats?: Set<string>,
  *   wildcardDevices?: Set<string>,
+ *   ackedCompletions?: ReadonlySet<string>,
+ *   squads?: { id: string, name: string, color?: string, collapsed?: boolean }[],
+ *   collapsedSquads?: ReadonlySet<string>,
+ *   seatSquadOverrides?: ReadonlyMap<string, string | null>,
  *   renderRev?: string,
  *   getCamera: () => { tx: number, ty: number, scale: number },
  *   onPanToSvg: (svgX: number, svgY: number, svgW: number, svgH: number) => void,
@@ -1819,6 +1895,12 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  *   onSelectSeat: (seat: string) => void,
  *   onClickOperator: () => void,
  *   onAddAgent?: (opts: { device?: string | null, remote?: boolean }) => void,
+ *   onToggleSquadCollapse?: (squadId: string) => void,
+ *   onCreateSquad?: () => void,
+ *   onEditSquad?: (squadId: string) => void,
+ *   onDeleteSquad?: (squadId: string) => void,
+ *   onAssignSeatSquad?: (seat: string, squadId: string | null) => void,
+ *   onImportSeats?: () => void,
  *   onSelectPermActor: (actor: string, dryTarget?: string) => void,
  *   onInspectAirlock: (gate: { fromUser: string, toUser: string, maxDeliver: string, seats: string[] }) => void,
  *   onToggleNodeSelect: (key: string) => void,
@@ -1862,6 +1944,19 @@ export function renderTerritoryCanvas(ctx) {
         .join(","),
       ctx.primarySeats ? [...ctx.primarySeats].sort().join(",") : "",
       ctx.wildcardDevices ? [...ctx.wildcardDevices].sort().join(",") : "",
+      ctx.ackedCompletions ? [...ctx.ackedCompletions].sort().join(",") : "",
+      ctx.squads
+        ? ctx.squads
+            .map((s) => `${s.id}:${s.name}:${s.color ?? ""}:${s.collapsed ? 1 : 0}`)
+            .join(",")
+        : "",
+      ctx.collapsedSquads ? [...ctx.collapsedSquads].sort().join(",") : "",
+      ctx.seatSquadOverrides
+        ? [...ctx.seatSquadOverrides.entries()]
+            .map(([k, v]) => `${k}:${v ?? ""}`)
+            .sort()
+            .join(",")
+        : "",
     ].join("|");
     const hit = TERRITORY_RENDER_CACHE.get(graphHost);
     if (hit !== undefined && hit.sig === sig && graphHost.firstChild !== null) {
@@ -1932,6 +2027,11 @@ export function renderTerritoryCanvas(ctx) {
       openGatesList: gates,
       flowEdges,
       nodeOffsets: ctx.nodeOffsets,
+      ...(ctx.squads !== undefined ? { squads: ctx.squads } : {}),
+      ...(ctx.collapsedSquads !== undefined ? { collapsedSquads: ctx.collapsedSquads } : {}),
+      ...(ctx.seatSquadOverrides !== undefined
+        ? { seatSquadOverrides: ctx.seatSquadOverrides }
+        : {}),
     });
 
   /** @param {MouseEvent} e @param {string} title @param {string} sub */
@@ -1986,6 +2086,7 @@ export function renderTerritoryCanvas(ctx) {
      *   offsetKey: string,
      *   multiSelectable: boolean,
      *   leadBox: { x: number, y: number, w: number, h: number },
+     *   seatName?: string,
      *   onClick: (ev: PointerEvent) => void,
      * }} cfg
      */
@@ -1994,7 +2095,12 @@ export function renderTerritoryCanvas(ctx) {
         const e = /** @type {PointerEvent} */ (rawEv);
         if (e.button !== 0) return;
         const target = /** @type {Element | null} */ (e.target);
-        if (target !== null && target.closest(".t-port, .t-vis-btn, .t-cond-pill") !== null) return;
+        if (
+          target !== null &&
+          target.closest(".t-port, .t-vis-btn, .t-cond-pill, .t-encl-add, .t-sq-act") !== null
+        ) {
+          return;
+        }
         if (
           !cfg.multiSelectable &&
           (viewportEl.classList.contains("is-select-mode") || e.shiftKey)
@@ -2006,7 +2112,7 @@ export function renderTerritoryCanvas(ctx) {
 
         const startX = e.clientX;
         const startY = e.clientY;
-        const { scaleX, scaleY } = getSvgScale();
+        const { left: svgLeft, top: svgTop, scaleX, scaleY } = getSvgScale();
         const keys =
           cfg.multiSelectable && ctx.selectedNodes.has(cfg.offsetKey) && ctx.selectedNodes.size > 1
             ? [...ctx.selectedNodes]
@@ -2021,6 +2127,29 @@ export function renderTerritoryCanvas(ctx) {
                 .filter((other) => other.name !== cfg.offsetKey)
                 .map((other) => ({ cx: other.x + other.w / 2, cy: other.y + other.h / 2 }))
             : [];
+        const canDropSquad =
+          cfg.seatName !== undefined &&
+          keys.length === 1 &&
+          lay.squads.length > 0 &&
+          typeof ctx.onAssignSeatSquad === "function";
+        const currentSqId =
+          canDropSquad && cfg.seatName !== undefined
+            ? (lay.squads.find((sq) => sq.seatNames.includes(cfg.seatName ?? ""))?.id ?? null)
+            : null;
+        /** @type {string | null} */
+        let dropSquadId = null;
+        const syncDropHighlight = (/** @type {string | null} */ nextSqId) => {
+          if (dropSquadId === nextSqId) return;
+          dropSquadId = nextSqId;
+          for (const sqEl of graphHost.querySelectorAll(".t-squad.is-drop-target")) {
+            sqEl.classList.remove("is-drop-target");
+          }
+          if (nextSqId !== null) {
+            graphHost
+              .querySelector(`.t-squad[data-squad-id="${CSS.escape(nextSqId)}"]`)
+              ?.classList.add("is-drop-target");
+          }
+        };
 
         let dragged = false;
         let rafId = 0;
@@ -2078,10 +2207,29 @@ export function renderTerritoryCanvas(ctx) {
           pendingGuides = guides;
           ctx.resetPosBtn.hidden = false;
 
+          if (canDropSquad) {
+            const ptX = (mv.clientX - svgLeft) * scaleX;
+            const ptY = (mv.clientY - svgTop) * scaleY;
+            const hitSq = lay.squads.find(
+              (sq) =>
+                sq.id !== currentSqId &&
+                ptX >= sq.x &&
+                ptX <= sq.x + sq.w &&
+                ptY >= sq.y &&
+                ptY <= sq.y + sq.h,
+            );
+            syncDropHighlight(hitSq?.id ?? null);
+          }
+
           if (rafId === 0) {
             rafId = requestAnimationFrame(() => {
               rafId = 0;
               mountLiveSvg(pendingGuides);
+              if (dropSquadId !== null) {
+                graphHost
+                  .querySelector(`.t-squad[data-squad-id="${CSS.escape(dropSquadId)}"]`)
+                  ?.classList.add("is-drop-target");
+              }
             });
           }
         };
@@ -2097,8 +2245,18 @@ export function renderTerritoryCanvas(ctx) {
           }
           viewportEl.classList.remove("is-dragging-node");
           el.classList.remove("is-grabbed");
+          const landedSquad = dropSquadId;
+          syncDropHighlight(null);
           if (dragged) {
             ctx.onInteractionChange(false);
+            if (canDropSquad && landedSquad !== null && cfg.seatName !== undefined) {
+              ctx.nodeOffsets.delete(cfg.offsetKey);
+              ctx.onAssignSeatSquad?.(
+                cfg.seatName,
+                landedSquad === "__ungrouped__" ? null : landedSquad,
+              );
+              return;
+            }
             mountLiveSvg([]);
             ctx.onOffsetsChanged();
           } else {
@@ -2333,6 +2491,329 @@ export function renderTerritoryCanvas(ctx) {
         leadBox: enc,
         onClick: () => {},
       });
+      svg.append(eg);
+    }
+
+    // 3b. L2 Squad / Folder Containers (Frosted glass sub-team clusters + collapsible summary folders!)
+    const squadDotColor = (/** @type {string} */ c) =>
+      c === "gold"
+        ? "#f5b82e"
+        : c === "emerald"
+          ? "#10b981"
+          : c === "violet"
+            ? "#8b5cf6"
+            : c === "coral"
+              ? "#f97316"
+              : c === "slate"
+                ? "#94a3b8"
+                : "#0ea5e9";
+    for (const sq of lay.squads) {
+      const hasAlert = sq.blockedCount > 0 || sq.failedCount > 0;
+      const sg = svgEl(doc, "g", {
+        class: [
+          "t-squad",
+          `is-color-${sq.color}`,
+          sq.collapsed ? "is-collapsed" : "",
+          sq.ungrouped ? "is-ungrouped" : "",
+          hasAlert ? "has-alert" : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+        "data-squad-id": sq.id,
+        "data-drag-key": sq.key,
+      });
+
+      if (sq.collapsed) {
+        sg.append(
+          svgEl(doc, "rect", {
+            x: sq.x + 8,
+            y: sq.y - 5,
+            width: sq.w - 16,
+            height: 12,
+            rx: 6,
+            class: "t-sq-stack-back",
+          }),
+        );
+      }
+
+      sg.append(
+        svgEl(doc, "rect", {
+          x: sq.x,
+          y: sq.y,
+          width: sq.w,
+          height: sq.h,
+          rx: 14,
+          class: "t-sq-box",
+        }),
+      );
+      sg.append(
+        svgEl(doc, "rect", {
+          x: sq.x + 14,
+          y: sq.y,
+          width: Math.max(24, sq.w - 28),
+          height: 2.5,
+          rx: 1.5,
+          fill: squadDotColor(sq.color),
+          class: "t-sq-bar",
+        }),
+      );
+
+      const chevX = sq.x + 11;
+      const chevY = sq.y + 12;
+      const togG = svgEl(doc, "g", { class: "t-sq-act t-sq-toggle" });
+      togG.append(
+        svgEl(doc, "rect", {
+          x: chevX - 3,
+          y: chevY - 3,
+          width: 18,
+          height: 18,
+          rx: 5,
+          fill: "transparent",
+        }),
+      );
+      appendSvgIcon(
+        doc,
+        togG,
+        sq.collapsed ? "chevron-right" : "chevron-down",
+        chevX,
+        chevY,
+        12,
+        "t-sq-ic",
+      );
+      togG.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        hideTip();
+        ctx.onToggleSquadCollapse?.(sq.id);
+      });
+      sg.append(togG);
+
+      sg.append(
+        svgEl(doc, "circle", {
+          cx: sq.x + 31,
+          cy: sq.y + 18,
+          r: 3.8,
+          fill: squadDotColor(sq.color),
+        }),
+      );
+      const nameEl = svgEl(doc, "text", { x: sq.x + 40, y: sq.y + 22, class: "t-sq-name" });
+      nameEl.textContent = visible(clip(sq.name, sq.collapsed ? 14 : 20));
+      sg.append(nameEl);
+
+      const metaBits = [`${sq.seatNames.length}席`];
+      if (sq.workingCount > 0) metaBits.push(`${sq.workingCount}忙`);
+      if (sq.blockedCount + sq.failedCount > 0) {
+        metaBits.push(`${sq.blockedCount + sq.failedCount}待决`);
+      }
+      const rightPad = sq.ungrouped ? 12 : 52;
+      const metaElTxt = svgEl(doc, "text", {
+        x: sq.x + sq.w - rightPad,
+        y: sq.y + 22,
+        "text-anchor": "end",
+        class: `t-sq-meta${hasAlert ? " is-alert" : ""}`,
+      });
+      metaElTxt.textContent = metaBits.join(" · ");
+      sg.append(metaElTxt);
+
+      if (!sq.ungrouped) {
+        const editG = svgEl(doc, "g", { class: "t-sq-act t-sq-btn" });
+        editG.append(
+          svgEl(doc, "rect", {
+            x: sq.x + sq.w - 44,
+            y: sq.y + 9,
+            width: 18,
+            height: 18,
+            rx: 5,
+          }),
+        );
+        appendSvgIcon(doc, editG, "edit", sq.x + sq.w - 40.5, sq.y + 12.5, 11, "t-sq-ic");
+        editG.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          hideTip();
+          ctx.onEditSquad?.(sq.id);
+        });
+        editG.addEventListener("mouseenter", (ev) =>
+          showTip(ev, `编辑「${sq.name}」`, "重命名、换色或批量勾选小组成员"),
+        );
+        editG.addEventListener("mouseleave", hideTip);
+        sg.append(editG);
+
+        const delG = svgEl(doc, "g", { class: "t-sq-act t-sq-btn is-del" });
+        delG.append(
+          svgEl(doc, "rect", {
+            x: sq.x + sq.w - 23,
+            y: sq.y + 9,
+            width: 18,
+            height: 18,
+            rx: 5,
+          }),
+        );
+        appendSvgIcon(doc, delG, "trash", sq.x + sq.w - 19.5, sq.y + 12.5, 11, "t-sq-ic");
+        delG.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          hideTip();
+          ctx.onDeleteSquad?.(sq.id);
+        });
+        delG.addEventListener("mouseenter", (ev) =>
+          showTip(ev, `解散「${sq.name}」`, "只解散编组，席位保留并移回未分组"),
+        );
+        delG.addEventListener("mouseleave", hideTip);
+        sg.append(delG);
+      }
+
+      if (sq.collapsed) {
+        const members = sq.seatNames
+          .map((sn) => ctx.objects.get(sn))
+          .filter((o) => o !== undefined);
+        const maxDots = 10;
+        members.slice(0, maxDots).forEach((mObj, i) => {
+          const mst = stateClass(mObj["state"]);
+          const fill =
+            mst === "failed"
+              ? "#ef4444"
+              : mst === "blocked"
+                ? "#f5b82e"
+                : mst === "working"
+                  ? "#0ea5e9"
+                  : mst === "idle"
+                    ? "#10b981"
+                    : "#94a3b8";
+          const dx = sq.x + 20 + i * 16;
+          const dy = sq.y + 52;
+          if (mst === "blocked" || mst === "failed") {
+            sg.append(
+              svgEl(doc, "circle", {
+                cx: dx,
+                cy: dy,
+                r: 6.5,
+                fill: "none",
+                stroke: fill,
+                "stroke-width": 1.3,
+              }),
+            );
+          }
+          sg.append(svgEl(doc, "circle", { cx: dx, cy: dy, r: 4, fill }));
+        });
+        if (members.length > maxDots) {
+          const moreT = svgEl(doc, "text", {
+            x: sq.x + 20 + maxDots * 16,
+            y: sq.y + 55.5,
+            class: "t-sq-meta",
+          });
+          moreT.textContent = `+${members.length - maxDots}`;
+          sg.append(moreT);
+        }
+        const hintT = svgEl(doc, "text", { x: sq.x + 16, y: sq.y + 78, class: "t-sq-hint" });
+        hintT.textContent =
+          sq.seatNames.length === 0
+            ? "空小组 · 点击展开或把席位拖进来"
+            : `点击展开 ${sq.seatNames.length} 个席位 · 支持拖入席位`;
+        sg.append(hintT);
+
+        if (hasAlert) {
+          const ab = svgEl(doc, "g", {
+            class: `c-isl-badge${sq.failedCount > 0 ? " is-bad" : ""}`,
+          });
+          ab.append(
+            svgEl(doc, "rect", {
+              x: sq.x + sq.w - 58,
+              y: sq.y + sq.h - 27,
+              width: 46,
+              height: 18,
+              rx: 5,
+            }),
+          );
+          const at = svgEl(doc, "text", {
+            x: sq.x + sq.w - 35,
+            y: sq.y + sq.h - 14.5,
+            "text-anchor": "middle",
+          });
+          at.textContent = `${sq.blockedCount + sq.failedCount} 待决`;
+          ab.append(at);
+          sg.append(ab);
+        }
+      } else if (sq.seatNames.length === 0) {
+        const emptyT = svgEl(doc, "text", {
+          x: sq.x + sq.w / 2,
+          y: sq.y + sq.h / 2 + 12,
+          "text-anchor": "middle",
+          class: "t-sq-hint",
+        });
+        emptyT.textContent = "把席位拖到这里，或点右上角编辑勾选";
+        sg.append(emptyT);
+      }
+
+      bindDraggable(sg, {
+        offsetKey: sq.key,
+        multiSelectable: false,
+        leadBox: sq,
+        onClick: () => {
+          if (sq.collapsed) {
+            hideTip();
+            ctx.onToggleSquadCollapse?.(sq.id);
+          }
+        },
+      });
+      svg.append(sg);
+    }
+
+    // 3c. Serene Empty-Project Canvas Card (when a brand-new L1 Project has 0 seats & 0 squads)
+    if (lay.nodes.length === 0 && lay.squads.length === 0) {
+      const ew = 340;
+      const eh = 132;
+      const ex = Math.round((lay.width - ew) / 2);
+      const ey = Math.round(lay.height / 2 - eh / 2 + 16);
+      const eg = svgEl(doc, "g", { class: "t-empty-proj" });
+      eg.append(
+        svgEl(doc, "rect", {
+          x: ex,
+          y: ey,
+          width: ew,
+          height: eh,
+          rx: 16,
+          class: "t-empty-proj-box",
+        }),
+      );
+      appendSvgIcon(doc, eg, "folder-plus", ex + ew / 2 - 11, ey + 20, 22, "t-sq-ic");
+      const et = svgEl(doc, "text", {
+        x: ex + ew / 2,
+        y: ey + 58,
+        "text-anchor": "middle",
+        class: "t-empty-proj-title",
+      });
+      et.textContent = "当前项目还没有小团队或席位";
+      const es = svgEl(doc, "text", {
+        x: ex + ew / 2,
+        y: ey + 77,
+        "text-anchor": "middle",
+        class: "t-sq-hint",
+      });
+      es.textContent = "先建几个小团队，或从其他项目调入现有 IDE 会话";
+      eg.append(et, es);
+
+      if (typeof ctx.onCreateSquad === "function") {
+        const b1 = svgEl(doc, "g", { class: "c-isl-quick t-empty-btn" });
+        b1.append(svgEl(doc, "rect", { x: ex + 34, y: ey + 92, width: 124, height: 26, rx: 8 }));
+        const t1 = svgEl(doc, "text", { x: ex + 96, y: ey + 109, "text-anchor": "middle" });
+        t1.textContent = "+ 新建小团队";
+        b1.append(t1);
+        b1.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          ctx.onCreateSquad?.();
+        });
+        eg.append(b1);
+      }
+      if (typeof ctx.onImportSeats === "function") {
+        const b2 = svgEl(doc, "g", { class: "c-isl-quick t-empty-btn is-alt" });
+        b2.append(svgEl(doc, "rect", { x: ex + 174, y: ey + 92, width: 132, height: 26, rx: 8 }));
+        const t2 = svgEl(doc, "text", { x: ex + 240, y: ey + 109, "text-anchor": "middle" });
+        t2.textContent = "调入现有席位";
+        b2.append(t2);
+        b2.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          ctx.onImportSeats?.();
+        });
+        eg.append(b2);
+      }
       svg.append(eg);
     }
 
@@ -2746,8 +3227,15 @@ export function renderTerritoryCanvas(ctx) {
       const isSel = ctx.selectedSeat === n.name;
       const isMulti = ctx.selectedNodes.has(n.name);
       const isHi = hiSeats !== null && hiSeats.has(n.name);
+      const hasUnreadComp = !n.isBlackbox && isSeatUnreadCompletion(n.obj, ctx.ackedCompletions);
+      const unreadComp = hasUnreadComp ? seatCompletion(n.obj) : null;
       const activePass =
-        !ctx.activeOnly || st === "working" || st === "blocked" || st === "failed" || n.isHub;
+        !ctx.activeOnly ||
+        st === "working" ||
+        st === "blocked" ||
+        st === "failed" ||
+        hasUnreadComp ||
+        n.isHub;
 
       // Permission Lens role classes
       let permCls = "";
@@ -2779,6 +3267,8 @@ export function renderTerritoryCanvas(ctx) {
           `st-${st}`,
           n.isHub ? "is-hub" : "",
           n.isBlackbox ? "is-blackbox" : "",
+          hasUnreadComp ? "is-unread-done" : "",
+          unreadComp?.kind === "needs_input" ? "is-unread-ask" : "",
           isSel && !isPerm ? "is-selected" : "",
           isMulti ? "is-multi-sel" : "",
           isHi ? "is-hi" : "",
@@ -2863,8 +3353,24 @@ export function renderTerritoryCanvas(ctx) {
       }
       ng.append(svgEl(doc, "circle", { cx: dotX, cy: dotY, r: 3.5, class: `t-dot-${st}` }));
 
+      const liveSeatTitle = !n.isBlackbox ? seatTitle(n.obj, n.name) : null;
+      const clipVisual = (/** @type {string} */ s, /** @type {number} */ maxUnits) => {
+        let units = 0;
+        let out = "";
+        for (const ch of s) {
+          const w = ch.charCodeAt(0) > 0x2e7f ? 1.75 : 1;
+          if (units + w > maxUnits) return `${out.trimEnd()}…`;
+          out += ch;
+          units += w;
+        }
+        return out;
+      };
       const nm = svgEl(doc, "text", { x: dotX + 10, y: dotY + 4, class: "t-node-name" });
-      nm.textContent = visible(clip(n.name, n.isHub ? 16 : 14));
+      nm.textContent = visible(
+        liveSeatTitle !== null
+          ? clipVisual(liveSeatTitle, n.isHub ? 21 : 15.5)
+          : clip(n.name, n.isHub ? 16 : 14),
+      );
       ng.append(nm);
 
       if (showManageRing) {
@@ -2897,6 +3403,23 @@ export function renderTerritoryCanvas(ctx) {
             "pointer-events": "none",
           }),
         );
+      }
+
+      // Unread natural turn completion corner badge (emerald ✓ or warm amber ?)
+      if (hasUnreadComp && unreadComp !== null) {
+        const isAsk = unreadComp.kind === "needs_input";
+        const bx = n.x + n.w - 4;
+        const by = n.y + 2;
+        const ug = svgEl(doc, "g", {
+          class: `t-unread-badge${isAsk ? " is-ask" : ""}`,
+          "pointer-events": "none",
+        });
+        ug.append(
+          svgEl(doc, "circle", { cx: bx, cy: by, r: 9.5, class: "t-unread-halo" }),
+          svgEl(doc, "circle", { cx: bx, cy: by, r: 7, class: "t-unread-dot" }),
+        );
+        appendSvgIcon(doc, ug, isAsk ? "question" : "check", bx - 4.5, by - 4.5, 9, "t-unread-ic");
+        ng.append(ug);
       }
 
       // 0034 primary.list visual anchor star on owned primary seats
@@ -3120,6 +3643,7 @@ export function renderTerritoryCanvas(ctx) {
         offsetKey: n.name,
         multiSelectable: true,
         leadBox: n,
+        ...(!n.isHub && !n.isForeign ? { seatName: n.name } : {}),
         onClick: (upEv) => {
           hideTip();
           if (isPerm) {
@@ -3153,12 +3677,8 @@ export function renderTerritoryCanvas(ctx) {
         const waitTxt = typeof n.obj["waiting_for"] === "string" ? n.obj["waiting_for"] : "";
         const hostTxt = n.isBlackbox ? "黑盒隐藏" : String(n.obj["host"] ?? "claude-code");
         const devTxt = n.isBlackbox ? "设备隐藏 (§6.2)" : (n.device ?? ctx.localDevice);
-        const sessTxt =
-          !n.isBlackbox &&
-          typeof n.obj["session_name"] === "string" &&
-          n.obj["session_name"] !== n.name
-            ? ` · ${n.obj["session_name"]}`
-            : "";
+        const sessTitle = !n.isBlackbox ? seatTitle(n.obj, n.name) : null;
+        const headLabel = sessTitle !== null ? `${sessTitle} (@${n.name})` : `@${n.name}`;
         const wtInfo = !n.isBlackbox ? extractWorktreeStatus(n.obj) : null;
         const wtTxt =
           wtInfo !== null
@@ -3175,7 +3695,7 @@ export function renderTerritoryCanvas(ctx) {
         const stepTxt = steps?.current ? ` · 正在: ${steps.current}` : "";
         showTip(
           e,
-          `@${n.name}${sessTxt} · ${SEAT_STATE_TEXT[st] ?? st}`,
+          `${headLabel} · ${SEAT_STATE_TEXT[st] ?? st}`,
           waitTxt || `${hostTxt} · ${devTxt}${wtTxt}${artTxt}${stepTxt}`,
         );
       });
@@ -3346,7 +3866,9 @@ export function renderTerritoryCanvas(ctx) {
  *   tooltipEl: HTMLElement,
  *   currentLine: string | null,
  *   islands: {
- *     line: string, mode: "star" | "mesh", team: boolean, hubName: string | null,
+ *     line: string, displayName?: string, color?: string,
+ *     squads?: { id: string, name: string, color: string }[],
+ *     mode: "star" | "mesh", team: boolean, hubName: string | null,
  *     seats: Record<string, unknown>[], blockedCount: number, workingCount: number, waitCount: number,
  *     doneTasks: number, totalTasks: number,
  *   }[],
@@ -3357,6 +3879,8 @@ export function renderTerritoryCanvas(ctx) {
  *   onFocusChange: (key: string | null) => void,
  *   onSelectLine: (line: string, origin?: { cx: number, cy: number }) => void,
  *   onQuickDispatchLine: (line: string, triggerEl?: Element | null) => void,
+ *   onCreateProject?: () => void,
+ *   onEditProject?: (line: string) => void,
  * }} ctx
  */
 export function renderConstellationCosmos(ctx) {
@@ -3380,6 +3904,54 @@ export function renderConstellationCosmos(ctx) {
           : st === "idle"
             ? "#10b981"
             : "#94a3b8";
+
+  /** @type {Record<string, { main: string, ringB: string, tint: string, aura: string, pod: string }>} */
+  const ISLAND_HUES = {
+    sky: {
+      main: "#0ea5e9",
+      ringB: "#f5b82e",
+      tint: "#eef8ff",
+      aura: "rgba(56, 189, 248, 0.24)",
+      pod: "rgba(14, 165, 233, 0.12)",
+    },
+    gold: {
+      main: "#eab308",
+      ringB: "#38bdf8",
+      tint: "#fffbeb",
+      aura: "rgba(245, 184, 46, 0.26)",
+      pod: "rgba(245, 184, 46, 0.14)",
+    },
+    emerald: {
+      main: "#10b981",
+      ringB: "#38bdf8",
+      tint: "#ecfdf5",
+      aura: "rgba(16, 185, 129, 0.22)",
+      pod: "rgba(16, 185, 129, 0.12)",
+    },
+    violet: {
+      main: "#8b5cf6",
+      ringB: "#38bdf8",
+      tint: "#f5f3ff",
+      aura: "rgba(139, 92, 246, 0.20)",
+      pod: "rgba(139, 92, 246, 0.12)",
+    },
+    coral: {
+      main: "#f97316",
+      ringB: "#f5b82e",
+      tint: "#fff7ed",
+      aura: "rgba(249, 115, 22, 0.22)",
+      pod: "rgba(249, 115, 22, 0.12)",
+    },
+    slate: {
+      main: "#64748b",
+      ringB: "#38bdf8",
+      tint: "#f8fafc",
+      aura: "rgba(148, 163, 184, 0.20)",
+      pod: "rgba(100, 116, 139, 0.11)",
+    },
+  };
+  const hueOf = (/** @type {string | undefined} */ c) =>
+    ISLAND_HUES[c ?? "sky"] ?? ISLAND_HUES["sky"];
 
   /** @param {{ clientX: number, clientY: number }} pt @param {string} title @param {string} sub */
   const showTipAt = (pt, title, sub) => {
@@ -3412,6 +3984,7 @@ export function renderConstellationCosmos(ctx) {
       devices: ctx.resources.devices,
       quotas: ctx.resources.quotas,
       offsets: ctx.offsets,
+      showAddGhost: typeof ctx.onCreateProject === "function",
     });
 
     const svg = svgEl(doc, "svg", {
@@ -3419,6 +3992,62 @@ export function renderConstellationCosmos(ctx) {
       role: "img",
       "aria-label": "batolin 全线星环宇宙与共享算力底座",
     });
+
+    // Luminous Porcelain-Glass Star-Island Material Definitions (pure SVG gradients, 100% CSP safe)
+    const cDefs = svgEl(doc, "defs", {});
+    for (const [hueKey, h] of Object.entries(ISLAND_HUES)) {
+      const glassGrad = svgEl(doc, "radialGradient", {
+        id: `c-glass-${hueKey}`,
+        cx: "34%",
+        cy: "28%",
+        r: "72%",
+      });
+      glassGrad.append(
+        svgEl(doc, "stop", { offset: "0%", "stop-color": "#ffffff", "stop-opacity": "0.98" }),
+        svgEl(doc, "stop", { offset: "64%", "stop-color": "#ffffff", "stop-opacity": "0.90" }),
+        svgEl(doc, "stop", { offset: "100%", "stop-color": h.tint, "stop-opacity": "0.95" }),
+      );
+      cDefs.append(glassGrad);
+
+      const haloGrad = svgEl(doc, "radialGradient", {
+        id: `c-halo-${hueKey}`,
+        cx: "50%",
+        cy: "50%",
+        r: "50%",
+      });
+      haloGrad.append(
+        svgEl(doc, "stop", { offset: "38%", "stop-color": h.main, "stop-opacity": "0.18" }),
+        svgEl(doc, "stop", { offset: "78%", "stop-color": h.main, "stop-opacity": "0.06" }),
+        svgEl(doc, "stop", { offset: "100%", "stop-color": h.main, "stop-opacity": "0" }),
+      );
+      cDefs.append(haloGrad);
+
+      const ringGrad = svgEl(doc, "linearGradient", {
+        id: `c-ring-${hueKey}`,
+        x1: "0%",
+        y1: "0%",
+        x2: "100%",
+        y2: "100%",
+      });
+      ringGrad.append(
+        svgEl(doc, "stop", { offset: "0%", "stop-color": h.main, "stop-opacity": "0.62" }),
+        svgEl(doc, "stop", { offset: "55%", "stop-color": h.ringB, "stop-opacity": "0.48" }),
+        svgEl(doc, "stop", { offset: "100%", "stop-color": h.main, "stop-opacity": "0.18" }),
+      );
+      cDefs.append(ringGrad);
+    }
+    const badHalo = svgEl(doc, "radialGradient", {
+      id: "c-halo-bad",
+      cx: "50%",
+      cy: "50%",
+      r: "50%",
+    });
+    badHalo.append(
+      svgEl(doc, "stop", { offset: "38%", "stop-color": "#ef4444", "stop-opacity": "0.22" }),
+      svgEl(doc, "stop", { offset: "100%", "stop-color": "#ef4444", "stop-opacity": "0" }),
+    );
+    cDefs.append(badHalo);
+    svg.append(cDefs);
 
     /** @type {{ el: SVGElement, line: string, resourceId: string }[]} */
     const tetherEls = [];
@@ -3481,17 +4110,35 @@ export function renderConstellationCosmos(ctx) {
     }
     svg.append(tetherLayer);
 
-    // 2. Spine Section Labels positioned cleanly BELOW resource cards so tethers never cross captions!
+    // 2. Spine Section Labels positioned cleanly BELOW resource cards (concise to never collide!)
     if (lay.devices.length > 0) {
       const d0 = /** @type {import("./graph.js").CosmosResource} */ (lay.devices[0]);
-      const dl = svgEl(doc, "text", { x: d0.x, y: d0.y + d0.h + 18, class: "c-spine-lbl" });
-      dl.textContent = "SHARED PHYSICAL MACHINES · 共享设备底座";
+      const dLast = /** @type {import("./graph.js").CosmosResource} */ (
+        lay.devices[lay.devices.length - 1]
+      );
+      const midX = (d0.x + dLast.x + dLast.w) / 2;
+      const dl = svgEl(doc, "text", {
+        x: midX,
+        y: d0.y + d0.h + 18,
+        "text-anchor": "middle",
+        class: "c-spine-lbl",
+      });
+      dl.textContent = "共享设备底座";
       svg.append(dl);
     }
     if (lay.quotas.length > 0) {
       const q0 = /** @type {import("./graph.js").CosmosResource} */ (lay.quotas[0]);
-      const ql = svgEl(doc, "text", { x: q0.x, y: q0.y + q0.h + 18, class: "c-spine-lbl" });
-      ql.textContent = "OWNED ACCOUNT QUOTAS · 跨线共享额度池";
+      const qLast = /** @type {import("./graph.js").CosmosResource} */ (
+        lay.quotas[lay.quotas.length - 1]
+      );
+      const midX = (q0.x + qLast.x + qLast.w) / 2;
+      const ql = svgEl(doc, "text", {
+        x: midX,
+        y: q0.y + q0.h + 18,
+        "text-anchor": "middle",
+        class: "c-spine-lbl",
+      });
+      ql.textContent = "跨线共享额度池";
       svg.append(ql);
     }
 
@@ -3574,14 +4221,18 @@ export function renderConstellationCosmos(ctx) {
       svg.append(rg);
     }
 
-    // 4. Living Orbital Line Islands (Draggable + Progress Ring + Live Orbiting Dots + Direct Dispatch!)
+    // 4. Living Luminous Star Islands (Tilted Planetary Ring + Porcelain Glass Sphere + Squad Micro-Constellations!)
     lay.islands.forEach((isl, islIdx) => {
       const isCur = isl.line === ctx.currentLine;
+      const hasFail = isl.seats.some((s) => stateClass(s["state"]) === "failed");
+      const hueKey = isl.color && ISLAND_HUES[isl.color] !== undefined ? isl.color : "sky";
+      const hue = hueOf(hueKey);
       const ig = svgEl(doc, "g", {
         class: [
           "c-island",
           isCur ? "is-current" : "",
           isl.blockedCount > 0 ? "has-needs" : "",
+          isl.workingCount > 0 ? "is-alive" : "",
           ctx.animateEnter ? "is-entering" : "",
         ]
           .filter(Boolean)
@@ -3589,21 +4240,86 @@ export function renderConstellationCosmos(ctx) {
         "data-const-line": isl.line,
       });
       if (ctx.animateEnter) {
-        ig.style.setProperty("--stagger", `${islIdx * 28}ms`);
+        ig.style.setProperty("--stagger", `${islIdx * 36}ms`);
       }
 
-      // Outer frosted radar disk
-      ig.append(svgEl(doc, "circle", { cx: isl.cx, cy: isl.cy, r: isl.r, class: "c-isl-aura" }));
+      const auraGradId = hasFail
+        ? "c-halo-bad"
+        : isl.blockedCount > 0
+          ? "c-halo-gold"
+          : `c-halo-${hueKey}`;
+      ig.append(
+        svgEl(doc, "circle", {
+          cx: isl.cx,
+          cy: isl.cy,
+          r: isl.r + 22,
+          fill: `url(#${auraGradId})`,
+          class: "c-isl-bloom",
+        }),
+      );
 
-      // Concentric live task progress ring
-      const progR = isl.r - 6;
+      // Back half of tilted elliptical planetary ring (sweeps BEHIND the glass island)
+      const ringRx = isl.r + 18;
+      const ringRy = Math.round(isl.r * 0.34);
+      const ringRot = `rotate(-16 ${isl.cx} ${isl.cy})`;
+      ig.append(
+        svgEl(doc, "path", {
+          d: `M ${isl.cx - ringRx} ${isl.cy} A ${ringRx} ${ringRy} 0 0 1 ${isl.cx + ringRx} ${isl.cy}`,
+          transform: ringRot,
+          fill: "none",
+          stroke: `url(#c-ring-${hueKey})`,
+          "stroke-width": 1.6,
+          "stroke-dasharray": isl.seats.length === 0 ? "3 4" : "",
+          class: "c-isl-ring-back",
+        }),
+      );
+
+      // Levitated translucent porcelain-glass island sphere + crisp top-left glass specular crescent
+      ig.append(
+        svgEl(doc, "circle", {
+          cx: isl.cx,
+          cy: isl.cy,
+          r: isl.r,
+          fill: `url(#c-glass-${hueKey})`,
+          class: "c-isl-aura",
+        }),
+      );
+      ig.append(
+        svgEl(doc, "path", {
+          d: `M ${isl.cx - isl.r * 0.64} ${isl.cy - isl.r * 0.32} A ${isl.r * 0.72} ${isl.r * 0.72} 0 0 1 ${isl.cx + isl.r * 0.14} ${isl.cy - isl.r * 0.72}`,
+          fill: "none",
+          stroke: "rgba(255,255,255,0.92)",
+          "stroke-width": 2.4,
+          "stroke-linecap": "round",
+          class: "c-isl-specular",
+        }),
+      );
+
+      ig.append(
+        svgEl(doc, "circle", {
+          cx: isl.cx,
+          cy: isl.cy,
+          r: Math.round(isl.r * 0.64),
+          class: "c-isl-inner-orbit",
+        }),
+      );
+      ig.append(
+        svgEl(doc, "circle", {
+          cx: isl.cx,
+          cy: isl.cy,
+          r: Math.round(isl.r * 0.36),
+          class: "c-isl-inner-orbit is-soft",
+        }),
+      );
+
+      const progR = isl.r - 5;
       const circ = 2 * Math.PI * progR;
       const ratio =
         isl.totalTasks > 0
-          ? Math.max(0.12, Math.min(1, isl.doneTasks / isl.totalTasks))
+          ? Math.max(0.14, Math.min(1, isl.doneTasks / isl.totalTasks))
           : isl.workingCount > 0
-            ? 0.45
-            : 0.18;
+            ? 0.42
+            : 0.16;
       ig.append(svgEl(doc, "circle", { cx: isl.cx, cy: isl.cy, r: progR, class: "c-isl-track" }));
       ig.append(
         svgEl(doc, "circle", {
@@ -3611,151 +4327,260 @@ export function renderConstellationCosmos(ctx) {
           cy: isl.cy,
           r: progR,
           class: "c-isl-prog",
+          stroke: isl.blockedCount > 0 ? "#f5b82e" : hue.main,
           "stroke-dasharray": `${(circ * ratio).toFixed(1)} ${circ.toFixed(1)}`,
           transform: `rotate(-90 ${isl.cx} ${isl.cy})`,
         }),
       );
 
-      // Inner orbital constellation silhouette (NOT a static rectangular flowchart!)
       const nonHub = isl.seats.filter((s) => String(s["seat"]) !== isl.hubName);
-      if (isl.mode === "star") {
-        // Luminous porcelain-crystal octagonal micro-nucleus (Scheme A)
+      const islSquads = Array.isArray(isl.squads) ? isl.squads : [];
+      const squadCount = islSquads.length;
+
+      if (isl.team) {
         ig.append(
-          svgEl(doc, "polygon", {
-            points: octagonPoints(isl.cx - 11, isl.cy - 11, 22, 22, 6),
-            fill: "#ffffff",
-            stroke: "#0ea5e9",
-            "stroke-width": 1.6,
+          svgEl(doc, "path", {
+            d: `M ${isl.cx + 12} ${isl.cy - 40} Q ${isl.cx + 26} ${isl.cy} ${isl.cx + 12} ${isl.cy + 40}`,
+            fill: "none",
+            stroke: "rgba(227,164,41,0.7)",
+            "stroke-width": 1.3,
+            "stroke-dasharray": "3 3",
           }),
         );
-        ig.append(svgEl(doc, "circle", { cx: isl.cx, cy: isl.cy, r: 3.4, fill: "#f5b82e" }));
-        // Optional curved cross-user airlock arc inside team-line island
-        if (isl.team) {
+      }
+
+      if (squadCount > 0 && nonHub.length > 0) {
+        /** @type {{ id: string, color: string, members: Record<string, unknown>[] }[]} */
+        const clusters = islSquads.map((sq) => ({
+          id: sq.id,
+          color: sq.color,
+          members: nonHub.filter((s) => seatGroup(s)?.id === sq.id),
+        }));
+        const ungrouped = nonHub.filter((s) => {
+          const g = seatGroup(s);
+          return g === null || !islSquads.some((sq) => sq.id === g.id);
+        });
+        if (ungrouped.length > 0) {
+          clusters.push({ id: "__ungrouped__", color: "slate", members: ungrouped });
+        }
+        const activeClusters = clusters
+          .filter((c) => c.members.length > 0 || c.id !== "__ungrouped__")
+          .slice(0, 6);
+        activeClusters.forEach((cl, ci) => {
+          const baseA = (ci / Math.max(1, activeClusters.length)) * Math.PI * 2 - Math.PI / 2;
+          const clR = activeClusters.length <= 2 ? 32 : 37;
+          const ccx = isl.cx + Math.cos(baseA) * clR;
+          const ccy = isl.cy + Math.sin(baseA) * clR;
+          const clHue = hueOf(cl.color);
+          const ctrlA = baseA + 0.28;
+          const midX = isl.cx + Math.cos(ctrlA) * (clR * 0.56);
+          const midY = isl.cy + Math.sin(ctrlA) * (clR * 0.56);
           ig.append(
             svgEl(doc, "path", {
-              d: `M ${isl.cx + 10} ${isl.cy - 34} Q ${isl.cx + 22} ${isl.cy} ${isl.cx + 10} ${isl.cy + 34}`,
+              d: `M ${isl.cx} ${isl.cy} Q ${midX.toFixed(1)} ${midY.toFixed(1)} ${ccx.toFixed(1)} ${ccy.toFixed(1)}`,
               fill: "none",
-              stroke: "rgba(227,164,41,0.7)",
-              "stroke-width": 1.4,
-              "stroke-dasharray": "3 3",
+              stroke: clHue.main,
+              "stroke-opacity": 0.28,
+              "stroke-width": 1.1,
             }),
           );
-        }
-        const orbitSeats = nonHub.slice(0, 12);
-        orbitSeats.forEach((s, i) => {
-          const a = (i / Math.max(1, orbitSeats.length)) * Math.PI * 2 - Math.PI / 2;
-          const orbR = orbitSeats.length > 8 ? 36 : 33;
-          const ox = isl.cx + Math.cos(a) * orbR;
-          const oy = isl.cy + Math.sin(a) * orbR;
-          const st = stateClass(s["state"]);
+          const podR = cl.members.length >= 4 ? 16 : 13;
           ig.append(
-            svgEl(doc, "line", {
-              x1: isl.cx,
-              y1: isl.cy,
-              x2: ox,
-              y2: oy,
-              stroke: st === "working" ? "rgba(47,111,224,0.34)" : "rgba(96,126,162,0.16)",
-              "stroke-width": 1,
+            svgEl(doc, "circle", {
+              cx: ccx,
+              cy: ccy,
+              r: podR,
+              fill: clHue.pod,
+              stroke: clHue.main,
+              "stroke-opacity": 0.34,
+              "stroke-width": 0.9,
             }),
           );
-          if (st === "blocked" || st === "failed") {
+          const shown = cl.members.slice(0, 6);
+          if (shown.length === 0) {
+            ig.append(
+              svgEl(doc, "circle", { cx: ccx, cy: ccy, r: 2.5, fill: clHue.main, opacity: 0.55 }),
+            );
+          } else {
+            shown.forEach((m, mi) => {
+              const ma = (mi / Math.max(1, shown.length)) * Math.PI * 2 - Math.PI / 2;
+              const mr = shown.length === 1 ? 0 : shown.length <= 3 ? 5.5 : 7.5;
+              const mx = ccx + Math.cos(ma) * mr;
+              const my = ccy + Math.sin(ma) * mr;
+              const st = stateClass(m["state"]);
+              if (st === "blocked" || st === "failed") {
+                ig.append(
+                  svgEl(doc, "circle", {
+                    cx: mx,
+                    cy: my,
+                    r: 5.5,
+                    fill: "none",
+                    stroke: dotColor(st),
+                    "stroke-width": 1.1,
+                  }),
+                );
+              }
+              ig.append(svgEl(doc, "circle", { cx: mx, cy: my, r: 3.1, fill: dotColor(st) }));
+            });
+          }
+        });
+      } else if (nonHub.length > 0) {
+        const activeList = nonHub
+          .filter((s) => {
+            const st = stateClass(s["state"]);
+            return st === "working" || st === "blocked" || st === "failed";
+          })
+          .slice(0, 6);
+        const idleList = nonHub.filter((s) => !activeList.includes(s)).slice(0, 10);
+        const drawOrbitDots = (
+          /** @type {Record<string, unknown>[]} */ list,
+          /** @type {number} */ orbR,
+          /** @type {number} */ startAng,
+        ) => {
+          list.forEach((s, i) => {
+            const a = startAng + (i / Math.max(1, list.length)) * Math.PI * 2;
+            const ox = isl.cx + Math.cos(a) * orbR;
+            const oy = isl.cy + Math.sin(a) * orbR;
+            const st = stateClass(s["state"]);
+            const ctrlA = a + 0.25;
+            const mx = isl.cx + Math.cos(ctrlA) * (orbR * 0.55);
+            const my = isl.cy + Math.sin(ctrlA) * (orbR * 0.55);
+            ig.append(
+              svgEl(doc, "path", {
+                d: `M ${isl.cx} ${isl.cy} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${ox.toFixed(1)} ${oy.toFixed(1)}`,
+                fill: "none",
+                stroke:
+                  st === "working"
+                    ? "rgba(14,165,233,0.34)"
+                    : st === "blocked"
+                      ? "rgba(245,184,46,0.44)"
+                      : "rgba(96,126,162,0.14)",
+                "stroke-width": st === "working" || st === "blocked" ? 1.15 : 0.9,
+              }),
+            );
+            if (st === "blocked" || st === "failed") {
+              ig.append(
+                svgEl(doc, "circle", {
+                  cx: ox,
+                  cy: oy,
+                  r: 7.2,
+                  fill: "none",
+                  stroke: dotColor(st),
+                  "stroke-width": 1.3,
+                }),
+              );
+            } else if (st === "working") {
+              ig.append(
+                svgEl(doc, "circle", {
+                  cx: ox,
+                  cy: oy,
+                  r: 7,
+                  fill: "rgba(14,165,233,0.16)",
+                  class: "c-sat-pulse",
+                }),
+              );
+            }
             ig.append(
               svgEl(doc, "circle", {
                 cx: ox,
                 cy: oy,
-                r: 7.5,
-                fill: "none",
-                stroke: dotColor(st),
-                "stroke-width": 1.3,
+                r: st === "idle" ? 3.8 : 4.4,
+                fill: dotColor(st),
               }),
             );
-          }
-          ig.append(svgEl(doc, "circle", { cx: ox, cy: oy, r: 4.5, fill: dotColor(st) }));
-        });
-      } else {
-        // Mesh peer ring polygon
-        const shown = isl.seats.slice(0, 6);
-        const pts = shown.map((_, i) => {
-          const a = (i / Math.max(1, shown.length)) * Math.PI * 2 - Math.PI / 2;
-          return { x: isl.cx + Math.cos(a) * 28, y: isl.cy + Math.sin(a) * 28 };
-        });
-        for (let i = 0; i < pts.length; i++) {
-          const p1 = /** @type {{ x: number, y: number }} */ (pts[i]);
-          const p2 = /** @type {{ x: number, y: number }} */ (pts[(i + 1) % pts.length]);
-          if (pts.length > 1) {
-            ig.append(
-              svgEl(doc, "line", {
-                x1: p1.x,
-                y1: p1.y,
-                x2: p2.x,
-                y2: p2.y,
-                stroke: "rgba(47,111,224,0.36)",
-                "stroke-width": 1.2,
-              }),
-            );
-          }
+          });
+        };
+        if (activeList.length > 0 && idleList.length > 0) {
+          drawOrbitDots(activeList, 25, -Math.PI / 2);
+          drawOrbitDots(idleList, 44, -Math.PI / 2 + 0.3);
+        } else {
+          drawOrbitDots(activeList.length > 0 ? activeList : idleList, 36, -Math.PI / 2);
         }
-        pts.forEach((pt, i) => {
-          const s = /** @type {Record<string, unknown>} */ (shown[i]);
-          ig.append(
-            svgEl(doc, "circle", {
-              cx: pt.x,
-              cy: pt.y,
-              r: 5.5,
-              fill: dotColor(stateClass(s["state"])),
-            }),
-          );
-        });
       }
 
-      // Top-right Alert Beacon Badge if blockers exist
+      if (isl.mode === "star") {
+        ig.append(
+          svgEl(doc, "polygon", {
+            points: octagonPoints(isl.cx - 10, isl.cy - 10, 20, 20, 5.5),
+            fill: "#ffffff",
+            stroke: hue.main,
+            "stroke-width": 1.5,
+          }),
+        );
+        ig.append(svgEl(doc, "circle", { cx: isl.cx, cy: isl.cy, r: 3.5, fill: "#f5b82e" }));
+      } else {
+        ig.append(
+          svgEl(doc, "polygon", {
+            points: `${isl.cx},${isl.cy - 8} ${isl.cx + 2.4},${isl.cy - 2.4} ${isl.cx + 8},${isl.cy} ${isl.cx + 2.4},${isl.cy + 2.4} ${isl.cx},${isl.cy + 8} ${isl.cx - 2.4},${isl.cy + 2.4} ${isl.cx - 8},${isl.cy} ${isl.cx - 2.4},${isl.cy - 2.4}`,
+            fill: hue.main,
+            opacity: isl.seats.length === 0 ? 0.5 : 0.85,
+          }),
+        );
+      }
+
+      // Front half of tilted planetary ring sweeping IN FRONT of lower glass hemisphere!
+      ig.append(
+        svgEl(doc, "path", {
+          d: `M ${isl.cx + ringRx} ${isl.cy} A ${ringRx} ${ringRy} 0 0 1 ${isl.cx - ringRx} ${isl.cy}`,
+          transform: ringRot,
+          fill: "none",
+          stroke: `url(#c-ring-${hueKey})`,
+          "stroke-width": 2.1,
+          "stroke-linecap": "round",
+          "stroke-dasharray": isl.seats.length === 0 ? "3 4" : "",
+          class: "c-isl-ring-front",
+        }),
+      );
+
       if (isl.blockedCount > 0) {
-        const hasFail = isl.seats.some((s) => stateClass(s["state"]) === "failed");
         const bg = svgEl(doc, "g", { class: `c-isl-badge${hasFail ? " is-bad" : ""}` });
-        const bx = isl.cx + isl.r - 22;
+        const bx = isl.cx + isl.r - 20;
         const by = isl.cy - isl.r + 4;
-        bg.append(svgEl(doc, "rect", { x: bx - 18, y: by - 9, width: 44, height: 18, rx: 5 }));
+        bg.append(svgEl(doc, "rect", { x: bx - 18, y: by - 9, width: 44, height: 18, rx: 6 }));
         const bt = svgEl(doc, "text", { x: bx + 4, y: by + 3.5, "text-anchor": "middle" });
         bt.textContent = `${isl.blockedCount} 待决`;
         bg.append(bt);
         ig.append(bg);
       }
 
-      // Line Name + Centered Compact Telemetry + Centered Flat Direct Dispatch Pill (zero overlap!)
+      const displayLabel = isl.displayName && isl.displayName !== "" ? isl.displayName : isl.line;
       const nameTxt = svgEl(doc, "text", {
         x: isl.cx,
-        y: isl.cy + isl.r + 17,
+        y: isl.cy + isl.r + 21,
         "text-anchor": "middle",
         class: "c-isl-name",
       });
-      nameTxt.textContent = visible(isl.line);
+      nameTxt.textContent = visible(clip(displayLabel, 18));
       ig.append(nameTxt);
 
       const metaBits = [`${isl.seats.length}席`];
+      if (squadCount > 0) metaBits.push(`${squadCount}组`);
       if (isl.workingCount > 0) metaBits.push(`${isl.workingCount}忙`);
       if (isl.waitCount > 0) metaBits.push(`${isl.waitCount}等`);
       const metaTxt = svgEl(doc, "text", {
         x: isl.cx,
-        y: isl.cy + isl.r + 31,
+        y: isl.cy + isl.r + 35,
         "text-anchor": "middle",
         class: "c-isl-meta",
       });
       metaTxt.textContent = metaBits.join(" · ");
       ig.append(metaTxt);
 
+      const canEditProj = typeof ctx.onEditProject === "function";
+      const qx = canEditProj ? isl.cx - 32 : isl.cx - 21;
       const qBtn = svgEl(doc, "g", { class: "c-isl-quick cc-quick-btn" });
       qBtn.append(
         svgEl(doc, "rect", {
-          x: isl.cx - 21,
-          y: isl.cy + isl.r + 38,
+          x: qx,
+          y: isl.cy + isl.r + 42,
           width: 42,
-          height: 17,
-          rx: 5,
+          height: 18,
+          rx: 6,
         }),
       );
       const qt = svgEl(doc, "text", {
-        x: isl.cx,
-        y: isl.cy + isl.r + 49.5,
+        x: qx + 21,
+        y: isl.cy + isl.r + 54,
         "text-anchor": "middle",
       });
       qt.textContent = "直派";
@@ -3771,7 +4596,30 @@ export function renderConstellationCosmos(ctx) {
       });
       ig.append(qBtn);
 
-      // Draggable Orbital Island + Click to Dive In!
+      if (canEditProj) {
+        const eBtn = svgEl(doc, "g", { class: "c-isl-quick c-isl-edit" });
+        eBtn.append(
+          svgEl(doc, "rect", {
+            x: qx + 46,
+            y: isl.cy + isl.r + 42,
+            width: 22,
+            height: 18,
+            rx: 6,
+          }),
+        );
+        appendSvgIcon(doc, eBtn, "edit", qx + 51.5, isl.cy + isl.r + 45.5, 11, "c-isl-edit-ic");
+        eBtn.addEventListener("pointerdown", (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+        });
+        eBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          hideTip();
+          ctx.onEditProject?.(isl.line);
+        });
+        ig.append(eBtn);
+      }
+
       ig.addEventListener("pointerdown", (e) => {
         if (e.button !== 0) return;
         const target = /** @type {Element | null} */ (e.target);
@@ -3823,8 +4671,8 @@ export function renderConstellationCosmos(ctx) {
         window.addEventListener("pointercancel", onUp);
       });
 
-      const islTipTitle = `${isl.line} (${isl.mode}${isl.team ? " · 跨人" : ""})`;
-      const islTipSub = `${isl.seats.length} 席 · ${isl.workingCount} 运行 · ${isl.blockedCount} 待决。点击潜入画布，按住可拖动星环。`;
+      const islTipTitle = `${displayLabel}${displayLabel !== isl.line ? ` (${isl.line})` : ""} · ${isl.mode}${isl.team ? " · 跨人" : ""}`;
+      const islTipSub = `${isl.seats.length} 席${squadCount > 0 ? ` · ${squadCount} 个小团队` : ""} · ${isl.workingCount} 运行 · ${isl.blockedCount} 待决。点击潜入画布，按住可拖动星岛。`;
       ig.addEventListener("mouseenter", (e) => {
         applySpotlight(`line:${isl.line}`);
         ctx.onFocusChange(`line:${isl.line}`);
@@ -3839,6 +4687,51 @@ export function renderConstellationCosmos(ctx) {
       islandEls.push({ el: ig, line: isl.line });
       svg.append(ig);
     });
+
+    // 5. Floating "+ 新建项目" Translucent Ghost Star Island
+    if (lay.addGhost !== null && typeof ctx.onCreateProject === "function") {
+      const gh = lay.addGhost;
+      const gg = svgEl(doc, "g", { class: "c-island c-ghost-island", "data-cosmos-add": "1" });
+      const grx = gh.r + 15;
+      const gry = Math.round(gh.r * 0.34);
+      gg.append(
+        svgEl(doc, "ellipse", {
+          cx: gh.cx,
+          cy: gh.cy,
+          rx: grx,
+          ry: gry,
+          transform: `rotate(-16 ${gh.cx} ${gh.cy})`,
+          class: "c-ghost-ring",
+        }),
+      );
+      gg.append(svgEl(doc, "circle", { cx: gh.cx, cy: gh.cy, r: gh.r, class: "c-ghost-orb" }));
+      appendSvgIcon(doc, gg, "plus", gh.cx - 10, gh.cy - 10, 20, "c-ghost-ic");
+      const gl = svgEl(doc, "text", {
+        x: gh.cx,
+        y: gh.cy + gh.r + 22,
+        "text-anchor": "middle",
+        class: "c-isl-name c-ghost-lbl",
+      });
+      gl.textContent = "新建项目";
+      const gs = svgEl(doc, "text", {
+        x: gh.cx,
+        y: gh.cy + gh.r + 36,
+        "text-anchor": "middle",
+        class: "c-isl-meta",
+      });
+      gs.textContent = "独立星岛 · 可建小团队";
+      gg.append(gl, gs);
+      gg.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        hideTip();
+        ctx.onCreateProject?.();
+      });
+      gg.addEventListener("mouseenter", (e) =>
+        showTipAt(e, "新建大项目（星岛）", "创建独立项目空间，支持内部建小团队并归类现有 IDE 会话"),
+      );
+      gg.addEventListener("mouseleave", hideTip);
+      svg.append(gg);
+    }
 
     stageEl.replaceChildren(svg);
     applySpotlight(localFocus);

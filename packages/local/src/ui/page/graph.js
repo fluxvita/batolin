@@ -52,6 +52,137 @@ export function isSeat(o) {
 }
 
 /**
+ * Returns true if the seat is marked archived (`signals.archived === true`).
+ * @param {StateObject | null | undefined} obj
+ * @returns {boolean}
+ */
+export function isArchivedSeat(obj) {
+  if (obj === null || obj === undefined) return false;
+  const sig = /** @type {Record<string, unknown> | undefined} */ (obj["signals"]);
+  return sig?.["archived"] === true;
+}
+
+/**
+ * Returns a distinct human-readable session title if the seat carries one
+ * (ignoring empty strings, exact duplicates of `seat`, and tmux-style `<line>:<seat>` defaults).
+ * @param {StateObject | null | undefined} obj
+ * @param {string} [seatName]
+ * @returns {string | null}
+ */
+export function seatTitle(obj, seatName) {
+  if (obj === null || obj === undefined) return null;
+  const raw = str(obj["session_name"])?.trim() ?? "";
+  if (raw === "") return null;
+  const seat = (seatName ?? str(obj["seat"]) ?? "").trim();
+  if (seat !== "") {
+    const lowRaw = raw.toLowerCase();
+    const lowSeat = seat.toLowerCase();
+    if (lowRaw === lowSeat || lowRaw.endsWith(`:${lowSeat}`)) return null;
+  }
+  return raw;
+}
+
+/**
+ * @typedef {{ id: string, name: string, color: string, collapsed: boolean }} SeatGroup
+ */
+
+/**
+ * Extracts optional L2 Squad / Folder grouping metadata (`signals.group`) from a seat state object.
+ * @param {StateObject | null | undefined} obj
+ * @returns {SeatGroup | null}
+ */
+export function seatGroup(obj) {
+  if (obj === null || obj === undefined) return null;
+  const sig = /** @type {Record<string, unknown> | undefined} */ (obj["signals"]);
+  const raw = /** @type {Record<string, unknown> | undefined} */ (sig?.["group"]);
+  if (raw === undefined || raw === null || typeof raw !== "object") return null;
+  const id = str(raw["id"])?.trim() ?? "";
+  const name = str(raw["name"])?.trim() ?? "";
+  if (id === "" || name === "") return null;
+  return {
+    id,
+    name,
+    color: str(raw["color"])?.trim() ?? "sky",
+    collapsed: raw["collapsed"] === true,
+  };
+}
+
+/**
+ * @typedef {{
+ *   id: string,
+ *   step: number,
+ *   finishedAt: string,
+ *   durationMs: number,
+ *   toolSteps: number,
+ *   kind: "delivered" | "needs_input",
+ *   substantive: boolean,
+ *   unread: boolean,
+ *   promptPreview: string,
+ *   title: string,
+ *   summary: string,
+ *   body: string,
+ * }} SeatCompletion
+ */
+
+/**
+ * Extracts structured `signals.last_completion` metadata for a seat's most recent completed turn.
+ * @param {StateObject | null | undefined} obj
+ * @returns {SeatCompletion | null}
+ */
+export function seatCompletion(obj) {
+  if (obj === null || obj === undefined) return null;
+  const sig = /** @type {Record<string, unknown> | undefined} */ (obj["signals"]);
+  const raw = /** @type {Record<string, unknown> | undefined} */ (sig?.["last_completion"]);
+  if (raw === undefined || raw === null || typeof raw !== "object") return null;
+  const id = str(raw["id"])?.trim() ?? "";
+  const body = typeof raw["body"] === "string" ? raw["body"].trim() : "";
+  const summary = str(raw["summary"])?.trim() ?? "";
+  if (id === "" || (body === "" && summary === "")) return null;
+  const step = typeof raw["step"] === "number" && Number.isFinite(raw["step"]) ? raw["step"] : 0;
+  const durationMs =
+    typeof raw["duration_ms"] === "number" && Number.isFinite(raw["duration_ms"])
+      ? Math.max(0, raw["duration_ms"])
+      : 0;
+  const toolSteps =
+    typeof raw["tool_steps"] === "number" && Number.isFinite(raw["tool_steps"])
+      ? Math.max(0, Math.round(raw["tool_steps"]))
+      : 0;
+  const kind = raw["kind"] === "needs_input" ? "needs_input" : "delivered";
+  const title = str(raw["title"])?.trim() || summary.slice(0, 72) || "本轮已完成";
+  return {
+    id,
+    step,
+    finishedAt: str(raw["finished_at"])?.trim() ?? "",
+    durationMs,
+    toolSteps,
+    kind,
+    substantive: raw["substantive"] === true,
+    unread: raw["unread"] === true,
+    promptPreview: str(raw["prompt_preview"])?.trim() ?? "",
+    title,
+    summary: summary || title,
+    body: body || summary,
+  };
+}
+
+/**
+ * Returns true if the seat currently has an unread natural turn completion waiting for review.
+ * Automatically excludes archived, working, blocked, and failed seats.
+ * @param {StateObject | null | undefined} obj
+ * @param {ReadonlySet<string> | null | undefined} [ackedCompletions]
+ * @returns {boolean}
+ */
+export function isSeatUnreadCompletion(obj, ackedCompletions) {
+  if (obj === null || obj === undefined || isArchivedSeat(obj)) return false;
+  const st = stateClass(obj["state"]);
+  if (st === "working" || st === "blocked" || st === "failed") return false;
+  const comp = seatCompletion(obj);
+  if (comp === null || !comp.unread) return false;
+  if (ackedCompletions?.has(comp.id)) return false;
+  return true;
+}
+
+/**
  * Collects static rule edges (allow, deny, manage, subscribe) declared in `rules`.
  * @param {Record<string, unknown> | null} rules
  * @param {StateObject[]} seats
@@ -721,7 +852,7 @@ export function hostCapabilities(o) {
 }
 
 /**
- * @typedef {{ id: string, label: string, desc: string, recommended: boolean }} DecisionOption
+ * @typedef {{ id: string, label: string, desc: string, recommended: boolean, target_route?: string | null, action_scope?: string | null }} DecisionOption
  * @typedef {{
  *   kind: "permission" | "question" | "other",
  *   tool: string | null,
@@ -782,6 +913,8 @@ export function seatQuestion(o) {
               label: lbl,
               desc: str(ro["desc"]) ?? str(ro["description"]) ?? "",
               recommended: Boolean(ro["recommended"]),
+              target_route: str(ro["target_route"]) ?? str(ro["target_seat"]) ?? null,
+              action_scope: str(ro["action_scope"]) ?? str(ro["scope"]) ?? null,
             });
           }
         }
@@ -820,6 +953,99 @@ export function seatQuestion(o) {
     };
   }
   return null;
+}
+
+const IRREVERSIBLE_OPT_RE =
+  /发信|发送邮件|对外发|公开发布|合入\s*main|squash\s*merge|指派\s*@?\w*\s*评审|指派\s*reviewer/i;
+const CODE_REPO_OPT_RE = /代码仓|官网.*博客|\/blog\/|rebase|worktree|开\s*draft\s*mr|强推|改仓/i;
+const DRAFT_ONLY_OPT_RE = /仅出草稿|不外发|仅草稿|先看完|暂不指派|保持待命|保持静默/i;
+
+/**
+ * Analyzes a multi-option decision choice against live seat telemetry to surface:
+ * - explicit or text-inferred target seat (detecting hidden cross-seat handoffs!)
+ * - live target context window load (>=85% circuit breaker warning) & running status
+ * - action scope (`external` / `code` / `draft`) and whether 2-tap in-place confirmation is required.
+ * @param {DecisionOption} opt
+ * @param {string} cardSeat
+ * @param {Map<string, StateObject> | null | undefined} objectsBySeat
+ */
+export function analyzeDecisionOption(opt, cardSeat, objectsBySeat) {
+  const combined = `${opt.label} ${opt.desc}`;
+  const explicitTarget =
+    typeof opt.target_route === "string" && opt.target_route.trim() !== ""
+      ? opt.target_route.trim()
+      : null;
+
+  let targetSeat = explicitTarget ?? cardSeat;
+  if (explicitTarget === null && objectsBySeat !== null && objectsBySeat !== undefined) {
+    // Infer hidden cross-seat handoff if the option text explicitly names another known seat!
+    /** @type {{ seat: string, len: number } | null} */
+    let bestHit = null;
+    for (const [seatName, o] of objectsBySeat) {
+      if (!isSeat(o) || seatName === cardSeat) continue;
+      const title = seatTitle(o, seatName);
+      const candidates = [...(title !== null && title.length >= 2 ? [title] : []), `@${seatName}`];
+      for (const cand of candidates) {
+        if (combined.includes(cand) && (bestHit === null || cand.length > bestHit.len)) {
+          bestHit = { seat: seatName, len: cand.length };
+        }
+      }
+    }
+    if (bestHit !== null) targetSeat = bestHit.seat;
+  }
+
+  const targetObj = objectsBySeat?.get(targetSeat);
+  const targetTitle = seatTitle(targetObj, targetSeat) ?? `@${targetSeat}`;
+  const isCrossSeat = targetSeat !== "" && targetSeat !== cardSeat;
+  const targetHealth = targetObj !== undefined ? contextHealth(targetObj) : null;
+  const targetPct = targetHealth?.pct ?? null;
+  const isOverloaded = targetPct !== null && targetPct >= 85;
+  const isWarm = targetPct !== null && targetPct >= 80;
+  const targetRunning = targetObj !== undefined && stateClass(targetObj["state"]) === "working";
+
+  const rawScope = (opt.action_scope ?? "").toLowerCase();
+  const isIrreversible =
+    rawScope === "external" ||
+    (!DRAFT_ONLY_OPT_RE.test(combined) && IRREVERSIBLE_OPT_RE.test(combined));
+  /** @type {"external" | "code" | "draft" | null} */
+  const actionScope = isIrreversible
+    ? "external"
+    : rawScope === "code" || (!DRAFT_ONLY_OPT_RE.test(combined) && CODE_REPO_OPT_RE.test(combined))
+      ? "code"
+      : rawScope === "draft" || DRAFT_ONLY_OPT_RE.test(combined)
+        ? "draft"
+        : null;
+  const actionLabel =
+    actionScope === "external"
+      ? "对外 / 合入"
+      : actionScope === "code"
+        ? "改代码仓"
+        : actionScope === "draft"
+          ? "仅草稿 / 只读"
+          : null;
+
+  const highRisk = isCrossSeat || isOverloaded || isIrreversible;
+  const reasons = [];
+  if (isCrossSeat) reasons.push(`转派 ${targetTitle}`);
+  if (isOverloaded && targetPct !== null) reasons.push(`上下文 ${targetPct}%`);
+  if (isIrreversible) reasons.push("不可逆外发/合入");
+  const confirmPrompt =
+    reasons.length > 0 ? `再次确认 · ${reasons.join(" · ")}` : "再次点击确认执行";
+
+  return {
+    targetSeat,
+    targetTitle,
+    isCrossSeat,
+    targetPct,
+    isWarm,
+    isOverloaded,
+    targetRunning,
+    actionScope,
+    actionLabel,
+    isIrreversible,
+    highRisk,
+    confirmPrompt,
+  };
 }
 
 /**
@@ -923,6 +1149,10 @@ const T_PAD = 24;
  *   device: string, seats: StateObject[], working: number, idle: number, stopped: number }} TPool
  * @typedef {{ x: number, y: number, w: number, h: number, key: string, name: string, local: boolean,
  *   asleep: boolean, user: string, isForeign: boolean, seats: TNode[], pools: TPool[] }} TEnclosure
+ * @typedef {{ id: string, key: string, name: string, color: string, ungrouped: boolean,
+ *   collapsed: boolean, x: number, y: number, w: number, h: number,
+ *   seatNames: string[], seats: TNode[],
+ *   workingCount: number, blockedCount: number, failedCount: number, idleCount: number }} TSquad
  * @typedef {{ x: number, y: number, w: number, h: number, user: string, isForeign: boolean,
  *   visibility: "blackbox" | "transparent", seatCount: number }} TZone
  * @typedef {{ id: string, x: number, y: number, w: number, h: number, fromUser: string,
@@ -935,7 +1165,7 @@ const T_PAD = 24;
  * @typedef {{ width: number, height: number, mode: "star" | "mesh", team: boolean,
  *   operator: TOperator,
  *   zones: TZone[], divider: { x: number, y1: number, y2: number } | null, gates: TGate[],
- *   enclosures: TEnclosure[], nodes: TNode[], pools: TPool[],
+ *   enclosures: TEnclosure[], squads: TSquad[], nodes: TNode[], pools: TPool[],
  *   sources: (Box & { name: string, obj: StateObject })[],
  *   anchors: Map<string, Box>,
  *   busPaths: { key: string, d: string }[],
@@ -1022,6 +1252,9 @@ function foldDeviceSeats(seats, deviceKey, expandedPools) {
  *   flowEdges?: { id: string, from: string, to: string, boundary: string, conditional: boolean,
  *     condId: string | null, waitCount: number, live: boolean, highlighted: boolean }[],
  *   nodeOffsets?: ReadonlyMap<string, { dx: number, dy: number }>,
+ *   squads?: { id: string, name: string, color?: string, collapsed?: boolean }[],
+ *   collapsedSquads?: ReadonlySet<string>,
+ *   seatSquadOverrides?: ReadonlyMap<string, string | null>,
  * }} opts
  * @returns {TerritoryLayout}
  */
@@ -1084,8 +1317,49 @@ export function territoryLayout(opts) {
   const zones = [];
   /** @type {TEnclosure[]} */
   const enclosures = [];
+  /** @type {TSquad[]} */
+  const squads = [];
   /** @type {TNode[]} */
   const nodes = [];
+
+  // Resolve configured L2 Squad Folders (explicit opts.squads -> rules.squads -> seat signals.group)
+  /** @type {{ id: string, name: string, color: string, collapsed: boolean }[]} */
+  const squadDefs = [];
+  const seenSquadIds = new Set();
+  const rawSquadSources = [
+    ...(Array.isArray(opts.squads) ? opts.squads : []),
+    ...(Array.isArray(opts.rules?.["squads"])
+      ? /** @type {Record<string, unknown>[]} */ (opts.rules["squads"])
+      : []),
+  ];
+  for (const rs of rawSquadSources) {
+    if (rs === null || typeof rs !== "object") continue;
+    const rObj = /** @type {Record<string, unknown>} */ (rs);
+    const sid = str(rObj["id"])?.trim() ?? "";
+    const sname = str(rObj["name"])?.trim() ?? "";
+    if (sid === "" || sname === "" || seenSquadIds.has(sid)) continue;
+    seenSquadIds.add(sid);
+    const colFlag = opts.collapsedSquads?.has(sid) === true || rObj["collapsed"] === true;
+    squadDefs.push({
+      id: sid,
+      name: sname,
+      color: str(rObj["color"])?.trim() ?? "sky",
+      collapsed: colFlag,
+    });
+  }
+  for (const s of ownSeats) {
+    const g = seatGroup(s);
+    if (g !== null && !seenSquadIds.has(g.id)) {
+      seenSquadIds.add(g.id);
+      squadDefs.push({
+        id: g.id,
+        name: g.name,
+        color: g.color,
+        collapsed: opts.collapsedSquads?.has(g.id) === true || g.collapsed,
+      });
+    }
+  }
+  const hasSquadFolders = !team && squadDefs.length > 0;
   /** @type {TPool[]} */
   const pools = [];
   /** @type {(Box & { name: string, obj: StateObject })[]} */
@@ -1471,6 +1745,238 @@ export function territoryLayout(opts) {
 
     totalW = Math.max(totalW, foreignX + maxForeignW + T_PAD);
     totalH = ownZoneY + totalZonesH + T_PAD;
+  } else if (hasSquadFolders) {
+    // ── SQUAD FOLDER CLUSTERS (L2 Sub-Teams inside a Project Line, zero outer machine-box nesting!) ──
+    const SQ_HEAD = 38;
+    const SQ_PAD = 14;
+    const SQ_GAP = 14;
+    const SQ_COL_W = 248;
+    const SQ_COL_H = 96;
+    const SQ_EMPTY_W = 248;
+    const SQ_EMPTY_H = 104;
+    const ROW_GAP = 20;
+    const COL_GAP = 18;
+
+    const squadIdOf = (/** @type {StateObject} */ s) => {
+      const sName = String(s["seat"]);
+      if (opts.seatSquadOverrides?.has(sName)) {
+        const ov = opts.seatSquadOverrides.get(sName) ?? null;
+        return ov !== null && seenSquadIds.has(ov) ? ov : null;
+      }
+      const g = seatGroup(s);
+      return g !== null && seenSquadIds.has(g.id) ? g.id : null;
+    };
+
+    /** @type {Map<string, StateObject[]>} */
+    const membersBySq = new Map();
+    for (const def of squadDefs) membersBySq.set(def.id, []);
+    /** @type {StateObject[]} */
+    const ungroupedSeats = [];
+    for (const s of [...ownSeats].sort(byName)) {
+      const sid = squadIdOf(s);
+      if (sid !== null) membersBySq.get(sid)?.push(s);
+      else ungroupedSeats.push(s);
+    }
+
+    /** @type {{ id: string, name: string, color: string, ungrouped: boolean, collapsed: boolean, members: StateObject[] }[]} */
+    const buckets = squadDefs.map((def) => ({
+      id: def.id,
+      name: def.name,
+      color: def.color,
+      ungrouped: false,
+      collapsed: def.collapsed,
+      members: membersBySq.get(def.id) ?? [],
+    }));
+    if (ungroupedSeats.length > 0) {
+      buckets.push({
+        id: "__ungrouped__",
+        name: "未分组",
+        color: "slate",
+        ungrouped: true,
+        collapsed: opts.collapsedSquads?.has("__ungrouped__") === true,
+        members: ungroupedSeats,
+      });
+    }
+
+    const measureSquad = (/** @type {(typeof buckets)[number]} */ b) => {
+      if (b.collapsed) return { w: SQ_COL_W, h: SQ_COL_H, cols: 1 };
+      if (b.members.length === 0) return { w: SQ_EMPTY_W, h: SQ_EMPTY_H, cols: 1 };
+      const cols = b.members.length >= 5 ? 3 : Math.min(2, b.members.length);
+      const rows = Math.ceil(b.members.length / cols);
+      return {
+        w: Math.max(SQ_EMPTY_W, SQ_PAD * 2 + cols * T_SEAT_W + (cols - 1) * SQ_GAP),
+        h: SQ_HEAD + SQ_PAD * 2 + rows * T_SEAT_H + (rows - 1) * SQ_GAP,
+        cols,
+      };
+    };
+
+    const maxRowW = Math.max(880, Math.round(opts.width) - T_PAD * 2);
+    /** @type {{ items: { b: (typeof buckets)[number], m: { w: number, h: number, cols: number } }[], w: number, h: number }[]} */
+    const sqRows = [];
+    let curRow = {
+      items:
+        /** @type {{ b: (typeof buckets)[number], m: { w: number, h: number, cols: number } }[]} */ ([]),
+      w: 0,
+      h: 0,
+    };
+    for (const b of buckets) {
+      const m = measureSquad(b);
+      const nextW = curRow.items.length === 0 ? m.w : curRow.w + COL_GAP + m.w;
+      if (curRow.items.length > 0 && nextW > maxRowW) {
+        sqRows.push(curRow);
+        curRow = { items: [{ b, m }], w: m.w, h: m.h };
+      } else {
+        curRow.items.push({ b, m });
+        curRow.w = nextW;
+        if (m.h > curRow.h) curRow.h = m.h;
+      }
+    }
+    if (curRow.items.length > 0) sqRows.push(curRow);
+
+    const widestRow = sqRows.reduce((acc, r) => Math.max(acc, r.w), 0);
+    totalW = Math.max(820, widestRow + T_PAD * 2 + (sources.length > 0 ? 120 : 0));
+
+    const hubY = T_PAD + 8;
+    const hubX = Math.round((totalW - T_HUB_W) / 2);
+    /** @type {TNode | null} */
+    let hubNode = null;
+    if (hubObj !== null) {
+      hubNode = withOffset({
+        x: hubX,
+        y: hubY,
+        w: T_HUB_W,
+        h: T_HUB_H,
+        name: String(hubObj["seat"]),
+        obj: hubObj,
+        device: opts.localDevice,
+        user: me,
+        isHub: true,
+        isForeign: false,
+        isBlackbox: false,
+      });
+      placedHub = hubNode;
+      defaultOpX = Math.min(totalW - T_PAD - 56, hubX + T_HUB_W + 58);
+      defaultOpY = Math.round(hubY + (T_HUB_H - 52) / 2);
+      nodes.push(hubNode);
+      anchorOf.set(hubNode.name, hubNode);
+      for (let i = 0; i < sources.length; i++) {
+        const s = /** @type {StateObject} */ (sources[i]);
+        const sx = Math.max(T_PAD, hubX - T_SRC_W - 60);
+        const sy = hubY + i * (T_SRC_H + 8);
+        const sb = applyBoxOffset(
+          { x: sx, y: sy, w: T_SRC_W, h: T_SRC_H, name: String(s["seat"]), obj: s },
+          `src:${String(s["seat"])}`,
+        );
+        srcBoxes.push(sb);
+        anchorOf.set(sb.name, sb);
+        const midX = (sb.x + sb.w + hubNode.x) / 2;
+        busPaths.push({
+          key: `src-${sb.name}`,
+          d: `M ${sb.x + sb.w} ${sb.y + sb.h / 2} C ${midX} ${sb.y + sb.h / 2} ${midX} ${hubNode.y + hubNode.h / 2} ${hubNode.x} ${hubNode.y + hubNode.h / 2}`,
+        });
+      }
+    } else {
+      defaultOpX = Math.round(totalW / 2 - 26);
+      defaultOpY = T_PAD + 8;
+    }
+
+    let curY = hubNode !== null ? hubY + T_HUB_H + 54 : T_PAD + 82;
+    sqRows.forEach((row, rowIdx) => {
+      let sx = Math.round((totalW - row.w) / 2);
+      for (const { b, m } of row.items) {
+        const sqKey = `sq:${b.id}`;
+        const sqOff = nodeOffsets.get(sqKey) ?? { dx: 0, dy: 0 };
+        const baseX = Math.round(sx + sqOff.dx);
+        const baseY = Math.round(curY + sqOff.dy);
+
+        const workingCount = b.members.filter((s) => stateClass(s["state"]) === "working").length;
+        const blockedCount = b.members.filter((s) => stateClass(s["state"]) === "blocked").length;
+        const failedCount = b.members.filter((s) => stateClass(s["state"]) === "failed").length;
+        const idleCount = b.members.filter((s) => stateClass(s["state"]) === "idle").length;
+        const seatNames = b.members.map((s) => String(s["seat"]));
+
+        /** @type {TNode[]} */
+        const sqNodes = [];
+        let fx = baseX;
+        let fy = baseY;
+        let fw = m.w;
+        let fh = m.h;
+
+        if (!b.collapsed) {
+          for (let i = 0; i < b.members.length; i++) {
+            const s = /** @type {StateObject} */ (b.members[i]);
+            const col = i % m.cols;
+            const r = Math.floor(i / m.cols);
+            const node = withOffset({
+              x: baseX + SQ_PAD + col * (T_SEAT_W + SQ_GAP),
+              y: baseY + SQ_HEAD + SQ_PAD + r * (T_SEAT_H + SQ_GAP),
+              w: T_SEAT_W,
+              h: T_SEAT_H,
+              name: String(s["seat"]),
+              obj: s,
+              device: ownDeviceName(s),
+              user: me,
+              isHub: false,
+              isForeign: false,
+              isBlackbox: false,
+            });
+            sqNodes.push(node);
+            nodes.push(node);
+            anchorOf.set(node.name, node);
+          }
+          if (sqNodes.length > 0) {
+            let minX = Number.POSITIVE_INFINITY;
+            let minY = Number.POSITIVE_INFINITY;
+            let maxX = Number.NEGATIVE_INFINITY;
+            let maxY = Number.NEGATIVE_INFINITY;
+            for (const c of sqNodes) {
+              if (c.x < minX) minX = c.x;
+              if (c.y < minY) minY = c.y;
+              if (c.x + c.w > maxX) maxX = c.x + c.w;
+              if (c.y + c.h > maxY) maxY = c.y + c.h;
+            }
+            fx = Math.round(minX - SQ_PAD);
+            fy = Math.round(minY - SQ_HEAD - SQ_PAD);
+            fw = Math.max(SQ_EMPTY_W, Math.round(maxX + SQ_PAD - fx));
+            fh = Math.max(SQ_EMPTY_H, Math.round(maxY + SQ_PAD - fy));
+          }
+        }
+
+        const sqBox = {
+          id: b.id,
+          key: sqKey,
+          name: b.name,
+          color: b.color,
+          ungrouped: b.ungrouped,
+          collapsed: b.collapsed,
+          x: fx,
+          y: fy,
+          w: fw,
+          h: fh,
+          seatNames,
+          seats: sqNodes,
+          workingCount,
+          blockedCount,
+          failedCount,
+          idleCount,
+        };
+        squads.push(sqBox);
+        if (b.collapsed) {
+          for (const sn of seatNames) anchorOf.set(sn, sqBox);
+        }
+        if (hubNode !== null && rowIdx === 0) {
+          const cx = sqBox.x + sqBox.w / 2;
+          const midY = Math.round((hubNode.y + hubNode.h + sqBox.y) / 2);
+          busPaths.push({
+            key: `bus-sq-${b.id}`,
+            d: `M ${hubNode.x + hubNode.w / 2} ${hubNode.y + hubNode.h} V ${midY} H ${cx} V ${sqBox.y}`,
+          });
+        }
+        sx += m.w + COL_GAP;
+      }
+      curY += row.h + ROW_GAP;
+    });
+    totalH = Math.max(360, curY + T_PAD);
   } else if (mode === "star" && ownDevices.length > 1) {
     // ── SINGLE-USER MULTI-DEVICE STAR (my-fleet, scale-fleet) ──
     const measured = ownDevices.map((d) => ({
@@ -1880,6 +2386,7 @@ export function territoryLayout(opts) {
     divider,
     gates,
     enclosures,
+    squads,
     nodes,
     pools,
     sources: srcBoxes,
@@ -1896,7 +2403,9 @@ export function territoryLayout(opts) {
  * tethered smoothly down to a Shared Physical Device & Account Quota Resource Spine below!
  *
  * @typedef {{
- *   line: string, mode: "star" | "mesh", team: boolean, hubName: string | null,
+ *   line: string, displayName?: string, color?: string,
+ *   squads?: { id: string, name: string, color: string }[],
+ *   mode: "star" | "mesh", team: boolean, hubName: string | null,
  *   cx: number, cy: number, r: number,
  *   seats: StateObject[], workingCount: number, blockedCount: number, waitCount: number,
  *   doneTasks: number, totalTasks: number,
@@ -1914,26 +2423,30 @@ export function territoryLayout(opts) {
  * @param {{
  *   width: number,
  *   islands: {
- *     line: string, mode: "star" | "mesh", team: boolean, hubName: string | null,
+ *     line: string, displayName?: string, color?: string,
+ *     squads?: { id: string, name: string, color: string }[],
+ *     mode: "star" | "mesh", team: boolean, hubName: string | null,
  *     seats: StateObject[], workingCount: number, blockedCount: number, waitCount: number,
  *     doneTasks: number, totalTasks: number,
  *   }[],
  *   devices: import("./threads.js").SharedResourceNode[],
  *   quotas: import("./threads.js").SharedResourceNode[],
  *   offsets?: ReadonlyMap<string, { dx: number, dy: number }>,
+ *   showAddGhost?: boolean,
  * }} opts
- * @returns {{ width: number, height: number, islands: CosmosIsland[], devices: CosmosResource[],
- *   quotas: CosmosResource[], tethers: CosmosTether[] }}
+ * @returns {{ width: number, height: number, islands: CosmosIsland[], addGhost: { cx: number, cy: number, r: number } | null,
+ *   devices: CosmosResource[], quotas: CosmosResource[], tethers: CosmosTether[] }}
  */
 export function constellationLayout(opts) {
-  const n = Math.max(1, opts.islands.length);
-  const islandR = 68;
-  const colSpan = 212;
-  const W = Math.max(980, Math.round(opts.width), n * colSpan + 96);
+  const showGhost = opts.showAddGhost === true;
+  const totalSlots = Math.max(1, opts.islands.length + (showGhost ? 1 : 0));
+  const islandR = 72;
+  const colSpan = 248;
+  const W = Math.max(980, Math.round(opts.width), totalSlots * colSpan + 112);
   const offsets = opts.offsets ?? new Map();
 
-  // 1. Place Orbital Line Islands along a gentle celestial arc across the upper cosmos
-  const spanW = (n - 1) * Math.min(colSpan, (W - 200) / Math.max(1, n - 1));
+  // 1. Place Orbital Star Islands along a gentle celestial arc across the upper cosmos
+  const spanW = (totalSlots - 1) * Math.min(colSpan, (W - 220) / Math.max(1, totalSlots - 1));
   const x0 = Math.round(W / 2 - spanW / 2);
   /** @type {CosmosIsland[]} */
   const islands = [];
@@ -1941,20 +2454,32 @@ export function constellationLayout(opts) {
   const islandByName = new Map();
 
   opts.islands.forEach((item, i) => {
-    const t = n === 1 ? 0.5 : i / (n - 1);
-    // Gentle celestial wave so islands feel organic & non-grid while staying aligned & scannable
+    const t = totalSlots === 1 ? 0.5 : i / (totalSlots - 1);
     const arcLift = Math.round(Math.sin(t * Math.PI) * 24);
     const off = offsets.get(`island:${item.line}`) ?? { dx: 0, dy: 0 };
-    const cx = Math.round((n === 1 ? W / 2 : x0 + t * spanW) + off.dx);
-    const cy = Math.round(118 - arcLift + off.dy);
+    const cx = Math.round((totalSlots === 1 ? W / 2 : x0 + t * spanW) + off.dx);
+    const cy = Math.round(112 - arcLift + off.dy);
     const isl = { ...item, cx, cy, r: islandR };
     islands.push(isl);
     islandByName.set(item.line, isl);
   });
 
+  /** @type {{ cx: number, cy: number, r: number } | null} */
+  let addGhost = null;
+  if (showGhost) {
+    const i = opts.islands.length;
+    const t = totalSlots === 1 ? 0.5 : i / (totalSlots - 1);
+    const arcLift = Math.round(Math.sin(t * Math.PI) * 24);
+    addGhost = {
+      cx: Math.round(totalSlots === 1 ? W / 2 : x0 + t * spanW),
+      cy: Math.round(112 - arcLift),
+      r: 56,
+    };
+  }
+
   // 2. Shared Physical Resource Spine along the lower cosmos:
   //    Left wing = Shared Machines (`devices`), Right wing = Shared Account Quota Pools (`quotas`)
-  const spineY = 318;
+  const spineY = 314;
   const resW = 152;
   const resH = 46;
   const resGap = 14;
@@ -1969,6 +2494,7 @@ export function constellationLayout(opts) {
   const shiftX = Math.round((finalW - W) / 2);
   if (shiftX > 0) {
     for (const isl of islands) isl.cx += shiftX;
+    if (addGhost !== null) addGhost.cx += shiftX;
   }
 
   let rx = Math.round((finalW - totalResW) / 2);
@@ -2024,7 +2550,7 @@ export function constellationLayout(opts) {
       if (isl === undefined) continue;
       // Anchor smoothly below the island's caption + quick-dispatch footer so tethers never cross text!
       const sx = Math.round(isl.cx + Math.max(-18, Math.min(18, (tx - isl.cx) * 0.08)));
-      const sy = Math.round(isl.cy + isl.r + 60);
+      const sy = Math.round(isl.cy + isl.r + 68);
       const midY = Math.round((sy + ty) / 2 + (res.kind === "quota" ? 10 : -6));
       tethers.push({
         id: `${ln.line}->${res.id}`,
@@ -2043,6 +2569,7 @@ export function constellationLayout(opts) {
     width: finalW,
     height: spineY + resH + 34,
     islands,
+    addGhost,
     devices,
     quotas,
     tethers,

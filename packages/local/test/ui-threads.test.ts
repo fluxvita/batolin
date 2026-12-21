@@ -10,14 +10,19 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { keyedList } from "../src/ui/page/dom.js";
 import {
+  analyzeDecisionOption,
   constellationLayout,
   context,
   contextHealth,
   hostCapabilities,
+  isSeatUnreadCompletion,
   layout,
   normalizePriority,
   normalizeTranscript,
+  seatCompletion,
+  seatGroup,
   seatQuestion,
+  seatTitle,
   territoryLayout,
   topology,
 } from "../src/ui/page/graph.js";
@@ -1869,5 +1874,306 @@ describe("batolin ui: worktree telemetry, collab archive search & urgency smart 
     assert.equal(meta.links.length, 1);
     assert.equal(meta.links[0]?.provider, "Acme Git");
     assert.equal(meta.links[0]?.label, "MR !42");
+  });
+
+  it("extracts distinct human session_name via seatTitle while ignoring defaults", () => {
+    assert.equal(seatTitle({ seat: "ui-ux", session_name: "UI · 控制台" }), "UI · 控制台");
+    assert.equal(seatTitle({ seat: "router", session_name: "总控调度" }, "router"), "总控调度");
+    assert.equal(seatTitle({ seat: "dev", session_name: "dev" }, "dev"), null);
+    assert.equal(seatTitle({ seat: "dev", session_name: "default:dev" }, "dev"), null);
+    assert.equal(seatTitle({ seat: "dev", session_name: null }, "dev"), null);
+    assert.equal(seatTitle({ seat: "dev", session_name: "   " }, "dev"), null);
+    assert.equal(seatTitle(undefined, "dev"), null);
+  });
+
+  it("detects cross-seat handoffs, >=85% overload, and irreversible external actions via analyzeDecisionOption", () => {
+    const objs = new Map([
+      [
+        "social-growth",
+        {
+          seat: "social-growth",
+          session_name: "热点传播",
+          state: "idle",
+          instance: {},
+          signals: { context_window: { used_percentage: 27 } },
+        },
+      ],
+      [
+        "growth",
+        {
+          seat: "growth",
+          session_name: "增长与官网",
+          state: "working",
+          instance: {},
+          signals: { context_window: { used_percentage: 99 } },
+        },
+      ],
+    ]);
+
+    // Safe same-seat draft option -> low risk (1-click)
+    const safe = analyzeDecisionOption(
+      {
+        id: "pivot",
+        label: "起草跨模型迁移中立传播包",
+        desc: "由热点传播起草草稿，仅出草稿不外发。",
+        recommended: true,
+      },
+      "social-growth",
+      objs,
+    );
+    assert.equal(safe.targetSeat, "social-growth");
+    assert.equal(safe.isCrossSeat, false);
+    assert.equal(safe.isOverloaded, false);
+    assert.equal(safe.highRisk, false);
+
+    // Hidden cross-seat handoff to 99%-context seat -> flagged highRisk!
+    const cross = analyzeDecisionOption(
+      {
+        id: "blog",
+        label: "先消化 OpenAI 资产：出配图 + 把文章交「增长与官网」落成常青博客",
+        desc: "落盘官网 /blog/ 仓库。",
+        recommended: false,
+      },
+      "social-growth",
+      objs,
+    );
+    assert.equal(cross.targetSeat, "growth");
+    assert.equal(cross.isCrossSeat, true);
+    assert.equal(cross.targetPct, 99);
+    assert.equal(cross.isOverloaded, true);
+    assert.equal(cross.highRisk, true);
+    assert.ok(cross.confirmPrompt.includes("增长与官网"));
+    assert.ok(cross.confirmPrompt.includes("99%"));
+
+    // Irreversible external send -> flagged highRisk!
+    const ext = analyzeDecisionOption(
+      {
+        id: "send_email",
+        label: "三封全按定稿发信",
+        desc: "通过官方邮箱发送给开发者。",
+        recommended: true,
+        action_scope: "external",
+      },
+      "social-growth",
+      objs,
+    );
+    assert.equal(ext.isIrreversible, true);
+    assert.equal(ext.highRisk, true);
+  });
+
+  it("extracts seatCompletion, evaluates unread state, and merges natural completions into collectReviewItems", () => {
+    const devObj = {
+      seat: "dev",
+      session_name: "核心开发",
+      state: "idle",
+      instance: {},
+      signals: {
+        last_completion: {
+          id: "cid-1:step:42",
+          step: 42,
+          finished_at: "2026-12-21T03:50:00.000Z",
+          duration_ms: 48_000,
+          tool_steps: 5,
+          kind: "delivered",
+          substantive: true,
+          unread: true,
+          prompt_preview: "重构渲染管线",
+          title: "渲染管线已重构并跑绿 55 项单测",
+          summary: "渲染管线已重构并跑绿 55 项单测",
+          body: "## 结案\n- 全部通过",
+        },
+      },
+    };
+    const askObj = {
+      seat: "design",
+      session_name: "UI 方案",
+      state: "idle",
+      instance: {},
+      signals: {
+        last_completion: {
+          id: "cid-2:step:18",
+          step: 18,
+          finished_at: "2026-12-21T03:52:00.000Z",
+          duration_ms: 22_000,
+          tool_steps: 3,
+          kind: "needs_input",
+          substantive: true,
+          unread: true,
+          prompt_preview: "看下配色方案",
+          title: "给出两套配色方案，你偏好哪一套？",
+          summary: "给出两套配色方案，你偏好哪一套？",
+          body: "方案 A 或方案 B，你偏好哪一套？",
+        },
+      },
+    };
+    const busyObj = {
+      ...devObj,
+      seat: "busy",
+      state: "working",
+    };
+
+    const c = seatCompletion(devObj);
+    assert.ok(c !== null);
+    assert.equal(c.id, "cid-1:step:42");
+    assert.equal(c.substantive, true);
+    assert.equal(isSeatUnreadCompletion(devObj, new Set()), true);
+    assert.equal(isSeatUnreadCompletion(devObj, new Set(["cid-1:step:42"])), false);
+    assert.equal(isSeatUnreadCompletion(busyObj, new Set()), false, "working seat is never unread");
+
+    const snaps = [
+      {
+        line: "my-fleet",
+        objects: new Map<string, Record<string, unknown>>([
+          ["dev", devObj],
+          ["design", askObj],
+          ["busy", busyObj],
+        ]),
+        threads: new Map(),
+      },
+    ];
+    const items = collectReviewItems(snaps, new Set(), new Set());
+    assert.equal(items.length, 2);
+    assert.equal(items[0]?.seat, "design");
+    assert.equal(items[0]?.itemKind, "completion");
+    assert.equal(items[0]?.completionKind, "needs_input");
+    assert.equal(items[1]?.seat, "dev");
+    assert.equal(items[1]?.completionKind, "delivered");
+
+    // Marking design as acked immediately removes it from review inbox
+    const afterAck = collectReviewItems(snaps, new Set(), new Set(["cid-2:step:18"]));
+    assert.equal(afterAck.length, 1);
+    assert.equal(afterAck[0]?.seat, "dev");
+  });
+
+  it("classifies native IDE ask_question signals without redundant tool prefix", () => {
+    const states = new Map<string, Record<string, unknown>>([
+      [
+        "social-growth",
+        {
+          seat: "social-growth",
+          session_name: "热点传播",
+          state: "blocked",
+          instance: {},
+          waiting_for: "[IDE 提问 · 共 3 题] 开始发之前确认一下发布范围与账号",
+          attention: { kind: "question", since: "2026-12-21T04:36:29.000Z" },
+          signals: {
+            question: {
+              kind: "question",
+              priority: "P1",
+              tool: "ask_question",
+              tool_use_id: "ask_step_257",
+              ref: "IDE 提问 · 3 题",
+              title: "[IDE 提问 · 共 3 题] 开始发之前确认一下发布范围与账号",
+              text: "[IDE 提问 · 共 3 题] 开始发之前确认一下发布范围与账号",
+              detail: "**1/3 · 开始发之前确认一下发布范围与账号**",
+              options: [],
+            },
+          },
+        },
+      ],
+    ]);
+    const items = attentionItems(states, new Map(), "mac");
+    assert.equal(items.length, 1);
+    assert.equal(items[0]?.kind, "question");
+    assert.equal(items[0]?.priority, "P1");
+    assert.equal(items[0]?.badge, "IDE 提问");
+    assert.equal(items[0]?.actionLabel, "去 IDE 回答");
+    assert.equal(items[0]?.actionType, "attach");
+    assert.equal(items[0]?.detail.startsWith("[ask_question]"), false);
+    assert.ok(items[0]?.detail.includes("共 3 题"));
+  });
+
+  it("lays out L2 Squad Folders (expanded + collapsed anchor routing + ungrouped) and Star-Island ghost slot", () => {
+    const objs = [
+      { seat: "router", state: "idle", instance: {} },
+      {
+        seat: "growth",
+        state: "working",
+        instance: {},
+        signals: {
+          group: { id: "sq-growth", name: "增长与传播", color: "gold", collapsed: false },
+        },
+      },
+      {
+        seat: "social",
+        state: "blocked",
+        instance: {},
+        signals: {
+          group: { id: "sq-growth", name: "增长与传播", color: "gold", collapsed: false },
+        },
+      },
+      {
+        seat: "ui-ux",
+        state: "idle",
+        instance: {},
+        signals: { group: { id: "sq-ui", name: "控制台 UI", color: "sky", collapsed: true } },
+      },
+      { seat: "qa", state: "idle", instance: {} },
+    ];
+    assert.deepEqual(seatGroup(objs[1]), {
+      id: "sq-growth",
+      name: "增长与传播",
+      color: "gold",
+      collapsed: false,
+    });
+    const lay = territoryLayout({
+      objects: objs,
+      rules: {
+        version: 2,
+        star: { hub: "router" },
+        squads: [
+          { id: "sq-growth", name: "增长与传播", color: "gold" },
+          { id: "sq-ui", name: "控制台 UI", color: "sky", collapsed: true },
+        ],
+      },
+      localDevice: "mac",
+      me: "operator",
+      width: 1100,
+    });
+    assert.equal(lay.enclosures.length, 0, "squad folders replace single-device outer box");
+    assert.equal(lay.squads.length, 3, "2 explicit squads + trailing ungrouped bucket");
+    const gSq = lay.squads.find((s) => s.id === "sq-growth");
+    const uSq = lay.squads.find((s) => s.id === "sq-ui");
+    const unSq = lay.squads.find((s) => s.id === "__ungrouped__");
+    assert.ok(gSq && uSq && unSq);
+    assert.equal(gSq.collapsed, false);
+    assert.equal(gSq.workingCount, 1);
+    assert.equal(gSq.blockedCount, 1);
+    assert.equal(uSq.collapsed, true);
+    assert.equal(uSq.seats.length, 0, "collapsed squad hides child nodes");
+    assert.equal(
+      lay.anchors.get("ui-ux"),
+      uSq,
+      "collapsed member anchor routes to squad folder card",
+    );
+    assert.deepEqual(unSq.seatNames, ["qa"]);
+
+    // Star-Island Constellation layout with showAddGhost=true places floating + New Project slot
+    const cos = constellationLayout({
+      width: 1100,
+      showAddGhost: true,
+      islands: [
+        {
+          line: "my-fleet",
+          displayName: "My Fleet",
+          color: "sky",
+          squads: [{ id: "sq-growth", name: "增长与传播", color: "gold" }],
+          mode: "star",
+          team: false,
+          hubName: "router",
+          seats: objs,
+          workingCount: 1,
+          blockedCount: 1,
+          waitCount: 0,
+          doneTasks: 2,
+          totalTasks: 4,
+        },
+      ],
+      devices: [],
+      quotas: [],
+    });
+    assert.equal(cos.islands.length, 1);
+    assert.ok(cos.addGhost !== null && cos.addGhost.r > 0);
+    assert.ok(cos.addGhost.cx > (cos.islands[0]?.cx ?? 0));
   });
 });

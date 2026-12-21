@@ -654,7 +654,8 @@ export function attentionItems(states, threads, localDevice, priorityOverrides =
       const isQ = sq !== null ? sq.kind === "question" : att?.kind === "question";
       const th = threadForSeat(seat);
       if (th !== undefined) coveredThreads.add(th.id);
-      const toolPrefix = sq?.tool ? `[${sq.tool}] ` : "";
+      const isIdeAsk = sq?.tool === "ask_question";
+      const toolPrefix = sq?.tool && !isIdeAsk ? `[${sq.tool}] ` : "";
       const rawDetail =
         sq?.text ??
         (typeof o["waiting_for"] === "string" && o["waiting_for"] !== ""
@@ -675,15 +676,35 @@ export function attentionItems(states, threads, localDevice, priorityOverrides =
         key,
         kind: isQ ? "question" : "permission",
         priority,
-        badge: isQ ? "等你回答" : sq?.tool ? `需批准 · ${sq.tool}` : "需宿主批准",
+        badge: isIdeAsk
+          ? "IDE 提问"
+          : isQ
+            ? "等你回答"
+            : sq?.tool
+              ? `需批准 · ${sq.tool}`
+              : "需宿主批准",
         title: `${seat} · ${where}`,
         detail: `${toolPrefix}${rawDetail}`,
         where,
         seat,
         ...(sq !== null ? { question: sq } : {}),
         ...(th !== undefined ? { threadId: th.id } : {}),
-        actionLabel: (sq?.optionItems.length ?? 0) > 0 ? "决策" : isQ ? "去回复" : "进入宿主",
-        actionType: (sq?.optionItems.length ?? 0) > 0 ? "decide" : isQ ? "reply" : "attach",
+        actionLabel:
+          (sq?.optionItems.length ?? 0) > 0
+            ? "决策"
+            : isIdeAsk
+              ? "去 IDE 回答"
+              : isQ
+                ? "去回复"
+                : "进入宿主",
+        actionType:
+          (sq?.optionItems.length ?? 0) > 0
+            ? "decide"
+            : isIdeAsk
+              ? "attach"
+              : isQ
+                ? "reply"
+                : "attach",
       });
     } else if (st === "failed" || st === "start_failed") {
       const key = `seat:${seat}:failed:${String(st)}`;
