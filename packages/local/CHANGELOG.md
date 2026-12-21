@@ -1,5 +1,14 @@
 # @fluxvita/batolin
 
+## 0.2.1-rc.1
+
+### Patch Changes
+
+- 0ef8c3c: An agent session can take in a dsh account for you again (`batolin account add --host dsh`, as the getting-started guide has it). Before, a dsh home was judged by a Claude Code account directory's marks and refused. A session's dsh home now has to look like one: a `profiles/` directory in it, which dsh makes the first time it runs.
+- 32e56d6: A dsh session you opened and titled `<line>:<seat>` can now send messages as that seat, not only receive them. batolin's dsh plugin gives the model a `batolin` tool, with three actions: `send` to a seat or subject, `reply` to a message received, and `status`. Messages sent through it count as the seat's own, under the same rules and limits. dsh says which session called, so the model cannot send as another session. Run `batolin account add --host dsh --profile <name>` again to update the plugin in a profile it is already in.
+- 32e56d6: `batolin send --reply-to <id>` now accepts only a message on the line that the seat was handed or sent, whether the id is given in full or short. Any other id is not found, as with `batolin reply`. Before, a whole id was taken as it was, which could reveal the sender of a message the seat never saw, or attach a reply to a message on another line.
+- @fluxvita/batolin-protocol@0.2.1-rc.1
+
 ## 0.2.1-rc.0
 
 ### Patch Changes
