@@ -35,7 +35,7 @@ import { openOwnFile, readOwnFile, replaceOwnFile } from "../files.ts";
 import { type AdapterSettings, validateConfig } from "../protocol/config.ts";
 import { workTreeOf } from "../work-tree.ts";
 import { labelProblem, PROFILE_NAME } from "./account-refs.ts";
-import { explicitDefault } from "./builtin-adapters.ts";
+import { explicitDefault, singleLogin } from "./builtin-adapters.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { AdoptionRecord } from "./rules-store.ts";
@@ -49,9 +49,6 @@ const BUILTIN_ACCOUNT_ENV: Record<string, readonly string[]> = {
   antigravity: [],
   dsh: ["DSH_HOME"],
 };
-
-/** batolin's own adapters for a host with one login, before any has declared itself. */
-const BUILTIN_SINGLE: readonly string[] = ["antigravity"];
 
 /** account.add and account.remove (4.13 "接入命令"): seats, sessions and operators. */
 function setupCallerOnly(caller: Caller, op: string): void {
@@ -193,8 +190,10 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
   };
 
   /** Whether `host` has one login (4.14 `accounts: single`): declared so, or batolin's own. */
-  const single = (host: string): boolean =>
-    (o.accounts?.(host) ?? (BUILTIN_SINGLE.includes(host) ? "single" : "config_dir")) === "single";
+  const single = (host: string): boolean => {
+    const accounts = o.accounts?.(host);
+    return singleLogin(host, accounts === undefined ? undefined : { accounts });
+  };
 
   /** The request's host and env, checked (4.14). */
   const params = (ctx: RequestContext): { host: string; env: Env } => {
