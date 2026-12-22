@@ -70,14 +70,14 @@ const code = (p: Promise<unknown>) =>
   );
 
 describe("ui.info and primary.list", () => {
-  // Fails if ui.info does not give the api and this version, or claims a proof of presence the
-  // process cannot take yet.
-  it("ui.info: api, version, no presence yet", async (t) => {
+  // Fails if ui.info does not give the api, this version, and the proofs of presence the decision
+  // inbox takes (the passphrase).
+  it("ui.info: api, version, presence", async (t) => {
     const { b, asked } = backend(t, () => ({}));
     assert.deepEqual(await b.request("ui.info", {}, null), {
       api: UI_API,
       version: VERSION,
-      presence: [],
+      presence: ["passphrase"],
     });
     assert.deepEqual(asked, [], "answered here");
   });
@@ -450,7 +450,11 @@ describe("local.follow for the page (4.13)", () => {
 });
 
 describe("board.follow's inbox (4.13)", () => {
-  function inboxBackend(t: TestContext, cloud: Record<string, unknown>) {
+  function inboxBackend(
+    t: TestContext,
+    cloud: Record<string, unknown>,
+    lists: { proposals?: unknown[]; joins?: unknown[] } = {},
+  ) {
     const sb = new Sandbox(t);
     const asked: { op: string; params: unknown }[] = [];
     const client = {
@@ -460,8 +464,8 @@ describe("board.follow's inbox (4.13)", () => {
         if (op === "local.status") return { cloud };
         if (op === "cloud.control") {
           return params["operation"] === "proposal.list"
-            ? [{ proposal_id: "p1", kind: "device.revoke", may_confirm: true }]
-            : [{ index: 3, device_name: "laptop" }];
+            ? (lists.proposals ?? [{ proposal_id: "p1", kind: "device.revoke", may_confirm: true }])
+            : (lists.joins ?? [{ index: 3, device_name: "laptop" }]);
         }
         return null;
       },
@@ -509,5 +513,101 @@ describe("board.follow's inbox (4.13)", () => {
     });
     assert.ok(!off.asked.some((a) => a.op === "cloud.control"), "the hub not asked");
     o.close();
+  });
+  // Fails if what the hub lists (a proposal's id and kind, a joining device's name and address,
+  // the latter its own say) reaches the page with its control characters.
+  it("the lists' strings: control characters replaced", async (t) => {
+    const odd = "x\u001b[2J\u202e\n";
+    const lan = inboxBackend(
+      t,
+      { mode: "lan", state: "connected", inbox_rev: 1 },
+      {
+        proposals: [{ proposal_id: odd, kind: odd, may_confirm: true }],
+        joins: [{ index: 3, device_name: odd, address: odd, rejoin: false }],
+      },
+    );
+    const s = await lan.b.follow("board.follow", { lines: ["a"] }, null, () => {});
+    const shown = "x?[2J??";
+    assert.deepEqual((s.result as { inbox: unknown }).inbox, {
+      rev: 1,
+      proposals: [{ proposal_id: shown, kind: shown, may_confirm: true }],
+      joins: [{ index: 3, device_name: shown, address: shown, rejoin: false }],
+    });
+    s.close();
+  });
+});
+
+describe("board.follow's all: the line events (4.13)", () => {
+  // Fails if the backend does not follow log.follow for a board following "all", fetches
+  // line.list again for an event other than a line appearing or being removed or events lost, or
+  // misses one of those.
+  it("appeared, removed, lost: line.list again; others not", async (t) => {
+    const sb = new Sandbox(t);
+    let listed = ["a"];
+    let lists = 0;
+    let onLog: ((e: Record<string, unknown>) => void) | null = null;
+    const client = {
+      request: async (op: string) => {
+        if (op === "line.list") {
+          lists++;
+          return listed.map((line) => ({ line }));
+        }
+        if (op === "local.status") return { cloud: { mode: null, inbox_rev: null } };
+        return null;
+      },
+      stream: async (op: string, _p: unknown, onEvent: (e: Record<string, unknown>) => void) => {
+        if (op === "log.follow") onLog = onEvent;
+        return { id: "s", result: null, ended: new Promise(() => {}), close: async () => {} };
+      },
+      onClose: () => {},
+      close: () => {},
+    } as unknown as Client;
+    const ctx = {
+      env: { BATOLIN_HOME: sb.home },
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      signal: new AbortController().signal,
+      json: true,
+    } as unknown as CommandContext;
+    const b = new CliBackend({ ctx, home: sb.home, connect: async () => client });
+    b.begin(client);
+    t.after(() => b.stop());
+    const events: Record<string, unknown>[] = [];
+    const s = await b.follow("board.follow", { lines: "all" }, null, (e) => events.push(e));
+    t.after(() => s.close());
+    assert.ok(onLog !== null, "log.follow followed");
+    const log = onLog as (e: Record<string, unknown>) => void;
+    const settle = async () => {
+      for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+    };
+    const asked = () => lists;
+    let before = asked();
+    for (const record of [
+      { type: "line", line: "z", action: "current" },
+      { type: "accepted", line: "a" },
+      // Another type with the same action: only `line` events tell of lines.
+      { type: "notice", action: "appeared" },
+    ]) {
+      log({ event: "log", record });
+    }
+    await settle();
+    assert.equal(asked(), before, "not for a current line or another event");
+    for (const [i, e] of [
+      { event: "log", record: { type: "line", line: "b", action: "appeared" } },
+      { event: "log", record: { type: "line", line: "b", action: "removed" } },
+      { event: "lost", count: 3 },
+    ].entries()) {
+      listed = i === 0 ? ["a", "b"] : ["a"];
+      before = asked();
+      log(e);
+      await settle();
+      // At least once: opening a new line's follow checks line.list too (clientFor).
+      assert.ok(asked() > before, JSON.stringify(e));
+    }
+    assert.deepEqual(
+      events.filter((e) => e["type"] === "lines").map((e) => e["lines"]),
+      [["a", "b"], ["a"]],
+    );
   });
 });

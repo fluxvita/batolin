@@ -161,6 +161,8 @@ export interface StatusOptions {
   declaredLines?: () => string[];
   /** The lines with a directory under lines/ (4.15): they exist without seats too. */
   lineDirs?: () => string[];
+  /** The lines this device takes part in on the control plane (cloud.lines, 4.15 "列出的 line"). */
+  joinedLines?: () => readonly string[];
   /** A line's rules, for line.list (RulesStore.state); `ok` since never when absent. */
   rulesState?: (line: string) => RulesState;
   /** Same-name sessions an adapter could not claim for the seat (Adapters.sameName). */
@@ -730,19 +732,32 @@ export class Status {
   }
 
   /**
-   * line.list (4.14): an operator sees every line on this device, a seat or an unclaimed session
-   * its own. A line exists while it has a declared seat, a registered seat or a registered
-   * source. Counts: seats (registered or declared) and sources; the run log's accepted and
-   * limited events of the last hour (sliding); the seats whose state is blocked, and failed.
+   * The lines listed on this device (4.15 "列出的 line"): those that exist, and those this device
+   * takes part in on the control plane though nothing of them is here. line.list's, and the
+   * `line` events' (4.14).
+   */
+  listedLines(): string[] {
+    return [...new Set([...this.existingLines(), ...(this.o.joinedLines?.() ?? [])])].sort();
+  }
+
+  /**
+   * line.list (4.14): an operator sees every listed line, a seat or an unclaimed session its own.
+   * `local`: the line exists here; `joined`: this device takes part in it on the control plane.
+   * Counts: seats (registered or declared) and sources; the run log's accepted and limited events
+   * of the last hour (sliding); the seats whose state is blocked, and failed. A line only joined
+   * counts 0 of each; its rules as 5.0 has them (pending before the first pull).
    */
   private async lineList(ctx: RequestContext): Promise<unknown> {
     const caller = this.reader(ctx.caller);
-    const all = this.existingLines();
+    const all = this.listedLines();
+    const here = new Set(this.existingLines());
+    const joined = new Set(this.o.joinedLines?.() ?? []);
     const lines = caller.kind === "operator" ? all : all.filter((l) => l === caller.line);
     const hourAgo = new Date(this.now() - HOUR_MS).toISOString();
     const out = [];
     for (const line of lines) {
-      const seats = this.seatNames(line);
+      const local = here.has(line);
+      const seats = local ? this.seatNames(line) : [];
       let blocked = 0;
       let failed = 0;
       for (const seat of seats) {
@@ -752,10 +767,12 @@ export class Status {
       }
       out.push({
         line,
+        local,
+        joined: joined.has(line),
         seats: seats.length,
-        sources: this.o.store.identities.sourcesOf(line).length,
-        messages_hour: this.o.store.countEvents(line, "accepted", hourAgo),
-        limited_hour: this.o.store.countEvents(line, "limited", hourAgo),
+        sources: local ? this.o.store.identities.sourcesOf(line).length : 0,
+        messages_hour: local ? this.o.store.countEvents(line, "accepted", hourAgo) : 0,
+        limited_hour: local ? this.o.store.countEvents(line, "limited", hourAgo) : 0,
         blocked,
         failed,
         rules: this.o.rulesState?.(line) ?? { state: "ok", since: null },

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
@@ -159,6 +159,149 @@ describe("adapter.attach (4.14)", () => {
     await until(
       async () => (ok(await op.request("local.status"))["adapters"] as unknown[]).length === 0,
     );
+  });
+});
+
+describe("dsh's scan list (4.11 dsh)", () => {
+  const DSH = testDeclaration("dsh", {
+    account_env: ["DSH_HOME"],
+    default_account: "explicit",
+    instances: "per_batch",
+  });
+  // Fails if dsh's default account (~/.dsh) is in its adapter's scan list without being taken in
+  // itself (adapters.dsh.env written), or is left out once it is.
+  it("the default only when adapters.dsh.env is written", async (t) => {
+    const only = await serve(t, {
+      version: 1,
+      adapters: { dsh: { scan: [{ DSH_HOME: "/work" }] } },
+    });
+    const a = await only.adapter(DSH);
+    assert.deepEqual((await a.event("instances"))["scan"], [{ DSH_HOME: "/work" }]);
+    const both = await serve(t, {
+      version: 1,
+      adapters: { dsh: { env: {}, scan: [{ DSH_HOME: "/work" }] } },
+    });
+    const b = await both.adapter(DSH);
+    assert.deepEqual((await b.event("instances"))["scan"], [
+      { DSH_HOME: "" },
+      { DSH_HOME: "/work" },
+    ]);
+  });
+
+  // Fails if a builtin host's adapter may say hello with another default_account than the one
+  // registered for it (4.14): dsh's explicit, Claude Code's implicit (absent).
+  it("a hello whose default_account differs from the builtin one is refused", async (t) => {
+    const s = await serve(t, { version: 1, adapters: { dsh: { env: {} } } });
+    await assert.rejects(
+      s.adapter(testDeclaration("dsh", { account_env: ["DSH_HOME"] })),
+      /default_account for dsh is explicit, not implicit/,
+    );
+    await assert.rejects(
+      s.adapter(testDeclaration("claude-code", { default_account: "explicit" })),
+      /default_account for claude-code is implicit, not explicit/,
+    );
+  });
+
+  // Fails if an external adapter's explicit default_account is not followed where accounts are
+  // listed and taken in (4.14): its default account in configured_accounts without
+  // adapters.<host>.env written, or account.add of the default going into scan, or env not
+  // written for it, as for an implicit host.
+  it("an external explicit host: its default only once taken in, as dsh's", async (t) => {
+    const s = await serve(t, { version: 1 });
+    await s.adapter(
+      testDeclaration("other", { account_env: ["OTHER_HOME"], default_account: "explicit" }),
+    );
+    const op = await s.open();
+    const listed = async () =>
+      (
+        ok(await op.request("local.status"))["configured_accounts"] as {
+          host: string;
+          env: Record<string, string>;
+        }[]
+      )
+        .filter((a) => a.host === "other")
+        .map((a) => a.env);
+    const file = () =>
+      JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8")).adapters?.other;
+    // A named account goes into scan: env stays unwritten, the default not taken in.
+    ok(await op.request("account.add", { host: "other", env: { OTHER_HOME: "/w" } }));
+    assert.deepEqual(file(), { scan: [{ OTHER_HOME: "/w" }] });
+    await until(async () => (await listed()).length > 0);
+    assert.deepEqual(await listed(), [{ OTHER_HOME: "/w" }], "the default not taken in");
+    ok(await op.request("account.remove", { host: "other", env: { OTHER_HOME: "/w" } }));
+    assert.equal(file(), undefined, "nothing left: adapters.other out");
+  });
+
+  // Fails if an explicit host's adapter may claim a session of an account not taken in, a claim
+  // brings a new environment into its scan, or a seat's environment is scanned (4.14
+  // default_account): a directory a person did not take in is neither read nor written.
+  it("an explicit host: claims only from accounts taken in, scan never grows", async (t) => {
+    const s = await serve(t, {
+      version: 1,
+      adapters: { dsh: { scan: [{ DSH_HOME: "/work" }] } },
+      seats: [
+        {
+          name: "rev",
+          kind: "dsh",
+          run: "always",
+          start: { argv: ["dsh"], cwd: "/srv", env: { DSH_HOME: "/seat-home" } },
+        },
+      ],
+    });
+    const a = await s.adapter(DSH);
+    assert.deepEqual((await a.event("instances"))["scan"], [{ DSH_HOME: "/work" }]);
+    // A seat of batolin's started under an environment not taken in: its instance's environment
+    // is not scanned either.
+    const launch = await a.event("launch");
+    ok(
+      await a.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "s9",
+        pid: null,
+        capabilities: { push: ["turn"], confirms: false },
+      }),
+    );
+    const claim = (session: string, home: string) =>
+      a.conn.request("adapter.claim", {
+        line: "default",
+        seat: `dev-${session}`,
+        session_id: session,
+        pid: null,
+        host_env: { DSH_HOME: home },
+        capabilities: { push: ["turn"], confirms: false },
+      });
+    assert.equal(code(await claim("s1", "/elsewhere")), "not_allowed", "not taken in");
+    assert.equal(code(await claim("s2", "")), "not_allowed", "the default, not taken in");
+    assert.equal(s.store.identities.seat("default", "dev-s1"), null);
+    ok(await claim("s3", "/work"));
+    ok(
+      await a.conn.request("adapter.sessions", {
+        sessions: [
+          {
+            session_id: "s3",
+            pid: null,
+            name: "dev-s3",
+            status: "idle",
+            state: "idle",
+            host_env: { DSH_HOME: "/work" },
+          },
+        ],
+        listed: [{ DSH_HOME: "/work" }],
+      }),
+    );
+    assert.deepEqual(
+      (ok(await (await s.open()).request("local.status"))["adapters"] as { scan: unknown }[])[0]
+        ?.scan,
+      [{ DSH_HOME: "/work" }],
+      "the same scan: neither the seat's environment nor a claim's came in",
+    );
+    // The account out: out of scan, though an instance of it is still here.
+    writeFileSync(
+      join(s.sb.home, "config.json"),
+      JSON.stringify({ version: 1, adapters: { dsh: { scan: [{ DSH_HOME: "/other" }] } } }),
+      { mode: 0o600 },
+    );
+    assert.deepEqual((await a.event("scan"))["scan"], [{ DSH_HOME: "/other" }]);
   });
 });
 
@@ -2696,6 +2839,7 @@ describe("instances: per_batch (4.7, 4.14)", () => {
     accounts: "single",
     instances: "per_batch",
     default_capabilities: { push: ["turn"], take: ["passive"], confirms: false },
+    start_options: ["model"],
   });
 
   /** A per_batch adapter, and conversation c1 claimed as fe (while a batch runs: `pid`). */
@@ -3210,7 +3354,13 @@ describe("instances: per_batch (4.7, 4.14)", () => {
       name: "fe",
       kind: "antigravity",
       run: "always",
-      start: { argv: ["agy", "--x"], cwd, env: { PLAIN: "p" }, env_pass: ["EXAMPLE_TOKEN"] },
+      start: {
+        argv: ["agy", "--x"],
+        cwd,
+        env: { PLAIN: "p" },
+        env_pass: ["EXAMPLE_TOKEN"],
+        options: { model: cwd === "/srv/launched" ? "m-1" : "m-2" },
+      },
     });
     const config = (cwd: string) => ({ ...ENABLED, seats: [seatOf(cwd)] });
     const s = await serve(t, config("/srv/launched"));
@@ -3219,6 +3369,11 @@ describe("instances: per_batch (4.7, 4.14)", () => {
     const launch = await first.event("launch");
     const env = (launch["start"] as { env: Record<string, string> }).env;
     assert.equal(env["EXAMPLE_TOKEN"], "secret-value-1", "the launch itself has it");
+    assert.deepEqual(
+      (launch["start"] as { options?: unknown }).options,
+      { model: "m-1" },
+      "start.options passed",
+    );
     const credential = env["BATOLIN_CREDENTIAL"] as string;
     ok(
       await first.conn.request("adapter.started", {
@@ -3244,9 +3399,15 @@ describe("instances: per_batch (4.7, 4.14)", () => {
     const instances = (await again.event("instances"))["instances"] as Record<string, unknown>[];
     const fe = instances.find((i) => i["seat"] === "fe");
     const relaunch = fe?.["launch"] as {
-      start: { argv: string[]; cwd: string; env: Record<string, string> };
+      start: {
+        argv: string[];
+        cwd: string;
+        env: Record<string, string>;
+        options: Record<string, string>;
+      };
     };
     assert.deepEqual(relaunch.start.argv, ["agy", "--x"]);
+    assert.deepEqual(relaunch.start.options, { model: "m-1" }, "options as launched");
     assert.equal(relaunch.start.cwd, "/srv/launched", "as launched, not as changed");
     assert.equal(relaunch.start.env["PLAIN"], "p");
     assert.equal(relaunch.start.env["EXAMPLE_TOKEN"], "secret-value-2", "env_pass taken now");
@@ -3356,5 +3517,135 @@ describe("adapter.quota (4.14, 0033)", () => {
     assert.equal(send(agy, { host_env: { A: 1 }, quota }), "bad_request");
     assert.equal(send(agy, { host_env: {} }), "bad_request");
     assert.equal(send(agy, { host_env: { HOME: "/elsewhere" }, quota }), "not_found");
+  });
+});
+
+describe("adapter.publish (4.14, decision 0039)", () => {
+  // Fails if an adapter can send as a seat whose live instance it does not hold (another host's,
+  // an ended or older instance, a seat with none), a refusal says which check failed, an
+  // operator may call it, or what it sends is not the seat's own: from the seat with its
+  // instance, origin session, the rules applied; or if reply_to without a subject does not go to
+  // the original's sending seat, or a reply to a source's message is taken.
+  it("only the held live instance; as the seat's own msg.publish; a reply by reply_to", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter();
+    await a.event("instances");
+    const claim = async (seat: string, session: string) =>
+      (
+        ok(
+          await a.conn.request("adapter.claim", {
+            line: "default",
+            seat,
+            session_id: session,
+            pid: 4747,
+            host_env: { [ACCOUNT]: "/acct" },
+            capabilities: { push: ["now"], confirms: false },
+          }),
+        ) as { instance: string }
+      ).instance;
+    const orch = await claim("orch", "s-orch");
+    const dev = await claim("dev", "s-dev");
+    const sent = ok(
+      await a.conn.request("adapter.publish", {
+        line: "default",
+        seat: "orch",
+        instance: orch,
+        subject: "seat.dev",
+        body: "please look",
+      }),
+    ) as { id: string };
+    const stored = s.store.getMessage(sent.id);
+    assert.deepEqual(stored?.from, { kind: "seat", name: "orch", instance: orch });
+    assert.equal(stored?.origin, "session");
+    // A reply by reply_to alone: to the original's sending seat.
+    const reply = ok(
+      await a.conn.request("adapter.publish", {
+        line: "default",
+        seat: "dev",
+        instance: dev,
+        reply_to: sent.id,
+        body: "done",
+      }),
+    ) as { id: string };
+    const r = s.store.getMessage(reply.id);
+    assert.equal(r?.subject, "seat.orch");
+    assert.equal(r?.reply_to, sent.id);
+    // A message orch sent elsewhere, by its whole id: dev never saw it, so not_found (its sender
+    // not told).
+    await claim("ops", "s-ops");
+    const toOps = ok(
+      await a.conn.request("adapter.publish", {
+        line: "default",
+        seat: "orch",
+        instance: orch,
+        subject: "seat.ops",
+        body: "for ops",
+      }),
+    ) as { id: string };
+    const unseen = (
+      await a.conn.request("adapter.publish", {
+        line: "default",
+        seat: "dev",
+        instance: dev,
+        reply_to: toOps.id,
+        body: "x",
+      })
+    )["error"] as { code: string };
+    assert.equal(unseen.code, "not_found");
+    // Refusals, one and the same.
+    const refused = async (conn: { request: typeof a.conn.request }, params: object) => {
+      const e = (
+        await conn.request("adapter.publish", { subject: "seat.dev", body: "x", ...params })
+      )["error"] as { code: string; message: string };
+      return `${e.code}: ${e.message}`;
+    };
+    const same = await refused(a.conn, { line: "default", seat: "orch", instance: "9.9" });
+    assert.match(same, /^not_allowed: /);
+    assert.equal(await refused(a.conn, { line: "default", seat: "nobody", instance: orch }), same);
+    const other = await s.adapter(testDeclaration("antigravity", { accounts: "single" }));
+    assert.equal(
+      await refused(other.conn, { line: "default", seat: "orch", instance: orch }),
+      same,
+      "another host's adapter",
+    );
+    const op = await s.open();
+    assert.equal(
+      await refused(op, { line: "default", seat: "orch", instance: orch }),
+      same,
+      "an operator",
+    );
+    // The rules apply as to the seat's own publish: dev may not publish under t.secret.
+    mkdirSync(join(s.sb.home, "lines", "default"), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(s.sb.home, "lines", "default", "rules.json"),
+      JSON.stringify({
+        version: 1,
+        seats: [{ match: ["dev"], publish: { deny: ["t.secret.>"] } }],
+      }),
+      { mode: 0o600 },
+    );
+    const secret = () =>
+      a.conn.request("adapter.publish", {
+        line: "default",
+        seat: "dev",
+        instance: dev,
+        subject: "t.secret.plan",
+        body: "x",
+      });
+    await until(async () => (await secret())["ok"] === false);
+    const byRules = (await secret())["error"] as { code: string; message: string };
+    assert.equal(byRules.code, "not_allowed");
+    assert.notEqual(
+      `${byRules.code}: ${byRules.message}`,
+      same,
+      "the rules' refusal, not the hold's",
+    );
+    assert.ok(
+      s.store.events().some((e) => e.type === "rejected" && e.subject === "t.secret.plan"),
+      "recorded as the seat's rejected publish",
+    );
+    // The instance ended: refused.
+    ok(await a.conn.request("adapter.exited", { line: "default", seat: "orch", instance: orch }));
+    assert.equal(await refused(a.conn, { line: "default", seat: "orch", instance: orch }), same);
   });
 });

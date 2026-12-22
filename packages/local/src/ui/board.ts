@@ -8,7 +8,8 @@
 // - `{type: "gone", line, seat, reason}`; `{type: "synced", line}`; `{type: "lost", line}` (then
 //   every name of the line again and `synced`);
 // - `{type: "lines", lines}`: the lines followed changed (an update, or `"all"` and the device's
-//   lines changing);
+//   lines changing: told by the run log's `line` events on a log.follow of batolin ui's own, then
+//   line.list fetched again; every ALL_LINES_MS instead while that log.follow cannot be had);
 // - `{type: "inbox", rev, proposals, joins}`: the decision inbox's part not in the state objects,
 //   whole, when local.follow's cloud.inbox_rev changes (empty lists off a LAN hub).
 //
@@ -20,7 +21,10 @@
 export const BOARD_LINES_MAX = 64;
 /** A name's values within this long go out as its last one (initial value). */
 export const BOARD_MERGE_MS = 250;
-/** How often the device's lines are looked at for a board following "all". */
+/**
+ * How often the device's lines are looked at for a board following "all" while the run log's
+ * `line` events cannot be followed (initial value, at most this often).
+ */
 export const ALL_LINES_MS = 5_000;
 /** How long before a line's follow that ended is opened again. */
 export const REOPEN_MS = 1_000;
@@ -40,6 +44,12 @@ export interface BoardSource {
   ): Promise<{ ended: Promise<{ reason: string }>; close(): void }>;
   /** The device's lines (line.list). */
   lines(): Promise<string[]>;
+  /**
+   * The run log's `line` events (4.14), on a log.follow of its own: `onChange` when a line
+   * appeared or was removed, or events were lost. Rejects when it cannot be followed. Absent:
+   * never (the device's lines are looked at every ALL_LINES_MS).
+   */
+  lineEvents?(onChange: () => void): Promise<{ ended: Promise<unknown>; close(): void }>;
   /** The decision inbox now. */
   inbox(): Promise<Inbox>;
   /** Told when local.follow's cloud.inbox_rev changes; returns what stops it. */
@@ -76,6 +86,9 @@ export class Boards {
   private inboxNow: Inbox = { rev: null, proposals: [], joins: [] };
   private stopInbox: (() => void) | null = null;
   private allTimer: unknown = null;
+  /** The log.follow telling of the device's lines changing, while a board follows "all". */
+  private lineWatch: { close(): void } | null = null;
+  private watching = false;
 
   constructor(source: BoardSource, timers: Timers) {
     this.source = source;
@@ -97,6 +110,7 @@ export class Boards {
       }
       const lines = wanted === "all" ? await this.source.lines() : wanted;
       await board.follow(lines);
+      await this.watchLines();
       this.scheduleAll();
       return { result: { lines: board.lines(), inbox: this.inboxNow }, board };
     } catch (err) {
@@ -111,6 +125,8 @@ export class Boards {
     this.stopInbox?.();
     this.stopInbox = null;
     this.timers.clearTimeout(this.allTimer);
+    this.lineWatch?.close();
+    this.lineWatch = null;
   }
 
   // ---- for Board ----
@@ -157,6 +173,10 @@ export class Boards {
 
   closed(board: Board): void {
     this.boards.delete(board);
+    if (!this.anyAll()) {
+      this.lineWatch?.close();
+      this.lineWatch = null;
+    }
     if (this.boards.size === 0) {
       this.stopInbox?.();
       this.stopInbox = null;
@@ -221,12 +241,50 @@ export class Boards {
 
   // ---- "all" and the inbox ----
 
+  private anyAll(): boolean {
+    return [...this.boards].some((b) => b.all);
+  }
+
+  /** The poll, only while a board follows "all" and the line events are not followed. */
   private scheduleAll(): void {
-    if (this.allTimer !== null || ![...this.boards].some((b) => b.all)) return;
+    if (this.allTimer !== null || this.lineWatch !== null || !this.anyAll()) return;
     this.allTimer = this.timers.setTimeout(() => {
       this.allTimer = null;
-      void this.lookAtLines();
+      void this.lookAtLines()
+        .then(() => this.watchLines())
+        .then(() => this.scheduleAll());
     }, ALL_LINES_MS);
+  }
+
+  /**
+   * Follows the run log's `line` events while a board follows "all" (4.13): the poll stops while
+   * they are followed; when the follow ends, the lines are looked at once (what it told of may be
+   * missed) and the poll goes on, trying the follow again each time.
+   */
+  private async watchLines(): Promise<void> {
+    if (this.lineWatch !== null || this.watching || !this.anyAll()) return;
+    if (this.source.lineEvents === undefined) return;
+    this.watching = true;
+    try {
+      const w = await this.source.lineEvents(() => void this.lookAtLines());
+      if (!this.anyAll() || this.lineWatch !== null) {
+        w.close();
+        return;
+      }
+      this.lineWatch = w;
+      this.timers.clearTimeout(this.allTimer);
+      this.allTimer = null;
+      void w.ended.then(() => {
+        if (this.lineWatch !== w) return;
+        this.lineWatch = null;
+        void this.lookAtLines();
+        this.scheduleAll();
+      });
+    } catch {
+      // Not to be had now (an older local process, the connection): the poll goes on.
+    } finally {
+      this.watching = false;
+    }
   }
 
   private async lookAtLines(): Promise<void> {
@@ -236,7 +294,6 @@ export class Boards {
     } catch {
       // Not now: looked at again.
     }
-    this.scheduleAll();
   }
 
   private async refreshInbox(push = true): Promise<void> {

@@ -1,5 +1,42 @@
 # @fluxvita/batolin-protocol
 
+## 0.2.1-rc.1
+
+No changes in this release.
+
+## 0.2.1-rc.0
+
+### Patch Changes
+
+- 523e575: The local protocol has `rules.read` and `rules.write`, for editing a line's rules file from `batolin ui` (operators only). `rules.read` gives the file's text, its SHA-256 and whether it is valid. `rules.write` checks the text first and writes nothing when it has errors; it writes only over the file that was read (its `base_hash`), and answers the new error code `file_changed` when an editor changed it meanwhile; it writes to a temporary file, renames it, and the rules take effect at once. On a line on the cloud it writes the draft.
+
+## 0.2.0
+
+### Minor Changes
+
+- b1747b4: Several computers of one local network work together through a LAN hub that one of them runs.
+  
+  - **The hub.** `batolin hub start` sets the hub up the first time: its certificate, network and the administrator's account (`--admin`), and this computer's confirm key (its passphrase typed twice, or `--passphrase-file`). It listens on this computer's private Ethernet or wireless address, port 7443 (`--listen <address>[:<port>]` names one), and always on 127.0.0.1, through which this computer's own device reaches it. If this user's sessions are attached to a Claude account, it states that they could change the hub's data and asks first (`--same-user` off a terminal). `batolin hub stop` and `batolin hub status` stop and show it (`hub status` counts the joins waiting for approval). Once started, the hub starts again along with batolin's local process (after the computer restarts, the first command or hook starts both), until `hub stop`. While it runs, the hub asks the computer not to sleep when idle (`--allow-idle-sleep` lets it).
+  - **Joining.** `batolin device join --lan [<address>[:<port>]]` joins another computer. Without an address, it finds the hubs on the network by mDNS and lists them. It prepares the device's confirm key, then shows a user code and a check code. On a device of yours already joined, `batolin device approve <user code>` shows the same check code and asks whether the device is at hand. Approved, the joining device asks whether the account is yours (`--account lan:<name>` off a terminal), then pins the hub's certificate. `batolin device approve --list` and `--reject <index>` show and clear the joins waiting. Joining and approving run in your own terminal only.
+  - **Addresses.** The hub follows its computer's address on the same interface and network, and its devices find it again at a new address (the same certificate) by mDNS. If its address is gone, it listens on 127.0.0.1 only until `batolin hub start --listen <address>`, run while it is stopped, gives it another; the port and the certificate stay.
+
+### Patch Changes
+
+- b1747b4: Groundwork: the hub's core (control plane, relay, devices' tokens and connections, proposals) is in this package, under `hub/`, shared by the LAN hub and the public deployment, whose web side stays in the unpublished cloud package (decision 0028).
+  
+  - **The LAN hub's process** listens with TLS and its own certificate, and takes device connections over `wss`. Its migration chain adds the LAN's accounts (`lan:<name>`) and each device's confirm key in force.
+  - **Joining** uses a committed check code (`/lan/join/commit`, `/lan/join/reveal`, `join.claim`).
+  - **Proposals** are confirmed by a confirm key's signature, over a preimage the command line and the hub build with one shared module. Devices sign them for the network (`aud` `lan:<network_id>`).
+  - **A hand-over** freezes the hub, streams its state with a digest, and commits by signing `hub.moved`; ten minutes without a commit, it unfreezes.
+  - **`network_id`** is taken in its one spelling only.
+  - **New local request `cloud.control {operation, params}`** (operators only): it forwards a LAN hub's `join.*` and `proposal.*` operations.
+  - **A hub process proves it holds its data directory** by challenge and response; an address an earlier version recorded (a token) is still read until 0.3.0.
+- b1747b4: Lines are shared from the command line, and sessions on a shared line reach each other across computers.
+  
+  - `batolin line share <line>` puts a line of this computer's own on the LAN hub or cloud it joined, its rules file as the first rules (checked first: valid, at most 256 KiB, a `star` hub bound in `devices`), and this device takes part in it. It returns once the rules are here, so a change can be pushed right after.
+  - `batolin device lines` lists the shared lines this device takes part in, and `device lines add <line>` and `remove <line>` change them. A change made after another one was proposed fails (`lines_changed`) rather than undoing it; run it again then.
+  - A session named `<line>:<seat>` on a shared line is registered with the hub first, then claimed: offline, or refused (the name taken by another device, or not allowed by the rules), it is not claimed. It is asked again after 30 seconds, or at once when the line's names or rules change.
+
 ## 0.2.0-rc.3
 
 No changes in this release.
