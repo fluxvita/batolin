@@ -253,7 +253,10 @@ test("statusline run: a slow command is cut at the limit, its output so far show
 
 // Fails if a person's command that runs batolin's status line again (through a path batolin does
 // not know as its own) starts a chain of status lines (each a process group of its own) instead
-// of the inner one doing nothing.
+// of the inner one doing nothing. A chain never ends: the budget ends the group and `end` is never
+// printed, which is what tells it. Not the time: two Node.js start-ups (the outer command line and
+// the inner one) took over the 2 s budget on a loaded CI runner (2012 ms, the inner one doing
+// nothing all the same).
 test("statusline run: run again inside the person's command, nothing (no chain)", async (t) => {
   const dir = account(t, null);
   const link = join(dir, "other-cli.ts");
@@ -269,7 +272,6 @@ test("statusline run: run again inside the person's command, nothing (no chain)"
   );
   const r = await cli({ PATH: process.env["PATH"] ?? "", CLAUDE_CONFIG_DIR: dir }, "{}");
   assert.equal(r.out, "end");
-  assert.ok(r.ms < STATUSLINE_BUDGET_MS, `${r.ms} ms`);
 });
 
 // Fails if a process the person's command started in a session of its own (out of its process
