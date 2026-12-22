@@ -165,6 +165,7 @@ const SHELL = `<!doctype html>
 <span class="zh-sep"></span>
 <button type="button" id="add-agent-btn" class="zh-btn add-agent-btn" title="新建 Agent 席位 (N)" aria-label="新建 Agent"><span class="btn-ic" data-icon="plus"></span></button>
 <button type="button" id="sel-count-badge" class="sel-badge" title="点击取消多选 (Esc)" hidden></button>
+<button type="button" id="sel-group-btn" class="sel-group-btn" title="将框选席位打包成小团队或移入已有小组 (⌘G)" hidden><span class="btn-ic" data-icon="folder-plus"></span><span>成组</span></button>
 </div>
 
 <!-- Floating Bottom-Center: Skydive-style Command Trigger Pill (always 1 click away) -->
@@ -2022,6 +2023,28 @@ body.has-depth-layer main {
   font: 600 11px var(--mono);
 }
 .sel-badge:hover { background: rgba(37, 99, 235, .16); }
+.sel-group-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  margin-left: 3px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--r);
+  background: var(--obsidian);
+  color: #fafaf8;
+  font: 600 11px var(--sans);
+  cursor: pointer;
+  transition: background .15s var(--ease), transform .14s var(--ease);
+}
+.sel-group-btn:hover { background: #262b38; transform: translateY(-1px); }
+.t-ghost-slot.is-multi-sel .t-ghost-box {
+  fill: rgba(14, 165, 233, .12);
+  stroke: var(--blue);
+  stroke-width: 1.6;
+  stroke-dasharray: none;
+}
 
 /* Floating Bottom-Right Interactive MiniMap (recedes quietly until hovered) */
 .canvas-minimap {

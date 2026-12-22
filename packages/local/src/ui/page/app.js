@@ -966,7 +966,7 @@ const page = {
   activeDecision: null,
   /** Active "+ 新建 Agent" sheet state (0031 wildcard derivation). @type {{ line: string, poolPrefix: string, suffix: string, prompt: string, deviceHint: string | null, remoteHint: boolean | null } | null} */
   activeSpawn: null,
-  /** Active Project (L1) / Squad (L2) / Rescue organization modal sheet. @type {{ kind: "project-create" | "project-edit" | "squad-create" | "squad-edit" | "import-seats" | "squad-rescue" | "seat-sync-close", line?: string, squadId?: string, preselectPeer?: string, seat?: string } | null} */
+  /** Active Project (L1) / Squad (L2) / Rescue organization modal sheet. @type {{ kind: "project-create" | "project-edit" | "squad-create" | "squad-edit" | "import-seats" | "squad-rescue" | "seat-sync-close", line?: string, squadId?: string, preselectPeer?: string, preselectSeats?: string[], seat?: string } | null} */
   activeOrgModal: null,
   /** Multi-project (L1) & Squad Folder (L2) workspace structure synced with bridge or local fallback. */
   supportsWorkspaceOrg: false,
@@ -3117,11 +3117,86 @@ function setCanvasTool(tool) {
   requestAnimationFrame(() => updateNavSlider());
 }
 
+/** Returns valid non-hub seat names currently inside `page.selectedNodes` (eligible for Squad grouping). */
+function selectedGroupableSeats() {
+  const hub = hubOfRules(page.rules);
+  /** @type {string[]} */
+  const out = [];
+  for (const key of page.selectedNodes) {
+    if (key.startsWith("src:") || key.startsWith("pool:") || key === "__person__") continue;
+    if (key === hub || key === "router") continue;
+    const o = page.status.objects.get(key);
+    if (o !== undefined && isSeat(o) && !isArchivedSeat(o)) out.push(key);
+  }
+  return out;
+}
+
 function syncSelectionBadge() {
   const badge = el("sel-count-badge");
+  const grpBtn = document.getElementById("sel-group-btn");
   const n = page.selectedNodes.size;
   badge.hidden = n === 0;
   if (n > 0) badge.textContent = `已选 ${n}`;
+  const seats = selectedGroupableSeats();
+  if (grpBtn !== null) {
+    grpBtn.hidden = seats.length === 0;
+    const lbl = grpBtn.lastElementChild;
+    if (lbl !== null) lbl.textContent = seats.length > 1 ? `成组 (${seats.length})` : "归入小组";
+  }
+}
+
+/** Triggers 1-click Squad grouping for the currently marquee-selected seats (⌘G or 成组 button).
+ * @param {HTMLElement | null} [triggerEl] */
+function triggerGroupSelectedSeats(triggerEl = null) {
+  const seats = selectedGroupableSeats();
+  if (seats.length === 0 || page.line === null) return;
+  const curLine = page.line;
+  const squads = projectMetaFor(curLine).squads;
+  const openCreate = () =>
+    openOrgModal({ kind: "squad-create", line: curLine, preselectSeats: seats });
+
+  if (squads.length === 0 || triggerEl === null) {
+    openCreate();
+    return;
+  }
+  /** @type {PorcelainMenuItem[]} */
+  const items = [
+    {
+      kind: "action",
+      icon: "folder-plus",
+      label: `新建小团队并框入这 ${seats.length} 席…`,
+      onSelect: openCreate,
+    },
+    { kind: "sep" },
+    ...squads.map((sq) => ({
+      value: sq.id,
+      label: `移入「${sq.name}」`,
+      dot: orgColorHex(sq.color),
+      onSelect: async () => {
+        for (const sName of seats) {
+          await assignSeatOrg(sName, curLine, sq.id);
+        }
+        page.selectedNodes.clear();
+        syncSelectionBadge();
+        draw();
+      },
+    })),
+    { kind: "sep" },
+    {
+      kind: "action",
+      icon: "folder",
+      label: "移出分组（设为未分组）",
+      onSelect: async () => {
+        for (const sName of seats) {
+          await assignSeatOrg(sName, curLine, null);
+        }
+        page.selectedNodes.clear();
+        syncSelectionBadge();
+        draw();
+      },
+    },
+  ];
+  openPorcelainMenu(triggerEl, items);
 }
 
 /** @param {boolean} [next] */
@@ -7746,15 +7821,20 @@ function renderOrgModalSheet(sheet, spec) {
         const sName = String(o["seat"]);
         const sTitle = seatTitle(o, sName);
         const curG = seatGroup(o);
+        const preselected =
+          spec.kind === "squad-create" &&
+          Array.isArray(spec.preselectSeats) &&
+          spec.preselectSeats.includes(sName);
         const isInThis =
-          spec.kind === "squad-edit" &&
-          existingSq !== null &&
-          (page.localSeatSquadOverrides.has(sName)
-            ? page.localSeatSquadOverrides.get(sName) === existingSq.id
-            : curG?.id === existingSq.id);
+          preselected ||
+          (spec.kind === "squad-edit" &&
+            existingSq !== null &&
+            (page.localSeatSquadOverrides.has(sName)
+              ? page.localSeatSquadOverrides.get(sName) === existingSq.id
+              : curG?.id === existingSq.id));
         if (isInThis) {
           checkedSeats.add(sName);
-          initialMembers.add(sName);
+          if (spec.kind === "squad-edit") initialMembers.add(sName);
         }
         const lbl = document.createElement("label");
         lbl.className = "org-seat-item";
@@ -7994,6 +8074,10 @@ function renderOrgModalSheet(sheet, spec) {
               target_line: targetLine,
               squad_id: newSq.id,
             });
+          }
+          if (page.selectedNodes.size > 0) {
+            page.selectedNodes.clear();
+            syncSelectionBadge();
           }
           closeProposalSheet();
         }
@@ -12531,8 +12615,10 @@ function wire() {
       },
       onMarqueeSelect: (rect, additive) => {
         if (!additive) page.selectedNodes.clear();
-        for (const item of el("territory-graph").querySelectorAll("[data-drag-key]")) {
-          const k = item.getAttribute("data-drag-key");
+        for (const item of el("territory-graph").querySelectorAll(
+          "[data-drag-key], .t-ghost-slot[data-ghost-seat]",
+        )) {
+          const k = item.getAttribute("data-drag-key") ?? item.getAttribute("data-ghost-seat");
           if (k === null) continue;
           const b = item.getBoundingClientRect();
           const intersects =
@@ -12724,6 +12810,13 @@ function wire() {
     syncSelectionBadge();
     draw();
   });
+  const selGroupBtn = document.getElementById("sel-group-btn");
+  if (selGroupBtn !== null) {
+    selGroupBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      triggerGroupSelectedSeats(selGroupBtn);
+    });
+  }
 
   // Zoom HUD buttons
   el("zoom-in-btn").addEventListener("click", () => panZoom?.zoomBy(1.18));
@@ -13256,6 +13349,20 @@ function wire() {
       }
     }
     if (isModalOpen() || isEditableTarget(e.target)) return;
+
+    if (
+      (e.metaKey || e.ctrlKey) &&
+      !e.shiftKey &&
+      (e.key === "g" || e.key === "G") &&
+      page.view === "now" &&
+      !page.constellationMode &&
+      !page.entryMode &&
+      selectedGroupableSeats().length > 0
+    ) {
+      e.preventDefault();
+      triggerGroupSelectedSeats(document.getElementById("sel-group-btn"));
+      return;
+    }
 
     if (e.key === "/") {
       e.preventDefault();

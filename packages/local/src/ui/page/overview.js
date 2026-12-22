@@ -3530,7 +3530,7 @@ export function renderTerritoryCanvas(ctx) {
       const ghostLayer = svgEl(doc, "g", { class: "t-layer-ghosts" });
       for (const gh of lay.attentionGhosts) {
         const gg = svgEl(doc, "g", {
-          class: "t-ghost-slot",
+          class: `t-ghost-slot${ctx.selectedNodes.has(gh.seat) ? " is-multi-sel" : ""}`,
           "data-seat": gh.seat,
           "data-ghost-seat": gh.seat,
         });
