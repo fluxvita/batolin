@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { movedAwayLines } from "../src/cli/commands/hub.ts";
+import { handedOverLines, movedAwayLines } from "../src/cli/commands/hub.ts";
 
 // hub status on a hub handed over to another device (5.11): what it says, first.
 
@@ -34,4 +34,23 @@ test("hub status: handed over, or handing over, said", () => {
     `handing over to device (${"D".repeat(43)}), epoch 2: this hub is frozen meanwhile`,
   ]);
   assert.deepEqual(movedAwayLines(null), []);
+});
+
+// Fails if a machine whose hub was handed over and retired says only that there is no hub here,
+// not to whom and when it went, that this device is a member of it now, and that hub start makes
+// a new network.
+test("hub status: retired after a hand-over, said from its record", () => {
+  assert.deepEqual(
+    handedOverLines({
+      network_id: "N".repeat(22),
+      epoch: 2,
+      to: { device_name: "tablet", address: "192.168.1.30:7443", fingerprint: "F" },
+      at: 1_800_000_000,
+      exp: 1_800_604_800,
+    }),
+    [
+      'no hub on this machine: it was handed over to device "tablet" at 192.168.1.30:7443 at 2027-01-15T08:00:00.000Z (epoch 2), and retired at 2027-01-22T08:00:00.000Z',
+      "this device is now a member of that hub; batolin hub start here makes a new network",
+    ],
+  );
 });

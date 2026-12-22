@@ -2,7 +2,7 @@
 // operator may use them (a person in a terminal, a script of their own): a session, by its
 // variables or its process tree, is refused (4.2).
 
-import { existsSync, unlinkSync } from "node:fs";
+import { existsSync, rmSync, unlinkSync } from "node:fs";
 import { hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { type Client, RequestError } from "../../client.ts";
@@ -33,6 +33,7 @@ import {
   stopHub,
   userResetViaHub,
 } from "../../hub/lan/control.ts";
+import { HANDED_OVER_FILE, type HandedOver, readHandedOver } from "../../hub/lan/handed-over.ts";
 import { type Listen, readHub, setAllowIdleSleep, writeHubFile } from "../../hub/lan/hub-data.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -87,6 +88,14 @@ export const hubStatusCommand: Command = {
     const dir = await operatorHubDir(ctx, "hub status");
     const s = await hubStatus(dir);
     if (s === null) {
+      // No hub: one handed over from here and retired (5.11 step 4) says so.
+      const handedOver = readHandedOver(dir);
+      if (handedOver !== null) {
+        ctx.emit({ initialized: false, handed_over: handedOver }, () =>
+          handedOverLines(handedOver).join("\n"),
+        );
+        return EXIT.ok;
+      }
       // No hub, but a hand-over to this machine whose files were removed half-way: said.
       const handover = handoverOf(dir);
       if (handover !== null) {
@@ -173,6 +182,15 @@ export function hubStatusLines(s: HubStatus): string[] {
         ]),
     ...(s.handover === null ? [] : handoverLines(s.handover)),
     `log: ${s.log}`,
+  ];
+}
+
+/** What hub status says on a machine whose hub was handed over and retired (5.11 step 4). */
+export function handedOverLines(r: HandedOver): string[] {
+  const to = r.to.device_name === null ? "another device" : `device "${visible(r.to.device_name)}"`;
+  return [
+    `no hub on this machine: it was handed over to ${to}${r.to.address === null ? "" : ` at ${visible(r.to.address)}`} at ${new Date(r.at * 1000).toISOString()} (epoch ${r.epoch}), and retired at ${new Date(r.exp * 1000).toISOString()}`,
+    "this device is now a member of that hub; batolin hub start here makes a new network",
   ];
 }
 
@@ -576,6 +594,8 @@ async function firstStart(
     if (err instanceof ConfirmKeyError) throw new UsageError(err.message);
     throw err;
   }
+  // A new network here (5.11): the record of a hub handed over from this machine goes first.
+  rmSync(join(hubDir(home), HANDED_OVER_FILE), { force: true });
   try {
     initializeHub(home, {
       port: where.port,
