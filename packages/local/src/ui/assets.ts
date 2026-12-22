@@ -3633,6 +3633,8 @@ button.prio-tag:hover { filter: brightness(.95); transform: translateY(-.5px); }
 .dec-opt-card {
   flex: none;
   width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
   text-align: left;
   display: flex;
   align-items: flex-start;
@@ -3658,6 +3660,7 @@ button.prio-tag:hover { filter: brightness(.95); transform: translateY(-.5px); }
 }
 .dec-opt-go {
   flex: none;
+  white-space: nowrap;
   align-self: center;
   display: inline-flex;
   align-items: center;
@@ -3794,9 +3797,33 @@ button.prio-tag:hover { filter: brightness(.95); transform: translateY(-.5px); }
   opacity: 1 !important;
   transform: translateX(0) !important;
 }
+.dec-opt-arm-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: var(--r-xs);
+  background: rgba(220, 38, 38, .095);
+  box-shadow: inset 0 0 0 1px rgba(220, 38, 38, .24);
+  color: #b91c1c;
+  font: 600 11px/1.45 var(--sans);
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.dec-opt-arm-note svg {
+  flex: none;
+  margin-top: 2px;
+}
 .drawer-q-opt.is-armed {
   background: rgba(255, 246, 230, .96) !important;
   box-shadow: 0 0 0 1.5px #d97706 !important;
+}
+.drawer-q-opt.is-armed .drawer-q-opt-go {
+  color: #dc2626;
+  font-weight: 700;
+  white-space: nowrap;
 }
 .ov-insp-tx-body {
   white-space: pre-wrap;

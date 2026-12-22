@@ -3569,7 +3569,7 @@ export function createOverlayController(deps) {
                 getSeatAvatar(s.seat, { line: s.line, title: s.title, isHub: s.isHub }),
                 {
                   size: 20,
-                  state: s.st,
+                  state: s.state,
                   className: "ov-seat-av",
                 },
               );

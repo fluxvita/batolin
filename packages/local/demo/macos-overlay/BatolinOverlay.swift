@@ -113,6 +113,8 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
   private var bottomPad: CGFloat = 20
   private var sheetOpen: Bool = false
   private var webLoaded: Bool = false
+  private var pendingExpandAfterLoad: Bool = false
+  private var lastReconnectRequestAt: TimeInterval = 0
   private var lastStatusVisualKey: String = ""
   private var lastPanelFrame: NSRect = .zero
   private var glyphCache: [String: NSImage] = [:]
@@ -698,6 +700,7 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
 
   func handleHotKey() {
     if !webLoaded {
+      pendingExpandAfterLoad = true
       connectOverlaySession()
       return
     }
@@ -722,12 +725,33 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
       name: NSWorkspace.activeSpaceDidChangeNotification,
       object: nil,
     )
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self,
+      selector: #selector(handleSystemDidWake(_:)),
+      name: NSWorkspace.didWakeNotification,
+      object: nil,
+    )
     NotificationCenter.default.addObserver(
       self,
       selector: #selector(handleScreenParamsChanged(_:)),
       name: NSApplication.didChangeScreenParametersNotification,
       object: nil,
     )
+  }
+
+  @objc private func handleSystemDidWake(_ note: Notification) {
+    // After macOS sleep, WKWebView's WebContent process or local ephemeral session may be dead.
+    let probe = "Boolean(window.__batolinOverlay && typeof window.__batolinOverlay.onCommand === 'function');"
+    webView.evaluateJavaScript(probe) { [weak self] result, err in
+      DispatchQueue.main.async {
+        guard let self else { return }
+        if err != nil || (result as? Bool) != true {
+          self.webLoaded = false
+          self.reconnectDelay = 1.0
+          self.connectOverlaySession()
+        }
+      }
+    }
   }
 
   @objc private func handleScreenParamsChanged(_ note: Notification) {
@@ -879,8 +903,21 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     guard let data = try? JSONSerialization.data(withJSONObject: [cmd]),
           let arr = String(data: data, encoding: .utf8)
     else { return }
-    let js = "window.__batolinOverlay && window.__batolinOverlay.onCommand(\(arr)[0]);"
-    webView.evaluateJavaScript(js, completionHandler: nil)
+    let js = "(() => { if (!window.__batolinOverlay || typeof window.__batolinOverlay.onCommand !== 'function') return false; window.__batolinOverlay.onCommand(\(arr)[0]); return true; })();"
+    webView.evaluateJavaScript(js) { [weak self] result, err in
+      DispatchQueue.main.async {
+        guard let self else { return }
+        if err != nil || (result as? Bool) != true {
+          // WebView was blank/terminated or failed session boot; re-fetch a fresh one-time URL.
+          self.webLoaded = false
+          if cmd == "expand" || cmd == "toggle" {
+            self.pendingExpandAfterLoad = true
+          }
+          self.reconnectDelay = 1.0
+          self.connectOverlaySession()
+        }
+      }
+    }
   }
 
   // MARK: - Session Connection (Demo `/direct-url` or Explicit One-Time `--url`)
@@ -928,6 +965,20 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
   }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    scheduleReconnectAfterFailure()
+  }
+
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    scheduleReconnectAfterFailure()
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    webLoaded = false
+    reconnectDelay = 1.0
+    connectOverlaySession()
+  }
+
+  private func scheduleReconnectAfterFailure() {
     webLoaded = false
     let gen = connectGeneration
     let delay = reconnectDelay
@@ -962,6 +1013,14 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
 
       let prevMode = currentMode
       currentMode = nextMode
+      if pendingExpandAfterLoad {
+        pendingExpandAfterLoad = false
+        if nextMode != "expanded" {
+          showExpandedFocused()
+          sendWebCommand("expand")
+          return
+        }
+      }
       if nextMode == "expanded" {
         if prevMode != "expanded" || !panel.isVisible {
           showExpandedFocused()
@@ -1008,6 +1067,17 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     case "collapse":
       currentMode = "hidden"
       hidePanel()
+
+    case "reconnect":
+      let now = Date().timeIntervalSinceReferenceDate
+      if now - lastReconnectRequestAt < 2.0 { return }
+      lastReconnectRequestAt = now
+      if currentMode == "expanded" {
+        pendingExpandAfterLoad = true
+      }
+      webLoaded = false
+      reconnectDelay = 1.0
+      connectOverlaySession()
 
     case "openFull":
       openFullConsoleInBrowser()

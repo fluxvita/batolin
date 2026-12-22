@@ -1253,17 +1253,43 @@ function say(text, tone = "") {
   s.className = `conn ${tone}`;
 }
 
+let lastOverlayReconnectAt = 0;
+
+/**
+ * Triggers automatic session recovery for overlay surfaces (`BatolinOverlay.app` WKWebView or
+ * browser `/overlay` tab) when the local ephemeral UiServer restarts and invalidates the old URL.
+ * @param {string} reason
+ */
+function requestOverlayReconnect(reason) {
+  if (!isOverlaySurface) return;
+  const now = Date.now();
+  if (now - lastOverlayReconnectAt < 3000) return;
+  lastOverlayReconnectAt = now;
+  if (nativeOverlayBridge() !== null) {
+    postNativeOverlay({ type: "reconnect", reason });
+    return;
+  }
+  if (page.launcherUrl !== null) {
+    const targetUrl = new URL("/overlay", page.launcherUrl).href;
+    setTimeout(() => {
+      if (!page.connected) location.replace(targetUrl);
+    }, 900);
+  }
+}
+
 /** @param {string} text */
 function end(text) {
   page.over = true;
   page.ws?.close();
   say(text, "off");
+  if (isOverlaySurface) requestOverlayReconnect("session_ended");
 }
 
 /** @param {string} op @param {Record<string, unknown>} [params] @param {string | null} [line] */
 async function ask(op, params = {}, line = null) {
   const r = await call((u, o) => fetch(u, o), page.credential, op, params, line);
   if (!r.ok && r.status === 403) end(PROBLEM_TEXT.forbidden);
+  else if (!r.ok && r.status === 404 && isOverlaySurface) requestOverlayReconnect("rpc_404");
   return r;
 }
 
@@ -5629,6 +5655,12 @@ function renderSeatDrawer() {
           }
           bodyWrap.append(metaRow);
         }
+        if (isArmed) {
+          const armNote = document.createElement("div");
+          armNote.className = "dec-opt-arm-note";
+          armNote.append(iconEl(document, "alert", { size: 11 }), t("span", meta.confirmPrompt));
+          bodyWrap.append(armNote);
+        }
         optBtn.append(
           t("span", String(optIdx + 1), { className: "dec-opt-key" }),
           bodyWrap,
@@ -7731,11 +7763,17 @@ function renderMultiOptionDecisionSheet(sheet, d) {
         );
       }
       body.append(metaStrip);
+      if (isArmed) {
+        const armNote = document.createElement("div");
+        armNote.className = "dec-opt-arm-note";
+        armNote.append(iconEl(document, "alert", { size: 11 }), t("span", meta.confirmPrompt));
+        body.append(armNote);
+      }
 
       const goBadge = document.createElement("span");
       goBadge.className = "dec-opt-go";
       goBadge.append(
-        t("span", isArmed ? meta.confirmPrompt : "执行"),
+        t("span", isArmed ? "确认执行" : "执行"),
         iconEl(document, "chevron-right", { size: 11 }),
       );
       card.append(key, body, goBadge);
@@ -10314,7 +10352,9 @@ function connect(delay) {
     page.localFollowId = null;
     if (page.over) return;
     page.wsFailCount += 1;
-    if (!isOverlaySurface && page.wsFailCount >= 2) {
+    if (isOverlaySurface && page.wsFailCount >= 2) {
+      requestOverlayReconnect("ws_closed");
+    } else if (!isOverlaySurface && page.wsFailCount >= 2) {
       if (page.launcherUrl !== null) {
         say("服务已重启 · 自动重连中…", "off");
         setTimeout(() => {
