@@ -400,6 +400,33 @@ describe("batolin hook install", () => {
     assert.equal(existsSync(join(s.home, "nowhere")), false);
   });
 
+  // Fails if taking hooks out of a directory that is not there is a failure (exit 1, as uninstall
+  // then said) rather than unchanged (no hooks in it, 4.13), or says it twice (the plan's line,
+  // then the result's); or a directory written to no longer gets its result line.
+  it("uninstall from a directory that is not there: unchanged, said once", async (t) => {
+    const s = await serve(t);
+    const nowhere = join(s.home, "nowhere");
+    const gone = await run(["hook", "uninstall", "--yes", "--config-dir", nowhere], s.env);
+    assert.equal(gone.code, EXIT.ok, gone.stdout + gone.stderr);
+    const said = gone.stdout.split("\n").filter((l) => l.includes(nowhere));
+    assert.deepEqual(said, [
+      `${join(nowhere, "settings.json")}: no hooks of this data directory, nothing to write`,
+    ]);
+    const json = await run(
+      ["hook", "uninstall", "--yes", "--json", "--config-dir", nowhere],
+      s.env,
+    );
+    assert.equal(items(json.stdout)[0]?.result, "unchanged");
+    assert.match(
+      items(json.stdout)[0]?.message ?? "",
+      /there is no directory .*no hooks to take out/,
+    );
+    const there = join(s.home, "there");
+    mkdirSync(there);
+    const added = await run(["hook", "install", "--yes", "--config-dir", there], s.env);
+    assert.match(added.stdout, /settings\.json: added: /);
+  });
+
   // Fails if the accounts config.json lists (adapters.claude-code env and scan) are not all
   // installed into by default, one named twice (or by a link to it) gets two results, one that
   // is not there is not skipped (exit 1) while the others are still written, or a failure in one

@@ -115,7 +115,9 @@ describe("batolin uninstall", () => {
 
   // Fails if --purge does not delete the data directory; or, with cloud.json and its cloud not
   // reachable (here a name that does not resolve: the link goes offline), keeps it, or deletes it
-  // without saying the device stays registered there and how to revoke it (0035).
+  // without saying the device stays registered there and how to revoke it (0035); or says it
+  // waited 10 s for a cloud found offline at once; or exits 0 (not revoked is the person's to
+  // finish), or does not say so last.
   it("--purge: deleted; the cloud not reached: deleted, the way to revoke said", async (t) => {
     const s = await serve(t);
     assert.equal((await cli(["uninstall", "--yes", "--purge"], s.env)).code, EXIT.ok);
@@ -127,10 +129,16 @@ describe("batolin uninstall", () => {
       device_name: "box",
     });
     const r = await cli(["uninstall", "--yes", "--purge"], joined.env);
-    assert.equal(r.code, EXIT.ok, r.stdout + r.stderr);
+    assert.equal(r.code, EXIT.error, r.stdout + r.stderr);
     assert.match(
       r.stderr,
       /this device is not revoked\. It stays registered on https:\/\/cloud\.example\.test.*batolin device revoke box/s,
+    );
+    assert.match(r.stderr, /the cloud cannot be reached now \(offline\)/);
+    assert.doesNotMatch(r.stderr, /within 10 s/);
+    assert.equal(
+      r.stdout.trimEnd().split("\n").at(-1),
+      "the data directory is deleted; this device is not revoked yet: run on another device of yours: batolin device revoke box",
     );
     assert.equal(existsSync(joined.sb.home), false);
   });
@@ -298,7 +306,8 @@ describe("batolin uninstall: the stop step, with a fake local process", () => {
   });
 
   // Fails if a cloud still not connected after the wait is waited for longer, the revocation is
-  // still submitted, or the data directory is kept; or the result does not say unreachable.
+  // still submitted, or the data directory is kept; or the result does not say unreachable, or
+  // why (not connected within the time waited).
   it("the cloud not connected in time: not submitted, deleted, unreachable", async (t) => {
     const f = joinedFake(t, { cloud: "connecting" });
     await uninstallCommand({ stopWaitMs: 1000, reachMs: 200, pollMs: 20 }).run(f.ctx, {
@@ -309,6 +318,7 @@ describe("batolin uninstall: the stop step, with a fake local process", () => {
     assert.equal(f.result().revoke, "unreachable");
     assert.equal(f.result().data_dir.deleted, true);
     assert.match(f.stderr.join(""), /batolin device revoke box/);
+    assert.match(f.stderr.join(""), /did not connect within 0\.2 s/);
     assert.equal(existsSync(f.sb.home), false);
   });
 
@@ -378,7 +388,7 @@ describe("batolin uninstall: what it says", () => {
     // Its cloud not reachable: deleted with or without --force (--force's warning is for a cloud
     // reached: "--force, the cloud reached" above).
     const forced = await cli(["uninstall", "--yes", "--purge", "--force"], joined.env);
-    assert.equal(forced.code, EXIT.ok, forced.stdout);
+    assert.equal(forced.code, EXIT.error, forced.stdout);
     assert.match(forced.stderr, /this device is not revoked/);
     assert.equal(existsSync(joined.sb.home), false);
 
