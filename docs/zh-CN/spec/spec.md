@@ -1975,7 +1975,7 @@ sequenceDiagram
 - 设备主动连 `wss://<云端>/v1/device`，握手请求带 `Authorization: DPoP <访问令牌>` 和 `DPoP: <证明>`（`htm` 是 `GET`，`htu` 是这个地址，按上面「令牌」里的规范形式，带访问令牌的 `ath`）。证明的公钥指纹必须等于令牌的 `cnf.jkt`。令牌无效、过期、设备已吊销、用户不在准入名单里，回 HTTP 401，带 `WWW-Authenticate: DPoP error="…"`，响应体是 `{"batolin_error": …, "server_time": …}`（`token_expired`、`revoked`、`reregister_required`、`not_admitted`、`bad_credential` 之一），不升级。
 - 每条 WebSocket 文本消息是一帧，一个 JSON 对象，UTF-8，结尾的换行可有可无。请求、回复的形状和本机协议一样（4.14：`op`、`id`、`ok`、`error`，`hello` 的回复字段在顶层）；这条连接上的事件（`auth_expiring`、`msg.deliver`、`sync.changed` 等）属于整条连接，不带 `stream`，只有 `status.follow` 开的流带。帧与正文的上限和本机协议相同，云端可以在 `hello` 的 `limits` 里给出更小的正文上限。二进制消息、超过上限的帧，云端回 `frame_too_large` 并断开；远远超出上限的帧，云端可以不发错误帧，直接以 WebSocket 关闭码 `1009` 关闭。
 - 云端结束连接时先发一个 `id` 为 `null` 的错误帧（`error.code` 是 `token_expired`、`revoked`、`replaced`、`shutdown`、`internal` 等，见下面「错误码」），再以 WebSocket 关闭码 `1008` 关闭。公网部署的云端自己关闭时发 `internal`；局域网中枢 `hub stop` 时发 `shutdown`（5.11）。
-- 第一帧是 `hello`，之前发别的请求回 `bad_request` 并断开，和本机协议一样。握手成功后 10 秒（初值）内没发 `hello` 的，云端以 `bad_request` 结束连接；同一台设备握手成功、还没发 `hello` 的连接最多 4 条（初值），再多的握手回 HTTP 429。这些是流量控制，不是安全措施。`hello`：`{"op":"hello","v":1,"device":{"version":"…","rules_versions":[1,2]},"queue":{"id":"…","seq":…}|null}`，`rules_versions` 是设备认得的规则文件版本（4.15），不写按 `[1]`；`queue` 是设备上次确认到的中继队列位置（见下面「中继队列」）。回复：`{v, device_id, user, server_time, limits, lines, notices}`：`user` 是这台设备的用户的稳定标识（同提案的 `initiator.user`）；`limits` 另含 `inflight_sends`（这条连接上同时在途的 `msg.send` 最多几条，初值 64；超过的回 `limit_reached`，设备当临时错误重发，连接不断）。`msg.send` 之外的请求（`auth.renew`、`proposal.submit`、`proposal.get` 等）在一条连接上同时在途的最多 16 个（初值），超过的同样回 `limit_reached`；这些都是流量控制；`lines` 是这台设备参加的 line 的名字；`notices` 是设备离线期间积下的通知（见下面「控制通道」里给用户所有设备推的那几种），设备离线也不会错过。版本不支持时回 `error` 并带 `supported`，和本机协议一样。
+- 第一帧是 `hello`，之前发别的请求回 `bad_request` 并断开，和本机协议一样。握手成功后 10 秒（初值）内没发 `hello` 的，云端以 `bad_request` 结束连接；同一台设备握手成功、还没发 `hello` 的连接最多 4 条（初值），再多的握手回 HTTP 429。这些是流量控制，不是安全措施。`hello`：`{"op":"hello","v":1,"device":{"version":"…","rules_versions":[1,2]},"queue":{"id":"…","seq":…}|null}`，`rules_versions` 是设备认得的规则文件版本（4.15），不写按 `[1]`；可选的 `device.hub_schema` 是 `{core, lan, relay}`：这台设备的 batolin 建一个新中枢时，`control.db` 的核心链、局域网中枢的链、`relay.db` 的链各会走到第几步（决定记录 0040，只用于 5.11「移交中枢」）；`queue` 是设备上次确认到的中继队列位置（见下面「中继队列」）。回复：`{v, device_id, user, server_time, limits, lines, notices}`：`user` 是这台设备的用户的稳定标识（同提案的 `initiator.user`）；`limits` 另含 `inflight_sends`（这条连接上同时在途的 `msg.send` 最多几条，初值 64；超过的回 `limit_reached`，设备当临时错误重发，连接不断）。`msg.send` 之外的请求（`auth.renew`、`proposal.submit`、`proposal.get` 等）在一条连接上同时在途的最多 16 个（初值），超过的同样回 `limit_reached`；这些都是流量控制；`lines` 是这台设备参加的 line 的名字；`notices` 是设备离线期间积下的通知（见下面「控制通道」里给用户所有设备推的那几种），设备离线也不会错过。局域网中枢的回复另带 `hub: {device_name, version, hub_schema}`：中枢所在那台设备的名字、它的 batolin 版本、它自己的存储此刻在三条链上各走到第几步（形状同上）。只有已经加入的设备拿得到这个回复。版本不支持时回 `error` 并带 `supported`，和本机协议一样。
 - 访问令牌到期前 5 分钟，云端发 `{"event":"auth_expiring"}`；设备续期后发 `auth.renew`，参数 `access_token` 和一个新的 DPoP 证明（`htm` 为 `GET`，`htu` 和握手相同，带新令牌的 `ath`，`jti` 进同一张防重放表）。新令牌的 `cnf.jkt` 和 `sub` 必须等于这条连接认定的设备，否则回 `bad_credential` 并断开。到期时还没换上的，云端以 `token_expired` 结束连接。
 - 心跳：云端每 30 秒发一次 WebSocket 的 ping，连续两次没有 pong 就认为断了。设备超过 75 秒没收到 ping，或者一个请求 30 秒没有回复，也认为断了，立即重连（合上盖子再打开时，连接可能看着还在，实际早就不通了）。设备醒来或网络变化时立即重连，并把退避复位。断开之后云端那边的宽限期（初值 60 秒）和 `unknown` 见 5.5。设备断线后按退避重连（初值 1 秒，每次加倍，上限 5 分钟，加随机抖动）。
 - 同一台设备同一时刻只有一条连接：新连接的 `hello` 被接受时，旧连接以 `replaced` 结束，旧连接上还没处理的帧丢掉，中继在途的下行回到新 `hello` 带的位置。被 `replaced` 的设备不自动重连，`batolin doctor` 报告，人执行 `batolin device connect` 或者本机进程下次启动时再连；本机进程自己已经放弃了的旧连接上收到的 `replaced` 忽略（例如醒来时已经开了新连接、旧的还没断）。拿到私钥的一方可以反复把真设备挤下去、收下并确认它的下行（8.2 被盗的设备）；所以 `replaced` 每次都记下，短时间里反复发生时云端在这个用户所有设备的命令行里提示，并显示在网页上。同一个数据目录被复制到另一台机器（5.1 不允许）时也会这样来回挤。这些都只是提示，是护栏。
@@ -2098,6 +2098,7 @@ sequenceDiagram
 | `line_taken` | 建 line 时这个名字在部署里已被占用（不说是谁的） |
 | `transfer_failed` | 局域网中枢的移交在交出状态时失败（`hub.handover` 的 `failed` 的 `reason`，5.11「移交时交出状态」） |
 | `hub_moving` | 局域网中枢正在移交（5.11），暂不接受新的提案；稍后连新中枢再交 |
+| `schema_mismatch` | 移交局域网中枢时，旧中枢和目标设备的中枢存储版本不同（5.11「移交中枢」，决定记录 0040）；`details` 写明先升级哪台设备上的 batolin |
 | `internal` | 云端自己的错误；也是提案执行时出了不该出的问题时 `failed` 的 `reason`（例如 `collaborator.remove` 重写后的规则校验不过） |
 | `invite_invalid` | 邀请不存在、已经用掉、作废或过期（`invite.accept` 的 `failed` 的 `reason`）；邀请链接的页面对这几种只显示同一句话 |
 | `rules_changed` | 改规则的提案所基于的 `rules_version` 已经不是当前的（`line.rules`）；提交时是请求的错误码，确认时是 `failed` 的 `reason`。4.14 里也有它 |
@@ -2190,6 +2191,11 @@ sequenceDiagram
 **移交中枢**
 
 - 管理员发起：`batolin hub handover <目标设备>`，交 `hub.handover` 并当场用确认密钥做第一次确认（4.13「局域网上交了就当场确认」）；目标设备上的人执行 `batolin hub accept`：命令行先用这台设备的确认密钥做第二次确认（只接受种类是 `hub.handover`、目标正是这台设备的提案；第二次确认只能这样做，因为它表示目标设备已经准备好接手：在别的设备上确认了，中枢冻结，目标却没在起新中枢，10 分钟后白白失败），再让本机进程照下面「移交时交出状态」起新中枢（4.14 `hub.accept`，生成新的证书）。所以 `batolin confirm` 遇到移交给这台设备的 `hub.handover` 时不确认（`not_allowed`，提示用 `batolin hub accept`），拒绝照常。不带 `--listen` 时，地址按 `hub start` 同一套候选网卡的规则选，端口用 7443，被占用时报错、提示用 `--listen` 指定，不用 `0`。中枢和这台设备的本机进程是同一个操作系统用户、又接入了宿主账号时，同 `hub start` 要 `--same-user`。目标设备归另一个账号时，管理员的身份随之移交给那个账号。
+- **两边的中枢存储版本要相同**（决定记录 0040）：旧中枢的 `hub_schema`（5.10 `hello` 回复的 `hub.hub_schema`）和目标设备报的 `device.hub_schema`（它最近一次 `hello`）三个数都相等才移交。不做存储迁移。查三次，都在冻结之前：
+  1. 中枢收到 `hub.handover` 时比，不同（包括目标没报）就不建这份提案；
+  2. 目标设备的 `batolin hub accept` 在第二次确认之前，按中枢的 `hello` 回复里的 `hub` 比（`schema_mismatch` 的 `details.hub` 就取自它），不同或者中枢没报，就不确认，什么都不动；
+  3. 中枢收到第二次确认时，在进入「移交中」的同一个事务里再比一次，不同就不接受这次确认，提案留在 `pending`，升级之后再执行一次 `batolin hub accept`。
+  三处都回 `schema_mismatch`，`details` 为 `{hub: {device_name, version, hub_schema}, target: {device_name, version, hub_schema}, upgrade}`：没报的一边 `hub_schema` 为 `null`；`upgrade` 是要先升级 batolin 的设备名的数组：三个数都不大于对方的那一边，没报的那一边，两边各有大有小时两边都在。命令行照它说「先在 <设备> 上升级 batolin（4.13 `batolin start`）」，写出两边的版本。两边都不认识这个字段时谁也不查，`hub.transfer` 写不进去就照下面回滚。
 - 撤回：管理员做完第一次确认、目标还没确认之前，这份 `hub.handover` 还能停下：管理员用确认密钥签一个拒绝（`batolin confirm --reject`，同 `proposal.reject`），或者目标所属账号的人不接受、在这个账号的任何一台设备上同样签拒绝，提案都变成 `rejected`。`batolin hub handover` 在第一次确认之后提示这一点（选错了目标可以这样撤回）。目标确认之后中枢已经进入「移交中」并冻结（下面「移交时交出状态」），不能再撤回，只能等交出完成或者超时失败。
 - 过程：
   1. 两边都确认的那一刻，旧中枢进入「移交中」并冻结：一切会改状态的操作回 `hub_moving`，还在 `pending` 的提案作废（`cancelled`，`reason` 为 `hub_moved`），细节见下面「移交时交出状态」。
@@ -2203,7 +2209,12 @@ sequenceDiagram
      - 地址是别的设备连得到的，同下面「控制通道里多出来的操作」里 `hub.transfer` 对 `address` 的那一条。
 
      都对了，设备把新证书和指纹写进 `cloud.json`、记下新的纪元号，改连新地址（用新证书钉住），照 5.10「重连之后的顺序」接上。
-  4. 旧中枢之后只对来连它的设备推同一条 `hub.moved`，直到 `exp`，然后删掉自己的证书私钥和全部状态（护栏：旧中枢的主人不删，它就还在）。线上的顺序：已移交的旧中枢照常完成 TLS 握手、照常续期（设备拿得到令牌，才连得上 WebSocket）；WebSocket 升级之后、处理 `hello` 之前，先推 `hub.moved` 事件（5.10「控制通道」），再以 `hub_moving` 结束连接（5.10「连接」的关闭顺序），不处理任何请求。
+  4. 旧中枢之后只对来连它的设备推同一条 `hub.moved`，直到 `exp`。到了 `exp`（那时机器关着的，下次本机进程或中枢进程起来时）：
+     - 中枢进程停下，不再听、不再广播，之后也不再拉起；
+     - 删掉证书的私钥和只有中枢才用的状态（`control.db`、`relay.db` 和中枢数据目录里的别的文件）；
+     - 只留一份移交记录 `<中枢数据目录>/handed-over.json`：`{network_id, epoch, to: {device_name, address, fingerprint}, at, exp}`，让人看得出这里曾是中枢、交给了谁。`batolin hub status` 照它说「已移交给 <设备>（<时刻>），这台设备现在是成员」；`exp` 之前说「已移交，还在给没换过来的设备指路，到 <exp> 为止」。
+     - 这台设备自己的本机进程照常作为成员连新中枢（它收到 `hub.moved` 时已经改连），不受影响。之后在这台设备上执行 `hub start` 是起一个新的网络（新的 `network_id`），先删掉这份记录。
+     删除是护栏：删之前的备份、拷贝不受影响，旧中枢的主人不让它删（关着机器、改了代码），它就还在（8.2）。线上的顺序：已移交的旧中枢照常完成 TLS 握手、照常续期（设备拿得到令牌，才连得上 WebSocket）；WebSocket 升级之后、处理 `hello` 之前，先推 `hub.moved` 事件（5.10「控制通道」），再以 `hub_moving` 结束连接（5.10「连接」的关闭顺序），不处理任何请求。
 - 换过钉的设备拒绝 `epoch` 比自己记下的小的中枢：对它们，旧中枢之后即使还在，也冒充不了新中枢。还没换钉的设备仍认旧证书：持旧私钥的人（`exp` 之后没删私钥的旧中枢主人、偷到备份又知道备份口令的人）能冒充中枢，或者签一条纪元号很大的 `hub.moved`，让设备之后拒绝正当的新中枢。被这样锁住的设备，照下面「过了 `exp` 才回来的设备」重新加入：重新加入经人比对核对码换钉，纪元号以新中枢的为准，不和记下的比。
 - 地址变了：设备连钉住的地址连续失败 3 次（初值）之后，在 mDNS 里找 `network_id` 相同的中枢（一次查询收 2 秒的回应，初值；找的动作本身也按退避间隔重复），逐个试它们广播的地址。广播来的地址先过 `hub.moved` 对地址的同一套规则（不是回环、链路本地、组播、广播、未指定地址），不过的跳过。本机 `cloud.json` 指向 `https://127.0.0.1:<端口>`（中枢那台机器自己的设备）时不按 mDNS 改地址。观察连接和 `GET /lan/moved` 各有超时（初值 5 秒）。对每个地址：
   1. 先建一条只用来观察的 TLS 连接（不做链校验），拿到对方出示的证书。
