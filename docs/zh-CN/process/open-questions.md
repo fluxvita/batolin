@@ -20,6 +20,7 @@
 - 控制面与中继拆成不同进程、中继多实例：[#32](https://github.com/fluxvita/batolin/issues/32)
 - 5.9 的控制通道、远程生成的并发上限、生成的席位名里设备区分段的写法：[#33](https://github.com/fluxvita/batolin/issues/33)
 - 多个调度方同时用同一个席位时要不要有「占用」：[#34](https://github.com/fluxvita/batolin/issues/34)
+- batolin 启动的席位可选在前台（tmux）起：[#255](https://github.com/fluxvita/batolin/issues/255)。它要解决的是「看得到、接得上一个跑着的会话」，现在由两样做到：界面和 `seat show` 里只读的会话记录（决定记录 0036，凡是声明了 `transcript` 的宿主），以及「进入」打开宿主原生的接入（Claude Code 的 `claude attach`、Antigravity 的 `agy --conversation`）。剩下的空缺是每批一个进程的宿主（Antigravity、dsh）在一批跑着的时候插手：tmux 帮不上，那个进程只活一轮。建议移出 0.3.0，等有人用过「进入」和会话记录、还说看不到或接不上时再开。
 
 ## 12. 还没有依据的地方
 
