@@ -791,6 +791,8 @@ function cascadeCancelTree(l: Line, rootId: string) {
 const S = (name: string): From => ({ kind: "seat", name });
 const P: From = { kind: "person", name: ME };
 const later = (ms: number, fn: () => void) => setTimeout(fn, ms);
+const DEMO_AUTOPLAY = process.env["UI_DEMO_NO_AUTOPLAY"] !== "1";
+const laterAutoplay = (ms: number, fn: () => void) => (DEMO_AUTOPLAY ? later(ms, fn) : undefined);
 
 // --- the play ------------------------------------------------------------------------------
 
@@ -1109,7 +1111,7 @@ function seedFleet() {
       "0.2.0 可以发了：\n· release 包：dist/batolin-0.2.0.tgz\n· 基准：wait p50 41ms → 28ms\n· iOS：TestFlight build 214\n· 发布说明页已换新样式\n要我现在打 tag 吗？",
   });
 
-  later(14000, () => {
+  laterAutoplay(14000, () => {
     send(
       l,
       S("build"),
@@ -1120,7 +1122,7 @@ function seedFleet() {
     setState(l, "build", { state: "idle" });
     checkDone(l, b);
   });
-  later(22000, () => {
+  laterAutoplay(22000, () => {
     send(l, S("ui"), "seat.orch", "修好了：换成了 JSON 往返，Safari 17 / 16 都验证过，登录正常。", {
       reply_to: fix.id,
       kind: "done",
@@ -1199,7 +1201,7 @@ function seedSolo() {
     done: new Set([b.id]),
     summary: "attach 做完了：实现、12 个测试、review 都过了，next 预发布包已发布。",
   });
-  later(18000, () => {
+  laterAutoplay(18000, () => {
     send(l, S("backend"), "seat.lead", "做完了：别的设备上的席位会打印在哪台、用什么命令进入。", {
       reply_to: a.id,
     });
@@ -1284,7 +1286,7 @@ function seedTeam() {
     ago: 6,
   });
   void g2;
-  later(20000, () => {
+  laterAutoplay(20000, () => {
     send(
       l,
       S("julian-core"),

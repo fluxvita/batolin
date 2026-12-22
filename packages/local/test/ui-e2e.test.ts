@@ -322,7 +322,7 @@ describe("batolin ui: headless Chromium E2E regression suite", {
 
     const demoScript = new URL("../demo/ui-demo.ts", import.meta.url).pathname;
     demoProc = spawn(process.execPath, [demoScript], {
-      env: { ...process.env, PORT: String(demoPort) },
+      env: { ...process.env, PORT: String(demoPort), UI_DEMO_NO_AUTOPLAY: "1" },
       stdio: "ignore",
     });
     await waitForHttp(`http://127.0.0.1:${demoPort}/signal-lab`, 12_000);
