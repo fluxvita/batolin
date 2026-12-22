@@ -320,20 +320,21 @@ describe("batolin ui: headless Chromium E2E regression suite", {
     cdpPort = await getFreePort();
     userDataDir = mkdtempSync(join(tmpdir(), "batolin-e2e-chrome-"));
 
+    if (CHROME_BIN === null) throw new Error("No Chromium binary found");
     const demoScript = new URL("../demo/ui-demo.ts", import.meta.url).pathname;
     demoProc = spawn(process.execPath, [demoScript], {
       env: { ...process.env, PORT: String(demoPort), UI_DEMO_NO_AUTOPLAY: "1" },
       stdio: "ignore",
     });
-    await waitForHttp(`http://127.0.0.1:${demoPort}/signal-lab`, 12_000);
-
-    if (CHROME_BIN === null) throw new Error("No Chromium binary found");
     chromeProc = spawn(
       CHROME_BIN,
       [
         "--headless=new",
         `--remote-debugging-port=${cdpPort}`,
         `--user-data-dir=${userDataDir}`,
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-extensions",
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-gpu",
@@ -342,7 +343,10 @@ describe("batolin ui: headless Chromium E2E regression suite", {
       ],
       { stdio: "ignore" },
     );
-    await waitForHttp(`http://127.0.0.1:${cdpPort}/json/version`, 12_000);
+    await Promise.all([
+      waitForHttp(`http://127.0.0.1:${demoPort}/signal-lab`, 15_000),
+      waitForHttp(`http://127.0.0.1:${cdpPort}/json/version`, 20_000),
+    ]);
   });
 
   after(async () => {
