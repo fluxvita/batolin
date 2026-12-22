@@ -49,6 +49,13 @@ import { revokeConfirmKeysOfDevice } from "./confirm-keys.ts";
 import { Confirming } from "./confirming.ts";
 import { recordDeviceSchema } from "./device-schemas.ts";
 import { FOLLOW_MS, followAddress } from "./follow.ts";
+import {
+  HANDED_OVER_FILE,
+  type HandedOver,
+  handedOverRecord,
+  pastExp,
+  writeHandedOver,
+} from "./handed-over.ts";
 import { HANDOVER_OPS, Handover } from "./handover.ts";
 import { type Listen, readHub, writeHubFile } from "./hub-data.ts";
 import { hubSchema } from "./hub-schema.ts";
@@ -197,6 +204,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     if (hub === null) {
       throw new LanHubStartError(`${checked.path} has no hub: batolin hub start initializes it`);
     }
+    // hub.json, under a name retire() does not shadow.
+    const hubFile = hub.file;
     // A hand-over to this machine not yet committed (5.11): nothing listens before the old hub's
     // hub.moved exists.
     const accepting = readAcceptRecord(checked.path);
@@ -224,6 +233,11 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       db.close();
     });
     startHooks.afterStores();
+    // Past its hand-over's exp while this machine was off (5.11 step 4): retired now, before
+    // anything listens or is advertised, and never started again.
+    if (pastExp(db, options.now?.() ?? Date.now())) {
+      throw new Retiring(handedOverRecord(db, hub.file.network_id));
+    }
     // The holder's key (process.ts ADDR_FILE): in the recorded address only, never sent.
     const key = newHolderKey();
     const holderRequests = new HolderRequests(key, options.now);
@@ -265,18 +279,19 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       if (retiring || self === null) return;
       retiring = true;
       const hub = self;
+      // What it leaves (handed-over.json), read while its database is open.
+      let record: HandedOver | null = null;
+      try {
+        record = handedOverRecord(db, hubFile.network_id);
+      } catch (err) {
+        log(`retiring: the hand-over's record not read: ${String(err)}`);
+      }
       void hub
         .close()
         .catch((err: unknown) => log(`retiring: closing: ${String(err)}`))
         .then(() => {
           // Each on its own: one that cannot be removed does not keep the others.
-          for (const name of RETIRED_FILES) {
-            try {
-              rmSync(join(checked.path, name), { force: true });
-            } catch (err) {
-              log(`retiring: ${name} not removed: ${String(err)}`);
-            }
-          }
+          leaveRecord(checked.path, record, log);
           log("retired: this hub's key and state are removed");
         })
         .finally(() => options.onRetired?.());
@@ -767,7 +782,45 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
   } catch (err) {
     await closeServers();
     undo();
+    if (err instanceof Retiring) {
+      leaveRecord(checked.path, err.record, log);
+      log("retired at start: handed over, past its exp: this hub's key and state are removed");
+      throw new LanHubStartError(
+        "this hub was handed over and its hand-over is past its exp: it is retired (batolin hub status)",
+      );
+    }
     throw err;
+  }
+}
+
+/** Thrown inside startLanHub: the hub is to retire (past its hand-over's exp), with its record. */
+class Retiring extends Error {
+  readonly record: HandedOver | null;
+  constructor(record: HandedOver | null) {
+    super("retiring");
+    this.record = record;
+  }
+}
+
+/**
+ * The hub retired (5.11 step 4): its record written (handed-over.json), then its key and every
+ * file only the hub uses removed, each on its own (one that cannot be does not keep the others).
+ * hub.log stays.
+ */
+function leaveRecord(dir: string, record: HandedOver | null, log: (line: string) => void): void {
+  if (record !== null) {
+    try {
+      writeHandedOver(dir, record);
+    } catch (err) {
+      log(`retiring: ${HANDED_OVER_FILE} not written: ${String(err)}`);
+    }
+  }
+  for (const name of RETIRED_FILES) {
+    try {
+      rmSync(join(dir, name), { force: true });
+    } catch (err) {
+      log(`retiring: ${name} not removed: ${String(err)}`);
+    }
   }
 }
 
