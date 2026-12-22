@@ -6,7 +6,10 @@
 // the sandbox's temporary data directory is used.
 
 import assert from "node:assert/strict";
+import { PassThrough, Readable } from "node:stream";
 import { describe, it } from "node:test";
+import { EXIT } from "../../src/cli/command.ts";
+import { main } from "../../src/cli/main.ts";
 import { certificateFingerprint, writeCloudFile } from "../../src/cloud/cloud-file.ts";
 import { deviceKey } from "../../src/device-key.ts";
 import { prepareHome } from "../../src/home.ts";
@@ -21,6 +24,10 @@ import { identity, inProcessWithStore, Sandbox } from "../helpers.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
 
 const NETWORK = "EREREREREREREREREREREQ";
+/** This process's start, as ps prints lstart (compared, not parsed). */
+const STARTED = new Date(Date.now() - process.uptime() * 1000)
+  .toString()
+  .replace(/^(\w+) (\w+) (\d+) (\d+) ([\d:]+).*$/, "$1 $2 $3 $5 $4");
 
 async function until(f: () => boolean, ms: number): Promise<boolean> {
   const end = Date.now() + ms;
@@ -73,10 +80,16 @@ describe("the hub's machine and its own hub (step 1)", () => {
       network_id: NETWORK,
       epoch: 1,
     });
-    // The local process as it runs, its cloud link the real one.
+    // The local process as it runs, its cloud link the real one; its log kept.
+    const logged: string[] = [];
     const local = inProcessWithStore(t, sb, (store) => ({
-      ...localParts(sb.paths, store, () => {}),
-      snapshots: new ProcessSnapshots({ read: async () => "" }),
+      ...localParts(sb.paths, store, (line) => logged.push(line)),
+      // This test process alone, under pid 1: hub start run from it below is an operator's, as
+      // from a terminal (the tests may themselves run inside a host session).
+      snapshots: new ProcessSnapshots({
+        read: async () =>
+          `${process.pid} 1 ${process.geteuid?.() ?? 0} ${STARTED} node node test\n`,
+      }),
       envReader: async () => null,
     }));
     await local.start(identity(sb.home));
@@ -92,5 +105,31 @@ describe("the hub's machine and its own hub (step 1)", () => {
       await until(() => cloud.status().state === "offline", 10_000),
       JSON.stringify(cloud.status()),
     );
+
+    // Three tries failed: the link's next is 6 s away at the least (1, 2, 4, then 8 s, jittered by
+    // a quarter). hub start then has this machine's local process connect now, not then.
+    const failed = () => logged.filter((l) => l.includes("cloud: cannot connect")).length;
+    const before = failed();
+    assert.ok(await until(() => failed() >= before + 3, 20_000), logged.join("\n"));
+    const startedAt = Date.now();
+    const out: string[] = [];
+    const stdout = new PassThrough();
+    stdout.on("data", (d: Buffer) => out.push(d.toString()));
+    const code = await main(["hub", "start"], {
+      env: { BATOLIN_HOME: sb.home, PATH: process.env["PATH"] ?? "" },
+      stdin: Readable.from([]),
+      stdout,
+      stderr: stdout,
+      inHostSession: async () => false,
+    });
+    assert.equal(code, EXIT.ok, out.join(""));
+    t.after(async () => {
+      await stopHub(dir);
+    });
+    assert.ok(
+      await until(() => cloud.status().state === "connected", 3_000),
+      `not connected within 3 s of hub start: ${JSON.stringify(cloud.status())}\n${out.join("")}\n${logged.slice(-8).join("\n")}`,
+    );
+    assert.ok(Date.now() - startedAt < 6_000);
   });
 });

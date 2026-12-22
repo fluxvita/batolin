@@ -15,6 +15,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { hubStatusLines } from "../../src/cli/commands/hub.ts";
 import {
   certificateFingerprint,
   readCloudFile,
@@ -23,7 +24,7 @@ import {
 import { CloudLink } from "../../src/cloud/cloud-link.ts";
 import { signConfirmation } from "../../src/confirm-key.ts";
 import { DEVICE_KEY_FILE } from "../../src/device-key.ts";
-import { HUB_LOG, hubDir, hubStatus, stopHub } from "../../src/hub/lan/control.ts";
+import { HUB_LOG, type HubStatus, hubDir, hubStatus, stopHub } from "../../src/hub/lan/control.ts";
 import { processAlive } from "../../src/local/lock.ts";
 import { localParts } from "../../src/local/process.ts";
 import { ProcessSnapshots } from "../../src/local/proctree.ts";
@@ -267,6 +268,22 @@ describe("a LAN hub handed over, the devices still sending and receiving (#131)"
       })()}`,
     );
     assert.equal((await hubStatus(newDir))?.online_devices, 3);
+    // The old hub says it was handed over, to which device, at which epoch, until when it points
+    // the devices still to come there (hub status, 5.11), not only that it runs at epoch 1.
+    const old = (await hubStatus(r.dir))?.moved_away;
+    assert.equal(old?.state, "moved");
+    assert.equal(old?.device, other.device.id);
+    assert.equal(old?.epoch, 2);
+    assert.ok((old?.exp ?? 0) * 1000 > Date.now(), "an exp ahead");
+    // And hub status says so, right after whether it runs.
+    const shown = hubStatusLines((await hubStatus(r.dir)) as HubStatus);
+    assert.match(
+      shown[1] ?? "",
+      new RegExp(
+        `^handed over to device .*\\(${other.device.id}\\).*, epoch 2: this hub is frozen$`,
+      ),
+      shown.join("\n"),
+    );
 
     // The unacked message: again from the new hub, at the same place in the queue, once.
     assert.ok(await until(() => sp.delivered.filter((f) => bodyOf(f) === "unacked").length >= 2));
