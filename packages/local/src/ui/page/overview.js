@@ -740,7 +740,9 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
       lastY = e.clientY;
       apply();
     } else if (mode === "marquee") {
-      const r = viewportEl.getBoundingClientRect();
+      const refEl =
+        marqueeEl.offsetParent instanceof HTMLElement ? marqueeEl.offsetParent : viewportEl;
+      const r = refEl.getBoundingClientRect();
       const x1 = Math.min(startX, e.clientX) - r.left;
       const y1 = Math.min(startY, e.clientY) - r.top;
       const mw = Math.abs(e.clientX - startX);

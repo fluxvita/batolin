@@ -12619,18 +12619,21 @@ function wire() {
       },
       onMarqueeSelect: (rect, additive) => {
         if (!additive) page.selectedNodes.clear();
+        const tol = 6;
         for (const item of el("territory-graph").querySelectorAll(
           "[data-drag-key], .t-ghost-slot[data-ghost-seat]",
         )) {
           const k = item.getAttribute("data-drag-key") ?? item.getAttribute("data-ghost-seat");
           if (k === null) continue;
-          const b = item.getBoundingClientRect();
-          const intersects =
-            b.right >= rect.left &&
-            b.left <= rect.right &&
-            b.bottom >= rect.top &&
-            b.top <= rect.bottom;
-          if (intersects) page.selectedNodes.add(k);
+          const boxEl =
+            item.querySelector(".t-node-box, .t-ghost-box, .t-pool-box, .t-src-box") ?? item;
+          const b = boxEl.getBoundingClientRect();
+          const contained =
+            b.left >= rect.left - tol &&
+            b.right <= rect.right + tol &&
+            b.top >= rect.top - tol &&
+            b.bottom <= rect.bottom + tol;
+          if (contained) page.selectedNodes.add(k);
         }
         syncSelectionBadge();
         draw();
