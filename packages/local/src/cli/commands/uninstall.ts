@@ -406,6 +406,9 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
           exit = outcome;
           say("the data directory is kept: the device is not revoked");
         }
+        // Not revoked, the data deleted all the same (0035): what is left for the person to do
+        // makes it 1, and is said again last.
+        if (outcome === "unreachable") failed = true;
       }
 
       // 3. Stopping: the mark first, then the local process (with the instances it started).
@@ -493,6 +496,11 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
         say(`deleted ${home}`);
       }
       say("to remove the command itself: npm uninstall --global @fluxvita/batolin");
+      if (result.revoke === "unreachable" && cloud.kind === "present") {
+        say(
+          `${result.data_dir.deleted ? "the data directory is deleted; " : ""}this device is not revoked yet: run on another device of yours: batolin device revoke ${cloud.file.device_name}`,
+        );
+      }
       if (ctx.json) ctx.emit(result, () => "");
       if (exit !== EXIT.ok) return exit;
       return failed ? EXIT.error : EXIT.ok;
@@ -549,9 +557,13 @@ async function revokeDevice(
       `the revocation of ${file.device_id} could not be submitted: ${(err as Error).message}`,
     );
   }
-  if (!(await connected(c, ctx.signal, deps))) {
+  const reached = await connected(c, ctx.signal, deps);
+  if (reached !== "connected") {
+    // Said as it is: refused or gone now (offline), or not connected in the time waited.
     return unreachable(
-      `${upstream} could not be reached within ${(deps.reachMs ?? REACH_MS) / 1000} s`,
+      reached === "offline"
+        ? `${upstream} cannot be reached now (offline)`
+        : `${upstream} did not connect within ${(deps.reachMs ?? REACH_MS) / 1000} s`,
     );
   }
   let submitted: Submitted;
@@ -613,7 +625,15 @@ async function revokeDevice(
  * for at most `reachMs` (REACH_MS) while it is connecting: a local process just started needs a
  * moment. Offline: not up, at once.
  */
-async function connected(c: Client, signal: AbortSignal, deps: UninstallDeps): Promise<boolean> {
+/**
+ * Whether the cloud or hub is connected, as local.status says: at once when it is, or when the
+ * link already finds it offline (backing off); otherwise asked again until REACH_MS has passed.
+ */
+async function connected(
+  c: Client,
+  signal: AbortSignal,
+  deps: UninstallDeps,
+): Promise<"connected" | "offline" | "timeout"> {
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? abortableSleep;
   const deadline = now() + (deps.reachMs ?? REACH_MS);
@@ -627,10 +647,11 @@ async function connected(c: Client, signal: AbortSignal, deps: UninstallDeps): P
     } catch (err) {
       if (err instanceof AbortedError) throw err;
     }
-    if (state === "connected") return true;
+    if (state === "connected") return "connected";
     // offline: the link found it cannot reach the cloud (it is backing off); waiting is for a
     // link still connecting (a local process just started).
-    if (state === "offline" || now() >= deadline) return false;
+    if (state === "offline") return "offline";
+    if (now() >= deadline) return "timeout";
     await sleep(Math.min(deps.pollMs ?? 250, Math.max(0, deadline - now())), signal);
   }
 }

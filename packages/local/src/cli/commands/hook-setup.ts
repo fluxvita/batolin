@@ -294,12 +294,13 @@ function planDir(dir: string, mode: Mode, own: HookOwner): DirPlan {
   try {
     if (!statSync(dir).isDirectory()) return end("failed", `${dir} is not a directory`);
   } catch {
-    return end(
-      "skipped",
-      mode === "install"
-        ? `there is no directory ${dir}: open Claude Code once with this account first`
-        : `there is no directory ${dir}`,
-    );
+    // Taking out: no directory, no hooks in it (4.13 hook uninstall's unchanged, "本来就没有").
+    return mode === "install"
+      ? end(
+          "skipped",
+          `there is no directory ${dir}: open Claude Code once with this account first`,
+        )
+      : end("unchanged", `there is no directory ${dir}: no hooks to take out`);
   }
   let original: string | null = null;
   let fileMode = 0o600;
@@ -565,6 +566,9 @@ async function runHooks(
     if (!ctx.json) ctx.stdout.write(`${text}\n`);
   };
   const toWrite = plans.filter((p) => p.write !== null || p.skill?.change != null);
+  // The directories something was to be written in: only theirs get a result line after the
+  // writing; the others' line above (nothing to write, skip, cannot) is said once.
+  const planned = new Set(toWrite.map((p) => p.out));
   for (const p of plans) {
     const nothing =
       mode === "install"
@@ -647,6 +651,7 @@ async function runHooks(
   const results = plans.map((p) => p.out);
   ctx.emit(results, () =>
     results
+      .filter((r) => planned.has(r) || skillLine(r) !== null)
       .map((r) =>
         [
           `${r.settings}: ${r.result}: ${r.message}`,

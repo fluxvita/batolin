@@ -2291,9 +2291,13 @@ export function hostOffWith(
 export function builtinActive(config: () => Config | null): (host: string) => boolean {
   return (host) => {
     if (host === "antigravity") return config()?.adapters.get(host)?.enabled === true;
-    // A host whose default account is taken in explicitly (4.14): once one is. These are the
-    // builtin hosts only, whose default_account is the registered one whatever a hello says.
-    if (explicitDefault(host)) return config()?.adapters.has(host) === true;
+    // A host whose default account is taken in explicitly (4.14): once one is, its env written or
+    // a scan entry; an entry with only other settings (claim, say) takes nothing in. These are
+    // the builtin hosts only, whose default_account is the registered one whatever a hello says.
+    if (explicitDefault(host)) {
+      const s = config()?.adapters.get(host);
+      return s !== undefined && (s.envGiven === true || s.scan.length > 0);
+    }
     return true;
   };
 }
