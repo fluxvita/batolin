@@ -1946,6 +1946,7 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  *   onEditSquad?: (squadId: string) => void,
  *   onDeleteSquad?: (squadId: string) => void,
  *   onLaunchSquadRescue?: (squadId: string) => void,
+ *   onGroupSelected?: (triggerEl: Element) => void,
  *   onAssignSeatSquad?: (seat: string, squadId: string | null) => void,
  *   onImportSeats?: () => void,
  *   onSelectPermActor: (actor: string, dryTarget?: string) => void,
@@ -2467,6 +2468,100 @@ export function renderTerritoryCanvas(ctx) {
       svgEl(doc, "stop", { offset: "100%", "stop-color": "#0ea5e9" }),
     );
     defs.append(flowGrad);
+
+    // White-base luminous state washes & flowing sheen gradients (zero harsh colored card outlines!)
+    /** @type {readonly [string, readonly (readonly [string, string, string])[], boolean][]} */
+    const stateGrads = [
+      [
+        "bat-wash-working",
+        [
+          ["0%", "#ffffff", "0"],
+          ["28%", "#dbeffe", "0.66"],
+          ["50%", "#eff8ff", "0.45"],
+          ["72%", "#dbeffe", "0.66"],
+          ["100%", "#ffffff", "0"],
+        ],
+        false,
+      ],
+      [
+        "bat-wash-ask",
+        [
+          ["0%", "#ffffff", "0"],
+          ["26%", "#fde68a", "0.48"],
+          ["50%", "#fef3c7", "0.78"],
+          ["74%", "#fde68a", "0.48"],
+          ["100%", "#ffffff", "0"],
+        ],
+        false,
+      ],
+      [
+        "bat-wash-ask-rest",
+        [
+          ["0%", "#ffffff", "1"],
+          ["100%", "#fffbeb", "1"],
+        ],
+        true,
+      ],
+      [
+        "bat-wash-done",
+        [
+          ["0%", "#ffffff", "0"],
+          ["30%", "#bbf7d0", "0.42"],
+          ["52%", "#dcfce7", "0.58"],
+          ["74%", "#bbf7d0", "0.38"],
+          ["100%", "#ffffff", "0"],
+        ],
+        false,
+      ],
+      [
+        "bat-wash-done-rest",
+        [
+          ["0%", "#ffffff", "1"],
+          ["100%", "#f3fdf7", "1"],
+        ],
+        true,
+      ],
+      [
+        "bat-wash-fail",
+        [
+          ["0%", "#ffffff", "0"],
+          ["30%", "#fecaca", "0.48"],
+          ["50%", "#fee2e2", "0.68"],
+          ["70%", "#fecaca", "0.48"],
+          ["100%", "#ffffff", "0"],
+        ],
+        false,
+      ],
+      [
+        "bat-wash-fail-rest",
+        [
+          ["0%", "#ffffff", "1"],
+          ["100%", "#fff5f5", "1"],
+        ],
+        true,
+      ],
+      [
+        "bat-wash-ephemeral",
+        [
+          ["0%", "#ffffff", "1"],
+          ["100%", "#fff5ee", "1"],
+        ],
+        true,
+      ],
+    ];
+    for (const [gid, stops, diagonal] of stateGrads) {
+      const lg = svgEl(doc, "linearGradient", {
+        id: gid,
+        x1: "0%",
+        y1: "0%",
+        x2: "100%",
+        y2: diagonal ? "100%" : "0%",
+      });
+      for (const [off, col, op] of stops) {
+        lg.append(svgEl(doc, "stop", { offset: off, "stop-color": col, "stop-opacity": op }));
+      }
+      defs.append(lg);
+    }
 
     const hatch = svgEl(doc, "pattern", {
       id: "bat-hatch",
@@ -3574,6 +3669,7 @@ export function renderTerritoryCanvas(ctx) {
     }
 
     // 10. Hub Command Core (Octagonal Nucleus) & Seat Pods (Tactile Capsules)
+    let nodeClipIdx = 0;
     for (const n of lay.nodes) {
       if (n.elevated && !isPerm) continue;
       const st = stateClass(n.obj["state"]);
@@ -3691,6 +3787,48 @@ export function renderTerritoryCanvas(ctx) {
             class: "t-node-box",
           }),
         );
+        // White-base GPU-composited clipped gradient sheen for active states (no harsh outlines!)
+        if (!n.isBlackbox) {
+          const sheenKind =
+            st === "failed"
+              ? "failed"
+              : st === "blocked" || unreadComp?.kind === "needs_input"
+                ? "ask"
+                : st === "working"
+                  ? "working"
+                  : hasUnreadComp
+                    ? "done"
+                    : null;
+          if (sheenKind !== null) {
+            const cid = `bat-nclip-${nodeClipIdx++}`;
+            const cp = svgEl(doc, "clipPath", { id: cid });
+            cp.append(svgEl(doc, "rect", { x: n.x, y: n.y, width: n.w, height: n.h, rx: 8 }));
+            defs.append(cp);
+            const sheenG = svgEl(doc, "g", {
+              "clip-path": `url(#${cid})`,
+              "pointer-events": "none",
+            });
+            const gradId =
+              sheenKind === "failed"
+                ? "bat-wash-fail"
+                : sheenKind === "ask"
+                  ? "bat-wash-ask"
+                  : sheenKind === "working"
+                    ? "bat-wash-working"
+                    : "bat-wash-done";
+            sheenG.append(
+              svgEl(doc, "rect", {
+                x: n.x - n.w,
+                y: n.y,
+                width: n.w * 3,
+                height: n.h,
+                fill: `url(#${gradId})`,
+                class: `t-state-sheen is-${sheenKind}`,
+              }),
+            );
+            ng.append(sheenG);
+          }
+        }
         if (!n.isBlackbox) {
           ng.append(
             svgEl(doc, "rect", {
@@ -3792,22 +3930,6 @@ export function renderTerritoryCanvas(ctx) {
         );
       } else {
         appendSvgIcon(doc, ng, "lock", n.x + n.w - 20, n.y + 13, 11, "t-node-ic");
-      }
-
-      // Restrained 2026 Optical Perimeter Beam hugging live working seat bezel (zero EQ bar clutter!)
-      if (st === "working" && !n.isBlackbox && !n.isHub) {
-        ng.append(
-          svgEl(doc, "rect", {
-            x: n.x,
-            y: n.y,
-            width: n.w,
-            height: n.h,
-            rx: 8,
-            pathLength: 100,
-            class: "t-working-beam",
-            "pointer-events": "none",
-          }),
-        );
       }
 
       // Unread natural turn completion corner badge (emerald ✓ or warm amber ?)
@@ -4247,6 +4369,93 @@ export function renderTerritoryCanvas(ctx) {
         hideTip();
       });
       svg.append(ng);
+    }
+
+    // Figma-style dashed group selection bounding box + inline floating "打包成组" pill
+    if (!isPerm && ctx.selectedNodes.size > 0) {
+      let minX = Number.POSITIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let maxY = Number.NEGATIVE_INFINITY;
+      let groupableCnt = 0;
+      for (const n of lay.nodes) {
+        if (!ctx.selectedNodes.has(n.name)) continue;
+        minX = Math.min(minX, n.x);
+        minY = Math.min(minY, n.y);
+        maxX = Math.max(maxX, n.x + n.w);
+        maxY = Math.max(maxY, n.y + n.h);
+        if (!n.isHub && n.name !== "router") groupableCnt += 1;
+      }
+      for (const gh of lay.attentionGhosts) {
+        if (!ctx.selectedNodes.has(gh.seat)) continue;
+        minX = Math.min(minX, gh.x);
+        minY = Math.min(minY, gh.y);
+        maxX = Math.max(maxX, gh.x + gh.w);
+        maxY = Math.max(maxY, gh.y + gh.h);
+        if (gh.seat !== "router") groupableCnt += 1;
+      }
+      if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
+        const pad = 10;
+        const bx = minX - pad;
+        const by = minY - pad;
+        const bw = maxX - minX + pad * 2;
+        const bh = maxY - minY + pad * 2;
+        const selG = svgEl(doc, "g", { class: "t-sel-group-layer" });
+        selG.append(
+          svgEl(doc, "rect", {
+            x: bx,
+            y: by,
+            width: bw,
+            height: bh,
+            rx: 14,
+            class: "t-sel-group-box",
+          }),
+        );
+        for (const [hx, hy] of [
+          [bx - 3, by - 3],
+          [bx + bw - 3, by - 3],
+          [bx - 3, by + bh - 3],
+          [bx + bw - 3, by + bh - 3],
+        ]) {
+          selG.append(
+            svgEl(doc, "rect", { x: hx, y: hy, width: 6, height: 6, rx: 2, class: "t-sel-handle" }),
+          );
+        }
+        if (groupableCnt > 0 && typeof ctx.onGroupSelected === "function") {
+          const labelTxt = groupableCnt > 1 ? `打包成组 (${groupableCnt})` : "归入小组";
+          const pillW = groupableCnt > 1 ? 104 : 76;
+          const pillH = 22;
+          const px = Math.round(bx + bw / 2 - pillW / 2);
+          const py = Math.round(by - pillH / 2);
+          const ctaG = svgEl(doc, "g", { class: "t-sel-cta" });
+          ctaG.append(
+            svgEl(doc, "rect", {
+              x: px,
+              y: py,
+              width: pillW,
+              height: pillH,
+              rx: 11,
+              class: "t-sel-cta-bg",
+            }),
+          );
+          appendSvgIcon(doc, ctaG, "folder-plus", px + 9, py + 5, 12, "t-sel-cta-ic");
+          const cTxt = svgEl(doc, "text", {
+            x: px + 26,
+            y: py + 14.8,
+            class: "t-sel-cta-lbl",
+          });
+          cTxt.textContent = labelTxt;
+          ctaG.append(cTxt);
+          ctaG.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+          ctaG.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            hideTip();
+            ctx.onGroupSelected?.(ctaG);
+          });
+          selG.append(ctaG);
+        }
+        svg.append(selG);
+      }
     }
 
     if (snapGuides.length > 0) {

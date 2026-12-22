@@ -157,7 +157,8 @@ const SHELL = `<!doctype html>
 </div>
 </div>
 
-<!-- Floating Bottom-Left: Canvas Interaction Mode Pill (Hand Pan H / Marquee Select V) -->
+<!-- Floating Bottom-Left: Unified Non-Overlapping Flex Dock (Tools + Selection + Archived) -->
+<div id="canvas-left-dock" class="canvas-left-dock">
 <div id="canvas-tools" class="canvas-tools" aria-label="画布交互工具">
 <span id="tool-slider" class="seg-slider" aria-hidden="true"></span>
 <button type="button" id="tool-pan-btn" class="zh-btn is-on" title="抓手平移画布，可按住 Space (H)"><span class="btn-ic" data-icon="hand"></span></button>
@@ -167,15 +168,6 @@ const SHELL = `<!doctype html>
 <button type="button" id="sel-count-badge" class="sel-badge" title="点击取消多选 (Esc)" hidden></button>
 <button type="button" id="sel-group-btn" class="sel-group-btn" title="将框选席位打包成小团队或移入已有小组 (⌘G)" hidden><span class="btn-ic" data-icon="folder-plus"></span><span>成组</span></button>
 </div>
-
-<!-- Floating Bottom-Center: Skydive-style Command Trigger Pill (always 1 click away) -->
-<button type="button" id="skydive-pill" class="skydive-pill" title="跨 Line 快捷派发指令 (⌘K)">
-<span class="sk-dot"></span>
-<span class="sk-label">@seat / Line…</span>
-<kbd class="sk-kbd">⌘K</kbd>
-</button>
-
-<!-- Floating Bottom-Left: Collapsible Archived Sessions Dock (hidden when 0 archived) -->
 <div id="archived-dock" class="archived-dock" hidden>
 <button type="button" id="archived-toggle-btn" class="archived-toggle-btn" title="查看与恢复已归档会话" aria-expanded="false">
 <span class="btn-ic" data-icon="archive"></span>
@@ -183,6 +175,14 @@ const SHELL = `<!doctype html>
 </button>
 <div id="archived-popover" class="archived-popover" hidden></div>
 </div>
+</div>
+
+<!-- Floating Bottom-Center: Skydive-style Command Trigger Pill (always 1 click away) -->
+<button type="button" id="skydive-pill" class="skydive-pill" title="跨 Line 快捷派发指令 (⌘K)">
+<span class="sk-dot"></span>
+<span class="sk-label">@seat / Line…</span>
+<kbd class="sk-kbd">⌘K</kbd>
+</button>
 
 <!-- Floating Bottom-Right: Live Interactive MiniMap + Zoom & Semantic Overview HUD -->
 <div id="canvas-minimap" class="canvas-minimap" aria-label="画布缩略导航图（点击或拖拽跳转视口）"></div>
@@ -465,6 +465,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .btn-ic, .nav-ic, .tl-title-ic { display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 body.is-panning .t-working-beam,
+body.is-panning .t-state-sheen,
 body.is-panning .t-beacon,
 body.is-panning .t-flow,
 body.is-panning .t-perm-edge,
@@ -1217,13 +1218,14 @@ body.is-panning .c-sat-pulse { animation-play-state: paused !important; }
 }
 .t-rescue-flame:hover { transform: translateY(-2px) scale(1.06); }
 .t-node.is-ephemeral .t-node-box {
-  fill: rgba(255, 253, 250, .96);
-  stroke: rgba(255, 90, 48, .50);
-  stroke-width: 1.35;
-  stroke-dasharray: 4.5 3;
+  fill: url(#bat-wash-ephemeral);
+  stroke: rgba(17, 19, 24, .06);
+  stroke-width: 1;
+  filter: drop-shadow(0 4px 12px rgba(255, 90, 48, .08));
 }
 .t-node.is-ephemeral:hover .t-node-box {
-  stroke: rgba(255, 90, 48, .82);
+  stroke: rgba(255, 90, 48, .28);
+  filter: drop-shadow(0 6px 16px rgba(255, 90, 48, .13));
 }
 .t-sq-rescue {
   cursor: pointer;
@@ -1992,12 +1994,20 @@ body.has-depth-layer main {
   color: var(--blue);
 }
 
-/* Contextual Receding Secondary Chrome (flat micro-radius capsules!) */
-.canvas-tools {
+/* Contextual Receding Secondary Chrome — Unified Non-Overlapping Bottom-Left Flex Dock */
+.canvas-left-dock {
   position: absolute;
   left: 14px;
   bottom: 44px;
-  z-index: 12;
+  z-index: 14;
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+.canvas-tools {
+  position: relative;
+  pointer-events: auto;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -2005,7 +2015,7 @@ body.has-depth-layer main {
   border-radius: var(--r-md);
   background: var(--glass);
   box-shadow: var(--el-1);
-  opacity: .72;
+  opacity: .84;
   transition: opacity .18s var(--ease), box-shadow .18s var(--ease), transform .18s var(--ease);
 }
 .canvas-tools:hover { opacity: 1; box-shadow: var(--el-2); transform: translateY(-1px); }
@@ -2234,40 +2244,134 @@ body.has-depth-layer main {
 .t-cond-pill text { font: 700 9.5px var(--mono); fill: var(--ink); }
 .t-cond-pill .svg-ic { color: var(--gold-ink); }
 
-/* Seat Modules — 90/10 Warm Serene Porcelain (color reserved strictly for attention & overload!) */
+/* Seat Modules — Borderless White-Base Luminous Gradient States (zero dashed/noisy card outlines!) */
 .t-node { cursor: grab; transition: opacity .22s var(--ease); }
 .t-node.is-dragging { cursor: grabbing; }
 .t-node.is-dim { opacity: .16; }
 .t-node-box {
-  fill: rgba(255, 255, 255, .95);
-  stroke: rgba(17, 19, 24, .08);
+  fill: #ffffff;
+  stroke: rgba(17, 19, 24, .06);
   stroke-width: 1;
-  filter: drop-shadow(0 3px 8px rgba(96, 78, 54, .06));
-  transition: fill .18s var(--ease), stroke .18s var(--ease);
+  filter: drop-shadow(0 3px 9px rgba(96, 78, 54, .065));
+  transition: fill .2s var(--ease), stroke .18s var(--ease), filter .18s var(--ease);
 }
 .t-node:hover .t-node-box {
   fill: #ffffff;
-  stroke: rgba(17, 19, 24, .18);
-  filter: drop-shadow(0 6px 14px rgba(96, 78, 54, .10));
+  stroke: rgba(17, 19, 24, .14);
+  filter: drop-shadow(0 6px 15px rgba(96, 78, 54, .11));
 }
-.t-node.is-selected .t-node-box { fill: #ffffff; stroke: var(--obsidian); stroke-width: 1.4; filter: drop-shadow(0 6px 14px rgba(17, 19, 24, .11)); }
-.t-node.is-multi-sel .t-node-box { stroke: var(--obsidian); stroke-width: 1.5; fill: #fafaf7; }
-.t-node.is-hi .t-node-box { stroke: rgba(229, 161, 25, .78); stroke-width: 1.4; filter: drop-shadow(0 6px 14px rgba(229, 161, 25, .15)); }
-.t-node.is-drop-target .t-node-box { stroke: var(--blue); stroke-width: 1.8; fill: #ffffff; }
+.t-node.is-selected .t-node-box {
+  fill: #ffffff;
+  stroke: rgba(17, 19, 24, .22);
+  stroke-width: 1.25;
+  filter: drop-shadow(0 6px 16px rgba(17, 19, 24, .12));
+}
+.t-node.is-multi-sel .t-node-box {
+  stroke: rgba(14, 165, 233, .45);
+  stroke-width: 1.25;
+  fill: #ffffff;
+  filter: drop-shadow(0 4px 12px rgba(14, 165, 233, .14));
+}
+.t-node.is-hi .t-node-box {
+  fill: #fffefb;
+  stroke: rgba(17, 19, 24, .12);
+  filter: drop-shadow(0 6px 16px rgba(229, 161, 25, .14));
+}
+.t-node.is-drop-target .t-node-box { stroke: var(--blue); stroke-width: 1.6; fill: #ffffff; }
 .t-node.st-working .t-node-box {
-  fill: rgba(255, 255, 255, .98);
-  stroke: rgba(2, 132, 199, .24);
-  filter: drop-shadow(0 3px 9px rgba(2, 132, 199, .08));
+  fill: #ffffff;
+  stroke: rgba(14, 165, 233, .12);
+  filter: drop-shadow(0 4px 12px rgba(2, 132, 199, .09));
 }
 .t-node.st-working:hover .t-node-box {
-  fill: #ffffff;
-  stroke: rgba(2, 132, 199, .42);
+  stroke: rgba(14, 165, 233, .26);
   filter: drop-shadow(0 6px 16px rgba(2, 132, 199, .14));
 }
-.t-node.st-blocked .t-node-box { fill: #fffdf6; stroke: rgba(229, 161, 25, .74); stroke-width: 1.3; filter: drop-shadow(0 5px 14px rgba(229, 161, 25, .18)); }
-.t-node.st-failed .t-node-box { fill: #fff9f9; stroke: rgba(220, 38, 38, .55); stroke-width: 1.3; filter: drop-shadow(0 5px 14px rgba(220, 38, 38, .14)); }
-.t-node.st-unknown .t-node-box { fill: rgba(244, 243, 238, .68); stroke: rgba(17, 19, 24, .12); stroke-width: 1; stroke-dasharray: 3 3; filter: none; }
-.t-node.is-blackbox .t-node-box { fill: rgba(255, 255, 255, .82); stroke: rgba(17, 19, 24, .07); filter: none; }
+.t-node.st-blocked .t-node-box,
+.t-node.is-unread-ask .t-node-box {
+  fill: url(#bat-wash-ask-rest);
+  stroke: rgba(229, 161, 25, .18);
+  stroke-width: 1;
+  filter: drop-shadow(0 5px 14px rgba(229, 161, 25, .14));
+}
+.t-node.st-failed .t-node-box {
+  fill: url(#bat-wash-fail-rest);
+  stroke: rgba(220, 38, 38, .18);
+  stroke-width: 1;
+  filter: drop-shadow(0 5px 14px rgba(220, 38, 38, .12));
+}
+.t-node.st-stopped .t-node-box,
+.t-node.st-unknown .t-node-box {
+  fill: #f5f4ef;
+  stroke: rgba(17, 19, 24, .06);
+  stroke-width: 1;
+  filter: none;
+}
+.t-node.is-blackbox .t-node-box { fill: rgba(255, 255, 255, .82); stroke: rgba(17, 19, 24, .06); filter: none; }
+
+/* GPU-composited clipped flowing gradient washes inside stateful white cards */
+.t-state-sheen {
+  pointer-events: none;
+  transform-box: fill-box;
+  will-change: transform, opacity;
+}
+.t-state-sheen.is-working {
+  animation: bat-sheen-glide 4.2s ease-in-out infinite alternate;
+}
+.t-state-sheen.is-ask {
+  animation: bat-sheen-flow 3.0s ease-in-out infinite alternate;
+}
+.t-state-sheen.is-done {
+  animation: bat-sheen-once 2.1s ease-out 1 forwards;
+}
+.t-state-sheen.is-failed {
+  animation: bat-sheen-breathe 2.4s ease-in-out infinite;
+}
+@keyframes bat-sheen-glide {
+  0% { transform: translateX(-22%); opacity: .72; }
+  100% { transform: translateX(22%); opacity: .95; }
+}
+@keyframes bat-sheen-flow {
+  0% { transform: translateX(-24%); opacity: .78; }
+  100% { transform: translateX(24%); opacity: 1; }
+}
+@keyframes bat-sheen-once {
+  0% { transform: translateX(-34%); opacity: 0; }
+  22% { opacity: 1; }
+  75% { opacity: .9; }
+  100% { transform: translateX(34%); opacity: 0; }
+}
+@keyframes bat-sheen-breathe {
+  0%, 100% { transform: translateX(-14%); opacity: .48; }
+  50% { transform: translateX(14%); opacity: .94; }
+}
+
+/* Figma-style dashed group selection bounding box & floating inline CTA */
+.t-sel-group-box {
+  fill: rgba(14, 165, 233, .04);
+  stroke: #0ea5e9;
+  stroke-width: 1.5;
+  stroke-dasharray: 5.5 4;
+  pointer-events: none;
+}
+.t-sel-handle {
+  fill: #ffffff;
+  stroke: #0ea5e9;
+  stroke-width: 1.4;
+  pointer-events: none;
+}
+.t-sel-cta { cursor: pointer; }
+.t-sel-cta-bg {
+  fill: var(--obsidian);
+  filter: drop-shadow(0 6px 14px rgba(17, 19, 24, .22));
+  transition: fill .15s var(--ease);
+}
+.t-sel-cta:hover .t-sel-cta-bg { fill: #252b38; }
+.t-sel-cta-ic { color: #fafaf8; }
+.t-sel-cta-lbl {
+  font: 600 11px var(--sans);
+  fill: #fafaf8;
+}
 
 /* Whisper-soft Optical Perimeter Rim on Active Working Seat Bezels (static at rest for 0% CPU, brightens on hover) */
 .t-working-beam {
@@ -2362,7 +2466,7 @@ body.has-depth-layer main {
 .t-op-link { fill: none; stroke: rgba(229, 161, 25, .42); stroke-width: 1.25; stroke-dasharray: 3 4; }
 
 /* Luminous Architectural Crystal Hub Core (Warm Porcelain Centerpiece + Soft Halo) */
-.t-hub-halo { fill: none; stroke: rgba(17, 19, 24, .065); stroke-width: 1; stroke-dasharray: 4 5; }
+.t-hub-halo { fill: none; stroke: rgba(17, 19, 24, .05); stroke-width: 1; }
 .t-hub-core { fill: rgba(255, 255, 255, .96); stroke: rgba(17, 19, 24, .11); stroke-width: 1.2; filter: drop-shadow(0 3px 8px rgba(96, 78, 54, .055)) drop-shadow(0 14px 32px rgba(96, 78, 54, .09)); transition: filter .18s var(--ease), stroke-width .16s, stroke .16s; }
 .t-node.is-hub:hover .t-hub-core { stroke: var(--obsidian); stroke-width: 1.6; filter: drop-shadow(0 6px 14px rgba(17, 19, 24, .09)) drop-shadow(0 18px 36px rgba(2, 132, 199, .14)); }
 .t-node.is-hub.is-selected .t-hub-core { stroke: var(--obsidian); stroke-width: 1.8; }
@@ -2807,11 +2911,8 @@ body.has-depth-layer main {
   left: calc(var(--attn-lane-w, 252px) + 14px);
   max-width: min(460px, calc(100vw - var(--attn-lane-w, 252px) - 270px));
 }
-.canvas-stage.has-attn-lane .canvas-tools {
+.canvas-stage.has-attn-lane .canvas-left-dock {
   left: calc(var(--attn-lane-w, 252px) + 14px);
-}
-.canvas-stage.has-attn-lane .archived-dock {
-  left: calc(var(--attn-lane-w, 252px) + 124px);
 }
 .canvas-stage.has-attn-lane .account-rail {
   padding-left: calc(var(--attn-lane-w, 252px) + 18px);
@@ -3456,10 +3557,8 @@ body.has-depth-layer main {
   .drawer-pane-right { flex: 1; }
 }
 .archived-dock {
-  position: absolute;
-  left: 124px;
-  bottom: 44px;
-  z-index: 12;
+  position: relative;
+  pointer-events: auto;
   display: flex;
   flex-direction: column-reverse;
   align-items: flex-start;
@@ -7649,14 +7748,16 @@ html[data-batolin-surface="overlay"] .undo-toast {
 .ov-row.is-review { background: rgba(236, 253, 245, .64); }
 .ov-row.is-review.is-needs-input { background: rgba(254, 249, 232, .78); }
 
-/* ── Unread Natural Completion Badges (Calm emerald cue; amber focal cue for needs_input) ── */
+/* ── Unread Natural Completion Badges (Mint-white subtle resting gradient + corner badge; zero harsh outline!) ── */
 .t-node.is-unread-done .t-node-box {
-  stroke: rgba(16, 185, 129, .26);
-  stroke-width: 1.1;
+  fill: url(#bat-wash-done-rest);
+  stroke: rgba(16, 185, 129, .14);
+  stroke-width: 1;
 }
 .t-node.is-unread-ask .t-node-box {
-  stroke: rgba(229, 161, 25, .66);
-  stroke-width: 1.35;
+  fill: url(#bat-wash-ask-rest);
+  stroke: rgba(229, 161, 25, .18);
+  stroke-width: 1;
 }
 .t-unread-halo {
   fill: rgba(16, 185, 129, .12);

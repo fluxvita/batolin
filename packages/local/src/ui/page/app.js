@@ -4035,6 +4035,10 @@ function renderAll() {
           openOrgModal({ kind: "squad-edit", line: page.line ?? undefined, squadId: sqId }),
         onLaunchSquadRescue: (sqId) =>
           openOrgModal({ kind: "squad-rescue", line: page.line ?? undefined, squadId: sqId }),
+        onGroupSelected: (triggerEl) =>
+          triggerGroupSelectedSeats(
+            triggerEl instanceof HTMLElement ? triggerEl : document.getElementById("sel-group-btn"),
+          ),
         onDeleteSquad: (sqId) => {
           if (page.line !== null) {
             void mutateWorkspaceOrg("squad.delete", { line: page.line, squad_id: sqId });
