@@ -2992,12 +2992,15 @@ body.has-depth-layer main {
 /* ── L2 Squad / Folder Clusters inside Project Canvas (Borderless Sunlit Mist when expanded!) ── */
 .t-squad { cursor: grab; }
 .t-squad.is-collapsed { cursor: pointer; }
+.territory-viewport.is-select-mode .t-squad.is-ungrouped { cursor: default; }
+.t-squad.is-grabbed { cursor: grabbing; }
 .t-sq-stack-back { fill: rgba(255, 255, 255, .58); stroke: rgba(15, 23, 42, .05); stroke-width: 1; }
 .t-sq-box { fill: rgba(255, 255, 255, .36); stroke: none; stroke-width: 1; filter: drop-shadow(0 10px 28px rgba(96, 78, 54, .035)); transition: fill .2s var(--ease), stroke .2s var(--ease), filter .2s var(--ease); }
 .t-squad:not(.is-collapsed):hover .t-sq-box { fill: rgba(255, 255, 255, .52); stroke: rgba(17, 19, 24, .07); }
 .t-squad.is-collapsed .t-sq-box { fill: rgba(255, 255, 255, .90); stroke: rgba(17, 19, 24, .06); filter: drop-shadow(0 8px 22px rgba(96, 78, 54, .065)); }
 .t-squad.is-collapsed:hover .t-sq-box { fill: #ffffff; filter: drop-shadow(0 12px 28px rgba(14, 165, 233, .13)); }
 .t-squad.is-ungrouped .t-sq-box { fill: rgba(255, 255, 255, .20); stroke: none; stroke-dasharray: none; filter: none; }
+.t-squad.is-ungrouped:not(.is-collapsed) .t-sq-box { pointer-events: none; }
 .t-squad.has-alert.is-collapsed .t-sq-box { stroke: rgba(229, 161, 25, .58); stroke-width: 1.4; }
 .t-squad.is-drop-target .t-sq-box { fill: rgba(232, 247, 255, .88) !important; stroke: #0ea5e9 !important; stroke-width: 1.8 !important; stroke-dasharray: none !important; filter: drop-shadow(0 12px 30px rgba(14, 165, 233, .22)) !important; }
 .t-sq-bar { display: none; }

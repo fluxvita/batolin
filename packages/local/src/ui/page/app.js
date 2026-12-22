@@ -43,6 +43,7 @@ import {
   seatQuestion,
   seatTitle,
   stateClass,
+  territoryLayout,
 } from "./graph.js";
 import { hostIconName, iconEl, rescueFlameEl } from "./icons.js";
 import {
@@ -2292,13 +2293,30 @@ function applySquadContextFollowupDelta(line, seat, rawBody) {
   return built.text;
 }
 
+/** Synchronizes lines, rules, and current snapshot once after a batched set of org mutations. */
+async function syncWorkspaceOrgAfterBatch() {
+  if (!page.supportsWorkspaceOrg || page.demo) return;
+  await loadLines();
+  if (page.line !== null) {
+    await loadRules();
+    await fetchLineSnapshot(page.line);
+    const curSnap = page.allLines.get(page.line);
+    if (curSnap !== undefined) {
+      page.status.objects = new Map(curSnap.objects);
+      page.statusRev++;
+    }
+  }
+  await refreshAllLinesSnapshot();
+}
+
 /**
  * Persists L1 Project / L2 Squad mutations via `rules.write` (`workspace_action`) on live bridges,
  * with clean in-memory fallback for Demo / non-org daemons.
  * @param {string} action
  * @param {Record<string, unknown>} payload
+ * @param {{ deferRefresh?: boolean }} [opts]
  */
-async function mutateWorkspaceOrg(action, payload) {
+async function mutateWorkspaceOrg(action, payload, opts = {}) {
   const targetLine =
     typeof payload["line"] === "string" && payload["line"].trim() !== ""
       ? payload["line"].trim()
@@ -2313,19 +2331,10 @@ async function mutateWorkspaceOrg(action, payload) {
     if (res["workspace_org_state"] !== undefined) {
       applyWorkspaceOrgState(res["workspace_org_state"]);
     }
-    await loadLines();
-    if (page.line !== null) {
-      await loadRules();
-      await fetchLineSnapshot(page.line);
-      // Sync live page.status.objects from freshly fetched current line snapshot
-      const curSnap = page.allLines.get(page.line);
-      if (curSnap !== undefined) {
-        page.status.objects = new Map(curSnap.objects);
-        page.statusRev++;
-      }
+    if (opts.deferRefresh !== true) {
+      await syncWorkspaceOrgAfterBatch();
+      draw();
     }
-    await refreshAllLinesSnapshot();
-    draw();
     return { ok: true, result: res };
   }
 
@@ -2398,7 +2407,7 @@ async function mutateWorkspaceOrg(action, payload) {
     };
     p.squads.push(sq);
     page.rulesRev++;
-    draw();
+    if (opts.deferRefresh !== true) draw();
     return { ok: true, result: { squad: sq } };
   }
   if (action === "squad.update") {
@@ -2418,7 +2427,7 @@ async function mutateWorkspaceOrg(action, payload) {
       sq.context = normalizeSquadContext(payload["context"]);
     }
     page.rulesRev++;
-    draw();
+    if (opts.deferRefresh !== true) draw();
     return { ok: true, result: { squad: sq } };
   }
   if (action === "seat.ephemeral") {
@@ -2442,7 +2451,7 @@ async function mutateWorkspaceOrg(action, payload) {
       page.workspaceOrg.ephemeralSeats[seat] = meta;
     }
     page.statusRev++;
-    draw();
+    if (opts.deferRefresh !== true) draw();
     return { ok: true, result: { seat } };
   }
   if (action === "squad.delete") {
@@ -2453,7 +2462,7 @@ async function mutateWorkspaceOrg(action, payload) {
       if (v === sqId) page.localSeatSquadOverrides.set(k, null);
     }
     page.rulesRev++;
-    draw();
+    if (opts.deferRefresh !== true) draw();
     return { ok: true, result: { deleted: sqId } };
   }
   if (action === "seat.assign") {
@@ -2465,7 +2474,7 @@ async function mutateWorkspaceOrg(action, payload) {
         : null;
     page.localSeatSquadOverrides.set(seat, sqId);
     page.statusRev++;
-    draw();
+    if (opts.deferRefresh !== true) draw();
     return { ok: true, result: { seat, squad_id: sqId } };
   }
   return { ok: false, result: null };
@@ -3162,45 +3171,225 @@ function nextSquadColor(line) {
   return ORG_SWATCHES[idx]?.id ?? "sky";
 }
 
-/** Immediately packs selected seats into a new pre-filled Squad ("Unnamed") without popping a modal.
+/** Snapshots every visible element's exact current SVG coordinates before a squad topology transition.
+ * @param {import("./graph.js").TerritoryLayout | null} lay */
+function snapshotCanvasPositions(lay) {
+  if (lay === null) return null;
+  /** @type {Map<string, { x: number, y: number }>} */
+  const nodes = new Map();
+  for (const n of lay.nodes) nodes.set(n.name, { x: n.x, y: n.y });
+  for (const gh of lay.attentionGhosts) {
+    if (!nodes.has(gh.seat)) nodes.set(gh.seat, { x: gh.x, y: gh.y });
+  }
+  /** @type {Map<string, { x: number, y: number }>} */
+  const squads = new Map();
+  for (const sq of lay.squads) {
+    if (!sq.ungrouped) squads.set(sq.id, { x: sq.x, y: sq.y });
+  }
+  /** @type {Map<string, { x: number, y: number }>} */
+  const sources = new Map();
+  for (const s of lay.sources) sources.set(s.name, { x: s.x, y: s.y });
+  return {
+    width: lay.width,
+    height: lay.height,
+    nodes,
+    squads,
+    sources,
+    operator: lay.operator !== null ? { x: lay.operator.x, y: lay.operator.y } : null,
+  };
+}
+
+/**
+ * Reconciles `nodeOffsets` after packing/disbanding a Squad so EVERY card on the canvas stays
+ * at its exact pre-pack screen pixel (compensating for SVG flex-centering width/height shifts)
+ * and the new Squad Folder wraps right around its packed seats in place.
+ * @param {string} curLine
+ * @param {ReturnType<typeof snapshotCanvasPositions>} snap
+ * @param {{ id: string, seats: string[] } | null} [newSquadInfo]
+ */
+function reconcileCanvasPositionsInPlace(curLine, snap, newSquadInfo = null) {
+  if (snap === null || curLine !== page.line) return;
+  const vpEl = document.getElementById("territory-viewport");
+  const vpW = Math.max(820, Math.round((vpEl?.clientWidth ?? 960) - 24));
+  /** @type {Record<string, unknown>[]} */
+  const activeObjs = [];
+  for (const [k, o] of page.status.objects) {
+    if (isSeat(o) && isSeatArchivedEffective(curLine, k, o)) continue;
+    activeObjs.push(o);
+  }
+  const baseLay = territoryLayout({
+    objects: activeObjs,
+    rules: page.rules,
+    localDevice: page.localDevice,
+    me: page.me,
+    width: vpW,
+    seenPairs: page.seenPairs,
+    expandedPools: page.expandedPools,
+    collabVisibility: page.collabVisibility,
+    nodeOffsets: new Map(),
+    squads: projectMetaFor(curLine).squads,
+    collapsedSquads: page.collapsedSquads,
+    ...(page.localSeatSquadOverrides.size > 0
+      ? { seatSquadOverrides: page.localSeatSquadOverrides }
+      : {}),
+    ackedCompletions: page.ackedCompletions,
+  });
+
+  const shiftX = (baseLay.width - snap.width) / 2;
+  const shiftY = (baseLay.height - snap.height) / 2;
+  const offsets = currentNodeOffsets();
+  offsets.delete("sq:__ungrouped__");
+
+  // Anchor the newly created squad right where its packed members were sitting on screen
+  if (newSquadInfo !== null) {
+    const baseNewSq = baseLay.squads.find((s) => s.id === newSquadInfo.id);
+    if (baseNewSq !== undefined) {
+      let selMinX = Number.POSITIVE_INFINITY;
+      let selMinY = Number.POSITIVE_INFINITY;
+      for (const sName of newSquadInfo.seats) {
+        const prev = snap.nodes.get(sName);
+        if (prev !== undefined) {
+          selMinX = Math.min(selMinX, prev.x);
+          selMinY = Math.min(selMinY, prev.y);
+        }
+      }
+      if (Number.isFinite(selMinX) && Number.isFinite(selMinY)) {
+        // SQ_PAD = 14, SQ_HEAD = 38 in graph.js
+        const targetSqX = selMinX + shiftX - 14;
+        const targetSqY = selMinY + shiftY - 38 - 14;
+        offsets.set(`sq:${newSquadInfo.id}`, {
+          dx: Math.round(targetSqX - baseNewSq.x),
+          dy: Math.round(targetSqY - baseNewSq.y),
+        });
+      }
+    }
+  }
+
+  // Keep every previously existing Squad Folder anchored at its exact pre-pack screen position
+  for (const bsq of baseLay.squads) {
+    if (bsq.ungrouped || (newSquadInfo !== null && bsq.id === newSquadInfo.id)) continue;
+    const prevSq = snap.squads.get(bsq.id);
+    if (prevSq !== undefined) {
+      offsets.set(`sq:${bsq.id}`, {
+        dx: Math.round(prevSq.x + shiftX - bsq.x),
+        dy: Math.round(prevSq.y + shiftY - bsq.y),
+      });
+    }
+  }
+
+  // Map every seat to its owning squad's base offset so seat offsets compose cleanly with sqOff
+  /** @type {Map<string, { dx: number, dy: number }>} */
+  const ownerSqOff = new Map();
+  for (const bsq of baseLay.squads) {
+    const sqOff = offsets.get(`sq:${bsq.id}`) ?? { dx: 0, dy: 0 };
+    for (const sName of bsq.seatNames) ownerSqOff.set(sName, sqOff);
+  }
+
+  // Preserve EVERY node's exact screen coordinates (packed seats, ungrouped seats, and Hub!)
+  for (const bn of baseLay.nodes) {
+    const prev = snap.nodes.get(bn.name);
+    if (prev === undefined) continue;
+    const parentOff = bn.isHub ? { dx: 0, dy: 0 } : (ownerSqOff.get(bn.name) ?? { dx: 0, dy: 0 });
+    offsets.set(bn.name, {
+      dx: Math.round(prev.x + shiftX - (bn.x + parentOff.dx)),
+      dy: Math.round(prev.y + shiftY - (bn.y + parentOff.dy)),
+    });
+  }
+
+  if (snap.operator !== null && baseLay.operator !== null) {
+    offsets.set("op:you", {
+      dx: Math.round(snap.operator.x + shiftX - baseLay.operator.x),
+      dy: Math.round(snap.operator.y + shiftY - baseLay.operator.y),
+    });
+  }
+  for (const bs of baseLay.sources) {
+    const prev = snap.sources.get(bs.name);
+    if (prev !== undefined) {
+      offsets.set(`src:${bs.name}`, {
+        dx: Math.round(prev.x + shiftX - bs.x),
+        dy: Math.round(prev.y + shiftY - bs.y),
+      });
+    }
+  }
+  persistNodeOffsets();
+}
+
+/** Disbands a Squad while preserving every card's exact screen position (zero jump/flash).
+ * @param {string} curLine @param {string} sqId */
+async function deleteSquadInPlace(curLine, sqId) {
+  const snap = curLine === page.line ? snapshotCanvasPositions(lastLayout) : null;
+  page.isInteracting = true;
+  try {
+    await mutateWorkspaceOrg(
+      "squad.delete",
+      { line: curLine, squad_id: sqId },
+      { deferRefresh: true },
+    );
+    currentNodeOffsets().delete(`sq:${sqId}`);
+    await syncWorkspaceOrgAfterBatch();
+    if (snap !== null) reconcileCanvasPositionsInPlace(curLine, snap, null);
+  } finally {
+    page.isInteracting = false;
+    page.pendingDraw = false;
+    renderAll();
+  }
+}
+
+/** Immediately packs selected seats into a new pre-filled Squad ("Unnamed") in place without flashing or popping a modal.
  * @param {string} curLine @param {string[]} seats */
 async function quickPackSeatsIntoNewSquad(curLine, seats) {
   if (seats.length === 0) return;
+  const snap = snapshotCanvasPositions(lastLayout);
   const name = nextUnnamedSquadName(curLine);
   const color = nextSquadColor(curLine);
-  const res = await mutateWorkspaceOrg("squad.create", {
-    line: curLine,
-    name,
-    color,
-  });
-  const newSq = /** @type {{ id?: string, name?: string } | undefined} */ (res.result?.["squad"]);
-  if (!res.ok || !newSq?.id) return;
-  const newSqId = newSq.id;
-  const finalName = typeof newSq.name === "string" && newSq.name ? newSq.name : name;
-  const offsets = currentNodeOffsets();
-  for (const sName of seats) {
-    offsets.delete(sName);
-    await mutateWorkspaceOrg("seat.assign", {
-      seat: sName,
-      line: curLine,
-      target_line: curLine,
-      squad_id: newSqId,
+  page.isInteracting = true;
+  /** @type {string | null} */
+  let createdSqId = null;
+  let finalName = name;
+  try {
+    const res = await mutateWorkspaceOrg(
+      "squad.create",
+      { line: curLine, name, color },
+      { deferRefresh: true },
+    );
+    const newSq = /** @type {{ id?: string, name?: string } | undefined} */ (res.result?.["squad"]);
+    if (!res.ok || !newSq?.id) return;
+    createdSqId = newSq.id;
+    finalName = typeof newSq.name === "string" && newSq.name ? newSq.name : name;
+    for (const sName of seats) {
+      await mutateWorkspaceOrg(
+        "seat.assign",
+        {
+          seat: sName,
+          line: curLine,
+          target_line: curLine,
+          squad_id: createdSqId,
+        },
+        { deferRefresh: true },
+      );
+    }
+    await syncWorkspaceOrgAfterBatch();
+    reconcileCanvasPositionsInPlace(curLine, snap, { id: createdSqId, seats });
+    page.selectedNodes.clear();
+    syncSelectionBadge();
+  } finally {
+    page.isInteracting = false;
+    page.pendingDraw = false;
+    renderAll();
+  }
+  if (createdSqId !== null) {
+    const sqIdForAction = createdSqId;
+    showLiveNudge({
+      tone: "done",
+      priority: "成组",
+      seat: "",
+      title: `已将 ${seats.length} 个席位打包为「${finalName}」`,
+      sub: "可拖动整个分组框，双击组名改名，或点右侧配置共享上下文",
+      actionLabel: "编辑小组",
+      onAction: () => openOrgModal({ kind: "squad-edit", line: curLine, squadId: sqIdForAction }),
+      drainMs: 4800,
     });
   }
-  persistNodeOffsets();
-  page.selectedNodes.clear();
-  syncSelectionBadge();
-  draw();
-  showLiveNudge({
-    tone: "done",
-    priority: "成组",
-    seat: "",
-    title: `已将 ${seats.length} 个席位打包为「${finalName}」`,
-    sub: "双击组名可直接改名，或点右侧补充共享上下文",
-    actionLabel: "编辑小组",
-    onAction: () => openOrgModal({ kind: "squad-edit", line: curLine, squadId: newSqId }),
-    drainMs: 4800,
-  });
 }
 
 /** Opens a lightweight inline rename input right over a Squad Folder header on the canvas.
@@ -4118,7 +4307,8 @@ function renderAll() {
             draw();
           }
         },
-        onOffsetsChanged: () => {
+        onOffsetsChanged: (nextLay) => {
+          if (nextLay !== undefined) lastLayout = nextLay;
           el("ctrl-reset-pos").hidden = offsets.size === 0;
           persistNodeOffsets();
           if (page.pendingDraw) {
@@ -4153,7 +4343,7 @@ function renderAll() {
           ),
         onDeleteSquad: (sqId) => {
           if (page.line !== null) {
-            void mutateWorkspaceOrg("squad.delete", { line: page.line, squad_id: sqId });
+            void deleteSquadInPlace(page.line, sqId);
           }
         },
         onAssignSeatSquad: (seat, sqId) => void assignSeatOrg(seat, page.line, sqId),
@@ -8195,8 +8385,8 @@ function renderOrgModalSheet(sheet, spec) {
     delSqBtn.textContent = "解散小组";
     delSqBtn.addEventListener("click", async () => {
       delSqBtn.disabled = true;
-      await mutateWorkspaceOrg("squad.delete", { line: targetLine, squad_id: existingSq.id });
       closeProposalSheet();
+      await deleteSquadInPlace(targetLine, existingSq.id);
     });
     leftActs.append(delSqBtn);
   }
@@ -8254,35 +8444,56 @@ function renderOrgModalSheet(sheet, spec) {
         });
         closeProposalSheet();
       } else if (spec.kind === "squad-create") {
+        const snap = targetLine === page.line ? snapshotCanvasPositions(lastLayout) : null;
         const nextCtx = normalizeSquadContext({
           rev: 1,
           brief: mocBriefTa?.value ?? "",
           pointers: mocPointers,
         });
-        const res = await mutateWorkspaceOrg("squad.create", {
-          line: targetLine,
-          name: nm,
-          color: pickedColor,
-          ...(nextCtx !== null ? { context: nextCtx } : {}),
-        });
-        const newSq = /** @type {{ id?: string } | undefined} */ (res.result?.["squad"]);
-        if (res.ok && newSq?.id) {
-          const offsets = currentNodeOffsets();
-          for (const sName of checkedSeats) {
-            offsets.delete(sName);
-            await mutateWorkspaceOrg("seat.assign", {
-              seat: sName,
+        page.isInteracting = true;
+        try {
+          const res = await mutateWorkspaceOrg(
+            "squad.create",
+            {
               line: targetLine,
-              target_line: targetLine,
-              squad_id: newSq.id,
-            });
+              name: nm,
+              color: pickedColor,
+              ...(nextCtx !== null ? { context: nextCtx } : {}),
+            },
+            { deferRefresh: true },
+          );
+          const newSq = /** @type {{ id?: string } | undefined} */ (res.result?.["squad"]);
+          if (res.ok && newSq?.id) {
+            const packedList = [...checkedSeats];
+            for (const sName of packedList) {
+              await mutateWorkspaceOrg(
+                "seat.assign",
+                {
+                  seat: sName,
+                  line: targetLine,
+                  target_line: targetLine,
+                  squad_id: newSq.id,
+                },
+                { deferRefresh: true },
+              );
+            }
+            await syncWorkspaceOrgAfterBatch();
+            if (snap !== null && targetLine === page.line) {
+              reconcileCanvasPositionsInPlace(targetLine, snap, {
+                id: newSq.id,
+                seats: packedList,
+              });
+            }
+            if (page.selectedNodes.size > 0) {
+              page.selectedNodes.clear();
+              syncSelectionBadge();
+            }
+            closeProposalSheet();
           }
-          if (checkedSeats.size > 0) persistNodeOffsets();
-          if (page.selectedNodes.size > 0) {
-            page.selectedNodes.clear();
-            syncSelectionBadge();
-          }
-          closeProposalSheet();
+        } finally {
+          page.isInteracting = false;
+          page.pendingDraw = false;
+          renderAll();
         }
       } else if (spec.kind === "squad-edit" && existingSq !== null) {
         const cleanedPtrs = mocPointers

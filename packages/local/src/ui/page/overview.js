@@ -691,15 +691,12 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
     if (opts.isConstellation()) return;
     if (e.button !== 0 && e.button !== 1) return;
     const target = /** @type {Element | null} */ (e.target);
-    if (
-      e.button === 0 &&
-      target !== null &&
-      target.closest(
-        opts.getToolMode() === "select" || e.shiftKey
-          ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src"
-          : ".t-node, .t-operator, .t-port, .t-encl-group, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src",
-      ) !== null
-    ) {
+    const skipCanvasDragSel = e.shiftKey
+      ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sq-act, .t-sel-cta"
+      : opts.getToolMode() === "select"
+        ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-squad:not(.is-ungrouped), .t-sq-act, .t-sel-cta"
+        : ".t-node, .t-operator, .t-port, .t-encl-group, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-squad, .t-sq-act, .t-sel-cta";
+    if (e.button === 0 && target !== null && target.closest(skipCanvasDragSel) !== null) {
       return;
     }
     hideActiveTooltips();
@@ -1938,7 +1935,7 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  *   getCamera: () => { tx: number, ty: number, scale: number },
  *   onPanToSvg: (svgX: number, svgY: number, svgW: number, svgH: number) => void,
  *   onInteractionChange: (active: boolean) => void,
- *   onOffsetsChanged: () => void,
+ *   onOffsetsChanged: (lay?: import("./graph.js").TerritoryLayout) => void,
  *   onSelectSeat: (seat: string) => void,
  *   onCustomizeAvatar?: (seat: string, triggerEl: Element) => void,
  *   onClickOperator: () => void,
@@ -2254,6 +2251,8 @@ export function renderTerritoryCanvas(ctx) {
      * @param {{
      *   offsetKey: string,
      *   multiSelectable: boolean,
+     *   dragInSelectMode?: boolean,
+     *   excludeSnapSeats?: ReadonlySet<string>,
      *   leadBox: { x: number, y: number, w: number, h: number },
      *   seatName?: string,
      *   onClick: (ev: PointerEvent) => void,
@@ -2272,7 +2271,7 @@ export function renderTerritoryCanvas(ctx) {
         }
         if (
           !cfg.multiSelectable &&
-          (viewportEl.classList.contains("is-select-mode") || e.shiftKey)
+          ((!cfg.dragInSelectMode && viewportEl.classList.contains("is-select-mode")) || e.shiftKey)
         ) {
           return;
         }
@@ -2293,7 +2292,9 @@ export function renderTerritoryCanvas(ctx) {
         const snapTargets =
           keys.length === 1
             ? lay.nodes
-                .filter((other) => other.name !== cfg.offsetKey)
+                .filter(
+                  (other) => other.name !== cfg.offsetKey && !cfg.excludeSnapSeats?.has(other.name),
+                )
                 .map((other) => ({ cx: other.x + other.w / 2, cy: other.y + other.h / 2 }))
             : [];
         const canDropSquad =
@@ -2429,8 +2430,8 @@ export function renderTerritoryCanvas(ctx) {
               );
               return;
             }
-            mountLiveSvg([]);
-            ctx.onOffsetsChanged();
+            const finalLay = mountLiveSvg([]);
+            ctx.onOffsetsChanged(finalLay);
           } else {
             cfg.onClick(upEv);
           }
@@ -2788,7 +2789,8 @@ export function renderTerritoryCanvas(ctx) {
               : c === "slate"
                 ? "#94a3b8"
                 : "#0ea5e9";
-    for (const sq of lay.squads) {
+    const orderedSquads = [...lay.squads].sort((a, b) => Number(b.ungrouped) - Number(a.ungrouped));
+    for (const sq of orderedSquads) {
       const hasAlert = sq.blockedCount > 0 || sq.failedCount > 0;
       const sg = svgEl(doc, "g", {
         class: [
@@ -3087,6 +3089,8 @@ export function renderTerritoryCanvas(ctx) {
       bindDraggable(sg, {
         offsetKey: sq.key,
         multiSelectable: false,
+        dragInSelectMode: !sq.ungrouped,
+        excludeSnapSeats: new Set(sq.seatNames),
         leadBox: sq,
         onClick: () => {
           if (sq.collapsed) {
