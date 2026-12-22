@@ -22,6 +22,7 @@ import { candidates, DEFAULT_PORT, isPrivateIPv4, parseListen } from "../../hub/
 import type { AwakeState } from "../../hub/lan/awake.ts";
 import {
   enableHub,
+  type HubStatus,
   handoverOf,
   hubDir,
   hubStatus,
@@ -97,27 +98,61 @@ export const hubStatusCommand: Command = {
       ctx.emit({ initialized: false }, () => "no hub on this machine: batolin hub start makes one");
       return EXIT.ok;
     }
-    ctx.emit(s, () =>
-      [
-        s.running ? `running (pid ${s.pid})` : `not running${s.enabled ? "" : " (stopped)"}`,
-        `listening on: ${s.listen.join(", ")}`,
-        `certificate fingerprint: ${s.fingerprint}`,
-        `network: ${s.network_id}, epoch ${s.epoch}`,
-        `administrator: ${s.admin ?? "none yet"}`,
-        `idle sleep: ${idleSleep(s.allow_idle_sleep, s.idle_sleep)}`,
-        ...(s.online_devices === null ? [] : [`devices connected: ${s.online_devices}`]),
-        ...(s.pending_joins === null
-          ? []
-          : [
-              `joins waiting for approval: ${s.pending_joins}${s.pending_joins > 0 ? " (batolin device approve --list)" : ""}`,
-            ]),
-        ...(s.handover === null ? [] : handoverLines(s.handover)),
-        `log: ${s.log}`,
-      ].join("\n"),
-    );
+    ctx.emit(s, () => hubStatusLines(s).join("\n"));
     return EXIT.ok;
   },
 };
+
+/**
+ * The hub just started here: this machine's own local process, if it runs and is not connected,
+ * connects to it now (device.connect), instead of after its back-off (up to a minute on a LAN).
+ * Nothing is said if it cannot be asked: it connects on its own later.
+ */
+async function connectHere(ctx: CommandContext): Promise<void> {
+  try {
+    const client = await ctx.connect({ autospawn: false });
+    const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
+      cloud?: { state?: unknown } | null;
+    };
+    if (status.cloud != null && status.cloud.state !== "connected") {
+      await client.request("device.connect", {}, { signal: ctx.signal });
+    }
+  } catch {}
+}
+
+/** What hub status says of the hub `s`, line by line. */
+export function hubStatusLines(s: HubStatus): string[] {
+  return [
+    s.running ? `running (pid ${s.pid})` : `not running${s.enabled ? "" : " (stopped)"}`,
+    ...movedAwayLines(s.moved_away),
+    `listening on: ${s.listen.join(", ")}`,
+    `certificate fingerprint: ${s.fingerprint}`,
+    `network: ${s.network_id}, epoch ${s.epoch}`,
+    `administrator: ${s.admin ?? "none yet"}`,
+    `idle sleep: ${idleSleep(s.allow_idle_sleep, s.idle_sleep)}`,
+    ...(s.online_devices === null ? [] : [`devices connected: ${s.online_devices}`]),
+    ...(s.pending_joins === null
+      ? []
+      : [
+          `joins waiting for approval: ${s.pending_joins}${s.pending_joins > 0 ? " (batolin device approve --list)" : ""}`,
+        ]),
+    ...(s.handover === null ? [] : handoverLines(s.handover)),
+    `log: ${s.log}`,
+  ];
+}
+
+/** What hub status says of this hub handed over to another device (5.11), first. */
+export function movedAwayLines(m: HubStatus["moved_away"]): string[] {
+  if (m === null) return [];
+  const to = `device ${m.device_name === null ? "" : `"${visible(m.device_name)}" `}(${m.device})`;
+  const where = m.address === null ? "" : ` at ${visible(m.address)}`;
+  return m.state === "moving"
+    ? [`handing over to ${to}${where}, epoch ${m.epoch}: this hub is frozen meanwhile`]
+    : [
+        `handed over to ${to}${where}, epoch ${m.epoch}: this hub is frozen`,
+        `it only tells devices still to come where the network went (hub.moved), until ${m.exp === null ? "its move expires" : new Date(m.exp * 1000).toISOString()}`,
+      ];
+}
 
 /**
  * `batolin hub user reset <name> --local --key <file>` (5.11 "忘了口令", step 2): run by the owner
@@ -383,6 +418,7 @@ export const hubStart: Command = {
         epoch: hub.file.epoch,
       });
     }
+    await connectHere(ctx);
     const join = joinCommand(s.listen, s.port);
     ctx.emit({ state: "started", ...s, join_command: join }, () =>
       [

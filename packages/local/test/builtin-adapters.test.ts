@@ -330,9 +330,10 @@ test("builtinActive: Antigravity only once enabled; other hosts always", async (
 });
 
 // Fails if the dsh adapter is started for a person who never took a dsh account in: it reads
-// dsh's sessions directory, so it waits for `adapters.dsh` in config.json (an account added, or
-// dsh selected in start), never for dsh merely being on PATH.
-test("builtinActive: dsh only once config.json has adapters.dsh", async () => {
+// dsh's sessions directory, so it waits for an account taken in (4.14: `adapters.dsh.env`
+// written, as account add writes it for ~/.dsh, or an entry of its `scan`), never for dsh merely
+// being on PATH, nor for an `adapters.dsh` holding other settings only (`claim`, say).
+test("builtinActive: dsh only once an account of it is taken in", async () => {
   const { builtinActive } = await import("../src/local/process.ts");
   const { validateConfig } = await import("../src/protocol/config.ts");
   const with_ = (adapters: Record<string, unknown> | undefined) => {
@@ -345,6 +346,30 @@ test("builtinActive: dsh only once config.json has adapters.dsh", async () => {
   assert.equal(builtinActive(() => null)("dsh"), false, "no configuration adopted");
   assert.equal(with_(undefined)("dsh"), false, "not written");
   assert.equal(with_({ "claude-code": {} })("dsh"), false, "another host's account");
-  assert.equal(with_({ dsh: {} })("dsh"), true, "the default account taken in");
+  assert.equal(with_({ dsh: {} })("dsh"), false, "listed, no account taken in");
+  assert.equal(with_({ dsh: { claim: "launched" } })("dsh"), false, "other settings only");
+  assert.equal(with_({ dsh: { env: {} } })("dsh"), true, "the default account taken in");
   assert.equal(with_({ dsh: { scan: [{ DSH_HOME: "/home/alice/.dsh-work" }] } })("dsh"), true);
+});
+
+// Fails if a host with one login (Antigravity) counts as an account taken in while it is not
+// enabled: an entry holding other settings only (claim, as a real-machine test writes) put it in
+// configured_accounts, and so made hub start ask for --same-user; or an enabled one is left out.
+test("configured_accounts: Antigravity only once enabled", async () => {
+  const { configuredAccounts } = await import("../src/local/admin.ts");
+  const { validateConfig } = await import("../src/protocol/config.ts");
+  const hosts = (adapters: Record<string, unknown>) => {
+    const parsed = validateConfig(JSON.stringify({ version: 1, adapters }));
+    assert.ok(parsed.config, JSON.stringify(parsed.problems));
+    return (configuredAccounts(parsed.config) ?? []).map((a) => a.host);
+  };
+  assert.deepEqual(hosts({ antigravity: { claim: "launched" } }), []);
+  assert.deepEqual(hosts({ antigravity: { enabled: false } }), []);
+  assert.deepEqual(hosts({ antigravity: { enabled: true } }), ["antigravity"]);
+  assert.deepEqual(hosts({ "claude-code": { claim: "launched" } }), ["claude-code"]);
+  // An adapter that declares one login is held to it too; one that declares config_dir is not.
+  const declared = (accounts: "single" | "config_dir") => () => ({ accounts });
+  const parsed = validateConfig(JSON.stringify({ version: 1, adapters: { other: {} } }));
+  assert.deepEqual(configuredAccounts(parsed.config, null, declared("single")), []);
+  assert.equal(configuredAccounts(parsed.config, null, declared("config_dir"))?.length, 1);
 });

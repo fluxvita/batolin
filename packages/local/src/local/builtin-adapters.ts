@@ -25,8 +25,8 @@ import { onPath } from "../path-lookup.ts";
 
 /**
  * The hosts whose adapter comes with batolin (4.11). Antigravity's runs only once it is enabled
- * (`adapters.antigravity.enabled`, 4.15: a host with one login); dsh's only once config.json has
- * `adapters.dsh` (process.ts builtinActive).
+ * (`adapters.antigravity.enabled`, 4.15: a host with one login); dsh's only once an account of
+ * it is taken in, `adapters.dsh.env` or an entry of its `scan` (4.14; process.ts builtinActive).
  */
 export const BUILTIN_HOSTS = ["claude-code", "antigravity", "dsh"] as const;
 
@@ -49,6 +49,21 @@ export function explicitDefault(
   declared?: { default_account?: "implicit" | "explicit" },
 ): boolean {
   return (BUILTIN_DEFAULT_ACCOUNT[host] ?? declared?.default_account ?? "implicit") === "explicit";
+}
+
+/** batolin's own adapters for a host with one login, before any has declared itself (4.14). */
+export const BUILTIN_SINGLE: readonly string[] = ["antigravity"];
+
+/**
+ * Whether `host` has one login (4.14 `accounts: single`): as its adapter declared, else batolin's
+ * own (BUILTIN_SINGLE). Such a host's one account is taken in only once it is enabled (4.15).
+ */
+export function singleLogin(
+  host: string,
+  declared?: { accounts?: "config_dir" | "single" },
+): boolean {
+  const accounts = declared?.accounts ?? (BUILTIN_SINGLE.includes(host) ? "single" : "config_dir");
+  return accounts === "single";
 }
 
 /** Why a hello's default_account is refused: it differs from the builtin one; null when not. */

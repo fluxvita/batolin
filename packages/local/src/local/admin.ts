@@ -21,7 +21,7 @@ import { compareVersions } from "../semver.ts";
 import { AccountRefs, type ConfiguredAccount } from "./account-refs.ts";
 import { accountDir } from "./accounts.ts";
 import { hostFacts } from "./adapter-declarations.ts";
-import { type BuiltinState, explicitDefault } from "./builtin-adapters.ts";
+import { type BuiltinState, explicitDefault, singleLogin } from "./builtin-adapters.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { ResidentProcess } from "./resident.ts";
@@ -185,7 +185,9 @@ export interface AccountStatus {
  * An adapter's declaration of `host`, for its 4.14 `default_account` (a host without a builtin
  * adapter counts as implicit until its adapter has said hello).
  */
-type Declared = (host: string) => { default_account?: "implicit" | "explicit" } | undefined;
+type Declared = (
+  host: string,
+) => { default_account?: "implicit" | "explicit"; accounts?: "config_dir" | "single" } | undefined;
 
 /** The accounts of the adopted config.json, each once: each host's `env`, then its `scan`. */
 function accountsOf(
@@ -193,6 +195,9 @@ function accountsOf(
   declared: Declared,
 ): (ConfiguredAccount & { env: Record<string, string> })[] {
   return [...config.adapters.entries()].flatMap(([host, s]) => {
+    // A host with one login (Antigravity): its account only once enabled (4.15), not for an
+    // entry holding other settings (claim, say).
+    if (singleLogin(host, declared(host)) && s.enabled !== true) return [];
     // 4.14 default_account explicit: the default account only once taken in (env written).
     const withDefault = !explicitDefault(host, declared(host)) || s.envGiven === true;
     return [...(withDefault ? [s.env] : []), ...s.scan].map((env, i) => ({

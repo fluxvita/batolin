@@ -181,6 +181,20 @@ export async function stopHubProcess(dir: string, waitMs = STOP_WAIT_MS): Promis
 }
 
 /** What `batolin hub status` shows (5.11). */
+export interface MovedAway {
+  state: "moving" | "moved";
+  proposal_id: string;
+  /** The device it went to, its id and name (null when not known here). */
+  device: string;
+  device_name: string | null;
+  /** Where the new hub listens (`<address>:<port>`), null until known. */
+  address: string | null;
+  /** The new hub's epoch (this one's plus one). */
+  epoch: number;
+  /** Until when this hub points the devices still to come there, Unix seconds; null if moving. */
+  exp: number | null;
+}
+
 export interface HubStatus {
   running: boolean;
   pid: number | null;
@@ -203,6 +217,12 @@ export interface HubStatus {
   allow_idle_sleep: boolean;
   /** The running process's request not to sleep while idle; null when it is not running. */
   idle_sleep: AwakeState | null;
+  /**
+   * This hub handed over to another device (5.11), as its control.db records it: `moving` (frozen,
+   * the target taking it over) or `moved` (done: until `exp` it only tells the devices still to
+   * come where the network went, hub.moved); null when it has not been.
+   */
+  moved_away: MovedAway | null;
   /** A hand-over to this machine not finished yet (hub accept), or null. */
   handover: { proposal_id: string; stage: string; next: string | null } | null;
 }
@@ -249,9 +269,57 @@ export async function hubStatus(dir: string): Promise<HubStatus | null> {
     pending_joins: live?.pending_joins ?? null,
     allow_idle_sleep: hub.file.allow_idle_sleep === true,
     idle_sleep: live?.idle_sleep ?? null,
+    moved_away: movedAwayOf(dir, hub.file.epoch),
     handover: handoverOf(dir),
     log: join(dir, HUB_LOG),
   };
+}
+
+/** This hub's hand-over to another device, from control.db (read-only), or null. */
+function movedAwayOf(dir: string, epoch: number): MovedAway | null {
+  const path = join(dir, "control.db");
+  if (!existsSync(path)) return null;
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const row = db
+      .prepare(
+        `SELECT h.state AS state, h.proposal_id AS proposal_id, h.target_device AS device,
+                d.name AS device_name, h.address AS address, h.moved_content AS content, h.exp AS exp
+         FROM lan_handovers h LEFT JOIN devices d ON d.id = h.target_device
+         WHERE h.state IN ('moving', 'moved') ORDER BY h.started_at DESC LIMIT 1`,
+      )
+      .get() as
+      | {
+          state: "moving" | "moved";
+          proposal_id: string;
+          device: string;
+          device_name: string | null;
+          address: string | null;
+          content: string | null;
+          exp: number | null;
+        }
+      | undefined;
+    if (row === undefined) return null;
+    let moved: { epoch?: unknown } = {};
+    try {
+      if (row.content !== null)
+        moved = JSON.parse(Buffer.from(row.content, "base64url").toString());
+    } catch {}
+    return {
+      state: row.state,
+      proposal_id: row.proposal_id,
+      device: row.device,
+      device_name: row.device_name,
+      address: row.address,
+      epoch: typeof moved.epoch === "number" ? moved.epoch : epoch + 1,
+      exp: row.exp,
+    };
+  } catch {
+    // Before the LAN chain made its table: never handed over.
+    return null;
+  } finally {
+    db.close();
+  }
 }
 
 /** A hand-over to this machine not finished yet (hub accept, handover.json), or null. */
