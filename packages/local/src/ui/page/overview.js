@@ -1945,7 +1945,7 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  *   onEditSquad?: (squadId: string) => void,
  *   onInlineRenameSquad?: (squadId: string, anchorEl: SVGElement) => void,
  *   onDeleteSquad?: (squadId: string) => void,
- *   onLaunchSquadRescue?: (squadId: string) => void,
+ *   onLaunchSquadRescue?: (squadId: string, triggerEl?: Element | null) => void,
  *   onGroupSelected?: (triggerEl: Element) => void,
  *   onAssignSeatSquad?: (seat: string, squadId: string | null) => void,
  *   onImportSeats?: () => void,
@@ -2944,7 +2944,7 @@ export function renderTerritoryCanvas(ctx) {
           rescueG.addEventListener("click", (ev) => {
             ev.stopPropagation();
             hideTip();
-            ctx.onLaunchSquadRescue?.(sq.id);
+            ctx.onLaunchSquadRescue?.(sq.id, rescueG);
           });
           rescueG.addEventListener("mouseenter", (ev) =>
             showTip(

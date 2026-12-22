@@ -264,6 +264,7 @@ const SHELL = `<!doctype html>
 <button type="button" id="pal-line-btn" class="ui-picker-btn is-pal" title="选择目标项目 / Line" aria-haspopup="listbox" aria-expanded="false"><span id="pal-line-dot" class="ui-picker-dot"></span><span id="pal-line-label">…</span><span class="ui-picker-chev" data-icon="chevron-down"></span></button>
 <span class="pal-slash">/</span>
 <button type="button" id="now-target-btn" class="chip-btn target-btn" title="切换目标席位 (@)"></button>
+<button type="button" id="now-rescue-ctx-btn" class="chip-btn pal-rescue-ctx" title="切换临时协同所属小团队上下文" hidden></button>
 <button type="button" id="now-mode-chip" class="chip-btn mode-btn" title="切换送达级别 (turn / now)">turn</button>
 <button type="button" id="now-wait-btn" class="chip-btn wait-btn" title="添加前置条件依赖（满足后自动投递）"><span class="btn-ic" data-icon="hourglass"></span><span id="now-wait-label">直接</span></button>
 </div>
@@ -1455,20 +1456,51 @@ body.is-panning .c-sat-pulse { animation-play-state: paused !important; }
 .pal-rescue-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   height: 26px;
-  padding: 0 9px;
-  border: 1px dashed rgba(255, 90, 48, .48);
+  padding: 0 10px 0 8px;
+  border: 0;
   border-radius: 999px;
-  background: rgba(255, 90, 48, .08);
+  background: rgba(255, 90, 48, .10);
   color: #c2410c;
-  font: 600 11px var(--sans);
+  font: 600 11.5px var(--sans);
   cursor: pointer;
-  transition: background .14s var(--ease), border-color .14s var(--ease);
+  transition: background .15s var(--ease), color .15s var(--ease), box-shadow .15s var(--ease);
 }
 .pal-rescue-btn:hover {
-  background: rgba(255, 90, 48, .16);
-  border-color: rgba(255, 90, 48, .82);
+  background: rgba(255, 90, 48, .18);
+}
+.pal-rescue-btn.is-active {
+  background: var(--obsidian);
+  color: #fafaf8;
+  box-shadow: 0 4px 12px -4px rgba(255, 90, 48, .42);
+}
+.chip-btn.pal-rescue-ctx {
+  background: rgba(255, 90, 48, .10);
+  color: #b83214;
+  border: 0;
+}
+.chip-btn.pal-rescue-ctx:hover { background: rgba(255, 90, 48, .18); }
+.cmd-guard-row.is-rescue-info {
+  background: rgba(246, 245, 240, .86);
+  color: var(--ink-2);
+  padding: 6px 10px;
+}
+.cmd-guard-row.is-rescue-info .btn-ic { display: none; }
+.cmd-guard-row.is-rescue-info .cmd-guard { color: var(--ink-2); font-weight: 500; }
+.cmd-palette.is-rescue-mode {
+  box-shadow: var(--el-3), inset 0 2px 0 0 rgba(255, 102, 51, .55);
+}
+.cmd-palette.is-rescue-mode .pal-form textarea:focus {
+  box-shadow: 0 0 0 3px rgba(255, 102, 51, .14);
+}
+.btn-gold.is-rescue {
+  background: var(--obsidian);
+  color: #fafaf8;
+}
+.btn-gold.is-rescue:hover {
+  background: #222632;
+  box-shadow: 0 6px 16px -6px rgba(255, 90, 48, .42);
 }
 .ov-eph-tag {
   display: inline-flex;

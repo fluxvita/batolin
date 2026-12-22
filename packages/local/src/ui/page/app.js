@@ -967,7 +967,7 @@ const page = {
   activeDecision: null,
   /** Active "+ 新建 Agent" sheet state (0031 wildcard derivation). @type {{ line: string, poolPrefix: string, suffix: string, prompt: string, deviceHint: string | null, remoteHint: boolean | null } | null} */
   activeSpawn: null,
-  /** Active Project (L1) / Squad (L2) / Rescue organization modal sheet. @type {{ kind: "project-create" | "project-edit" | "squad-create" | "squad-edit" | "import-seats" | "squad-rescue" | "seat-sync-close", line?: string, squadId?: string, preselectPeer?: string, preselectSeats?: string[], seat?: string } | null} */
+  /** Active Project (L1) / Squad (L2) organization modal sheet. @type {{ kind: "project-create" | "project-edit" | "squad-create" | "squad-edit" | "import-seats" | "seat-sync-close", line?: string, squadId?: string, preselectSeats?: string[], seat?: string } | null} */
   activeOrgModal: null,
   /** Multi-project (L1) & Squad Folder (L2) workspace structure synced with bridge or local fallback. */
   supportsWorkspaceOrg: false,
@@ -1054,6 +1054,9 @@ const page = {
   // Global Cross-Line ⌘K Floating Command Palette state
   paletteOpen: false,
   palLine: "",
+  palRescue: false,
+  /** Explicit squad id locked in temporary collab mode (`null` = auto-infer from @seat). @type {string | null} */
+  palRescueSquadId: null,
   nowTarget: "",
   nowTargetPoolPrefix: "",
   nowDeliverMode: /** @type {"turn" | "now"} */ ("turn"),
@@ -4334,8 +4337,13 @@ function renderAll() {
         onEditSquad: (sqId) =>
           openOrgModal({ kind: "squad-edit", line: page.line ?? undefined, squadId: sqId }),
         onInlineRenameSquad: (sqId, anchorEl) => openInlineSquadRename(sqId, anchorEl),
-        onLaunchSquadRescue: (sqId) =>
-          openOrgModal({ kind: "squad-rescue", line: page.line ?? undefined, squadId: sqId }),
+        onLaunchSquadRescue: (sqId, triggerEl) =>
+          openPalette({
+            line: page.line ?? undefined,
+            rescue: true,
+            rescueSquadId: sqId,
+            triggerEl: triggerEl ?? null,
+          }),
         onGroupSelected: (triggerEl) =>
           triggerGroupSelectedSeats(
             triggerEl instanceof HTMLElement ? triggerEl : document.getElementById("sel-group-btn"),
@@ -4645,6 +4653,8 @@ function resolveAutoOrNamedTarget(rawText, selectedTarget, line, objects, prefer
  *   openWaitPicker?: boolean,
  *   placeholderHint?: string,
  *   triggerEl?: Element | null,
+ *   rescue?: boolean,
+ *   rescueSquadId?: string | null,
  * }} [opts]
  */
 function openPalette(opts = {}) {
@@ -4656,6 +4666,8 @@ function openPalette(opts = {}) {
     el("triage-dock").removeAttribute("data-sig");
   }
   page.paletteOpen = true;
+  page.palRescue = opts.rescue === true;
+  page.palRescueSquadId = opts.rescue === true ? (opts.rescueSquadId ?? null) : null;
   lastPaletteTrigger = opts.triggerEl ?? document.getElementById("quick-dispatch-btn");
   if (opts.line !== undefined && opts.line !== "") {
     page.palLine = opts.line;
@@ -4666,6 +4678,9 @@ function openPalette(opts = {}) {
 
   if (opts.target !== undefined && opts.target !== "") {
     page.nowTarget = opts.target;
+  } else if (page.palRescue) {
+    // In temporary collab mode without a pre-picked peer, let the user @mention freely or dispatch directly to the squad
+    page.nowTarget = "";
   } else {
     const ctx = paletteLineCtx();
     const auto = previewAutoSpawn(ctx.line, ctx.objects, page.nowTargetPoolPrefix);
@@ -4689,7 +4704,9 @@ function openPalette(opts = {}) {
   const ta = /** @type {HTMLTextAreaElement} */ (el("now-text"));
   ta.placeholder =
     opts.placeholderHint ??
-    "直接输入任务将自动新建 Agent；输入 @ 指定已有席位或 # 线程，/ 切模式，拖入文件或粘贴截图…";
+    (page.palRescue
+      ? "点名 @需要帮忙的 Agent 并写明任务，例如「@社区运营 帮我起草今晚预热文案」…（⌘↵ 立即派出）"
+      : "直接输入任务将自动新建 Agent；输入 @ 指定已有席位或 # 线程，/ 切模式或开临时协同…");
 
   showOverlaySurface(el("cmd-palette"), el("palette-backdrop"), "palette");
   requestAnimationFrame(() =>
@@ -4713,6 +4730,8 @@ function openPalette(opts = {}) {
 
 function closePalette(skipMorph = false) {
   page.paletteOpen = false;
+  page.palRescue = false;
+  page.palRescueSquadId = null;
   page.waitPickerOpen = false;
   closePopover();
   if (skipMorph !== true) morphSurfaceWithTrigger(lastPaletteTrigger, el("cmd-palette"), true);
@@ -4722,9 +4741,150 @@ function closePalette(skipMorph = false) {
   if (skipMorph !== true) restoreFocusTarget(prev);
 }
 
+/** Parses an inline `@name` (matching either exact seat ID or human display title) for temporary collab mode.
+ * @param {string} rawText @param {Map<string, Record<string, unknown>>} objects */
+function parseRescueInlinePeer(rawText, objects) {
+  const m = /^\s*@([^\s]+)(?:\s+([\s\S]*))?$/.exec(rawText);
+  if (m === null) return { seat: null, body: rawText.trim() };
+  const token = (m[1] ?? "").trim();
+  const rest = (m[2] ?? "").trim();
+  if (!token) return { seat: null, body: rawText.trim() };
+  const low = token.toLowerCase();
+  for (const [sName, obj] of objects) {
+    if (!isSeat(obj) || isArchivedSeat(obj)) continue;
+    if (sName.toLowerCase() === low) return { seat: sName, body: rest };
+    const title = seatTitle(obj, sName);
+    if (title !== null && title.toLowerCase() === low) return { seat: sName, body: rest };
+  }
+  return { seat: null, body: rawText.trim() };
+}
+
+/** Resolves effective focal peer + squad context for inline Temporary Collaboration mode inside `#cmd-palette`. */
+function resolvePaletteRescueContext(ctx, rawText) {
+  const inlinePeer = parseRescueInlinePeer(rawText, ctx.objects);
+  const pickedPeer =
+    inlinePeer.seat ??
+    (page.nowTarget !== "" && page.nowTarget !== AUTO_NEW_TARGET && ctx.objects.has(page.nowTarget)
+      ? page.nowTarget
+      : null);
+  const projMeta = projectMetaFor(ctx.line);
+  let sqId =
+    page.palRescueSquadId !== null && projMeta.squads.some((s) => s.id === page.palRescueSquadId)
+      ? page.palRescueSquadId
+      : null;
+  if (sqId === null && pickedPeer !== null) {
+    const peerObj = ctx.objects.get(pickedPeer);
+    sqId = effectiveSeatSquadId(ctx.line, pickedPeer, peerObj);
+  }
+  const sq = sqId !== null ? (projMeta.squads.find((s) => s.id === sqId) ?? null) : null;
+  const pools = wildcardsForLine(ctx.line);
+  const preferredPool =
+    pools.find((p) => p.prefix === "tmp-" || p.prefix === "tmp") ?? pools[0] ?? null;
+  return {
+    focalPeer: pickedPeer,
+    body: inlinePeer.seat !== null ? inlinePeer.body : rawText.trim(),
+    squadId: sqId,
+    squad: sq,
+    preferredPool,
+  };
+}
+
 function renderNowCommandSurface() {
   const ctx = paletteLineCtx();
   const ta = /** @type {HTMLTextAreaElement} */ (el("now-text"));
+  const palEl = el("cmd-palette");
+  const rescueBtn = document.getElementById("now-rescue-btn");
+  const rescueCtxBtn = document.getElementById("now-rescue-ctx-btn");
+  const modeBtn = /** @type {HTMLButtonElement} */ (el("now-mode-chip"));
+  const waitBtn = el("now-wait-btn");
+  const sendBtn = /** @type {HTMLButtonElement} */ (el("now-send"));
+
+  palEl.classList.toggle("is-rescue-mode", page.palRescue);
+  if (rescueBtn !== null) {
+    rescueBtn.classList.toggle("is-active", page.palRescue);
+    const lbl = rescueBtn.querySelector("span");
+    if (lbl !== null) lbl.textContent = page.palRescue ? "临时协同中" : "临时协同";
+  }
+
+  if (page.palRescue) {
+    const rCtx = resolvePaletteRescueContext(ctx, ta.value);
+    const peerObj = rCtx.focalPeer !== null ? ctx.objects.get(rCtx.focalPeer) : undefined;
+    const peerTitle =
+      rCtx.focalPeer !== null ? (seatTitle(peerObj, rCtx.focalPeer) ?? `@${rCtx.focalPeer}`) : null;
+    const peerHost = typeof peerObj?.["host"] === "string" ? peerObj["host"] : null;
+    const targetBtn = el("now-target-btn");
+    targetBtn.classList.toggle("is-auto-spawn", false);
+    targetBtn.replaceChildren(
+      iconEl(document, rCtx.focalPeer !== null ? hostIconName(peerHost) : "at", { size: 12 }),
+      t("span", peerTitle !== null ? `协助 ${peerTitle}` : "点名 @Agent"),
+    );
+
+    modeBtn.hidden = true;
+    waitBtn.hidden = true;
+    if (rescueCtxBtn !== null) {
+      rescueCtxBtn.hidden = false;
+      rescueCtxBtn.replaceChildren(
+        rescueFlameEl(document, { size: 13 }),
+        t("span", rCtx.squad !== null ? `临时 · ${rCtx.squad.name}` : "临时协同"),
+      );
+    }
+
+    ta.placeholder =
+      peerTitle !== null
+        ? `给临时协同下达任务（协助 ${peerTitle}${rCtx.squad ? ` · 携带「${rCtx.squad.name}」上下文` : ""}）… ⌘↵ 派出`
+        : "点名 @需要帮忙的 Agent 并写明任务，例如「@社区运营 帮我起草今晚预热文案」…（⌘↵ 派出）";
+
+    const guardRow = el("now-guard-row");
+    guardRow.classList.remove("is-rescue-info");
+    const risksEl = el("now-risks");
+    risksEl.replaceChildren();
+    risksEl.hidden = true;
+    el("now-cc-wrap").hidden = true;
+    const hintParts = [];
+    if (rCtx.preferredPool !== null) {
+      hintParts.push(
+        peerTitle !== null
+          ? `将开独立临时会话协助 ${peerTitle}，不打断原会话`
+          : "将开独立临时会话，完成后可一键同步并封存",
+      );
+    } else if (rCtx.focalPeer !== null) {
+      hintParts.push(`当前无通配池，将带上下文直接派给 @${rCtx.focalPeer}`);
+    } else {
+      hintParts.push("请点名 @一个空闲 Agent 承接本次临时协同");
+    }
+    if (rCtx.squad !== null) {
+      const sqCtx = rCtx.squad.context;
+      hintParts.push(
+        sqCtx !== null && sqCtx !== undefined
+          ? `自动注入「${rCtx.squad.name}」MOC v${sqCtx.rev}（${sqCtx.pointers.length} 指针）`
+          : `附带「${rCtx.squad.name}」同组状态与 SYNC 约束`,
+      );
+    }
+    el("now-guard").textContent = visible(hintParts.join(" · "));
+    guardRow.classList.add("is-rescue-info");
+    guardRow.hidden = false;
+
+    sendBtn.classList.add("is-rescue");
+    sendBtn.replaceChildren(
+      rescueFlameEl(document, { size: 14 }),
+      t("span", "派出"),
+      t("kbd", "⌘↵"),
+    );
+    sendBtn.disabled = rCtx.preferredPool === null && rCtx.focalPeer === null;
+    renderNowTray();
+    return;
+  }
+
+  modeBtn.hidden = false;
+  waitBtn.hidden = false;
+  if (rescueCtxBtn !== null) rescueCtxBtn.hidden = true;
+  if (sendBtn.classList.contains("is-rescue")) {
+    sendBtn.classList.remove("is-rescue");
+    sendBtn.replaceChildren(iconEl(document, "send", { size: 13 }), t("kbd", "⌘↵"));
+    ta.placeholder =
+      "直接输入任务将自动新建 Agent；输入 @ 指定已有席位或 # 线程，/ 切模式或开临时协同…";
+  }
+
   const existingSet = new Set(
     [...ctx.objects.values()].filter(isSeat).map((o) => String(o["seat"])),
   );
@@ -4778,7 +4938,6 @@ function renderNowCommandSurface() {
 
   const caps = hostCapabilities(isAutoNew ? { host: spawnPool?.kind ?? "claude-code" } : o);
   if (!caps.canSteerNow && page.nowDeliverMode === "now") page.nowDeliverMode = "turn";
-  const modeBtn = /** @type {HTMLButtonElement} */ (el("now-mode-chip"));
   modeBtn.textContent = page.nowDeliverMode;
   modeBtn.disabled = !caps.canSteerNow;
   modeBtn.title = caps.canSteerNow
@@ -4786,7 +4945,6 @@ function renderNowCommandSurface() {
     : `${caps.host} 宿主仅支持 turn（不支持 now 插队，见 0038）`;
   modeBtn.className = `chip-btn mode-btn${page.nowDeliverMode === "now" ? " is-now" : ""}`;
 
-  const waitBtn = el("now-wait-btn");
   const wCount = page.waitForIds.size;
   el("now-wait-label").textContent = wCount > 0 ? `等${wCount}项` : "直接";
   waitBtn.className = `chip-btn wait-btn${wCount > 0 ? " is-wait" : ""}`;
@@ -4816,6 +4974,7 @@ function renderNowCommandSurface() {
   if (guard.skipPerm) risks.push({ text: "跳过确认", tone: "bad" });
 
   const guardRow = el("now-guard-row");
+  guardRow.classList.remove("is-rescue-info");
   const risksEl = el("now-risks");
   risksEl.replaceChildren();
   for (const r of risks) {
@@ -4828,7 +4987,6 @@ function renderNowCommandSurface() {
   el("now-cc-wrap").hidden = !showCc;
   guardRow.hidden = guard.reason === "" && !showCc && risks.length === 0;
 
-  const sendBtn = /** @type {HTMLButtonElement} */ (el("now-send"));
   sendBtn.disabled = effectiveSeat === "" || guard.blocked;
 
   renderNowTray();
@@ -5070,44 +5228,52 @@ function openPopover(kind, query) {
   /** @type {PopoverItem[]} */
   const items = [];
   if (kind === "at") {
-    const pools = wildcardsForLine(ctx.line);
-    const existingNames = [...ctx.objects.values()].filter(isSeat).map((o) => String(o["seat"]));
-    for (const pool of pools) {
-      if (pool.hold === "refused") continue;
-      const nextName = nextWildcardSeatName(pool, existingNames);
-      if (nextName === null) continue;
-      if (
-        q &&
-        !nextName.toLowerCase().includes(q) &&
-        !pool.kind.toLowerCase().includes(q) &&
-        !"auto".includes(q) &&
-        !"新建".includes(q)
-      ) {
-        continue;
+    if (!page.palRescue) {
+      const pools = wildcardsForLine(ctx.line);
+      const existingNames = [...ctx.objects.values()].filter(isSeat).map((o) => String(o["seat"]));
+      for (const pool of pools) {
+        if (pool.hold === "refused") continue;
+        const nextName = nextWildcardSeatName(pool, existingNames);
+        if (nextName === null) continue;
+        if (
+          q &&
+          !nextName.toLowerCase().includes(q) &&
+          !pool.kind.toLowerCase().includes(q) &&
+          !"auto".includes(q) &&
+          !"新建".includes(q)
+        ) {
+          continue;
+        }
+        items.push({
+          kind: "auto",
+          id: AUTO_NEW_TARGET,
+          prefix: pool.prefix,
+          label: `+ 自动新建 @${nextName}`,
+          sub: `${pool.kind} · ${pool.remote && pool.deviceName ? pool.deviceName : "本地"} · ${pool.names.length}/${pool.maxNames}`,
+        });
       }
-      items.push({
-        kind: "auto",
-        id: AUTO_NEW_TARGET,
-        prefix: pool.prefix,
-        label: `+ 自动新建 @${nextName}`,
-        sub: `${pool.kind} · ${pool.remote && pool.deviceName ? pool.deviceName : "本地"} · ${pool.names.length}/${pool.maxNames}`,
-      });
+      if (!q || "新建".includes(q) || "new".includes(q) || "add".includes(q)) {
+        items.push({
+          kind: "spawn-custom",
+          id: "__spawn_custom__",
+          label: "+ 自定义新建…",
+          sub: "自选宿主与命名",
+        });
+      }
     }
-    if (!q || "新建".includes(q) || "new".includes(q) || "add".includes(q)) {
-      items.push({
-        kind: "spawn-custom",
-        id: "__spawn_custom__",
-        label: "+ 自定义新建…",
-        sub: "自选宿主与命名",
-      });
-    }
+    const rescueSqId = page.palRescue ? page.palRescueSquadId : null;
     const seats = [...ctx.objects.values()]
       .filter((o) => isSeat(o) && !isSeatArchivedEffective(ctx.line ?? "", String(o["seat"]), o))
       .sort((a, b) => {
         const na = String(a["seat"]);
         const nb = String(b["seat"]);
-        if (na === ctx.hub) return -1;
-        if (nb === ctx.hub) return 1;
+        if (rescueSqId !== null) {
+          const inA = effectiveSeatSquadId(ctx.line, na, a) === rescueSqId ? 1 : 0;
+          const inB = effectiveSeatSquadId(ctx.line, nb, b) === rescueSqId ? 1 : 0;
+          if (inA !== inB) return inB - inA;
+        }
+        if (na === ctx.hub) return page.palRescue ? 1 : -1;
+        if (nb === ctx.hub) return page.palRescue ? -1 : 1;
         return na.localeCompare(nb);
       });
     for (const s of seats) {
@@ -5118,29 +5284,41 @@ function openPopover(kind, query) {
       }
       const st = SEAT_STATE_TEXT[stateClass(s["state"])] ?? String(s["state"]);
       const dev = typeof s["device_name"] === "string" ? s["device_name"] : page.localDevice;
+      const inSqTag =
+        rescueSqId !== null && effectiveSeatSquadId(ctx.line, name, s) === rescueSqId
+          ? " · 同组"
+          : "";
       const hubTag = name === ctx.hub ? " · 中枢" : "";
       items.push({
         kind: "seat",
         id: name,
         label: title ?? `@${name}`,
-        sub: title ? `@${name} · ${st}${hubTag}` : `${st}${hubTag} · ${dev}`,
+        sub: title ? `@${name} · ${st}${inSqTag}${hubTag}` : `${st}${inSqTag}${hubTag} · ${dev}`,
       });
     }
-    for (const th of [...ctx.threads.values()].sort(threadOrder).slice(0, 6)) {
-      if (q && !th.title.toLowerCase().includes(q)) continue;
-      items.push({ kind: "ref", id: th.id, label: `#${th.title.slice(0, 18)}`, sub: "引用线程" });
+    if (!page.palRescue) {
+      for (const th of [...ctx.threads.values()].sort(threadOrder).slice(0, 6)) {
+        if (q && !th.title.toLowerCase().includes(q)) continue;
+        items.push({ kind: "ref", id: th.id, label: `#${th.title.slice(0, 18)}`, sub: "引用线程" });
+      }
     }
   } else {
     const cmds = [
-      { id: "new", label: "/new", sub: "打开新建 Agent 面板" },
-      { id: "turn", label: "/turn", sub: "本轮结束后送达（默认）" },
-      { id: "now", label: "/now", sub: "高优先级立即插入" },
-      { id: "wait", label: "/wait", sub: "添加前置条件依赖" },
-      { id: "attach", label: "/attach", sub: "选择文件或图片" },
+      {
+        id: "temp",
+        label: "/temp",
+        sub: page.palRescue ? "退出临时协同，切回普通派发" : "开启临时协同（自动带组上下文）",
+        aliases: ["rescue", "临时", "救火", "协同"],
+      },
+      { id: "new", label: "/new", sub: "打开新建 Agent 面板", aliases: [] },
+      { id: "turn", label: "/turn", sub: "本轮结束后送达（默认）", aliases: [] },
+      { id: "now", label: "/now", sub: "高优先级立即插入", aliases: [] },
+      { id: "wait", label: "/wait", sub: "添加前置条件依赖", aliases: [] },
+      { id: "attach", label: "/attach", sub: "选择文件或图片", aliases: [] },
     ];
     for (const c of cmds) {
-      if (q && !c.id.includes(q)) continue;
-      items.push({ kind: "cmd", ...c });
+      if (q && !c.id.includes(q) && !c.aliases.some((a) => a.includes(q))) continue;
+      items.push({ kind: "cmd", id: c.id, label: c.label, sub: c.sub });
     }
   }
   page.popover = { kind, query, items, idx: 0 };
@@ -5193,7 +5371,7 @@ function applyPopoverItem(item) {
   const cleaned =
     page.popover.kind === "at"
       ? before.replace(/(^|\s)@[^\s]*$/, "$1")
-      : before.replace(/(^|\n)\/[^\s]*$/, "$1");
+      : before.replace(/(^|\s)\/[^\s]*$/, "$1");
   ta.value = `${cleaned}${after}`;
 
   if (item.kind === "auto") {
@@ -5218,6 +5396,14 @@ function applyPopoverItem(item) {
     }
     renderNowTray();
   } else if (item.kind === "cmd") {
+    if (item.id === "temp") {
+      page.palRescue = !page.palRescue;
+      if (page.palRescue && page.nowTarget === AUTO_NEW_TARGET) page.nowTarget = "";
+      renderNowCommandSurface();
+      closePopover();
+      ta.focus();
+      return;
+    }
     if (item.id === "new") {
       const ctx = paletteLineCtx();
       closePopover();
@@ -5254,11 +5440,152 @@ function composeBodyWithAttachments(rawText) {
   return parts.join("\n");
 }
 
+async function sendTemporaryCollabFromPalette(ctx, ta) {
+  const rCtx = resolvePaletteRescueContext(ctx, ta.value);
+  const rawTask = composeBodyWithAttachments(rCtx.body);
+  if (!rawTask) {
+    triggerShake(el("cmd-palette"));
+    ta.focus();
+    return;
+  }
+  const existingNames = [...ctx.objects.values()].filter(isSeat).map((o) => String(o["seat"]));
+  const isSpawningTemp = rCtx.preferredPool !== null;
+  const targetSeat = isSpawningTemp
+    ? (nextWildcardSeatName(rCtx.preferredPool, existingNames) ??
+      `${rCtx.preferredPool.prefix}${Date.now().toString(36).slice(-4)}`)
+    : (rCtx.focalPeer ?? "");
+  if (!targetSeat) {
+    setNowNote("请先 @点名 一位 Agent 来承接本次临时协同。");
+    triggerShake(el("cmd-palette"));
+    ta.focus();
+    return;
+  }
+
+  const projMeta = projectMetaFor(ctx.line);
+  const sq = rCtx.squad ?? { id: "ad-hoc", name: projMeta.name, context: null };
+  const peers = rCtx.squadId !== null ? collectSquadActivePeers(ctx.line, rCtx.squadId) : [];
+  const focalObj = rCtx.focalPeer !== null ? ctx.objects.get(rCtx.focalPeer) : undefined;
+  const focalTitle = rCtx.focalPeer !== null ? seatTitle(focalObj, rCtx.focalPeer) : null;
+  const notifyPeers = [
+    ...(rCtx.focalPeer !== null ? [rCtx.focalPeer] : []),
+    ...peers.filter((p) => p.state === "working" && p.seat !== rCtx.focalPeer).map((p) => p.seat),
+  ];
+  const userBodyWithPeer =
+    rCtx.focalPeer !== null && isSpawningTemp
+      ? `[协助 @${rCtx.focalPeer}${focalTitle ? ` (${focalTitle})` : ""}] ${rawTask}`
+      : rawTask;
+  const built = buildSquadPointerPrompt({
+    squad: { id: sq.id, name: sq.name, context: sq.context ?? null },
+    lifecycle: isSpawningTemp ? "ephemeral" : "resident",
+    activePeers: peers,
+    userBody: userBodyWithPeer,
+  });
+
+  const firstLine = rCtx.body.split("\n")[0]?.trim() ?? "";
+  const autoTitle =
+    firstLine.slice(0, 18) ||
+    (focalTitle ? `协同 · ${focalTitle}` : rCtx.focalPeer ? `协同 @${rCtx.focalPeer}` : "临时协同");
+
+  const refs = [...new Set(page.attachedRefs.map((r) => r.id))];
+  /** @type {Record<string, unknown>} */
+  const pubParams = {
+    subject: `seat.${targetSeat}`,
+    body: built.text,
+    mode: "turn",
+    ...(refs.length > 0 ? { refs } : {}),
+  };
+  if (isSpawningTemp) {
+    pubParams["ephemeral"] = {
+      squad_id: rCtx.squadId,
+      task_title: autoTitle,
+      notify_peers: notifyPeers,
+      injected_rev: built.injectedRev,
+    };
+  }
+
+  setNowNote("");
+  const sendBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById("now-send"));
+  page.sending.now = true;
+  if (sendBtn !== null) sendBtn.disabled = true;
+  /** @type {Awaited<ReturnType<typeof ask>>} */
+  let r;
+  try {
+    r = await ask("msg.publish", pubParams, ctx.line);
+  } finally {
+    page.sending.now = false;
+    if (sendBtn !== null) sendBtn.disabled = false;
+  }
+  if (!r.ok) {
+    setNowNote(`派出失败：${r.error.message || r.error.code}`);
+    triggerShake(el("cmd-palette"));
+    return;
+  }
+
+  page.seatInjectedContextRev.set(`${ctx.line}:${targetSeat}`, built.injectedRev);
+  if (isSpawningTemp) {
+    if (rCtx.squadId !== null) {
+      page.localSeatSquadOverrides.set(targetSeat, rCtx.squadId);
+    }
+    page.localEphemeralOverrides.set(targetSeat, {
+      squadId: rCtx.squadId,
+      taskTitle: autoTitle,
+      notifyPeers,
+      createdAt: new Date().toISOString(),
+      injectedRev: built.injectedRev,
+    });
+    if (page.supportsWorkspaceOrg && !page.demo) {
+      await mutateWorkspaceOrg("seat.ephemeral", {
+        line: ctx.line,
+        seat: targetSeat,
+        ephemeral: true,
+        squad_id: rCtx.squadId,
+        task_title: autoTitle,
+        notify_peers: notifyPeers,
+        injected_rev: built.injectedRev,
+      });
+    }
+  }
+
+  ta.value = "";
+  page.attachments = [];
+  page.attachedRefs = [];
+  page.waitForIds.clear();
+  renderNowTray();
+  if (ctx.line === page.line && !page.entryMode && !page.constellationMode && sendBtn !== null) {
+    dissolveButtonIntoCanvas(sendBtn, targetSeat, "gold");
+  }
+  closePalette();
+  showLiveNudge({
+    tone: "done",
+    priority: "已派出",
+    seat: targetSeat,
+    title: isSpawningTemp ? `临时协同「${autoTitle}」已启动` : `已带组上下文派给 @${targetSeat}`,
+    sub:
+      sq.context !== null && sq.context !== undefined
+        ? `自动携带「${sq.name}」MOC v${sq.context.rev}（${sq.context.pointers.length} 指针）· 完成后可一键同步封存`
+        : focalTitle
+          ? `正在协助 ${focalTitle} · 完成后可一键同步并封存`
+          : "已注入同组在岗快照与 SYNC 收尾约束",
+    drainMs: 3200,
+  });
+  await fetchLineSnapshot(ctx.line);
+  const curSnap = page.allLines.get(ctx.line);
+  if (curSnap !== undefined && ctx.line === page.line) {
+    page.status.objects = new Map(curSnap.objects);
+    page.statusRev++;
+  }
+  draw();
+}
+
 async function sendFromNowComposer() {
   if (page.sending.now) return;
   const ta = /** @type {HTMLTextAreaElement} */ (el("now-text"));
   const ctx = paletteLineCtx();
   if (!ctx.line) return;
+  if (page.palRescue) {
+    await sendTemporaryCollabFromPalette(ctx, ta);
+    return;
+  }
   const resolved = resolveAutoOrNamedTarget(
     ta.value,
     page.nowTarget,
@@ -6594,11 +6921,12 @@ function renderSeatDrawer() {
           rescuePeerBtn.title = "当前席位正忙，开一个带同组共享上下文的临时协同会话接手新需求";
           rescuePeerBtn.append(rescueFlameEl(document, { size: 13 }), t("span", "开临时协同救火"));
           rescuePeerBtn.addEventListener("click", () => {
-            openOrgModal({
-              kind: "squad-rescue",
+            openPalette({
               line: lineNow,
-              squadId: curSqForRescue ?? undefined,
-              preselectPeer: seat,
+              target: seat,
+              rescue: true,
+              rescueSquadId: curSqForRescue ?? null,
+              triggerEl: rescuePeerBtn,
             });
           });
           healBar.append(rescuePeerBtn);
@@ -7500,12 +7828,7 @@ function renderOrgModalSheet(sheet, spec) {
     spec.kind === "project-create" ||
     spec.kind === "project-edit" ||
     spec.kind === "import-seats";
-  const eyebrowTxt =
-    spec.kind === "squad-rescue"
-      ? `临时协同会话 · ${projMeta.name}`
-      : spec.kind === "seat-sync-close"
-        ? `临时协同收尾 · ${projMeta.name}`
-        : "";
+  const eyebrowTxt = spec.kind === "seat-sync-close" ? `临时协同收尾 · ${projMeta.name}` : "";
   const titleTxt =
     spec.kind === "project-create"
       ? "新建大项目"
@@ -7515,16 +7838,14 @@ function renderOrgModalSheet(sheet, spec) {
           ? "新建小团队"
           : spec.kind === "squad-edit"
             ? "小团队设置"
-            : spec.kind === "squad-rescue"
-              ? "开启临时协同会话"
-              : spec.kind === "seat-sync-close"
-                ? `同步并封存「${spec.seat ? (seatTitle(page.status.objects.get(spec.seat), spec.seat) ?? `@${spec.seat}`) : ""}」`
-                : "调入席位";
+            : spec.kind === "seat-sync-close"
+              ? `同步并封存「${spec.seat ? (seatTitle(page.status.objects.get(spec.seat), spec.seat) ?? `@${spec.seat}`) : ""}」`
+              : "调入席位";
   const titleEl = document.createElement("h2");
   titleEl.className = "prop-title";
   /** @type {HTMLSpanElement | null} */
   let headColorDot = null;
-  if (spec.kind === "squad-rescue" || spec.kind === "seat-sync-close") {
+  if (spec.kind === "seat-sync-close") {
     titleEl.append(rescueFlameEl(document, { size: 18 }), t("span", ` ${titleTxt}`));
     headInfo.append(t("p", eyebrowTxt, { className: "eyebrow" }), titleEl);
   } else if (isCleanOrgForm) {
@@ -7553,286 +7874,6 @@ function renderOrgModalSheet(sheet, spec) {
 
   const form = document.createElement("form");
   form.className = "org-form";
-
-  if (spec.kind === "squad-rescue") {
-    const squads = projMeta.squads;
-    let selectedSqId =
-      spec.squadId && squads.some((s) => s.id === spec.squadId)
-        ? spec.squadId
-        : (squads[0]?.id ?? "");
-
-    const sqField = document.createElement("div");
-    sqField.className = "org-field";
-    const sqLblRow = document.createElement("div");
-    sqLblRow.className = "sq-moc-head";
-    sqLblRow.append(
-      t("span", "目标小团队（自动注入共享上下文指针）", { className: "org-field-lbl" }),
-    );
-    const editMocLink = document.createElement("button");
-    editMocLink.type = "button";
-    editMocLink.className = "btn-subtle sm";
-    editMocLink.textContent = squads.length > 0 ? "编辑组 MOC" : "新建小团队";
-    editMocLink.addEventListener("click", () => {
-      if (selectedSqId !== "") {
-        openOrgModal({ kind: "squad-edit", line: targetLine, squadId: selectedSqId });
-      } else {
-        openOrgModal({ kind: "squad-create", line: targetLine });
-      }
-    });
-    sqLblRow.append(editMocLink);
-    sqField.append(sqLblRow);
-
-    const sqSel = document.createElement("select");
-    sqSel.className = "org-input";
-    if (squads.length === 0) {
-      const opt = document.createElement("option");
-      opt.value = "";
-      opt.textContent = "（当前项目暂无小团队 · 仍可开启临时协同）";
-      sqSel.append(opt);
-    } else {
-      for (const sq of squads) {
-        const opt = document.createElement("option");
-        opt.value = sq.id;
-        const pCnt = sq.context ? sq.context.pointers.length : 0;
-        opt.textContent = `${sq.name}${pCnt > 0 ? ` · ${pCnt} 条指针` : sq.context?.brief ? " · 含简报" : ""}`;
-        opt.selected = sq.id === selectedSqId;
-        sqSel.append(opt);
-      }
-    }
-    sqField.append(sqSel);
-    const mocHint = t("p", "", { className: "hint" });
-    sqField.append(mocHint);
-    form.append(sqField);
-
-    const pools = wildcardsForLine(targetLine);
-    const preferredPool =
-      pools.find((p) => p.prefix === "tmp-" || p.prefix === "tmp") ?? pools[0] ?? null;
-    const lineObjs =
-      targetLine === page.line
-        ? page.status.objects
-        : (page.allLines.get(targetLine)?.objects ?? new Map());
-    const existingNames = [...lineObjs.values()].filter(isSeat).map((o) => String(o["seat"]));
-    const hub = hubOfRules(
-      targetLine === page.line ? page.rules : (page.allLines.get(targetLine)?.rules ?? null),
-    );
-    const idlePeers = [...lineObjs.values()]
-      .filter(
-        (o) =>
-          isSeat(o) &&
-          !isArchivedSeat(o) &&
-          String(o["seat"]) !== hub &&
-          stateClass(o["state"]) === "idle",
-      )
-      .map((o) => String(o["seat"]));
-
-    const titleField = document.createElement("div");
-    titleField.className = "org-field";
-    titleField.append(
-      t(
-        "span",
-        preferredPool !== null
-          ? "本次临时会话标题（可选，用于画布区分）"
-          : "执行方式（无通配拉起器时可指派空闲同伴）",
-        { className: "org-field-lbl" },
-      ),
-    );
-    const taskTitleInp = document.createElement("input");
-    taskTitleInp.type = "text";
-    taskTitleInp.className = "org-input";
-    taskTitleInp.placeholder = "例如：PH 预热推文救火、紧急修复发版文案…";
-    /** @type {HTMLSelectElement | null} */
-    let fallbackPeerSel = null;
-    if (preferredPool !== null) {
-      titleField.append(taskTitleInp);
-    } else if (idlePeers.length > 0) {
-      fallbackPeerSel = document.createElement("select");
-      fallbackPeerSel.className = "org-input";
-      for (const ps of idlePeers) {
-        const opt = document.createElement("option");
-        opt.value = ps;
-        const pTitle = seatTitle(lineObjs.get(ps), ps);
-        opt.textContent = pTitle ? `${pTitle} (@${ps} · 空闲)` : `@${ps} · 空闲`;
-        fallbackPeerSel.append(opt);
-      }
-      titleField.append(fallbackPeerSel);
-    } else {
-      titleField.append(t("p", "当前线路未配置通配临时席位且无空闲同伴。", { className: "hint" }));
-    }
-    form.append(titleField);
-
-    const bodyField = document.createElement("div");
-    bodyField.className = "org-field";
-    bodyField.append(t("span", "任务指令", { className: "org-field-lbl" }));
-    const bodyTa = document.createElement("textarea");
-    bodyTa.className = "sq-brief-ta";
-    bodyTa.rows = 3;
-    bodyTa.placeholder =
-      "描述本次临时/救火需求… 首轮自动附带组内共享指针与同伴状态，后续追问不重复消耗 Token。";
-    bodyField.append(bodyTa);
-    form.append(bodyField);
-
-    const previewFold = document.createElement("details");
-    previewFold.className = "rescue-preview-fold";
-    const previewSum = document.createElement("summary");
-    previewSum.textContent = "预览首轮注入的共享指针头 (0037 安全边界)";
-    const previewPre = document.createElement("pre");
-    previewPre.className = "rescue-preview-pre";
-    previewFold.append(previewSum, previewPre);
-    form.append(previewFold);
-
-    const computePreview = () => {
-      const sq = squads.find((s) => s.id === selectedSqId) ?? {
-        id: "ad-hoc",
-        name: projMeta.name,
-        context: null,
-      };
-      const peers = selectedSqId ? collectSquadActivePeers(targetLine, selectedSqId) : [];
-      const built = buildSquadPointerPrompt({
-        squad: { id: sq.id, name: sq.name, context: sq.context ?? null },
-        lifecycle: preferredPool !== null ? "ephemeral" : "resident",
-        activePeers: peers,
-        userBody: bodyTa.value.trim() || "<待输入任务指令>",
-      });
-      previewPre.textContent = built.text;
-      const pCnt = sq.context?.pointers.length ?? 0;
-      const peerBusy = peers.filter((p) => p.state === "working").length;
-      mocHint.textContent =
-        sq.context !== null && sq.context !== undefined
-          ? `将自动携带 MOC v${sq.context.rev}（${pCnt} 条指针${sq.context.brief ? " + 置顶简报" : ""}）· 同组在岗 ${peers.length} 席（${peerBusy} 忙）`
-          : `同组在岗 ${peers.length} 席（${peerBusy} 忙）· 尚未配置共享指针，仍会注入同伴实时状态与 SYNC 收尾约束`;
-    };
-    sqSel.addEventListener("change", () => {
-      selectedSqId = sqSel.value;
-      computePreview();
-    });
-    bodyTa.addEventListener("input", computePreview);
-    computePreview();
-
-    const foot = document.createElement("div");
-    foot.className = "prop-foot";
-    const cancelBtn = document.createElement("button");
-    cancelBtn.type = "button";
-    cancelBtn.className = "btn-subtle sm";
-    cancelBtn.textContent = "取消";
-    cancelBtn.addEventListener("click", closeProposalSheet);
-    const goBtn = document.createElement("button");
-    goBtn.type = "submit";
-    goBtn.className = "btn-rescue";
-    goBtn.disabled = preferredPool === null && fallbackPeerSel === null;
-    goBtn.append(
-      rescueFlameEl(document, { size: 15 }),
-      t("span", preferredPool !== null ? "立即派出临时协同" : "带组上下文派给空闲同伴"),
-    );
-    foot.append(cancelBtn, goBtn);
-    form.append(foot);
-
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const rawTask = bodyTa.value.trim();
-      if (!rawTask) {
-        triggerShake(bodyTa);
-        bodyTa.focus();
-        return;
-      }
-      const sq = squads.find((s) => s.id === selectedSqId) ?? {
-        id: "ad-hoc",
-        name: projMeta.name,
-        context: null,
-      };
-      const peers = selectedSqId ? collectSquadActivePeers(targetLine, selectedSqId) : [];
-      const notifyPeers = spec.preselectPeer
-        ? [spec.preselectPeer]
-        : peers.filter((p) => p.state === "working").map((p) => p.seat);
-      const isSpawningTemp = preferredPool !== null;
-      const targetSeat = isSpawningTemp
-        ? (nextWildcardSeatName(preferredPool, existingNames) ??
-          `${preferredPool.prefix}${Date.now().toString(36).slice(-4)}`)
-        : (fallbackPeerSel?.value ?? "");
-      if (!targetSeat) return;
-
-      const built = buildSquadPointerPrompt({
-        squad: { id: sq.id, name: sq.name, context: sq.context ?? null },
-        lifecycle: isSpawningTemp ? "ephemeral" : "resident",
-        activePeers: peers,
-        userBody: rawTask,
-      });
-
-      goBtn.disabled = true;
-      try {
-        const customTitle = taskTitleInp.value.trim() || rawTask.slice(0, 18);
-        /** @type {Record<string, unknown>} */
-        const pubParams = {
-          subject: `seat.${targetSeat}`,
-          body: built.text,
-          mode: "turn",
-        };
-        if (isSpawningTemp) {
-          pubParams["ephemeral"] = {
-            squad_id: selectedSqId || null,
-            task_title: customTitle,
-            notify_peers: notifyPeers,
-            injected_rev: built.injectedRev,
-          };
-        }
-        const r = await ask("msg.publish", pubParams, targetLine);
-        if (!r.ok) {
-          showReceipt(`派发失败：${r.error.message || r.error.code}`, true);
-          return;
-        }
-        page.seatInjectedContextRev.set(`${targetLine}:${targetSeat}`, built.injectedRev);
-        if (isSpawningTemp) {
-          if (selectedSqId) {
-            page.localSeatSquadOverrides.set(targetSeat, selectedSqId);
-          }
-          page.localEphemeralOverrides.set(targetSeat, {
-            squadId: selectedSqId || null,
-            taskTitle: customTitle,
-            notifyPeers,
-            createdAt: new Date().toISOString(),
-            injectedRev: built.injectedRev,
-          });
-          if (page.supportsWorkspaceOrg && !page.demo) {
-            await mutateWorkspaceOrg("seat.ephemeral", {
-              line: targetLine,
-              seat: targetSeat,
-              ephemeral: true,
-              squad_id: selectedSqId || null,
-              task_title: customTitle,
-              notify_peers: notifyPeers,
-              injected_rev: built.injectedRev,
-            });
-          }
-        }
-        closeProposalSheet();
-        showLiveNudge({
-          tone: "done",
-          priority: "已派出",
-          seat: targetSeat,
-          title: isSpawningTemp
-            ? `临时协同「${customTitle}」已启动`
-            : `已带组上下文派给 @${targetSeat}`,
-          sub:
-            sq.context !== null && sq.context !== undefined
-              ? `已注入 MOC v${sq.context.rev}（${sq.context.pointers.length} 条指针）· 完成后可一键同步封存`
-              : "已注入同组在岗快照与 SYNC 收尾约束",
-          drainMs: 3200,
-        });
-        await fetchLineSnapshot(targetLine);
-        const curSnap = page.allLines.get(targetLine);
-        if (curSnap !== undefined && targetLine === page.line) {
-          page.status.objects = new Map(curSnap.objects);
-          page.statusRev++;
-        }
-        draw();
-      } finally {
-        goBtn.disabled = false;
-      }
-    });
-
-    sheet.append(form);
-    requestAnimationFrame(() => bodyTa.focus());
-    return;
-  }
 
   if (spec.kind === "seat-sync-close" && spec.seat) {
     const closeSeat = spec.seat;
@@ -12928,8 +12969,56 @@ function wireCommandPalette() {
   if (nowRescueBtn !== null) {
     nowRescueBtn.prepend(rescueFlameEl(document, { size: 14 }));
     nowRescueBtn.addEventListener("click", () => {
-      closePalette();
-      openOrgModal({ kind: "squad-rescue", line: page.line ?? undefined });
+      page.palRescue = !page.palRescue;
+      if (!page.palRescue) {
+        page.palRescueSquadId = null;
+      } else if (page.nowTarget === AUTO_NEW_TARGET) {
+        page.nowTarget = "";
+      }
+      renderNowCommandSurface();
+      ta.focus();
+    });
+  }
+  const nowRescueCtxBtn = document.getElementById("now-rescue-ctx-btn");
+  if (nowRescueCtxBtn !== null) {
+    nowRescueCtxBtn.addEventListener("click", () => {
+      const ctx = paletteLineCtx();
+      const squads = projectMetaFor(ctx.line).squads;
+      /** @type {PorcelainMenuItem[]} */
+      const items = [
+        ...squads.map((sq) => ({
+          value: sq.id,
+          label: `${sq.name}${sq.context ? ` · MOC v${sq.context.rev}` : ""}`,
+          dot: orgColorHex(sq.color),
+          selected: page.palRescueSquadId === sq.id,
+          onSelect: () => {
+            page.palRescueSquadId = sq.id;
+            renderNowCommandSurface();
+            ta.focus();
+          },
+        })),
+        ...(squads.length > 0 ? [{ kind: /** @type {const} */ ("sep") }] : []),
+        {
+          kind: "action",
+          label: "自动按 @Agent 归属小组",
+          onSelect: () => {
+            page.palRescueSquadId = null;
+            renderNowCommandSurface();
+            ta.focus();
+          },
+        },
+        {
+          kind: "action",
+          label: "退出临时协同模式",
+          onSelect: () => {
+            page.palRescue = false;
+            page.palRescueSquadId = null;
+            renderNowCommandSurface();
+            ta.focus();
+          },
+        },
+      ];
+      openPorcelainMenu(nowRescueCtxBtn, items);
     });
   }
 
@@ -12962,7 +13051,7 @@ function wireCommandPalette() {
     const pos = ta.selectionStart ?? ta.value.length;
     const before = ta.value.slice(0, pos);
     const atMatch = /(?:^|\s)@([^\s]*)$/.exec(before);
-    const slashMatch = /(?:^|\n)\/([^\s]*)$/.exec(before);
+    const slashMatch = /(?:^|\s)\/([^\s]*)$/.exec(before);
     if (atMatch !== null) openPopover("at", atMatch[1] ?? "");
     else if (slashMatch !== null) openPopover("slash", slashMatch[1] ?? "");
     else if (page.popover.kind !== null) closePopover();
