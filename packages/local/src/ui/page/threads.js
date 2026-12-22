@@ -2670,7 +2670,7 @@ export function extractWorktreeStatus(o) {
  *   videos: number,
  *   htmls: number,
  *   galleryUrl: string | null,
- *   items: { id: string, kind: "image" | "video" | "html", name: string, relPath: string, size: number, mtime: string, previewUrl: string }[],
+ *   items: { id: string, kind: "image" | "video" | "html", name: string, relPath: string, size: number, mtime: string, previewUrl: string, rawUrl: string }[],
  * } | null}
  */
 export function extractSeatArtifacts(o) {
