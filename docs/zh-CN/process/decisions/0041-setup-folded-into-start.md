@@ -30,4 +30,4 @@
 
 ## 要核对的
 
-- Claude Code 记信任的地方（初值：账号配置目录下的 `.claude.json`，默认账号是 `~/.claude.json`，`projects` 里按目录的真实路径记 `hasTrustDialogAccepted`）。只读静态核对；和实测不符的，先改规格。
+- Claude Code 记信任的地方：账号配置目录下的 `.claude.json`（默认账号是 `~/.claude.json`），`projects` 里按目录的真实路径记 `hasTrustDialogAccepted`，信任过的为 `true`，已在一台机器上核对过（只读了这个字段）。字段不在（旧版本或别的记法）时不报。
