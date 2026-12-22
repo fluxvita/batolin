@@ -20,7 +20,7 @@ import {
   seatTitle,
   stateClass,
 } from "./graph.js";
-import { hostIconName, iconEl } from "./icons.js";
+import { hostIconName, iconEl, rescueFlameEl } from "./icons.js";
 import {
   drawImageThumb,
   hideOverlaySurface,
@@ -35,6 +35,7 @@ import {
   attentionItems,
   deriveDecisionPriority,
   extractSeatArtifacts,
+  extractSeatEphemeral,
   extractSeatSignalsMeta,
   extractWorktreeStatus,
   findMatchingWildcard,
@@ -2460,6 +2461,7 @@ export function createOverlayController(deps) {
           const wt = extractWorktreeStatus(s.obj);
           const arts = extractSeatArtifacts(s.obj);
           const sHealth = s.ctx !== null ? contextHealth(s.ctx) : null;
+          const sEph = extractSeatEphemeral(s.obj);
           const matchingBlocker = blockers.find((b) => b.line === s.line && b.seat === s.seat);
 
           const wrap = document.createElement("div");
@@ -2486,6 +2488,17 @@ export function createOverlayController(deps) {
             dot,
             t("span", s.title ?? `@${s.seat}`, { className: "ov-insp-title" }),
             t("span", `@${s.seat}`, { className: "ov-insp-handle" }),
+            ...(sEph !== null
+              ? [
+                  (() => {
+                    const et = document.createElement("span");
+                    et.className = "ov-eph-tag";
+                    et.title = "临时协同会话 · 完成后可在主画布一键同步并封存";
+                    et.append(rescueFlameEl(document, { size: 12 }), t("span", "临时"));
+                    return et;
+                  })(),
+                ]
+              : []),
             ...(sHealth !== null
               ? [t("span", `${sHealth.pct}%`, { className: `ov-ctx-pill is-${sHealth.tier}` })]
               : []),
@@ -3576,6 +3589,7 @@ export function createOverlayController(deps) {
                 },
               );
               const sBg = seatBackground(s.obj);
+              const sEphRow = extractSeatEphemeral(s.obj);
               mainRow.append(
                 sAv,
                 iconEl(document, s.isHub ? "hub" : hostIconName(s.host), { size: 12 }),
@@ -3583,6 +3597,17 @@ export function createOverlayController(deps) {
                   ? [iconEl(document, "star-solid", { size: 10, className: "t-primary-star" })]
                   : []),
                 seatLabelSpan,
+                ...(sEphRow !== null
+                  ? [
+                      (() => {
+                        const et = document.createElement("span");
+                        et.className = "ov-eph-tag";
+                        et.title = "临时协同会话（救火）";
+                        et.append(rescueFlameEl(document, { size: 12 }), t("span", "临时"));
+                        return et;
+                      })(),
+                    ]
+                  : []),
                 ...(sBg !== null
                   ? [
                       (() => {

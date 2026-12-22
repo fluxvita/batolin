@@ -44,7 +44,7 @@ import {
   seatTitle,
   stateClass,
 } from "./graph.js";
-import { hostIconName, iconEl } from "./icons.js";
+import { hostIconName, iconEl, rescueFlameEl } from "./icons.js";
 import {
   applyStatus,
   doctorGroups,
@@ -116,6 +116,8 @@ import {
 } from "./text.js";
 import {
   attentionItems,
+  buildPeerSyncNotice,
+  buildSquadPointerPrompt,
   buildThreads,
   classifyWebAlertState,
   computeUrgencyLayoutOffsets,
@@ -123,17 +125,21 @@ import {
   deriveDecisionPriority,
   dispatchGuard,
   extractSeatArtifacts,
+  extractSeatEphemeral,
   extractSeatSignalsMeta,
+  extractSyncSummary,
   extractWorktreeStatus,
   isValidSeatName,
   nextPriority,
   nextWildcardSeatName,
   normalizeDecisionInbox,
   normalizeLinkRules,
+  normalizeSquadContext,
   normalizeWildcardPools,
   overdueAttentionItems,
   parseInlineTarget,
   parseLinks,
+  SQUAD_BRIEF_MAX_CHARS,
   seatAttentionKey,
   sharedResourceGraph,
   shouldNudgeInQuietMode,
@@ -960,16 +966,20 @@ const page = {
   activeDecision: null,
   /** Active "+ 新建 Agent" sheet state (0031 wildcard derivation). @type {{ line: string, poolPrefix: string, suffix: string, prompt: string, deviceHint: string | null, remoteHint: boolean | null } | null} */
   activeSpawn: null,
-  /** Active Project (L1) / Squad (L2) organization modal sheet. @type {{ kind: "project-create" | "project-edit" | "squad-create" | "squad-edit" | "import-seats", line?: string, squadId?: string } | null} */
+  /** Active Project (L1) / Squad (L2) / Rescue organization modal sheet. @type {{ kind: "project-create" | "project-edit" | "squad-create" | "squad-edit" | "import-seats" | "squad-rescue" | "seat-sync-close", line?: string, squadId?: string, preselectPeer?: string, seat?: string } | null} */
   activeOrgModal: null,
   /** Multi-project (L1) & Squad Folder (L2) workspace structure synced with bridge or local fallback. */
   supportsWorkspaceOrg: false,
-  /** @type {{ version: number, projects: { id: string, name: string, color: string, squads: { id: string, name: string, color: string, collapsed?: boolean }[] }[], seatProject: Record<string, string>, seatSquad: Record<string, string> }} */
-  workspaceOrg: { version: 1, projects: [], seatProject: {}, seatSquad: {} },
+  /** @type {{ version: number, projects: { id: string, name: string, color: string, squads: { id: string, name: string, color: string, collapsed?: boolean, context?: import("./threads.js").SquadContext | null }[] }[], seatProject: Record<string, string>, seatSquad: Record<string, string>, ephemeralSeats?: Record<string, { squadId?: string | null, taskTitle?: string | null, notifyPeers?: string[], createdAt?: string | null, injectedRev?: number | null }> }} */
+  workspaceOrg: { version: 1, projects: [], seatProject: {}, seatSquad: {}, ephemeralSeats: {} },
   /** Locally toggled collapsed L2 squad folder IDs (`${line}:${squadId}` or bare `squadId`). @type {Set<string>} */
   collapsedSquads: new Set(),
   /** Local fallback seat->squad overrides when backend has no `workspace_org`. @type {Map<string, string | null>} */
   localSeatSquadOverrides: new Map(),
+  /** Local optimistic ephemeral seat overrides (`seat -> meta | null`). @type {Map<string, import("./threads.js").SeatEphemeralMeta | null>} */
+  localEphemeralOverrides: new Map(),
+  /** Tracks last injected Squad MOC rev per `${line}:${seat}` so follow-ups never repeat full headers. @type {Map<string, number>} */
+  seatInjectedContextRev: new Map(),
   /** In-page artifact preview lightbox state (zero extra browser tabs). @type {{ url: string, seat: string | null, items: { id: string, kind: "image" | "video" | "html", name: string, relPath: string, previewUrl: string, rawUrl: string }[], index: number, mode: "media" | "studio", zoom: "fit" | "100" | "200", darkMatte: boolean, vp: "desktop" | "tablet" | "mobile", speed: number } | null} */
   artifactLightbox: null,
   decisionSelectedOpt: 0,
@@ -2089,14 +2099,38 @@ function applyWorkspaceOrgState(raw) {
       if (sid === "" || sname === "") continue;
       const collapsed = s["collapsed"] === true;
       if (collapsed) nextCollapsed.add(sid);
+      const sqCtx = normalizeSquadContext(s["context"]);
       squads.push({
         id: sid,
         name: sname,
         color: typeof s["color"] === "string" && s["color"].trim() !== "" ? s["color"] : "sky",
         collapsed,
+        ...(sqCtx !== null ? { context: sqCtx } : {}),
       });
     }
     projects.push({ id, name, color, squads });
+  }
+  const rawEph =
+    rec["ephemeralSeats"] !== null && typeof rec["ephemeralSeats"] === "object"
+      ? /** @type {Record<string, unknown>} */ (rec["ephemeralSeats"])
+      : {};
+  /** @type {NonNullable<typeof page.workspaceOrg.ephemeralSeats>} */
+  const ephemeralSeats = {};
+  for (const [seatKey, val] of Object.entries(rawEph)) {
+    if (val === null || typeof val !== "object") continue;
+    const vr = /** @type {Record<string, unknown>} */ (val);
+    ephemeralSeats[seatKey] = {
+      squadId: typeof vr["squadId"] === "string" ? vr["squadId"] : null,
+      taskTitle: typeof vr["taskTitle"] === "string" ? vr["taskTitle"] : null,
+      notifyPeers: Array.isArray(vr["notifyPeers"])
+        ? vr["notifyPeers"].filter((x) => typeof x === "string")
+        : [],
+      createdAt: typeof vr["createdAt"] === "string" ? vr["createdAt"] : null,
+      injectedRev:
+        typeof vr["injectedRev"] === "number" && Number.isFinite(vr["injectedRev"])
+          ? vr["injectedRev"]
+          : null,
+    };
   }
   page.workspaceOrg = {
     version: 1,
@@ -2109,6 +2143,7 @@ function applyWorkspaceOrgState(raw) {
       rec["seatSquad"] !== null && typeof rec["seatSquad"] === "object"
         ? { .../** @type {Record<string, string>} */ (rec["seatSquad"]) }
         : {},
+    ephemeralSeats,
   };
   page.collapsedSquads = nextCollapsed;
 }
@@ -2117,14 +2152,32 @@ function applyWorkspaceOrgState(raw) {
  * @param {string | null | undefined} line */
 function projectMetaFor(line) {
   const ln = line ?? page.line ?? "default";
-  const found = page.workspaceOrg.projects.find((p) => p.id === ln);
-  if (found !== undefined) return found;
   const rObj = ln === page.line ? page.rules : (page.allLines.get(ln)?.rules ?? null);
-  const squads = Array.isArray(rObj?.["squads"])
-    ? /** @type {{ id: string, name: string, color: string, collapsed?: boolean }[]} */ (
-        rObj["squads"]
-      )
-    : [];
+  const rawSquads = Array.isArray(rObj?.["squads"]) ? rObj["squads"] : [];
+  /** @type {{ id: string, name: string, color: string, collapsed?: boolean, context?: import("./threads.js").SquadContext | null }[]} */
+  const ruleSquads = [];
+  for (const rs of rawSquads) {
+    if (rs === null || typeof rs !== "object") continue;
+    const s = /** @type {Record<string, unknown>} */ (rs);
+    const id = typeof s["id"] === "string" ? s["id"].trim() : "";
+    const name = typeof s["name"] === "string" ? s["name"].trim() : "";
+    if (!id || !name) continue;
+    const sqCtx = normalizeSquadContext(s["context"]);
+    ruleSquads.push({
+      id,
+      name,
+      color: typeof s["color"] === "string" && s["color"].trim() !== "" ? s["color"] : "sky",
+      collapsed: s["collapsed"] === true,
+      ...(sqCtx !== null ? { context: sqCtx } : {}),
+    });
+  }
+  const found = page.workspaceOrg.projects.find((p) => p.id === ln);
+  if (found !== undefined) {
+    if (found.squads.length === 0 && ruleSquads.length > 0) {
+      found.squads = ruleSquads;
+    }
+    return found;
+  }
   const name =
     typeof rObj?.["project_name"] === "string" && rObj["project_name"].trim() !== ""
       ? rObj["project_name"].trim()
@@ -2133,7 +2186,110 @@ function projectMetaFor(line) {
     typeof rObj?.["project_color"] === "string" && rObj["project_color"].trim() !== ""
       ? rObj["project_color"].trim()
       : "sky";
-  return { id: ln, name, color, squads };
+  return { id: ln, name, color, squads: ruleSquads };
+}
+
+/** Returns effective ephemeral metadata for a seat (merging local overrides, workspaceOrg, and seat signals).
+ * @param {string} seat @param {Record<string, unknown> | undefined} obj
+ * @returns {import("./threads.js").SeatEphemeralMeta | null} */
+function seatEphemeralEffective(seat, obj) {
+  if (page.localEphemeralOverrides.has(seat)) {
+    return page.localEphemeralOverrides.get(seat) ?? null;
+  }
+  const sig = extractSeatEphemeral(obj);
+  if (sig !== null) return sig;
+  const orgRec = page.workspaceOrg.ephemeralSeats?.[seat];
+  if (orgRec !== undefined) {
+    return {
+      squadId: orgRec.squadId ?? null,
+      taskTitle: orgRec.taskTitle ?? null,
+      notifyPeers: orgRec.notifyPeers ?? [],
+      createdAt: orgRec.createdAt ?? null,
+      injectedRev: orgRec.injectedRev ?? null,
+    };
+  }
+  return null;
+}
+
+/** Resolves effective squad ID for a seat on `line`.
+ * @param {string} line @param {string} seat @param {Record<string, unknown> | undefined} obj */
+function effectiveSeatSquadId(line, seat, obj) {
+  if (page.localSeatSquadOverrides.has(seat)) {
+    return page.localSeatSquadOverrides.get(seat) ?? null;
+  }
+  const eph = seatEphemeralEffective(seat, obj);
+  if (eph?.squadId) return eph.squadId;
+  const orgSq = page.workspaceOrg.seatSquad[seat];
+  if (typeof orgSq === "string" && orgSq !== "") return orgSq;
+  const g = seatGroup(obj);
+  if (g !== null) return g.id;
+  void line;
+  return null;
+}
+
+/** Collects active peer summaries in `squadId` on `line` (excluding `excludeSeat`) for prompt context.
+ * @param {string} line @param {string} squadId @param {string} [excludeSeat] */
+function collectSquadActivePeers(line, squadId, excludeSeat = "") {
+  const objs =
+    line === page.line ? page.status.objects : (page.allLines.get(line)?.objects ?? new Map());
+  const hub = hubOfRules(
+    line === page.line ? page.rules : (page.allLines.get(line)?.rules ?? null),
+  );
+  /** @type {{ seat: string, title: string | null, state: string, summary: string | null }[]} */
+  const peers = [];
+  for (const o of objs.values()) {
+    if (!isSeat(o) || isArchivedSeat(o)) continue;
+    const sName = String(o["seat"]);
+    if (sName === excludeSeat || sName === hub) continue;
+    if (effectiveSeatSquadId(line, sName, o) !== squadId) continue;
+    const st = stateClass(o["state"]);
+    const sig = /** @type {Record<string, unknown> | undefined} */ (o["signals"]);
+    const steps = /** @type {{ current?: string } | undefined} */ (sig?.["steps"]);
+    const act = /** @type {{ last_tool?: string } | undefined} */ (sig?.["activity"]);
+    const comp = seatCompletion(o);
+    const summary =
+      (typeof steps?.current === "string" && steps.current.trim() !== ""
+        ? steps.current.trim()
+        : null) ??
+      (typeof o["waiting_for"] === "string" && o["waiting_for"].trim() !== ""
+        ? o["waiting_for"].trim()
+        : null) ??
+      (comp?.summary ? comp.summary : null) ??
+      (typeof act?.last_tool === "string" ? act.last_tool : null);
+    peers.push({
+      seat: sName,
+      title: seatTitle(o, sName),
+      state: st,
+      summary,
+    });
+  }
+  return peers;
+}
+
+/** Prepends a 2-line Squad MOC delta only if this seat previously received context and `moc_rev` bumped.
+ * @param {string} line @param {string} seat @param {string} rawBody */
+function applySquadContextFollowupDelta(line, seat, rawBody) {
+  const objs =
+    line === page.line ? page.status.objects : (page.allLines.get(line)?.objects ?? new Map());
+  const obj = objs.get(seat);
+  const sqId = effectiveSeatSquadId(line, seat, obj);
+  if (!sqId) return rawBody;
+  const sq = projectMetaFor(line).squads.find((s) => s.id === sqId);
+  if (sq === undefined || sq.context === undefined || sq.context === null) return rawBody;
+  const key = `${line}:${seat}`;
+  const eph = seatEphemeralEffective(seat, obj);
+  const prevRev = page.seatInjectedContextRev.get(key) ?? eph?.injectedRev ?? null;
+  if (prevRev === null) return rawBody;
+  const built = buildSquadPointerPrompt({
+    squad: { id: sq.id, name: sq.name, context: sq.context },
+    lifecycle: eph !== null ? "ephemeral" : "resident",
+    userBody: rawBody,
+    injectedRev: prevRev,
+  });
+  if (built.mode === "delta") {
+    page.seatInjectedContextRev.set(key, built.injectedRev);
+  }
+  return built.text;
 }
 
 /**
@@ -2232,11 +2388,13 @@ async function mutateWorkspaceOrg(action, payload) {
     const p = ensureProj(targetLine);
     const name = String(payload["name"] ?? "").trim();
     if (!name) return { ok: false, result: null };
+    const sqCtx = normalizeSquadContext(payload["context"]);
     const sq = {
       id: `sq-${Date.now().toString(36).slice(-5)}`,
       name,
       color: String(payload["color"] ?? "sky"),
       collapsed: false,
+      ...(sqCtx !== null ? { context: sqCtx } : {}),
     };
     p.squads.push(sq);
     page.rulesRev++;
@@ -2256,9 +2414,36 @@ async function mutateWorkspaceOrg(action, payload) {
       if (sq.collapsed) page.collapsedSquads.add(sq.id);
       else page.collapsedSquads.delete(sq.id);
     }
+    if ("context" in payload) {
+      sq.context = normalizeSquadContext(payload["context"]);
+    }
     page.rulesRev++;
     draw();
     return { ok: true, result: { squad: sq } };
+  }
+  if (action === "seat.ephemeral") {
+    const seat = String(payload["seat"] ?? "").trim();
+    if (!seat) return { ok: false, result: null };
+    if (payload["ephemeral"] === false) {
+      page.localEphemeralOverrides.set(seat, null);
+      if (page.workspaceOrg.ephemeralSeats) delete page.workspaceOrg.ephemeralSeats[seat];
+    } else {
+      const meta = {
+        squadId: typeof payload["squad_id"] === "string" ? payload["squad_id"] : null,
+        taskTitle: typeof payload["task_title"] === "string" ? payload["task_title"] : null,
+        notifyPeers: Array.isArray(payload["notify_peers"])
+          ? payload["notify_peers"].filter((x) => typeof x === "string")
+          : [],
+        createdAt: new Date().toISOString(),
+        injectedRev: typeof payload["injected_rev"] === "number" ? payload["injected_rev"] : null,
+      };
+      page.localEphemeralOverrides.set(seat, meta);
+      if (!page.workspaceOrg.ephemeralSeats) page.workspaceOrg.ephemeralSeats = {};
+      page.workspaceOrg.ephemeralSeats[seat] = meta;
+    }
+    page.statusRev++;
+    draw();
+    return { ok: true, result: { seat } };
   }
   if (action === "squad.delete") {
     const p = ensureProj(targetLine);
@@ -3718,6 +3903,21 @@ function renderAll() {
         wildcardDevices: wcDevices,
         ackedCompletions: page.ackedCompletions,
         squads: projectMetaFor(page.line).squads,
+        squadContexts: (() => {
+          /** @type {Map<string, import("./threads.js").SquadContext>} */
+          const m = new Map();
+          for (const sq of projectMetaFor(page.line).squads) {
+            if (sq.context !== undefined && sq.context !== null) m.set(sq.id, sq.context);
+          }
+          return m;
+        })(),
+        ephemeralSeats: (() => {
+          const s = new Set();
+          for (const [sName, obj] of activeObjects) {
+            if (isSeat(obj) && seatEphemeralEffective(sName, obj) !== null) s.add(sName);
+          }
+          return s;
+        })(),
         collapsedSquads: page.collapsedSquads,
         ...(page.localSeatSquadOverrides.size > 0
           ? { seatSquadOverrides: page.localSeatSquadOverrides }
@@ -3758,6 +3958,8 @@ function renderAll() {
         onCreateSquad: () => openOrgModal({ kind: "squad-create", line: page.line ?? undefined }),
         onEditSquad: (sqId) =>
           openOrgModal({ kind: "squad-edit", line: page.line ?? undefined, squadId: sqId }),
+        onLaunchSquadRescue: (sqId) =>
+          openOrgModal({ kind: "squad-rescue", line: page.line ?? undefined, squadId: sqId }),
         onDeleteSquad: (sqId) => {
           if (page.line !== null) {
             void mutateWorkspaceOrg("squad.delete", { line: page.line, squad_id: sqId });
@@ -6003,6 +6205,23 @@ function renderSeatDrawer() {
         healBar.append(hoBtn);
       }
       if (seatSt === "working") {
+        const curSqForRescue = effectiveSeatSquadId(lineNow, seat, o);
+        if (seatEphemeralEffective(seat, o) === null) {
+          const rescuePeerBtn = document.createElement("button");
+          rescuePeerBtn.type = "button";
+          rescuePeerBtn.className = "sd-heal-btn";
+          rescuePeerBtn.title = "当前席位正忙，开一个带同组共享上下文的临时协同会话接手新需求";
+          rescuePeerBtn.append(rescueFlameEl(document, { size: 13 }), t("span", "开临时协同救火"));
+          rescuePeerBtn.addEventListener("click", () => {
+            openOrgModal({
+              kind: "squad-rescue",
+              line: lineNow,
+              squadId: curSqForRescue ?? undefined,
+              preselectPeer: seat,
+            });
+          });
+          healBar.append(rescuePeerBtn);
+        }
         const stopBtn = document.createElement("button");
         stopBtn.type = "button";
         stopBtn.className = "sd-heal-btn is-stop";
@@ -6041,6 +6260,87 @@ function renderSeatDrawer() {
   } else {
     healthSec.hidden = true;
     healthSec.replaceChildren();
+  }
+
+  // Collaborative Temporary Session (D2 rescue flame) 3-way closeout banner inside Seat Drawer
+  const ephSec = el("drawer-ephemeral-sec");
+  const curLineForEph = page.line ?? "";
+  const ephMeta =
+    !isBlackbox && !isSeatArchivedEffective(curLineForEph, seat, o)
+      ? seatEphemeralEffective(seat, o)
+      : null;
+  if (ephMeta !== null) {
+    const ephSqId = effectiveSeatSquadId(curLineForEph, seat, o);
+    const ephSq = ephSqId
+      ? (projectMetaFor(curLineForEph).squads.find((sq) => sq.id === ephSqId) ?? null)
+      : null;
+    ephSec.hidden = false;
+    ephSec.replaceChildren();
+    const eHead = document.createElement("div");
+    eHead.className = "drawer-eph-head";
+    const eTitle = document.createElement("span");
+    eTitle.className = "drawer-eph-title";
+    eTitle.append(
+      rescueFlameEl(document, { size: 18 }),
+      t("span", ephSq !== null ? `临时协同 · ${ephSq.name}` : "临时协同会话"),
+    );
+    const eMetaTxt = t("span", ephSq?.context ? `MOC v${ephSq.context.rev}` : "独立临时上下文", {
+      className: "badge-muted mono",
+    });
+    eHead.append(eTitle, eMetaTxt);
+    const eActs = document.createElement("div");
+    eActs.className = "drawer-eph-acts";
+
+    const syncArchiveBtn = document.createElement("button");
+    syncArchiveBtn.type = "button";
+    syncArchiveBtn.className = "btn-rescue";
+    syncArchiveBtn.title = "提取 SYNC 摘要排队知会组内同伴，并封存归档此临时会话";
+    syncArchiveBtn.append(iconEl(document, "send", { size: 11 }), t("span", "同步并封存"));
+    syncArchiveBtn.addEventListener("click", () => {
+      openOrgModal({
+        kind: "seat-sync-close",
+        line: curLineForEph,
+        seat,
+        squadId: ephSqId ?? undefined,
+      });
+    });
+
+    const discardBtn = document.createElement("button");
+    discardBtn.type = "button";
+    discardBtn.className = "btn-subtle sm";
+    discardBtn.title = "废稿/试探直接归档，不通知其他同伴（4s 可撤销）";
+    discardBtn.append(iconEl(document, "archive", { size: 11 }), t("span", "直接销毁"));
+    discardBtn.addEventListener("click", () => {
+      archiveSeat(seat, curLineForEph, discardBtn);
+    });
+
+    const promoteBtn = document.createElement("button");
+    promoteBtn.type = "button";
+    promoteBtn.className = "btn-subtle sm";
+    promoteBtn.title = "升级为小组内的常驻席位（去掉临时标识与虚线框）";
+    promoteBtn.textContent = "转正为常驻";
+    promoteBtn.addEventListener("click", async () => {
+      promoteBtn.disabled = true;
+      await mutateWorkspaceOrg("seat.ephemeral", {
+        line: curLineForEph,
+        seat,
+        ephemeral: false,
+      });
+      showLiveNudge({
+        tone: "done",
+        priority: "完成",
+        seat,
+        title: `「${sTitle ?? `@${seat}`}」已转正为常驻席位`,
+        sub: "保留在当前小组内持续运行",
+        drainMs: 2200,
+      });
+    });
+
+    eActs.append(syncArchiveBtn, discardBtn, promoteBtn);
+    ephSec.append(eHead, eActs);
+  } else {
+    ephSec.hidden = true;
+    ephSec.replaceChildren();
   }
 
   // Dedicated Background Tasks ("Dream Cloud") section inside Seat Drawer
@@ -6306,9 +6606,10 @@ async function sendFromDrawerComposer() {
     return;
   }
   const mode = nowChk?.checked ? "now" : "turn";
+  const finalBody = applySquadContextFollowupDelta(line, seat, body);
   if (sendBtn !== null) sendBtn.disabled = true;
   try {
-    const r = await ask("msg.publish", { subject: `seat.${seat}`, body, mode }, line);
+    const r = await ask("msg.publish", { subject: `seat.${seat}`, body: finalBody, mode }, line);
     if (!r.ok) {
       showReceipt(`派发失败：${r.error.code}`, true);
       return;
@@ -6817,7 +7118,11 @@ function renderOrgModalSheet(sheet, spec) {
       ? "L1 大项目 · 独立星岛"
       : spec.kind === "import-seats"
         ? `跨项目调入席位 → ${projMeta.name}`
-        : `L2 小团队 · ${projMeta.name}`;
+        : spec.kind === "squad-rescue"
+          ? `临时协同会话 · ${projMeta.name}`
+          : spec.kind === "seat-sync-close"
+            ? `临时协同收尾 · ${projMeta.name}`
+            : `L2 小团队 · ${projMeta.name}`;
   const titleTxt =
     spec.kind === "project-create"
       ? "新建大项目"
@@ -6827,11 +7132,19 @@ function renderOrgModalSheet(sheet, spec) {
           ? "新建小团队（Folder）"
           : spec.kind === "squad-edit"
             ? `编辑小团队「${existingSq?.name ?? ""}」`
-            : "从其他项目调入席位";
-  headInfo.append(
-    t("p", eyebrowTxt, { className: "eyebrow" }),
-    t("h2", titleTxt, { className: "prop-title" }),
-  );
+            : spec.kind === "squad-rescue"
+              ? "开启临时协同会话"
+              : spec.kind === "seat-sync-close"
+                ? `同步并封存「${spec.seat ? (seatTitle(page.status.objects.get(spec.seat), spec.seat) ?? `@${spec.seat}`) : ""}」`
+                : "从其他项目调入席位";
+  const titleEl = document.createElement("h2");
+  titleEl.className = "prop-title";
+  if (spec.kind === "squad-rescue" || spec.kind === "seat-sync-close") {
+    titleEl.append(rescueFlameEl(document, { size: 18 }), t("span", ` ${titleTxt}`));
+  } else {
+    titleEl.textContent = titleTxt;
+  }
+  headInfo.append(t("p", eyebrowTxt, { className: "eyebrow" }), titleEl);
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "ic-btn";
@@ -6843,6 +7156,430 @@ function renderOrgModalSheet(sheet, spec) {
 
   const form = document.createElement("form");
   form.className = "org-form";
+
+  if (spec.kind === "squad-rescue") {
+    const squads = projMeta.squads;
+    let selectedSqId =
+      spec.squadId && squads.some((s) => s.id === spec.squadId)
+        ? spec.squadId
+        : (squads[0]?.id ?? "");
+
+    const sqField = document.createElement("div");
+    sqField.className = "org-field";
+    const sqLblRow = document.createElement("div");
+    sqLblRow.className = "sq-moc-head";
+    sqLblRow.append(
+      t("span", "目标小团队（自动注入共享上下文指针）", { className: "org-field-lbl" }),
+    );
+    const editMocLink = document.createElement("button");
+    editMocLink.type = "button";
+    editMocLink.className = "btn-subtle sm";
+    editMocLink.textContent = squads.length > 0 ? "编辑组 MOC" : "新建小团队";
+    editMocLink.addEventListener("click", () => {
+      if (selectedSqId !== "") {
+        openOrgModal({ kind: "squad-edit", line: targetLine, squadId: selectedSqId });
+      } else {
+        openOrgModal({ kind: "squad-create", line: targetLine });
+      }
+    });
+    sqLblRow.append(editMocLink);
+    sqField.append(sqLblRow);
+
+    const sqSel = document.createElement("select");
+    sqSel.className = "org-input";
+    if (squads.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "（当前项目暂无小团队 · 仍可开启临时协同）";
+      sqSel.append(opt);
+    } else {
+      for (const sq of squads) {
+        const opt = document.createElement("option");
+        opt.value = sq.id;
+        const pCnt = sq.context ? sq.context.pointers.length : 0;
+        opt.textContent = `${sq.name}${pCnt > 0 ? ` · ${pCnt} 条指针` : sq.context?.brief ? " · 含简报" : ""}`;
+        opt.selected = sq.id === selectedSqId;
+        sqSel.append(opt);
+      }
+    }
+    sqField.append(sqSel);
+    const mocHint = t("p", "", { className: "hint" });
+    sqField.append(mocHint);
+    form.append(sqField);
+
+    const pools = wildcardsForLine(targetLine);
+    const preferredPool =
+      pools.find((p) => p.prefix === "tmp-" || p.prefix === "tmp") ?? pools[0] ?? null;
+    const lineObjs =
+      targetLine === page.line
+        ? page.status.objects
+        : (page.allLines.get(targetLine)?.objects ?? new Map());
+    const existingNames = [...lineObjs.values()].filter(isSeat).map((o) => String(o["seat"]));
+    const hub = hubOfRules(
+      targetLine === page.line ? page.rules : (page.allLines.get(targetLine)?.rules ?? null),
+    );
+    const idlePeers = [...lineObjs.values()]
+      .filter(
+        (o) =>
+          isSeat(o) &&
+          !isArchivedSeat(o) &&
+          String(o["seat"]) !== hub &&
+          stateClass(o["state"]) === "idle",
+      )
+      .map((o) => String(o["seat"]));
+
+    const titleField = document.createElement("div");
+    titleField.className = "org-field";
+    titleField.append(
+      t(
+        "span",
+        preferredPool !== null
+          ? "本次临时会话标题（可选，用于画布区分）"
+          : "执行方式（无通配拉起器时可指派空闲同伴）",
+        { className: "org-field-lbl" },
+      ),
+    );
+    const taskTitleInp = document.createElement("input");
+    taskTitleInp.type = "text";
+    taskTitleInp.className = "org-input";
+    taskTitleInp.placeholder = "例如：PH 预热推文救火、紧急修复发版文案…";
+    /** @type {HTMLSelectElement | null} */
+    let fallbackPeerSel = null;
+    if (preferredPool !== null) {
+      titleField.append(taskTitleInp);
+    } else if (idlePeers.length > 0) {
+      fallbackPeerSel = document.createElement("select");
+      fallbackPeerSel.className = "org-input";
+      for (const ps of idlePeers) {
+        const opt = document.createElement("option");
+        opt.value = ps;
+        const pTitle = seatTitle(lineObjs.get(ps), ps);
+        opt.textContent = pTitle ? `${pTitle} (@${ps} · 空闲)` : `@${ps} · 空闲`;
+        fallbackPeerSel.append(opt);
+      }
+      titleField.append(fallbackPeerSel);
+    } else {
+      titleField.append(t("p", "当前线路未配置通配临时席位且无空闲同伴。", { className: "hint" }));
+    }
+    form.append(titleField);
+
+    const bodyField = document.createElement("div");
+    bodyField.className = "org-field";
+    bodyField.append(t("span", "任务指令", { className: "org-field-lbl" }));
+    const bodyTa = document.createElement("textarea");
+    bodyTa.className = "sq-brief-ta";
+    bodyTa.rows = 3;
+    bodyTa.placeholder =
+      "描述本次临时/救火需求… 首轮自动附带组内共享指针与同伴状态，后续追问不重复消耗 Token。";
+    bodyField.append(bodyTa);
+    form.append(bodyField);
+
+    const previewFold = document.createElement("details");
+    previewFold.className = "rescue-preview-fold";
+    const previewSum = document.createElement("summary");
+    previewSum.textContent = "预览首轮注入的共享指针头 (0037 安全边界)";
+    const previewPre = document.createElement("pre");
+    previewPre.className = "rescue-preview-pre";
+    previewFold.append(previewSum, previewPre);
+    form.append(previewFold);
+
+    const computePreview = () => {
+      const sq = squads.find((s) => s.id === selectedSqId) ?? {
+        id: "ad-hoc",
+        name: projMeta.name,
+        context: null,
+      };
+      const peers = selectedSqId ? collectSquadActivePeers(targetLine, selectedSqId) : [];
+      const built = buildSquadPointerPrompt({
+        squad: { id: sq.id, name: sq.name, context: sq.context ?? null },
+        lifecycle: preferredPool !== null ? "ephemeral" : "resident",
+        activePeers: peers,
+        userBody: bodyTa.value.trim() || "<待输入任务指令>",
+      });
+      previewPre.textContent = built.text;
+      const pCnt = sq.context?.pointers.length ?? 0;
+      const peerBusy = peers.filter((p) => p.state === "working").length;
+      mocHint.textContent =
+        sq.context !== null && sq.context !== undefined
+          ? `将自动携带 MOC v${sq.context.rev}（${pCnt} 条指针${sq.context.brief ? " + 置顶简报" : ""}）· 同组在岗 ${peers.length} 席（${peerBusy} 忙）`
+          : `同组在岗 ${peers.length} 席（${peerBusy} 忙）· 尚未配置共享指针，仍会注入同伴实时状态与 SYNC 收尾约束`;
+    };
+    sqSel.addEventListener("change", () => {
+      selectedSqId = sqSel.value;
+      computePreview();
+    });
+    bodyTa.addEventListener("input", computePreview);
+    computePreview();
+
+    const foot = document.createElement("div");
+    foot.className = "prop-foot";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn-subtle sm";
+    cancelBtn.textContent = "取消";
+    cancelBtn.addEventListener("click", closeProposalSheet);
+    const goBtn = document.createElement("button");
+    goBtn.type = "submit";
+    goBtn.className = "btn-rescue";
+    goBtn.disabled = preferredPool === null && fallbackPeerSel === null;
+    goBtn.append(
+      rescueFlameEl(document, { size: 15 }),
+      t("span", preferredPool !== null ? "立即派出临时协同" : "带组上下文派给空闲同伴"),
+    );
+    foot.append(cancelBtn, goBtn);
+    form.append(foot);
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const rawTask = bodyTa.value.trim();
+      if (!rawTask) {
+        triggerShake(bodyTa);
+        bodyTa.focus();
+        return;
+      }
+      const sq = squads.find((s) => s.id === selectedSqId) ?? {
+        id: "ad-hoc",
+        name: projMeta.name,
+        context: null,
+      };
+      const peers = selectedSqId ? collectSquadActivePeers(targetLine, selectedSqId) : [];
+      const notifyPeers = spec.preselectPeer
+        ? [spec.preselectPeer]
+        : peers.filter((p) => p.state === "working").map((p) => p.seat);
+      const isSpawningTemp = preferredPool !== null;
+      const targetSeat = isSpawningTemp
+        ? (nextWildcardSeatName(preferredPool, existingNames) ??
+          `${preferredPool.prefix}${Date.now().toString(36).slice(-4)}`)
+        : (fallbackPeerSel?.value ?? "");
+      if (!targetSeat) return;
+
+      const built = buildSquadPointerPrompt({
+        squad: { id: sq.id, name: sq.name, context: sq.context ?? null },
+        lifecycle: isSpawningTemp ? "ephemeral" : "resident",
+        activePeers: peers,
+        userBody: rawTask,
+      });
+
+      goBtn.disabled = true;
+      try {
+        const customTitle = taskTitleInp.value.trim() || rawTask.slice(0, 18);
+        /** @type {Record<string, unknown>} */
+        const pubParams = {
+          subject: `seat.${targetSeat}`,
+          body: built.text,
+          mode: "turn",
+        };
+        if (isSpawningTemp) {
+          pubParams["ephemeral"] = {
+            squad_id: selectedSqId || null,
+            task_title: customTitle,
+            notify_peers: notifyPeers,
+            injected_rev: built.injectedRev,
+          };
+        }
+        const r = await ask("msg.publish", pubParams, targetLine);
+        if (!r.ok) {
+          showReceipt(`派发失败：${r.error.message || r.error.code}`, true);
+          return;
+        }
+        page.seatInjectedContextRev.set(`${targetLine}:${targetSeat}`, built.injectedRev);
+        if (isSpawningTemp) {
+          if (selectedSqId) {
+            page.localSeatSquadOverrides.set(targetSeat, selectedSqId);
+          }
+          page.localEphemeralOverrides.set(targetSeat, {
+            squadId: selectedSqId || null,
+            taskTitle: customTitle,
+            notifyPeers,
+            createdAt: new Date().toISOString(),
+            injectedRev: built.injectedRev,
+          });
+          if (page.supportsWorkspaceOrg && !page.demo) {
+            await mutateWorkspaceOrg("seat.ephemeral", {
+              line: targetLine,
+              seat: targetSeat,
+              ephemeral: true,
+              squad_id: selectedSqId || null,
+              task_title: customTitle,
+              notify_peers: notifyPeers,
+              injected_rev: built.injectedRev,
+            });
+          }
+        }
+        closeProposalSheet();
+        showLiveNudge({
+          tone: "done",
+          priority: "已派出",
+          seat: targetSeat,
+          title: isSpawningTemp
+            ? `临时协同「${customTitle}」已启动`
+            : `已带组上下文派给 @${targetSeat}`,
+          sub:
+            sq.context !== null && sq.context !== undefined
+              ? `已注入 MOC v${sq.context.rev}（${sq.context.pointers.length} 条指针）· 完成后可一键同步封存`
+              : "已注入同组在岗快照与 SYNC 收尾约束",
+          drainMs: 3200,
+        });
+        await fetchLineSnapshot(targetLine);
+        const curSnap = page.allLines.get(targetLine);
+        if (curSnap !== undefined && targetLine === page.line) {
+          page.status.objects = new Map(curSnap.objects);
+          page.statusRev++;
+        }
+        draw();
+      } finally {
+        goBtn.disabled = false;
+      }
+    });
+
+    sheet.append(form);
+    requestAnimationFrame(() => bodyTa.focus());
+    return;
+  }
+
+  if (spec.kind === "seat-sync-close" && spec.seat) {
+    const closeSeat = spec.seat;
+    const lineObjs =
+      targetLine === page.line
+        ? page.status.objects
+        : (page.allLines.get(targetLine)?.objects ?? new Map());
+    const closeObj = lineObjs.get(closeSeat);
+    const ephMeta = seatEphemeralEffective(closeSeat, closeObj);
+    const closeSqId = spec.squadId ?? effectiveSeatSquadId(targetLine, closeSeat, closeObj) ?? "";
+    const closeSq = projMeta.squads.find((s) => s.id === closeSqId) ?? {
+      id: closeSqId || "squad",
+      name: projMeta.name,
+    };
+    const compBody = seatCompletion(closeObj)?.body ?? "";
+    const txLast = normalizeTranscript(
+      /** @type {Record<string, unknown> | undefined} */ (closeObj?.["signals"])?.["transcript"],
+    )
+      .filter((x) => x.kind === "assistant")
+      .slice(-1)[0]?.text;
+    const initialSummary = extractSyncSummary(compBody || txLast || "");
+
+    const peers = closeSqId
+      ? collectSquadActivePeers(targetLine, closeSqId, closeSeat)
+      : [...lineObjs.values()]
+          .filter(
+            (o) =>
+              isSeat(o) &&
+              !isArchivedSeat(o) &&
+              String(o["seat"]) !== closeSeat &&
+              String(o["seat"]) !== hubOfRules(page.rules),
+          )
+          .slice(0, 6)
+          .map((o) => ({
+            seat: String(o["seat"]),
+            title: seatTitle(o, String(o["seat"])),
+            state: stateClass(o["state"]),
+            summary: null,
+          }));
+    const defaultNotify = new Set(ephMeta?.notifyPeers ?? []);
+    if (defaultNotify.size === 0) {
+      for (const p of peers) {
+        if (p.state === "working") defaultNotify.add(p.seat);
+      }
+    }
+    const checkedPeers = new Set(defaultNotify);
+
+    const sumField = document.createElement("div");
+    sumField.className = "org-field";
+    sumField.append(
+      t("span", "SYNC 同步摘要（自动提取，发送前可微调）", { className: "org-field-lbl" }),
+    );
+    const sumTa = document.createElement("textarea");
+    sumTa.className = "sq-brief-ta";
+    sumTa.rows = 4;
+    sumTa.value = initialSummary;
+    sumTa.placeholder = "- 产出结果与产物路径\n- 已更新的共享台账记录 ID\n- 遗留待办";
+    sumField.append(sumTa);
+    form.append(sumField);
+
+    const peerField = document.createElement("div");
+    peerField.className = "org-field";
+    peerField.append(
+      t("span", "排队知会同组同伴（非打断 turn 模式，空闲自动吸收）", {
+        className: "org-field-lbl",
+      }),
+    );
+    const pList = document.createElement("div");
+    pList.className = "org-seat-list";
+    if (peers.length === 0) {
+      pList.append(t("p", "组内暂无其他常驻同伴，将直接封存此临时会话。", { className: "hint" }));
+    } else {
+      for (const p of peers) {
+        const lbl = document.createElement("label");
+        lbl.className = "org-seat-item";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = checkedPeers.has(p.seat);
+        cb.addEventListener("change", () => {
+          if (cb.checked) checkedPeers.add(p.seat);
+          else checkedPeers.delete(p.seat);
+        });
+        lbl.append(
+          cb,
+          t("span", p.title ? `${p.title} (@${p.seat})` : `@${p.seat}`),
+          t("span", SEAT_STATE_TEXT[p.state] ?? p.state, { className: "org-seat-meta" }),
+        );
+        pList.append(lbl);
+      }
+    }
+    peerField.append(pList);
+    form.append(peerField);
+
+    const foot = document.createElement("div");
+    foot.className = "prop-foot";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn-subtle sm";
+    cancelBtn.textContent = "取消";
+    cancelBtn.addEventListener("click", closeProposalSheet);
+    const goBtn = document.createElement("button");
+    goBtn.type = "submit";
+    goBtn.className = "btn-rescue";
+    goBtn.append(iconEl(document, "send", { size: 11 }), t("span", "确认同步并封存"));
+    foot.append(cancelBtn, goBtn);
+    form.append(foot);
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      goBtn.disabled = true;
+      try {
+        const summaryTxt = sumTa.value.trim();
+        let sentCount = 0;
+        if (checkedPeers.size > 0 && summaryTxt !== "") {
+          const noticeBody = buildPeerSyncNotice({
+            squad: { id: closeSq.id, name: closeSq.name },
+            fromSeat: closeSeat,
+            taskTitle: ephMeta?.taskTitle ?? seatTitle(closeObj, closeSeat),
+            summary: summaryTxt,
+          });
+          for (const pSeat of checkedPeers) {
+            const res = await ask(
+              "msg.publish",
+              { subject: `seat.${pSeat}`, body: noticeBody, mode: "turn" },
+              targetLine,
+            );
+            if (res.ok) sentCount += 1;
+          }
+        }
+        closeProposalSheet();
+        archiveSeat(closeSeat, targetLine);
+        if (page.drawerOpen && page.queueSeat === closeSeat) closeSeatDrawer();
+        if (sentCount > 0) {
+          showReceipt(`已向 ${sentCount} 位同伴排队投递 SYNC 知会，并封存 @${closeSeat}`);
+        }
+      } finally {
+        goBtn.disabled = false;
+      }
+    });
+
+    sheet.append(form);
+    requestAnimationFrame(() => sumTa.focus());
+    return;
+  }
 
   if (spec.kind === "import-seats") {
     const snaps = collectAllLineSnapshots();
@@ -7042,6 +7779,121 @@ function renderOrgModalSheet(sheet, spec) {
     }
   }
 
+  // Squad Shared Context (MOC pointers RO/RW/OUT + pinned brief) editor
+  /** @type {HTMLTextAreaElement | null} */
+  let mocBriefTa = null;
+  /** @type {{ access: "RO" | "RW" | "OUT", label: string, ref: string }[]} */
+  const mocPointers = (existingSq?.context?.pointers ?? []).map((p) => ({ ...p }));
+  const initialMocSig = JSON.stringify({
+    brief: existingSq?.context?.brief ?? "",
+    pointers: existingSq?.context?.pointers ?? [],
+  });
+  if (spec.kind === "squad-create" || spec.kind === "squad-edit") {
+    const mocBox = document.createElement("div");
+    mocBox.className = "sq-moc-box";
+    const mocHead = document.createElement("div");
+    mocHead.className = "sq-moc-head";
+    mocHead.append(
+      t("span", "共享上下文（MOC 指针 · 临时协同自动注入）", { className: "org-field-lbl" }),
+      t("span", existingSq?.context ? `rev v${existingSq.context.rev}` : "未配置", {
+        className: "sq-moc-rev",
+      }),
+    );
+    mocBox.append(mocHead);
+
+    const briefLblRow = document.createElement("div");
+    briefLblRow.className = "sq-moc-head";
+    const briefCount = t(
+      "span",
+      `${(existingSq?.context?.brief ?? "").length} / ${SQUAD_BRIEF_MAX_CHARS}`,
+      { className: "sq-moc-rev" },
+    );
+    briefLblRow.append(
+      t("span", "置顶简报（Pinned Brief，短约束）", { className: "hint" }),
+      briefCount,
+    );
+    mocBriefTa = document.createElement("textarea");
+    mocBriefTa.className = "sq-brief-ta";
+    mocBriefTa.maxLength = SQUAD_BRIEF_MAX_CHARS;
+    mocBriefTa.placeholder = "例如：本周主推 0.6.0 发布；严禁承诺未上线功能；发外链前必须确认…";
+    mocBriefTa.value = existingSq?.context?.brief ?? "";
+    mocBriefTa.addEventListener("input", () => {
+      if (mocBriefTa !== null) {
+        briefCount.textContent = `${mocBriefTa.value.length} / ${SQUAD_BRIEF_MAX_CHARS}`;
+      }
+    });
+    mocBox.append(briefLblRow, mocBriefTa);
+
+    const ptrList = document.createElement("div");
+    ptrList.className = "sq-ptr-list";
+    const renderPtrRows = () => {
+      ptrList.replaceChildren();
+      mocPointers.forEach((ptr, idx) => {
+        const row = document.createElement("div");
+        row.className = "sq-ptr-row";
+        const accSel = document.createElement("select");
+        accSel.className = "sq-ptr-acc";
+        for (const [val, lbl] of /** @type {const} */ ([
+          ["RO", "RO 只读"],
+          ["RW", "RW 台账"],
+          ["OUT", "OUT 产物"],
+        ])) {
+          const opt = document.createElement("option");
+          opt.value = val;
+          opt.textContent = lbl;
+          opt.selected = ptr.access === val;
+          accSel.append(opt);
+        }
+        accSel.addEventListener("change", () => {
+          ptr.access = accSel.value === "RW" ? "RW" : accSel.value === "OUT" ? "OUT" : "RO";
+        });
+        const lblInp = document.createElement("input");
+        lblInp.type = "text";
+        lblInp.className = "sq-ptr-inp";
+        lblInp.placeholder = "名称（如 MOC）";
+        lblInp.value = ptr.label;
+        lblInp.addEventListener("input", () => {
+          ptr.label = lblInp.value;
+        });
+        const refInp = document.createElement("input");
+        refInp.type = "text";
+        refInp.className = "sq-ptr-inp is-mono";
+        refInp.placeholder = "/Vault/Ops/MOC.md 或 slot=ops-calendar";
+        refInp.value = ptr.ref;
+        refInp.addEventListener("input", () => {
+          ptr.ref = refInp.value;
+        });
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "sq-ptr-del";
+        delBtn.title = "删除该指针";
+        delBtn.append(iconEl(document, "close", { size: 11 }));
+        delBtn.addEventListener("click", () => {
+          mocPointers.splice(idx, 1);
+          renderPtrRows();
+        });
+        row.append(accSel, lblInp, refInp, delBtn);
+        ptrList.append(row);
+      });
+    };
+    renderPtrRows();
+
+    const addPtrBtn = document.createElement("button");
+    addPtrBtn.type = "button";
+    addPtrBtn.className = "btn-subtle sm";
+    addPtrBtn.style.alignSelf = "flex-start";
+    addPtrBtn.append(
+      iconEl(document, "plus", { size: 11 }),
+      t("span", "添加共享指针 (Obsidian / SaveSlot / 产物目录)"),
+    );
+    addPtrBtn.addEventListener("click", () => {
+      mocPointers.push({ access: "RO", label: "", ref: "" });
+      renderPtrRows();
+    });
+    mocBox.append(ptrList, addPtrBtn);
+    form.append(mocBox);
+  }
+
   const foot = document.createElement("div");
   foot.className = "prop-foot";
   const leftActs = document.createElement("div");
@@ -7122,10 +7974,16 @@ function renderOrgModalSheet(sheet, spec) {
         });
         closeProposalSheet();
       } else if (spec.kind === "squad-create") {
+        const nextCtx = normalizeSquadContext({
+          rev: 1,
+          brief: mocBriefTa?.value ?? "",
+          pointers: mocPointers,
+        });
         const res = await mutateWorkspaceOrg("squad.create", {
           line: targetLine,
           name: nm,
           color: pickedColor,
+          ...(nextCtx !== null ? { context: nextCtx } : {}),
         });
         const newSq = /** @type {{ id?: string } | undefined} */ (res.result?.["squad"]);
         if (res.ok && newSq?.id) {
@@ -7140,11 +7998,24 @@ function renderOrgModalSheet(sheet, spec) {
           closeProposalSheet();
         }
       } else if (spec.kind === "squad-edit" && existingSq !== null) {
+        const cleanedPtrs = mocPointers
+          .map((p) => ({ access: p.access, label: p.label.trim(), ref: p.ref.trim() }))
+          .filter((p) => p.ref !== "");
+        const trimmedBrief = (mocBriefTa?.value ?? "").trim().slice(0, SQUAD_BRIEF_MAX_CHARS);
+        const curMocSig = JSON.stringify({ brief: trimmedBrief, pointers: cleanedPtrs });
+        const prevRev = existingSq.context?.rev ?? 0;
+        const nextRev = curMocSig !== initialMocSig ? prevRev + 1 : Math.max(1, prevRev);
+        const nextCtx = normalizeSquadContext({
+          rev: nextRev,
+          brief: trimmedBrief,
+          pointers: cleanedPtrs,
+        });
         await mutateWorkspaceOrg("squad.update", {
           line: targetLine,
           squad_id: existingSq.id,
           name: nm,
           color: pickedColor,
+          context: nextCtx,
         });
         for (const sName of checkedSeats) {
           if (!initialMembers.has(sName)) {
@@ -11545,6 +12416,14 @@ function wireCommandPalette() {
     openPopover("slash", "");
     ta.focus();
   });
+  const nowRescueBtn = document.getElementById("now-rescue-btn");
+  if (nowRescueBtn !== null) {
+    nowRescueBtn.prepend(rescueFlameEl(document, { size: 14 }));
+    nowRescueBtn.addEventListener("click", () => {
+      closePalette();
+      openOrgModal({ kind: "squad-rescue", line: page.line ?? undefined });
+    });
+  }
 
   fileInput.addEventListener("change", () => {
     if (fileInput.files !== null && fileInput.files.length > 0) void addFiles(fileInput.files);

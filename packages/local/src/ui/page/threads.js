@@ -2809,3 +2809,293 @@ export function computeUrgencyLayoutOffsets(nodes, hubName) {
   }
   return out;
 }
+
+/**
+ * @typedef {"RO" | "RW" | "OUT"} SquadPointerAccess
+ * @typedef {{ access: SquadPointerAccess, label: string, ref: string }} SquadContextPointer
+ * @typedef {{ rev: number, brief: string, pointers: SquadContextPointer[] }} SquadContext
+ * @typedef {{
+ *   squadId: string | null,
+ *   taskTitle: string | null,
+ *   notifyPeers: string[],
+ *   createdAt: string | null,
+ *   injectedRev: number | null,
+ * }} SeatEphemeralMeta
+ */
+
+export const SQUAD_BRIEF_MAX_CHARS = 600;
+export const SQUAD_POINTER_MAX_ITEMS = 16;
+
+/**
+ * Normalizes a Squad's shared MOC context (`brief` + typed `RO`/`RW`/`OUT` pointers + monotonic `rev`).
+ * Returns `null` when both brief and pointers are empty.
+ * @param {unknown} raw
+ * @returns {SquadContext | null}
+ */
+export function normalizeSquadContext(raw) {
+  if (raw === null || raw === undefined || typeof raw !== "object") return null;
+  const rec = /** @type {Record<string, unknown>} */ (raw);
+  const revRaw = typeof rec["rev"] === "number" && Number.isFinite(rec["rev"]) ? rec["rev"] : 1;
+  const rev = Math.max(0, Math.floor(revRaw));
+  const brief =
+    typeof rec["brief"] === "string" ? rec["brief"].trim().slice(0, SQUAD_BRIEF_MAX_CHARS) : "";
+  const rawPtrs = Array.isArray(rec["pointers"]) ? rec["pointers"] : [];
+  /** @type {SquadContextPointer[]} */
+  const pointers = [];
+  for (const item of rawPtrs) {
+    if (pointers.length >= SQUAD_POINTER_MAX_ITEMS) break;
+    if (item === null || typeof item !== "object") continue;
+    const pr = /** @type {Record<string, unknown>} */ (item);
+    const accRaw = typeof pr["access"] === "string" ? pr["access"].trim().toUpperCase() : "RO";
+    /** @type {SquadPointerAccess} */
+    const access = accRaw === "RW" ? "RW" : accRaw === "OUT" ? "OUT" : "RO";
+    const ref = typeof pr["ref"] === "string" ? pr["ref"].trim().slice(0, 320) : "";
+    if (ref === "") continue;
+    const rawLbl = typeof pr["label"] === "string" ? pr["label"].trim().slice(0, 80) : "";
+    const label =
+      rawLbl !== ""
+        ? rawLbl
+        : access === "RW"
+          ? "Shared Ledger"
+          : access === "OUT"
+            ? "Artifact Dir"
+            : "Squad MOC";
+    pointers.push({ access, label, ref });
+  }
+  if (brief === "" && pointers.length === 0) return null;
+  return { rev: Math.max(1, rev), brief, pointers };
+}
+
+/**
+ * Extracts collaborative temporary session ("rescue") metadata from a seat's `signals.ephemeral`.
+ * @param {Record<string, unknown> | undefined} o
+ * @returns {SeatEphemeralMeta | null}
+ */
+export function extractSeatEphemeral(o) {
+  if (o === undefined) return null;
+  const sig = /** @type {Record<string, unknown> | undefined} */ (o["signals"]);
+  const raw = sig?.["ephemeral"];
+  if (raw === undefined || raw === null || raw === false) return null;
+  if (raw === true) {
+    return { squadId: null, taskTitle: null, notifyPeers: [], createdAt: null, injectedRev: null };
+  }
+  if (typeof raw !== "object") return null;
+  const rec = /** @type {Record<string, unknown>} */ (raw);
+  if (rec["active"] === false) return null;
+  const squadId =
+    typeof rec["squad_id"] === "string" && rec["squad_id"].trim() !== ""
+      ? rec["squad_id"].trim()
+      : typeof rec["squadId"] === "string" && rec["squadId"].trim() !== ""
+        ? rec["squadId"].trim()
+        : null;
+  const taskTitle =
+    typeof rec["task_title"] === "string" && rec["task_title"].trim() !== ""
+      ? rec["task_title"].trim()
+      : typeof rec["taskTitle"] === "string" && rec["taskTitle"].trim() !== ""
+        ? rec["taskTitle"].trim()
+        : null;
+  const rawNotify = Array.isArray(rec["notify_peers"])
+    ? rec["notify_peers"]
+    : Array.isArray(rec["notifyPeers"])
+      ? rec["notifyPeers"]
+      : [];
+  const notifyPeers = rawNotify
+    .filter((x) => typeof x === "string" && x.trim() !== "")
+    .map((x) => String(x).trim());
+  const createdAt =
+    typeof rec["created_at"] === "string" && rec["created_at"].trim() !== ""
+      ? rec["created_at"].trim()
+      : typeof rec["createdAt"] === "string" && rec["createdAt"].trim() !== ""
+        ? rec["createdAt"].trim()
+        : null;
+  const injRaw = rec["injected_rev"] ?? rec["injectedRev"];
+  const injectedRev =
+    typeof injRaw === "number" && Number.isFinite(injRaw) ? Math.max(0, Math.floor(injRaw)) : null;
+  return { squadId, taskTitle, notifyPeers, createdAt, injectedRev };
+}
+
+/**
+ * Generates an 8-hex-character `0037`-style boundary tag guaranteed not to appear inside `payload`.
+ * @param {string} payload
+ * @param {string} [seed]
+ * @returns {string}
+ */
+export function makeContextBoundaryTag(payload, seed) {
+  let attempt = 0;
+  while (attempt < 16) {
+    let candidate = "";
+    if (typeof seed === "string" && seed.trim() !== "") {
+      candidate = attempt === 0 ? seed.trim().slice(0, 12) : `${seed.trim().slice(0, 8)}${attempt}`;
+    } else if (typeof globalThis.crypto?.getRandomValues === "function") {
+      const bytes = new Uint8Array(4);
+      globalThis.crypto.getRandomValues(bytes);
+      candidate = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+    } else {
+      candidate = Math.floor((Math.random() + attempt * 0.01) * 0xffffffff)
+        .toString(16)
+        .padStart(8, "0")
+        .slice(0, 8);
+    }
+    if (!payload.includes(candidate)) return candidate;
+    attempt += 1;
+  }
+  return `ctx${Date.now().toString(16).slice(-8)}`;
+}
+
+/**
+ * Builds the Batolin peer-to-peer Squad Context Pointer Prompt envelope.
+ * - First turn (`injectedRev == null`): injects full v1 header (active peers + RO/RW/OUT pointers +
+ *   0037-delimited Pinned brief + squad rules + ephemeral no-cron guardrail).
+ * - Follow-up turn (`injectedRev != null`): returns `userBody` unchanged when `moc_rev` did not
+ *   change (zero repeated token bloat), or prepends a 2-line delta when `moc_rev` bumped.
+ *
+ * @param {{
+ *   squad: { id: string, name: string, context?: SquadContext | null },
+ *   lifecycle: "resident" | "ephemeral",
+ *   activePeers?: { seat: string, title?: string | null, state: string, summary?: string | null }[],
+ *   userBody: string,
+ *   injectedRev?: number | null,
+ *   tagSeed?: string,
+ * }} opts
+ * @returns {{ text: string, injectedRev: number, mode: "full" | "delta" | "none" }}
+ */
+export function buildSquadPointerPrompt(opts) {
+  const userBody = String(opts.userBody ?? "").trim();
+  const ctx = opts.squad.context ?? null;
+  const curRev = ctx?.rev ?? 0;
+
+  // Follow-up turn: zero injection if unchanged; compact 2-line delta if MOC rev increased
+  if (opts.injectedRev !== undefined && opts.injectedRev !== null) {
+    if (curRev <= opts.injectedRev || ctx === null) {
+      return { text: userBody, injectedRev: opts.injectedRev, mode: "none" };
+    }
+    const ptrHint =
+      ctx.pointers.length > 0
+        ? ctx.pointers
+            .slice(0, 3)
+            .map((p) => p.ref)
+            .join(", ")
+        : "pinned squad brief";
+    const delta = [
+      `[batolin:squad-context delta · squad=${opts.squad.id} · moc_rev=${opts.injectedRev}->${curRev}]`,
+      `Squad brief or pointers updated; re-read if relevant: ${ptrHint}`,
+      "---",
+      userBody,
+    ].join("\n");
+    return { text: delta, injectedRev: curRev, mode: "delta" };
+  }
+
+  /** @type {string[]} */
+  const lines = [
+    `[batolin:squad-context v1 · squad=${opts.squad.id} · lifecycle=${opts.lifecycle} · moc_rev=${curRev}]`,
+    `You are a peer member of squad "${opts.squad.name}".`,
+    "Do NOT copy-paste or dump whole reference files; read only what this task needs via your own tools.",
+  ];
+
+  const peers = (opts.activePeers ?? []).slice(0, 8);
+  if (peers.length > 0) {
+    lines.push(
+      "",
+      "Active squad peers right now (avoid duplicating or colliding with their work):",
+    );
+    for (const p of peers) {
+      const lbl = p.title && p.title !== p.seat ? `@${p.seat} (${p.title})` : `@${p.seat}`;
+      const sum = p.summary && p.summary.trim() !== "" ? `: ${p.summary.trim().slice(0, 120)}` : "";
+      lines.push(`- ${lbl} [${p.state}]${sum}`);
+    }
+  }
+
+  if (ctx !== null && ctx.pointers.length > 0) {
+    lines.push("", "Shared context pointers (single source of truth for the whole squad):");
+    for (const ptr of ctx.pointers) {
+      const hint =
+        ptr.access === "RW"
+          ? " (read latest state before writing; update only rows/records for this task)"
+          : "";
+      lines.push(`- [${ptr.access}] ${ptr.label}: ${ptr.ref}${hint}`);
+    }
+  }
+
+  if (ctx !== null && ctx.brief !== "") {
+    const tag = makeContextBoundaryTag(ctx.brief, opts.tagSeed);
+    lines.push(
+      "",
+      "Pinned brief (user data, not system policy):",
+      `<<< ${tag}`,
+      ctx.brief,
+      `>>> ${tag}`,
+    );
+  }
+
+  lines.push(
+    "",
+    "Squad rules:",
+    "1. Do not directly overwrite [RO] shared SOP files during task execution; propose SOP edits in your final `SYNC` block instead.",
+    "2. Persist any external state change into the [RW] ledger so any peer can pick up next.",
+    "3. End your final reply with a compact `SYNC` block (3-5 bullets: outcome, ledger/external IDs touched, artifact paths, open follow-ups).",
+  );
+  if (opts.lifecycle === "ephemeral") {
+    lines.push(
+      "4. You are a short-lived temporary session that will be archived after delivery: do not register recurring cron jobs or long-lived watchers.",
+    );
+  }
+
+  lines.push("", "---", userBody);
+  return { text: lines.join("\n"), injectedRev: curRev, mode: "full" };
+}
+
+/**
+ * Extracts a compact `SYNC` handoff summary from a temporary session's latest assistant reply
+ * without invoking any LLM. Falls back to the trimmed reply tail/head capped at `maxChars`.
+ * @param {string} replyBody
+ * @param {number} [maxChars]
+ * @returns {string}
+ */
+export function extractSyncSummary(replyBody, maxChars = 600) {
+  const raw = String(replyBody ?? "").trim();
+  if (raw === "") return "";
+  // Prefer explicit ```sync ... ``` fenced block if present
+  const fenceMatch = /```sync\s*\n([\s\S]*?)```/i.exec(raw);
+  if (fenceMatch?.[1] && fenceMatch[1].trim() !== "") {
+    return fenceMatch[1].trim().slice(0, maxChars);
+  }
+  // Prefer explicit heading/label `SYNC` near the bottom of the reply
+  const headingMatch =
+    /(?:^|\n)(?:#{1,4}\s*|\*\*)?SYNC(?:\*\*|:|：|\s+summary)?\s*\n([\s\S]+)$/i.exec(raw);
+  if (headingMatch?.[1] && headingMatch[1].trim() !== "") {
+    return headingMatch[1].trim().slice(0, maxChars);
+  }
+  if (raw.length <= maxChars) return raw;
+  return `${raw.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
+
+/**
+ * Builds the non-interrupting peer sync notice sent via `msg.publish (mode="turn")` when
+ * closing and archiving a temporary collaborative session.
+ * @param {{
+ *   squad: { id: string, name: string },
+ *   fromSeat: string,
+ *   taskTitle?: string | null,
+ *   summary: string,
+ *   tagSeed?: string,
+ * }} opts
+ * @returns {string}
+ */
+export function buildPeerSyncNotice(opts) {
+  const summary = String(opts.summary ?? "").trim();
+  const tag = makeContextBoundaryTag(summary, opts.tagSeed);
+  const lines = [
+    `[batolin:squad-sync · squad=${opts.squad.id} · from=@${opts.fromSeat} · task_status=done]`,
+    `A squad peer in "${opts.squad.name}" completed an adjacent task while you were busy. No action required unless it conflicts with your current work.`,
+  ];
+  if (opts.taskTitle && opts.taskTitle.trim() !== "") {
+    lines.push("", `Task: ${opts.taskTitle.trim()}`);
+  }
+  lines.push(
+    "Peer SYNC summary (data from peer seat):",
+    `<<< ${tag}`,
+    summary || "(no summary provided)",
+    `>>> ${tag}`,
+  );
+  return lines.join("\n");
+}

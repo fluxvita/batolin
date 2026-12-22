@@ -487,3 +487,84 @@ export function appendSvgIcon(doc, parent, name, x, y, size = 12, className = "s
   parent.append(g);
   return g;
 }
+
+/**
+ * Shared D2 45-degree lineless flat comet-flame shapes (zero border, coral + lemon + trailing sparks).
+ * Used across Canvas seat shoulders, L2 Squad rescue pills, Seat Drawer, and Overlay badges.
+ * @param {Document} doc
+ * @param {Element} host
+ */
+function populateRescueFlameNodes(doc, host) {
+  const tilted = doc.createElementNS(SVG_NS, "g");
+  tilted.setAttribute("transform", "translate(15 18.5) rotate(45) translate(-15 -18.5)");
+
+  const outer = doc.createElementNS(SVG_NS, "path");
+  outer.setAttribute(
+    "d",
+    "M15.2 2.4C18.0 7.0 23.2 11.8 23.2 19.2C23.2 24.7 19.5 28.6 14.8 28.6C10.1 28.6 6.6 24.8 6.6 19.5C6.6 15.2 8.9 12.0 10.7 10.0C10.4 12.2 11.3 13.6 12.3 13.9C11.4 10.1 12.9 5.8 15.2 2.4Z",
+  );
+  outer.setAttribute("fill", "#FF5A30");
+
+  const core = doc.createElementNS(SVG_NS, "path");
+  core.setAttribute(
+    "d",
+    "M15.0 14.4C16.9 17.0 18.7 19.2 18.7 22.4C18.7 24.9 17.0 26.8 14.8 26.8C12.6 26.8 11.0 25.0 11.0 22.5C11.0 20.3 12.5 18.4 13.4 17.3C13.3 18.5 13.9 19.3 14.5 19.5C14.1 17.8 14.4 16.0 15.0 14.4Z",
+  );
+  core.setAttribute("fill", "#FFD447");
+  tilted.append(outer, core);
+
+  const spark1 = doc.createElementNS(SVG_NS, "circle");
+  spark1.setAttribute("cx", "26.5");
+  spark1.setAttribute("cy", "7.5");
+  spark1.setAttribute("r", "2.5");
+  spark1.setAttribute("fill", "#FF8C2B");
+
+  const spark2 = doc.createElementNS(SVG_NS, "circle");
+  spark2.setAttribute("cx", "29.8");
+  spark2.setAttribute("cy", "4.2");
+  spark2.setAttribute("r", "1.45");
+  spark2.setAttribute("fill", "#FFD447");
+
+  host.append(tilted, spark1, spark2);
+}
+
+/**
+ * Creates a standalone lineless flat D2 45° rescue flame `<svg>` for HTML buttons, badges, and drawers.
+ * @param {Document} doc
+ * @param {{ size?: number, className?: string }} [opts]
+ * @returns {SVGSVGElement}
+ */
+export function rescueFlameEl(doc, opts = {}) {
+  const size = opts.size ?? 16;
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 34 34");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute(
+    "class",
+    opts.className ? `rescue-flame-svg ${opts.className}` : "rescue-flame-svg",
+  );
+  populateRescueFlameNodes(doc, svg);
+  return svg;
+}
+
+/**
+ * Appends the lineless flat D2 45° rescue flame inside an SVG container at `(x, y)` scaled to `size`.
+ * @param {Document} doc
+ * @param {Element} parent
+ * @param {number} x
+ * @param {number} y
+ * @param {number} [size]
+ * @param {string} [className]
+ */
+export function appendSvgRescueFlame(doc, parent, x, y, size = 26, className = "t-rescue-glyph") {
+  const g = doc.createElementNS(SVG_NS, "g");
+  const scale = size / 34;
+  g.setAttribute("transform", `translate(${x} ${y}) scale(${scale.toFixed(4)})`);
+  g.setAttribute("class", className);
+  populateRescueFlameNodes(doc, g);
+  parent.append(g);
+  return g;
+}

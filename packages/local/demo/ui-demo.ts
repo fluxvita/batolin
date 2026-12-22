@@ -141,328 +141,392 @@ const solo = line(
     source("github"),
   ],
 );
-const fleet = line("my-fleet", { version: 2, star: { hub: "orch" } }, [
-  seat("ui", {
-    host: "antigravity",
-    account: "antigravity",
-    signals: {
-      context: { used: 0.86 },
-      activity: { last_tool: "edit_file", steps_this_turn: 4 },
-      steps: {
-        done: 3,
-        total: 4,
-        current: "验证 Safari 17 兼容写法",
-        items: [
-          { text: "复现 Safari 17 白屏报错", done: true },
-          { text: "定位 structuredClone 选项不兼容", done: true },
-          { text: "替换为安全深拷贝回退", done: true },
-          { text: "验证登录页并截图归档", active: true },
+const fleet = line(
+  "my-fleet",
+  {
+    version: 2,
+    star: { hub: "orch" },
+    squads: [
+      {
+        id: "sq-launch",
+        name: "增长与发布",
+        color: "coral",
+        context: {
+          rev: 2,
+          brief:
+            "本周主推 0.6.0 开源发布；对外文案严禁承诺未上线特性；发外链或公开帖前需人类确认。",
+          pointers: [
+            { access: "RO", label: "运营 MOC", ref: "/Vault/Ops/发布与增长-MOC.md" },
+            { access: "RW", label: "内容排期台账", ref: "slot=ops-content-calendar" },
+            { access: "OUT", label: "临时产物目录", ref: "./artifacts/launch-tmp/" },
+          ],
+        },
+      },
+    ],
+  },
+  [
+    seat("ui", {
+      host: "antigravity",
+      account: "antigravity",
+      signals: {
+        group: { id: "sq-launch", name: "增长与发布", color: "coral" },
+        context: { used: 0.86 },
+        activity: { last_tool: "edit_file", steps_this_turn: 4 },
+        steps: {
+          done: 3,
+          total: 4,
+          current: "验证 Safari 17 兼容写法",
+          items: [
+            { text: "复现 Safari 17 白屏报错", done: true },
+            { text: "定位 structuredClone 选项不兼容", done: true },
+            { text: "替换为安全深拷贝回退", done: true },
+            { text: "验证登录页并截图归档", active: true },
+          ],
+        },
+        transcript: [
+          {
+            at: new Date(Date.now() - 4 * 60_000).toISOString(),
+            kind: "batolin",
+            text: "[batch 01JF · from orch] 修复登录页 Safari 17 白屏回归，并跑完冒烟截图。",
+          },
+          {
+            at: new Date(Date.now() - 3 * 60_000 - 40_000).toISOString(),
+            kind: "tool_call",
+            tool: "read_file",
+            text: "src/auth/session-clone.ts (L1-L48)",
+          },
+          {
+            at: new Date(Date.now() - 3 * 60_000 - 30_000).toISOString(),
+            kind: "tool_result",
+            tool: "read_file",
+            text: "Found structuredClone(payload, { transfer }) unsupported on Safari 17.0 WebKit.",
+          },
+          {
+            at: new Date(Date.now() - 2 * 60_000 - 15_000).toISOString(),
+            kind: "unknown",
+            text: "已跳过 1 条宿主内部系统帧（#388 unknown marker）",
+          },
+          {
+            at: new Date(Date.now() - 95_000).toISOString(),
+            kind: "tool_call",
+            tool: "edit_file",
+            text: "src/auth/session-clone.ts — 替换为安全深拷贝回退函数",
+          },
+          {
+            at: new Date(Date.now() - 42_000).toISOString(),
+            kind: "assistant",
+            text: "已替换 structuredClone transfer 选项并补齐 Safari 17 兼容单元测试，正在做登录页最终截图校验。",
+          },
         ],
       },
-      transcript: [
-        {
-          at: new Date(Date.now() - 4 * 60_000).toISOString(),
-          kind: "batolin",
-          text: "[batch 01JF · from orch] 修复登录页 Safari 17 白屏回归，并跑完冒烟截图。",
+    }),
+    seat("dsh-qa", {
+      host: "dsh",
+      account: "~/.dsh",
+      state: "working",
+      signals: {
+        group: { id: "sq-launch", name: "增长与发布", color: "coral" },
+        context_window: { used_percentage: 47, context_window_size: 131072 },
+        quota: { level: "ok", used: 0.29 },
+        activity: { last_tool: "shell_exec", steps_this_turn: 3 },
+        steps: {
+          done: 2,
+          total: 3,
+          current: "核验 0036 zstd v4 会话帧流式解析",
+          items: [
+            { text: "载入 batolin-dsh 专用 profile", done: true },
+            { text: "校验 plugin:batolin 来源护栏", done: true },
+            { text: "核验 0036 zstd v4 会话帧流式解析", active: true },
+          ],
         },
-        {
-          at: new Date(Date.now() - 3 * 60_000 - 40_000).toISOString(),
-          kind: "tool_call",
-          tool: "read_file",
-          text: "src/auth/session-clone.ts (L1-L48)",
-        },
-        {
-          at: new Date(Date.now() - 3 * 60_000 - 30_000).toISOString(),
-          kind: "tool_result",
-          tool: "read_file",
-          text: "Found structuredClone(payload, { transfer }) unsupported on Safari 17.0 WebKit.",
-        },
-        {
-          at: new Date(Date.now() - 2 * 60_000 - 15_000).toISOString(),
-          kind: "unknown",
-          text: "已跳过 1 条宿主内部系统帧（#388 unknown marker）",
-        },
-        {
-          at: new Date(Date.now() - 95_000).toISOString(),
-          kind: "tool_call",
-          tool: "edit_file",
-          text: "src/auth/session-clone.ts — 替换为安全深拷贝回退函数",
-        },
-        {
-          at: new Date(Date.now() - 42_000).toISOString(),
-          kind: "assistant",
-          text: "已替换 structuredClone transfer 选项并补齐 Safari 17 兼容单元测试，正在做登录页最终截图校验。",
-        },
-      ],
-    },
-  }),
-  seat("dsh-qa", {
-    host: "dsh",
-    account: "~/.dsh",
-    state: "working",
-    signals: {
-      context_window: { used_percentage: 47, context_window_size: 131072 },
-      quota: { level: "ok", used: 0.29 },
-      activity: { last_tool: "shell_exec", steps_this_turn: 3 },
-      steps: {
-        done: 2,
-        total: 3,
-        current: "核验 0036 zstd v4 会话帧流式解析",
-        items: [
-          { text: "载入 batolin-dsh 专用 profile", done: true },
-          { text: "校验 plugin:batolin 来源护栏", done: true },
-          { text: "核验 0036 zstd v4 会话帧流式解析", active: true },
+        transcript: [
+          {
+            at: new Date(Date.now() - 5 * 60_000).toISOString(),
+            kind: "batolin",
+            text: "[plugin:batolin · turn] 回归检查 dsh 适配器 zstd 逐帧读取与 question 信号上报。",
+          },
+          {
+            at: new Date(Date.now() - 3 * 60_000).toISOString(),
+            kind: "tool_call",
+            tool: "shell_exec",
+            text: "pnpm --filter @fluxvita/batolin test packages/local/test/dsh-transcript.test.ts",
+          },
+          {
+            at: new Date(Date.now() - 2 * 60_000).toISOString(),
+            kind: "tool_result",
+            tool: "shell_exec",
+            text: "pass 14 / fail 0 (duration 412ms) — zstd frame tail + unknown entry marker verified",
+          },
+          {
+            at: new Date(Date.now() - 45_000).toISOString(),
+            kind: "assistant",
+            text: "zstd v4 帧解析与 context_window 百分比计算全部通过，正在校验 approval_timeout_seconds 默认边界。",
+          },
         ],
       },
-      transcript: [
-        {
-          at: new Date(Date.now() - 5 * 60_000).toISOString(),
-          kind: "batolin",
-          text: "[plugin:batolin · turn] 回归检查 dsh 适配器 zstd 逐帧读取与 question 信号上报。",
+    }),
+    seat("copy", {
+      account: "~/.claude",
+      signals: {
+        context: { used: 0.28 },
+        quota: { level: "ok", used: 0.34 },
+        question: {
+          kind: "question",
+          priority: "P2",
+          tool: null,
+          title: "落地页首屏标语定稿",
+          text: "初稿：「你的 Agent，不止在一台电脑上。」确认保留主标语还是换极简两行版？",
+          detail: "两版均已通过桌面与 390px 移动端首屏折行检查，仅影响视觉节奏与字数密度。",
+          options: [
+            {
+              id: "keep_main",
+              label: "保留主标语「你的 Agent，不止在一台电脑上。」",
+              desc: "跨设备心智最直接，首屏转化信息完整，推荐用于 0.2.0 首发页。",
+              recommended: true,
+            },
+            {
+              id: "minimal_two_line",
+              label: "切换极简两行版（短标题 + 副标题）",
+              desc: "留白更大，但需要副标题补足多机协同说明。",
+            },
+          ],
         },
-        {
-          at: new Date(Date.now() - 3 * 60_000).toISOString(),
-          kind: "tool_call",
-          tool: "shell_exec",
-          text: "pnpm --filter @fluxvita/batolin test packages/local/test/dsh-transcript.test.ts",
+        transcript: [
+          {
+            at: new Date(Date.now() - 6 * 60_000).toISOString(),
+            kind: "batolin",
+            text: "[batch 01JF · from zyr] 改落地页首屏文案，突出「多台设备上一起干活」。",
+          },
+          {
+            at: new Date(Date.now() - 2 * 60_000).toISOString(),
+            kind: "assistant",
+            text: "已产出两版首屏文案初稿，等待你拍板方向。",
+          },
+        ],
+      },
+    }),
+    seat("orch", {
+      device_name: "mac-studio",
+      account: "~/.claude-work",
+      signals: {
+        context: { used: 0.41 },
+        quota: { level: "near", used: 0.84 },
+        background: {
+          state: "known",
+          count: 1,
+          by_type: { shell: 0, subagent: 0, other: 1 },
+          observed_at: new Date(Date.now() - 12_000).toISOString(),
+          items: [
+            {
+              id: "cron-inbox-poll",
+              kind: "cron",
+              label: "Autopilot 队列巡检（每 60s）",
+              detail: "监控未决提案与空闲席位自动调度",
+              since: new Date(Date.now() - 42 * 60_000).toISOString(),
+              pausable: true,
+              paused: false,
+              pause_cmd: "/autopilot off",
+              resume_cmd: "/autopilot on",
+            },
+          ],
         },
-        {
+      },
+    }),
+    seat("tmp-ph-launch", {
+      host: "antigravity",
+      account: "antigravity",
+      state: "idle",
+      session_name: "PH 预热救火",
+      signals: {
+        group: { id: "sq-launch", name: "增长与发布", color: "coral" },
+        ephemeral: {
+          squad_id: "sq-launch",
+          task_title: "PH 预热推文 3 版",
+          notify_peers: ["dsh-qa", "ui"],
+          injected_rev: 2,
+        },
+        context: { used: 0.24 },
+        activity: { last_tool: "write_file", steps_this_turn: 3 },
+        steps: {
+          done: 3,
+          total: 3,
+          current: "已产出 3 版推文草稿并写入台账待审",
+          items: [
+            { text: "按需读取发布 MOC 与口吻规范", done: true },
+            { text: "生成 X / Product Hunt 三版预热草稿", done: true },
+            { text: "写入 SaveSlot 排期台账等待同步封存", done: true },
+          ],
+        },
+        last_completion: {
+          id: "comp_tmp_ph_launch",
           at: new Date(Date.now() - 2 * 60_000).toISOString(),
-          kind: "tool_result",
-          tool: "shell_exec",
-          text: "pass 14 / fail 0 (duration 412ms) — zstd frame tail + unknown entry marker verified",
+          kind: "delivered",
+          title: "PH 预热推文 3 版已完成",
+          summary: "已产出 3 版草稿并登记 SaveSlot 排期表，可同步同伴并封存。",
+          body: "已完成 3 版 Product Hunt 预热推文草稿。\n\n### SYNC\n- 产出 3 版草稿：`./artifacts/launch-tmp/ph-teaser.md`\n- 已在 SaveSlot `ops-content-calendar` 新增待审行 `rec_9081`\n- 未外发，待你拍板 B / C 版本后发布",
+          duration_ms: 48_000,
+          tool_steps: 3,
+          substantive: true,
         },
-        {
-          at: new Date(Date.now() - 45_000).toISOString(),
-          kind: "assistant",
-          text: "zstd v4 帧解析与 context_window 百分比计算全部通过，正在校验 approval_timeout_seconds 默认边界。",
+      },
+    }),
+    seat("ios", {
+      device_name: "mac-studio",
+      account: "~/.claude-work",
+      signals: {
+        context: { used: 0.71 },
+        quota: { level: "near", used: 0.84 },
+        question: {
+          kind: "question",
+          priority: "P1",
+          tool: null,
+          ref: "fluxvita/batolin-ios!100",
+          url: "https://github.com/fluxvita/batolin/pull/100",
+          title: "TestFlight 打包与 Bundle ID 决策",
+          text: "TestFlight 用哪个 bundle id？（检测到 2 个可用签名配置）",
+          detail:
+            "Release 0.2.0 (build 214) 与旧版 TestFlight 通道存在 Bundle ID 分叉，零源码冲突，仅决定内测灰度组归属与通知证书。",
+          options: [
+            {
+              id: "use_beta_bundle",
+              label: "使用 ai.fluxvita.batolin.beta 并自动推送内测组（推荐）",
+              desc: "与线上生产 App 隔离安装，保留历史 213 灰度用户并自动触发回归校验。",
+              recommended: true,
+            },
+            {
+              id: "use_prod_bundle",
+              label: "使用正式 ai.fluxvita.batolin 打包但暂不发外部测试",
+              desc: "仅上传 App Store Connect 内部测试，避免正式通道误触推送。",
+            },
+            {
+              id: "manual_sign",
+              label: "暂缓上传，由我本机手动核对证书后处理",
+              desc: "保留当前构建产物在 mac-studio，不触碰 TestFlight 状态。",
+            },
+          ],
         },
-      ],
-    },
-  }),
-  seat("copy", {
-    account: "~/.claude",
-    signals: {
-      context: { used: 0.28 },
-      quota: { level: "ok", used: 0.34 },
-      question: {
-        kind: "question",
-        priority: "P2",
-        tool: null,
-        title: "落地页首屏标语定稿",
-        text: "初稿：「你的 Agent，不止在一台电脑上。」确认保留主标语还是换极简两行版？",
-        detail: "两版均已通过桌面与 390px 移动端首屏折行检查，仅影响视觉节奏与字数密度。",
-        options: [
-          {
-            id: "keep_main",
-            label: "保留主标语「你的 Agent，不止在一台电脑上。」",
-            desc: "跨设备心智最直接，首屏转化信息完整，推荐用于 0.2.0 首发页。",
-            recommended: true,
-          },
-          {
-            id: "minimal_two_line",
-            label: "切换极简两行版（短标题 + 副标题）",
-            desc: "留白更大，但需要副标题补足多机协同说明。",
-          },
-        ],
       },
-      transcript: [
-        {
-          at: new Date(Date.now() - 6 * 60_000).toISOString(),
-          kind: "batolin",
-          text: "[batch 01JF · from zyr] 改落地页首屏文案，突出「多台设备上一起干活」。",
-        },
-        {
-          at: new Date(Date.now() - 2 * 60_000).toISOString(),
-          kind: "assistant",
-          text: "已产出两版首屏文案初稿，等待你拍板方向。",
-        },
-      ],
-    },
-  }),
-  seat("orch", {
-    device_name: "mac-studio",
-    account: "~/.claude-work",
-    signals: {
-      context: { used: 0.41 },
-      quota: { level: "near", used: 0.84 },
-      background: {
-        state: "known",
-        count: 1,
-        by_type: { shell: 0, subagent: 0, other: 1 },
-        observed_at: new Date(Date.now() - 12_000).toISOString(),
-        items: [
-          {
-            id: "cron-inbox-poll",
-            kind: "cron",
-            label: "Autopilot 队列巡检（每 60s）",
-            detail: "监控未决提案与空闲席位自动调度",
-            since: new Date(Date.now() - 42 * 60_000).toISOString(),
-            pausable: true,
-            paused: false,
-            pause_cmd: "/autopilot off",
-            resume_cmd: "/autopilot on",
-          },
-        ],
-      },
-    },
-  }),
-  seat("ios", {
-    device_name: "mac-studio",
-    account: "~/.claude-work",
-    signals: {
-      context: { used: 0.71 },
-      quota: { level: "near", used: 0.84 },
-      question: {
-        kind: "question",
-        priority: "P1",
-        tool: null,
-        ref: "fluxvita/batolin-ios!100",
-        url: "https://github.com/fluxvita/batolin/pull/100",
-        title: "TestFlight 打包与 Bundle ID 决策",
-        text: "TestFlight 用哪个 bundle id？（检测到 2 个可用签名配置）",
-        detail:
-          "Release 0.2.0 (build 214) 与旧版 TestFlight 通道存在 Bundle ID 分叉，零源码冲突，仅决定内测灰度组归属与通知证书。",
-        options: [
-          {
-            id: "use_beta_bundle",
-            label: "使用 ai.fluxvita.batolin.beta 并自动推送内测组（推荐）",
-            desc: "与线上生产 App 隔离安装，保留历史 213 灰度用户并自动触发回归校验。",
-            recommended: true,
-          },
-          {
-            id: "use_prod_bundle",
-            label: "使用正式 ai.fluxvita.batolin 打包但暂不发外部测试",
-            desc: "仅上传 App Store Connect 内部测试，避免正式通道误触推送。",
-          },
-          {
-            id: "manual_sign",
-            label: "暂缓上传，由我本机手动核对证书后处理",
-            desc: "保留当前构建产物在 mac-studio，不触碰 TestFlight 状态。",
-          },
-        ],
-      },
-    },
-  }),
-  seat("api", {
-    device_name: "mac-studio",
-    host: "codex",
-    account: "~/.codex",
-    state: "blocked",
-    attention: { kind: "question", since: new Date(Date.now() - 11 * 60_000).toISOString() },
-    waiting_for: "问你：Relay 网关限流缓存策略 3 选 1",
-    signals: {
-      context: { used: 0.44 },
-      quota: { level: "ok", used: 0.46 },
-      worktree: { branch: "feat/relay-rate-limit", dirty_count: 2 },
-      question: {
-        kind: "question",
-        priority: "P1",
-        tool: null,
-        ref: "fluxvita/batolin#380",
-        url: "https://github.com/fluxvita/batolin/pull/380",
-        title: "Relay 网关限流缓存策略（需拍板）",
-        text: "多线 board.follow 并发拉流时，限流窗口采用哪种缓存降级方案？",
-        detail:
-          "压测 40 个并发席位时，滑动窗口令牌桶在突发重连下会触发 429；需要在本地内存 LRU 与分段令牌桶之间确认默认策略。",
-        options: [
-          {
-            id: "sliding_burst_lru",
-            label: "启用分段令牌桶 + 30s 突发宽限窗口（推荐）",
-            desc: "兼顾防刷与断线重连突发流量，p99 延迟增加 <2ms，无需额外依赖。",
-            recommended: true,
-          },
-          {
-            id: "strict_fixed_window",
-            label: "维持严格固定窗口，仅把上限翻倍",
-            desc: "改动最小，但在极端重连风暴下仍可能出现短时限流抖动。",
-          },
-          {
-            id: "defer_api_cache",
-            label: "暂缓改造，先只加监控告警指标",
-            desc: "先观察线上真实流量分布，不改现有限流器。",
-          },
-        ],
-      },
-    },
-  }),
-  seat("build", {
-    device_name: "linux-box",
-    host: "codex",
-    account: "~/.codex",
-    signals: {
-      context: { used: 0.83 },
-      quota: { level: "ok", used: 0.46 },
-      worktree: { branch: "release/0.2.0", dirty_count: 3 },
-      activity: { last_tool: "bash", steps_this_turn: 7 },
-      steps: {
-        done: 4,
-        total: 6,
-        current: "构建 packages/cloud 产物",
-        items: [
-          { text: "拉取 tag v0.2.0 代码", done: true },
-          { text: "安装冻结依赖 pnpm install", done: true },
-          { text: "通过协议与单测检查", done: true },
-          { text: "构建 packages/local 产物", done: true },
-          { text: "构建 packages/cloud 产物", active: true },
-          { text: "生成 dist/SHA256SUMS 校验", done: false },
-        ],
-      },
-    },
-  }),
-  seat("bench", {
-    device_name: "linux-box",
-    account: "~/.claude",
-    signals: {
-      context: { used: 0.22 },
-      quota: { level: "ok", used: 0.34 },
-      worktree: { branch: "perf/wait-latency", dirty_count: 0 },
-      checks: { label: "24/24 pass", ok: true },
-      background: {
-        state: "known",
-        count: 2,
-        by_type: { shell: 1, subagent: 1, other: 0 },
-        observed_at: new Date(Date.now() - 8_000).toISOString(),
-        items: [
-          {
-            id: "bg-bench-watch",
-            kind: "shell",
-            label: "pnpm test:bench --watch",
-            detail: "持续采集 100 并发连接 p95 延迟基线",
-            since: new Date(Date.now() - 14 * 60_000).toISOString(),
-          },
-          {
-            id: "sub-flamegraph",
-            kind: "subagent",
-            label: "火焰图热点归因（research）",
-            detail: "对比 v0.2.0 与 v0.2.1 帧分配差异",
-            since: new Date(Date.now() - 5 * 60_000).toISOString(),
-          },
-        ],
-      },
-      badges: [
-        { label: "p50 28ms", tone: "ok" },
-        { label: "0 regressions", tone: "info" },
-      ],
-      links: [
-        {
-          provider: "GitHub",
-          label: "fluxvita/batolin #380",
+    }),
+    seat("api", {
+      device_name: "mac-studio",
+      host: "codex",
+      account: "~/.codex",
+      state: "blocked",
+      attention: { kind: "question", since: new Date(Date.now() - 11 * 60_000).toISOString() },
+      waiting_for: "问你：Relay 网关限流缓存策略 3 选 1",
+      signals: {
+        context: { used: 0.44 },
+        quota: { level: "ok", used: 0.46 },
+        worktree: { branch: "feat/relay-rate-limit", dirty_count: 2 },
+        question: {
+          kind: "question",
+          priority: "P1",
+          tool: null,
+          ref: "fluxvita/batolin#380",
           url: "https://github.com/fluxvita/batolin/pull/380",
+          title: "Relay 网关限流缓存策略（需拍板）",
+          text: "多线 board.follow 并发拉流时，限流窗口采用哪种缓存降级方案？",
+          detail:
+            "压测 40 个并发席位时，滑动窗口令牌桶在突发重连下会触发 429；需要在本地内存 LRU 与分段令牌桶之间确认默认策略。",
+          options: [
+            {
+              id: "sliding_burst_lru",
+              label: "启用分段令牌桶 + 30s 突发宽限窗口（推荐）",
+              desc: "兼顾防刷与断线重连突发流量，p99 延迟增加 <2ms，无需额外依赖。",
+              recommended: true,
+            },
+            {
+              id: "strict_fixed_window",
+              label: "维持严格固定窗口，仅把上限翻倍",
+              desc: "改动最小，但在极端重连风暴下仍可能出现短时限流抖动。",
+            },
+            {
+              id: "defer_api_cache",
+              label: "暂缓改造，先只加监控告警指标",
+              desc: "先观察线上真实流量分布，不改现有限流器。",
+            },
+          ],
         },
-      ],
-    },
-  }),
-  seat("crawler", {
-    device_name: "linux-box",
-    account: "~/.claude",
-    state: "unknown",
-    remote_reason: "设备休眠中",
-    signals: {},
-  }),
-  source("feishu"),
-  source("cron", "disconnected"),
-]);
+      },
+    }),
+    seat("build", {
+      device_name: "linux-box",
+      host: "codex",
+      account: "~/.codex",
+      signals: {
+        context: { used: 0.83 },
+        quota: { level: "ok", used: 0.46 },
+        worktree: { branch: "release/0.2.0", dirty_count: 3 },
+        activity: { last_tool: "bash", steps_this_turn: 7 },
+        steps: {
+          done: 4,
+          total: 6,
+          current: "构建 packages/cloud 产物",
+          items: [
+            { text: "拉取 tag v0.2.0 代码", done: true },
+            { text: "安装冻结依赖 pnpm install", done: true },
+            { text: "通过协议与单测检查", done: true },
+            { text: "构建 packages/local 产物", done: true },
+            { text: "构建 packages/cloud 产物", active: true },
+            { text: "生成 dist/SHA256SUMS 校验", done: false },
+          ],
+        },
+      },
+    }),
+    seat("bench", {
+      device_name: "linux-box",
+      account: "~/.claude",
+      signals: {
+        context: { used: 0.22 },
+        quota: { level: "ok", used: 0.34 },
+        worktree: { branch: "perf/wait-latency", dirty_count: 0 },
+        checks: { label: "24/24 pass", ok: true },
+        background: {
+          state: "known",
+          count: 2,
+          by_type: { shell: 1, subagent: 1, other: 0 },
+          observed_at: new Date(Date.now() - 8_000).toISOString(),
+          items: [
+            {
+              id: "bg-bench-watch",
+              kind: "shell",
+              label: "pnpm test:bench --watch",
+              detail: "持续采集 100 并发连接 p95 延迟基线",
+              since: new Date(Date.now() - 14 * 60_000).toISOString(),
+            },
+            {
+              id: "sub-flamegraph",
+              kind: "subagent",
+              label: "火焰图热点归因（research）",
+              detail: "对比 v0.2.0 与 v0.2.1 帧分配差异",
+              since: new Date(Date.now() - 5 * 60_000).toISOString(),
+            },
+          ],
+        },
+        badges: [
+          { label: "p50 28ms", tone: "ok" },
+          { label: "0 regressions", tone: "info" },
+        ],
+        links: [
+          {
+            provider: "GitHub",
+            label: "fluxvita/batolin #380",
+            url: "https://github.com/fluxvita/batolin/pull/380",
+          },
+        ],
+      },
+    }),
+    seat("crawler", {
+      device_name: "linux-box",
+      account: "~/.claude",
+      state: "unknown",
+      remote_reason: "设备休眠中",
+      signals: {},
+    }),
+    source("feishu"),
+    source("cron", "disconnected"),
+  ],
+);
 const scale = line(
   "scale-fleet",
   {
@@ -1598,6 +1662,20 @@ const demoWildcards: DemoWildcard[] = [
   },
   {
     line: "my-fleet",
+    prefix: "tmp-",
+    kind: "antigravity",
+    argv: ["antigravity", "session"],
+    cwd: "~/workspace/batolin",
+    permission_mode: null,
+    max_running: 4,
+    max_names: 16,
+    running: 0,
+    names: ["tmp-ph-launch"],
+    hold: "local",
+    hold_problem: null,
+  },
+  {
+    line: "my-fleet",
     prefix: "agent-",
     kind: "claude-code",
     argv: ["claude", "--background"],
@@ -1612,6 +1690,20 @@ const demoWildcards: DemoWildcard[] = [
   },
   {
     line: "my-fleet",
+    prefix: "tmp-",
+    kind: "antigravity",
+    argv: ["antigravity", "session"],
+    cwd: "~/workspace/batolin",
+    permission_mode: null,
+    max_running: 4,
+    max_names: 16,
+    running: 0,
+    names: ["tmp-ph-launch"],
+    hold: "local",
+    hold_problem: null,
+  },
+  {
+    line: "my-fleet",
     prefix: "dsh-",
     kind: "dsh",
     argv: ["dsh", "run"],
@@ -1622,6 +1714,20 @@ const demoWildcards: DemoWildcard[] = [
     running: 1,
     names: ["dsh-qa"],
     hold: "held",
+    hold_problem: null,
+  },
+  {
+    line: "my-fleet",
+    prefix: "tmp-",
+    kind: "antigravity",
+    argv: ["antigravity", "session"],
+    cwd: "~/workspace/batolin",
+    permission_mode: null,
+    max_running: 4,
+    max_names: 16,
+    running: 0,
+    names: ["tmp-ph-launch"],
+    hold: "local",
     hold_problem: null,
   },
   {
@@ -1669,6 +1775,20 @@ const demoWildcards: DemoWildcard[] = [
 ];
 
 const demoRemoteWildcards: DemoRemoteWildcard[] = [
+  {
+    line: "my-fleet",
+    prefix: "tmp-",
+    kind: "antigravity",
+    argv: ["antigravity", "session"],
+    cwd: "~/workspace/batolin",
+    permission_mode: null,
+    max_running: 4,
+    max_names: 16,
+    running: 0,
+    names: ["tmp-ph-launch"],
+    hold: "local",
+    hold_problem: null,
+  },
   {
     line: "my-fleet",
     prefix: "gpu-",

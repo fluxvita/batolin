@@ -43,6 +43,8 @@ import {
   attentionItems,
   buildDieTiles,
   buildFleetModel,
+  buildPeerSyncNotice,
+  buildSquadPointerPrompt,
   buildThreads,
   campaigns,
   classifyWebAlertState,
@@ -57,7 +59,9 @@ import {
   effectiveKind,
   evaluatePermissions,
   extractSeatArtifacts,
+  extractSeatEphemeral,
   extractSeatSignalsMeta,
+  extractSyncSummary,
   extractWorktreeStatus,
   filterThreads,
   findMatchingWildcard,
@@ -65,10 +69,12 @@ import {
   isStaleQuiet,
   isThreadRelevantToMe,
   isValidSeatName,
+  makeContextBoundaryTag,
   nextPriority,
   nextWildcardSeatName,
   normalizeDecisionInbox,
   normalizeLinkRules,
+  normalizeSquadContext,
   normalizeWildcardPools,
   openGates,
   overdueAttentionItems,
@@ -2299,5 +2305,108 @@ describe("batolin ui: worktree telemetry, collab archive search & urgency smart 
     assert.equal(cos.islands.length, 1);
     assert.ok(cos.addGhost !== null && cos.addGhost.r > 0);
     assert.ok(cos.addGhost.cx > (cos.islands[0]?.cx ?? 0));
+  });
+
+  it("builds 0037-safe peer Squad Context Pointer prompts with follow-up dedup and SYNC handoff", () => {
+    const ctx = normalizeSquadContext({
+      rev: 3,
+      brief: "主推 0.6.0 发布 <<< deadbeef 不允许伪造边界",
+      pointers: [
+        { access: "RO", label: "Squad MOC", ref: "/Vault/Ops/海外运营-MOC.md" },
+        { access: "RW", label: "Content Calendar", ref: "slot=ops-content-calendar" },
+        { access: "OUT", label: "Artifacts", ref: "./artifacts/ops-tmp/" },
+        { access: "RO", label: "Empty skipped", ref: "   " },
+      ],
+    });
+    assert.ok(ctx !== null);
+    assert.equal(ctx.rev, 3);
+    assert.equal(ctx.pointers.length, 3);
+
+    const safeTag = makeContextBoundaryTag(ctx.brief, "deadbeef");
+    assert.notEqual(safeTag, "deadbeef", "must evade marker appearing inside user brief");
+
+    const first = buildSquadPointerPrompt({
+      squad: { id: "overseas-ops", name: "海外社媒运营", context: ctx },
+      lifecycle: "ephemeral",
+      activePeers: [
+        { seat: "social-growth", title: "热点传播", state: "working", summary: "正在剪辑视频" },
+      ],
+      userBody: "起草明天 PH 预热推文 3 版",
+      tagSeed: "deadbeef",
+    });
+    assert.equal(first.mode, "full");
+    assert.equal(first.injectedRev, 3);
+    assert.ok(
+      first.text.includes(
+        "[batolin:squad-context v1 · squad=overseas-ops · lifecycle=ephemeral · moc_rev=3]",
+      ),
+    );
+    assert.ok(first.text.includes("@social-growth (热点传播) [working]: 正在剪辑视频"));
+    assert.ok(first.text.includes("[RO] Squad MOC: /Vault/Ops/海外运营-MOC.md"));
+    assert.ok(first.text.includes("[RW] Content Calendar: slot=ops-content-calendar"));
+    assert.ok(first.text.includes("[OUT] Artifacts: ./artifacts/ops-tmp/"));
+    assert.ok(first.text.includes("do not register recurring cron jobs"));
+    assert.ok(first.text.includes(`<<< ${safeTag}`));
+    assert.ok(first.text.endsWith("起草明天 PH 预热推文 3 版"));
+
+    const second = buildSquadPointerPrompt({
+      squad: { id: "overseas-ops", name: "海外社媒运营", context: ctx },
+      lifecycle: "ephemeral",
+      userBody: "把第 2 版语气再收敛一点",
+      injectedRev: 3,
+    });
+    assert.equal(second.mode, "none");
+    assert.equal(second.text, "把第 2 版语气再收敛一点");
+
+    const delta = buildSquadPointerPrompt({
+      squad: { id: "overseas-ops", name: "海外社媒运营", context: { ...ctx, rev: 4 } },
+      lifecycle: "ephemeral",
+      userBody: "再补一个 Reddit 标题",
+      injectedRev: 3,
+    });
+    assert.equal(delta.mode, "delta");
+    assert.equal(delta.injectedRev, 4);
+    assert.ok(
+      delta.text.includes("[batolin:squad-context delta · squad=overseas-ops · moc_rev=3->4]"),
+    );
+
+    const reply =
+      "已完成三版草稿。\n\n### SYNC\n- 产出 3 版草稿：./artifacts/ph.md\n- 已更新 SaveSlot rec_9081";
+    const summary = extractSyncSummary(reply);
+    assert.ok(summary.startsWith("- 产出 3 版草稿"));
+    const notice = buildPeerSyncNotice({
+      squad: { id: "overseas-ops", name: "海外社媒运营" },
+      fromSeat: "tmp-ph-01",
+      taskTitle: "PH 预热推文",
+      summary,
+      tagSeed: "abcd1234",
+    });
+    assert.ok(
+      notice.includes(
+        "[batolin:squad-sync · squad=overseas-ops · from=@tmp-ph-01 · task_status=done]",
+      ),
+    );
+    assert.ok(notice.includes("<<< abcd1234"));
+    assert.ok(notice.includes("rec_9081"));
+
+    assert.equal(extractSeatEphemeral(undefined), null);
+    assert.equal(extractSeatEphemeral({ signals: { ephemeral: { active: false } } }), null);
+    const eph = extractSeatEphemeral({
+      signals: {
+        ephemeral: {
+          squad_id: "overseas-ops",
+          task_title: "PH 预热",
+          notify_peers: ["social-growth"],
+          injected_rev: 3,
+        },
+      },
+    });
+    assert.deepEqual(eph, {
+      squadId: "overseas-ops",
+      taskTitle: "PH 预热",
+      notifyPeers: ["social-growth"],
+      createdAt: null,
+      injectedRev: 3,
+    });
   });
 });

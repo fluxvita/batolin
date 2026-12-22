@@ -35,7 +35,13 @@ import {
   stateClass,
   territoryLayout,
 } from "./graph.js";
-import { appendSvgIcon, deviceIconName, hostIconName, iconEl } from "./icons.js";
+import {
+  appendSvgIcon,
+  appendSvgRescueFlame,
+  deviceIconName,
+  hostIconName,
+  iconEl,
+} from "./icons.js";
 import { textElement, visible } from "./text.js";
 import {
   accountQuotaPools,
@@ -49,6 +55,7 @@ import {
   dryRunDispatch,
   evaluatePermissions,
   extractSeatArtifacts,
+  extractSeatEphemeral,
   extractWorktreeStatus,
   isThreadRelevantToMe,
   openGates,
@@ -1923,6 +1930,8 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  *   squads?: { id: string, name: string, color?: string, collapsed?: boolean }[],
  *   collapsedSquads?: ReadonlySet<string>,
  *   seatSquadOverrides?: ReadonlyMap<string, string | null>,
+ *   squadContexts?: ReadonlyMap<string, import("./threads.js").SquadContext>,
+ *   ephemeralSeats?: ReadonlySet<string>,
  *   renderRev?: string,
  *   getCamera: () => { tx: number, ty: number, scale: number },
  *   onPanToSvg: (svgX: number, svgY: number, svgW: number, svgH: number) => void,
@@ -1936,6 +1945,7 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  *   onCreateSquad?: () => void,
  *   onEditSquad?: (squadId: string) => void,
  *   onDeleteSquad?: (squadId: string) => void,
+ *   onLaunchSquadRescue?: (squadId: string) => void,
  *   onAssignSeatSquad?: (seat: string, squadId: string | null) => void,
  *   onImportSeats?: () => void,
  *   onSelectPermActor: (actor: string, dryTarget?: string) => void,
@@ -2777,7 +2787,13 @@ export function renderTerritoryCanvas(ctx) {
       if (sq.blockedCount + sq.failedCount > 0) {
         metaBits.push(`${sq.blockedCount + sq.failedCount}待决`);
       }
-      const rightPad = sq.ungrouped ? 12 : 52;
+      const sqCtx = !sq.ungrouped ? (ctx.squadContexts?.get(sq.id) ?? null) : null;
+      if (sqCtx !== null) {
+        const ptrCnt = sqCtx.pointers.length + (sqCtx.brief ? 1 : 0);
+        metaBits.push(`MOC ${ptrCnt}`);
+      }
+      const hasRescueBtn = !sq.ungrouped && typeof ctx.onLaunchSquadRescue === "function";
+      const rightPad = sq.ungrouped ? 12 : hasRescueBtn ? 116 : 52;
       const metaElTxt = svgEl(doc, "text", {
         x: sq.x + sq.w - rightPad,
         y: sq.y + 22,
@@ -2788,6 +2804,46 @@ export function renderTerritoryCanvas(ctx) {
       sg.append(metaElTxt);
 
       if (!sq.ungrouped) {
+        if (hasRescueBtn) {
+          const rescueG = svgEl(doc, "g", { class: "t-sq-act t-sq-rescue" });
+          const rx = sq.x + sq.w - 110;
+          const ry = sq.y + 9;
+          rescueG.append(
+            svgEl(doc, "rect", {
+              x: rx,
+              y: ry,
+              width: 62,
+              height: 18,
+              rx: 9,
+              class: "t-sq-rescue-bg",
+            }),
+          );
+          appendSvgRescueFlame(doc, rescueG, rx + 4, ry + 1.5, 14.5, "t-sq-rescue-ic");
+          const rLbl = svgEl(doc, "text", {
+            x: rx + 21,
+            y: ry + 12.6,
+            class: "t-sq-rescue-lbl",
+          });
+          rLbl.textContent = "临时协同";
+          rescueG.append(rLbl);
+          rescueG.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            hideTip();
+            ctx.onLaunchSquadRescue?.(sq.id);
+          });
+          rescueG.addEventListener("mouseenter", (ev) =>
+            showTip(
+              ev,
+              `临时协同会话 · ${sq.name}`,
+              sqCtx !== null
+                ? `自动携带组内 ${sqCtx.pointers.length} 条共享指针与简报，完成后可一键同步并封存`
+                : "开一个不污染常驻列表的临时协同会话（可先点右侧编辑挂入共享上下文指针）",
+            ),
+          );
+          rescueG.addEventListener("mouseleave", hideTip);
+          sg.append(rescueG);
+        }
+
         const editG = svgEl(doc, "g", { class: "t-sq-act t-sq-btn" });
         editG.append(
           svgEl(doc, "rect", {
@@ -3558,6 +3614,10 @@ export function renderTerritoryCanvas(ctx) {
         ctx.permDryVerdict !== undefined &&
         ctx.permDryVerdict !== null;
 
+      const ephMeta = !n.isBlackbox ? extractSeatEphemeral(n.obj) : null;
+      const isEphemeral =
+        !n.isHub && !n.isBlackbox && (ephMeta !== null || Boolean(ctx.ephemeralSeats?.has(n.name)));
+
       const ng = svgEl(doc, "g", {
         class: [
           "t-node",
@@ -3565,6 +3625,7 @@ export function renderTerritoryCanvas(ctx) {
           n.isHub ? "is-hub" : "",
           n.elevated ? "is-elevated" : "",
           n.isBlackbox ? "is-blackbox" : "",
+          isEphemeral ? "is-ephemeral" : "",
           hasUnreadComp ? "is-unread-done" : "",
           unreadComp?.kind === "needs_input" ? "is-unread-ask" : "",
           isSel && !isPerm ? "is-selected" : "",
@@ -3766,12 +3827,42 @@ export function renderTerritoryCanvas(ctx) {
         ng.append(ug);
       }
 
+      // D2 45° lineless flat rescue flame badge on top-right shoulder of ephemeral collaborative seats
+      if (isEphemeral) {
+        const fg = svgEl(doc, "g", {
+          class: "t-rescue-flame",
+          "data-ephemeral-seat": n.name,
+        });
+        const fx = n.x + n.w - (hasUnreadComp ? 38 : 22);
+        const fy = n.y - 16;
+        appendSvgRescueFlame(doc, fg, fx, fy, 26, "t-rescue-glyph");
+        fg.addEventListener("mousemove", (e) => {
+          e.stopPropagation();
+          if (viewportEl.classList.contains("is-dragging-node")) return;
+          showTip(
+            e,
+            "临时协同会话（救火）",
+            ephMeta?.taskTitle
+              ? `${ephMeta.taskTitle} · 点击进入同步与封存`
+              : "独立临时上下文 · 完成后可一键同步同伴并封存",
+          );
+        });
+        fg.addEventListener("mouseleave", hideTip);
+        fg.addEventListener("pointerdown", (e) => e.stopPropagation());
+        fg.addEventListener("click", (e) => {
+          e.stopPropagation();
+          hideTip();
+          ctx.onSelectSeat(n.name);
+        });
+        ng.append(fg);
+      }
+
       // External Dream Cloud floating above the seat's top-right shoulder (100% decoupled from avatar!)
       // Pure lineless flat puffy silhouette (zero stroke/border) matching Batolin's flat shape critters.
       const seatBg = !n.isBlackbox ? seatBackground(n.obj) : null;
       if (seatBg !== null) {
         const allPaused = seatBg.count === 0 && seatBg.pausedCount > 0;
-        const cloudRight = n.x + n.w - (hasUnreadComp ? 22 : 6);
+        const cloudRight = n.x + n.w - (hasUnreadComp ? 22 : 6) - (isEphemeral ? 24 : 0);
         const wide = seatBg.count >= 10;
         const cloudW = wide ? 36 : 32;
         const cx0 = cloudRight - cloudW;
