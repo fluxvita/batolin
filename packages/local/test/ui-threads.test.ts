@@ -59,6 +59,7 @@ import {
   effectiveKind,
   evaluatePermissions,
   extractSeatArtifacts,
+  extractSeatContextAnchor,
   extractSeatEphemeral,
   extractSeatSignalsMeta,
   extractSyncSummary,
@@ -80,6 +81,7 @@ import {
   overdueAttentionItems,
   parseInlineTarget,
   parseLinks,
+  parseRescuePeerMentions,
   participantsExcludingHub,
   priorityRank,
   recipient,
@@ -2408,5 +2410,159 @@ describe("batolin ui: worktree telemetry, collab archive search & urgency smart 
       createdAt: null,
       injectedRev: 3,
     });
+  });
+
+  it("supports multi-peer, cross-squad, ungrouped, and blank temporary sessions with real context anchors", () => {
+    const objects = new Map<string, Record<string, unknown>>([
+      [
+        "community-ops",
+        {
+          seat: "community-ops",
+          instance: { pid: 1 },
+          state: "working",
+          session_name: "社区运营",
+          signals: {
+            activity: { last_tool: "write_file" },
+            transcript: [
+              { kind: "assistant", text: "正在剪辑 PH 发布宣传视频，已完成前 30 秒脚本。" },
+            ],
+            context_anchors: {
+              transcript_path: "/home/alice/.agent/brain/conv-1/transcript.jsonl",
+              artifact_dir: "/home/alice/.agent/brain/conv-1",
+              cwd: "/home/alice/projects/app",
+            },
+          },
+        },
+      ],
+      [
+        "dev-core",
+        {
+          seat: "dev-core",
+          instance: { pid: 2 },
+          state: "idle",
+          session_name: "核心开发",
+          signals: {
+            last_completion: {
+              id: "c1",
+              title: "API 0.6 就绪",
+              summary: "所有接口通过集成测试，等待发布说明",
+              finished_at: "2026-12-22T10:00:00Z",
+            },
+            context_anchors: {
+              transcript_path: "/home/alice/.agent/brain/conv-2/transcript.jsonl",
+            },
+          },
+        },
+      ],
+      [
+        "old-seat",
+        {
+          seat: "old-seat",
+          instance: { pid: 3 },
+          state: "stopped",
+          signals: { archived: true },
+        },
+      ],
+    ]);
+
+    // Multi-peer leading mentions (ID + display title) strip cleanly, archived seats ignored
+    const leading = parseRescuePeerMentions(
+      "@community-ops @核心开发 @old-seat 起草今晚发版推文",
+      objects,
+    );
+    assert.deepEqual(leading.peers, ["community-ops", "dev-core"]);
+    assert.equal(leading.cleanBody, "@old-seat 起草今晚发版推文");
+
+    const cleanLead = parseRescuePeerMentions("@社区运营 @dev-core 起草今晚发版推文", objects);
+    assert.deepEqual(cleanLead.peers, ["community-ops", "dev-core"]);
+    assert.equal(cleanLead.cleanBody, "起草今晚发版推文");
+
+    // Mid-sentence mentions preserve natural prose
+    const mid = parseRescuePeerMentions("参考 @核心开发 进展帮 @社区运营 写一版公告", objects);
+    assert.deepEqual(mid.peers, ["dev-core", "community-ops"]);
+    assert.equal(mid.cleanBody, "参考 @核心开发 进展帮 @社区运营 写一版公告");
+
+    // 0 mentions -> blank project-level temporary session
+    const none = parseRescuePeerMentions("帮我临时算一下本月预算", objects);
+    assert.deepEqual(none.peers, []);
+    assert.equal(none.cleanBody, "帮我临时算一下本月预算");
+
+    // Context anchor extraction
+    const a1 = extractSeatContextAnchor("community-ops", objects.get("community-ops"), "运营组");
+    assert.equal(a1.state, "working");
+    assert.equal(a1.activeTool, "write_file");
+    assert.equal(a1.transcriptPath, "/home/alice/.agent/brain/conv-1/transcript.jsonl");
+    assert.equal(a1.artifactDir, "/home/alice/.agent/brain/conv-1");
+    assert.equal(a1.cwd, "/home/alice/projects/app");
+    assert.ok(a1.recentSummary?.includes("前 30 秒脚本"));
+
+    const a2 = extractSeatContextAnchor("dev-core", objects.get("dev-core"), null);
+    assert.equal(a2.squadName, null);
+    assert.ok(a2.recentSummary?.includes("接口通过集成测试"));
+
+    // Cross-squad + ungrouped multi-peer prompt includes Layer 1 anchors, concurrency guard, & merged squad pointers
+    const sqOps = {
+      id: "ops",
+      name: "运营组",
+      context: normalizeSquadContext({
+        rev: 2,
+        brief: "严禁承诺未上线功能",
+        pointers: [{ label: "SOP", ref: "/docs/ops-sop.md", access: "RO" }],
+      }),
+    };
+    const sqEng = {
+      id: "eng",
+      name: "研发组",
+      context: normalizeSquadContext({
+        rev: 3,
+        brief: "版本号统一 0.6.0",
+        pointers: [
+          { label: "SOP", ref: "/docs/ops-sop.md", access: "RO" },
+          { label: "Release Notes", ref: "/docs/changelog.md", access: "RW" },
+        ],
+      }),
+    };
+    const prompt = buildSquadPointerPrompt({
+      squad: sqOps,
+      squads: [sqOps, sqEng],
+      lifecycle: "ephemeral",
+      focalPeers: [a1, a2],
+      activePeers: [
+        { seat: "community-ops", state: "working", summary: "duplicate should be skipped" },
+        { seat: "qa-bot", title: "QA", state: "working", summary: "running smoke" },
+      ],
+      userBody: "起草发版推文",
+    });
+    assert.equal(prompt.mode, "full");
+    assert.equal(prompt.injectedRev, 3);
+    assert.ok(prompt.text.includes('bridging squads: "运营组", "研发组"'));
+    assert.ok(
+      prompt.text.includes(
+        "Transcript (read-only): /home/alice/.agent/brain/conv-1/transcript.jsonl",
+      ),
+    );
+    assert.ok(prompt.text.includes("Artifacts dir: /home/alice/.agent/brain/conv-1"));
+    assert.ok(prompt.text.includes("Concurrency guard: this peer is currently active"));
+    assert.ok(prompt.text.includes("@qa-bot (QA) [working]: running smoke"));
+    // Focal peer is NOT duplicated under active peers
+    assert.ok(!prompt.text.includes("duplicate should be skipped"));
+    // Deduplicated shared pointers across both squads
+    assert.equal(prompt.text.split("/docs/ops-sop.md").length - 1, 1);
+    assert.ok(prompt.text.includes("[研发组] Release Notes: /docs/changelog.md"));
+    assert.ok(prompt.text.includes('Pinned brief for "运营组"'));
+    assert.ok(prompt.text.includes('Pinned brief for "研发组"'));
+
+    // Blank project-level temporary session (no squad, no focal peers)
+    const blank = buildSquadPointerPrompt({
+      squad: { id: "ad-hoc", name: "Demo Project", context: null },
+      squads: [{ id: "ad-hoc", name: "Demo Project", context: null }],
+      lifecycle: "ephemeral",
+      focalPeers: [],
+      activePeers: [],
+      userBody: "临时算一下数据",
+    });
+    assert.ok(blank.text.includes('temporary helper session in project "Demo Project"'));
+    assert.ok(blank.text.includes("do not register recurring cron jobs"));
+    assert.ok(blank.text.endsWith("临时算一下数据"));
   });
 });
