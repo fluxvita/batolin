@@ -1000,6 +1000,7 @@ export class LocalProcess {
                 : {
                     request: (op, params) => cloud.request(op, params),
                     openStream: (op, params, handlers) => cloud.openStream(op, params, handlers),
+                    hubOfHello: () => cloud.hubOfHello(),
                   },
             addressCheck: this.addressCheck,
             log: (line) => this.log.write(line),

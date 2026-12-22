@@ -9,12 +9,13 @@ import type { IncomingMessage } from "node:http";
 import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import { networkInterfaces } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { readOwnFile, sweepReplaceTemps } from "../../files.ts";
 import { prepareHome } from "../../home.ts";
 import { acquirePidLock, releasePidLock } from "../../local/lock.ts";
 import { openDatabase } from "../../sqlite.ts";
+import { VERSION } from "../../version.ts";
 import { ControlPlane } from "../control/plane.ts";
 import { DeviceAuth } from "../device/auth.ts";
 import { Notices } from "../device/notices.ts";
@@ -46,9 +47,11 @@ import { keepAwake } from "./awake.ts";
 import { pemOf } from "./certificate.ts";
 import { revokeConfirmKeysOfDevice } from "./confirm-keys.ts";
 import { Confirming } from "./confirming.ts";
+import { recordDeviceSchema } from "./device-schemas.ts";
 import { FOLLOW_MS, followAddress } from "./follow.ts";
 import { HANDOVER_OPS, Handover } from "./handover.ts";
 import { type Listen, readHub, writeHubFile } from "./hub-data.ts";
+import { hubSchema } from "./hub-schema.ts";
 import { Joining } from "./joining.ts";
 import { LocalResetRefused, resetAdminLocally } from "./local-reset.ts";
 import { Advertiser, advertisable, type MdnsTransport } from "./mdns/service.ts";
@@ -145,6 +148,21 @@ export function openLanStores(dir: string): { control: DatabaseSync; relay: Data
  * a database fails to open, or an address cannot be listened on. Nothing is left held after a
  * refusal.
  */
+/**
+ * The name of this machine's own device (0040's details): its cloud.json, next to the hub's
+ * data directory (`<data directory>/hub`); null when it cannot be read.
+ */
+function hubDeviceName(dir: string): string | null {
+  // Read here, not through cloud-file.ts: the hub's core stays apart from the device's (0028).
+  try {
+    const text = readOwnFile(join(dirname(dir), "cloud.json"));
+    const name = text === null ? null : (JSON.parse(text) as { device_name?: unknown }).device_name;
+    return typeof name === "string" ? name : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function startLanHub(dir: string, options: LanHubOptions = {}): Promise<LanHub> {
   const log = options.log ?? ((line: string) => process.stderr.write(`batolin hub: ${line}\n`));
   const now = options.now === undefined ? {} : { now: options.now };
@@ -288,6 +306,11 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     handover = new Handover({
       db,
       relayDb,
+      ownSide: () => ({
+        device_name: hubDeviceName(checked.path),
+        version: VERSION,
+        hub_schema: hubSchema(),
+      }),
       proposals,
       networkId: hub.file.network_id,
       epoch: hub.file.epoch,
@@ -373,6 +396,22 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         ops: HANDOVER_OPS,
         handle: (c, op, params, streams) => handOver.handle(c, op, params, streams),
       }),
+      // What each device says of the hub's storage version, and the hub's own (0040).
+      lanHello: {
+        hub: () => ({
+          device_name: hubDeviceName(checked.path),
+          version: VERSION,
+          hub_schema: hubSchema(),
+        }),
+        seen: (device, version, schema) =>
+          recordDeviceSchema(
+            db,
+            device,
+            version,
+            schema,
+            Math.floor((options.now?.() ?? Date.now()) / 1000),
+          ),
+      },
       // Handing over: every change refused; handed over: hub.moved to whoever connects.
       frozen: () => handOver.frozen(),
       movedEvent: () => handOver.movedEvent(),

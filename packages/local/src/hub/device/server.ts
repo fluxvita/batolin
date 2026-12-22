@@ -13,6 +13,7 @@ import { errorReply, okReply } from "@fluxvita/batolin-protocol/wire.ts";
 import { completeUpgrade, upgradeProblem, type WebSocketConnection } from "../../websocket.ts";
 import { ControlError } from "../control/errors.ts";
 import type { ControlPlane, DeviceEvent, SeatStatus } from "../control/plane.ts";
+import { type HubSchema, parseHubSchema, type Side } from "../lan/hub-schema.ts";
 import type { Downlink, QueuePosition, Relay } from "../relay/relay.ts";
 import type { DeviceRefusal } from "./auth.ts";
 import { CLOSE_CODE, type EndCode, endFrame, readMessage } from "./frames.ts";
@@ -229,6 +230,15 @@ export interface DeviceServerOptions {
   /** A LAN hub handing over (5.11): FROZEN_OPS answer hub_moving while it says so. */
   frozen?: () => boolean;
   /**
+   * A LAN hub (decision 0040): what a device says in its hello of the hub's storage version
+   * (device.hub_schema; null: not said) recorded, and the hub's own given in hello's reply
+   * (`hub`).
+   */
+  lanHello?: {
+    hub(): Side;
+    seen(device: string, version: string, schema: HubSchema | null): void;
+  };
+  /**
    * A LAN hub handed over (5.11): its `hub.moved` event, pushed to a connection once it opens,
    * before its hello, which then ends with hub_moving. Null while it is not handed over.
    */
@@ -291,6 +301,9 @@ export interface DeviceConnection {
   expiresAt: number;
   /** Its `hello` was accepted. */
   ready: boolean;
+  /** Its batolin's version and the hub storage version it said, from its hello (0040). */
+  version: string;
+  hubSchema: HubSchema | null;
   /** The rules file versions it reads, from its hello (5.10 `rules_versions`; not given: [1]). */
   rulesVersions: readonly number[];
 }
@@ -631,6 +644,8 @@ export class DeviceServer {
       expiresAt,
       ready: false,
       rulesVersions: [1],
+      version: "",
+      hubSchema: null,
       ws,
       ended: false,
       helloTimer: this.timers.setTimeout(
@@ -730,6 +745,13 @@ export class DeviceServer {
         }
         c.rulesVersions = [...new Set(versions as number[])];
       }
+      // The hub's storage version its batolin builds a new hub at (0040): any hub takes it.
+      const schema = parseHubSchema((info as Record<string, unknown>)["hub_schema"]);
+      if (schema === "bad") {
+        throw new ProtocolError("bad_request", "device.hub_schema must be {core, lan, relay}");
+      }
+      c.hubSchema = schema;
+      c.version = (info as Record<string, unknown>)["version"] as string;
       const queue = frame["queue"] ?? null;
       if (
         queue !== null &&
@@ -804,6 +826,14 @@ export class DeviceServer {
       this.log(`${c.device}: a newer connection replaced the older`);
       this.end(older, "replaced", "a newer connection of this device took over");
     }
+    // What it said of the hub's storage version (0040), for a hand-over to it. Best effort.
+    let hub: Side | null = null;
+    try {
+      this.o.lanHello?.seen(c.device, c.version, c.hubSchema);
+      hub = this.o.lanHello?.hub() ?? null;
+    } catch (err) {
+      this.log(`recording the hub storage version of ${c.device} failed: ${String(err)}`);
+    }
     // The user as 5.10 names one: its stable identifier, never the internal id.
     const stable = this.o.control.stableUser?.(c.user) ?? null;
     this.send(c, {
@@ -816,6 +846,7 @@ export class DeviceServer {
       limits: { ...LIMITS, inflight_sends: INFLIGHT_SENDS },
       lines,
       notices,
+      ...(hub === null ? {} : { hub }),
     });
     // Its token's timers, auth_expiring among them now that the reply is out.
     this.token(c);

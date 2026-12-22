@@ -33,6 +33,7 @@ export const ERROR_CODES = [
   // target's).
   "hub_moving",
   "transfer_failed",
+  "schema_mismatch",
   // 4.14 rules.write: the rules file changed since it was read (base_hash does not match).
   "file_changed",
   // 4.14 cloud.leave (decision record 0035): this device does not take part in that line on the
