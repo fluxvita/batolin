@@ -14,6 +14,7 @@ import { PROPOSALS_CHANGED_MIN_MS } from "../../src/hub/device/server.ts";
 import { addLanDevice, addLanUser } from "../../src/hub/lan/accounts.ts";
 import { certify, fingerprintOf, makeCertificate, pemOf } from "../../src/hub/lan/certificate.ts";
 import { addConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
+import { readHandedOver } from "../../src/hub/lan/handed-over.ts";
 import { HANDED_OVER, Handover, TRANSFER_MS } from "../../src/hub/lan/handover.ts";
 import { checkMoved, MOVED_S } from "../../src/hub/lan/moved.ts";
 import { openLanStores, startLanHub } from "../../src/hub/lan/start.ts";
@@ -638,7 +639,8 @@ describe("the hand-over's clock (5.11)", () => {
   });
 
   // Fails if a moved hub is unfrozen when ten minutes have passed (it never is), or does not
-  // retire at hub.moved's exp: its key and state removed, the hub stopped.
+  // retire at hub.moved's exp: its key and state removed, the hub stopped, the record of the
+  // hand-over left (handed-over.json: whom it went to, where, at which epoch, when).
   it("moved: never unfrozen; retired at exp", async (t) => {
     const k = clock();
     let retired = false;
@@ -674,6 +676,40 @@ describe("the hand-over's clock (5.11)", () => {
     ]) {
       assert.equal(existsSync(join(r.dir, f)), false, f);
     }
+    const record = readHandedOver(r.dir);
+    assert.equal(record?.network_id, NETWORK);
+    assert.equal(record?.epoch, 2);
+    assert.equal(record?.to.device_name, "other");
+    assert.equal(typeof record?.to.fingerprint, "string");
+    assert.ok((record?.exp ?? 0) > (record?.at ?? Infinity));
+  });
+
+  // Fails if a hub whose hand-over passed its exp while it was stopped (the machine off) starts
+  // again, listening, rather than retiring at once: its key and state removed, the record left,
+  // the start refused; or one restarted before its exp is retired (it still points late devices
+  // to the new hub until then).
+  it("past its exp while stopped: retired at its next start, nothing listened on", async (t) => {
+    const k = clock();
+    const r = await rig(t, { now: k.now, sweepMs: 60_000 });
+    const m = await moving(r);
+    const { done } = await transfer(m.target, m.id);
+    result(
+      await m.target.ask("hub.transfer.commit", { proposal_id: m.id, digest: done["digest"] }),
+    );
+    await r.cloud.close();
+    k.advance(3600 * 1000);
+    const before = await startLanHub(r.dir, { log: () => {}, now: k.now, sweepMs: 60_000 }).catch(
+      (e: unknown) => e as Error,
+    );
+    assert.ok(!(before instanceof Error), `before its exp, started: ${String(before)}`);
+    assert.ok(existsSync(join(r.dir, "key.pem")), "before its exp: its key kept");
+    await before.close();
+    k.advance(MOVED_S * 1000 + 1000);
+    await assert.rejects(startLanHub(r.dir, { log: () => {}, now: k.now }), /retired/);
+    for (const f of ["key.pem", "hub.json", "control.db", "relay.db"]) {
+      assert.equal(existsSync(join(r.dir, f)), false, f);
+    }
+    assert.equal(readHandedOver(r.dir)?.to.device_name, "other");
   });
 });
 

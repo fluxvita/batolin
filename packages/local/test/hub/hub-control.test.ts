@@ -359,8 +359,12 @@ describe("hub start", () => {
       "--passphrase-file",
       passphraseFile(home),
     ];
+    // A hub handed over from here before, retired (5.11): a new network removes its record.
+    mkdirSync(hubDir(home), { recursive: true, mode: 0o700 });
+    writeFileSync(join(hubDir(home), "handed-over.json"), "{}\n", { mode: 0o600 });
     const first = await cli(argv, home);
     assert.equal(first.code, EXIT.ok, first.stderr);
+    assert.equal(existsSync(join(hubDir(home), "handed-over.json")), false, "the old record gone");
     const out = JSON.parse(first.stdout);
     assert.equal(out.state, "started");
     assert.equal(out.join_command, null, "127.0.0.1 only: nothing to join");
@@ -639,6 +643,28 @@ describe("the join command hub start prints", () => {
 });
 
 describe("a relayed answer", () => {
+  // Fails if a machine whose hub was handed over and retired (5.11) says only that there is no
+  // hub, not to whom and when it went and that it is a member now (handed-over.json), in words or
+  // under --json.
+  it("a hub handed over from here and retired: said from its record", async (t) => {
+    const home = emptyHome(t);
+    mkdirSync(hubDir(home), { recursive: true, mode: 0o700 });
+    const record = {
+      network_id: "N".repeat(22),
+      epoch: 2,
+      to: { device_name: "tablet", address: "192.168.1.30:7443", fingerprint: "F" },
+      at: 1_800_000_000,
+      exp: 1_800_604_800,
+    };
+    writeFileSync(join(hubDir(home), "handed-over.json"), JSON.stringify(record), { mode: 0o600 });
+    const text = await cli(["hub", "status"], home);
+    assert.equal(text.code, EXIT.ok, text.stderr);
+    assert.match(text.stdout, /handed over to device "tablet" at 192\.168\.1\.30:7443/);
+    assert.match(text.stdout, /this device is now a member of that hub/);
+    const json = await cli(["--json", "hub", "status"], home);
+    assert.deepEqual(JSON.parse(json.stdout), { initialized: false, handed_over: record });
+  });
+
   // Fails if an answer relayed from the running hub (something at the recorded port, with the
   // hub's certificate, passing the nonce on to the hub and its answer back) is taken for anything
   // but what it is: the hub, by its own pid, running; or is still taken once the hub is gone.
