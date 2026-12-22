@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import type { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { deviceSchemaOf, recordDeviceSchema } from "../../src/hub/lan/device-schemas.ts";
@@ -7,7 +9,10 @@ import {
   hubSchema,
   mismatch,
   parseHubSchema,
+  reportedVersion,
+  VERSION_MAX,
 } from "../../src/hub/lan/hub-schema.ts";
+import { hubDeviceName } from "../../src/hub/lan/start.ts";
 import { hubAcceptHandlers } from "../../src/local/hub-accept.ts";
 import { VERSION } from "../../src/version.ts";
 import { Sandbox } from "../helpers.ts";
@@ -44,22 +49,31 @@ describe("hub storage versions compared (0040)", () => {
     assert.equal(mismatch(side("box", null), side("laptop", null)), null);
   });
 
-  // Fails if a reported version not of the form {core, lan, relay} of non-negative integers is
-  // taken, or one of that form is not.
-  it("a reported version read", () => {
+  // Fails if a reported hub_schema not of the form {core, lan, relay} of non-negative integers is
+  // anything but not said (null), or one of that form is not taken; or one with more keys (a
+  // later batolin's fourth chain) is not taken for its three (forward compatibility); or a batolin
+  // version not printable or too long is kept as it came.
+  it("what a device reports, read", () => {
     assert.deepEqual(parseHubSchema({ core: 1, lan: 0, relay: 2 }), S(1, 0, 2));
     assert.equal(parseHubSchema(undefined), null);
     for (const bad of [{ core: 1, lan: 0 }, { core: -1, lan: 0, relay: 0 }, "1.2.3", [1, 2, 3]]) {
-      assert.equal(parseHubSchema(bad), "bad", JSON.stringify(bad));
+      assert.equal(parseHubSchema(bad), null, JSON.stringify(bad));
     }
-    assert.equal(parseHubSchema({ core: 1, lan: 0, relay: 2, extra: 1 }), "bad");
+    assert.deepEqual(parseHubSchema({ core: 1, lan: 0, relay: 2, blobs: 1 }), S(1, 0, 2));
+    assert.equal(reportedVersion("0.2.1-rc.1"), "0.2.1-rc.1");
+    assert.equal(reportedVersion("x".repeat(VERSION_MAX)), "x".repeat(VERSION_MAX));
+    for (const bad of ["x".repeat(VERSION_MAX + 1), "0.2\u001b[2J", "", 2]) {
+      assert.equal(reportedVersion(bad), null, JSON.stringify(bad));
+    }
   });
 });
 
 describe("a LAN hub's hand-over between hub storage versions (0040, 5.11)", () => {
-  // Fails if a device's hello does not record what it says, the hub's reply does not give the
-  // hub's own (`hub`), or a hello with a malformed hub_schema is taken.
-  it("hello: recorded, the hub's own given; a malformed one refused", async (t) => {
+  // Fails if a device's hello does not record what it says, or the hub's reply does not give the
+  // hub's own (`hub`); or a hello whose hub_schema is malformed, or has a key more, or whose
+  // version is too long and not printable, is refused (it is taken: the hub_schema read as not
+  // said, or for its three; the version not kept).
+  it("hello: recorded, the hub's own given; one not of the form still taken", async (t) => {
     const r = await rig(t);
     // Not recorded before: what the hello says is what is recorded.
     r.reopen().prepare("DELETE FROM lan_device_schemas").run();
@@ -75,21 +89,47 @@ describe("a LAN hub's hand-over between hub storage versions (0040, 5.11)", () =
       version: "0.2.0",
       hub_schema: hubSchema(),
     });
-    const bad = await r.connectRaw(r.members.other);
-    const said = await new Promise<Record<string, unknown>>((resolve) => {
-      (
-        bad as unknown as { waiting: Map<string, (f: Record<string, unknown>) => void> }
-      ).waiting.set("hello", resolve);
-      (bad as unknown as { ws: { send(s: string): void } }).ws.send(
-        JSON.stringify({
-          op: "hello",
-          v: 1,
-          device: { version: "0.2.0", hub_schema: { core: "14" } },
-          queue: null,
-        }),
-      );
+    /** A hello of `device` from other's device: the reply, and what is recorded for it. */
+    const say = async (device: Record<string, unknown>) => {
+      const ch = await r.connectRaw(r.members.other);
+      const said = await new Promise<Record<string, unknown>>((resolve) => {
+        (
+          ch as unknown as { waiting: Map<string, (f: Record<string, unknown>) => void> }
+        ).waiting.set("hello", resolve);
+        (ch as unknown as { ws: { send(s: string): void } }).ws.send(
+          JSON.stringify({ op: "hello", v: 1, device, queue: null }),
+        );
+      });
+      ch.close();
+      return { ok: said["ok"], recorded: deviceSchemaOf(r.reopen(), r.members.other.device.id) };
+    };
+    assert.deepEqual(await say({ version: "0.2.0", hub_schema: { core: "14" } }), {
+      ok: true,
+      recorded: { version: "0.2.0", hub_schema: null },
     });
-    assert.equal((said["error"] as { code?: string } | undefined)?.code, "bad_request");
+    assert.deepEqual(await say({ version: "0.3.0", hub_schema: { ...hubSchema(), blobs: 1 } }), {
+      ok: true,
+      recorded: { version: "0.3.0", hub_schema: hubSchema() },
+    });
+    assert.deepEqual(await say({ version: `0.2.0\u001b${"x".repeat(200_000)}`, hub_schema: {} }), {
+      ok: true,
+      recorded: { version: null, hub_schema: null },
+    });
+  });
+
+  // Fails if the hub's own device name is not read from its machine's cloud.json, next to the
+  // hub's data directory (schema_mismatch names it), or anything but null without one.
+  it("the hub's device name: its machine's cloud.json", (t) => {
+    const sb = new Sandbox(t);
+    const dir = join(sb.home, "hub");
+    mkdirSync(dir, { mode: 0o700 });
+    assert.equal(hubDeviceName(dir), null);
+    writeFileSync(
+      join(sb.home, "cloud.json"),
+      JSON.stringify({ origin: "https://127.0.0.1:7443", device_name: "box" }),
+      { mode: 0o600 },
+    );
+    assert.equal(hubDeviceName(dir), "box");
   });
 
   // Fails if a hand-over to a device whose last hello said another hub storage version, or none,

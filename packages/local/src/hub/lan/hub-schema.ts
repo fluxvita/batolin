@@ -30,19 +30,29 @@ export function hubSchema(): HubSchema {
 const KEYS = ["core", "lan", "relay"] as const;
 
 /**
- * A reported hub_schema read: the schema, null when not given, or "bad" when given but not
- * `{core, lan, relay}` of non-negative integers.
+ * A reported hub_schema read: the schema; null when not given, or not `{core, lan, relay}` of
+ * non-negative integers (taken as not said: a hand-over then counts it as differing). Keys beyond
+ * these are ignored: a later batolin may report a fourth chain, and its hello is still taken.
  */
-export function parseHubSchema(v: unknown): HubSchema | null | "bad" {
-  if (v === undefined || v === null) return null;
-  if (typeof v !== "object" || Array.isArray(v)) return "bad";
+export function parseHubSchema(v: unknown): HubSchema | null {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
   const o = v as Record<string, unknown>;
-  if (Object.keys(o).some((k) => !(KEYS as readonly string[]).includes(k))) return "bad";
   for (const k of KEYS) {
     const n = o[k];
-    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) return "bad";
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) return null;
   }
   return { core: o["core"] as number, lan: o["lan"] as number, relay: o["relay"] as number };
+}
+
+/** The longest batolin version kept or shown (0040's details; guardrail). */
+export const VERSION_MAX = 64;
+
+/**
+ * A reported batolin version as kept and shown: printable ASCII, at most VERSION_MAX characters;
+ * anything else null (not said), never stored or put in a message as it came.
+ */
+export function reportedVersion(v: unknown): string | null {
+  return typeof v === "string" && v.length <= VERSION_MAX && /^[\x20-\x7e]+$/.test(v) ? v : null;
 }
 
 /** One side of a hand-over, as schema_mismatch's details name it. */

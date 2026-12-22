@@ -10,17 +10,20 @@ import type { HubSchema } from "./hub-schema.ts";
 export const LAN_DEVICE_SCHEMAS = `
   CREATE TABLE lan_device_schemas (
     device     TEXT PRIMARY KEY,
-    version    TEXT NOT NULL,
+    version    TEXT,
     hub_schema TEXT,
     seen       INTEGER NOT NULL
   ) STRICT;
 `;
 
-/** Records `device`'s hello: its batolin's version and its hub_schema (null: not said). */
+/**
+ * Records `device`'s hello: its batolin's version (reportedVersion: null when not printable and
+ * short) and its hub_schema (null: not said).
+ */
 export function recordDeviceSchema(
   db: DatabaseSync,
   device: string,
-  version: string,
+  version: string | null,
   schema: HubSchema | null,
   now: number,
 ): void {
@@ -35,10 +38,10 @@ export function recordDeviceSchema(
 export function deviceSchemaOf(
   db: DatabaseSync,
   device: string,
-): { version: string; hub_schema: HubSchema | null } | null {
+): { version: string | null; hub_schema: HubSchema | null } | null {
   const row = db
     .prepare("SELECT version, hub_schema FROM lan_device_schemas WHERE device = ?")
-    .get(device) as { version: string; hub_schema: string | null } | undefined;
+    .get(device) as { version: string | null; hub_schema: string | null } | undefined;
   if (row === undefined) return null;
   return {
     version: row.version,

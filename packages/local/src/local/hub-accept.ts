@@ -46,7 +46,13 @@ import { listenProblem } from "../hub/lan/addresses.ts";
 import { enableHub, hubDir, runningHubAt, spawnHub } from "../hub/lan/control.ts";
 import { chunkBytes, HANDED_OVER, TRANSFER_MS } from "../hub/lan/handover.ts";
 import { initHub, type Listen, readHub, writeHubFile } from "../hub/lan/hub-data.ts";
-import { hubSchema, mismatch, mismatchError, parseHubSchema } from "../hub/lan/hub-schema.ts";
+import {
+  hubSchema,
+  mismatch,
+  mismatchError,
+  parseHubSchema,
+  reportedVersion,
+} from "../hub/lan/hub-schema.ts";
 import {
   type AddressCheck,
   checkMoved,
@@ -704,13 +710,12 @@ function sameHubSchema(home: string, hub: HubPort): void {
   }
   const s = (typeof said === "object" ? said : {}) as Record<string, unknown>;
   const text = (v: unknown) => (typeof v === "string" ? v : null);
-  const schema = parseHubSchema(s["hub_schema"]);
   const cloud = readCloudFile(home);
   const m = mismatch(
     {
       device_name: text(s["device_name"]),
-      version: text(s["version"]),
-      hub_schema: schema === "bad" ? null : schema,
+      version: reportedVersion(s["version"]),
+      hub_schema: parseHubSchema(s["hub_schema"]),
     },
     {
       device_name: cloud.kind === "present" ? cloud.file.device_name : null,

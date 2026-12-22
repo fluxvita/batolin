@@ -143,16 +143,10 @@ export function openLanStores(dir: string): { control: DatabaseSync; relay: Data
 }
 
 /**
- * Starts the LAN hub whose files are in `dir`. Refuses (throws) when the directory fails its
- * check, another process holds its lock, the hub is not initialized or its files do not agree,
- * a database fails to open, or an address cannot be listened on. Nothing is left held after a
- * refusal.
- */
-/**
  * The name of this machine's own device (0040's details): its cloud.json, next to the hub's
  * data directory (`<data directory>/hub`); null when it cannot be read.
  */
-function hubDeviceName(dir: string): string | null {
+export function hubDeviceName(dir: string): string | null {
   // Read here, not through cloud-file.ts: the hub's core stays apart from the device's (0028).
   try {
     const text = readOwnFile(join(dirname(dir), "cloud.json"));
@@ -163,6 +157,12 @@ function hubDeviceName(dir: string): string | null {
   }
 }
 
+/**
+ * Starts the LAN hub whose files are in `dir`. Refuses (throws) when the directory fails its
+ * check, another process holds its lock, the hub is not initialized or its files do not agree,
+ * a database fails to open, or an address cannot be listened on. Nothing is left held after a
+ * refusal.
+ */
 export async function startLanHub(dir: string, options: LanHubOptions = {}): Promise<LanHub> {
   const log = options.log ?? ((line: string) => process.stderr.write(`batolin hub: ${line}\n`));
   const now = options.now === undefined ? {} : { now: options.now };

@@ -79,8 +79,10 @@ const CHUNK_BYTES = 512 * 1024;
  * public keys, the lines, the rules, the names, the subscriptions, the notices, the relay's
  * queue). Not handed over: tokens and what only guards against floods (access_tokens, dpop_jti,
  * rate_counts, code_failures), what a LAN hub does not use (device_authorizations, join_keys,
- * invites), the joins waiting (they join again), the proposals still pending (cancelled), and the
- * databases' own bookkeeping (meta, but for the administrator).
+ * invites), the joins waiting (they join again), the proposals still pending (cancelled), what
+ * each device last said of the hub's storage version (lan_device_schemas: the new hub learns it
+ * from each next hello, 0040), and the databases' own bookkeeping (meta, but for the
+ * administrator).
  */
 export const HANDED_OVER: readonly { db: "control" | "relay"; table: string; where?: string }[] = [
   { db: "control", table: "users" },
