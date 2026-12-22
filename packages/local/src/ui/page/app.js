@@ -3145,27 +3145,137 @@ function syncSelectionBadge() {
   }
 }
 
+/** Computes the next collision-free default Squad name ("Unnamed", "Unnamed 2", ...).
+ * @param {string} line */
+function nextUnnamedSquadName(line) {
+  const existing = new Set(projectMetaFor(line).squads.map((s) => s.name.trim().toLowerCase()));
+  if (!existing.has("unnamed")) return "Unnamed";
+  let n = 2;
+  while (existing.has(`unnamed ${n}`)) n += 1;
+  return `Unnamed ${n}`;
+}
+
+/** Picks the next accent swatch id so consecutive instant groups are visually distinct.
+ * @param {string} line */
+function nextSquadColor(line) {
+  const idx = projectMetaFor(line).squads.length % ORG_SWATCHES.length;
+  return ORG_SWATCHES[idx]?.id ?? "sky";
+}
+
+/** Immediately packs selected seats into a new pre-filled Squad ("Unnamed") without popping a modal.
+ * @param {string} curLine @param {string[]} seats */
+async function quickPackSeatsIntoNewSquad(curLine, seats) {
+  if (seats.length === 0) return;
+  const name = nextUnnamedSquadName(curLine);
+  const color = nextSquadColor(curLine);
+  const res = await mutateWorkspaceOrg("squad.create", {
+    line: curLine,
+    name,
+    color,
+  });
+  const newSq = /** @type {{ id?: string, name?: string } | undefined} */ (res.result?.["squad"]);
+  if (!res.ok || !newSq?.id) return;
+  const newSqId = newSq.id;
+  const finalName = typeof newSq.name === "string" && newSq.name ? newSq.name : name;
+  const offsets = currentNodeOffsets();
+  for (const sName of seats) {
+    offsets.delete(sName);
+    await mutateWorkspaceOrg("seat.assign", {
+      seat: sName,
+      line: curLine,
+      target_line: curLine,
+      squad_id: newSqId,
+    });
+  }
+  persistNodeOffsets();
+  page.selectedNodes.clear();
+  syncSelectionBadge();
+  draw();
+  showLiveNudge({
+    tone: "done",
+    priority: "成组",
+    seat: "",
+    title: `已将 ${seats.length} 个席位打包为「${finalName}」`,
+    sub: "双击组名可直接改名，或点右侧补充共享上下文",
+    actionLabel: "编辑小组",
+    onAction: () => openOrgModal({ kind: "squad-edit", line: curLine, squadId: newSqId }),
+    drainMs: 4800,
+  });
+}
+
+/** Opens a lightweight inline rename input right over a Squad Folder header on the canvas.
+ * @param {string} squadId @param {SVGElement} anchorEl */
+function openInlineSquadRename(squadId, anchorEl) {
+  const curLine = page.line;
+  if (curLine === null) return;
+  const sq = projectMetaFor(curLine).squads.find((s) => s.id === squadId);
+  if (sq === undefined) return;
+
+  const prev = document.getElementById("sq-inline-rename-inp");
+  if (prev !== null) prev.remove();
+
+  const rect = anchorEl.getBoundingClientRect();
+  const inp = document.createElement("input");
+  inp.id = "sq-inline-rename-inp";
+  inp.type = "text";
+  inp.className = "sq-inline-rename";
+  inp.value = sq.name;
+  inp.placeholder = "Unnamed";
+  inp.style.left = `${Math.max(8, Math.round(rect.left - 6))}px`;
+  inp.style.top = `${Math.max(8, Math.round(rect.top - 5))}px`;
+  inp.style.width = `${Math.max(132, Math.round(rect.width + 44))}px`;
+
+  let done = false;
+  const finish = (commit) => {
+    if (done) return;
+    done = true;
+    const next = inp.value.trim();
+    inp.remove();
+    if (commit && next !== "" && next !== sq.name) {
+      void mutateWorkspaceOrg("squad.update", {
+        line: curLine,
+        squad_id: squadId,
+        name: next,
+      });
+    }
+  };
+  inp.addEventListener("keydown", (ev) => {
+    ev.stopPropagation();
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      finish(true);
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      finish(false);
+    }
+  });
+  inp.addEventListener("blur", () => finish(true));
+  document.body.append(inp);
+  inp.focus();
+  inp.select();
+}
+
 /** Triggers 1-click Squad grouping for the currently marquee-selected seats (⌘G or 成组 button).
- * @param {HTMLElement | null} [triggerEl] */
-function triggerGroupSelectedSeats(triggerEl = null) {
+ * @param {HTMLElement | null} [triggerEl] @param {{ instant?: boolean }} [opts] */
+function triggerGroupSelectedSeats(triggerEl = null, opts = {}) {
   const seats = selectedGroupableSeats();
   if (seats.length === 0 || page.line === null) return;
   const curLine = page.line;
   const squads = projectMetaFor(curLine).squads;
-  const openCreate = () =>
-    openOrgModal({ kind: "squad-create", line: curLine, preselectSeats: seats });
+  const packNow = () => void quickPackSeatsIntoNewSquad(curLine, seats);
 
-  if (squads.length === 0 || triggerEl === null) {
-    openCreate();
+  if (squads.length === 0 || triggerEl === null || (opts.instant === true && seats.length > 1)) {
+    packNow();
     return;
   }
+  const nextName = nextUnnamedSquadName(curLine);
   /** @type {PorcelainMenuItem[]} */
   const items = [
     {
       kind: "action",
       icon: "folder-plus",
-      label: `新建小团队并框入这 ${seats.length} 席…`,
-      onSelect: openCreate,
+      label: `直接打包为「${nextName}」(${seats.length} 席)`,
+      onSelect: packNow,
     },
     { kind: "sep" },
     ...squads.map((sq) => ({
@@ -4033,11 +4143,13 @@ function renderAll() {
         onCreateSquad: () => openOrgModal({ kind: "squad-create", line: page.line ?? undefined }),
         onEditSquad: (sqId) =>
           openOrgModal({ kind: "squad-edit", line: page.line ?? undefined, squadId: sqId }),
+        onInlineRenameSquad: (sqId, anchorEl) => openInlineSquadRename(sqId, anchorEl),
         onLaunchSquadRescue: (sqId) =>
           openOrgModal({ kind: "squad-rescue", line: page.line ?? undefined, squadId: sqId }),
         onGroupSelected: (triggerEl) =>
           triggerGroupSelectedSeats(
             triggerEl instanceof HTMLElement ? triggerEl : document.getElementById("sel-group-btn"),
+            { instant: true },
           ),
         onDeleteSquad: (sqId) => {
           if (page.line !== null) {
@@ -7192,38 +7304,54 @@ function renderOrgModalSheet(sheet, spec) {
   const head = document.createElement("div");
   head.className = "prop-head";
   const headInfo = document.createElement("div");
+  const isCleanOrgForm =
+    spec.kind === "squad-create" ||
+    spec.kind === "squad-edit" ||
+    spec.kind === "project-create" ||
+    spec.kind === "project-edit" ||
+    spec.kind === "import-seats";
   const eyebrowTxt =
-    spec.kind === "project-create" || spec.kind === "project-edit"
-      ? "L1 大项目 · 独立星岛"
-      : spec.kind === "import-seats"
-        ? `跨项目调入席位 → ${projMeta.name}`
-        : spec.kind === "squad-rescue"
-          ? `临时协同会话 · ${projMeta.name}`
-          : spec.kind === "seat-sync-close"
-            ? `临时协同收尾 · ${projMeta.name}`
-            : `L2 小团队 · ${projMeta.name}`;
+    spec.kind === "squad-rescue"
+      ? `临时协同会话 · ${projMeta.name}`
+      : spec.kind === "seat-sync-close"
+        ? `临时协同收尾 · ${projMeta.name}`
+        : "";
   const titleTxt =
     spec.kind === "project-create"
       ? "新建大项目"
       : spec.kind === "project-edit"
-        ? `编辑项目「${projMeta.name}」`
+        ? "大项目设置"
         : spec.kind === "squad-create"
-          ? "新建小团队（Folder）"
+          ? "新建小团队"
           : spec.kind === "squad-edit"
-            ? `编辑小团队「${existingSq?.name ?? ""}」`
+            ? "小团队设置"
             : spec.kind === "squad-rescue"
               ? "开启临时协同会话"
               : spec.kind === "seat-sync-close"
                 ? `同步并封存「${spec.seat ? (seatTitle(page.status.objects.get(spec.seat), spec.seat) ?? `@${spec.seat}`) : ""}」`
-                : "从其他项目调入席位";
+                : "调入席位";
   const titleEl = document.createElement("h2");
   titleEl.className = "prop-title";
+  /** @type {HTMLSpanElement | null} */
+  let headColorDot = null;
   if (spec.kind === "squad-rescue" || spec.kind === "seat-sync-close") {
     titleEl.append(rescueFlameEl(document, { size: 18 }), t("span", ` ${titleTxt}`));
+    headInfo.append(t("p", eyebrowTxt, { className: "eyebrow" }), titleEl);
+  } else if (isCleanOrgForm) {
+    titleEl.classList.add("org-head-title-row");
+    if (spec.kind !== "import-seats") {
+      headColorDot = document.createElement("span");
+      headColorDot.className = "org-head-dot";
+      titleEl.append(headColorDot);
+    }
+    titleEl.append(t("span", titleTxt));
+    if (spec.kind !== "project-create") {
+      titleEl.append(t("span", projMeta.name, { className: "org-head-tag" }));
+    }
+    headInfo.append(titleEl);
   } else {
-    titleEl.textContent = titleTxt;
+    headInfo.append(titleEl);
   }
-  headInfo.append(t("p", eyebrowTxt, { className: "eyebrow" }), titleEl);
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "ic-btn";
@@ -7583,26 +7711,43 @@ function renderOrgModalSheet(sheet, spec) {
       }),
     );
     const pList = document.createElement("div");
-    pList.className = "org-seat-list";
     if (peers.length === 0) {
+      pList.className = "org-seat-empty";
       pList.append(t("p", "组内暂无其他常驻同伴，将直接封存此临时会话。", { className: "hint" }));
     } else {
+      pList.className = "org-seat-grid";
       for (const p of peers) {
-        const lbl = document.createElement("label");
-        lbl.className = "org-seat-item";
-        const cb = document.createElement("input");
-        cb.type = "checkbox";
-        cb.checked = checkedPeers.has(p.seat);
-        cb.addEventListener("change", () => {
-          if (cb.checked) checkedPeers.add(p.seat);
-          else checkedPeers.delete(p.seat);
-        });
-        lbl.append(
-          cb,
-          t("span", p.title ? `${p.title} (@${p.seat})` : `@${p.seat}`),
-          t("span", SEAT_STATE_TEXT[p.state] ?? p.state, { className: "org-seat-meta" }),
+        const isChecked = checkedPeers.has(p.seat);
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = `org-seat-chip${isChecked ? " is-on" : ""}`;
+        const avWrap = document.createElement("span");
+        avWrap.className = "org-seat-chip-av";
+        avWrap.append(
+          createAvatarMedallion(
+            document,
+            getSeatAvatar(p.seat, { line: targetLine, title: p.title, isHub: false }),
+            { size: 24 },
+          ),
         );
-        pList.append(lbl);
+        const info = document.createElement("span");
+        info.className = "org-seat-chip-body";
+        info.append(
+          t("span", p.title || `@${p.seat}`, { className: "org-seat-chip-name" }),
+          t("span", `${SEAT_STATE_TEXT[p.state] ?? p.state} · @${p.seat}`, {
+            className: "org-seat-chip-sub",
+          }),
+        );
+        const chk = document.createElement("span");
+        chk.className = "org-seat-chip-chk";
+        chk.append(iconEl(document, "check", { size: 10 }));
+        chip.append(avWrap, info, chk);
+        chip.addEventListener("click", () => {
+          if (checkedPeers.has(p.seat)) checkedPeers.delete(p.seat);
+          else checkedPeers.add(p.seat);
+          chip.classList.toggle("is-on", checkedPeers.has(p.seat));
+        });
+        pList.append(chip);
       }
     }
     peerField.append(pList);
@@ -7682,30 +7827,45 @@ function renderOrgModalSheet(sheet, spec) {
     }
     const picked = new Set();
     const listWrap = document.createElement("div");
-    listWrap.className = "org-seat-list";
+    listWrap.className = "org-seat-grid";
     if (candidates.length === 0) {
+      listWrap.className = "org-seat-empty";
       listWrap.append(t("p", "当前其他项目没有可调入的非总控席位。", { className: "hint" }));
     } else {
       for (const c of candidates) {
-        const lbl = document.createElement("label");
-        lbl.className = "org-seat-item";
-        const cb = document.createElement("input");
-        cb.type = "checkbox";
-        cb.addEventListener("change", () => {
-          if (cb.checked) picked.add(c.seat);
-          else picked.delete(c.seat);
-        });
-        lbl.append(
-          cb,
-          t("span", c.title ? `${c.title} (@${c.seat})` : `@${c.seat}`),
-          t("span", c.lineName, { className: "org-seat-meta" }),
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "org-seat-chip";
+        const avWrap = document.createElement("span");
+        avWrap.className = "org-seat-chip-av";
+        avWrap.append(
+          createAvatarMedallion(
+            document,
+            getSeatAvatar(c.seat, { line: c.line, title: c.title, isHub: false }),
+            { size: 24 },
+          ),
         );
-        listWrap.append(lbl);
+        const info = document.createElement("span");
+        info.className = "org-seat-chip-body";
+        info.append(
+          t("span", c.title || `@${c.seat}`, { className: "org-seat-chip-name" }),
+          t("span", `${c.lineName} · @${c.seat}`, { className: "org-seat-chip-sub" }),
+        );
+        const chk = document.createElement("span");
+        chk.className = "org-seat-chip-chk";
+        chk.append(iconEl(document, "check", { size: 10 }));
+        chip.append(avWrap, info, chk);
+        chip.addEventListener("click", () => {
+          if (picked.has(c.seat)) picked.delete(c.seat);
+          else picked.add(c.seat);
+          chip.classList.toggle("is-on", picked.has(c.seat));
+        });
+        listWrap.append(chip);
       }
     }
     form.append(listWrap);
     const foot = document.createElement("div");
-    foot.className = "prop-foot";
+    foot.className = "prop-foot org-foot";
     const cancelBtn = document.createElement("button");
     cancelBtn.type = "button";
     cancelBtn.className = "btn-subtle sm";
@@ -7745,58 +7905,57 @@ function renderOrgModalSheet(sheet, spec) {
         ? existingSq.color
         : spec.kind === "project-create"
           ? "emerald"
-          : "sky";
+          : nextSquadColor(targetLine);
+  if (headColorDot !== null) headColorDot.style.background = orgColorHex(pickedColor);
 
-  const nameField = document.createElement("div");
-  nameField.className = "org-field";
-  nameField.append(
-    t("span", spec.kind.startsWith("project") ? "大项目名称" : "小团队名称", {
-      className: "org-field-lbl",
-    }),
-  );
+  // Unified compact identity bar: Name input (left) + 6 sleek color dot swatches (right)
+  const idRow = document.createElement("div");
+  idRow.className = "org-identity-row";
+
+  const nameWrap = document.createElement("div");
+  nameWrap.className = "org-name-wrap";
+  const nameDot = document.createElement("span");
+  nameDot.className = "org-name-dot";
+  nameDot.style.background = orgColorHex(pickedColor);
   const nameInp = document.createElement("input");
   nameInp.type = "text";
-  nameInp.className = "org-input";
-  nameInp.placeholder = spec.kind.startsWith("project")
-    ? "例如：Core Platform、Web Studio、个人实验…"
-    : "例如：增长与传播、控制台 UI、内核与 QA…";
+  nameInp.className = "org-name-input";
+  nameInp.placeholder = spec.kind.startsWith("project") ? "大项目名称…" : "Unnamed";
   nameInp.value =
     spec.kind === "project-edit"
       ? projMeta.name
       : spec.kind === "squad-edit" && existingSq !== null
         ? existingSq.name
-        : "";
-  nameField.append(nameInp);
-  form.append(nameField);
+        : spec.kind === "squad-create"
+          ? nextUnnamedSquadName(targetLine)
+          : "";
+  nameWrap.append(nameDot, nameInp);
 
-  const colorField = document.createElement("div");
-  colorField.className = "org-field";
-  colorField.append(
-    t("span", spec.kind.startsWith("project") ? "星岛色调" : "分组标识色", {
-      className: "org-field-lbl",
-    }),
-  );
   const swRow = document.createElement("div");
-  swRow.className = "org-swatch-row";
+  swRow.className = "org-dot-row";
+  swRow.setAttribute("role", "radiogroup");
+  swRow.setAttribute("aria-label", "标识色");
   for (const sw of ORG_SWATCHES) {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = `org-swatch${sw.id === pickedColor ? " is-on" : ""}`;
-    const dot = document.createElement("i");
-    dot.style.background = sw.hex;
-    b.append(dot, t("span", sw.label));
+    b.className = `org-dot-btn${sw.id === pickedColor ? " is-on" : ""}`;
+    b.title = sw.label;
+    b.setAttribute("aria-label", sw.label);
+    b.style.setProperty("--sw", sw.hex);
     b.addEventListener("click", () => {
       pickedColor = sw.id;
-      for (const sib of swRow.querySelectorAll(".org-swatch")) {
+      nameDot.style.background = sw.hex;
+      if (headColorDot !== null) headColorDot.style.background = sw.hex;
+      for (const sib of swRow.querySelectorAll(".org-dot-btn")) {
         sib.classList.toggle("is-on", sib === b);
       }
     });
     swRow.append(b);
   }
-  colorField.append(swRow);
-  form.append(colorField);
+  idRow.append(nameWrap, swRow);
+  form.append(idRow);
 
-  // For Squad Create/Edit: let user tick member seats right inside the same modal!
+  // For Squad Create/Edit: sleek 2-column selectable Avatar Chip Grid (no raw browser checkboxes!)
   /** @type {Set<string>} */
   const checkedSeats = new Set();
   /** @type {Set<string>} */
@@ -7814,14 +7973,19 @@ function renderOrgModalSheet(sheet, spec) {
       .sort((a, b) => String(a["seat"]).localeCompare(String(b["seat"])));
 
     if (seatList.length > 0) {
-      const mField = document.createElement("div");
-      mField.className = "org-field";
-      mField.append(
-        t("span", `成员席位（可选，创建后也可在画布直接拖拽归入）`, { className: "org-field-lbl" }),
-      );
-      const listWrap = document.createElement("div");
-      listWrap.className = "org-seat-list";
-      for (const o of seatList) {
+      const mSec = document.createElement("div");
+      mSec.className = "org-section";
+      const mHead = document.createElement("div");
+      mHead.className = "org-section-head";
+      const countPill = t("span", "", { className: "org-section-count" });
+      const syncCount = () => {
+        countPill.textContent = `已选 ${checkedSeats.size} / ${seatList.length}`;
+      };
+      mHead.append(t("span", "成员席位", { className: "org-field-lbl" }), countPill);
+
+      const grid = document.createElement("div");
+      grid.className = "org-seat-grid";
+      const seatEntries = seatList.map((o) => {
         const sName = String(o["seat"]);
         const sTitle = seatTitle(o, sName);
         const curG = seatGroup(o);
@@ -7836,34 +8000,58 @@ function renderOrgModalSheet(sheet, spec) {
             (page.localSeatSquadOverrides.has(sName)
               ? page.localSeatSquadOverrides.get(sName) === existingSq.id
               : curG?.id === existingSq.id));
+        return { o, sName, sTitle, curG, isInThis };
+      });
+      seatEntries.sort((a, b) => Number(b.isInThis) - Number(a.isInThis));
+      for (const { sName, sTitle, curG, isInThis } of seatEntries) {
         if (isInThis) {
           checkedSeats.add(sName);
           if (spec.kind === "squad-edit") initialMembers.add(sName);
         }
-        const lbl = document.createElement("label");
-        lbl.className = "org-seat-item";
-        const cb = document.createElement("input");
-        cb.type = "checkbox";
-        cb.checked = isInThis;
-        cb.addEventListener("change", () => {
-          if (cb.checked) checkedSeats.add(sName);
-          else checkedSeats.delete(sName);
-        });
-        lbl.append(
-          cb,
-          t("span", sTitle ? `${sTitle} (@${sName})` : `@${sName}`),
-          ...(curG !== null && !isInThis
-            ? [t("span", `现属：${curG.name}`, { className: "org-seat-meta" })]
-            : []),
+
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = `org-seat-chip${isInThis ? " is-on" : ""}`;
+        const avWrap = document.createElement("span");
+        avWrap.className = "org-seat-chip-av";
+        avWrap.append(
+          createAvatarMedallion(
+            document,
+            getSeatAvatar(sName, { line: targetLine, title: sTitle, isHub: false }),
+            { size: 24 },
+          ),
         );
-        listWrap.append(lbl);
+        const info = document.createElement("span");
+        info.className = "org-seat-chip-body";
+        const primaryTxt = sTitle || `@${sName}`;
+        const subTxt = curG !== null && !isInThis ? `现属 ${curG.name}` : sTitle ? `@${sName}` : "";
+        info.append(t("span", primaryTxt, { className: "org-seat-chip-name" }));
+        if (subTxt !== "") {
+          info.append(
+            t("span", subTxt, {
+              className: `org-seat-chip-sub${curG !== null && !isInThis ? " is-moved" : ""}`,
+            }),
+          );
+        }
+        const chk = document.createElement("span");
+        chk.className = "org-seat-chip-chk";
+        chk.append(iconEl(document, "check", { size: 10 }));
+        chip.append(avWrap, info, chk);
+        chip.addEventListener("click", () => {
+          if (checkedSeats.has(sName)) checkedSeats.delete(sName);
+          else checkedSeats.add(sName);
+          chip.classList.toggle("is-on", checkedSeats.has(sName));
+          syncCount();
+        });
+        grid.append(chip);
       }
-      mField.append(listWrap);
-      form.append(mField);
+      syncCount();
+      mSec.append(mHead, grid);
+      form.append(mSec);
     }
   }
 
-  // Squad Shared Context (MOC pointers RO/RW/OUT + pinned brief) editor
+  // De-boxed Airy Squad Shared Context (MOC pointers RO/RW/OUT + pinned brief)
   /** @type {HTMLTextAreaElement | null} */
   let mocBriefTa = null;
   /** @type {{ access: "RO" | "RW" | "OUT", label: string, ref: string }[]} */
@@ -7873,50 +8061,51 @@ function renderOrgModalSheet(sheet, spec) {
     pointers: existingSq?.context?.pointers ?? [],
   });
   if (spec.kind === "squad-create" || spec.kind === "squad-edit") {
-    const mocBox = document.createElement("div");
-    mocBox.className = "sq-moc-box";
+    const mocSec = document.createElement("div");
+    mocSec.className = "org-section sq-moc-section";
     const mocHead = document.createElement("div");
-    mocHead.className = "sq-moc-head";
-    mocHead.append(
-      t("span", "共享上下文（MOC 指针 · 临时协同自动注入）", { className: "org-field-lbl" }),
-      t("span", existingSq?.context ? `rev v${existingSq.context.rev}` : "未配置", {
-        className: "sq-moc-rev",
-      }),
+    mocHead.className = "org-section-head";
+    const mocTitleWrap = document.createElement("div");
+    mocTitleWrap.className = "sq-moc-title-wrap";
+    mocTitleWrap.append(
+      t("span", "共享上下文", { className: "org-field-lbl" }),
+      t(
+        "span",
+        existingSq?.context ? `v${existingSq.context.rev} · 自动注入` : "临时协同自动注入",
+        { className: "sq-moc-pill" },
+      ),
     );
-    mocBox.append(mocHead);
-
-    const briefLblRow = document.createElement("div");
-    briefLblRow.className = "sq-moc-head";
     const briefCount = t(
       "span",
       `${(existingSq?.context?.brief ?? "").length} / ${SQUAD_BRIEF_MAX_CHARS}`,
       { className: "sq-moc-rev" },
     );
-    briefLblRow.append(
-      t("span", "置顶简报（Pinned Brief，短约束）", { className: "hint" }),
-      briefCount,
-    );
+    mocHead.append(mocTitleWrap, briefCount);
+    mocSec.append(mocHead);
+
     mocBriefTa = document.createElement("textarea");
     mocBriefTa.className = "sq-brief-ta";
     mocBriefTa.maxLength = SQUAD_BRIEF_MAX_CHARS;
-    mocBriefTa.placeholder = "例如：本周主推 0.6.0 发布；严禁承诺未上线功能；发外链前必须确认…";
+    mocBriefTa.placeholder =
+      "置顶简报（选填）：本组当前目标、红线约束或交付口径，如「本周主推 0.6.0，外发前需确认」…";
     mocBriefTa.value = existingSq?.context?.brief ?? "";
     mocBriefTa.addEventListener("input", () => {
       if (mocBriefTa !== null) {
         briefCount.textContent = `${mocBriefTa.value.length} / ${SQUAD_BRIEF_MAX_CHARS}`;
       }
     });
-    mocBox.append(briefLblRow, mocBriefTa);
+    mocSec.append(mocBriefTa);
 
     const ptrList = document.createElement("div");
     ptrList.className = "sq-ptr-list";
     const renderPtrRows = () => {
       ptrList.replaceChildren();
+      ptrList.hidden = mocPointers.length === 0;
       mocPointers.forEach((ptr, idx) => {
         const row = document.createElement("div");
         row.className = "sq-ptr-row";
         const accSel = document.createElement("select");
-        accSel.className = "sq-ptr-acc";
+        accSel.className = `sq-ptr-acc is-${ptr.access.toLowerCase()}`;
         for (const [val, lbl] of /** @type {const} */ ([
           ["RO", "RO 只读"],
           ["RW", "RW 台账"],
@@ -7930,11 +8119,12 @@ function renderOrgModalSheet(sheet, spec) {
         }
         accSel.addEventListener("change", () => {
           ptr.access = accSel.value === "RW" ? "RW" : accSel.value === "OUT" ? "OUT" : "RO";
+          accSel.className = `sq-ptr-acc is-${ptr.access.toLowerCase()}`;
         });
         const lblInp = document.createElement("input");
         lblInp.type = "text";
         lblInp.className = "sq-ptr-inp";
-        lblInp.placeholder = "名称（如 MOC）";
+        lblInp.placeholder = "名称 (MOC)";
         lblInp.value = ptr.label;
         lblInp.addEventListener("input", () => {
           ptr.label = lblInp.value;
@@ -7942,7 +8132,7 @@ function renderOrgModalSheet(sheet, spec) {
         const refInp = document.createElement("input");
         refInp.type = "text";
         refInp.className = "sq-ptr-inp is-mono";
-        refInp.placeholder = "/Vault/Ops/MOC.md 或 slot=ops-calendar";
+        refInp.placeholder = "/Vault/MOC.md 或 slot=ops-cal";
         refInp.value = ptr.ref;
         refInp.addEventListener("input", () => {
           ptr.ref = refInp.value;
@@ -7950,7 +8140,7 @@ function renderOrgModalSheet(sheet, spec) {
         const delBtn = document.createElement("button");
         delBtn.type = "button";
         delBtn.className = "sq-ptr-del";
-        delBtn.title = "删除该指针";
+        delBtn.title = "移除指针";
         delBtn.append(iconEl(document, "close", { size: 11 }));
         delBtn.addEventListener("click", () => {
           mocPointers.splice(idx, 1);
@@ -7962,38 +8152,34 @@ function renderOrgModalSheet(sheet, spec) {
     };
     renderPtrRows();
 
+    const addPtrRow = document.createElement("div");
+    addPtrRow.className = "sq-ptr-add-row";
     const addPtrBtn = document.createElement("button");
     addPtrBtn.type = "button";
-    addPtrBtn.className = "btn-subtle sm";
-    addPtrBtn.style.alignSelf = "flex-start";
-    addPtrBtn.append(
-      iconEl(document, "plus", { size: 11 }),
-      t("span", "添加共享指针 (Obsidian / SaveSlot / 产物目录)"),
-    );
+    addPtrBtn.className = "sq-ptr-add";
+    addPtrBtn.append(iconEl(document, "plus", { size: 12 }), t("span", "添加共享指针"));
     addPtrBtn.addEventListener("click", () => {
       mocPointers.push({ access: "RO", label: "", ref: "" });
       renderPtrRows();
     });
-    mocBox.append(ptrList, addPtrBtn);
-    form.append(mocBox);
+    addPtrRow.append(
+      addPtrBtn,
+      t("span", "Obsidian · SaveSlot · 产物目录", { className: "sq-ptr-hint" }),
+    );
+    mocSec.append(ptrList, addPtrRow);
+    form.append(mocSec);
   }
 
   const foot = document.createElement("div");
-  foot.className = "prop-foot";
+  foot.className = "prop-foot org-foot";
   const leftActs = document.createElement("div");
   leftActs.className = "dec-actions";
-  const cancelBtn = document.createElement("button");
-  cancelBtn.type = "button";
-  cancelBtn.className = "btn-subtle sm";
-  cancelBtn.textContent = "取消";
-  cancelBtn.addEventListener("click", closeProposalSheet);
-  leftActs.append(cancelBtn);
 
   const primaryLineId = page.workspaceOrg.projects[0]?.id ?? page.current ?? "default";
   if (spec.kind === "project-edit" && targetLine !== primaryLineId) {
     const delProjBtn = document.createElement("button");
     delProjBtn.type = "button";
-    delProjBtn.className = "btn-subtle sm";
+    delProjBtn.className = "btn-danger-ghost";
     delProjBtn.textContent = "解散项目";
     delProjBtn.title = "删除该项目星岛，内部席位自动回迁主项目";
     delProjBtn.addEventListener("click", async () => {
@@ -8005,7 +8191,7 @@ function renderOrgModalSheet(sheet, spec) {
   } else if (spec.kind === "squad-edit" && existingSq !== null) {
     const delSqBtn = document.createElement("button");
     delSqBtn.type = "button";
-    delSqBtn.className = "btn-subtle sm";
+    delSqBtn.className = "btn-danger-ghost";
     delSqBtn.textContent = "解散小组";
     delSqBtn.addEventListener("click", async () => {
       delSqBtn.disabled = true;
@@ -8015,21 +8201,31 @@ function renderOrgModalSheet(sheet, spec) {
     leftActs.append(delSqBtn);
   }
 
+  const rightActs = document.createElement("div");
+  rightActs.className = "dec-actions";
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "btn-subtle sm";
+  cancelBtn.textContent = "取消";
+  cancelBtn.addEventListener("click", closeProposalSheet);
   const submitBtn = document.createElement("button");
   submitBtn.type = "submit";
   submitBtn.className = "btn-ink sm";
   submitBtn.textContent =
     spec.kind === "project-create"
-      ? "创建项目星岛"
+      ? "创建项目"
       : spec.kind === "squad-create"
-        ? "创建小团队"
-        : "保存修改";
-  foot.append(leftActs, submitBtn);
+        ? "创建小组"
+        : "保存";
+  rightActs.append(cancelBtn, submitBtn);
+  foot.append(leftActs, rightActs);
   form.append(foot);
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const nm = nameInp.value.trim();
+    const rawNm = nameInp.value.trim();
+    const nm =
+      rawNm !== "" ? rawNm : spec.kind === "squad-create" ? nextUnnamedSquadName(targetLine) : "";
     if (!nm) {
       triggerShake(nameInp);
       nameInp.focus();
@@ -8071,7 +8267,9 @@ function renderOrgModalSheet(sheet, spec) {
         });
         const newSq = /** @type {{ id?: string } | undefined} */ (res.result?.["squad"]);
         if (res.ok && newSq?.id) {
+          const offsets = currentNodeOffsets();
           for (const sName of checkedSeats) {
+            offsets.delete(sName);
             await mutateWorkspaceOrg("seat.assign", {
               seat: sName,
               line: targetLine,
@@ -8079,6 +8277,7 @@ function renderOrgModalSheet(sheet, spec) {
               squad_id: newSq.id,
             });
           }
+          if (checkedSeats.size > 0) persistNodeOffsets();
           if (page.selectedNodes.size > 0) {
             page.selectedNodes.clear();
             syncSelectionBadge();
@@ -8105,8 +8304,12 @@ function renderOrgModalSheet(sheet, spec) {
           color: pickedColor,
           context: nextCtx,
         });
+        const offsets = currentNodeOffsets();
+        let movedAny = false;
         for (const sName of checkedSeats) {
           if (!initialMembers.has(sName)) {
+            offsets.delete(sName);
+            movedAny = true;
             await mutateWorkspaceOrg("seat.assign", {
               seat: sName,
               line: targetLine,
@@ -8117,6 +8320,8 @@ function renderOrgModalSheet(sheet, spec) {
         }
         for (const sName of initialMembers) {
           if (!checkedSeats.has(sName)) {
+            offsets.delete(sName);
+            movedAny = true;
             await mutateWorkspaceOrg("seat.assign", {
               seat: sName,
               line: targetLine,
@@ -8125,6 +8330,7 @@ function renderOrgModalSheet(sheet, spec) {
             });
           }
         }
+        if (movedAny) persistNodeOffsets();
         closeProposalSheet();
       }
     } finally {
@@ -8133,7 +8339,10 @@ function renderOrgModalSheet(sheet, spec) {
   });
 
   sheet.append(form);
-  requestAnimationFrame(() => nameInp.focus());
+  requestAnimationFrame(() => {
+    nameInp.focus();
+    if (spec.kind === "squad-create") nameInp.select();
+  });
 }
 
 function renderProposalSheet() {
@@ -13367,7 +13576,7 @@ function wire() {
       selectedGroupableSeats().length > 0
     ) {
       e.preventDefault();
-      triggerGroupSelectedSeats(document.getElementById("sel-group-btn"));
+      triggerGroupSelectedSeats(document.getElementById("sel-group-btn"), { instant: true });
       return;
     }
 

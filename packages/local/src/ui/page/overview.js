@@ -1946,6 +1946,7 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  *   onToggleSquadCollapse?: (squadId: string) => void,
  *   onCreateSquad?: () => void,
  *   onEditSquad?: (squadId: string) => void,
+ *   onInlineRenameSquad?: (squadId: string, anchorEl: SVGElement) => void,
  *   onDeleteSquad?: (squadId: string) => void,
  *   onLaunchSquadRescue?: (squadId: string) => void,
  *   onGroupSelected?: (triggerEl: Element) => void,
@@ -2875,8 +2876,23 @@ export function renderTerritoryCanvas(ctx) {
           fill: squadDotColor(sq.color),
         }),
       );
-      const nameEl = svgEl(doc, "text", { x: sq.x + 40, y: sq.y + 22, class: "t-sq-name" });
+      const nameEl = svgEl(doc, "text", {
+        x: sq.x + 40,
+        y: sq.y + 22,
+        class: `t-sq-name${sq.ungrouped ? "" : " is-editable"}`,
+      });
       nameEl.textContent = visible(clip(sq.name, sq.collapsed ? 14 : 20));
+      if (!sq.ungrouped) {
+        nameEl.addEventListener("dblclick", (ev) => {
+          ev.stopPropagation();
+          hideTip();
+          ctx.onInlineRenameSquad?.(sq.id, nameEl);
+        });
+        nameEl.addEventListener("mouseenter", (ev) =>
+          showTip(ev, sq.name, "双击直接改名 · 点击右侧铅笔配置成员与共享上下文"),
+        );
+        nameEl.addEventListener("mouseleave", hideTip);
+      }
       sg.append(nameEl);
 
       const metaBits = [`${sq.seatNames.length}席`];
