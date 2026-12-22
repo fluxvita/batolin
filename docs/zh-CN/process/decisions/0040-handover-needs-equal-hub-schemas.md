@@ -9,7 +9,7 @@
 ## 决定
 
 - **中枢存储的版本**是三条迁移链各走到第几步：`control.db` 的核心链、局域网中枢自己的链、`relay.db` 的链，写作 `hub_schema: {core, lan, relay}`。一台设备的「中枢存储版本」，是它的 batolin 建一个新中枢时会建到的那三个数。
-- **两边在握手时报出来**：设备连中枢的 `hello` 带 `device.hub_schema`；局域网中枢的 `hello` 回复带它自己的 `hub_schema`。旧版本的不带，按「说不准」处理。
+- **两边在握手时报出来**：设备连中枢的 `hello` 带 `device.hub_schema`；局域网中枢的 `hello` 回复带 `hub: {device_name, version, hub_schema}`，目标设备拒绝时说得出要升级的是哪台设备。旧版本的不带，按「说不准」处理。
 - **只在相等时移交**，查三次，都在冻结之前：
   1. 中枢收到 `hub.handover` 时，按目标设备最近一次 `hello` 报的比，不同就不建这份提案；
   2. 目标设备的 `hub accept` 在做第二次确认之前，按中枢的 `hello` 回复比，不同或者中枢没报，就不确认，什么都不动；
