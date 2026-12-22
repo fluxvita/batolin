@@ -2684,7 +2684,7 @@ export function extractSeatArtifacts(o) {
     typeof u === "string" && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(u);
 
   const rawItems = Array.isArray(raw["items"]) ? raw["items"] : [];
-  /** @type {{ id: string, kind: "image" | "video" | "html", name: string, relPath: string, size: number, mtime: string, previewUrl: string }[]} */
+  /** @type {{ id: string, kind: "image" | "video" | "html", name: string, relPath: string, size: number, mtime: string, previewUrl: string, rawUrl: string }[]} */
   const items = [];
   for (const it of rawItems) {
     if (it === null || typeof it !== "object") continue;
@@ -2694,6 +2694,7 @@ export function extractSeatArtifacts(o) {
     const id = typeof rec["id"] === "string" ? rec["id"] : "";
     const name = typeof rec["name"] === "string" ? rec["name"] : "";
     const previewUrl = isSafeLoopback(rec["previewUrl"]) ? String(rec["previewUrl"]) : "";
+    const rawUrl = isSafeLoopback(rec["rawUrl"]) ? String(rec["rawUrl"]) : "";
     if (!id || !name || !previewUrl) continue;
     items.push({
       id,
@@ -2703,6 +2704,7 @@ export function extractSeatArtifacts(o) {
       size: typeof rec["size"] === "number" && Number.isFinite(rec["size"]) ? rec["size"] : 0,
       mtime: typeof rec["mtime"] === "string" ? rec["mtime"] : "",
       previewUrl,
+      rawUrl,
     });
   }
   const total =

@@ -14,6 +14,7 @@ import {
   isSeat,
   isSeatUnreadCompletion,
   normalizeTranscript,
+  seatBackground,
   seatCompletion,
   seatGroup,
   seatTitle,
@@ -2432,7 +2433,8 @@ export function createOverlayController(deps) {
       if (force || (!activeInList && listSig !== state.lastListSig)) {
         state.lastListSig = listSig;
         listEl.replaceChildren();
-        listEl.style.maxHeight = isInsp ? "none" : "";
+        listEl.classList.toggle("is-inspecting", isInsp);
+        if (isInsp) listEl.scrollTop = 0;
 
         if (inspTarget !== null) {
           const s = inspTarget;
@@ -3573,6 +3575,7 @@ export function createOverlayController(deps) {
                   className: "ov-seat-av",
                 },
               );
+              const sBg = seatBackground(s.obj);
               mainRow.append(
                 sAv,
                 iconEl(document, s.isHub ? "hub" : hostIconName(s.host), { size: 12 }),
@@ -3580,6 +3583,20 @@ export function createOverlayController(deps) {
                   ? [iconEl(document, "star-solid", { size: 10, className: "t-primary-star" })]
                   : []),
                 seatLabelSpan,
+                ...(sBg !== null
+                  ? [
+                      (() => {
+                        const bp = document.createElement("span");
+                        bp.className = `ov-bg-pill${sBg.count === 0 && sBg.pausedCount > 0 ? " is-paused" : ""}`;
+                        bp.title = `后台任务：${sBg.summary}`;
+                        bp.append(
+                          iconEl(document, "cloud", { size: 10 }),
+                          t("span", sBg.count > 0 ? String(sBg.count) : "暂停"),
+                        );
+                        return bp;
+                      })(),
+                    ]
+                  : []),
                 ...(s.hasUnreadComp
                   ? [
                       t("span", s.unreadCompKind === "needs_input" ? "等你回复" : "✓ 新结果", {

@@ -1150,6 +1150,155 @@ export function inbox(objects) {
   return rows.sort((a, b) => a.seat.localeCompare(b.seat));
 }
 
+/**
+ * @typedef {{
+ *   id: string,
+ *   kind: "shell" | "subagent" | "cron" | "other",
+ *   label: string,
+ *   detail: string | null,
+ *   since: string | null,
+ *   pausable: boolean,
+ *   paused: boolean,
+ *   pauseCmd: string | null,
+ *   resumeCmd: string | null,
+ * }} BackgroundTaskItem
+ */
+
+/**
+ * @typedef {{
+ *   count: number,
+ *   pausedCount: number,
+ *   totalCount: number,
+ *   byType: { shell: number, subagent: number, other: number },
+ *   items: BackgroundTaskItem[],
+ *   observedAt: string | null,
+ *   summary: string,
+ * }} SeatBackgroundSignal
+ */
+
+/**
+ * Extracts normalized running/paused background tasks from standard `signals.background` (spec 4.7)
+ * plus optional structured `items[]` metadata. Returns `null` when unknown or empty.
+ * @param {StateObject | null | undefined} o
+ * @returns {SeatBackgroundSignal | null}
+ */
+export function seatBackground(o) {
+  if (o === null || o === undefined) return null;
+  const sigs = /** @type {Record<string, unknown> | undefined} */ (o["signals"]);
+  const raw = /** @type {Record<string, unknown> | undefined} */ (sigs?.["background"]);
+  if (raw === undefined || raw === null || typeof raw !== "object") return null;
+  if (raw["state"] !== "known") return null;
+
+  const btRaw = /** @type {Record<string, unknown> | undefined} */ (raw["by_type"]);
+  const shell =
+    typeof btRaw?.["shell"] === "number" && btRaw["shell"] > 0 ? Math.floor(btRaw["shell"]) : 0;
+  const subagent =
+    typeof btRaw?.["subagent"] === "number" && btRaw["subagent"] > 0
+      ? Math.floor(btRaw["subagent"])
+      : 0;
+  const other =
+    typeof btRaw?.["other"] === "number" && btRaw["other"] > 0 ? Math.floor(btRaw["other"]) : 0;
+
+  /** @type {BackgroundTaskItem[]} */
+  const items = [];
+  if (Array.isArray(raw["items"])) {
+    for (let i = 0; i < raw["items"].length && items.length < 24; i++) {
+      const it = raw["items"][i];
+      if (it === null || typeof it !== "object") continue;
+      const obj = /** @type {Record<string, unknown>} */ (it);
+      const rawKind = str(obj["kind"]) ?? "other";
+      const kind =
+        rawKind === "shell" || rawKind === "subagent" || rawKind === "cron" ? rawKind : "other";
+      const label = str(obj["label"]) ?? str(obj["name"]) ?? `后台任务 ${i + 1}`;
+      const id = str(obj["id"]) ?? `bg-${i + 1}`;
+      items.push({
+        id,
+        kind,
+        label: label.length > 140 ? `${label.slice(0, 139)}…` : label,
+        detail: str(obj["detail"]),
+        since: str(obj["since"]),
+        pausable: obj["pausable"] === true,
+        paused: obj["paused"] === true,
+        pauseCmd: str(obj["pause_cmd"]) ?? str(obj["pauseCmd"]),
+        resumeCmd: str(obj["resume_cmd"]) ?? str(obj["resumeCmd"]),
+      });
+    }
+  }
+
+  const activeItemsCount = items.filter((it) => !it.paused).length;
+  const pausedCount = items.filter((it) => it.paused).length;
+  const rawCount =
+    typeof raw["count"] === "number" && raw["count"] >= 0 ? Math.floor(raw["count"]) : 0;
+  const count = Math.max(rawCount, activeItemsCount, shell + subagent + other);
+  const totalCount = count + pausedCount;
+  if (totalCount <= 0) return null;
+
+  /** @type {string[]} */
+  const parts = [];
+  const cronCount = items.filter((it) => !it.paused && it.kind === "cron").length;
+  const subCount = Math.max(
+    subagent,
+    items.filter((it) => !it.paused && it.kind === "subagent").length,
+  );
+  const shCount = Math.max(shell, items.filter((it) => !it.paused && it.kind === "shell").length);
+  if (subCount > 0) parts.push(`${subCount} 子 Agent`);
+  if (shCount > 0) parts.push(`${shCount} 终端`);
+  if (cronCount > 0) parts.push(`${cronCount} 定时`);
+  if (parts.length === 0 && count > 0) parts.push(`${count} 个后台任务`);
+  if (pausedCount > 0) parts.push(`${pausedCount} 已暂停`);
+
+  return {
+    count,
+    pausedCount,
+    totalCount,
+    byType: { shell: shCount, subagent: subCount, other },
+    items,
+    observedAt: str(raw["observed_at"]),
+    summary: parts.join(" · "),
+  };
+}
+
+/**
+ * Aggregates live/paused background tasks across all line snapshots for the global topbar Dream Cloud.
+ * @param {{ line: string, objects: Map<string, StateObject> }[]} snaps
+ */
+export function collectBackgroundTasks(snaps) {
+  /** @type {{ line: string, seat: string, title: string | null, state: string, bg: SeatBackgroundSignal, obj: StateObject }[]} */
+  const seats = [];
+  let activeCount = 0;
+  let pausedCount = 0;
+  for (const s of snaps) {
+    for (const o of s.objects.values()) {
+      if (!isSeat(o) || isArchivedSeat(o)) continue;
+      const bg = seatBackground(o);
+      if (bg === null) continue;
+      const seat = String(o["seat"]);
+      activeCount += bg.count;
+      pausedCount += bg.pausedCount;
+      seats.push({
+        line: s.line,
+        seat,
+        title: seatTitle(o, seat),
+        state: stateClass(o["state"]),
+        bg,
+        obj: o,
+      });
+    }
+  }
+  seats.sort(
+    (a, b) =>
+      b.bg.count - a.bg.count ||
+      b.bg.pausedCount - a.bg.pausedCount ||
+      a.seat.localeCompare(b.seat),
+  );
+  return {
+    activeCount,
+    pausedCount,
+    totalCount: activeCount + pausedCount,
+    seats,
+  };
+}
+
 /** `s` cut to visual column budget `n` (CJK/full-width chars count as 2), with an ellipsis. @param {string} s @param {number} n */
 export function clip(s, n) {
   let w = 0;

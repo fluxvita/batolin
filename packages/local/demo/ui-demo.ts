@@ -283,7 +283,29 @@ const fleet = line("my-fleet", { version: 2, star: { hub: "orch" } }, [
   seat("orch", {
     device_name: "mac-studio",
     account: "~/.claude-work",
-    signals: { context: { used: 0.41 }, quota: { level: "near", used: 0.84 } },
+    signals: {
+      context: { used: 0.41 },
+      quota: { level: "near", used: 0.84 },
+      background: {
+        state: "known",
+        count: 1,
+        by_type: { shell: 0, subagent: 0, other: 1 },
+        observed_at: new Date(Date.now() - 12_000).toISOString(),
+        items: [
+          {
+            id: "cron-inbox-poll",
+            kind: "cron",
+            label: "Autopilot 队列巡检（每 60s）",
+            detail: "监控未决提案与空闲席位自动调度",
+            since: new Date(Date.now() - 42 * 60_000).toISOString(),
+            pausable: true,
+            paused: false,
+            pause_cmd: "/autopilot off",
+            resume_cmd: "/autopilot on",
+          },
+        ],
+      },
+    },
   }),
   seat("ios", {
     device_name: "mac-studio",
@@ -396,6 +418,28 @@ const fleet = line("my-fleet", { version: 2, star: { hub: "orch" } }, [
       quota: { level: "ok", used: 0.34 },
       worktree: { branch: "perf/wait-latency", dirty_count: 0 },
       checks: { label: "24/24 pass", ok: true },
+      background: {
+        state: "known",
+        count: 2,
+        by_type: { shell: 1, subagent: 1, other: 0 },
+        observed_at: new Date(Date.now() - 8_000).toISOString(),
+        items: [
+          {
+            id: "bg-bench-watch",
+            kind: "shell",
+            label: "pnpm test:bench --watch",
+            detail: "持续采集 100 并发连接 p95 延迟基线",
+            since: new Date(Date.now() - 14 * 60_000).toISOString(),
+          },
+          {
+            id: "sub-flamegraph",
+            kind: "subagent",
+            label: "火焰图热点归因（research）",
+            detail: "对比 v0.2.0 与 v0.2.1 帧分配差异",
+            since: new Date(Date.now() - 5 * 60_000).toISOString(),
+          },
+        ],
+      },
       badges: [
         { label: "p50 28ms", tone: "ok" },
         { label: "0 regressions", tone: "info" },

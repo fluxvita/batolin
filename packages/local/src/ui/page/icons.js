@@ -158,6 +158,16 @@ const SHAPES = {
     ],
   ],
   play: [["path", { d: "M4.5 3.2 12.8 8l-8.3 4.8Z", fill: "currentColor", stroke: "none" }]],
+  pause: [
+    [
+      "rect",
+      { x: 4, y: 3.2, width: 2.8, height: 9.6, rx: 0.9, fill: "currentColor", stroke: "none" },
+    ],
+    [
+      "rect",
+      { x: 9.2, y: 3.2, width: 2.8, height: 9.6, rx: 0.9, fill: "currentColor", stroke: "none" },
+    ],
+  ],
   "stop-tree": [
     ["circle", { cx: 4, cy: 4, r: 1.5 }],
     ["path", { d: "M4 5.5v6.5h3.5M10 9.5l3.5 3.5M13.5 9.5 10 13" }],

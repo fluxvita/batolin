@@ -28,6 +28,7 @@ import {
   contextHealth,
   hostCapabilities,
   isSeatUnreadCompletion,
+  seatBackground,
   seatCompletion,
   seatGroup,
   seatTitle,
@@ -363,27 +364,20 @@ export function initAmbientCanvas(canvas) {
 
   let w = 0;
   let h = 0;
-  let mx = -999;
-  let my = -999;
   let camTx = 0;
   let camTy = 0;
   let camScale = 1;
   let mood = "entry";
   let raf = 0;
   let baseDirty = true;
-  let parentLeft = 0;
-  let parentTop = 0;
+  let camSettleTimer = 0;
   const baseCanvas = document.createElement("canvas");
   const baseCtx = baseCanvas.getContext("2d");
-  const reduce =
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const rebuildBase = () => {
     baseDirty = false;
     if (baseCtx === null || w <= 0 || h <= 0) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const bw = Math.round(w * dpr);
     const bh = Math.round(h * dpr);
     if (baseCanvas.width !== bw || baseCanvas.height !== bh) {
@@ -465,53 +459,6 @@ export function initAmbientCanvas(canvas) {
 
     ctx.clearRect(0, 0, w, h);
     ctx.drawImage(baseCanvas, 0, 0, w, h);
-
-    // Interactive Cursor-Tracked Optical Prism Caustic (localized ±145px slice: ~20x faster!)
-    if (!reduce && mx >= 0 && my >= 0) {
-      const gCur = ctx.createRadialGradient(mx, my, 0, mx, my, 175);
-      gCur.addColorStop(0, "rgba(255, 255, 255, 0.42)");
-      gCur.addColorStop(0.36, "rgba(56, 189, 248, 0.08)");
-      gCur.addColorStop(0.7, "rgba(229, 161, 25, 0.05)");
-      gCur.addColorStop(1, "rgba(229, 161, 25, 0)");
-      ctx.fillStyle = gCur;
-      ctx.fillRect(mx - 180, my - 180, 360, 360);
-
-      const worldStep = camScale < 0.68 ? 52 : 28;
-      const screenStep = Math.max(16, worldStep * camScale);
-      const originX = w / 2 + camTx;
-      const originY = h / 2 + camTy;
-      const colStart = Math.floor((mx - 145 - originX) / screenStep);
-      const colEnd = Math.ceil((mx + 145 - originX) / screenStep);
-      const rowStart = Math.floor((my - 145 - originY) / screenStep);
-      const rowEnd = Math.ceil((my + 145 - originY) / screenStep);
-
-      ctx.font = '500 9px "SF Mono", ui-monospace, Menlo, monospace';
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-
-      for (let row = rowStart; row <= rowEnd; row++) {
-        const gy = originY + row * screenStep;
-        if (gy < -12 || gy > h + 12) continue;
-        const rowMajor = ((row % 4) + 4) % 4 === 0;
-        for (let col = colStart; col <= colEnd; col++) {
-          const gx = originX + col * screenStep;
-          if (gx < -12 || gx > w + 12) continue;
-          const dist = Math.hypot(gx - mx, gy - my);
-          if (dist >= 145) continue;
-          const boost = (1 - dist / 145) * 0.52;
-          if (boost <= 0.08) continue;
-          if (rowMajor && ((col % 6) + 6) % 6 === 0) {
-            ctx.fillStyle = `rgba(217, 138, 11, ${(0.24 + boost).toFixed(2)})`;
-            ctx.fillText("+", gx, gy);
-          } else {
-            ctx.fillStyle = `rgba(2, 132, 199, ${(0.18 + boost * 0.52).toFixed(2)})`;
-            ctx.beginPath();
-            ctx.arc(gx, gy, boost > 0.14 ? 1.15 : 0.85, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-      }
-    }
   };
 
   const schedule = () => {
@@ -522,14 +469,12 @@ export function initAmbientCanvas(canvas) {
 
   const resize = () => {
     const r = parent.getBoundingClientRect();
-    parentLeft = r.left;
-    parentTop = r.top;
     const nw = Math.max(1, Math.round(r.width));
     const nh = Math.max(1, Math.round(r.height));
     if (nw === w && nh === h && !baseDirty) return;
     w = nw;
     h = nh;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -540,26 +485,6 @@ export function initAmbientCanvas(canvas) {
   if (typeof ResizeObserver === "function") {
     const ro = new ResizeObserver(resize);
     ro.observe(parent);
-  }
-  if (!reduce) {
-    parent.addEventListener(
-      "pointermove",
-      (e) => {
-        mx = e.clientX - parentLeft;
-        my = e.clientY - parentTop;
-        schedule();
-      },
-      { passive: true },
-    );
-    parent.addEventListener(
-      "pointerleave",
-      () => {
-        mx = -999;
-        my = -999;
-        schedule();
-      },
-      { passive: true },
-    );
   }
   resize();
   return {
@@ -583,8 +508,13 @@ export function initAmbientCanvas(canvas) {
       camTx = tx;
       camTy = ty;
       camScale = scale;
-      baseDirty = true;
-      schedule();
+      // Debounce offscreen dot-matrix re-rasterization until pan/zoom settles (0 canvas work mid-drag!)
+      if (camSettleTimer !== 0) clearTimeout(camSettleTimer);
+      camSettleTimer = window.setTimeout(() => {
+        camSettleTimer = 0;
+        baseDirty = true;
+        schedule();
+      }, 120);
     },
   };
 }
@@ -1712,8 +1642,80 @@ export function renderPermissionInspector(ctx) {
  * @param {{ tx: number, ty: number, scale: number }} cam
  * @param {(svgX: number, svgY: number, svgW: number, svgH: number) => void} onPanToSvg
  */
+/**
+ * Cached MiniMap state per host element so camera pan/zoom only mutates the single viewport `<rect>`
+ * without rebuilding SVG nodes or forcing layout (`getBoundingClientRect`) on every wheel frame.
+ * @type {WeakMap<HTMLElement, {
+ *   lay: import("./graph.js").TerritoryLayout,
+ *   svg: SVGElement,
+ *   vpRect: SVGElement,
+ *   vpW: number,
+ *   vpH: number,
+ *   onPanToSvg: (sx: number, sy: number, sw: number, sh: number) => void,
+ * }>}
+ */
+const MINIMAP_CACHE = new WeakMap();
+/** @type {WeakMap<HTMLElement, { w: number, h: number }>} */
+const VIEWPORT_SIZE_CACHE = new WeakMap();
+
+/** @param {HTMLElement} viewportEl */
+function readCachedViewportSize(viewportEl) {
+  let cached = VIEWPORT_SIZE_CACHE.get(viewportEl);
+  if (cached === undefined) {
+    const r = viewportEl.getBoundingClientRect();
+    cached = { w: r.width, h: r.height };
+    VIEWPORT_SIZE_CACHE.set(viewportEl, cached);
+    if (typeof ResizeObserver === "function") {
+      const target = cached;
+      const ro = new ResizeObserver((entries) => {
+        const cr = entries[0]?.contentRect;
+        if (cr !== undefined && cr.width > 0 && cr.height > 0) {
+          target.w = cr.width;
+          target.h = cr.height;
+        }
+      });
+      ro.observe(viewportEl);
+    }
+  } else if (cached.w <= 0 || cached.h <= 0) {
+    const r = viewportEl.getBoundingClientRect();
+    cached.w = r.width;
+    cached.h = r.height;
+  }
+  return cached;
+}
+
+/**
+ * Updates `#canvas-minimap` cleanly; only rebuilds the static node SVG when `lay` changes, and
+ * updates the single `.mm-vp` viewport rect in O(1) with zero forced layouts during pan/zoom!
+ * @param {Document} doc
+ * @param {HTMLElement} minimapEl
+ * @param {import("./graph.js").TerritoryLayout} lay
+ * @param {HTMLElement} viewportEl
+ * @param {{ tx: number, ty: number, scale: number }} cam
+ * @param {(sx: number, sy: number, sw: number, sh: number) => void} onPanToSvg
+ */
 export function renderCanvasMiniMap(doc, minimapEl, lay, viewportEl, cam, onPanToSvg) {
   if (minimapEl.hidden) return;
+  const vpSize = readCachedViewportSize(viewportEl);
+  const existing = MINIMAP_CACHE.get(minimapEl);
+  if (existing !== undefined && existing.lay === lay && existing.svg.parentNode === minimapEl) {
+    existing.onPanToSvg = onPanToSvg;
+    if (vpSize.w > 0 && vpSize.h > 0) {
+      const visW = vpSize.w / cam.scale;
+      const visH = vpSize.h / cam.scale;
+      const cx = lay.width / 2 - cam.tx / cam.scale;
+      const cy = lay.height / 2 - cam.ty / cam.scale;
+      existing.vpRect.setAttribute("x", (cx - visW / 2).toFixed(1));
+      existing.vpRect.setAttribute("y", (cy - visH / 2).toFixed(1));
+      existing.vpRect.setAttribute("width", visW.toFixed(1));
+      existing.vpRect.setAttribute("height", visH.toFixed(1));
+      existing.vpRect.removeAttribute("display");
+    } else {
+      existing.vpRect.setAttribute("display", "none");
+    }
+    return;
+  }
+
   let minX = 0;
   let minY = 0;
   let maxX = lay.width;
@@ -1803,23 +1805,37 @@ export function renderCanvasMiniMap(doc, minimapEl, lay, viewportEl, cam, onPanT
     svg.append(svgEl(doc, "rect", { x: n.x, y: n.y, width: n.w, height: n.h, rx: 14, fill }));
   }
 
-  const vpR = viewportEl.getBoundingClientRect();
-  if (vpR.width > 0 && vpR.height > 0) {
-    const visW = vpR.width / cam.scale;
-    const visH = vpR.height / cam.scale;
+  const vpRect = svgEl(doc, "rect", {
+    x: 0,
+    y: 0,
+    width: 0,
+    height: 0,
+    rx: 10,
+    class: "mm-vp",
+  });
+  if (vpSize.w > 0 && vpSize.h > 0) {
+    const visW = vpSize.w / cam.scale;
+    const visH = vpSize.h / cam.scale;
     const cx = lay.width / 2 - cam.tx / cam.scale;
     const cy = lay.height / 2 - cam.ty / cam.scale;
-    svg.append(
-      svgEl(doc, "rect", {
-        x: cx - visW / 2,
-        y: cy - visH / 2,
-        width: visW,
-        height: visH,
-        rx: 10,
-        class: "mm-vp",
-      }),
-    );
+    vpRect.setAttribute("x", (cx - visW / 2).toFixed(1));
+    vpRect.setAttribute("y", (cy - visH / 2).toFixed(1));
+    vpRect.setAttribute("width", visW.toFixed(1));
+    vpRect.setAttribute("height", visH.toFixed(1));
+  } else {
+    vpRect.setAttribute("display", "none");
   }
+  svg.append(vpRect);
+
+  const entry = {
+    lay,
+    svg,
+    vpRect,
+    vpW: vpSize.w,
+    vpH: vpSize.h,
+    onPanToSvg,
+  };
+  MINIMAP_CACHE.set(minimapEl, entry);
 
   const moveToEvent = (/** @type {PointerEvent} */ ev) => {
     const mr = minimapEl.getBoundingClientRect();
@@ -1831,7 +1847,7 @@ export function renderCanvasMiniMap(doc, minimapEl, lay, viewportEl, cam, onPanT
     const offY = mr.top + (mr.height - drawH) / 2;
     const wx = vbX + (ev.clientX - offX) / s;
     const wy = vbY + (ev.clientY - offY) / s;
-    onPanToSvg(wx, wy, lay.width, lay.height);
+    entry.onPanToSvg(wx, wy, lay.width, lay.height);
   };
 
   svg.addEventListener("pointerdown", (e) => {
@@ -3750,6 +3766,98 @@ export function renderTerritoryCanvas(ctx) {
         ng.append(ug);
       }
 
+      // External Dream Cloud floating above the seat's top-right shoulder (100% decoupled from avatar!)
+      // Pure lineless flat puffy silhouette (zero stroke/border) matching Batolin's flat shape critters.
+      const seatBg = !n.isBlackbox ? seatBackground(n.obj) : null;
+      if (seatBg !== null) {
+        const allPaused = seatBg.count === 0 && seatBg.pausedCount > 0;
+        const cloudRight = n.x + n.w - (hasUnreadComp ? 22 : 6);
+        const wide = seatBg.count >= 10;
+        const cloudW = wide ? 36 : 32;
+        const cx0 = cloudRight - cloudW;
+        const cy0 = n.y - 21;
+        const cg = svgEl(doc, "g", {
+          class: `t-dream-cloud${allPaused ? " is-paused" : ""}`,
+          "data-dream-seat": n.name,
+        });
+        // Two plump borderless thought-bubble droplets rising cleanly from the pod shoulder
+        cg.append(
+          svgEl(doc, "circle", {
+            cx: cx0 + 7.5,
+            cy: n.y - 1.2,
+            r: 1.5,
+            class: "t-dream-dot",
+          }),
+          svgEl(doc, "circle", {
+            cx: cx0 + 11.2,
+            cy: n.y - 5.2,
+            r: 2.4,
+            class: "t-dream-dot",
+          }),
+          // Plump, pillowy 3-puff lineless cloud silhouette (zero stroke)
+          svgEl(doc, "path", {
+            d: wide
+              ? `M ${cx0 + 8.5} ${cy0 + 17.5} H ${cx0 + 27.5} C ${cx0 + 32.6} ${cy0 + 17.5} ${cx0 + 35.5} ${cy0 + 14.3} ${cx0 + 35.5} ${cy0 + 10.6} C ${cx0 + 35.5} ${cy0 + 7.2} ${cx0 + 32.9} ${cy0 + 4.4} ${cx0 + 29.2} ${cy0 + 4.2} C ${cx0 + 27.6} ${cy0 + 0.6} ${cx0 + 23.6} ${cy0 - 1.2} ${cx0 + 19.2} ${cy0 - 0.6} C ${cx0 + 16.2} ${cy0 - 2.2} ${cx0 + 11.4} ${cy0 - 0.8} ${cx0 + 9.6} ${cy0 + 3.2} C ${cx0 + 4.8} ${cy0 + 3.4} ${cx0 + 1} ${cy0 + 6.7} ${cx0 + 1} ${cy0 + 10.8} C ${cx0 + 1} ${cy0 + 14.8} ${cx0 + 4.2} ${cy0 + 17.5} ${cx0 + 8.5} ${cy0 + 17.5} Z`
+              : `M ${cx0 + 8} ${cy0 + 17.5} H ${cx0 + 24} C ${cx0 + 28.8} ${cy0 + 17.5} ${cx0 + 31.6} ${cy0 + 14.3} ${cx0 + 31.6} ${cy0 + 10.6} C ${cx0 + 31.6} ${cy0 + 7.2} ${cx0 + 29.1} ${cy0 + 4.5} ${cx0 + 25.6} ${cy0 + 4.2} C ${cx0 + 24.2} ${cy0 + 0.5} ${cx0 + 20.3} ${cy0 - 1.2} ${cx0 + 16.4} ${cy0 - 0.5} C ${cx0 + 13.6} ${cy0 - 2.0} ${cx0 + 9.6} ${cy0 - 0.5} ${cx0 + 8.2} ${cy0 + 3.3} C ${cx0 + 4.0} ${cy0 + 3.6} ${cx0 + 1} ${cy0 + 6.8} ${cx0 + 1} ${cy0 + 10.8} C ${cx0 + 1} ${cy0 + 14.8} ${cx0 + 3.9} ${cy0 + 17.5} ${cx0 + 8} ${cy0 + 17.5} Z`,
+            class: "t-dream-body",
+          }),
+        );
+        if (allPaused) {
+          const px = cx0 + (wide ? 18.2 : 16.3);
+          const py = cy0 + 6.4;
+          cg.append(
+            svgEl(doc, "rect", {
+              x: px - 3.2,
+              y: py,
+              width: 2.2,
+              height: 6.8,
+              rx: 1.1,
+              class: "t-dream-pause-bar",
+            }),
+            svgEl(doc, "rect", {
+              x: px + 1,
+              y: py,
+              width: 2.2,
+              height: 6.8,
+              rx: 1.1,
+              class: "t-dream-pause-bar",
+            }),
+          );
+        } else {
+          const cTxt = svgEl(doc, "text", {
+            x: cx0 + (wide ? 18.3 : 16.4),
+            y: cy0 + 13.4,
+            "text-anchor": "middle",
+            class: "t-dream-cnt",
+          });
+          cTxt.textContent = String(seatBg.count);
+          cg.append(cTxt);
+        }
+        const tipTitle = allPaused
+          ? `☁ 后台定时已暂停 (${seatBg.pausedCount})`
+          : `☁ 后台任务运行中 (${seatBg.count})`;
+        const tipLines =
+          seatBg.items.length > 0
+            ? seatBg.items
+                .slice(0, 3)
+                .map((it) => `${it.paused ? "⏸" : "•"} ${it.label}`)
+                .join(" / ")
+            : seatBg.summary;
+        cg.addEventListener("mousemove", (e) => {
+          e.stopPropagation();
+          if (viewportEl.classList.contains("is-dragging-node")) return;
+          showTip(e, tipTitle, `${tipLines} · 点击打开后台任务管理`);
+        });
+        cg.addEventListener("mouseleave", hideTip);
+        cg.addEventListener("pointerdown", (e) => e.stopPropagation());
+        cg.addEventListener("click", (e) => {
+          e.stopPropagation();
+          hideTip();
+          ctx.onSelectSeat(n.name);
+        });
+        ng.append(cg);
+      }
+
       // 0034 primary.list visual anchor star on owned primary seats
       if (!n.isBlackbox && ctx.primarySeats?.has(n.name)) {
         appendSvgIcon(
@@ -3857,7 +3965,9 @@ export function renderTerritoryCanvas(ctx) {
           class: `t-node-sub t-node-ctx is-${health.tier}`,
         });
         const tool = signals?.activity?.last_tool;
-        sub.textContent = visible(tool ? `${tool} · ${health.pct}%` : `${health.pct}%`);
+        const pctLabel = `${health.pct}%`;
+        const maxToolChars = Math.max(4, Math.floor((barW - pctLabel.length * 6 - 10) / 6));
+        sub.textContent = visible(tool ? `${clip(tool, maxToolChars)} ${pctLabel}` : pctLabel);
         ng.append(sub);
       } else {
         const sub = svgEl(doc, "text", { x: barX, y: barY, class: "t-node-sub" });

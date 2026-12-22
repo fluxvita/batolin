@@ -29,6 +29,7 @@ import { renderRelations, renderRoster, renderTasks, renderThread } from "./coll
 import { coalesceRender, keyedList } from "./dom.js";
 import {
   analyzeDecisionOption,
+  collectBackgroundTasks,
   context,
   contextHealth,
   hostCapabilities,
@@ -36,6 +37,7 @@ import {
   isSeat,
   isSeatUnreadCompletion,
   normalizeTranscript,
+  seatBackground,
   seatCompletion,
   seatGroup,
   seatQuestion,
@@ -1005,6 +1007,7 @@ const page = {
   acceptedReviews: new Set(),
   /** Chronological audit log of committed decisions, reviews, handovers & snoozes. @type {import("./notify.js").DecisionHistoryEntry[]} */
   decisionHistory: [],
+  bgPopoverOpen: false,
   reviewPopoverOpen: false,
   historyPopoverOpen: false,
   /** Currently open inline reject form inside `#review-popover`. @type {string | null} */
@@ -1499,6 +1502,7 @@ function seatSnapshot(seat, objs = page.status.objects) {
  * @param {string} rawUrl
  */
 function isSameOriginUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || rawUrl.trim() === "") return false;
   try {
     return new URL(rawUrl, location.href).origin === location.origin;
   } catch {
@@ -1568,7 +1572,17 @@ function buildArtifactCarousel(seat, arts, opts = {}) {
       img.className = "art-card-img";
       img.src = item.rawUrl;
       img.alt = visible(item.name);
-      img.loading = "lazy";
+      img.decoding = "async";
+      img.addEventListener(
+        "error",
+        () => {
+          const fallback = document.createElement("div");
+          fallback.className = "art-card-html";
+          fallback.append(iconEl(document, "image", { size: 18 }), t("span", "截图"));
+          img.replaceWith(fallback);
+        },
+        { once: true },
+      );
       card.append(img);
     } else if (item.kind === "video" && sameOrg) {
       const vid = document.createElement("video");
@@ -1892,7 +1906,7 @@ function renderArtifactLightbox() {
     frame.title = "L3 产物验收对比台";
     frame.src = cur?.previewUrl || lb.url;
     stage.append(frame);
-  } else if (cur.kind === "image") {
+  } else if (cur.kind === "image" && isSameOriginUrl(cur.rawUrl)) {
     const img = document.createElement("img");
     img.className = `al-img zoom-${lb.zoom}`;
     img.src = cur.rawUrl;
@@ -1902,7 +1916,7 @@ function renderArtifactLightbox() {
       renderArtifactLightbox();
     });
     stage.append(img);
-  } else if (cur.kind === "video") {
+  } else if (cur.kind === "video" && isSameOriginUrl(cur.rawUrl)) {
     const vid = document.createElement("video");
     vid.className = "al-video";
     vid.src = cur.rawUrl;
@@ -1912,12 +1926,18 @@ function renderArtifactLightbox() {
     vid.playsInline = true;
     vid.playbackRate = lb.speed;
     stage.append(vid);
-  } else {
+  } else if (isSameOriginUrl(cur.rawUrl)) {
     const frame = document.createElement("iframe");
     frame.className = `al-html-frame vp-${lb.vp}`;
     frame.title = visible(cur.name);
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
     frame.src = cur.rawUrl;
+    stage.append(frame);
+  } else {
+    const frame = document.createElement("iframe");
+    frame.className = "al-studio-frame";
+    frame.title = "L3 产物验收对比台";
+    frame.src = cur.previewUrl || lb.url;
     stage.append(frame);
   }
   box.append(stage);
@@ -1930,14 +1950,18 @@ function renderArtifactLightbox() {
       th.type = "button";
       th.className = `al-thumb${idx === lb.index ? " is-active" : ""}`;
       th.title = it.relPath || it.name;
-      if (it.kind === "image") {
+      if (it.kind === "image" && isSameOriginUrl(it.rawUrl)) {
         const ti = document.createElement("img");
         ti.className = "al-thumb-img";
         ti.src = it.rawUrl;
         ti.alt = "";
         th.append(ti);
       } else {
-        th.append(iconEl(document, it.kind === "video" ? "film" : "globe", { size: 12 }));
+        th.append(
+          iconEl(document, it.kind === "video" ? "film" : it.kind === "html" ? "globe" : "image", {
+            size: 12,
+          }),
+        );
       }
       th.append(t("span", it.name, { className: "al-thumb-lbl" }));
       th.addEventListener("click", () => {
@@ -2761,7 +2785,7 @@ function onPush(m) {
         const tone = nextSt === "blocked" ? "gold" : "blue";
         requestAnimationFrame(() => emitTargetRipple(fxLayerEl(), lastLayout, sName, tone));
       }
-      if (page.drawerOpen) renderSeatDrawer();
+      if (page.drawerOpen) scheduleSeatDrawer();
     }
     return;
   }
@@ -2877,7 +2901,7 @@ function onPush(m) {
       page.liveTranscript.push(...norm);
       if (page.liveTranscript.length > 200)
         page.liveTranscript.splice(0, page.liveTranscript.length - 200);
-      if (page.drawerOpen) renderSeatDrawer();
+      if (page.drawerOpen) scheduleSeatDrawer();
     }
     return;
   }
@@ -2886,7 +2910,7 @@ function onPush(m) {
     page.transcriptId = null;
     if (error?.code) {
       page.transcriptError = error.code;
-      if (page.drawerOpen) renderSeatDrawer();
+      if (page.drawerOpen) scheduleSeatDrawer();
     }
     return;
   }
@@ -3319,6 +3343,10 @@ const draw = coalesceRender(() => {
   renderAll();
 });
 
+const scheduleSeatDrawer = coalesceRender(() => {
+  if (page.drawerOpen) renderSeatDrawer();
+});
+
 function renderAll() {
   const thSig = `${page.line ?? ""}|${page.msgRev}|${page.statusRev}|${page.closedThreads.size}`;
   if (thSig !== page.lastThreadsSig) {
@@ -3480,6 +3508,7 @@ function renderAll() {
   const needsPillBtn = el("needs-pill");
   needsPillBtn.classList.toggle("is-pulsing", tabAlert.total > 0);
   needsPillBtn.classList.toggle("is-alert-tone", tabAlert.tone === "alert");
+  renderBackgroundPill();
   renderReviewPill();
   syncHistoryDot();
   checkWebAppAlerts(visibleItems, visibleGov, now);
@@ -6014,6 +6043,36 @@ function renderSeatDrawer() {
     healthSec.replaceChildren();
   }
 
+  // Dedicated Background Tasks ("Dream Cloud") section inside Seat Drawer
+  const seatBg = !isBlackbox && !isArchived ? seatBackground(o) : null;
+  const bgSec = el("drawer-bg-sec");
+  if (seatBg !== null) {
+    bgSec.hidden = false;
+    bgSec.replaceChildren();
+    const bgHead = document.createElement("div");
+    bgHead.className = "drawer-bg-head";
+    const bgTitle = document.createElement("span");
+    bgTitle.className = "drawer-bg-title";
+    bgTitle.append(
+      iconEl(document, "cloud", { size: 12 }),
+      t(
+        "span",
+        `梦境后台任务 (${seatBg.count}${seatBg.pausedCount > 0 ? ` · ${seatBg.pausedCount} 暂停` : ""})`,
+      ),
+    );
+    bgHead.append(
+      bgTitle,
+      t("span", "上层控制 · 软停止不强杀子进程", { className: "drawer-bg-hint" }),
+    );
+    bgSec.append(
+      bgHead,
+      buildBackgroundTaskList(page.line ?? "", seat, sTitle ?? `@${seat}`, seatBg),
+    );
+  } else {
+    bgSec.hidden = true;
+    bgSec.replaceChildren();
+  }
+
   const signals =
     /** @type {{ steps?: { done: number, total: number, current?: string, items?: { text: string, done?: boolean, active?: boolean }[] }, transcript?: unknown } | undefined} */ (
       o?.["signals"]
@@ -8131,8 +8190,9 @@ function showLiveNudge(cfg) {
 // --- Unified Popover Exclusion, Snooze, Review & Reject Inbox, Decision History & Self-Heal ----
 
 /** Closes all transient topbar/canvas popovers except `keep` so two popovers NEVER overlap.
- * @param {"notify" | "review" | "history" | "triage" | "entry" | "now" | "wait" | null} [keep] */
+ * @param {"bg" | "notify" | "review" | "history" | "triage" | "entry" | "now" | "wait" | null} [keep] */
 function closeAllTopPopovers(keep = null) {
+  if (keep !== "bg" && page.bgPopoverOpen) closeBackgroundPopover();
   if (keep !== "notify" && page.notifyPopoverOpen) closeNotifyPopover();
   if (keep !== "review" && page.reviewPopoverOpen) closeReviewPopover();
   if (keep !== "history" && page.historyPopoverOpen) closeHistoryPopover();
@@ -8408,6 +8468,296 @@ async function rejectReviewItem(item, reason, btn = null) {
     return true;
   } finally {
     if (btn !== null) btn.disabled = false;
+  }
+}
+
+/**
+ * Upper-layer honest background task control:
+ * - For truly pausable schedulers (e.g. Autopilot / cron toggle declaring `pausable: true`), sends
+ *   the pause/resume control command directly.
+ * - For host-owned background shells/subagents, sends a 4s-undoable `mode: "now"` instruction asking
+ *   the seat Agent itself to cleanly cancel that specific task (never fakes an OS-level pause).
+ * @param {{
+ *   line: string,
+ *   seat: string,
+ *   seatLabel: string,
+ *   action: "stop" | "pause" | "resume",
+ *   item?: import("./graph.js").BackgroundTaskItem | null,
+ *   btn?: HTMLButtonElement | null,
+ * }} opts
+ */
+function controlBackgroundTask(opts) {
+  const { line, seat, seatLabel, action, item = null, btn = null } = opts;
+  const targetLine = line || page.line;
+  const label = item !== null ? item.label : `${seatLabel} 的后台任务`;
+  const body =
+    action === "pause" && item?.pauseCmd
+      ? item.pauseCmd
+      : action === "resume" && item?.resumeCmd
+        ? item.resumeCmd
+        : action === "pause"
+          ? `[后台调度控制] 请暂停后台定时任务「${label}」(${item?.id ?? "bg"})，等待用户通知后再恢复。`
+          : action === "resume"
+            ? `[后台调度控制] 请恢复后台定时任务「${label}」(${item?.id ?? "bg"})。`
+            : item !== null
+              ? `[后台任务控制] 请停止/取消后台任务「${label}」（ID: ${item.id}），清理后简短回报即可。`
+              : `[后台任务控制] 请检查并停止当前挂起的所有后台任务，完成后简短回报即可。`;
+
+  const actionVerb =
+    action === "pause" ? "暂停触发" : action === "resume" ? "恢复触发" : "通知停止";
+  const executeNow = async () => {
+    const r = await ask(
+      "msg.publish",
+      {
+        subject: `seat.${seat}`,
+        body,
+        mode: "now",
+      },
+      targetLine,
+    );
+    if (!r.ok) {
+      showReceipt(`操作失败：${r.error.message ?? r.error.code}`, true);
+      return;
+    }
+    recordDecisionHistory(page.decisionHistory, {
+      kind: "self_heal",
+      line: targetLine ?? "",
+      seat,
+      summary: `${actionVerb}后台任务：${label}`,
+    });
+    syncHistoryDot();
+    showReceipt(`已向 ${seatLabel} 发送「${actionVerb}」指令`);
+    if (page.historyPopoverOpen) renderHistoryPopover();
+  };
+
+  if (action === "pause" || action === "resume") {
+    if (btn !== null) btn.disabled = true;
+    void executeNow().finally(() => {
+      if (btn !== null) btn.disabled = false;
+    });
+    return;
+  }
+
+  queueUndoableAction({
+    label: `即将通知 ${seatLabel} 停止后台任务「${label.slice(0, 28)}」`,
+    commitLabel: "立即发送",
+    delayMs: 4000,
+    commit: () => {
+      void executeNow();
+    },
+    rollback: () => {
+      showReceipt("已撤销停止后台任务指令");
+    },
+  });
+}
+
+/**
+ * Renders the list of background tasks for a single seat (shared by Seat Drawer & Global Dream Cloud Popover).
+ * @param {string} line
+ * @param {string} seat
+ * @param {string} seatLabel
+ * @param {import("./graph.js").SeatBackgroundSignal} bg
+ */
+function buildBackgroundTaskList(line, seat, seatLabel, bg) {
+  const list = document.createElement("div");
+  list.className = "bg-item-list";
+  const kindMeta = (/** @type {string} */ k) =>
+    k === "subagent"
+      ? { txt: "子 Agent", cls: "is-subagent" }
+      : k === "cron"
+        ? { txt: "定时", cls: "is-cron" }
+        : k === "shell"
+          ? { txt: "终端", cls: "" }
+          : { txt: "后台", cls: "" };
+
+  if (bg.items.length > 0) {
+    for (const it of bg.items) {
+      const row = document.createElement("div");
+      row.className = `bg-item-row${it.paused ? " is-paused" : ""}`;
+      const main = document.createElement("div");
+      main.className = "bg-item-main";
+      const top = document.createElement("div");
+      top.className = "bg-item-top";
+      const km = kindMeta(it.kind);
+      top.append(
+        t("span", it.paused ? "已暂停" : km.txt, {
+          className: `bg-kind-tag ${it.paused ? "is-paused" : km.cls}`,
+        }),
+        t("span", it.label, { className: "bg-item-lbl" }),
+      );
+      if (it.since !== null) {
+        const sinceMs = Date.parse(it.since);
+        if (Number.isFinite(sinceMs) && sinceMs > 0) {
+          top.append(
+            t("span", formatDurationShort(Math.max(0, Date.now() - sinceMs)), {
+              className: "bg-seat-meta",
+            }),
+          );
+        }
+      }
+      main.append(top);
+      if (it.detail !== null && it.detail !== "") {
+        main.append(t("span", it.detail, { className: "bg-item-detail" }));
+      }
+
+      const acts = document.createElement("div");
+      acts.className = "bg-item-acts";
+      if (it.pausable) {
+        const pBtn = document.createElement("button");
+        pBtn.type = "button";
+        pBtn.className = `bg-act-btn ${it.paused ? "is-resume" : "is-pause"}`;
+        pBtn.title = it.paused
+          ? "恢复该调度型后台任务的自动触发"
+          : "暂停该调度型后台任务的下一轮触发";
+        pBtn.append(
+          iconEl(document, it.paused ? "play" : "pause", { size: 10 }),
+          t("span", it.paused ? "恢复" : "暂停"),
+        );
+        pBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          controlBackgroundTask({
+            line,
+            seat,
+            seatLabel,
+            action: it.paused ? "resume" : "pause",
+            item: it,
+            btn: pBtn,
+          });
+        });
+        acts.append(pBtn);
+      } else if (!it.paused) {
+        const stopBtn = document.createElement("button");
+        stopBtn.type = "button";
+        stopBtn.className = "bg-act-btn is-stop";
+        stopBtn.title = "通过插队消息通知该席位 Agent 干净停止此后台任务（4s 内可 ⌘Z 撤销）";
+        stopBtn.append(iconEl(document, "stop", { size: 10 }), t("span", "通知停止"));
+        stopBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          controlBackgroundTask({
+            line,
+            seat,
+            seatLabel,
+            action: "stop",
+            item: it,
+            btn: stopBtn,
+          });
+        });
+        acts.append(stopBtn);
+      }
+      row.append(main, acts);
+      list.append(row);
+    }
+  } else {
+    const row = document.createElement("div");
+    row.className = "bg-item-row";
+    const main = document.createElement("div");
+    main.className = "bg-item-main";
+    main.append(
+      t("span", bg.summary, { className: "bg-item-lbl" }),
+      t("span", "宿主仅上报了后台数量汇总，可通知席位清理或进入会话查看明细。", {
+        className: "bg-item-detail",
+      }),
+    );
+    const stopBtn = document.createElement("button");
+    stopBtn.type = "button";
+    stopBtn.className = "bg-act-btn is-stop";
+    stopBtn.append(iconEl(document, "stop", { size: 10 }), t("span", "通知停止"));
+    stopBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      controlBackgroundTask({ line, seat, seatLabel, action: "stop", btn: stopBtn });
+    });
+    row.append(main, stopBtn);
+    list.append(row);
+  }
+  return list;
+}
+
+function renderBackgroundPill() {
+  const pill = document.getElementById("bg-pill");
+  if (pill === null || isOverlaySurface) return;
+  const agg = collectBackgroundTasks(collectAllLineSnapshots());
+  pill.hidden = agg.totalCount === 0;
+  if (agg.totalCount === 0) {
+    if (page.bgPopoverOpen) closeBackgroundPopover();
+    return;
+  }
+  const allPaused = agg.activeCount === 0 && agg.pausedCount > 0;
+  pill.classList.toggle("is-paused", allPaused);
+  pill.replaceChildren(
+    iconEl(document, "cloud", { size: 12 }),
+    t("span", allPaused ? `后台暂停 ${agg.pausedCount}` : `后台 ${agg.activeCount}`),
+  );
+  if (page.bgPopoverOpen) renderBackgroundPopover();
+}
+
+function closeBackgroundPopover() {
+  if (!page.bgPopoverOpen) return;
+  page.bgPopoverOpen = false;
+  const pop = document.getElementById("bg-popover");
+  if (pop !== null) pop.hidden = true;
+}
+
+function renderBackgroundPopover() {
+  const pop = document.getElementById("bg-popover");
+  if (pop === null) return;
+  pop.hidden = !page.bgPopoverOpen;
+  if (!page.bgPopoverOpen) return;
+  const agg = collectBackgroundTasks(collectAllLineSnapshots());
+  pop.replaceChildren();
+
+  const head = document.createElement("div");
+  head.className = "bg-pop-head";
+  const titleWrap = document.createElement("div");
+  titleWrap.className = "bg-pop-title";
+  titleWrap.append(
+    iconEl(document, "cloud", { size: 13 }),
+    t(
+      "span",
+      `后台任务 (${agg.activeCount} 运行中${agg.pausedCount > 0 ? ` · ${agg.pausedCount} 已暂停` : ""})`,
+    ),
+  );
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "ic-btn sm";
+  closeBtn.title = "关闭 (Esc)";
+  closeBtn.append(iconEl(document, "close", { size: 11 }));
+  closeBtn.addEventListener("click", closeBackgroundPopover);
+  head.append(titleWrap, closeBtn);
+  pop.append(
+    head,
+    t("span", "定时巡检支持暂停/恢复；子 Agent 与终端进程由上层通知对应席位安全停止。", {
+      className: "bg-pop-sub",
+    }),
+  );
+
+  if (agg.seats.length === 0) {
+    pop.append(t("p", "当前没有挂载中的后台任务。", { className: "hint" }));
+    return;
+  }
+
+  for (const entry of agg.seats) {
+    const card = document.createElement("div");
+    card.className = "bg-seat-card";
+    const sHead = document.createElement("div");
+    sHead.className = "bg-seat-head";
+    const seatLabel = entry.title ?? `@${entry.seat}`;
+    sHead.append(
+      t("span", seatLabel, { className: "bg-seat-name" }),
+      t("span", `@${entry.seat}`, { className: "bg-seat-meta" }),
+    );
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "bg-act-btn bg-seat-open";
+    openBtn.textContent = "查看席位";
+    openBtn.addEventListener("click", () => {
+      closeBackgroundPopover();
+      if (entry.line !== page.line) selectLine(entry.line);
+      if (page.constellationMode) setConstellationMode(false);
+      openSeatDrawer(entry.seat);
+    });
+    sHead.append(openBtn);
+    card.append(sHead, buildBackgroundTaskList(entry.line, entry.seat, seatLabel, entry.bg));
+    pop.append(card);
   }
 }
 
@@ -11285,7 +11635,9 @@ function wire() {
       onEnterConstellation: () => setConstellationMode(true),
       onExitConstellation: () => setConstellationMode(false),
       onCameraChange: (cam) => {
-        el("zoom-pct-btn").textContent = `${Math.round(cam.scale * 100)}%`;
+        const pctTxt = `${Math.round(cam.scale * 100)}%`;
+        const zoomBtn = el("zoom-pct-btn");
+        if (zoomBtn.textContent !== pctTxt) zoomBtn.textContent = pctTxt;
         ambient?.setCamera(cam.tx, cam.ty, cam.scale);
         if (page.minimapOpen && !page.constellationMode && lastLayout !== null) {
           renderCanvasMiniMap(
@@ -11575,6 +11927,12 @@ function wire() {
     };
     followLog();
   });
+  el("bg-pill").addEventListener("click", () => {
+    const next = !page.bgPopoverOpen;
+    closeAllTopPopovers(next ? "bg" : null);
+    page.bgPopoverOpen = next;
+    renderBackgroundPopover();
+  });
   el("review-pill").addEventListener("click", () => {
     const next = !page.reviewPopoverOpen;
     closeAllTopPopovers(next ? "review" : null);
@@ -11768,6 +12126,9 @@ function wire() {
       ) {
         closeNotifyPopover();
       }
+      if (page.bgPopoverOpen && target.closest("#bg-popover, #bg-pill") === null) {
+        closeBackgroundPopover();
+      }
       if (page.reviewPopoverOpen && target.closest("#review-popover, #review-pill") === null) {
         closeReviewPopover();
       }
@@ -11922,6 +12283,8 @@ function wire() {
         renderWaitPicker();
       } else if (page.paletteOpen) {
         closePalette();
+      } else if (page.bgPopoverOpen) {
+        closeBackgroundPopover();
       } else if (page.notifyPopoverOpen) {
         closeNotifyPopover();
       } else if (page.reviewPopoverOpen) {
@@ -12062,19 +12425,6 @@ function wire() {
   wireCommandPalette();
   wireEntryDesk();
   wireGlobalTooltips();
-  document.addEventListener(
-    "pointermove",
-    (e) => {
-      const target = /** @type {HTMLElement | null} */ (e.target)?.closest(
-        ".btn-gold, .btn-ink, .hdr-btn.is-gold-soft, .ed-cli-btn, .tl-release-btn, .ov-foot-btn.is-primary",
-      );
-      if (!(target instanceof HTMLElement)) return;
-      const r = target.getBoundingClientRect();
-      target.style.setProperty("--mx", `${Math.round(e.clientX - r.left)}px`);
-      target.style.setProperty("--my", `${Math.round(e.clientY - r.top)}px`);
-    },
-    { passive: true },
-  );
   updateDefaultViewButton();
   if (page.entryMode) {
     document.body.classList.add("is-entry-mode");

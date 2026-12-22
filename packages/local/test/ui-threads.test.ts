@@ -1678,12 +1678,21 @@ describe("batolin ui: worktree telemetry, collab archive search & urgency smart 
               kind: "video",
               name: "promo.mp4",
               previewUrl: "http://127.0.0.1:4701/preview?seat=promo-video&id=art_1",
+              rawUrl: "http://127.0.0.1:4701/artifact/art_1",
+            },
+            {
+              id: "art_2",
+              kind: "image",
+              name: "shot.png",
+              previewUrl: "http://127.0.0.1:4701/preview?seat=promo-video&id=art_2",
+              rawUrl: "https://evil.example.com/leak.png",
             },
             {
               id: "art_evil",
               kind: "html",
               name: "evil.html",
               previewUrl: "https://evil.example.com/phish.html",
+              rawUrl: "https://evil.example.com/phish.html",
             },
           ],
         },
@@ -1691,8 +1700,10 @@ describe("batolin ui: worktree telemetry, collab archive search & urgency smart 
     });
     assert.ok(parsed !== null);
     assert.equal(parsed.videos, 1);
-    assert.equal(parsed.items.length, 1, "external non-loopback artifact URL rejected");
+    assert.equal(parsed.items.length, 2, "external non-loopback artifact previewUrl rejected");
     assert.equal(parsed.items[0]?.id, "art_1");
+    assert.equal(parsed.items[0]?.rawUrl, "http://127.0.0.1:4701/artifact/art_1");
+    assert.equal(parsed.items[1]?.rawUrl, "", "non-loopback rawUrl stripped cleanly");
   });
 
   it("produces identical seatAttentionKey across Seat Drawer, Collab, and attentionItems", () => {
