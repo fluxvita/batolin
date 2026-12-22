@@ -2197,8 +2197,8 @@ function projectMetaFor(line) {
   }
   const found = page.workspaceOrg.projects.find((p) => p.id === ln);
   if (found !== undefined) {
-    if (found.squads.length === 0 && ruleSquads.length > 0) {
-      found.squads = ruleSquads;
+    if (!page.supportsWorkspaceOrg && found.squads.length === 0 && ruleSquads.length > 0) {
+      return { ...found, squads: ruleSquads };
     }
     return found;
   }
@@ -2541,29 +2541,53 @@ function toggleSquadCollapse(squadId) {
 }
 
 /** Moves a seat to a target L1 Project and/or L2 Squad Folder.
- * @param {string} seat @param {string | null} targetLine @param {string | null | undefined} squadId */
-async function assignSeatOrg(seat, targetLine, squadId) {
+ * @param {string} seat @param {string | null} targetLine @param {string | null | undefined} squadId
+ * @param {{ preservePosition?: boolean }} [opts] */
+async function assignSeatOrg(seat, targetLine, squadId, opts = {}) {
   const curLine = page.line ?? page.lineOrder[0] ?? "default";
   const destLine = targetLine ?? curLine;
+  const keepPos = opts.preservePosition === true && destLine === curLine;
+  const snap = keepPos ? snapshotCanvasPositions(lastLayout) : null;
   const payload = /** @type {Record<string, unknown>} */ ({
     seat,
     line: curLine,
     target_line: destLine,
   });
   if (squadId !== undefined) payload["squad_id"] = squadId;
-  const res = await mutateWorkspaceOrg("seat.assign", payload);
+  page.isInteracting = keepPos;
+  let res;
+  try {
+    res = await mutateWorkspaceOrg("seat.assign", payload, { deferRefresh: keepPos });
+    if (res.ok && keepPos) {
+      await syncWorkspaceOrgAfterBatch();
+      reconcileCanvasPositionsInPlace(curLine, snap, null);
+    }
+  } finally {
+    if (keepPos) {
+      page.isInteracting = false;
+      page.pendingDraw = false;
+      renderAll();
+    }
+  }
   if (res.ok) {
-    currentNodeOffsets().delete(seat);
-    persistNodeOffsets();
+    if (!keepPos) {
+      currentNodeOffsets().delete(seat);
+      persistNodeOffsets();
+    }
     const destMeta = projectMetaFor(destLine);
     const sqName = squadId
       ? (destMeta.squads.find((s) => s.id === squadId)?.name ?? squadId)
-      : "未分组";
+      : "自由画布";
     showLiveNudge({
       tone: "done",
       priority: "完成",
       seat,
-      title: destLine !== curLine ? `已迁至项目「${destMeta.name}」` : `已归入「${sqName}」`,
+      title:
+        destLine !== curLine
+          ? `已迁至项目「${destMeta.name}」`
+          : squadId
+            ? `已归入「${sqName}」`
+            : "已移出分组",
       sub: "编组已同步保存",
       drainMs: 2200,
     });
@@ -2673,6 +2697,9 @@ function selectLine(line, opts = {}) {
     void flushPendingUndo();
   }
   page.line = line;
+  page.status = statusView();
+  page.rules = page.allLines.get(line)?.rules ?? null;
+  page.rulesEditing = false;
   const select = /** @type {HTMLSelectElement} */ (el("line-select"));
   if ([...select.options].some((o) => o.value === line)) select.value = line;
   syncLinePickerButton();
@@ -2680,9 +2707,6 @@ function selectLine(line, opts = {}) {
     page.palLine = line;
     syncPaletteLineSelect();
   }
-  page.status = statusView();
-  page.rules = null;
-  page.rulesEditing = false;
   page.statusRev++;
   page.msgRev++;
   page.rulesRev++;
@@ -4386,7 +4410,8 @@ function renderAll() {
             void deleteSquadInPlace(page.line, sqId);
           }
         },
-        onAssignSeatSquad: (seat, sqId) => void assignSeatOrg(seat, page.line, sqId),
+        onAssignSeatSquad: (seat, sqId) =>
+          void assignSeatOrg(seat, page.line, sqId, { preservePosition: sqId === null }),
         onImportSeats: () => openOrgModal({ kind: "import-seats", line: page.line ?? undefined }),
         onSelectPermActor: (actor, dt) => {
           page.permActor = actor;

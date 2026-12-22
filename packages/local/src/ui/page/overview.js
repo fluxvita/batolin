@@ -2300,14 +2300,20 @@ export function renderTerritoryCanvas(ctx) {
         const canDropSquad =
           cfg.seatName !== undefined &&
           keys.length === 1 &&
-          lay.squads.length > 0 &&
+          lay.squads.some((sq) => !sq.ungrouped) &&
           typeof ctx.onAssignSeatSquad === "function";
-        const currentSqId =
+        const origSq =
           canDropSquad && cfg.seatName !== undefined
-            ? (lay.squads.find((sq) => sq.seatNames.includes(cfg.seatName ?? ""))?.id ?? null)
+            ? (lay.squads.find(
+                (sq) => !sq.ungrouped && sq.seatNames.includes(cfg.seatName ?? ""),
+              ) ?? null)
             : null;
+        const currentSqId = origSq?.id ?? null;
+        const origSqBounds =
+          origSq !== null ? { x: origSq.x, y: origSq.y, w: origSq.w, h: origSq.h } : null;
         /** @type {string | null} */
         let dropSquadId = null;
+        let detachFromSquad = false;
         const syncDropHighlight = (/** @type {string | null} */ nextSqId) => {
           if (dropSquadId === nextSqId) return;
           dropSquadId = nextSqId;
@@ -2382,6 +2388,7 @@ export function renderTerritoryCanvas(ctx) {
             const ptY = (mv.clientY - svgTop) * scaleY;
             const hitSq = lay.squads.find(
               (sq) =>
+                !sq.ungrouped &&
                 sq.id !== currentSqId &&
                 ptX >= sq.x &&
                 ptX <= sq.x + sq.w &&
@@ -2389,6 +2396,19 @@ export function renderTerritoryCanvas(ctx) {
                 ptY <= sq.y + sq.h,
             );
             syncDropHighlight(hitSq?.id ?? null);
+            const DETACH_MARGIN = 30;
+            detachFromSquad =
+              hitSq === undefined &&
+              origSqBounds !== null &&
+              (ptX < origSqBounds.x - DETACH_MARGIN ||
+                ptX > origSqBounds.x + origSqBounds.w + DETACH_MARGIN ||
+                ptY < origSqBounds.y - DETACH_MARGIN ||
+                ptY > origSqBounds.y + origSqBounds.h + DETACH_MARGIN);
+            if (detachFromSquad) {
+              showTip(mv, "松手移出当前分组", "卡片将留在拖放位置");
+            } else {
+              hideTip();
+            }
           }
 
           if (rafId === 0) {
@@ -2419,7 +2439,10 @@ export function renderTerritoryCanvas(ctx) {
           viewportEl.classList.remove("is-dragging-node");
           el.classList.remove("is-grabbed");
           const landedSquad = dropSquadId;
+          const shouldDetach = detachFromSquad;
+          detachFromSquad = false;
           syncDropHighlight(null);
+          hideTip();
           if (dragged) {
             ctx.onInteractionChange(false);
             if (canDropSquad && landedSquad !== null && cfg.seatName !== undefined) {
@@ -2432,6 +2455,9 @@ export function renderTerritoryCanvas(ctx) {
             }
             const finalLay = mountLiveSvg([]);
             ctx.onOffsetsChanged(finalLay);
+            if (canDropSquad && shouldDetach && cfg.seatName !== undefined) {
+              ctx.onAssignSeatSquad?.(cfg.seatName, null);
+            }
           } else {
             cfg.onClick(upEv);
           }
@@ -2789,7 +2815,7 @@ export function renderTerritoryCanvas(ctx) {
               : c === "slate"
                 ? "#94a3b8"
                 : "#0ea5e9";
-    const orderedSquads = [...lay.squads].sort((a, b) => Number(b.ungrouped) - Number(a.ungrouped));
+    const orderedSquads = lay.squads.filter((sq) => !sq.ungrouped);
     for (const sq of orderedSquads) {
       const hasAlert = sq.blockedCount > 0 || sq.failedCount > 0;
       const sg = svgEl(doc, "g", {

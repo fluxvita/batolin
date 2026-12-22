@@ -2167,7 +2167,7 @@ export function territoryLayout(opts) {
         if (b.collapsed) {
           for (const sn of seatNames) anchorOf.set(sn, sqBox);
         }
-        if (hubNode !== null && rowIdx === 0) {
+        if (hubNode !== null && rowIdx === 0 && !b.ungrouped) {
           const cx = sqBox.x + sqBox.w / 2;
           const midY = Math.round((hubNode.y + hubNode.h + sqBox.y) / 2);
           busPaths.push({
