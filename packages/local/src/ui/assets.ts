@@ -349,9 +349,12 @@ const SHELL = `<!doctype html>
 </div>
 </div>
 <form id="drawer-composer" class="drawer-composer">
-<textarea id="drawer-compose-input" class="drawer-compose-input" rows="2" placeholder="直接向当前会话追加任务或指令… (Enter 发送 · Shift+Enter 换行)"></textarea>
+<div id="drawer-compose-tray" class="drawer-compose-tray" hidden></div>
+<input id="drawer-compose-file" type="file" multiple hidden>
+<textarea id="drawer-compose-input" class="drawer-compose-input" rows="2" placeholder="直接向当前会话追加任务或指令… (Enter 发送 · Shift+Enter 换行 · ⌘V 粘贴截图)"></textarea>
 <div class="drawer-compose-foot">
 <div class="drawer-compose-left">
+<button type="button" id="drawer-compose-attach" class="btn-subtle sm drawer-compose-attach-btn" title="附加文件或 ⌘V 粘贴截图"><span class="btn-ic" data-icon="paperclip"></span><span>附件</span></button>
 <label class="check-inline"><input type="checkbox" id="drawer-compose-now"><span>立即插队</span></label>
 <span id="drawer-compose-hint" class="hint">发送后直接进入该会话，无需切换窗口</span>
 </div>
@@ -3798,6 +3801,35 @@ body.has-depth-layer main {
   border-radius: 12px;
   background: rgba(255, 255, 255, .86);
   box-shadow: inset 0 0 0 1px rgba(17, 19, 24, .09), 0 4px 14px -8px rgba(17, 19, 24, .12);
+  transition: box-shadow .16s ease, background .16s ease;
+}
+.drawer-composer.drag-over {
+  background: rgba(240, 249, 255, .94);
+  box-shadow: inset 0 0 0 1.5px var(--blue), 0 6px 18px -8px rgba(14, 165, 233, .22);
+}
+.drawer-compose-tray {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.drawer-compose-tray[hidden] { display: none; }
+.drawer-compose-attach-btn {
+  padding: 3px 8px;
+  height: 24px;
+  font-size: 11px;
+  gap: 4px;
+}
+.tray-saved {
+  font: 600 10px var(--sans);
+  color: #059669;
+  background: rgba(16, 185, 129, .12);
+  padding: 1px 5px;
+  border-radius: 999px;
+}
+.tray-uploading {
+  font: 500 10px var(--sans);
+  color: var(--ink-3);
 }
 .drawer-compose-input {
   width: 100%;
@@ -6968,14 +7000,57 @@ html[data-batolin-surface="overlay"] .undo-toast {
 .ov-insp-tx-item.is-abort { background: rgba(239, 68, 68, .12); color: #b91c1c; }
 .ov-insp-tx-item.is-tool { background: rgba(17, 19, 24, .04); color: var(--ink-2); font-family: var(--mono); font-size: 10.5px; }
 .ov-insp-tx-meta { font: 700 9.5px var(--mono); color: var(--ink-3); letter-spacing: .04em; }
-.ov-insp-compose {
+.ov-inspector.drag-over {
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1.5px var(--blue);
+  background: rgba(240, 249, 255, .42);
+}
+.ov-insp-compose-wrap {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 6px;
   padding-top: 4px;
   flex: none;
   position: relative;
   z-index: 2;
+}
+.ov-insp-attach-tray {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ov-insp-attach-tray[hidden] { display: none; }
+.ov-insp-compose {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  position: relative;
+  z-index: 2;
+}
+.ov-insp-attach-btn {
+  width: 32px;
+  height: 34px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, .78);
+  box-shadow: inset 0 0 0 1px rgba(17, 19, 24, .09);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.ov-insp-attach-btn:hover { background: rgba(255, 255, 255, .96); color: var(--ink); }
+.ov-att-saved {
+  font: 600 9.5px var(--sans);
+  color: #059669;
+  background: rgba(16, 185, 129, .12);
+  padding: 1px 4px;
+  border-radius: 999px;
+  flex: none;
 }
 .ov-insp-input {
   flex: 1;

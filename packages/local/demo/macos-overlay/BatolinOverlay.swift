@@ -80,7 +80,7 @@ final class DropOverlayContentView: NSView {
 }
 
 @MainActor
-final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
+final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
   static var shared: OverlayAppController?
 
   private var statusItem: NSStatusItem!
@@ -119,6 +119,7 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
   private var lastPanelFrame: NSRect = .zero
   private var glyphCache: [String: NSImage] = [:]
   private var shrinkWorkItem: DispatchWorkItem?
+  private var isShowingOpenPanel: Bool = false
 
   override init() {
     super.init()
@@ -141,6 +142,7 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     OverlayAppController.shared = self
     NSApp.setActivationPolicy(.accessory)
 
+    setupEditMenu()
     setupStatusItem()
     setupPanelAndWebView()
     registerOptionBHotKey()
@@ -148,6 +150,24 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     setupGlobalDragMonitor()
     setupWorkspaceAndScreenObservers()
     connectOverlaySession()
+  }
+
+  private func setupEditMenu() {
+    let mainMenu = NSMenu()
+    let editRoot = NSMenuItem()
+    let editMenu = NSMenu(title: "Edit")
+    editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+    let redoItem = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+    redoItem.keyEquivalentModifierMask = [.command, .shift]
+    editMenu.addItem(redoItem)
+    editMenu.addItem(.separator())
+    editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    editRoot.submenu = editMenu
+    mainMenu.addItem(editRoot)
+    NSApp.mainMenu = mainMenu
   }
 
   func applicationWillTerminate(_ notification: Notification) {
@@ -168,6 +188,7 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
   }
 
   func applicationDidResignActive(_ notification: Notification) {
+    if isShowingOpenPanel { return }
     if currentMode == "expanded" {
       sendWebCommand("collapse")
     }
@@ -523,6 +544,7 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     webView = WKWebView(frame: contentView.bounds, configuration: cfg)
     webView.translatesAutoresizingMaskIntoConstraints = false
     webView.navigationDelegate = self
+    webView.uiDelegate = self
     webView.setValue(false, forKey: "drawsBackground")
     if #available(macOS 13.3, *) {
       webView.isInspectable = true
@@ -691,6 +713,7 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { _ in
       DispatchQueue.main.async {
         guard let ctrl = OverlayAppController.shared else { return }
+        if ctrl.isShowingOpenPanel { return }
         if ctrl.currentMode == "expanded" {
           ctrl.sendWebCommand("collapse")
         }
@@ -986,6 +1009,30 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
       guard let self, self.connectGeneration == gen else { return }
       self.connectOverlaySession()
+    }
+  }
+
+  // MARK: - WKUIDelegate (`<input type="file">` native chooser inside Overlay)
+
+  func webView(
+    _ webView: WKWebView,
+    runOpenPanelWith parameters: WKOpenPanelParameters,
+    initiatedByFrame frame: WKFrameInfo,
+    completionHandler: @escaping ([URL]?) -> Void,
+  ) {
+    isShowingOpenPanel = true
+    let openPanel = NSOpenPanel()
+    openPanel.canChooseFiles = true
+    openPanel.canChooseDirectories = parameters.allowsDirectories
+    openPanel.allowsMultipleSelection = parameters.allowsMultipleSelection
+    openPanel.level = .floating
+    openPanel.begin { [weak self] response in
+      defer { self?.isShowingOpenPanel = false }
+      if response == .OK {
+        completionHandler(openPanel.urls)
+      } else {
+        completionHandler(nil)
+      }
     }
   }
 

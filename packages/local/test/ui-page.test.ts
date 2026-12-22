@@ -372,5 +372,27 @@ describe("renderMarkdown (pure DOM, CSP safe)", () => {
     toggle.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
     assert.equal(content.classList.contains("is-clamped"), false);
     assert.equal(toggle.textContent, "收起");
+
+    // Controlled expanded state persists across poll-triggered re-renders and reports toggles
+    const events: boolean[] = [];
+    const expandedRoot = renderMarkdown(
+      doc as unknown as Parameters<typeof renderMarkdown>[0],
+      longMd,
+      {
+        collapsible: true,
+        collapseLines: 10,
+        expanded: true,
+        onToggleExpand: (next) => events.push(next),
+      },
+    ) as unknown as FakeNode;
+    const expContent = expandedRoot.children[0];
+    const expToggle = expandedRoot.children[1];
+    assert.ok(expContent !== undefined && expToggle !== undefined);
+    assert.equal(expContent.classList.contains("is-clamped"), false);
+    assert.equal(expToggle.textContent, "收起");
+    expToggle.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+    assert.equal(expContent.classList.contains("is-clamped"), true);
+    assert.equal(expToggle.textContent, "展开全文");
+    assert.deepEqual(events, [false]);
   });
 });

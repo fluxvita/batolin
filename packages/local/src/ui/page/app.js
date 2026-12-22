@@ -873,9 +873,14 @@ function fmtSize(bytes) {
  *   file: File,
  *   name: string,
  *   size: number,
+ *   mime: string,
  *   isImage: boolean,
  *   textContent: string | null,
  *   inlineText: boolean,
+ *   savedPath: string | null,
+ *   savedUrl: string | null,
+ *   uploading: boolean,
+ *   uploadPromise: Promise<string | null> | null,
  * }} AttachmentItem
  * @typedef {{
  *   kind: "auto" | "spawn-custom" | "seat" | "ref" | "cmd",
@@ -923,7 +928,7 @@ const page = {
   /** @type {number | null} */
   localFollowId: null,
   /** In-flight send locks to prevent duplicate Agent spawns or double messages on rapid clicks/⌘↵. */
-  sending: { entry: false, now: false, collab: false, overlay: false, spawn: false },
+  sending: { entry: false, now: false, collab: false, overlay: false, spawn: false, drawer: false },
   /** In-flight flag for live status snapshot fetches. */
   statusRev: 0,
   msgRev: 0,
@@ -943,6 +948,13 @@ const page = {
   drawerOpen: false,
   drawerTab: /** @type {"overview" | "transcript"} */ ("overview"),
   drawerTxFilter: /** @type {"all" | "chat" | "tools"} */ ("all"),
+  /** Keys of expanded collapsible Markdown blocks in Seat Drawer (`line|seat|compId`). @type {Set<string>} */
+  expandedMarkdownKeys: new Set(),
+  lastDrawerResultSig: "",
+  lastDrawerTxSig: "",
+  lastDrawerTxSeat: "",
+  /** Per-seat attachments staged in the Seat Drawer composer (`line|seat` -> items). @type {Map<string, AttachmentItem[]>} */
+  drawerAttachmentsBySeat: new Map(),
   /** @type {number | null} */
   transcriptId: null,
   /** Live entries received from `seat.transcript.follow` (0036). @type {ReturnType<typeof normalizeTranscript>} */
@@ -3002,7 +3014,7 @@ function onPush(m) {
       }
     }
     draw();
-    if (isOverlaySurface) renderOverlayShell(true);
+    if (isOverlaySurface) renderOverlayShell(false);
     return;
   }
   if (m["type"] === "following" && m["id"] === page.localFollowId) {
@@ -3013,7 +3025,7 @@ function onPush(m) {
         .../** @type {Record<string, unknown>} */ (res),
       };
       draw();
-      if (isOverlaySurface) renderOverlayShell(true);
+      if (isOverlaySurface) renderOverlayShell(false);
     }
     return;
   }
@@ -3047,7 +3059,7 @@ function onPush(m) {
     if (bType === "inbox") {
       page.inbox = normalizeDecisionInbox(event);
       draw();
-      if (isOverlaySurface) renderOverlayShell(true);
+      if (isOverlaySurface) renderOverlayShell(false);
     } else if (bType === "status" && typeof event["line"] === "string") {
       const ln = event["line"];
       const stObj = /** @type {Record<string, unknown> | undefined} */ (event["status"]);
@@ -3067,7 +3079,7 @@ function onPush(m) {
         snap.objects.set(seatName, stObj);
         if (ln === page.line) page.statusRev++;
         draw();
-        if (isOverlaySurface) renderOverlayShell(true);
+        if (isOverlaySurface) renderOverlayShell(false);
       }
     } else if (
       bType === "gone" &&
@@ -3078,13 +3090,13 @@ function onPush(m) {
       if (snap !== undefined) {
         snap.objects.delete(event["seat"]);
         draw();
-        if (isOverlaySurface) renderOverlayShell(true);
+        if (isOverlaySurface) renderOverlayShell(false);
       }
     } else if (bType === "lost" && typeof event["line"] === "string") {
       page.allLines.get(event["line"])?.objects.clear();
     } else if (bType === "synced") {
       draw();
-      if (isOverlaySurface) renderOverlayShell(true);
+      if (isOverlaySurface) renderOverlayShell(false);
     } else if (bType === "lines") {
       void loadLines();
     }
@@ -3120,7 +3132,7 @@ function onPush(m) {
       event["inbox"] !== undefined
     ) {
       draw();
-      if (isOverlaySurface) renderOverlayShell(true);
+      if (isOverlaySurface) renderOverlayShell(false);
     }
     return;
   }
@@ -5155,6 +5167,10 @@ function renderNowTray() {
     );
     if (isRemoteTarget) {
       chip.append(t("span", "远端不可直读", { className: "tray-warn" }));
+    } else if (att.uploading) {
+      chip.append(t("span", "上传中…", { className: "tray-uploading" }));
+    } else if (att.savedPath !== null) {
+      chip.append(t("span", "已保存", { className: "tray-saved" }));
     } else if (att.isImage) {
       chip.append(t("span", "仅元信息", { className: "tray-warn" }));
     }
@@ -5190,33 +5206,173 @@ function renderNowTray() {
   }
 }
 
-/** @param {FileList} files */
-async function addFiles(files) {
-  for (const file of [...files]) {
-    const isImage = file.type.startsWith("image/");
-    /** @type {string | null} */
-    let textContent = null;
-    if (
-      !isImage &&
-      file.size <= MAX_INLINE_BYTES &&
-      (file.type.startsWith("text/") ||
-        /\.(md|txt|json|ts|js|py|yaml|yml|toml|log)$/i.test(file.name))
-    ) {
-      try {
-        textContent = await file.text();
-      } catch {
-        textContent = null;
+/**
+ * Extracts pasted files/images from both `clipboardData.items` and `clipboardData.files`.
+ * On macOS browsers and WKWebView, copied screenshots frequently arrive only via `items`.
+ * @param {ClipboardEvent} e
+ * @returns {File[]}
+ */
+function extractClipboardFiles(e) {
+  const dt = e.clipboardData;
+  if (dt === null || dt === undefined) return [];
+  /** @type {File[]} */
+  const out = [];
+  /** @type {Set<string>} */
+  const seen = new Set();
+  const pushFile = (/** @type {File | null} */ f) => {
+    if (f === null) return;
+    const key = `${f.name}|${f.size}|${f.type}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(f);
+  };
+  if (dt.items && dt.items.length > 0) {
+    for (const item of Array.from(dt.items)) {
+      if (item.kind === "file") {
+        pushFile(item.getAsFile());
       }
     }
-    page.attachments.push({
-      id: `att-${attSeq++}`,
-      file,
-      name: file.name || "screenshot.png",
-      size: file.size,
-      isImage,
-      textContent,
-      inlineText: textContent !== null,
+  }
+  if (dt.files && dt.files.length > 0) {
+    for (const f of Array.from(dt.files)) {
+      pushFile(f);
+    }
+  }
+  return out;
+}
+
+/** @param {File} file @param {boolean} isImage */
+function normalizeAttachmentName(file, isImage) {
+  const raw = (file.name || "").trim();
+  if (raw !== "" && raw.toLowerCase() !== "image.png" && raw.toLowerCase() !== "blob") {
+    return raw;
+  }
+  const d = new Date();
+  const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  const mime = (file.type || "").toLowerCase();
+  const ext =
+    mime === "image/jpeg" || mime === "image/jpg"
+      ? ".jpg"
+      : mime === "image/webp"
+        ? ".webp"
+        : mime === "image/gif"
+          ? ".gif"
+          : mime === "image/svg+xml"
+            ? ".svg"
+            : isImage
+              ? ".png"
+              : ".bin";
+  return `${isImage ? "paste" : "attachment"}-${stamp}${ext}`;
+}
+
+/**
+ * Persists a binary/image/file attachment to the same-origin local bridge (`POST /api/attachments`)
+ * so agents receive a real readable local file path instead of a text-only placeholder.
+ * Gracefully returns `null` in demo mode or against daemons that do not expose `/api/attachments`.
+ * @param {File} file
+ * @param {string} [displayName]
+ * @returns {Promise<{ path: string, url: string | null, name: string, mime: string, size: number } | null>}
+ */
+async function uploadLocalAttachment(file, displayName) {
+  if (page.demo) return null;
+  const name = displayName || file.name || "attachment";
+  try {
+    const res = await fetch("/api/attachments", {
+      method: "POST",
+      credentials: "omit",
+      headers: {
+        "Content-Type": file.type || "application/octet-stream",
+        "X-Filename": encodeURIComponent(name),
+      },
+      body: file,
     });
+    if (!res.ok) return null;
+    const data =
+      /** @type {{ ok?: unknown, path?: unknown, url?: unknown, name?: unknown, mime?: unknown, size?: unknown }} */ (
+        await res.json()
+      );
+    if (data?.ok === true && typeof data.path === "string" && data.path !== "") {
+      return {
+        path: data.path,
+        url: typeof data.url === "string" ? data.url : null,
+        name: typeof data.name === "string" && data.name !== "" ? data.name : name,
+        mime: typeof data.mime === "string" ? data.mime : file.type || "application/octet-stream",
+        size: typeof data.size === "number" ? data.size : file.size,
+      };
+    }
+  } catch {
+    // Non-bridge daemon or offline fallback
+  }
+  return null;
+}
+
+/**
+ * Creates an AttachmentItem, reads inline text for small text files, and persists to local disk
+ * via `POST /api/attachments` in the background.
+ * @param {File} file
+ * @param {string} idPrefix
+ * @param {() => void} onUpdated
+ * @returns {Promise<AttachmentItem>}
+ */
+async function createAttachmentItem(file, idPrefix, onUpdated) {
+  const isImage =
+    file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|svg|heic)$/i.test(file.name || "");
+  const name = normalizeAttachmentName(file, isImage);
+  /** @type {string | null} */
+  let textContent = null;
+  if (
+    !isImage &&
+    file.size <= MAX_INLINE_BYTES &&
+    (file.type.startsWith("text/") ||
+      /\.(md|txt|json|ts|js|py|yaml|yml|toml|log|csv|css|html|sh)$/i.test(name))
+  ) {
+    try {
+      textContent = await file.text();
+    } catch {
+      textContent = null;
+    }
+  }
+  /** @type {AttachmentItem} */
+  const item = {
+    id: `${idPrefix}-${attSeq++}`,
+    file,
+    name,
+    size: file.size,
+    mime: file.type || (isImage ? "image/png" : "application/octet-stream"),
+    isImage,
+    textContent,
+    inlineText: textContent !== null,
+    savedPath: null,
+    savedUrl: null,
+    uploading: !page.demo,
+    uploadPromise: null,
+  };
+  if (!page.demo) {
+    item.uploadPromise = uploadLocalAttachment(file, name)
+      .then((uploaded) => {
+        item.uploading = false;
+        if (uploaded !== null) {
+          item.savedPath = uploaded.path;
+          item.savedUrl = uploaded.url;
+        }
+        onUpdated();
+        return item.savedPath;
+      })
+      .catch(() => {
+        item.uploading = false;
+        onUpdated();
+        return null;
+      });
+  }
+  return item;
+}
+
+/** @param {FileList | File[]} files */
+async function addFiles(files) {
+  for (const file of Array.from(files)) {
+    const item = await createAttachmentItem(file, "att", () => renderNowTray());
+    page.attachments.push(item);
   }
   renderNowTray();
 }
@@ -5484,22 +5640,52 @@ function applyPopoverItem(item) {
 
 // --- Sending, Conditional Release & Cascade Cancel ---------------------------------------------
 
-/** @param {string} rawText */
-function composeBodyWithAttachments(rawText) {
-  const parts = [rawText.trim()].filter(Boolean);
-  for (const att of page.attachments) {
+/**
+ * Awaits pending attachment uploads and formats message body + compact metadata for `msg.publish`.
+ * @param {string} rawText
+ * @param {AttachmentItem[]} items
+ * @returns {Promise<{ body: string, attachmentsMeta: { name: string, size: number, mime: string, is_image: boolean, path: string | null, url: string | null }[] }>}
+ */
+async function buildAttachmentsPayload(rawText, items) {
+  for (const att of items) {
+    if (att.uploadPromise !== null) {
+      try {
+        await att.uploadPromise;
+      } catch {
+        // Fallback to metadata-only description
+      }
+    }
+  }
+  const trimmed = rawText.trim();
+  const parts = trimmed !== "" ? [trimmed] : items.length > 0 ? ["请查看附带的附件："] : [];
+  /** @type {{ name: string, size: number, mime: string, is_image: boolean, path: string | null, url: string | null }[]} */
+  const attachmentsMeta = [];
+  for (const att of items) {
+    attachmentsMeta.push({
+      name: att.name,
+      size: att.size,
+      mime: att.mime,
+      is_image: att.isImage,
+      path: att.savedPath,
+      url: att.savedUrl,
+    });
     if (att.inlineText && att.textContent !== null) {
-      parts.push(`\n--- ${att.name} (${fmtSize(att.size)}) ---\n${att.textContent}`);
+      const pathNote = att.savedPath !== null ? ` · 本地路径: ${att.savedPath}` : "";
+      parts.push(`\n--- ${att.name} (${fmtSize(att.size)}${pathNote}) ---\n${att.textContent}`);
+    } else if (att.savedPath !== null) {
+      const kindLbl = att.isImage ? "附件图片" : "附件文件";
+      parts.push(`[${kindLbl}: ${att.name} · ${fmtSize(att.size)}] 本地路径: ${att.savedPath}`);
     } else {
       parts.push(`[附件: ${att.name} · ${fmtSize(att.size)}]`);
     }
   }
-  return parts.join("\n");
+  return { body: parts.join("\n"), attachmentsMeta };
 }
 
 async function sendTemporaryCollabFromPalette(ctx, ta) {
   const rCtx = resolvePaletteRescueContext(ctx, ta.value);
-  const rawTask = composeBodyWithAttachments(rCtx.body);
+  const builtAtt = await buildAttachmentsPayload(rCtx.body, page.attachments);
+  const rawTask = builtAtt.body;
   if (!rawTask) {
     triggerShake(el("cmd-palette"));
     ta.focus();
@@ -5550,6 +5736,7 @@ async function sendTemporaryCollabFromPalette(ctx, ta) {
     body: built.text,
     mode: "turn",
     ...(refs.length > 0 ? { refs } : {}),
+    ...(builtAtt.attachmentsMeta.length > 0 ? { attachments: builtAtt.attachmentsMeta } : {}),
   };
   if (isSpawningTemp) {
     pubParams["ephemeral"] = {
@@ -5656,7 +5843,8 @@ async function sendFromNowComposer() {
     return;
   }
   const target = resolved.seat;
-  const body = composeBodyWithAttachments(resolved.body);
+  const builtAtt = await buildAttachmentsPayload(resolved.body, page.attachments);
+  const body = builtAtt.body;
   if (!body || !target) {
     triggerShake(el("cmd-palette"));
     ta.focus();
@@ -5697,6 +5885,7 @@ async function sendFromNowComposer() {
     mode: page.nowDeliverMode,
     ...(refs.length > 0 ? { refs } : {}),
     ...(waitIds.length > 0 ? { wait_for: waitIds } : {}),
+    ...(builtAtt.attachmentsMeta.length > 0 ? { attachments: builtAtt.attachmentsMeta } : {}),
   };
 
   setNowNote("");
@@ -6166,6 +6355,9 @@ function openSeatDrawer(seat, opts = {}) {
   page.queueSeat = seat;
   page.drawerOpen = true;
   page.drawerTab = opts.tab ?? "overview";
+  page.lastDrawerResultSig = "";
+  page.lastDrawerTxSig = "";
+  page.lastDrawerTxSeat = "";
   const openObj = page.status.objects.get(seat);
   const openComp = seatCompletion(openObj);
   // Opening a seat marks its natural turn completion as read immediately across Web & Overlay.
@@ -6229,9 +6421,12 @@ function renderSeatTranscript() {
   const noticeEl = el("drawer-tx-notice");
   const listEl = el("drawer-tx-list");
   const scopeEl = el("drawer-tx-scope");
-  listEl.replaceChildren();
 
   if (isBlackbox) {
+    const sig = `bb|${seat}`;
+    if (sig === page.lastDrawerTxSig) return;
+    page.lastDrawerTxSig = sig;
+    listEl.replaceChildren();
     scopeEl.textContent = "§6.2 隔离";
     noticeEl.hidden = false;
     noticeEl.replaceChildren(t("span", "§6.2 隐私边界：协作者黑盒席位不开放宿主会话记录。"));
@@ -6239,6 +6434,10 @@ function renderSeatTranscript() {
   }
 
   if (!isLocal) {
+    const sig = `remote|${seat}|${devName}|${caps.canAttach ? 1 : 0}`;
+    if (sig === page.lastDrawerTxSig) return;
+    page.lastDrawerTxSig = sig;
+    listEl.replaceChildren();
     scopeEl.textContent = `远端 · ${devName}`;
     noticeEl.hidden = false;
     noticeEl.replaceChildren(
@@ -6257,6 +6456,10 @@ function renderSeatTranscript() {
   }
 
   if (page.transcriptError !== null) {
+    const sig = `err|${seat}|${page.transcriptError}`;
+    if (sig === page.lastDrawerTxSig) return;
+    page.lastDrawerTxSig = sig;
+    listEl.replaceChildren();
     scopeEl.textContent = page.transcriptError;
     noticeEl.hidden = false;
     noticeEl.replaceChildren(
@@ -6283,6 +6486,17 @@ function renderSeatTranscript() {
     }
     return true;
   });
+
+  const lastE = filtered[filtered.length - 1];
+  const txSig = `${seat}|${page.drawerTxFilter}|${entries.length}|${filtered.length}|${lastE?.at ?? ""}|${lastE?.kind ?? ""}|${lastE?.tool ?? ""}|${lastE?.text.length ?? 0}`;
+  if (txSig === page.lastDrawerTxSig) return;
+  const wasNearBottom =
+    page.lastDrawerTxSeat !== seat ||
+    listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 56;
+  const prevScrollTop = listEl.scrollTop;
+  page.lastDrawerTxSig = txSig;
+  page.lastDrawerTxSeat = seat;
+  listEl.replaceChildren();
 
   if (filtered.length === 0) {
     noticeEl.hidden = false;
@@ -6334,6 +6548,15 @@ function renderSeatTranscript() {
       li.append(head, t("p", e.text, { multiline: true, className: "tx-body" }));
     }
     listEl.append(li);
+  }
+  const hasComp =
+    !isBlackbox && seatCompletion(o) !== null && stateClass(o?.["state"]) !== "working";
+  if (!hasComp && wasNearBottom) {
+    requestAnimationFrame(() => {
+      listEl.scrollTop = listEl.scrollHeight;
+    });
+  } else if (prevScrollTop > 0) {
+    listEl.scrollTop = prevScrollTop;
   }
 }
 
@@ -6501,20 +6724,25 @@ function renderSeatDrawer() {
   const dSend = /** @type {HTMLButtonElement | null} */ (
     document.getElementById("drawer-compose-send")
   );
+  const dAttach = /** @type {HTMLButtonElement | null} */ (
+    document.getElementById("drawer-compose-attach")
+  );
   const dHint = document.getElementById("drawer-compose-hint");
   if (dInput !== null && dSend !== null) {
     const canCompose = !isArchived && !isBlackbox;
     dInput.disabled = !canCompose;
-    dSend.disabled = !canCompose;
+    dSend.disabled = !canCompose || page.sending.drawer;
+    if (dAttach !== null) dAttach.disabled = !canCompose;
     dInput.placeholder = isArchived
       ? "会话已归档，点击右上角「恢复会话」后即可继续派发任务"
-      : `直接向「${sTitle ?? `@${seat}`}」追加任务或指令… (Enter 发送 · Shift+Enter 换行)`;
+      : `直接向「${sTitle ?? `@${seat}`}」追加任务或指令… (Enter 发送 · Shift+Enter 换行 · ⌘V 粘贴截图)`;
     if (dHint !== null) {
       dHint.textContent = isArchived
         ? "归档保留完整历史，随时可恢复"
-        : `直发至 @${seat}，无需退出当前会话视图`;
+        : `直发至 @${seat} · 支持粘贴截图或拖拽文件`;
     }
   }
+  renderDrawerAttachTray();
 
   // Structured 0038 / #389 adapter question/permission card + Multi-Option Decision Sheet launcher
   const sq = !isBlackbox ? seatQuestion(o) : null;
@@ -7210,129 +7438,160 @@ function renderSeatDrawer() {
   const comp = !isBlackbox ? seatCompletion(o) : null;
   if (resultSec !== null) {
     if (comp !== null && st !== "working" && st !== "failed") {
+      const mdKey = `${page.line ?? ""}|${seat}|${comp.id || comp.finishedAt || "result"}`;
+      const resultSig = JSON.stringify([
+        page.line ?? "",
+        seat,
+        st,
+        comp.id,
+        comp.kind,
+        comp.finishedAt,
+        comp.durationMs,
+        comp.toolSteps,
+        comp.promptPreview,
+        comp.body,
+        arts?.items.length ?? 0,
+        sigMeta?.links.length ?? 0,
+        isArchived ? 1 : 0,
+        isForeign ? 1 : 0,
+        isLocal ? 1 : 0,
+        isHubSeat ? 1 : 0,
+        caps.canAttach ? 1 : 0,
+      ]);
       resultSec.hidden = false;
       resultSec.className = `drawer-result-sec${comp.kind === "needs_input" ? " is-needs-input" : ""}`;
-      resultSec.replaceChildren();
+      if (resultSig !== page.lastDrawerResultSig) {
+        page.lastDrawerResultSig = resultSig;
+        resultSec.replaceChildren();
 
-      const head = document.createElement("div");
-      head.className = "dr-head";
-      const headLeft = document.createElement("div");
-      headLeft.className = "dr-head-left";
-      const badge = document.createElement("span");
-      badge.className = "dr-badge";
-      badge.append(
-        iconEl(document, comp.kind === "needs_input" ? "question" : "check", { size: 11 }),
-        t("span", comp.kind === "needs_input" ? "本轮结束 · 等你回复" : "本轮已完成"),
-      );
-      /** @type {string[]} */
-      const metaBits = [];
-      const rel = formatRelativeShort(comp.finishedAt);
-      if (rel) metaBits.push(rel);
-      const dur = formatDurationShort(comp.durationMs);
-      if (dur) metaBits.push(`耗时 ${dur}`);
-      if (comp.toolSteps > 0) metaBits.push(`${comp.toolSteps} 步工具调用`);
-      headLeft.append(
-        badge,
-        ...(metaBits.length > 0 ? [t("span", metaBits.join(" · "), { className: "dr-meta" })] : []),
-      );
+        const head = document.createElement("div");
+        head.className = "dr-head";
+        const headLeft = document.createElement("div");
+        headLeft.className = "dr-head-left";
+        const badge = document.createElement("span");
+        badge.className = "dr-badge";
+        badge.append(
+          iconEl(document, comp.kind === "needs_input" ? "question" : "check", { size: 11 }),
+          t("span", comp.kind === "needs_input" ? "本轮结束 · 等你回复" : "本轮已完成"),
+        );
+        /** @type {string[]} */
+        const metaBits = [];
+        const rel = formatRelativeShort(comp.finishedAt);
+        if (rel) metaBits.push(rel);
+        const dur = formatDurationShort(comp.durationMs);
+        if (dur) metaBits.push(`耗时 ${dur}`);
+        if (comp.toolSteps > 0) metaBits.push(`${comp.toolSteps} 步工具调用`);
+        headLeft.append(
+          badge,
+          ...(metaBits.length > 0
+            ? [t("span", metaBits.join(" · "), { className: "dr-meta" })]
+            : []),
+        );
 
-      const copyBodyBtn = document.createElement("button");
-      copyBodyBtn.type = "button";
-      copyBodyBtn.className = "btn-subtle sm";
-      copyBodyBtn.append(iconEl(document, "copy", { size: 11 }), t("span", "复制结论"));
-      copyBodyBtn.addEventListener("click", () => copyText(comp.body, copyBodyBtn));
-      head.append(headLeft, copyBodyBtn);
-      resultSec.append(head);
+        const copyBodyBtn = document.createElement("button");
+        copyBodyBtn.type = "button";
+        copyBodyBtn.className = "btn-subtle sm";
+        copyBodyBtn.append(iconEl(document, "copy", { size: 11 }), t("span", "复制结论"));
+        copyBodyBtn.addEventListener("click", () => copyText(comp.body, copyBodyBtn));
+        head.append(headLeft, copyBodyBtn);
+        resultSec.append(head);
 
-      if (comp.promptPreview !== "") {
-        resultSec.append(t("div", `问：${comp.promptPreview}`, { className: "dr-prompt" }));
-      }
+        if (comp.promptPreview !== "") {
+          resultSec.append(t("div", `问：${comp.promptPreview}`, { className: "dr-prompt" }));
+        }
 
-      resultSec.append(
-        renderMarkdown(document, comp.body, {
-          className: "dr-body",
-          collapsible: true,
-          collapseChars: 2400,
-          collapseLines: 34,
-          onCopy: copyText,
-          onFileClick: makeMarkdownFileClickHandler(seat, arts),
-        }),
-      );
-
-      if (arts !== null && arts.items.length > 0) {
         resultSec.append(
-          buildArtifactCarousel(seat, arts, {
-            mentionText: comp.body,
-            compact: false,
-            showHeader: true,
-            limit: 14,
+          renderMarkdown(document, comp.body, {
+            className: "dr-body",
+            collapsible: true,
+            expanded: page.expandedMarkdownKeys.has(mdKey),
+            onToggleExpand: (next) => {
+              if (next) page.expandedMarkdownKeys.add(mdKey);
+              else page.expandedMarkdownKeys.delete(mdKey);
+            },
+            collapseChars: 2400,
+            collapseLines: 34,
+            onCopy: copyText,
+            onFileClick: makeMarkdownFileClickHandler(seat, arts),
           }),
         );
-      }
 
-      if (sigMeta !== null && sigMeta.links.length > 0) {
-        const extras = document.createElement("div");
-        extras.className = "dr-extras";
-        for (const lk of sigMeta.links.slice(0, 3)) {
-          const a = document.createElement("a");
-          a.className = "dec-ref-chip";
-          a.href = lk.url;
-          a.target = "_blank";
-          a.rel = "noopener noreferrer";
-          a.append(
-            iconEl(document, "link", { size: 10 }),
-            t("span", `${lk.provider} · ${lk.label}`),
+        if (arts !== null && arts.items.length > 0) {
+          resultSec.append(
+            buildArtifactCarousel(seat, arts, {
+              mentionText: comp.body,
+              compact: false,
+              showHeader: true,
+              limit: 14,
+            }),
           );
-          extras.append(a);
         }
-        resultSec.append(extras);
-      }
 
-      const closure = document.createElement("div");
-      closure.className = "dr-closure-bar";
-      const cLeft = document.createElement("div");
-      cLeft.className = "dr-closure-left";
-      const readTag = document.createElement("span");
-      readTag.className = "dr-read-tag";
-      readTag.append(iconEl(document, "check", { size: 11 }), t("span", "已阅"));
-      const doneCloseBtn = document.createElement("button");
-      doneCloseBtn.type = "button";
-      doneCloseBtn.className = "btn-subtle sm";
-      doneCloseBtn.textContent = "收起返回";
-      doneCloseBtn.addEventListener("click", closeDrawer);
-      cLeft.append(readTag, doneCloseBtn);
+        if (sigMeta !== null && sigMeta.links.length > 0) {
+          const extras = document.createElement("div");
+          extras.className = "dr-extras";
+          for (const lk of sigMeta.links.slice(0, 3)) {
+            const a = document.createElement("a");
+            a.className = "dec-ref-chip";
+            a.href = lk.url;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.append(
+              iconEl(document, "link", { size: 10 }),
+              t("span", `${lk.provider} · ${lk.label}`),
+            );
+            extras.append(a);
+          }
+          resultSec.append(extras);
+        }
 
-      const cRight = document.createElement("div");
-      cRight.className = "dr-closure-right";
-      if (!isForeign && caps.canAttach) {
-        const cmd = attachCommandFor(seat, o);
-        const ideBtn = document.createElement("button");
-        ideBtn.type = "button";
-        ideBtn.className = "btn-subtle sm";
-        ideBtn.append(
-          iconEl(document, host === "antigravity" ? "antigravity" : "terminal", { size: 11 }),
-          t("span", host === "antigravity" ? "打开 IDE" : "进入终端"),
-        );
-        ideBtn.addEventListener(
-          "click",
-          () => void enterSeatAction(seat, page.line ?? "", cmd, ideBtn),
-        );
-        cRight.append(ideBtn);
+        const closure = document.createElement("div");
+        closure.className = "dr-closure-bar";
+        const cLeft = document.createElement("div");
+        cLeft.className = "dr-closure-left";
+        const readTag = document.createElement("span");
+        readTag.className = "dr-read-tag";
+        readTag.append(iconEl(document, "check", { size: 11 }), t("span", "已阅"));
+        const doneCloseBtn = document.createElement("button");
+        doneCloseBtn.type = "button";
+        doneCloseBtn.className = "btn-subtle sm";
+        doneCloseBtn.textContent = "收起返回";
+        doneCloseBtn.addEventListener("click", closeDrawer);
+        cLeft.append(readTag, doneCloseBtn);
+
+        const cRight = document.createElement("div");
+        cRight.className = "dr-closure-right";
+        if (!isForeign && caps.canAttach) {
+          const cmd = attachCommandFor(seat, o);
+          const ideBtn = document.createElement("button");
+          ideBtn.type = "button";
+          ideBtn.className = "btn-subtle sm";
+          ideBtn.append(
+            iconEl(document, host === "antigravity" ? "antigravity" : "terminal", { size: 11 }),
+            t("span", host === "antigravity" ? "打开 IDE" : "进入终端"),
+          );
+          ideBtn.addEventListener(
+            "click",
+            () => void enterSeatAction(seat, page.line ?? "", cmd, ideBtn),
+          );
+          cRight.append(ideBtn);
+        }
+        if (!isArchived && !isForeign && isLocal && !isHubSeat) {
+          const archBtn = document.createElement("button");
+          archBtn.type = "button";
+          archBtn.className = "btn-subtle sm";
+          archBtn.append(iconEl(document, "archive", { size: 11 }), t("span", "归档会话"));
+          archBtn.addEventListener("click", () => {
+            archiveSeat(seat, page.line ?? "", archBtn);
+            closeDrawer();
+          });
+          cRight.append(archBtn);
+        }
+        closure.append(cLeft, cRight);
+        resultSec.append(closure);
       }
-      if (!isArchived && !isForeign && isLocal && !isHubSeat) {
-        const archBtn = document.createElement("button");
-        archBtn.type = "button";
-        archBtn.className = "btn-subtle sm";
-        archBtn.append(iconEl(document, "archive", { size: 11 }), t("span", "归档会话"));
-        archBtn.addEventListener("click", () => {
-          archiveSeat(seat, page.line ?? "", archBtn);
-          closeDrawer();
-        });
-        cRight.append(archBtn);
-      }
-      closure.append(cLeft, cRight);
-      resultSec.append(closure);
-    } else {
+    } else if (page.lastDrawerResultSig !== "__hidden__") {
+      page.lastDrawerResultSig = "__hidden__";
       resultSec.hidden = true;
       resultSec.replaceChildren();
     }
@@ -7340,18 +7599,88 @@ function renderSeatDrawer() {
 
   if (window.innerWidth >= 720 || page.drawerTab === "transcript") {
     renderSeatTranscript();
-    if (comp === null) {
-      const txList = document.getElementById("drawer-tx-list");
-      if (txList !== null) {
-        requestAnimationFrame(() => {
-          txList.scrollTop = txList.scrollHeight;
-        });
-      }
-    }
   }
 }
 
+/** @param {string | null} [line] @param {string | null} [seat] */
+function drawerAttachKey(line = page.line, seat = page.queueSeat) {
+  return `${line ?? ""}|${seat ?? ""}`;
+}
+
+/** @returns {AttachmentItem[]} */
+function currentDrawerAttachments() {
+  if (!page.queueSeat) return [];
+  return page.drawerAttachmentsBySeat.get(drawerAttachKey()) ?? [];
+}
+
+function renderDrawerAttachTray() {
+  const tray = document.getElementById("drawer-compose-tray");
+  if (tray === null) return;
+  const items = currentDrawerAttachments();
+  if (items.length === 0) {
+    tray.hidden = true;
+    tray.replaceChildren();
+    return;
+  }
+  const key = drawerAttachKey();
+  tray.hidden = false;
+  tray.replaceChildren();
+  for (const att of items) {
+    const chip = document.createElement("span");
+    chip.className = "tray-chip";
+    if (att.isImage) {
+      const cv = document.createElement("canvas");
+      cv.className = "tray-thumb";
+      cv.width = 44;
+      cv.height = 44;
+      void drawImageThumb(att.file, cv);
+      chip.append(cv);
+    } else {
+      chip.append(iconEl(document, "paperclip", { size: 11 }));
+    }
+    chip.append(
+      t("span", att.name, { className: "tray-name" }),
+      t("span", fmtSize(att.size), { className: "tray-meta" }),
+    );
+    if (att.uploading) {
+      chip.append(t("span", "上传中…", { className: "tray-uploading" }));
+    } else if (att.savedPath !== null) {
+      chip.append(t("span", "已保存", { className: "tray-saved" }));
+    }
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "tray-rm";
+    rm.textContent = "×";
+    rm.title = "移除附件";
+    rm.addEventListener("click", () => {
+      const list = page.drawerAttachmentsBySeat.get(key) ?? [];
+      const next = list.filter((a) => a.id !== att.id);
+      if (next.length === 0) page.drawerAttachmentsBySeat.delete(key);
+      else page.drawerAttachmentsBySeat.set(key, next);
+      renderDrawerAttachTray();
+    });
+    chip.append(rm);
+    tray.append(chip);
+  }
+}
+
+/** @param {FileList | File[]} files */
+async function addDrawerFiles(files) {
+  if (!page.queueSeat) return;
+  const list = Array.from(files);
+  if (list.length === 0) return;
+  const key = drawerAttachKey();
+  const cur = page.drawerAttachmentsBySeat.get(key) ?? [];
+  for (const file of list) {
+    const item = await createAttachmentItem(file, "datt", () => renderDrawerAttachTray());
+    cur.push(item);
+  }
+  page.drawerAttachmentsBySeat.set(key, cur);
+  renderDrawerAttachTray();
+}
+
 async function sendFromDrawerComposer() {
+  if (page.sending.drawer) return;
   const seat = page.queueSeat;
   const line = page.line ?? "";
   if (!seat || !line) return;
@@ -7365,34 +7694,54 @@ async function sendFromDrawerComposer() {
     document.getElementById("drawer-compose-now")
   );
   if (inp === null) return;
-  const body = inp.value.trim();
-  if (!body) {
+  const key = drawerAttachKey(line, seat);
+  const staged = [...(page.drawerAttachmentsBySeat.get(key) ?? [])];
+  const rawBody = inp.value.trim();
+  if (!rawBody && staged.length === 0) {
     triggerShake(el("drawer-composer"));
     inp.focus();
     return;
   }
   const mode = nowChk?.checked ? "now" : "turn";
-  const finalBody = applySquadContextFollowupDelta(line, seat, body);
+  page.sending.drawer = true;
   if (sendBtn !== null) sendBtn.disabled = true;
   try {
-    const r = await ask("msg.publish", { subject: `seat.${seat}`, body: finalBody, mode }, line);
+    const builtAtt = await buildAttachmentsPayload(rawBody, staged);
+    const finalBody = applySquadContextFollowupDelta(line, seat, builtAtt.body);
+    const r = await ask(
+      "msg.publish",
+      {
+        subject: `seat.${seat}`,
+        body: finalBody,
+        mode,
+        ...(builtAtt.attachmentsMeta.length > 0 ? { attachments: builtAtt.attachmentsMeta } : {}),
+      },
+      line,
+    );
     if (!r.ok) {
       showReceipt(`派发失败：${r.error.code}`, true);
       return;
     }
     const label = seatTitle(page.status.objects.get(seat), seat) ?? `@${seat}`;
     inp.value = "";
+    page.drawerAttachmentsBySeat.delete(key);
+    renderDrawerAttachTray();
     if (sendBtn !== null) {
       morphButtonInPlace(sendBtn, [iconEl(document, "check", { size: 12 }), t("span", "已追加")], {
         morphClass: "is-morphed-gold",
         revertMs: 900,
       });
     }
-    showReceipt(`已向「${label}」直接追加任务`);
+    showReceipt(
+      staged.length > 0
+        ? `已向「${label}」追加任务（含 ${staged.length} 个附件）`
+        : `已向「${label}」直接追加任务`,
+    );
     void loadQueue();
     page.statusRev++;
     draw();
   } finally {
+    page.sending.drawer = false;
     if (sendBtn !== null) sendBtn.disabled = false;
   }
 }
@@ -9724,6 +10073,22 @@ function showLiveNudge(cfg) {
   showLiveNudgeBar({ isOverlay: isOverlaySurface, state: page, cfg });
 }
 
+/** Shows a concise transient receipt toast via `#live-nudge-bar` (or Overlay toast).
+ * @param {string} msg @param {boolean} [isError] */
+function showReceipt(msg, isError = false) {
+  if (isOverlaySurface) {
+    showOverlayToast(msg);
+    return;
+  }
+  showLiveNudge({
+    tone: isError ? "alert" : "done",
+    priority: isError ? "P1" : "完成",
+    seat: page.queueSeat ?? page.line ?? "batolin",
+    title: msg,
+    drainMs: isError ? 3600 : 2600,
+  });
+}
+
 // --- Unified Popover Exclusion, Snooze, Review & Reject Inbox, Decision History & Self-Heal ----
 
 /** Closes all transient topbar/canvas popovers except `keep` so two popovers NEVER overlap.
@@ -9839,7 +10204,7 @@ function ackSeatCompletion(line, seat, obj) {
     );
   }
   renderReviewPill();
-  if (isOverlaySurface) renderOverlayShell(true);
+  if (isOverlaySurface) renderOverlayShell(false);
   return true;
 }
 
@@ -12717,6 +13082,11 @@ function renderEntryTray() {
     chip.append(
       t("span", att.name, { className: "tray-name" }),
       t("span", fmtSize(att.size), { className: "tray-meta" }),
+      ...(att.uploading
+        ? [t("span", "上传中…", { className: "tray-uploading" })]
+        : att.savedPath !== null
+          ? [t("span", "已保存", { className: "tray-saved" })]
+          : []),
       rm,
     );
     tray.append(chip);
@@ -12744,28 +13114,11 @@ function renderEntryTray() {
 /** @param {FileList | File[]} files */
 async function addEntryFiles(files) {
   for (const file of Array.from(files)) {
-    const isImage = file.type.startsWith("image/");
-    let textContent = null;
-    let inlineText = false;
-    if (!isImage && file.size <= MAX_INLINE_BYTES) {
-      try {
-        textContent = await file.text();
-        inlineText = true;
-      } catch {
-        // Ignore decode failure.
-      }
-    }
-    page.entryAttachments.push({
-      id: `eatt-${attSeq++}`,
-      file,
-      name: file.name,
-      size: file.size,
-      isImage,
-      textContent,
-      inlineText,
-    });
+    const item = await createAttachmentItem(file, "eatt", () => renderEntryTray());
+    page.entryAttachments.push(item);
   }
   renderEntryTray();
+  syncEntrySendMorphState();
 }
 
 /** Updates `#entry-send-btn` calm-mist <-> active floating cerulean state smoothly on input. */
@@ -12797,15 +13150,8 @@ async function sendFromEntryDesk() {
     return;
   }
   const target = resolved.seat;
-  const parts = [resolved.body].filter(Boolean);
-  for (const att of page.entryAttachments) {
-    if (att.inlineText && att.textContent !== null) {
-      parts.push(`\n--- ${att.name} (${fmtSize(att.size)}) ---\n${att.textContent}`);
-    } else {
-      parts.push(`[附件: ${att.name} · ${fmtSize(att.size)}]`);
-    }
-  }
-  const body = parts.join("\n");
+  const builtAtt = await buildAttachmentsPayload(resolved.body, page.entryAttachments);
+  const body = builtAtt.body;
   if (!body || !target) {
     triggerShake(el("entry-form"));
     ta.focus();
@@ -12820,7 +13166,12 @@ async function sendFromEntryDesk() {
   try {
     r = await ask(
       "msg.publish",
-      { subject: `seat.${target}`, body, mode: page.entryDeliverMode },
+      {
+        subject: `seat.${target}`,
+        body,
+        mode: page.entryDeliverMode,
+        ...(builtAtt.attachmentsMeta.length > 0 ? { attachments: builtAtt.attachmentsMeta } : {}),
+      },
       page.line,
     );
   } finally {
@@ -12921,8 +13272,8 @@ function wireEntryDesk() {
       void addEntryFiles(e.dataTransfer.files);
   });
   ta.addEventListener("paste", (e) => {
-    const files = e.clipboardData?.files;
-    if (files !== undefined && files.length > 0) {
+    const files = extractClipboardFiles(e);
+    if (files.length > 0) {
       e.preventDefault();
       void addEntryFiles(files);
     }
@@ -13156,8 +13507,8 @@ function wireCommandPalette() {
       void addFiles(e.dataTransfer.files);
   });
   ta.addEventListener("paste", (e) => {
-    const files = e.clipboardData?.files;
-    if (files !== undefined && files.length > 0) {
+    const files = extractClipboardFiles(e);
+    if (files.length > 0) {
       e.preventDefault();
       void addFiles(files);
     }
@@ -13638,11 +13989,40 @@ function wire() {
   el("artifact-backdrop").addEventListener("click", closeArtifactLightbox);
   el("drawer-tab-overview").addEventListener("click", () => setDrawerTab("overview"));
   el("drawer-tab-transcript").addEventListener("click", () => setDrawerTab("transcript"));
-  el("drawer-composer").addEventListener("submit", (e) => {
+  const drawerForm = el("drawer-composer");
+  const drawerInput = el("drawer-compose-input");
+  const drawerFileInput = /** @type {HTMLInputElement} */ (el("drawer-compose-file"));
+  drawerForm.addEventListener("submit", (e) => {
     e.preventDefault();
     void sendFromDrawerComposer();
   });
-  el("drawer-compose-input").addEventListener("keydown", (e) => {
+  el("drawer-compose-attach").addEventListener("click", () => drawerFileInput.click());
+  drawerFileInput.addEventListener("change", () => {
+    if (drawerFileInput.files !== null && drawerFileInput.files.length > 0) {
+      void addDrawerFiles(drawerFileInput.files);
+    }
+    drawerFileInput.value = "";
+  });
+  drawerForm.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    drawerForm.classList.add("drag-over");
+  });
+  drawerForm.addEventListener("dragleave", () => drawerForm.classList.remove("drag-over"));
+  drawerForm.addEventListener("drop", (e) => {
+    e.preventDefault();
+    drawerForm.classList.remove("drag-over");
+    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+      void addDrawerFiles(e.dataTransfer.files);
+    }
+  });
+  drawerInput.addEventListener("paste", (e) => {
+    const files = extractClipboardFiles(e);
+    if (files.length > 0) {
+      e.preventDefault();
+      void addDrawerFiles(files);
+    }
+  });
+  drawerInput.addEventListener("keydown", (e) => {
     if (isImeComposing(e)) return;
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -14076,6 +14456,9 @@ const overlayCtrl = createOverlayController({
   isImeComposing,
   isEditableTarget,
   fmtSize,
+  extractClipboardFiles,
+  normalizeAttachmentName,
+  uploadLocalAttachment,
   ask,
   hubOfRules,
   collectAllLineSnapshots,

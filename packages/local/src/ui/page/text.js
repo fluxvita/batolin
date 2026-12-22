@@ -238,6 +238,8 @@ function isTableSepLine(line) {
  * @param {{
  *   className?: string,
  *   collapsible?: boolean,
+ *   expanded?: boolean,
+ *   onToggleExpand?: (expanded: boolean) => void,
  *   collapseChars?: number,
  *   collapseLines?: number,
  *   onCopy?: (text: string, btn?: HTMLButtonElement | null) => void,
@@ -452,16 +454,18 @@ export function renderMarkdown(doc, rawText, options = {}) {
   const shouldClamp =
     options.collapsible === true && (source.length > maxChars || lines.length > maxLines);
   if (shouldClamp) {
-    content.classList.add("is-clamped");
+    const startExpanded = options.expanded === true;
+    if (!startExpanded) content.classList.add("is-clamped");
     const toggle = doc.createElement("button");
     toggle.type = "button";
     toggle.className = "md-expand-btn";
-    toggle.textContent = "展开全文";
+    toggle.textContent = startExpanded ? "收起" : "展开全文";
     toggle.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      const expanded = !content.classList.contains("is-clamped");
-      content.classList.toggle("is-clamped", expanded);
-      toggle.textContent = expanded ? "展开全文" : "收起";
+      const nextExpanded = content.classList.contains("is-clamped");
+      content.classList.toggle("is-clamped", !nextExpanded);
+      toggle.textContent = nextExpanded ? "收起" : "展开全文";
+      options.onToggleExpand?.(nextExpanded);
     });
     root.appendChild(toggle);
   }

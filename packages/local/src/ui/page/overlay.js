@@ -50,7 +50,7 @@ function t(tag, text, o) {
 
 /** @typedef {{ key: string, line: string, seat: string, seatTitle?: string | null, kind: string, priority: "P0" | "P1" | "P2", detail: string, fullBody?: string, bad: boolean, simulated?: boolean, cmd: string, threadId?: string, canAttach?: boolean, question?: import("./graph.js").SeatQuestion, proposal?: import("./threads.js").DecisionProposal, join?: import("./threads.js").DecisionJoin }} OverlayBlocker */
 
-/** @typedef {{ id: string, name: string, size: number, isImage: boolean, file?: File, path?: string, text?: string }} OverlayAttachment */
+/** @typedef {{ id: string, name: string, size: number, mime?: string, isImage: boolean, file?: File, path?: string, url?: string | null, text?: string, uploading?: boolean, uploadPromise?: Promise<string | null> | null }} OverlayAttachment */
 
 /** Returns the native macOS WKWebView message handler if hosted inside BatolinOverlay.app. */
 export function nativeOverlayBridge() {
@@ -106,6 +106,9 @@ const DEMO_SIM_EVENTS = [
  *   isImeComposing: (e: KeyboardEvent) => boolean,
  *   isEditableTarget: (target: EventTarget | null) => boolean,
  *   fmtSize: (bytes: number) => string,
+ *   extractClipboardFiles: (e: ClipboardEvent) => File[],
+ *   normalizeAttachmentName: (file: File, isImage: boolean) => string,
+ *   uploadLocalAttachment: (file: File, displayName?: string) => Promise<{ path: string, url: string | null, name: string, mime: string, size: number } | null>,
  *   ask: (op: string, params?: Record<string, unknown>, line?: string | null) => Promise<any>,
  *   hubOfRules: (rules: any) => string | null,
  *   collectAllLineSnapshots: () => { line: string, objects: Map<string, Record<string, unknown>>, threads: Map<string, import("./threads.js").Thread>, rules: any }[],
@@ -206,6 +209,17 @@ export function createOverlayController(deps) {
     /** @type {"hidden" | "bead" | "pill" | "expanded" | null} */
     modeBeforeDrop: null,
     lastListSig: "",
+    lastRenderedInspKey: "",
+    /** Expanded collapsible Markdown keys (`insp:...` or `blk:...`). @type {Set<string>} */
+    expandedMdKeys: new Set(),
+    /** Open `<details class="ov-insp-tx-fold">` keys (`line|seat`). @type {Set<string>} */
+    inspTxFoldOpen: new Set(),
+    /** Unsent draft text per inspected seat (`line|seat` -> text). @type {Map<string, string>} */
+    inspDraftBySeat: new Map(),
+    /** Staged attachments per inspected seat (`line|seat` -> items). @type {Map<string, OverlayAttachment[]>} */
+    inspAttachmentsBySeat: new Map(),
+    /** Consecutive render ticks where inspected seat was absent from snapshot. */
+    inspMissingTicks: 0,
   };
 
   /** @param {OverlayBlocker | null | undefined} b */
@@ -1040,11 +1054,13 @@ export function createOverlayController(deps) {
     });
   }
 
-  /** Renders `#ov-attach-tray` inside L2 composer (thumbnails for images, chips for files/paths). */
-  function renderAttachTray() {
-    const tray = document.getElementById("ov-attach-tray");
-    if (tray === null) return;
-    if (state.attachments.length === 0) {
+  /** Renders attachment chips into any overlay tray element.
+   * @param {HTMLElement} tray
+   * @param {OverlayAttachment[]} list
+   * @param {(id: string) => void} onRemove
+   */
+  function renderAttachmentChipsInto(tray, list, onRemove) {
+    if (list.length === 0) {
       tray.hidden = true;
       tray.replaceChildren();
       requestAnimationFrame(() => syncGeometryFromState());
@@ -1052,7 +1068,7 @@ export function createOverlayController(deps) {
     }
     tray.hidden = false;
     tray.replaceChildren();
-    for (const att of state.attachments) {
+    for (const att of list) {
       const chip = document.createElement("span");
       chip.className = "ov-att-chip";
       if (att.isImage && att.file !== undefined) {
@@ -1069,6 +1085,11 @@ export function createOverlayController(deps) {
       if (att.size > 0) {
         chip.append(t("span", deps.fmtSize(att.size), { className: "ov-att-meta" }));
       }
+      if (att.uploading) {
+        chip.append(t("span", "上传中…", { className: "ov-att-meta" }));
+      } else if (typeof att.path === "string" && att.path !== "") {
+        chip.append(t("span", "已保存", { className: "ov-att-saved" }));
+      }
       const rm = document.createElement("button");
       rm.type = "button";
       rm.className = "ov-att-rm";
@@ -1076,9 +1097,7 @@ export function createOverlayController(deps) {
       rm.title = "移除附件";
       rm.addEventListener("click", (e) => {
         e.stopPropagation();
-        state.attachments = state.attachments.filter((x) => x.id !== att.id);
-        renderAttachTray();
-        syncQuickSendButton();
+        onRemove(att.id);
       });
       chip.append(rm);
       tray.append(chip);
@@ -1086,19 +1105,133 @@ export function createOverlayController(deps) {
     requestAnimationFrame(() => syncGeometryFromState());
   }
 
+  /** Renders `#ov-attach-tray` inside L2 composer (thumbnails for images, chips for files/paths). */
+  function renderAttachTray() {
+    const tray = document.getElementById("ov-attach-tray");
+    if (tray === null) return;
+    renderAttachmentChipsInto(tray, state.attachments, (id) => {
+      state.attachments = state.attachments.filter((x) => x.id !== id);
+      renderAttachTray();
+      syncQuickSendButton();
+    });
+  }
+
+  /** Renders the in-place Seat Inspector attachment tray without rebuilding the inspector DOM.
+   * @param {string} seatKey
+   */
+  function renderInspectorAttachTray(seatKey) {
+    const tray = document.querySelector(`[data-insp-tray="${CSS.escape(seatKey)}"]`);
+    if (!(tray instanceof HTMLElement)) return;
+    const list = state.inspAttachmentsBySeat.get(seatKey) ?? [];
+    renderAttachmentChipsInto(tray, list, (id) => {
+      const next = (state.inspAttachmentsBySeat.get(seatKey) ?? []).filter((x) => x.id !== id);
+      if (next.length === 0) state.inspAttachmentsBySeat.delete(seatKey);
+      else state.inspAttachmentsBySeat.set(seatKey, next);
+      renderInspectorAttachTray(seatKey);
+    });
+  }
+
+  /** Creates an OverlayAttachment and starts local bridge persistence when online.
+   * @param {File} f
+   * @param {() => void} onUpdated
+   * @returns {OverlayAttachment}
+   */
+  function createOverlayAttachment(f, onUpdated) {
+    const isImage =
+      f.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|svg|heic)$/i.test(f.name || "");
+    const name = deps.normalizeAttachmentName(f, isImage);
+    /** @type {OverlayAttachment} */
+    const item = {
+      id: `ov-att-${state.attSeq++}`,
+      name,
+      size: f.size,
+      mime: f.type || (isImage ? "image/png" : "application/octet-stream"),
+      isImage,
+      file: f,
+      uploading: !page.demo,
+      uploadPromise: null,
+    };
+    if (!page.demo) {
+      item.uploadPromise = deps
+        .uploadLocalAttachment(f, name)
+        .then((uploaded) => {
+          item.uploading = false;
+          if (uploaded !== null) {
+            item.path = uploaded.path;
+            item.url = uploaded.url;
+          }
+          onUpdated();
+          return item.path ?? null;
+        })
+        .catch(() => {
+          item.uploading = false;
+          onUpdated();
+          return null;
+        });
+    }
+    return item;
+  }
+
+  /** Awaits pending uploads for an overlay attachment list and formats body + metadata.
+   * @param {string} rawText
+   * @param {OverlayAttachment[]} list
+   */
+  async function buildOverlayAttachmentsPayload(rawText, list) {
+    for (const a of list) {
+      if (a.uploadPromise !== null && a.uploadPromise !== undefined) {
+        try {
+          await a.uploadPromise;
+        } catch {
+          // Ignore upload failure; fall back to metadata tag.
+        }
+      }
+    }
+    const trimmed = rawText.trim();
+    const parts = trimmed !== "" ? [trimmed] : list.length > 0 ? ["请查看附带的附件："] : [];
+    const attachmentsMeta = list.map((a) => ({
+      name: a.name,
+      size: a.size,
+      mime: a.mime ?? (a.isImage ? "image/png" : "application/octet-stream"),
+      is_image: a.isImage,
+      path: a.path ?? null,
+      url: a.url ?? null,
+    }));
+    for (const a of list) {
+      const sizeStr = a.size > 0 ? ` · ${deps.fmtSize(a.size)}` : "";
+      if (typeof a.path === "string" && a.path !== "") {
+        const kindLbl = a.isImage ? "附件图片" : "附件文件";
+        parts.push(`[${kindLbl}: ${a.name}${sizeStr}] 本地路径: ${a.path}`);
+      } else {
+        parts.push(`[附件: ${a.name}${sizeStr}]`);
+      }
+    }
+    return { body: parts.join("\n"), attachmentsMeta };
+  }
+
+  /** @param {string} seatKey @param {FileList | File[]} files */
+  function addInspectorFiles(seatKey, files) {
+    const list = Array.from(files);
+    if (list.length === 0) return;
+    const cur = state.inspAttachmentsBySeat.get(seatKey) ?? [];
+    for (const f of list) {
+      cur.push(createOverlayAttachment(f, () => renderInspectorAttachTray(seatKey)));
+    }
+    state.inspAttachmentsBySeat.set(seatKey, cur);
+    renderInspectorAttachTray(seatKey);
+    showToast(`已附加 ${list.length} 项到当前会话输入框`);
+  }
+
   /** @param {FileList | File[]} files */
   function addOverlayFiles(files) {
-    const list = [...files];
+    const list = Array.from(files);
     if (list.length === 0) return;
+    if (state.mode === "expanded" && state.inspectedSeat !== null) {
+      const inspKey = `${state.inspectedSeat.line}|${state.inspectedSeat.seat}`;
+      addInspectorFiles(inspKey, list);
+      return;
+    }
     for (const f of list) {
-      const isImage = f.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|svg)$/i.test(f.name);
-      state.attachments.push({
-        id: `ov-att-${state.attSeq++}`,
-        name: f.name || (isImage ? "screenshot.png" : "attachment"),
-        size: f.size,
-        isImage,
-        file: f,
-      });
+      state.attachments.push(createOverlayAttachment(f, () => renderAttachTray()));
     }
     if (state.mode !== "expanded") setMode("expanded");
     renderAttachTray();
@@ -1112,6 +1245,44 @@ export function createOverlayController(deps) {
    * @param {{ files?: { name: string, path?: string, isImage?: boolean }[], text?: string, url?: string }} payload */
   function acceptNativeDropPayload(payload) {
     const files = Array.isArray(payload?.files) ? payload.files : [];
+    const inspecting = state.mode === "expanded" && state.inspectedSeat !== null;
+    if (inspecting && state.inspectedSeat !== null) {
+      const inspKey = `${state.inspectedSeat.line}|${state.inspectedSeat.seat}`;
+      const cur = state.inspAttachmentsBySeat.get(inspKey) ?? [];
+      for (const f of files) {
+        cur.push({
+          id: `ov-att-${state.attSeq++}`,
+          name: String(f.name || "file"),
+          size: 0,
+          isImage: f.isImage === true || /\.(png|jpe?g|webp|gif)$/i.test(String(f.name || "")),
+          ...(typeof f.path === "string" ? { path: f.path } : {}),
+        });
+      }
+      if (files.length > 0) {
+        state.inspAttachmentsBySeat.set(inspKey, cur);
+        renderInspectorAttachTray(inspKey);
+      }
+      const snippet =
+        typeof payload?.url === "string" && payload.url.trim() !== ""
+          ? payload.url.trim()
+          : typeof payload?.text === "string" && payload.text.trim() !== ""
+            ? payload.text.trim().slice(0, 240)
+            : "";
+      const inspInp = /** @type {HTMLInputElement | null} */ (
+        document.querySelector(".ov-insp-input")
+      );
+      if (inspInp !== null && snippet !== "") {
+        inspInp.value = inspInp.value.trim() ? `${inspInp.value.trim()} ${snippet}` : snippet;
+        state.inspDraftBySeat.set(inspKey, inspInp.value);
+      }
+      inspInp?.focus();
+      showToast(
+        files.length > 0
+          ? `已接住 ${files.length} 个拖入文件到当前会话`
+          : "已接住拖入内容到当前会话",
+      );
+      return;
+    }
     for (const f of files) {
       state.attachments.push({
         id: `ov-att-${state.attSeq++}`,
@@ -1488,8 +1659,8 @@ export function createOverlayController(deps) {
     searchInput.placeholder = "任务自动新建 Agent · @seat 指定 · ⌘V 贴图…";
     searchInput.autocomplete = "off";
     searchInput.addEventListener("paste", (e) => {
-      const files = e.clipboardData?.files;
-      if (files !== undefined && files.length > 0) {
+      const files = deps.extractClipboardFiles(e);
+      if (files.length > 0) {
         e.preventDefault();
         addOverlayFiles(files);
       }
@@ -1538,15 +1709,39 @@ export function createOverlayController(deps) {
 
     const runQuickDispatch = async () => {
       if (page.sending.overlay) return;
-      const cmd = resolveQuickCommand();
-      if (cmd === null) return;
+      const initialCmd = resolveQuickCommand();
+      if (initialCmd === null) return;
       page.sending.overlay = true;
       quickSendBtn.disabled = true;
       let r;
+      let cmd = initialCmd;
       try {
+        for (const a of state.attachments) {
+          if (a.uploadPromise !== null && a.uploadPromise !== undefined) {
+            try {
+              await a.uploadPromise;
+            } catch {
+              // Fallback to name-only placeholder
+            }
+          }
+        }
+        cmd = resolveQuickCommand() ?? initialCmd;
+        const attachmentsMeta = state.attachments.map((a) => ({
+          name: a.name,
+          size: a.size,
+          mime: a.mime ?? (a.isImage ? "image/png" : "application/octet-stream"),
+          is_image: a.isImage,
+          path: a.path ?? null,
+          url: a.url ?? null,
+        }));
         r = await deps.ask(
           "msg.publish",
-          { subject: `seat.${cmd.seat}`, body: cmd.body, mode: "turn" },
+          {
+            subject: `seat.${cmd.seat}`,
+            body: cmd.body,
+            mode: "turn",
+            ...(attachmentsMeta.length > 0 ? { attachments: attachmentsMeta } : {}),
+          },
           cmd.line,
         );
       } finally {
@@ -1848,7 +2043,7 @@ export function createOverlayController(deps) {
         if (
           (state.replyKey !== null || state.rejectKey !== null) &&
           target.closest(
-            ".ov-inline-form, [data-ov-reply-btn], [data-ov-reject-btn], #proposal-sheet, #proposal-backdrop",
+            ".ov-inline-form, .ov-inline-detail, .ov-inline-actions, [data-ov-reply-btn], [data-ov-reject-btn], #proposal-sheet, #proposal-backdrop",
           ) === null
         ) {
           state.replyKey = null;
@@ -2345,7 +2540,15 @@ export function createOverlayController(deps) {
             ) ?? null)
           : null;
       if (state.inspectedSeat !== null && inspTarget === null) {
-        state.inspectedSeat = null;
+        if (allSeatsCombined.length > 0) {
+          state.inspMissingTicks += 1;
+          if (state.inspMissingTicks >= 2) {
+            state.inspectedSeat = null;
+            state.inspMissingTicks = 0;
+          }
+        }
+      } else {
+        state.inspMissingTicks = 0;
       }
       const isInsp = inspTarget !== null;
       if (searchRowEl !== null) searchRowEl.hidden = isInsp;
@@ -2409,33 +2612,89 @@ export function createOverlayController(deps) {
         state.attachments.length > 0 || rawQ.includes(" ") || rawQ.startsWith("@")
           ? ""
           : rawQ.toLowerCase();
+      const inspKey = inspTarget !== null ? `${inspTarget.line}|${inspTarget.seat}` : "";
+      const inspMatchingBlocker =
+        inspTarget !== null
+          ? (blockers.find((b) => b.line === inspTarget.line && b.seat === inspTarget.seat) ?? null)
+          : null;
+      const inspComp = inspTarget !== null ? seatCompletion(inspTarget.obj) : null;
+      const inspSigObj =
+        inspTarget !== null
+          ? /** @type {Record<string, unknown> | undefined} */ (inspTarget.obj["signals"])
+          : undefined;
+      const inspTx = normalizeTranscript(inspSigObj?.["transcript"]).slice(-14);
+      const inspLastTx = inspTx[inspTx.length - 1];
+      const inspSteps =
+        inspSigObj?.["steps"] !== null && typeof inspSigObj?.["steps"] === "object"
+          ? /** @type {{ items?: { text: string, done?: boolean, active?: boolean }[] }} */ (
+              inspSigObj["steps"]
+            )
+          : null;
+      const inspAbort =
+        inspSigObj?.["abort"] !== null && typeof inspSigObj?.["abort"] === "object"
+          ? /** @type {{ summary?: string }} */ (inspSigObj["abort"])
+          : null;
       const inspSig =
         inspTarget !== null
-          ? `${inspTarget.key}:${inspTarget.state}:${inspTarget.ctx ?? ""}:${JSON.stringify(inspTarget.obj["signals"] ?? {}).length}`
+          ? JSON.stringify({
+              key: inspTarget.key,
+              title: inspTarget.title ?? "",
+              state: inspTarget.state,
+              ctx: inspTarget.ctx ?? "",
+              arch: deps.isSeatArchivedEffective(inspTarget.line, inspTarget.seat, inspTarget.obj),
+              compId: inspComp?.id ?? "",
+              compKind: inspComp?.kind ?? "",
+              compLen: inspComp?.body.length ?? 0,
+              txLen: inspTx.length,
+              txLast: inspLastTx
+                ? `${inspLastTx.at}|${inspLastTx.kind}|${inspLastTx.tool ?? ""}|${inspLastTx.text.length}`
+                : "",
+              steps: (inspSteps?.items ?? []).map(
+                (it) => `${it.done ? 1 : it.active ? 2 : 0}:${it.text}`,
+              ),
+              abort: inspAbort?.summary ?? "",
+              blocker: inspMatchingBlocker
+                ? `${inspMatchingBlocker.key}:${inspMatchingBlocker.detail}`
+                : "",
+            })
           : "";
-      const listSig = JSON.stringify({
-        tab: state.tab,
-        inspSig,
-        showArchived: state.showArchived,
-        showHistory: state.showHistory,
-        histLen: page.decisionHistory.length,
-        q,
-        replyKey: state.replyKey,
-        rejectKey: state.rejectKey,
-        kbIdx: state.kbIdx,
-        bKeys: blockers.map((b) => `${b.key}:${b.seatTitle ?? ""}`),
-        rKeys: reviews.map((r) => `${r.key}:${r.seatTitle ?? ""}:${r.itemKind}`),
-        sKeys: seats.map(
-          (s) => `${s.key}:${s.title ?? ""}:${s.state}:${s.ctx ?? ""}:${s.hasUnreadComp ? 1 : 0}`,
-        ),
-        aKeys: archivedSeats.map((s) => `${s.key}:${s.title ?? ""}`),
-      });
+      const listSig = isInsp
+        ? `insp|${inspSig}`
+        : JSON.stringify({
+            tab: state.tab,
+            showArchived: state.showArchived,
+            showHistory: state.showHistory,
+            histLen: page.decisionHistory.length,
+            q,
+            replyKey: state.replyKey,
+            rejectKey: state.rejectKey,
+            kbIdx: state.kbIdx,
+            bKeys: blockers.map((b) => `${b.key}:${b.seatTitle ?? ""}`),
+            rKeys: reviews.map((r) => `${r.key}:${r.seatTitle ?? ""}:${r.itemKind}`),
+            sKeys: seats.map(
+              (s) =>
+                `${s.key}:${s.title ?? ""}:${s.state}:${s.ctx ?? ""}:${s.hasUnreadComp ? 1 : 0}`,
+            ),
+            aKeys: archivedSeats.map((s) => `${s.key}:${s.title ?? ""}`),
+          });
 
       if (force || (!activeInList && listSig !== state.lastListSig)) {
+        const sameInsp = isInsp && inspKey === state.lastRenderedInspKey;
+        const prevColScrolls = sameInsp
+          ? Array.from(listEl.querySelectorAll(".ov-insp-col")).map((n) => n.scrollTop)
+          : [];
+        const prevInspInp = sameInsp
+          ? /** @type {HTMLInputElement | null} */ (listEl.querySelector(".ov-insp-input"))
+          : null;
+        const prevInpFocused = prevInspInp !== null && document.activeElement === prevInspInp;
+        const prevSelStart = prevInspInp?.selectionStart ?? null;
+        const prevSelEnd = prevInspInp?.selectionEnd ?? null;
+
         state.lastListSig = listSig;
+        state.lastRenderedInspKey = isInsp ? inspKey : "";
         listEl.replaceChildren();
         listEl.classList.toggle("is-inspecting", isInsp);
-        if (isInsp) listEl.scrollTop = 0;
+        if (isInsp && !sameInsp) listEl.scrollTop = 0;
 
         if (inspTarget !== null) {
           const s = inspTarget;
@@ -2740,9 +2999,15 @@ export function createOverlayController(deps) {
             if (comp.promptPreview !== "") {
               resCard.append(t("div", `问：${comp.promptPreview}`, { className: "dr-prompt" }));
             }
+            const inspMdKey = `insp|${inspKey}|${comp.id || comp.finishedAt || "result"}`;
             resCard.append(
               renderMarkdown(document, comp.body, {
                 collapsible: true,
+                expanded: state.expandedMdKeys.has(inspMdKey),
+                onToggleExpand: (next) => {
+                  if (next) state.expandedMdKeys.add(inspMdKey);
+                  else state.expandedMdKeys.delete(inspMdKey);
+                },
                 collapseChars: 1200,
                 collapseLines: 18,
                 onCopy: deps.copyText,
@@ -2801,6 +3066,11 @@ export function createOverlayController(deps) {
             if (txItems.length > 0) {
               const fold = document.createElement("details");
               fold.className = "ov-insp-tx-fold";
+              fold.open = state.inspTxFoldOpen.has(inspKey);
+              fold.addEventListener("toggle", () => {
+                if (fold.open) state.inspTxFoldOpen.add(inspKey);
+                else state.inspTxFoldOpen.delete(inspKey);
+              });
               const sum = document.createElement("summary");
               sum.textContent = `过程与历史记录 (${txItems.length} 条) ▸`;
               fold.append(sum);
@@ -2819,23 +3089,67 @@ export function createOverlayController(deps) {
               );
             } else {
               renderTxItemsInto(rightCol);
-              requestAnimationFrame(() => {
-                rightCol.scrollTop = rightCol.scrollHeight;
-              });
+              if (!sameInsp) {
+                requestAnimationFrame(() => {
+                  rightCol.scrollTop = rightCol.scrollHeight;
+                });
+              }
             }
           }
 
           bodyGrid.append(leftCol, rightCol);
           wrap.append(bodyGrid);
 
+          /** @type {HTMLInputElement | null} */
+          let mountedInspInp = null;
           if (!isArch) {
+            const composeWrap = document.createElement("div");
+            composeWrap.className = "ov-insp-compose-wrap";
+
+            const inspTray = document.createElement("div");
+            inspTray.className = "ov-insp-attach-tray";
+            inspTray.dataset["inspTray"] = inspKey;
+            inspTray.hidden = true;
+
+            const inspFileInput = document.createElement("input");
+            inspFileInput.type = "file";
+            inspFileInput.multiple = true;
+            inspFileInput.hidden = true;
+            inspFileInput.addEventListener("change", () => {
+              if (inspFileInput.files !== null && inspFileInput.files.length > 0) {
+                addInspectorFiles(inspKey, inspFileInput.files);
+              }
+              inspFileInput.value = "";
+            });
+
             const form = document.createElement("form");
             form.className = "ov-insp-compose";
+            const attachBtn = document.createElement("button");
+            attachBtn.type = "button";
+            attachBtn.className = "ov-insp-attach-btn";
+            attachBtn.title = "附加文件或 ⌘V 粘贴截图";
+            attachBtn.setAttribute("aria-label", "附加文件或图片");
+            attachBtn.append(iconEl(document, "paperclip", { size: 12 }));
+            attachBtn.addEventListener("click", () => inspFileInput.click());
+
             const inp = document.createElement("input");
             inp.type = "text";
             inp.className = "ov-insp-input";
-            inp.placeholder = `直接向「${s.title ?? `@${s.seat}`}」追加任务或指令… (Enter 发送)`;
+            inp.placeholder = `直接向「${s.title ?? `@${s.seat}`}」追加任务或指令… (Enter 发送 · ⌘V 贴图)`;
             inp.autocomplete = "off";
+            inp.value = state.inspDraftBySeat.get(inspKey) ?? "";
+            mountedInspInp = inp;
+            inp.addEventListener("input", () => {
+              if (inp.value === "") state.inspDraftBySeat.delete(inspKey);
+              else state.inspDraftBySeat.set(inspKey, inp.value);
+            });
+            inp.addEventListener("paste", (ev) => {
+              const files = deps.extractClipboardFiles(ev);
+              if (files.length > 0) {
+                ev.preventDefault();
+                addInspectorFiles(inspKey, files);
+              }
+            });
             inp.addEventListener("keydown", (ev) => {
               if (deps.isImeComposing(ev)) return;
               if (ev.key === "Escape") {
@@ -2853,8 +3167,9 @@ export function createOverlayController(deps) {
             form.addEventListener("submit", async (e) => {
               e.preventDefault();
               if (sending) return;
+              const staged = [...(state.inspAttachmentsBySeat.get(inspKey) ?? [])];
               const val = inp.value.trim();
-              if (!val) {
+              if (!val && staged.length === 0) {
                 triggerShake(form);
                 inp.focus();
                 return;
@@ -2862,9 +3177,17 @@ export function createOverlayController(deps) {
               sending = true;
               sendBtn.disabled = true;
               try {
+                const built = await buildOverlayAttachmentsPayload(val, staged);
                 const r = await deps.ask(
                   "msg.publish",
-                  { subject: `seat.${s.seat}`, body: val, mode: "turn" },
+                  {
+                    subject: `seat.${s.seat}`,
+                    body: built.body,
+                    mode: "turn",
+                    ...(built.attachmentsMeta.length > 0
+                      ? { attachments: built.attachmentsMeta }
+                      : {}),
+                  },
                   s.line,
                 );
                 if (!r.ok) {
@@ -2872,21 +3195,58 @@ export function createOverlayController(deps) {
                   return;
                 }
                 inp.value = "";
-                showToast(`已向「${s.title ?? `@${s.seat}`}」追加任务`);
-                void deps.refreshAllLinesSnapshot().then(() => render(true));
+                state.inspDraftBySeat.delete(inspKey);
+                state.inspAttachmentsBySeat.delete(inspKey);
+                renderInspectorAttachTray(inspKey);
+                showToast(
+                  staged.length > 0
+                    ? `已向「${s.title ?? `@${s.seat}`}」追加任务（含 ${staged.length} 个附件）`
+                    : `已向「${s.title ?? `@${s.seat}`}」追加任务`,
+                );
+                void deps.refreshAllLinesSnapshot().then(() => render(false));
               } finally {
                 sending = false;
                 sendBtn.disabled = false;
               }
             });
-            form.append(inp, sendBtn);
-            wrap.append(form);
-            if (comp?.kind === "needs_input") {
+            form.append(inspFileInput, attachBtn, inp, sendBtn);
+            composeWrap.append(inspTray, form);
+            wrap.append(composeWrap);
+
+            wrap.addEventListener("dragover", (ev) => {
+              ev.preventDefault();
+              wrap.classList.add("drag-over");
+            });
+            wrap.addEventListener("dragleave", () => wrap.classList.remove("drag-over"));
+            wrap.addEventListener("drop", (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              wrap.classList.remove("drag-over");
+              if (ev.dataTransfer?.files && ev.dataTransfer.files.length > 0) {
+                addInspectorFiles(inspKey, ev.dataTransfer.files);
+              }
+            });
+
+            if (comp?.kind === "needs_input" && !sameInsp) {
               requestAnimationFrame(() => inp.focus());
             }
           }
 
           listEl.append(wrap);
+          if (!isArch) renderInspectorAttachTray(inspKey);
+          if (sameInsp) {
+            const cols = listEl.querySelectorAll(".ov-insp-col");
+            prevColScrolls.forEach((top, idx) => {
+              const col = cols[idx];
+              if (col !== undefined && top > 0) col.scrollTop = top;
+            });
+            if (prevInpFocused && mountedInspInp !== null) {
+              mountedInspInp.focus();
+              if (prevSelStart !== null && prevSelEnd !== null) {
+                mountedInspInp.setSelectionRange(prevSelStart, prevSelEnd);
+              }
+            }
+          }
         } else if (state.showHistory) {
           /** @type {Record<import("./notify.js").HistoryKind, string>} */
           const labels = {
@@ -3161,11 +3521,17 @@ export function createOverlayController(deps) {
                   });
                   dHead.append(openSeatBtn);
                 }
+                const blkMdKey = `blk|${b.key}`;
                 detailBox.append(
                   dHead,
                   renderMarkdown(document, b.fullBody || b.detail, {
                     className: "ov-inline-detail-body",
                     collapsible: !isIdeAsk,
+                    expanded: state.expandedMdKeys.has(blkMdKey),
+                    onToggleExpand: (next) => {
+                      if (next) state.expandedMdKeys.add(blkMdKey);
+                      else state.expandedMdKeys.delete(blkMdKey);
+                    },
                     collapseChars: 750,
                     collapseLines: 12,
                     onCopy: deps.copyText,
