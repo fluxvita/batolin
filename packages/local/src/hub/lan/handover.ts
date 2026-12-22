@@ -30,6 +30,8 @@ import type { HandoverParams, LanKinds, Proposals } from "../proposals/proposals
 import { certificateProblem } from "./certificate.ts";
 import { currentConfirmKey } from "./confirm-keys.ts";
 import { namedDevice } from "./device-param.ts";
+import { deviceSchemaOf } from "./device-schemas.ts";
+import { type Mismatch, mismatch, mismatchError, type Side } from "./hub-schema.ts";
 import {
   type AddressCheck,
   MOVED_S,
@@ -77,8 +79,10 @@ const CHUNK_BYTES = 512 * 1024;
  * public keys, the lines, the rules, the names, the subscriptions, the notices, the relay's
  * queue). Not handed over: tokens and what only guards against floods (access_tokens, dpop_jti,
  * rate_counts, code_failures), what a LAN hub does not use (device_authorizations, join_keys,
- * invites), the joins waiting (they join again), the proposals still pending (cancelled), and the
- * databases' own bookkeeping (meta, but for the administrator).
+ * invites), the joins waiting (they join again), the proposals still pending (cancelled), what
+ * each device last said of the hub's storage version (lan_device_schemas: the new hub learns it
+ * from each next hello, 0040), and the databases' own bookkeeping (meta, but for the
+ * administrator).
  */
 export const HANDED_OVER: readonly { db: "control" | "relay"; table: string; where?: string }[] = [
   { db: "control", table: "users" },
@@ -147,6 +151,11 @@ export interface HandoverOptions {
   resume: () => void;
   /** The hand-over expired: the hub removes its key and its state, and stops (start.ts). */
   retire: () => void;
+  /**
+   * This hub as schema_mismatch names it (0040): its machine's device name, its batolin's
+   * version, its hub storage version.
+   */
+  ownSide: () => Side;
   /** How the new hub's address is checked (moved.ts AddressCheck; movedAddressProblem). */
   addressCheck?: AddressCheck;
   now?: () => number;
@@ -228,7 +237,26 @@ export class Handover {
     }
     const user = stableIdOf(db, d.user);
     if (user === null) throw new ControlError("not_found", "the target device's account");
+    // 0040, check 1: equal hub storage versions, by what the target last said; else not made.
+    const m = this.mismatch(device);
+    if (m !== null) {
+      const e = mismatchError(m);
+      throw new ControlError("schema_mismatch", e.message, e.extra);
+    }
     return { device, device_name: d.name, user };
+  }
+
+  /** This hub's storage version against what `device` last said in its hello (0040). */
+  private mismatch(device: string): Mismatch | null {
+    const name = this.o.db.prepare("SELECT name FROM devices WHERE id = ?").get(device) as
+      | { name: string }
+      | undefined;
+    const said = deviceSchemaOf(this.o.db, device);
+    return mismatch(this.o.ownSide(), {
+      device_name: name?.name ?? null,
+      version: said?.version ?? null,
+      hub_schema: said?.hub_schema ?? null,
+    });
   }
 
   /**
@@ -297,6 +325,11 @@ export class Handover {
     if (currentConfirmKey(this.o.db, params.device) === null) {
       throw new ControlError("not_allowed", "the target device has no confirm key in force");
     }
+    // 0040, check 3, in the transaction that enters moving: the target may have changed its
+    // batolin since. Not a ControlError: the confirmation is not taken (all rolled back) and the
+    // proposal stays pending, rather than failed.
+    const m = this.mismatch(params.device);
+    if (m !== null) throw mismatchError(m);
     const r = this.o.db
       .prepare(
         `UPDATE lan_handovers SET state = 'moving', started_at = ?

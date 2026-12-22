@@ -15,6 +15,7 @@ import { addLanDevice, addLanUser } from "../../src/hub/lan/accounts.ts";
 import { certify, fingerprintOf, makeCertificate, pemOf } from "../../src/hub/lan/certificate.ts";
 import { addConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
 import { HANDED_OVER, Handover, TRANSFER_MS } from "../../src/hub/lan/handover.ts";
+import { hubSchema } from "../../src/hub/lan/hub-schema.ts";
 import { checkMoved, MOVED_S } from "../../src/hub/lan/moved.ts";
 import { openLanStores, startLanHub } from "../../src/hub/lan/start.ts";
 import { canonicalize } from "../../src/hub/proposals/jcs.ts";
@@ -543,6 +544,7 @@ describe("hub.transfer.commit and hub.moved (5.11)", () => {
     const pushed: unknown[] = [];
     const h = new Handover({
       db,
+      ownSide: () => ({ device_name: "box", version: "0.2.0", hub_schema: hubSchema() }),
       relayDb: relay,
       proposals: { cancelPending: () => 0 } as unknown as Proposals,
       networkId: NETWORK,
@@ -716,6 +718,7 @@ describe("what the snapshot and a moved hub take", () => {
     t.after(() => relay.close());
     const h = new Handover({
       db,
+      ownSide: () => ({ device_name: "box", version: "0.2.0", hub_schema: hubSchema() }),
       relayDb: relay,
       proposals: { cancelPending: () => 0 } as unknown as Proposals,
       networkId: NETWORK,
