@@ -1,0 +1,795 @@
+// 0034 Decision Inbox confirmation sheet (spec §4.13, `packages/local/src/ui/inbox.ts`):
+//   - Opening a proposal ALWAYS calls `proposal.show` and renders `page.title`, `page.widens`
+//     (highlighted first), and `page.lines` exclusively from that response.
+//   - Submitting `proposal.confirm`, `proposal.reject`, or `hub.accept` sends the exact
+//     `content_sha256` returned by `proposal.show` and a passphrase proof (`type="password"`,
+//     `autocomplete="off"`, cleared immediately after the request).
+//   - On `content_changed`, informs the operator and re-fetches `proposal.show`.
+//   - Claiming a pending join calls `join.claim`, then passes its returned `proposal_id` to
+//     `proposal.show` so the hub's real verification code is shown for device comparison.
+//   - Zero synthetic IDs, hashes, or verification codes; zero demo bypasses.
+// Pure DOM nodes only; 100% CSP safe.
+
+import { SENDING_UNAVAILABLE_MESSAGE } from "./capabilities.js";
+import { iconEl } from "./icons.js";
+import { hideOverlaySurface, showOverlaySurface } from "./motion.js";
+import { textElement } from "./text.js";
+
+/** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
+function t(tag, text, o) {
+  return textElement(document, tag, text, o);
+}
+
+/**
+ * @typedef {{
+ *   proposal_id: string,
+ *   kind: string,
+ *   may_confirm: boolean,
+ *   expires_at: string | null,
+ *   content_sha256: string,
+ *   page: { title: string, widens: string[], lines: string[] },
+ * }} ProposalDetail
+ *
+ * @typedef {{ address: string, interface: string }} HubAddressCandidate
+ *
+ * @typedef {(op: string, params?: Record<string, unknown>, line?: string | null) => Promise<{ ok: true, result: unknown } | { ok: false, status?: number, error: { code: string, message?: string } }>} AskFn
+ */
+
+/**
+ * Calls `proposal.show` and normalizes the confirmation page and `content_sha256`.
+ * @param {AskFn} askFn
+ * @param {string} proposalId
+ * @returns {Promise<{ ok: true, detail: ProposalDetail } | { ok: false, error: { code: string, message?: string } }>}
+ */
+export async function fetchProposalDetail(askFn, proposalId) {
+  const r = await askFn("proposal.show", { proposal_id: proposalId });
+  if (!r.ok) return { ok: false, error: r.error };
+  const raw = /** @type {Record<string, unknown> | null} */ (
+    r.result !== null && typeof r.result === "object" ? r.result : null
+  );
+  if (raw === null) {
+    return { ok: false, error: { code: "bad_response", message: "proposal.show returned empty" } };
+  }
+  const pageRaw =
+    raw["page"] !== null && typeof raw["page"] === "object"
+      ? /** @type {Record<string, unknown>} */ (raw["page"])
+      : {};
+  const title = typeof pageRaw["title"] === "string" ? pageRaw["title"] : String(raw["kind"] ?? "");
+  const widens = Array.isArray(pageRaw["widens"])
+    ? pageRaw["widens"].filter((x) => typeof x === "string")
+    : [];
+  const lines = Array.isArray(pageRaw["lines"])
+    ? pageRaw["lines"].filter((x) => typeof x === "string")
+    : [];
+  const content_sha256 = typeof raw["content_sha256"] === "string" ? raw["content_sha256"] : "";
+  if (content_sha256 === "") {
+    return {
+      ok: false,
+      error: { code: "bad_response", message: "proposal.show did not return content_sha256" },
+    };
+  }
+  return {
+    ok: true,
+    detail: {
+      proposal_id: typeof raw["proposal_id"] === "string" ? raw["proposal_id"] : proposalId,
+      kind: typeof raw["kind"] === "string" ? raw["kind"] : "proposal",
+      may_confirm: raw["may_confirm"] === true,
+      expires_at: typeof raw["expires_at"] === "string" ? raw["expires_at"] : null,
+      content_sha256,
+      page: { title, widens, lines },
+    },
+  };
+}
+
+/**
+ * Calls `proposal.confirm` or `proposal.reject` with the exact `content_sha256` from `proposal.show`.
+ * @param {AskFn} askFn
+ * @param {{ proposalId: string, contentSha256: string, action: "confirm" | "reject", passphrase: string }} opts
+ */
+export async function submitProposalDecision(askFn, opts) {
+  const op = opts.action === "confirm" ? "proposal.confirm" : "proposal.reject";
+  return askFn(op, {
+    proposal_id: opts.proposalId,
+    content_sha256: opts.contentSha256,
+    proof: { kind: "passphrase", passphrase: opts.passphrase },
+  });
+}
+
+/**
+ * Calls `hub.addresses` for `hub.handover` second-confirmation address selection.
+ * @param {AskFn} askFn
+ * @returns {Promise<{ ok: true, addresses: HubAddressCandidate[] } | { ok: false, error: { code: string, message?: string } }>}
+ */
+export async function fetchHubAddresses(askFn) {
+  const r = await askFn("hub.addresses", {});
+  if (!r.ok) return { ok: false, error: r.error };
+  const list = Array.isArray(r.result) ? r.result : [];
+  /** @type {HubAddressCandidate[]} */
+  const addresses = [];
+  for (const item of list) {
+    if (item === null || typeof item !== "object") continue;
+    const rec = /** @type {Record<string, unknown>} */ (item);
+    if (typeof rec["address"] === "string" && rec["address"] !== "") {
+      addresses.push({
+        address: rec["address"],
+        interface: typeof rec["interface"] === "string" ? rec["interface"] : "",
+      });
+    }
+  }
+  return { ok: true, addresses };
+}
+
+/**
+ * Calls `hub.accept` for a `hub.handover` proposal targeting this device.
+ * @param {AskFn} askFn
+ * @param {{ proposalId: string, contentSha256: string, listen?: string, sameUser?: boolean, passphrase: string }} opts
+ */
+export async function submitHubAccept(askFn, opts) {
+  return askFn("hub.accept", {
+    proposal_id: opts.proposalId,
+    content_sha256: opts.contentSha256,
+    ...(opts.listen ? { listen: opts.listen } : {}),
+    ...(opts.sameUser === true ? { same_user: true } : {}),
+    proof: { kind: "passphrase", passphrase: opts.passphrase },
+  });
+}
+
+/**
+ * Claims a pending join via `join.claim` and returns the hub's real `proposal_id` for `proposal.show`.
+ * Never fabricates a proposal ID, hash, or verification code.
+ * @param {AskFn} askFn
+ * @param {number} index
+ * @returns {Promise<{ ok: true, proposal_id: string } | { ok: false, error: { code: string, message?: string } }>}
+ */
+export async function claimPendingJoin(askFn, index) {
+  const r = await askFn("join.claim", { index });
+  if (!r.ok) return { ok: false, error: r.error };
+  const raw = /** @type {Record<string, unknown> | null} */ (
+    r.result !== null && typeof r.result === "object" ? r.result : null
+  );
+  const pid = typeof raw?.["proposal_id"] === "string" ? raw["proposal_id"] : "";
+  if (pid === "") {
+    return {
+      ok: false,
+      error: { code: "bad_response", message: "join.claim did not return proposal_id" },
+    };
+  }
+  return { ok: true, proposal_id: pid };
+}
+
+/**
+ * Rejects a pending join via `join.reject`.
+ * @param {AskFn} askFn
+ * @param {number} index
+ */
+export async function rejectPendingJoin(askFn, index) {
+  return askFn("join.reject", { index });
+}
+
+/**
+ * Creates the controller managing `#proposal-sheet` (0034 proposals, joins, and read-only question inspection).
+ * @param {{
+ *   page: any,
+ *   el: (id: string) => HTMLElement,
+ *   ask: AskFn,
+ *   isOverlaySurface: boolean,
+ *   captureFocusTarget: () => HTMLElement | null,
+ *   restoreFocusTarget: (node: HTMLElement | null) => void,
+ *   closeMenus: () => void,
+ *   draw: () => void,
+ *   renderOverlay: (force?: boolean) => void,
+ *   refreshInbox: () => Promise<void>,
+ *   recordHistory: (entry: { kind: "gov" | "seat" | "snooze", line: string, seat: string, summary: string }) => void,
+ *   showReceipt: (msg: string, isError?: boolean) => void,
+ *   enterSeatAction: (seat: string, line: string, btn?: HTMLButtonElement | null) => Promise<void>,
+ *   openSeatDrawer: (seat: string, opts?: { tab?: "overview" | "transcript" }) => void,
+ *   snoozeBlocker: (key: string, seat: string, line: string, detail: string) => void,
+ * }} deps
+ */
+export function createInboxSheetController(deps) {
+  const { page, el } = deps;
+  /** @type {HTMLElement | null} */
+  let lastFocusBeforeSheet = null;
+  let loadSeq = 0;
+
+  function syncOverlaySheetBodyClass() {
+    if (!deps.isOverlaySurface) return;
+    const open =
+      page.activeProposal !== null || page.activeJoin !== null || page.activeDecision !== null;
+    document.body.classList.toggle("has-ov-sheet", open);
+  }
+
+  function focusModalSheet() {
+    const sheet = el("proposal-sheet");
+    sheet.tabIndex = -1;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && !sheet.contains(active)) active.blur();
+    requestAnimationFrame(() => {
+      if (!sheet.hidden && !sheet.contains(document.activeElement)) {
+        sheet.focus({ preventScroll: true });
+      }
+    });
+  }
+
+  function clearPassphraseInput() {
+    const passEl = /** @type {HTMLInputElement | null} */ (
+      document.getElementById("prop-passphrase")
+    );
+    if (passEl !== null) passEl.value = "";
+  }
+
+  function closeProposalSheet() {
+    loadSeq++;
+    clearPassphraseInput();
+    page.activeProposal = null;
+    page.activeJoin = null;
+    page.activeDecision = null;
+    syncOverlaySheetBodyClass();
+    hideOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"));
+    const prev = lastFocusBeforeSheet;
+    lastFocusBeforeSheet = null;
+    deps.restoreFocusTarget(prev);
+    if (deps.isOverlaySurface) requestAnimationFrame(() => deps.renderOverlay(true));
+  }
+
+  /**
+   * Opens a proposal sheet by fetching `proposal.show` from the server.
+   * @param {import("./threads.js").DecisionProposal | string} proposalOrId
+   * @param {{ fromJoin?: boolean, banner?: string }} [opts]
+   */
+  async function openProposalSheet(proposalOrId, opts = {}) {
+    const proposalId = typeof proposalOrId === "string" ? proposalOrId : proposalOrId.proposal_id;
+    const mySeq = ++loadSeq;
+    lastFocusBeforeSheet = deps.captureFocusTarget();
+    deps.closeMenus();
+    page.activeProposal = {
+      proposal_id: proposalId,
+      loading: true,
+      error: null,
+      detail: null,
+      hubAddresses: [],
+      hubAddressesError: null,
+      fromJoin: opts.fromJoin === true,
+      banner: opts.banner ?? "",
+    };
+    page.activeJoin = null;
+    page.activeDecision = null;
+    syncOverlaySheetBodyClass();
+    showOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"));
+    renderProposalSheet();
+    focusModalSheet();
+
+    const res = await fetchProposalDetail(deps.ask, proposalId);
+    if (mySeq !== loadSeq || page.activeProposal === null) return;
+    if (!res.ok) {
+      page.activeProposal.loading = false;
+      page.activeProposal.error = res.error;
+      renderProposalSheet();
+      return;
+    }
+
+    page.activeProposal.loading = false;
+    page.activeProposal.detail = res.detail;
+    renderProposalSheet();
+
+    if (res.detail.kind === "hub.handover" && res.detail.may_confirm) {
+      const addrRes = await fetchHubAddresses(deps.ask);
+      if (mySeq !== loadSeq || page.activeProposal === null) return;
+      if (addrRes.ok) {
+        page.activeProposal.hubAddresses = addrRes.addresses;
+      } else {
+        page.activeProposal.hubAddressesError = addrRes.error;
+      }
+      renderProposalSheet();
+    }
+  }
+
+  /** @param {import("./threads.js").DecisionJoin} j */
+  function openJoinSheet(j) {
+    loadSeq++;
+    lastFocusBeforeSheet = deps.captureFocusTarget();
+    deps.closeMenus();
+    page.activeJoin = j;
+    page.activeProposal = null;
+    page.activeDecision = null;
+    syncOverlaySheetBodyClass();
+    showOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"));
+    renderProposalSheet();
+    focusModalSheet();
+  }
+
+  /**
+   * Opens a read-only question detail sheet for `signals.question` (sending disabled; directs to `seat.enter`).
+   * @param {{ key: string, overlayKey?: string, line: string, seat: string, priority: "P0" | "P1" | "P2", title: string, detail: string, threadId?: string, question: import("./graph.js").SeatQuestion }} dec
+   */
+  function openDecisionSheet(dec) {
+    loadSeq++;
+    lastFocusBeforeSheet = deps.captureFocusTarget();
+    deps.closeMenus();
+    page.activeDecision = dec;
+    page.activeProposal = null;
+    page.activeJoin = null;
+    page.decisionCtxExpanded = false;
+    syncOverlaySheetBodyClass();
+    showOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"));
+    renderProposalSheet();
+    focusModalSheet();
+  }
+
+  /** @param {HTMLElement} sheet @param {NonNullable<typeof page.activeDecision>} d */
+  function renderDecisionReadonlySheet(sheet, d) {
+    const head = document.createElement("div");
+    head.className = "prop-head";
+    const headInfo = document.createElement("div");
+    headInfo.append(
+      t("p", `${d.priority} · @${d.seat} (${d.line})`, { className: "eyebrow" }),
+      t("h2", d.title || "席位提问详情", { className: "prop-title" }),
+    );
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "ic-btn";
+    closeBtn.title = "关闭 (Esc)";
+    closeBtn.append(iconEl(document, "close", { size: 14 }));
+    closeBtn.addEventListener("click", closeProposalSheet);
+    head.append(headInfo, closeBtn);
+    sheet.append(head);
+
+    if (d.detail) {
+      const box = document.createElement("div");
+      box.className = "prop-lines";
+      box.append(t("p", d.detail, { multiline: true }));
+      sheet.append(box);
+    }
+
+    if (d.question.optionItems.length > 0) {
+      const lBox = document.createElement("div");
+      lBox.className = "prop-lines";
+      lBox.append(t("span", "候选项（只读参考）", { className: "drawer-subhead" }));
+      const ul = document.createElement("ul");
+      for (const opt of d.question.optionItems) {
+        const label = opt.recommended ? `${opt.label}（推荐）` : opt.label;
+        ul.append(t("li", opt.desc ? `${label} — ${opt.desc}` : label));
+      }
+      lBox.append(ul);
+      sheet.append(lBox);
+    }
+
+    sheet.append(t("p", SENDING_UNAVAILABLE_MESSAGE, { className: "hint" }));
+
+    const foot = document.createElement("div");
+    foot.className = "prop-foot";
+    const snoozeBtn = document.createElement("button");
+    snoozeBtn.type = "button";
+    snoozeBtn.className = "btn-subtle sm";
+    snoozeBtn.textContent = "暂缓 15m";
+    snoozeBtn.addEventListener("click", () => {
+      deps.snoozeBlocker(d.overlayKey ?? d.key, d.seat, d.line, d.title);
+      closeProposalSheet();
+    });
+    const inspBtn = document.createElement("button");
+    inspBtn.type = "button";
+    inspBtn.className = "btn-subtle sm";
+    inspBtn.textContent = "查看席位详情";
+    inspBtn.addEventListener("click", () => {
+      const seat = d.seat;
+      closeProposalSheet();
+      deps.openSeatDrawer(seat);
+    });
+    const enterBtn = document.createElement("button");
+    enterBtn.type = "button";
+    enterBtn.className = "btn-gold sm";
+    enterBtn.append(iconEl(document, "terminal", { size: 12 }), t("span", "进入终端回答"));
+    enterBtn.addEventListener("click", () => {
+      void deps.enterSeatAction(d.seat, d.line, enterBtn);
+    });
+    foot.append(snoozeBtn, inspBtn, enterBtn);
+    sheet.append(foot);
+  }
+
+  function renderProposalSheet() {
+    const sheet = el("proposal-sheet");
+    sheet.classList.remove("has-dec-scroll");
+    sheet.scrollTop = 0;
+    sheet.replaceChildren();
+
+    if (page.activeDecision !== null) {
+      renderDecisionReadonlySheet(sheet, page.activeDecision);
+      if (deps.isOverlaySurface) requestAnimationFrame(() => deps.renderOverlay(true));
+      return;
+    }
+
+    const pState = page.activeProposal;
+    const j = page.activeJoin;
+    if (pState === null && j === null) return;
+
+    const head = document.createElement("div");
+    head.className = "prop-head";
+    const headInfo = document.createElement("div");
+    const detail = /** @type {ProposalDetail | null} */ (pState?.detail ?? null);
+    headInfo.append(
+      t(
+        "p",
+        pState !== null
+          ? `提案确认 · ${detail?.kind ?? pState.proposal_id}`
+          : `设备加入请求 · #${j?.index ?? 0}`,
+        { className: "eyebrow" },
+      ),
+      t(
+        "h2",
+        pState !== null
+          ? (detail?.page.title ?? (pState.loading ? "正在读取确认页…" : "无法读取提案详情"))
+          : `${j?.rejoin ? "重连设备" : "新设备加入"}：${j?.device_name ?? ""}`,
+        { className: "prop-title" },
+      ),
+    );
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "ic-btn";
+    closeBtn.title = "关闭 (Esc)";
+    closeBtn.append(iconEl(document, "close", { size: 14 }));
+    closeBtn.addEventListener("click", closeProposalSheet);
+    head.append(headInfo, closeBtn);
+    sheet.append(head);
+
+    if (pState !== null) {
+      if (pState.banner) {
+        const notice = t("p", pState.banner, { className: "prop-err" });
+        sheet.append(notice);
+      }
+      if (pState.loading) {
+        sheet.append(t("p", "正在通过 proposal.show 拉取提案内容与哈希…", { className: "hint" }));
+        if (deps.isOverlaySurface) requestAnimationFrame(() => deps.renderOverlay(true));
+        return;
+      }
+      if (pState.error !== null || detail === null) {
+        const errCode = pState.error?.code ?? "error";
+        const errMsg = pState.error?.message ? `: ${pState.error.message}` : "";
+        sheet.append(t("p", `读取提案失败（${errCode}${errMsg}）。`, { className: "prop-err" }));
+        const foot = document.createElement("div");
+        foot.className = "prop-foot";
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.className = "btn-gold sm";
+        retryBtn.textContent = "重新读取";
+        retryBtn.addEventListener("click", () => {
+          void openProposalSheet(pState.proposal_id, { fromJoin: pState.fromJoin });
+        });
+        foot.append(retryBtn);
+        sheet.append(foot);
+        if (deps.isOverlaySurface) requestAnimationFrame(() => deps.renderOverlay(true));
+        return;
+      }
+
+      if (pState.fromJoin || detail.kind === "device.join") {
+        const verifyNotice = document.createElement("div");
+        verifyNotice.className = "prop-verify";
+        verifyNotice.append(
+          t("span", "请将下方确认页中的核对码与新设备屏幕逐字比对一致，确认无误后再签名。", {
+            className: "hint",
+          }),
+        );
+        sheet.append(verifyNotice);
+      }
+
+      if (detail.page.widens.length > 0) {
+        const wBox = document.createElement("div");
+        wBox.className = "prop-widens";
+        const wHead = document.createElement("div");
+        wHead.className = "prop-widens-head";
+        wHead.append(
+          iconEl(document, "alert", { size: 12 }),
+          t("span", `可能放宽权限的改动 (${detail.page.widens.length}) — 请逐条核对`),
+        );
+        const ul = document.createElement("ul");
+        for (const line of detail.page.widens) ul.append(t("li", line));
+        wBox.append(wHead, ul);
+        sheet.append(wBox);
+      }
+
+      if (detail.page.lines.length > 0) {
+        const lBox = document.createElement("div");
+        lBox.className = "prop-lines";
+        lBox.append(t("span", "确认页详情", { className: "drawer-subhead" }));
+        const ul = document.createElement("ul");
+        for (const line of detail.page.lines) ul.append(t("li", line));
+        lBox.append(ul);
+        sheet.append(lBox);
+      }
+
+      const hashRow = document.createElement("div");
+      hashRow.className = "prop-hash";
+      hashRow.title = detail.content_sha256;
+      hashRow.append(
+        iconEl(document, "lock", { size: 11 }),
+        t(
+          "span",
+          `content_sha256: ${detail.content_sha256.slice(0, 18)}…${detail.expires_at ? ` · 过期 ${detail.expires_at.slice(11, 16)}` : ""}`,
+        ),
+      );
+      sheet.append(hashRow);
+
+      const errP = t("p", "", { className: "prop-err" });
+      errP.hidden = true;
+
+      const form = document.createElement("form");
+      form.className = "prop-proof";
+      const isHandover = detail.kind === "hub.handover";
+      const supportsPassphrase = page.capabilities.supportsPassphrase === true;
+
+      if (!supportsPassphrase) {
+        form.append(
+          t(
+            "p",
+            "当前界面进程未在 ui.info.presence 中宣告支持 passphrase，无法从网页提交签名确认或拒绝。",
+            { className: "hint" },
+          ),
+        );
+        sheet.append(form);
+        if (deps.isOverlaySurface) requestAnimationFrame(() => deps.renderOverlay(true));
+        return;
+      }
+
+      /** @type {HTMLSelectElement | null} */
+      let listenSelect = null;
+      /** @type {HTMLInputElement | null} */
+      let sameUserCheck = null;
+
+      if (isHandover && detail.may_confirm) {
+        const addrs = /** @type {HubAddressCandidate[]} */ (pState.hubAddresses ?? []);
+        if (addrs.length > 0) {
+          const addrRow = document.createElement("div");
+          addrRow.className = "prop-lines";
+          addrRow.append(
+            t("span", "接手中枢监听地址 (hub.addresses)", { className: "drawer-subhead" }),
+          );
+          listenSelect = document.createElement("select");
+          listenSelect.id = "prop-hub-listen";
+          listenSelect.className = "prop-pass";
+          for (const c of addrs) {
+            const opt = document.createElement("option");
+            opt.value = c.address;
+            opt.textContent = c.interface ? `${c.address} (${c.interface})` : c.address;
+            listenSelect.append(opt);
+          }
+          addrRow.append(listenSelect);
+          form.append(addrRow);
+        } else if (pState.hubAddressesError !== null) {
+          form.append(
+            t("p", `无法列出本机监听地址（${pState.hubAddressesError.code}）。`, {
+              className: "hint",
+            }),
+          );
+        }
+
+        const suLabel = document.createElement("label");
+        suLabel.className = "check-inline";
+        sameUserCheck = document.createElement("input");
+        sameUserCheck.type = "checkbox";
+        sameUserCheck.id = "prop-same-user";
+        suLabel.append(
+          sameUserCheck,
+          t("span", "已知晓同用户数据目录边界（§8.1：如本机接入了宿主账号，勾选 same_user）"),
+        );
+        form.append(suLabel);
+      }
+
+      if (!detail.may_confirm) {
+        form.append(
+          t(
+            "p",
+            "当前设备不是该提案此刻的确认人（may_confirm: false），只能撤回/拒绝，不能确认。",
+            { className: "hint" },
+          ),
+        );
+      }
+
+      const pass = document.createElement("input");
+      pass.id = "prop-passphrase";
+      pass.type = "password";
+      pass.autocomplete = "off";
+      pass.className = "prop-pass";
+      pass.placeholder = "输入本机确认口令（仅用于本次签名，请求结束立即清空）";
+      form.append(pass);
+
+      const foot = document.createElement("div");
+      foot.className = "prop-foot";
+      const rejectBtn = document.createElement("button");
+      rejectBtn.type = "button";
+      rejectBtn.className = "btn-subtle danger sm";
+      rejectBtn.textContent = detail.may_confirm ? "拒绝提案" : "撤回提案";
+      /** @type {HTMLButtonElement | null} */
+      let confirmBtn = null;
+      if (detail.may_confirm) {
+        confirmBtn = document.createElement("button");
+        confirmBtn.type = "submit";
+        confirmBtn.className = "btn-gold sm";
+        confirmBtn.dataset["propConfirm"] = "1";
+        confirmBtn.append(
+          iconEl(document, "key", { size: 12 }),
+          t("span", isHandover ? "确认并接手中枢 (hub.accept)" : "核对无误并签名确认"),
+        );
+      }
+
+      /** @param {"confirm" | "reject"} action */
+      const submitDecision = async (action) => {
+        const secret = pass.value;
+        if (!secret) {
+          errP.textContent = "请输入本机确认口令以提供人在场证明。";
+          errP.hidden = false;
+          pass.focus();
+          return;
+        }
+        if (confirmBtn !== null) confirmBtn.disabled = true;
+        rejectBtn.disabled = true;
+        errP.hidden = true;
+        try {
+          const r =
+            action === "confirm" && isHandover
+              ? await submitHubAccept(deps.ask, {
+                  proposalId: detail.proposal_id,
+                  contentSha256: detail.content_sha256,
+                  ...(listenSelect?.value ? { listen: listenSelect.value } : {}),
+                  ...(sameUserCheck?.checked ? { sameUser: true } : {}),
+                  passphrase: secret,
+                })
+              : await submitProposalDecision(deps.ask, {
+                  proposalId: detail.proposal_id,
+                  contentSha256: detail.content_sha256,
+                  action,
+                  passphrase: secret,
+                });
+          if (!r.ok) {
+            if (r.error.code === "content_changed") {
+              await openProposalSheet(detail.proposal_id, {
+                fromJoin: pState.fromJoin,
+                banner:
+                  "提案内容已变化（content_changed），未执行签名，已重新拉取最新确认页，请再次核对。",
+              });
+              return;
+            }
+            const msg = r.error.message ? `：${r.error.message}` : "";
+            errP.textContent = `操作失败（${r.error.code}${msg}）`;
+            errP.hidden = false;
+            return;
+          }
+          deps.recordHistory({
+            kind: "gov",
+            line: detail.kind,
+            seat: detail.proposal_id.slice(0, 8),
+            summary:
+              action === "confirm"
+                ? isHandover
+                  ? "已确认并接手中枢"
+                  : "已签名确认提案"
+                : "已拒绝/撤回提案",
+          });
+          deps.showReceipt(
+            action === "confirm"
+              ? isHandover
+                ? "已确认并完成中枢接手"
+                : "提案已确认"
+              : "提案已拒绝",
+          );
+          closeProposalSheet();
+          await deps.refreshInbox();
+          deps.draw();
+          if (deps.isOverlaySurface) deps.renderOverlay(true);
+        } finally {
+          // 0034 guardrail: never retain passphrase anywhere in DOM or memory.
+          pass.value = "";
+          if (confirmBtn !== null) confirmBtn.disabled = false;
+          rejectBtn.disabled = false;
+        }
+      };
+
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (detail.may_confirm) void submitDecision("confirm");
+      });
+      rejectBtn.addEventListener("click", () => void submitDecision("reject"));
+      foot.append(rejectBtn, ...(confirmBtn !== null ? [confirmBtn] : []));
+      form.append(errP, foot);
+      sheet.append(form);
+      if (deps.isOverlaySurface) requestAnimationFrame(() => deps.renderOverlay(true));
+      return;
+    }
+
+    if (j !== null) {
+      const infoNote = document.createElement("div");
+      infoNote.className = "prop-verify";
+      infoNote.append(
+        t(
+          "span",
+          "点击「认领并查看核对码」将调用 join.claim 生成提案，随后通过 proposal.show 显示中枢给出的核对码以供与新设备比对。",
+          { className: "hint" },
+        ),
+      );
+      const lBox = document.createElement("div");
+      lBox.className = "prop-lines";
+      const ul = document.createElement("ul");
+      ul.append(
+        t("li", `device_name: ${j.device_name}`),
+        t("li", `address: ${j.address || "LAN"}`),
+        t("li", `type: ${j.rejoin ? "rejoin" : "new device"}`),
+        ...(j.created ? [t("li", `created: ${j.created}`)] : []),
+      );
+      lBox.append(ul);
+
+      const errP = t("p", "", { className: "prop-err" });
+      errP.hidden = true;
+
+      const foot = document.createElement("div");
+      foot.className = "prop-foot";
+      const rejectBtn = document.createElement("button");
+      rejectBtn.type = "button";
+      rejectBtn.className = "btn-subtle danger sm";
+      rejectBtn.textContent = "拒绝加入";
+      const claimBtn = document.createElement("button");
+      claimBtn.type = "button";
+      claimBtn.className = "btn-gold sm";
+      claimBtn.dataset["joinClaim"] = "1";
+      claimBtn.append(iconEl(document, "shield", { size: 12 }), t("span", "认领并查看核对码"));
+
+      rejectBtn.addEventListener("click", async () => {
+        rejectBtn.disabled = true;
+        claimBtn.disabled = true;
+        errP.hidden = true;
+        try {
+          const r = await rejectPendingJoin(deps.ask, j.index);
+          if (!r.ok) {
+            errP.textContent = `拒绝失败（${r.error.code}${r.error.message ? `：${r.error.message}` : ""}）`;
+            errP.hidden = false;
+            return;
+          }
+          deps.recordHistory({
+            kind: "gov",
+            line: "join",
+            seat: j.device_name,
+            summary: `已拒绝加入请求 #${j.index}`,
+          });
+          deps.showReceipt(`已拒绝 ${j.device_name} 的加入请求`);
+          closeProposalSheet();
+          await deps.refreshInbox();
+          deps.draw();
+          if (deps.isOverlaySurface) deps.renderOverlay(true);
+        } finally {
+          rejectBtn.disabled = false;
+          claimBtn.disabled = false;
+        }
+      });
+
+      claimBtn.addEventListener("click", async () => {
+        rejectBtn.disabled = true;
+        claimBtn.disabled = true;
+        errP.hidden = true;
+        try {
+          const res = await claimPendingJoin(deps.ask, j.index);
+          if (!res.ok) {
+            errP.textContent = `认领失败（${res.error.code}${res.error.message ? `：${res.error.message}` : ""}）`;
+            errP.hidden = false;
+            return;
+          }
+          await deps.refreshInbox();
+          await openProposalSheet(res.proposal_id, { fromJoin: true });
+          deps.draw();
+        } finally {
+          rejectBtn.disabled = false;
+          claimBtn.disabled = false;
+        }
+      });
+
+      foot.append(rejectBtn, claimBtn);
+      sheet.append(infoNote, lBox, errP, foot);
+      if (deps.isOverlaySurface) requestAnimationFrame(() => deps.renderOverlay(true));
+    }
+  }
+
+  return {
+    openProposalSheet,
+    openJoinSheet,
+    openDecisionSheet,
+    closeProposalSheet,
+    renderProposalSheet,
+    syncOverlaySheetBodyClass,
+  };
+}

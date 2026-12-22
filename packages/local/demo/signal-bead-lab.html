@@ -1,0 +1,1489 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Batolin 悬浮通知语言实验室 · 原点 → 圆环 → 符号</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><circle cx='12' cy='12' r='7' fill='%230ea5e9'/></svg>">
+<style>
+:root {
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --sky: #0ea5e9;
+  --sky-bright: #38bdf8;
+  --gold: #f5b82e;
+  --gold-deep: #d97706;
+  --red: #e11d48;
+  --ok: #10b981;
+  --ink: #111318;
+  --ink-2: #475569;
+  --ink-3: #64748b;
+  --speed: 1;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  height: 100%;
+  font-family: var(--sans);
+  color: var(--ink);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ================= DESKTOP STAGE BACKGROUNDS ================= */
+.desktop {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  transition: background .35s ease;
+}
+.desktop[data-bg="light"] {
+  background:
+    radial-gradient(46% 52% at 18% 18%, rgba(56, 189, 248, .20), transparent 72%),
+    radial-gradient(44% 50% at 82% 82%, rgba(245, 184, 46, .20), transparent 72%),
+    radial-gradient(circle at 1px 1px, rgba(17, 19, 24, .065) 1px, transparent 0),
+    #f2f1eb;
+  background-size: 100% 100%, 100% 100%, 24px 24px, 100% 100%;
+}
+.desktop[data-bg="dark"] {
+  background:
+    radial-gradient(48% 48% at 22% 16%, rgba(14, 165, 233, .16), transparent 72%),
+    radial-gradient(42% 46% at 84% 84%, rgba(245, 184, 46, .12), transparent 72%),
+    linear-gradient(180deg, #0d1117 0%, #11151d 100%);
+  color: #e2e8f0;
+}
+.desktop[data-bg="wallpaper"] {
+  background:
+    radial-gradient(56% 54% at 30% 14%, rgba(56, 189, 248, .38), transparent 70%),
+    radial-gradient(50% 52% at 76% 36%, rgba(245, 184, 46, .28), transparent 72%),
+    radial-gradient(60% 60% at 50% 92%, rgba(99, 102, 241, .24), transparent 75%),
+    linear-gradient(160deg, #dde7f3 0%, #ebe6dc 55%, #d6e2ec 100%);
+}
+
+/* ================= SIMULATED MACOS MENU BAR ================= */
+.menubar {
+  position: relative;
+  z-index: 40;
+  height: 30px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: rgba(255, 255, 255, .64);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #111318;
+  user-select: none;
+}
+.desktop[data-bg="dark"] .menubar {
+  background: rgba(15, 19, 26, .76);
+  color: #f1f5f9;
+}
+.mb-left, .mb-right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.mb-app { font-weight: 700; letter-spacing: -.01em; }
+.mb-item { opacity: .82; }
+
+/* Simulated MacBook Notch */
+.mac-notch {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 156px;
+  height: 29px;
+  background: #0b0c10;
+  border-radius: 0 0 12px 12px;
+  pointer-events: none;
+  transition: opacity .24s ease, transform .24s ease;
+}
+.desktop[data-notch="off"] .mac-notch {
+  opacity: 0;
+  transform: translateX(-50%) translateY(-100%);
+}
+
+/* Menu Bar Resident Batolin Icon */
+.mb-batolin {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: 700 11.5px var(--mono);
+  cursor: pointer;
+  transition: background .15s;
+}
+.mb-batolin:hover { background: rgba(17, 19, 24, .08); }
+.desktop[data-bg="dark"] .mb-batolin:hover { background: rgba(255, 255, 255, .10); }
+.mb-glyph { width: 16px; height: 16px; display: block; }
+.mb-cnt { font-variant-numeric: tabular-nums; }
+.mb-cnt.is-question { color: #c47d05; }
+.mb-cnt.is-alert { color: #e11d48; }
+.mb-cnt.is-working { color: #0284c7; }
+.desktop[data-bg="dark"] .mb-cnt.is-question { color: #fbbf24; }
+.desktop[data-bg="dark"] .mb-cnt.is-alert { color: #fb7185; }
+.desktop[data-bg="dark"] .mb-cnt.is-working { color: #38bdf8; }
+
+/* ================= LIQUID DROP SIGNAL BEAD (TOP-CENTER) ================= */
+.drop-anchor {
+  position: fixed;
+  top: 29px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+}
+
+/* Gooey SVG Meniscus Bridge Layer — PURE SILHOUETTE for sticky liquid surface tension! */
+.liquid-bridge-svg {
+  position: absolute;
+  top: -10px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 460px;
+  height: 112px;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 1;
+}
+.liquid-goo-group {
+  filter: url(#liquid-goo);
+}
+.goo-ceiling {
+  transition: fill .32s ease;
+}
+.goo-neck {
+  transform-origin: 230px 10px;
+  transition:
+    fill .32s ease,
+    opacity calc(.28s / var(--speed)) ease;
+}
+.goo-body {
+  transition:
+    x calc(.46s / var(--speed)) cubic-bezier(.22, 1.24, .36, 1),
+    y calc(.46s / var(--speed)) cubic-bezier(.22, 1.26, .36, 1),
+    width calc(.46s / var(--speed)) cubic-bezier(.22, 1.22, .36, 1),
+    height calc(.42s / var(--speed)) cubic-bezier(.22, 1.22, .36, 1),
+    rx calc(.42s / var(--speed)) cubic-bezier(.22, 1.22, .36, 1),
+    fill .32s ease;
+}
+
+/* Material Themes for the Liquid Drop */
+/* 1. Crystal Liquid Glass (default) */
+.drop-shell {
+  position: relative;
+  z-index: 2;
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  height: 36px;
+  width: 42px;
+  padding: 0 7px;
+  border-radius: 14px 14px 20px 20px;
+  pointer-events: auto;
+  cursor: pointer;
+  overflow: hidden;
+  transform-origin: top center;
+  opacity: 0;
+  transform: translateY(-28px) scaleX(.52) scaleY(.40);
+  transition:
+    width calc(.46s / var(--speed)) cubic-bezier(.22, 1.24, .36, 1),
+    height calc(.40s / var(--speed)) cubic-bezier(.22, 1.24, .36, 1),
+    border-radius calc(.42s / var(--speed)) cubic-bezier(.22, 1.2, .36, 1),
+    transform calc(.52s / var(--speed)) cubic-bezier(.20, 1.32, .34, 1),
+    opacity calc(.28s / var(--speed)) ease,
+    padding calc(.36s / var(--speed)) ease,
+    box-shadow .32s ease,
+    background .32s ease;
+  user-select: none;
+}
+
+/* Material: Crystal Glass — pure borderless liquid refraction */
+.desktop[data-material="crystal"] .drop-shell {
+  background: linear-gradient(
+    165deg,
+    rgba(255, 255, 255, .78) 0%,
+    rgba(244, 251, 255, .58) 52%,
+    rgba(255, 250, 238, .68) 100%
+  );
+  backdrop-filter: blur(28px) saturate(210%) brightness(1.06);
+  -webkit-backdrop-filter: blur(28px) saturate(210%) brightness(1.06);
+  color: #111318;
+  box-shadow:
+    0 10px 28px -8px rgba(14, 165, 233, .20),
+    0 18px 36px -14px rgba(17, 19, 24, .16);
+}
+.desktop[data-material="crystal"] .goo-fill { fill: rgba(246, 251, 255, .74); }
+
+/* Material: Obsidian Mercury (melts seamlessly out of MacBook Notch — zero border!) */
+.desktop[data-material="obsidian"] .drop-shell {
+  background: linear-gradient(
+    170deg,
+    rgba(13, 15, 21, .95) 0%,
+    rgba(20, 24, 33, .90) 62%,
+    rgba(14, 17, 24, .95) 100%
+  );
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  color: #f8fafc;
+  box-shadow:
+    0 12px 30px -8px rgba(0, 0, 0, .44),
+    0 18px 38px -12px rgba(14, 165, 233, .16);
+}
+.desktop[data-material="obsidian"] .goo-fill { fill: rgba(13, 15, 20, .95); }
+
+/* Material: translucent light paper — soft paper elevation, zero border */
+.desktop[data-material="alabaster"] .drop-shell {
+  background: rgba(252, 251, 247, .92);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  color: #111318;
+  box-shadow:
+    0 10px 26px -8px rgba(17, 19, 24, .14),
+    0 18px 36px -14px rgba(245, 184, 46, .18);
+}
+.desktop[data-material="alabaster"] .goo-fill { fill: rgba(250, 249, 245, .92); }
+
+/* Tone Ambient Caustic Shadows (pure diffused light bloom, ZERO borders!) */
+.drop-shell.tone-question {
+  box-shadow:
+    0 10px 28px -6px rgba(245, 184, 46, .30),
+    0 18px 36px -14px rgba(17, 19, 24, .16);
+}
+.drop-shell.tone-alert {
+  box-shadow:
+    0 10px 30px -6px rgba(225, 29, 72, .32),
+    0 18px 38px -14px rgba(17, 19, 24, .18);
+}
+.drop-shell.tone-done {
+  box-shadow:
+    0 10px 26px -6px rgba(16, 185, 129, .26),
+    0 18px 34px -14px rgba(17, 19, 24, .14);
+}
+
+/* Specular Liquid Sheen Inside Drop */
+.drop-shell::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    110px circle at var(--mx, 50%) var(--my, 18%),
+    rgba(255, 255, 255, .45) 0%,
+    rgba(56, 189, 248, .12) 45%,
+    transparent 78%
+  );
+  pointer-events: none;
+  opacity: .72;
+}
+.desktop[data-material="obsidian"] .drop-shell::before {
+  background: radial-gradient(
+    110px circle at var(--mx, 50%) var(--my, 18%),
+    rgba(255, 255, 255, .16) 0%,
+    rgba(56, 189, 248, .10) 45%,
+    transparent 78%
+  );
+}
+
+/* Drop States: Hidden / L0.5 Bead / L1 Expanded Preview */
+.drop-shell.is-bead {
+  opacity: 1;
+  width: 44px;
+  height: 36px;
+  padding: 0 7px;
+  border-radius: 12px 12px 20px 20px;
+  transform: translateY(4px) scaleX(1) scaleY(1);
+}
+.drop-shell.is-bead.has-multi {
+  width: 60px;
+  padding: 0 9px;
+}
+.drop-shell.is-bead:hover {
+  transform: translateY(5px) scaleX(1.04) scaleY(.97);
+}
+.drop-shell.is-expanded {
+  opacity: 1;
+  width: 408px;
+  height: 44px;
+  padding: 0 9px 0 11px;
+  border-radius: 10px 10px 16px 16px;
+  transform: translateY(5px) scaleX(1) scaleY(1);
+}
+.drop-shell.is-dropping {
+  animation: liquidDropletFall calc(.62s / var(--speed)) cubic-bezier(.20, 1.30, .34, 1) both;
+}
+.drop-shell.is-retracting {
+  animation: liquidDropletAbsorb calc(.42s / var(--speed)) cubic-bezier(.55, 0, .85, .36) forwards;
+}
+.drop-shell.is-p0-pulse {
+  animation: p0LiquidBreath calc(2.2s / var(--speed)) ease-in-out infinite;
+}
+
+@keyframes liquidDropletFall {
+  0%   { opacity: 0; transform: translateY(-24px) scaleX(.56) scaleY(1.42); }
+  34%  { opacity: 1; transform: translateY(10px) scaleX(.84) scaleY(1.18); }
+  58%  { transform: translateY(2px) scaleX(1.10) scaleY(.90); }
+  78%  { transform: translateY(5.5px) scaleX(.97) scaleY(1.03); }
+  100% { opacity: 1; transform: translateY(4px) scaleX(1) scaleY(1); }
+}
+@keyframes liquidDropletAbsorb {
+  0%   { opacity: 1; transform: translateY(4px) scaleX(1) scaleY(1); }
+  40%  { opacity: .95; transform: translateY(7px) scaleX(.92) scaleY(1.10); }
+  100% { opacity: 0; transform: translateY(-28px) scaleX(.48) scaleY(1.38); }
+}
+@keyframes p0LiquidBreath {
+  0%, 100% { box-shadow: 0 10px 26px -6px rgba(225,29,72,.26), 0 18px 36px -14px rgba(17,19,24,.16); }
+  50%      { box-shadow: 0 12px 42px -2px rgba(225,29,72,.50), 0 20px 44px -12px rgba(17,19,24,.20); }
+}
+
+/* ================= CONSERVED-DOT SVG MORPH ENGINE (• -> ○ -> ? / ! / ✓) ================= */
+.morph-badge {
+  position: relative;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+}
+.morph-svg {
+  width: 26px;
+  height: 26px;
+  overflow: visible;
+  display: block;
+}
+
+/* Halo ripple wave behind ring */
+.m-ripple {
+  fill: none;
+  stroke-width: 1.5;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+/* Ring circle ○ */
+.m-ring {
+  fill: none;
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  stroke-dasharray: 56;
+  stroke-dashoffset: 56;
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+}
+/* Conserved Origin Dot • */
+.m-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition:
+    cy calc(.34s / var(--speed)) cubic-bezier(.22, 1.32, .36, 1),
+    r calc(.30s / var(--speed)) cubic-bezier(.22, 1.24, .36, 1),
+    fill .24s ease,
+    opacity .22s ease;
+}
+/* Semantic Strokes (? hook, ! bar, ✓ check) */
+.m-q-hook, .m-bang-bar, .m-check {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+}
+.m-q-hook {
+  stroke-width: 2.3;
+  stroke-dasharray: 28;
+  stroke-dashoffset: 28;
+}
+.m-bang-bar {
+  stroke-width: 2.5;
+  stroke-dasharray: 12;
+  stroke-dashoffset: 12;
+}
+.m-check {
+  stroke-width: 2.3;
+  stroke-dasharray: 22;
+  stroke-dashoffset: 22;
+}
+
+/* Phase Choreography driven by data-phase on .morph-svg */
+/* Phase: dot -> ring */
+.morph-svg[data-phase="ring"] .m-ring {
+  opacity: 1;
+  stroke-dashoffset: 0;
+  transition:
+    stroke-dashoffset calc(.32s / var(--speed)) cubic-bezier(.22, 1, .36, 1),
+    opacity calc(.16s / var(--speed)) ease;
+}
+.morph-svg[data-phase="ring"] .m-ripple {
+  animation: rippleOut calc(.56s / var(--speed)) cubic-bezier(.16, 1, .3, 1) forwards;
+}
+@keyframes rippleOut {
+  0%   { opacity: .65; transform: scale(.75); stroke-width: 2.2; }
+  100% { opacity: 0; transform: scale(1.62); stroke-width: .4; }
+}
+
+/* Phase: ring -> ? (ring dissolves completely so ? floats pure without a circle border!) */
+.morph-svg[data-glyph="question"][data-phase="glyph"] .m-ring {
+  opacity: 0;
+  stroke-dashoffset: 0;
+  transform: scale(1.16);
+  transition: opacity calc(.30s / var(--speed)) ease, transform calc(.34s / var(--speed)) ease;
+}
+.morph-svg[data-glyph="question"][data-phase="glyph"] .m-q-hook {
+  opacity: 1;
+  stroke-dashoffset: 0;
+  transition:
+    stroke-dashoffset calc(.38s / var(--speed)) cubic-bezier(.22, 1.20, .36, 1),
+    opacity calc(.12s / var(--speed)) ease;
+}
+
+/* Phase: ring -> ! (ring dissolves cleanly into pure bare ! glyph) */
+.morph-svg[data-glyph="alert"][data-phase="glyph"] .m-ring {
+  opacity: 0;
+  stroke-dashoffset: 0;
+  transform: scale(1.14);
+  transition: opacity calc(.28s / var(--speed)) ease, transform calc(.32s / var(--speed)) ease;
+}
+.morph-svg[data-glyph="alert"][data-phase="glyph"] .m-bang-bar {
+  opacity: 1;
+  stroke-dashoffset: 0;
+  transition:
+    stroke-dashoffset calc(.26s / var(--speed)) cubic-bezier(.22, 1.36, .36, 1),
+    opacity calc(.10s / var(--speed)) ease;
+}
+
+/* Phase: ring -> ✓ (ring dissolves cleanly into pure bare ✓ glyph) */
+.morph-svg[data-glyph="done"][data-phase="glyph"] .m-ring {
+  opacity: 0;
+  stroke-dashoffset: 0;
+  transform: scale(1.14);
+  transition: opacity calc(.28s / var(--speed)) ease, transform calc(.32s / var(--speed)) ease;
+}
+.morph-svg[data-glyph="done"][data-phase="glyph"] .m-check {
+  opacity: 1;
+  stroke-dashoffset: 0;
+  transition:
+    stroke-dashoffset calc(.34s / var(--speed)) cubic-bezier(.22, 1.18, .36, 1),
+    opacity calc(.12s / var(--speed)) ease;
+}
+
+/* Persistent Low-Power Idle Breath (only tiny opacity glow, zero heavy repaints!) */
+.drop-shell.is-bead.is-resting .morph-badge {
+  animation: quietGlow calc(3.8s / var(--speed)) ease-in-out infinite;
+}
+@keyframes quietGlow {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50%      { opacity: .82; transform: scale(.965); }
+}
+
+/* Bead Count Micro-Chip (when >1 pending) */
+.bead-count {
+  flex: none;
+  margin-left: 2px;
+  font: 700 11px var(--mono);
+  font-variant-numeric: tabular-nums;
+  opacity: .92;
+  transition: opacity .2s ease, width .24s ease;
+}
+.drop-shell.is-expanded .bead-count {
+  display: none;
+}
+
+/* Expanded L1 Summary Content inside Liquid Drop */
+.drop-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-left: 6px;
+  opacity: 0;
+  transform: translateX(-6px);
+  pointer-events: none;
+  transition:
+    opacity calc(.22s / var(--speed)) ease,
+    transform calc(.28s / var(--speed)) cubic-bezier(.22, 1, .36, 1);
+  white-space: nowrap;
+}
+.drop-shell.is-expanded .drop-content {
+  opacity: 1;
+  transform: translateX(0);
+  pointer-events: auto;
+  transition-delay: calc(.12s / var(--speed));
+}
+.dc-prio {
+  padding: 1.5px 5px;
+  border-radius: 5px;
+  font: 700 9.5px var(--mono);
+  flex: none;
+}
+.dc-prio.p0 { background: rgba(225, 29, 72, .16); color: #e11d48; }
+.dc-prio.p1 { background: rgba(245, 184, 46, .24); color: #b45309; }
+.dc-prio.p2 { background: rgba(14, 165, 233, .14); color: #0369a1; }
+.dc-prio.ok { background: rgba(16, 185, 129, .16); color: #047857; }
+.desktop[data-material="obsidian"] .dc-prio.p0 { background: rgba(244, 63, 94, .24); color: #fda4af; }
+.desktop[data-material="obsidian"] .dc-prio.p1 { background: rgba(245, 184, 46, .22); color: #fcd34d; }
+.desktop[data-material="obsidian"] .dc-prio.ok { background: rgba(16, 185, 129, .22); color: #6ee7b7; }
+
+.dc-seat { font: 700 12px var(--mono); flex: none; }
+.dc-msg {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  opacity: .84;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dc-act {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: #111318;
+  color: #fafaf8;
+  font: 600 11px var(--sans);
+  cursor: pointer;
+  transition: transform .14s ease, filter .14s ease;
+}
+.dc-act:hover { transform: translateY(-.5px); filter: brightness(1.12); }
+.dc-act.is-gold { background: linear-gradient(135deg, #f5c142, #e59d14); color: #111318; }
+.dc-act.is-red { background: #e11d48; color: #fff; }
+.dc-act.is-ok { background: #10b981; color: #fff; }
+.desktop[data-material="obsidian"] .dc-act:not(.is-gold):not(.is-red):not(.is-ok) {
+  background: rgba(255, 255, 255, .14);
+  color: #fff;
+}
+.dc-later {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  opacity: .55;
+  font-size: 13px;
+  cursor: pointer;
+}
+.dc-later:hover { opacity: 1; background: rgba(128, 128, 128, .15); }
+
+/* 3.5s Rhythm-A Drain Hairline */
+.drop-progress {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 99px;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity .2s ease;
+}
+.drop-progress.is-running { opacity: 1; }
+.drop-progress i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  background: linear-gradient(90deg, var(--sky-bright), var(--gold));
+}
+.drop-shell.tone-alert .drop-progress i {
+  background: linear-gradient(90deg, var(--gold), var(--red));
+}
+.drop-shell.tone-done .drop-progress i {
+  background: linear-gradient(90deg, var(--sky-bright), var(--ok));
+}
+
+/* Mock 1-Click Decision Pop-Down Card (for testing click-through) */
+.mock-sheet {
+  margin-top: 8px;
+  width: 408px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, .90);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  box-shadow: 0 18px 46px -12px rgba(17, 19, 24, .20);
+  color: #111318;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  animation: sheetPop .24s cubic-bezier(.22, 1.2, .36, 1);
+}
+.desktop[data-material="obsidian"] .mock-sheet {
+  background: rgba(18, 22, 30, .94);
+  color: #f1f5f9;
+  box-shadow: 0 20px 50px -10px rgba(0, 0, 0, .55);
+}
+.mock-sheet[hidden] { display: none; }
+@keyframes sheetPop {
+  from { opacity: 0; transform: translateY(-10px) scale(.96); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+.ms-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ms-title { font-size: 13.5px; font-weight: 700; }
+.ms-opt {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: rgba(17, 19, 24, .045);
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background .15s, transform .14s;
+}
+.desktop[data-material="obsidian"] .ms-opt { background: rgba(255, 255, 255, .07); }
+.ms-opt:hover { background: rgba(245, 184, 46, .20); transform: translateY(-1px); }
+.ms-go { font: 600 10.5px var(--mono); opacity: .68; }
+
+/* ================= INTERACTIVE LAB CONTROL CONSOLE (CENTER-BOTTOM) ================= */
+.lab-panel {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  width: min(760px, calc(100vw - 28px));
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, .86);
+  backdrop-filter: blur(26px) saturate(185%);
+  -webkit-backdrop-filter: blur(26px) saturate(185%);
+  box-shadow: 0 20px 48px -14px rgba(17, 19, 24, .14);
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  z-index: 30;
+}
+.desktop[data-bg="dark"] .lab-panel {
+  background: rgba(18, 22, 30, .88);
+  box-shadow: 0 22px 54px -14px rgba(0, 0, 0, .52);
+  color: #f1f5f9;
+}
+
+.lab-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.lab-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lab-title h1 { font-size: 14px; font-weight: 700; letter-spacing: -.015em; }
+.lab-sub { font-size: 11.5px; opacity: .66; }
+
+/* Phase Timeline Stepper */
+.phase-rail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: rgba(17, 19, 24, .04);
+  font: 600 11px var(--mono);
+}
+.desktop[data-bg="dark"] .phase-rail { background: rgba(255, 255, 255, .05); }
+.p-step {
+  padding: 2px 7px;
+  border-radius: 6px;
+  opacity: .42;
+  transition: opacity .2s, background .2s, color .2s;
+}
+.p-step.is-on {
+  opacity: 1;
+  background: #111318;
+  color: #fafaf8;
+}
+.desktop[data-bg="dark"] .p-step.is-on { background: #f8fafc; color: #111318; }
+.p-arrow { opacity: .28; }
+
+.lab-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.lab-lbl {
+  font: 700 10.5px var(--mono);
+  opacity: .56;
+  min-width: 66px;
+}
+.t-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 31px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 9px;
+  background: rgba(17, 19, 24, .06);
+  color: inherit;
+  font: 600 12px var(--sans);
+  cursor: pointer;
+  transition: background .15s, transform .14s, box-shadow .16s;
+}
+.desktop[data-bg="dark"] .t-btn { background: rgba(255, 255, 255, .08); }
+.t-btn:hover { background: rgba(17, 19, 24, .11); transform: translateY(-1px); }
+.desktop[data-bg="dark"] .t-btn:hover { background: rgba(255, 255, 255, .14); }
+.t-btn.is-gold { background: rgba(245, 184, 46, .20); color: #9a5b00; }
+.t-btn.is-red  { background: rgba(225, 29, 72, .14); color: #be123c; }
+.t-btn.is-ok   { background: rgba(16, 185, 129, .15); color: #047857; }
+.desktop[data-bg="dark"] .t-btn.is-gold { color: #fcd34d; }
+.desktop[data-bg="dark"] .t-btn.is-red  { color: #fda4af; }
+.desktop[data-bg="dark"] .t-btn.is-ok   { color: #6ee7b7; }
+.t-btn.is-on {
+  background: #111318;
+  color: #fafaf8;
+  box-shadow: 0 4px 12px -4px rgba(17, 19, 24, .35);
+}
+.desktop[data-bg="dark"] .t-btn.is-on { background: #38bdf8; color: #091018; }
+
+.lab-tip {
+  font-size: 11.5px;
+  opacity: .64;
+  line-height: 1.5;
+  border-top: 1px solid rgba(128, 128, 128, .14);
+  padding-top: 9px;
+}
+
+/* Mock Background Desktop App Hint (to test non-intrusive legibility) */
+.bg-doc-card {
+  margin: 76px auto 0;
+  width: min(640px, calc(100vw - 40px));
+  padding: 22px 24px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, .44);
+  pointer-events: none;
+  opacity: .68;
+}
+.desktop[data-bg="dark"] .bg-doc-card {
+  background: rgba(255, 255, 255, .04);
+}
+.bg-doc-lines { display: flex; flex-direction: column; gap: 9px; margin-top: 12px; }
+.bg-doc-line {
+  height: 9px;
+  border-radius: 5px;
+  background: rgba(17, 19, 24, .09);
+}
+.desktop[data-bg="dark"] .bg-doc-line { background: rgba(255, 255, 255, .09); }
+</style>
+</head>
+<body>
+<div id="desktop" class="desktop" data-bg="light" data-material="alabaster" data-notch="on">
+  <!-- Simulated macOS Menu Bar -->
+  <header class="menubar">
+    <div class="mb-left">
+      <span class="mb-app"></span>
+      <span class="mb-app">Antigravity</span>
+      <span class="mb-item">File</span>
+      <span class="mb-item">Edit</span>
+      <span class="mb-item">View</span>
+      <span class="mb-item">Window</span>
+    </div>
+    <div class="mac-notch" aria-hidden="true"></div>
+    <div class="mb-right">
+      <button id="mb-batolin" class="mb-batolin" type="button" title="菜单栏 Batolin 常驻状态（点击呼起/恢复）">
+        <svg id="mb-glyph" class="mb-glyph" viewBox="0 0 18 18" aria-hidden="true">
+          <circle id="mb-core" cx="9" cy="9" r="3.4" fill="currentColor"/>
+        </svg>
+        <span id="mb-cnt" class="mb-cnt"></span>
+      </button>
+      <span class="mb-item">Wi-Fi</span>
+      <span id="mb-clock" class="mb-item">08:05</span>
+    </div>
+  </header>
+
+  <!-- Floating Top-Center Liquid Signal Drop Anchor -->
+  <div class="drop-anchor" id="drop-anchor">
+    <!-- Pure Liquid Meniscus Silhouette Layer (SVG Gooey Filter) -->
+    <svg class="liquid-bridge-svg" viewBox="0 0 460 112" aria-hidden="true">
+      <defs>
+        <filter id="liquid-goo" x="-20%" y="-20%" width="140%" height="160%">
+          <feGaussianBlur in="SourceGraphic" stdDeviation="6.5" result="blur"/>
+          <feColorMatrix in="blur" mode="matrix"
+            values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -9.5" result="goo"/>
+        </filter>
+      </defs>
+      <g class="liquid-goo-group">
+        <!-- Invisible ceiling reservoir glued to menu bar bottom edge -->
+        <rect class="goo-ceiling goo-fill" x="180" y="-4" width="100" height="15" rx="6"/>
+        <!-- Viscous neck stretching down during droplet formation -->
+        <ellipse id="goo-neck" class="goo-neck goo-fill" cx="230" cy="11" rx="14" ry="0" opacity="0"/>
+        <!-- Droplet / Expanded capsule silhouette -->
+        <rect id="goo-body" class="goo-body goo-fill" x="210" y="-12" width="40" height="28" rx="14"/>
+      </g>
+    </svg>
+
+    <!-- Crisp Foreground Liquid Glass Surface -->
+    <section id="drop-shell" class="drop-shell" aria-label="Batolin 悬浮通知微珠">
+      <div class="morph-badge">
+        <svg id="morph-svg" class="morph-svg" viewBox="0 0 24 24" data-glyph="idle" data-phase="dot" aria-hidden="true">
+          <!-- Optical Ripple Wave -->
+          <circle id="m-ripple" class="m-ripple" cx="12" cy="12" r="8.4" stroke="#f5b82e"/>
+          <!-- Outer Ring ○ -->
+          <circle id="m-ring" class="m-ring" cx="12" cy="12" r="8.4" stroke="#f5b82e"/>
+          <!-- ? Hook -->
+          <path id="m-q-hook" class="m-q-hook" d="M 9.1 9.5 C 9.1 6.4 14.9 6.4 14.9 9.5 C 14.9 11.4 12.6 11.9 12 13.3" stroke="#d97706"/>
+          <!-- ! Bar -->
+          <path id="m-bang-bar" class="m-bang-bar" d="M 12 6.6 L 12 13.4" stroke="#e11d48"/>
+          <!-- ✓ Check -->
+          <path id="m-check" class="m-check" d="M 7.5 12.3 L 10.6 15.4 L 16.6 8.8" stroke="#10b981"/>
+          <!-- Conserved Origin Dot • (becomes the bottom dot of ? and !) -->
+          <circle id="m-dot" class="m-dot" cx="12" cy="12" r="3.4" fill="#0ea5e9"/>
+        </svg>
+      </div>
+      <span id="bead-count" class="bead-count" hidden></span>
+      <div class="drop-content">
+        <span id="dc-prio" class="dc-prio p1">P1</span>
+        <span id="dc-seat" class="dc-seat">@ui-ux</span>
+        <span id="dc-msg" class="dc-msg">web!100 440 处产物冲突待拍板</span>
+        <button id="dc-act" class="dc-act is-gold" type="button">决策 (3)</button>
+        <button id="dc-later" class="dc-later" type="button" title="收束回微珠">×</button>
+      </div>
+      <div id="drop-progress" class="drop-progress"><i id="drop-progress-fill"></i></div>
+    </section>
+
+    <!-- Mock 1-Click Sheet when clicking the bead -->
+    <div id="mock-sheet" class="mock-sheet" hidden>
+      <div class="ms-head">
+        <span id="ms-title" class="ms-title">@ui-ux · 440 处 public/ 产物冲突</span>
+        <button id="ms-close" class="dc-later" type="button" title="收起">×</button>
+      </div>
+      <button class="ms-opt" type="button" data-pick="1"><span>1. 派「UI · 控制台」rebase 并指派 @reviewer（推荐）</span><span class="ms-go">执行 ›</span></button>
+      <button class="ms-opt" type="button" data-pick="2"><span>2. 仅 rebase 推送，暂不指派 Reviewer</span><span class="ms-go">执行 ›</span></button>
+      <button class="ms-opt" type="button" data-pick="3"><span>3. 我自己处理，保持静默</span><span class="ms-go">执行 ›</span></button>
+    </div>
+  </div>
+
+  <!-- Simulated Background Workspace Context -->
+  <div class="bg-doc-card" aria-hidden="true">
+    <div style="font:600 12px var(--mono);opacity:.55">模拟正在专心工作的前台窗口（测试顶部微珠是否分心 / 遮挡）</div>
+    <div class="bg-doc-lines">
+      <div class="bg-doc-line" style="width:78%"></div>
+      <div class="bg-doc-line" style="width:92%"></div>
+      <div class="bg-doc-line" style="width:64%"></div>
+      <div class="bg-doc-line" style="width:85%"></div>
+    </div>
+  </div>
+
+  <!-- Lab Controls -->
+  <section class="lab-panel" aria-label="悬浮通知样式控制台">
+    <div class="lab-head">
+      <div class="lab-title">
+        <h1>悬浮通知 · 水滴形变实验室</h1>
+        <span class="lab-sub">已正式接入 BatolinOverlay（默认：雾白瓷滴）</span>
+      </div>
+      <div class="phase-rail" id="phase-rail">
+        <span class="p-step is-on" data-p="idle">L0 隐形</span>
+        <span class="p-arrow">›</span>
+        <span class="p-step" data-p="drop">水滴垂落</span>
+        <span class="p-arrow">›</span>
+        <span class="p-step" data-p="dot">原点 •</span>
+        <span class="p-arrow">›</span>
+        <span class="p-step" data-p="ring">圆环 ○</span>
+        <span class="p-arrow">›</span>
+        <span class="p-step" data-p="glyph">符号 ?/!/✓</span>
+        <span class="p-arrow">›</span>
+        <span class="p-step" data-p="preview">L1 3.5s 预览</span>
+        <span class="p-arrow">›</span>
+        <span class="p-step" data-p="bead">L0.5 常驻微珠</span>
+      </div>
+    </div>
+
+    <div class="lab-row">
+      <span class="lab-lbl">触发事件</span>
+      <button class="t-btn is-gold" id="btn-p1" type="button">P1 提问 (?) · 方案 A</button>
+      <button class="t-btn is-red" id="btn-p0" type="button">P0 预警 (!) · 红线</button>
+      <button class="t-btn" id="btn-p2" type="button">P2 静默提问 (?)</button>
+      <button class="t-btn is-ok" id="btn-done" type="button">完成 / 产物 (✓)</button>
+      <button class="t-btn" id="btn-stack" type="button">叠加 +1 条</button>
+      <button class="t-btn" id="btn-clear" type="button">全部归零</button>
+    </div>
+
+    <div class="lab-row">
+      <span class="lab-lbl">水滴材质</span>
+      <button class="t-btn" data-mat="crystal" type="button">清透水滴玻璃</button>
+      <button class="t-btn" data-mat="obsidian" type="button">曜石水银滴（融刘海）</button>
+      <button class="t-btn is-on" data-mat="alabaster" type="button">雾白瓷滴</button>
+      <span class="lab-lbl" style="margin-left:8px;min-width:36px">速度</span>
+      <button class="t-btn is-on" data-spd="1" type="button">1.0×</button>
+      <button class="t-btn" data-spd="0.35" type="button">0.35× 慢放</button>
+    </div>
+
+    <div class="lab-row">
+      <span class="lab-lbl">桌面环境</span>
+      <button class="t-btn is-on" data-bg-opt="light" type="button">浅色画布</button>
+      <button class="t-btn" data-bg-opt="dark" type="button">深色 IDE</button>
+      <button class="t-btn" data-bg-opt="wallpaper" type="button">渐变壁纸</button>
+      <button class="t-btn is-on" id="btn-notch" type="button" style="margin-left:auto">MacBook 刘海：开</button>
+    </div>
+
+    <p class="lab-tip">
+      交互体验：点 <b>P1 提问 (?) · 方案 A</b> 观察完整流态（顶边水滴垂落 → 原点变圆环 → 转为 <b>?</b> 且保留中心原点 → 横向液态流展 3.5s 摘要 → 回缩成常驻 <b>?</b> 微珠）。
+      收束后<b>悬停微珠</b>会自动流展、<b>左键点击</b>直接呼出一键决策卡、<b>右键微珠</b>可暂收到右上菜单栏。
+    </p>
+  </section>
+</div>
+
+<script>
+(() => {
+  const desktop = document.getElementById("desktop");
+  const shell = document.getElementById("drop-shell");
+  const svg = document.getElementById("morph-svg");
+  const mDot = document.getElementById("m-dot");
+  const mRing = document.getElementById("m-ring");
+  const mRipple = document.getElementById("m-ripple");
+  const mQ = document.getElementById("m-q-hook");
+  const mBang = document.getElementById("m-bang-bar");
+  const mCheck = document.getElementById("m-check");
+  const gooNeck = document.getElementById("goo-neck");
+  const gooBody = document.getElementById("goo-body");
+  const beadCountEl = document.getElementById("bead-count");
+  const dcPrio = document.getElementById("dc-prio");
+  const dcSeat = document.getElementById("dc-seat");
+  const dcMsg = document.getElementById("dc-msg");
+  const dcAct = document.getElementById("dc-act");
+  const dcLater = document.getElementById("dc-later");
+  const progress = document.getElementById("drop-progress");
+  const progressFill = document.getElementById("drop-progress-fill");
+  const mockSheet = document.getElementById("mock-sheet");
+  const msTitle = document.getElementById("ms-title");
+  const mbCore = document.getElementById("mb-core");
+  const mbCnt = document.getElementById("mb-cnt");
+  const phaseRail = document.getElementById("phase-rail");
+
+  let speed = 1;
+  let seq = 0;
+  let timers = [];
+  let hoverTimer = 0;
+  const state = {
+    visible: false,
+    tucked: false,
+    mode: "hidden", // hidden | bead | expanded
+    glyph: "idle",  // idle | question | alert | done
+    prio: "P1",
+    count: 0,
+    seat: "@ui-ux",
+    msg: "",
+    actLabel: "决策 (3)",
+    stickyExpanded: false,
+  };
+
+  function clearAllTimers() {
+    for (const id of timers) clearTimeout(id);
+    timers = [];
+    clearTimeout(hoverTimer);
+  }
+  function after(ms, fn) {
+    const id = setTimeout(fn, Math.round(ms / speed));
+    timers.push(id);
+    return id;
+  }
+
+  function setPhaseStep(name) {
+    for (const el of phaseRail.querySelectorAll(".p-step")) {
+      el.classList.toggle("is-on", el.dataset.p === name);
+    }
+  }
+
+  function syncMenuBar() {
+    if (state.count === 0 && state.glyph !== "done") {
+      mbCore.setAttribute("fill", "currentColor");
+      mbCnt.textContent = "";
+      mbCnt.className = "mb-cnt";
+      return;
+    }
+    const color =
+      state.glyph === "alert" ? "#e11d48" :
+      state.glyph === "done" ? "#10b981" : "#f5b82e";
+    mbCore.setAttribute("fill", color);
+    mbCnt.textContent = state.count > 0 ? String(state.count) : "✓";
+    mbCnt.className = `mb-cnt is-${state.glyph === "alert" ? "alert" : state.glyph === "done" ? "working" : "question"}`;
+  }
+
+  function syncGooSilhouette(mode, neckScale = 0) {
+    if (!state.visible || mode === "hidden") {
+      gooBody.setAttribute("x", "218");
+      gooBody.setAttribute("y", "-16");
+      gooBody.setAttribute("width", "24");
+      gooBody.setAttribute("height", "18");
+      gooBody.setAttribute("rx", "9");
+      gooNeck.setAttribute("ry", "0");
+      gooNeck.setAttribute("opacity", "0");
+      return;
+    }
+    if (neckScale <= 0) {
+      // Once droplet settles, dissolve the gooey silhouette so zero outer halo/border peeks around `.drop-shell`!
+      gooNeck.setAttribute("ry", "0");
+      gooNeck.setAttribute("opacity", "0");
+      gooBody.setAttribute("y", "-16");
+      gooBody.setAttribute("height", "14");
+      return;
+    }
+    const w = mode === "expanded" ? 72 : 28;
+    gooBody.setAttribute("x", String(230 - w / 2));
+    gooBody.setAttribute("y", "10");
+    gooBody.setAttribute("width", String(w));
+    gooBody.setAttribute("height", "16");
+    gooBody.setAttribute("rx", "8");
+    gooNeck.setAttribute("ry", "13");
+    gooNeck.setAttribute("rx", mode === "expanded" ? "26" : "11");
+    gooNeck.setAttribute("opacity", "1");
+  }
+
+  function applyPaletteForGlyph(glyph) {
+    const isDarkMat = desktop.dataset.material === "obsidian";
+    const strokeMap = {
+      question: {
+        dot: "#f5b82e",
+        ring: "#f5b82e",
+        stroke: isDarkMat ? "#fcd34d" : "#b86b00",
+      },
+      alert: {
+        dot: "#e11d48",
+        ring: "#e11d48",
+        stroke: isDarkMat ? "#fb7185" : "#e11d48",
+      },
+      done: {
+        dot: "#10b981",
+        ring: "#10b981",
+        stroke: isDarkMat ? "#34d399" : "#059669",
+      },
+      idle: {
+        dot: "#0ea5e9",
+        ring: "#0ea5e9",
+        stroke: "#0ea5e9",
+      },
+    };
+    const pal = strokeMap[glyph] || strokeMap.idle;
+    mDot.setAttribute("fill", pal.dot);
+    mRing.setAttribute("stroke", pal.ring);
+    mRipple.setAttribute("stroke", pal.ring);
+    mQ.setAttribute("stroke", pal.stroke);
+    mBang.setAttribute("stroke", pal.stroke);
+    mCheck.setAttribute("stroke", pal.stroke);
+  }
+
+  function resetSvgToDot(glyph) {
+    svg.dataset.glyph = glyph;
+    svg.dataset.phase = "dot";
+    applyPaletteForGlyph(glyph);
+    // Reset origin dot cleanly to exact center
+    mDot.setAttribute("cy", "12");
+    mDot.setAttribute("r", "3.6");
+    mDot.setAttribute("opacity", "1");
+    // Reset ripple animation cleanly
+    mRipple.style.animation = "none";
+    void mRipple.getBoundingClientRect();
+    mRipple.style.animation = "";
+  }
+
+  function runProgressBar(durationMs) {
+    progress.classList.add("is-running");
+    progressFill.style.transition = "none";
+    progressFill.style.transform = "scaleX(1)";
+    void progressFill.offsetWidth;
+    progressFill.style.transition = `transform ${Math.round(durationMs / speed)}ms linear`;
+    progressFill.style.transform = "scaleX(0)";
+  }
+  function stopProgressBar() {
+    progress.classList.remove("is-running");
+    progressFill.style.transition = "none";
+    progressFill.style.transform = "scaleX(0)";
+  }
+
+  function updateCountBadge() {
+    const multi = state.count > 1;
+    beadCountEl.hidden = !multi;
+    beadCountEl.textContent = multi ? String(state.count) : "";
+    shell.classList.toggle("has-multi", multi);
+  }
+
+  function enterBeadMode(resting = true) {
+    state.mode = "bead";
+    stopProgressBar();
+    shell.classList.remove("is-expanded", "is-retracting");
+    shell.classList.add("is-bead");
+    shell.classList.toggle("is-resting", resting);
+    updateCountBadge();
+    syncGooSilhouette("bead", 0);
+    setPhaseStep("bead");
+  }
+
+  function enterExpandedMode(autoDrainMs = 0) {
+    state.mode = "expanded";
+    shell.classList.remove("is-bead", "is-resting", "is-retracting");
+    shell.classList.add("is-expanded");
+    syncGooSilhouette("expanded", 0);
+    setPhaseStep("preview");
+    if (autoDrainMs > 0) {
+      runProgressBar(autoDrainMs);
+      after(autoDrainMs, () => {
+        if (!shell.matches(":hover") && mockSheet.hidden && !state.stickyExpanded) {
+          enterBeadMode(true);
+        }
+      });
+    } else {
+      stopProgressBar();
+    }
+  }
+
+  function triggerSignal(cfg) {
+    const mySeq = ++seq;
+    clearAllTimers();
+    mockSheet.hidden = true;
+    stopProgressBar();
+
+    state.visible = true;
+    state.tucked = false;
+    state.glyph = cfg.glyph;
+    state.prio = cfg.prio;
+    state.seat = cfg.seat;
+    state.msg = cfg.msg;
+    state.actLabel = cfg.actLabel;
+    state.stickyExpanded = cfg.stickyExpanded === true;
+    if (cfg.count !== undefined) state.count = cfg.count;
+
+    dcPrio.textContent = cfg.prio;
+    dcPrio.className = `dc-prio ${cfg.prioClass}`;
+    dcSeat.textContent = cfg.seat;
+    dcMsg.textContent = cfg.msg;
+    dcAct.textContent = cfg.actLabel;
+    dcAct.className = `dc-act ${cfg.actClass}`;
+    msTitle.textContent = `${cfg.seat} · ${cfg.msg}`;
+    updateCountBadge();
+    syncMenuBar();
+
+    shell.className = `drop-shell is-bead tone-${cfg.glyph} is-dropping${state.count > 1 ? " has-multi" : ""}`;
+    if (cfg.p0Pulse) shell.classList.add("is-p0-pulse");
+
+    // Stage 1: Droplet falls from menu bar with sticky liquid meniscus + Origin Dot •
+    resetSvgToDot(cfg.glyph);
+    syncGooSilhouette("bead", 1);
+    setPhaseStep("drop");
+
+    after(160, () => {
+      if (mySeq !== seq) return;
+      setPhaseStep("dot");
+    });
+
+    // Stage 2: Dot -> Ring ○
+    after(300, () => {
+      if (mySeq !== seq) return;
+      svg.dataset.phase = "ring";
+      mDot.setAttribute("r", "2.6");
+      syncGooSilhouette("bead", 0);
+      setPhaseStep("ring");
+    });
+
+    // Stage 3: Ring -> Semantic Glyph (? / ! / ✓) while conserving Origin Dot •
+    after(620, () => {
+      if (mySeq !== seq) return;
+      svg.dataset.phase = "glyph";
+      setPhaseStep("glyph");
+      if (cfg.glyph === "question" || cfg.glyph === "alert") {
+        // Conserved center dot drops neatly to become the bottom dot of ? or !
+        mDot.setAttribute("cy", "17.2");
+        mDot.setAttribute("r", "1.65");
+      } else if (cfg.glyph === "done") {
+        mDot.setAttribute("r", "0");
+        mDot.setAttribute("opacity", "0");
+      }
+    });
+
+    // Stage 4: Rhythm-A Flow Expansion or Stay Compact
+    after(980, () => {
+      if (mySeq !== seq) return;
+      shell.classList.remove("is-dropping");
+      if (cfg.autoExpandMs > 0) {
+        enterExpandedMode(cfg.autoExpandMs);
+      } else if (cfg.stickyExpanded) {
+        enterExpandedMode(0);
+      } else {
+        enterBeadMode(true);
+      }
+      if (cfg.autoRetractAfterMs > 0) {
+        after(cfg.autoRetractAfterMs, () => {
+          if (mySeq !== seq) return;
+          absorbUpward(state.count === 0);
+        });
+      }
+    });
+  }
+
+  function absorbUpward(clearCount = false) {
+    clearAllTimers();
+    mockSheet.hidden = true;
+    stopProgressBar();
+    shell.classList.remove("is-expanded", "is-resting", "is-dropping", "is-p0-pulse");
+    shell.classList.add("is-bead", "is-retracting");
+    syncGooSilhouette("bead", 1);
+    after(360, () => {
+      state.visible = false;
+      state.mode = "hidden";
+      if (clearCount) {
+        state.count = 0;
+        state.glyph = "idle";
+      }
+      shell.className = "drop-shell";
+      syncGooSilhouette("hidden", 0);
+      syncMenuBar();
+      setPhaseStep("idle");
+    });
+  }
+
+  // Hover bead -> smoothly flow open to preview summary (180ms intent delay)
+  shell.addEventListener("mouseenter", () => {
+    if (!state.visible || state.mode !== "bead") return;
+    clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(() => {
+      if (state.visible && state.mode === "bead") {
+        enterExpandedMode(0);
+      }
+    }, 180);
+  });
+  shell.addEventListener("mouseleave", () => {
+    clearTimeout(hoverTimer);
+    if (!state.visible || state.mode !== "expanded") return;
+    if (!mockSheet.hidden || state.stickyExpanded) return;
+    hoverTimer = setTimeout(() => {
+      if (state.visible && state.mode === "expanded" && mockSheet.hidden && !state.stickyExpanded) {
+        enterBeadMode(true);
+      }
+    }, 260);
+  });
+  shell.addEventListener("pointermove", (e) => {
+    const r = shell.getBoundingClientRect();
+    shell.style.setProperty("--mx", `${Math.round(e.clientX - r.left)}px`);
+    shell.style.setProperty("--my", `${Math.round(e.clientY - r.top)}px`);
+  });
+
+  // Left-click bead or action -> pop mock 1-click decision sheet
+  shell.addEventListener("click", (e) => {
+    if (e.target === dcLater) return;
+    if (!state.visible) return;
+    if (state.glyph === "done") {
+      absorbUpward(true);
+      return;
+    }
+    if (state.mode === "bead") enterExpandedMode(0);
+    mockSheet.hidden = !mockSheet.hidden;
+  });
+
+  // Right-click bead -> tuck cleanly up into Menu Bar (snooze visual without clearing pending)
+  shell.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    if (!state.visible) return;
+    state.tucked = true;
+    absorbUpward(false);
+  });
+
+  dcLater.addEventListener("click", (e) => {
+    e.stopPropagation();
+    mockSheet.hidden = true;
+    state.stickyExpanded = false;
+    enterBeadMode(true);
+  });
+
+  document.getElementById("ms-close").addEventListener("click", () => {
+    mockSheet.hidden = true;
+    if (!state.stickyExpanded) enterBeadMode(true);
+  });
+
+  for (const btn of mockSheet.querySelectorAll(".ms-opt")) {
+    btn.addEventListener("click", () => {
+      mockSheet.hidden = true;
+      const left = Math.max(0, state.count - 1);
+      if (left > 0) {
+        state.count = left;
+        triggerSignal({
+          glyph: "question",
+          prio: "P1",
+          prioClass: "p1",
+          seat: "@qa-ops",
+          msg: `已执行 · 还有 ${left} 条待你拍板`,
+          actLabel: "下一条",
+          actClass: "is-gold",
+          count: left,
+          autoExpandMs: 2400,
+        });
+      } else {
+        triggerSignal({
+          glyph: "done",
+          prio: "完成",
+          prioClass: "ok",
+          seat: state.seat,
+          msg: "已下发决策并解除阻塞",
+          actLabel: "好的",
+          actClass: "is-ok",
+          count: 0,
+          autoExpandMs: 1800,
+          autoRetractAfterMs: 2100,
+        });
+      }
+    });
+  }
+
+  // Click Menu Bar Batolin icon to restore tucked bead
+  document.getElementById("mb-batolin").addEventListener("click", () => {
+    if (state.count > 0 && !state.visible) {
+      triggerSignal({
+        glyph: state.glyph === "alert" ? "alert" : "question",
+        prio: state.prio,
+        prioClass: state.prio === "P0" ? "p0" : state.prio === "P2" ? "p2" : "p1",
+        seat: state.seat,
+        msg: state.msg || "待你拍板",
+        actLabel: state.actLabel,
+        actClass: state.glyph === "alert" ? "is-red" : "is-gold",
+        count: state.count,
+        autoExpandMs: 3200,
+      });
+    } else if (state.visible && state.mode === "bead") {
+      enterExpandedMode(0);
+    }
+  });
+
+  // Control Buttons
+  document.getElementById("btn-p1").addEventListener("click", () => {
+    triggerSignal({
+      glyph: "question",
+      prio: "P1",
+      prioClass: "p1",
+      seat: "@ui-ux",
+      msg: "official-web!100 440 处产物冲突待拍板",
+      actLabel: "决策 (3)",
+      actClass: "is-gold",
+      count: Math.max(1, state.count),
+      autoExpandMs: 3500,
+    });
+  });
+
+  document.getElementById("btn-p0").addEventListener("click", () => {
+    triggerSignal({
+      glyph: "alert",
+      prio: "P0",
+      prioClass: "p0",
+      seat: "@prod-db",
+      msg: "检测到权限放宽提案 & 生产迁移中断",
+      actLabel: "立即处理",
+      actClass: "is-red",
+      count: Math.max(1, state.count),
+      stickyExpanded: true,
+      p0Pulse: true,
+    });
+  });
+
+  document.getElementById("btn-p2").addEventListener("click", () => {
+    triggerSignal({
+      glyph: "question",
+      prio: "P2",
+      prioClass: "p2",
+      seat: "@growth",
+      msg: "首页埋点方案待确认（悬停预览）",
+      actLabel: "决策 (2)",
+      actClass: "is-gold",
+      count: Math.max(1, state.count),
+      autoExpandMs: 0,
+    });
+  });
+
+  document.getElementById("btn-done").addEventListener("click", () => {
+    triggerSignal({
+      glyph: "done",
+      prio: "完成",
+      prioClass: "ok",
+      seat: "@qa",
+      msg: "回归套件全部通过 · 席位已进入空闲",
+      actLabel: "查看详情",
+      actClass: "is-ok",
+      count: state.count,
+      autoExpandMs: 2200,
+      autoRetractAfterMs: 2600,
+    });
+  });
+
+  document.getElementById("btn-stack").addEventListener("click", () => {
+    const next = state.count + 1;
+    state.count = next;
+    triggerSignal({
+      glyph: state.glyph === "alert" ? "alert" : "question",
+      prio: state.glyph === "alert" ? "P0" : "P1",
+      prioClass: state.glyph === "alert" ? "p0" : "p1",
+      seat: `@agent-${next}`,
+      msg: `共 ${next} 项待你拍板（微珠展示汇总角标）`,
+      actLabel: `处理 (${next})`,
+      actClass: state.glyph === "alert" ? "is-red" : "is-gold",
+      count: next,
+      autoExpandMs: 2400,
+    });
+  });
+
+  document.getElementById("btn-clear").addEventListener("click", () => absorbUpward(true));
+
+  // Material / Speed / Background / Notch Switches
+  for (const b of document.querySelectorAll("[data-mat]")) {
+    b.addEventListener("click", () => {
+      desktop.dataset.material = b.dataset.mat;
+      for (const x of document.querySelectorAll("[data-mat]")) x.classList.toggle("is-on", x === b);
+      applyPaletteForGlyph(state.glyph);
+    });
+  }
+  for (const b of document.querySelectorAll("[data-spd]")) {
+    b.addEventListener("click", () => {
+      speed = Number(b.dataset.spd) || 1;
+      document.documentElement.style.setProperty("--speed", String(speed));
+      for (const x of document.querySelectorAll("[data-spd]")) x.classList.toggle("is-on", x === b);
+    });
+  }
+  for (const b of document.querySelectorAll("[data-bg-opt]")) {
+    b.addEventListener("click", () => {
+      desktop.dataset.bg = b.dataset.bgOpt;
+      for (const x of document.querySelectorAll("[data-bg-opt]")) x.classList.toggle("is-on", x === b);
+    });
+  }
+  const notchBtn = document.getElementById("btn-notch");
+  notchBtn.addEventListener("click", () => {
+    const on = desktop.dataset.notch !== "on";
+    desktop.dataset.notch = on ? "on" : "off";
+    notchBtn.classList.toggle("is-on", on);
+    notchBtn.textContent = `MacBook 刘海：${on ? "开" : "关"}`;
+  });
+
+  // Live clock + Auto-play P1 Rhythm-A demo on first open so user sees the liquid morph immediately!
+  const clockEl = document.getElementById("mb-clock");
+  const syncClock = () => {
+    const d = new Date();
+    clockEl.textContent = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  };
+  syncClock();
+  setInterval(syncClock, 15000);
+  setTimeout(() => document.getElementById("btn-p1").click(), 450);
+})();
+</script>
+</body>
+</html>

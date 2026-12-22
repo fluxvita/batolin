@@ -1,11 +1,14 @@
 // batolin ui's page scripts (4.13), run in Node with stand-ins for the browser's objects: data
 // made visible as plain text, the token wiped from the address at once, no session with a
-// Service Worker registered, the credential kept in this tab's sessionStorage only; and a scan
-// that keeps the scripts off every way of putting a string into the page as HTML or code.
+// Service Worker registered, the credential kept in this tab's sessionStorage only; a scan that
+// keeps the scripts off every way of putting a string into the page as HTML or code; and unit
+// checks for 0034 capability detection, proposal.show -> confirm/reject hash binding, join.claim
+// -> proposal.show, seat.enter parsing, widening rule detection, and external app.css bundling.
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { uiAssets } from "../src/ui/assets.ts";
 import {
   call,
   STORAGE_KEY,
@@ -13,10 +16,53 @@ import {
   startSession,
   tokenFromHash,
 } from "../src/ui/page/boot.js";
-import { visible } from "../src/ui/page/text.js";
+import {
+  accountEnvPayload,
+  hasVersionChanged,
+  parseSeatEnterResult,
+  parseUiInfo,
+} from "../src/ui/page/capabilities.js";
+import {
+  claimPendingJoin,
+  fetchHubAddresses,
+  fetchProposalDetail,
+  rejectPendingJoin,
+  submitHubAccept,
+  submitProposalDecision,
+} from "../src/ui/page/inbox-sheet.js";
+import {
+  evaluateLiveNudges,
+  HISTORICAL_NUDGE_GRACE_MS,
+  MAX_SEEN_NUDGE_KEYS,
+} from "../src/ui/page/notify.js";
+import { findWideningRuleChanges } from "../src/ui/page/ops-view.js";
+import { formatDurationShort, renderMarkdown, visible } from "../src/ui/page/text.js";
 
 const PAGE = new URL("../src/ui/page/", import.meta.url);
 const TOKEN = "BBBBBBBBBBBBBBBBBBBBBB";
+
+const EXPECTED_PAGE_SCRIPTS = [
+  "app.js",
+  "avatars.js",
+  "boot.js",
+  "capabilities.js",
+  "collab-view.js",
+  "collab.js",
+  "dom.js",
+  "graph.js",
+  "icons.js",
+  "inbox-sheet.js",
+  "model.js",
+  "motion.js",
+  "notify.js",
+  "ops-view.js",
+  "overlay.js",
+  "overview.js",
+  "popovers.js",
+  "seat-drawer.js",
+  "text.js",
+  "threads.js",
+];
 
 describe("visible", () => {
   // Fails if a control character, DEL, a C1 character, a line separator or a character that
@@ -178,11 +224,11 @@ describe("opening a session", () => {
   });
 });
 
-describe("the page's scripts", () => {
+describe("the page's scripts and assets", () => {
   // Fails if a page script uses any way of turning a string into HTML or code: innerHTML,
   // outerHTML, insertAdjacentHTML, document.write, eval, new Function, string timers,
   // DOMParser, createContextualFragment, srcdoc, or a localStorage/cookie credential.
-  it("no string becomes HTML or code", () => {
+  it("no string becomes HTML or code, and no unlisted msg.publish or attach command construction", () => {
     const forbidden = [
       /\binnerHTML\b/,
       /\bouterHTML\b/,
@@ -197,12 +243,583 @@ describe("the page's scripts", () => {
       /\blocalStorage\b/,
       /\bdocument\.cookie\b/,
       /\bserviceWorker\.register\b/,
+      /\bmsg\.publish\b/,
+      /\bbatolin attach\b/,
+      /\bopenArtifactPreview\b/,
     ];
     const files = readdirSync(PAGE).filter((f) => f.endsWith(".js"));
-    assert.deepEqual(files.sort(), ["app.js", "boot.js", "model.js", "text.js"]);
+    assert.deepEqual(files.sort(), EXPECTED_PAGE_SCRIPTS);
     for (const f of files) {
       const text = readFileSync(new URL(f, PAGE), "utf8");
       for (const re of forbidden) assert.ok(!re.test(text), `${f}: ${re}`);
     }
+  });
+
+  it("uiAssets() serves external app.css and every split page script", () => {
+    const assets = uiAssets();
+    const css = assets.get("app.css");
+    assert.ok(css !== undefined, "app.css must be present in uiAssets()");
+    assert.equal(css.type, "text/css; charset=utf-8");
+    assert.ok(css.body.length > 1000, "app.css must contain extracted stylesheet");
+    for (const script of EXPECTED_PAGE_SCRIPTS) {
+      const entry = assets.get(script);
+      assert.ok(entry !== undefined, `missing asset ${script}`);
+      assert.equal(entry.type, "text/javascript; charset=utf-8");
+    }
+  });
+
+  it("every relative ES module import across page scripts resolves to an exported symbol", () => {
+    const exportsByFile = new Map<string, Set<string>>();
+    for (const f of EXPECTED_PAGE_SCRIPTS) {
+      const src = readFileSync(new URL(f, PAGE), "utf8");
+      const ex = new Set<string>();
+      for (const m of src.matchAll(
+        /export\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z0-9_$]+)/g,
+      )) {
+        if (m[1]) ex.add(m[1]);
+      }
+      for (const m of src.matchAll(/export\s*\{([^}]+)\}/g)) {
+        for (const part of (m[1] ?? "").split(",")) {
+          const p = part.trim();
+          if (!p) continue;
+          const asM = /\bas\s+([A-Za-z0-9_$]+)$/.exec(p);
+          ex.add(asM?.[1] ?? p);
+        }
+      }
+      exportsByFile.set(f, ex);
+    }
+    for (const f of EXPECTED_PAGE_SCRIPTS) {
+      const src = readFileSync(new URL(f, PAGE), "utf8");
+      for (const m of src.matchAll(/import\s*\{([^}]+)\}\s*from\s*"\.\/([^"]+)"/g)) {
+        const target = m[2] ?? "";
+        const ex = exportsByFile.get(target);
+        assert.ok(ex !== undefined, `${f} imports missing module ./${target}`);
+        for (const part of (m[1] ?? "").split(",")) {
+          const p = part.trim();
+          if (!p) continue;
+          const orig = p.split(/\s+as\s+/)[0]?.trim() ?? "";
+          assert.ok(ex.has(orig), `${f} imports missing export "${orig}" from ./${target}`);
+        }
+      }
+    }
+  });
+});
+
+describe("0034 UI page API helpers", () => {
+  it("derives capabilities strictly from ui.info (api, version, presence)", () => {
+    const caps = parseUiInfo({ api: 1, version: "0.2.1", presence: ["passphrase"] });
+    assert.deepEqual(caps, {
+      api: 1,
+      version: "0.2.1",
+      presence: ["passphrase"],
+      supportsApiV1: true,
+      supportsPassphrase: true,
+    });
+
+    // Version string containing "demo" must NEVER grant passphrase capability when presence is empty.
+    const noPresence = parseUiInfo({ api: 1, version: "0.2.1-demo", presence: [] });
+    assert.equal(noPresence.supportsApiV1, true);
+    assert.equal(noPresence.supportsPassphrase, false);
+
+    assert.equal(hasVersionChanged("0.2.1", "0.2.1"), false);
+    assert.equal(hasVersionChanged("0.2.1", "0.2.2"), true);
+    assert.equal(hasVersionChanged("", "0.2.2"), false);
+  });
+
+  it("calls proposal.show and binds proposal.confirm / proposal.reject / hub.accept to its content_sha256", async () => {
+    const calls: { op: string; params: Record<string, unknown> | undefined }[] = [];
+    const sha = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let failChanged = false;
+
+    const ask = async (op: string, params?: Record<string, unknown>) => {
+      calls.push({ op, params });
+      if (op === "proposal.show") {
+        return {
+          ok: true as const,
+          result: {
+            proposal_id: params?.["proposal_id"],
+            kind: "line.rules",
+            may_confirm: true,
+            expires_at: "2026-12-22T18:00:00Z",
+            content_sha256: sha,
+            page: {
+              title: "Update rules on team-line",
+              widens: ["passive -> turn for julian-*"],
+              lines: ["line: team-line"],
+            },
+          },
+        };
+      }
+      if (op === "proposal.confirm") {
+        if (failChanged) {
+          return {
+            ok: false as const,
+            error: { code: "content_changed", message: "proposal changed" },
+          };
+        }
+        return { ok: true as const, result: { state: "confirmed" } };
+      }
+      if (op === "proposal.reject") {
+        return { ok: true as const, result: { state: "rejected" } };
+      }
+      if (op === "hub.addresses") {
+        return {
+          ok: true as const,
+          result: [{ address: "192.168.1.20:7420", interface: "en0" }],
+        };
+      }
+      if (op === "hub.accept") {
+        return {
+          ok: true as const,
+          result: { address: "192.168.1.20:7420", fingerprint: "sha256:abc", epoch: 2 },
+        };
+      }
+      return { ok: false as const, error: { code: "not_listed" } };
+    };
+
+    const shown = await fetchProposalDetail(ask, "prop_12345678901234567");
+    assert.equal(shown.ok, true);
+    if (!shown.ok) throw new Error("expected ok");
+    assert.equal(shown.detail.content_sha256, sha);
+    assert.deepEqual(shown.detail.page.widens, ["passive -> turn for julian-*"]);
+
+    const confirmed = await submitProposalDecision(ask, {
+      proposalId: shown.detail.proposal_id,
+      contentSha256: shown.detail.content_sha256,
+      action: "confirm",
+      passphrase: "correct horse battery staple",
+    });
+    assert.equal(confirmed.ok, true);
+    assert.deepEqual(calls[1], {
+      op: "proposal.confirm",
+      params: {
+        proposal_id: "prop_12345678901234567",
+        content_sha256: sha,
+        proof: { kind: "passphrase", passphrase: "correct horse battery staple" },
+      },
+    });
+
+    failChanged = true;
+    const stale = await submitProposalDecision(ask, {
+      proposalId: shown.detail.proposal_id,
+      contentSha256: shown.detail.content_sha256,
+      action: "confirm",
+      passphrase: "correct horse battery staple",
+    });
+    assert.equal(stale.ok, false);
+    if (!stale.ok) assert.equal(stale.error.code, "content_changed");
+
+    const addrs = await fetchHubAddresses(ask);
+    assert.equal(addrs.ok, true);
+    if (addrs.ok) assert.equal(addrs.addresses[0]?.address, "192.168.1.20:7420");
+
+    const accepted = await submitHubAccept(ask, {
+      proposalId: "prop_handover123456789",
+      contentSha256: sha,
+      listen: "192.168.1.20:7420",
+      sameUser: true,
+      passphrase: "correct horse battery staple",
+    });
+    assert.equal(accepted.ok, true);
+    assert.deepEqual(calls[calls.length - 1], {
+      op: "hub.accept",
+      params: {
+        proposal_id: "prop_handover123456789",
+        content_sha256: sha,
+        listen: "192.168.1.20:7420",
+        same_user: true,
+        proof: { kind: "passphrase", passphrase: "correct horse battery staple" },
+      },
+    });
+  });
+
+  it("claims pending join via join.claim and hands returned proposal_id to proposal.show", async () => {
+    const calls: { op: string; params: Record<string, unknown> | undefined }[] = [];
+    const ask = async (op: string, params?: Record<string, unknown>) => {
+      calls.push({ op, params });
+      if (op === "join.claim") {
+        return { ok: true as const, result: { proposal_id: "joinPropId0123456789AB" } };
+      }
+      if (op === "proposal.show") {
+        return {
+          ok: true as const,
+          result: {
+            proposal_id: params?.["proposal_id"],
+            kind: "device.join",
+            may_confirm: true,
+            expires_at: "2026-12-22T18:15:00Z",
+            content_sha256: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+            page: {
+              title: "Approve alice-air",
+              widens: ["Grant LAN membership to alice-air"],
+              lines: ["verification_code: A7F2-91C4"],
+            },
+          },
+        };
+      }
+      if (op === "join.reject") {
+        return { ok: true as const, result: {} };
+      }
+      return { ok: false as const, error: { code: "not_listed" } };
+    };
+
+    const claimed = await claimPendingJoin(ask, 1);
+    assert.deepEqual(claimed, { ok: true, proposal_id: "joinPropId0123456789AB" });
+    if (!claimed.ok) throw new Error("expected ok");
+    const detail = await fetchProposalDetail(ask, claimed.proposal_id);
+    assert.equal(detail.ok, true);
+    if (detail.ok) {
+      assert.ok(detail.detail.page.lines.some((l) => l.includes("A7F2-91C4")));
+    }
+    assert.deepEqual(
+      calls.map((c) => c.op),
+      ["join.claim", "proposal.show"],
+    );
+
+    const rejected = await rejectPendingJoin(ask, 2);
+    assert.equal(rejected.ok, true);
+  });
+
+  it("parses seat.enter, maps account.add env payloads, and detects widening rule changes", () => {
+    const enter = parseSeatEnterResult({
+      where: "remote",
+      opened: false,
+      command: {
+        argv: ["claude", "--resume", "sess_1"],
+        env: { CLAUDE_CONFIG_DIR: "~/.claude-work" },
+        shell: "CLAUDE_CONFIG_DIR=~/.claude-work claude --resume sess_1",
+        device_name: "mac-studio",
+      },
+    });
+    assert.deepEqual(enter, {
+      where: "remote",
+      opened: false,
+      command: {
+        argv: ["claude", "--resume", "sess_1"],
+        env: { CLAUDE_CONFIG_DIR: "~/.claude-work" },
+        shell: "CLAUDE_CONFIG_DIR=~/.claude-work claude --resume sess_1",
+        device_name: "mac-studio",
+      },
+    });
+    assert.equal(parseSeatEnterResult({ where: "local", opened: false }), null);
+
+    assert.deepEqual(accountEnvPayload("claude-code", "/Users/alice/.claude-work"), {
+      host: "claude-code",
+      env: { CLAUDE_CONFIG_DIR: "/Users/alice/.claude-work" },
+    });
+    assert.deepEqual(accountEnvPayload("dsh", "/Users/alice/.dsh"), {
+      host: "dsh",
+      env: { DSH_HOME: "/Users/alice/.dsh" },
+    });
+    assert.deepEqual(accountEnvPayload("antigravity", "/ignored"), {
+      host: "antigravity",
+      env: {},
+    });
+
+    const widens = findWideningRuleChanges(
+      {
+        version: 3,
+        star: { hub: "pm" },
+        open: [
+          {
+            from: { user: "alice", match: "pm" },
+            to: { user: "julian", match: "julian-*" },
+            deliver: "passive",
+          },
+        ],
+      },
+      {
+        version: 3,
+        star: { hub: "pm" },
+        open: [
+          {
+            from: { user: "alice", match: "pm" },
+            to: { user: "julian", match: "julian-*" },
+            deliver: "turn",
+          },
+        ],
+      },
+    );
+    assert.equal(widens.length, 1);
+    assert.ok(widens[0]?.includes("turn"));
+  });
+
+  it("gates live nudge seeding until backfill & msg.get drain finish, ignores historical threads, and bounds seen keys", () => {
+    const activatedAt = 1_700_000_000_000;
+    const seen = new Set<string>();
+
+    // While backfill is still running or msg.get fetches are in-flight, seeding MUST NOT complete.
+    const r1 = evaluateLiveNudges({
+      seeded: false,
+      backfillDone: false,
+      inFlightCount: 0,
+      queueLength: 0,
+      seenKeys: seen,
+      lineActivatedAt: activatedAt,
+      alerts: [{ key: "alert:a" }],
+      doneThreads: [{ key: "done:my-fleet:t1", updatedMs: activatedAt - 60_000 }],
+      completions: [{ key: "comp:my-fleet:ui:c1", finishedMs: activatedAt - 30_000 }],
+    });
+    assert.equal(r1.nextSeeded, false);
+    assert.equal(r1.freshAlerts.length, 0);
+    assert.equal(r1.freshDone.length, 0);
+    assert.equal(r1.freshCompletions.length, 0);
+
+    const r2 = evaluateLiveNudges({
+      seeded: r1.nextSeeded,
+      backfillDone: true,
+      inFlightCount: 1,
+      queueLength: 0,
+      seenKeys: seen,
+      lineActivatedAt: activatedAt,
+      alerts: [{ key: "alert:a" }],
+      doneThreads: [{ key: "done:my-fleet:t2", updatedMs: activatedAt - 5_000 }],
+      completions: [],
+    });
+    assert.equal(r2.nextSeeded, false, "in-flight msg.get keeps seeding pending");
+    assert.equal(r2.freshDone.length, 0);
+
+    // Once backfillDone && inFlightCount === 0 && queueLength === 0, seeding completes silently.
+    const r3 = evaluateLiveNudges({
+      seeded: r2.nextSeeded,
+      backfillDone: true,
+      inFlightCount: 0,
+      queueLength: 0,
+      seenKeys: seen,
+      lineActivatedAt: activatedAt,
+      alerts: [{ key: "alert:a" }],
+      doneThreads: [{ key: "done:my-fleet:t2", updatedMs: activatedAt - 5_000 }],
+      completions: [],
+    });
+    assert.equal(r3.nextSeeded, true);
+    assert.equal(r3.freshAlerts.length, 0);
+    assert.equal(r3.freshDone.length, 0);
+
+    // After seeding: a late-arriving historical done thread older than lineActivatedAt - 10s is suppressed,
+    // while a brand-new live done thread / alert fires.
+    const r4 = evaluateLiveNudges({
+      seeded: true,
+      backfillDone: true,
+      inFlightCount: 0,
+      queueLength: 0,
+      seenKeys: seen,
+      lineActivatedAt: activatedAt,
+      alerts: [{ key: "alert:a" }, { key: "alert:new" }],
+      doneThreads: [
+        {
+          key: "done:my-fleet:old",
+          updatedMs: activatedAt - HISTORICAL_NUDGE_GRACE_MS - 1,
+        },
+        { key: "done:my-fleet:fresh", updatedMs: activatedAt + 500 },
+      ],
+      completions: [
+        {
+          key: "comp:my-fleet:ui:old",
+          finishedMs: activatedAt - HISTORICAL_NUDGE_GRACE_MS - 1,
+        },
+        { key: "comp:my-fleet:ui:fresh", finishedMs: activatedAt + 500 },
+      ],
+    });
+    assert.deepEqual(
+      r4.freshAlerts.map((x) => x.key),
+      ["alert:new"],
+    );
+    assert.deepEqual(
+      r4.freshDone.map((x) => x.key),
+      ["done:my-fleet:fresh"],
+    );
+    assert.deepEqual(
+      r4.freshCompletions.map((x) => x.key),
+      ["comp:my-fleet:ui:fresh"],
+    );
+
+    // Seen set stays bounded at MAX_SEEN_NUDGE_KEYS.
+    const bounded = new Set<string>();
+    evaluateLiveNudges({
+      seeded: false,
+      backfillDone: true,
+      inFlightCount: 0,
+      queueLength: 0,
+      seenKeys: bounded,
+      lineActivatedAt: activatedAt,
+      alerts: Array.from({ length: MAX_SEEN_NUDGE_KEYS + 40 }, (_, i) => ({ key: `k:${i}` })),
+      doneThreads: [],
+      completions: [],
+    });
+    assert.equal(bounded.size, MAX_SEEN_NUDGE_KEYS);
+  });
+});
+
+describe("renderMarkdown (pure DOM, CSP safe)", () => {
+  type FakeNode = {
+    tag: string;
+    className: string;
+    textContent: string;
+    href?: string;
+    target?: string;
+    rel?: string;
+    type?: string;
+    title?: string;
+    children: FakeNode[];
+    listeners: Record<string, ((ev: { stopPropagation: () => void }) => void)[]>;
+    classList: {
+      set: Set<string>;
+      add: (...c: string[]) => void;
+      remove: (...c: string[]) => void;
+      contains: (c: string) => boolean;
+      toggle: (c: string, force?: boolean) => void;
+    };
+    appendChild: (n: FakeNode) => FakeNode;
+    append: (...ns: FakeNode[]) => void;
+    addEventListener: (ev: string, fn: (e: { stopPropagation: () => void }) => void) => void;
+  };
+
+  function fakeDoc() {
+    const makeEl = (tag: string): FakeNode => {
+      const set = new Set<string>();
+      const node: FakeNode = {
+        tag,
+        className: "",
+        textContent: "",
+        children: [],
+        listeners: {},
+        classList: {
+          set,
+          add: (...cs) => {
+            for (const c of cs) set.add(c);
+          },
+          remove: (...cs) => {
+            for (const c of cs) set.delete(c);
+          },
+          contains: (c) => set.has(c),
+          toggle: (c, force) => {
+            const on = force === undefined ? !set.has(c) : force;
+            if (on) set.add(c);
+            else set.delete(c);
+          },
+        },
+        appendChild: (n) => {
+          node.children.push(n);
+          return n;
+        },
+        append: (...ns) => {
+          node.children.push(...ns);
+        },
+        addEventListener: (ev, fn) => {
+          const list = node.listeners[ev] ?? [];
+          list.push(fn);
+          node.listeners[ev] = list;
+        },
+      };
+      return node;
+    };
+    return {
+      createElement: (tag: string) => makeEl(tag),
+      createTextNode: (txt: string) => ({ ...makeEl("#text"), textContent: txt }),
+    };
+  }
+
+  function findAll(root: FakeNode, pred: (n: FakeNode) => boolean): FakeNode[] {
+    const out: FakeNode[] = [];
+    const walk = (n: FakeNode) => {
+      if (pred(n)) out.push(n);
+      for (const ch of n.children) walk(ch);
+    };
+    walk(root);
+    return out;
+  }
+
+  it("renders headings, lists, code blocks, tables, safe links, file chips, and neutralizes javascript: & bidi", () => {
+    const doc = fakeDoc();
+    const copied: string[] = [];
+    const md = [
+      "## 结案报告",
+      "",
+      "已完成 **核心修改**，详见 [app.js](file:///tmp/demo/app.js) 与 [官网](https://example.com/ok) 以及 [坏链](javascript:alert(1))。",
+      "",
+      "| 项目 | 状态 |",
+      "| --- | --- |",
+      "| 测试 | `55/55 PASS` |",
+      "",
+      "- 项目一 ‮spoof",
+      "- 项目二",
+      "",
+      "```ts",
+      "const ok = true;",
+      "```",
+    ].join("\n");
+
+    const el = renderMarkdown(doc as unknown as Parameters<typeof renderMarkdown>[0], md, {
+      onCopy: (txt) => copied.push(txt),
+    }) as unknown as FakeNode;
+
+    assert.equal(findAll(el, (n) => n.tag === "h4").length, 1);
+    assert.equal(findAll(el, (n) => n.tag === "table").length, 1);
+    assert.equal(findAll(el, (n) => n.tag === "ul").length, 1);
+    assert.equal(findAll(el, (n) => n.tag === "strong").length, 1);
+
+    // Only https:// link becomes <a>; javascript: is never an <a>!
+    const anchors = findAll(el, (n) => n.tag === "a");
+    assert.equal(anchors.length, 1);
+    assert.equal(anchors[0]?.href, "https://example.com/ok");
+    assert.equal(anchors[0]?.rel, "noopener noreferrer");
+
+    // file:// link becomes a clickable chip that copies local path
+    const chips = findAll(el, (n) => n.className === "md-file-chip");
+    assert.equal(chips.length, 1);
+    chips[0]?.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+    assert.equal(copied[0], "/tmp/demo/app.js");
+
+    // Code block has a copy button copying the exact code
+    const copyBtns = findAll(el, (n) => n.className === "md-code-copy");
+    assert.equal(copyBtns.length, 1);
+    copyBtns[0]?.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+    assert.equal(copied[1], "const ok = true;");
+
+    // Bidi control char is escaped via visible()
+    const texts = findAll(el, (n) => n.tag === "#text").map((n) => n.textContent);
+    assert.ok(texts.some((s) => s.includes("⟨U+202E⟩")));
+  });
+
+  it("formats short durations and clamps collapsible long replies", () => {
+    assert.equal(formatDurationShort(15_000), "15s");
+    assert.equal(formatDurationShort(134_000), "2m14s");
+    assert.equal(formatDurationShort(3_660_000), "1h01m");
+
+    const doc = fakeDoc();
+    const longMd = Array.from({ length: 26 }, (_, i) => `- 第 ${i + 1} 行结论`).join("\n");
+    const root = renderMarkdown(doc as unknown as Parameters<typeof renderMarkdown>[0], longMd, {
+      collapsible: true,
+      collapseLines: 10,
+    }) as unknown as FakeNode;
+    const content = root.children[0];
+    const toggle = root.children[1];
+    assert.ok(content !== undefined && toggle !== undefined);
+    assert.equal(content.classList.contains("is-clamped"), true);
+    assert.equal(toggle.textContent, "展开全文");
+    toggle.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+    assert.equal(content.classList.contains("is-clamped"), false);
+    assert.equal(toggle.textContent, "收起");
+
+    const events: boolean[] = [];
+    const expandedRoot = renderMarkdown(
+      doc as unknown as Parameters<typeof renderMarkdown>[0],
+      longMd,
+      {
+        collapsible: true,
+        collapseLines: 10,
+        expanded: true,
+        onToggleExpand: (next) => events.push(next),
+      },
+    ) as unknown as FakeNode;
+    const expContent = expandedRoot.children[0];
+    const expToggle = expandedRoot.children[1];
+    assert.ok(expContent !== undefined && expToggle !== undefined);
+    assert.equal(expContent.classList.contains("is-clamped"), false);
+    assert.equal(expToggle.textContent, "收起");
+    expToggle.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+    assert.equal(expContent.classList.contains("is-clamped"), true);
+    assert.equal(expToggle.textContent, "展开全文");
+    assert.deepEqual(events, [false]);
   });
 });

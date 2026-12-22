@@ -1,0 +1,2087 @@
+// Consensus UI data-layer tests (decision 0034):
+// - Honest 4-state threads (zero regex/reply heuristics, explicit kind, external/system ignored,
+//   manual close, parent independence, 24h stale quiet fold).
+// - Device coverage, hard participants excluding hub, attention strip, 3-tier fleet density with
+//   abnormal pop-out, anti-split-brain dispatch guard.
+// - Static topology star vs mesh separation (no fake hub bus on mesh; static rule edges & prefixes).
+// - Keyed DOM list reconciliation preserving node identity across updates/reorders.
+
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { keyedList } from "../src/ui/page/dom.js";
+import {
+  analyzeDecisionOption,
+  constellationLayout,
+  context,
+  contextHealth,
+  hostCapabilities,
+  isSeatUnreadCompletion,
+  layout,
+  normalizePriority,
+  normalizeTranscript,
+  seatCompletion,
+  seatGroup,
+  seatQuestion,
+  seatTitle,
+  territoryLayout,
+  topology,
+} from "../src/ui/page/graph.js";
+import { hostIconName } from "../src/ui/page/icons.js";
+import {
+  activeSnoozeEntries,
+  formatHistoryTime,
+  isSnoozed,
+  recordDecisionHistory,
+  snoozeKey,
+} from "../src/ui/page/notify.js";
+import {
+  accountQuotaPools,
+  activeFlowEdges,
+  attentionItems,
+  buildDieTiles,
+  buildFleetModel,
+  buildThreads,
+  campaigns,
+  classifyWebAlertState,
+  computeUrgencyLayoutOffsets,
+  DIE_PIP_SLOTS,
+  deriveDecisionPriority,
+  descendants,
+  deviceCoverage,
+  dispatchGuard,
+  dryRunDispatch,
+  effectiveKind,
+  evaluatePermissions,
+  extractWorktreeStatus,
+  filterThreads,
+  findMatchingWildcard,
+  fleetTier,
+  isStaleQuiet,
+  isThreadRelevantToMe,
+  isValidSeatName,
+  nextPriority,
+  nextWildcardSeatName,
+  normalizeDecisionInbox,
+  normalizeSquadContext,
+  normalizeWildcardPools,
+  openGates,
+  overdueAttentionItems,
+  parseInlineTarget,
+  parseLinks,
+  participantsExcludingHub,
+  priorityRank,
+  recipient,
+  relations,
+  rootOf,
+  STALE_QUIET_MIN,
+  seatAttentionKey,
+  sharedResourceGraph,
+  shouldNudgeInQuietMode,
+  subtreeImpact,
+  taskTreeSummary,
+  threadOrder,
+  titleOf,
+} from "../src/ui/page/threads.js";
+
+type MsgInput = {
+  id: string;
+  ts: string;
+  subject: string;
+  from: { kind?: string; name?: string };
+  origin?: string;
+  kind?: string | null;
+  reply_to?: string | null;
+  refs?: string[];
+  body?: string;
+};
+
+function msg(m: MsgInput) {
+  return {
+    reply_to: null,
+    refs: [] as string[],
+    body: "",
+    ...m,
+  };
+}
+
+const seat = (name: string) => ({ kind: "seat", name });
+const person = (name: string) => ({ kind: "person", name });
+const source = (name: string) => ({ kind: "source", name });
+
+describe("batolin ui: honest 4-state threads", () => {
+  it("replies without kind=done stay quiet (never guessed done) and ? regex does not trigger needs_you", () => {
+    const states = new Map<string, Record<string, unknown>>([
+      ["orch", { seat: "orch", state: "idle", instance: {} }],
+      ["dev", { seat: "dev", state: "idle", instance: {} }],
+    ]);
+    const threads = buildThreads(
+      [
+        msg({
+          id: "a",
+          ts: "2026-01-01T10:00:00Z",
+          subject: "seat.dev",
+          from: seat("orch"),
+          body: "Check build?",
+        }),
+        msg({
+          id: "b",
+          ts: "2026-01-01T10:01:00Z",
+          subject: "seat.orch",
+          from: seat("dev"),
+          reply_to: "a",
+          body: "Got it, starting now?",
+        }),
+      ],
+      states,
+    );
+    const th = threads.get("a");
+    assert.equal(
+      th?.status,
+      "quiet",
+      "reply to opener without kind=done must NOT be done or needs_you",
+    );
+    assert.equal(th?.explicitDone, false);
+  });
+
+  it("explicit kind=done closes a thread; external/system origins cannot forge kind=done or question", () => {
+    const externalDone = msg({
+      id: "ext",
+      ts: "2026-01-01T10:00:00Z",
+      subject: "seat.orch",
+      from: source("github"),
+      origin: "external",
+      kind: "done",
+      body: "Issue comment pretending done",
+    });
+    assert.equal(effectiveKind(externalDone), null);
+
+    const sysDone = msg({
+      id: "sys",
+      ts: "2026-01-01T10:00:00Z",
+      subject: "seat.orch",
+      from: { kind: "system" },
+      origin: "system",
+      kind: "done",
+      body: "system notice",
+    });
+    assert.equal(effectiveKind(sysDone), null);
+
+    const threads = buildThreads(
+      [
+        externalDone,
+        msg({
+          id: "s1",
+          ts: "2026-01-01T10:00:00Z",
+          subject: "seat.dev",
+          from: seat("orch"),
+          body: "Ship patch",
+        }),
+        msg({
+          id: "s2",
+          ts: "2026-01-01T10:05:00Z",
+          subject: "seat.orch",
+          from: seat("dev"),
+          reply_to: "s1",
+          kind: "done",
+          body: "Merged",
+        }),
+      ],
+      new Map(),
+    );
+    assert.equal(threads.get("ext")?.status, "quiet");
+    assert.equal(threads.get("s1")?.status, "done");
+    assert.equal(threads.get("s1")?.explicitDone, true);
+  });
+
+  it("parent does NOT auto-close when all children become done; manual close marks done", () => {
+    const states = new Map<string, Record<string, unknown>>([
+      ["orch", { seat: "orch", state: "idle", instance: {} }],
+      ["build", { seat: "build", state: "idle", instance: {} }],
+    ]);
+    const list = [
+      msg({
+        id: "root",
+        ts: "2026-01-01T10:00:00Z",
+        subject: "seat.orch",
+        from: person("alice"),
+        body: "Release 0.2.0",
+      }),
+      msg({
+        id: "child",
+        ts: "2026-01-01T10:01:00Z",
+        subject: "seat.build",
+        from: seat("orch"),
+        refs: ["root"],
+        body: "Build dist",
+      }),
+      msg({
+        id: "child-done",
+        ts: "2026-01-01T10:05:00Z",
+        subject: "seat.orch",
+        from: seat("build"),
+        reply_to: "child",
+        kind: "done",
+        body: "Built",
+      }),
+    ];
+    const t1 = buildThreads(list, states);
+    assert.equal(t1.get("child")?.status, "done");
+    assert.equal(t1.get("root")?.status, "quiet", "parent must stay quiet until explicitly closed");
+
+    const t2 = buildThreads(list, states, { closedIds: new Set(["root"]) });
+    assert.equal(t2.get("root")?.status, "done");
+    assert.equal(t2.get("root")?.closedManually, true);
+  });
+
+  it("hard blockers (blocked/failed seat or unanswered message to person) trigger needs_you", () => {
+    const states = new Map<string, Record<string, unknown>>([
+      [
+        "ios",
+        {
+          seat: "ios",
+          state: "blocked",
+          attention: { kind: "question", since: "2026-01-01T10:01:00Z" },
+          waiting_for: "which bundle id",
+          instance: {},
+        },
+      ],
+    ]);
+    const threads = buildThreads(
+      [
+        msg({
+          id: "t",
+          ts: "2026-01-01T10:00:00Z",
+          subject: "seat.ios",
+          from: seat("orch"),
+          body: "TestFlight",
+        }),
+        msg({
+          id: "q",
+          ts: "2026-01-01T10:01:00Z",
+          subject: "person.alice",
+          from: seat("ios"),
+          reply_to: "t",
+          kind: "question",
+          body: "bundle id",
+        }),
+        msg({
+          id: "ack-root",
+          ts: "2026-01-01T10:00:00Z",
+          subject: "seat.orch",
+          from: person("alice"),
+          body: "Deploy release",
+        }),
+        msg({
+          id: "ack-prog",
+          ts: "2026-01-01T10:00:30Z",
+          subject: "person.alice",
+          from: seat("orch"),
+          reply_to: "ack-root",
+          kind: "progress",
+          body: "Got it, splitting now.",
+        }),
+      ],
+      states,
+    );
+    assert.equal(threads.get("t")?.status, "needs_you");
+    assert.equal(
+      threads.get("ack-root")?.status,
+      "quiet",
+      "explicit kind=progress update to person must NOT trigger needs_you",
+    );
+  });
+
+  it("24h quiet threads fold via isStaleQuiet; campaigns count honest statuses", () => {
+    const now = Date.parse("2026-01-02T12:00:00Z");
+    const states = new Map<string, Record<string, unknown>>([
+      ["api", { seat: "api", state: "working", instance: {} }],
+      ["copy", { seat: "copy", state: "idle", instance: {} }],
+    ]);
+    const threads = buildThreads(
+      [
+        msg({
+          id: "r",
+          ts: "2026-01-02T11:00:00Z",
+          subject: "seat.orch",
+          from: person("alice"),
+          body: "release",
+        }),
+        msg({
+          id: "a",
+          ts: "2026-01-02T11:01:00Z",
+          subject: "seat.ios",
+          from: seat("orch"),
+          refs: ["r"],
+          body: "ios",
+        }),
+        msg({
+          id: "b",
+          ts: "2026-01-02T11:02:00Z",
+          subject: "seat.api",
+          from: seat("ios"),
+          refs: ["a"],
+          body: "account",
+        }),
+        msg({
+          id: "stale",
+          ts: new Date(now - (STALE_QUIET_MIN + 60) * 60_000).toISOString(),
+          subject: "seat.copy",
+          from: person("alice"),
+          body: "old note",
+        }),
+      ],
+      states,
+    );
+    const stale = threads.get("stale");
+    assert.ok(stale !== undefined);
+    assert.equal(isStaleQuiet(stale, now), true);
+
+    assert.deepEqual(
+      descendants(threads, "r").map((d) => [d.thread.id, d.depth]),
+      [
+        ["a", 1],
+        ["b", 2],
+      ],
+    );
+    assert.equal(rootOf(threads, "b"), "r");
+    const rows = campaigns(threads, states);
+    assert.equal(rows[0]?.thread.id, "r");
+    assert.deepEqual(rows[0]?.busy, ["api"]);
+
+    // Hard participants exclude hub ("orch") and person ("alice").
+    const rootThread = threads.get("r");
+    assert.ok(rootThread !== undefined);
+    const hi = participantsExcludingHub(rootThread, states, "orch", threads);
+    assert.deepEqual(hi, ["api"]);
+  });
+
+  it("shared seat metadata is returned for badges while small helpers remain intact", () => {
+    const states = new Map<string, Record<string, unknown>>([
+      ["ui", { seat: "ui", state: "working", instance: {} }],
+    ]);
+    const threads = buildThreads(
+      [
+        msg({
+          id: "one",
+          ts: "2026-01-01T10:00:00Z",
+          subject: "seat.ui",
+          from: seat("orch"),
+          body: "a",
+        }),
+        msg({
+          id: "two",
+          ts: "2026-01-01T10:05:00Z",
+          subject: "seat.ui",
+          from: seat("orch"),
+          body: "b",
+        }),
+      ],
+      states,
+    );
+    const rel = relations(threads, "two", states);
+    assert.equal(rel.shared.length, 1);
+    assert.deepEqual(rel.shared[0]?.seats, ["ui"]);
+
+    assert.deepEqual(recipient("seat.a.b"), { kind: "seat", name: "a.b" });
+    assert.equal(recipient("topic.x"), null);
+    assert.equal(titleOf("\n# Title here\nmore"), "Title here");
+    const tDone = threads.get("one");
+    const tNeeds = threads.get("two");
+    assert.ok(tDone !== undefined && tNeeds !== undefined);
+    assert.ok(threadOrder({ ...tNeeds, status: "needs_you" }, { ...tDone, status: "done" }) < 0);
+  });
+});
+
+describe("batolin ui: fleet density, coverage, attention, and dispatch guard", () => {
+  it("reports partial device coverage when remote seats exist", () => {
+    const covLocal = deviceCoverage([{ seat: "a", instance: {} }], "thinkpad");
+    assert.equal(covLocal.partial, false);
+    assert.equal(covLocal.totalDevices, 1);
+
+    const covMulti = deviceCoverage(
+      [
+        { seat: "a", instance: {} },
+        { seat: "b", device_name: "mac-studio", instance: {} },
+        { seat: "c", device_name: "linux-box", instance: {} },
+      ],
+      "thinkpad",
+    );
+    assert.equal(covMulti.partial, true);
+    assert.equal(covMulti.visibleDevices, 1);
+    assert.equal(covMulti.totalDevices, 3);
+  });
+
+  it("adapts fleet across 3 tiers and always pops abnormal seats out of collapsed pools", () => {
+    assert.equal(fleetTier(3), "cards");
+    assert.equal(fleetTier(10), "rows");
+    assert.equal(fleetTier(18), "grouped");
+    assert.equal(fleetTier(3, "grouped"), "grouped");
+
+    const objs: Record<string, unknown>[] = [
+      { seat: "ops", state: "blocked", attention: { kind: "permission" }, instance: {} },
+      { seat: "indexer", device_name: "linux-box", state: "failed", instance: null },
+      ...Array.from({ length: 16 }, (_, i) => ({
+        seat: `worker-${i + 1}`,
+        device_name: "linux-box",
+        state: i < 10 ? "working" : "idle",
+        instance: { pid: 100 + i },
+      })),
+    ];
+    const model = buildFleetModel(objs, { templates: { worker: {} } }, "thinkpad");
+    assert.equal(model.tier, "grouped");
+    assert.deepEqual(
+      model.abnormal.map((o) => o["seat"]),
+      ["indexer", "ops"],
+      "abnormal seats must pop out separately",
+    );
+    assert.equal(model.pools.length, 1);
+    assert.equal(model.pools[0]?.prefix, "worker-*");
+    assert.equal(model.pools[0]?.counts.working, 10);
+    assert.equal(model.pools[0]?.counts.idle, 6);
+  });
+
+  it("builds hard attention items and enforces anti-split-brain dispatch guardrails", () => {
+    const states = new Map<string, Record<string, unknown>>([
+      [
+        "review",
+        {
+          seat: "review",
+          state: "blocked",
+          attention: { kind: "permission" },
+          waiting_for: "pnpm publish",
+          instance: {},
+        },
+      ],
+      [
+        "ios",
+        {
+          seat: "ios",
+          device_name: "mac-studio",
+          state: "blocked",
+          attention: { kind: "question" },
+          waiting_for: "bundle id?",
+          instance: {},
+        },
+      ],
+      [
+        "worker",
+        {
+          seat: "worker",
+          device_name: "linux-box",
+          state: "idle",
+          signals: { quota: { level: "at" } },
+          instance: {},
+        },
+      ],
+    ]);
+    const alerts = attentionItems(states, new Map(), "thinkpad");
+    assert.deepEqual(
+      alerts.map((a) => a.kind),
+      ["permission", "question", "quota"],
+    );
+
+    const gPerm = dispatchGuard(states.get("review"), "review", "orch", "thinkpad");
+    assert.equal(gPerm.blocked, true);
+
+    const gBypass = dispatchGuard(states.get("worker"), "worker", "orch", "thinkpad");
+    assert.equal(gBypass.blocked, false);
+    assert.equal(gBypass.bypassingHub, true);
+    assert.equal(gBypass.remote, true);
+    assert.equal(gBypass.level, "warn");
+
+    const gQuestion = dispatchGuard(states.get("ios"), "ios", "orch", "thinkpad");
+    assert.equal(gQuestion.blocked, false);
+    assert.equal(gQuestion.canDirectQuestion, true);
+  });
+});
+
+describe("batolin ui: static topology star vs mesh", () => {
+  it("mesh lines (no star.hub) omit fake hub bus and draw static allow/deny rule lines + prefixes", () => {
+    const objects = [
+      { seat: "alpha", state: "idle", instance: {} },
+      { seat: "beta", state: "working", instance: {} },
+      { seat: "worker-1", device_name: "linux-box", state: "idle", instance: {} },
+      { seat: "worker-2", device_name: "linux-box", state: "working", instance: {} },
+      { seat: "github", state: "connected" },
+    ];
+    const rules = {
+      version: 1,
+      grants: [
+        { seat: "alpha", publish: ["seat.beta"], deny: ["seat.worker-1"], subscribe: ["t.github"] },
+      ],
+    };
+    const topo = topology(objects, rules, "thinkpad", new Set(["alpha->beta"]));
+    assert.equal(topo.mode, "mesh");
+    assert.equal(topo.hub, null);
+    assert.ok(topo.staticEdges.some((e) => e.from === "alpha" && e.to === "beta" && e.used));
+    assert.ok(
+      topo.staticEdges.some((e) => e.from === "alpha" && e.to === "worker-1" && e.kind === "deny"),
+    );
+    assert.ok(
+      topo.staticEdges.some(
+        (e) => e.from === "github" && e.to === "alpha" && e.kind === "subscribe",
+      ),
+    );
+
+    const L = layout(topo, 900);
+    assert.equal(L.hub, null);
+    assert.equal(L.trunks.length, 0, "mesh topology must not emit a fake hub bus");
+    assert.ok(L.ruleLines.length >= 3);
+    const linux = L.frames.find((f) => f.name === "linux-box");
+    assert.deepEqual(linux?.prefixes, ["worker-* (2)"]);
+  });
+});
+
+describe("batolin ui: keyedList DOM reconciliation", () => {
+  it("preserves existing nodes on reorder/update and removes stale keys", () => {
+    class FakeNode {
+      attrs = new Map<string, string>();
+      children: FakeNode[] = [];
+      parentNode: FakeNode | null = null;
+      label = "";
+      getAttribute(k: string) {
+        return this.attrs.get(k) ?? null;
+      }
+      setAttribute(k: string, v: string) {
+        this.attrs.set(k, v);
+      }
+      get nextElementSibling(): FakeNode | null {
+        if (this.parentNode === null) return null;
+        const idx = this.parentNode.children.indexOf(this);
+        return idx >= 0 ? (this.parentNode.children[idx + 1] ?? null) : null;
+      }
+      remove() {
+        if (this.parentNode === null) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        this.parentNode = null;
+      }
+      insertBefore(node: FakeNode, ref: FakeNode | null) {
+        node.remove();
+        node.parentNode = this;
+        if (ref === null) {
+          this.children.push(node);
+          return node;
+        }
+        const idx = this.children.indexOf(ref);
+        if (idx < 0) this.children.push(node);
+        else this.children.splice(idx, 0, node);
+        return node;
+      }
+    }
+
+    const container = new FakeNode();
+    let created = 0;
+    const render = (items: { id: string; text: string }[]) =>
+      keyedList(
+        container as never,
+        items,
+        (x) => x.id,
+        () => {
+          created++;
+          return new FakeNode() as never;
+        },
+        (node, x) => {
+          (node as unknown as FakeNode).label = x.text;
+        },
+      );
+
+    render([
+      { id: "a", text: "one" },
+      { id: "b", text: "two" },
+    ]);
+    assert.equal(created, 2);
+    const nodeA = container.children[0];
+    const nodeB = container.children[1];
+
+    // Reorder + update + add "c" + drop "a" -> nodeB must be reused in place!
+    render([
+      { id: "c", text: "three" },
+      { id: "b", text: "two-updated" },
+    ]);
+    assert.equal(created, 3);
+    assert.equal(container.children.length, 2);
+    assert.equal(container.children[1], nodeB, "existing node must be preserved");
+    assert.equal(container.children[1]?.label, "two-updated");
+    assert.equal(nodeA?.parentNode, null, "stale node removed");
+  });
+});
+
+describe("batolin ui: die-face fleet tiles, offline link parser, and scope filter", () => {
+  it("chunks >6 seats per device into flat die tiles with abnormal seats pinned first", () => {
+    const objs: Record<string, unknown>[] = [
+      ...Array.from({ length: 8 }, (_, i) => ({
+        seat: `worker-${i + 1}`,
+        device_name: "linux-box",
+        state: i === 7 ? "failed" : i < 3 ? "working" : "idle",
+        instance: i === 7 ? null : {},
+      })),
+      { seat: "local-1", state: "idle", instance: {} },
+    ];
+    const tiles = buildDieTiles(objs, "thinkpad");
+    assert.equal(tiles.length, 3, "1 local + 2 split tiles for 8 seats on linux-box");
+    assert.deepEqual(tiles[0]?.slots, DIE_PIP_SLOTS[1]);
+    assert.equal(tiles[1]?.device, "linux-box");
+    assert.equal(tiles[1]?.seats.length, 6);
+    assert.equal(tiles[1]?.seats[0]?.["seat"], "worker-8", "failed seat pinned to primary tile");
+    assert.deepEqual(tiles[1]?.slots, DIE_PIP_SLOTS[6]);
+    assert.equal(tiles[2]?.seats.length, 2);
+    assert.deepEqual(tiles[2]?.slots, DIE_PIP_SLOTS[2]);
+  });
+
+  it("parses GitHub, GitLab, Feishu, Figma, and Linear links offline without network calls", () => {
+    const links = parseLinks(
+      "Look at https://github.com/fluxvita/batolin/pull/307 and https://gitlab.example.com/example/core/-/merge_requests/19 and https://my.feishu.cn/docx/AbCdEf123456.",
+    );
+    assert.deepEqual(
+      links.map((l) => [l.provider, l.label]),
+      [
+        ["GitHub", "fluxvita/batolin #307"],
+        ["GitLab", "example/core !19"],
+        ["飞书", "文档 AbCdEf123456"],
+      ],
+    );
+  });
+
+  it("filters threads relevant to the human operator", () => {
+    const threads = buildThreads(
+      [
+        msg({
+          id: "mine",
+          ts: "2026-01-01T10:00:00Z",
+          subject: "seat.orch",
+          from: person("alice"),
+          body: "hi",
+        }),
+        msg({
+          id: "bot",
+          ts: "2026-01-01T10:01:00Z",
+          subject: "seat.b",
+          from: seat("a"),
+          body: "internal",
+        }),
+      ],
+      new Map(),
+    );
+    const tMine = threads.get("mine");
+    const tBot = threads.get("bot");
+    assert.ok(tMine !== undefined && tBot !== undefined);
+    assert.equal(isThreadRelevantToMe(tMine, threads, "alice"), true);
+    assert.equal(isThreadRelevantToMe(tBot, threads, "alice"), false);
+  });
+});
+
+describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
+  it("groups owned account quota pools and strictly excludes foreign collaborators (§6.2)", () => {
+    const objs = [
+      {
+        seat: "orch",
+        user: "alice",
+        host: "claude-code",
+        account: "~/.claude-work",
+        instance: {},
+        signals: { quota: { level: "near", used: 0.84 } },
+      },
+      {
+        seat: "ios",
+        user: "alice",
+        host: "claude-code",
+        account: "~/.claude-work",
+        instance: {},
+        signals: { quota: { level: "ok", used: 0.4 } },
+      },
+      {
+        seat: "julian-core",
+        user: "julian",
+        host: "claude-code",
+        account: "secret-foreign-acct",
+        instance: {},
+        signals: { quota: { level: "at", used: 1.0 } },
+      },
+    ];
+    const pools = accountQuotaPools(objs, "alice");
+    assert.equal(pools.length, 1);
+    assert.equal(pools[0]?.label, "~/.claude-work");
+    assert.equal(pools[0]?.level, "near");
+    assert.deepEqual(pools[0]?.seats, ["orch", "ios"]);
+  });
+
+  it("extracts explicit open gates and computes subtree impact and active flow edges", () => {
+    const objs = new Map<string, Record<string, unknown>>([
+      ["pm", { seat: "pm", user: "alice", state: "idle", instance: {} }],
+      [
+        "api",
+        { seat: "api", user: "alice", device_name: "mac-studio", state: "working", instance: {} },
+      ],
+      [
+        "julian-core",
+        { seat: "julian-core", user: "julian", device_name: null, state: "working", instance: {} },
+      ],
+      [
+        "bench",
+        { seat: "bench", user: "alice", device_name: "linux-box", state: "idle", instance: {} },
+      ],
+    ]);
+    const rules = {
+      version: 3,
+      star: { hub: "pm" },
+      open: [
+        {
+          from: { user: "alice", match: "pm" },
+          to: { user: "julian", match: "julian-*" },
+          deliver: "passive",
+        },
+      ],
+    };
+    const gates = openGates(rules, objs.values(), "alice");
+    assert.equal(gates.length, 1);
+    assert.equal(gates[0]?.maxDeliver, "passive");
+    assert.deepEqual(gates[0]?.seats, ["julian-core"]);
+
+    const msgs = [
+      msg({
+        id: "r1",
+        ts: "2026-01-01T10:00:00Z",
+        subject: "seat.pm",
+        from: person("alice"),
+        body: "Ship v0.2",
+      }),
+      msg({
+        id: "c1",
+        ts: "2026-01-01T10:01:00Z",
+        subject: "seat.api",
+        from: seat("pm"),
+        refs: ["r1"],
+        body: "API",
+      }),
+      msg({
+        id: "c1d",
+        ts: "2026-01-01T10:02:00Z",
+        subject: "seat.pm",
+        from: seat("api"),
+        reply_to: "c1",
+        kind: "done",
+        body: "Done",
+      }),
+      msg({
+        id: "c2",
+        ts: "2026-01-01T10:03:00Z",
+        subject: "seat.julian-core",
+        from: seat("pm"),
+        refs: ["r1"],
+        body: "Core",
+      }),
+    ];
+    const threads = buildThreads(msgs, objs);
+
+    const imp = subtreeImpact("r1", threads, objs, "alice");
+    assert.deepEqual(imp.foreignSeats, ["julian-core"]);
+
+    const flows = activeFlowEdges(msgs, threads, "r1", objs, "alice", "mac-mini");
+    const crossUser = flows.find((f) => f.to === "julian-core");
+    assert.equal(crossUser?.boundary, "cross_user");
+
+    const sum = taskTreeSummary("r1", threads, objs);
+    assert.ok(sum !== null);
+    assert.equal(sum.doneChildren, 1);
+  });
+
+  it("adapts 4D territoryLayout across federated blackbox/transparent, scale pool folding, solo, and mesh", () => {
+    // 1. Federated team-line: blackbox hides foreign enclosures; transparent reveals them
+    const teamObjs = [
+      { seat: "pm", user: "alice", device_name: "mac-studio", state: "idle", instance: {} },
+      { seat: "design", user: "alice", state: "idle", instance: {} },
+      {
+        seat: "julian-core",
+        user: "julian",
+        device_name: null,
+        state: "working",
+        instance: {},
+        transparent_preview: { device_name: "julian-mbp" },
+      },
+    ];
+    const teamRules = {
+      version: 3,
+      star: { hub: "pm" },
+      open: [
+        {
+          from: { user: "alice", match: "pm" },
+          to: { user: "julian", match: "julian-*" },
+          deliver: "passive",
+        },
+      ],
+    };
+    const bb = territoryLayout({
+      objects: teamObjs,
+      rules: teamRules,
+      localDevice: "mac-mini",
+      me: "alice",
+      width: 1100,
+      openGatesList: openGates(teamRules, teamObjs, "alice"),
+      collabVisibility: new Map([["julian", "blackbox"]]),
+    });
+    assert.equal(bb.team, true);
+    assert.ok(bb.divider !== null);
+    assert.equal(bb.gates.length, 1);
+    assert.equal(
+      bb.enclosures.some((e) => e.isForeign),
+      false,
+      "blackbox hides foreign device enclosure",
+    );
+
+    const tr = territoryLayout({
+      objects: teamObjs,
+      rules: teamRules,
+      localDevice: "mac-mini",
+      me: "alice",
+      width: 1100,
+      openGatesList: openGates(teamRules, teamObjs, "alice"),
+      collabVisibility: new Map([["julian", "transparent"]]),
+    });
+    assert.equal(
+      tr.enclosures.some((e) => e.isForeign && e.name === "julian-mbp"),
+      true,
+      "transparent reveals foreign device",
+    );
+
+    // 2. Scale multi-device: pools fold >=4 normal wildcard seats while abnormal seat pops out
+    const scaleObjs = [
+      { seat: "dispatch", state: "idle", instance: {} },
+      { seat: "ops", device_name: "linux-box", state: "blocked", instance: {} },
+      ...Array.from({ length: 6 }, (_, i) => ({
+        seat: `worker-${i + 1}`,
+        device_name: "linux-box",
+        state: i < 4 ? "working" : "idle",
+        instance: {},
+      })),
+    ];
+    const sc = territoryLayout({
+      objects: scaleObjs,
+      rules: { version: 2, star: { hub: "dispatch" } },
+      localDevice: "mac-mini",
+      me: "alice",
+      width: 1100,
+    });
+    assert.equal(sc.pools.length, 1);
+    assert.equal(sc.pools[0]?.prefix, "worker-*");
+    assert.ok(
+      sc.nodes.some((n) => n.name === "ops"),
+      "abnormal seat pops out standalone",
+    );
+
+    // 3. Single-device solo star: progressive degradation -> zero enclosures, zero zones
+    const soloLay = territoryLayout({
+      objects: [
+        { seat: "lead", state: "idle", instance: {} },
+        { seat: "dev", state: "working", instance: {} },
+      ],
+      rules: { version: 1, star: { hub: "lead" } },
+      localDevice: "mac-mini",
+      me: "alice",
+      width: 900,
+    });
+    assert.equal(soloLay.zones.length, 0);
+    assert.equal(soloLay.enclosures.length, 0);
+    assert.equal(soloLay.mode, "star");
+    assert.equal(soloLay.attentionLane, null, "small healthy line renders zero attention lane");
+    assert.equal(soloLay.attentionGhosts.length, 0);
+
+    // 3b. Scheme 1 Attention Lane: elevates blocked & >=85% critical seats while preserving fixed ghost slots!
+    const sixObjs = [
+      { seat: "router", state: "working", instance: {} },
+      { seat: "a-healthy", state: "idle", instance: {} },
+      { seat: "b-healthy", state: "working", instance: {} },
+      { seat: "c-healthy", state: "idle", instance: {} },
+      { seat: "d-healthy", state: "idle", instance: {} },
+      {
+        seat: "e-crit",
+        session_name: "高载席",
+        state: "working",
+        instance: {},
+        signals: { context_window: { used_percentage: 95 } },
+      },
+      {
+        seat: "f-p1",
+        session_name: "待决席",
+        state: "blocked",
+        instance: {},
+        signals: { question: { priority: "P1", text: "请拍板" } },
+      },
+    ];
+    const attnLay = territoryLayout({
+      objects: sixObjs,
+      rules: { version: 2, star: { hub: "router" } },
+      localDevice: "mac-mini",
+      me: "alice",
+      width: 1100,
+    });
+    assert.ok(attnLay.attentionLane !== null, "produces top swimlane metadata when alerts exist");
+    assert.deepEqual(attnLay.attentionLane.seats, ["f-p1", "e-crit"]);
+    assert.equal(attnLay.attentionLane.items.length, 2);
+    assert.equal(attnLay.attentionLane.items[0]?.priority, "P1");
+    assert.equal(attnLay.attentionLane.items[1]?.pct, 95);
+    assert.equal(
+      attnLay.attentionGhosts.length,
+      2,
+      "reserves exact ghost slots for elevated seats",
+    );
+    const fNode = attnLay.nodes.find((n) => n.name === "f-p1");
+    const aNode = attnLay.nodes.find((n) => n.name === "a-healthy");
+    const fGhost = attnLay.attentionGhosts.find((g) => g.seat === "f-p1");
+    assert.ok(fNode !== undefined && aNode !== undefined && fGhost !== undefined);
+    assert.equal(fNode.elevated, true);
+    assert.equal(fNode.y, fGhost.y, "fixed spatial grid coordinates never shift");
+    assert.ok(fGhost.y > aNode.y, "ghost footprint preserves exact home slot in row 2");
+
+    // 4. Mesh: zero fake hub bus
+    const meshLay = territoryLayout({
+      objects: [
+        { seat: "alpha", state: "idle", instance: {} },
+        { seat: "beta", state: "idle", instance: {} },
+      ],
+      rules: { version: 1, grants: [{ seat: "alpha", publish: ["seat.beta"] }] },
+      localDevice: "mac-mini",
+      me: "alice",
+      width: 900,
+    });
+    assert.equal(meshLay.mode, "mesh");
+    assert.equal(meshLay.busPaths.length, 0);
+    assert.equal(meshLay.rulePaths.length, 1);
+
+    // 5. Draggable nodeOffsets shift target node and live-recompute bus + rule + flow edges
+    const baseLay = territoryLayout({
+      objects: [
+        { seat: "lead", state: "idle", instance: {} },
+        { seat: "dev", state: "working", instance: {} },
+      ],
+      rules: { version: 1, star: { hub: "lead" } },
+      localDevice: "mac-mini",
+      me: "alice",
+      width: 900,
+      flowEdges: [
+        {
+          id: "f1",
+          from: "lead",
+          to: "dev",
+          boundary: "same_device",
+          conditional: false,
+          condId: null,
+          waitCount: 0,
+          live: true,
+          highlighted: false,
+        },
+      ],
+    });
+    const movedLay = territoryLayout({
+      objects: [
+        { seat: "lead", state: "idle", instance: {} },
+        { seat: "dev", state: "working", instance: {} },
+      ],
+      rules: { version: 1, star: { hub: "lead" } },
+      localDevice: "mac-mini",
+      me: "alice",
+      width: 900,
+      nodeOffsets: new Map([["dev", { dx: 80, dy: 45 }]]),
+      flowEdges: [
+        {
+          id: "f1",
+          from: "lead",
+          to: "dev",
+          boundary: "same_device",
+          conditional: false,
+          condId: null,
+          waitCount: 0,
+          live: true,
+          highlighted: false,
+        },
+      ],
+    });
+    const baseDev = baseLay.nodes.find((n) => n.name === "dev");
+    const movedDev = movedLay.nodes.find((n) => n.name === "dev");
+    assert.ok(baseDev && movedDev);
+    assert.equal(movedDev.x, baseDev.x + 80);
+    assert.equal(movedDev.y, baseDev.y + 45);
+    assert.equal(movedLay.width, baseLay.width, "dragging a node keeps viewBox width stable");
+    assert.notEqual(
+      movedLay.busPaths[0]?.d,
+      baseLay.busPaths[0]?.d,
+      "bus path updates to follow dragged node",
+    );
+    assert.notEqual(
+      movedLay.flowPaths[0]?.d,
+      baseLay.flowPaths[0]?.d,
+      "flow edge updates to follow dragged node",
+    );
+
+    // 6. Dragging enclosures, child seats (auto-hugging), and sources keeps siblings & viewBox stable
+    const multiObjs = [
+      { seat: "orch", state: "idle", instance: {} },
+      { seat: "feishu", state: "connected" },
+      { seat: "ui", state: "working", instance: {} },
+      { seat: "build", device_name: "linux-box", state: "working", instance: {} },
+      { seat: "bench", device_name: "linux-box", state: "idle", instance: {} },
+    ];
+    const baseMulti = territoryLayout({
+      objects: multiObjs,
+      rules: { version: 2, star: { hub: "orch" } },
+      localDevice: "mac-mini",
+      me: "alice",
+      width: 1100,
+    });
+    const draggedMulti = territoryLayout({
+      objects: multiObjs,
+      rules: { version: 2, star: { hub: "orch" } },
+      localDevice: "mac-mini",
+      me: "alice",
+      width: 1100,
+      nodeOffsets: new Map([
+        ["encl:alice|linux-box", { dx: 60, dy: 40 }],
+        ["ui", { dx: 35, dy: 25 }],
+        ["src:feishu", { dx: -20, dy: 15 }],
+      ]),
+    });
+    const bLinux = baseMulti.enclosures.find((e) => e.name === "linux-box");
+    const dLinux = draggedMulti.enclosures.find((e) => e.name === "linux-box");
+    const bBuild = baseMulti.nodes.find((n) => n.name === "build");
+    const dBuild = draggedMulti.nodes.find((n) => n.name === "build");
+    const bMac = baseMulti.enclosures.find((e) => e.name === "mac-mini");
+    const dMac = draggedMulti.enclosures.find((e) => e.name === "mac-mini");
+    const bSrc = baseMulti.sources.find((s) => s.name === "feishu");
+    const dSrc = draggedMulti.sources.find((s) => s.name === "feishu");
+    assert.ok(bLinux && dLinux && bBuild && dBuild && bMac && dMac && bSrc && dSrc);
+    assert.equal(dLinux.x, bLinux.x + 60, "enclosure translates with its drag offset");
+    assert.equal(dBuild.x, bBuild.x + 60, "enclosure children glide together with enclosure");
+    assert.equal(dBuild.y, bBuild.y + 40);
+    assert.equal(dMac.x, bMac.x + 35, "enclosure auto-hugs moved child seat");
+    assert.equal(dSrc.x, bSrc.x - 20, "source translates with src:* offset");
+    assert.equal(
+      draggedMulti.width,
+      baseMulti.width,
+      "viewBox width remains invariant during drag",
+    );
+    assert.equal(
+      draggedMulti.height,
+      baseMulti.height,
+      "viewBox height remains invariant during drag",
+    );
+    assert.ok(baseMulti.operator.r > 0 && baseMulti.anchors.has("__person__"));
+  });
+
+  it("evaluates permission reachability, dry-run verdicts, and cross-line shared resource cosmos", () => {
+    const teamStates = new Map<string, Record<string, unknown>>([
+      ["pm", { seat: "pm", user: "alice", state: "idle", instance: {} }],
+      ["api", { seat: "api", user: "alice", state: "working", instance: {} }],
+      ["julian-core", { seat: "julian-core", user: "julian", state: "working", instance: {} }],
+      ["mia-web", { seat: "mia-web", user: "mia", state: "idle", instance: {} }],
+    ]);
+    const teamRules = {
+      version: 3,
+      star: { hub: "pm" },
+      manage: [{ seat: "pm", start_stop: ["api"] }],
+      open: [
+        {
+          from: { user: "alice", match: "pm" },
+          to: { user: "julian", match: "julian-*" },
+          deliver: "passive",
+        },
+        {
+          from: { user: "alice", match: "pm" },
+          to: { user: "mia", match: "mia-*" },
+          deliver: "turn",
+        },
+      ],
+    };
+
+    const pmPerm = evaluatePermissions(teamRules, teamStates, "alice", "pm");
+    assert.equal(pmPerm.outgoing.get("api")?.canManage, true);
+    assert.equal(pmPerm.outgoing.get("julian-core")?.maxDeliver, "passive");
+    assert.equal(pmPerm.outgoing.get("mia-web")?.maxDeliver, "turn");
+
+    // Dry-run: `turn` against passive-only airlock MUST be denied; `passive` allowed!
+    assert.equal(
+      dryRunDispatch(teamRules, teamStates, "alice", "pm", "julian-core", "turn").verdict,
+      "deny",
+    );
+    assert.equal(
+      dryRunDispatch(teamRules, teamStates, "alice", "pm", "julian-core", "passive").verdict,
+      "allow",
+    );
+
+    // Cross-user isolation: non-hub `api` cannot reach `julian-core` directly
+    const apiPerm = evaluatePermissions(teamRules, teamStates, "alice", "api");
+    assert.equal(apiPerm.outgoing.get("julian-core")?.effect, "isolated");
+
+    // Mesh explicit deny overrides allow
+    const meshStates = new Map<string, Record<string, unknown>>([
+      ["beta", { seat: "beta", state: "idle", instance: {} }],
+      ["gamma", { seat: "gamma", state: "stopped", instance: null }],
+    ]);
+    const meshRules = { version: 1, grants: [{ seat: "beta", deny: ["seat.gamma"] }] };
+    assert.equal(
+      dryRunDispatch(meshRules, meshStates, "alice", "beta", "gamma", "turn").verdict,
+      "deny",
+    );
+
+    // Multi-line shared resource graph excludes foreign users (§6.2) & builds cosmos tethers
+    const snaps = [
+      {
+        line: "my-fleet",
+        objects: new Map<string, Record<string, unknown>>([
+          [
+            "orch",
+            {
+              seat: "orch",
+              device_name: "mac-studio",
+              account: "~/.claude-work",
+              state: "working",
+              instance: {},
+              signals: { quota: { level: "near", used: 0.84 } },
+            },
+          ],
+          [
+            "build",
+            {
+              seat: "build",
+              device_name: "linux-box",
+              account: "~/.codex",
+              state: "working",
+              instance: {},
+            },
+          ],
+        ]),
+      },
+      {
+        line: "team-line",
+        objects: new Map<string, Record<string, unknown>>([
+          [
+            "pm",
+            {
+              seat: "pm",
+              user: "alice",
+              device_name: "mac-studio",
+              account: "~/.claude-work",
+              state: "idle",
+              instance: {},
+            },
+          ],
+          [
+            "julian-core",
+            {
+              seat: "julian-core",
+              user: "julian",
+              device_name: "julian-mbp",
+              account: "julian@work",
+              state: "working",
+              instance: {},
+            },
+          ],
+        ]),
+      },
+    ];
+    const res = sharedResourceGraph(snaps, "alice-laptop", "alice");
+    assert.equal(
+      res.devices.some((d) => d.label === "julian-mbp"),
+      false,
+      "§6.2 excludes collaborator device",
+    );
+    assert.equal(
+      res.quotas.some((q) => q.label === "julian@work"),
+      false,
+      "§6.2 excludes collaborator account",
+    );
+    const mac = res.devices.find((d) => d.label === "mac-studio");
+    assert.equal(mac?.lines.length, 2, "mac-studio shared across my-fleet and team-line");
+
+    const cos = constellationLayout({
+      width: 1100,
+      islands: [
+        {
+          line: "my-fleet",
+          mode: "star",
+          team: false,
+          hubName: "orch",
+          seats: [...(snaps[0]?.objects.values() ?? [])],
+          workingCount: 2,
+          blockedCount: 0,
+          waitCount: 0,
+          doneTasks: 1,
+          totalTasks: 3,
+        },
+        {
+          line: "team-line",
+          mode: "star",
+          team: true,
+          hubName: "pm",
+          seats: [...(snaps[1]?.objects.values() ?? [])],
+          workingCount: 1,
+          blockedCount: 1,
+          waitCount: 1,
+          doneTasks: 2,
+          totalTasks: 4,
+        },
+      ],
+      devices: res.devices,
+      quotas: res.quotas,
+    });
+    assert.equal(cos.islands.length, 2);
+    assert.ok(cos.tethers.length >= 4, "emits tethers linking islands to shared machines & quotas");
+  });
+});
+
+describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () => {
+  it("normalizes dsh capabilities, context_window percentage, and adapter question signals", () => {
+    const dshSeat = {
+      seat: "dsh-qa",
+      host: "dsh",
+      state: "working",
+      instance: { pid: 501 },
+      signals: {
+        context_window: { used_percentage: 47, context_window_size: 131072 },
+        question: {
+          kind: "permission",
+          tool: "Bash",
+          tool_use_id: "call_1",
+          text: "pnpm test",
+          options: ["allow", "deny"],
+        },
+      },
+    };
+    assert.equal(hostIconName("dsh"), "dsh");
+    assert.deepEqual(hostCapabilities(dshSeat), {
+      host: "dsh",
+      canAttach: false,
+      canSteerNow: false,
+      supportsTranscript: true,
+      defaultAccountExplicit: true,
+    });
+    assert.equal(context(dshSeat), 0.47);
+    assert.deepEqual(seatQuestion(dshSeat), {
+      kind: "permission",
+      tool: "Bash",
+      toolUseId: "call_1",
+      title: null,
+      text: "pnpm test",
+      detail: null,
+      priority: null,
+      ref: null,
+      url: null,
+      options: ["allow", "deny"],
+      optionItems: [
+        { id: "opt_0", label: "allow", desc: "", recommended: false },
+        { id: "opt_1", label: "deny", desc: "", recommended: false },
+      ],
+    });
+
+    const items = attentionItems(new Map([["dsh-qa", dshSeat]]), new Map(), "alice-laptop");
+    assert.equal(items.length, 1);
+    assert.equal(items[0]?.badge, "需批准 · Bash");
+    assert.ok(items[0]?.detail.includes("[Bash] pnpm test"));
+  });
+
+  it("normalizes 0036 transcript entries including #388 unknown markers and role-aware length caps", () => {
+    const longTool = "x".repeat(2500);
+    const longReply = "y".repeat(3200);
+    const entries = normalizeTranscript([
+      { at: "2026-12-19T10:00:00Z", kind: "batolin", text: "batch 1" },
+      { at: "2026-12-19T10:00:05Z", kind: "tool_call", tool: "shell_exec", text: longTool },
+      { at: "2026-12-19T10:00:06Z", kind: "assistant", text: longReply },
+      { at: "2026-12-19T10:00:07Z", kind: "internal_noise", text: "skipped" },
+    ]);
+    assert.equal(entries.length, 4);
+    assert.equal(entries[0]?.kind, "batolin");
+    assert.equal(entries[1]?.tool, "shell_exec");
+    assert.equal(entries[1]?.text.length, 2048);
+    assert.ok(entries[1]?.text.endsWith("…"));
+    assert.equal(entries[2]?.kind, "assistant");
+    assert.equal(entries[2]?.text.length, 3200);
+    assert.equal(entries[3]?.kind, "unknown");
+  });
+
+  it("normalizes and prioritizes 0034 decision inbox list entries (confirmable + soonest expires_at first, no unshown details)", () => {
+    const inbox = normalizeDecisionInbox({
+      rev: 3,
+      proposals: [
+        {
+          proposal_id: "p_other",
+          kind: "line.rules",
+          created: "2026-12-19T10:01:00Z",
+          expires_at: "2026-12-19T10:30:00Z",
+          may_confirm: false,
+        },
+        {
+          proposal_id: "p_later",
+          kind: "line.rules",
+          created: "2026-12-19T10:00:00Z",
+          expires_at: "2026-12-19T10:40:00Z",
+          may_confirm: true,
+        },
+        {
+          proposal_id: "p_soonest",
+          kind: "hub.handover",
+          created: "2026-12-19T10:02:00Z",
+          expires_at: "2026-12-19T10:15:00Z",
+          may_confirm: true,
+        },
+      ],
+      joins: [
+        {
+          index: 2,
+          device_name: "alice-air",
+          address: "192.168.1.48",
+          created: "2026-12-19T10:02:00Z",
+          rejoin: false,
+        },
+      ],
+    });
+    assert.equal(inbox.rev, 3);
+    assert.deepEqual(
+      inbox.proposals.map((p) => p.proposal_id),
+      ["p_soonest", "p_later", "p_other"],
+    );
+    assert.equal(inbox.joins.length, 1);
+    assert.equal(inbox.joins[0]?.device_name, "alice-air");
+    assert.equal(inbox.joins[0]?.index, 2);
+  });
+});
+
+describe("batolin ui: priority P0/P1/P2, context health, multi-option decisions & quiet mode", () => {
+  it("grades context_window into 3 honest health tiers and returns null when unreported", () => {
+    assert.equal(contextHealth({ seat: "a", instance: {} }), null);
+    assert.deepEqual(contextHealth({ signals: { context_window: { used_percentage: 47 } } }), {
+      pct: 47,
+      ratio: 0.47,
+      tier: "healthy",
+      label: "充裕",
+    });
+    assert.deepEqual(contextHealth({ signals: { context: { used: 0.71 } } }), {
+      pct: 71,
+      ratio: 0.71,
+      tier: "warm",
+      label: "拥挤",
+    });
+    assert.deepEqual(contextHealth({ signals: { context: { used: 0.86 } } }), {
+      pct: 86,
+      ratio: 0.86,
+      tier: "critical",
+      label: "过载",
+    });
+  });
+
+  it("normalizes high-context multi-option approval payloads directly onto 0038 signals.question", () => {
+    const migratedSeat = {
+      seat: "ui-ux",
+      host: "antigravity",
+      state: "blocked",
+      instance: { pid: 901 },
+      signals: {
+        context: { used: 0.84 },
+        question: {
+          kind: "question",
+          priority: "P2",
+          ref: "acme/web!100",
+          url: "https://gitlab.example.com/acme/web/-/merge_requests/100",
+          title: "[P2 再次冲突] web!100：440 个 public/ 产物冲突",
+          detail:
+            "零源码冲突，全部 440 处均为生成的 public/ 静态页；rebase 重建时需跑通 home-performance。",
+          options: [
+            {
+              id: "dispatch_ui_rebase_and_assign_reviewer",
+              label: "派「UI · 控制台」rebase 并指派 @reviewer（推荐）",
+              desc: "零源码冲突，重跑构建后强推并提审。",
+              recommended: true,
+            },
+            {
+              id: "dispatch_ui_rebase_only",
+              label: "仅 rebase + 重构建推送",
+              desc: "暂不指派 Reviewer。",
+            },
+          ],
+        },
+      },
+    };
+    const sq = seatQuestion(migratedSeat);
+    assert.ok(sq !== null);
+    assert.equal(sq.priority, "P2");
+    assert.equal(sq.ref, "acme/web!100");
+    assert.equal(sq.optionItems.length, 2);
+    assert.equal(sq.optionItems[0]?.recommended, true);
+    assert.equal(sq.optionItems[0]?.id, "dispatch_ui_rebase_and_assign_reviewer");
+
+    const failedSeat = { seat: "build", state: "failed", instance: { pid: 902 } };
+    const items = attentionItems(
+      new Map([
+        ["ui-ux", migratedSeat],
+        ["build", failedSeat],
+      ]),
+      new Map(),
+      "alice-laptop",
+    );
+    assert.equal(items.length, 2);
+    assert.equal(items[0]?.seat, "build", "P0 failed seat sorts ahead of P2 multi-option decision");
+    assert.equal(items[0]?.priority, "P0");
+    assert.equal(items[1]?.seat, "ui-ux");
+    assert.equal(items[1]?.priority, "P2");
+    assert.equal(items[1]?.actionType, "decide");
+  });
+
+  it("derives explicit/hard-signal priorities, supports session overrides, and gates quiet mode", () => {
+    assert.equal(normalizePriority("[P0] emergency stop"), "P0");
+    assert.equal(normalizePriority("ordinary sentence"), null);
+    assert.equal(deriveDecisionPriority({ kind: "proposal", widensCount: 2 }), "P0");
+    assert.equal(deriveDecisionPriority({ kind: "join" }), "P2");
+    assert.equal(deriveDecisionPriority({ kind: "join" }, "P0"), "P0");
+    assert.equal(nextPriority("P0"), "P1");
+    assert.equal(nextPriority("P1"), "P2");
+    assert.equal(nextPriority("P2"), "P0");
+    assert.ok(priorityRank("P0") < priorityRank("P1") && priorityRank("P1") < priorityRank("P2"));
+    assert.equal(shouldNudgeInQuietMode("P0", true), true);
+    assert.equal(shouldNudgeInQuietMode("P1", true), false);
+    assert.equal(shouldNudgeInQuietMode("P2", true), false);
+    assert.equal(shouldNudgeInQuietMode("P2", false), true);
+  });
+});
+
+describe("batolin ui: 0031 wildcard agent creation & auto-spawn on unspecified target", () => {
+  const sampleLocal = {
+    device_name: "alice-laptop",
+    wildcard_seats: [
+      {
+        line: "my-fleet",
+        prefix: "agent-",
+        kind: "claude-code",
+        cwd: "~/workspace",
+        permission_mode: null,
+        max_running: 4,
+        max_names: 8,
+        running: 1,
+        names: ["agent-1"],
+        hold: "local",
+        hold_problem: null,
+      },
+      {
+        line: "my-fleet",
+        prefix: "refused-",
+        kind: "dsh",
+        cwd: "~/workspace",
+        permission_mode: null,
+        max_running: 2,
+        max_names: 4,
+        running: 0,
+        names: [],
+        hold: "refused",
+        hold_problem: "name_taken",
+      },
+      {
+        line: "other-line",
+        prefix: "other-",
+        kind: "codex",
+        cwd: "~/other",
+        permission_mode: null,
+        max_running: 2,
+        max_names: 4,
+        running: 0,
+        names: [],
+        hold: "local",
+        hold_problem: null,
+      },
+    ],
+    remote_wildcard_seats: [
+      { line: "my-fleet", prefix: "gpu-", device_name: "linux-box", kind: "dsh" },
+    ],
+  };
+
+  it("normalizes local + remote 0031 wildcard pools and generates collision-free seat names", () => {
+    const pools = normalizeWildcardPools(sampleLocal, "my-fleet");
+    assert.equal(pools.length, 3);
+    assert.equal(pools[0]?.prefix, "agent-");
+    assert.equal(pools[0]?.remote, false);
+    assert.equal(pools[2]?.prefix, "gpu-");
+    assert.equal(pools[2]?.remote, true);
+
+    assert.ok(pools[0] !== undefined && pools[1] !== undefined);
+    assert.equal(nextWildcardSeatName(pools[0], ["orch", "agent-1"]), "agent-2");
+    assert.equal(nextWildcardSeatName(pools[1], ["orch"]), null, "refused pool cannot spawn");
+    assert.equal(isValidSeatName("agent-2"), true);
+    assert.equal(isValidSeatName("system"), false);
+    assert.equal(isValidSeatName("Bad Space"), false);
+  });
+
+  it("parses unspecified prompts, existing @seats, and named wildcard @prefix-name spawns", () => {
+    const pools = normalizeWildcardPools(sampleLocal, "my-fleet");
+    const existing = new Set(["orch", "dsh-qa", "agent-1"]);
+
+    const unspec = parseInlineTarget("帮我排查 Safari 白屏问题", existing, pools);
+    assert.equal(unspec.mode, "unspecified");
+    assert.equal(unspec.seat, null);
+    assert.equal(unspec.body, "帮我排查 Safari 白屏问题");
+
+    const hit = parseInlineTarget("@dsh-qa 跑一下单测", existing, pools);
+    assert.equal(hit.mode, "existing");
+    assert.equal(hit.seat, "dsh-qa");
+    assert.equal(hit.body, "跑一下单测");
+
+    const namedSpawn = parseInlineTarget("@agent-auth 修一下登录态", existing, pools);
+    assert.equal(namedSpawn.mode, "spawn_named");
+    assert.equal(namedSpawn.seat, "agent-auth");
+    assert.equal(namedSpawn.body, "修一下登录态");
+
+    const matched = findMatchingWildcard(pools, "gpu-train1");
+    assert.ok(matched !== null && matched.pool.remote === true && matched.full === false);
+
+    const bad = parseInlineTarget("@ghost-1 你好", existing, pools);
+    assert.equal(bad.mode, "unknown_target");
+  });
+});
+
+describe("batolin ui: worktree telemetry, collab archive search & urgency smart sort", () => {
+  it("extracts git worktree branch and dirty count cleanly", () => {
+    assert.equal(extractWorktreeStatus(undefined), null);
+    assert.equal(extractWorktreeStatus({ seat: "a", signals: {} }), null);
+    const clean = extractWorktreeStatus({
+      seat: "ui-ux",
+      signals: { worktree: { branch: "main", dirty_count: 0, path: "/tmp/repo" } },
+    });
+    assert.deepEqual(clean, { branch: "main", dirtyCount: 0, dirty: false, path: "/tmp/repo" });
+    const dirty = extractWorktreeStatus({
+      seat: "artifact",
+      signals: { worktree: { branch: "feat/renderer", dirty_count: 4 } },
+    });
+    assert.deepEqual(dirty, { branch: "feat/renderer", dirtyCount: 4, dirty: true, path: null });
+  });
+
+  it("filters collab threads by multi-token keyword and status across parent + child messages", () => {
+    const states = new Map<string, Record<string, unknown>>([
+      ["router", { seat: "router", state: "idle", instance: {} }],
+      ["ui-ux", { seat: "ui-ux", state: "idle", instance: {} }],
+      ["qa", { seat: "qa", state: "idle", instance: {} }],
+    ]);
+    const msgs = [
+      {
+        id: "m1",
+        ts: "2026-12-19T10:00:00.000Z",
+        subject: "seat.router",
+        from: { kind: "source", name: "gitlab" },
+        origin: "external",
+        reply_to: null,
+        refs: [],
+        body: "[acme/web!100] 首页性能回归修复",
+      },
+      {
+        id: "m2",
+        ts: "2026-12-19T10:01:00.000Z",
+        subject: "seat.ui-ux",
+        from: { kind: "seat", name: "router" },
+        origin: "session",
+        reply_to: null,
+        refs: ["m1"],
+        body: "请 rebase web!100 并重跑构建",
+      },
+      {
+        id: "m3",
+        ts: "2026-12-19T10:05:00.000Z",
+        subject: "seat.router",
+        from: { kind: "seat", name: "qa" },
+        origin: "session",
+        kind: "done",
+        reply_to: null,
+        refs: [],
+        body: "Console v0.1.1-rc.123 回归验证通过",
+      },
+    ];
+    const threads = buildThreads(msgs, states);
+    const roots = [...threads.values()].filter((th) => th.parent === null);
+
+    const byMr = filterThreads(roots, "!100 ui-ux", "all", threads);
+    assert.equal(byMr.length, 1);
+    assert.equal(byMr[0]?.id, "m1");
+
+    const doneOnly = filterThreads(roots, "", "done", threads);
+    assert.equal(doneOnly.length, 1);
+    assert.equal(doneOnly[0]?.id, "m3");
+
+    const none = filterThreads(roots, "nonexistent-token", "all", threads);
+    assert.equal(none.length, 0);
+  });
+
+  it("permutes non-hub seats by urgency into existing spatial slots without overlaps", () => {
+    const nodes = [
+      { name: "router", x: 100, y: 200, w: 160, h: 52, obj: { seat: "router", state: "idle" } },
+      {
+        name: "idle-a",
+        x: 320,
+        y: 80,
+        w: 160,
+        h: 52,
+        obj: { seat: "idle-a", state: "idle", signals: { context: { used: 0.2 } } },
+      },
+      {
+        name: "heavy-b",
+        x: 320,
+        y: 180,
+        w: 160,
+        h: 52,
+        obj: { seat: "heavy-b", state: "idle", signals: { context: { used: 0.9 } } },
+      },
+      {
+        name: "blocked-c",
+        x: 320,
+        y: 280,
+        w: 160,
+        h: 52,
+        obj: { seat: "blocked-c", state: "blocked", signals: { context: { used: 0.5 } } },
+      },
+    ];
+    const offsets = computeUrgencyLayoutOffsets(nodes, "router");
+    assert.equal(offsets.has("router"), false, "hub stays anchored");
+    assert.deepEqual(
+      offsets.get("blocked-c"),
+      { dx: 0, dy: -200 },
+      "blocked seat promoted to top slot",
+    );
+    assert.deepEqual(offsets.get("idle-a"), { dx: 0, dy: 200 }, "idle seat moved to bottom slot");
+  });
+
+  it("produces identical seatAttentionKey across Seat Drawer, Collab, and attentionItems", () => {
+    const uiObj = {
+      seat: "ui-ux",
+      state: "blocked",
+      instance: { pid: 1 },
+      waiting_for: "[P2 再次冲突] web!100",
+      attention: { kind: "question", since: "2026-12-19T14:39:00.000Z" },
+      signals: {
+        question: {
+          kind: "question",
+          priority: "P2",
+          title: "[P2 再次冲突] web!100",
+          text: "[P2 再次冲突] web!100",
+          options: [{ id: "opt1", label: "Rebase", recommended: true }],
+        },
+      },
+    };
+    const items = attentionItems(new Map([["ui-ux", uiObj]]), new Map(), "mac-mini");
+    assert.equal(items.length, 1);
+    assert.equal(seatAttentionKey("ui-ux", uiObj), items[0]?.key);
+    assert.equal(items[0]?.key, "seat:ui-ux:question:2026-12-19T14:39:00.000Z");
+  });
+
+  it("classifies Web App alert states and evaluates SLA overdue reminders", () => {
+    const emptyGov = { proposals: [], joins: [] };
+    assert.equal(classifyWebAlertState([], emptyGov, 0, 0).favicon, "icon.svg");
+    assert.equal(classifyWebAlertState([], emptyGov, 0, 2).favicon, "icon-working.svg");
+
+    const p1Item = {
+      key: "seat:ui-ux:question:1",
+      kind: "question" as const,
+      priority: "P1" as const,
+      badge: "等你回答",
+      title: "ui-ux",
+      detail: "440 处冲突",
+      where: "mac",
+      actionLabel: "决策",
+      actionType: "decide" as const,
+    };
+    const p0Item = {
+      ...p1Item,
+      key: "seat:db:failed:1",
+      kind: "failed" as const,
+      priority: "P0" as const,
+    };
+    const qState = classifyWebAlertState([p1Item], emptyGov, 0, 1);
+    assert.equal(qState.tone, "question");
+    assert.equal(qState.favicon, "icon-question.svg");
+    assert.ok(qState.title.includes("❓"));
+
+    const aState = classifyWebAlertState([p1Item, p0Item], emptyGov, 0, 1);
+    assert.equal(aState.tone, "alert");
+    assert.equal(aState.favicon, "icon-alert.svg");
+    assert.ok(aState.title.includes("🔴"));
+
+    const t0 = 1_000_000;
+    const seenAt = new Map([
+      [p1Item.key, t0],
+      [p0Item.key, t0],
+    ]);
+    const remCounts = new Map<string, number>();
+    const due16 = overdueAttentionItems([p1Item, p0Item], seenAt, remCounts, t0 + 16 * 60_000, {
+      quietMode: false,
+    });
+    assert.deepEqual(
+      due16.map((x) => x.key),
+      [p0Item.key],
+    );
+    const due35Quiet = overdueAttentionItems(
+      [p1Item, p0Item],
+      seenAt,
+      remCounts,
+      t0 + 35 * 60_000,
+      {
+        quietMode: true,
+      },
+    );
+    assert.deepEqual(
+      due35Quiet.map((x) => x.key),
+      [p0Item.key],
+    );
+    remCounts.set(p0Item.key, 3);
+    const dueCapped = overdueAttentionItems([p0Item], seenAt, remCounts, t0 + 60 * 60_000, {
+      quietMode: false,
+    });
+    assert.equal(dueCapped.length, 0);
+  });
+
+  it("manages snooze expiry and audit history ring buffer", () => {
+    const snoozes = new Map<string, number>();
+    const t0 = 5_000_000;
+    snoozeKey(snoozes, "k1", 15 * 60_000, t0);
+    assert.equal(isSnoozed(snoozes, "k1", t0 + 5 * 60_000), true);
+    assert.equal(activeSnoozeEntries(snoozes, t0 + 5 * 60_000).length, 1);
+    assert.equal(activeSnoozeEntries(snoozes, t0 + 5 * 60_000)[0]?.remainingMin, 10);
+    assert.equal(isSnoozed(snoozes, "k1", t0 + 16 * 60_000), false);
+    assert.equal(snoozes.size, 0, "expired snooze entry is pruned automatically");
+
+    const hist: import("../src/ui/page/notify.js").DecisionHistoryEntry[] = [];
+    for (let i = 0; i < 65; i++) {
+      recordDecisionHistory(hist, {
+        kind: "gov",
+        line: "my-fleet",
+        seat: `s-${i}`,
+        summary: `opt ${i}`,
+        ts: t0 + i * 1000,
+      });
+    }
+    assert.equal(hist.length, 60, "history capped at 60 entries");
+    assert.equal(hist[0]?.seat, "s-64", "newest entry first");
+    assert.match(formatHistoryTime(t0), /^\d{2}:\d{2}:\d{2}$/);
+  });
+
+  it("extracts distinct human session_name via seatTitle while ignoring defaults", () => {
+    assert.equal(seatTitle({ seat: "ui-ux", session_name: "UI · 控制台" }), "UI · 控制台");
+    assert.equal(seatTitle({ seat: "router", session_name: "总控调度" }, "router"), "总控调度");
+    assert.equal(seatTitle({ seat: "dev", session_name: "dev" }, "dev"), null);
+    assert.equal(seatTitle({ seat: "dev", session_name: "default:dev" }, "dev"), null);
+    assert.equal(seatTitle({ seat: "dev", session_name: null }, "dev"), null);
+    assert.equal(seatTitle({ seat: "dev", session_name: "   " }, "dev"), null);
+    assert.equal(seatTitle(undefined, "dev"), null);
+  });
+
+  it("detects cross-seat handoffs, >=85% overload, and irreversible external actions via analyzeDecisionOption", () => {
+    const objs = new Map([
+      [
+        "social-growth",
+        {
+          seat: "social-growth",
+          session_name: "热点传播",
+          state: "idle",
+          instance: {},
+          signals: { context_window: { used_percentage: 27 } },
+        },
+      ],
+      [
+        "growth",
+        {
+          seat: "growth",
+          session_name: "增长与官网",
+          state: "working",
+          instance: {},
+          signals: { context_window: { used_percentage: 99 } },
+        },
+      ],
+    ]);
+
+    // Safe same-seat draft option -> low risk (1-click)
+    const safe = analyzeDecisionOption(
+      {
+        id: "pivot",
+        label: "起草跨模型迁移中立传播包",
+        desc: "由热点传播起草草稿，仅出草稿不外发。",
+        recommended: true,
+      },
+      "social-growth",
+      objs,
+    );
+    assert.equal(safe.targetSeat, "social-growth");
+    assert.equal(safe.isCrossSeat, false);
+    assert.equal(safe.isOverloaded, false);
+    assert.equal(safe.highRisk, false);
+
+    // Hidden cross-seat handoff to 99%-context seat -> flagged highRisk!
+    const cross = analyzeDecisionOption(
+      {
+        id: "blog",
+        label: "先消化 OpenAI 资产：出配图 + 把文章交「增长与官网」落成常青博客",
+        desc: "落盘官网 /blog/ 仓库。",
+        recommended: false,
+      },
+      "social-growth",
+      objs,
+    );
+    assert.equal(cross.targetSeat, "growth");
+    assert.equal(cross.isCrossSeat, true);
+    assert.equal(cross.targetPct, 99);
+    assert.equal(cross.isOverloaded, true);
+    assert.equal(cross.highRisk, true);
+    assert.ok(cross.confirmPrompt.includes("增长与官网"));
+    assert.ok(cross.confirmPrompt.includes("99%"));
+
+    // Irreversible external send -> flagged highRisk!
+    const ext = analyzeDecisionOption(
+      {
+        id: "send_email",
+        label: "三封全按定稿发信",
+        desc: "通过官方邮箱发送给开发者。",
+        recommended: true,
+        action_scope: "external",
+      },
+      "social-growth",
+      objs,
+    );
+    assert.equal(ext.isIrreversible, true);
+    assert.equal(ext.highRisk, true);
+
+    // Conversation UUID target_route resolves to matching seat's human title & live context (not raw 36-char UUID)
+    const uuidObjs = new Map<string, Record<string, unknown>>([
+      ...objs,
+      [
+        "ide-11387a25",
+        {
+          seat: "ide-11387a25",
+          session_name: "Example 0.6.0 OSS",
+          session_id: "11387a25-b7ad-4475-a010-ced33db37cde",
+          state: "working",
+          instance: {},
+          signals: { context_window: { used_percentage: 49 } },
+        },
+      ],
+    ]);
+    const uuidKnown = analyzeDecisionOption(
+      {
+        id: "rebase_pr",
+        label: "立即 rebase #1310 & #1311 并续跑 PR 3",
+        desc: "由开源 0.6.0 会话承接。",
+        recommended: true,
+        target_route: "11387a25-b7ad-4475-a010-ced33db37cde",
+      },
+      "social-growth",
+      uuidObjs,
+    );
+    assert.equal(uuidKnown.targetSeat, "ide-11387a25");
+    assert.equal(uuidKnown.targetTitle, "Example 0.6.0 OSS");
+    assert.equal(uuidKnown.isCrossSeat, true);
+    assert.equal(uuidKnown.targetPct, 49);
+
+    // Same-seat UUID target_route does NOT trigger false cross-seat handoff
+    const uuidSelf = analyzeDecisionOption(
+      {
+        id: "stay_self",
+        label: "本会话直接续跑",
+        desc: "",
+        recommended: false,
+        target_route: "11387a25-b7ad-4475-a010-ced33db37cde",
+      },
+      "ide-11387a25",
+      uuidObjs,
+    );
+    assert.equal(uuidSelf.targetSeat, "ide-11387a25");
+    assert.equal(uuidSelf.isCrossSeat, false);
+
+    // Unmatched raw UUID falls back to compact 8-char label instead of 36-char UUID
+    const uuidUnknown = analyzeDecisionOption(
+      {
+        id: "orphan",
+        label: "转派给离线会话",
+        desc: "",
+        recommended: false,
+        target_route: "deadbeef-1234-5678-90ab-cdef01234567",
+      },
+      "social-growth",
+      uuidObjs,
+    );
+    assert.equal(uuidUnknown.targetTitle, "会话 deadbeef");
+  });
+
+  it("extracts seatCompletion and evaluates unread state", () => {
+    const devObj = {
+      seat: "dev",
+      session_name: "核心开发",
+      state: "idle",
+      instance: {},
+      signals: {
+        last_completion: {
+          id: "cid-1:step:42",
+          step: 42,
+          finished_at: "2026-12-21T03:50:00.000Z",
+          duration_ms: 48_000,
+          tool_steps: 5,
+          kind: "delivered",
+          substantive: true,
+          unread: true,
+          prompt_preview: "重构渲染管线",
+          title: "渲染管线已重构并跑绿 55 项单测",
+          summary: "渲染管线已重构并跑绿 55 项单测",
+          body: "## 结案\n- 全部通过",
+        },
+      },
+    };
+    const busyObj = {
+      ...devObj,
+      seat: "busy",
+      state: "working",
+    };
+
+    const c = seatCompletion(devObj);
+    assert.ok(c !== null);
+    assert.equal(c.id, "cid-1:step:42");
+    assert.equal(c.substantive, true);
+    assert.equal(isSeatUnreadCompletion(devObj, new Set()), true);
+    assert.equal(isSeatUnreadCompletion(devObj, new Set(["cid-1:step:42"])), false);
+    assert.equal(isSeatUnreadCompletion(busyObj, new Set()), false, "working seat is never unread");
+  });
+
+  it("classifies native IDE ask_question signals without redundant tool prefix", () => {
+    const states = new Map<string, Record<string, unknown>>([
+      [
+        "social-growth",
+        {
+          seat: "social-growth",
+          session_name: "热点传播",
+          state: "blocked",
+          instance: {},
+          waiting_for: "[IDE 提问 · 共 3 题] 开始发之前确认一下发布范围与账号",
+          attention: { kind: "question", since: "2026-12-21T04:36:29.000Z" },
+          signals: {
+            question: {
+              kind: "question",
+              priority: "P1",
+              tool: "ask_question",
+              tool_use_id: "ask_step_257",
+              ref: "IDE 提问 · 3 题",
+              title: "[IDE 提问 · 共 3 题] 开始发之前确认一下发布范围与账号",
+              text: "[IDE 提问 · 共 3 题] 开始发之前确认一下发布范围与账号",
+              detail: "**1/3 · 开始发之前确认一下发布范围与账号**",
+              options: [],
+            },
+          },
+        },
+      ],
+    ]);
+    const items = attentionItems(states, new Map(), "mac");
+    assert.equal(items.length, 1);
+    assert.equal(items[0]?.kind, "question");
+    assert.equal(items[0]?.priority, "P1");
+    assert.equal(items[0]?.badge, "IDE 提问");
+    assert.equal(items[0]?.actionLabel, "去 IDE 回答");
+    assert.equal(items[0]?.actionType, "attach");
+    assert.equal(items[0]?.detail.startsWith("[ask_question]"), false);
+    assert.ok(items[0]?.detail.includes("共 3 题"));
+  });
+
+  it("lays out L2 Squad Folders (expanded + collapsed anchor routing + ungrouped) and Star-Island ghost slot", () => {
+    const objs = [
+      { seat: "router", state: "idle", instance: {} },
+      {
+        seat: "growth",
+        state: "working",
+        instance: {},
+        signals: {
+          group: { id: "sq-growth", name: "增长与传播", color: "gold", collapsed: false },
+        },
+      },
+      {
+        seat: "social",
+        state: "blocked",
+        instance: {},
+        signals: {
+          group: { id: "sq-growth", name: "增长与传播", color: "gold", collapsed: false },
+        },
+      },
+      {
+        seat: "ui-ux",
+        state: "idle",
+        instance: {},
+        signals: { group: { id: "sq-ui", name: "控制台 UI", color: "sky", collapsed: true } },
+      },
+      { seat: "qa", state: "idle", instance: {} },
+    ];
+    assert.deepEqual(seatGroup(objs[1]), {
+      id: "sq-growth",
+      name: "增长与传播",
+      color: "gold",
+      collapsed: false,
+    });
+    const lay = territoryLayout({
+      objects: objs,
+      rules: {
+        version: 2,
+        star: { hub: "router" },
+        squads: [
+          { id: "sq-growth", name: "增长与传播", color: "gold" },
+          { id: "sq-ui", name: "控制台 UI", color: "sky", collapsed: true },
+        ],
+      },
+      localDevice: "mac",
+      me: "operator",
+      width: 1100,
+    });
+    assert.equal(lay.enclosures.length, 0, "squad folders replace single-device outer box");
+    assert.equal(lay.squads.length, 3, "2 explicit squads + trailing ungrouped bucket");
+    const gSq = lay.squads.find((s) => s.id === "sq-growth");
+    const uSq = lay.squads.find((s) => s.id === "sq-ui");
+    const unSq = lay.squads.find((s) => s.id === "__ungrouped__");
+    assert.ok(gSq && uSq && unSq);
+    assert.equal(gSq.collapsed, false);
+    assert.equal(gSq.workingCount, 1);
+    assert.equal(gSq.blockedCount, 1);
+    assert.equal(uSq.collapsed, true);
+    assert.equal(uSq.seats.length, 0, "collapsed squad hides child nodes");
+    assert.equal(
+      lay.anchors.get("ui-ux"),
+      uSq,
+      "collapsed member anchor routes to squad folder card",
+    );
+    assert.deepEqual(unSq.seatNames, ["qa"]);
+
+    // Star-Island Constellation layout with showAddGhost=true places floating + New Project slot
+    const cos = constellationLayout({
+      width: 1100,
+      showAddGhost: true,
+      islands: [
+        {
+          line: "my-fleet",
+          displayName: "My Fleet",
+          color: "sky",
+          squads: [{ id: "sq-growth", name: "增长与传播", color: "gold" }],
+          mode: "star",
+          team: false,
+          hubName: "router",
+          seats: objs,
+          workingCount: 1,
+          blockedCount: 1,
+          waitCount: 0,
+          doneTasks: 2,
+          totalTasks: 4,
+        },
+      ],
+      devices: [],
+      quotas: [],
+    });
+    assert.equal(cos.islands.length, 1);
+    assert.ok(cos.addGhost !== null && cos.addGhost.r > 0);
+    assert.ok(cos.addGhost.cx > (cos.islands[0]?.cx ?? 0));
+  });
+
+  it("normalizes squad context pointers cleanly", () => {
+    const ctx = normalizeSquadContext({
+      rev: 3,
+      brief: "主推 0.6.0 发布",
+      pointers: [
+        { access: "RO", label: "Squad MOC", ref: "/Vault/Ops/海外运营-MOC.md" },
+        { access: "RW", label: "Content Calendar", ref: "slot=ops-content-calendar" },
+        { access: "OUT", label: "Artifacts", ref: "./artifacts/ops-tmp/" },
+        { access: "RO", label: "Empty skipped", ref: "   " },
+      ],
+    });
+    assert.ok(ctx !== null);
+    assert.equal(ctx.rev, 3);
+    assert.equal(ctx.pointers.length, 3);
+  });
+});
