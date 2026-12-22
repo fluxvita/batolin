@@ -971,7 +971,7 @@ const page = {
   activeOrgModal: null,
   /** Multi-project (L1) & Squad Folder (L2) workspace structure synced with bridge or local fallback. */
   supportsWorkspaceOrg: false,
-  /** @type {{ version: number, projects: { id: string, name: string, color: string, squads: { id: string, name: string, color: string, collapsed?: boolean, context?: import("./threads.js").SquadContext | null }[] }[], seatProject: Record<string, string>, seatSquad: Record<string, string>, ephemeralSeats?: Record<string, { squadId?: string | null, taskTitle?: string | null, notifyPeers?: string[], createdAt?: string | null, injectedRev?: number | null }> }} */
+  /** @type {{ version: number, projects: { id: string, name: string, color: string, match?: { paths?: string[], keywords?: string[], agyProjectId?: string } | null, squads: { id: string, name: string, color: string, collapsed?: boolean, context?: import("./threads.js").SquadContext | null }[] }[], seatProject: Record<string, string>, seatSquad: Record<string, string>, ephemeralSeats?: Record<string, { squadId?: string | null, taskTitle?: string | null, notifyPeers?: string[], createdAt?: string | null, injectedRev?: number | null }> }} */
   workspaceOrg: { version: 1, projects: [], seatProject: {}, seatSquad: {}, ephemeralSeats: {} },
   /** Locally toggled collapsed L2 squad folder IDs (`${line}:${squadId}` or bare `squadId`). @type {Set<string>} */
   collapsedSquads: new Set(),
@@ -2112,7 +2112,27 @@ function applyWorkspaceOrgState(raw) {
         ...(sqCtx !== null ? { context: sqCtx } : {}),
       });
     }
-    projects.push({ id, name, color, squads });
+    const rawMatch =
+      p["match"] !== null && typeof p["match"] === "object"
+        ? /** @type {Record<string, unknown>} */ (p["match"])
+        : null;
+    const matchPaths = Array.isArray(rawMatch?.["paths"])
+      ? rawMatch["paths"].filter((x) => typeof x === "string" && x.trim() !== "")
+      : [];
+    const matchKeywords = Array.isArray(rawMatch?.["keywords"])
+      ? rawMatch["keywords"].filter((x) => typeof x === "string" && x.trim() !== "")
+      : [];
+    const matchAgyProj =
+      typeof rawMatch?.["agyProjectId"] === "string" ? rawMatch["agyProjectId"].trim() : "";
+    const match =
+      matchPaths.length > 0 || matchKeywords.length > 0 || matchAgyProj !== ""
+        ? {
+            ...(matchPaths.length > 0 ? { paths: matchPaths } : {}),
+            ...(matchKeywords.length > 0 ? { keywords: matchKeywords } : {}),
+            ...(matchAgyProj !== "" ? { agyProjectId: matchAgyProj } : {}),
+          }
+        : null;
+    projects.push({ id, name, color, squads, ...(match !== null ? { match } : {}) });
   }
   const rawEph =
     rec["ephemeralSeats"] !== null && typeof rec["ephemeralSeats"] === "object"
@@ -2190,7 +2210,7 @@ function projectMetaFor(line) {
     typeof rObj?.["project_color"] === "string" && rObj["project_color"].trim() !== ""
       ? rObj["project_color"].trim()
       : "sky";
-  return { id: ln, name, color, squads: ruleSquads };
+  return { id: ln, name, color, match: null, squads: ruleSquads };
 }
 
 /** Returns effective ephemeral metadata for a seat (merging local overrides, workspaceOrg, and seat signals).
@@ -2361,7 +2381,19 @@ async function mutateWorkspaceOrg(action, payload, opts = {}) {
     const id = page.lineOrder.includes(slug)
       ? `${slug}-${Date.now().toString(36).slice(-3)}`
       : slug;
-    const proj = { id, name, color: String(payload["color"] ?? "emerald"), squads: [] };
+    const match =
+      payload["match"] !== null && typeof payload["match"] === "object"
+        ? /** @type {{ paths?: string[], keywords?: string[], agyProjectId?: string }} */ (
+            payload["match"]
+          )
+        : null;
+    const proj = {
+      id,
+      name,
+      color: String(payload["color"] ?? "emerald"),
+      ...(match !== null ? { match } : {}),
+      squads: [],
+    };
     page.workspaceOrg.projects.push(proj);
     if (!page.lineOrder.includes(id)) page.lineOrder.push(id);
     page.allLines.set(id, {
@@ -4526,7 +4558,7 @@ function defaultWildcardPool(line, preferredPrefix = "") {
     const picked = pools.find((p) => p.prefix === preferredPrefix);
     if (picked !== undefined) return picked;
   }
-  return pools[0] ?? null;
+  return pools.find((p) => p.prefix !== "tmp-" && p.prefix !== "tmp") ?? pools[0] ?? null;
 }
 
 /**
@@ -8186,6 +8218,42 @@ function renderOrgModalSheet(sheet, spec) {
   idRow.append(nameWrap, swRow);
   form.append(idRow);
 
+  // For Project Create/Edit: optional auto-routing rules (workspace paths + title keywords)
+  /** @type {HTMLInputElement | null} */
+  let projPathsInp = null;
+  /** @type {HTMLInputElement | null} */
+  let projKeywordsInp = null;
+  if (spec.kind === "project-create" || spec.kind === "project-edit") {
+    const existingMatch = spec.kind === "project-edit" ? (projMeta.match ?? null) : null;
+    const matchSec = document.createElement("div");
+    matchSec.className = "org-section sq-moc-section";
+    const matchHead = document.createElement("div");
+    matchHead.className = "org-section-head";
+    const matchTitleWrap = document.createElement("div");
+    matchTitleWrap.className = "sq-moc-title-wrap";
+    matchTitleWrap.append(
+      t("span", "自动归类规则", { className: "org-field-lbl" }),
+      t("span", "新会话自动落入本项目", { className: "sq-moc-pill" }),
+    );
+    matchHead.append(matchTitleWrap);
+    matchSec.append(matchHead);
+
+    projPathsInp = document.createElement("input");
+    projPathsInp.type = "text";
+    projPathsInp.className = "org-input";
+    projPathsInp.placeholder = "绑定本地目录（选填，逗号分隔），如 /Users/.../batolin";
+    projPathsInp.value = (existingMatch?.paths ?? []).join(", ");
+
+    projKeywordsInp = document.createElement("input");
+    projKeywordsInp.type = "text";
+    projKeywordsInp.className = "org-input";
+    projKeywordsInp.placeholder = "标题关键词（选填，逗号分隔），默认自动匹配项目名前缀";
+    projKeywordsInp.value = (existingMatch?.keywords ?? []).join(", ");
+
+    matchSec.append(projPathsInp, projKeywordsInp);
+    form.append(matchSec);
+  }
+
   // For Squad Create/Edit: sleek 2-column selectable Avatar Chip Grid (no raw browser checkboxes!)
   /** @type {Set<string>} */
   const checkedSeats = new Set();
@@ -8464,8 +8532,30 @@ function renderOrgModalSheet(sheet, spec) {
     }
     submitBtn.disabled = true;
     try {
+      const parseProjMatch = () => {
+        const paths = (projPathsInp?.value ?? "")
+          .split(/[,，\n]/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const keywords = (projKeywordsInp?.value ?? "")
+          .split(/[,，\n]/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const prevAgy = spec.kind === "project-edit" ? (projMeta.match?.agyProjectId ?? "") : "";
+        if (paths.length === 0 && keywords.length === 0 && prevAgy === "") return null;
+        return {
+          ...(paths.length > 0 ? { paths } : {}),
+          ...(keywords.length > 0 ? { keywords } : {}),
+          ...(prevAgy !== "" ? { agyProjectId: prevAgy } : {}),
+        };
+      };
       if (spec.kind === "project-create") {
-        const res = await mutateWorkspaceOrg("project.create", { name: nm, color: pickedColor });
+        const match = parseProjMatch();
+        const res = await mutateWorkspaceOrg("project.create", {
+          name: nm,
+          color: pickedColor,
+          ...(match !== null ? { match } : {}),
+        });
         if (res.ok) {
           closeProposalSheet();
           showLiveNudge({
@@ -8473,15 +8563,17 @@ function renderOrgModalSheet(sheet, spec) {
             priority: "完成",
             seat: "",
             title: `已创建大项目「${nm}」`,
-            sub: "点击新星岛即可潜入创建小团队或调入席位",
-            drainMs: 2600,
+            sub: "匹配的 Antigravity 新会话将自动归入该星岛，也可直接按 ⌘K 新建会话",
+            drainMs: 2800,
           });
         }
       } else if (spec.kind === "project-edit") {
+        const match = parseProjMatch();
         await mutateWorkspaceOrg("project.update", {
           line: targetLine,
           name: nm,
           color: pickedColor,
+          match,
         });
         closeProposalSheet();
       } else if (spec.kind === "squad-create") {
