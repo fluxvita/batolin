@@ -87,6 +87,8 @@ export interface Link {
   wake(): void;
   /** device.connect: again at once, also out of the stopped states. */
   connectNow(): void;
+  /** A LAN hub's `hub` in the last hello reply (0040, CloudConnection). */
+  hubOfHello?(): unknown;
   /** Dropped and made again after `afterMs` at the least, backing off (CloudConnection). */
   reconnectLater?(why: string, afterMs: number): void;
   /**
@@ -578,6 +580,16 @@ export class CloudLink {
    */
   skew(): number | null {
     return this.current?.link.skew() ?? null;
+  }
+
+  /**
+   * What the LAN hub said of itself in the last hello reply (0040: its device's name, batolin
+   * version and hub storage version), as given; null before a reply, undefined when it had none.
+   */
+  hubOfHello(): unknown {
+    const link = this.current?.link;
+    // Kept apart: null (no reply yet) and undefined (a reply without `hub`).
+    return link?.hubOfHello === undefined ? null : link.hubOfHello();
   }
 
   status(): CloudStatus {

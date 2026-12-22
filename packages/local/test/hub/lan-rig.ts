@@ -9,7 +9,9 @@ import { signConfirmation } from "../../src/confirm-key.ts";
 import { addLanDevice, addLanUser, initNetwork } from "../../src/hub/lan/accounts.ts";
 import { fingerprintOf, pemOf } from "../../src/hub/lan/certificate.ts";
 import { addConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
+import { recordDeviceSchema } from "../../src/hub/lan/device-schemas.ts";
 import { initHub } from "../../src/hub/lan/hub-data.ts";
+import { hubSchema } from "../../src/hub/lan/hub-schema.ts";
 import { type AddressCheck, movedAddressProblem } from "../../src/hub/lan/moved.ts";
 import { openLanStores, startLanHub } from "../../src/hub/lan/start.ts";
 import { canonicalize } from "../../src/hub/proposals/jcs.ts";
@@ -80,7 +82,13 @@ export class Channel {
     return new Promise((resolve) => {
       this.waiting.set("hello", resolve);
       this.ws.send(
-        JSON.stringify({ op: "hello", v: 1, device: { version: "0.2.0" }, queue: null }),
+        // As this batolin's device says it: its hub storage version too (0040).
+        JSON.stringify({
+          op: "hello",
+          v: 1,
+          device: { version: "0.2.0", hub_schema: hubSchema() },
+          queue: null,
+        }),
       );
     });
   }
@@ -171,6 +179,10 @@ export async function rig(
     const k = newKey();
     addConfirmKey(db, { device: m.device.id, jwk: k.jwk });
     m.key = k.privateKey;
+  }
+  // Each as a device of this batolin, as its hello says (0040): a hand-over to it is checked so.
+  for (const m of Object.values(members)) {
+    recordDeviceSchema(db, m.device.id, "0.2.0", hubSchema(), 0);
   }
   stores.relay.close();
   db.close();
