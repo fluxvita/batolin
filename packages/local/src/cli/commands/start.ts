@@ -27,6 +27,7 @@ import { readOwnFile } from "../../files.ts";
 import { DISABLED_FILE, isDisabled, prepareHome, resolveHome } from "../../home.ts";
 import { CLI_ENTRY, hookEntryPath, writeHookEntry } from "../../hook-entry.ts";
 import { rulesFileOf } from "../../local/line-files.ts";
+import { DEFAULT_DSH_PROFILE } from "../../local/seat-defaults.ts";
 import { onPath } from "../../path-lookup.ts";
 import { validateConfig } from "../../protocol/config.ts";
 import { VERSION } from "../../version.ts";
@@ -47,6 +48,7 @@ import {
 } from "../setup-run.ts";
 import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.ts";
 import { doctor } from "./doctor.ts";
+import { createDshProfile, hasDshProfile } from "./dsh-account.ts";
 import { hookInstall } from "./hook-setup.ts";
 
 /** How an account was found (4.13 start --json `found_by`). */
@@ -91,13 +93,20 @@ export interface SingleHost {
   /** What taking it in did to config.json, and to its plugin; null when not selected. */
   scan: string | null;
   hook: string | null;
+  /** Asked one by one (no raw mode), in place of "Take in <label>?". */
+  question?: string;
 }
+
+/** The item of step 2 that makes the dsh profile batolin's seats run in (4.13, decision 0041). */
+export const DSH_SEAT_PROFILE = "dsh-seat-profile";
 
 /** The hosts with one login start lists (4.13): Antigravity, when found or enabled. */
 export function singleHosts(
   home: string,
   homeDir: string,
   path: string | undefined = undefined,
+  /** --dsh-seat-profile: the profile item selected (off a terminal, the only way to it). */
+  dshSeatProfile = false,
 ): SingleHost[] {
   let enabled = false;
   try {
@@ -123,7 +132,35 @@ export function singleHosts(
             hook: null,
           },
         ];
-  return [...out, ...dshHost(home, homeDir, path)];
+  const dsh = dshHost(home, homeDir, path);
+  return [...out, ...dsh, ...seatProfileItem(dsh.length > 0, homeDir, path, dshSeatProfile)];
+}
+
+/**
+ * 4.13 step 2 "dsh 的专用 profile" (decision 0041): with dsh found and its default account's
+ * `profiles/batolin` not there, one item more, not selected unless --dsh-seat-profile: making that
+ * profile from dsh's sdk template. One there is never listed (dsh would replace it).
+ */
+function seatProfileItem(
+  dshListed: boolean,
+  homeDir: string,
+  path: string | undefined,
+  selected: boolean,
+): SingleHost[] {
+  if (!dshListed || homeDir === "" || !onPath("dsh", path)) return [];
+  const dshHome = join(homeDir, ".dsh");
+  if (hasDshProfile(dshHome, DEFAULT_DSH_PROFILE)) return [];
+  return [
+    {
+      host: DSH_SEAT_PROFILE,
+      label: `a dsh profile "${DEFAULT_DSH_PROFILE}" for batolin's dsh seats (in ~/.dsh)`,
+      enabled: false,
+      selected,
+      scan: null,
+      hook: null,
+      question: `Make the dsh profile "${DEFAULT_DSH_PROFILE}" for batolin's dsh seats (dsh --profile ${DEFAULT_DSH_PROFILE} --from-default-profile sdk)?`,
+    },
+  ];
 }
 
 /**
@@ -457,10 +494,12 @@ export function startCommand(deps: StartDeps = {}): Command {
   return {
     name: "start",
     summary: "get started: the local process, your accounts, the current line, a check",
-    usage: "batolin start [--yes] [--account <config directory>]... [--line <line>]",
+    usage:
+      "batolin start [--yes] [--account <config directory>]... [--dsh-seat-profile] [--line <line>]",
     options: {
       yes: { type: "boolean" },
       account: { type: "string", multiple: true },
+      "dsh-seat-profile": { type: "boolean" },
     },
     async run(ctx, { values, positionals }) {
       if (positionals.length > 0) throw new UsageError("takes no arguments");
@@ -566,8 +605,13 @@ export function startCommand(deps: StartDeps = {}): Command {
       const { accounts, add } = candidates(status, given, homeDir);
       // With --account: those given, and those taken in already (4.13), an enabled host with one
       // login among them (its plugin updated as without --account).
-      const singles = singleHosts(home, homeDir, ctx.env["PATH"]).filter(
-        (s) => given.length === 0 || s.enabled,
+      const singles = singleHosts(
+        home,
+        homeDir,
+        ctx.env["PATH"],
+        values["dsh-seat-profile"] === true,
+      ).filter(
+        (s) => given.length === 0 || s.enabled || (s.host === DSH_SEAT_PROFILE && s.selected),
       );
       // dsh chosen: its default account taken in (recorded first), as account add --host dsh.
       const takeInDsh = async (s: SingleHost) => {
@@ -595,6 +639,31 @@ export function startCommand(deps: StartDeps = {}): Command {
           failed = true;
           await recorder.failed([config], "config.json was not changed");
           say(`dsh: not taken in: ${(err as Error).message}`);
+        }
+      };
+      // The dsh profile for batolin's seats (0041): only once dsh is taken in; recorded first.
+      const makeSeatProfile = async (s: SingleHost) => {
+        const dsh = singles.find((x) => x.host === "dsh");
+        if (dsh === undefined || !(dsh.enabled || dsh.scan === "added")) {
+          s.scan = "skipped";
+          say(`dsh profile ${DEFAULT_DSH_PROFILE}: not made: dsh is not taken in`);
+          return;
+        }
+        const dshHome = join(homeDir, ".dsh");
+        const dir = join(dshHome, "profiles", DEFAULT_DSH_PROFILE);
+        await recorder.before([dir]);
+        const problem = await createDshProfile(ctx, "dsh", dshHome, DEFAULT_DSH_PROFILE);
+        if (problem === null) {
+          s.scan = "made";
+          recorder.changed(`dsh profile ${DEFAULT_DSH_PROFILE} made`);
+          say(
+            `dsh profile ${DEFAULT_DSH_PROFILE}: made, for batolin's dsh seats (batolin seat add --host dsh)`,
+          );
+        } else {
+          s.scan = "failed";
+          failed = true;
+          await recorder.failed([dir], problem);
+          say(`dsh profile ${DEFAULT_DSH_PROFILE}: not made: ${problem}`);
         }
       };
       const term: Terminal = {
@@ -683,6 +752,10 @@ export function startCommand(deps: StartDeps = {}): Command {
       for (const s of singles.filter((x) => x.selected)) {
         if (s.host === "dsh") {
           await takeInDsh(s);
+          continue;
+        }
+        if (s.host === DSH_SEAT_PROFILE) {
+          await makeSeatProfile(s);
           continue;
         }
         // Not turned on when its plugin cannot be put there (as account add --host).
@@ -788,17 +861,21 @@ export function startCommand(deps: StartDeps = {}): Command {
         accounts: [
           ...accounts,
           // A host with one login: named by host, no configuration directory (4.13).
-          ...singles.map((s) => ({
-            host: s.host,
-            config_dir: null,
-            found_by: s.enabled ? "scan" : "home",
-            selected: s.selected,
-            scan: s.scan,
-            hook: s.hook,
-            skill: s.selected ? "skipped" : null,
-          })),
+          ...singles
+            .filter((s) => s.host !== DSH_SEAT_PROFILE)
+            .map((s) => ({
+              host: s.host,
+              config_dir: null,
+              found_by: s.enabled ? "scan" : "home",
+              selected: s.selected,
+              scan: s.scan,
+              hook: s.hook,
+              skill: s.selected ? "skipped" : null,
+            })),
         ],
         line,
+        // 0041: null when the item was not listed.
+        dsh_seat_profile: singles.find((s) => s.host === DSH_SEAT_PROFILE)?.scan ?? null,
         doctor: check.result,
       };
       if (ctx.json) ctx.emit(json, () => "");
@@ -927,7 +1004,7 @@ async function askEach(
   singles: SingleHost[] = [],
 ): Promise<"done" | "aborted"> {
   for (const s of singles) {
-    term.output.write(`Take in ${s.label}? ${s.selected ? "[Y/n]" : "[y/N]"} `);
+    term.output.write(`${s.question ?? `Take in ${s.label}?`} ${s.selected ? "[Y/n]" : "[y/N]"} `);
     const answer = await lines.next();
     if (answer === null) return "aborted";
     const v = answer.toLowerCase();

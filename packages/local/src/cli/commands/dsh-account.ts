@@ -45,12 +45,13 @@ function isDir(path: string): boolean {
   }
 }
 
-/** Runs `dsh` with the account's DSH_HOME; never through a shell. */
+/** Runs `dsh` with the account's DSH_HOME; never through a shell, its standard input empty. */
 function runDsh(
   ctx: CommandContext,
   exe: string,
   dshHome: string,
   args: string[],
+  timeoutMs: number = DSH_TIMEOUT_MS,
 ): Promise<{ code: number | null; output: string }> {
   return new Promise((done) => {
     let output = "";
@@ -69,7 +70,7 @@ function runDsh(
     };
     child.stdout?.on("data", keep);
     child.stderr?.on("data", keep);
-    const timer = setTimeout(() => child.kill("SIGTERM"), DSH_TIMEOUT_MS);
+    const timer = setTimeout(() => child.kill("SIGTERM"), timeoutMs);
     timer.unref();
     child.on("error", (e) => {
       clearTimeout(timer);
@@ -80,6 +81,42 @@ function runDsh(
       done({ code, output });
     });
   });
+}
+
+/** How long making a profile may take (4.13 "dsh 的专用 profile": 60 s, initial value). */
+export const PROFILE_TIMEOUT_MS = 60_000;
+
+/** Whether `<dshHome>/profiles/<profile>` is there. */
+export function hasDshProfile(dshHome: string, profile: string): boolean {
+  return isDir(join(dshHome, "profiles", profile));
+}
+
+/**
+ * Makes dsh profile `profile` from dsh's `sdk` template (`dsh --profile <profile>
+ * --from-default-profile sdk`, which makes it and exits): null, or what went wrong. Never for a
+ * profile that is there (it would be replaced by the template, a person's changes lost): the
+ * caller checks first (4.13).
+ */
+export async function createDshProfile(
+  ctx: CommandContext,
+  exe: string,
+  dshHome: string,
+  profile: string,
+): Promise<string | null> {
+  if (hasDshProfile(dshHome, profile)) return `profile ${profile} is there already: left as it is`;
+  const r = await runDsh(
+    ctx,
+    exe,
+    dshHome,
+    ["--profile", profile, "--from-default-profile", "sdk"],
+    PROFILE_TIMEOUT_MS,
+  );
+  if (r.code !== 0) {
+    return `dsh did not make profile ${profile} (exit ${r.code ?? "none"}): ${r.output.trim().split("\n")[0] ?? ""}`;
+  }
+  return hasDshProfile(dshHome, profile)
+    ? null
+    : `dsh ran, but ${profile} is not in ${dshHome}/profiles`;
 }
 
 /** Whether `exe` is dsh 0.3, and what it says its version is. */

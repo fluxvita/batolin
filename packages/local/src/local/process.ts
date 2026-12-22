@@ -1021,6 +1021,17 @@ export class LocalProcess {
                 adoption: this.rules.adoption,
                 accountEnv: (host) => this.declarations.get(host)?.account_env,
                 accounts: (host) => this.declarations.get(host)?.accounts,
+                skipModes: (host) => this.declarations.get(host)?.skip_permission_modes,
+                hostCheck: (config, host) => {
+                  const d = this.declarations.get(host);
+                  if (d === undefined) return null;
+                  const p = checkAgainstAdapter(
+                    config,
+                    host,
+                    hostFacts(d, store?.sessionOnlyEnv() ?? []),
+                  );
+                  return p.length === 0 ? null : `${p[0]?.path}: ${p[0]?.message}`;
+                },
                 defaultAccount: (host) => this.declarations.get(host)?.default_account,
                 ...(this.accountRefs === null
                   ? {}
@@ -1681,7 +1692,7 @@ export function openLauncher(
       const d = shared.declarations.get(kind);
       return (
         d !== undefined &&
-        checkAgainstAdapter(config, kind, hostFacts(d, store.sessionOnlyEnv())).length > 0
+        checkAgainstAdapter(config, kind, hostFacts(d, store?.sessionOnlyEnv() ?? [])).length > 0
       );
     },
     records: store.launcher,

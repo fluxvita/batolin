@@ -101,7 +101,13 @@ describe("batolin start", () => {
     const r = await cli(["start", "--yes", "--line", "proj", "--json"], s.env);
     assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
     const json = JSON.parse(r.stdout);
-    assert.deepEqual(Object.keys(json).sort(), ["accounts", "doctor", "line", "local"]);
+    assert.deepEqual(Object.keys(json).sort(), [
+      "accounts",
+      "doctor",
+      "dsh_seat_profile",
+      "line",
+      "local",
+    ]);
     const byDir = new Map(json.accounts.map((a: { config_dir: string }) => [a.config_dir, a]));
     assert.deepEqual(byDir.get(join(s.home, ".claude")), {
       host: "claude-code",
@@ -644,6 +650,78 @@ describe("batolin start: dsh (4.11 dsh)", () => {
     assert.equal(dshOf(json)?.["scan"], "added");
     const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
     assert.notEqual(config.adapters?.dsh, undefined);
+  });
+});
+
+describe("batolin start: the dsh profile for batolin's seats (4.13, decision 0041)", () => {
+  /** A fake dsh on PATH that makes the profile it is asked for, its calls kept. */
+  function fakeDsh(home: string) {
+    const bin = join(home, "fake-bin");
+    mkdirSync(bin, { recursive: true });
+    const calls = join(home, "dsh-calls");
+    writeFileSync(
+      join(bin, "dsh"),
+      `#!${process.execPath}
+const { appendFileSync, mkdirSync } = require("node:fs");
+const a = process.argv.slice(2);
+appendFileSync(${JSON.stringify(calls)}, a.join(" ") + "\\n");
+if (a[0] === "--profile" && a[2] === "--from-default-profile") {
+  mkdirSync(process.env.DSH_HOME + "/profiles/" + a[1], { recursive: true });
+}
+`,
+      { mode: 0o755 },
+    );
+    const called = () => (existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : []);
+    return { path: `${bin}:/usr/bin:/bin`, called };
+  }
+  /** dsh taken in already (adapters.dsh.env written, as account add writes it). */
+  function takenIn(sb: Sandbox) {
+    writeFileSync(
+      join(sb.home, "config.json"),
+      JSON.stringify({ version: 1, adapters: { dsh: { env: {} } } }),
+      { mode: 0o600 },
+    );
+  }
+
+  // Fails if the profile is made without --dsh-seat-profile off a terminal (it is not chosen
+  // there otherwise), or not made with it by dsh's own command, once; or a profile there is
+  // listed or made again (dsh would replace it with its template).
+  it("off a terminal: made with --dsh-seat-profile only, once", async (t) => {
+    const s = await serve(t);
+    takenIn(s.sb);
+    mkdirSync(join(s.home, ".dsh", "profiles"), { recursive: true });
+    const dsh = fakeDsh(s.home);
+    const env = { ...s.env, PATH: dsh.path };
+    const without = await cli(["start", "--yes", "--json"], env);
+    assert.equal(JSON.parse(without.stdout)["dsh_seat_profile"], null);
+    assert.equal(existsSync(join(s.home, ".dsh", "profiles", "batolin")), false);
+    const made = await cli(["start", "--yes", "--json", "--dsh-seat-profile"], env);
+    assert.equal(JSON.parse(made.stdout)["dsh_seat_profile"], "made", made.stderr);
+    assert.ok(existsSync(join(s.home, ".dsh", "profiles", "batolin")));
+    assert.deepEqual(
+      dsh.called().filter((c) => c.includes("--from-default-profile")),
+      ["--profile batolin --from-default-profile sdk"],
+    );
+    const again = await cli(["start", "--yes", "--json", "--dsh-seat-profile"], env);
+    assert.equal(JSON.parse(again.stdout)["dsh_seat_profile"], null, "there: not listed");
+    assert.equal(dsh.called().filter((c) => c.includes("--from-default-profile")).length, 1);
+  });
+
+  // Fails if, in a terminal, the item is not asked for, or is chosen unless answered yes.
+  it("in a terminal: asked, no by default", async (t) => {
+    const s = await serve(t);
+    takenIn(s.sb);
+    mkdirSync(join(s.home, ".dsh", "profiles"), { recursive: true });
+    const dsh = fakeDsh(s.home);
+    const term = terminal({ raw: false });
+    const run = startIn({ ...s, env: { ...s.env, PATH: dsh.path } }, term, []);
+    await term.type("Take in dsh", "\n");
+    await term.type("Make the dsh profile", "\n");
+    await term.type("Take in", "n\n");
+    await term.type("The current line", "\n");
+    const { json } = await run;
+    assert.equal(json?.["dsh_seat_profile"], null);
+    assert.equal(existsSync(join(s.home, ".dsh", "profiles", "batolin")), false);
   });
 });
 
