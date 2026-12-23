@@ -35,6 +35,7 @@ import {
   writeHost,
 } from "../../local/host-exe.ts";
 import { rulesFileOf } from "../../local/line-files.ts";
+import { processAlive } from "../../local/lock.ts";
 import { ProcessSnapshots, type ProcessTable } from "../../local/proctree.ts";
 import { type EnvReader, platformEnvReader } from "../../local/resident.ts";
 import { DEFAULT_DSH_PROFILE } from "../../local/seat-defaults.ts";
@@ -422,9 +423,13 @@ export async function localProcess(
   say: (text: string) => void,
 ): Promise<{ client: Client; replaced: boolean }> {
   let client = await ctx.connect({ ignoreDisabled: true });
-  const version = async (c: Client) =>
-    ((await c.request("local.status", {}, { signal: ctx.signal })) as { version: string }).version;
-  const was = await version(client);
+  const status = async (c: Client) =>
+    (await c.request("local.status", {}, { signal: ctx.signal })) as {
+      version: string;
+      pid: number;
+    };
+  const version = async (c: Client) => (await status(c)).version;
+  const { version: was, pid } = await status(client);
   if (was === VERSION) return { client, replaced: false };
   say(`the local process runs version ${was}; replacing it with ${VERSION}`);
   // The fixed entry first: a hook firing before the new one is up starts this version.
@@ -447,11 +452,12 @@ export async function localProcess(
   for (;;) {
     let probe: Client | null = null;
     try {
-      probe = await ctx.connect({ autospawn: false, ignoreDisabled: true });
+      probe = await ctx.connect({ autospawn: false, ignoreDisabled: true, stoppingWaitMs: 0 });
     } catch (err) {
-      if (err instanceof LocalUnavailable) break;
+      // Its socket gone, its process may still have files to finish with: the next one waits.
+      if (err instanceof LocalUnavailable && (pid === process.pid || !processAlive(pid))) break;
       // One that is stopping may refuse the connection: still there.
-      if (!(err instanceof RequestError)) throw err;
+      if (!(err instanceof RequestError || err instanceof LocalUnavailable)) throw err;
     }
     if (probe !== null) {
       // A hook may have started this version already, through the entry pointed above.

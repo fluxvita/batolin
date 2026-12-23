@@ -73,6 +73,9 @@ import { visible } from "./picker.ts";
 import { LeftPending } from "./proposal-wait.ts";
 import { inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
 
+/** How long a command waits for a local process that is stopping, to be started anew. */
+const STOPPING_WAIT_MS = 25_000;
+
 export { sessionHint };
 
 /** Every command. A new command adds its module here. */
@@ -270,6 +273,7 @@ export async function main(
         client: { kind: "cli", version: VERSION },
         env: io.env,
         autospawn: options.autospawn ?? true,
+        stoppingWaitMs: options.stoppingWaitMs ?? STOPPING_WAIT_MS,
         ...(options.ignoreDisabled === true ? { ignoreDisabled: true } : {}),
         signal,
         ...(hint === null ? {} : { sessionHint: hint }),

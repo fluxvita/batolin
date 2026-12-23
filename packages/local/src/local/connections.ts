@@ -18,6 +18,7 @@ import {
 } from "@fluxvita/batolin-protocol/wire.ts";
 import type { LocalLog } from "../log.ts";
 import { type Hello, parseHello } from "../protocol/hello.ts";
+import { STOPPING } from "../stopping.ts";
 
 // Connections of the local protocol (specification 4.14): framing, the hello handshake,
 // dispatching requests by `op`, request ids, and streams. What each request does is up to the
@@ -39,8 +40,6 @@ export const WRITE_HARD_CAP_BYTES = 16 * 1024 * 1024;
 export const MAX_IN_FLIGHT = 256;
 /** A connection that has not said hello by then is closed (initial value). */
 export const HELLO_TIMEOUT_MS = 10_000;
-/** The error for what arrives while the local process is stopping. */
-const STOPPING = { code: "internal", message: "the local process is stopping" } as const;
 /** How long local.stop waits for the requests in flight, and then for replies to be written. */
 export const SHUTDOWN_WAIT_MS = 5_000;
 

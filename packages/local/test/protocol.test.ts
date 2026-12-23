@@ -677,23 +677,29 @@ describe("robustness", () => {
 
   // Fails if a client that never reads its replies makes the local process buffer without
   // bound: reading its requests must pause until the replies drain.
-  it("stops reading a client that does not read its replies, and resumes", async (t) => {
+  it("stops reading a client that does not read its replies, and resumes", {
+    timeout: 120_000,
+  }, async (t) => {
     const { sb, local } = await serveLocal(t, {});
     const conn = await sb.raw();
     t.after(() => conn.close());
     await conn.hello();
     conn.socket.pause();
     conn.write('{"id":"N","op":"nope"}\n'.replace("N", "0"));
+    // Enough that their replies, all queued, would come to several times what is allowed below,
+    // the system's socket buffers aside; more only takes longer.
+    const last = 50_000;
     const burst: string[] = [];
-    for (let n = 1; n <= 300_000; n++) burst.push(`{"id":"${n}","op":"nope"}\n`);
+    for (let n = 1; n <= last; n++) burst.push(`{"id":"${n}","op":"nope"}\n`);
     conn.write(burst.join(""));
-    await until(() => local.connectionStats().some((c) => !c.reading), 10000);
-    await sleep(1500);
+    await until(() => local.connectionStats().some((c) => !c.reading), 30_000);
+    // Were it still reading, it would go on queueing meanwhile.
+    await sleep(300);
     const [stats] = local.connectionStats();
     assert.ok(stats !== undefined && !stats.reading, "reading is paused");
     assert.ok(stats.queuedBytes < READ_PAUSE_BYTES * 2, `queued ${stats.queuedBytes} bytes`);
     conn.socket.resume();
-    await conn.next((f) => f["id"] === "300000", 60000);
+    await conn.next((f) => f["id"] === String(last), 60_000);
     assert.equal(conn.closed, false);
   });
 

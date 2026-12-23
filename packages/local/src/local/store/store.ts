@@ -71,7 +71,10 @@ export interface RunEvent {
   device?: string;
   /** `registration` events: what failed, register or unregister (4.14 as of !216). */
   action?: string;
-  /** `degraded` instance_not_stopped: the instance not stopped (4.14 local.stop). */
+  /**
+   * `degraded` instance_not_stopped: the instance not stopped (4.14 local.stop). `unconfirmed`:
+   * the one it was given to.
+   */
   instance?: string;
   /** `setup` events (4.13 "接入命令"): who, from the connection's identification (4.2). */
   caller?: SetupCaller;

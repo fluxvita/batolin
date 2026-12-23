@@ -250,6 +250,7 @@ export class LocalProcess {
     let net: Connections | null = null;
     const snapshots = extra.snapshots ?? new ProcessSnapshots();
     this.snapshots = snapshots;
+    this.adapters?.useSnapshots(snapshots);
     this.envReader = extra.envReader ?? platformEnvReader();
     const cloud = this.cloud;
     const cloudNames =

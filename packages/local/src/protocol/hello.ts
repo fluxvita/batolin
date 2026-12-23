@@ -51,6 +51,17 @@ export interface AdapterDeclaration {
      * Kept absent when the declaration leaves it out.
      */
     include_args?: string[];
+    /**
+     * 4.14 `scripts`, optional: interpreter (one of `exe`) → scripts. It counts as this host's only
+     * when the script it runs is one of them, by the end of its path; `include_args` is then
+     * ignored (kept for an older local process, which knows only that).
+     */
+    scripts?: Record<string, string[]>;
+    /**
+     * 4.14 `multi_session_args`, optional, each in `exclude_args`: marks a process that is no one
+     * session's own but runs sessions, so a command under it is a session's (4.2).
+     */
+    multi_session_args?: string[];
   };
   session_env: string[];
   session_only_env: string[];
@@ -155,6 +166,23 @@ function optionalStrings(
   const list = stringArray(object[key], field);
   if (new Set(list).size !== list.length) throw bad(`${field} lists a value twice`);
   return list;
+}
+
+/** adapter.host_process.scripts (4.14): each key one of `exe`, each with its scripts. */
+function scriptsOf(
+  hp: Record<string, unknown>,
+  exe: readonly string[],
+): Record<string, string[]> | undefined {
+  const field = "adapter.host_process.scripts";
+  if (!Object.hasOwn(hp, "scripts")) return undefined;
+  const value = hp["scripts"];
+  if (!isObject(value)) throw bad(`${field} must be an object of script lists`);
+  const names = Object.keys(value);
+  const unknown = names.find((n) => !exe.includes(n));
+  if (unknown !== undefined) {
+    throw bad(`${field} has ${echo(unknown)}, which adapter.host_process.exe does not list`);
+  }
+  return Object.fromEntries(names.map((n) => [n, stringArray(value[n], `${field}.${n}`)]));
 }
 
 function stringArray(value: unknown, field: string): string[] {
@@ -312,12 +340,23 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     resident_args: stringArray(hp["resident_args"], "adapter.host_process.resident_args"),
   };
   const includeArgs = optionalStrings(hp, "include_args", "adapter.host_process.include_args");
+  const scripts = scriptsOf(hp, hostProcess.exe);
+  const multi = optionalStrings(
+    hp,
+    "multi_session_args",
+    "adapter.host_process.multi_session_args",
+  );
   const excluded = new Set(hostProcess.exclude_args);
-  const notExcluded = hostProcess.resident_args.find((a) => !excluded.has(a));
-  if (notExcluded !== undefined) {
-    throw bad(
-      `adapter.host_process.resident_args has ${echo(notExcluded)}, which adapter.host_process.exclude_args does not list`,
-    );
+  for (const [field, list] of [
+    ["resident_args", hostProcess.resident_args],
+    ["multi_session_args", multi ?? []],
+  ] as const) {
+    const notExcluded = list.find((a) => !excluded.has(a));
+    if (notExcluded !== undefined) {
+      throw bad(
+        `adapter.host_process.${field} has ${echo(notExcluded)}, which adapter.host_process.exclude_args does not list`,
+      );
+    }
   }
   const lists = {} as Record<(typeof DECLARATION_LISTS)[number], string[]>;
   for (const field of DECLARATION_LISTS)
@@ -379,8 +418,12 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   }
   return {
     host,
-    host_process:
-      includeArgs === undefined ? hostProcess : { ...hostProcess, include_args: includeArgs },
+    host_process: {
+      ...hostProcess,
+      ...(includeArgs === undefined ? {} : { include_args: includeArgs }),
+      ...(scripts === undefined ? {} : { scripts }),
+      ...(multi === undefined ? {} : { multi_session_args: multi }),
+    },
     default_capabilities: parseCapabilities(
       value["default_capabilities"],
       "adapter.default_capabilities",
