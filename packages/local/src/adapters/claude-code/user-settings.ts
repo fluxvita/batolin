@@ -288,3 +288,56 @@ export function planHookUninstall(original: string | null, own: HookOwner): Hook
   if (changes.length === 0) return { text: null, changes };
   return { text: `${JSON.stringify(settings, null, 2)}\n`, changes };
 }
+
+/** The permission rule that lets an account's sessions run batolin without asking (4.13). */
+export const ALLOW_RULE = "Bash(batolin:*)";
+
+/** The settings and their `permissions.allow` (null: none); or throws. */
+function parseAllow(original: string | null): { settings: JsonObject; allow: unknown[] | null } {
+  const { settings } = parse(original);
+  const permissions = settings["permissions"];
+  if (permissions === undefined) return { settings, allow: null };
+  if (!isObject(permissions)) throw new SettingsShapeError("its permissions are not an object");
+  const allow = permissions["allow"];
+  if (allow === undefined) return { settings, allow: null };
+  if (!Array.isArray(allow)) throw new SettingsShapeError("its permissions.allow is not a list");
+  return { settings, allow };
+}
+
+/** Whether these settings have the rule, exactly as batolin writes it; false if unreadable. */
+export function hasAllowRule(original: string | null): boolean {
+  try {
+    return parseAllow(original).allow?.includes(ALLOW_RULE) === true;
+  } catch {
+    return false;
+  }
+}
+
+/** `original` with the rule added at the end of `permissions.allow`; the same errors. */
+export function planAllowAdd(original: string | null): HookPlan {
+  const { settings, allow } = parseAllow(original);
+  if (allow?.includes(ALLOW_RULE) === true) return { text: null, changes: [] };
+  settings["permissions"] = {
+    ...(settings["permissions"] as JsonObject | undefined),
+    allow: [...(allow ?? []), ALLOW_RULE],
+  };
+  return {
+    text: `${JSON.stringify(settings, null, 2)}\n`,
+    changes: [`add permissions.allow: ${ALLOW_RULE}`],
+  };
+}
+
+/** `original` without the rule, and without a list or `permissions` left empty by that. */
+export function planAllowRemove(original: string | null): HookPlan {
+  if (!hasAllowRule(original)) return { text: null, changes: [] };
+  const { settings, allow } = parseAllow(original);
+  const permissions = settings["permissions"] as JsonObject;
+  const left = (allow as unknown[]).filter((r) => r !== ALLOW_RULE);
+  if (left.length > 0) permissions["allow"] = left;
+  else delete permissions["allow"];
+  if (Object.keys(permissions).length === 0) delete settings["permissions"];
+  return {
+    text: `${JSON.stringify(settings, null, 2)}\n`,
+    changes: [`remove permissions.allow: ${ALLOW_RULE}`],
+  };
+}

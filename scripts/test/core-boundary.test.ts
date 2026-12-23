@@ -24,6 +24,8 @@ const SHARED = [
   "files.ts",
   "home.ts",
   "local/lock.ts",
+  // The system's own ps, never PATH's (4.2): who holds the hub's lock.
+  "local/ps.ts",
   "env.ts",
   "log.ts",
   // The package's version, a constant (a LAN hub says it in hello's reply, decision 0040).

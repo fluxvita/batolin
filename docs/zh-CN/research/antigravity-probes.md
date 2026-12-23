@@ -160,7 +160,22 @@
   - 默认无头唤醒继续限制在命令行数据目录（`agy -p --conversation`）。
   - **待决（pending）**：是否以显式 opt-in 方式通过 `agentapi send-message` 唤醒桌面应用里的空闲对话。该路径需要从外部读取桌面应用的 CSRF 令牌，属于读取另一程序的凭据，需先经决定记录拍板，本实测记录只记能力边界、不替适配器决定（与 §7 一致）。
 
-## 12. 没有测的
+## 12. 常驻的共享服务器进程（只读查看）
+
+2026-12-23，macOS Apple Silicon，磁盘上的 `agy` 是 1.6.3。对象是 §10 实测时窗口带起来的那个共享服务器，已经跑了 5 天。只看了进程表、打开的文件名、`agy server status` 和它的日志；没有停它，没有连它，没有打开令牌文件，没有起轮次，没耗额度。
+
+- **命令行**：`<安装路径>/agy --log-file=<主目录>/.gemini/antigravity-cli/daemon/cli-server.log server run`。选项在 `server` 前面。
+- **不随窗口退出**：父进程是 1，当时开它的窗口早已关了。工作目录还是当时那个临时工作区。`server status` 报 `Active turns: 0`，查看时没有客户端连着它。帮助里停它的办法是 `agy server stop`。
+- **不随升级换**：它还是 1.6.0，磁盘上已是 1.6.3（旧的可执行文件改名为 `agy.<时间>.old`，由它占着）。`server status` 会提示执行 `agy server restart`。
+- **在哪登记**：`~/.gemini/antigravity-cli/daemon/` 下的 `cli-server.json`（`pid`、`port`、`version`、`mode`、`csrfToken` 等，只看了字段名和不敏感的值）、`cli-server.lock`、`cli-server.log`，只听 `127.0.0.1` 的一个随机端口。独立运行的 `agy` 也在这个目录留 `cli_<端口>.json`。
+- **空闲时也联网**：5 天里约每 6 分钟一次 `fetchAvailableModels` 和 `loadCodeAssist`，日志里没有起轮次的请求。
+- **对 batolin 的影响（判断）**：
+  - 认调用方：适配器声明的 `exclude_args` 只有 `--standalone`，而且只和可执行文件之后紧跟着的词比，所以这个进程按「会话的进程」算（用 `proctree.ts` 的判断函数核对过）。在它下面执行的命令因此不会被当成操作者，是偏严的一侧，不用改。
+  - 它可以同时跑几个对话，所以不能拿它的 pid 当某一个对话的进程；认对话仍靠 `ANTIGRAVITY_CONVERSATION_ID`。
+  - `Shared Server` 设为 `attach`、`auto-start` 时，对话里的命令是不是它的子进程、环境里有没有这个标记，没有测。
+  - batolin 的批次（`--print=`）不经过它（§10）。
+
+## 13. 没有测的
 
 - 命令行里的 `PreToolUse`、`PostToolUse`；hook 的改写（PreInvocation 的注入见 §8）。
 - 全局、插件级 hook 与工作区 hook 怎么合并。

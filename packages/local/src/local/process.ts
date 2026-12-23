@@ -86,6 +86,7 @@ import { Delivery, wakeSource } from "./delivery.ts";
 import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { hubAcceptHandlers, ownMoved } from "./hub-accept.ts";
+import { hubStanding, leftHub } from "./hub-standing.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
 import { LineEvents, type LineEventsOptions } from "./line-events.ts";
 import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
@@ -112,6 +113,7 @@ import { States } from "./states.ts";
 import { Status, type StatusObject, type StatusOptions } from "./status.ts";
 import { instanceSeqOf } from "./store/identities.ts";
 import { type RunEvent, Store } from "./store/store.ts";
+import { notTakenIn, spelledDefault } from "./taken-in.ts";
 import { Transcripts } from "./transcripts.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
 import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
@@ -121,7 +123,9 @@ export const STOP_INSTANCES_MS = 30_000;
 /** How long a seat whose name the hub refused is kept for its session to be told (5.0). */
 const LET_GO_MS = 10_000;
 
-/** The local process: owns the socket and the lock of one data directory. */
+/** The most lines with seats a hello reply names (4.14 `lines`, initial value). */
+const HELLO_LINES_MAX = 5;
+
 /** The run log's events after which local.follow looks again (what they change it shows). */
 const FOLLOW_EVENTS: ReadonlySet<string> = new Set([
   "files",
@@ -132,6 +136,7 @@ const FOLLOW_EVENTS: ReadonlySet<string> = new Set([
   "line",
 ]);
 
+/** The local process: owns the socket and the lock of one data directory. */
 export class LocalProcess {
   private readonly paths: Paths;
   private readonly log: LocalLog;
@@ -586,6 +591,7 @@ export class LocalProcess {
             states,
             live: (seat) => this.callers.live(seat),
             ...(extra.usage === undefined ? {} : { usage: extra.usage }),
+            batchesFull: (line, seat) => delivery?.batchesFull(line, seat) ?? null,
             connected: (kind, line, name) => this.callers.connected(kind, line, name),
             launcher: (line, seat) => this.launcher?.view(line, seat) ?? null,
             declared: (line) =>
@@ -780,6 +786,7 @@ export class LocalProcess {
       // the sessions of an account taken out of the configuration (`account rm <配置目录>`).
       this.adapters?.endTurnedOff();
       this.adapters?.endRemovedAccounts();
+      this.adapters?.endOutsideAccounts();
       // The configuration may have changed: the adapters' scan sets with it (4.14).
       this.adapters?.rescan();
     });
@@ -1029,10 +1036,24 @@ export class LocalProcess {
           ),
         // 4.14: an operator's hello reply carries the cloud's notices not shown yet (5.10);
         // a session's does not, so that they are left for the person. A guardrail.
-        helloExtra: (caller) =>
-          caller.kind !== "operator" || store === null
-            ? null
-            : helloNotices(store.cloudNotices, this.cloud?.deviceId() ?? null),
+        helloExtra: (caller, conn) => {
+          const extra =
+            caller.kind !== "operator" || store === null
+              ? null
+              : helloNotices(store.cloudNotices, this.cloud?.deviceId() ?? null);
+          // 4.14 `line`, `line_from`; `lines` when it is the default one for want of knowing the
+          // session: where there are seats, so an empty line is not taken for nobody there.
+          const choice = this.callers.lineChoice(conn);
+          if (choice === null || !("line" in caller)) return extra;
+          const fields = {
+            line: caller.line,
+            line_from: choice.from,
+            ...(choice.from === "default" && choice.unknownSession
+              ? { lines: this.status?.linesWithSeats(HELLO_LINES_MAX) ?? [] }
+              : {}),
+          };
+          return { ...extra, fields: { ...extra?.fields, ...fields } };
+        },
         closed: (conn) => {
           // An adapter going away: its seats' reported states are void (4.14).
           if (conn.caller?.kind === "adapter") {
@@ -1850,6 +1871,9 @@ export function openLauncher(
         checkAgainstAdapter(config, kind, hostFacts(d, store.sessionOnlyEnv())).length > 0
       );
     },
+    notTakenIn: (kind, env, config) => notTakenIn(config, kind, shared.declarations.get(kind), env),
+    accountName: (kind, env, config) =>
+      spelledDefault(config, kind, shared.declarations.get(kind), env),
     records: store.launcher,
     credentials: store.identities,
     adapters,
@@ -2420,6 +2444,7 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
   let local: LocalProcess | null = null;
   const builtin = builtinAdapters(paths.home, parts.config, log, {
     externalConnected: (host) => (local === null ? false : local.externalAdapter(host)),
+    finishing: (host) => explicitDefault(host) && parts.adapters.hasLaunched(host),
     adopt: (host, connection) => local?.adoptBuiltin(host, connection),
     busy: (host) => local?.adapterBusy(host) === true,
     refind: (host) => refinder.looking(host),
@@ -2444,7 +2469,13 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     throw err;
   }
   // 5.11: an enabled LAN hub not running is started along (never awaited: it holds nothing up).
-  void startHubAlong(paths.home, { log: (l) => log.write(l) });
+  void startHubAlong(paths.home, {
+    log: (l) => log.write(l),
+    left: () => {
+      const s = hubStanding(paths.home);
+      return s.state === "left" ? leftHub(s) : null;
+    },
+  });
   return local;
 }
 
@@ -2604,7 +2635,7 @@ function builtinAdapters(
   home: string,
   config: ConfigStore,
   log: LocalLog,
-  late: Pick<BuiltinOptions, "externalConnected" | "adopt" | "busy"> & {
+  late: Pick<BuiltinOptions, "externalConnected" | "adopt" | "busy" | "finishing"> & {
     /** Whether the host's recorded executable is gone and is being looked for now. */
     refind: (host: string) => boolean;
   },
@@ -2625,6 +2656,7 @@ function builtinAdapters(
     externalConnected: late.externalConnected,
     adopt: late.adopt,
     ...(late.busy === undefined ? {} : { busy: late.busy }),
+    ...(late.finishing === undefined ? {} : { finishing: late.finishing }),
     start: (host) =>
       spawnBuiltin(host, {
         home,
