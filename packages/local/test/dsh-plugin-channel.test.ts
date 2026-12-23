@@ -492,3 +492,20 @@ test("publish: the holder only, answered as published; at most 8 in flight", asy
   });
   assert.equal((await answer(holder, "after"))["ok"], true, "room again once answered");
 });
+
+// Fails if a plugin's problem is not logged, the same text from one connection is logged again,
+// or one connection may log more than 8 (a process posing as the plugin filling the log).
+test("problem: logged once per text, at most 8 per connection", async (t) => {
+  const { path, logs } = await channel(t);
+  const p = await plugin(t, path);
+  p.send({ type: "hello", version: "0.3.0", dsh_home: "/h", profile: "tui", pid: 1 });
+  await until(() => p.got.length > 0);
+  p.send({ type: "problem", message: "the tool batolin is not registered: x" });
+  p.send({ type: "problem", message: "the tool batolin is not registered: x" });
+  for (let i = 0; i < 12; i++) p.send({ type: "problem", message: `other ${i}` });
+  await until(() => logs.filter((l) => l.startsWith("dsh plugin (tui of /h)")).length >= 8);
+  await new Promise((r) => setTimeout(r, 30));
+  const said = logs.filter((l) => l.startsWith("dsh plugin (tui of /h)"));
+  assert.equal(said.length, 8);
+  assert.equal(said.filter((l) => l.endsWith("not registered: x")).length, 1);
+});
