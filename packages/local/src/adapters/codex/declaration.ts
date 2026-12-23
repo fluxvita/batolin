@@ -29,15 +29,17 @@ export const SESSION_ONLY_ENV = [
 ] as const;
 
 /**
- * How a Codex process is recognized (4.2): the native `codex`, which every way of installing it
- * runs in the end (npm's entry point under `node` either becomes it or stays as its parent). The
- * app server serves many sessions and is not one; it hands its environment on to them (4.11
- * `resident_args`). Named with its command, so a session in a directory of that name is one.
+ * How a Codex process is recognized (4.2): the native `codex`, or `node` running npm's entry
+ * point (an older Node stays as its parent). The app server is no one session's process, but it
+ * runs them: the TUI hands its sessions to it, and their commands are its children (read in the
+ * source, item 10). It hands its environment on to them too (4.11 `resident_args`).
  */
 export const HOST_PROCESS = {
-  exe: ["codex"],
-  exclude_args: ["codex app-server"],
-  resident_args: ["codex app-server"],
+  exe: ["codex", "node"],
+  scripts: { node: ["codex", "@openai/codex/bin/codex.js"] },
+  exclude_args: ["app-server"],
+  resident_args: ["app-server"],
+  multi_session_args: ["app-server"],
 } as const;
 
 /** What a seat's start.options may name (4.15). */
@@ -58,6 +60,8 @@ export function declaration(): AdapterDeclaration {
       exe: [...HOST_PROCESS.exe],
       exclude_args: [...HOST_PROCESS.exclude_args],
       resident_args: [...HOST_PROCESS.resident_args],
+      multi_session_args: [...HOST_PROCESS.multi_session_args],
+      scripts: { node: [...HOST_PROCESS.scripts.node] },
     },
     session_env: [...SESSION_ENV],
     session_only_env: [...SESSION_ONLY_ENV],

@@ -289,9 +289,10 @@ export class CodexAdapter {
     );
     await reported;
     if (!result.read) {
+      const why = result.error ?? "Codex did not take the first batch";
       await failed(
         result.failure ?? "not_started",
-        result.error ?? "Codex did not take the first batch",
+        result.failure === "not_logged_in" ? `${why}: run ${loginCommand(info)}` : why,
       );
     }
     const id = result.read ? result.sessionId : event.resume;
@@ -325,10 +326,12 @@ export class CodexAdapter {
           : result.turn === null
             ? "the turn did not end"
             : null));
-    // Only logged: an adapter has no way yet to report a turn a host error ended (4.14, 4.16).
     if (why !== null)
       this.o.log(`batch of ${id}: ${why}${result.error ? ` (${result.error})` : ""}`);
-    void this.reportState(id);
+    // How its turn ended (4.14 `turn`); a batch that began none ended none. With no event for the
+    // end it was interrupted: an error, which one is not known.
+    const error = result.turn === "completed" ? null : (result.turnFailure ?? "unknown");
+    void this.reportState(id, result.read ? { error } : undefined);
     this.pump(id);
   }
 
@@ -449,33 +452,48 @@ export class CodexAdapter {
    * An instance's state (4.7): working while a batch of ours runs, idle between batches; never
    * blocked, exec waiting on no one. Sent when it changes, and again every fullReportMs.
    */
-  private async reportState(id: string): Promise<void> {
+  private async reportState(id: string, ended?: { error: string | null }): Promise<void> {
     const i = this.owned.get(id);
     if (i === undefined || this.link === null) return;
     const busy = this.batches.has(id);
-    const seq = this.o.now();
     const last = this.reported.get(id);
-    if (last?.busy === busy && seq - last.at < this.o.fullReportMs) return;
+    // Later than the one before, also within a millisecond: a turn that starts right after one
+    // that failed is newer than the failure (4.16).
+    const seq = Math.max(this.o.now(), (last?.at ?? 0) + 1);
+    if (ended === undefined && last?.busy === busy && seq - last.at < this.o.fullReportMs) return;
+    // Kept before it is answered: the next change may come meanwhile, and is told by this one.
+    this.reported.set(id, { busy, at: seq });
     try {
       await this.link.request("seat.report", {
         line: i.line,
         seat: i.seat,
         instance: i.instance,
         seq,
-        observed: busy
-          ? { host_status: "busy", host_state: "working" }
-          : { host_status: "idle", host_state: "idle" },
+        observed: {
+          ...(busy
+            ? { host_status: "busy", host_state: "working" }
+            : { host_status: "idle", host_state: "idle" }),
+          ...(ended === undefined ? {} : { turn: "end" }),
+          ...(ended === undefined || ended.error === null ? {} : { error: ended.error }),
+        },
       });
-      this.reported.set(id, { busy, at: seq });
     } catch (error) {
       if (error instanceof RequestError && error.code === "not_found") {
         this.owned.delete(id);
         this.reported.delete(id);
         return;
       }
+      // Not taken: reported again at the next scan, whatever it was.
+      if (this.reported.get(id)?.at === seq) this.reported.delete(id);
       this.o.log(`seat.report ${i.seat}: ${(error as Error).message}`);
     }
   }
+}
+
+/** The command a person logs in to an account with; batolin never does. */
+export function loginCommand(info: Pick<RunInfo, "env">): string {
+  const home = info.env["CODEX_HOME"];
+  return home ? `CODEX_HOME='${home.replaceAll("'", "'\\''")}' codex login` : "codex login";
 }
 
 /** A launch's start as its batches' run info, or why it cannot run. */

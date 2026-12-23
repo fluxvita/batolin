@@ -93,8 +93,8 @@ test("why a batch began no turn", async (t) => {
   assert.equal((await why({ cwd: `${f.repo}/none` }))[0], "not_started");
   f.set({ loggedOut: true });
   const [out, login] = await why({});
-  assert.equal(out, "not_started");
-  assert.match(login ?? "", /codex login/);
+  assert.equal(out, "not_logged_in");
+  assert.match(login ?? "", /not logged in/);
 });
 
 // Fails if text that is not an id reaches `exec resume`, which would look it up as a name.

@@ -12,7 +12,7 @@ import type { LaunchFailureCode } from "../claude-code/types.ts";
 
 export type StartFailure = Extract<
   LaunchFailureCode,
-  "bad_start" | "not_started" | "bad_resume" | "resume_copy"
+  "bad_start" | "not_started" | "not_logged_in" | "bad_resume" | "resume_copy"
 >;
 
 /** clap's exit code for arguments it does not take. */
@@ -27,12 +27,7 @@ const START: readonly [RegExp, StartFailure, string | null][] = [
     "bad_start",
     "Codex runs only in a git repository: use one as start.cwd, or put --skip-git-repo-check in start.argv",
   ],
-  // No code of 4.14 names a missing login.
-  [
-    /^(Error: )?Not logged in\./,
-    "not_started",
-    "Codex is not logged in for this account: run codex login with its CODEX_HOME",
-  ],
+  [/^(Error: )?Not logged in\./, "not_logged_in", "Codex is not logged in for this account"],
   [/^Error: thread\/resume: /, "bad_resume", null],
 ];
 

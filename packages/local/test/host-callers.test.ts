@@ -76,6 +76,15 @@ const SESSIONS: [string, string, string, string][] = [
   ["dsh itself", "dsh", "dsh", "dsh --profile web"],
   ["dsh-tui's own process", "dsh", "node", `${NODE} ${TUI}`],
   ["dsh-tui's command", "dsh", "node", `${NODE} ${NPM}/bin/dsh-tui`],
+  ["codex", "codex", "codex", "codex exec --json -"],
+  ["codex by npm on an older Node", "codex", "node", `${NODE} ${NPM}/bin/codex`],
+  // The TUI hands its sessions to the app server: their commands are its children.
+  [
+    "codex's app server",
+    "codex",
+    "codex",
+    "/Users/alice/.codex/packages/app-server-daemon/current/bin/codex app-server --listen unix://",
+  ],
   ["agy", "antigravity", "agy", "/Users/alice/.local/bin/agy --conversation 26075eb0"],
   [
     "Antigravity's app",

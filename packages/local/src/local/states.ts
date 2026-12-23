@@ -397,20 +397,28 @@ export class States {
       t.adapterSeq = seq;
       // 4.14: the signals of an instance the adapter holds (a host's question only the adapter
       // sees, as dsh's approvals; the context it computes), as from the seat's own connection.
-      if (Object.keys(o.signals).length > 0) {
+      if (Object.keys(o.signals).length > 0 || o.turnEnd !== null) {
         const accountRef =
           instance.host === null || instance.hostEnv === null
             ? null
             : (this.o.accountRefOf?.(instance.host, instance.hostEnv) ?? null);
-        this.o.signals?.report(instance.seq, o.signals, false, accountRef, { line, seat });
+        this.o.signals?.report(instance.seq, o.signals, o.turnEnd !== null, accountRef, {
+          line,
+          seat,
+        });
       }
-      // A report of signals alone says nothing of the host's status: the last one stands.
-      if (!(o.signalsOnly && waitingFor === null)) {
+      // One with nothing of the host's status: the last one stands.
+      if (!(o.noStatus && waitingFor === null)) {
         const before = t.adapter?.hostStatus ?? null;
         t.adapter = { seq, hostStatus: o.hostStatus, hostState: o.hostState };
         t.adapterWaitingFor = waitingFor;
         if (o.hostStatus !== before) this.trackCycle(t, o.hostStatus ?? "");
         this.hostErrorFromAdapter(t, seq, waitingFor);
+      }
+      // 4.16: as from the seat's own connection. A turn that ended without one clears it.
+      if (o.turnEnd !== null) {
+        if (o.turnEnd.error !== null) this.setHostError(t, { at: seq, error: o.turnEnd.error });
+        else this.setHostError(t, null);
       }
     } else {
       const own = state !== undefined ? ownState(state) : ownObserved(observed);
@@ -544,7 +552,8 @@ export class States {
 
   /**
    * What an adapter's report says of a host error (4.11 as of !268, 4.16): only that it is
-   * over. A host error is known from the hook alone (StopFailure): a background session the
+   * over. A host error is known from how a turn ended (the hook's StopFailure, or an adapter's
+   * `turn`: end), never from a status: a background session the
    * host lists idle with state blocked and no waitingFor may have ended on one (§12.1), but a
    * session taken for a seat lists the same after a normal turn (M1 walkthrough), so that is
    * synthesized as any idle is. A newer busy report (a new turn) clears a host error; so does
@@ -812,8 +821,10 @@ function observedAdapter(value: unknown): {
   hostStatus: string | null;
   hostState: string | null;
   signals: RawSignals;
-  /** It holds signals and nothing of the host's status. */
-  signalsOnly: boolean;
+  /** A turn ended (4.14 `turn`: end), and with which host error, if one ended it. */
+  turnEnd: { error: HostErrorClass | null } | null;
+  /** It holds signals, or how a turn ended, and nothing of the host's status. */
+  noStatus: boolean;
 } {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw bad("an adapter's observed is {host_status?, host_state?, waiting?, question?, ...}");
@@ -838,31 +849,51 @@ function observedAdapter(value: unknown): {
   for (const k of ADAPTER_SIGNAL_FIELDS) {
     if (k in o) (signals as Record<string, unknown>)[k] = o[k];
   }
-  const signalsOnly =
-    Object.keys(signals).length > 0 && !("host_status" in o) && !("host_state" in o);
-  return { hostStatus, hostState, signals, signalsOnly };
+  // How a turn ended, where only the adapter sees it (a host run a process per batch). Its start
+  // is the busy status.
+  const turn = o["turn"];
+  if (turn !== undefined && turn !== "end") throw bad("an adapter's observed.turn is end");
+  const error = turnError(o);
+  const turnEnd = turn === undefined ? null : { error };
+  const noStatus =
+    (Object.keys(signals).length > 0 || turnEnd !== null) &&
+    !("host_status" in o) &&
+    !("host_state" in o);
+  return { hostStatus, hostState, signals, turnEnd, noStatus };
 }
 
 /** The signals an adapter may report for an instance it holds (4.14). */
 const ADAPTER_SIGNAL_FIELDS = ["question", "tool_done", "context_window"];
 
 /** What only a seat's own connection reports (4.14): refused from an adapter (a guardrail). */
-const OWN_FIELDS = [
-  "background_tasks",
-  "background",
-  "turn",
-  "permission_mode",
-  "error",
-  "host_error",
-  "retry_at",
-  "rate_limits",
-];
+const OWN_FIELDS = ["background_tasks", "background", "permission_mode", "rate_limits"];
 
 /** The raw observations of the signals a seat's own connection may report (4.7, 4.14). */
 const SIGNAL_FIELDS = ["question", "tool_done", "background", "context_window", "rate_limits"];
 
 /** What only an adapter reports (4.14): refused from a seat's own connection (a guardrail). */
 const ADAPTER_FIELDS = ["host_status", "host_state", "waiting"];
+
+/**
+ * 4.16: a turn a host error ended reports turn: end with the error's class; a class this process
+ * does not know counts as unknown. host_error (the host's own category, only for people to read)
+ * is checked and, with no attention to show it in the first version, dropped.
+ */
+function turnError(o: Record<string, unknown>): HostErrorClass | null {
+  const error = o["error"];
+  const hostError = o["host_error"];
+  if ((error !== undefined || hostError !== undefined) && o["turn"] !== "end") {
+    throw bad("observed.error and observed.host_error come with turn: end");
+  }
+  if (error !== undefined && (typeof error !== "string" || error === "")) {
+    throw bad("observed.error must be a non-empty string");
+  }
+  if (hostError !== undefined && typeof hostError !== "string") {
+    throw bad("observed.host_error must be a string");
+  }
+  if (error === undefined) return null;
+  return HOST_ERROR_CLASSES.has(error as string) ? (error as HostErrorClass) : "unknown";
+}
 
 function ownObserved(value: unknown): Omit<OwnReport, "seq"> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -894,32 +925,14 @@ function ownObserved(value: unknown): Omit<OwnReport, "seq"> {
   if (turn !== undefined && turn !== "start" && turn !== "end") {
     throw bad("observed.turn must be start or end");
   }
-  // 4.16: a turn a host error ended reports turn:end with the error's class; a class this
-  // process does not know counts as unknown. host_error (the host's own category, only for
-  // people to read) is checked and, with no attention to show it in the first version, dropped.
-  const error = o["error"];
-  const hostError = o["host_error"];
-  if ((error !== undefined || hostError !== undefined) && turn !== "end") {
-    throw bad("observed.error and observed.host_error come with turn: end");
-  }
-  if (error !== undefined && (typeof error !== "string" || error === "")) {
-    throw bad("observed.error must be a non-empty string");
-  }
-  if (hostError !== undefined && typeof hostError !== "string") {
-    throw bad("observed.host_error must be a string");
-  }
+  const error = turnError(o);
   return {
     signals,
     state: null,
     backgroundTasks: (tasks as number | undefined) ?? null,
     turn: (turn as "start" | "end" | undefined) ?? null,
     permissionMode: optionalText(o["permission_mode"], "observed.permission_mode"),
-    error:
-      error === undefined
-        ? null
-        : HOST_ERROR_CLASSES.has(error as string)
-          ? (error as HostErrorClass)
-          : "unknown",
+    error,
   };
 }
 

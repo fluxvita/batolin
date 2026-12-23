@@ -108,6 +108,7 @@ export type LaunchFailureCode =
   | "still_running"
   | "resume_copy"
   | "bad_resume"
+  | "not_logged_in"
   | "settings_unwritable";
 
 export interface InstanceRef {

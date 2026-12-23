@@ -146,6 +146,11 @@ test("a launch: start.prompt in a new session, reported started with the id Code
   assert.equal(r.adapter.instances()[0]?.instance, "1.1");
   await until(() => r.states().length === 2);
   assert.deepEqual(r.states(), ["working", "idle"]);
+  assert.deepEqual(r.ops("seat.report").at(-1)?.["observed"], {
+    host_status: "idle",
+    host_state: "idle",
+    turn: "end",
+  });
 });
 
 test("a blank start.prompt, which exec refuses, is batolin's own", async (t) => {
@@ -207,6 +212,45 @@ test("turn batches resume the session one at a time, in order; other modes are r
   });
 });
 
+// Fails if a batch that starts right after another is told of late or not at all (the seat then
+// shows idle while it works), or in the same millisecond as the end before it.
+test("one batch after another: busy again at once, and later than the end", async (t) => {
+  const release: (() => void)[] = [];
+  const r = await rig(t, {
+    now: () => 1_000,
+    runBatch: async (o) => {
+      o.onRead?.(S1);
+      if (o.resume !== null) await new Promise<void>((res) => release.push(res));
+      return ok();
+    },
+  });
+  await r.adapter.onEvent(launch());
+  await r.adapter.onEvent(deliver("m1"));
+  await r.adapter.onEvent(deliver("m2"));
+  await until(() => release.length === 1);
+  release[0]?.();
+  await until(() => release.length === 2);
+  assert.equal(r.states().at(-1), "working");
+  const seqs = r.ops("seat.report").map((p) => p["seq"] as number);
+  assert.deepEqual(
+    seqs,
+    [...new Set(seqs)].sort((a, b) => a - b),
+  );
+  release[1]?.();
+});
+
+test("a missing login: the command a person runs, for that account", async (t) => {
+  const r = await rig(t, {
+    runBatch: async () => refused({ failure: "not_logged_in", error: "Codex is not logged in" }),
+  });
+  await r.adapter.onEvent(launch({ env: { CODEX_HOME: "/home/alice/it's" } }));
+  assert.deepEqual(r.ops("adapter.failed")[0], {
+    launch: "L1",
+    code: "not_logged_in",
+    reason: "Codex is not logged in: run CODEX_HOME='/home/alice/it'\\''s' codex login",
+  });
+});
+
 test("a batch Codex did not take is acked failed; one whose turn failed is not", async (t) => {
   let next: BatchResult = ok();
   const r = await rig(t, {
@@ -220,10 +264,19 @@ test("a batch Codex did not take is acked failed; one whose turn failed is not",
   await r.adapter.onEvent(deliver("m1"));
   await until(() => r.logs.some((l) => l.includes("turn failed, quota")));
   assert.equal(r.ops("inbox.ack").length, 0, "taken: it must not be sent again");
+  const ended = () => r.ops("seat.report").at(-1)?.["observed"] as Record<string, unknown>;
+  assert.deepEqual([ended()["turn"], ended()["error"]], ["end", "quota"]);
+  next = ok({ turn: null, exit: 1 });
+  await r.adapter.onEvent(deliver("m1b"));
+  await until(() => r.logs.some((l) => l.includes("the turn did not end")));
+  assert.deepEqual([ended()["turn"], ended()["error"]], ["end", "unknown"], "interrupted");
+  const reports = r.ops("seat.report").length;
   next = refused({ failure: "not_started", error: "Codex is not logged in" });
   await r.adapter.onEvent(deliver("m2"));
   await until(() => r.ops("inbox.ack").length === 1);
   assert.deepEqual(r.ops("inbox.ack")[0]?.["reason"], "not_started");
+  await until(() => r.states().at(-1) === "idle" && r.ops("seat.report").length > reports);
+  assert.equal("turn" in ended(), false, "no turn began, none ended");
 });
 
 // Fails if a scan claims to have listed an account in full, which would end what it leaves out.
