@@ -497,6 +497,38 @@ describe("the processes an adapter reports (4.14 session_processes)", () => {
     assert.equal((await chosen(s, { pid: 300 })).from, "default", "not in the last report");
   });
 
+  // Fails if a command with --json in a session that is not known does not say so beside its
+  // output, says it in more than a line, or it gets into the output, whose shape programs read.
+  it("line: with --json, said on standard error", async (t) => {
+    const text = [
+      row(200, 1, "node", `${NODE} ${NPM}/bin/dsh web`),
+      row(process.pid, 200, "node", `${NODE} ${CLI} status`),
+    ].join("\n");
+    const s = await serve(t, text);
+    seats(s, { d1: "team" });
+    const io = { out: "", err: "" };
+    const into = (k: "out" | "err") => {
+      const p = new PassThrough();
+      p.on("data", (d) => {
+        io[k] += String(d);
+      });
+      return p;
+    };
+    await main(["--json", "status"], {
+      env: { BATOLIN_HOME: s.sb.home },
+      stdin: Readable.from([]),
+      stdout: into("out"),
+      stderr: into("err"),
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.match(
+      io.err,
+      /^batolin: batolin cannot tell which session .* seats on this device: team\. .*\n$/,
+    );
+    assert.doesNotMatch(io.out, /cannot tell/);
+    JSON.parse(io.out);
+  });
+
   // Fails if a session that is known (its marker), or a person, is told what is for one that is
   // not known, or chosen a line for.
   it("line: a known session and a person, as before", async (t) => {
