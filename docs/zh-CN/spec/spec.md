@@ -454,7 +454,7 @@ stateDiagram-v2
 - `restart` 只管实例退出之后要不要立即重新拉起；`temporary` 不妨碍 `on_message` 的席位被消息唤醒。
 - 每个本机进程有并发实例数上限（初值 8）和每小时启动次数上限（初值 30，所有席位合计，续接也算）。到了上限，该起的实例不起，席位保持原状态并写明原因，等额度回补后由定时复查再起；不计入单个席位的重启退避。本机配置可以改（4.15 的 `launcher`）。
 - 宿主自己的安全确认不由启动器代做（例如 Claude Code 要求人先在新目录里接受一次信任提示，实测记录 §5a）。前提没满足时席位标为 `failed` 并写明缺什么。
-- **账号要先接入**：`default_account` 为 `explicit` 的宿主（例如 dsh，4.14 `hello`），席位只在已经接入的账号里启动。每次启动（续接和 `per_batch` 宿主的每一批都算）之前，按 4.11 拼好的环境取它的 `host_env`，是已经接入的账号之一才启动：写了 `adapters.<宿主>.env` 时的那个默认账号，或者 `scan` 里的一项，逐字比较，同 `adapter.claim`（4.14）。不是的不启动，席位标为 `failed`，`launcher` 为 `account_not_taken_in`（4.14），不计入退避和启动次数。声明没写账号、默认账号又没接入，也是这样：不替人挑，哪怕只接入了一个账号，因为那会让席位在人没指定的登录和额度下跑，以后多接入一个账号时又会变。本机配置改了（接入了那个账号，或者声明里写了账号）就自动再查，合格了接着启动，不用 `seat clear`。账号被拿掉时，在跑的实例不停，下一次启动照上面不再起。通配席位（4.8）同样。`implicit` 的宿主不变。
+- **账号要先接入**：`default_account` 为 `explicit` 的宿主（例如 dsh，4.14 `hello`），席位只在已经接入的账号里启动。每次启动（续接也算）之前，按 4.11 拼好的环境取它的 `host_env`，是已经接入的账号之一才启动：写了 `adapters.<宿主>.env` 时的那个默认账号，或者 `scan` 里的一项，逐字比较，同 `adapter.claim`（4.14）。不是的不启动，席位标为 `failed`，`launcher` 为 `account_not_taken_in`（4.14），不计入退避和启动次数。声明没写账号、默认账号又没接入，也是这样：不替人挑，哪怕只接入了一个账号，因为那会让席位在人没指定的登录和额度下跑，以后多接入一个账号时又会变。本机配置改了（接入了那个账号，或者声明里写了账号）就自动再查，合格了接着启动，不用 `seat clear`。账号被拿掉时照 4.13「拿掉一个账号」结束实例。本机进程启动时和每次采用本机配置时，batolin 启动的、这种宿主的实例，所用的账号不是已经接入的，同样这样结束（例如升级之前就在用一个没接入的账号）：正在跑的一批先跑完，名字、队列、订阅都留着，之后的消息在队列里等，启动器照上面不启动，配置合格了再续接同一个会话。通配席位（4.8）同样。`implicit` 的宿主不变。
 - 启动和停止用宿主自带的机制（如 Claude Code 的后台会话），batolin 不自己托管进程。
 
 ### 4.9 模板与管理权限（可选）
@@ -645,19 +645,22 @@ stateDiagram-v2
 
 **Codex**（调研记录 `research/codex-probes.md`）
 
-这一节依据 Codex 0.179.0 的源码（调研记录 §8、§9），还没有对真实的 Codex 实测过。标「待测 N」的，等调研记录 §10 第 N 项的结果，在那之前照写的做；结果和这里不符的，先改这一节。第一版只有 batolin 启动的席位和它们的会话记录；人自己开的会话（经 Codex 的常驻服务认领）、信号、额度之后再加。
+这一节依据 Codex 0.179.0 的源码（调研记录 §8、§9），除了下面「沙箱里的席位只能收、不能回」写明的，还没有对真实的 Codex 实测过。标「待测 N」的，等调研记录 §10 第 N 项的结果，在那之前照写的做；结果和这里不符的，先改这一节。第一版只有 batolin 启动的席位和它们的会话记录；人自己开的会话（经 Codex 的常驻服务认领）、信号、额度之后再加。
 
 - **声明**：`accounts` 为 `config_dir`，`account_env` 为 `["CODEX_HOME"]`（不设时 `~/.codex`）：凭据、会话都在这一级。`default_account` 为 `explicit`：`~/.codex` 是人日常用的那份。`instances` 为 `per_batch`，`start_options` 为 `["model"]`，`push` 只有 `turn`，`confirms` 为 `false`（待测 5），`host_tags` 为空（待测，§7 第 4 项），`transcript` 为 `true`，没有 `open_command`、`attach_command`（待测 2、6：会话在终端界面里开着时，另一个进程续接它会不会两边同时写）。`permission_modes` 是它的沙箱模式 `read-only`、`workspace-write`、`danger-full-access`，最后一个在 `skip_permission_modes` 里，`session_permission_modes` 只有 `read-only`。`host_process` 的 `exe` 有 `codex` 和 `node`，`scripts` 的 `node` 有 `codex`、`@openai/codex/bin/codex.js`：npm 装的较新版本会换成原生的 `codex`，只看名字就行，较旧的 Node 上 `node` 留着做父进程。`exclude_args`、`resident_args`、`multi_session_args` 都是 `app-server`（它的常驻服务）：终端界面默认把会话交给它托管，会话里的命令可能是它的子进程，所以认调用方时要认它，否则清掉了 `CODEX_THREAD_ID` 的会话会被当成操作者（待测：在这样的会话里执行一条命令，看它的父进程；实测之前按是处理）。`session_env` 为 `["CODEX_THREAD_ID"]`；`session_only_env` 另有 `CODEX_SESSION_ID`、`CODEX_TOOL_CALL_ID`、`CODEX_PERMISSION_PROFILE`、`CODEX_SANDBOX`、`CODEX_SANDBOX_NETWORK_DISABLED`。
-- **每批一个 `codex exec`**：第一批是 `codex exec [席位的选项] --json -C <cwd> [-s <沙箱模式>] [-m <模型>] -`，会话 ID 取自 `thread.started`；之后每批在 `-` 之前加 `resume <会话 ID>`，别的选项都在 `resume` 前面。正文从标准输入送，不进参数。会话 ID 必须是 UUID 才传：`resume` 会把别的文字当成会话名。席位的环境变量经这个进程的环境带给会话里的命令（待测 1：exec 确实不经常驻服务）。
-- **`start.argv`** 写 `codex` 和 `codex exec` 的选项，例如 `["codex"]`，不写 `exec`：由适配器加。模型写在 `start.options.model`（不写用 Codex 自己的默认），沙箱模式写在 `start.permission_mode`。
+- **每批一个 `codex exec`**：第一批是 `codex exec [席位的选项] --json -C <cwd> -s <沙箱模式> [-m <模型>] -`，会话 ID 取自 `thread.started`；之后每批在 `-` 之前加 `resume <会话 ID>`，别的选项都在 `resume` 前面。正文从标准输入送，不进参数。会话 ID 必须是 UUID 才传：`resume` 会把别的文字当成会话名，没有叫这个名字的会话时另开一个新的，不报错。席位的环境变量经这个进程的环境带给会话里的命令（待测 1：exec 确实不经常驻服务）。
+- **`start.argv`** 写 `codex` 和 `codex exec` 的选项，例如 `["codex"]`，不写 `exec`：由适配器加。模型写在 `start.options.model`（不写用 Codex 自己的默认），沙箱模式写在 `start.permission_mode`，不写按 `read-only`：不去猜用户 Codex 配置里的默认，取最严的。
 - **一批的结束**看进程退出，不看 `turn.completed`：设了目标的会话会在同一个进程里接着跑下一轮。`error` 事件可能只是重试，只有 `turn.failed` 算这一轮失败；没有任何结束事件、退出码非 0 的，算这一轮被打断，按出错结束、`error` 为 `unknown`。
 - **审批**：exec 自己当场拒绝每个审批和提问，模型接着做，什么都不等，也没有请求到适配器。要不被拒，选沙箱模式。适配器从不加跳过审批或沙箱的选项。
+- **沙箱里的席位只能收、不能回**：Codex 的 `read-only` 和 `workspace-write` 默认断网，断网时连本机的 unix socket 也连不上（macOS 上用 0.177.3 实测；0.179.0 和 Linux 只读了源码），会话里的 `batolin` 命令因此都不通。
+  - 席位照常启动、照常收消息，状态对象的 `reply_blocked` 为 `sandbox`，`status` 显示，`doctor` 报 `warning`，免得发件方白等；`seat add` 写声明之前说明这一条。`danger-full-access` 没有断网，不受影响。
+  - 不去打开 Codex 的 `network_access`，它把外网一起放开；也不把本机进程的端点向沙箱放行：在那里认调用方靠自报的进程号（4.2），沙箱里的程序报一个别的进程的，就能被当成操作者，沙箱形同虚设。
 - **只在 git 版本库里跑**：`codex exec` 在版本库之外直接退出，在 Codex 里信任这个目录也不改变这一点，所以是 `bad_start`，不是 `host_untrusted`。说明写两个办法：把 `start.cwd` 换成版本库里的目录，或者人自己在 `start.argv` 里加 `--skip-git-repo-check`；batolin 不替人加，这是宿主自己的检查（4.8）。`doctor` 事先提醒：声明了的 Codex 席位，`start.cwd` 按真实路径往上找不到 `.git`（目录或文件）、`start.argv` 里又没有这个选项的，报 `warning`，内容相同；`seat add` 写完声明时同样提醒。提醒只是估计，以 Codex 自己的检查为准。
 - **没有登录**：一批没开始就因为没登录退出的，`adapter.failed` 的 `code` 是 `not_logged_in`（4.14），说明写要执行的那一行：`CODEX_HOME='<配置目录>' codex login`。登录由人做，batolin 不读、不写它的凭据文件。
 - **一轮失败**：`turn.failed` 只有一句话、没有错误码。适配器按已知的开头归成 4.16 的 `error`，认不出的是 `unknown`，不猜；已知的那几句取自源码，待测 8。适配器在这一批结束时报 `turn` 为 `end` 和 `error`（4.14「状态上报」），席位照 4.16 合成为 `blocked`；一轮正常结束报不带 `error` 的 `end`。
 - **状态**：一批在跑是 `busy`，两批之间是 `idle`。
 - **会话记录**（`seat.transcript.follow`，4.14）：
-  - 跟着 `CODEX_HOME/sessions/<年>/<月>/<日>/rollout-<时间>-<会话 ID>[_<记录 ID>].jsonl`，或者它压缩后的 `.jsonl.zst`（待测，§7 第 1 项：exec 的会话是不是存在这里）。同一个会话有几份时取文件名里时间最新的，同一份未压缩的优先；分不出哪份最新时以 `unreadable` 结束，不猜。
+  - 跟着 `CODEX_HOME/sessions/<年>/<月>/<日>/rollout-<时间>-<会话 ID>[_<记录 ID>].jsonl`，或者它压缩后的 `.jsonl.zst`（待测，§7 第 1 项：exec 的会话是不是存在这里）。会话做过回退的，才会有几份；这时取文件名里时间最新的，同一份未压缩的优先；分不出哪份最新时以 `unreadable` 结束，不猜。
   - 送进会话的文字取自 Codex 为它写的事件：`item_completed` 里的 `UserMessage`（分页的记录方式，exec 用这一种，待测 5），或者 `user_message`（旧的方式）。开头是 4.6 批头的是 `batolin`，其余是 `user`。不用 `role` 为 `user` 的 `response_item`：Codex 把 `AGENTS.md` 和环境说明也记在这个角色下，会把它们当成人说的话。
   - `response_item` 里 `role` 为 `assistant` 的 `message` 是 `assistant`；`function_call`、`custom_tool_call`、`local_shell_call` 是 `tool_call`，对应的 `*_output` 是 `tool_result`；别的跳过。
   - Codex 压缩记录、或者会话接着跑时把它还原，正在跟的文件就没了：流以 `gone` 结束，重开就找到新的那份。归档了的会话、回退之后的旧文件同样跟不到新内容。压缩的记录整份是一帧，解开超过跟读器的上限时跳过并说明（4.14）。
@@ -868,7 +871,7 @@ flowchart LR
   - `hook install` 能把 hook 装进别的账号的配置目录（`--config-dir`；`start`、`account add` 用 `--account` 或位置参数），让那个账号的会话也开始跑 batolin 的 hook。这仍然只是接入：hook 让那个账号的会话在开始时看到 batolin 的提示、按 `passive` 取消息、报自己的状态，不给 batolin 或任何会话对那个账号的会话多一分控制。那些会话要成为席位，仍要人给它们起 `<line>:<名字>` 的名字，或者它们自己登记。那个账号的设置文件和这个会话属于同一个操作系统用户，会话本来就能直接改它（8.1 前提 1）。改动写进 `setup` 运行记录，`account ls` 看得到，`hook uninstall` 能撤回。
   - 接入命令之外，4.13 写明只有操作者能用的都只给操作者，会话里执行回 `not_allowed`；`seat clear`、`seat start`、`seat stop` 另外也给管理席位（4.9）。例如 `uninstall`（停掉实例、可能删掉数据目录，撤不回）、`local stop`、`ui`、`line init`、`rules push`、`rules pull`、`rules forget`、`seat rebind`、`doctor --probe`、协作者的几条命令、`device` 和 `hub` 的命令（5.10、5.11）。本机进程不在时，命令行自己认定：环境里有宿主会话标记（4.2，由适配器声明是哪几个变量，自带的适配器的清单内置在命令行里），或者一路往上的父进程里有认得的宿主会话进程（同 4.2，自带的适配器的进程特征内置在命令行里），有一样就当作会话。这和 4.2 的认定一样是护栏。被拒时说明原因和绕法：在会话里起的终端（例如 `tmux`、新开的终端窗口）会继承这些变量，要在一个不是从会话里起的终端执行，或者先清掉这几个变量。
 - **声明一个席位**：`batolin seat add <line>:<名字> --host <宿主> --cwd <目录> [--run on_message|always|manual] [--prompt <文本>|-] [--account <配置目录>] [--permission-mode <模式>] [--provider <名字> --model <名字>] [--profile <名字>] [--replace] [--yes] [-- <argv>…]`（决定记录 0041）：把一个事先声明的席位写进本机配置的 `seats`（4.15），不用手写。不写 `<line>:` 时是当前 line。
-  - 默认值：`--run` 是 `on_message`；`--cwd` 按当前目录解析成绝对路径；`start.argv` 不写（没有 `--` 之后的部分）时按宿主：Claude Code 是 `["claude", "--allowedTools", "Bash(batolin:*)"]`，Antigravity 是 `["agy"]`，dsh 是 `["dsh", "--profile", <--profile，默认 batolin>]`，Codex 是 `["codex"]`；别的宿主没有默认，要写明。Codex 的 `--model` 写进 `start.options`，可以不给。`--prompt` 不写时是「You are the <名字> seat. Run batolin guide, then do what the messages ask.」；`-` 从标准输入读。`--account` 写进 `start.env`（这种宿主 `account_env` 的那个变量）。
+  - 默认值：`--run` 是 `on_message`；`--cwd` 按当前目录解析成绝对路径；`start.argv` 不写（没有 `--` 之后的部分）时按宿主：Claude Code 是 `["claude", "--allowedTools", "Bash(batolin:*)"]`，Antigravity 是 `["agy"]`，dsh 是 `["dsh", "--profile", <--profile，默认 batolin>]`，Codex 是 `["codex"]`；别的宿主没有默认，要写明。Codex 的 `--model` 写进 `start.options`，可以不给。`--prompt` 不写时是「You are the <名字> seat. Run batolin guide, then do what the messages ask.」；`-` 从标准输入读。`--account` 写进 `start.env`（这种宿主 `account_env` 的那个变量）：不论谁给的，按真实路径和已经接入的各项（默认账号、`scan` 里的每一项）比，和其中一项相同的，写那一项在本机配置里的原样写法，写法变了就显示换成了什么；都不同的，人给的照给的写（绝对路径），会话给的拒绝（下面）。启动时逐字比较（4.8「账号要先接入」），这样写下来的就对得上，不会因为符号链接或末尾多一个 `/` 起不来。
   - dsh：`--provider`、`--model` 写进 `start.options`，必填：交互终端里没给就问，不在交互终端里没给是用法错误（退出码 `2`）；batolin 不读 dsh 的配置来猜（0038）。`start.argv` 用的 profile 在这个账号的 `<DSH_HOME>/profiles/` 下还没有时，问一次替人建（下面 `start` 第 2 步「dsh 的专用 profile」，同样的命令和规则）；不在交互终端里要带 `--yes` 才建，不建时照样写声明，提示席位起不来、怎么建。
   - `default_account` 为 `explicit` 的宿主，要用的账号（`--account`，没写时是默认账号）还没接入时，照样写声明，说明席位在接入之前不会启动，列出已经接入的账号，给出两个办法：`batolin account add --host <宿主> [<配置目录>]`，或者用 `--account` 换成已经接入的（4.8「账号要先接入」）。`doctor` 对已经声明的这种席位报 `warning`，内容相同。
   - 写之前按本机配置的规则整份校验（4.15），不合格就什么都不写，退出码 `2`，说明哪里不对。同名的席位已经声明过时是用法错误，除非带 `--replace`。写法同 `account add` 写本机配置：先列出要改什么、问一次（不在交互终端里要 `--yes`），先备份，写到临时文件再改名，写 `setup` 运行记录；本机进程立即采用。写完说一行席位什么时候会起来（`on_message` 是有消息时），以及要人先做的事（下面「还没被信任的目录」）。
@@ -1135,6 +1138,7 @@ flowchart LR
 - `waiting_for` 是字符串（例如 `permission prompt`）或 `null`。
 - `attention` 是席位停在什么要人处理的事上，`account_paused` 是席位所在的账号是否在暂停中（4.16），没有时为 `null`。
 - `same_name` 是没有被认领的同名会话（4.2）：`[{session_id, pid, name}]`。
+- `reply_blocked`：这个席位的会话连不上 batolin，只能收、不能回时的原因：`sandbox`（宿主的沙箱不让连，4.11「Codex」）；别的情形为 `null`。
 - `name_mismatch` 是这个实例的会话名和它的席位对不上时的会话名（字符串，4.2「认领之后改名」），对得上、或者宿主不给会话名时为 `null`。
 - `signals` 是给管理者判断「要不要换会话、是不是该开始交接」的信号（决定记录 0033），界面和读 `status --json` 的 Agent 共用。每一项都可能读不到：读不到就是 `{state: "unknown", reason}`，从不写成 0；本机进程重启后全部回到 `unknown`，等下一次读到。
   - `question`：等人回答的问题，没有时为 `null`，有时是 `{kind, tool, text, options, since}`：`kind` 是 `permission`（权限询问）或 `question`（向人提的问题），`tool` 是触发它的工具名，`text`、`options` 是读得到的问题和选项（每项最多 200 个字符，多的截掉；含控制字符或看不见的字符（同 5.10 `status.report`）的那一项按读不到处理，本机进程和云端都核对；`options` 最多留 32 项（初值），hook 的输入本身没有上限；两者都是护栏；读不到为 `null`）；有问题的席位进 `batolin ui` 的决策收件箱（4.13）。问题在同一次工具调用结束时清掉：本机进程收到的 `observed.tool_done` 等于这个问题的 `tool_use_id` 才清（4.14）；一轮结束时也清掉（后备）。权限询问（`PermissionRequest`）的输入里没有 `tool_use_id`（`research/seat-state-sources.md` §1.1），这种问题的 `tool_use_id` 为 `null`，由这个会话的下一个 `tool_done` 清掉，没有就等一轮结束（被拒绝的调用没有 `PostToolUse`）。来源：Claude Code 是 `PermissionRequest` 和 `AskUserQuestion` 的 `PreToolUse` hook（`research/seat-state-sources.md`）；Antigravity 读不到（4.11）。
