@@ -1415,11 +1415,62 @@ test("join and leave: through adapter.join and adapter.leave", async (t) => {
     ["waiting", /waits for team:dev/],
     ["superseded", /is team:dev no more.*join it again/],
   ] as const) {
-    notSeats = [{ session_id: S1, line: "team", seat: "dev", why }];
+    notSeats = [{ session_id: S1, line: "team", seat: "dev", reason: why }];
     await p.adapter.scanOnce();
     const { error } = (await ask({ action: "status" })) as { error: { message: string } };
     assert.match(error.message, said);
   }
+});
+
+// Fails if a session is said to be closed while a dsh runs whose plugin was refused for its version
+// (it may have it open), goes on being doubted once that dsh has ended, also when another program
+// has its process id; or one that waits for its seat is not told why.
+test("a plugin of another version: its sessions may be open, while its dsh runs", async (t) => {
+  let start = "Wed Dec 23 10:00:00 2026";
+  let clock = 0;
+  const snapshots = new ProcessSnapshots({
+    now: () => (clock += 5000),
+    read: async () => `4999999 1 ${process.geteuid?.()} ${start} dsh dsh --profile web`,
+  });
+  let notSeats: object[] = [];
+  const answers = (op: string) => {
+    if (op === "adapter.sessions") return { not_seats: notSeats };
+    return op === "adapter.join" ? { joined: false, waiting: true, held_by: null } : {};
+  };
+  const p = await pluginRig(t, answers, { snapshots });
+  await p.adapter.onEvent({
+    event: "assigned",
+    ...{ line: "team", seat: "dev", instance: "1.1", session_id: S2, pid: null },
+  } as never);
+  p.send({ type: "sessions", sessions: [{ session_id: S1, title: "notes", status: "idle" }] });
+  const doubted = async () => {
+    await p.adapter.scanOnce();
+    await p.adapter.scanOnce();
+    const list = p.ops("adapter.sessions").at(-1)?.params["sessions"] as Record<string, unknown>[];
+    return list.find((s) => s["session_id"] === S2)?.["may_be_open"];
+  };
+  assert.equal(await doubted(), undefined);
+  const { connect } = await import("node:net");
+  const other = connect(p.sock);
+  other.on("error", () => {});
+  const closed = new Promise<void>((res) => other.once("close", () => res()));
+  const hello = { type: "hello", version: "9.0.0", dsh_home: p.dshHome, pid: 4999999 };
+  other.write(`${JSON.stringify(hello)}\n`);
+  other.resume();
+  await closed;
+  assert.equal(await doubted(), true);
+  notSeats = [{ session_id: S1, line: "team", seat: "dev", reason: "waiting" }];
+  await p.adapter.scanOnce();
+  const ask = async (id: string, m: object) => {
+    p.send({ type: "publish", request_id: id, session_id: S1, ...m });
+    await until(() => p.got.some((g) => g["request_id"] === id));
+    return p.got.find((g) => g["request_id"] === id) as Record<string, unknown>;
+  };
+  const { error } = (await ask("u1", { action: "status" })) as { error: { message: string } };
+  assert.match(error.message, /team:dev's session may still be open: .* restart that dsh/);
+  assert.equal((await ask("u2", { action: "join", seat: "team:dev" }))["may_be_open"], true);
+  start = "Wed Dec 23 11:00:00 2026";
+  assert.equal(await doubted(), undefined, "ended, its id another's");
 });
 
 // Fails if a session batolin launched, reported by the plugin as well, may publish through the

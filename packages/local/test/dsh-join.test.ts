@@ -79,18 +79,29 @@ describe("adapter.join, adapter.leave", () => {
     const instance = s.store.identities.seat("team", "dev")?.instance;
     assert.deepEqual(r, {
       ...{ joined: true, line: "team", seat: "dev", instance: instance?.instance },
-      ...{ recorded: true, seats: [] },
+      ...{ recorded: true, seats: [], seats_more: 0 },
     });
     assert.equal(s.held("team:dev"), "a");
     const waits = ok(await s.ask("join", "b")) as Frame;
     assert.deepEqual([waits["joined"], waits["waiting"]], [false, true]);
     assert.deepEqual((await s.list(...all)).not_seats, [
-      { session_id: "b", line: "team", seat: "dev", why: "waiting" },
+      {
+        ...{ host: "dsh", session_id: "b", name: "notes", line: "team", seat: "dev" },
+        reason: "waiting",
+      },
     ]);
     ok(await s.ask("join", "a", "team:qa"));
     assert.deepEqual([s.held("team:qa"), s.held("team:dev")], ["a", "b"]);
     assert.deepEqual((ok(await s.ask("join", "b")) as Frame)["seats"], ["qa"]);
-    assert.deepEqual(ok(await s.ask("leave", "b")), { left: { line: "team", seat: "dev" } });
+    const person = await s.open({ line: "team" });
+    for (let i = 0; i < 21; i++) {
+      ok(await person.request("seat.register", { name: `x${String(i).padStart(2, "0")}` }));
+    }
+    const many = ok(await s.ask("join", "b")) as { seats: string[]; seats_more: number };
+    assert.deepEqual([many.seats.length, many.seats_more], [20, 2]);
+    assert.deepEqual(ok(await s.ask("leave", "b")), {
+      left: { line: "team", seat: "dev", waiting: false },
+    });
     assert.equal(s.held("team:dev"), null);
     s.a.conn.close();
     await new Promise((x) => setTimeout(x, 50));
@@ -158,7 +169,10 @@ describe("the seat of a session closed for long", () => {
     assert.match(log?.message ?? "", /^from mine, closed for 0 min/);
     const { not_seats } = await s.list(a, b);
     assert.deepEqual(not_seats, [
-      { session_id: "a", line: "team", seat: "dev", why: "superseded" },
+      {
+        ...{ host: "dsh", session_id: "a", name: "mine", line: "team", seat: "dev" },
+        reason: "superseded",
+      },
     ]);
   });
 

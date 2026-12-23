@@ -285,15 +285,18 @@ export class JoinedSessions {
       .sort((a, b) => a.since - b.since);
   }
 
-  /** The host's open sessions that joined a seat and are not it: waiting, or it went to another. */
-  notSeats(host: string): { session_id: string; line: string; seat: string; why: string }[] {
+  /**
+   * The host's open sessions that joined a seat and are not it, for its adapter to tell them: those
+   * that wait, and those whose seat went to another.
+   */
+  notSeats(host: string): (Omit<JoinRefused, "reason"> & { reason: string })[] {
     const waiting = [...(this.waiting.get(host) ?? [])].flatMap(([k, list]) => {
       const [line, seat] = k.split("\u0000") as [string, string];
-      return list.map((w) => ({ session_id: w.sessionId, line, seat, why: "waiting" }));
+      return list.map((w) => ({
+        ...{ host, session_id: w.sessionId, name: w.name, line, seat, reason: "waiting" },
+      }));
     });
-    const gone = (this.refusedNow.get(host) ?? [])
-      .filter((r) => r.reason === "superseded")
-      .map((r) => ({ session_id: r.session_id, line: r.line, seat: r.seat, why: "superseded" }));
+    const gone = (this.refusedNow.get(host) ?? []).filter((r) => r.reason === "superseded");
     return [...waiting, ...gone];
   }
 

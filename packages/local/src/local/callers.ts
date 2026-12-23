@@ -1380,8 +1380,9 @@ export class Callers {
     const r = (await this.joinAs(ctx, { session, known: true, instance }, caller)) as object;
     // Who else is on the line: the adapter cannot ask as the seat (4.11 "dsh").
     const { line, name } = ctx.request.frame;
-    const seats = this.o.seatNames?.(line as string) ?? [];
-    return { ...r, seats: seats.filter((s) => s !== name).slice(0, SEATS_TOLD_MAX) };
+    const seats = (this.o.seatNames?.(line as string) ?? []).filter((s) => s !== name);
+    const more = Math.max(0, seats.length - SEATS_TOLD_MAX);
+    return { ...r, seats: seats.slice(0, SEATS_TOLD_MAX), seats_more: more };
   }
 
   /** `adapter.leave`: as that session's own session.leave. */
@@ -1434,7 +1435,10 @@ export class Callers {
     if (caller.kind === "unclaimed" && session.hostPid === null && session.sessionId === null) {
       throw notTold("change the session's title");
     }
-    if (caller.kind === "unclaimed") return { left: this.o.stopWaiting?.(session) ?? null };
+    if (caller.kind === "unclaimed") {
+      const seat = this.o.stopWaiting?.(session) ?? null;
+      return { left: seat === null ? null : { ...seat, waiting: true } };
+    }
     if (instance === null) return { left: null };
     if (session.host === null) {
       throw new ProtocolError(
@@ -1454,7 +1458,7 @@ export class Callers {
     // Its credentials go too: nothing of it is the seat any more.
     this.retireCredentials(this.requireIdentities().revokeSeatCredentials(line, seat));
     this.o.judgeJoined?.(session.host);
-    return { left: { line, seat } };
+    return { left: { line, seat, waiting: false } };
   }
 
   /**

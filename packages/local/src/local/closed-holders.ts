@@ -30,7 +30,9 @@ export class ClosedHolders {
   /** What that list says of the session that is this instance: closed, or not known to be. */
   saw(host: string, seq: number, closed: boolean): void {
     if (!closed) this.since.delete(seq);
-    else if (!this.since.has(seq)) this.since.set(seq, { host, at: this.now() });
+    else if (!this.since.has(seq)) {
+      this.since.set(seq, { host, at: this.lastList.get(host) ?? this.now() });
+    }
   }
 
   /** Since when the instance's session has been closed, once that is long enough; else null. */

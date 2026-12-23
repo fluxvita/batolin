@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { ProcessSnapshots } from "../../local/proctree.ts";
 import { parseSeatName } from "../claude-code/discover.ts";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
@@ -74,6 +75,8 @@ export interface DshOptions {
    * no plugin channel (tests).
    */
   pluginSocket?: string | null;
+  /** The process table (tests). */
+  snapshots?: ProcessSnapshots | null;
   /** How long a plugin has to answer a batch (tests). */
   pluginAnswerMs?: number;
 }
@@ -121,7 +124,7 @@ interface NotSeat {
   session_id: string;
   line: string;
   seat: string;
-  why: string;
+  reason: string;
 }
 
 export class DshAdapter {
@@ -182,6 +185,7 @@ export class DshAdapter {
       findRecord,
       transcriptPollMs: 500,
       pluginSocket: null,
+      snapshots: null,
       pluginAnswerMs: DELIVER_TIMEOUT_MS,
       ...options,
     };
@@ -593,6 +597,7 @@ export class DshAdapter {
    */
   private async scan(link: AdapterLink): Promise<void> {
     try {
+      await this.channel?.lookUnheard();
       // Every account taken in is read, whether or not a seat has a session there: one left out
       // is one this adapter could not list. No other data directory is (4.11 "dsh"), not even
       // that of an instance of batolin's whose account was just taken out: it is not listed, and
@@ -843,6 +848,7 @@ export class DshAdapter {
   private async listenForPlugins(): Promise<void> {
     if (this.o.pluginSocket === null || this.channel !== null) return;
     const channel = new PluginChannel({
+      ...(this.o.snapshots === null ? {} : { snapshots: this.o.snapshots }),
       path: this.o.pluginSocket,
       answerTimeoutMs: this.o.pluginAnswerMs,
       version: this.o.version,
@@ -934,13 +940,23 @@ export class DshAdapter {
     }
   }
 
+  /** Whether the seat's session may be open in a dsh whose plugin is refused (4.14 `may_be_open`). */
+  private holderOutOfReach(line: string, seat: string): boolean {
+    const its = [...this.owned.values()].find((i) => i.line === line && i.seat === seat);
+    if (its === undefined || this.reachable.has(its.session_id)) return false;
+    return this.channel?.mayBeOpen(this.homeOf(its.session_id)) === true;
+  }
+
   private whyNoSeat(id: string): string {
     const its = this.notSeats.find((s) => s.session_id === id);
     const at = its === undefined ? "" : `${its.line}:${its.seat}`;
-    if (its?.why === "waiting") {
-      return `this session waits for ${at}, and becomes that seat by itself once the session that has it closes`;
+    if (its?.reason === "waiting") {
+      const why = this.holderOutOfReach(its.line, its.seat)
+        ? `. ${at}'s session may still be open: its dsh runs another version of the plugin; restart that dsh`
+        : "";
+      return `this session waits for ${at}, and becomes that seat by itself once the session that has it closes${why}`;
     }
-    if (its?.why === "superseded") {
+    if (its?.reason === "superseded") {
       return `this session is ${at} no more: another session took the seat while it was closed; to have it back, join it again`;
     }
     return "this session is not a batolin seat: to make it one, use this tool's join (when the user asks for it), or title it <line>:<seat>";
@@ -982,7 +998,9 @@ export class DshAdapter {
       }
       // What can be sent to it, at once: its messages may wait already.
       void this.scanOnce();
-      return { ok: true, id: null, status: null, more: r };
+      const held = p.action === "join" && r["joined"] !== true;
+      const unsure = held && this.holderOutOfReach(target?.[1] ?? "", target?.[2] ?? "");
+      return { ok: true, id: null, status: null, more: unsure ? { ...r, may_be_open: true } : r };
     } catch (error) {
       if (error instanceof RequestError) {
         const { lines } = error.details;

@@ -497,6 +497,12 @@ test("the tool: join and leave, by the session itself only", async (t) => {
   assert.match(await call(join), /^team:dev is another session's now \("b"\): this session waits/);
   answer = ok({ left: { line: "team", seat: "dev" } });
   assert.match(await call({ action: "leave" }), /^This session left team:dev, and goes on/);
+  answer = ok({ left: { line: "team", seat: "dev", waiting: true } });
+  assert.equal(await call({ action: "leave" }), "This session no longer waits for team:dev.");
+  answer = ok({ ...now, seats: ["qa"], seats_more: 3 });
+  assert.match(await call(join), /Other seats on this line: qa, and 3 more\./);
+  answer = ok({ joined: false, waiting: true, held_by: null, may_be_open: true });
+  assert.match(await call(join), /may still be open: .* restart that dsh/);
   answer = ok({ left: null });
   assert.match(await call({ action: "leave" }), /no seat, and waits for none/);
   answer = { ok: false, code: "unknown_name", message: "no line", lines: ["team", "ops"] };

@@ -119,16 +119,19 @@ export function mayNotJoin(agent) {
 /** What the tool says of a join or a leave. */
 function joinSummary(args, r) {
   if (args.action === "leave") {
+    if (r.left?.waiting === true) {
+      return \`This session no longer waits for \${r.left.line}:\${r.left.seat}.\`;
+    }
     return r.left
       ? \`This session left \${r.left.line}:\${r.left.seat}, and goes on without a seat; the name and what is queued for it stay.\`
       : "This session is no seat, and waits for none.";
   }
   if (r.joined !== true) {
     const by = typeof r.held_by?.session_name === "string" ? \` ("\${r.held_by.session_name}")\` : "";
-    return \`\${args.seat} is another session's now\${by}: this session waits for it, and becomes that seat by itself once that one closes. To wait no more, leave.\`;
+    return \`\${args.seat} is another session's now\${by}: this session waits for it, and becomes that seat by itself once that one closes. To wait no more, leave.\${r.may_be_open === true ? \` That session may still be open: its dsh runs another version of the plugin; ask your user to restart that dsh.\` : ""}\`;
   }
   const others = Array.isArray(r.seats) && r.seats.length > 0
-    ? \`Other seats on this line: \${r.seats.join(", ")}.\`
+    ? \`Other seats on this line: \${r.seats.join(", ")}\${r.seats_more > 0 ? \`, and \${r.seats_more} more\` : ""}.\`
     : "No other seats on this line yet.";
   const from = r.taken_from
     ? \` It was \${typeof r.taken_from.session_name === "string" ? \`"\${r.taken_from.session_name}"\` : "another session"}'s, closed since \${r.taken_from.closed_since}; \${r.taken_from.queued} message(s) wait for it.\`

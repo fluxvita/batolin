@@ -116,10 +116,13 @@ export const leave: Command = {
     const client = await ctx.connect();
     forSessions(client, "leave");
     const r = (await client.request("session.leave", {}, { signal: ctx.signal })) as {
-      left: { line: string; seat: string } | null;
+      left: { line: string; seat: string; waiting?: boolean } | null;
     };
     ctx.emit(r, () => {
       if (r.left === null) return "this session is no seat, and waits for none";
+      if (r.left.waiting === true) {
+        return `this session no longer waits for ${r.left.line}:${r.left.seat}`;
+      }
       const declared = (ctx.env["BATOLIN_SEAT"] ?? "") !== "";
       return [
         `this session left ${r.left.line}:${r.left.seat}, and goes on without a seat; the name and what is queued for it stay`,

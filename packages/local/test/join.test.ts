@@ -162,7 +162,7 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
     await s.list(a);
     ok(await s.claim("a", 200, "dev"));
     assert.deepEqual(ok(await s.from("a", "session.leave")), {
-      left: { line: "team", seat: "dev" },
+      left: { line: "team", seat: "dev", waiting: false },
     });
     assert.equal(s.held("team:dev"), null);
     assert.notEqual(s.store.identities.seat("team", "dev"), null, "the name stays");
@@ -187,7 +187,7 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
     ok(await s.join("a", "team:dev"));
     ok(await s.join("b", "team:dev"));
     assert.equal(code(await s.claim("c", 600, "dev")), "taken");
-    const left = { left: { line: "team", seat: "dev" } };
+    const left = { left: { line: "team", seat: "dev", waiting: true } };
     assert.deepEqual(ok(await s.from("b", "session.leave")), left);
     assert.deepEqual(ok(await s.from("c", "session.leave")), left);
     ok(await s.from("a", "session.leave"));
@@ -248,6 +248,7 @@ describe("batolin join, batolin leave", () => {
     const waits = await s.cli(["join", "team:qa"]);
     assert.equal(waits.code, 0, waits.stderr);
     assert.match(waits.stdout, /^team:qa is another session's now, “b”: this session waits/);
+    assert.equal((await s.cli(["leave"])).stdout, "this session no longer waits for team:qa\n");
   });
 
   // Fails if a line mistyped is made, or the way to make one is not said; or a terminal's join is

@@ -26,6 +26,7 @@
 
 import { chmodSync, lstatSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
+import { sameStart } from "../../local/process-start.ts";
 import { namedAsHost, ProcessSnapshots } from "../../local/proctree.ts";
 import type { Shown } from "../claude-code/types.ts";
 import { SESSION_ID } from "./batch.ts";
@@ -430,7 +431,7 @@ export class PluginChannel {
       }
       if (major(version) !== major(this.o.version)) {
         this.refuse(conn, `plugin ${version}, adapter ${this.o.version}: reinstall the plugin`);
-        this.outOfReach(dshHome, m["pid"]);
+        void this.outOfReach(dshHome, m["pid"]);
         return;
       }
       conn.hello = {
@@ -600,14 +601,27 @@ export class PluginChannel {
     }
   }
 
-  /** The dsh processes whose plugin was refused for its version, by DSH_HOME. */
-  private readonly unheard = new Map<string, Set<number>>();
+  /** The dsh processes whose plugin was refused for its version, with their DSH_HOME. */
+  private readonly unheard = new Map<number, { dshHome: string; process: DshProcess | null }>();
 
-  private outOfReach(dshHome: string, pid: unknown): void {
-    if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1) return;
-    const pids = this.unheard.get(dshHome) ?? new Set();
-    if (pids.size < CONNECTIONS_MAX) pids.add(pid);
-    this.unheard.set(dshHome, pids);
+  private async outOfReach(dshHome: string, pid: unknown): Promise<void> {
+    if (typeof pid !== "number" || this.unheard.size >= GONE_PIDS_MAX) return;
+    // From now on, also while it is checked.
+    this.unheard.set(pid, { dshHome, process: null });
+    const process = await dshProcess(pid, this.snapshots);
+    if (process === null) this.unheard.delete(pid);
+    else this.unheard.set(pid, { dshHome, process });
+  }
+
+  /** Forgets those that have ended, by the process table: another may have the id by now. */
+  async lookUnheard(): Promise<void> {
+    if (this.unheard.size === 0) return;
+    const table = await this.snapshots.current();
+    if (table === null) return;
+    for (const [pid, { process }] of this.unheard) {
+      if (process === null) continue;
+      if (!sameStart(table.get(pid)?.start ?? null, process.started_at)) this.unheard.delete(pid);
+    }
   }
 
   /**
@@ -615,15 +629,7 @@ export class PluginChannel {
    * it has open is not known, so none of that home's is said to be closed (4.2).
    */
   mayBeOpen(dshHome: string): boolean {
-    const pids = this.unheard.get(dshHome);
-    for (const pid of pids ?? []) {
-      try {
-        process.kill(pid, 0);
-      } catch {
-        pids?.delete(pid);
-      }
-    }
-    return (pids?.size ?? 0) > 0;
+    return [...this.unheard.values()].some((u) => u.dshHome === dshHome);
   }
 
   private refuse(conn: Conn, why: string): void {
