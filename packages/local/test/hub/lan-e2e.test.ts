@@ -14,7 +14,14 @@ import { certificateFingerprint, writeCloudFile } from "../../src/cloud/cloud-fi
 import { deviceKey } from "../../src/device-key.ts";
 import { prepareHome } from "../../src/home.ts";
 import { initNetwork } from "../../src/hub/lan/accounts.ts";
-import { enableHub, hubDir, hubStatus, spawnHub, stopHub } from "../../src/hub/lan/control.ts";
+import {
+  enableHub,
+  hubDir,
+  hubStatus,
+  runningHub,
+  spawnHub,
+  stopHub,
+} from "../../src/hub/lan/control.ts";
 import { initHub } from "../../src/hub/lan/hub-data.ts";
 import { openLanStores } from "../../src/hub/lan/start.ts";
 import { processAlive } from "../../src/local/lock.ts";
@@ -22,6 +29,7 @@ import { localParts } from "../../src/local/process.ts";
 import { ProcessSnapshots } from "../../src/local/proctree.ts";
 import { identity, inProcessWithStore, Sandbox } from "../helpers.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
+import { stopByPid } from "./lan-network.ts";
 
 const NETWORK = "EREREREREREREREREREREQ";
 /** This process's start, as ps prints lstart (compared, not parsed). */
@@ -41,6 +49,14 @@ describe("the hub's machine and its own hub (step 1)", () => {
   // the device not the administrator's), the connection or its hello refused; or if, the hub
   // stopped, the local process does not take it for gone.
   it("its local process connects, hello taken; the hub stopped, it is offline", async (t) => {
+    // The hubs started, stopped by their pids once the test is over, before the sandbox takes the
+    // data directory away (hooks run in the order they are given): a hub is not found by its
+    // directory then.
+    const hubs = new Set<number>();
+    t.after(async () => {
+      for (const pid of hubs) await stopByPid(pid, hubDir(sb.home));
+      assert.deepEqual([...hubs].filter(processAlive), [], "no hub left running");
+    });
     const sb = new Sandbox(t);
     const key = deviceKey(sb.home);
     // What hub start does on the first start (the confirmation key aside: #130's).
@@ -64,10 +80,7 @@ describe("the hub's machine and its own hub (step 1)", () => {
     enableHub(dir);
     const started = await spawnHub(sb.home);
     assert.ok(started.ok, started.ok ? "" : started.reason);
-    t.after(async () => {
-      if (processAlive(started.pid)) await stopHub(dir);
-      if (processAlive(started.pid)) process.kill(started.pid, "SIGKILL");
-    });
+    hubs.add(started.pid);
     const status = await hubStatus(dir);
     assert.ok(status?.running);
     writeCloudFile(sb.home, {
@@ -122,10 +135,10 @@ describe("the hub's machine and its own hub (step 1)", () => {
       stderr: stdout,
       inHostSession: async () => false,
     });
+    const again = await runningHub(dir);
+    if (again !== null) hubs.add(again);
     assert.equal(code, EXIT.ok, out.join(""));
-    t.after(async () => {
-      await stopHub(dir);
-    });
+    assert.ok(again !== null && again !== started.pid, "a hub of its own, started again");
     assert.ok(
       await until(() => cloud.status().state === "connected", 3_000),
       `not connected within 3 s of hub start: ${JSON.stringify(cloud.status())}\n${out.join("")}\n${logged.slice(-8).join("\n")}`,
