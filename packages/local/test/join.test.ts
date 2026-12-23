@@ -14,7 +14,7 @@ import { editDistance, nearestFirst } from "../src/local/near-names.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import type { Store } from "../src/local/store/store.ts";
-import { identity, inProcessWithStore, type RawConn, Sandbox } from "./helpers.ts";
+import { identity, inProcessWithStore, type RawConn, Sandbox, testDeclaration } from "./helpers.ts";
 import { code, ok } from "./world.ts";
 
 const EUID = process.geteuid?.() ?? 0;
@@ -514,4 +514,44 @@ it("unregistered: who waits for it takes the name", async (t) => {
   assert.deepEqual(ok(last), { taken_by: null });
   await s.list(...Object.values(s.sessions));
   assert.equal(s.held("team:dev"), null);
+});
+
+// Fails if a seat that is free, by leaving, closing or unregistering, goes to one that waits in the
+// host that is asked first, and not to the one that has waited longest, in another host.
+it("who waits in two hosts: the longest waiting", async (t) => {
+  const s = await rig(t);
+  s.state.inside = null;
+  const env = { OTHER_HOME: "/o" };
+  const other = await s.conn.open({
+    client: { kind: "adapter", version: "1" },
+    adapter: testDeclaration("other", { account_env: ["OTHER_HOME"] }),
+  });
+  ok(await other.request("adapter.attach"));
+  const o = { session_id: "o1", pid: 4_999_999, name: "o", status: "idle", state: null };
+  const listed = async () =>
+    ok(
+      await other.request("adapter.sessions", {
+        ...{ listed: [env], sessions: [{ ...o, host_env: env }] },
+      }),
+    );
+  /** a has the seat, o1 waits for it, then b. */
+  const queue = async () => {
+    ok(await s.join("a", "team:dev"));
+    s.store.joins.put({
+      ...{ host: "other", account: '[["OTHER_HOME","/o"]]', sessionId: "o1", line: "team" },
+      ...{ seat: "dev", by: "session", name: "o", pid: o.pid, pidStart: null },
+      ...{ since: Date.now() - 1000, seen: Date.now(), supersededBy: null },
+    });
+    await listed();
+    assert.equal((ok(await s.join("b", "team:dev")) as Frame)["joined"], false);
+    assert.equal(s.held("team:dev"), "a");
+  };
+  await queue();
+  ok(await s.from("a", "session.leave"));
+  assert.equal(s.held("team:dev"), "o1");
+  const gone = () => s.from("terminal", "seat.unregister", { seat: "dev" }, { line: "team" });
+  assert.deepEqual(ok(await gone()), { taken_by: { session_name: "b" } });
+  ok(await s.from("b", "session.leave"));
+  await queue();
+  assert.deepEqual(ok(await gone()), { taken_by: { session_name: "o" } });
 });

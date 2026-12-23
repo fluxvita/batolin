@@ -169,7 +169,10 @@ export class JoinedSessions {
           refuse(r, reason);
           continue;
         }
-        if (!this.port.busy(line, seat, r.since ?? now)) {
+        if (
+          !this.port.busy(line, seat, r.since ?? now) &&
+          !this.earlierElsewhere(host, line, seat, r.since ?? now)
+        ) {
           if (this.port.registered(line, seat, () => this.again(host))) {
             this.port.become(r);
             continue;
@@ -204,6 +207,25 @@ export class JoinedSessions {
       if (s.sessionId === sessionId) this.ended.set(`${host}\u0000${sessionId}`, s.pid);
     }
     this.again(host);
+    this.othersAgain(host);
+  }
+
+  /** Whether a session of another host has waited for the seat since before `since`. */
+  private earlierElsewhere(host: string, line: string, seat: string, since: number): boolean {
+    for (const [other, waiting] of this.waiting) {
+      if (other !== host && waiting.get(at(line, seat))?.some((w) => w.since < since)) return true;
+    }
+    return false;
+  }
+
+  /** A seat is free: who has waited longest takes it, whatever its host. */
+  freed(host: string): void {
+    this.again(host);
+    this.othersAgain(host);
+  }
+
+  private othersAgain(host: string): void {
+    for (const other of [...this.last.keys()]) if (other !== host) this.again(other);
   }
 
   /** Judged again with the host's last list; nothing once its adapter is gone. */
