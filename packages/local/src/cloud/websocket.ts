@@ -14,6 +14,7 @@ import { randomBytes } from "node:crypto";
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
+import type { Socket } from "node:net";
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { acceptOf, CLOSE, WebSocketConnection } from "../websocket.ts";
@@ -202,6 +203,9 @@ function isLoopback(host: string): boolean {
 
 /** An open connection. Created by dial(). */
 export class WebSocketClient extends WebSocketConnection {
+  /** This machine's address the connection goes from; null when the socket does not say. */
+  readonly localAddress: string | null;
+
   constructor(socket: Duplex, o: DialOptions) {
     const h = o.handlers;
     super(socket, {
@@ -216,6 +220,8 @@ export class WebSocketClient extends WebSocketConnection {
       ...(o.maxBufferedBytes === undefined ? {} : { maxBufferedBytes: o.maxBufferedBytes }),
       ...(o.log === undefined ? {} : { log: o.log }),
     });
+    // Read now: a socket that has gone no longer says it.
+    this.localAddress = (socket as Partial<Socket>).localAddress ?? null;
   }
 
   /**

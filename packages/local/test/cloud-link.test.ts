@@ -182,6 +182,11 @@ class FakeLink implements Link {
   connectNow() {
     this.connects++;
   }
+  /** The address the open connection goes from; null: no connection. */
+  from: string | null = null;
+  localAddress() {
+    return this.from;
+  }
   answer: () => Promise<Record<string, unknown>> = async () => ({ id: "1", ok: true });
   private nextId = 1;
   readonly sent: { op: string; params: Record<string, unknown>; id: string }[] = [];
@@ -670,6 +675,36 @@ describe("the cloud link", () => {
       r.c.advance(CHECK_MS);
       assert.equal(l.wakes, 2, state);
     }
+  });
+
+  // Fails if an address that came or went elsewhere (AirDrop's awdl0, a VPN) cuts an open
+  // connection, with the requests on their way; or if the connection's own address going does
+  // not connect again at once, or waking up does not, its address there or not.
+  it("connected: only its own address going cuts it", (t) => {
+    const r = rig(t);
+    r.setAddresses("192.168.1.5,fe80::1");
+    r.join();
+    r.link.start();
+    const l = r.links[0] as FakeLink;
+    l.state = "connected";
+    const wakesAfter = (from: string | null, addresses: string) => {
+      const before = l.wakes;
+      l.from = from;
+      r.setAddresses(addresses);
+      r.c.advance(CHECK_MS);
+      return l.wakes - before;
+    };
+    assert.equal(wakesAfter("192.168.1.5", "192.168.1.5,fe80::2"), 0, "another's changed");
+    assert.equal(wakesAfter("192.168.1.5", "10.8.0.2,192.168.1.5"), 0, "another came");
+    assert.equal(wakesAfter("::ffff:192.168.1.5", "192.168.1.5"), 0, "IPv4 given as IPv6");
+    assert.equal(wakesAfter("127.0.0.1", "192.168.1.5,fe80::3"), 0, "loopback");
+    assert.equal(wakesAfter("fe80::3%en0", "192.168.1.5,fe80::3,fe80::4"), 0, "with its zone");
+    assert.equal(wakesAfter("192.168.1.5", "192.168.1.50"), 1, "its own went");
+    assert.equal(wakesAfter(null, "192.168.1.51"), 1, "no connection: tried at once");
+    l.from = "192.168.1.51";
+    r.c.jump(CHECK_MS + WAKE_GAP_MS + 1);
+    r.c.advance(CHECK_MS);
+    assert.equal(l.wakes, 3, "woke up");
   });
 
   // Fails if device.connect does not read the file now (written since the last look), connect
