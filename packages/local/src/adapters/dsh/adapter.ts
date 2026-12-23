@@ -939,7 +939,7 @@ export class DshAdapter {
     }
     const id = event.session_id;
     const r = this.reachable.has(id)
-      ? await this.channel?.deliver(this.homeOf(id), id, event.mode, event.text)
+      ? await this.channel?.deliver(this.homeOf(id), id, event.mode, event.text, event.shown)
       : undefined;
     if (r?.ok !== true) {
       const reason = r?.error ?? "no_plugin";
