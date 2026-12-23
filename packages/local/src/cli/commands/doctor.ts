@@ -35,7 +35,7 @@ import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import { goneHost } from "../../local/host-exe.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
-import { validateConfig } from "../../protocol/config.ts";
+import { type Config, validateConfig } from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
@@ -46,6 +46,7 @@ import {
   type LanCloud,
   lanCloudChecks,
 } from "../doctor-lan.ts";
+import { seatKey, type UntrustedSeat, untrustedSeats } from "../doctor-trust.ts";
 import { wildcardChecks } from "../doctor-wildcard.ts";
 import { hookChecks } from "../hook-check.ts";
 import { isSession } from "../setup-run.ts";
@@ -372,6 +373,8 @@ export function seatChecks(
    * (Antigravity, whose one login has no directory of its own here).
    */
   hookInstalled: (host: string, configDir: string | null) => boolean = () => false,
+  /** The seats in a directory not trusted yet (doctor-trust.ts); those said here are taken out. */
+  untrusted: Map<string, UntrustedSeat> = new Map(),
 ): Finding[] {
   const found: Finding[] = [];
   for (const o of objects) {
@@ -440,11 +443,15 @@ export function seatChecks(
     }
     if (o.launcher?.code === "host_untrusted") {
       const dir = typeof o.launcher.cwd === "string" ? shown(o.launcher.cwd) : "its directory";
+      const u = untrusted.get(seatKey(o.line, o.seat));
+      untrusted.delete(seatKey(o.line, o.seat));
+      const why = u?.why ?? `the host has not been trusted in ${dir}`;
+      const fix = u?.fix ?? "open the host there once and accept the trust prompt";
       found.push({
         level: "warning",
         code: "host_untrusted",
         host: o.line,
-        message: `${where} failed: the host has not been trusted in ${dir}; open the host there once and accept the trust prompt, then run batolin seat clear ${o.seat} --line ${o.line}`,
+        message: `${where} failed: ${why}; ${fix}, then run batolin seat clear ${o.seat} --line ${o.line}`,
       });
     }
   }
@@ -708,12 +715,13 @@ export async function doctorReport(
   // batolin's Antigravity plugin (4.13): read only, as the skill; whether Antigravity is enabled
   // from config.json as it is now.
   let pluginCurrent = false;
+  let config: Config | null = null;
   {
     let enabled = false;
     try {
       const text = readOwnFile(join(own.home, "config.json"));
-      enabled =
-        text !== null && validateConfig(text).config?.adapters.get("antigravity")?.enabled === true;
+      config = text === null ? null : (validateConfig(text).config ?? null);
+      enabled = config?.adapters.get("antigravity")?.enabled === true;
     } catch {
       // Not readable: the rules checks say why.
     }
@@ -733,14 +741,21 @@ export async function doctorReport(
   // lines on the cloud the declared seats that could not be registered (4.13).
   const cloud = (local as { cloud?: CloudStatus }).cloud;
   const lines = (await client.request("line.list")) as { line: string; seats?: number }[];
+  // Declared seats in a directory nobody trusted yet (4.13), before they fail for it: one that
+  // has failed is said once, by seatChecks.
+  const untrusted = untrustedSeats(config, ctx.env);
   for (const { line } of lines.filter((l) => (l.seats ?? 1) > 0)) {
     const there = await ctx.connect({ line });
     const objects = (await there.request("status.get")) as SeatObject[];
     checks.push(
-      ...seatChecks(objects, upstreamOf(cloud?.mode), (host, dir) =>
-        host === "antigravity"
-          ? pluginCurrent
-          : dir !== null && hookState(ctx, dir) === "installed",
+      ...seatChecks(
+        objects,
+        upstreamOf(cloud?.mode),
+        (host, dir) =>
+          host === "antigravity"
+            ? pluginCurrent
+            : dir !== null && hookState(ctx, dir) === "installed",
+        untrusted,
       ),
     );
     if (cloud === undefined || cloud.state === "none") continue;
@@ -754,6 +769,15 @@ export async function doctorReport(
         message: `seat ${o.seat} on line ${line} is declared but not registered on ${upstreamOf(cloud.mode)}: ${shown(l.last_error)}`,
       });
     }
+  }
+
+  for (const u of untrusted.values()) {
+    checks.push({
+      level: "warning",
+      code: "host_untrusted",
+      host: u.line,
+      message: `seat ${u.seat} on line ${u.line} cannot start yet: ${u.why}; ${u.fix}`,
+    });
   }
 
   // Remote seats whose $sys.seat changes do not come, past the cloud follows' cap (5.10):
