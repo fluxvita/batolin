@@ -82,9 +82,9 @@ export interface Device {
   also(module: string | null): void;
   /**
    * The batolin it runs from now on: the sources at this URL (`…/src/`, a release's: release.ts);
-   * this checkout's until then.
+   * this checkout's until then, or again with null.
    */
-  runs(src: string): void;
+  runs(src: string | null): void;
   /** What its commands have in their environment, for one run by something else (a host's). */
   environment(): Record<string, string>;
   /** config.json written: `o` beside the adapters, all off but those `adapters` names. */
@@ -310,7 +310,8 @@ export function devices(t: TestContext): Devices {
         configure,
         environment: () => environment(name, home),
         runs(src) {
-          sources.set(name, src);
+          if (src === null) sources.delete(name);
+          else sources.set(name, src);
         },
         also(module) {
           if (module === null) also.delete(name);

@@ -1884,6 +1884,7 @@ export function openLauncher(
     socket: paths.socket,
     env: process.env,
     sessionOnlyEnv: () => store.sessionOnlyEnv(),
+    accountEnv: (host) => shared.declarations.get(host)?.account_env ?? [],
     log,
     // A seat's instance batolin did not start (claimed, registered): not ours (4.8).
     claimed: {

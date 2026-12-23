@@ -218,6 +218,8 @@ export interface LauncherOptions {
    * instance never gets them, beside the built-in list.
    */
   sessionOnlyEnv?: () => readonly string[];
+  /** A host's account variables (4.14 `account_env`): an empty one is not handed on (4.11). */
+  accountEnv?: (host: string) => readonly string[];
   idle?: IdleSource;
   wake?: WakeSource;
   usage?: Usage;
@@ -1009,6 +1011,7 @@ export class Launcher implements AdapterListener {
           this.o.env,
           { line, seat, socket: this.o.socket },
           this.o.sessionOnlyEnv?.() ?? [],
+          this.o.accountEnv?.(l.kind) ?? [],
         ),
       },
       resume: null,
@@ -1050,6 +1053,7 @@ export class Launcher implements AdapterListener {
         credential: issued.credential,
       },
       this.o.sessionOnlyEnv?.() ?? [],
+      this.o.accountEnv?.(d.kind) ?? [],
     );
     // A resume names the session's first launch, under which the adapter keeps its settings; a
     // session recorded without one is named by this launch.
