@@ -165,6 +165,8 @@ export interface CallersOptions {
   release?: (sessionId: string) => void;
   /** A seat's new instance is a listed session its adapter serves (Adapters.assign). */
   assign?: (line: string, seat: string, instance: InstanceRecord) => void;
+  /** The name the host gives the session of the seat's live instance (Adapters.sessionName). */
+  sessionName?: (line: string, seat: string) => string | null;
   /** Marks unconfirmed what the seat was handed since `since` and has not finished (4.14). */
   markUnconfirmed?: (line: string, seat: string, since: string) => void;
   /**
@@ -789,10 +791,16 @@ export class Callers {
       frame["capabilities"] === undefined
         ? DEFAULT_SEAT_CAPABILITIES
         : parseCapabilities(frame["capabilities"], "capabilities");
+    const via = frame["via"];
+    if (via !== undefined && via !== "command" && via !== "env") {
+      throw new ProtocolError("bad_request", "via must be command or env");
+    }
     const line = caller.line;
     // One registration of a name at a time (seat.register, seat.unregister, the declared
     // seats): the next waits, then is judged afresh. The cloud's answer can take up to 30 s.
-    return this.locks().run(line, name, () => this.registerSeatNow(ctx, line, name, capabilities));
+    return this.locks().run(line, name, () =>
+      this.registerSeatNow(ctx, line, name, capabilities, via === "command"),
+    );
   }
 
   /**
@@ -916,6 +924,8 @@ export class Callers {
     line: string,
     name: string,
     capabilities: Capabilities,
+    /** Registered by the command in the session (4.14 `via`): it follows a rename (4.2). */
+    follows: boolean,
   ): Promise<unknown> {
     const { caller } = ctx;
     const identities = this.requireIdentities();
@@ -972,6 +982,9 @@ export class Callers {
       session,
     );
     if (listed !== null) this.o.assign?.(line, name, instance);
+    if (follows && caller.kind === "unclaimed" && session.host !== null) {
+      this.became(line, name, instance.seq, "registered");
+    }
     // What it was registered with: what a seat with no host session starts over with (4.14).
     identities.setRegisteredCaps(line, name, capabilities);
     const issued = identities.issueCredential("seat", line, name);
@@ -1039,8 +1052,17 @@ export class Callers {
     }
     const existing = identities.seat(line, name);
     const declared = this.o.policy.isDeclared(line, name);
+    const create = p["create"] ?? false;
+    if (typeof create !== "boolean") {
+      throw new ProtocolError("bad_request", "create must be true or false");
+    }
     if (existing === null && !declared) {
-      throw new ProtocolError("not_found", `no seat ${name} on line ${line}`);
+      if (!create) throw new ProtocolError("not_found", `no seat ${name} on line ${line}`);
+      // As a seat registered for the moment (4.1): a name the rules allow.
+      if (isReservedSeatName(name)) {
+        throw new ProtocolError("bad_request", `name: ${RESERVED_SEAT_REASON}`);
+      }
+      this.checkName(line, name, false);
     }
     let session: RecordedSession;
     /** The session's process, when it has one now (a per_batch host's may not, 4.14). */
@@ -1141,6 +1163,14 @@ export class Callers {
       }
       target = pid;
     }
+    // On a line on the hub, a new seat's name is registered there first (5.0): refused, nothing
+    // was done. The seat is its own instance's then, whatever came meanwhile (read again below).
+    const cloud = this.o.cloudNames;
+    if (existing === null && create && cloud?.isJoined(line)) {
+      await this.locks().run(line, name, async () => {
+        if (!cloud.holds(line, "seat", name)) await cloud.register(line, "seat", name);
+      });
+    }
     // From here on nothing is awaited: what was checked still holds. The seat is read again,
     // after the awaits (an adapter's started may have given it an instance meanwhile).
     const current = identities.seat(line, name)?.instance ?? null;
@@ -1172,6 +1202,7 @@ export class Callers {
     // The session may have been one detached before: it is a seat's again, not to be stopped.
     if (session.sessionId !== null) this.o.release?.(session.sessionId);
     if (assigned) this.o.assign?.(line, name, instance);
+    this.became(line, name, instance.seq, "rebound");
     // Every connection identified as the seat (by credential, pid or hint) was its earlier
     // instance: caller_changed (4.14).
     this.retireSeat(line, name, instance.instance);
@@ -1190,6 +1221,12 @@ export class Callers {
     }
     this.record({ type: "claimed", line, seat: name, reason: "rebind" });
     return {};
+  }
+
+  /** Records how the instance became its seat, with its session's name now (4.2). */
+  private became(line: string, seat: string, seq: number, by: "rebound" | "registered"): void {
+    const name = this.o.sessionName?.(line, seat) ?? null;
+    this.requireIdentities().setBecame(seq, { by, name });
   }
 
   private registerSource(ctx: RequestContext): unknown {

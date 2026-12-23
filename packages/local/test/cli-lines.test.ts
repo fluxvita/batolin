@@ -102,6 +102,19 @@ async function rebindWorld(t: TestContext) {
 }
 
 describe("batolin seat rebind", () => {
+  // Fails if a name no seat has makes one without being told to (a name mistyped would be one more
+  // seat), the way to make it is not said, or --create does not.
+  it("a seat never registered: --create, or nothing is made", async (t) => {
+    const { w, env } = await rebindWorld(t);
+    const no = await cli(["seat", "rebind", "bto", String(SESSION_PID)], env);
+    assert.notEqual(no.code, EXIT.ok);
+    assert.match(no.stderr, /no seat bto on line default: --create makes it/);
+    assert.equal(w.store.identities.seat("default", "bto"), null);
+    const yes = await cli(["seat", "rebind", "bto", String(SESSION_PID), "--create"], env);
+    assert.equal(yes.code, EXIT.ok, yes.stderr);
+    assert.ok(w.store.identities.seat("default", "bto")?.instance);
+  });
+
   // Fails if a number is not sent as a process id, or the rebind's result is not shown.
   it("rebinds a seat to a host session by its process id", async (t) => {
     const { w, env } = await rebindWorld(t);

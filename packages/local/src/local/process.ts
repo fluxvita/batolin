@@ -371,6 +371,7 @@ export class LocalProcess {
       beforeNewInstance: (line, seat) => this.adapters?.beforeNewInstance(line, seat),
       detach: (line, seat, instance) => this.launcher?.detach(line, seat, instance),
       assign: (line, seat, instance) => this.adapters?.assign(line, seat, instance),
+      sessionName: (line, seat) => this.adapters?.sessionName(line, seat) ?? null,
       markUnconfirmed: (line, seat, since) =>
         store?.messaging.markUnconfirmed({ line, seat, since }),
       release: (sessionId) => this.launcher?.release(sessionId),
