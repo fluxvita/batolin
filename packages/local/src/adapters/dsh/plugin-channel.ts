@@ -109,6 +109,8 @@ interface Conn {
   publishing: number;
   /** The problems it reported, each logged once. */
   problems: Set<string>;
+  /** The session ids it reported that are not dsh's shape, each logged once (at most 16). */
+  badIds: Set<string>;
 }
 
 /** The key of a session across processes. */
@@ -248,6 +250,7 @@ export class PluginChannel {
       waiting: new Map(),
       publishing: 0,
       problems: new Set(),
+      badIds: new Set(),
     };
     this.conns.add(conn);
     // No hello in time: closed, so connections that never speak cannot keep the plugin out.
@@ -324,6 +327,10 @@ export class PluginChannel {
         pid: typeof m["pid"] === "number" ? m["pid"] : null,
       };
       send(conn.socket, { type: "hello", ok: true, version: this.o.version });
+      this.o.log(
+        `dsh plugin ${version} connected: ${conn.hello.profile ?? "a profile"} of ${dshHome}` +
+          (conn.hello.pid === null ? "" : ` (pid ${conn.hello.pid})`),
+      );
       return;
     }
     const home = conn.hello.dshHome;
@@ -332,7 +339,17 @@ export class PluginChannel {
         const list = Array.isArray(m["sessions"]) ? m["sessions"].slice(0, SESSIONS_MAX) : [];
         conn.sessions = list.flatMap((s) => {
           if (!isObject(s) || typeof s["session_id"] !== "string") return [];
-          if (!SESSION_ID.test(s["session_id"])) return [];
+          if (!SESSION_ID.test(s["session_id"])) {
+            // Said once each: a session left out here is never claimed (4.11 "dsh").
+            const id = s["session_id"].slice(0, 80);
+            if (!conn.badIds.has(id) && conn.badIds.size < 16) {
+              conn.badIds.add(id);
+              this.o.log(
+                `dsh plugin of ${home}: session id ${JSON.stringify(id)} is not dsh's; left out`,
+              );
+            }
+            return [];
+          }
           const status = s["status"];
           return [
             {
