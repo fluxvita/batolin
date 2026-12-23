@@ -420,6 +420,8 @@ export class LocalProcess {
                     }
                     return declared && ds.notRegistered(line, seat) ? "declared" : null;
                   },
+                  sourceState: (line: string, source: string) =>
+                    extra.existingSeats?.source(line, source) ?? null,
                   unreached: (line: string, subject: string) =>
                     extra.cloudSubs?.unreached(
                       line,
@@ -867,6 +869,8 @@ export class LocalProcess {
           leaving_problem: extra.leaving?.problem() ?? null,
           // Proposals waiting for this device's confirmation (4.13); null: not known.
           confirmable: extra.confirmable?.count() ?? null,
+          // The names from before a line was joined, not registered there yet (5.0): for doctor.
+          registering: extra.existingSeats?.registering() ?? [],
           // The joins waiting on a LAN hub, and the inbox's revision (4.14, 0034).
           joins_waiting: extra.lanInbox?.joinsWaiting() ?? null,
           inbox_rev: extra.lanInbox?.inboxRev() ?? null,
@@ -2195,6 +2199,8 @@ export function localParts(
     names: cloudNames,
     joined: () => store.cloudLines.joined(),
     seats: (line) => store.identities.seatsOf(line),
+    sources: (line) => store.identities.sourcesOf(line),
+    onLineChanged: (listener) => void store.cloudLines.onLineChanged(listener),
     inUse: (line, seat) =>
       store.identities.seat(line, seat)?.instance?.ended === null ||
       store.messaging.unfinishedTo(line, seat).length > 0,

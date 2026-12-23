@@ -73,8 +73,8 @@ async function sessions(t: TestContext, c: Computer, seats: string[]) {
 }
 
 /** What sending came to: "ok", or the error's code (with pending, when it says so). */
-const send = (from: Client, subject: string, body: string) =>
-  from.request("msg.publish", { subject, body }).then(
+const send = (from: Client, subject: string, body: string, more: object = {}) =>
+  from.request("msg.publish", { subject, body, ...more }).then(
     () => "ok",
     (e: RequestError) => `${e.code}${e.details["pending"] === true ? ", pending" : ""}`,
   );
@@ -282,5 +282,50 @@ describe("a line shared while seats run on it", () => {
     assert.ok(await soon(async () => (await send(dev.client, "seat.rev", "to box")) === "ok"));
     assert.ok(await soon(async () => (await c.queuedFor("team", "rev")).includes("to box")));
     assert.equal(dev.closed(), false);
+  });
+
+  // Fails if a source registered here before the line was shared is lost to it: one the rules bind
+  // to no device can send nothing there, its credential kept, local.status saying why; once the
+  // rules bind it to this device it sends again, with no registering it again by hand.
+  it("a source: refused until the rules bind it to this device, then it sends", {
+    timeout: 120_000,
+  }, async (t) => {
+    const { c } = await box(t);
+    const file = join(c.home, "lines", "team", "rules.json");
+    const rules = { version: 2, sources: { ci: { publish: ["t.ci.>"] } } };
+    writeFileSync(file, JSON.stringify(rules), { mode: 0o600 });
+    const op = await connect(c.home, {
+      client: { kind: "cli", version: "0.0.0-test" },
+      line: "team",
+    });
+    t.after(() => op.close());
+    const made = (await op.request("source.register", { name: "ci" })) as { credential: string };
+    const ci = await connect(c.home, {
+      client: { kind: "test", version: "0.0.0-test" },
+      line: "team",
+      credential: made.credential,
+    });
+    t.after(() => ci.close());
+    assert.equal(await send(ci, "t.ci.build", "before", { dedup_key: "before" }), "ok");
+    await share(c);
+    type Status = { cloud: { device_id: string; registering: { name: string }[] } };
+    const cloud = async () => ((await c.request("local.status")) as Status).cloud;
+    const why = async () => JSON.stringify((await cloud()).registering);
+    assert.ok(await soon(async () => (await why()).includes("not_allowed")), await why());
+    assert.equal(
+      await send(ci, "t.ci.build", "refused", { dedup_key: "refused" }),
+      "not_registered",
+    );
+    const devices = [{ device: (await cloud()).device_id, match: ["ci"] }];
+    writeFileSync(file, JSON.stringify({ ...rules, devices }), { mode: 0o600 });
+    const pushed = await c.cli(["rules", "push", "team", "--passphrase-file", c.passFile]);
+    assert.equal(pushed.code, EXIT.ok, pushed.stderr);
+    assert.ok(
+      await soon(
+        async () => (await send(ci, "t.ci.build", "after", { dedup_key: "after" })) === "ok",
+      ),
+      await why(),
+    );
+    assert.deepEqual((await cloud()).registering, []);
   });
 });
