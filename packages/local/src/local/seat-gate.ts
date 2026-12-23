@@ -14,7 +14,7 @@ export interface GateSeat {
 /** Each request taken, with the parameters taken with it. */
 export const ALLOWED: Readonly<Record<string, readonly string[]>> = {
   // Not `urgent`: interrupting others is not for a session in a sandbox (4.6).
-  "msg.publish": ["subject", "body", "deliver", "reply_to", "refs"],
+  "msg.publish": ["subject", "body", "deliver", "reply_to", "refs", "mark"],
   "msg.get": ["message_id", "as", "mark_read"],
   "msg.recent": ["subject", "limit", "before"],
   "inbox.take": ["at", "max_bytes", "wait_ms"],
