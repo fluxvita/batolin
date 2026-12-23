@@ -110,7 +110,7 @@ test("the declaration: explicit account, per batch, turn only, nothing unmeasure
   assert.deepEqual(d.session_env, ["CODEX_THREAD_ID"]);
   assert.ok(d.session_env.every((v) => d.session_only_env.includes(v)));
   assert.equal(d.open_command, null);
-  assert.equal(d.transcript, false);
+  assert.equal(d.transcript, true);
 });
 
 test("a launch: start.prompt in a new session, reported started with the id Codex gave", async (t) => {
