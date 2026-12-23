@@ -86,6 +86,7 @@ import { Delivery, wakeSource } from "./delivery.ts";
 import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { hubAcceptHandlers, ownMoved } from "./hub-accept.ts";
+import { hubStanding, leftHub } from "./hub-standing.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
 import { LineEvents, type LineEventsOptions } from "./line-events.ts";
 import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
@@ -2468,7 +2469,13 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     throw err;
   }
   // 5.11: an enabled LAN hub not running is started along (never awaited: it holds nothing up).
-  void startHubAlong(paths.home, { log: (l) => log.write(l) });
+  void startHubAlong(paths.home, {
+    log: (l) => log.write(l),
+    left: () => {
+      const s = hubStanding(paths.home);
+      return s.state === "left" ? leftHub(s) : null;
+    },
+  });
   return local;
 }
 

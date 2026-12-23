@@ -3,6 +3,7 @@
 // an operator. A guardrail: a session on this device can suppress it. Said as the deployment is:
 // a LAN hub has no pages, passkeys or device code flow.
 
+import type { Client } from "../client.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import { UNSEEN } from "../cloud/join.ts";
 import { readConfirmKey } from "../confirm-key.ts";
@@ -106,4 +107,19 @@ export function noticesText(
       : "batolin: !! if this was not you, check your passkeys and devices on the cloud's pages",
     "",
   ].join("\n");
+}
+
+/**
+ * This device's id where it is registered, from the local process; null when it is not, or on a
+ * reserved connection: that takes one local.status, the command's own (4.14).
+ */
+export async function thisDevice(
+  client: Pick<Client, "reserved" | "request">,
+  signal: AbortSignal,
+): Promise<string | null> {
+  if (client.reserved) return null;
+  const s = (await client.request("local.status", {}, { signal })) as {
+    cloud?: { device_id?: string | null };
+  };
+  return s.cloud?.device_id ?? null;
 }

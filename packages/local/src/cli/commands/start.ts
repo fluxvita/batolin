@@ -585,6 +585,13 @@ async function backOnHub(ctx: CommandContext, client: Client): Promise<void> {
   }
 }
 
+/** Why a hub is left as it is (renewHub's `busy`). */
+const BUSY_WITH = {
+  moving: "it is being handed over",
+  accepting: "a hub is being taken over here",
+  unread: "its storage is locked, so whether it is being handed over is not known",
+};
+
 /** Says what became of this computer's hub (renewHub); false when it needs seeing to. */
 function hubRenewed(
   r: Renewed,
@@ -608,7 +615,7 @@ function hubRenewed(
       return true;
     case "busy":
       warn(
-        `this computer's hub runs ${was} and is left as it is: ${r.what === "moving" ? "it is being handed over" : "a hub is being taken over here"}. Run batolin start again once that is done (batolin hub status)`,
+        `this computer's hub runs ${was} and is left as it is: ${BUSY_WITH[r.what]}. Run batolin start again once that is done (batolin hub status)`,
       );
       return true;
     case "not_stopped":
@@ -631,7 +638,7 @@ function hubRenewed(
       return true;
     case "unanswered":
       warn(
-        `this computer's hub (pid ${r.pid}) did not say which version it runs: left as it is; see batolin hub status, and if it still does not answer, batolin hub stop (or, if that does not stop it, kill ${r.pid}), then batolin hub start`,
+        `this computer's hub (pid ${r.pid}) did not say which version it runs: left as it is; see batolin hub status, and if it still does not answer, batolin hub stop, then batolin hub start`,
       );
       return true;
   }
