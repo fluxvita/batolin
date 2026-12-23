@@ -119,7 +119,12 @@ async function setup(
           },
         };
       }
-      if (name === "agents") return { get: (id: string) => o.agents?.get(id) };
+      if (name === "agents") {
+        return {
+          get: (id: string) => o.agents?.get(id),
+          list: () => [...(o.agents?.values() ?? [])],
+        };
+      }
       if (name === "sessions") {
         return {
           flush: async (s: { id: string }) => {
@@ -269,6 +274,36 @@ test("titles, turn ends and approvals are passed on; a disposed agent's session 
   ]);
   s.emit("agent/disposed", { agent: a });
   await until(() => s.channel.sessions().size === 0);
+});
+
+// Fails if a session already open when the plugin comes up (dsh-tui composes the profile after
+// its first session) is not reported, a TUI's session (a bare UUID, not headless's session-<uuid>)
+// is left out, an id of another shape is let in or said more than once, or the accepted hello is
+// not logged (4.11 "dsh").
+test("sessions open before it, a TUI's bare UUID; a bad id said once; the hello logged", async (t) => {
+  const tui = "d22d5137-3018-4e1f-a8de-8febb1874966";
+  const s = await setup(t, { agents: new Map<string, unknown>([[tui, agent(tui)]]) });
+  s.start();
+  await s.channel.listen();
+  await until(() => s.channel.sessions().size === 1);
+  assert.deepEqual(
+    [...s.channel.sessions().values()].map((x) => x.sessionId),
+    [tui],
+  );
+  assert.ok(
+    s.logs.some((l) => /dsh plugin 0\.3\.0 connected: web of \/h\/dsh/.test(l)),
+    s.logs.join("\n"),
+  );
+  s.emit("agent/created", { agent: agent("../etc") });
+  s.emit("agent/status");
+  await until(() => s.logs.some((l) => l.includes("is not dsh's")));
+  s.emit("agent/status");
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(s.logs.filter((l) => l.includes("is not dsh's")).length, 1);
+  assert.deepEqual(
+    [...s.channel.sessions().values()].map((x) => x.sessionId),
+    [tui],
+  );
 });
 
 test("a plugin of another major version is refused and stops trying", async (t) => {

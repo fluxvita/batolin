@@ -221,6 +221,18 @@ test("an id not shaped as dsh's is refused before anything runs", async (t) => {
   const r = await runBatch({ ...base(f), sessionId: "--profile x", first: false });
   assert.deepEqual([r.read, r.failure], [false, "bad_resume"]);
   assert.equal(SESSION_ID.test(S1), true);
+  // A batch resumes only batolin's own (headless) sessions: a TUI's bare UUID is not one.
+  const tui = await runBatch({
+    ...base(f),
+    sessionId: "d22d5137-3018-4e1f-a8de-8febb1874966",
+    first: false,
+  });
+  assert.deepEqual([tui.read, tui.failure], [false, "bad_resume"]);
+  assert.equal(
+    SESSION_ID.test("d22d5137-3018-4e1f-a8de-8febb1874966"),
+    true,
+    "but a dsh session id",
+  );
   assert.throws(() => f.read(), /ENOENT/, "the process was never started");
 });
 
