@@ -19,6 +19,7 @@ import {
   perBatch,
 } from "../protocol/hello.ts";
 import type { Conn, RequestContext } from "./connections.ts";
+import { BUILTIN_HOST_PROCESS, hostByFeatures, type KnownHost } from "./host-process.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
 import type { NamePolicy } from "./policy.ts";
 import {
@@ -77,6 +78,11 @@ interface Location {
   session: RecordedSession | null;
   /** The seat that session is (claimed by an adapter, or recorded when a session registered). */
   seat: { line: string; name: string; instance: string } | null;
+  /**
+   * Set when only a process's features told (4.2): the caller is in some session of this host,
+   * which one is not known. `session` then says nothing more.
+   */
+  someSessionOf?: string;
 }
 
 /** What identification found for a connection, beyond the Caller sent in the hello reply. */
@@ -381,7 +387,15 @@ export class Callers {
       holder.kind === "seat"
         ? (this.o.identities?.seat(holder.line, holder.name)?.instance ?? null)
         : null;
-    if (where.session !== null && !sameSession(where.session, bound)) return reject(holder.line);
+    if (where.someSessionOf !== undefined) {
+      // In some session of a host (4.2): a batch of a per_batch seat runs in a process that is
+      // on no record, so that alone refuses nothing; another host's session does, and so does a
+      // marker that names another session.
+      if (bound?.host != null && bound.host !== where.someSessionOf) return reject(holder.line);
+      if (where.hint !== null && !sameSession(where.hint, bound)) return reject(holder.line);
+    } else if (where.session !== null && !sameSession(where.session, bound)) {
+      return reject(holder.line);
+    }
     this.checkLine(hello, holder.line);
     if (holder.kind === "source") {
       return {
@@ -545,12 +559,14 @@ export class Callers {
   }
 
   /**
-   * 4.2: walk up from the caller's pid; the first host session process decides. Without one,
-   * the session hint decides. When the pid cannot be checked (`verified: false`), the hint is
+   * 4.2: walk up from the caller's pid; the first host session process decides. Without one, or
+   * with one that tells only the host (its features), the session hint decides, in the latter
+   * case one of that host only: another host's was inherited from further out. When the pid cannot be checked (`verified: false`), the hint is
    * still resolved, so a credential or an adapter can be compared against it.
    */
   private async locate(hello: Hello, line: string): Promise<Location> {
     let verified = true;
+    let someSessionOf: string | undefined;
     if (hello.pid !== undefined) {
       const walked = await this.walk(hello.pid);
       if (walked === "ps_failed") {
@@ -559,11 +575,17 @@ export class Callers {
         verified = false;
       } else if (walked === "unverified") {
         verified = false;
+      } else if (typeof walked?.someSessionOf === "string") {
+        someSessionOf = walked.someSessionOf;
       } else if (walked !== null) {
         return { verified, hint: this.hintSession(hello), ...walked };
       }
     }
     const hint = this.hintSession(hello);
+    if (someSessionOf !== undefined && hint?.host !== someSessionOf) {
+      // Never an operator. Its process is not recorded as the session's: it may run others.
+      return { verified, hint, session: EMPTY_SESSION, seat: null, someSessionOf };
+    }
     if (hint !== null) {
       const listed = this.o.hostSessions.bySessionId(hint.host as string, hint.sessionId as string);
       if (listed?.claimed) {
@@ -607,6 +629,7 @@ export class Callers {
         if (!(await refresh())) return "ps_failed";
         continue;
       }
+      const hosts = this.knownHosts();
       for (const p of chain) {
         const start = t.get(p)?.start ?? "";
         const listed = this.o.hostSessions.byPid(p);
@@ -622,9 +645,30 @@ export class Callers {
           return { session: recorded.instance as RecordedSession, seat: seatRef(recorded) };
         }
         if (listed !== null) return { session, seat: null };
+        // By its features, never the caller's own process: that is the command itself.
+        if (p === pid) continue;
+        const entry = t.get(p);
+        const host =
+          this.o.hostSessions.hostRunning?.(p, start) ??
+          (entry === undefined ? null : hostByFeatures(entry, hosts));
+        if (host !== null) return { session: EMPTY_SESSION, seat: null, someSessionOf: host };
       }
       return null;
     }
+  }
+
+  /**
+   * The hosts known by their processes (4.2): those that come with batolin, whether their
+   * adapter said hello or not, and those declared (an external adapter's, a newer list).
+   */
+  private knownHosts(): KnownHost[] {
+    return [
+      ...BUILTIN_HOST_PROCESS,
+      ...(this.o.declarations?.all() ?? []).map((d) => ({
+        host: d.host,
+        hostProcess: d.host_process,
+      })),
+    ];
   }
 
   /**
@@ -821,7 +865,7 @@ export class Callers {
         // seat over: refused.
         throw new ProtocolError(
           "bad_request",
-          "this session cannot be recognised later: register from a session that sends its session marker (session_hint)",
+          "this session cannot be recognised later: register from a session that sends its session marker (session_hint); in dsh, title the session <line>:<seat> instead",
         );
       }
     }

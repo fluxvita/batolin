@@ -20,6 +20,7 @@ import { LocalProcess, localParts } from "@fluxvita/batolin/src/local/process.ts
 import { Store, type StoredMessage } from "@fluxvita/batolin/src/local/store/store.ts";
 import { LocalLog } from "@fluxvita/batolin/src/log.ts";
 import { SESSION_COOKIE } from "../src/web/http.ts";
+import "./process-root.ts";
 import { confirm, ORIGIN, rig } from "./proposal-rig.ts";
 
 type Rig = Awaited<ReturnType<typeof rig>>;

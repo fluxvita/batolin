@@ -24,6 +24,8 @@ export interface HostSessions {
   bySessionAnyHost?(sessionId: string): HostSession | null;
   /** Whether an adapter of this host kind has listed its sessions (since it came online). */
   hasList?(host: string): boolean;
+  /** The host whose adapter reported this process as running its sessions (4.14), or null. */
+  hostRunning?(pid: number, start: string): string | null;
 }
 
 export const NO_HOST_SESSIONS: HostSessions = {
