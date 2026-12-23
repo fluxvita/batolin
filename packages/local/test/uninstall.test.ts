@@ -13,7 +13,7 @@ import {
   type UninstallResult,
   uninstallCommand,
 } from "../src/cli/commands/uninstall.ts";
-import { COMMANDS, main } from "../src/cli/main.ts";
+import { main } from "../src/cli/main.ts";
 import { AbortedError, LocalUnavailable, RequestError } from "../src/client.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { dataDirId } from "../src/data-id.ts";
@@ -21,6 +21,7 @@ import { deviceKey } from "../src/device-key.ts";
 import { localParts } from "../src/local/process.ts";
 import { Store } from "../src/local/store/store.ts";
 import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
+import { TEST_COMMANDS } from "./test-commands.ts";
 
 assertNotRoot();
 
@@ -52,7 +53,7 @@ async function cli(argv: string[], env: NodeJS.ProcessEnv) {
   const stderr = new PassThrough();
   stdout.on("data", (d: Buffer) => out.push(d.toString()));
   stderr.on("data", (d: Buffer) => err.push(d.toString()));
-  const code = await main(argv, { env, stdin: Readable.from([]), stdout, stderr }, COMMANDS);
+  const code = await main(argv, { env, stdin: Readable.from([]), stdout, stderr }, TEST_COMMANDS);
   await new Promise((r) => setImmediate(r));
   return { code, stdout: out.join(""), stderr: err.join("") };
 }
@@ -447,11 +448,26 @@ appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, home: process.env.
   }
 
   // Fails if uninstall does not list the dsh plugin, or does not take it out of the profile
-  // accounts.json records, with dsh's own command under that account's DSH_HOME.
-  it("listed, and taken out of the recorded profile", async (t) => {
+  // accounts.json records, with dsh's own command under that account's DSH_HOME, run by the dsh
+  // recorded as having put it there (without --dsh; hosts.json names another dsh 0.3 here).
+  it("listed, and taken out of the recorded profile by the recorded dsh", async (t) => {
     const s = await serve(t);
     const d = await prepare(s, "0.3.0-rc.4");
-    const r = await cli(["uninstall", "--yes", "--dsh", d.exe], s.env);
+    const otherLog = join(s.home, "other-calls.log");
+    const other = join(s.home, "other", "dsh");
+    mkdirSync(join(s.home, "other"));
+    writeFileSync(other, `#!/bin/sh\necho "$*" >> ${JSON.stringify(otherLog)}\necho 0.3.0\n`, {
+      mode: 0o755,
+    });
+    writeFileSync(
+      join(s.sb.home, "hosts.json"),
+      JSON.stringify({
+        version: 1,
+        hosts: { dsh: { exe: other, version: "0.3.0", found_by: "path" } },
+      }),
+      { mode: 0o600 },
+    );
+    const r = await cli(["uninstall", "--yes"], s.env);
     assert.equal(r.code, EXIT.ok, r.stderr);
     assert.match(
       r.stdout,
@@ -460,6 +476,7 @@ appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, home: process.env.
     assert.deepEqual(d.calls(), [
       { args: ["plugin", "--profile", "web", "remove", "batolin-dsh-plugin"], home: d.dshHome },
     ]);
+    assert.equal(existsSync(otherLog), false, "the other dsh not run");
     await s.local.stopped;
   });
 

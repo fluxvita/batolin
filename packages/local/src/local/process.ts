@@ -64,6 +64,7 @@ import {
   defaultAccountRefusal,
   explicitDefault,
   hostAvailable,
+  installDirsRefusal,
   spawnBuiltin,
 } from "./builtin-adapters.ts";
 import { Callers } from "./callers.ts";
@@ -78,6 +79,7 @@ import {
   type StreamHandler,
 } from "./connections.ts";
 import { Delivery, wakeSource } from "./delivery.ts";
+import { readHosts } from "./host-exe.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { hubAcceptHandlers, ownMoved } from "./hub-accept.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
@@ -890,7 +892,10 @@ export class LocalProcess {
         identify: async (hello, conn) => {
           // 4.14: a builtin host's default_account is known before its hello; one saying
           // otherwise is a declaration not valid.
-          const refusal = hello.adapter === undefined ? null : defaultAccountRefusal(hello.adapter);
+          const refusal =
+            hello.adapter === undefined
+              ? null
+              : (defaultAccountRefusal(hello.adapter) ?? installDirsRefusal(hello.adapter));
           if (refusal !== null) throw new ProtocolError("bad_request", refusal);
           const caller = await this.callers.identify(hello, conn);
           // 4.6: the union of every adapter's host tags is kept, online or not.
@@ -1036,8 +1041,9 @@ export class LocalProcess {
                         },
                         setLabel: (host, dir, label) =>
                           (this.accountRefs as AccountRefs).setLabel(host, dir, label),
-                        addProfile: (host, dir, profile) =>
-                          (this.accountRefs as AccountRefs).addProfile(host, dir, profile),
+                        addProfile: (host, dir, profile, dsh) =>
+                          (this.accountRefs as AccountRefs).addProfile(host, dir, profile, dsh),
+                        dshOf: (host, dir) => (this.accountRefs as AccountRefs).dshOf(host, dir),
                         profilesOf: (host, dir) =>
                           (this.accountRefs as AccountRefs).profilesOf(host, dir),
                       },
@@ -2317,10 +2323,17 @@ function builtinAdapters(
     // The adopted configuration; none ever adopted: the default, true (4.13).
     enabled: (host) => config.view().config?.adapters.get(host)?.builtin ?? true,
     active: builtinActive(() => config.view().config),
-    available: (host) => hostAvailable(host, process.env["PATH"]),
+    // The executable batolin start found (hosts.json), read each time; else PATH (4.14).
+    available: (host) =>
+      hostAvailable(host, process.env["PATH"], readHosts(home)[host]?.exe ?? null),
     ...late,
     start: (host) =>
-      spawnBuiltin(host, { home, logPath: join(home, builtinLogName(host)), env: process.env }),
+      spawnBuiltin(host, {
+        home,
+        logPath: join(home, builtinLogName(host)),
+        env: process.env,
+        hostExe: readHosts(home)[host]?.exe ?? null,
+      }),
     backoff: BUILTIN_BACKOFF,
     stopGraceMs: BUILTIN_STOP_GRACE_MS,
     timers: { set: (fn, ms) => setTimeout(fn, ms).unref(), clear: (h) => clearTimeout(h as never) },

@@ -20,6 +20,7 @@ import { parseSeatName } from "../claude-code/discover.ts";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
 import type { DeliverEvent, InstanceRef, LaunchEvent, LaunchStart } from "../claude-code/types.ts";
+import { hostCommand } from "../host-command.ts";
 import { AmbiguousRecord, TranscriptStreams } from "../transcript.ts";
 import {
   type BatchOptions,
@@ -42,6 +43,8 @@ import { dshParser, findRecord } from "./transcript.ts";
 
 export interface DshOptions {
   connect: Connect;
+  /** The dsh batolin start found (BATOLIN_HOST_EXE), run for a seat's `dsh`; null: on PATH. */
+  hostExe?: string | null;
   version: string;
   pid: number;
   /** Started by the local process: stops when its connection goes, or when refused `taken`. */
@@ -139,6 +142,7 @@ export class DshAdapter {
   constructor(options: DshOptions) {
     this.o = {
       env: process.env,
+      hostExe: null,
       runBatch,
       batchTimeoutMs: 2 * 60 * 60 * 1000,
       builtin: false,
@@ -280,7 +284,7 @@ export class DshAdapter {
           this.own(ref);
           const start = ref.launch?.start;
           if (start !== undefined) {
-            const info = runInfo(start);
+            const info = runInfo(start, this.o.hostExe ?? null);
             if (typeof info !== "string") this.launched.set(ref.session_id, info);
           }
         }
@@ -333,7 +337,7 @@ export class DshAdapter {
    * when it did not, with the class of the failure (4.14 `adapter.failed`).
    */
   private async launch(event: LaunchEvent): Promise<void> {
-    const info = runInfo(event.start);
+    const info = runInfo(event.start, this.o.hostExe ?? null);
     if (typeof info === "string") {
       await this.tryRequest("adapter.failed", {
         launch: event.launch,
@@ -913,9 +917,11 @@ export class DshAdapter {
 }
 
 /** A launch's start as a batch's run info, or why it cannot run (4.11 "dsh"). */
-export function runInfo(start: LaunchStart): RunInfo | string {
-  const exe = start.argv[0];
-  if (exe === undefined || exe === "") return "start.argv is empty";
+export function runInfo(start: LaunchStart, hostExe: string | null = null): RunInfo | string {
+  const argv0 = start.argv[0];
+  if (argv0 === undefined || argv0 === "") return "start.argv is empty";
+  // `dsh` as such: the dsh batolin start found (4.14 "什么时候拉"); a path, as written.
+  const { exe, env } = hostCommand(argv0, "dsh", hostExe, { ...start.env });
   const provider = start.options?.["provider"];
   const model = start.options?.["model"];
   if (!provider || !model) return "start.options needs provider and model";
@@ -935,7 +941,7 @@ export function runInfo(start: LaunchStart): RunInfo | string {
     exe,
     extraArgs: start.argv.slice(1),
     cwd: start.cwd,
-    env: { ...start.env },
+    env,
     provider,
     model,
     approvalTimeoutMs: approvals === "ask" ? seconds * 1000 : null,
