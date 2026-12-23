@@ -196,7 +196,7 @@ test("a host's program: only a stand-in of the tests' own", (t) => {
 test("reading, and writing in the temporary directory: as ever", (t) => {
   const p = place(t);
   const r = p.run(
-    `fs.readFileSync(SETTINGS); fs.closeSync(fs.openSync(SETTINGS, "r")); fs.writeFileSync(MINE + "/b", "x");
+    `fs.readFileSync(SETTINGS); fs.closeSync(fs.openSync(SETTINGS, "r")); fs.writeFileSync(MINE + "/b", "x"); fs.linkSync(process.execPath, MINE + "/node");
      fs.renameSync(MINE + "/b", MINE + "/c"); process.stdout.write("ok");`,
   );
   assert.deepEqual([r.stdout, r.status], ["ok", 0], r.stderr);

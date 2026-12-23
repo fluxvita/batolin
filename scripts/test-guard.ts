@@ -164,6 +164,8 @@ function checkTree(what: string, path: unknown): void {
   look(real(text));
 }
 
+const node = real(process.execPath);
+
 const { O_WRONLY, O_RDWR, O_CREAT, O_TRUNC, O_APPEND } = fs.constants;
 const writes = (flags: unknown) =>
   typeof flags === "number"
@@ -218,7 +220,17 @@ const sync = fs as unknown as Fns;
 const promises = fs.promises as unknown as Fns;
 for (const [name, args] of [...Object.entries(WRITING), ...Object.entries(ENTRIES)]) {
   const before = (a: unknown[]) => {
-    for (const i of args) check(name, a[i], Object.hasOwn(ENTRIES, name));
+    for (const i of args) {
+      // The Node.js that runs this, under another name: only ever run, to pass for a host.
+      if (
+        name === "link" &&
+        i === 0 &&
+        textOf(a[0]) !== null &&
+        real(textOf(a[0]) as string) === node
+      )
+        continue;
+      check(name, a[i], Object.hasOwn(ENTRIES, name));
+    }
     if (name === "cp") checkTree(name, a[1]);
   };
   guard(sync, name, before, false);
