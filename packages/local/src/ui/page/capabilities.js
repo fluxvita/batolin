@@ -131,3 +131,31 @@ export function accountEnvPayload(host, configDir, adapters = []) {
   }
   return { host: cleanHost, env: { [envVar]: cleanDir } };
 }
+
+/**
+ * Handles a `type: "ended"` push for the active `board.follow` subscription.
+ * Returns `true` when the message ended the current board stream.
+ * @param {{ boardId: number | null, boardEndReason: string | null }} page
+ * @param {Record<string, unknown>} m
+ * @param {{
+ *   say: (text: string, cls: string) => void,
+ *   showReceipt: (msg: string, isError?: boolean) => void,
+ *   draw: () => void,
+ * }} deps
+ * @returns {boolean}
+ */
+export function handleBoardEnded(page, m, deps) {
+  if (m["type"] !== "ended" || m["id"] !== page.boardId) return false;
+  page.boardId = null;
+  const err =
+    m["error"] !== null && typeof m["error"] === "object"
+      ? /** @type {{ code?: unknown, message?: unknown }} */ (m["error"])
+      : null;
+  const code = typeof err?.code === "string" && err.code !== "" ? err.code : "ended";
+  const msg = typeof err?.message === "string" && err.message !== "" ? `: ${err.message}` : "";
+  page.boardEndReason = code;
+  deps.say(`stopped (${code})`, "off");
+  deps.showReceipt(`Board follow ended (${code}${msg}); live updates stopped.`, true);
+  deps.draw();
+  return true;
+}

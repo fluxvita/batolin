@@ -2230,7 +2230,9 @@ export function renderTerritoryCanvas(ctx) {
       ]
         .filter(Boolean)
         .join(" ");
-      chip.title = `${pool.label} · seats: ${pool.seats.join(", ")} (click to lock highlight)`;
+      chip.title = visible(
+        `${pool.label} · seats: ${pool.seats.join(", ")} (click to lock highlight)`,
+      );
       const meter = doc.createElement("span");
       meter.className = "ar-meter";
       const fill = doc.createElement("i");

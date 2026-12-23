@@ -7,7 +7,12 @@
 //   - Pure DOM rendering, sessionStorage-only preferences, zero demo bypasses, zero non-spec ops.
 
 import { call, PROBLEM_TEXT, startSession } from "./boot.js";
-import { hasVersionChanged, parseUiInfo, SENDING_UNAVAILABLE_MESSAGE } from "./capabilities.js";
+import {
+  handleBoardEnded,
+  hasVersionChanged,
+  parseUiInfo,
+  SENDING_UNAVAILABLE_MESSAGE,
+} from "./capabilities.js";
 import { createCollabViewController } from "./collab-view.js";
 import { isSeat, normalizeTranscript, seatBackground, seatTitle, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
@@ -32,6 +37,7 @@ import {
   evaluateLiveNudges,
   fireBackgroundDesktopNotification,
   isSnoozed,
+  makeAlertSeatOpener,
   recordDecisionHistory,
   showLiveNudgeBar,
 } from "./notify.js";
@@ -1037,20 +1043,7 @@ function onPush(m) {
     return;
   }
 
-  if (type === "ended" && id === page.boardId) {
-    page.boardId = null;
-    const err =
-      m["error"] !== null && typeof m["error"] === "object"
-        ? /** @type {{ code?: unknown, message?: unknown }} */ (m["error"])
-        : null;
-    const code = typeof err?.code === "string" && err.code !== "" ? err.code : "ended";
-    const msg = typeof err?.message === "string" && err.message !== "" ? `：${err.message}` : "";
-    page.boardEndReason = code;
-    say(`stopped (${code})`, "off");
-    showReceipt(`Board follow ended (${code}${msg}); live updates stopped.`, true);
-    draw();
-    return;
-  }
+  if (handleBoardEnded(page, m, { say, showReceipt, draw })) return;
 
   if (type === "ended" && id === page.transcriptId) {
     page.transcriptId = null;
@@ -1470,8 +1463,6 @@ function renderAll() {
       });
     }
   }
-  /** @type {{ key: string, seat: string, title: string, finishedMs: number }[]} */
-  const completions = [];
   const nudgeEval = evaluateLiveNudges({
     seeded: page.seenNudgesSeeded,
     backfillDone: page.backfillDone,
@@ -1481,15 +1472,18 @@ function renderAll() {
     lineActivatedAt: page.lineActivatedAt,
     alerts: lineItems,
     doneThreads,
-    completions,
   });
   page.seenNudgesSeeded = nudgeEval.nextSeeded;
   if (nudgeEval.changed && page.line !== null) {
     writePref(`${PREF_SEEN_NUDGES_PREFIX}${page.line}`, JSON.stringify([...page.seenNudgeKeys]));
   }
+  const notifyLine = page.line;
   for (const it of nudgeEval.freshAlerts) {
     if (!shouldNudgeInQuietMode(it.priority, page.quietMode)) continue;
     playChime(it.priority === "P0", page.notifyPrefs.sound);
+    const openAlertSeat = it.seat
+      ? makeAlertSeatOpener(drawerCtrl.openSeatDrawer, it.seat, notifyLine)
+      : undefined;
     showLiveNudgeBar({
       isOverlay: isOverlaySurface,
       state: page.liveNudgeState,
@@ -1500,11 +1494,7 @@ function renderAll() {
         title: it.badge,
         sub: it.detail || it.title,
         actionLabel: it.seat ? "Open seat" : undefined,
-        onAction: it.seat
-          ? () => {
-              if (it.seat) drawerCtrl.openSeatDrawer(it.seat);
-            }
-          : undefined,
+        onAction: openAlertSeat,
       },
     });
     fireBackgroundDesktopNotification({
@@ -1514,28 +1504,12 @@ function renderAll() {
       body: it.detail || it.title,
       tag: it.key,
       urgent: it.priority === "P0",
-      onAction: () => {
-        if (it.seat) drawerCtrl.openSeatDrawer(it.seat);
-      },
+      onAction: openAlertSeat,
     });
   }
   if (nudgeEval.freshAlerts.length === 0 && !page.quietMode) {
     const freshDone = nudgeEval.freshDone[0];
-    const freshComp = nudgeEval.freshCompletions[0];
-    if (freshComp !== undefined) {
-      showLiveNudgeBar({
-        isOverlay: isOverlaySurface,
-        state: page.liveNudgeState,
-        cfg: {
-          tone: "done",
-          priority: "Done",
-          seat: freshComp.seat,
-          title: freshComp.title,
-          actionLabel: "View",
-          onAction: () => drawerCtrl.openSeatDrawer(freshComp.seat),
-        },
-      });
-    } else if (freshDone !== undefined) {
+    if (freshDone !== undefined) {
       showLiveNudgeBar({
         isOverlay: isOverlaySurface,
         state: page.liveNudgeState,

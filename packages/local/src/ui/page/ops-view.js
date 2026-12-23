@@ -11,7 +11,7 @@ import { accountEnvPayload } from "./capabilities.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { doctorGroups, logRow, rulesView } from "./model.js";
 import { triggerShake } from "./motion.js";
-import { textElement } from "./text.js";
+import { textElement, visible } from "./text.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -85,9 +85,11 @@ export function createOpsViewController(deps) {
   const maxLogRows = deps.maxLogRows ?? 500;
   /** @type {string | null} */
   let rulesBaseHash = null;
+  /** @type {string | null} */
+  let editingLine = null;
   /**
    * Last `#439`/`#441` widening result shown to the operator for confirmation.
-   * @type {{ text: string, baseHash: string | null, widens: string[], lines: string[], widensSha256: string } | null}
+   * @type {{ line: string, text: string, baseHash: string | null, widens: string[], lines: string[], widensSha256: string } | null}
    */
   let pendingWidening = null;
 
@@ -143,7 +145,7 @@ export function createOpsViewController(deps) {
     const v = el("rules-verdict");
     v.hidden = false;
     v.className = `rules-verdict${ok ? "" : " is-bad"}`;
-    v.title = detail || msg;
+    v.title = visible(detail || msg);
     v.replaceChildren(iconEl(document, ok ? "check" : "alert", { size: 10 }), t("span", msg));
   }
 
@@ -173,6 +175,15 @@ export function createOpsViewController(deps) {
       });
       /** @type {Node[]} */
       const children = [t("div", page.rulesSourceHeading, { className: "hint" })];
+      if (editingLine !== null && page.line !== null && page.line !== editingLine) {
+        children.push(
+          t(
+            "div",
+            `Editing rules for ${editingLine} (current view: ${page.line}). Save will write ${editingLine}.`,
+            { className: "prop-widens-head" },
+          ),
+        );
+      }
       if (pendingWidening !== null && pendingWidening.widens.length > 0) {
         const wBox = document.createElement("div");
         wBox.className = "prop-widens";
@@ -208,9 +219,11 @@ export function createOpsViewController(deps) {
   }
 
   async function startRulesEdit() {
-    if (page.line === null) return;
+    const line = page.line;
+    if (line === null) return;
     pendingWidening = null;
-    const r = await deps.ask("rules.read", { line: page.line }, page.line);
+    const r = await deps.ask("rules.read", { line }, line);
+    if (page.line !== line) return;
     if (!r.ok) {
       setRulesVerdict(false, r.error.code, r.error.message ?? "");
       return;
@@ -218,6 +231,7 @@ export function createOpsViewController(deps) {
     const raw = /** @type {{ path?: unknown, text?: unknown, hash?: unknown, state?: unknown }} */ (
       r.result
     );
+    editingLine = line;
     rulesBaseHash = typeof raw?.hash === "string" ? raw.hash : null;
     page.rulesEditText = typeof raw?.text === "string" ? raw.text : page.rulesRawJson;
     if (typeof raw?.path === "string" && raw.path !== "") {
@@ -229,6 +243,8 @@ export function createOpsViewController(deps) {
   }
 
   function cancelRulesEdit() {
+    editingLine = null;
+    rulesBaseHash = null;
     page.rulesEditing = false;
     pendingWidening = null;
     clearRulesVerdict();
@@ -236,12 +252,14 @@ export function createOpsViewController(deps) {
   }
 
   async function checkCurrentRules() {
-    if (page.line === null) return;
     const ed = /** @type {HTMLTextAreaElement | null} */ (
       document.getElementById("rules-editor-input")
     );
     if (!page.rulesEditing || ed === null) {
-      const r = await deps.ask("rules.check", {}, page.line);
+      const line = page.line;
+      if (line === null) return;
+      const r = await deps.ask("rules.check", {}, line);
+      if (page.line !== line) return;
       if (!r.ok) {
         setRulesVerdict(false, r.error.code, r.error.message ?? "");
         return;
@@ -264,6 +282,9 @@ export function createOpsViewController(deps) {
       return;
     }
 
+    const line = editingLine;
+    const baseHash = rulesBaseHash;
+    if (line === null) return;
     const body = ed.value;
     try {
       JSON.parse(body);
@@ -271,11 +292,7 @@ export function createOpsViewController(deps) {
       setRulesVerdict(false, "Invalid JSON", err instanceof Error ? err.message : String(err));
       return;
     }
-    const r = await deps.ask(
-      "rules.check",
-      { line: page.line, text: body, base_hash: rulesBaseHash },
-      page.line,
-    );
+    const r = await deps.ask("rules.check", { line, text: body, base_hash: baseHash }, line);
     if (!r.ok) {
       const msg =
         r.error.code === "file_changed"
@@ -317,7 +334,9 @@ export function createOpsViewController(deps) {
   }
 
   async function saveEditedRules() {
-    if (page.line === null) return;
+    const line = editingLine;
+    const baseHash = rulesBaseHash;
+    if (!page.rulesEditing || line === null) return;
     const ed = /** @type {HTMLTextAreaElement | null} */ (
       document.getElementById("rules-editor-input")
     );
@@ -332,11 +351,7 @@ export function createOpsViewController(deps) {
     }
 
     // Spec §4.13 (#439/#441): ask the ui process what the unsaved text widens against base_hash.
-    const chk = await deps.ask(
-      "rules.check",
-      { line: page.line, text, base_hash: rulesBaseHash },
-      page.line,
-    );
+    const chk = await deps.ask("rules.check", { line, text, base_hash: baseHash }, line);
     if (!chk.ok) {
       const msg =
         chk.error.code === "file_changed"
@@ -371,15 +386,17 @@ export function createOpsViewController(deps) {
       if (
         widensSha === null ||
         pendingWidening === null ||
+        pendingWidening.line !== line ||
         pendingWidening.text !== text ||
-        pendingWidening.baseHash !== rulesBaseHash ||
+        pendingWidening.baseHash !== baseHash ||
         pendingWidening.widensSha256 !== widensSha
       ) {
         if (widensSha !== null) {
           page.rulesEditText = text;
           pendingWidening = {
+            line,
             text,
-            baseHash: rulesBaseHash,
+            baseHash,
             widens,
             lines,
             widensSha256: widensSha,
@@ -392,11 +409,11 @@ export function createOpsViewController(deps) {
     }
 
     /** @type {Record<string, unknown>} */
-    const writeParams = { line: page.line, text, base_hash: rulesBaseHash };
+    const writeParams = { line, text, base_hash: baseHash };
     if (needsSeenHash && widensSha !== null) {
       writeParams["widens_sha256"] = widensSha;
     }
-    const r = await deps.ask("rules.write", writeParams, page.line);
+    const r = await deps.ask("rules.write", writeParams, line);
     if (!r.ok) {
       if (r.error.code === "widens_unseen") {
         const errWidens = Array.isArray(r.error.widens) ? r.error.widens : [];
@@ -404,8 +421,9 @@ export function createOpsViewController(deps) {
         if (errWidens.length > 0 && errSha !== null) {
           page.rulesEditText = text;
           pendingWidening = {
+            line,
             text,
-            baseHash: rulesBaseHash,
+            baseHash,
             widens: errWidens,
             lines: [],
             widensSha256: errSha,
@@ -429,11 +447,19 @@ export function createOpsViewController(deps) {
       return;
     }
     const res = /** @type {{ hash?: unknown }} */ (r.result);
-    if (typeof res?.hash === "string") rulesBaseHash = res.hash;
-    pendingWidening = null;
-    page.rulesEditing = false;
-    setRulesVerdict(true, judged.takes_effect ? "Saved (live)" : "Saved draft");
-    await loadRules();
+    if (editingLine === line) {
+      rulesBaseHash = typeof res?.hash === "string" ? res.hash : null;
+      editingLine = null;
+      pendingWidening = null;
+      page.rulesEditing = false;
+    }
+    if (page.line === line) {
+      setRulesVerdict(true, judged.takes_effect ? "Saved (live)" : "Saved draft");
+      await loadRules();
+    } else {
+      deps.showReceipt(`Saved rules for ${line} (${judged.takes_effect ? "live" : "draft"}).`);
+      renderRulesPanel();
+    }
   }
 
   async function loadRules() {
@@ -449,6 +475,9 @@ export function createOpsViewController(deps) {
     const v = rulesView(/** @type {never} */ (r.result));
     page.rulesSourceHeading = v.heading;
     page.rulesRawJson = v.json;
+    editingLine = null;
+    rulesBaseHash = null;
+    pendingWidening = null;
     page.rulesEditing = false;
     clearRulesVerdict();
     renderRulesPanel();
@@ -490,7 +519,9 @@ export function createOpsViewController(deps) {
 
         const row = document.createElement("div");
         row.className = "acct-row-item";
-        row.title = `${host} · ${dir || "single"} · ${hookStr || "unknown"} · ${sessRaw || "none"}`;
+        row.title = visible(
+          `${host} · ${dir || "single"} · ${hookStr || "unknown"} · ${sessRaw || "none"}`,
+        );
 
         const left = document.createElement("div");
         left.className = "acct-row-left";
@@ -514,7 +545,7 @@ export function createOpsViewController(deps) {
         if (!hookOk) {
           const warnTag = document.createElement("span");
           warnTag.className = "acct-tag is-warn";
-          warnTag.title = hookStr || "Hook not installed";
+          warnTag.title = visible(hookStr || "Hook not installed");
           warnTag.append(iconEl(document, "alert", { size: 9 }));
           right.append(warnTag);
         }

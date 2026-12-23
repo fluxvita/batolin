@@ -195,7 +195,7 @@ export function renderTriageDock(ctx) {
     const tag = doc.createElement("button");
     tag.type = "button";
     tag.className = `tr-seat-tag${isBad ? " is-bad" : ""}`;
-    tag.title = seatName ? `View ${displaySeat} details` : item.badge;
+    tag.title = visible(seatName ? `View ${displaySeat} details` : item.badge);
     tag.append(iconEl(doc, kindIcon, { size: 11 }), te(doc, "span", displaySeat));
     tag.addEventListener("click", () => {
       if (seatName && ctx.objects.has(seatName)) ctx.onInspectSeat(seatName);

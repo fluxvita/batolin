@@ -565,7 +565,7 @@ export function createInboxSheetController(deps) {
 
       const hashRow = document.createElement("div");
       hashRow.className = "prop-hash";
-      hashRow.title = detail.content_sha256;
+      hashRow.title = visible(detail.content_sha256);
       const expLabel = formatExpiryShort(detail.expires_at_ms);
       hashRow.append(
         iconEl(document, "lock", { size: 11 }),
@@ -680,6 +680,13 @@ export function createInboxSheetController(deps) {
 
       /** @param {"confirm" | "reject"} action */
       const submitDecision = async (action) => {
+        if (action === "confirm" && isHandoverUnknown) {
+          errP.textContent =
+            "Missing target_here; cannot choose proposal.confirm vs hub.accept (upgrade or use the CLI).";
+          errP.hidden = false;
+          pass.value = "";
+          return;
+        }
         const secret = pass.value;
         if (!secret) {
           errP.textContent = "Enter your local passphrase to prove presence.";
@@ -690,13 +697,6 @@ export function createInboxSheetController(deps) {
         if (confirmBtn !== null) confirmBtn.disabled = true;
         rejectBtn.disabled = true;
         errP.hidden = true;
-        if (action === "confirm" && isHandoverUnknown) {
-          errP.textContent =
-            "Missing target_here; cannot choose proposal.confirm vs hub.accept (upgrade or use the CLI).";
-          errP.hidden = false;
-          pass.value = "";
-          return;
-        }
         try {
           const listenSelect = /** @type {HTMLSelectElement | null} */ (
             document.getElementById("prop-hub-listen")
@@ -725,7 +725,7 @@ export function createInboxSheetController(deps) {
               });
               return;
             }
-            const msg = r.error.message ? `：${r.error.message}` : "";
+            const msg = r.error.message ? `: ${r.error.message}` : "";
             errP.textContent = `Action failed (${r.error.code}${msg})`;
             errP.hidden = false;
             return;
@@ -756,7 +756,7 @@ export function createInboxSheetController(deps) {
             if (st !== "confirmed" && st !== "rejected") {
               const reason =
                 typeof rawRes?.["reason"] === "string" && rawRes["reason"] !== ""
-                  ? `：${rawRes["reason"]}`
+                  ? `: ${rawRes["reason"]}`
                   : "";
               errP.textContent = `Action did not take effect (state: ${st || "unknown"}${reason}).`;
               errP.hidden = false;
@@ -765,7 +765,7 @@ export function createInboxSheetController(deps) {
           } else if (typeof rawRes?.["state"] === "string" && rawRes["state"] !== "confirmed") {
             const reason =
               typeof rawRes?.["reason"] === "string" && rawRes["reason"] !== ""
-                ? `：${rawRes["reason"]}`
+                ? `: ${rawRes["reason"]}`
                 : "";
             errP.textContent = `Hub accept did not take effect (state: ${rawRes["state"]}${reason}).`;
             errP.hidden = false;
@@ -803,7 +803,7 @@ export function createInboxSheetController(deps) {
 
       form.addEventListener("submit", (e) => {
         e.preventDefault();
-        if (detail.may_confirm && !isHandoverUnknown) void submitDecision("confirm");
+        if (detail.may_confirm) void submitDecision("confirm");
       });
       rejectBtn.addEventListener("click", () => void submitDecision("reject"));
       foot.append(rejectBtn, ...(confirmBtn !== null ? [confirmBtn] : []));

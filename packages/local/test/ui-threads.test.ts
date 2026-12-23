@@ -686,8 +686,8 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
         signals: { quota: { level: "ok", used: 0.4 } },
       },
       {
-        seat: "julian-core",
-        user: "julian",
+        seat: "sam-core",
+        user: "sam",
         host: "claude-code",
         account: "secret-foreign-acct",
         instance: {},
@@ -709,8 +709,8 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
         { seat: "api", user: "alice", device_name: "dev-desktop", state: "working", instance: {} },
       ],
       [
-        "julian-core",
-        { seat: "julian-core", user: "julian", device_name: null, state: "working", instance: {} },
+        "sam-core",
+        { seat: "sam-core", user: "sam", device_name: null, state: "working", instance: {} },
       ],
       [
         "bench",
@@ -723,7 +723,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
       open: [
         {
           from: { user: "alice", match: "pm" },
-          to: { user: "julian", match: "julian-*" },
+          to: { user: "sam", match: "sam-*" },
           deliver: "passive",
         },
       ],
@@ -731,7 +731,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
     const gates = openGates(rules, objs.values(), "alice");
     assert.equal(gates.length, 1);
     assert.equal(gates[0]?.maxDeliver, "passive");
-    assert.deepEqual(gates[0]?.seats, ["julian-core"]);
+    assert.deepEqual(gates[0]?.seats, ["sam-core"]);
 
     const msgs = [
       msg({
@@ -761,7 +761,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
       msg({
         id: "c2",
         ts: "2026-01-01T10:03:00Z",
-        subject: "seat.julian-core",
+        subject: "seat.sam-core",
         from: seat("pm"),
         refs: ["r1"],
         body: "Core",
@@ -770,10 +770,10 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
     const threads = buildThreads(msgs, objs);
 
     const imp = subtreeImpact("r1", threads, objs, "alice");
-    assert.deepEqual(imp.foreignSeats, ["julian-core"]);
+    assert.deepEqual(imp.foreignSeats, ["sam-core"]);
 
     const flows = activeFlowEdges(msgs, threads, "r1", objs, "alice", "mac-mini");
-    const crossUser = flows.find((f) => f.to === "julian-core");
+    const crossUser = flows.find((f) => f.to === "sam-core");
     assert.equal(crossUser?.boundary, "cross_user");
 
     const sum = taskTreeSummary("r1", threads, objs);
@@ -787,12 +787,12 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
       { seat: "pm", user: "alice", device_name: "dev-desktop", state: "idle", instance: {} },
       { seat: "design", user: "alice", state: "idle", instance: {} },
       {
-        seat: "julian-core",
-        user: "julian",
+        seat: "sam-core",
+        user: "sam",
         device_name: null,
         state: "working",
         instance: {},
-        transparent_preview: { device_name: "julian-mbp" },
+        transparent_preview: { device_name: "sam-laptop" },
       },
     ];
     const teamRules = {
@@ -801,7 +801,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
       open: [
         {
           from: { user: "alice", match: "pm" },
-          to: { user: "julian", match: "julian-*" },
+          to: { user: "sam", match: "sam-*" },
           deliver: "passive",
         },
       ],
@@ -813,7 +813,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
       me: "alice",
       width: 1100,
       openGatesList: openGates(teamRules, teamObjs, "alice"),
-      collabVisibility: new Map([["julian", "blackbox"]]),
+      collabVisibility: new Map([["sam", "blackbox"]]),
     });
     assert.equal(bb.team, true);
     assert.ok(bb.divider !== null);
@@ -831,10 +831,10 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
       me: "alice",
       width: 1100,
       openGatesList: openGates(teamRules, teamObjs, "alice"),
-      collabVisibility: new Map([["julian", "transparent"]]),
+      collabVisibility: new Map([["sam", "transparent"]]),
     });
     assert.equal(
-      tr.enclosures.some((e) => e.isForeign && e.name === "julian-mbp"),
+      tr.enclosures.some((e) => e.isForeign && e.name === "sam-laptop"),
       true,
       "transparent reveals foreign device",
     );
@@ -1066,7 +1066,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
     const teamStates = new Map<string, Record<string, unknown>>([
       ["pm", { seat: "pm", user: "alice", state: "idle", instance: {} }],
       ["api", { seat: "api", user: "alice", state: "working", instance: {} }],
-      ["julian-core", { seat: "julian-core", user: "julian", state: "working", instance: {} }],
+      ["sam-core", { seat: "sam-core", user: "sam", state: "working", instance: {} }],
       ["mia-web", { seat: "mia-web", user: "mia", state: "idle", instance: {} }],
     ]);
     const teamRules = {
@@ -1076,7 +1076,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
       open: [
         {
           from: { user: "alice", match: "pm" },
-          to: { user: "julian", match: "julian-*" },
+          to: { user: "sam", match: "sam-*" },
           deliver: "passive",
         },
         {
@@ -1089,22 +1089,22 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
 
     const pmPerm = evaluatePermissions(teamRules, teamStates, "alice", "pm");
     assert.equal(pmPerm.outgoing.get("api")?.canManage, true);
-    assert.equal(pmPerm.outgoing.get("julian-core")?.maxDeliver, "passive");
+    assert.equal(pmPerm.outgoing.get("sam-core")?.maxDeliver, "passive");
     assert.equal(pmPerm.outgoing.get("mia-web")?.maxDeliver, "turn");
 
     // Dry-run: `turn` against passive-only airlock MUST be denied; `passive` allowed!
     assert.equal(
-      dryRunDispatch(teamRules, teamStates, "alice", "pm", "julian-core", "turn").verdict,
+      dryRunDispatch(teamRules, teamStates, "alice", "pm", "sam-core", "turn").verdict,
       "deny",
     );
     assert.equal(
-      dryRunDispatch(teamRules, teamStates, "alice", "pm", "julian-core", "passive").verdict,
+      dryRunDispatch(teamRules, teamStates, "alice", "pm", "sam-core", "passive").verdict,
       "allow",
     );
 
-    // Cross-user isolation: non-hub `api` cannot reach `julian-core` directly
+    // Cross-user isolation: non-hub `api` cannot reach `sam-core` directly
     const apiPerm = evaluatePermissions(teamRules, teamStates, "alice", "api");
-    assert.equal(apiPerm.outgoing.get("julian-core")?.effect, "isolated");
+    assert.equal(apiPerm.outgoing.get("sam-core")?.effect, "isolated");
 
     // Mesh explicit deny overrides allow
     const meshStates = new Map<string, Record<string, unknown>>([
@@ -1160,12 +1160,12 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
             },
           ],
           [
-            "julian-core",
+            "sam-core",
             {
-              seat: "julian-core",
-              user: "julian",
-              device_name: "julian-mbp",
-              account: "julian@work",
+              seat: "sam-core",
+              user: "sam",
+              device_name: "sam-laptop",
+              account: "sam@work",
               state: "working",
               instance: {},
             },
@@ -1175,12 +1175,12 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
     ];
     const res = sharedResourceGraph(snaps, "alice-laptop", "alice");
     assert.equal(
-      res.devices.some((d) => d.label === "julian-mbp"),
+      res.devices.some((d) => d.label === "sam-laptop"),
       false,
       "§6.2 excludes collaborator device",
     );
     assert.equal(
-      res.quotas.some((q) => q.label === "julian@work"),
+      res.quotas.some((q) => q.label === "sam@work"),
       false,
       "§6.2 excludes collaborator account",
     );

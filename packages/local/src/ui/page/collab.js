@@ -392,8 +392,9 @@ export function renderRoster(target, v) {
           th.status !== "done" && (th.assignees.includes(name) || th.participants.includes(name)),
       )
       .sort((a, b2) => (b2.updated < a.updated ? -1 : b2.updated > a.updated ? 1 : 0))[0];
-    b.title =
-      latest !== undefined ? `Open latest thread for "${label}"` : `Send to "${label}" (@${name})`;
+    b.title = visible(
+      latest !== undefined ? `Open latest thread for "${label}"` : `Send to "${label}" (@${name})`,
+    );
     b.addEventListener("click", () => {
       if (latest !== undefined) v.onSelect(latest.id);
       v.onFocusReply(name);
@@ -668,7 +669,7 @@ function decision(seat, o, v) {
     sq.optionItems.forEach((opt, idx) => {
       const optBtn = h("button", `drawer-q-opt${opt.recommended ? " is-rec" : ""}`);
       /** @type {HTMLButtonElement} */ (optBtn).type = "button";
-      optBtn.title = `Run option ${idx + 1} (⌘Z to undo within 4s)${opt.desc ? `\n${opt.desc}` : ""}`;
+      optBtn.title = visible(`Run option ${idx + 1}${opt.desc ? `\n${opt.desc}` : ""}`);
       const goWrap = h("span", "drawer-q-opt-go");
       goWrap.append(iconEl(document, "chevron-right", { size: 11 }));
       const bodyWrap = h("div", "drawer-q-opt-body");
@@ -692,9 +693,7 @@ function decision(seat, o, v) {
 
   const row = h("div", "decision-actions");
   if (hasOpts) {
-    row.append(
-      t("span", "Click an option above to run it (⌘Z to undo within 4s).", { className: "hint" }),
-    );
+    row.append(t("span", "Click an option above to run it.", { className: "hint" }));
     if (v.onOpenDecision !== undefined) {
       const detBtn = t("button", "Full context", { className: "btn-line sm" });
       detBtn.addEventListener("click", () => v.onOpenDecision?.(seat, o));
@@ -911,12 +910,12 @@ export function renderRelations(target, v) {
     for (const sItem of rel.shared.slice(0, 4)) {
       const b = h("button", "shared-row");
       b.type = "button";
-      const seatNames = sItem.seats.map((st) => seatLabel(v, st)).join("、");
+      const seatNames = sItem.seats.map((st) => seatLabel(v, st)).join(", ");
       b.append(
         t("span", seatNames, { className: "crew-tag" }),
         t("span", clip(sItem.thread.title, 22), { className: "shared-title" }),
       );
-      b.title = `Active alongside ${seatNames}: ${sItem.thread.title}`;
+      b.title = visible(`Active alongside ${seatNames}: ${sItem.thread.title}`);
       b.addEventListener("click", () => v.onSelect(sItem.thread.id));
       sharedBox.append(b);
     }
@@ -967,7 +966,7 @@ function openList(open, v, th) {
         t("span", x.title, { className: "open-title" }),
         t("small", clip(note, 12)),
       );
-      b.title = `${STATUS_TEXT[x.status]} · ${x.title}`;
+      b.title = visible(`${STATUS_TEXT[x.status]} · ${x.title}`);
       b.addEventListener("click", () => v.onSelect(x.id));
       li.append(b);
       return li;

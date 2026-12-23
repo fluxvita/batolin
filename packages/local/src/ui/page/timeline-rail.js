@@ -125,7 +125,9 @@ export function renderTimelineRail(ctx) {
       iconEl(doc, "server", { size: 11 }),
       te(doc, "span", `${cov.visibleDevices}/${cov.totalDevices}`),
     );
-    covEl.title = `Showing messages seen by this device (${cov.localDevice}) only; remote devices (${cov.remoteDevices.join(", ")}) require sync.`;
+    covEl.title = visible(
+      `Showing messages seen by this device (${cov.localDevice}) only; remote devices (${cov.remoteDevices.join(", ")}) require sync.`,
+    );
   }
 
   const filtered = entries.filter((e) => {
@@ -212,7 +214,7 @@ export function renderTimelineRail(ctx) {
       if (s.anchorSource !== null) {
         const aic = doc.createElement("span");
         aic.className = "tl-anchor-ic";
-        aic.title = `Source: ${s.anchorSource}`;
+        aic.title = visible(`Source: ${s.anchorSource}`);
         aic.append(iconEl(doc, "source", { size: 12 }));
         meta.append(aic);
       }
@@ -227,7 +229,9 @@ export function renderTimelineRail(ctx) {
           s.blockedSeats.length > 0
             ? `${s.doneChildren}/${s.totalChildren} !`
             : `${s.doneChildren}/${s.totalChildren}`;
-        rp.title = `Sub-threads ${s.doneChildren}/${s.totalChildren}${s.blockedSeats.length > 0 ? ` · blocked: ${s.blockedSeats.join(", ")}` : ""}`;
+        rp.title = visible(
+          `Sub-threads ${s.doneChildren}/${s.totalChildren}${s.blockedSeats.length > 0 ? ` · blocked: ${s.blockedSeats.join(", ")}` : ""}`,
+        );
         meta.append(rp);
       }
 
@@ -278,7 +282,7 @@ export function renderTimelineRail(ctx) {
                 ? "pulse"
                 : "threads";
         chip.append(iconEl(doc, evIcon, { size: 11 }), te(doc, "span", `@${ev.label}`));
-        chip.title = `@${ev.seat} · ${clock(ev.ts)}`;
+        chip.title = visible(`@${ev.seat} · ${clock(ev.ts)}`);
         chip.addEventListener("click", (e) => {
           e.stopPropagation();
           if (entry.line !== null) {

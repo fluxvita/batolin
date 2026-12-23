@@ -18,10 +18,12 @@ import {
 } from "../src/ui/page/boot.js";
 import {
   accountEnvPayload,
+  handleBoardEnded,
   hasVersionChanged,
   parseSeatEnterResult,
   parseUiInfo,
 } from "../src/ui/page/capabilities.js";
+import { renderRelations } from "../src/ui/page/collab.js";
 import {
   claimPendingJoin,
   createInboxSheetController,
@@ -35,11 +37,14 @@ import {
   evaluateLiveNudges,
   HISTORICAL_NUDGE_GRACE_MS,
   MAX_SEEN_NUDGE_KEYS,
+  makeAlertSeatOpener,
 } from "../src/ui/page/notify.js";
 import { createOpsViewController, parseRulesCheckJudged } from "../src/ui/page/ops-view.js";
 import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
 import { formatDurationShort, renderPlainText, visible } from "../src/ui/page/text.js";
 import { normalizeDecisionInbox } from "../src/ui/page/threads.js";
+import { renderTimelineRail } from "../src/ui/page/timeline-rail.js";
+import { renderTriageDock } from "../src/ui/page/triage-dock.js";
 
 const PAGE = new URL("../src/ui/page/", import.meta.url);
 const TOKEN = "BBBBBBBBBBBBBBBBBBBBBB";
@@ -353,7 +358,7 @@ describe("0034 UI page API helpers", () => {
             content_sha256: sha,
             page: {
               title: "Update rules on team-line",
-              widens: ["passive -> turn for julian-*"],
+              widens: ["passive -> turn for sam-*"],
               lines: ["line: team-line"],
             },
           },
@@ -390,7 +395,7 @@ describe("0034 UI page API helpers", () => {
     assert.equal(shown.ok, true);
     if (!shown.ok) throw new Error("expected ok");
     assert.equal(shown.detail.content_sha256, sha);
-    assert.deepEqual(shown.detail.page.widens, ["passive -> turn for julian-*"]);
+    assert.deepEqual(shown.detail.page.widens, ["passive -> turn for sam-*"]);
 
     const confirmed = await submitProposalDecision(ask, {
       proposalId: shown.detail.proposal_id,
@@ -882,13 +887,18 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       contains: (c: string) => boolean;
       toggle: (c: string, force?: boolean) => void;
     };
+    parentNode: FakeEl | null;
+    readonly nextElementSibling: FakeEl | null;
     appendChild: (n: FakeEl) => FakeEl;
     append: (...ns: FakeEl[]) => void;
+    insertBefore: (n: FakeEl, ref: FakeEl | null) => FakeEl;
+    remove: () => void;
     replaceChildren: (...ns: FakeEl[]) => void;
     addEventListener: (
       ev: string,
       fn: (e: { preventDefault?: () => void; stopPropagation?: () => void }) => unknown,
     ) => void;
+    getAttribute: (k: string) => string | null;
     setAttribute: (k: string, v: string) => void;
     removeAttribute: (k: string) => void;
     focus: () => void;
@@ -941,14 +951,44 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             else set.delete(c);
           },
         },
+        parentNode: null,
+        get nextElementSibling() {
+          if (node.parentNode === null) return null;
+          const idx = node.parentNode.children.indexOf(node);
+          return idx >= 0 ? (node.parentNode.children[idx + 1] ?? null) : null;
+        },
         appendChild: (n) => {
+          n.parentNode = node;
           node.children.push(n);
           return n;
         },
         append: (...ns) => {
-          for (const n of ns) node.children.push(n);
+          for (const n of ns) {
+            n.parentNode = node;
+            node.children.push(n);
+          }
+        },
+        insertBefore: (n, ref) => {
+          n.remove();
+          n.parentNode = node;
+          if (ref === null) {
+            node.children.push(n);
+            return n;
+          }
+          const idx = node.children.indexOf(ref);
+          if (idx < 0) node.children.push(n);
+          else node.children.splice(idx, 0, n);
+          return n;
+        },
+        remove: () => {
+          if (node.parentNode === null) return;
+          const idx = node.parentNode.children.indexOf(node);
+          if (idx >= 0) node.parentNode.children.splice(idx, 1);
+          node.parentNode = null;
         },
         replaceChildren: (...ns) => {
+          for (const prev of node.children) prev.parentNode = null;
+          for (const n of ns) n.parentNode = node;
           node.children = [...ns];
         },
         addEventListener: (ev, fn) => {
@@ -956,6 +996,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           list.push(fn);
           node.listeners[ev] = list;
         },
+        getAttribute: (k) => node.attrs[k] ?? null,
         setAttribute: (k, v) => {
           node.attrs[k] = v;
         },
@@ -1397,13 +1438,21 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         false,
       );
       assert.equal(dom.findAll(sheet, (n) => n.dataset["propConfirm"] === "1").length, 0);
+      const passUnknown = dom.doc.getElementById("prop-passphrase");
       const formUnknown = dom.findAll(sheet, (n) => n.tag === "form")[0];
-      assert.ok(formUnknown !== undefined);
+      assert.ok(passUnknown !== null && formUnknown !== undefined);
+      passUnknown.value = "should-clear-on-enter";
       await formUnknown.dispatch("submit");
       await flush();
+      assert.equal(passUnknown.value, "");
       assert.equal(
         calls.some((c) => c.op === "hub.accept" || c.op === "proposal.confirm"),
         false,
+      );
+      assert.ok(
+        dom
+          .findAll(sheet, (n) => n.className === "prop-err" && !n.hidden)
+          .some((e) => e.textContent.includes("target_here")),
       );
       const passWithdraw = dom.doc.getElementById("prop-passphrase");
       const rejectBtn = dom
@@ -1796,6 +1845,395 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     } finally {
       dom.restore();
     }
+  });
+
+  it("latches editingLine across rules.read, rules.check, and rules.write when switching lines", async () => {
+    const dom = installFakeDom([
+      "rules",
+      "rules-verdict",
+      "rules-edit-btn",
+      "rules-save-btn",
+      "rules-cancel-btn",
+    ]);
+    try {
+      const sameDefaultHash = "d".repeat(64);
+      const calls: { op: string; argLine: string | null | undefined; paramLine: unknown }[] = [];
+      const receipts: string[] = [];
+      let releaseCheck!: () => void;
+      const checkGate = new Promise<void>((r) => {
+        releaseCheck = r;
+      });
+      const page = {
+        line: "line-a",
+        rules: { version: 3, grants: [] },
+        rulesRev: 1,
+        rulesEditing: false,
+        rulesEditText: "",
+        rulesSourceHeading: "",
+        rulesRawJson: '{"version":3}',
+        rawAccountsList: [],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const ctrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>, line?: string | null) => {
+          calls.push({ op, argLine: line, paramLine: params?.["line"] });
+          if (op === "rules.read") {
+            return {
+              ok: true as const,
+              result: {
+                path: "lines/line-a/rules.json",
+                text: '{"version":3}',
+                hash: sameDefaultHash,
+              },
+            };
+          }
+          if (op === "rules.check") {
+            await checkGate;
+            return {
+              ok: true as const,
+              result: {
+                ok: true,
+                problems: [],
+                widens: [],
+                lines: [],
+                takes_effect: true,
+                widens_sha256: null,
+              },
+            };
+          }
+          if (op === "rules.write") {
+            return { ok: true as const, result: { hash: "e".repeat(64) } };
+          }
+          if (op === "rules.show") {
+            return {
+              ok: true as const,
+              result: { line, source: "rules.json", rules: { version: 3 }, defaulted: [] },
+            };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        showError: () => {},
+        showReceipt: (msg: string) => receipts.push(msg),
+        draw: () => {},
+      });
+
+      await ctrl.startRulesEdit();
+      const ed = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed !== null);
+      ed.value = '{"version":3,"grants":[]}';
+
+      // Switch to line-b while rules.check is in flight; rules.write must still target line-a.
+      const saveP = ctrl.saveEditedRules();
+      page.line = "line-b";
+      releaseCheck();
+      await saveP;
+
+      const checkCall = calls.find((c) => c.op === "rules.check");
+      const writeCall = calls.find((c) => c.op === "rules.write");
+      assert.equal(checkCall?.argLine, "line-a");
+      assert.equal(checkCall?.paramLine, "line-a");
+      assert.equal(writeCall?.argLine, "line-a");
+      assert.equal(writeCall?.paramLine, "line-a");
+      assert.equal(
+        calls.some((c) => c.op === "rules.show"),
+        false,
+      );
+      assert.ok(receipts.some((r) => r.includes("line-a")));
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("binds notification seat actions to the originating line", () => {
+    const opened: { seat: string; opts: unknown }[] = [];
+    const openAction = makeAlertSeatOpener(
+      (seat, opts) => {
+        opened.push({ seat, opts });
+      },
+      "shared",
+      "line-a",
+    );
+    openAction();
+    assert.deepEqual(opened, [{ seat: "shared", opts: { line: "line-a" } }]);
+  });
+
+  it("renders full visible URLs for waiting-item links in seat drawer", async () => {
+    const dom = installFakeDom([
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-notice",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "triage-dock",
+    ]);
+    try {
+      const fullUrl = "https://github.com/acme/web/pull/1?tab=files#diff-abc";
+      const page: Record<string, unknown> = {
+        line: "line-a",
+        connected: false,
+        nextId: 1,
+        me: "alice",
+        localDevice: "laptop-a",
+        status: {
+          objects: new Map([
+            [
+              "dev",
+              {
+                seat: "dev",
+                state: "blocked",
+                host: "claude-code",
+                user: "alice",
+                waiting_for: `Review ${fullUrl}`,
+              },
+            ],
+          ]),
+        },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "overview",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "all",
+        queueTickets: { begin: () => 1, current: () => true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        sendWs: () => false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+      drawerCtrl.openSeatDrawer("dev");
+      await flush();
+      const link = dom.findAll(dom.el("drawer-health-sec"), (n) => n.tag === "a")[0];
+      assert.ok(link !== undefined);
+      const label = dom.findAll(link, (n) => n.tag === "span")[0];
+      assert.equal(label?.textContent, fullUrl);
+      assert.equal(link.title, fullUrl);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("escapes control and bidi characters in dynamic titles across views", async () => {
+    const dom = installFakeDom(["accounts", "triage-dock", "needs-pill"]);
+    try {
+      const poison = "dev\u001b[31m\u202e";
+      const page = {
+        line: "line-a",
+        rawAccountsList: [{ host: "claude-code", config_dir: poison, hook: "installed" }],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const opsCtrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: page.rawAccountsList })) as never,
+        showError: () => {},
+        showReceipt: () => {},
+        draw: () => {},
+      });
+      await opsCtrl.loadAccounts();
+      const acctRow = dom.findAll(dom.el("accounts"), (n) => n.className === "acct-row-item")[0];
+      assert.ok(acctRow !== undefined);
+      assert.ok(acctRow.title.includes("⟨U+202E⟩"));
+      assert.equal(acctRow.title.includes("\u202e"), false);
+
+      const objects = new Map<string, Record<string, unknown>>([
+        [
+          "s1",
+          {
+            seat: "s1",
+            session_name: poison,
+            state: "blocked",
+            device_name: poison,
+            instance: {},
+            attention: { kind: "question" },
+            waiting_for: "help",
+          },
+        ],
+        ["s2", { seat: "s2", state: "idle", device_name: poison, instance: {} }],
+      ]);
+      renderTriageDock({
+        doc: dom.doc as never,
+        dockEl: dom.el("triage-dock") as never,
+        needsPill: dom.el("needs-pill") as never,
+        objects,
+        threads: new Map(),
+        localDevice: "local",
+        archivedAlerts: new Set(),
+        otherLineBlockers: [],
+        triageOpen: true,
+        suppressDock: false,
+        activeIndex: 0,
+        now: Date.now(),
+        onToggleOpen: () => {},
+        onClear: () => {},
+        onOpenThread: () => {},
+        onInspectSeat: () => {},
+        onJumpOtherLine: () => {},
+      });
+      const tagBtn = dom.findAll(dom.el("triage-dock"), (n) =>
+        n.className.includes("tr-seat-tag"),
+      )[0];
+      assert.ok(tagBtn !== undefined);
+      assert.ok(tagBtn.title.includes("⟨U+202E⟩"));
+      assert.equal(tagBtn.title.includes("\u202e"), false);
+
+      const mkList = () => dom.doc.createElement("div");
+      const relMap = mkList();
+      const relOpen = mkList();
+      const relPeople = mkList();
+      const threadMap = new Map([
+        [
+          "t1",
+          {
+            id: "t1",
+            title: "Main",
+            status: "quiet" as const,
+            opener: "s1",
+            assignees: ["s1"],
+            participants: ["s1"],
+            messages: [],
+            parent: null,
+            children: [],
+            updated: "2026-12-23T00:00:00Z",
+          },
+        ],
+        [
+          "t2",
+          {
+            id: "t2",
+            title: poison,
+            status: "quiet" as const,
+            opener: "s1",
+            assignees: ["s1"],
+            participants: ["s1"],
+            messages: [],
+            parent: null,
+            children: [],
+            updated: "2026-12-23T00:01:00Z",
+          },
+        ],
+      ]);
+      renderRelations(
+        { map: relMap as never, list: relOpen as never, people: relPeople as never },
+        {
+          threads: threadMap as never,
+          selected: "t1",
+          states: objects as never,
+          me: "alice",
+          onSelect: () => {},
+        } as never,
+      );
+      const sharedBtn = dom.findAll(relMap, (n) => n.className === "shared-row")[0];
+      const openBtn = dom.findAll(relOpen, (n) => n.className === "open-row")[0];
+      assert.ok(sharedBtn?.title.includes("⟨U+202E⟩"));
+      assert.equal(sharedBtn?.title.includes("\u202e"), false);
+      assert.ok(openBtn?.title.includes("⟨U+202E⟩"));
+      assert.equal(openBtn?.title.includes("\u202e"), false);
+
+      const covEl = mkList();
+      renderTimelineRail({
+        doc: dom.doc as never,
+        filtersEl: mkList() as never,
+        covEl: covEl as never,
+        hintEl: mkList() as never,
+        bodyEl: mkList() as never,
+        objects,
+        messages: new Map(),
+        threads: threadMap as never,
+        localDevice: "local",
+        me: "alice",
+        filter: "all",
+        highlightedThread: null,
+        selectedSeat: null,
+        constellationMode: false,
+        onFilterChange: () => {},
+        onHighlightThread: () => {},
+        onOpenThread: () => {},
+        onInspectSeat: () => {},
+        onCloseThread: () => {},
+        onJumpLineThread: () => {},
+      });
+      assert.ok(covEl.title.includes("⟨U+202E⟩"));
+      assert.equal(covEl.title.includes("\u202e"), false);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("clears boardId, leaves live status, and notifies when board.follow ends", () => {
+    const page: { boardId: number | null; boardEndReason: string | null } = {
+      boardId: 7,
+      boardEndReason: null,
+    };
+    const says: [string, string][] = [];
+    const receipts: [string, boolean | undefined][] = [];
+    let draws = 0;
+    const deps = {
+      say: (text: string, cls: string) => says.push([text, cls]),
+      showReceipt: (msg: string, isError?: boolean) => receipts.push([msg, isError]),
+      draw: () => {
+        draws++;
+      },
+    };
+
+    assert.equal(handleBoardEnded(page, { type: "ended", id: 99 }, deps), false);
+    assert.equal(page.boardId, 7);
+    assert.equal(draws, 0);
+
+    const handled = handleBoardEnded(
+      page,
+      { type: "ended", id: 7, error: { code: "session_lost", message: "dropped" } },
+      deps,
+    );
+    assert.equal(handled, true);
+    assert.equal(page.boardId, null);
+    assert.equal(page.boardEndReason, "session_lost");
+    assert.deepEqual(says, [["stopped (session_lost)", "off"]]);
+    assert.deepEqual(receipts, [
+      ["Board follow ended (session_lost: dropped); live updates stopped.", true],
+    ]);
+    assert.equal(draws, 1);
+
+    page.boardId = 8;
+    assert.equal(handleBoardEnded(page, { type: "ended", id: 8 }, deps), true);
+    assert.equal(page.boardId, null);
+    assert.equal(page.boardEndReason, "ended");
   });
 
   it("evicts expired ms-int proposals and parses real server timestamps (#3)", () => {

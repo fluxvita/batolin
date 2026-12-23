@@ -187,7 +187,7 @@ export function createSeatDrawerController(deps) {
     try {
       const r = await deps.ask(op, { seat }, targetLine);
       if (!r.ok) {
-        const msg = r.error.message ? `：${r.error.message}` : "";
+        const msg = r.error.message ? `: ${r.error.message}` : "";
         deps.showReceipt(`${op} failed (${r.error.code}${msg})`, true);
         if (btn !== null) triggerShake(btn);
         return;
@@ -493,7 +493,8 @@ export function createSeatDrawerController(deps) {
         a.href = lk.url;
         a.target = "_blank";
         a.rel = "noopener noreferrer";
-        a.append(iconEl(document, "link", { size: 10 }), t("span", `${lk.provider} · ${lk.label}`));
+        a.title = visible(lk.url);
+        a.append(iconEl(document, "link", { size: 10 }), t("span", lk.url));
         healthSec.append(a);
       }
     } else {

@@ -66,7 +66,7 @@ function rememberSeenKey(seenKeys, key, maxSize = MAX_SEEN_NUDGE_KEYS) {
  *   lineActivatedAt: number,
  *   alerts: readonly A[],
  *   doneThreads: readonly D[],
- *   completions: readonly C[],
+ *   completions?: readonly C[],
  *   maxSeenKeys?: number,
  * }} opts
  * @returns {{
@@ -89,7 +89,7 @@ export function evaluateLiveNudges(opts) {
     for (const d of opts.doneThreads) {
       if (rememberSeenKey(opts.seenKeys, d.key, maxKeys)) changed = true;
     }
-    for (const c of opts.completions) {
+    for (const c of opts.completions ?? []) {
       if (rememberSeenKey(opts.seenKeys, c.key, maxKeys)) changed = true;
     }
     return {
@@ -122,7 +122,7 @@ export function evaluateLiveNudges(opts) {
   }
   /** @type {C[]} */
   const freshCompletions = [];
-  for (const c of opts.completions) {
+  for (const c of opts.completions ?? []) {
     if (rememberSeenKey(opts.seenKeys, c.key, maxKeys)) {
       changed = true;
       if (Number.isFinite(c.finishedMs) && c.finishedMs >= cutoff) {
@@ -347,4 +347,18 @@ export function showLiveNudgeBar({ isOverlay, state, cfg }) {
     };
     arm(drainMs);
   }
+}
+
+/**
+ * Binds a notification action to the `{ line, seat }` active when the notification was emitted
+ * so switching lines before clicking never opens a different line's seat with the same name.
+ * @param {(seat: string, opts?: { line?: string }) => void} openSeatDrawer
+ * @param {string} seat
+ * @param {string | null} line
+ */
+export function makeAlertSeatOpener(openSeatDrawer, seat, line) {
+  const targetLine = typeof line === "string" && line !== "" ? line : null;
+  return () => {
+    openSeatDrawer(seat, targetLine !== null ? { line: targetLine } : undefined);
+  };
 }
