@@ -36,7 +36,7 @@ export const seatRegister: Command = {
       }
     }
     const client = await ctx.connect(line === null ? {} : { line });
-    const r = (await client.request("seat.register", { name })) as {
+    const r = (await client.request("seat.register", { name, via: "command" })) as {
       seat: string;
       instance: string;
       credential?: string;
