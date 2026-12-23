@@ -19,7 +19,7 @@ import type { Client } from "../../client.ts";
 import { resolveHome } from "../../home.ts";
 import { PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
-import { findHost, readHosts } from "../../local/host-exe.ts";
+import { currentHosts, findHost, givenPath, stablePath } from "../../local/host-exe.ts";
 import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -198,12 +198,14 @@ export async function findDsh(
 ): Promise<{ exe: string } | { problem: string }> {
   if (typeof given === "string" && given !== "") {
     const v = await dshVersion(ctx, given, dshHome);
-    return v.ok ? { exe: given } : { problem: `${given} is not dsh 0.3 (${v.version})` };
+    return v.ok
+      ? { exe: givenPath(resolve(given)) }
+      : { problem: `${given} is not dsh 0.3 (${v.version})` };
   }
   const tried: string[] = [];
   // Only a file named dsh (8.3): another name recorded is taken as none.
-  const named = recorded !== null && basename(recorded) === "dsh" ? recorded : null;
-  const known = [named, readHosts(resolveHome(ctx.env))["dsh"]?.exe ?? null];
+  const named = recorded !== null && basename(recorded) === "dsh" ? givenPath(recorded) : null;
+  const known = [named, currentHosts(resolveHome(ctx.env))["dsh"]?.exe ?? null];
   for (const exe of known) {
     if (exe === null || tried.includes(exe)) continue;
     tried.push(exe);
@@ -230,16 +232,16 @@ async function dshOf(
 }
 
 /**
- * An executable's absolute path as found (a bare name looked up on PATH), not resolved to the
- * real file: run with its own directory first on PATH, as hosts.json's (4.13 step 2). Null when
- * not found.
+ * An executable's absolute path, as hosts.json's (4.13 step 2): one given as a path as given, a
+ * bare name as found on PATH with its directory resolved; the file itself is never followed, as
+ * it is run with that directory first on PATH. Null when not found.
  */
 export function foundExe(exe: string, path: string | undefined): string | null {
   const dirs = exe.includes("/") ? [""] : (path ?? "").split(delimiter).filter((d) => d !== "");
   for (const d of dirs) {
     const p = d === "" ? resolve(exe) : resolve(d, exe);
     try {
-      if (statSync(p).isFile()) return p;
+      if (statSync(p).isFile()) return d === "" ? givenPath(p) : stablePath(p);
     } catch {
       // Not there: the next.
     }
