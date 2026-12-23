@@ -17,6 +17,13 @@ export class PsError extends Error {
   }
 }
 
+/** How `ps` ended, of its error: never its message, which holds the command line. */
+function howItEnded(error: { code?: unknown; signal?: unknown }): string {
+  if (typeof error.code === "number") return `exit code ${error.code}`;
+  if (typeof error.signal === "string") return `ended by ${error.signal}`;
+  return typeof error.code === "string" ? error.code : "no exit code";
+}
+
 /**
  * The output of `ps`; rejects with a PsError when it fails, or is at none of `paths`. The error
  * says nothing of the output: it can hold other processes' environments.
@@ -39,7 +46,7 @@ export async function runPs(
           reject(new PsError("too_long", `ps gave more than ${o.maxBuffer} bytes`));
         } else if (error.killed === true) {
           reject(new PsError("timed_out", `ps did not finish within ${o.timeout} ms`));
-        } else reject(new PsError("failed", "ps failed"));
+        } else reject(new PsError("failed", `ps failed (${howItEnded(error)})`));
       });
     });
     if (out !== null) return out;
