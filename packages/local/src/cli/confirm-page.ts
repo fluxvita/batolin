@@ -127,10 +127,11 @@ export function confirmPage(content: Record<string, unknown>): string[] {
       );
       break;
     case "line.create":
-      // The default ones in a line: whole, they push what matters off the screen.
+      // The default ones in a line: whole, they push what matters off the screen. Told by comparing
+      // them with this batolin's own, never by what the proposer says; signed whole all the same.
       if (isDefaultRules(String(params["rules"] ?? ""))) {
         lines.push(
-          `  create line "${text(params["name"])}" with the default rules: any seat name, every seat may write to every other, no source publishes`,
+          `  create line "${text(params["name"])}" with the default rules (this batolin's): any device may register any seat name, seats may write to each other, no source publishes`,
           ...joiningLines(params["joining"]),
         );
         break;

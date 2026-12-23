@@ -526,9 +526,9 @@ function removeConfirmKey(home: string, jwk: PublicJwk): void {
 /** What the person reads: the hub's user code shown as data (checked by joinLan too). */
 export function lanPendingText(p: Pending): string {
   return [
-    `To approve this device, run on another device of yours: batolin device approve ${visible(p.user_code)}`,
-    `  user code (type it on your other device):        ${visible(p.user_code)}`,
-    `  check code (compare it there, do not type it):  ${visible(p.check_code)}`,
-    "If it shows another check code, refuse there. Waiting for the approval…",
+    `Check code (compare it there, do not type it): ${visible(p.check_code)}`,
+    "Look at the hub's computer: if batolin start waits there, it asks about this device now. If nothing asks there, run on that computer, or on another device of yours:",
+    `  batolin device approve ${visible(p.user_code)}`,
+    "Approve it only if the check code shown there is this one. Waiting for the approval…",
   ].join("\n");
 }

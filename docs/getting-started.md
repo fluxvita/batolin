@@ -322,10 +322,10 @@ btl device join --lan 192.168.1.20
 Without an address, it looks for hubs on the network and lists them to choose from. It asks for a new passphrase for this device's confirm key, twice; if this computer has a confirm key already, it asks for that key's passphrase instead. Off a terminal, give `--passphrase-file <path>` and `--account lan:<name>`, the account you expect it to be approved into. Then:
 
 ```
-To approve this device, run on another device of yours: batolin device approve VQBC-WKMG
-  user code (type it on your other device):        VQBC-WKMG
-  check code (compare it there, do not type it):  V6PEC-1MKA2
-If it shows another check code, refuse there. Waiting for the approval…
+Check code (compare it there, do not type it): V6PEC-1MKA2
+Look at the hub's computer: if batolin start waits there, it asks about this device now. If nothing asks there, run on that computer, or on another device of yours:
+  batolin device approve VQBC-WKMG
+Approve it only if the check code shown there is this one. Waiting for the approval…
 ```
 
 The approval has to come within 5 minutes; after that, run `device join` again.
@@ -383,13 +383,7 @@ On box, put the line `team` on the hub:
 btl line share team
 ```
 
-```
-To put team on the hub, confirm at:
-  batolin confirm IR-sdN7UieJnx0UWEX0W_g (on one of your devices)
-Waiting for the confirmation… (nothing changes until then)
-```
-
-Then it shows the proposal and asks `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`, and box's passphrase:
+It shows the proposal and asks `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`, and box's passphrase:
 
 ```
 team is on the hub, and this device takes part in it (confirmed); lines/team/rules.json is now the draft of its rules
@@ -427,13 +421,7 @@ On a shared line, `~/.batolin/lines/team/rules.json` is a draft: the rules in ef
 btl rules push team
 ```
 
-```
-To change the rules of team, confirm at:
-  batolin confirm FR-MvKb_caNMIPV6lObxYA (on one of your devices)
-Waiting for the confirmation… (the rules in effect stay until then)
-```
-
-Then it shows the proposal and asks `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`, and your passphrase:
+It shows the proposal and asks `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`, and your passphrase:
 
 ```
 Proposal FR-MvKb_caNMIPV6lObxYA: line.rules

@@ -379,6 +379,8 @@ describe("a device joining a LAN hub (5.11)", () => {
     assert.match(String(refused.json["error_description"]), /expires in \d+ (minutes|seconds)/);
     const left = result(await ch.ask("join.list")) as unknown as unknown[];
     assert.equal(left.length, 2, "nobody else's voided");
+    // The address's two places are its own old one's and another's: it is not turned away.
+    await commitAndReveal(r, j, "desk");
   });
 
   // Fails if a source's joins are counted by the exact address rather than as the rate counts

@@ -11,6 +11,7 @@ import { AbortedError, AdvisedError, type Client, RequestError } from "../../cli
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { hubDir, hubStatus, runningHub } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
+import { linesTaken } from "../../local/hub-standing.ts";
 import { cloudLines } from "../cloud-lines.ts";
 import { type Command, type CommandContext, EXIT, type OptionValues } from "../command.ts";
 import { viaHub } from "../hub-connection.ts";
@@ -113,17 +114,17 @@ const DEFAULTS: Required<SeveralDeps> = {
 
 /**
  * The step. Whether something failed (start then exits 1); given up at any point is no failure:
- * what is done stays, and how to go on is said.
+ * what is done stays, and how to go on is said (`stopped`). `line`: the one the computers share.
  */
 export async function severalComputers(
   ctx: CommandContext,
   o: { home: string; line: string; say: (text: string) => void },
   deps: SeveralDeps = {},
-): Promise<{ failed: boolean }> {
+): Promise<{ failed: boolean; stopped: boolean; line: string | null }> {
   const step = new Step(ctx, o, { ...DEFAULTS, ...deps });
   try {
     await step.go();
-    return { failed: false };
+    return { failed: false, stopped: false, line: step.line };
   } catch (err) {
     const quiet = err instanceof GaveUp || err instanceof AbortedError || ctx.signal.aborted;
     o.say(
@@ -135,12 +136,14 @@ export async function severalComputers(
     if (err instanceof AdvisedError) for (const step of err.advice) o.say(step);
     if (step.done.length > 0) o.say(`done, and kept: ${step.done.join("; ")}`);
     o.say(`to go on: ${SEVERAL}${step.single === null ? "" : ` (only this: ${step.single})`}`);
-    return { failed: !quiet };
+    return { failed: !quiet, stopped: true, line: step.line };
   }
 }
 
 class Step {
   readonly done: string[] = [];
+  /** The line the computers share, once it is known here; the first of several. */
+  line: string | null = null;
   /** The command that does alone what is being done now. */
   single: string | null = null;
   private readonly ctx: CommandContext;
@@ -262,6 +265,7 @@ class Step {
 
     this.single = "batolin line share <line>";
     const line = await this.sharedLine();
+    this.line = line;
     await this.useLine(line);
 
     this.single = "batolin device approve";
@@ -314,6 +318,9 @@ class Step {
   /** Each join that comes, by device approve, until Enter, Ctrl-C or the wait's end. */
   private async approveJoins(): Promise<void> {
     this.o.say("waiting for the other computer to join (Enter: stop waiting)");
+    const taken = () => linesTaken(this.o.home) ?? [];
+    const key = (x: { device: string; line: string }) => `${x.device} ${x.line}`;
+    const told = new Set(taken().map(key));
     let deadline = Date.now() + this.d.joinsWaitMs;
     while (!this.ctx.signal.aborted && Date.now() < deadline) {
       const joins = await this.control("join.list").catch((err: unknown) => {
@@ -333,6 +340,16 @@ class Step {
           if (!(err instanceof RequestError && err.code === "not_found")) throw err;
           this.o.say(err.message);
         }
+        deadline = Date.now() + this.d.joinsWaitMs;
+      }
+      // The other computer is done once it takes part in a line: said, for the person is there.
+      const fresh = taken().filter((x) => !told.has(key(x)));
+      for (const x of fresh) {
+        told.add(key(x));
+        this.o.say(`“${visible(x.name)}” takes part in ${x.line} now`);
+      }
+      if (fresh.length > 0) {
+        this.o.say("press Enter if no other computer is to join");
         deadline = Date.now() + this.d.joinsWaitMs;
       }
       if (await this.d.pause(this.ctx, JOINS_LOOK_MS)) break;
@@ -360,6 +377,7 @@ class Step {
     const r = await this.run(deviceLinesAdd, {}, wanted);
     if (r["state"] !== "confirmed") throw new GaveUp("no line added");
     this.done.push(`this computer takes part in ${wanted.join(", ")}`);
+    this.line = wanted[0] as string;
     if (wanted.length === 1) await this.useLine(wanted[0] as string);
   }
 

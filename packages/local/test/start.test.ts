@@ -1418,6 +1418,33 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     return { ...s, dsh, calls };
   }
 
+  // Fails if start stays up, showing nothing more, once a person has said no to a hub here, or
+  // pressed Ctrl-C at that question or at its passphrase.
+  for (const [what, keys] of [
+    ["no", [["Go on?", "n\r"]]],
+    ["Ctrl-C at the question", [["Go on?", "\u0003"]]],
+    [
+      "Ctrl-C at the passphrase",
+      [
+        ["Go on?", "y\r"],
+        ["administrator's account name", "julian\r"],
+        ["Passphrase", "\u0003"],
+      ],
+    ],
+  ] as [string, [string, string][]][]) {
+    it(`a hub declined (${what}): it ends`, async (t) => {
+      const s = await serve(t);
+      const term = onTerminal(t, ["start", "--several"], s.env);
+      await term.type("Several computers used together?", "\u001b[B\r");
+      for (const [shown, typed] of keys) await term.type(shown, typed);
+      const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
+      assert.match(term.out(), /stopped here/);
+      assert.doesNotMatch(term.out(), /has no hub|Next: /);
+      // Ctrl-C at a line typed is the signal's; in raw mode (the passphrase) it is a key.
+      assert.equal(code, what === "Ctrl-C at the question" ? 130 : EXIT.ok, term.out());
+    });
+  }
+
   // Fails if a question after the list is never answered: the list pauses the terminal's input as
   // it ends, and an input paused does not go on because someone listens to it. Each question start
   // asks after the list, in one run: the dsh profiles (yes, then no), the one for batolin's
