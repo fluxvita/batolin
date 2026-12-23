@@ -258,6 +258,17 @@ export function apply(ctx, config = {}) {
     }
   });
   ctx.on("agent/status", () => sessions());
+  // The sessions already there when the plugin comes up (a profile composed after its first
+  // session opened): agent/created was before it listened.
+  try {
+    for (const agent of ctx.get("agents")?.list?.() ?? []) {
+      const id = agent.session?.id;
+      if (typeof id === "string" && !agents.has(id)) agents.set(id, { agent, title: titleOf(agent) });
+    }
+  } catch {
+    // No list: only those created from now on.
+  }
+  sessions();
   ctx.on("session/event", (session, event) => {
     const id = session?.id;
     const s = typeof id === "string" ? agents.get(id) : undefined;

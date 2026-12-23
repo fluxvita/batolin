@@ -17,8 +17,19 @@
 
 import { spawn } from "node:child_process";
 
-/** A session id as the sdk app takes them; anything else is refused before it is sent. */
-export const SESSION_ID = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/**
+ * A session batolin starts (headless, `session-<uuid>`), as the sdk app takes them; anything else
+ * is refused before it is sent (research/dsh: dsh headless makes this shape).
+ */
+export const LAUNCHED_SESSION_ID =
+  /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Any dsh session's id (4.11 "dsh"): `session-<uuid>` (headless, batolin's) or a bare `<uuid>`
+ * (ACP and the TUIs, the sessions a person opens). Nothing else: an id is also a directory name.
+ */
+export const SESSION_ID =
+  /^(session-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** dsh's permission presets (4.11 "dsh"); a seat's permission_mode is one of them. */
 export const PERMISSION_PRESETS = ["read-only", "workspace-write", "danger-full-access"] as const;
@@ -96,7 +107,7 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
     signal: null,
     error: null,
   };
-  if (!SESSION_ID.test(o.sessionId)) {
+  if (!LAUNCHED_SESSION_ID.test(o.sessionId)) {
     return Promise.resolve({ ...result, failure: "bad_resume", error: "not a session id" });
   }
   return new Promise((resolve) => {

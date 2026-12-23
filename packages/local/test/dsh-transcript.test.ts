@@ -120,6 +120,11 @@ test("findRecord: in any workspace, real directories only, one match, ids that a
   writeFileSync(join(at("-work-"), RECORD), "");
   assert.equal(await findRecord(h, S1), join(at("-work-"), RECORD));
   assert.equal(await findRecord(h, "../x"), null);
+  // A TUI's session (a bare UUID, 4.11 "dsh") is found as well.
+  const tui = "d22d5137-3018-4e1f-a8de-8febb1874966";
+  mkdirSync(join(h, "sessions", "-work-", tui), { recursive: true });
+  writeFileSync(join(h, "sessions", "-work-", tui, RECORD), "");
+  assert.equal(await findRecord(h, tui), join(h, "sessions", "-work-", tui, RECORD));
   // A linked workspace directory is not followed.
   const S2 = "session-7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3";
   const elsewhere = join(h, "elsewhere", S2);

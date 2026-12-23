@@ -24,6 +24,7 @@ import { AmbiguousRecord, TranscriptStreams } from "../transcript.ts";
 import {
   type BatchOptions,
   type BatchResult,
+  LAUNCHED_SESSION_ID,
   PERMISSION_PRESETS,
   runBatch,
   SESSION_ID,
@@ -341,7 +342,7 @@ export class DshAdapter {
       });
       return;
     }
-    if (event.resume !== null && !SESSION_ID.test(event.resume)) {
+    if (event.resume !== null && !LAUNCHED_SESSION_ID.test(event.resume)) {
       await this.tryRequest("adapter.failed", {
         launch: event.launch,
         reason: "not a dsh session id",
