@@ -473,9 +473,19 @@ test("a plugin session titled <line>:<seat> is listed and claimed, now and turn,
     capabilities: { push: ["now", "turn"], confirms: true },
   });
   const ref = { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0 };
-  await p.adapter.onEvent({ event: "deliver", ...ref, mode: "now", ids: ["m1"], text: "hello" });
+  // What a person is shown is passed on as it came (4.14).
+  const shown = { sender: "orch", session: "default:orch", text: "hello, person" };
+  await p.adapter.onEvent({
+    event: "deliver",
+    ...ref,
+    mode: "now",
+    ids: ["m1"],
+    text: "hello",
+    shown,
+  });
   const d = p.got.find((m) => m["type"] === "deliver");
   assert.deepEqual([d?.["session_id"], d?.["mode"], d?.["text"]], [S2, "now", "hello"]);
+  assert.deepEqual(d?.["shown"], shown);
   assert.deepEqual(p.ops("inbox.ack").at(-1)?.params, {
     line: "default",
     seat: "review",

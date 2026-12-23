@@ -34,7 +34,9 @@ import {
   prepareHome,
   resolveEndpoint,
 } from "./home.ts";
+import { processAlive } from "./local/lock.ts";
 import type { AdapterDeclaration } from "./protocol/hello.ts";
+import { STOPPING } from "./stopping.ts";
 
 /**
  * A request's frame as the client sends it (4.14): the params, then the frame's own `id` and `op`
@@ -140,6 +142,13 @@ export interface ConnectOptions {
    * default false: with the mark nothing is started (DisabledError).
    */
   ignoreDisabled?: boolean;
+  /**
+   * When the local process connected to is stopping (it says so, or goes before it answers
+   * hello): how long to wait for it to exit, then connect once more, starting another if allowed
+   * (ms; default 0: not at all). Only before hello is answered: a request sent is never sent
+   * again.
+   */
+  stoppingWaitMs?: number;
   /** Sent as `pid` (default: this process's pid; `null` to leave it out). */
   pid?: number | null;
   /** Sent as `session_hint`. */
@@ -176,6 +185,48 @@ interface StreamState {
   end: (reason: string) => void;
 }
 
+/** Hello got no answer from a local process that is stopping, or went (`cause`: as it failed). */
+class HelloUnanswered extends Error {
+  /** Whether it said that it is stopping. */
+  readonly stopping: boolean;
+  constructor(cause: unknown, stopping: boolean) {
+    super("hello was not answered", { cause });
+    this.stopping = stopping;
+  }
+}
+
+function isStopping(err: unknown): boolean {
+  const e = err as { code?: unknown; message?: unknown } | null;
+  return e?.code === STOPPING.code && e?.message === STOPPING.message;
+}
+
+/** How long one that went without a word is waited for: it exits right after, or never was. */
+const LOST_WAIT_MS = 2_000;
+
+/**
+ * Waits up to `ms` until the local process that did not answer hello has let its lock go (the
+ * last thing it does) or exited; false if it has not, or there is no lock to go by.
+ */
+async function lockReleased(
+  options: ConnectOptions,
+  stopping: boolean,
+  ms: number,
+): Promise<boolean> {
+  const home =
+    options.home !== undefined
+      ? resolve(options.home)
+      : resolveEndpoint(options.env ?? process.env).home;
+  if (home === null || ms <= 0) return false;
+  const deadline = Date.now() + (stopping ? ms : Math.min(ms, LOST_WAIT_MS));
+  const holder = () => Number.parseInt(readOwnFile(pathsFor(home).pid) ?? "", 10);
+  const pid = holder();
+  while (Number.isInteger(pid) && holder() === pid && processAlive(pid)) {
+    if (options.signal?.aborted || Date.now() >= deadline) return false;
+    await sleep(30);
+  }
+  return true;
+}
+
 /** A connection to the local process, after hello. */
 export class Client {
   /** The caller as hello identified it. */
@@ -208,6 +259,24 @@ export class Client {
    * (e.g. `unsupported_version`, `not_allowed`), LocalUnavailable if nothing answers.
    */
   static async connect(options: ConnectOptions): Promise<Client> {
+    try {
+      return await Client.connectOnce(options);
+    } catch (err) {
+      if (!(err instanceof HelloUnanswered)) throw err;
+      const waited =
+        options.socket === undefined &&
+        (await lockReleased(options, err.stopping, options.stoppingWaitMs ?? 0));
+      if (options.signal?.aborted) throw new AbortedError("connect", options.signal.reason);
+      if (!waited) throw err.cause;
+    }
+    try {
+      return await Client.connectOnce(options);
+    } catch (err) {
+      throw err instanceof HelloUnanswered ? err.cause : err;
+    }
+  }
+
+  private static async connectOnce(options: ConnectOptions): Promise<Client> {
     const signal = options.signal;
     if (signal?.aborted) throw new AbortedError("connect", signal.reason);
     const socket = options.socket ?? (await openEndpoint(options, signal));
@@ -231,7 +300,12 @@ export class Client {
     if (options.credential !== undefined) hello["credential"] = options.credential;
     if (options.line !== undefined) hello["line"] = options.line;
     if (options.adapter !== undefined) hello["adapter"] = options.adapter;
-    const reply = await conn.hello(hello);
+    const reply = await conn.hello(hello).catch((err: unknown) => {
+      const stopping =
+        isStopping(err) || (err instanceof LocalUnavailable && isStopping(err.error));
+      const lost = err instanceof LocalUnavailable && err.error === null;
+      throw stopping || lost ? new HelloUnanswered(err, stopping) : err;
+    });
     const limits = readLimits(reply["limits"]);
     const caller = reply["caller"];
     if (

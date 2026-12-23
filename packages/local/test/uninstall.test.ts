@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +21,14 @@ import { dataDirId } from "../src/data-id.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { localParts } from "../src/local/process.ts";
 import { Store } from "../src/local/store/store.ts";
-import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
+import {
+  alive,
+  assertNotRoot,
+  identity,
+  inProcessWithStore,
+  Sandbox,
+  writeFileSync,
+} from "./helpers.ts";
 import { TEST_COMMANDS } from "./test-commands.ts";
 
 assertNotRoot();
@@ -168,7 +176,7 @@ describe("batolin uninstall: the stop step, with a fake local process", () => {
    */
   function fake(
     t: TestContext,
-    o: { sticks?: boolean; propose?: () => never; cloud?: string } = {},
+    o: { sticks?: boolean; propose?: () => never; cloud?: string; pid?: number } = {},
   ) {
     const sb = new Sandbox(t);
     const asked: { op: string; params: unknown }[] = [];
@@ -190,7 +198,7 @@ describe("batolin uninstall: the stop step, with a fake local process", () => {
           if (!o.sticks) stopped = true;
           return { stopping: [{ line: "default", seat: "bot", instance: "1.2" }] };
         }
-        if (op === "local.status") return { cloud: { state: o.cloud ?? "connected" } };
+        if (op === "local.status") return { cloud: { state: o.cloud ?? "connected" }, pid: o.pid };
         if (op === "cloud.propose" && o.propose !== undefined) o.propose();
         return {};
       },
@@ -248,6 +256,32 @@ describe("batolin uninstall: the stop step, with a fake local process", () => {
     assert.equal(f.result().stop.ok, false);
     assert.equal(f.result().data_dir.deleted, false);
     assert.ok(existsSync(f.sb.home));
+  });
+
+  // Fails if --purge deletes the data directory once the local process no longer answers, its
+  // process still there with files to finish with; or if one that does not exit in time does not
+  // keep the directory.
+  it("--purge: deleted only once the process has exited", async (t) => {
+    const lingering = (ms: number) => {
+      const child = spawn(process.execPath, ["-e", `setTimeout(() => {}, ${ms})`]);
+      t.after(() => child.kill("SIGKILL"));
+      return child.pid as number;
+    };
+    const purge = { values: { yes: true, purge: true }, positionals: [] };
+    const pid = lingering(800);
+    const f = fake(t, { pid });
+    let early = false;
+    const watch = setInterval(() => {
+      if (!existsSync(f.sb.home) && alive(pid)) early = true;
+    }, 5);
+    t.after(() => clearInterval(watch));
+    await uninstallCommand({ stopWaitMs: 20_000 }).run(f.ctx, purge);
+    assert.equal(f.result().data_dir.deleted, true);
+    assert.equal(alive(pid), false);
+    assert.equal(early, false, "not before it exited");
+    const stuck = fake(t, { pid: lingering(60_000) });
+    assert.equal(await uninstallCommand({ stopWaitMs: 300 }).run(stuck.ctx, purge), EXIT.error);
+    assert.equal(stuck.result().data_dir.deleted, false);
   });
 
   // Fails if an interruption while submitting the revocation is taken for a failure to submit
