@@ -83,6 +83,8 @@ export const REAL_TIMERS: ConnectionTimers = {
 
 /** The part of a WebSocketClient the connection uses. */
 export interface Socket {
+  /** This machine's address the connection goes from (WebSocketClient); null: not known. */
+  readonly localAddress?: string | null;
   send(text: string): boolean;
   close(code?: number, reason?: string): void;
 }
@@ -305,6 +307,14 @@ export class CloudConnection {
    */
   connectionId(): number | null {
     return this.stateNow === "connected" ? this.connections : null;
+  }
+
+  /**
+   * This machine's address the open connection goes from (before hello's reply too); null
+   * without a connection, or when it is not known.
+   */
+  localAddress(): string | null {
+    return this.link?.socket?.localAddress ?? null;
   }
 
   private setState(state: ConnectionState): void {
