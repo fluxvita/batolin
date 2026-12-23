@@ -451,13 +451,17 @@ async function startIn(
   signal?: AbortSignal,
   asJson = true,
 ) {
-  const code = await main(["start", ...(asJson ? ["--json"] : []), ...argv], {
-    env: s.env,
-    stdin: term.stdin,
-    stdout: term.stdout,
-    stderr: new PassThrough(),
-    ...(signal === undefined ? {} : { signal }),
-  });
+  const code = await main(
+    ["start", ...(asJson ? ["--json"] : []), ...argv],
+    {
+      env: s.env,
+      stdin: term.stdin,
+      stdout: term.stdout,
+      stderr: new PassThrough(),
+      ...(signal === undefined ? {} : { signal }),
+    },
+    TEST_COMMANDS,
+  );
   await new Promise((r) => setImmediate(r));
   // The JSON is last; a prompt answered without a raw terminal leaves no newline before it.
   const out = term.out();
