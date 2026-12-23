@@ -17,7 +17,7 @@ import {
   RequestError,
 } from "../client.ts";
 import { upstreamForEnv } from "../cloud/deployment.ts";
-import { UnsafeHomeError } from "../home.ts";
+import { resolveHome, UnsafeHomeError } from "../home.ts";
 import { ProcessSnapshots } from "../local/proctree.ts";
 import { LOCAL_STOP_WAIT_MS } from "../local/stop.ts";
 import { seenText } from "../seen.ts";
@@ -78,7 +78,7 @@ import { statuslineInstall, statuslineUninstall } from "./commands/statusline-se
 import { subAdd, subLs, subRm } from "./commands/sub.ts";
 import { ui } from "./commands/ui.ts";
 import { uninstall } from "./commands/uninstall.ts";
-import { noticesText } from "./notices.ts";
+import { noticesText, worthTelling } from "./notices.ts";
 import { visible } from "./picker.ts";
 import { LeftPending } from "./proposal-wait.ts";
 import { inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
@@ -295,9 +295,13 @@ export async function main(
       });
       clients.push(client);
       // 4.14: the cloud's notices, shown prominently on standard error (also with --json).
-      if (client.cloudNotices.length > 0) {
-        io.stderr.write(noticesText(client.cloudNotices, upstreamForEnv(io.env)));
-      }
+      const told = await worthTelling(client.cloudNotices, resolveHome(io.env), async () => {
+        const s = (await client.request("local.status", {}, { signal })) as {
+          cloud?: { device_id?: string | null };
+        };
+        return s.cloud?.device_id ?? null;
+      });
+      if (told.length > 0) io.stderr.write(noticesText(told, upstreamForEnv(io.env)));
       // With --json, whose output keeps its shape, beside it (4.13); in the text by onLine.
       if (globals.json) {
         const unknown = unknownSession(client);

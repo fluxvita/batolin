@@ -16,12 +16,19 @@ import { JwsError, type PublicJwk, publicKey, thumbprint } from "../jws.ts";
  * Tells all the devices of `device`'s account that its confirm key was registered or revoked
  * (5.11: confirm_key.added, confirm_key.revoked), in the caller's transaction.
  */
-function tell(db: DatabaseSync, device: string, event: string, now: Date, by: string | null): void {
+function tell(
+  db: DatabaseSync,
+  device: string,
+  event: string,
+  now: Date,
+  by: string | null,
+  more: Record<string, unknown> = {},
+): void {
   const d = db.prepare("SELECT user, name FROM devices WHERE id = ?").get(device) as
     | { user: string; name: string }
     | undefined;
   if (d === undefined) return;
-  addNotice(db, d.user, { event, device_name: d.name, by }, now.getTime());
+  addNotice(db, d.user, { event, device_name: d.name, by, ...more }, now.getTime());
 }
 
 /** The LAN chain's second step: the confirm keys, at most one in force per device. */
@@ -74,13 +81,17 @@ function insert(
   now: Date,
   by: string | null,
 ): void {
+  const before = db.prepare("SELECT 1 FROM confirm_keys WHERE device = ?").get(device);
   db.prepare("INSERT INTO confirm_keys (device, thumbprint, jwk, created) VALUES (?, ?, ?, ?)").run(
     device,
     key.thumbprint,
     JSON.stringify(key.jwk),
     now.toISOString(),
   );
-  tell(db, device, "confirm_key.added", now, by);
+  // Which device's, which key, and whether it is its first: the device that has just made it need
+  // not be warned of it (5.11).
+  const more = { device_id: device, key: key.thumbprint, first: before === undefined };
+  tell(db, device, "confirm_key.added", now, by, more);
 }
 
 /**

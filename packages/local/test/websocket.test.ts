@@ -23,7 +23,7 @@ const URL_ = "wss://batolin.example.com/v1/device";
 const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 /** `p`, or a failure after `ms`: a test that would wait forever fails fast instead. */
-function within<T>(p: Promise<T>, ms = 3_000): Promise<T> {
+function within<T>(p: Promise<T>, ms = 20_000): Promise<T> {
   return Promise.race([
     p,
     new Promise<never>((_, reject) =>
@@ -33,7 +33,7 @@ function within<T>(p: Promise<T>, ms = 3_000): Promise<T> {
 }
 
 /** Waits until `ok()`, failing after `ms`. */
-async function until(ok: () => boolean, ms = 3_000): Promise<void> {
+async function until(ok: () => boolean, ms = 20_000): Promise<void> {
   const end = Date.now() + ms;
   while (!ok()) {
     if (Date.now() > end) throw new Error(`not so within ${ms} ms`);
@@ -86,7 +86,7 @@ async function open(port: number, r: ReturnType<typeof recorder>, max?: number) 
     connect: { host: "127.0.0.1", port, tls: false },
     ...(max === undefined ? {} : { maxMessageBytes: max }),
   });
-  assert.ok(got.ok, JSON.stringify(got));
+  assert.ok(got.ok, got.ok ? "" : JSON.stringify(got));
   return got.socket;
 }
 
@@ -235,7 +235,7 @@ describe("against a ws server", () => {
         minVersion: "TLSv1.3",
       },
     });
-    assert.ok(got.ok, JSON.stringify(got));
+    assert.ok(got.ok, got.ok ? "" : JSON.stringify(got));
     got.socket.send("hi");
     await until(() => r.messages.length >= 1);
     assert.deepEqual(r.messages, ["echo:hi"]);
@@ -271,8 +271,14 @@ async function raw(
 ) {
   const received: Buffer[] = [];
   const sockets: Socket[] = [];
+  let over!: () => void;
+  /** The connection is over at the server: all the client sent is in `received`. */
+  const ended = new Promise<void>((r) => {
+    over = r;
+  });
   const server = createNetServer((socket) => {
     sockets.push(socket);
+    socket.on("close", over);
     let head = "";
     let upgraded = false;
     socket.on("data", (d) => {
@@ -296,7 +302,7 @@ async function raw(
     for (const s of sockets) s.destroy();
     server.close();
   });
-  return { port: (server.address() as AddressInfo).port, received };
+  return { port: (server.address() as AddressInfo).port, received, ended };
 }
 
 function accept(key: string, extra = ""): string {
@@ -352,9 +358,10 @@ describe("hand-written server bytes", () => {
       maxMessageBytes: max,
       connect: { host: "127.0.0.1", port: s.port, tls: false },
     });
-    assert.ok(got.ok, JSON.stringify(got));
+    assert.ok(got.ok, got.ok ? "" : JSON.stringify(got));
     const closed = await within(r.done);
-    await new Promise((x) => setTimeout(x, 20));
+    // What the client sent is known once the server's end of it is over, however long it takes.
+    await within(s.ended);
     return { closed, messages: r.messages, sent: closeCodeSent(s.received) };
   }
 
@@ -477,6 +484,72 @@ describe("hand-written server bytes", () => {
     assert.ok(got.ok);
     got.socket.close(1000, "bye");
     assert.deepEqual(await within(r.done), { code: 1000, reason: "bye", byServer: false });
+  });
+
+  /** A server that reads nothing after the handshake, a client with 4 MB for it, then failed. */
+  async function failedBehind(t: TestContext) {
+    let peer: Socket | undefined;
+    const received: Buffer[] = [];
+    let over!: () => void;
+    const ended = new Promise<void>((r) => {
+      over = r;
+    });
+    const server = createNetServer((socket) => {
+      peer = socket;
+      socket.on("error", () => {});
+      socket.on("close", over);
+      socket.once("data", (d) => {
+        socket.pause();
+        const key = /sec-websocket-key: *(\S+)/i.exec(d.toString("latin1"))?.[1] ?? "";
+        socket.on("data", (x) => received.push(x));
+        socket.pause();
+        socket.write(accept(key));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    t.after(() => {
+      peer?.destroy();
+      server.close();
+    });
+    const r = recorder();
+    const got = await dial({
+      url: URL_,
+      headers: {},
+      handlers: r.handlers,
+      maxBufferedBytes: 64 << 20,
+      connect: { host: "127.0.0.1", port: (server.address() as AddressInfo).port, tls: false },
+    });
+    assert.ok(got.ok);
+    const text = "m".repeat(4 << 20);
+    assert.equal(got.socket.send(text), true);
+    assert.ok(got.socket.bufferedAmount > 0, "not all of it taken by the socket");
+    peer?.write(sframe(0x81, "x", { mask: true }));
+    assert.equal((await within(r.done)).code, 1002);
+    return { got, peer: peer as Socket, received, ended, size: text.length };
+  }
+
+  // Fails if a connection failed while what was sent before is still going out is cut there: the
+  // other side gets neither that nor the close frame that says why.
+  it("failed with a message still going out: it and the close arrive", async (t) => {
+    const f = await failedBehind(t);
+    f.peer.resume();
+    await within(f.ended);
+    const all = Buffer.concat(f.received);
+    // The message's frame (a 64-bit length: 14 bytes before it), then the close's.
+    assert.ok(all.length > 14 + f.size, `${all.length} bytes`);
+    assert.equal(closeCodeSent([all.subarray(14 + f.size)]), 1002);
+  });
+
+  // Fails if a failed connection waits for ever on a side that reads nothing.
+  it("failed, the other side reading nothing: gone all the same", async (t) => {
+    const f = await failedBehind(t);
+    const { socket } = f.got.socket as unknown as { socket: Socket };
+    assert.equal(socket.destroyed, false, "given time for what is going out");
+    const gone = until(() => socket.destroyed).then(
+      () => true,
+      () => false,
+    );
+    assert.equal(await gone, true, "gone");
   });
 
   // Fails if a send past the write buffer's limit is queued instead of failing the connection.

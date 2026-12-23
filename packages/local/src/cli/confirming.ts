@@ -21,6 +21,7 @@ import { prepareHome, resolveHome } from "../home.ts";
 import { canonicalize } from "../hub/proposals/jcs.ts";
 import type { CommandContext } from "./command.ts";
 import { confirmPage, confirmSummary } from "./confirm-page.ts";
+import { viaHub } from "./hub-connection.ts";
 import { askPassphrase } from "./passphrase.ts";
 import { type Terminal, typeLine, visible } from "./picker.ts";
 import type { Submitted } from "./proposal-wait.ts";
@@ -73,11 +74,10 @@ export async function lanDevice(
   }
   const client = await ctx.connect();
   const control: Control = async (op, params = {}) =>
-    (await client.request(
-      "cloud.control",
-      { operation: op, params },
-      { signal: ctx.signal },
-    )) as Record<string, unknown>;
+    (await viaHub(ctx, client, "cloud.control", { operation: op, params })) as Record<
+      string,
+      unknown
+    >;
   return { home, networkId: cloud.file.network_id, deviceId: cloud.file.device_id, control };
 }
 

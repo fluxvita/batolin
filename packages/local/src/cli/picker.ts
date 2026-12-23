@@ -270,6 +270,18 @@ export async function typeLine(
   return typeof r === "string" ? r : r.line;
 }
 
+/** Waits up to `ms`; whether Enter (or Ctrl-C, Ctrl-D, the input's end, a signal) came first. */
+export async function enterWithin(term: Terminal, ms: number): Promise<boolean> {
+  const time = AbortSignal.timeout(ms);
+  const r = await rawKeys<true>(
+    { ...term, signal: AbortSignal.any([term.signal, time]) },
+    (_text, key) =>
+      quits(key) || key.name === "return" || key.name === "enter" ? true : undefined,
+    () => {},
+  );
+  return !(r === "interrupted" && time.aborted && !term.signal.aborted);
+}
+
 /**
  * A secret typed after `prompt` (a passphrase), in raw mode and never echoed: printable
  * characters added, backspace removes one, Enter gives it as typed (not trimmed: spaces are

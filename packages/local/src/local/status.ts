@@ -460,10 +460,14 @@ export class Status {
     return { line, seat, state: object.state, launcher: object.launcher };
   }
 
-  /** Every seat name on a line, registered or declared. */
+  /**
+   * Every seat name on a line that is this device's, registered or declared. Not one another
+   * device holds there (5.10): a record of it from before, or a declaration its name was refused
+   * for, says nothing of the seat; its own device does.
+   */
   seatNames(line: string): string[] {
     const names = new Set([...this.o.store.identities.seatsOf(line), ...this.o.declared(line)]);
-    return [...names].sort();
+    return [...names].filter((s) => this.o.remote?.isRemote(line, s) !== true).sort();
   }
 
   stop(): void {
