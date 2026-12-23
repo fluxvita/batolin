@@ -27,7 +27,7 @@ import {
   statusLineCommand,
   userStatusLine,
 } from "../src/adapters/claude-code/statusline.ts";
-import { OUTPUT_MAX_BYTES } from "../src/cli/commands/statusline.ts";
+import { OUTPUT_MAX_BYTES, runShell } from "../src/cli/commands/statusline.ts";
 
 const SESSION = "37e39487-0594-427d-901d-fde89620dd6d";
 const INPUT = {
@@ -253,25 +253,16 @@ test("statusline run: a slow command is cut at the limit, its output so far show
 
 // Fails if a person's command that runs batolin's status line again (through a path batolin does
 // not know as its own) starts a chain of status lines (each a process group of its own) instead
-// of the inner one doing nothing. A chain never ends: the budget ends the group and `end` is never
-// printed, which is what tells it. Not the time: two Node.js start-ups (the outer command line and
-// the inner one) took over the 2 s budget on a loaded CI runner (2012 ms, the inner one doing
-// nothing all the same).
+// of the inner one doing nothing: `ran` is what the inner one prints when it goes on. Run with a
+// limit of the test's own: the CLI's 2 s cover its own start-up too, and with the inner one's
+// they were over on a loaded CI runner.
 test("statusline run: run again inside the person's command, nothing (no chain)", async (t) => {
-  const dir = account(t, null);
+  const dir = account(t, "printf ran");
   const link = join(dir, "other-cli.ts");
   symlinkSync(CLI, link);
-  writeFileSync(
-    join(dir, "settings.json"),
-    JSON.stringify({
-      statusLine: {
-        type: "command",
-        command: `'${process.execPath}' '${link}' statusline run; printf end`,
-      },
-    }),
-  );
-  const r = await cli({ PATH: process.env["PATH"] ?? "", CLAUDE_CONFIG_DIR: dir }, "{}");
-  assert.equal(r.out, "end");
+  const env = { PATH: process.env["PATH"] ?? "", CLAUDE_CONFIG_DIR: dir };
+  const command = `'${process.execPath}' '${link}' statusline run; printf end`;
+  assert.equal(await runShell(command, "{}", 25_000, env), "end");
 });
 
 // Fails if a process the person's command started in a session of its own (out of its process
