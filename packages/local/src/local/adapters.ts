@@ -26,13 +26,19 @@ import { explicitDefault, openByStatus } from "./builtin-adapters.ts";
 import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { Batch, DeliveryPort } from "./delivery.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
-import { JoinedSessions, type JoinPort } from "./joined-sessions.ts";
+import { JoinedSessions, type JoinPort, type JoinRefusal } from "./joined-sessions.ts";
 import { stillLeft } from "./joins.ts";
 import type { NamePolicy } from "./policy.ts";
-import { type ProcessStart, type RecordedStart, sameStart, startText } from "./process-start.ts";
+import {
+  type ProcessStart,
+  type RecordedStart,
+  readStart,
+  sameStart,
+  startText,
+} from "./process-start.ts";
 import { ancestors, namedAsHost, type ProcessSnapshots } from "./proctree.ts";
 import { IDLE_SETTLE_MS, type States } from "./states.ts";
-import type { Identities, InstanceRecord } from "./store/identities.ts";
+import type { Identities, InstanceRecord, RecordedSession } from "./store/identities.ts";
 import type { JoinRecord } from "./store/joins.ts";
 import type { Store } from "./store/store.ts";
 import { accountOnly, canonical, notTakenIn, takenIn } from "./taken-in.ts";
@@ -305,7 +311,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    * An operator gave the seat of this instance to another session, which for this one counts as
    * leaving it (4.2 "离开"): neither its record nor its name, until that is another, brings it back.
    */
-  takenFrom(instance: InstanceRecord): void {
+  takenFrom(instance: InstanceRecord, start: RecordedStart | null = instance.hostStart): void {
     const { host, sessionId, hostEnv } = instance;
     if (host === null || sessionId === null) return;
     const s = this.listed.get(host)?.find((x) => x.session_id === sessionId);
@@ -317,7 +323,86 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     this.o.store.joins.leave({
       ...{ host, account: this.accountOf(host, { host_env: env }), sessionId },
       ...{ name: s?.name ?? instance.claimedName, pid: instance.hostPid },
-      ...{ pidStart: startText(instance.hostStart), seen: this.now() },
+      ...{ pidStart: startText(start), seen: this.now() },
+    });
+  }
+
+  /**
+   * An open session waits for a seat another one has (4.2 "席位正被占着"): kept, and it takes the
+   * seat in its turn, one that waits for it already in the turn it has. Null: it waits, or is the
+   * seat by now. Otherwise why not: no list has it (`unlisted`), or it may not be that seat.
+   */
+  waitToJoin(
+    session: RecordedSession,
+    line: string,
+    seat: string,
+  ): JoinRefusal | "unlisted" | "started" | null {
+    const { host, sessionId } = session;
+    const s = this.listed.get(host ?? "")?.find((x) => x.session_id === sessionId);
+    if (host === null || sessionId === null || s === undefined) return "unlisted";
+    if (this.o.store.identities.startedSession(host, sessionId)) return "started";
+    const key = { host, account: this.accountOf(host, s), sessionId };
+    const now = this.now();
+    const before = this.o.store.joins.get(key);
+    const queued =
+      before?.supersededBy === null && before.line === line && before.seat === seat
+        ? before.since
+        : null;
+    const named = this.sameNames
+      .get(`${line}\u0000${seat}`)
+      ?.find((x) => x.session_id === sessionId)?.since;
+    const record: JoinRecord = {
+      ...{ ...key, line, seat, by: "session", name: s.name, pid: s.pid },
+      ...{ pidStart: startText(session.hostStart), since: queued ?? named ?? now, seen: now },
+      supersededBy: null,
+    };
+    const why = this.joinPort().refusal(line, seat, record);
+    if (why !== null) return why;
+    this.o.store.joins.put(record);
+    this.joined.again(host);
+    return null;
+  }
+
+  /**
+   * A session that is no seat, but waits for one it joined or is named as, waits no more, and is
+   * not taken by its name either (4.2 "离开"). The seat it waited for; null when for none.
+   */
+  stopWaiting(session: RecordedSession): { line: string; seat: string } | null {
+    const { host, sessionId } = session;
+    const s = this.listed.get(host ?? "")?.find((x) => x.session_id === sessionId);
+    if (host === null || sessionId === null || s === undefined) return null;
+    const record = this.joinOf(host, sessionId);
+    let left = record === null ? null : { line: record.line, seat: record.seat };
+    for (const [k, v] of this.sameNames) {
+      const others = v.filter((x) => x.session_id !== sessionId || x.host !== host);
+      if (others.length === v.length) continue;
+      const [line, seat] = k.split("\u0000") as [string, string];
+      left ??= { line, seat };
+      if (others.length === 0) this.sameNames.delete(k);
+      else this.sameNames.set(k, others);
+    }
+    if (left === null) return null;
+    this.o.store.joins.leave({
+      ...{ host, account: this.accountOf(host, s), sessionId, name: s.name, pid: s.pid },
+      ...{ pidStart: startText(session.hostStart), seen: this.now() },
+    });
+    this.joined.again(host);
+    return left;
+  }
+
+  /**
+   * Whether this process's session left its seat (4.2 "离开"): its environment, which says a seat
+   * for one run, does not make it that seat again, whatever its id is by now. A host whose process
+   * runs many is told by the session id.
+   */
+  hasLeft(session: RecordedSession): boolean {
+    const { host, sessionId, hostPid, hostStart } = session;
+    if (host === null) return false;
+    const many = this.perBatch(host);
+    return this.o.store.joins.departuresOf(host).some((d) => {
+      if (many || d.pid === null || hostPid === null) return d.sessionId === sessionId;
+      const start = readStart(d.pidStart);
+      return d.pid === hostPid && (start === null || sameStart(start, hostStart));
     });
   }
 

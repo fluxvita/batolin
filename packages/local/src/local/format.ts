@@ -693,7 +693,7 @@ export function notice(
         body:
           `line ${n.line} is on ${upstream} now, which refused the name ${n.seat} (${n.code}${by}); ` +
           `this session is no longer seat ${n.seat}. To take part under another name, rename the ` +
-          `session to ${n.line}:<name>, or run: batolin seat register ${n.line}:<name>\n`,
+          `session to ${n.line}:<name>, or run: batolin join ${n.line}:<name>\n`,
       };
     }
     case "claimed":

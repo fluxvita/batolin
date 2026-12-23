@@ -632,10 +632,7 @@ test("SessionStart without a declaration: the generic hint, without connecting",
   for (const env of [{ CLAUDE_CODE_SESSION_ID: SESSION }, {}]) {
     const hint = await sessionContext({ env, exchange });
     assert.equal(hint, `${genericHint()}\n`, JSON.stringify(env));
-    assert.match(
-      hint,
-      /<line>:<seat>.*batolin status.*batolin seat register <name>.*batolin guide/,
-    );
+    assert.match(hint, /<line>:<seat>.*batolin status.*batolin join <line>:<name>.*batolin guide/);
   }
   assert.equal(connected, false);
   for (const event of ["UserPromptSubmit", "Stop", "StopFailure"]) {

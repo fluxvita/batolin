@@ -116,8 +116,8 @@ export function sessionHint(caller: unknown, command = "batolin"): string {
 export function genericHint(command = "batolin"): string {
   return (
     "batolin: if this session's name has the form <line>:<seat>, it is that seat on that line " +
-    `(check with: ${command} status); otherwise it can register as one with: ` +
-    `${command} seat register <name>. For how to use batolin, run: ${command} guide`
+    `(check with: ${command} status); when the user asks it to join a line as a seat, run: ` +
+    `${command} join <line>:<name>. For how to use batolin, run: ${command} guide`
   );
 }
 

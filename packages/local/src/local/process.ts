@@ -385,7 +385,13 @@ export class LocalProcess {
       isJoined: (line, seat) => this.adapters?.isJoined(line, seat) ?? false,
       leaveJoined: (line, seat) => this.adapters?.leaveJoined(line, seat),
       dropJoins: (host, sessionId) => store?.joins.dropSession(host, sessionId),
-      takenFrom: (instance) => this.adapters?.takenFrom(instance),
+      takenFrom: (instance, start) => this.adapters?.takenFrom(instance, start),
+      waitToJoin: (session, line, seat) =>
+        this.adapters === null ? "unlisted" : this.adapters.waitToJoin(session, line, seat),
+      stopWaiting: (session) => this.adapters?.stopWaiting(session) ?? null,
+      hasLeft: (session) => this.adapters?.hasLeft(session) ?? false,
+      judgeJoined: (host) => this.adapters?.joined.again(host),
+      ...(store === null ? {} : { knownLines: () => this.status?.listedLines() ?? [] }),
       recordJoin: (line, seat, by, pidStart) =>
         this.adapters?.recordJoin(line, seat, by, pidStart) ?? false,
       sessionName: (line, seat) => this.adapters?.sessionName(line, seat) ?? null,

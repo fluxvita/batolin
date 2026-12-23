@@ -48,6 +48,7 @@ import { hookInstall, hookPrint, hookUninstall } from "./commands/hook-setup.ts"
 import { hubAccept, hubStart, hubStatusCommand, hubStop, hubUserReset } from "./commands/hub.ts";
 import { hubHandoverCommand } from "./commands/hub-handover.ts";
 import { hubRemove } from "./commands/hub-remove.ts";
+import { join, leave } from "./commands/join.ts";
 import { lineInit, lineLs, lineUse } from "./commands/line.ts";
 import { lineShare } from "./commands/line-share.ts";
 import { localStatus, localStop } from "./commands/local.ts";
@@ -113,6 +114,8 @@ export const COMMANDS: readonly Command[] = [
   hookInstall,
   hookPrint,
   hookUninstall,
+  join,
+  leave,
   lineInit,
   lineLs,
   lineUse,
