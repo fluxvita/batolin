@@ -1187,6 +1187,8 @@ export function startCommand(deps: StartDeps = {}): Command {
       // 5. Several computers: asked once, of a person in a terminal, nothing wrong here.
       let lineNow = line;
       let hint = false;
+      // Stopped before it was done: what goes on is said there, and nothing is next here.
+      let stopped = false;
       if (interactive && !yes && !ctx.json) {
         const before = (await partOf(client, home, ctx.signal)) !== null || answeredLater(home);
         const wrong = check.code !== EXIT.ok && check.code !== EXIT.problems;
@@ -1196,15 +1198,17 @@ export function startCommand(deps: StartDeps = {}): Command {
           const now = (await client.request("local.status", {}, { signal: ctx.signal })) as {
             current_line?: string | null;
           };
-          lineNow = now.current_line ?? line;
+          stopped = r.stopped;
+          lineNow = r.line ?? now.current_line ?? line;
         } else hint = before;
       }
 
       // 6. What next.
       if (hint) say(`Several computers used together: ${SEVERAL}`);
-      say(
-        `Next: in each session (other accounts' too), rename it to ${lineNow}:<name> (in Claude Code, /rename ${lineNow}:<name>); in a session, batolin guide shows how to use batolin.`,
-      );
+      if (!stopped)
+        say(
+          `Next: in each session (other accounts' too), rename it to ${lineNow}:<name> (in Claude Code, /rename ${lineNow}:<name>); in a session, batolin guide shows how to use batolin.`,
+        );
       const json = {
         local: { pid: status.pid, version: status.version, replaced },
         ...(hub === null || hub.state === "none" ? {} : { hub }),

@@ -4,15 +4,16 @@
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { connect } from "node:net";
-import { type NetworkInterfaceInfo, networkInterfaces, tmpdir } from "node:os";
+import { type NetworkInterfaceInfo, type networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { networkOf } from "../../src/hub/lan/addresses.ts";
 import { followAddress } from "../../src/hub/lan/follow.ts";
 import { initHub, type Listen, readHub } from "../../src/hub/lan/hub-data.ts";
 import type { MdnsEndpoint, MdnsTransport } from "../../src/hub/lan/mdns/service.ts";
 import { decode, type Message, TYPE } from "../../src/hub/lan/mdns/wire.ts";
 import { openLanStores, startLanHub } from "../../src/hub/lan/start.ts";
+import { HERE, LAN, lanInterfaces, lanOnLoopback } from "./lan-on-loopback.ts";
+import { freePort } from "./ports.ts";
 
 const v4 = (address: string, netmask = "255.255.255.0"): NetworkInterfaceInfo => ({
   address,
@@ -96,20 +97,6 @@ describe("what a hub does when its interface's address changes (5.11)", () => {
 });
 
 describe("a hub following its address", () => {
-  /** This machine's first private IPv4 address on a physical interface, as candidates() takes. */
-  function realLan(): { iface: string; address: string; network: string } {
-    for (const [iface, infos] of Object.entries(networkInterfaces())) {
-      if (!/^(en|eth|wl)/.test(iface)) continue;
-      for (const i of infos ?? []) {
-        if (i.family !== "IPv4" || i.internal) continue;
-        if (!/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(i.address)) continue;
-        const network = networkOf(i.address, i.netmask);
-        if (network !== null) return { iface, address: i.address, network };
-      }
-    }
-    throw new Error("this machine has no private IPv4 address on a physical interface");
-  }
-
   /** The advertisements sent (on a network made here: nothing reaches the LAN). */
   function adverts() {
     const sent: Message[] = [];
@@ -134,7 +121,11 @@ describe("a hub following its address", () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-follow-")));
     chmodSync(dir, 0o700);
     t.after(() => rmSync(dir, { recursive: true, force: true }));
-    initHub(dir, { networkId: "KioqKioqKioqKioqKioqKg", port: 0, listen });
+    initHub(dir, {
+      networkId: "KioqKioqKioqKioqKioqKg",
+      port: await freePort("127.0.0.1", HERE),
+      listen,
+    });
     const s = openLanStores(dir);
     s.relay.close();
     s.control.close();
@@ -159,8 +150,9 @@ describe("a hub following its address", () => {
   // gone in turn, keeps listening on it, advertising it or recording it, or does not record it as
   // lost (hub.json's listen.lost: doctor's error, 5.11).
   it("its address back: listened on, advertised, recorded; gone again: 127.0.0.1 only", async (t) => {
-    const lan = realLan();
-    let interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces();
+    lanOnLoopback(t);
+    const lan = LAN;
+    let interfaces: ReturnType<typeof networkInterfaces> = lanInterfaces();
     const a = adverts();
     const { dir, hub } = await hubOn(
       t,
@@ -201,7 +193,7 @@ describe("a hub following its address", () => {
     assert.ok(hub.origins().every((o) => o.startsWith("https://127.0.0.1:")));
     // And nothing listens there any more: a connection to it refused.
     const refused = await new Promise<boolean>((resolve) => {
-      const s = connect({ host: lan.address, port: hub.port });
+      const s = connect({ host: HERE, port: hub.port });
       s.once("connect", () => {
         s.destroy();
         resolve(false);
@@ -218,14 +210,14 @@ describe("a hub closing while it follows (the review of #216)", () => {
   // hub that is closed). The look is made to be under way then: close() is called while the
   // interfaces are read, and the mDNS transport takes 150 ms to open.
   it("closed during a look: nothing opened, written or advertised after", async (t) => {
-    let lan: { iface: string; address: string; network: string };
-    lan = realLanForClose();
+    lanOnLoopback(t);
+    const lan = LAN;
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-follow-close-")));
     chmodSync(dir, 0o700);
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     initHub(dir, {
       networkId: "KioqKioqKioqKioqKioqKg",
-      port: 0,
+      port: await freePort("127.0.0.1", HERE),
       listen: {
         address: null,
         explicit: false,
@@ -257,7 +249,7 @@ describe("a hub closing while it follows (the review of #216)", () => {
       followMs: 20,
       interfaces: () => {
         if (closing === null && hub !== null) closing = hub.close();
-        return networkInterfaces();
+        return lanInterfaces();
       },
     });
     const started = hub;
@@ -268,7 +260,7 @@ describe("a hub closing while it follows (the review of #216)", () => {
     assert.equal(readHub(dir)?.file.listen.address, null, "hub.json not written after");
     assert.equal(open, 0, "no advertisement left");
     const refused = await new Promise<boolean>((resolve) => {
-      const c = connect({ host: lan.address, port: started.port });
+      const c = connect({ host: HERE, port: started.port });
       c.once("connect", () => {
         c.destroy();
         resolve(false);
@@ -284,13 +276,14 @@ describe("a hub closing while it starts advertising a new address", () => {
   // that is closed (an endpoint not closed), or a LAN server is left: close() then happens while
   // the advertisement's sockets open (150 ms). What the look wrote before (hub.json) stands.
   it("closed while the advertisement opens: no endpoint, no server left", async (t) => {
-    const lan = realLanForClose();
+    lanOnLoopback(t);
+    const lan = LAN;
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-follow-close2-")));
     chmodSync(dir, 0o700);
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     initHub(dir, {
       networkId: "KioqKioqKioqKioqKioqKg",
-      port: 0,
+      port: await freePort("127.0.0.1", HERE),
       listen: {
         address: null,
         explicit: false,
@@ -318,7 +311,12 @@ describe("a hub closing while it starts advertising a new address", () => {
         },
       } as MdnsEndpoint;
     };
-    hub = await startLanHub(dir, { log: () => {}, mdns: transport, followMs: 20 });
+    hub = await startLanHub(dir, {
+      log: () => {},
+      mdns: transport,
+      interfaces: lanInterfaces,
+      followMs: 20,
+    });
     const started = hub;
     for (let i = 0; i < 200 && closing === null; i++) await new Promise((r) => setTimeout(r, 10));
     assert.ok(closing !== null, "closed while advertising started");
@@ -326,7 +324,7 @@ describe("a hub closing while it starts advertising a new address", () => {
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(open, 0, "no advertisement left");
     const refused = await new Promise<boolean>((resolve) => {
-      const c = connect({ host: lan.address, port: started.port });
+      const c = connect({ host: HERE, port: started.port });
       c.once("connect", () => {
         c.destroy();
         resolve(false);
@@ -336,17 +334,3 @@ describe("a hub closing while it starts advertising a new address", () => {
     assert.ok(refused, "no LAN server left");
   });
 });
-
-/** This machine's first private IPv4 address on a physical interface. */
-function realLanForClose(): { iface: string; address: string; network: string } {
-  for (const [iface, infos] of Object.entries(networkInterfaces())) {
-    if (!/^(en|eth|wl)/.test(iface)) continue;
-    for (const i of infos ?? []) {
-      if (i.family !== "IPv4" || i.internal) continue;
-      if (!/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(i.address)) continue;
-      const network = networkOf(i.address, i.netmask);
-      if (network !== null) return { iface, address: i.address, network };
-    }
-  }
-  throw new Error("this machine has no private IPv4 address on a physical interface");
-}
