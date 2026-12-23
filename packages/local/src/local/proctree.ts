@@ -369,7 +369,8 @@ export class ProcessSnapshots {
     if (cachedFull !== null && this.now() - cachedFull.at < SNAPSHOT_TTL_MS) {
       return cachedFull.table;
     }
-    const table = this.onceMore(this.o.read ?? (() => readPs(COMMAND_FIELDS))).then(
+    // Not once more: it tells nobody who a caller is, and would use that up.
+    const table = (this.o.read ?? (() => readPs(COMMAND_FIELDS)))().then(
       (out) => this.rooted(parseProcessTable(out)),
       () => null,
     );
@@ -416,8 +417,11 @@ export class ProcessSnapshots {
     const read =
       this.o.readCommands ??
       ((some: readonly number[]) => readPs(COMMAND_FIELDS, ["-p", some.join(",")]));
-    // Not asked for once more here: who needs one that is missing reads the whole again.
-    const one = async (some: readonly number[]) => [...parseProcessTable(await read(some))];
+    // Once more here too: the whole table is read again for a caller only once, and that may have
+    // been for its being newer than the table.
+    const one = async (some: readonly number[]) => [
+      ...parseProcessTable(await this.onceMore(() => read(some))),
+    ];
     let rows: [number, CommandProcess][];
     try {
       rows = await one(pids);

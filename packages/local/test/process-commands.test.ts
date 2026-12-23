@@ -132,6 +132,63 @@ describe("a computer that stalls, or whose ps fails (4.2)", () => {
     assert.equal(ps.asked.length, 2);
   });
 
+  // Fails if that holds only for a caller the table has already: a command run within a second of
+  // another is newer than it, and the one new table it gets is then used up.
+  it("the same for a caller newer than the table", async (t) => {
+    const rows = under("fish", "fish");
+    const [first, second] = [rows[300], rows[300]] as [Rows[number], Rows[number]];
+    delete rows[300];
+    rows[299] = first;
+    let [clock, tables, late] = [0, 0, false];
+    const text = (pids: number[], args: boolean) =>
+      pids
+        .flatMap((p) => {
+          const r = rows[p];
+          return r === undefined
+            ? []
+            : [`${p} ${r[0]} ${EUID} ${T} ${r[1]}${args ? ` ${r[2]}` : ""}`];
+        })
+        .join("\n");
+    const snapshots = new ProcessSnapshots({
+      now: () => clock,
+      read: async () => {
+        tables++;
+        return text(Object.keys(rows).map(Number), false);
+      },
+      readCommands: async (pids) => {
+        if (late) {
+          late = false;
+          throw slow();
+        }
+        return text([...pids], true);
+      },
+    });
+    const s = await serve(t, snapshots);
+    assert.equal((await s.hello({ pid: 299 })).what, "operator");
+    const before = tables;
+    rows[300] = second;
+    clock += 500;
+    late = true;
+    assert.equal((await s.hello({ pid: 300 })).what, "operator");
+    assert.equal(tables, before + 1, "one new table, for its being newer");
+  });
+
+  // Fails if looking for resident processes takes the one more reading a caller may need.
+  it("looking for resident processes does not use it up", async () => {
+    let failures = 2;
+    const snapshots = new ProcessSnapshots({
+      now: () => 0,
+      read: async () => {
+        if (failures-- > 0) throw slow();
+        return `300 1 ${EUID} ${T} zsh -zsh`;
+      },
+    });
+    assert.equal(await snapshots.full(), null);
+    // Not in time once, for a caller now.
+    failures = 1;
+    assert.notEqual(await snapshots.fresh(), null);
+  });
+
   // Fails if each of the readings one caller takes is asked for again: a person would wait for
   // all of them. After a while one is again.
   it("one more between them all, in five seconds", async () => {
