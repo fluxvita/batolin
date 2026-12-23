@@ -812,7 +812,11 @@ class Retiring extends Error {
  * file only the hub uses removed, each on its own (one that cannot be does not keep the others).
  * hub.log stays.
  */
-function leaveRecord(dir: string, record: HandedOver | null, log: (line: string) => void): void {
+export function leaveRecord(
+  dir: string,
+  record: HandedOver | null,
+  log: (line: string) => void,
+): void {
   if (record !== null) {
     try {
       writeHandedOver(dir, record);

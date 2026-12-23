@@ -5,7 +5,7 @@
 import { existsSync, rmSync, unlinkSync } from "node:fs";
 import { hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
-import { type Client, RequestError } from "../../client.ts";
+import { AdvisedError, type Client, RequestError } from "../../client.ts";
 import {
   certificateFingerprint,
   MAX_DEVICE_NAME_BYTES,
@@ -38,6 +38,7 @@ import {
 import { HANDED_OVER_FILE, type HandedOver, readHandedOver } from "../../hub/lan/handed-over.ts";
 import { type Listen, readHub, setAllowIdleSleep, writeHubFile } from "../../hub/lan/hub-data.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
+import { hubStanding, leftHub } from "../../local/hub-standing.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, inTerminal, pendingContent } from "../confirming.ts";
@@ -52,7 +53,7 @@ function noArguments(positionals: string[]): void {
 }
 
 /** The hub's directory, once the caller is known to be an operator. */
-async function operatorHubDir(ctx: CommandContext, what: string): Promise<string> {
+export async function operatorHubDir(ctx: CommandContext, what: string): Promise<string> {
   if (await isSession(ctx, null)) {
     throw new RequestError({
       code: "not_allowed",
@@ -466,6 +467,12 @@ export const hubStart: Command = {
       const r = await firstStart(ctx, home, values);
       if (r !== EXIT.ok) return r;
     } else {
+      const standing = hubStanding(home);
+      if (standing.state === "left") {
+        throw new AdvisedError("not_allowed", `not started: ${leftHub(standing)}`, [
+          "A hub nobody is connected to would run. If the old one is not wanted: batolin hub remove",
+        ]);
+      }
       // Set at the first start: never ignored silently.
       for (const option of ["admin", "passphrase-file"]) {
         if (values[option] !== undefined) {
@@ -523,7 +530,10 @@ export const hubStart: Command = {
     const hub = readHub(dir);
     const key = deviceKey(home);
     const cloud = readCloudFile(home);
-    if (hub !== null && cloud.kind === "absent") {
+    // Only for a device the hub knows: with a new key since (device reset-key) it is none.
+    const standing = hubStanding(home);
+    const member = standing.state === "ours" ? standing.member : null;
+    if (hub !== null && cloud.kind === "absent" && member === true) {
       writeCloudFile(home, {
         origin: `https://127.0.0.1:${s.port}`,
         device_id: key.thumbprint,
@@ -535,7 +545,7 @@ export const hubStart: Command = {
         epoch: hub.file.epoch,
       });
     }
-    await connectHere(ctx);
+    if (cloud.kind !== "absent" || member === true) await connectHere(ctx);
     const join = joinCommand(s.listen, s.port);
     ctx.emit({ state: "started", ...s, join_command: join }, () =>
       [
@@ -545,6 +555,15 @@ export const hubStart: Command = {
         join === null
           ? "it listens on 127.0.0.1 only: no other device can join (use --listen to give an address)"
           : `other devices join with: ${join}`,
+        ...(cloud.kind !== "absent" || member === true
+          ? []
+          : member === false
+            ? [
+                `this computer itself is not one of its devices any more: batolin device join --lan 127.0.0.1:${s.port}, approved on one that still is`,
+              ]
+            : [
+                "whether this computer is one of its devices could not be read: run batolin hub start again",
+              ]),
       ].join("\n"),
     );
     return EXIT.ok;
@@ -610,10 +629,18 @@ async function firstStart(
   // One cloud per device (5.10): a device already joined elsewhere does not become a hub.
   const cloud = readCloudFile(home);
   if (cloud.kind === "present") {
-    throw new RequestError({
-      code: "not_allowed",
-      message: `this device is joined to ${cloud.file.origin}: batolin device reset-key first, then hub start`,
-    });
+    throw new AdvisedError(
+      "not_allowed",
+      `this device belongs to ${cloud.file.mode === "lan" ? "the hub" : "the cloud"} at ${cloud.file.origin}, and a device belongs to one: no hub is set up`,
+      [
+        ...(cloud.file.mode === "lan"
+          ? [
+              "To move that network's hub to this computer: its administrator runs, on their device, batolin hub handover <this device>; then here batolin hub accept. No device has to join again.",
+            ]
+          : []),
+        "To set up another network here: batolin device reset-key first. This device then leaves the one it is in: its seats' names there are let go, it is out of the shared lines, and to come back it has to join again. Its own seats and sessions stay.",
+      ],
+    );
   }
   // Any file there, usable or not: this device's key is not replaced here (a reset does that).
   if (existsSync(join(home, CONFIRM_KEY_FILE))) {

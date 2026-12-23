@@ -9,10 +9,12 @@ import { isDisabled } from "../../home.ts";
 import { hubDir, hubEnabled, runningHub, spawnHub } from "./control.ts";
 import { lockHolder } from "./holder.ts";
 
-export type Along = "started" | "running" | "not_enabled" | "disabled" | "failed";
+export type Along = "started" | "running" | "not_enabled" | "disabled" | "left" | "failed";
 
 export interface AlongOptions {
   log: (line: string) => void;
+  /** Why the hub here is not to be run (local/hub-standing.ts), or null. */
+  left?: () => string | null;
   /** Tests only: in place of control.ts's. */
   running?: (dir: string) => Promise<number | null>;
   spawn?: typeof spawnHub;
@@ -34,6 +36,11 @@ export async function startHubAlong(home: string, o: AlongOptions): Promise<Alon
   if (!hubEnabled(dir)) return "not_enabled";
   try {
     if ((await (o.running ?? hubThere)(dir)) !== null) return "running";
+    const left = o.left?.() ?? null;
+    if (left !== null) {
+      o.log(`hub: enabled but not started: ${left}`);
+      return "left";
+    }
     const r = await (o.spawn ?? spawnHub)(home, o.env ?? process.env);
     if (r.ok) {
       o.log(`hub: started along with the local process (pid ${r.pid})`);

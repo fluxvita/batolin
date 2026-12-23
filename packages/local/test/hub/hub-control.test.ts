@@ -570,7 +570,10 @@ describe("hub start", () => {
     );
     const joined = await cli([...base, "--admin", "julian", "--passphrase-file", file], home);
     assert.equal(joined.code, EXIT.error);
-    assert.match(joined.stderr, /joined to https:\/\/batolin\.example\.com/);
+    assert.match(
+      joined.stderr,
+      /belongs to the cloud at https:\/\/batolin\.example\.com.*\n.*reset-key/,
+    );
     assert.equal(existsSync(join(hubDir(home), "hub.json")), false);
   });
 });

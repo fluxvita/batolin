@@ -7,6 +7,7 @@ import { isDisabled } from "../home.ts";
 import { LAN_CHAIN } from "../hub/lan/accounts.ts";
 import { answered, hubDir, hubStatus, spawnHub, stopHubProcess } from "../hub/lan/control.ts";
 import { hubSchema } from "../hub/lan/hub-schema.ts";
+import { hubStanding } from "../local/hub-standing.ts";
 import { compareVersions } from "../semver.ts";
 import { BUSY_TIMEOUT_MS } from "../sqlite.ts";
 import { VERSION } from "../version.ts";
@@ -90,6 +91,8 @@ export async function renewHub(
   if (!s.running || s.pid === null) {
     // As what starts the local process does (start-along.ts); a take-over under way is its own.
     if (!s.enabled || isDisabled(home) || s.handover !== null) return { state: "none" };
+    // One left from before (5.11): doctor says so.
+    if (hubStanding(home).state === "left") return { state: "none" };
     return started(home, env, dir, null);
   }
   // Not known what it runs: neither restarted for nothing, nor a newer one put back.
