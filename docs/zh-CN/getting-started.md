@@ -68,7 +68,7 @@ btl start
 
 或者，对 batolin 拉起的席位，写在它的 `start.argv` 里：`["claude", "--allowedTools", "Bash(batolin:*)"]`。
 
-**沙箱。** 宿主在沙箱里执行命令时，不要把 batolin 的 socket（`~/.batolin/batolin.sock`）放进沙箱的放行清单，也不要为它放行全部 Unix socket：沙箱里的程序连上它，就能让 batolin 在沙箱外面写文件、起会话。按 dsh 自己的说明，它的沙箱管写文件、不管网络，所以只读的 dsh 会话多半照样连得上 batolin，别把它当成关严的。
+**沙箱。** 宿主在沙箱里执行命令时，不要把 batolin 的 socket（`~/.batolin/batolin.sock`）放进沙箱的放行清单，也不要为它放行全部 Unix socket：沙箱里的程序连上它，就能让 batolin 在沙箱外面写文件、起会话。dsh 的沙箱管写文件、不管网络：在 macOS 上，只读的 dsh 会话里的命令照样连得上 batolin，别把它当成关严的。
 
 **后台会话和 `PATH`。** Claude Code 在一个后台服务里跑后台会话，每个后台会话拿到的是最先拉起这个服务的那条命令的环境，不是你起它时那条命令的环境。如果那个 `PATH` 上没有 `batolin`，会话开始时的提示会改用完整路径写出这条命令（用 npm 装的，是 Node.js 加上 batolin 的脚本）。要让那里有 `batolin`，先停掉你的后台会话（一个都不剩时服务就退出），再从一个 `PATH` 上有 `batolin` 的终端起下一个。同样的原因，席位的凭据（`BATOLIN_CREDENTIAL`）只给需要它的那个进程，不要在会运行 `claude` 的 shell 里 `export` 它：如果恰好是那个 shell 拉起了后台服务，之后所有后台会话都带着这个凭据，都会被认成那个席位。batolin 拉起的席位，凭据经那个会话自己的设置传入，不经命令的环境，所以它自己的席位不会这样。
 
