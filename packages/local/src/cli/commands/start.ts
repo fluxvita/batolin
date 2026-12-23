@@ -17,7 +17,7 @@
 //
 // Not in a terminal it asks nothing: --yes, --account, --line instead. Operators only.
 
-import { existsSync, lstatSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
@@ -110,6 +110,8 @@ export interface SingleHost {
   /** adapters.<host>.enabled in config.json as it is now. */
   enabled: boolean;
   selected: boolean;
+  /** Why it cannot be chosen now, and what to do; listed all the same (decision record 0041). */
+  blocked?: string;
   /** What taking it in did to config.json, and to its plugin; null when not selected. */
   scan: string | null;
   hook: string | null;
@@ -117,6 +119,28 @@ export interface SingleHost {
   config_dir?: string | null;
   /** dsh: how it was found (the default ~/.dsh, the environment, a running dsh). */
   found_by?: FoundBy;
+}
+
+/** Whether `path` is a directory, or a link to one. */
+function leadsToDir(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Why Antigravity cannot be chosen: its configuration directory is not there, or is no directory. */
+function noConfigDir(config: string): string {
+  let there = true;
+  try {
+    lstatSync(config);
+  } catch {
+    there = false;
+  }
+  return there
+    ? `cannot be taken in: ${config} is not a directory (a file, or a link that leads nowhere): put that right, then run batolin start again`
+    : "cannot be taken in yet, as it has no ~/.gemini/config: open Antigravity (the app or agy) once, then run batolin start again";
 }
 
 /** The hosts with one login start lists (4.13): Antigravity, when found or enabled. */
@@ -138,6 +162,7 @@ export function singleHosts(
   const found =
     homeDir !== "" &&
     ["antigravity", "antigravity-cli"].some((d) => isDir(join(homeDir, ".gemini", d)));
+  const config = join(homeDir, ".gemini", "config");
   const out: SingleHost[] =
     !found && !enabled
       ? []
@@ -147,6 +172,9 @@ export function singleHosts(
             label: "Antigravity (one login: the app and agy)",
             enabled,
             selected: enabled,
+            // Its plugin goes in there, and only Antigravity makes it. A link that leads to a
+            // directory is refused when it is chosen, with why (pluginBlocker).
+            ...(enabled || leadsToDir(config) ? {} : { blocked: noConfigDir(config) }),
             scan: null,
             hook: null,
           },
@@ -1042,9 +1070,9 @@ async function pickAccounts(
     }));
     // A host with one login: its own group of one item, named by host (4.13).
     const singleItems = singles.map((s) => ({
-      label: s.label,
+      label: s.blocked === undefined ? s.label : `${s.label}: ${s.blocked}`,
       selected: s.selected,
-      locked: false,
+      locked: s.blocked !== undefined,
     }));
     const r = await checklist(
       term,
@@ -1102,6 +1130,10 @@ async function askEach(
   singles: SingleHost[] = [],
 ): Promise<"done" | "aborted"> {
   for (const s of singles) {
+    if (s.blocked !== undefined) {
+      term.output.write(`${s.label}: ${s.blocked}\n`);
+      continue;
+    }
     term.output.write(`Take in ${s.label}? ${s.selected ? "[Y/n]" : "[y/N]"} `);
     const answer = await lines.next();
     if (answer === null) return "aborted";
