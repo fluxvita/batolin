@@ -6,6 +6,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { declaration as dsh } from "../src/adapters/dsh/declaration.ts";
+import type { CommandContext } from "../src/cli/command.ts";
+import { join as joinCommand } from "../src/cli/commands/join.ts";
 import { ClosedHolders } from "../src/local/closed-holders.ts";
 import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
@@ -178,6 +180,28 @@ describe("the seat of a session closed for long", () => {
     assert.deepEqual([r.taken_from["session_name"], r.taken_from["queued"]], ["mine", 0]);
     assert.ok(Date.parse(r.taken_from["closed_since"] as string) <= Date.now());
     assert.deepEqual([s.held("team:dev"), s.held("team:qa")], ["b", null]);
+  });
+
+  // Fails if the command does not say whose seat it took, and that messages wait.
+  it("batolin join says whose it was", async () => {
+    const text: string[] = [];
+    const taken_from = { session_name: "mine", closed_since: "2026-12-24T01:02:03Z", queued: 1 };
+    const client = {
+      caller: { kind: "unclaimed", line: "default" },
+      request: async (op: string) =>
+        op === "session.join" ? { joined: true, line: "team", seat: "dev", taken_from } : [],
+    };
+    const ctx = {
+      ...{ env: {}, json: false, signal: new AbortController().signal },
+      connect: async () => client,
+      emit: (_r: unknown, say: () => string) => text.push(say()),
+    };
+    const args = { values: {}, positionals: ["team:dev"] };
+    await joinCommand.run(ctx as unknown as CommandContext, args);
+    assert.match(
+      text[0] ?? "",
+      /it was “mine”'s, closed since 2026-12-24T01:02:03Z; 1 message waits/,
+    );
   });
 
   // Fails if a seat of one batolin started, one that may be open for all its adapter knows, or one

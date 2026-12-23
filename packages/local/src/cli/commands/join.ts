@@ -33,12 +33,21 @@ async function otherSeats(ctx: CommandContext, seat: string): Promise<string[] |
   }
 }
 
+type Taken = NonNullable<Joined["taken_from"]>;
+
 interface Joined {
   joined: boolean;
   line: string;
   seat: string;
   recorded?: boolean;
   held_by?: { session_name: string | null; since: string };
+  taken_from?: { session_name: string | null; closed_since: string; queued: number };
+}
+
+/** Whose seat it was: a session closed for long (4.2). */
+function takenFrom({ session_name: by, closed_since: at, queued }: Taken): string {
+  const whose = by === null ? "another session" : `“${visible(by)}”`;
+  return `it was ${whose}'s, closed since ${at}; ${queued} message${queued === 1 ? " waits" : "s wait"} for it`;
 }
 
 export const join: Command = {
@@ -78,6 +87,7 @@ export const join: Command = {
     ctx.emit(r, () =>
       [
         `this session is now seat ${name} on line ${line}`,
+        ...(r.taken_from === undefined ? [] : [takenFrom(r.taken_from)]),
         ...(others === null
           ? []
           : [
