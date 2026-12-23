@@ -116,6 +116,15 @@ function bytes32(form: URLSearchParams, name: string): Buffer {
   return b;
 }
 
+/** A join that takes a place. */
+interface PendingJoin {
+  id: number;
+  source: string;
+  device: string;
+  /** Unix ms. */
+  expires: number;
+}
+
 export class Joining implements LanOps {
   readonly ops = JOINING_OPS;
   private readonly o: JoiningOptions;
@@ -215,19 +224,19 @@ export class Joining implements LanOps {
    * `source`'s when given, counted by its key as the rate is (an IPv6 address by its /64: one host
    * has the whole /64 to choose from).
    */
-  private pending(now: number, source?: string): number {
+  private pending(now: number, source?: string): PendingJoin[] {
     const rows = this.o.db
       .prepare(
-        `SELECT j.source FROM lan_joins j
+        `SELECT j.id, j.source, j.device, j.expires FROM lan_joins j
          LEFT JOIN device_authorizations a ON a.device_code_hash = j.device_code_hash
          LEFT JOIN proposals p ON p.id = a.proposal_id
          WHERE j.expires > ? AND j.voided IS NULL AND a.consumed IS NULL
            AND (p.id IS NULL OR p.state = 'pending')`,
       )
-      .all(now) as { source: string }[];
-    if (source === undefined) return rows.length;
+      .all(now) as unknown as PendingJoin[];
+    if (source === undefined) return rows;
     const key = sourceKey(source);
-    return rows.filter((r) => sourceKey(r.source) === key).length;
+    return rows.filter((r) => sourceKey(r.source) === key);
   }
 
   private async commit(req: IncomingMessage, form: URLSearchParams) {
@@ -314,15 +323,26 @@ export class Joining implements LanOps {
     if (!rememberProof(db, device.proof, now)) {
       throw new GrantError(400, "invalid_dpop_proof", "the proof was used already");
     }
-    if (this.pending(now, source) >= JOINS_PER_SOURCE || this.pending(now) >= JOINS_MAX) {
+    // This device's own from before (its command ended, its window closed) gives way to this one:
+    // its key is proven above, so nobody else can void them. They take no place.
+    const all = this.pending(now);
+    const own = all.filter((j) => j.device === device.jkt);
+    const others = (list: PendingJoin[]) => list.filter((j) => j.device !== device.jkt);
+    const here = others(this.pending(now, source));
+    const full =
+      here.length >= JOINS_PER_SOURCE ? here : others(all).length >= JOINS_MAX ? others(all) : null;
+    if (full !== null) {
+      const s = Math.max(1, Math.ceil((Math.min(...full.map((j) => j.expires)) - now) / 1000));
+      const wait = s > 90 ? `${Math.ceil(s / 60)} minutes` : `${s} seconds`;
       throw new GrantError(
         429,
         "temporarily_unavailable",
-        "too many joins are pending: wait, or have a member clear one (batolin device approve --reject)",
+        `too many joins are pending: the first of them expires in ${wait}; try again then, or have a member clear one (batolin device approve --reject)`,
         "limit_reached",
-        60,
+        s,
       );
     }
+    for (const j of own) this.voidJoin(j.id, now, "join_superseded");
     db.prepare("DELETE FROM lan_joins WHERE expires <= ?").run(now - 3_600_000);
     const joinId = randomBytes(16).toString("base64url");
     const nH = randomBytes(32).toString("base64url");
@@ -498,7 +518,12 @@ export class Joining implements LanOps {
     ) {
       throw new ProtocolError("not_found", "no join is waiting with this index");
     }
-    // The join voided and an approval made for it cancelled, at once: not left to be confirmed.
+    this.voidJoin(index, now, "join_rejected");
+    return {};
+  }
+
+  /** The join voided and an approval made for it cancelled, at once: not left to be confirmed. */
+  private voidJoin(index: number, now: number, why: string): void {
     const db = this.o.db;
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -510,13 +535,12 @@ export class Joining implements LanOps {
            WHERE j.id = ? AND a.proposal_id IS NOT NULL`,
         )
         .get(index) as { proposal_id: string } | undefined;
-      if (claimed !== undefined) this.o.proposals.cancel(claimed.proposal_id, "join_rejected");
+      if (claimed !== undefined) this.o.proposals.cancel(claimed.proposal_id, why);
       db.exec("COMMIT");
     } catch (err) {
       if (db.isTransaction) db.exec("ROLLBACK");
       throw err;
     }
-    return {};
   }
 
   /**

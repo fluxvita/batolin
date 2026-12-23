@@ -110,13 +110,13 @@ describe("start's several-computers step", () => {
     const r = rig(t, [[/Several computers/, "Not now"]]);
     assert.equal(await r.part(), null);
     assert.equal(answeredLater(r.sb.home), false);
-    assert.deepEqual(await r.go(), { failed: false });
+    assert.equal((await r.go()).failed, false);
     assert.equal(answeredLater(r.sb.home), true);
     const kept = JSON.parse(readFileSync(join(r.sb.home, "start.json"), "utf8"));
     assert.deepEqual(kept, { version: 1, several: "later" });
     assert.deepEqual(r.ran, []);
     const up = rig(t, [[/Several computers/, null]]);
-    assert.deepEqual(await up.go(), { failed: false });
+    assert.equal((await up.go()).failed, false);
     assert.equal(answeredLater(up.sb.home), false);
   });
 
@@ -125,7 +125,7 @@ describe("start's several-computers step", () => {
     const cloud = { state: "connected", mode: "cloud", origin: "https://cloud.example.test" };
     const r = rig(t, [], { cloud });
     assert.equal(await r.part(), "cloud");
-    assert.deepEqual(await r.go(), { failed: false });
+    assert.equal((await r.go()).failed, false);
     assert.deepEqual([r.asked, r.ran], [[], []]);
     assert.match(r.said.join("\n"), /public cloud/);
   });
@@ -159,7 +159,7 @@ describe("start's several-computers step", () => {
       [/Several/, "Join"],
       [/hub to join/, "192.0.2.7"],
     ]);
-    assert.deepEqual(await near.go(undefined, { nearby }), { failed: false });
+    assert.equal((await near.go(undefined, { nearby })).failed, false);
     assert.deepEqual(near.ran, ["device join 192.0.2.7:7443"], "nothing after it");
     assert.match(near.said.join("\n"), /stopped here: not joined/);
     assert.match(near.said.join("\n"), /start --several \(only this: batolin device join --lan\)/);
@@ -171,14 +171,14 @@ describe("start's several-computers step", () => {
     const fails = async () => {
       throw new RequestError({ code: "offline", message: "no answer" });
     };
-    assert.deepEqual(await typed.go(fails, { nearby }), { failed: true });
+    assert.equal((await typed.go(fails, { nearby })).failed, true);
     assert.deepEqual(typed.ran, ["device join 192.0.2.9"]);
     assert.match(typed.said.join("\n"), /stopped here: no answer/);
     const none = rig(t, [
       [/Several/, "Join"],
       [/address/, ""],
     ]);
-    assert.deepEqual(await none.go(), { failed: false });
+    assert.equal((await none.go()).failed, false);
     assert.deepEqual(none.ran, []);
   });
 });
@@ -195,7 +195,7 @@ describe("a command of the step refused with what to do first", () => {
     const went = await r.go(async () => {
       throw new AdvisedError("not_allowed", "this device is its own hub's", steps);
     });
-    assert.deepEqual(went, { failed: true });
+    assert.deepEqual(went, { failed: true, stopped: true, line: null });
     const at = r.said.indexOf("stopped here: this device is its own hub's");
     assert.ok(at >= 0, r.said.join("\n"));
     assert.deepEqual(r.said.slice(at + 1, at + 3), steps);
@@ -218,7 +218,7 @@ describe("the lines a member takes part in", () => {
     const available = [{ line: "team" }, { line: "lab" }, { line: "old" }];
     const ask: Ask = (op) => (op === "line.available" ? available : {});
     const two = member(t, [[/takes part in/, ["team", "lab"]]], ask, ["old"]);
-    assert.deepEqual(await two.go(confirms), { failed: false });
+    assert.equal((await two.go(confirms)).failed, false);
     assert.deepEqual(two.ran, ["device lines add team lab"]);
     for (const [answer, more] of [
       ["", ["line use lab"]],
@@ -236,7 +236,7 @@ describe("the lines a member takes part in", () => {
       assert.deepEqual(one.ran, ["device lines add lab", ...more]);
     }
     const all = member(t, [], ask, ["team", "lab", "old"]);
-    assert.deepEqual(await all.go(confirms), { failed: false });
+    assert.equal((await all.go(confirms)).failed, false);
     assert.deepEqual([all.asked, all.ran], [[], []]);
   });
 
@@ -255,17 +255,17 @@ describe("the lines a member takes part in", () => {
         ],
         (op) => (op === "line.available" ? answer : {}),
       );
-      assert.deepEqual(await r.go(confirms), { failed: false });
+      assert.equal((await r.go(confirms)).failed, false);
       assert.deepEqual(r.ran, ["device lines add team"]);
       const none = member(t, [[/as the other/, ""]], (op) =>
         op === "line.available" ? answer : {},
       );
-      assert.deepEqual(await none.go(confirms), { failed: false });
+      assert.equal((await none.go(confirms)).failed, false);
       assert.deepEqual(none.ran, []);
     }
     const off = new RequestError({ code: "offline", message: "the hub cannot be reached now" });
     const r = member(t, [], (op) => (op === "line.available" ? off : {}));
-    assert.deepEqual(await r.go(confirms), { failed: true });
+    assert.equal((await r.go(confirms)).failed, true);
     assert.deepEqual(r.asked, []);
   });
 });
@@ -377,14 +377,27 @@ describe("two computers, start to end", () => {
     );
     // The first must still be waiting: were it over, nobody would approve the second.
     const over = first.done.then(() => "over");
-    const joined = second.done.then((r) => {
+    const joined = second.done.then(async (r) => {
+      // A look more, for what the other has done.
+      for (let i = 0; i < 100 && !first.said.some((s) => s.includes("takes part in team")); i++) {
+        await new Promise((x) => setTimeout(x, 100));
+      }
       met = true;
       return r;
     });
     assert.notEqual(await Promise.race([joined, over]), "over", first.said.join("\n"));
-    assert.deepEqual(await joined, { failed: false }, second.said.join("\n"));
-    assert.deepEqual(await first.done, { failed: false }, first.said.join("\n"));
+    assert.equal((await joined).failed, false, second.said.join("\n"));
+    assert.equal((await first.done).failed, false, first.said.join("\n"));
     assert.deepEqual([first.left, second.left], [[], []]);
+    // The one waiting is told that the other is done, and what to press.
+    assert.match(
+      first.said.join("\n"),
+      /“desk” takes part in team now\npress Enter if no other computer is to join/,
+    );
+    // What start says next: nothing was stopped, and the line is the shared one.
+    for (const r of [await first.done, await second.done]) {
+      assert.deepEqual([r.stopped, r.line], [false, "team"]);
+    }
     assert.equal(drops.length, 0, "the connection went while it waited");
     for (const c of [box, desk]) {
       const s = (await c.request("local.status")) as {
@@ -405,10 +418,10 @@ describe("two computers, start to end", () => {
         pause: async () => true,
       },
     );
-    assert.deepEqual(await again.done, { failed: false }, again.said.join("\n"));
+    assert.equal((await again.done).failed, false, again.said.join("\n"));
     assert.deepEqual(box.hubPids(), hubs);
     const more = step(desk, [], {});
-    assert.deepEqual(await more.done, { failed: false }, more.said.join("\n"));
+    assert.equal((await more.done).failed, false, more.said.join("\n"));
     assert.match(more.said.join("\n"), /takes part in all your lines/);
   });
 });

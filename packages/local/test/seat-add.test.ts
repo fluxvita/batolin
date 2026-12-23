@@ -822,6 +822,10 @@ describe("batolin seat add as a session", () => {
     // line of its own.
     const none = await run(false, "team:none", "dsh", model);
     assert.equal(none.stderr.match(/not taken in/g)?.length, 1, none.stderr);
+    // Where it works is batolin's data directory here (4.13): said, a read-only one apart.
+    const covers = /^batolin: seat team:none works in .*, which is batolin's data directory/m;
+    assert.match(none.stderr, covers);
+    assert.doesNotMatch(ok.stderr, /its sandbox does not keep it/);
     assert.doesNotMatch(none.stderr, /\?/);
     assert.ok(
       none.stderr.includes(`its account: ${join(home, ".dsh")} (the host's own`),

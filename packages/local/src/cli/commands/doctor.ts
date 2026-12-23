@@ -49,12 +49,14 @@ import {
   type LanCloud,
   lanCloudChecks,
 } from "../doctor-lan.ts";
+import { sandboxChecks } from "../doctor-sandbox.ts";
 import { seatKey, type UntrustedSeat, untrustedSeats } from "../doctor-trust.ts";
 import { wildcardChecks } from "../doctor-wildcard.ts";
 import { hookChecks } from "../hook-check.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
+import { waitingForSession } from "../text.ts";
 import { hookState } from "./account.ts";
 import { geminiConfigDir } from "./antigravity-setup.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
@@ -461,6 +463,16 @@ export function seatChecks(
             : `${where} failed: it could not be started at ${shown(l.at ?? "-")} (${why}) and is not tried again; once the cause is dealt with, run batolin seat clear ${o.seat} --line ${o.line}`,
       });
     }
+    // 4.8: no failure, but nobody else ends it, and its messages wait.
+    const waiting = waitingForSession(o.launcher, o.seat, o.line);
+    if (waiting !== null) {
+      found.push({
+        level: "warning",
+        code: "waiting_for_session",
+        host: o.line,
+        message: `${where} is ${waiting}`,
+      });
+    }
     if (o.launcher?.code === "host_untrusted") {
       const dir = typeof o.launcher.cwd === "string" ? shown(o.launcher.cwd) : "its directory";
       const u = untrusted.get(seatKey(o.line, o.seat));
@@ -849,6 +861,7 @@ export async function doctorReport(
       config = text === null ? null : (validateConfig(text).config ?? null);
       enabled = config?.adapters.get("antigravity")?.enabled === true;
       checks.push(...accountChecks(config, ctx.env));
+      checks.push(...sandboxChecks(config, own.home));
       checks.push(...modeInArgvChecks(config?.seats ?? []));
     } catch {
       // Not readable: the rules checks say why.

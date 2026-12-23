@@ -183,7 +183,12 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   private readonly runningFull = new Set<string>();
   private snapshots: ProcessSnapshots | null = null;
   /** launch id → the account environment of what it starts (taken from its `start.env`). */
-  private readonly launchEnv = new Map<string, { host: string; env: HostEnv }>();
+  private readonly launchEnv = new Map<
+    string,
+    { host: string; env: HostEnv; resume: string | null }
+  >();
+  /** host\0session → one a resume found still running: its account, and how the lists have it. */
+  private readonly awaited = new Map<string, { env: string; seen: boolean; missed: number }>();
   /** host\0session → when its adapter's lists first showed it idle (none: not idle). */
   private readonly idleSince = new Map<string, number>();
   /** line\0seat → same-name sessions an adapter tried to claim. */
@@ -510,6 +515,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     }
     this.joined.gone(host);
     for (const [launch, l] of this.launchEnv) if (l.host === host) this.launchEnv.delete(launch);
+    for (const [key, a] of this.awaited) if (key.startsWith(`${host}\u0000`)) a.missed = 0;
     for (const k of this.idleSince.keys()) {
       if (k.startsWith(`${host}\u0000`)) this.idleSince.delete(k);
     }
@@ -747,7 +753,11 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const a = this.attached.get(kind);
     if (a === undefined) throw new Error(`no ${kind} adapter online`);
     const account = this.o.declarations.get(kind)?.account_env ?? [];
-    this.launchEnv.set(event.launch, { host: kind, env: accountOnly(event.start.env, account) });
+    this.launchEnv.set(event.launch, {
+      host: kind,
+      env: accountOnly(event.start.env, account),
+      resume: event.resume,
+    });
     a.stream.emit("launch", { ...event });
   }
 
@@ -1288,6 +1298,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       this.missing.set(instance.seq, n);
       if (n >= MISSING_LISTS) this.exit(line, seat, instance);
     }
+    this.sessionsClosed(host, all, listedEnvs);
     // When each session went idle, for sessionState's settle (4.11).
     const now = this.now();
     for (const s of list) {
@@ -1329,6 +1340,29 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     );
     this.onListed(host);
     return null;
+  }
+
+  /**
+   * The sessions a resume found still running (4.8): one that was in the lists and is missing
+   * from MISSING_LISTS in a row was closed, and a seat waiting for it goes on in it at once. One
+   * never listed tells nothing by not being there: the launcher's own tries are left for it.
+   */
+  private sessionsClosed(
+    host: string,
+    sessions: readonly { session_id: string }[],
+    listedEnvs: ReadonlySet<string>,
+  ): void {
+    for (const [key, a] of [...this.awaited]) {
+      const [h, id] = key.split("\u0000") as [string, string];
+      if (h !== host || !listedEnvs.has(a.env)) continue;
+      if (sessions.some((s) => s.session_id === id)) {
+        a.seen = true;
+        a.missed = 0;
+      } else if (a.seen && ++a.missed >= MISSING_LISTS) {
+        this.awaited.delete(key);
+        this.launcher?.sessionClosed?.(host, id);
+      }
+    }
   }
 
   /**
@@ -1773,6 +1807,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const code =
       typeof p["code"] === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(p["code"]) ? p["code"] : null;
     this.checkKind(launch, adapterHost(ctx.caller));
+    const sent = this.launchEnv.get(launch);
+    if (code === "still_running" && sent?.resume != null) {
+      const key = `${sent.host}\u0000${sent.resume}`;
+      if (!this.awaited.has(key)) {
+        this.awaited.set(key, { env: canonical(sent.env), seen: false, missed: 0 });
+      }
+    }
     this.requireLauncher().failed({ launch, reason, ...(code === null ? {} : { code }) });
     this.launchEnv.delete(launch);
     return null;
