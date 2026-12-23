@@ -2344,7 +2344,7 @@ sequenceDiagram
   - 已经核对过 `hub.moved` 的（网络已经交给这台机器），拒绝，提示用 `batolin hub accept` 做完。
 
   `batolin hub status` 和 `hub accept` 因为有接手在途而拒绝时，按它所处的阶段说下一步：再执行 `hub accept` 会怎样，能不能放弃、怎么放弃。
-- 接手所处的阶段：目标设备每走一步都记下来（`hub/` 里），是固定的这几个，`hub status`、4.14 `hub.accept` 的 `under_way` 和 `abandoned` 里给的都是它，命令行据此说下一步：`initialized`（新中枢的数据目录建好了，状态还没收完）、`transferred`（状态收完、`digest` 核对过，`commit` 还没发）、`committing`（`commit` 发了，还没收到回复；连接断了或者等超时，`hub accept` 的报错里说明：在这台上再执行一次 `batolin hub accept` 就能接着做完）、`committed`（`hub.moved` 核对过，最后一步（新纪元写进新中枢的文件、管理员转移、起新中枢）还没做完）、`started`（新中枢起来了，接手完成；`hub status` 不再显示它）。
+- 接手所处的阶段：目标设备每走一步都记下来（`hub/` 里），是固定的这几个，`hub status`、4.14 `hub.accept` 的 `under_way` 和 `abandoned` 里给的都是它，命令行据此说下一步：`initialized`（新中枢的数据目录建好了，状态还没收完）、`transferred`（状态收完、`digest` 核对过，`commit` 还没发）、`committing`（`commit` 发了，还没收到回复；连接断了或者等超时，`hub accept` 的报错里说明：在这台上再执行一次 `batolin hub accept` 就能接着做完。这台上有还用得到旧中枢的接手没做完（`committed` 之前）、而连接断着时，`hub accept` 说明在等什么，让设备马上重连，最多等 15 秒（初值）再接着做；到点还没连上照旧报 `offline`；等的时候 `hub.moved` 到了就不再等）、`committed`（`hub.moved` 核对过，最后一步（新纪元写进新中枢的文件、管理员转移、起新中枢）还没做完）、`started`（新中枢起来了，接手完成；`hub status` 不再显示它）。
 - 移交出去的那一侧：旧中枢的 `hub status` 在「是否在跑」之后先说它已经移交：交给了哪台设备（名字和标识）、新中枢的地址和纪元、自己已经冻结，`exp` 之前只给还没跟上的设备推 `hub.moved`（到哪一刻）；正在移交（`moving`）时说正在移交给哪台、冻结中。`--json` 里是 `moved_away`：`{state, proposal_id, device, device_name, address, epoch, exp}`，没移交过为 `null`。
 
 **和公网部署的关系**
