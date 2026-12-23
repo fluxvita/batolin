@@ -31,5 +31,5 @@ export async function runPs(
     });
     if (out !== null) return out;
   }
-  throw new Error("no ps");
+  throw new Error(`ps was not found (${paths.join(", ")})`);
 }
