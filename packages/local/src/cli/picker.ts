@@ -26,6 +26,8 @@ export interface PickItem {
 /** A titled group of a checklist (one per host). */
 export interface PickGroup {
   title: string;
+  /** A line under the title: what an entry of the group means. */
+  note?: string;
   items: PickItem[];
 }
 
@@ -166,6 +168,7 @@ export async function checklist(
     for (const g of groups) {
       if (g.items.length === 0) continue;
       lines.push(visible(g.title));
+      if (g.note !== undefined) lines.push(`  ${visible(g.note)}`);
       for (const it of g.items) {
         const box = it.selected ? "[x]" : "[ ]";
         lines.push(`${i === at ? ">" : " "} ${box} ${visible(it.label)}`);

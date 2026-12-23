@@ -62,7 +62,7 @@ import {
 import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.ts";
 import { doctor } from "./doctor.ts";
 import { putPlugin } from "./dsh-account.ts";
-import { hookInstall } from "./hook-setup.ts";
+import { ALLOW_MEANS, allowsBatolin, hookInstall, refuseAllow } from "./hook-setup.ts";
 
 /** How an account was found (4.13 start --json `found_by`). */
 export type FoundBy = "default" | "scan" | "resident" | "env" | "home" | "given";
@@ -78,6 +78,9 @@ export interface Account {
   hook: string | null;
   /** hook install's result for batolin's skill in it (4.13); null when not selected. */
   skill: string | null;
+  /** Whether batolin's commands are to be allowed in it too (4.13), and what that did. */
+  allow: boolean;
+  allowed: string | null;
 }
 
 /** What the command uses that tests replace. */
@@ -303,6 +306,8 @@ export function candidates(
       scan: null,
       hook: null,
       skill: null,
+      allow: false,
+      allowed: null,
     });
   };
   const configured = (status.configured_accounts ?? []).filter((a) => a.host === HOST);
@@ -522,13 +527,14 @@ export function startCommand(deps: StartDeps = {}): Command {
     name: "start",
     summary: "get started: the local process, your accounts, the current line, a check",
     usage:
-      "batolin start [--yes] [--account <config directory>]... [--exe <host>=<path>]... [--dsh <path>] [--dsh-profile <name>]... [--line <line>]",
+      "batolin start [--yes] [--account <config directory>]... [--exe <host>=<path>]... [--dsh <path>] [--dsh-profile <name>]... [--allow-batolin] [--line <line>]",
     options: {
       yes: { type: "boolean" },
       account: { type: "string", multiple: true },
       exe: { type: "string", multiple: true },
       dsh: { type: "string" },
       "dsh-profile": { type: "string", multiple: true },
+      "allow-batolin": { type: "boolean" },
     },
     async run(ctx, { values, positionals }) {
       if (positionals.length > 0) throw new UsageError("takes no arguments");
@@ -553,7 +559,9 @@ export function startCommand(deps: StartDeps = {}): Command {
             "batolin was disabled on purpose (batolin uninstall): a session does not enable it again; the person who disabled it runs batolin start in a terminal",
         });
       }
+      const allowGiven = values["allow-batolin"] === true;
       const sessionChecks = () => {
+        if (allowGiven) throw refuseAllow("batolin start");
         if (!yes) throw new UsageError("batolin start needs --yes when a session runs it");
       };
       if (preSession) sessionChecks();
@@ -691,6 +699,14 @@ export function startCommand(deps: StartDeps = {}): Command {
         ...runningHosts.filter((r) => r.host === "dsh").map((r) => r.env["DSH_HOME"] as string),
       ].filter((d) => !session || workTreeOf(d) === null);
       const { accounts, add } = candidates(status, given, homeDir, claudeFound);
+      const allowAll = () => {
+        if (allowGiven) for (const a of accounts) a.allow = true;
+      };
+      allowAll();
+      const addPath: typeof add = (...a) => {
+        add(...a);
+        allowAll();
+      };
       // With --account: those given, and those taken in already (4.13), an enabled host with one
       // login among them (its plugin updated as without --account).
       const singles = singleHosts(
@@ -734,7 +750,7 @@ export function startCommand(deps: StartDeps = {}): Command {
         signal: ctx.signal,
       };
       if (interactive && !yes) {
-        const picked = await pickAccounts(term, lines, accounts, add, homeDir, singles);
+        const picked = await pickAccounts(term, lines, accounts, addPath, homeDir, singles);
         if (picked === "aborted") {
           lines.close();
           say("nothing done: you gave up");
@@ -800,6 +816,7 @@ export function startCommand(deps: StartDeps = {}): Command {
             yes: true,
             "setup-command": "start",
             "setup-found": true,
+            ...(a.allow ? { "allow-batolin": true } : {}),
           });
         } catch (err) {
           // A change that could not be recorded first stops start (4.13); anything else is
@@ -809,16 +826,24 @@ export function startCommand(deps: StartDeps = {}): Command {
           say(`${a.config_dir}: hook not installed: ${(err as Error).message}`);
         }
         const results = Array.isArray(hook.result)
-          ? (hook.result as { result: string; skill?: string }[])
+          ? (hook.result as { result: string; skill?: string; allowed?: string | null }[])
           : [];
         a.hook = results[0]?.result ?? (hook.code === EXIT.ok ? "unchanged" : "failed");
         a.skill = results[0]?.skill ?? (hook.code === EXIT.ok ? "unchanged" : "failed");
+        a.allowed = results[0]?.allowed ?? null;
         if (a.hook === "failed" || a.hook === "skipped" || a.skill === "failed") failed = true;
+        if (a.allowed === "failed") failed = true;
+        const allowed =
+          a.allowed === "added"
+            ? "; batolin's commands allowed"
+            : a.allowed === "failed"
+              ? "; batolin's commands not allowed"
+              : "";
         const odd = looksLikeAccount(a.config_dir)
           ? ""
           : " (does not look like an account directory)";
         say(
-          `${a.config_dir}: ${a.scan === "added" ? "taken in" : "in"}; hook ${a.hook}; skill ${a.skill}${odd}`,
+          `${a.config_dir}: ${a.scan === "added" ? "taken in" : "in"}; hook ${a.hook}; skill ${a.skill}${allowed}${odd}`,
         );
       }
 
@@ -945,7 +970,7 @@ export function startCommand(deps: StartDeps = {}): Command {
         local: { pid: status.pid, version: status.version, replaced },
         hosts,
         accounts: [
-          ...accounts,
+          ...accounts.map(({ allow: _allow, ...a }) => a),
           // A host with one login: named by host, no configuration directory (4.13).
           ...singles.map((s) => ({
             host: s.host,
@@ -1029,6 +1054,18 @@ async function pickAccounts(
       selected: a.selected,
       locked: a.found_by === "default",
     }));
+    // Each account's second entry (4.13): batolin's commands allowed in it too. Shown checked,
+    // and not to be taken back here, when its settings allow them already.
+    const allows = accounts.flatMap((a) => {
+      if (!isDir(a.config_dir)) return [];
+      const already = allowsBatolin(a.config_dir);
+      const label = `  also allow batolin's commands${already ? "  (allowed already)" : ""}`;
+      return [{ account: a, item: { label, selected: already || a.allow, locked: already } }];
+    });
+    const rows = accounts.flatMap((a, i) => [
+      items[i] as (typeof items)[number],
+      ...allows.filter((x) => x.account === a).map((x) => x.item),
+    ]);
     // A host with one login: its own group of one item, named by host (4.13).
     const singleItems = singles.map((s) => ({
       label: s.label,
@@ -1038,7 +1075,11 @@ async function pickAccounts(
     const r = await checklist(
       term,
       [
-        { title: HOST_TITLE, items },
+        {
+          title: HOST_TITLE,
+          ...(allows.length > 0 ? { note: `also allow: ${ALLOW_MEANS}` } : {}),
+          items: rows,
+        },
         ...singles.map((s, i) => ({
           title: s.label,
           items: [singleItems[i] as (typeof singleItems)[number]],
@@ -1050,6 +1091,7 @@ async function pickAccounts(
     items.forEach((it, i) => {
       (accounts[i] as Account).selected = it.selected;
     });
+    for (const x of allows) if (!x.item.locked) x.account.allow = x.item.selected;
     singleItems.forEach((it, i) => {
       (singles[i] as SingleHost).selected = it.selected;
     });
@@ -1099,15 +1141,25 @@ async function askEach(
     else if (v === "n" || v === "no") s.selected = false;
   }
   for (const a of accounts) {
-    if (a.found_by === "default") continue;
+    if (a.found_by !== "default") {
+      term.output.write(
+        `Take in ${a.config_dir} (${FOUND_BY[a.found_by]})? ${a.selected ? "[Y/n]" : "[y/N]"} `,
+      );
+      const answer = await lines.next();
+      if (answer === null) return "aborted";
+      const v = answer.toLowerCase();
+      if (v === "y" || v === "yes") a.selected = true;
+      else if (v === "n" || v === "no") a.selected = false;
+    }
+    if (!a.selected || !isDir(a.config_dir) || allowsBatolin(a.config_dir)) continue;
     term.output.write(
-      `Take in ${a.config_dir} (${FOUND_BY[a.found_by]})? ${a.selected ? "[Y/n]" : "[y/N]"} `,
+      `Also allow batolin's commands in ${a.config_dir}? ${ALLOW_MEANS}. ${a.allow ? "[Y/n]" : "[y/N]"} `,
     );
     const answer = await lines.next();
     if (answer === null) return "aborted";
     const v = answer.toLowerCase();
-    if (v === "y" || v === "yes") a.selected = true;
-    else if (v === "n" || v === "no") a.selected = false;
+    if (v === "y" || v === "yes") a.allow = true;
+    else if (v === "n" || v === "no") a.allow = false;
   }
   return "done";
 }

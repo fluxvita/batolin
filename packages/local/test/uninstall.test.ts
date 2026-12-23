@@ -101,6 +101,20 @@ describe("batolin uninstall", () => {
     assert.equal(again.code, EXIT.unreachable, "nothing starts it now");
   });
 
+  // Fails if batolin's permission in a directory only hook install --config-dir wrote into is
+  // left when batolin goes, also with --purge, which deletes the record of it (4.13).
+  it("--purge: what batolin allowed is taken out, wherever it was put", async (t) => {
+    const s = await serve(t);
+    const other = join(s.home, "elsewhere");
+    mkdirSync(other);
+    const file = join(other, "settings.json");
+    await cli(["hook", "install", "--config-dir", other, "--allow-batolin", "--yes"], s.env);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).permissions.allow, ["Bash(batolin:*)"]);
+    const r = await cli(["uninstall", "--yes", "--purge"], s.env);
+    assert.equal(existsSync(s.sb.home), false, r.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { hooks: {} });
+  });
+
   // Fails if batolin's Antigravity plugin, this data directory's, is not taken out with the hooks
   // (whether Antigravity is enabled or not), or another data directory's is (4.13).
   it("--yes: this data directory's Antigravity plugin out, another's kept", async (t) => {
