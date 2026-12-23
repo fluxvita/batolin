@@ -1306,17 +1306,22 @@ async function dshProfiles(
   );
   const profiles: DshPluginStep["profiles"] = [];
   let failed = false;
+  let ask = o.ask;
   for (const name of names) {
     if (installed.has(name)) {
       profiles.push({ name, plugin: "installed" });
       continue;
     }
     let chosen = o.named.includes(name);
-    if (!chosen && o.ask) {
+    if (!chosen && ask) {
       ctx.stdout.write(
         `Put batolin's plugin into the dsh profile ${name} (for the sessions you open there)? [y/N] `,
       );
-      const answer = (await o.lines.next())?.toLowerCase() ?? "";
+      const given = await o.lines.next();
+      if (ctx.signal.aborted) throw new AbortedError("batolin start", ctx.signal.reason);
+      // The input ended here: nobody is there to answer the others.
+      if (given === null) ask = false;
+      const answer = given?.toLowerCase() ?? "";
       chosen = answer === "y" || answer === "yes";
     }
     if (!chosen) {

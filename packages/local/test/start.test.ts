@@ -1190,4 +1190,22 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     assert.doesNotMatch(s.calls(), /--profile web/);
     assert.match(term.out(), /current line: proj/);
   });
+
+  // Fails if Ctrl-D at a question leaves a later one waiting for an input that has ended, or
+  // asks the rest of the profiles; or Ctrl-C there still puts the plugin into one that was named.
+  it("Ctrl-D or Ctrl-C at a question after the list: the command ends", async (t) => {
+    for (const [key, exit, named] of [
+      [KEY.ctrlD, EXIT.ok, []],
+      [KEY.ctrlC, 130, ["--dsh-profile", "web"]],
+    ] as const) {
+      const s = await withDsh(t, ["headless", "web"]);
+      const term = onTerminal(t, ["start", "--exe", `dsh=${s.dsh}`, ...named], s.env);
+      await term.type("Add a path", "\r");
+      await term.type("into the dsh profile headless", key);
+      const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
+      assert.equal(code, exit, term.out());
+      assert.doesNotMatch(term.out(), /into the dsh profile web/);
+      assert.doesNotMatch(s.calls(), /plugin --profile/);
+    }
+  });
 });
