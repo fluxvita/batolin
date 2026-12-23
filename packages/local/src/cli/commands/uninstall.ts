@@ -23,7 +23,6 @@
 import { existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
-import { seen } from "../../checks.ts";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import { type CloudFile, readCloudFile } from "../../cloud/cloud-file.ts";
 import { lookForIt, upstreamForEnv } from "../../cloud/deployment.ts";
@@ -35,6 +34,7 @@ import { hubDir, stopHubProcess } from "../../hub/lan/control.ts";
 import { ACCOUNTS_FILE, PROFILE_NAME } from "../../local/account-refs.ts";
 import { processAlive } from "../../local/lock.ts";
 import { Store } from "../../local/store/store.ts";
+import { seen } from "../../seen.ts";
 import {
   applyPlugin,
   type PluginPlan,

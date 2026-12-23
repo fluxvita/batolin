@@ -38,12 +38,12 @@ import {
   planHookUninstall,
   SettingsShapeError,
 } from "../../adapters/claude-code/user-settings.ts";
-import { seen } from "../../checks.ts";
 import { dataDirId, existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
 import { hookEntryPath, isHookEntryFile, readHookEntry } from "../../hook-entry.ts";
 import { validateConfig } from "../../protocol/config.ts";
+import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseSessionDir, SetupRecorder, setupConnection } from "../setup-run.ts";

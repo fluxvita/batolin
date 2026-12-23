@@ -22,9 +22,9 @@ import {
   type StatusLineRecord,
 } from "../../adapters/claude-code/statusline-settings.ts";
 import { SettingsShapeError } from "../../adapters/claude-code/user-settings.ts";
-import { seen } from "../../checks.ts";
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
+import { seen } from "../../seen.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseSessionDir, SetupRecorder, setupConnection } from "../setup-run.ts";
 import {

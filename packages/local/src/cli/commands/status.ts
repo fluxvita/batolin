@@ -3,11 +3,11 @@
 // status.follow, seat.wait, the state object). A source's state object has only line, seat,
 // state, since and usage, and is shown so.
 
-import { allSeen, seen } from "../../checks.ts";
 import type { Client, OpenStream } from "../../client.ts";
 import { AbortedError, RequestError } from "../../client.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { table } from "../../render.ts";
+import { allSeen, seen } from "../../seen.ts";
 import { shellLine } from "../../ui/shell.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { waitingProposals } from "../doctor-lan.ts";

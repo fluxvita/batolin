@@ -6,7 +6,6 @@
 
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { seen } from "../../checks.ts";
 import { type Client, RequestError } from "../../client.ts";
 import { existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
@@ -14,6 +13,8 @@ import { resolveHome } from "../../home.ts";
 import { labelProblem } from "../../local/account-refs.ts";
 import { validateConfig } from "../../protocol/config.ts";
 import { table } from "../../render.ts";
+import { allSeen, seen } from "../../seen.ts";
+import { quoteWord } from "../../ui/shell.ts";
 import { VERSION } from "../../version.ts";
 import { pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -116,6 +117,13 @@ async function singleHost(
     );
   }
   return plugin.exit;
+}
+
+/** What to run again, the directory quoted; no command when its name is not what it looks like. */
+function againText(what: "add" | "rm", dir: string): string {
+  return allSeen(dir)
+    ? `run batolin account ${what} ${quoteWord(dir)} again`
+    : `run batolin account ${what} again with that directory (its name has characters that are not seen)`;
 }
 
 /** A directory as written into scan (4.13): absolute from here, then its real path. */
@@ -444,7 +452,7 @@ export const accountAdd: Command = {
     });
     if (hook !== EXIT.ok) {
       ctx.stderr.write(
-        `batolin: the account is in scan, its hook is not installed: fix that, then run batolin account add ${seen(dir)} again\n`,
+        `batolin: the account is in scan, its hook is not installed: fix that, then ${againText("add", dir)}\n`,
       );
     }
     return hook ?? EXIT.ok;
@@ -513,7 +521,7 @@ export const accountRm: Command = {
     });
     if (hook !== EXIT.ok) {
       ctx.stderr.write(
-        `batolin: the account is out of scan, its hook is still there: fix that, then run batolin account rm ${seen(dir)} again\n`,
+        `batolin: the account is out of scan, its hook is still there: fix that, then ${againText("rm", dir)}\n`,
       );
     }
     return hook ?? EXIT.ok;

@@ -21,7 +21,7 @@ import { lstatSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
-import { type Check, checkText, countLevels, seen } from "../../checks.ts";
+import { type Check, checkText, countLevels } from "../../checks.ts";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import { readOwnFile } from "../../files.ts";
 import { DISABLED_FILE, isDisabled, prepareHome, resolveHome } from "../../home.ts";
@@ -40,6 +40,7 @@ import { ProcessSnapshots, type ProcessTable } from "../../local/proctree.ts";
 import { type EnvReader, platformEnvReader } from "../../local/resident.ts";
 import { onPath } from "../../path-lookup.ts";
 import { validateConfig } from "../../protocol/config.ts";
+import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { workTreeOf } from "../../work-tree.ts";
 import {

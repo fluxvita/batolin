@@ -2,9 +2,9 @@
 // cloud `rules pull <line>` and `rules push <line>` (4.13; 4.14 rules.*).
 
 import type { Problem } from "@fluxvita/batolin-protocol/rules.ts";
-import { seen } from "../../checks.ts";
 import { RequestError } from "../../client.ts";
 import { upstreamForEnv } from "../../cloud/deployment.ts";
+import { seen } from "../../seen.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { askInTerminal, confirmHere, inTerminal } from "../confirming.ts";
 import {

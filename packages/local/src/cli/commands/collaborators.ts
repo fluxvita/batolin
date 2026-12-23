@@ -51,11 +51,6 @@ function lineArg(positionals: readonly string[], i: number): string {
   return line;
 }
 
-/** Text from the cloud that is shown, with what a terminal would act on made visible. */
-function shown(text: string): string {
-  return text.replace(/[\p{Cc}\p{Cf}]/gu, "?");
-}
-
 /**
  * Submits a proposal of `kind` (cloud.propose), says where to confirm it, and waits for it
  * (4.13, as rules push); `--json` as device reset-key's: pending, then confirmed.
@@ -189,7 +184,7 @@ export const collaboratorLs: Command = {
         ? `${r.line} has no collaborators`
         : table(
             ["NAME", "USER", "PREFIX"],
-            r.collaborators.map((c) => [shown(c.name), shown(c.user), shown(c.prefix)]),
+            r.collaborators.map((c) => [c.name, c.user, c.prefix]),
           ),
     );
     return EXIT.ok;

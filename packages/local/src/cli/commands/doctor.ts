@@ -20,7 +20,7 @@
 // `checks`, each {level, code, message, …}. Only errors change the exit code (5).
 
 import { join } from "node:path";
-import { type Check, checkText, countLevels, hasErrors, rulesChecks, seen } from "../../checks.ts";
+import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
 import { RequestError } from "../../client.ts";
 import { readCloudFile } from "../../cloud/cloud-file.ts";
 import { type Upstream, upstreamOf } from "../../cloud/deployment.ts";
@@ -33,6 +33,7 @@ import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { validateConfig } from "../../protocol/config.ts";
+import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
