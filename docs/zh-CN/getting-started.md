@@ -47,6 +47,7 @@ btl start
 2. 列出你的 Claude 账号：默认账号（`~/.claude`）、之前接入过的、正在跑的 Claude Code 会话用的账号，以及主目录下看起来像账号的目录（列出来，但不勾选）。用方向键移动、空格切换勾选、回车确定；最后一项用来加上它没找到的账号的路径。按 Ctrl-C 或 Ctrl-D 放弃，什么都不改。每个接入的账号都写进 batolin 的配置（`~/.batolin/config.json` 的 `adapters.claude-code.scan`），并在它的 `settings.json` 里装上 batolin 的 hook（先备份）。hook 在会话开始时告诉会话怎么用 batolin，并让消息等到它下一轮开始时再送进去，不打断它。每个账号还会放一份 batolin 的 skill（在它配置目录里的 `skills/batolin/SKILL.md`）：任务和把活交给别的会话有关时，Claude Code 会读它，它再让会话去看 `batolin guide`。
 3. 只在第一次问当前 line：你不写 line 时你的命令作用于它（回车就是 `default`；会话里的命令不写 line 时作用于 `default`，所以 Agent 要写明 line，例如 `btl status <line>`）；它和你在哪个目录里执行无关。并为这条 line 写出默认的规则文件（`~/.batolin/lines/<line>/rules.json`）。以后再执行只显示当前 line；用 `btl line use <line>` 换。
 4. 检查一切（`btl doctor`），列出错误和警告，提示有几条说明（用 `btl doctor` 看），并说下一步做什么。
+5. 在你自己的终端里、检查没有发现错误时，问一次你是不是几台电脑一起用。回车是「Not now」（现在不用）；别的选项见第 8 节，以后随时用 `btl start --several` 回到这一步。
 
 如果有 Antigravity 的数据目录（`~/.gemini/antigravity` 或 `~/.gemini/antigravity-cli`），列表里还有一项 `Antigravity (one login: the app and agy)`，除非以前接入过，否则不勾选；选中它做什么见第 7 节。还没打开过 Antigravity（没有 `~/.gemini/config`）时，它照样列出并写明原因，但不能勾选。
 
@@ -284,6 +285,12 @@ btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provide
 - 设备加入时，两块屏幕上各显示一个**核对码**。比对了它们，你就知道批准的正是眼前的这台设备。
 
 例子用两台电脑，`box`（中枢）和 `laptop`，在一个 `box` 的地址是 `192.168.1.20` 的网络里。
+
+**由 `btl start` 带着做。** `btl start` 最后会问几台电脑的事，`btl start --several` 直接到这一步。它替你按顺序执行 8.1 到 8.4 的命令：
+- 在 `box` 上选「Start a hub on this computer」（在这台上起中枢）：它起中枢，共享你选的一条 line 或者新建一条（`team`），然后等另一台电脑来加入，来了就请你批准。
+- 在 `laptop` 上选「Join a hub that is there already」（加入已有的中枢）：它列出在附近找到的中枢，也可以输入地址；等批准之后，让你选要参加的 line。
+
+每个问题、口令和核对码都和下面各节里的一样，一样不少。中途停下时，做完的保留，再执行 `btl start --several` 就从那里接着做。
 
 ### 8.1 起中枢（在 box 上）
 

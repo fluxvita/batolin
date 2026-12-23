@@ -7,7 +7,14 @@ import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { RequestError } from "../../client.ts";
 import { upstreamForEnv } from "../../cloud/deployment.ts";
 import { cloudLines, proposeAndWait, pulledHere, timeoutOf } from "../cloud-lines.ts";
-import { cameAlong, cameAlongText, comingAlong, willComeAlong } from "../coming-along.ts";
+import {
+  type CameAlong,
+  type ComingAlong,
+  cameAlong,
+  cameAlongText,
+  comingAlong,
+  willComeAlong,
+} from "../coming-along.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 import type { WaitDeps } from "../proposal-wait.ts";
 import { operator } from "./account.ts";
@@ -31,31 +38,45 @@ export const deviceLines: Command = {
 };
 
 /** `device lines add`, its waits replaceable by tests (5.10 device.lines, confirmed). */
-export function deviceLinesChangeCommand(change: "add", deps: WaitDeps = {}): Command {
+export function deviceLinesChangeCommand(
+  change: "add",
+  deps: WaitDeps = {},
+  /** Several lines at once, in one proposal (batolin start's step). */
+  several = false,
+): Command {
   return {
     name: `device lines ${change}`,
     summary: "have this device take part in a line on the cloud or LAN hub",
     usage: `batolin device lines ${change} <line> [--timeout <seconds>] [--passphrase-file <path>]`,
     options: { timeout: { type: "string" }, "passphrase-file": { type: "string" } },
     async run(ctx, { values, positionals }) {
-      if (positionals.length !== 1) throw new UsageError("takes one line");
-      const line = positionals[0] as string;
-      if (!isName(line)) throw new UsageError(`${JSON.stringify(line)} is not a line name`);
+      if (positionals.length === 0 || (!several && positionals.length > 1)) {
+        throw new UsageError("takes one line");
+      }
+      const wrong = positionals.find((l) => !isName(l));
+      if (wrong !== undefined) throw new UsageError(`${JSON.stringify(wrong)} is not a line name`);
+      const line = positionals.join(", ");
       timeoutOf(values);
       const client = await operator(ctx, `batolin device lines ${change}`);
       const { device, lines } = await cloudLines(ctx, client);
-      if (lines.includes(line)) {
+      const had = positionals.find((l) => lines.includes(l));
+      if (had !== undefined) {
         throw new RequestError({
           code: "bad_request",
-          message: `this device takes part in ${line} already`,
+          message: `this device takes part in ${had} already`,
         });
       }
       // The whole list, with this line added (5.10 device.lines).
-      const wanted = [...lines, line].sort();
+      const wanted = [...new Set([...lines, ...positionals])].sort();
       const at = upstreamForEnv(ctx.env);
-      const along = await comingAlong(ctx, line);
-      // The line's rules are the hub's, not known here yet: not said which sources they refuse.
-      for (const l of willComeAlong(along, line, at)) ctx.stderr.write(`${l}\n`);
+      const of = (l: string) => (several ? `${l}: ` : "");
+      // Of each line that is new; its rules are the hub's, not known here yet: not said which
+      // sources they refuse.
+      const along = new Map<string, ComingAlong | null>();
+      for (const l of positionals) along.set(l, await comingAlong(ctx, l));
+      for (const [l, a] of along) {
+        for (const text of willComeAlong(a, l, at)) ctx.stderr.write(`${of(l)}${text}\n`);
+      }
       let id: string;
       try {
         id = await proposeAndWait(
@@ -87,13 +108,23 @@ export function deviceLinesChangeCommand(change: "add", deps: WaitDeps = {}): Co
         throw err;
       }
       // Added: once its rules are pulled here (what is in effect on it then is the cloud's).
-      const seen = await pulledHere(ctx, client, line, deps);
-      const came = seen ? await cameAlong(ctx, along, line, deps) : null;
-      ctx.emit({ state: "confirmed", proposal_id: id, lines: wanted, seen, ...came }, () =>
-        [
-          `this device takes part in ${line} (confirmed)`,
-          ...(came === null ? [] : cameAlongText(came, at)),
-        ].join("\n"),
+      let seen = true;
+      const said: string[] = [];
+      const came: CameAlong = { registered: [], not_registered: [] };
+      for (const [l, a] of along) {
+        const here = await pulledHere(ctx, client, l, deps);
+        seen = here && seen;
+        if (!here) continue;
+        const c = await cameAlong(ctx, a, l, deps);
+        said.push(...cameAlongText(c, at).map((text) => `${of(l)}${text}`));
+        // Several lines: each name with its line, for one may be on two of them.
+        const named = (name: string) => (several ? `${l}:${name}` : name);
+        came.registered.push(...c.registered.map(named));
+        came.not_registered.push(...c.not_registered.map((x) => ({ ...x, name: named(x.name) })));
+      }
+      ctx.emit(
+        { state: "confirmed", proposal_id: id, lines: wanted, seen, ...(seen ? came : {}) },
+        () => [`this device takes part in ${line} (confirmed)`, ...said].join("\n"),
       );
       return EXIT.ok;
     },
@@ -101,6 +132,9 @@ export function deviceLinesChangeCommand(change: "add", deps: WaitDeps = {}): Co
 }
 
 export const deviceLinesAdd: Command = deviceLinesChangeCommand("add");
+
+/** Not a command of its own: several lines, one proposal, for batolin start --several. */
+export const deviceLinesAddSeveral: Command = deviceLinesChangeCommand("add", {}, true);
 /**
  * `device lines remove <line>` (4.13, decision record 0035): left here at once, with no proposal
  * and no passphrase, the hub there or not; the hub is told now, or when it is reached.

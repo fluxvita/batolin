@@ -45,6 +45,7 @@ Installing starts nothing; `btl start` does the rest, and running it again comes
 2. It lists your Claude accounts: the default one (`~/.claude`), those you took in before, the accounts your running Claude Code sessions use, and directories under your home directory that look like accounts (listed, not selected). Move with the arrow keys, toggle with Space, and press Enter; the last item adds the path of an account it did not find. Ctrl-C or Ctrl-D cancels without changing anything. Each account taken in is written into batolin's configuration (`~/.batolin/config.json`, `adapters.claude-code.scan`) and gets batolin's hook in its `settings.json` (backed up first). The hook tells a session at its start how to use batolin, and lets messages wait for the start of its next turn instead of interrupting it. Each account also gets a batolin skill (`skills/batolin/SKILL.md` in its configuration directory): Claude Code reads it when a task is about handing work to other sessions, and it points the session to `batolin guide`.
 3. The first time only, it asks for the current line, the line that your commands act on when you name none (Enter for `default`; a session's commands without a line act on `default`, so an agent names the line, for example `btl status <line>`); it does not depend on the directory you run it in. It writes that line's default rules file (`~/.batolin/lines/<line>/rules.json`). Later runs just show the current line; `btl line use <line>` changes it.
 4. It checks everything (`btl doctor`), lists errors and warnings, counts the notes (`btl doctor` shows them), and says what to do next.
+5. In your own terminal, once and only if the check found no errors, it asks whether you use several computers together. Enter is "Not now"; section 8 is about the other answers, and `btl start --several` comes back to them any time.
 
 If Antigravity's data directory (`~/.gemini/antigravity` or `~/.gemini/antigravity-cli`) exists, the list also has one item `Antigravity (one login: the app and agy)`, not selected unless you took it in before; section 7 says what selecting it does. Until you have opened Antigravity once (there is no `~/.gemini/config` yet), it is listed with that reason and cannot be selected.
 
@@ -282,6 +283,12 @@ Words used here:
 - A **check code** is shown on two screens when a device joins. If you compare them, you know the device approved is the one in front of you.
 
 The examples use two computers, `box` (the hub) and `laptop`, on a network where `box` has the address `192.168.1.20`.
+
+**The guided way.** `btl start` asks about several computers at its end, and `btl start --several` goes straight there. It runs the commands of 8.1 to 8.4 for you in order:
+- On `box`, choose "Start a hub on this computer". It starts the hub, shares a line you choose or a new one (`team`), and then waits for the other computer, whose approval it asks you for.
+- On `laptop`, choose "Join a hub that is there already". It lists the hubs it finds nearby, or takes an address you type, waits for the approval, and lets you choose the lines to take part in.
+
+Every question, passphrase and check code stays as in the sections below. If you stop halfway, what is done stays, and `btl start --several` goes on from there.
 
 ### 8.1 Start the hub (on box)
 

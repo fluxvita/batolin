@@ -1,0 +1,348 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { describe, it, type TestContext } from "node:test";
+import type { CommandContext, OptionValues } from "../../src/cli/command.ts";
+import { deviceApproveCommand } from "../../src/cli/commands/device-approve.ts";
+import {
+  answeredLater,
+  partOf,
+  type SeveralDeps,
+  severalComputers,
+} from "../../src/cli/commands/several.ts";
+import { type Client, RequestError } from "../../src/client.ts";
+import { writeCloudFile } from "../../src/cloud/cloud-file.ts";
+import { deviceKey } from "../../src/device-key.ts";
+import { Sandbox, writeFileSync } from "../helpers.ts";
+import { type Computer, computer, freePort, PASS } from "./lan-network.ts";
+
+// batolin start's several-computers step (4.13, decision 0041). With scripted answers: what is
+// asked, run and said on each way through. And once whole: two computers of a LAN network on this
+// machine (loopback only: `::1` stands in for the LAN address), the commands as they are.
+
+/** A person's answers in order, by what is asked; anything not foreseen fails the test. */
+function answers(script: [RegExp, unknown][]) {
+  const left = [...script];
+  const asked: string[] = [];
+  const next = (what: string): unknown => {
+    asked.push(what);
+    const [match, answer] = left.shift() ?? [/^$/, null];
+    assert.match(what, match);
+    return answer;
+  };
+  /** An option chosen by its text, a number, or null (given up). */
+  const at = (options: string[], a: unknown) =>
+    typeof a === "string" ? options.findIndex((o) => o.startsWith(a)) : (a as number | null);
+  const deps = {
+    choose: async (_c, title, options) => at(options, next(title)),
+    chooseSome: async (_c, title, options) => {
+      const a = next(title) as string[] | null;
+      return a === null ? null : a.map((x) => options.indexOf(x));
+    },
+    type: async (_c, prompt) => next(prompt) as string | null,
+  } satisfies SeveralDeps;
+  return { deps, asked, left };
+}
+
+type Ask = (op: string, params: Record<string, unknown>) => unknown;
+
+/** The step on a data directory of its own, its commands recorded, not run. */
+function rig(t: TestContext, script: [RegExp, unknown][], ask: Ask = () => ({})) {
+  const sb = new Sandbox(t);
+  const said: string[] = [];
+  const ran: string[] = [];
+  const a = answers(script);
+  const client = {
+    request: async (op: string, params: Record<string, unknown> = {}) => {
+      const r = ask(op === "cloud.control" ? String(params["operation"]) : op, params);
+      if (r instanceof Error) throw r;
+      return r;
+    },
+  } as unknown as Client;
+  const ctx = {
+    signal: new AbortController().signal,
+    connect: async () => client,
+    emit: () => {},
+  } as unknown as CommandContext;
+  const joined = () =>
+    writeCloudFile(sb.home, {
+      origin: "https://cloud.example.test",
+      device_id: deviceKey(sb.home).thumbprint,
+      device_name: "desk",
+    });
+  const go = (run: SeveralDeps["run"] = async () => 0, more: SeveralDeps = {}) =>
+    severalComputers(
+      ctx,
+      { home: sb.home, line: "default", say: (x) => said.push(x) },
+      {
+        ...a.deps,
+        nearby: async () => [],
+        ...more,
+        run: async (c, command, values, positionals) => {
+          ran.push([command.name, ...positionals].join(" "));
+          return run?.(c, command, values, positionals);
+        },
+      },
+    );
+  return { sb, said, ran, go, joined, ...a };
+}
+
+/** A LAN member's cloud.json, as far as this step looks at it. */
+function member(t: TestContext, script: [RegExp, unknown][], ask: Ask) {
+  const r = rig(t, script, (op, params) => {
+    if (op === "local.status") return { cloud: { device_id: "me", lines: here } };
+    return ask(op, params);
+  });
+  let here: string[] = [];
+  const set = (lines: string[]) => {
+    here = lines;
+  };
+  return { ...r, here: set };
+}
+
+describe("start's several-computers step", () => {
+  // Fails if "not now" is not kept (it would be asked at every start), runs anything, or if
+  // giving the question up (Ctrl-C) is taken for it.
+  it("not now: kept, nothing run; given up: asked again", async (t) => {
+    const r = rig(t, [[/Several computers/, "Not now"]]);
+    assert.equal(partOf(r.sb.home), null);
+    assert.equal(answeredLater(r.sb.home), false);
+    assert.deepEqual(await r.go(), { failed: false });
+    assert.equal(answeredLater(r.sb.home), true);
+    const kept = JSON.parse(readFileSync(join(r.sb.home, "start.json"), "utf8"));
+    assert.deepEqual(kept, { version: 1, several: "later" });
+    assert.deepEqual(r.ran, []);
+    const up = rig(t, [[/Several computers/, null]]);
+    assert.deepEqual(await up.go(), { failed: false });
+    assert.equal(answeredLater(up.sb.home), false);
+  });
+
+  // Fails if a device on a public cloud is taken through a LAN hub's steps.
+  it("a public cloud's device: said, nothing done", async (t) => {
+    const r = rig(t, []);
+    r.joined();
+    assert.equal(partOf(r.sb.home), "cloud");
+    assert.deepEqual(await r.go(), { failed: false });
+    assert.deepEqual([r.asked, r.ran], [[], []]);
+    assert.match(r.said.join("\n"), /public cloud/);
+  });
+
+  // Fails if the hubs nearby are not offered with typing an address, an address typed is not the
+  // one joined, or, the join given up or failed, anything later is run, what is left to do is not
+  // said, or a failure and giving up are not told apart.
+  it("joining: a hub nearby or an address typed; stopped there when it does not join", async (t) => {
+    const nearby = async () => [{ address: "192.0.2.7:7443", label: "192.0.2.7:7443  cert" }];
+    const near = rig(t, [
+      [/Several/, "Join"],
+      [/hub to join/, "192.0.2.7"],
+    ]);
+    assert.deepEqual(await near.go(undefined, { nearby }), { failed: false });
+    assert.deepEqual(near.ran, ["device join 192.0.2.7:7443"], "nothing after it");
+    assert.match(near.said.join("\n"), /stopped here: not joined/);
+    assert.match(near.said.join("\n"), /start --several \(only this: batolin device join --lan\)/);
+    const typed = rig(t, [
+      [/Several/, "Join"],
+      [/hub to join/, "Type an address"],
+      [/address/, "192.0.2.9"],
+    ]);
+    const fails = async () => {
+      throw new RequestError({ code: "offline", message: "no answer" });
+    };
+    assert.deepEqual(await typed.go(fails, { nearby }), { failed: true });
+    assert.deepEqual(typed.ran, ["device join 192.0.2.9"]);
+    assert.match(typed.said.join("\n"), /stopped here: no answer/);
+    const none = rig(t, [
+      [/Several/, "Join"],
+      [/address/, ""],
+    ]);
+    assert.deepEqual(await none.go(), { failed: false });
+    assert.deepEqual(none.ran, []);
+  });
+});
+
+describe("the lines a member takes part in", () => {
+  /** A cloud.json that is there and not a public cloud's: all the step looks at. */
+  const lan = (r: { sb: Sandbox }) => writeFileSync(join(r.sb.home, "cloud.json"), "{}");
+  const confirms: SeveralDeps["run"] = async (c) => {
+    c.emit({ state: "confirmed" }, () => "");
+    return 0;
+  };
+
+  // Fails if the lines taken part in already are offered, several chosen are not one command (one
+  // proposal, one confirmation), the current line is asked about for several, or with one chosen
+  // it is not, or is changed against a no.
+  it("chosen among the account's, none at first; one: made the current line", async (t) => {
+    const available = [{ line: "team" }, { line: "lab" }, { line: "old" }];
+    const ask: Ask = (op) => (op === "line.available" ? available : {});
+    const two = member(t, [[/takes part in/, ["team", "lab"]]], ask);
+    lan(two);
+    two.here(["old"]);
+    assert.deepEqual(await two.go(confirms), { failed: false });
+    assert.deepEqual(two.ran, ["device lines add team lab"]);
+    for (const [answer, more] of [
+      ["", ["line use lab"]],
+      ["n", []],
+    ] as const) {
+      const one = member(
+        t,
+        [
+          [/takes part in/, ["lab"]],
+          [/current line/, answer],
+        ],
+        ask,
+      );
+      lan(one);
+      await one.go(confirms);
+      assert.deepEqual(one.ran, ["device lines add lab", ...more]);
+    }
+    const all = member(t, [], ask);
+    lan(all);
+    all.here(["team", "lab", "old"]);
+    assert.deepEqual(await all.go(confirms), { failed: false });
+    assert.deepEqual([all.asked, all.ran], [[], []]);
+  });
+
+  // Fails if a hub that does not know line.available (an older one), or lists nothing, is a
+  // failure or a dead end, instead of the name being typed (or none); or if another error is
+  // taken for an older hub.
+  it("an older hub, or none listed: the name typed", async (t) => {
+    const old = new RequestError({ code: "unknown_op", message: "unknown request" });
+    for (const answer of [old, []]) {
+      const r = member(
+        t,
+        [
+          [/as the other computer names it/, "Bad Name"],
+          [/as the other computer names it/, "team"],
+          [/current line/, "n"],
+        ],
+        (op) => (op === "line.available" ? answer : {}),
+      );
+      lan(r);
+      assert.deepEqual(await r.go(confirms), { failed: false });
+      assert.deepEqual(r.ran, ["device lines add team"]);
+      const none = member(t, [[/as the other/, ""]], (op) =>
+        op === "line.available" ? answer : {},
+      );
+      lan(none);
+      assert.deepEqual(await none.go(confirms), { failed: false });
+      assert.deepEqual(none.ran, []);
+    }
+    const off = new RequestError({ code: "offline", message: "the hub cannot be reached now" });
+    const r = member(t, [], (op) => (op === "line.available" ? off : {}));
+    lan(r);
+    assert.deepEqual(await r.go(confirms), { failed: true });
+    assert.deepEqual(r.asked, []);
+  });
+});
+
+describe("two computers, start to end", () => {
+  /** The step on `c` as a person in a terminal: answers scripted, the passphrase from its file. */
+  function step(c: Computer, script: [RegExp, unknown][], o: SeveralDeps, listen?: string) {
+    const said: string[] = [];
+    const a = answers(script);
+    const ctx = {
+      env: { BATOLIN_HOME: c.home, PATH: "/usr/bin:/bin" },
+      stdin: Readable.from([]),
+      stdout: new PassThrough().resume(),
+      stderr: new PassThrough().resume(),
+      signal: new AbortController().signal,
+      json: false,
+      inHostSession: async () => false,
+      connect: c.operator,
+      emit: () => {},
+      readStdin: async () => "",
+    } as unknown as CommandContext;
+    const approve = deviceApproveCommand({ ask: async () => true, passphrase: async () => PASS });
+    const extra: Record<string, OptionValues> = {
+      "hub start": { listen, admin: "julian", "same-user": true },
+      "device join": { account: "lan:julian", name: "desk", timeout: "30" },
+    };
+    const run: SeveralDeps["run"] = async (x, command, values, positionals) => {
+      const cmd = command.name === "device approve" ? approve : command;
+      const pass = ["hub start", "device join", "line share", "device lines add"].includes(cmd.name)
+        ? { "passphrase-file": c.passFile }
+        : {};
+      const all = { ...values, ...extra[cmd.name], ...pass };
+      const code = await cmd.run(x, { values: all, positionals });
+      await c.noteHub();
+      return code ?? undefined;
+    };
+    const done = severalComputers(
+      ctx,
+      { home: c.home, line: "default", say: (x) => said.push(x) },
+      { ...a.deps, ...o, run },
+    );
+    return { done, said, left: a.left };
+  }
+
+  // Fails if the two halves do not meet: the hub started, a new line shared and current; the
+  // other computer joining it, approved by the one waiting, shown the line and taking part in it;
+  // or if run again on either, what is done is done again or asked again.
+  it("a hub started here, joined from there, the line on both; again: nothing twice", {
+    timeout: 120_000,
+  }, async (t) => {
+    const port = await freePort("127.0.0.1", "::1").catch(() => null);
+    if (port === null) return t.skip("no ::1 here");
+    const box = await computer(t, "box");
+    const desk = await computer(t, "desk");
+    let met = false;
+    const pause = async () => {
+      await new Promise((r) => setTimeout(r, 100));
+      return met;
+    };
+    const first = step(
+      box,
+      [
+        [/Several computers/, "Start a hub"],
+        [/your computers share/, "A new line"],
+        [/new line's name/, ""],
+        [/current line/, ""],
+      ],
+      { pause },
+      `[::1]:${port}`,
+    );
+    const waiting = async () => first.said.some((s) => s.startsWith("waiting for the other"));
+    for (let i = 0; i < 600 && !(await waiting()); i++) await pause();
+    assert.ok(await waiting(), first.said.join("\n"));
+    assert.match(first.said.join("\n"), /device join --lan \[::1\].*device lines add team/);
+    const second = step(
+      desk,
+      [
+        [/Several computers/, "Join a hub"],
+        [/hub's address/, `127.0.0.1:${port}`],
+        [/takes part in/, ["team"]],
+        [/current line/, "y"],
+      ],
+      { nearby: async () => [] },
+    );
+    assert.deepEqual(await second.done, { failed: false }, second.said.join("\n"));
+    met = true;
+    assert.deepEqual(await first.done, { failed: false }, first.said.join("\n"));
+    assert.deepEqual([first.left, second.left], [[], []]);
+    for (const c of [box, desk]) {
+      const s = (await c.request("local.status")) as {
+        current_line: string;
+        cloud: { lines: string[] };
+      };
+      assert.deepEqual([s.current_line, s.cloud.lines], ["team", ["team"]], c.name);
+    }
+    // Again: the hub left running, the line shared chosen as it is; the member has them all.
+    const hubs = box.hubPids();
+    const again = step(
+      box,
+      [
+        [/your computers share/, "team"],
+        [/current line/, "n"],
+      ],
+      {
+        pause: async () => true,
+      },
+    );
+    assert.deepEqual(await again.done, { failed: false }, again.said.join("\n"));
+    assert.deepEqual(box.hubPids(), hubs);
+    const more = step(desk, [], {});
+    assert.deepEqual(await more.done, { failed: false }, more.said.join("\n"));
+    assert.match(more.said.join("\n"), /takes part in all your lines/);
+  });
+});

@@ -1333,3 +1333,81 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     }
   });
 });
+
+describe("batolin start: several computers (4.13, decision 0041)", () => {
+  const ENDS = "batolin guide shows";
+  const ASKS = "Several computers used together?";
+  /** The first of `texts` that `term` shows; whatever it asks then is given up. */
+  const shows = async (term: ReturnType<typeof terminal>, ...texts: string[]) => {
+    const seen = () => texts.find((x) => term.out().includes(x));
+    await until(() => seen() !== undefined, 20_000);
+    if (seen() !== ENDS) term.stdin.write(KEY.ctrlC);
+    return seen();
+  };
+
+  // Fails if a person in a terminal is not asked once everything here is right, "not now" is the
+  // default (Enter) and not asked again, only a line left saying how to come back; or if it is
+  // asked with --yes, or its way back told where nothing was asked or answered.
+  it("asked once, after the check; then only how to come back", async (t) => {
+    const s = await serve(t);
+    const first = terminal();
+    const run = startIn(s, first, ["--line", "p"], undefined, false);
+    await first.type("Add a path", KEY.enter);
+    await first.type("Several computers used together?", KEY.enter);
+    const r = await within(run, `not ended: ${first.out()}`, 20_000);
+    assert.equal(r.code, EXIT.ok, first.out());
+    assert.match(first.out(), /several computers: not now/);
+    const again = terminal();
+    const second = startIn(s, again, [], undefined, false);
+    await again.type("Add a path", KEY.enter);
+    assert.equal(await shows(again, ASKS, ENDS), ENDS, "not asked again");
+    await second;
+    assert.match(again.out(), /Several computers used together: batolin start --several/);
+    const quiet = await cli(["start", "--yes"], s.env);
+    assert.doesNotMatch(quiet.stdout, /everal/, "--yes: not a word of it");
+    // Something wrong here: put right first, not asked.
+    rmSync(join(s.sb.home, "start.json"));
+    writeFileSync(join(s.sb.home, "lines", "p", "rules.json"), "{ broken");
+    const wrong = terminal();
+    const third = startIn(s, wrong, [], undefined, false);
+    await wrong.type("Add a path", KEY.enter);
+    assert.equal(await shows(wrong, ASKS, ENDS), ENDS, "not asked");
+    assert.equal((await third).code, EXIT.problems);
+    assert.doesNotMatch(wrong.out(), /everal computers/);
+  });
+
+  // Fails if --several asks for the accounts or the line, does not come to its question though
+  // "not now" was answered, or takes in an account only found.
+  it("--several: straight to it", async (t) => {
+    const s = await serve(t);
+    writeFileSync(join(s.sb.home, "start.json"), '{"version":1,"several":"later"}');
+    const term = terminal();
+    const run = startIn(s, term, ["--several"], undefined, false);
+    assert.equal(await shows(term, "Add a path", "The current line", ASKS), ASKS);
+    const { code } = await run;
+    assert.equal(code, EXIT.ok);
+    assert.doesNotMatch(term.out(), /Add a path|The current line/);
+    assert.match(term.out(), /to go on: batolin start --several/);
+    assert.equal(existsSync(join(s.home, ".claude-accounts", "work", "settings.json")), false);
+  });
+
+  // Fails if --several does anything off a terminal, with --yes or --json (a usage error), or is
+  // taken from a session (not_allowed: a hub, a join, an approval are a person's).
+  it("--several refused: off a terminal, with --yes or --json, from a session", async (t) => {
+    const s = await serve(t);
+    const off = await cli(["start", "--several"], s.env);
+    assert.equal(off.code, EXIT.usage);
+    assert.match(off.stderr, /batolin hub start/);
+    for (const more of [["--yes"], ["--json"]]) {
+      const { code } = await startIn(s, terminal(), ["--several", ...more], undefined, false);
+      assert.equal(code, EXIT.usage, more.join());
+    }
+    const env = { ...s.env, CLAUDE_CODE_SESSION_ID: "11111111-1111-4111-8111-111111111111" };
+    for (const more of [[], ["--yes"]]) {
+      const r = await cli(["start", "--several", ...more], env);
+      assert.equal(r.code, EXIT.error);
+      assert.match(r.stderr, /for an operator/);
+    }
+    assert.equal(existsSync(join(s.home, ".claude", "settings.json")), false, "nothing done");
+  });
+});
