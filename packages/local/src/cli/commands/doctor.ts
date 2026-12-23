@@ -49,6 +49,7 @@ import {
   type LanCloud,
   lanCloudChecks,
 } from "../doctor-lan.ts";
+import { sandboxChecks } from "../doctor-sandbox.ts";
 import { seatKey, type UntrustedSeat, untrustedSeats } from "../doctor-trust.ts";
 import { wildcardChecks } from "../doctor-wildcard.ts";
 import { hookChecks } from "../hook-check.ts";
@@ -848,6 +849,7 @@ export async function doctorReport(
       config = text === null ? null : (validateConfig(text).config ?? null);
       enabled = config?.adapters.get("antigravity")?.enabled === true;
       checks.push(...accountChecks(config, ctx.env));
+      checks.push(...sandboxChecks(config, own.home));
       checks.push(...modeInArgvChecks(config?.seats ?? []));
     } catch {
       // Not readable: the rules checks say why.
