@@ -466,7 +466,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     return new Promise((resolve) => {
       a.stream.emitWritten(
         "deliver",
-        { ...this.ref(line, seat, instance), mode: batch.mode, ids: batch.ids, text: batch.text },
+        {
+          ...this.ref(line, seat, instance),
+          mode: batch.mode,
+          ids: batch.ids,
+          text: batch.text,
+          ...(batch.shown === undefined ? {} : { shown: batch.shown }),
+        },
         resolve,
       );
     });

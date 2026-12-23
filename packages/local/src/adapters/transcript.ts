@@ -55,7 +55,7 @@ export const TEXT_MAX_BYTES = 2048;
 // Control and invisible characters (5.10 status.report), and lone surrogates, which the hub
 // refuses: each is shown as "?". Line breaks and tabs become a space first, so a multi-line
 // message stays readable as one line of plain text.
-const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Cs}]/gu;
+export const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Cs}]/gu;
 
 /** The text made visible and cut to TEXT_MAX_BYTES at a character boundary. */
 export function clip(text: string): { text: string; truncated: boolean } {

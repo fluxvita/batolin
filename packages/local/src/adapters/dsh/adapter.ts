@@ -891,6 +891,7 @@ export class DshAdapter {
       event.session_id,
       event.mode,
       event.text,
+      event.shown,
     )) ?? {
       ok: false,
       error: "no_plugin",
