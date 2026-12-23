@@ -239,6 +239,15 @@ export interface LauncherOptions {
     env: Readonly<Record<string, string>>,
     config: Config,
   ) => AccountNotTakenIn | null;
+  /**
+   * The variables to give what starts with `env`, its account being the host's default one, taken
+   * in by its directory's name (4.8); null when it needs none (the default).
+   */
+  accountName?: (
+    kind: string,
+    env: Readonly<Record<string, string>>,
+    config: Config,
+  ) => Record<string, string> | null;
   now?: () => number;
   random?: () => number;
   timers?: Timers;
@@ -790,6 +799,19 @@ export class Launcher implements AdapterListener {
     return this.o.notTakenIn(kind, env, config);
   }
 
+  /** The variables that name the account of this start, when it is taken in by name only (4.8). */
+  private accountName(
+    d: DeclaredSeat,
+    start: Parameters<typeof instanceEnv>[0],
+  ): Record<string, string> | null {
+    const { config } = this.o.config.view();
+    if (config === null || this.o.accountName === undefined) return null;
+    const { socket } = this.o;
+    const place = { line: d.line, seat: d.name, socket };
+    const env = instanceEnv(start, this.o.env, place, this.o.sessionOnlyEnv?.());
+    return this.o.accountName(d.kind, env, config);
+  }
+
   /** The same of one running, by what it was launched with. */
   private launchedOutside(l: LaunchRow): AccountNotTakenIn | null {
     const spec = l.result === "started" ? parseRunSpec(l.runSpec) : null;
@@ -995,8 +1017,12 @@ export class Launcher implements AdapterListener {
   }
 
   private launch(d: DeclaredSeat, a: Action & { kind: "launch" }, now: number): void {
-    const start = d.start as NonNullable<DeclaredSeat["start"]>;
-    const fingerprint = startFingerprint(d.kind, start);
+    const declared = d.start as NonNullable<DeclaredSeat["start"]>;
+    const fingerprint = startFingerprint(d.kind, declared);
+    // The default account taken in by its directory's name: started under that name, its later
+    // batches too (runSpec). Not a changed start: the session goes on.
+    const named = this.accountName(d, declared);
+    const start = named === null ? declared : { ...declared, env: { ...declared.env, ...named } };
     const resume = a.mode.kind === "resume" ? a.mode.session_id : null;
     let issued: { credential: string; launch: string };
     try {
