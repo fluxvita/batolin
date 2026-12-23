@@ -136,6 +136,9 @@ test("a store an older batolin wrote: its sessions go on", async (t) => {
     await r.local.recorded?.check();
     assert.ok(r.lives(), where);
     assert.equal(await r.who(), "bot", where);
+    // Its line left and joined again (5.0): the same session goes on, that start kept as it was.
+    r.local.store?.identities.renewInstance("default", "bot");
+    assert.equal(await r.who(), "bot", `${where}: renewed`);
     rows = table(started + 7 * 60_000);
     assert.notEqual(await r.who(), "bot", `${where}: another process`);
     await until(async () => {
