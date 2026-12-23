@@ -215,7 +215,7 @@ test("a process table too large to read: no adapter from the endpoint", async (t
       { timeout: 10_000, maxBuffer: 1_000 },
       paths,
     );
-  await assert.rejects(large(), /ps failed/, "as a table past the limit fails");
+  await assert.rejects(large(), /ps gave more than/, "as a table past the limit fails");
   const snapshots = new ProcessSnapshots({ read: large });
   const off = { version: 1, adapters: { "claude-code": { builtin: false } } };
   const s = await serve(t, off, [], snapshots);

@@ -18,6 +18,7 @@ import { COMMANDS, main } from "../src/cli/main.ts";
 import { accountHandlers } from "../src/local/accounts.ts";
 import type { RequestContext } from "../src/local/connections.ts";
 import { localParts } from "../src/local/process.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
 
 assertNotRoot();
@@ -26,12 +27,21 @@ assertNotRoot();
 // adapters.<host>.scan changed by the local process, and nothing else; and the commands.
 
 /** A local process as runLocalProcess wires it; `config` written first (none: no config.json). */
+/** 700: a command in a Claude Code session. */
+const IN_A_SESSION = [
+  `690 1 ${process.geteuid?.() ?? 0} Wed Dec 23 10:00:00 2026 claude claude`,
+  `700 690 ${process.geteuid?.() ?? 0} Wed Dec 23 10:00:00 2026 zsh zsh`,
+].join("\n");
+
 async function serve(t: TestContext, config?: Record<string, unknown>) {
   const sb = new Sandbox(t, { config: config !== undefined });
   if (config !== undefined) {
     writeFileSync(join(sb.home, "config.json"), JSON.stringify(config), { mode: 0o600 });
   }
-  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  const local = inProcessWithStore(t, sb, (store) => ({
+    ...localParts(sb.paths, store, () => {}),
+    snapshots: new ProcessSnapshots({ read: async () => IN_A_SESSION }),
+  }));
   await local.start(identity(sb.home));
   const op = await sb.raw();
   t.after(() => op.close());
@@ -158,7 +168,7 @@ describe("account.add and account.remove", () => {
     );
     const session = await fine.sb.raw();
     t.after(() => session.close());
-    await session.helloReply({ pid: 999_999_999 });
+    await session.helloReply({ pid: 700 });
     assert.equal(result(await session.request("account.add", env(work)))["changed"], true);
     assert.equal(result(await session.request("account.remove", env(work)))["changed"], true);
     // A session straight to the socket, past the command line's checks (4.13): no directory

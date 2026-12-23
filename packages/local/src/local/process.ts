@@ -75,6 +75,7 @@ import { Callers } from "./callers.ts";
 import { Cleanup, DAY_MS, type Retention } from "./cleanup.ts";
 import { cloudLeaveHandlers } from "./cloud-leave.ts";
 import { proposalHandlers } from "./cloud-proposals.ts";
+import { guardConfig, readOnlyModes } from "./config-guard.ts";
 import { ConfigStore, type DeclaredPart } from "./config-store.ts";
 import {
   type ConnectionStats,
@@ -110,6 +111,7 @@ import { setupHandlers } from "./setup.ts";
 import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
 import { Status, type StatusObject, type StatusOptions } from "./status.ts";
+import { instanceSeqOf } from "./store/identities.ts";
 import { type RunEvent, Store } from "./store/store.ts";
 import { Transcripts } from "./transcripts.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
@@ -1010,6 +1012,28 @@ export class LocalProcess {
           return caller;
         },
         explain: (conn, error) => this.callers.explain(conn, error),
+        // 4.13: who may not change batolin's configuration.
+        guard: ({ conn, caller, request }) =>
+          guardConfig(
+            {
+              home: this.paths.home,
+              psFailure: () => this.snapshots.failure,
+              readOnlyModes: (host) =>
+                readOnlyModes(
+                  host,
+                  this.adapters?.online(host) === true,
+                  this.declarations.get(host),
+                ),
+              launches: store?.launcher ?? null,
+              instance: (name) => {
+                const seq = instanceSeqOf(name);
+                return Number.isInteger(seq) ? (store?.identities.instance(seq) ?? null) : null;
+              },
+            },
+            request.op,
+            caller,
+            this.callers.origin(conn),
+          ),
         // 4.14: an operator's hello reply carries the cloud's notices not shown yet (5.10);
         // a session's does not, so that they are left for the person. A guardrail.
         helloExtra: (caller) =>
@@ -1499,7 +1523,7 @@ export class LocalProcess {
     });
     if (hosts.length === 0) return [];
     return residentReport({
-      table: await this.snapshots.current(),
+      table: await this.snapshots.full(),
       hosts,
       uid: process.geteuid?.() ?? -1,
       read: this.envReader,

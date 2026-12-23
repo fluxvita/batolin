@@ -279,9 +279,12 @@ test("the process table is the system's ps, whatever the caller's environment", 
   });
   process.env["PATH"] = `${dir}:${before.PATH}`;
   process.env["COLUMNS"] = "20";
-  const table = await new ProcessSnapshots().fresh();
+  const snapshots = new ProcessSnapshots();
+  const table = await snapshots.fresh();
+  assert.ok(table);
+  const commands = await snapshots.commandsOf(table, [process.pid]);
   assert.equal(existsSync(ran), false, "the one on PATH was not run");
-  const me = table?.get(process.pid);
+  const me = commands.get(process.pid);
   assert.ok(me && me.args.length > 40, `cut short: ${me?.args}`);
   // Only Linux's ps cuts lines by COLUMNS: what it is given is looked at as well.
   const show = join(dir, "show");
@@ -295,6 +298,11 @@ test("the process table is the system's ps, whatever the caller's environment", 
   const o = { timeout: 1_000, maxBuffer: 1_000 };
   await assert.rejects(runPs(["-A"], o, [join(dir, "none")]), /ps was not found \(.*none\)/);
   await assert.rejects(runPs(["-A"], o, ["/usr/bin/false", "/bin/ps"]), /ps failed/);
+  // The rest told apart, for the person who reads why.
+  const slow = join(dir, "slow");
+  writeFileSync(slow, "#!/bin/sh\nexec sleep 5\n", { mode: 0o755 });
+  await assert.rejects(runPs([], { ...o, timeout: 200 }, [slow]), /did not finish within 200 ms/);
+  await assert.rejects(runPs(["-A"], { ...o, maxBuffer: 10 }), /gave more than 10 bytes/);
 });
 
 // Fails if a command that cannot read the processes above it goes on as a person's (a session could
@@ -598,14 +606,17 @@ c.on("exit", () => process.exit(0));
       child.stdout.once("data", (d: Buffer) => ok(Number(d.toString().trim())));
       child.once("error", fail);
     });
-    const table = await new ProcessSnapshots().fresh();
+    const snapshots = new ProcessSnapshots();
+    const table = await snapshots.fresh();
+    const commands = await snapshots.commandsOf(table ?? new Map(), [pid, child.pid ?? 0]);
     child.stdin.end("\n");
     assert.ok(table);
     // Only the part under the fake: this test may itself run inside a host's session.
     const rows = new Map(
       [...table].filter(([p]) => p === pid || p === child.pid).map(([p, e]) => [p, e]),
     );
-    assert.equal(insideHost(rows, pid), true, `${place}: ${table.get(child.pid ?? 0)?.args}`);
+    const said = commands.get(child.pid ?? 0)?.args;
+    assert.equal(insideHost(rows, commands, pid), true, `${place}: ${said}`);
   }
 });
 

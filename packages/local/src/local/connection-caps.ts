@@ -9,6 +9,7 @@
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { UNSEEN } from "../cloud/join.ts";
+import type { UnknownOrigin } from "./callers.ts";
 import type { RecordedStart } from "./process-start.ts";
 import type { RecordedSession } from "./store/identities.ts";
 
@@ -69,9 +70,6 @@ export interface ConnectionCounts {
   waiting: ClassCount;
 }
 
-/** Why no pid proves where a caller is (4.2): none given, a bad one, the processes not read. */
-export type NoPid = "none" | "bad" | "unread";
-
 /** An identified connection, as far as the caps look at it. */
 export interface Counted {
   caller: Caller;
@@ -79,12 +77,12 @@ export interface Counted {
   session?: RecordedSession;
   /** The process its hello gave. */
   pid?: number;
-  /** In some session of a host, which is not known (4.2): that host's process it was found by. */
+  /** In some session of a host, told by a process's features (4.2): that process. */
   within?: HostProcessRef;
   /** One of the operator's reserved ones. */
   reserved?: boolean;
   /** Its session is only what it says: counted with all the sessions, not as that one's. */
-  noPid?: NoPid;
+  unknownOrigin?: UnknownOrigin;
 }
 
 /** A host's process, as one that has its pid later is told from it. */
@@ -101,14 +99,16 @@ export const limitReached = (what: string, max: number): ProtocolError =>
   new ProtocolError("limit_reached", `too many connections: ${what} (at most ${max})`);
 
 /** Whose connection a session's is, or null when it is not known which session's. */
-function whose({ caller, session, within, noPid }: Counted): string | null {
+function whose({ caller, session, within, unknownOrigin }: Counted): string | null {
+  // First: whose session it is, or which seat's, is then its marker's word at most, and naming
+  // another's must not use up that one's room.
+  if (within !== undefined) return JSON.stringify([within.pid, within.start]);
   if (caller.kind === "seat" || caller.kind === "source") {
     return JSON.stringify([caller.kind, caller.line, caller.name]);
   }
-  if (noPid !== undefined) return null;
+  if (unknownOrigin !== undefined) return null;
   if (session?.sessionId != null) return JSON.stringify([session.host, session.sessionId]);
   if (session?.hostPid != null) return JSON.stringify([session.hostPid, session.hostStart]);
-  if (within !== undefined) return JSON.stringify([within.pid, within.start]);
   return null;
 }
 
@@ -151,12 +151,17 @@ function topSessions(open: Iterable<Counted>): TopSession[] {
       row.open++;
       continue;
     }
+    // By its process: what one connection says of its session is not the row's.
+    if (c.within !== undefined) {
+      rows.set(key, { line: null, name: null, host: c.within.host, session_id: null, open: 1 });
+      continue;
+    }
     const { caller, session } = c;
     const named = caller.kind === "seat" || caller.kind === "source";
     rows.set(key, {
       line: named ? caller.line : null,
       name: named ? caller.name : null,
-      host: session?.host ?? c.within?.host ?? null,
+      host: session?.host ?? null,
       session_id: session?.sessionId ?? null,
       open: 1,
     });
@@ -196,7 +201,13 @@ export function checkCap(
   const { each } = CONNECTION_CAPS;
   if (key !== null && sessions.filter((c) => whose(c) === key).length >= each) {
     const c = next.caller;
-    throw limitReached("name" in c ? `${c.kind} ${c.line}:${c.name}'s` : "this session's", each);
+    const whom =
+      next.within !== undefined
+        ? `those from ${next.within.host}'s process ${next.within.pid}`
+        : "name" in c
+          ? `${c.kind} ${c.line}:${c.name}'s`
+          : "this session's";
+    throw limitReached(whom, each);
   }
   if (sessions.length >= CONNECTION_CAPS.sessions) {
     throw limitReached("all sessions' together", CONNECTION_CAPS.sessions);

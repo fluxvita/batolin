@@ -160,11 +160,14 @@ export class SetupRecorder {
         { signal: this.ctx.signal },
       );
     } catch (e) {
-      if (!this.session) return;
+      // Refused is refused, whoever this command takes itself for (4.13): the local process may
+      // know less of where it comes from.
+      const refused = e instanceof RequestError && e.code === "not_allowed";
+      if (!this.session && !refused) return;
       const done =
         this.done.length === 0 ? "nothing was changed" : `changed already: ${this.done.join("; ")}`;
       throw new NotRecorded({
-        code: "internal",
+        code: refused ? "not_allowed" : "internal",
         message: `not changed, it could not be recorded first (${(e as Error).message}): ${files.join(", ") || this.command}; ${done}`,
       });
     }

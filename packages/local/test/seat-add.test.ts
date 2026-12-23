@@ -135,6 +135,54 @@ describe("batolin seat add", () => {
     assert.equal((seatsOf(sb.home) ?? []).length, 1);
   });
 
+  // Fails if the name of the seat's directory or account starts another line of what is asked, or
+  // changes the terminal: a session can name both.
+  it("an odd directory and account: shown on their line", async (t) => {
+    const sb = await serve(t);
+    const env = { BATOLIN_HOME: sb.home, HOME: sb.home, PATH: "/usr/bin:/bin" };
+    const odd = join(realpathSync(sb.home), "a\x1b[2J\nforged \u202eb");
+    const link = join(sb.home, "link\nforged");
+    mkdirSync(odd);
+    symlinkSync(odd, link);
+    assert.equal((await cli(["account", "add", odd, "--yes"], env)).code, EXIT.ok);
+    const r = await cli(
+      ["seat", "add", "x", "--host", "claude-code", "--cwd", odd, "--account", link, "--yes"],
+      env,
+    );
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.match(r.stderr, /its account .* is written as: /);
+    assert.doesNotMatch(r.stderr, /^forged|(?!\n)[\p{Cc}\p{Cf}]/mu);
+  });
+
+  // Fails if a seat whose directory nobody has trusted with its account is declared without
+  // saying that it cannot start yet and what to run, one that can start is said not to, or a
+  // file of the host's that cannot be read stops the declaration.
+  it("the directory not trusted yet: declared, and what to do first", async (t) => {
+    const sb = await serve(t);
+    const cwd = join(realpathSync(sb.home), "work");
+    mkdirSync(cwd);
+    const env = { BATOLIN_HOME: sb.home, HOME: sb.home, PATH: "/usr/bin:/bin" };
+    const trust = (accepted: boolean) =>
+      writeFileSync(
+        join(sb.home, ".claude.json"),
+        JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: accepted } } }),
+      );
+    const add = (name: string) =>
+      cli(["seat", "add", `team:${name}`, "--host", "claude-code", "--cwd", cwd, "--yes"], env);
+    trust(false);
+    const r = await add("one");
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.match(r.stdout, /declared team:one/);
+    assert.match(r.stderr, /it cannot start yet: Claude Code has not been trusted in .*work with/);
+    assert.ok(r.stderr.includes(`run cd '${cwd}' && claude, accept the trust prompt`), r.stderr);
+    trust(true);
+    assert.doesNotMatch((await add("two")).stderr, /cannot start yet/);
+    writeFileSync(join(sb.home, ".claude.json"), "{broken");
+    const broken = await add("three");
+    assert.equal(broken.code, EXIT.ok);
+    assert.doesNotMatch(broken.stderr, /cannot start yet/);
+  });
+
   // Fails if a dsh seat is written without its provider and model (off a terminal: a usage
   // error, nothing written), or without its profile in argv; or its profile, not there, is not
   // made with dsh's own command (--yes), or one there is made again.
@@ -498,10 +546,13 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
   it("over the socket: a session's connection held to it, an operator's not", async (t) => {
     const sb = new Sandbox(t, { config: true });
     writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1 }), { mode: 0o600 });
-    const uid = (process.geteuid?.() ?? 0) + 1;
+    // 400: a command in a Claude Code session.
+    const row = (pid: number, ppid: number, name: string) =>
+      `${pid} ${ppid} ${process.geteuid?.() ?? 0} Wed Dec 23 10:00:00 2026 ${name} ${name}`;
+    const table = `${row(390, 1, "claude")}\n${row(400, 390, "zsh")}`;
     const local = inProcessWithStore(t, sb, (store) => ({
       ...localParts(sb.paths, store, () => {}),
-      snapshots: new ProcessSnapshots({ read: async () => `400 1 ${uid} x` }),
+      snapshots: new ProcessSnapshots({ read: async () => table }),
     }));
     await local.start(identity(sb.home));
     const session = await sb.raw();
@@ -666,6 +717,10 @@ describe("batolin seat add as a session", () => {
     const plain = await add(false, "one", home, "--model", "m", "--account", codex);
     assert.equal(plain.code, EXIT.ok, plain.stderr);
     assert.match(plain.stderr, /receive messages and cannot answer them/);
+    assert.match(
+      plain.stderr,
+      /read-only: for as long as this seat has an instance.* no codex session/,
+    );
     assert.match(plain.stderr, /Codex runs only in a git repository.*--skip-git-repo-check/);
     const [one] = seatsOf(home) as { kind: string; start: Record<string, unknown> }[];
     assert.equal(one?.kind, "codex");
@@ -679,7 +734,7 @@ describe("batolin seat add as a session", () => {
       ...["--account", codex, "--permission-mode", "danger-full-access"],
     );
     assert.equal(free.code, EXIT.ok, free.stderr);
-    assert.doesNotMatch(free.stderr, /cannot answer|git repository/);
+    assert.doesNotMatch(free.stderr, /cannot answer|git repository|read-only/);
     const two = seatsOf(home)?.[1] as { start: Record<string, unknown> };
     assert.equal(two.start["options"], undefined);
     // A session's.
@@ -760,6 +815,9 @@ describe("batolin seat add as a session", () => {
     symlinkSync(taken, link);
     const ok = await run(true, "team:dev", "dsh", dsh(link, "--permission-mode", "read-only"));
     assert.equal(ok.code, EXIT.ok, ok.stderr);
+    // What a read-only one costs, where it can still be chosen otherwise (4.13).
+    const cost = /read-only: for as long as this seat has an instance.*in a terminal of your own/;
+    assert.match(ok.stderr, cost);
     assert.ok(existsSync(join(taken, "profiles", "batolin")), "its profile made");
     const added = (seatsOf(home) as { name: unknown; start: { env?: unknown } }[]).find(
       (x) => x.name === "dev",
@@ -768,6 +826,7 @@ describe("batolin seat add as a session", () => {
     // A person's likewise, and shown before anything is asked; one not taken in: as given.
     const mine = await run(false, "team:mine", "dsh", dsh(link));
     assert.equal(mine.code, EXIT.ok, mine.stderr);
+    assert.doesNotMatch(mine.stderr, cost);
     assert.ok(
       mine.stderr.includes(`its account ${link}, taken in already, is written as: ${taken}`),
     );
