@@ -366,7 +366,15 @@ describe("hub start", () => {
       home,
     );
     assert.equal(first.code, EXIT.ok, first.stderr);
-    assert.equal(first.stderr, "");
+    // The hub's notice that this device has a confirm key now is shown by whichever command runs
+    // once it has come (4.14 cloud_notices): this one, now and then. Nothing else is said.
+    const said = first.stderr.split("\n").filter((l) => l !== "");
+    const notice =
+      /^batolin: !! (notices from the hub about your account:$|\S+: a confirm key was registered for your device |if this was not you, )/;
+    assert.deepEqual(
+      said.filter((l) => !notice.test(l)),
+      [],
+    );
     assert.equal(localPids(home).length, 1, "started");
     assert.equal((await hubStatus(hubDir(home)))?.online_devices, 1, "connected already");
     await stopLocal(home);
