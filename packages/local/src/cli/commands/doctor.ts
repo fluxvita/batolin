@@ -24,6 +24,7 @@ import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../.
 import { type Client, RequestError } from "../../client.ts";
 import { readCloudFile } from "../../cloud/cloud-file.ts";
 import { type Upstream, upstreamOf } from "../../cloud/deployment.ts";
+import type { Registering } from "../../cloud/existing.ts";
 import { UNSEEN } from "../../cloud/join.ts";
 import { existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
@@ -87,6 +88,8 @@ interface CloudStatus {
   remote_follow_dropped?: { line: string; seat: string }[];
   /** Why leaving.json cannot be read (0035); absent from an older local process. */
   leaving_problem?: string | null;
+  /** The names being registered on a line joined (5.0); absent from an older local process. */
+  registering?: Registering[];
 }
 
 /** A resident process as local.status gives it (4.11), with the fields doctor reads. */
@@ -252,6 +255,22 @@ export function cloudChecks(c: CloudStatus | undefined): Finding[] {
       message:
         `${shown(c.leaving_problem)}; no line on ${at} is newly taken part in until that is ` +
         "fixed (removing leaving.json gives up the leaves not yet told)",
+    });
+  }
+  // 5.0: names from before a line was joined that could not be registered there yet.
+  for (const r of c.registering ?? []) {
+    if (r.last_error === null) continue;
+    const unbound = r.kind === "source" && r.last_error === "not_allowed";
+    out.push({
+      level: "warning",
+      code: "name_not_registered",
+      host,
+      message:
+        `${r.kind} ${shown(r.name)} on line ${shown(r.line)} is not registered on ${at}: ` +
+        `${shown(r.last_error)}; ` +
+        (unbound
+          ? `it can send nothing there until the line's rules list it in sources and bind it to this device in devices (batolin rules push ${shown(r.line)})`
+          : `${r.kind === "seat" ? "it gets no Thread messages there until it is" : "it can send nothing there until it is"}, tried again ${r.next_at === null ? "at the next connection" : `at ${shown(r.next_at)}`}`),
     });
   }
   if (c.state === "revoked") {

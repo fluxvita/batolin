@@ -159,6 +159,7 @@ describe("batolin local status", () => {
           remote_follow_dropped: [],
           lines: [],
           leaving_problem: null,
+          registering: [],
           confirmable: null,
           joins_waiting: null,
           inbox_rev: null,
