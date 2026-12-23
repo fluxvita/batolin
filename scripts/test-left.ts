@@ -51,21 +51,40 @@ fs.promises.mkdtemp = (async (...args: Parameters<typeof mkdtempLater>) => {
 }) as typeof mkdtempLater;
 syncBuiltinESMExports();
 
+const ps = (...args: string[]) =>
+  execFileSync("/bin/ps", args, {
+    encoding: "utf8",
+    maxBuffer: 64 << 20,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+
+/** The data directory a batolin process was started with; null when it is gone or not said. */
+function homeOf(pid: number): string | null {
+  try {
+    // Its environment, as test-guard.ts lets the tests look for what they left: only this is taken.
+    const said =
+      process.platform === "linux"
+        ? fs.readFileSync(`/proc/${pid}/environ`, "utf8").replaceAll("\0", " ")
+        : ps("-E", "-ww", "-o", "command=", "-p", String(pid));
+    return / BATOLIN_HOME=(\S+)/.exec(` ${said}`)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** The test's batolin processes that run now. */
 function left(): { pid: number; what: string; home: string }[] {
-  // `e`: each process's environment after its command (this user's own only).
-  const out = execFileSync("ps", ["axeww", "-o", "pid=,command="], {
-    encoding: "utf8",
-    maxBuffer: 256 << 20,
-    env: { PATH: "/bin:/usr/bin" },
-  });
-  return out.split("\n").flatMap((line) => {
-    const what = ENTRY.exec(line)?.[1];
-    const home = / BATOLIN_HOME=(\S+)/.exec(line)?.[1];
-    const pid = Number.parseInt(line, 10);
-    if (what === undefined || home === undefined || pid === process.pid) return [];
-    return made.some((d) => home === d || home.startsWith(d + sep)) ? [{ pid, what, home }] : [];
-  });
+  return ps("-A", "-ww", "-o", "pid=,command=")
+    .split("\n")
+    .flatMap((line) => {
+      const what = ENTRY.exec(line)?.[1];
+      const pid = Number.parseInt(line, 10);
+      if (what === undefined || pid === process.pid) return [];
+      const home = homeOf(pid);
+      return home !== null && made.some((d) => home === d || home.startsWith(d + sep))
+        ? [{ pid, what, home }]
+        : [];
+    });
 }
 
 process.on("exit", () => {

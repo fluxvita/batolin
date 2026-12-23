@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -62,7 +61,7 @@ test("no config.json: the adapter started sees only an empty Claude directory", 
   const sb = new Sandbox(t, { config: false });
   // A `claude` first on PATH for the local process autospawned below, so the adapter is started
   // whether or not this machine has Claude Code (it is not started while `claude` is missing).
-  // It answers the version and an empty list; the check at the end uses the real one.
+  // It answers the version and an empty list. The real one is never run (scripts/test-guard.ts).
   const realPath = process.env["PATH"] ?? "";
   const bin = mkdtempSync(join(tmpdir(), "bl-bin-"));
   t.after(() => removeTree(bin));
@@ -95,20 +94,4 @@ test("no config.json: the adapter started sees only an empty Claude directory", 
   const hostEnv = commandEnv(own);
   assert.equal(hostEnv["HOME"], TEST_HOME);
   assert.equal(hostEnv["CLAUDE_CONFIG_DIR"], undefined);
-  // What the host lists in that environment, as the adapter asks it: nothing.
-  let listed: unknown = [];
-  try {
-    listed = JSON.parse(
-      execFileSync("claude", ["agents", "--json", "--all"], {
-        // The real claude, if this machine has one.
-        env: { ...hostEnv, PATH: realPath },
-        encoding: "utf8",
-        timeout: 30_000,
-      }),
-    );
-  } catch (error) {
-    // No claude on this machine: nothing to list.
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-  assert.deepEqual(listed, []);
 });

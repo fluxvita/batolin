@@ -1,6 +1,7 @@
 // Opt-in headless Chromium CDP end-to-end test suite for batolin ui (0034 UI page API).
 // Skipped by default: set `BATOLIN_E2E_CHROME=/path/to/chrome` to enable. When unset, this file
 // does not scan user or system directories and does not spawn `demo/ui-demo.ts`.
+// `pnpm test:browser` runs it alone; CI does, with the runner's Chrome (.github/workflows/check.yml).
 //
 // When enabled, boots `demo/ui-demo.ts` (real UiServer + strict CSP + one-time tokens) and drives
 // Chromium via Node's built-in WebSocket + DevTools Protocol:
@@ -17,28 +18,12 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
+import { freePort } from "./hub/ports.ts";
 
 const CHROME_BIN = process.env["BATOLIN_E2E_CHROME"]?.trim() || null;
-
-async function getFreePort(): Promise<number> {
-  return await new Promise((resolve, reject) => {
-    const srv = createServer();
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address();
-      if (addr && typeof addr === "object") {
-        const port = addr.port;
-        srv.close(() => resolve(port));
-      } else {
-        srv.close(() => reject(new Error("no port")));
-      }
-    });
-    srv.on("error", reject);
-  });
-}
 
 async function waitForHttp(url: string, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -231,7 +216,7 @@ class CdpSession {
 }
 
 describe("batolin ui: opt-in headless Chromium E2E suite", {
-  skip: CHROME_BIN === null,
+  skip: CHROME_BIN === null && "NOT RUN: BATOLIN_E2E_CHROME names no Chrome",
 }, () => {
   let demoPort = 0;
   let cdpPort = 0;
@@ -254,8 +239,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
   }
 
   before(async () => {
-    demoPort = await getFreePort();
-    cdpPort = await getFreePort();
+    demoPort = await freePort();
+    cdpPort = await freePort();
     userDataDir = mkdtempSync(join(tmpdir(), "batolin-e2e-chrome-"));
 
     if (CHROME_BIN === null) throw new Error("BATOLIN_E2E_CHROME is not set");
@@ -273,6 +258,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         "--no-sandbox",
         "--disable-dev-shm-usage",
         "--disable-extensions",
+        // Nothing of the browser's own goes to the network.
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-sync",
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-gpu",
