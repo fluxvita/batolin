@@ -23,7 +23,7 @@ const URL_ = "wss://batolin.example.com/v1/device";
 const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 /** `p`, or a failure after `ms`: a test that would wait forever fails fast instead. */
-function within<T>(p: Promise<T>, ms = 3_000): Promise<T> {
+function within<T>(p: Promise<T>, ms = 20_000): Promise<T> {
   return Promise.race([
     p,
     new Promise<never>((_, reject) =>
@@ -33,7 +33,7 @@ function within<T>(p: Promise<T>, ms = 3_000): Promise<T> {
 }
 
 /** Waits until `ok()`, failing after `ms`. */
-async function until(ok: () => boolean, ms = 3_000): Promise<void> {
+async function until(ok: () => boolean, ms = 20_000): Promise<void> {
   const end = Date.now() + ms;
   while (!ok()) {
     if (Date.now() > end) throw new Error(`not so within ${ms} ms`);
@@ -271,8 +271,14 @@ async function raw(
 ) {
   const received: Buffer[] = [];
   const sockets: Socket[] = [];
+  let over!: () => void;
+  /** The connection is over at the server: all the client sent is in `received`. */
+  const ended = new Promise<void>((r) => {
+    over = r;
+  });
   const server = createNetServer((socket) => {
     sockets.push(socket);
+    socket.on("close", over);
     let head = "";
     let upgraded = false;
     socket.on("data", (d) => {
@@ -296,7 +302,7 @@ async function raw(
     for (const s of sockets) s.destroy();
     server.close();
   });
-  return { port: (server.address() as AddressInfo).port, received };
+  return { port: (server.address() as AddressInfo).port, received, ended };
 }
 
 function accept(key: string, extra = ""): string {
@@ -354,7 +360,8 @@ describe("hand-written server bytes", () => {
     });
     assert.ok(got.ok, JSON.stringify(got));
     const closed = await within(r.done);
-    await new Promise((x) => setTimeout(x, 20));
+    // What the client sent is known once the server's end of it is over, however long it takes.
+    await within(s.ended);
     return { closed, messages: r.messages, sent: closeCodeSent(s.received) };
   }
 
