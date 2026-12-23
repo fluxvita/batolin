@@ -22,7 +22,7 @@
 import { join } from "node:path";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
-import { RequestError } from "../../client.ts";
+import { type Client, RequestError } from "../../client.ts";
 import { readCloudFile } from "../../cloud/cloud-file.ts";
 import { type Upstream, upstreamOf } from "../../cloud/deployment.ts";
 import type { Registering } from "../../cloud/existing.ts";
@@ -40,6 +40,7 @@ import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { connectionChecks, refusedCheck, reservedCheck } from "../doctor-connections.ts";
 import {
   duplicateHubChecks,
   hubMachineChecks,
@@ -489,7 +490,8 @@ function envText(env: Record<string, string>): string {
 export interface DoctorJson {
   command_line: { version: string };
   local: unknown;
-  rules: CheckResult;
+  /** Null when the local process could not be asked (its connections at their cap). */
+  rules: CheckResult | null;
   checks: Check[];
   device_key: ReturnType<typeof deviceKeyJson>;
 }
@@ -609,16 +611,40 @@ export async function doctorReport(
   // not for a session: it could then install the hooks back (4.13 "接入命令").
   const home = resolveHome(ctx.env);
   const sessionWhileDisabled = isDisabled(home) && (await isSession(ctx, null));
-  const client = await ctx.connect(
-    sessionWhileDisabled ? { autospawn: false, ignoreDisabled: true } : { ignoreDisabled: true },
-  );
+  let client: Client;
+  try {
+    client = await ctx.connect(
+      sessionWhileDisabled ? { autospawn: false, ignoreDisabled: true } : { ignoreDisabled: true },
+    );
+  } catch (err) {
+    // Refused at a cap (4.14): running, and that is the finding.
+    if (!(err instanceof RequestError && err.code === "limit_reached")) throw err;
+    const check = refusedCheck(err);
+    const json: DoctorJson = {
+      command_line: { version: VERSION },
+      local: null,
+      rules: null,
+      checks: [check],
+      device_key: deviceKeyJson(deviceKeyIn(ctx.env)),
+    };
+    return { json, text: () => checkText(check), problems: true };
+  }
   // A local process older than this command line may lack the newer fields: doctor still
   // reports what it has.
   const local = (await client.request("local.status")) as Omit<
     LocalStatus,
-    "declared_hosts" | "session_only_env" | "resident_processes" | "builtin_adapters"
+    | "declared_hosts"
+    | "session_only_env"
+    | "resident_processes"
+    | "builtin_adapters"
+    | "connections"
   > &
-    Partial<Pick<LocalStatus, "declared_hosts" | "session_only_env" | "resident_processes">> & {
+    Partial<
+      Pick<
+        LocalStatus,
+        "declared_hosts" | "session_only_env" | "resident_processes" | "connections"
+      >
+    > & {
       adapters?: OnlineAdapter[];
       builtin_adapters?: BuiltinAdapterStatus[];
     };
@@ -631,6 +657,18 @@ export async function doctorReport(
     return readHub(hubDir(home))?.file.network_id ?? null;
   })();
   const twice = lanNetwork === null ? Promise.resolve([]) : duplicateHubChecks(lanNetwork);
+  if (client.reserved) {
+    // The operator's are full (4.14): it may ask nothing but this.
+    const check = reservedCheck(local.connections);
+    const json: DoctorJson = {
+      command_line: { version: VERSION },
+      local,
+      rules: null,
+      checks: [check],
+      device_key: deviceKeyJson(deviceKeyIn(ctx.env)),
+    };
+    return { json, text: () => checkText(check), problems: true };
+  }
   const rules = (await client.request("rules.check")) as CheckResult;
   const adapters = local.adapters ?? [];
   const checks: Finding[] = [];
@@ -856,6 +894,7 @@ export async function doctorReport(
         ]
       : []),
     ...rulesChecks(rules),
+    ...connectionChecks(local.connections),
     ...checks,
   ];
   const counts = countLevels(all);
