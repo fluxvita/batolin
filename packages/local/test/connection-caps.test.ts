@@ -338,22 +338,33 @@ describe("the caps as the local process runs", () => {
   });
 
   // Fails if a session's marker that no process proves counts as that session's: another could use
-  // up its room by naming it.
-  it("a session only named, no process given: all sessions' room, not that one's", async (t) => {
-    const sb = new Sandbox(t);
-    const local = inProcessWithStore(t, sb);
-    await local.start(identity(sb.home));
-    const conns: RawConn[] = [];
-    t.after(() => {
-      for (const c of conns) c.close();
-    });
-    for (let i = 0; i <= CAPS.each; i++) {
-      const c = await sb.raw();
-      conns.push(c);
-      const hello = await c.helloReply({
-        session_hint: { host: "claude-code", session_id: "someone" },
+  // up its room by naming it. No pid given, and the processes not to be read.
+  it("a session only named: all sessions' room, not that one's", async (t) => {
+    for (const pid of [undefined, process.pid]) {
+      const sb = new Sandbox(t);
+      const local = inProcessWithStore(t, sb, () => ({
+        snapshots: new ProcessSnapshots({
+          read: async () => {
+            throw new Error("ps cannot run");
+          },
+        }),
+        envReader: async () => null,
+      }));
+      await local.start(identity(sb.home));
+      const conns: RawConn[] = [];
+      t.after(() => {
+        for (const c of conns) c.close();
       });
-      assert.equal((hello["caller"] as { kind?: string } | undefined)?.kind, "unclaimed", `${i}`);
+      for (let i = 0; i <= CAPS.each; i++) {
+        const c = await sb.raw();
+        conns.push(c);
+        const hello = await c.helloReply({
+          session_hint: { host: "claude-code", session_id: "someone" },
+          pid,
+        });
+        const caller = hello["caller"] as { kind?: string } | undefined;
+        assert.equal(caller?.kind, "unclaimed", `${pid} ${i}`);
+      }
     }
   });
 
@@ -365,7 +376,6 @@ describe("the caps as the local process runs", () => {
       s.to({
         client: { kind: "adapter", version: "0.0.0-test" },
         adapter: testDeclaration(host),
-        pid: null,
       });
     const all: Client[] = [];
     for (let i = 0; i < CAPS.adapters; i++) all.push(await adapter(`h${i}`));
@@ -490,7 +500,7 @@ describe("the operator's reserved connections", () => {
         let asked = false;
         c.on("error", () => {});
         c.on("close", () => setImmediate(again));
-        c.on("connect", () => say(c, { op: "hello", v: 1, client: { kind: "cli", version: "x" } }));
+        c.on("connect", () => say(c, { op: "hello", v: 1, client: { kind: "cli", version: "x" }, pid: process.pid }));
         c.on("data", (d) => {
           got += d;
           if (!asked && got.includes('"reserved":true')) {
@@ -523,7 +533,7 @@ describe("the operator's reserved connections", () => {
     }
     const came = statuses.filter((c) => c === EXIT.ok).length;
     t.diagnostic(`a person's local status: ${came} of 20, beside ${looks} looks`);
-    assert.ok(came >= 10, `a person's status: ${statuses.join()}`);
+    assert.ok(came >= 18, `a person's status: ${statuses.join()}`);
     let tries = 0;
     let stop = { code: -1 as number | null, text: "" };
     for (; tries < 5 && stop.code !== EXIT.ok; tries++) stop = await s.run(["local", "stop"]);
@@ -546,7 +556,7 @@ describe("the operator's reserved connections", () => {
         c.on("error", () => {});
         c.on("close", () => setImmediate(again));
         c.on("connect", () =>
-          c.write(JSON.stringify({ op: "hello", v: 1, client: { kind: "cli", version: "x" } }) + "\\n"));
+          c.write(JSON.stringify({ op: "hello", v: 1, client: { kind: "cli", version: "x" }, pid: process.pid }) + "\\n"));
         c.on("data", (d) => {
           if (d.includes('"reserved":true')) process.stdout.write(".");
         });

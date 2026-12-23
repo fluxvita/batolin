@@ -69,6 +69,9 @@ export interface ConnectionCounts {
   waiting: ClassCount;
 }
 
+/** Why no pid proves where a caller is (4.2): none given, a bad one, the processes not read. */
+export type NoPid = "none" | "bad" | "unread";
+
 /** An identified connection, as far as the caps look at it. */
 export interface Counted {
   caller: Caller;
@@ -80,11 +83,8 @@ export interface Counted {
   within?: HostProcessRef;
   /** One of the operator's reserved ones. */
   reserved?: boolean;
-  /**
-   * Its session is only what it says (no process given, or one that could not be checked, 4.2):
-   * counted with all the sessions, not as that one's.
-   */
-  unproven?: boolean;
+  /** Its session is only what it says: counted with all the sessions, not as that one's. */
+  noPid?: NoPid;
 }
 
 /** A host's process, as one that has its pid later is told from it. */
@@ -101,11 +101,11 @@ export const limitReached = (what: string, max: number): ProtocolError =>
   new ProtocolError("limit_reached", `too many connections: ${what} (at most ${max})`);
 
 /** Whose connection a session's is, or null when it is not known which session's. */
-function whose({ caller, session, within, unproven }: Counted): string | null {
+function whose({ caller, session, within, noPid }: Counted): string | null {
   if (caller.kind === "seat" || caller.kind === "source") {
     return JSON.stringify([caller.kind, caller.line, caller.name]);
   }
-  if (unproven === true) return null;
+  if (noPid !== undefined) return null;
   if (session?.sessionId != null) return JSON.stringify([session.host, session.sessionId]);
   if (session?.hostPid != null) return JSON.stringify([session.hostPid, session.hostStart]);
   if (within !== undefined) return JSON.stringify([within.pid, within.start]);
