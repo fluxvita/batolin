@@ -33,7 +33,7 @@ import { hookEntryProblems } from "../../hook-entry.ts";
 import { hubDir } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
-import { goneHost } from "../../local/host-exe.ts";
+import { currentHosts, goneHost } from "../../local/host-exe.ts";
 import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { NO_BATOLIN, sandboxWrites } from "../../local/writable.ts";
@@ -872,7 +872,7 @@ export async function doctorReport(
   // nothing wrong.
   for (const r of joinsRefused(local)) {
     checks.push({
-      level: r.reason === "superseded" ? "info" : "warning",
+      level: ["superseded", "rebound", "left"].includes(r.reason) ? "info" : "warning",
       code: "join_refused",
       host: r.host,
       message: joinRefusedLine(r),
@@ -909,7 +909,12 @@ export async function doctorReport(
       config = text === null ? null : (validateConfig(text).config ?? null);
       enabled = config?.adapters.get("antigravity")?.enabled === true;
       checks.push(...accountChecks(config, ctx.env));
-      checks.push(...sandboxChecks(config, own.home));
+      checks.push(
+        ...sandboxChecks(config, {
+          ...{ dataDir: own.home, env: ctx.env },
+          dsh: currentHosts(own.home)["dsh"]?.exe ?? null,
+        }),
+      );
       checks.push(...modeInArgvChecks(config?.seats ?? []));
     } catch {
       // Not readable: the rules checks say why.

@@ -117,7 +117,8 @@ async function sessionStart(deps: HookDeps): Promise<string> {
   const left = (): number => HOOK_BUDGET_MS - deps.elapsedMs();
   const input = parseHookInput(await readHookInput(deps.stdin, left()));
   if (input === null) throw new Error("no hook input");
-  if (identity.kind === "session" && input.source !== "resume") {
+  const cleared = input.source === "clear" && identity.kind !== "instance";
+  if (identity.kind === "session" && input.source !== "resume" && !cleared) {
     return renderSessionContext(genericHint(deps.command));
   }
   const plan = planHook({
@@ -131,6 +132,20 @@ async function sessionStart(deps: HookDeps): Promise<string> {
     version: VERSION,
   });
   if (plan === null || left() <= 0) throw new Error("no time left");
+  if (cleared) {
+    // The same process under another id (4.2 "清空对话"): its seat goes on, said to a session
+    // that no longer remembers it.
+    const told = { ...plan, requests: [{ op: "session.cleared" } as const] };
+    const [reply] = await deps.exchange(told, left());
+    const moved = reply?.ok === true ? (reply.result as { moved?: unknown } | null)?.moved : null;
+    const [its] = Array.isArray(moved) ? (moved as { line?: unknown; seat?: unknown }[]) : [];
+    if (its !== undefined) {
+      const seat = { kind: "seat", line: its.line, name: its.seat };
+      return renderSessionContext(sessionHint(seat, deps.command));
+    }
+    if (identity.kind === "session") return renderSessionContext(genericHint(deps.command));
+    if (left() <= 0) throw new Error("no time left");
+  }
   const replies = await deps.exchange(plan, left());
   if (identity.kind === "session") {
     return renderSessionContext(supersededHint(replies.superseded, deps.command));

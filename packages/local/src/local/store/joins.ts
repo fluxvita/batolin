@@ -38,6 +38,11 @@ export interface DepartureRecord extends SessionKey, SessionProcess {
   /** Its name when it left: it may be taken by its name again once that is another. */
   name: string | null;
   seen: number;
+  /** The seat it left; null when not recorded. */
+  line: string | null;
+  seat: string | null;
+  /** By itself, or an operator gave its seat to another session. */
+  why: "left" | "rebound" | null;
 }
 
 /** How long a process that left is remembered: none runs for longer, to speak of. */
@@ -106,9 +111,13 @@ export class Joins {
       .run(host, sessionId);
   }
 
-  /** The seat is no more (unregistered), or its line is left: nothing comes back to it. */
-  dropSeat(line: string, seat: string): void {
-    this.db.prepare("DELETE FROM joins WHERE line = ? AND seat = ?").run(line, seat);
+  /**
+   * The seat is no more (unregistered): nothing comes back to it, but the sessions `waiting` for
+   * it, which take the name anew (4.2 "什么时候作废").
+   */
+  dropSeat(line: string, seat: string, waiting: readonly string[] = []): void {
+    const rows = this.db.prepare("SELECT * FROM joins WHERE line = ? AND seat = ?").all(line, seat);
+    for (const r of (rows as Row[]).map(joined)) if (!waiting.includes(r.sessionId)) this.drop(r);
   }
 
   dropLine(line: string): void {
@@ -120,10 +129,11 @@ export class Joins {
     this.drop(r);
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO departures (host, account, session_id, name, pid, pid_start, seen)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO departures
+           (host, account, session_id, name, pid, pid_start, seen, line, seat, why)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(...key(r), r.name, r.pid, r.pidStart, r.seen);
+      .run(...key(r), r.name, r.pid, r.pidStart, r.seen, r.line, r.seat, r.why);
     this.db.prepare("DELETE FROM left_processes WHERE seen < ?").run(r.seen - LEFT_KEPT_MS);
     this.db
       .prepare(
@@ -183,4 +193,7 @@ const left = (r: Row): DepartureRecord => ({
   ...process(r),
   name: r["name"] as string | null,
   seen: Number(r["seen"]),
+  line: r["line"] as string | null,
+  seat: r["seat"] as string | null,
+  why: r["why"] as DepartureRecord["why"],
 });

@@ -478,6 +478,14 @@ const LEFT_PROCESSES = `
   ) STRICT;
 `;
 
+// Which seat a session left, and why (`left`: by itself; `rebound`: an operator gave the seat to
+// another), to tell a person why one still named for it is not that seat. Null: not recorded.
+const DEPARTED_SEAT = `
+  ALTER TABLE departures ADD COLUMN line TEXT;
+  ALTER TABLE departures ADD COLUMN seat TEXT;
+  ALTER TABLE departures ADD COLUMN why TEXT;
+`;
+
 // A confirm_key.added notice's key (5.11): JSON {device_id, key, first}, null when the hub did not
 // say (an older one), and for every other notice.
 const CLOUD_NOTICE_KEY = `
@@ -781,6 +789,7 @@ export const MIGRATIONS: readonly string[] = [
   CLOUD_NOTICE_KEY,
   JOINS,
   LEFT_PROCESSES,
+  DEPARTED_SEAT,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

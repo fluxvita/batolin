@@ -3,128 +3,13 @@
 // made-up process table.
 
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join as path } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { PassThrough, Readable } from "node:stream";
-import { describe, it, type TestContext } from "node:test";
+import { describe, it } from "node:test";
 import { declaration as claude } from "../src/adapters/claude-code/declaration.ts";
-import { main } from "../src/cli/main.ts";
 import { editDistance, nearestFirst } from "../src/local/near-names.ts";
-import { localParts } from "../src/local/process.ts";
-import { ProcessSnapshots } from "../src/local/proctree.ts";
-import type { Store } from "../src/local/store/store.ts";
-import { identity, inProcessWithStore, type RawConn, Sandbox } from "./helpers.ts";
+import { testDeclaration } from "./helpers.ts";
+import { type Frame, LATER, sessionsRig as rig, T } from "./sessions-rig.ts";
 import { code, ok } from "./world.ts";
-
-const EUID = process.geteuid?.() ?? 0;
-const T = "Wed Dec 23 10:00:00 2026";
-const LATER = "Wed Dec 23 11:00:00 2026";
-const row = (pid: number, ppid: number, comm: string, args: string, start = T) =>
-  `${pid} ${ppid} ${EUID} ${start} ${comm} ${args}`;
-const ENV = { CLAUDE_CONFIG_DIR: "" };
-type Frame = Record<string, unknown>;
-
-/**
- * A local process whose processes are sessions a (200), b (400) and c (600), and this test's own
- * under the one `inside` names (null: a terminal's), for the commands.
- */
-async function rig(t: TestContext) {
-  const sb = new Sandbox(t);
-  for (const line of ["default", "team", "ops"]) {
-    mkdirSync(path(sb.home, "lines", line), { recursive: true, mode: 0o700 });
-  }
-  writeFileSync(path(sb.home, "config.json"), JSON.stringify({ version: 1 }), { mode: 0o600 });
-  const state = { inside: 200 as number | null, start: T, clock: 0 };
-  const table = () =>
-    [
-      row(200, 1, "claude", "claude", state.start),
-      row(300, 200, "node", "node batolin"),
-      row(400, 1, "claude", "claude"),
-      row(500, 400, "node", "node batolin"),
-      row(600, 1, "claude", "claude"),
-      row(700, 600, "node", "node batolin"),
-      row(800, 1, "zsh", "-zsh"),
-      row(900, 1, "dsh", "dsh --profile web"),
-      row(950, 900, "node", "node batolin"),
-      row(process.pid, state.inside ?? 800, "node", "node batolin"),
-    ].join("\n");
-  const snapshots = new ProcessSnapshots({
-    now: () => {
-      state.clock += 5000;
-      return state.clock;
-    },
-    read: async () => table(),
-  });
-  const local = inProcessWithStore(t, sb, (store) => ({
-    ...localParts(sb.paths, store, () => {}),
-    snapshots,
-  }));
-  await local.start(identity(sb.home));
-  const store = local.store as Store;
-  const conns: RawConn[] = [];
-  t.after(() => {
-    for (const c of conns) c.close();
-  });
-  const open = async (fields: Frame) => {
-    const conn = await sb.raw();
-    conns.push(conn);
-    const reply = await conn.helloReply(fields);
-    assert.equal(reply["ok"], true, JSON.stringify(reply));
-    return conn;
-  };
-  const own = state.inside;
-  state.inside = null;
-  const a = await open({ client: { kind: "adapter", version: "1" }, adapter: claude(null) });
-  state.inside = own;
-  ok(await a.request("adapter.attach"));
-  const session = (id: string, pid: number, name: string | null = id) => ({
-    ...{ session_id: id, pid, name, status: "idle", state: null, host_env: ENV },
-  });
-  const sessions = { a: session("a", 200), b: session("b", 400), c: session("c", 600) };
-  const list = async (...these: object[]) =>
-    ok(await a.request("adapter.sessions", { listed: [ENV], sessions: these }));
-  /** Two lists: what is not in them has exited. */
-  const only = async (...these: object[]) => {
-    await list(...these);
-    await list(...these);
-  };
-  await list(...Object.values(sessions));
-  /** A request from a command in that session, on a connection of its own. */
-  const PID = { a: 300, b: 500, c: 700, terminal: 800, dsh: 950 };
-  const from = async (who: keyof typeof PID, op: string, params: Frame = {}, more: Frame = {}) =>
-    (await open({ pid: PID[who], ...more })).request(op, params);
-  const join = (who: keyof typeof PID, to: string, params: Frame = {}, more: Frame = {}) => {
-    const [line, name] = to.split(":");
-    return from(who, "session.join", { line, name, ...params }, more);
-  };
-  const claim = (id: string, pid: number, seat: string) =>
-    a.request("adapter.claim", {
-      ...{ line: "team", seat, session_id: id, pid, host_env: ENV },
-      capabilities: { push: ["now", "turn"], confirms: false },
-    });
-  const held = (to: string) => {
-    const [line, seat] = to.split(":") as [string, string];
-    const i = store.identities.seat(line, seat)?.instance ?? null;
-    return i === null || i.ended !== null ? null : i.sessionId;
-  };
-  const records = () =>
-    store.joins.ofHost("claude-code").map((r) => `${r.sessionId} ${r.line}:${r.seat}`);
-  /** A command of this test's process: in the session `state.inside` names. */
-  const cli = async (argv: string[], env: NodeJS.ProcessEnv = {}) => {
-    const [out, err] = [new PassThrough(), new PassThrough()];
-    const [text, errors]: [string[], string[]] = [[], []];
-    out.on("data", (d: Buffer) => text.push(d.toString()));
-    err.on("data", (d: Buffer) => errors.push(d.toString()));
-    const exit = await main(argv, {
-      ...{ env: { BATOLIN_HOME: sb.home, ...env }, stdin: Readable.from([]) },
-      ...{ stdout: out, stderr: err },
-    });
-    return { code: exit, stdout: text.join(""), stderr: errors.join("") };
-  };
-  const conn = { a, open };
-  return { sb, store, state, sessions, conn, list, only, from, join, claim, held, records, cli };
-}
 
 const error = (f: Frame) => f["error"] as Frame & { message: string };
 
@@ -277,7 +162,7 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
     await s.list(a);
     ok(await s.claim("a", 200, "dev"));
     assert.deepEqual(ok(await s.from("a", "session.leave")), {
-      left: { line: "team", seat: "dev" },
+      left: { line: "team", seat: "dev", waiting: false },
     });
     assert.equal(s.held("team:dev"), null);
     assert.notEqual(s.store.identities.seat("team", "dev"), null, "the name stays");
@@ -302,7 +187,7 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
     ok(await s.join("a", "team:dev"));
     ok(await s.join("b", "team:dev"));
     assert.equal(code(await s.claim("c", 600, "dev")), "taken");
-    const left = { left: { line: "team", seat: "dev" } };
+    const left = { left: { line: "team", seat: "dev", waiting: true } };
     assert.deepEqual(ok(await s.from("b", "session.leave")), left);
     assert.deepEqual(ok(await s.from("c", "session.leave")), left);
     ok(await s.from("a", "session.leave"));
@@ -363,6 +248,7 @@ describe("batolin join, batolin leave", () => {
     const waits = await s.cli(["join", "team:qa"]);
     assert.equal(waits.code, 0, waits.stderr);
     assert.match(waits.stdout, /^team:qa is another session's now, “b”: this session waits/);
+    assert.equal((await s.cli(["leave"])).stdout, "this session no longer waits for team:qa\n");
   });
 
   // Fails if a line mistyped is made, or the way to make one is not said; or a terminal's join is
@@ -439,4 +325,122 @@ it("joined again by its marker alone: no more one that left", async (t) => {
   await s.only();
   await s.list(a);
   ok(await s.claim("a", 200, "dev"));
+});
+
+// Fails if a session still named for the seat it left, or that an operator gave to another, is not
+// said to be none and why; or is while it is named otherwise, is a seat, or is closed.
+it("still named for a seat it is not: why", async (t) => {
+  const s = await rig(t);
+  const [a, b] = [
+    { ...s.sessions.a, name: "team:dev" },
+    { ...s.sessions.b, name: "team:qa" },
+  ];
+  const why = async () => {
+    const r = ok(await s.from("terminal", "local.status")) as { joins_refused: Frame[] };
+    return r.joins_refused.map(
+      (x) => `${x["session_id"]} ${x["line"]}:${x["seat"]} ${x["reason"]}`,
+    );
+  };
+  await s.list(a, b, s.sessions.c);
+  ok(await s.claim("a", 200, "dev"));
+  ok(await s.claim("b", 400, "qa"));
+  assert.deepEqual(await why(), []);
+  ok(await s.from("a", "session.leave"));
+  const give = { seat: "qa", session_id: "c" };
+  ok(await s.from("terminal", "seat.rebind", give, { line: "team" }));
+  await s.list(a, b, s.sessions.c);
+  assert.deepEqual((await why()).sort(), ["a team:dev left", "b team:qa rebound"]);
+  // One whose name never said the seat it left has nothing to be told.
+  ok(await s.join("c", "ops:web"));
+  ok(await s.from("c", "session.leave"));
+  assert.equal((await why()).length, 2);
+  // Started again with BATOLIN_SEAT, a is that seat, by its environment.
+  s.state.start = LATER;
+  const hello = { client: { kind: "hook", version: "0" }, pid: 300, line: "team" };
+  const env = { name: "dev", via: "env" };
+  ok(await (await s.conn.open(hello)).request("seat.register", env));
+  await s.list(a, b, s.sessions.c);
+  assert.deepEqual(await why(), ["b team:qa rebound"]);
+  s.state.start = T;
+  await s.list({ ...a, name: "notes" }, s.sessions.c);
+  assert.deepEqual(await why(), []);
+  await s.list(a, b, s.sessions.c);
+  ok(await s.join("b", "ops:web"));
+  await s.list(a, b, s.sessions.c);
+  assert.deepEqual(await why(), [], "a was named otherwise since; b is a seat");
+});
+
+// Fails if one told that it takes the seat once that is free does not, because the name was
+// unregistered; takes more than the name; or the person is not told that it did.
+it("unregistered: who waits for it takes the name", async (t) => {
+  const s = await rig(t);
+  ok(await s.join("a", "team:dev"));
+  ok(await s.join("b", "team:dev"));
+  ok(await s.join("c", "team:dev"));
+  const queue = () =>
+    s.store.messaging
+      .queueOf("team", "dev", ["queued", "handed", "unconfirmed"])
+      .filter((d) => d.sender === "seat:ci");
+  const ci = await s.from("terminal", "seat.register", { name: "ci" }, { line: "team" });
+  const { credential } = ok(ci) as Frame;
+  ok(
+    await (await s.conn.open({ credential, pid: 800 })).request("msg.publish", {
+      subject: "seat.dev",
+      body: "x",
+    }),
+  );
+  assert.equal(queue().length, 1);
+  const gone = { seat: "dev" };
+  const r = await s.from("terminal", "seat.unregister", gone, { line: "team" });
+  assert.deepEqual(ok(r), { taken_by: { session_name: "b" } });
+  assert.equal(s.held("team:dev"), "b");
+  assert.deepEqual(s.records().sort(), ["b team:dev", "c team:dev"], "a's went");
+  assert.deepEqual(queue(), [], "it begins empty");
+  s.state.inside = null;
+  const cli = await s.cli(["seat", "unregister", "dev", "--line", "team"]);
+  assert.match(cli.stdout, /^unregistered seat dev; “c” was waiting for it, and is that seat now/);
+  const last = await s.from("terminal", "seat.unregister", gone, { line: "team" });
+  assert.deepEqual(ok(last), { taken_by: null });
+  await s.list(...Object.values(s.sessions));
+  assert.equal(s.held("team:dev"), null);
+});
+
+// Fails if a seat that is free, by leaving, closing or unregistering, goes to one that waits in the
+// host that is asked first, and not to the one that has waited longest, in another host.
+it("who waits in two hosts: the longest waiting", async (t) => {
+  const s = await rig(t);
+  s.state.inside = null;
+  const env = { OTHER_HOME: "/o" };
+  const other = await s.conn.open({
+    client: { kind: "adapter", version: "1" },
+    adapter: testDeclaration("other", { account_env: ["OTHER_HOME"] }),
+  });
+  ok(await other.request("adapter.attach"));
+  const o = { session_id: "o1", pid: 4_999_999, name: "o", status: "idle", state: null };
+  const listed = async () =>
+    ok(
+      await other.request("adapter.sessions", {
+        ...{ listed: [env], sessions: [{ ...o, host_env: env }] },
+      }),
+    );
+  /** a has the seat, o1 waits for it, then b. */
+  const queue = async () => {
+    ok(await s.join("a", "team:dev"));
+    s.store.joins.put({
+      ...{ host: "other", account: '[["OTHER_HOME","/o"]]', sessionId: "o1", line: "team" },
+      ...{ seat: "dev", by: "session", name: "o", pid: o.pid, pidStart: null },
+      ...{ since: Date.now() - 1000, seen: Date.now(), supersededBy: null },
+    });
+    await listed();
+    assert.equal((ok(await s.join("b", "team:dev")) as Frame)["joined"], false);
+    assert.equal(s.held("team:dev"), "a");
+  };
+  await queue();
+  ok(await s.from("a", "session.leave"));
+  assert.equal(s.held("team:dev"), "o1");
+  const gone = () => s.from("terminal", "seat.unregister", { seat: "dev" }, { line: "team" });
+  assert.deepEqual(ok(await gone()), { taken_by: { session_name: "b" } });
+  ok(await s.from("b", "session.leave"));
+  await queue();
+  assert.deepEqual(ok(await gone()), { taken_by: { session_name: "o" } });
 });

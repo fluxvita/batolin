@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { ProcessSnapshots } from "../../local/proctree.ts";
 import { parseSeatName } from "../claude-code/discover.ts";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
@@ -74,6 +75,8 @@ export interface DshOptions {
    * no plugin channel (tests).
    */
   pluginSocket?: string | null;
+  /** The process table (tests). */
+  snapshots?: ProcessSnapshots | null;
   /** How long a plugin has to answer a batch (tests). */
   pluginAnswerMs?: number;
 }
@@ -115,6 +118,14 @@ const PROCESS_SESSIONS_MAX = 64;
 
 /** How long an approval waits for an answer before it is rejected (0038, initial value). */
 export const APPROVAL_TIMEOUT_SECONDS = 600;
+
+/** A session that joined a seat and is not it (adapter.sessions' reply). */
+interface NotSeat {
+  session_id: string;
+  line: string;
+  seat: string;
+  reason: string;
+}
 
 export class DshAdapter {
   private readonly o: Required<Omit<DshOptions, "builtin">> & { builtin: boolean };
@@ -174,6 +185,7 @@ export class DshAdapter {
       findRecord,
       transcriptPollMs: 500,
       pluginSocket: null,
+      snapshots: null,
       pluginAnswerMs: DELIVER_TIMEOUT_MS,
       ...options,
     };
@@ -563,6 +575,9 @@ export class DshAdapter {
     });
   }
 
+  /** Sessions here that joined a seat and are not it, as the local process said at the last scan. */
+  private notSeats: NotSeat[] = [];
+
   /** One scan; scans do not overlap. */
   scanOnce(): Promise<void> {
     if (this.scanning !== null) return this.scanning;
@@ -582,6 +597,7 @@ export class DshAdapter {
    */
   private async scan(link: AdapterLink): Promise<void> {
     try {
+      await this.channel?.lookUnheard();
       // Every account taken in is read, whether or not a seat has a session there: one left out
       // is one this adapter could not list. No other data directory is (4.11 "dsh"), not even
       // that of an instance of batolin's whose account was just taken out: it is not listed, and
@@ -595,20 +611,19 @@ export class DshAdapter {
         for (const id of ids) if (present?.has(id)) this.onDisk.add(id);
       };
       for (const e of this.scanEnvs) read(e["DSH_HOME"] || this.dshHome());
-      // Sessions a person opened, as the plugin reports them: the held ones and those titled
-      // <line>:<seat> (4.2); every other title stays in this process.
+      // Sessions a person opened, as the plugin reports them: all of them, as any may have joined a
+      // seat (4.2 "加入记录"); the titles only of the held ones and of those titled <line>:<seat>,
+      // every other stays in this process.
       const fromPlugin = [...(this.channel?.sessions().values() ?? [])]
         .filter((s) => this.isAccount(s.dshHome))
-        .filter(
-          (s) =>
-            !this.launched.has(s.sessionId) &&
-            (this.owned.has(s.sessionId) || parseSeatName(s.title) !== null),
-        );
+        .filter((s) => !this.launched.has(s.sessionId));
+      const told = (s: PluginSession) =>
+        this.owned.has(s.sessionId) || parseSeatName(s.title) !== null;
       const pluginIds = new Set(fromPlugin.map((s) => s.sessionId));
       // The processes a person's sessions run in, whatever they are named (4.2: a command under
       // one is a session's, never the operator's). A local process without the field ignores it.
       const processes = this.channel?.processes() ?? [];
-      await link.request("adapter.sessions", {
+      const answer = await link.request("adapter.sessions", {
         ...(processes.length === 0
           ? {}
           : {
@@ -642,12 +657,16 @@ export class DshAdapter {
               status: null,
               state: null,
               host_env: this.envOf(this.homeOf(i.session_id)),
+              ...(this.channel?.mayBeOpen(this.homeOf(i.session_id)) === true
+                ? { may_be_open: true }
+                : {}),
             })),
           ...fromPlugin.map((s) => ({
             session_id: s.sessionId,
             pid: null,
-            name: s.title,
-            status: s.status,
+            name: told(s) ? s.title : null,
+            // Its plugin has it: open, whatever it says of it.
+            status: s.status ?? "idle",
             state: null,
             host_env: this.envOf(s.dshHome),
           })),
@@ -661,6 +680,8 @@ export class DshAdapter {
       this.channel?.reported(processes);
       // Reached through their plugin from here on: the local process has judged their titles.
       this.reachable = pluginIds;
+      const { not_seats: not } = (answer ?? {}) as { not_seats?: unknown };
+      this.notSeats = Array.isArray(not) ? (not as NotSeat[]) : [];
       for (const s of fromPlugin) {
         if (!this.owned.has(s.sessionId)) await this.claim(link, s);
         // Held already (an adapter restarted: the instance came back with the list): reached
@@ -827,6 +848,7 @@ export class DshAdapter {
   private async listenForPlugins(): Promise<void> {
     if (this.o.pluginSocket === null || this.channel !== null) return;
     const channel = new PluginChannel({
+      ...(this.o.snapshots === null ? {} : { snapshots: this.o.snapshots }),
       path: this.o.pluginSocket,
       answerTimeoutMs: this.o.pluginAnswerMs,
       version: this.o.version,
@@ -866,6 +888,7 @@ export class DshAdapter {
   private async publishFor(p: PluginPublish): Promise<PublishAnswer> {
     const held = this.held.get(p.sessionId);
     const i = this.owned.get(p.sessionId);
+    if (p.action === "join" || p.action === "leave") return this.joinOrLeave(p);
     if (
       held === undefined ||
       held.dshHome !== p.dshHome ||
@@ -875,7 +898,7 @@ export class DshAdapter {
       return {
         ok: false,
         code: "not_seat",
-        message: "this session is not a batolin seat: title it <line>:<seat> to make it one",
+        message: this.whyNoSeat(p.sessionId),
       };
     }
     // 4.11: which seat on which line, and whether batolin's local process is reached.
@@ -912,6 +935,77 @@ export class DshAdapter {
     } catch (error) {
       if (error instanceof RequestError) {
         return { ok: false, code: error.code, message: error.message };
+      }
+      return { ok: false, code: "internal", message: (error as Error).message };
+    }
+  }
+
+  /** Whether the seat's session may be open in a dsh whose plugin is refused (4.14 `may_be_open`). */
+  private holderOutOfReach(line: string, seat: string): boolean {
+    const its = [...this.owned.values()].find((i) => i.line === line && i.seat === seat);
+    if (its === undefined || this.reachable.has(its.session_id)) return false;
+    return this.channel?.mayBeOpen(this.homeOf(its.session_id)) === true;
+  }
+
+  private whyNoSeat(id: string): string {
+    const its = this.notSeats.find((s) => s.session_id === id);
+    const at = its === undefined ? "" : `${its.line}:${its.seat}`;
+    if (its?.reason === "waiting") {
+      const why = this.holderOutOfReach(its.line, its.seat)
+        ? `. ${at}'s session may still be open: its dsh runs another version of the plugin; restart that dsh`
+        : "";
+      return `this session waits for ${at}, and becomes that seat by itself once the session that has it closes${why}`;
+    }
+    if (its?.reason === "superseded") {
+      return `this session is ${at} no more: another session took the seat while it was closed; to have it back, join it again`;
+    }
+    return "this session is not a batolin seat: to make it one, use this tool's join (when the user asks for it), or title it <line>:<seat>";
+  }
+
+  /**
+   * The tool's join and leave (decision 0045, 4.11): asked of the local process for the session
+   * that called, once it has been told of that session.
+   */
+  private async joinOrLeave(p: PluginPublish): Promise<PublishAnswer> {
+    const link = this.link;
+    if (link === null) {
+      return { ok: false, code: "offline", message: "batolin's local process is not reachable" };
+    }
+    const target = /^([^:]*):([^:]*)$/.exec(p.seat ?? "");
+    if (p.action === "join" && target === null) {
+      return { ok: false, code: "bad_request", message: "join needs seat: <line>:<name>" };
+    }
+    // Just opened, it may not have been reported yet; one running may have begun before it was.
+    await this.scanOnce();
+    if (!this.reachable.has(p.sessionId)) await this.scanOnce();
+    const who = { session_id: p.sessionId, host_env: this.envOf(p.dshHome) };
+    try {
+      const r = (await (p.action === "leave"
+        ? link.request("adapter.leave", who)
+        : link.request("adapter.join", {
+            ...{ ...who, line: target?.[1], name: target?.[2] },
+            ...(p.newLine ? { new_line: true } : {}),
+          }))) as Record<string, unknown>;
+      if (p.action === "leave") {
+        this.owned.delete(p.sessionId);
+        this.held.delete(p.sessionId);
+        this.reported.delete(p.sessionId);
+      } else if (r["joined"] === true) {
+        const { line, seat, instance } = r as { line: string; seat: string; instance: string };
+        this.owned.set(p.sessionId, { line, seat, instance, session_id: p.sessionId });
+        this.instanceHomes.set(p.sessionId, p.dshHome);
+        this.held.set(p.sessionId, { dshHome: p.dshHome, approval: null });
+      }
+      // What can be sent to it, at once: its messages may wait already.
+      void this.scanOnce();
+      const held = p.action === "join" && r["joined"] !== true;
+      const unsure = held && this.holderOutOfReach(target?.[1] ?? "", target?.[2] ?? "");
+      return { ok: true, id: null, status: null, more: unsure ? { ...r, may_be_open: true } : r };
+    } catch (error) {
+      if (error instanceof RequestError) {
+        const { lines } = error.details;
+        const more = lines === undefined ? {} : { lines };
+        return { ok: false, code: error.code, message: error.message, ...more };
       }
       return { ok: false, code: "internal", message: (error as Error).message };
     }
