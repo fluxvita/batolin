@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ClearedSessions } from "../src/local/cleared-sessions.ts";
+import type { JoinRecord } from "../src/local/store/joins.ts";
 import { until } from "./helpers.ts";
 import { type Frame, LATER, sessionsRig, T } from "./sessions-rig.ts";
 import { code, ok } from "./world.ts";
@@ -59,6 +60,19 @@ describe("session.cleared", () => {
     assert.equal(s.held("team:dev"), "a2");
   });
 
+  // Fails if clearing again before a list has come loses the seat.
+  it("twice between two lists", async (t) => {
+    const s = await sessionsRig(t);
+    ok(await s.join("a", "team:dev"));
+    assert.deepEqual(await cleared(s, "a2"), ["team:dev"]);
+    assert.deepEqual(await cleared(s, "a3"), ["team:dev"]);
+    // The list caught up, and cleared once more before the next.
+    await s.list(...after(s, { session_id: "a3" }));
+    await s.list(...after(s, { session_id: "a4" }));
+    assert.deepEqual(await cleared(s, "a4"), ["team:dev"]);
+    assert.deepEqual([s.held("team:dev"), s.records()], ["a4", ["a4 team:dev"]]);
+  });
+
   // Fails if a seat by its session's name does not go on so, and goes on following its name.
   it("a seat by its name: as before", async (t) => {
     const s = await sessionsRig(t);
@@ -102,7 +116,11 @@ describe("session.cleared", () => {
     assert.deepEqual(await cleared(s, "b"), [], "b runs in another process");
     ok(await s.join("c", "ops:qa"));
     await s.only(s.sessions.a);
-    assert.deepEqual(await cleared(s, "c"), [], "c has a record, closed or not");
+    s.store.joins.put({
+      ...(s.store.joins.ofHost("claude-code")[0] as JoinRecord),
+      sessionId: "z",
+    });
+    assert.deepEqual(await cleared(s, "z"), [], "it has a record, though never listed here");
     assert.deepEqual(await cleared(s, "b"), [], "b was listed beside a, closed since or not");
     assert.deepEqual(await cleared(s, "a2", { pid: 500 }), [], "another process");
     await s.list(...after(s).slice(0, 1), { ...s.sessions.b, session_id: "new" });
@@ -114,6 +132,31 @@ describe("session.cleared", () => {
     assert.deepEqual(await cleared(s, "a2"), [], "one batolin started");
     assert.equal(s.held("team:dev"), "a");
     assert.equal(code(await s.from("terminal", "session.cleared")), "not_allowed");
+  });
+
+  // Fails if a seat goes to what became of another conversation, which its window went on to first.
+  it("another conversation in the same window, cleared: not this one's seat", async (t) => {
+    const s = await sessionsRig(t);
+    clearings(s).holdMs = 0;
+    ok(await s.join("a", "team:dev"));
+    await s.list(...after(s, { session_id: "old" }));
+    assert.deepEqual(await cleared(s, "fresh"), []);
+    await s.only(...after(s, { session_id: "fresh" }));
+    assert.deepEqual(await cleared(s, "fresher"), []);
+    await until(() => s.held("team:dev") === null);
+    assert.deepEqual(s.records(), ["a team:dev"], "for when it is opened again");
+    await s.list(s.sessions.a);
+    assert.equal(s.held("team:dev"), "a");
+  });
+
+  // Fails if a Claude Code started inside a session, which no list has, moves that one's seat.
+  it("a session inside another, not listed: not the outer one's seat", async (t) => {
+    const s = await sessionsRig(t);
+    ok(await s.join("a", "team:dev"));
+    assert.deepEqual(await cleared(s, "inner", { pid: 370 }), []);
+    s.state.unread = 350;
+    assert.deepEqual(await cleared(s, "inner", { pid: 370 }), [], "nor when it cannot be read");
+    assert.equal(s.held("team:dev"), "a");
   });
 
   // Fails if one that left its seat, or gave it up for another, has it again by clearing.

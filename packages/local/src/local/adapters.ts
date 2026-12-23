@@ -289,13 +289,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     for (const { instance } of live) known.add(instance.hostPid);
     const process = above.find((p) => known.has(p.pid));
     if (process === undefined) return [];
-    // An id that is another session's, or has a record: not what this one became.
-    if (list.some((s) => s.session_id === sessionId && s.pid !== process.pid)) return [];
+    // An id that has a record is another session's, not what this one became.
     if (records.some((r) => r.sessionId === sessionId)) return [];
     const same = (pid: number | null, start: RecordedStart | null) =>
       pid === process.pid && (start === null || sameStart(start, process.start));
-    const became = (old: string) =>
-      old !== sessionId && !this.clearings.beside(host, sessionId, old);
+    const old = this.clearings.clearedOne(host, process.pid, sessionId);
+    if (old === null || this.clearings.beside(host, sessionId, old)) return [];
+    this.clearings.runsAs(host, process.pid, sessionId);
     // Until the next list, the last one says so too.
     this.listed.set(
       host,
@@ -305,7 +305,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     this.recordsGoOnAs(
       host,
       sessionId,
-      (r) => same(r.pid, readStart(r.pidStart)) && became(r.sessionId),
+      (r) => r.sessionId === old && same(r.pid, readStart(r.pidStart)),
     );
     const moved = [];
     if (identities.liveInstanceOfSession(sessionId) === null) {
@@ -314,10 +314,9 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
           same(i.hostPid, i.hostStart) &&
           (i.ended === null || this.clearings.endedLately(i.seq)) &&
           i.hostEnv !== null &&
-          i.sessionId !== null &&
-          became(i.sessionId) &&
+          i.sessionId === old &&
           !identities.launched(i.seq) &&
-          !identities.startedSession(host, i.sessionId),
+          !identities.startedSession(host, old),
       );
       if (its !== undefined) {
         const { line, seat, instance } = its;
@@ -1386,10 +1385,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const before = this.listed.get(host);
     if (before !== undefined) this.previous.set(host, before);
     this.listed.set(host, list);
-    this.clearings.listed(
-      host,
-      list.map((s) => s.session_id),
-    );
+    this.clearings.listed(host, list);
     const started = ctx.request.frame["scan_started_at"];
     if (started !== undefined && !Number.isSafeInteger(started)) {
       throw bad("scan_started_at must be a time in milliseconds");

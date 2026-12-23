@@ -32,11 +32,14 @@ export async function sessionsRig(t: TestContext) {
     mkdirSync(path(sb.home, "lines", line), { recursive: true, mode: 0o700 });
   }
   writeFileSync(path(sb.home, "config.json"), JSON.stringify({ version: 1 }), { mode: 0o600 });
-  const state = { inside: 200 as number | null, start: T, clock: 0 };
+  const state = { inside: 200 as number | null, start: T, clock: 0, unread: 0 };
   const table = () =>
     [
       row(200, 1, "claude", "claude", state.start),
       row(300, 200, "node", "node batolin"),
+      // Claude Code started by a command in a, and its hook.
+      row(350, 200, "claude", "claude"),
+      row(370, 350, "node", "node batolin"),
       row(400, 1, "claude", "claude"),
       row(500, 400, "node", "node batolin"),
       row(600, 1, "claude", "claude"),
@@ -52,6 +55,13 @@ export async function sessionsRig(t: TestContext) {
       return state.clock;
     },
     read: async () => table(),
+    // Their command lines, but that of `unread`.
+    readCommands: async (pids) =>
+      table()
+        .split("\n")
+        .filter((r) => pids.includes(Number.parseInt(r, 10)))
+        .filter((r) => Number.parseInt(r, 10) !== state.unread)
+        .join("\n"),
   });
   const local = inProcessWithStore(t, sb, (store) => ({
     ...localParts(sb.paths, store, () => {}),

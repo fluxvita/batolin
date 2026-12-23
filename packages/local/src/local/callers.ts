@@ -1299,7 +1299,13 @@ export class Callers {
     const { host, sessionId } = identity?.hint ?? EMPTY_SESSION;
     const table = await this.o.snapshots.current();
     if (host === null || sessionId === null || table === null) return { moved: [] };
-    const above = (identity?.chain ?? []).flatMap((pid) => {
+    // Up to the nearest process of a host: a session started inside another, which no list has,
+    // is not that one. One that could not be read may be such a process.
+    if (identity?.unknownOrigin !== undefined) return { moved: [] };
+    const chain = identity?.chain ?? [];
+    const nearest = identity?.within === undefined ? -1 : chain.indexOf(identity.within.pid);
+    const its = nearest < 0 ? chain : chain.slice(0, nearest + 1);
+    const above = its.flatMap((pid) => {
       const start = table.get(pid)?.start;
       return start == null ? [] : [{ pid, start }];
     });
