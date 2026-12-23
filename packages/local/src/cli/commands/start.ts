@@ -26,6 +26,8 @@ import { AbortedError, type Client, LocalUnavailable, RequestError } from "../..
 import { readOwnFile } from "../../files.ts";
 import { DISABLED_FILE, isDisabled, prepareHome, resolveHome } from "../../home.ts";
 import { CLI_ENTRY, hookEntryPath, writeHookEntry } from "../../hook-entry.ts";
+import { hubDir } from "../../hub/lan/control.ts";
+import { HUB_FILE } from "../../hub/lan/hub-data.ts";
 import { AccountRefs, PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
 import {
@@ -38,7 +40,7 @@ import {
 } from "../../local/host-exe.ts";
 import { rulesFileOf } from "../../local/line-files.ts";
 import { processAlive } from "../../local/lock.ts";
-import { ProcessSnapshots, type ProcessTable } from "../../local/proctree.ts";
+import { type CommandTable, ProcessSnapshots } from "../../local/proctree.ts";
 import { type EnvReader, platformEnvReader } from "../../local/resident.ts";
 import { DEFAULT_DSH_PROFILE } from "../../local/seat-defaults.ts";
 import { LOCAL_STOP_WAIT_MS } from "../../local/stop.ts";
@@ -55,6 +57,7 @@ import {
   UsageError,
 } from "../command.ts";
 import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
+import { type Renewed, renewHub } from "../hub-renew.ts";
 import { checklist, type Terminal, typeLine, visible } from "../picker.ts";
 import {
   isSession,
@@ -68,6 +71,7 @@ import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.
 import { doctor } from "./doctor.ts";
 import { createDshProfile, hasDshProfile, putPlugin } from "./dsh-account.ts";
 import { hookInstall } from "./hook-setup.ts";
+import { connectedWithin } from "./hub.ts";
 
 /** How an account was found (4.13 start --json `found_by`). */
 export type FoundBy = "default" | "scan" | "resident" | "env" | "home" | "given";
@@ -90,7 +94,7 @@ export interface StartDeps {
   /** How long to wait for an old local process to go (ms). */
   stopWaitMs?: number;
   /** The process table and an environment reader, for the running hosts' accounts (tests). */
-  processes?: () => Promise<ProcessTable | null>;
+  processes?: () => Promise<CommandTable | null>;
   readEnv?: EnvReader;
   /** Homebrew's and the system's bin directories to look in for the hosts (tests: none). */
   systemDirs?: readonly { dir: string; found_by: HostFoundBy }[];
@@ -543,6 +547,75 @@ export async function localProcess(
   return { client, replaced: true };
 }
 
+/** How long start waits for this computer to be connected to its hub again. */
+const BACK_ON_HUB_MS = 8_000;
+
+/** Waits a little until the local process is connected to the hub just started here. */
+async function backOnHub(ctx: CommandContext, client: Client): Promise<void> {
+  try {
+    const { cloud } = (await client.request("local.status", {}, { signal: ctx.signal })) as {
+      cloud?: { mode?: unknown } | null;
+    };
+    // A computer that runs a hub and is no member of any has nothing to wait for.
+    if (cloud?.mode === "lan") await connectedWithin(ctx, client, BACK_ON_HUB_MS);
+  } catch (err) {
+    if (ctx.signal.aborted) throw err;
+    // The check that follows says how it stands.
+  }
+}
+
+/** Says what became of this computer's hub (renewHub); false when it needs seeing to. */
+function hubRenewed(
+  r: Renewed,
+  say: (text: string) => void,
+  warn: (text: string) => void,
+): boolean {
+  const was = "version" in r && r.version !== null ? `version ${r.version}` : "an older version";
+  switch (r.state) {
+    case "none":
+    case "current":
+      return true;
+    case "restarted":
+      say(
+        `hub: from ${was} to ${VERSION} (pid ${r.pid}); the devices were cut for a few seconds and connect again by themselves`,
+      );
+      return true;
+    case "newer":
+      warn(
+        `this computer's hub runs ${was} and its data is newer than this batolin (${VERSION}) knows: left as it is; update batolin here`,
+      );
+      return true;
+    case "busy":
+      warn(
+        `this computer's hub runs ${was} and is left as it is: ${r.what === "moving" ? "it is being handed over" : "a hub is being taken over here"}. Run batolin start again once that is done (batolin hub status)`,
+      );
+      return true;
+    case "not_stopped":
+      warn(
+        `this computer's hub (pid ${r.pid}, ${was}) was told to stop and is still finishing: run batolin start again once it has`,
+      );
+      return false;
+    case "not_started":
+      warn(
+        `this computer's hub is stopped now: it did not start with ${VERSION}: ${r.reason}; try batolin hub start`,
+      );
+      return false;
+    case "not_answering":
+      warn(
+        `this computer's hub was started with ${VERSION} (pid ${r.pid}) and has not answered yet: see batolin hub status`,
+      );
+      return false;
+    case "started":
+      say(`hub: was not running, started (pid ${r.pid})`);
+      return true;
+    case "unanswered":
+      warn(
+        `this computer's hub (pid ${r.pid}) did not say which version it runs: left as it is; see batolin hub status, and if it still does not answer, batolin hub stop (or, if that does not stop it, kill ${r.pid}), then batolin hub start`,
+      );
+      return true;
+  }
+}
+
 /**
  * Stops the local process this command started (by its pid from local.status: a session may
  * not ask it to stop, 4.14), waiting a little for it to go. Best effort.
@@ -667,6 +740,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       const say = (text: string) => {
         if (!ctx.json) ctx.stdout.write(`${seen(text)}\n`);
       };
+      const warn = (text: string) => ctx.stderr.write(`batolin: ${seen(text)}\n`);
       let failed = false;
 
       // 1. The local process (connected to past the disabled mark, which goes once it is up:
@@ -710,6 +784,18 @@ export function startCommand(deps: StartDeps = {}): Command {
         `local process: pid ${status.pid}, version ${status.version}${replaced ? " (replaced)" : ""}`,
       );
 
+      // This computer's hub too, whether or not the local process was replaced now: an update of
+      // batolin changes neither until it is restarted. The hub is a person's (5.11).
+      const hub = session ? null : await renewHub(home, ctx.env);
+      if (hub !== null && !hubRenewed(hub, say, warn)) failed = true;
+      // This computer back on it before the check below: not said to be offline for that.
+      if (hub?.state === "restarted" || hub?.state === "started") await backOnHub(ctx, client);
+      if (session && replaced && existsSync(join(hubDir(home), HUB_FILE))) {
+        warn(
+          "this computer's hub is a person's: if it runs, batolin start in your own terminal has it run this version too",
+        );
+      }
+
       // 2. The hosts (their executables, hosts.json), then the accounts.
       // Looked for now, recorded only once the person has chosen (below).
       const hosts = await findHosts(ctx, exeGiven, say, deps.systemDirs);
@@ -719,7 +805,7 @@ export function startCommand(deps: StartDeps = {}): Command {
         given.length > 0
           ? []
           : await runningAccounts(
-              await (deps.processes ?? (() => new ProcessSnapshots().current()))(),
+              await (deps.processes ?? (() => new ProcessSnapshots().full()))(),
               process.getuid?.() ?? -1,
               deps.readEnv ?? platformEnvReader(),
             );
@@ -1028,6 +1114,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       );
       const json = {
         local: { pid: status.pid, version: status.version, replaced },
+        ...(hub === null || hub.state === "none" ? {} : { hub }),
         hosts,
         accounts: [
           ...accounts,
