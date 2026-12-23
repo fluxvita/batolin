@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import { alive } from "../helpers.ts";
 import { freePort } from "../hub/ports.ts";
 import { type Device, devices } from "./devices.ts";
+import { NOT_AMONG_FEW } from "./few.ts";
 import { CONFIRMED, connected, hubUp, joined, localsUp, seat, seats, teamShared } from "./steps.ts";
 
 // batolin uninstall --purge on a device whose hub cannot be reached (4.13, decision record 0035),
@@ -25,7 +26,9 @@ interface Listed {
 const listed = async (d: Device) =>
   (await d.json<Listed[]>(["device", "list"])).filter((x) => x.name === "laptop");
 
-describe("uninstall --purge with the hub off, every part a process of its own", () => {
+describe("uninstall --purge with the hub off, every part a process of its own", {
+  skip: NOT_AMONG_FEW,
+}, () => {
   // Fails if, the hub off, laptop's data directory is kept, its local process runs on, batolin's
   // hooks stay in the settings or the person's own settings go with them, or it is not said (nor
   // told by the exit code) that the device stays registered and how to revoke it; if box cannot
