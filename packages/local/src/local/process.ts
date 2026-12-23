@@ -476,6 +476,8 @@ export class LocalProcess {
     // A seat here before its line was joined, its name refused there (5.0): let go here.
     const existing = extra.existingSeats;
     if (existing !== undefined && messages !== null && store !== null && cloudNames !== undefined) {
+      // Its holder there may be another: its instance is renewed now, not at the next pull.
+      existing.registered = (line) => this.endStaleHolders(line, cloudNames);
       const retrying = (line: string, seat: string, code: string) => {
         if (existing.pending(line, seat)) messages.registrationRetrying(line, seat, code);
       };
@@ -1177,7 +1179,8 @@ export class LocalProcess {
    * opened becomes an unclaimed one), and one batolin started is detached: stopped at its next
    * idle, at most STALE_STOP_MAX_MS later busy or not (as of !245; until then the cloud refuses
    * its reports and sends), its seat waiting to resume the session. The next one is made with the
-   * current holder. A name the cache does not show as this device's (not pulled yet, just
+   * current holder; one here before the line was joined gets it at once, the same session going
+   * on (5.0). A name the cache does not show as this device's (not pulled yet, just
    * joined) is left alone.
    */
   private endStaleHolders(line: string, cloudNames: Pick<CloudNames, "isJoined" | "holderOf">) {
@@ -1209,10 +1212,19 @@ export class LocalProcess {
           `instance ${instance.instance} ended: its holder ${instance.holder} is not the ` +
           `control plane's ${current}`,
       });
-      if (store.identities.launched(instance.seq)) {
+      const launched = store.identities.launched(instance.seq);
+      if (launched) {
         this.launcher?.detachStale(line, seat, instance.instance);
       }
       store.messaging.markUnconfirmed({ line, seat });
+      if (!launched && instance.host !== null && store.cloudLines.hereBefore(line, instance.seq)) {
+        // It was here when the line was joined, its name there before (5.0): the same session
+        // goes on as the seat, its adapter told of the new instance.
+        const next = store.identities.renewInstance(line, seat);
+        this.callers.instanceReplaced(line, seat, next.instance);
+        this.adapters?.renewed(line, seat, next);
+        continue;
+      }
       store.identities.endInstance(instance.seq);
       this.callers.instanceReplaced(line, seat, "");
     }

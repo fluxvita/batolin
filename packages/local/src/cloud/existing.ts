@@ -6,8 +6,9 @@
 // - those with a live instance, or messages not finished; an old seat with neither keeps its
 //   record here only, and is registered once it has an instance again (by its claim or
 //   seat.register), so that names long unused do not take up the shared line's;
-// - registered: nothing changes for the session (the holder is 1, as here before). Its
-//   subscriptions, held back until then, are sent next (subscriptions.ts);
+// - registered: nothing changes for the session while the holder is 1, as here before; with
+//   another (the name was there before and let go) its instance is renewed (process.ts
+//   endStaleHolders). Its subscriptions, held back until then, are sent next (subscriptions.ts);
 // - refused for good (name_taken, not_allowed): the seat is let go here (letGo: its session
 //   told, then the senders of what it had not finished). Any other error: kept, tried again
 //   with a back-off; offline: at the next hello, going on where it stopped.
@@ -48,6 +49,8 @@ export class ExistingSeats {
    * Set by the local process.
    */
   letGo: (line: string, seat: string, why: Refusal) => Promise<void> = async () => {};
+  /** A name of `line` was registered there. Set likewise. */
+  registered: (line: string) => void = () => {};
   /** A name failed for the first time, and is being retried: told once. Set likewise. */
   retrying: (line: string, seat: string, code: string) => void = () => {};
   private readonly o: ExistingSeatsOptions;
@@ -127,6 +130,7 @@ export class ExistingSeats {
             // Gone while waiting for the lock, or the line left: nothing to register.
             if (!this.o.names.isJoined(line) || !this.o.inUse(line, seat)) return;
             await this.o.names.register(line, "seat", seat);
+            this.registered(line);
             this.o.log(`cloud: seat ${seat}, here before, registered on line ${line}`);
           });
           this.failures.delete(key);

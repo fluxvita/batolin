@@ -671,6 +671,14 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       );
   }
 
+  /** A seat's session goes on as a new instance (5.0): its adapter, when it lists it, is told. */
+  renewed(line: string, seat: string, instance: InstanceRecord): void {
+    const host = instance.host;
+    if (host === null || !this.attached.has(host)) return;
+    this.attached.get(host)?.stream.emit("assigned", this.ref(line, seat, instance));
+    this.rescan();
+  }
+
   /**
    * A renamed session leaves its seat while it still runs: its instance exits, and the
    * connections that are the old seat (a `batolin wait` in the session, say) get caller_changed,

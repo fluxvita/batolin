@@ -66,6 +66,10 @@ export interface InstanceRecord extends RecordedSession {
   claimedName: string | null;
 }
 
+/** What a renewed instance has from the one before it, beside its session and capabilities. */
+const KEPT_BY_RENEWAL =
+  "host_env, host_id, reported_caps, skips_confirmation, host_error_at, host_error, claimed_name";
+
 export interface SeatRecord {
   line: string;
   name: string;
@@ -554,6 +558,19 @@ export class Identities {
   }
 
   /**
+   * The seat's live instance ends and the same host session goes on as a new one, with the holder
+   * its name has now (5.0): all that is known of the session is kept, its credentials too.
+   */
+  renewInstance(line: string, name: string): InstanceRecord {
+    const seat = this.seat(line, name);
+    const old = seat?.instance ?? null;
+    if (seat === null || old === null || old.ended !== null) {
+      throw new Error(`${name} on ${line} has no live instance to renew`);
+    }
+    return this.newInstance(line, name, seat.registeredBy, old.capabilities, old, old.seq);
+  }
+
+  /**
    * Creates the seat if it does not exist and gives it a new current instance (ending the
    * previous one): with `session` recorded for a seat a session registered.
    */
@@ -563,6 +580,7 @@ export class Identities {
     registeredBy: "operator" | "session" | "declared",
     capabilities: Capabilities,
     session: RecordedSession,
+    renews: number | null = null,
   ): InstanceRecord {
     const ts = this.ts();
     // 4.14 as of !234: on a line on the cloud, no instance before the name is registered there.
@@ -609,6 +627,14 @@ export class Identities {
       this.db
         .prepare("UPDATE seats SET instance_seq = ?, registered_by = ? WHERE line = ? AND name = ?")
         .run(seq, registeredBy, line, name);
+      if (renews !== null) {
+        this.db
+          .prepare(
+            `UPDATE instances SET (${KEPT_BY_RENEWAL}) =
+               (SELECT ${KEPT_BY_RENEWAL} FROM instances WHERE seq = ?) WHERE seq = ?`,
+          )
+          .run(renews, seq);
+      }
       this.db.exec("COMMIT");
       this.rev++;
       this.changed(line, name);

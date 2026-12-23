@@ -315,6 +315,14 @@ export class CloudLines {
     return this.joinedSet.has(line);
   }
 
+  /** Whether the instance `seq` was on this device before it joined `line` (5.0). */
+  hereBefore(line: string, seq: number): boolean {
+    const r = this.db
+      .prepare("SELECT instances_before FROM cloud_lines WHERE line = ?")
+      .get(line) as { instances_before: number } | undefined;
+    return r !== undefined && seq <= r.instances_before;
+  }
+
   /**
    * Sets the lines taken part in (hello's `lines`, lines.changed, a leave): the others' rows go,
    * new ones get an empty row. The outbox's messages of a line no longer taken part in go
@@ -343,7 +351,10 @@ export class CloudLines {
         this.landed.delete(l);
       }
       for (const id of dropped) unsend.run(id);
-      const ins = this.db.prepare("INSERT INTO cloud_lines (line) VALUES (?)");
+      const ins = this.db.prepare(
+        `INSERT INTO cloud_lines (line, instances_before)
+         VALUES (?, (SELECT coalesce(max(seq), 0) FROM instances))`,
+      );
       for (const l of added) ins.run(l);
       this.db.exec("COMMIT");
       this.changed();
