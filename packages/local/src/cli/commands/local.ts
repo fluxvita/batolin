@@ -1,6 +1,6 @@
 // `batolin local status` and `batolin local stop` (4.13; 4.14 local.status, local.stop).
 
-import { AbortedError, LocalUnavailable, RequestError } from "../../client.ts";
+import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import { exited, LOCAL_STOP_WAIT_MS } from "../../local/stop.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
@@ -17,8 +17,10 @@ export const localStatus: Command = {
   async run(ctx, { positionals }) {
     noArguments(positionals, "it takes none");
     // Asking does not start it: a local process started just to answer would say nothing.
-    const client = await ctx.connect({ autospawn: false });
-    const s = (await client.request("local.status")) as LocalStatus;
+    const s = await askAgain(
+      () => ctx.connect({ autospawn: false }),
+      async (client) => (await client.request("local.status")) as LocalStatus,
+    );
     ctx.emit(s, () =>
       [
         `pid: ${s.pid}`,
@@ -54,25 +56,78 @@ async function stopped(
   return Promise.race([closed.then(() => true), late]);
 }
 
+/** How often a command cut on a reserved connection tries, the first time included. */
+const RESERVED_TRIES = 5;
+
+/**
+ * `ask` on a connection of `connect`'s; again on a new one when that was a reserved one cut before
+ * it was answered (4.14: it gave way to one that came after it).
+ */
+export async function askAgain<T>(
+  connect: () => Promise<Client>,
+  ask: (client: Client) => Promise<T>,
+): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    const client = await connect();
+    try {
+      return await ask(client);
+    } catch (err) {
+      const cut = client.reserved && err instanceof LocalUnavailable;
+      if (!cut || tries >= RESERVED_TRIES) throw err;
+    }
+  }
+}
+
+/**
+ * Asks the local process to stop, and which process it is. On a reserved connection (4.14) both
+ * at once: with its status only, it would give way to the next one that comes.
+ */
+export async function stopBy(
+  client: Pick<Client, "request" | "reserved">,
+  params: Record<string, unknown> = {},
+  signal?: AbortSignal,
+  /** Told the pid as soon as it is known, whatever becomes of the stop. */
+  known: (pid: number) => void = () => {},
+): Promise<{ pid: number; result: unknown }> {
+  const o = signal === undefined ? {} : { signal };
+  const asked = (client.request("local.status", {}, o) as Promise<LocalStatus>).then((s) => {
+    known(s.pid);
+    return s;
+  });
+  if (!client.reserved) await asked;
+  const [status, result] = await Promise.all([asked, client.request("local.stop", params, o)]);
+  return { pid: status.pid, result };
+}
+
 export const localStop: Command = {
   name: "local stop",
   summary: "stop the local process (the instances batolin started keep running)",
   usage: "batolin local stop",
   async run(ctx, { positionals }) {
     noArguments(positionals, "it takes none");
-    let client: Awaited<ReturnType<typeof ctx.connect>>;
-    try {
-      client = await ctx.connect({ autospawn: false });
-    } catch (error) {
+    let connected = true;
+    const asked = await askAgain(
+      async () => {
+        connected = false;
+        const client = await ctx.connect({ autospawn: false });
+        connected = true;
+        return client;
+      },
+      async (client) => {
+        const closed = new Promise<void>((resolve) => client.onClose(() => resolve()));
+        return { closed, ...(await stopBy(client)) };
+      },
+    ).catch((error: unknown) => {
       // Not running is what stop wants: exit 0, so a script may stop twice (4.13). A data
       // directory failing the 4.2 checks is still exit 4.
-      if (!(error instanceof LocalUnavailable)) throw error;
+      if (connected || !(error instanceof LocalUnavailable)) throw error;
+      return null;
+    });
+    if (asked === null) {
       ctx.emit({}, () => "the local process is not running");
       return EXIT.ok;
     }
-    const { pid } = (await client.request("local.status")) as LocalStatus;
-    const closed = new Promise<void>((resolve) => client.onClose(() => resolve()));
-    const result = await client.request("local.stop");
+    const { pid, result, closed } = asked;
     // The reply comes first; the local process then answers what is in flight, closes, and has
     // its files to finish with: only once it has exited is it stopped (4.13).
     if (!(await stopped(pid, closed, localStopHooks.waitMs, ctx.signal))) {

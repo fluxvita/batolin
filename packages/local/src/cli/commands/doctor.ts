@@ -22,7 +22,7 @@
 import { join } from "node:path";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
-import { RequestError } from "../../client.ts";
+import { type Client, RequestError } from "../../client.ts";
 import { readCloudFile } from "../../cloud/cloud-file.ts";
 import { type Upstream, upstreamOf } from "../../cloud/deployment.ts";
 import type { Registering } from "../../cloud/existing.ts";
@@ -34,18 +34,21 @@ import { hubDir } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import { goneHost } from "../../local/host-exe.ts";
+import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
-import { validateConfig } from "../../protocol/config.ts";
+import { type Config, validateConfig } from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { connectionChecks, refusedCheck, reservedCheck } from "../doctor-connections.ts";
 import {
   duplicateHubChecks,
   hubMachineChecks,
   type LanCloud,
   lanCloudChecks,
 } from "../doctor-lan.ts";
+import { seatKey, type UntrustedSeat, untrustedSeats } from "../doctor-trust.ts";
 import { wildcardChecks } from "../doctor-wildcard.ts";
 import { hookChecks } from "../hook-check.ts";
 import { isSession } from "../setup-run.ts";
@@ -372,6 +375,8 @@ export function seatChecks(
    * (Antigravity, whose one login has no directory of its own here).
    */
   hookInstalled: (host: string, configDir: string | null) => boolean = () => false,
+  /** The seats in a directory not trusted yet (doctor-trust.ts); those said here are taken out. */
+  untrusted: Map<string, UntrustedSeat> = new Map(),
 ): Finding[] {
   const found: Finding[] = [];
   for (const o of objects) {
@@ -440,15 +445,53 @@ export function seatChecks(
     }
     if (o.launcher?.code === "host_untrusted") {
       const dir = typeof o.launcher.cwd === "string" ? shown(o.launcher.cwd) : "its directory";
+      const u = untrusted.get(seatKey(o.line, o.seat));
+      untrusted.delete(seatKey(o.line, o.seat));
+      const why = u?.why ?? `the host has not been trusted in ${dir}`;
+      const fix = u?.fix ?? "open the host there once and accept the trust prompt";
       found.push({
         level: "warning",
         code: "host_untrusted",
         host: o.line,
-        message: `${where} failed: the host has not been trusted in ${dir}; open the host there once and accept the trust prompt, then run batolin seat clear ${o.seat} --line ${o.line}`,
+        message: `${where} failed: ${why}; ${fix}, then run batolin seat clear ${o.seat} --line ${o.line}`,
       });
     }
   }
   return found;
+}
+
+/** How far back doctor looks for callers whose processes could not be read. */
+const LOOKUP_WINDOW_MS = 60 * 60 * 1000;
+/** So many failures and no more, all over by now, are a busy moment, not a warning. */
+const LOOKUP_FEW = 2;
+
+/**
+ * Callers whose processes could not be read (4.14 `process_lookup_failed`): they counted as
+ * sessions, a person's own commands too. One finding, with the last one's reason: a warning, or
+ * info when there were few and none since `started`, when this doctor began to connect itself.
+ */
+export function lookupChecks(events: readonly RunEvent[], started: string): Finding[] {
+  const last = [...events].sort((a, b) => (a.ts < b.ts ? -1 : 1)).at(-1);
+  if (last === undefined) return [];
+  const why = last.message ?? "ps failed";
+  if (events.length <= LOOKUP_FEW && last.ts < started) {
+    return [
+      {
+        level: "info",
+        code: "process_lookup_failed",
+        host: "local",
+        message: `the processes of ${events.length} caller(s) could not be read, last at ${last.ts}: ${why}; they counted as an agent session's then, and it has recovered: they can be read now`,
+      },
+    ];
+  }
+  return [
+    {
+      level: "warning",
+      code: "process_lookup_failed",
+      host: "local",
+      message: `in the last hour the processes of ${events.length} caller(s) could not be read, last at ${last.ts}: ${why}; without a credential such a caller counts as an agent session's, your own commands too, until they can be read again`,
+    },
+  ];
 }
 
 /**
@@ -482,7 +525,8 @@ function envText(env: Record<string, string>): string {
 export interface DoctorJson {
   command_line: { version: string };
   local: unknown;
-  rules: CheckResult;
+  /** Null when the local process could not be asked (its connections at their cap). */
+  rules: CheckResult | null;
   checks: Check[];
   device_key: ReturnType<typeof deviceKeyJson>;
 }
@@ -600,18 +644,43 @@ export async function doctorReport(
   // reason. It starts the local process if needed: whether it can start is part of the check.
   // doctor runs with the disabled mark too, and may start the local process (4.13 uninstall);
   // not for a session: it could then install the hooks back (4.13 "接入命令").
+  const started = new Date().toISOString();
   const home = resolveHome(ctx.env);
   const sessionWhileDisabled = isDisabled(home) && (await isSession(ctx, null));
-  const client = await ctx.connect(
-    sessionWhileDisabled ? { autospawn: false, ignoreDisabled: true } : { ignoreDisabled: true },
-  );
+  let client: Client;
+  try {
+    client = await ctx.connect(
+      sessionWhileDisabled ? { autospawn: false, ignoreDisabled: true } : { ignoreDisabled: true },
+    );
+  } catch (err) {
+    // Refused at a cap (4.14): running, and that is the finding.
+    if (!(err instanceof RequestError && err.code === "limit_reached")) throw err;
+    const check = refusedCheck(err);
+    const json: DoctorJson = {
+      command_line: { version: VERSION },
+      local: null,
+      rules: null,
+      checks: [check],
+      device_key: deviceKeyJson(deviceKeyIn(ctx.env)),
+    };
+    return { json, text: () => checkText(check), problems: true };
+  }
   // A local process older than this command line may lack the newer fields: doctor still
   // reports what it has.
   const local = (await client.request("local.status")) as Omit<
     LocalStatus,
-    "declared_hosts" | "session_only_env" | "resident_processes" | "builtin_adapters"
+    | "declared_hosts"
+    | "session_only_env"
+    | "resident_processes"
+    | "builtin_adapters"
+    | "connections"
   > &
-    Partial<Pick<LocalStatus, "declared_hosts" | "session_only_env" | "resident_processes">> & {
+    Partial<
+      Pick<
+        LocalStatus,
+        "declared_hosts" | "session_only_env" | "resident_processes" | "connections"
+      >
+    > & {
       adapters?: OnlineAdapter[];
       builtin_adapters?: BuiltinAdapterStatus[];
     };
@@ -624,6 +693,18 @@ export async function doctorReport(
     return readHub(hubDir(home))?.file.network_id ?? null;
   })();
   const twice = lanNetwork === null ? Promise.resolve([]) : duplicateHubChecks(lanNetwork);
+  if (client.reserved) {
+    // The operator's are full (4.14): it may ask nothing but this.
+    const check = reservedCheck(local.connections);
+    const json: DoctorJson = {
+      command_line: { version: VERSION },
+      local,
+      rules: null,
+      checks: [check],
+      device_key: deviceKeyJson(deviceKeyIn(ctx.env)),
+    };
+    return { json, text: () => checkText(check), problems: true };
+  }
   const rules = (await client.request("rules.check")) as CheckResult;
   const adapters = local.adapters ?? [];
   const checks: Finding[] = [];
@@ -708,12 +789,13 @@ export async function doctorReport(
   // batolin's Antigravity plugin (4.13): read only, as the skill; whether Antigravity is enabled
   // from config.json as it is now.
   let pluginCurrent = false;
+  let config: Config | null = null;
   {
     let enabled = false;
     try {
       const text = readOwnFile(join(own.home, "config.json"));
-      enabled =
-        text !== null && validateConfig(text).config?.adapters.get("antigravity")?.enabled === true;
+      config = text === null ? null : (validateConfig(text).config ?? null);
+      enabled = config?.adapters.get("antigravity")?.enabled === true;
     } catch {
       // Not readable: the rules checks say why.
     }
@@ -733,14 +815,33 @@ export async function doctorReport(
   // lines on the cloud the declared seats that could not be registered (4.13).
   const cloud = (local as { cloud?: CloudStatus }).cloud;
   const lines = (await client.request("line.list")) as { line: string; seats?: number }[];
-  for (const { line } of lines.filter((l) => (l.seats ?? 1) > 0)) {
+  // Callers whose processes could not be read lately (4.2, 4.14): recorded on the line each
+  // named, or on the default one, asked last if it has no seats.
+  const since = new Date(Date.now() - LOOKUP_WINDOW_MS).toISOString();
+  const failed: RunEvent[] = [];
+  const failedOn = async (on: Client) => {
+    const log = (await on.request("log.query", { from: since, limit: 1000 })) as {
+      events: RunEvent[];
+    };
+    failed.push(...log.events.filter((e) => e.reason === "process_lookup_failed"));
+  };
+  const seated = lines.filter((l) => (l.seats ?? 1) > 0);
+  // Declared seats in a directory nobody trusted yet (4.13), before they fail for it: one that
+  // has failed is said once, by seatChecks.
+  const untrusted = untrustedSeats(config, ctx.env);
+  for (const { line } of seated) {
     const there = await ctx.connect({ line });
+    await failedOn(there);
     const objects = (await there.request("status.get")) as SeatObject[];
     checks.push(
-      ...seatChecks(objects, upstreamOf(cloud?.mode), (host, dir) =>
-        host === "antigravity"
-          ? pluginCurrent
-          : dir !== null && hookState(ctx, dir) === "installed",
+      ...seatChecks(
+        objects,
+        upstreamOf(cloud?.mode),
+        (host, dir) =>
+          host === "antigravity"
+            ? pluginCurrent
+            : dir !== null && hookState(ctx, dir) === "installed",
+        untrusted,
       ),
     );
     if (cloud === undefined || cloud.state === "none") continue;
@@ -754,6 +855,15 @@ export async function doctorReport(
         message: `seat ${o.seat} on line ${line} is declared but not registered on ${upstreamOf(cloud.mode)}: ${shown(l.last_error)}`,
       });
     }
+  }
+
+  for (const u of untrusted.values()) {
+    checks.push({
+      level: "warning",
+      code: "host_untrusted",
+      host: u.line,
+      message: `seat ${u.seat} on line ${u.line} cannot start yet: ${u.why}; ${u.fix}`,
+    });
   }
 
   // Remote seats whose $sys.seat changes do not come, past the cloud follows' cap (5.10):
@@ -781,6 +891,11 @@ export async function doctorReport(
       message: `the local process runs version ${local.version}, this command line is ${VERSION}: run batolin local stop, and the next command starts it with the installed version`,
     });
   }
+
+  if (!seated.some((l) => l.line === "default")) {
+    await failedOn(await ctx.connect({ line: "default" }));
+  }
+  checks.push(...lookupChecks(failed, started));
 
   // The current line (4.13 "当前 line") no longer exists (retired, 4.15), or never did: the
   // setting stays, and commands without a line look at a line with nothing on it.
@@ -832,6 +947,7 @@ export async function doctorReport(
         ]
       : []),
     ...rulesChecks(rules),
+    ...connectionChecks(local.connections),
     ...checks,
   ];
   const counts = countLevels(all);

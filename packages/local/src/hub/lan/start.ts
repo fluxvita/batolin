@@ -496,6 +496,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       }
       sendJson(res, 200, {
         pid: process.pid,
+        // What this process runs: an update of batolin does not change it until it is restarted.
+        version: VERSION,
         // The epoch this process runs at (the hand-over's signing and checks use it).
         epoch: hub.file.epoch,
         online_devices: deviceServer.connectedCount(),
