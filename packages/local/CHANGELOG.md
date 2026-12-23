@@ -1,5 +1,34 @@
 # @fluxvita/batolin
 
+## 0.2.1-rc.4
+
+### Patch Changes
+
+- d7d016b: `batolin doctor` no longer warns that the dsh adapter cannot list an account's sessions when batolin simply has no session of its own there.
+  - A dsh session you opened keeps its seat while dsh is closed or batolin's plugin reconnects, and while the disk its account is on is away. The seat is freed once the session is deleted.
+  - Messages sent to it meanwhile wait, also over a restart or an upgrade of batolin, and arrive once you open the session in dsh again. They used to be given up after a few tries.
+  - A message dsh took and never confirmed is marked unconfirmed at once, and its sender's `wait --after` says so. It is not sent again, since it may be in the session.
+- b81b25a: The dsh adapter tells batolin which processes its plugin runs in, so that a command run in a dsh session there is taken for a session's, not for yours.
+- 6a2d52c: dsh-tui shows the messages a session receives through batolin: who sent each one, what it answers and what it says. Until now it showed nothing for them.
+  - What the model gets is unchanged.
+  - To get it, install the plugin again with `batolin account add --host dsh --profile <name>`, then restart dsh-tui.
+- fa3b636: `batolin hub start` starts this computer's local process when it is not running and waits up to 5 seconds for it to be connected to the hub, so that `device approve` or `line share` right after it does not fail with `offline`. When the connection to the old hub goes before it answers the last step of `batolin hub accept`, the error now says what to do: run `batolin hub accept` again on the same computer, which finishes the hand-over. Run again right away, it has the device connect again at once and waits up to 15 seconds for that, instead of failing with `offline` once more.
+- c51290a: A device no longer drops its connection to the hub when an unrelated network address of the computer changes. macOS gives the AirDrop interfaces a new address every few minutes, which cut every hub connection each time, even one over 127.0.0.1, and failed the requests on their way with `offline`. The connection is now made again only when the address it uses itself is gone, and after sleep as before.
+- e87451a: `batolin local stop` returns once the local process has exited, not when it closes the connection, so the next command no longer fails with "connection to the local process lost". A command that does reach a local process on its way out waits for it to exit and starts it again. `batolin start`, when it replaces an older version, and `batolin uninstall` wait for the exit too, and `uninstall --purge` deletes the data directory only after it.
+- ae4e5f8: A command run inside a host's session is now recognized by that host's processes as well, so it is treated as a session's and not as yours. This covers sessions you open in dsh and dsh-tui, conversations in the Antigravity app, and a `claude` that no adapter lists. Your own terminals work as before. What only you may do, a session must leave to you: run it in your own terminal. This is a guardrail, not a security boundary.
+- 676a543: When you follow a seat's session record, a line longer than 4 MiB is now shown as skipped. Before, it was left out without a word in the records of Claude Code and Antigravity sessions.
+- 1d1e15e: Sharing a line that is in use no longer breaks it. After `batolin line share` or `batolin device lines add`, the sessions already on that line could not send to each other (`unknown_name`), and their subscriptions were lost, until each was renamed or opened again. Now this device registers the names of the seats in use on the hub itself; their sessions, queues and subscriptions stay as they are. While a name is on its way, sending answers `not_registered` with `pending: true`: a retry soon works. If the hub refuses a name (another device has it, or the rules do not allow it), its session is told why and stops being that seat, and the senders of messages it had not finished are told too.
+- 8cd08fb: `batolin start` finds Claude Code, Antigravity and dsh even when they are not first on your `PATH`, and puts batolin's dsh plugin into the dsh profiles you choose.
+  - For each host it looks in fixed places only: every entry of `PATH`; the global bin of each Node install (fnm, nvm, Volta, Homebrew, the system's); `~/.local/bin`; and the host's own install directory (dsh's `~/.local/share/dsh/bin`).
+  - It runs each file named as the host with `--version`, and uses the first whose version batolin takes. It says which one and why (for example, the first dsh on `PATH` is 0.2 and batolin needs 0.3).
+  - The one used is recorded in `~/.batolin/hosts.json`, and batolin runs that one from then on.
+  - `--exe <host>=<path>` (`--dsh <path>` for dsh) names one to check instead.
+  - `start` also lists the Claude Code and dsh accounts set in its own environment (`CLAUDE_CONFIG_DIR`, `DSH_HOME`) and those your running sessions use. It reads only those variables of the running sessions.
+  - Once dsh is taken in, `start` lists its profiles and puts the plugin into those you choose. With `--yes`, it puts the plugin only into those named with `--dsh-profile <name>`.
+  - The dsh that put the plugin into a profile is recorded. `account rm` and `uninstall` use it first to take the plugin out.
+  - A session cannot name the program batolin runs (`--exe`, `--dsh`), and `hosts.json` is written only after you have made your choice in `start`.
+- @fluxvita/batolin-protocol@0.2.1-rc.4
+
 ## 0.2.1-rc.3
 
 ### Patch Changes

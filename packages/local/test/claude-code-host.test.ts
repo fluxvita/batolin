@@ -130,6 +130,7 @@ test("the hello declaration", () => {
     permission_modes: ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"],
     skip_permission_modes: ["bypassPermissions"],
     read_only_permission_modes: ["plan"],
+    session_permission_modes: ["plan", "manual"],
     open_command: ["claude", "attach", "{host_id}"],
     attach_command: ["claude", "attach", "{host_id}"],
     transcript: true,
@@ -187,6 +188,7 @@ test("the hello declaration has the ten required fields 4.14 lists, and three op
     "read_only_permission_modes",
     "session_env",
     "session_only_env",
+    "session_permission_modes",
     "skip_permission_modes",
     "transcript",
   ]);

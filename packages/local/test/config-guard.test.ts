@@ -2,6 +2,7 @@
 // and a seat batolin started read-only, by whatever name one of its commands calls itself.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { modeInArgvChecks } from "../src/cli/commands/doctor.ts";
@@ -116,6 +117,36 @@ describe("the six requests that change batolin's configuration (4.13)", () => {
     t.after(() => conn.close());
     await conn.helloReply({ pid: undefined });
     assert.equal((await conn.request("status.get", {}))["ok"], true);
+  });
+
+  // Fails if one of the six is served under another name than the guard has, so that it guards
+  // nothing (the other tests answer all six themselves), or a refused seat.add writes a seat.
+  it("the local process's own six are the ones guarded", async (t) => {
+    const s = await serve(t, async () => TABLE, { requests: [] });
+    const config = join(s.sb.home, "config.json");
+    const before = readFileSync(config, "utf8");
+    const seat = { line: "default", name: "new", host: "claude-code", cwd: s.sb.home };
+    const send = async (hello: Record<string, unknown>, op: string, params: object) => {
+      const conn = await s.sb.raw();
+      t.after(() => conn.close());
+      await conn.helloReply(hello);
+      const r = await conn.request(op, params as Record<string, unknown>);
+      return r["ok"] === true ? "ok" : (r["error"] as { code: string }).code;
+    };
+    for (const op of CONFIG_REQUESTS) {
+      // A person's, of the wrong shape: it reaches the request, which refuses that.
+      const wrong = { instances: "x", line: 7, name: 7, host: 7, command: 7 };
+      assert.equal(await send({ pid: 300 }, op, wrong), "bad_request", op);
+      assert.equal(await send({ pid: undefined }, op, wrong), "not_allowed", op);
+    }
+    const reader = s.started("reader", "dsh", "read-only", "s1");
+    for (const hello of [{ pid: undefined }, { pid: 400 }, { credential: reader.credential }]) {
+      assert.equal(await send(hello, "seat.add", seat), "not_allowed", JSON.stringify(hello));
+      assert.equal(await send(hello, "seat.add", { ...seat, check: true }), "not_allowed");
+    }
+    assert.equal(readFileSync(config, "utf8"), before, "nothing written");
+    assert.equal(await send({ pid: 500 }, "seat.add", seat), "ok");
+    assert.match(readFileSync(config, "utf8"), /"new"/);
   });
 
   // Fails if a person, or a session known to be one, no longer can: Agents install batolin.

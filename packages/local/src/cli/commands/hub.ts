@@ -272,7 +272,7 @@ export const hubUserReset: Command = {
 };
 
 /** A line typed on the terminal after `question` (on stderr); null at the input's end. */
-async function readLine(ctx: CommandContext, question: string): Promise<string | null> {
+export async function readLine(ctx: CommandContext, question: string): Promise<string | null> {
   ctx.stderr.write(question);
   return new Promise<string | null>((done) => {
     let text = "";
@@ -296,7 +296,7 @@ async function readLine(ctx: CommandContext, question: string): Promise<string |
   });
 }
 
-function interactive(ctx: CommandContext): boolean {
+export function interactive(ctx: CommandContext): boolean {
   return (
     (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
     (ctx.stderr as { isTTY?: boolean }).isTTY === true

@@ -128,6 +128,18 @@ describe("an adapter's declaration (4.14)", () => {
     refused({ ...FULL, session_env: ["U"] }, /session_env has "U"/);
   });
 
+  // Fails if a mode a session may choose may be one the host does not know, or one that skips
+  // the asking; if it is required; or if it is lost (or made up) in what is kept.
+  it("session_permission_modes: optional; known, never a skipping one", () => {
+    const modes = { permission_modes: ["plan", "yolo"], skip_permission_modes: ["yolo"] };
+    const given = (list: unknown) => ({ ...FULL, ...modes, session_permission_modes: list });
+    assert.deepEqual(hello(given(["plan"])).adapter?.session_permission_modes, ["plan"]);
+    assert.equal("session_permission_modes" in (hello({ ...FULL, ...modes }).adapter ?? {}), false);
+    refused(given(["other"]), /session_permission_modes has "other".*does not list/);
+    refused(given(["yolo"]), /session_permission_modes has "yolo".*skips the asking/);
+    refused(given("plan"), /adapter\.session_permission_modes/);
+  });
+
   // Fails if a capability list may hold hold (never handed over), an unknown value, or the same
   // mode twice.
   it("capability lists: now, turn and passive, each once", () => {

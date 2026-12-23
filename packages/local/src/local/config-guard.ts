@@ -21,7 +21,7 @@ import type { CallerOrigin } from "./callers.ts";
 import type { PsError } from "./ps.ts";
 import type { LaunchRow } from "./store/launcher.ts";
 
-/** The six (4.13). `seat.add` is not served yet; it is covered when it is. */
+/** The six (4.13). */
 export const CONFIG_REQUESTS: ReadonlySet<string> = new Set([
   "seat.add",
   "account.add",
