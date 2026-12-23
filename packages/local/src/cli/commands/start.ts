@@ -582,7 +582,7 @@ function hubRenewed(
       return true;
     case "unanswered":
       warn(
-        `this computer's hub (pid ${r.pid}) did not say which version it runs: left as it is; run batolin start again, or see batolin hub status`,
+        `this computer's hub (pid ${r.pid}) did not say which version it runs: left as it is; see batolin hub status, and if it still does not answer, batolin hub stop, then batolin hub start`,
       );
       return true;
   }
