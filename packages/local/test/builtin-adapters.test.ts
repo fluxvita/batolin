@@ -356,6 +356,22 @@ test("builtinActive: dsh only once an account of it is taken in", async () => {
   assert.equal(with_({ codex: { env: {} } })("codex"), true);
 });
 
+// Fails if a host whose default account is a person's to take in has its version read in it: a run
+// for the version alone may write there (codex does).
+test("explicit hosts: the version is read with an account directory of its own", async () => {
+  const { BUILTIN_HOST_LOOKUP, BUILTIN_HOSTS, explicitDefault } = await import(
+    "../src/local/builtin-adapters.ts"
+  );
+  const explicit = BUILTIN_HOSTS.filter((h) => explicitDefault(h));
+  assert.deepEqual(
+    explicit.map((h) => [h, BUILTIN_HOST_LOOKUP[h]?.scratchEnv]),
+    [
+      ["dsh", undefined],
+      ["codex", "CODEX_HOME"],
+    ],
+  );
+});
+
 // Fails if a host with one login (Antigravity) counts as an account taken in while it is not
 // enabled: an entry holding other settings only (claim, as a real-machine test writes) put it in
 // configured_accounts, and so made hub start ask for --same-user; or an enabled one is left out.

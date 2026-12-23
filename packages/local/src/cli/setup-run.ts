@@ -24,13 +24,17 @@ export interface SetupAccount {
 }
 
 /** The hosts whose account directories batolin knows how to tell (4.13). */
-export type AccountHost = "claude-code" | "dsh";
+export type AccountHost = "claude-code" | "dsh" | "codex";
 
 /**
  * Whether `dir` looks like an account directory of `host` (4.13): Claude Code's has projects/ or
- * .claude.json in it; dsh's (a DSH_HOME) has profiles/, which dsh makes the first time it runs.
+ * .claude.json in it; dsh's (a DSH_HOME) has profiles/, which dsh makes the first time it runs;
+ * Codex's (a CODEX_HOME) its settings, its login (only that it is there) or its sessions.
  */
 export function looksLikeAccount(dir: string, host: AccountHost = "claude-code"): boolean {
+  if (host === "codex") {
+    return ["config.toml", "auth.json", "sessions"].some((n) => existsSync(join(dir, n)));
+  }
   if (host === "dsh") {
     try {
       return statSync(join(dir, "profiles")).isDirectory();
@@ -78,7 +82,9 @@ export function refuseSessionDir(
     const like =
       host === "dsh"
         ? "a dsh home (no profiles/: run dsh with it once first)"
-        : "a Claude Code account directory (no projects/ or .claude.json)";
+        : host === "codex"
+          ? "a Codex home (no config.toml, auth.json or sessions/: log in to codex with it first)"
+          : "a Claude Code account directory (no projects/ or .claude.json)";
     throw new RequestError({
       code: "not_allowed",
       message: `${what}: ${dir} does not look like ${like}; a session does not write there: run it in your own terminal if you mean it`,

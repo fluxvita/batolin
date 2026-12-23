@@ -10,8 +10,8 @@
 // to one real file are tried once.
 
 import { spawn } from "node:child_process";
-import { readdirSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { readOwnFile, replaceOwnFile } from "../files.ts";
 
@@ -38,6 +38,8 @@ export interface HostLookup {
   range: string | null;
   /** The host's own installer's directories (4.14 `install_dirs`), `~` not yet expanded. */
   installDirs: readonly string[];
+  /** The variable naming the host's data directory, given a throwaway one for `--version`. */
+  scratchEnv?: string;
 }
 
 /** A host as found: the path as found, its version, where. */
@@ -176,6 +178,22 @@ export function runVersion(
   });
 }
 
+/** Reads a version with `scratchEnv` naming an empty directory of its own, removed after. */
+async function versionIn(
+  scratchEnv: string | undefined,
+  env: NodeJS.ProcessEnv,
+  read: (env: NodeJS.ProcessEnv) => Promise<string | null>,
+): Promise<string | null> {
+  if (scratchEnv === undefined) return read(env);
+  const dir = mkdtempSync(join(tmpdir(), "batolin-version-"));
+  try {
+    return await read({ ...env, [scratchEnv]: dir });
+  } finally {
+    // What was run has been killed; a file it was still writing is tried again.
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
 /** Whether `version` is within `range` (a semver range of `>=`, `<`, `^` and `||` terms). */
 export function satisfies(version: string, range: string | null): boolean {
   if (range === null) return true;
@@ -295,7 +313,7 @@ export async function findHost(
     }
     if (seen.has(real)) continue;
     seen.add(real);
-    const version = await run(file, env);
+    const version = await versionIn(lookup.scratchEnv, env, (e) => run(file, e));
     tried.push({ path: file, version });
     if (version !== null && satisfies(version, lookup.range)) {
       return { host: { exe: file, version, found_by }, tried };
@@ -316,6 +334,7 @@ export const HOST_EXE_NAMES: Readonly<Record<string, string>> = {
   "claude-code": "claude",
   antigravity: "agy",
   dsh: "dsh",
+  codex: "codex",
 };
 
 export function readHosts(home: string): Record<string, FoundHost> {

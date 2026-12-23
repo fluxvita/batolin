@@ -21,6 +21,7 @@ import { sessionVarsInEnv } from "../session-env.ts";
 import { isSession, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
 import { str } from "../text.ts";
 import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.ts";
+import { codexAccount } from "./codex-account.ts";
 import { dshAccountAdd, dshAccountRm } from "./dsh-account.ts";
 import { hookInstall, hookOwner, hookUninstall } from "./hook-setup.ts";
 
@@ -371,7 +372,7 @@ export const accountAdd: Command = {
   name: "account add",
   summary: "have batolin look for sessions in this account too, and install its hook",
   usage:
-    "batolin account add <config directory> [--host <host>] [--label <name>] [--yes] | --host antigravity [--label <name>] [--yes] | --host dsh [<DSH_HOME>] [--profile <name>] [--dsh <path>] [--label <name>] [--yes]",
+    "batolin account add <config directory> [--host <host>] [--label <name>] [--yes] | --host antigravity [--label <name>] [--yes] | --host dsh [<DSH_HOME>] [--profile <name>] [--dsh <path>] [--label <name>] [--yes] | --host codex [<CODEX_HOME>] [--label <name>] [--yes]",
   options: {
     host: { type: "string" },
     yes: { type: "boolean" },
@@ -384,6 +385,10 @@ export const accountAdd: Command = {
     if (values["host"] === "dsh") return dshAccountAdd(ctx, values, positionals);
     if (values["profile"] !== undefined || values["dsh"] !== undefined) {
       throw new UsageError("--profile and --dsh are for --host dsh");
+    }
+    if (values["host"] === "codex") {
+      labelParam(values);
+      return codexAccount(ctx, "add", values, positionals);
     }
     const single = singleHostOf(values);
     if (single !== null) {
@@ -454,11 +459,12 @@ export const accountRm: Command = {
   name: "account rm",
   summary: "stop batolin looking for sessions in this account, and take its hook out",
   usage:
-    "batolin account rm <config directory> [--host <host>] [--yes] | --host antigravity [--yes] | --host dsh [<DSH_HOME>] [--dsh <path>] [--yes]",
+    "batolin account rm <config directory> [--host <host>] [--yes] | --host antigravity [--yes] | --host dsh [<DSH_HOME>] [--dsh <path>] [--yes] | --host codex [<CODEX_HOME>] [--yes]",
   options: { host: { type: "string" }, yes: { type: "boolean" }, dsh: { type: "string" } },
   async run(ctx, { values, positionals }) {
     if (values["host"] === "dsh") return dshAccountRm(ctx, values, positionals);
     if (values["dsh"] !== undefined) throw new UsageError("--dsh is for --host dsh");
+    if (values["host"] === "codex") return codexAccount(ctx, "rm", values, positionals);
     const single = singleHostOf(values);
     if (single !== null) {
       if (positionals.length > 0) {

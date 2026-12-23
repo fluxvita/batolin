@@ -19,7 +19,8 @@
 // Every finding has a level (4.13, checks.ts): error, warning or info; --json lists them all in
 // `checks`, each {level, code, message, …}. Only errors change the exit code (5).
 
-import { join } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
 import { RequestError } from "../../client.ts";
 import { readCloudFile } from "../../cloud/cloud-file.ts";
@@ -33,7 +34,7 @@ import { hubDir } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
-import { validateConfig } from "../../protocol/config.ts";
+import { type Config, validateConfig } from "../../protocol/config.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -419,6 +420,43 @@ export function seatChecks(
   return found;
 }
 
+/** The options of `codex exec` with which it does not ask for a git repository. */
+const CODEX_NO_REPO = [
+  "--skip-git-repo-check",
+  "--dangerously-bypass-approvals-and-sandbox",
+  "--yolo",
+];
+
+/**
+ * A declared Codex seat whose start.cwd is in no git repository: `codex exec` refuses it, and
+ * accepting Codex's trust prompt there does not change that (research/codex-probes). Told before
+ * the seat is started; batolin does not add the option by itself. A directory that is not there
+ * is not this check's.
+ */
+export function codexRepoChecks(config: Pick<Config, "seats" | "wildcards">): Finding[] {
+  const seats = [
+    ...config.seats.map((s) => ({ ...s, named: s.name })),
+    ...config.wildcards.map((w) => ({ ...w, named: `${w.prefix}…` })),
+  ];
+  return seats.flatMap((s) => {
+    if (s.kind !== "codex" || s.start === null) return [];
+    const { argv, cwd } = s.start;
+    if (argv.some((a) => CODEX_NO_REPO.includes(a)) || !existsSync(cwd)) return [];
+    for (let at = realpathSync(cwd); ; at = dirname(at)) {
+      if (existsSync(join(at, ".git"))) return [];
+      if (dirname(at) === at) break;
+    }
+    return [
+      {
+        level: "warning" as const,
+        code: "codex_no_repository",
+        host: "codex",
+        message: `seat ${s.named} on line ${s.line} cannot start: Codex runs only in a git repository, and ${shown(cwd)} is in none; run git init there, or add --skip-git-repo-check to the seat's start.argv in config.json`,
+      },
+    ];
+  });
+}
+
 /**
  * An online adapter whose default capabilities lack `turn` (4.11: Claude Code on a version not
  * in the table of versions `later` was probed on): info, worded by what it means for the person
@@ -680,8 +718,9 @@ export async function doctorReport(
     let enabled = false;
     try {
       const text = readOwnFile(join(own.home, "config.json"));
-      enabled =
-        text !== null && validateConfig(text).config?.adapters.get("antigravity")?.enabled === true;
+      const config = text === null ? null : validateConfig(text).config;
+      enabled = config?.adapters.get("antigravity")?.enabled === true;
+      if (config) checks.push(...codexRepoChecks(config));
     } catch {
       // Not readable: the rules checks say why.
     }

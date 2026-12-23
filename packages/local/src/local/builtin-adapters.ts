@@ -103,7 +103,14 @@ const HOST_COMMANDS: Record<string, string | null> = {
 export const BUILTIN_HOST_LOOKUP: Record<string, HostLookup> = {
   "claude-code": { command: "claude", range: null, installDirs: [] },
   antigravity: { command: "agy", range: null, installDirs: [] },
-  dsh: { command: "dsh", range: DSH_RANGE, installDirs: ["~/.local/share/dsh/bin"] },
+  // A host whose default account a person takes in (4.14 `explicit`): its own is not touched to
+  // read a version. `codex --version` makes tmp/ in its CODEX_HOME (research/codex-probes §8).
+  dsh: {
+    command: "dsh",
+    range: DSH_RANGE,
+    installDirs: ["~/.local/share/dsh/bin"],
+  },
+  codex: { command: "codex", range: null, installDirs: [], scratchEnv: "CODEX_HOME" },
 };
 
 /** Why a hello's install_dirs is refused: it differs from the builtin one; null when not. */
