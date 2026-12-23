@@ -26,7 +26,7 @@
   - 本机层固定为 `person.local`。
   - 联网层为 `person.<转写后的用户稳定标识>`，按 4.3「外部名字转写成一段」逐字节转写（例如 `lan:alice` 写成 `person.lan_3aalice`），保证符合 `[a-z0-9_-]+` 且一一对应。若转写后的整条主题超过 4.3 的 256 字节上限，拒收（`bad_request`）。
   - `person.<标识>` 不接受任何席位订阅（`sub.add` 回 `not_allowed`，规则的 `subscribe` 列表里写了它拒收），也不触发任何 Agent 会话唤醒。它由该用户名下支持它的设备隐式接收并写入本机运行记录，供 `log.query`、`log.follow` 和 `batolin ui` 读取；已读、折叠、归档等视图状态只留在本机，不做跨设备收件箱同步。
-  - 席位默认规则允许向自己归属用户的 `person.<标识>` 发布（`seats[].publish.allow` 缺省值含 `person.*`，协作者 `grants` 的缺省值同样含 `person.*`，且受 `deny` 约束）；规则文件里显式书写的 `person.*` 模式（`seats[].publish` 与 `grants[].publish` 的 `allow`、`deny`）属于 `version: 4` 专有；`star` 预设只约束 `seat.*`，不妨碍非中枢席位回复 `person.<标识>`。
+  - 席位默认规则允许向自己归属用户的 `person.<标识>` 发布（`seats[].publish.allow` 缺省值含 `person.*`，协作者 `grants` 的缺省值同样含 `person.*`，且受 `deny` 约束）；规则文件里显式书写的 `person.*` 模式（`seats[].publish` 与 `grants[].publish` 的 `allow`、`deny`）属于 `version: 4` 专有；`star` 预设只约束 `seat.*`，不妨碍非中枢席位回复 `person.<标识>`。已经显式写了 `publish.allow` 的旧规则不会自动获得 `person.*`（且 `<4` 版本不能写 `person.*`），此时席位调 `batolin reply` 仍会收到 `not_allowed`（规则归所有者所有，不绕过）；发送前命令行与网页提示无法回复，`batolin doctor` 报 `info`（4.13、4.15）。
   - **跨用户绝对隔离（边界）**：人发出的消息只能投向同一用户的席位，席位发往 `person.<标识>` 的消息也只能投向该席位归属的同一用户；即使规则里写了 `open`，也不能跨用户收发 `person` 消息。联网层和多人层由中继强制执行。
 - **防刷限速（护栏）**：新增用量上限 `person_seat_hour`（初值每小时 30 次，按人到每个席位滑动 60 分钟计，规则文件 `version: 4` 的顶层 `limits` 与 `seats[].limits` 可配，后者只能收紧）。
 - **送进会话的文本（对齐 0037）**：
@@ -39,8 +39,8 @@
   - 保留 `person` 作为不可用作席位名的保留词，免得 `From person x` 有歧义；过渡规则同 0037 对 `source` 的处理（已登记的旧席位照常工作直到释放或注销，能派生出 `person` 的通配前缀照常采用但跳过 `person` 本身并由 `doctor` 报 `info`）。
 - **命令行与 `batolin ui`**：
   - `batolin reply <短 id>` 遇到原消息发件方是 `person` 时，自动发往对应的 `person.<标识>` 并带 `reply_to`（跨用户回 `not_allowed`）。
-  - 操作者可在命令行执行 `batolin send <席位>` 发送 `person` 消息：**仅在交互式终端或显式带 flag（如 `--as-person`）时**以 `person` 身份发送；非交互脚本应使用来源（`source`）。
-  - `batolin ui` 的请求清单在实现本决定后加入 `msg.publish`（未支持前界面将其显示为不可用，本机进程回 `not_allowed`）；界面发消息默认 `turn`，`now` 仍可选但**绝不预选 `now`**。
+  - 操作者可在命令行执行 `batolin send <席位>` 发送 `person` 消息：**仅在交互式终端或显式带 flag（如 `--as-person`）时**以 `person` 身份发送；非交互脚本应使用来源（`source`）。发送前对照 `rules.show` 检查目标席位的生效规则，若不允许回复 `person.<标识>` 则先提示，仍允许发送。
+  - `batolin ui` 的请求清单在实现本决定后加入 `msg.publish`（未支持前界面将其显示为不可用，本机进程回 `not_allowed`）；界面发送前同样检查并提示目标席位是否被规则禁止回复 `person.<标识>`；界面发消息默认 `turn`，`now` 仍可选但**绝不预选 `now`**。
 
 ### 2. 回复链与消息标记（`mark`）
 
@@ -65,7 +65,7 @@
 - **人作为发件方（`from.kind: "person"`、`origin: "person"`、`subject: "person.<标识>"`）作为信封版本 2，经 `hello` 协商**：
   - 5.10 `hello` 中设备可选上报 `device.envelope_versions`（例如 `[1, 2]`，不写按 `[1]`，写法同 `rules_versions`）；云端与局域网中枢的 `hello` 回复同样可选返回 `envelope_versions`（不写按 `[1]`）。
   - **旧设备（只支持 `1`）收到 `person` 信封为什么不能伪装成旧值**：现有设备与中继的信封校验写死了 `from.kind` 只能是 `seat` 或 `source`、主题只能是 4.3 四种旧形状；即便借 `from.kind: "seat"` 夹带新字段，旧中继也会因没有登记这个席位回 `not_owner`，旧设备也会在批头里告诉模型「不是你的用户」并把 `batolin reply` 指向不存在的席位。因此必须由中继按能力隔离：
-    1. **发往 `person.<标识>`**：中继只把消息排进该用户名下参加了这条 line 且 `envelope_versions` 含 `2` 的设备队列；旧设备收不到 `person.<标识>`，也不会因此报错。**若该用户在此 line 上没有任何此类设备**，中继拒收并回 `unsupported_target`，避免回复被静默接受后丢失。另外，由于 `person.<标识>` 的 `msg.deliver` 使用 `"to": []`，不计入 5.10 按席位 `to` 统计的队列上限，中继为 `person.<标识>` 单独按 `(user, device)` 设未确认队列上限（初值同 4.10 单席位队列：1000 条、32 MiB；单台设备满时跳过该设备，全部符合条件的设备都满时回 `queue_full`）。
+    1. **发往 `person.<标识>`**：中继只把消息排进该用户名下参加了这条 line 且 `envelope_versions` 含 `2` 的设备队列；旧设备收不到 `person.<标识>`，也不会因此报错。**若该用户在此 line 上没有任何此类设备**，中继拒收并回 `unsupported_target`，避免回复被静默接受后丢失。另外，由于 `person.<标识>` 的 `msg.deliver` 使用 `"to": []`，不计入 5.10 按席位 `to` 统计的队列上限，中继为 `person.<标识>` 单独按 `(user, device)` 设未确认队列上限（初值同 4.10 单席位队列：1000 条、32 MiB；单台设备满时跳过该设备并通过 `msg.send` 的可选 `limited_devices` 报给发件设备写一条 `limited` 运行记录，全部符合条件的设备都满时回 `queue_full`）。
     2. **人发往远端 `seat.<席位>`，而持有设备只支持 `1`**：中继在 `msg.send` 接受或推送前重查时拒收，原因 `unsupported_target`（不认识这个 `reason` 的旧客户端照 5.10 按字符串记下），让发送方明确知道需要升级目标设备的 batolin。
     3. **升级后的设备连着旧中枢（`hello` 回复不含 `2`）**：本机进程直接知道中枢不支持版本 `2`；若离线时已经进了本机待发出，重连旧中枢后 `msg.send` 会被旧中枢以 `bad_request` 永久拒收，本机删掉待发项并写入运行记录，不阻塞其余消息。
     4. **兜底**：即便版本 `2` 的信封因异常路径落到了只支持 `1` 的旧设备，旧设备的信封校验会按 `bad_request` 回 `msg.reject` 并推进队列游标，既不会卡死队列，也不会把人的消息错当成别席位的消息送进会话。
