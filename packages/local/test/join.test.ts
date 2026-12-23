@@ -45,6 +45,8 @@ async function rig(t: TestContext) {
       row(600, 1, "claude", "claude"),
       row(700, 600, "node", "node batolin"),
       row(800, 1, "zsh", "-zsh"),
+      row(900, 1, "dsh", "dsh --profile web"),
+      row(950, 900, "node", "node batolin"),
       row(process.pid, state.inside ?? 800, "node", "node batolin"),
     ].join("\n");
   const snapshots = new ProcessSnapshots({
@@ -89,7 +91,7 @@ async function rig(t: TestContext) {
   };
   await list(...Object.values(sessions));
   /** A request from a command in that session, on a connection of its own. */
-  const PID = { a: 300, b: 500, c: 700, terminal: 800 };
+  const PID = { a: 300, b: 500, c: 700, terminal: 800, dsh: 950 };
   const from = async (who: keyof typeof PID, op: string, params: Frame = {}, more: Frame = {}) =>
     (await open({ pid: PID[who], ...more })).request(op, params);
   const join = (who: keyof typeof PID, to: string, params: Frame = {}, more: Frame = {}) => {
@@ -248,6 +250,11 @@ describe("session.join (4.13, 4.14)", () => {
     const s = await rig(t);
     assert.equal(code(await s.join("terminal", "team:dev")), "not_allowed");
     assert.equal(code(await s.from("terminal", "session.leave")), "not_allowed");
+    for (const op of ["session.join", "session.leave"]) {
+      const e = error(await s.from("dsh", op, { line: "team", name: "dev" }));
+      assert.equal(e["code"], "bad_request");
+      assert.match(e.message, /in dsh, .*title/);
+    }
     assert.equal(code(await s.join("a", "team:Dev")), "bad_request");
     assert.equal(code(await s.join("a", "team:system")), "bad_request");
     ok(await s.from("terminal", "seat.register", { name: "ci" }, { line: "team" }));

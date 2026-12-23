@@ -281,6 +281,13 @@ const EMPTY_SESSION: RecordedSession = {
   hostStart: null,
 };
 
+/** Of a host whose commands do not tell which session they run in (4.2). */
+const notTold = (inDsh: string) =>
+  new ProtocolError(
+    "bad_request",
+    `which session this command runs in cannot be told; in dsh, ${inDsh}`,
+  );
+
 export class Callers {
   /** Sends a seat the claimed notice (4.6): set by the local process once messages exist. */
   claimedNotice: ((line: string, seat: string) => void) | null = null;
@@ -1155,10 +1162,7 @@ export class Callers {
     this.lineThere(to, create);
     const { session, byProcess, instance } = await this.sessionOf(ctx);
     if (session.hostPid === null && session.sessionId === null) {
-      throw new ProtocolError(
-        "bad_request",
-        "which session this is cannot be told; in dsh, title the session <line>:<name> instead",
-      );
+      throw notTold("title the session <line>:<name> instead");
     }
     if (caller.kind === "seat") {
       if (instance === null)
@@ -1268,6 +1272,9 @@ export class Callers {
       throw new ProtocolError("not_allowed", "only a session leaves its seat");
     }
     const { session, instance } = await this.sessionOf(ctx);
+    if (caller.kind === "unclaimed" && session.hostPid === null && session.sessionId === null) {
+      throw notTold("change the session's title instead");
+    }
     if (caller.kind === "unclaimed") return { left: this.o.stopWaiting?.(session) ?? null };
     if (instance === null) return { left: null };
     if (session.host === null) {
