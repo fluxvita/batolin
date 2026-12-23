@@ -48,7 +48,7 @@ btl start
 3. 只在第一次问当前 line：你不写 line 时你的命令作用于它（回车就是 `default`；会话里的命令不写 line 时作用于 `default`，所以 Agent 要写明 line，例如 `btl status <line>`）；它和你在哪个目录里执行无关。并为这条 line 写出默认的规则文件（`~/.batolin/lines/<line>/rules.json`）。以后再执行只显示当前 line；用 `btl line use <line>` 换。
 4. 检查一切（`btl doctor`），列出错误和警告，提示有几条说明（用 `btl doctor` 看），并说下一步做什么。
 
-如果有 Antigravity 的数据目录（`~/.gemini/antigravity` 或 `~/.gemini/antigravity-cli`），列表里还有一项 `Antigravity (one login: the app and agy)`，除非以前接入过，否则不勾选；选中它做什么见第 7 节。
+如果有 Antigravity 的数据目录（`~/.gemini/antigravity` 或 `~/.gemini/antigravity-cli`），列表里还有一项 `Antigravity (one login: the app and agy)`，除非以前接入过，否则不勾选；选中它做什么见第 7 节。还没打开过 Antigravity（没有 `~/.gemini/config`）时，它照样列出并写明原因，但不能勾选。
 
 不在终端里时（例如 Claude Code 会话替你执行时），它什么都不问：`btl start --yes` 接入它本来会勾选的那些（默认账号、之前接入过的、正在跑的 Claude Code 会话用的账号），`--account <配置目录>`（可以重复）指定账号，`--line <line>` 指定 line。不在终端里时它从不接入 Antigravity；要接入用 `btl account add --host antigravity --yes`（第 7 节）。
 

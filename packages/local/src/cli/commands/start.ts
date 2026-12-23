@@ -17,7 +17,7 @@
 //
 // Not in a terminal it asks nothing: --yes, --account, --line instead. Operators only.
 
-import { lstatSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
@@ -108,6 +108,8 @@ export interface SingleHost {
   /** adapters.<host>.enabled in config.json as it is now. */
   enabled: boolean;
   selected: boolean;
+  /** Why it cannot be chosen now, and what to do; listed all the same (decision record 0041). */
+  blocked?: string;
   /** What taking it in did to config.json, and to its plugin; null when not selected. */
   scan: string | null;
   hook: string | null;
@@ -145,6 +147,13 @@ export function singleHosts(
             label: "Antigravity (one login: the app and agy)",
             enabled,
             selected: enabled,
+            // Its plugin goes in there, and only Antigravity makes it.
+            ...(enabled || existsSync(join(homeDir, ".gemini", "config"))
+              ? {}
+              : {
+                  blocked:
+                    "cannot be taken in yet, as it has no ~/.gemini/config: open Antigravity (the app or agy) once, then run btl start again",
+                }),
             scan: null,
             hook: null,
           },
@@ -1031,9 +1040,9 @@ async function pickAccounts(
     }));
     // A host with one login: its own group of one item, named by host (4.13).
     const singleItems = singles.map((s) => ({
-      label: s.label,
+      label: s.blocked === undefined ? s.label : `${s.label}: ${s.blocked}`,
       selected: s.selected,
-      locked: false,
+      locked: s.blocked !== undefined,
     }));
     const r = await checklist(
       term,
@@ -1091,6 +1100,10 @@ async function askEach(
   singles: SingleHost[] = [],
 ): Promise<"done" | "aborted"> {
   for (const s of singles) {
+    if (s.blocked !== undefined) {
+      term.output.write(`${s.label}: ${s.blocked}\n`);
+      continue;
+    }
     term.output.write(`Take in ${s.label}? ${s.selected ? "[Y/n]" : "[y/N]"} `);
     const answer = await lines.next();
     if (answer === null) return "aborted";

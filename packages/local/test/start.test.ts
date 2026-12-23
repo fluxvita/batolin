@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -723,11 +724,35 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
     assert.equal(antigravityOf(JSON.parse(r.stdout)), undefined);
   });
 
+  // Fails if, found but never opened (no ~/.gemini/config), it is not listed, can be chosen, or
+  // why and what to do are not said; as a list and as questions (decision record 0041).
+  it("no ~/.gemini/config yet: listed, not to be chosen", async (t) => {
+    for (const raw of [true, false]) {
+      const s = await serve(t);
+      mkdirSync(join(s.home, ".gemini", "antigravity"), { recursive: true });
+      const term = terminal({ raw });
+      const run = startIn(s, term, ["--line", "p"]);
+      if (raw) {
+        // Up from the first account: "Add a path", then Antigravity.
+        await term.type("Add a path", KEY.up + KEY.up + KEY.space + KEY.enter);
+      } else await term.type("Take in /", "n\n");
+      const { json } = await run;
+      assert.match(term.out(), /Antigravity .*cannot be taken in yet.*open Antigravity .* once/);
+      assert.deepEqual(
+        [antigravityOf(json)?.["selected"], antigravityOf(json)?.["scan"]],
+        [false, null],
+      );
+      assert.equal(existsSync(join(s.home, ".gemini", "config")), false);
+    }
+  });
+
   // Fails if answering yes for it turns it on although its plugin cannot be put there
-  // (Antigravity never opened: no ~/.gemini/config): on, with nothing to bring messages in.
+  // (~/.gemini/config is a link): on, with nothing to bring messages in.
   it("chosen, but its plugin cannot be put there: not turned on", async (t) => {
     const s = await serve(t);
     mkdirSync(join(s.home, ".gemini", "antigravity-cli"), { recursive: true });
+    mkdirSync(join(s.home, "dotfiles"));
+    symlinkSync(join(s.home, "dotfiles"), join(s.home, ".gemini", "config"));
     const term = terminal({ raw: false });
     const run = startIn(s, term, []);
     await term.type("Take in Antigravity", "y\n");
@@ -739,7 +764,7 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
     assert.equal(ag?.["hook"], "skipped");
     const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
     assert.notEqual(config.adapters?.antigravity?.enabled, true);
-    assert.equal(existsSync(join(s.home, ".gemini", "config")), false);
+    assert.deepEqual(readdirSync(join(s.home, "dotfiles")), []);
   });
 
   // Fails if answering yes for it does not turn it on and put batolin's plugin there, as
