@@ -72,6 +72,7 @@ import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.
 import { doctor } from "./doctor.ts";
 import { createDshProfile, hasDshProfile, putPlugin } from "./dsh-account.ts";
 import { hookInstall } from "./hook-setup.ts";
+import { answeredLater, partOf, SEVERAL, type SeveralDeps, severalComputers } from "./several.ts";
 
 /** How an account was found (4.13 start --json `found_by`). */
 export type FoundBy = "default" | "scan" | "resident" | "env" | "home" | "given";
@@ -93,6 +94,8 @@ export interface Account {
 export interface StartDeps {
   /** How long to wait for an old local process to go (ms). */
   stopWaitMs?: number;
+  /** The several-computers step's answers and commands. */
+  several?: SeveralDeps;
   /** The process table and an environment reader, for the running hosts' accounts (tests). */
   processes?: () => Promise<CommandTable | null>;
   readEnv?: EnvReader;
@@ -657,7 +660,8 @@ export function startCommand(deps: StartDeps = {}): Command {
     name: "start",
     summary: "get started: the local process, your accounts, the current line, a check",
     usage:
-      "batolin start [--yes] [--account <config directory>]... [--exe <host>=<path>|<host>=auto]... [--dsh <path>] [--dsh-profile <name>]... [--dsh-seat-profile] [--line <line>]",
+      "batolin start [--yes] [--account <config directory>]... [--exe <host>=<path>|<host>=auto]... [--dsh <path>] [--dsh-profile <name>]... [--dsh-seat-profile] [--line <line>]\n" +
+      "       batolin start --several",
     options: {
       yes: { type: "boolean" },
       account: { type: "string", multiple: true },
@@ -665,12 +669,14 @@ export function startCommand(deps: StartDeps = {}): Command {
       dsh: { type: "string" },
       "dsh-profile": { type: "string", multiple: true },
       "dsh-seat-profile": { type: "boolean" },
+      several: { type: "boolean" },
     },
     async run(ctx, { values, positionals }) {
       if (positionals.length > 0) throw new UsageError("takes no arguments");
       // Sessions too (4.13 "接入命令"), as if not in a terminal. Told before anything is started
       // when this environment is a session's; again once connected, by the connection.
       const yes = values["yes"] === true;
+      const several = values["several"] === true;
       // Who the caller is before anything is started: the running local process's
       // identification, or with none (as after uninstall) this environment and process tree.
       let running: Client | null = null;
@@ -690,6 +696,13 @@ export function startCommand(deps: StartDeps = {}): Command {
         });
       }
       const sessionChecks = () => {
+        // Starting a hub, joining, approving and confirming are a person's (4.13).
+        if (several) {
+          throw new RequestError({
+            code: "not_allowed",
+            message: `${SEVERAL} is for an operator: run it in your own terminal`,
+          });
+        }
         if (!yes) throw new UsageError("batolin start needs --yes when a session runs it");
       };
       if (preSession) sessionChecks();
@@ -697,6 +710,11 @@ export function startCommand(deps: StartDeps = {}): Command {
       const tty =
         (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
         (ctx.stdout as { isTTY?: boolean }).isTTY === true;
+      if (several && (!tty || yes || ctx.json)) {
+        throw new UsageError(
+          "--several asks in a terminal, without --yes or --json; elsewhere use the commands themselves: batolin hub start, batolin line share, batolin device join --lan, batolin device lines add",
+        );
+      }
       if (!tty && !yes) {
         throw new UsageError("batolin start needs --yes when not run in a terminal");
       }
@@ -882,7 +900,11 @@ export function startCommand(deps: StartDeps = {}): Command {
         output: ctx.stdout,
         signal: ctx.signal,
       };
-      if (interactive && !yes) {
+      if (several) {
+        // Only what is taken in already (4.13): nothing new is taken in on the way.
+        for (const a of accounts) a.selected = a.found_by === "default" || a.found_by === "scan";
+        for (const s of singles) s.selected = s.enabled;
+      } else if (interactive && !yes) {
         const picked = await pickAccounts(term, lines, accounts, add, homeDir, singles);
         if (picked === "aborted") {
           lines.close();
@@ -1052,7 +1074,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       let line: string;
       if (lineGiven !== undefined) line = lineGiven;
       else if (current !== null) line = current;
-      else if (interactive && !yes) {
+      else if (interactive && !yes && !several) {
         const asked = await askLine(term, lines);
         if (asked === null) {
           lines.close();
@@ -1110,9 +1132,26 @@ export function startCommand(deps: StartDeps = {}): Command {
       if (found.length === 0) say("check: no problems");
       else for (const f of found) say(`check: ${f}`);
 
-      // 5. What next.
+      // 5. Several computers: asked once, of a person in a terminal, nothing wrong here.
+      let lineNow = line;
+      let hint = false;
+      if (interactive && !yes && !ctx.json) {
+        const before = (await partOf(client, home, ctx.signal)) !== null || answeredLater(home);
+        const wrong = check.code !== EXIT.ok && check.code !== EXIT.problems;
+        if (several || (!before && !wrong && check.code !== EXIT.problems)) {
+          const r = await severalComputers(ctx, { home, line, say }, deps.several);
+          if (r.failed) failed = true;
+          const now = (await client.request("local.status", {}, { signal: ctx.signal })) as {
+            current_line?: string | null;
+          };
+          lineNow = now.current_line ?? line;
+        } else hint = before;
+      }
+
+      // 6. What next.
+      if (hint) say(`Several computers used together: ${SEVERAL}`);
       say(
-        `Next: in each session (other accounts' too), rename it to ${line}:<name> (in Claude Code, /rename ${line}:<name>); in a session, batolin guide shows how to use batolin.`,
+        `Next: in each session (other accounts' too), rename it to ${lineNow}:<name> (in Claude Code, /rename ${lineNow}:<name>); in a session, batolin guide shows how to use batolin.`,
       );
       const json = {
         local: { pid: status.pid, version: status.version, replaced },
