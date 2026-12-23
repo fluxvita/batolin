@@ -37,7 +37,7 @@ import { validateConfig } from "../../protocol/config.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
-import { connectionChecks, refusedCheck } from "../doctor-connections.ts";
+import { connectionChecks, refusedCheck, reservedCheck } from "../doctor-connections.ts";
 import {
   duplicateHubChecks,
   hubMachineChecks,
@@ -618,6 +618,18 @@ export async function doctorReport(
     return readHub(hubDir(home))?.file.network_id ?? null;
   })();
   const twice = lanNetwork === null ? Promise.resolve([]) : duplicateHubChecks(lanNetwork);
+  if (client.reserved) {
+    // The operator's are full (4.14): it may ask nothing but this.
+    const check = reservedCheck(local.connections);
+    const json: DoctorJson = {
+      command_line: { version: VERSION },
+      local,
+      rules: null,
+      checks: [check],
+      device_key: deviceKeyJson(deviceKeyIn(ctx.env)),
+    };
+    return { json, text: () => checkText(check), problems: true };
+  }
   const rules = (await client.request("rules.check")) as CheckResult;
   const adapters = local.adapters ?? [];
   const checks: Finding[] = [];

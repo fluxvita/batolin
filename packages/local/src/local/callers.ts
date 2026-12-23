@@ -24,6 +24,9 @@ import {
   checkCap,
   countOpen,
   limitReached,
+  type NameOf,
+  operatorFull,
+  topProcesses,
 } from "./connection-caps.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import { BUILTIN_HOST_PROCESS, hostByFeatures, type KnownHost } from "./host-process.ts";
@@ -101,6 +104,8 @@ interface Identity {
   session?: RecordedSession;
   /** The pid its hello gave: a rebind retires the connections inside the session it names. */
   pid?: number;
+  /** One of the operator's reserved connections (4.14). */
+  reserved?: boolean;
   /** That pid and its ancestors when the hello was identified (it may be reparented since). */
   chain?: number[];
   /**
@@ -279,16 +284,38 @@ export class Callers {
       throw new ProtocolError("bad_credential", BAD_CREDENTIAL);
     }
     // The last thing that can refuse it: before a seat's next instance is started for it.
-    checkCap(this.identities.values(), identity);
-    this.startOver(identity);
     if (hello.pid !== undefined) identity.pid = hello.pid;
+    const open = this.identities;
+    if (identity.caller.kind === "operator" && open.size >= CONNECTION_CAPS.operator) {
+      // Names for a refusal: read before the count, nothing is awaited after it.
+      const names = await this.processNames();
+      if (checkCap(open.values(), identity, names) === "reserved") identity.reserved = true;
+    } else checkCap(open.values(), identity);
+    this.startOver(identity);
     this.identities.set(conn, identity);
     return identity.caller;
   }
 
-  /** The identified connections by class (local.status `connections`). */
-  counts(): Omit<ConnectionCounts, "waiting"> {
-    return countOpen(this.identities.values());
+  private async processNames(): Promise<NameOf> {
+    const table = await this.o.snapshots.current();
+    return (pid) => table?.get(pid)?.exe ?? null;
+  }
+
+  /** The identified connections by class (local.status `connections`); `top`: for an operator. */
+  async counts(top: boolean): Promise<Omit<ConnectionCounts, "waiting">> {
+    const names = top ? await this.processNames() : null;
+    return countOpen(this.identities.values(), names);
+  }
+
+  /** Whether `conn` is one of the operator's reserved ones (4.14). */
+  isReserved(conn: Conn): boolean {
+    return this.identities.get(conn)?.reserved === true;
+  }
+
+  /** What a request a reserved connection may not make is answered. */
+  async reservedRefusal(): Promise<ProtocolError> {
+    const top = topProcesses(this.identities.values(), await this.processNames());
+    return new ProtocolError("limit_reached", operatorFull(top));
   }
 
   /** Whether `conn`'s hello is held for a launch (within MAX_HELD). */

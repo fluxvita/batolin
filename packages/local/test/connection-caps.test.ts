@@ -3,10 +3,12 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
-import type { CommandContext } from "../src/cli/command.ts";
+import { type CommandContext, EXIT } from "../src/cli/command.ts";
 import { doctorReport } from "../src/cli/commands/doctor.ts";
 import { connectionChecks } from "../src/cli/doctor-connections.ts";
+import { main } from "../src/cli/main.ts";
 import { type Client, RequestError } from "../src/client.ts";
 import {
   CONNECTION_CAPS as CAPS,
@@ -15,6 +17,7 @@ import {
   countOpen,
 } from "../src/local/connection-caps.ts";
 import { Connections } from "../src/local/connections.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { LocalLog } from "../src/log.ts";
 import {
   assertNotRoot,
@@ -22,6 +25,7 @@ import {
   identity,
   inProcessWithStore,
   localPids,
+  type RawConn,
   Sandbox,
   testDeclaration,
   until,
@@ -40,10 +44,10 @@ const unclaimed = (sessionId: string | null, hostPid: number | null = null): Cou
   session: { host: "h", sessionId, hostPid, hostStart: "then" } as Counted["session"] & object,
 });
 const times = (n: number, c: (i: number) => Counted) => Array.from({ length: n }, (_, i) => c(i));
+/** What becomes of `next`: null (let in), "reserved", or why it is refused. */
 const refused = (open: Counted[], next: Counted): string | null => {
   try {
-    checkCap(open, next);
-    return null;
+    return checkCap(open, next);
   } catch (e) {
     assert.equal((e as { code?: string }).code, "limit_reached");
     return (e as Error).message;
@@ -57,7 +61,12 @@ describe("the caps by class", () => {
     const mine = times(CAPS.operator, () => operator);
     const theirs = times(CAPS.sessions, (i) => seat(`s${i % 200}`));
     assert.equal(refused([...mine.slice(1), ...theirs], operator), null);
-    assert.match(refused([...mine], operator) ?? "", /outside sessions \(at most 256\)/);
+    // Beside them the reserved ones, and no more.
+    const kept = times(CAPS.reserved, () => ({ ...operator, reserved: true }));
+    assert.equal(refused(mine.slice(1), operator), null);
+    assert.equal(refused([...mine, ...kept.slice(1)], operator), "reserved");
+    assert.match(refused([...mine, ...kept], operator) ?? "", /outside sessions \(at most 256\)/);
+    assert.equal(refused([...mine.slice(1), ...kept], operator), null, "not counted among them");
     assert.equal(refused([...mine, ...theirs.slice(1)], seat("new")), null);
     assert.match(refused(theirs, seat("new")) ?? "", /all sessions' together/);
     assert.match(refused(theirs, unclaimed(null)) ?? "", /all sessions' together/);
@@ -90,8 +99,8 @@ describe("the caps by class", () => {
 });
 
 /** Whether `f` comes true within a few seconds (so that what does not fails by assertion). */
-const soon = (f: () => boolean | Promise<boolean>) =>
-  until(f, 5_000).then(
+const soon = (f: () => boolean | Promise<boolean>, ms = 5_000) =>
+  until(f, ms).then(
     () => true,
     () => false,
   );
@@ -139,6 +148,24 @@ async function endpoint(t: TestContext, o: { held?: () => boolean } = {}) {
 }
 
 describe("connections not answered yet", () => {
+  // Fails if one that sends half a hello, or a byte now and then, counts as one that has said it:
+  // enough of them would keep every command out.
+  it("half a hello is no hello: the oldest such closed for a new one", async (t) => {
+    const e = await endpoint(t);
+    const half: Awaited<ReturnType<typeof e.open>>[] = [];
+    for (let i = 0; i < CAPS.waiting; i++) {
+      const c = await e.open(null);
+      c.socket.write('{"op":"hello",');
+      half.push(c);
+    }
+    await until(() => e.net.waiting().open === CAPS.waiting);
+    half[0]?.socket.write('"v"');
+    const command = await e.open("fine");
+    assert.ok(await soon(() => command.got !== "" && half[0]?.closed === true));
+    assert.match(command.got, /"ok":true/);
+    assert.equal(half.filter((c) => c.closed).length, 1);
+  });
+
   // Fails if silent connections keep a command out, or another than the oldest silent one is
   // closed for it, or without saying why; or if more than the cap are kept.
   it("silent ones: the oldest closed for a new one, which is answered", async (t) => {
@@ -217,12 +244,17 @@ describe("the caps as the local process runs", () => {
     const counts = async () =>
       ((await again.request("local.status")) as { connections: Record<string, unknown> })
         .connections;
-    assert.deepEqual(await counts(), {
-      operator: { open: 2, max: 256 },
-      sessions: { open: 32, max: 256 },
-      adapters: { open: 0, max: 32 },
-      waiting: { open: 0, max: 64 },
+    const dev = { line: "default", name: "dev", host: null, session_id: null, open: 32 };
+    const { operator: mine, ...others } = await counts();
+    assert.deepEqual(others, {
+      sessions: { open: 32, max: 256, top: [dev] },
+      adapters: { open: 0, max: 32, top: [] },
+      waiting: { open: 0, max: 64, top: [] },
     });
+    assert.deepEqual([(mine as { open: number }).open, (mine as { max: number }).max], [2, 256]);
+    // Who holds the most is an operator's to know.
+    const theirs = (await seats[1]?.request("local.status")) as { connections: object };
+    assert.ok(!JSON.stringify(theirs.connections).includes("top"));
     seats[0]?.close();
     await until(
       async () => ((await counts())["sessions"] as { open: number }).open === CAPS.each - 1,
@@ -254,6 +286,94 @@ describe("the caps as the local process runs", () => {
       return in_ !== null;
     });
     assert.notEqual(in_, null);
+  });
+});
+
+describe("the operator's reserved connections", () => {
+  // Fails if, the operator's all taken, a person cannot see how the local process stands or stop
+  // it; if a reserved connection may do anything else, is kept by one that asks nothing, or is
+  // cut while it asks; if what is refused does not name the processes that hold the most; or if
+  // commands do not end with what it says.
+  it("all full, the reserved ones held too: after 10 s, local stop works", {
+    timeout: 60_000,
+  }, async (t) => {
+    const sb = new Sandbox(t);
+    const table = `${process.pid} 1 ${process.geteuid?.() ?? 0} Wed Dec  2 15:46:09 2026 sc\u202eript sh x`;
+    const local = inProcessWithStore(t, sb, () => ({
+      snapshots: new ProcessSnapshots({ read: async () => table }),
+      envReader: async () => null,
+    }));
+    await local.start(identity(sb.home));
+    const conns: RawConn[] = [];
+    t.after(() => {
+      for (const c of conns) c.close();
+    });
+    const open = async () => {
+      const c = await sb.raw();
+      conns.push(c);
+      return { c, hello: await c.helloReply({ pid: process.pid }) };
+    };
+    for (let i = 0; i < CAPS.operator; i++) {
+      const { hello } = await open();
+      assert.equal(hello["reserved"], undefined);
+    }
+    const said = /at most 256\); process \d+ \(sc\?ript\) has 256$/;
+    const code = (f: Record<string, unknown>) =>
+      (f["error"] ?? {}) as { code?: string; message?: string };
+    // One: the status, then anything else, which ends it.
+    const one = await open();
+    assert.equal(one.hello["reserved"], true);
+    const status = (await one.c.request("local.status"))["result"] as {
+      connections: { operator: { open: number; top: unknown[] } };
+    };
+    assert.deepEqual(status.connections.operator, {
+      open: 256,
+      max: 256,
+      top: [{ pid: process.pid, command: "sc?ript", open: 256 }],
+    });
+    const other = code(await one.c.request("line.list"));
+    assert.equal(other.code, "limit_reached");
+    assert.match(other.message ?? "", said);
+    assert.ok(await soon(() => one.c.closed), "ended by it");
+    // All of them held by programs that say nothing more.
+    for (let i = 0; i < CAPS.reserved; i++) assert.equal((await open()).hello["reserved"], true);
+    const full = code((await open()).hello);
+    assert.equal(full.code, "limit_reached");
+    assert.match(full.message ?? "", said);
+    const env = { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin" };
+    const run = async (argv: string[]) => {
+      const [out, err] = [new PassThrough(), new PassThrough()];
+      let text = "";
+      for (const x of [out, err]) x.on("data", (d: Buffer) => (text += d.toString()));
+      const ended = await main(argv, { env, stdin: Readable.from([]), stdout: out, stderr: err });
+      await new Promise((r) => setImmediate(r));
+      return { code: ended, text };
+    };
+    const now = await run(["local", "status"]);
+    assert.equal(now.code, EXIT.error);
+    assert.match(now.text, /too many connections: yours outside sessions/);
+    const from = Date.now();
+    const freed = await soon(async () => (await run(["local", "status"])).code === EXIT.ok, 20_000);
+    assert.ok(freed, "a reserved one is free again");
+    assert.ok(Date.now() - from > 5_000, "not at once: they were held");
+    // Another command says why it cannot; doctor finds just that, with the status.
+    const lines = await run(["line", "ls"]);
+    assert.equal(lines.code, EXIT.error);
+    assert.match(lines.text, /too many connections/);
+    const found = await run(["doctor", "--json"]);
+    const json = JSON.parse(found.text) as {
+      local: { pid: number } | null;
+      rules: unknown;
+      checks: { level: string; code: string; message: string }[];
+    };
+    assert.deepEqual([json.local?.pid, json.rules], [process.pid, null]);
+    assert.deepEqual(
+      json.checks.map((x) => [x.level, x.code]),
+      [["error", "connections"]],
+    );
+    assert.match(json.checks[0]?.message ?? "", /process \d+ \(sc\?ript\) has 256/);
+    const stop = await run(["local", "stop"]);
+    assert.equal(stop.code, EXIT.ok, stop.text);
   });
 });
 

@@ -19,7 +19,13 @@ import {
 import type { LocalLog } from "../log.ts";
 import { type Hello, parseHello } from "../protocol/hello.ts";
 import { STOPPING } from "../stopping.ts";
-import { CONNECTION_CAPS, limitReached } from "./connection-caps.ts";
+import {
+  type ClassCount,
+  CONNECTION_CAPS,
+  limitReached,
+  RESERVED_IDLE_MS,
+  RESERVED_OPS,
+} from "./connection-caps.ts";
 
 // Connections of the local protocol (specification 4.14): framing, the hello handshake,
 // dispatching requests by `op`, request ids, and streams. What each request does is up to the
@@ -61,6 +67,10 @@ export interface Conn {
   backlog: (string | null)[] | null;
   /** Its caller changed: no new requests; caller_changed once those in flight are answered. */
   retiring: boolean;
+  /** The timer of a reserved connection with nothing asked (4.14); null: not one, or busy. */
+  idleTimer: NodeJS.Timeout | null;
+  /** One of the operator's reserved ones: RESERVED_OPS only. */
+  reserved: boolean;
   /** A hello frame arrived (identification may still be under way, e.g. held for a launch). */
   helloSeen: boolean;
 }
@@ -123,6 +133,10 @@ export interface Handlers {
   ): { fields: Record<string, unknown>; written?(ok: boolean): void } | null;
   /** Whether the hello of `conn` is held for a launch: that has a limit of its own. */
   held?(conn: Conn): boolean;
+  /** Whether `conn`, identified, is one of the operator's reserved ones (4.14). */
+  reserved?(conn: Conn): boolean;
+  /** What a request it may not make is answered; it is closed then. */
+  reservedRefusal?(): Promise<ProtocolError>;
   requests: ReadonlyMap<string, RequestHandler>;
   streams: ReadonlyMap<string, StreamHandler>;
 }
@@ -294,6 +308,8 @@ export class Stream {
 export interface ConnectionOptions {
   /** Default HELLO_TIMEOUT_MS. */
   helloTimeoutMs?: number;
+  /** Default RESERVED_IDLE_MS. */
+  reservedIdleMs?: number;
 }
 
 /** What a connection holds, for diagnostics and tests. */
@@ -311,6 +327,7 @@ export class Connections {
   private readonly log: LocalLog;
   private readonly handlers: Handlers;
   private readonly helloTimeoutMs: number;
+  private readonly reservedIdleMs: number;
   private readonly conns = new Set<Conn>();
   private server: Server | null = null;
   private nextConnId = 1;
@@ -319,6 +336,7 @@ export class Connections {
     this.log = log;
     this.handlers = handlers;
     this.helloTimeoutMs = options.helloTimeoutMs ?? HELLO_TIMEOUT_MS;
+    this.reservedIdleMs = options.reservedIdleMs ?? RESERVED_IDLE_MS;
   }
 
   stats(): ConnectionStats[] {
@@ -434,8 +452,9 @@ export class Connections {
   }
 
   /** How many wait for their hello's answer (local.status `connections`). */
-  waiting(): { open: number; max: number } {
-    return { open: this.unanswered().length, max: CONNECTION_CAPS.waiting };
+  waiting(top = false): ClassCount {
+    const open = this.unanswered().length;
+    return { open, max: CONNECTION_CAPS.waiting, ...(top ? { top: [] } : {}) };
   }
 
   /**
@@ -469,6 +488,8 @@ export class Connections {
       backlog: null,
       retiring: false,
       helloSeen: false,
+      reserved: false,
+      idleTimer: null,
     };
     this.conns.add(conn);
     // Only for a connection that sends nothing: identifying a hello may take longer (a hello
@@ -507,6 +528,7 @@ export class Connections {
     socket.on("error", () => {});
     socket.on("close", () => {
       clearTimeout(helloTimer);
+      if (conn.idleTimer !== null) clearTimeout(conn.idleTimer);
       decoder.stop();
       conn.closed = true;
       this.conns.delete(conn);
@@ -608,13 +630,19 @@ export class Connections {
       }
       conn.hello = hello;
       conn.caller = caller;
+      conn.reserved = this.handlers.reserved?.(conn) === true;
       const extra = this.handlers.helloExtra?.(caller, conn) ?? null;
       // The base fields last: an extra never replaces them.
       this.send(
         conn,
-        { ...extra?.fields, ...helloReply(PROTOCOL_VERSION, caller, { ...LIMITS }) },
+        {
+          ...extra?.fields,
+          ...helloReply(PROTOCOL_VERSION, caller, { ...LIMITS }),
+          ...(conn.reserved ? { reserved: true } : {}),
+        },
         extra?.written,
       );
+      this.reservedIdle(conn);
     } catch (err) {
       conn.backlog = null;
       this.fail(conn, null, this.asProtocolError(err, "hello"));
@@ -623,6 +651,19 @@ export class Connections {
     const backlog = conn.backlog;
     conn.backlog = null;
     for (const text of backlog) this.onFrame(conn, text);
+  }
+
+  /** A reserved connection is not kept by one that asks nothing: closed after a while (4.14). */
+  private reservedIdle(conn: Conn): void {
+    if (!conn.reserved || conn.closed) return;
+    if (conn.idleTimer !== null) clearTimeout(conn.idleTimer);
+    conn.idleTimer = null;
+    if (conn.pending.size > 0) return;
+    conn.idleTimer = setTimeout(() => {
+      const why = `a reserved connection with no request for ${this.reservedIdleMs} ms`;
+      this.fail(conn, null, new ProtocolError("limit_reached", why));
+    }, this.reservedIdleMs);
+    conn.idleTimer.unref();
   }
 
   /**
@@ -651,9 +692,15 @@ export class Connections {
 
   private async dispatch(conn: Conn, request: Request): Promise<void> {
     const { id, op } = request;
+    if (conn.reserved && !RESERVED_OPS.has(op)) {
+      const refusal = await this.handlers.reservedRefusal?.();
+      this.fail(conn, id, refusal ?? limitReached("reserved", CONNECTION_CAPS.reserved));
+      return;
+    }
     const caller = conn.caller as Caller;
     const ctx: RequestContext = { conn, caller, request };
     conn.pending.add(id);
+    this.reservedIdle(conn);
     let stream: Stream | null = null;
     try {
       let result: unknown;
@@ -680,11 +727,13 @@ export class Connections {
       stream?.opened();
       if (stream === null || stream.closed) conn.pending.delete(id);
       this.finishRetiring(conn);
+      this.reservedIdle(conn);
     } catch (err) {
       stream?.close();
       conn.pending.delete(id);
       this.send(conn, errorReply(id, this.asProtocolError(err, op).body()));
       this.finishRetiring(conn);
+      this.reservedIdle(conn);
     }
   }
 

@@ -142,10 +142,10 @@ describe("local.status (4.14)", () => {
         remote_wildcard_seats: [],
         // This connection, an operator's (4.14).
         connections: {
-          operator: { open: 1, max: 256 },
-          sessions: { open: 0, max: 256 },
-          adapters: { open: 0, max: 32 },
-          waiting: { open: 0, max: 64 },
+          operator: { open: 1, max: 256, top: [] },
+          sessions: { open: 0, max: 256, top: [] },
+          adapters: { open: 0, max: 32, top: [] },
+          waiting: { open: 0, max: 64, top: [] },
         },
         cloud: {
           state: "none",
