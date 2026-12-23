@@ -3,7 +3,7 @@
 // run, and nothing under ~/.dsh is read (DSH_HOME points at a temporary directory).
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -17,6 +17,8 @@ import type { LaunchEvent } from "../src/adapters/claude-code/types.ts";
 import { contextOf, DshAdapter, type DshOptions, runInfo } from "../src/adapters/dsh/adapter.ts";
 import type { BatchOptions, BatchResult } from "../src/adapters/dsh/batch.ts";
 import { declaration } from "../src/adapters/dsh/declaration.ts";
+import { runsDsh } from "../src/adapters/dsh/plugin-channel.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
 
 const S1 = "session-0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
 const S2 = "session-7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3";
@@ -124,7 +126,7 @@ test("the declaration: per_batch, DSH_HOME, start_options, node running dsh, no 
   assert.deepEqual(d.start_options, ["provider", "model", "approvals", "approval_timeout_seconds"]);
   assert.equal(d.default_account, "explicit", "~/.dsh only when taken in (4.14)");
   assert.deepEqual(d.host_process.include_args, ["@deepseek-ai/dsh/lib/bin.js"]);
-  assert.deepEqual(d.host_process.exe, ["dsh", "node"]);
+  assert.deepEqual(d.host_process.exe, ["dsh", "node", "bun", "deno"]);
   assert.equal(d.open_command, null);
   assert.equal("attach_command" in d, false);
   assert.deepEqual(d.session_env, []);
@@ -586,7 +588,8 @@ test("the environment reported is the configured entry for the session's DSH_HOM
 
 // Fails if the process an accepted plugin is in is not reported (a command under it would be the
 // operator's, 4.2) before it has any session, twice for two plugins of one process, still after
-// the connection goes, or when it is not a live process of this user (4.14 session_processes).
+// the connection goes, or when it is not a live process of this user that dsh can run in (a
+// person's shell, whose commands would all be a session's; 4.14 session_processes).
 test("the processes plugins connect from: checked, each once, gone with the connection", async (t) => {
   const { connect } = await import("node:net");
   const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
@@ -613,13 +616,18 @@ test("the processes plugins connect from: checked, each once, gone with the conn
   await until(() => same([process.pid]));
   assert.deepEqual(last()?.["session_processes"], [process.pid], "with no session yet");
   const two = await plugin(process.pid);
-  // A process that has ended, init (another user's), and what is no process id.
+  // A shell, a process that has ended, another user's, and what is no process id.
+  const shell = spawn("/bin/sh", ["-c", "read x"], { stdio: ["pipe", "ignore", "ignore"] });
+  t.after(() => shell.kill("SIGKILL"));
   const ended = spawnSync(process.execPath, ["-e", ""]).pid;
-  for (const bad of [ended, 1, 0, -1, 1.5, "7", null]) await plugin(bad);
+  const bad = [shell.pid, ended, 1, 0, -1, 1.5, "7", null];
+  for (const pid of bad) await plugin(pid);
+  await until(() => logs.filter((l) => l.includes("left out")).length === bad.length);
   await r.adapter.scanOnce();
   await r.adapter.scanOnce();
   assert.deepEqual(last()?.["session_processes"], [process.pid]);
-  assert.equal(logs.filter((l) => l.includes("not a live process of this user")).length, 7);
+  assert.equal(logs.filter((l) => l.includes("left out")).length, bad.length);
+  assert.equal(await runsDsh(process.pid, new ProcessSnapshots(), 12_345), false, "another user's");
   one.destroy();
   two.destroy();
   await until(() => last() !== undefined && !("session_processes" in (last() as object)));

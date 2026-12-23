@@ -23,7 +23,9 @@
 
 import { chmodSync, lstatSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
+import { namedAsHost, ProcessSnapshots } from "../../local/proctree.ts";
 import { SESSION_ID } from "./batch.ts";
+import { HOST_PROCESS } from "./declaration.ts";
 
 /** One line's most bytes: a line longer than this ends the connection. */
 const LINE_MAX = 1024 * 1024;
@@ -102,7 +104,7 @@ export interface ChannelOptions {
 
 interface Conn {
   socket: Socket;
-  /** `pid`: as the plugin says, once checked (ownProcess); null when it does not hold. */
+  /** `pid`: as the plugin says, once checked (runsDsh); null until then, or when it fails. */
   hello: { dshHome: string; profile: string | null; pid: number | null } | null;
   sessions: PluginSession[];
   waiting: Map<string, (r: { ok: boolean; error: string | null }) => void>;
@@ -115,18 +117,21 @@ interface Conn {
 }
 
 /**
- * Whether `pid` is a live process of this user (4.11 "dsh"): a signal 0 reaches it. What the
- * plugin says of itself, not the connection's peer (Node gives none, decision 0002): a guardrail,
- * and all a false one does is have commands under that process taken for a session's (4.2).
+ * Whether `pid` can be the process a plugin says it is in (4.11 "dsh", 4.14 `session_processes`):
+ * alive, this user's, and named as one of the declared `host_process.exe`. It is what the plugin
+ * says of itself, not the connection's peer (Node gives none, decision 0002): a guardrail. A
+ * false one gives nobody more; the name keeps it from being a person's shell or terminal, whose
+ * every command would then be taken for a session's.
  */
-export function ownProcess(pid: unknown): pid is number {
+export async function runsDsh(
+  pid: unknown,
+  snapshots: ProcessSnapshots,
+  euid: number = process.geteuid?.() ?? -1,
+): Promise<boolean> {
   if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
+  // The shared snapshot may be older than the process.
+  const p = (await snapshots.current())?.get(pid) ?? (await snapshots.fresh())?.get(pid);
+  return p !== undefined && p.uid === euid && namedAsHost(p.exe, p.args, HOST_PROCESS.exe);
 }
 
 /** The key of a session across processes. */
@@ -206,6 +211,8 @@ export class PluginChannel {
     }
     return out;
   }
+
+  private readonly snapshots = new ProcessSnapshots();
 
   /** The processes the accepted plugins are in, now (4.14 `session_processes`), each once. */
   processes(): number[] {
@@ -317,6 +324,20 @@ export class PluginChannel {
     socket.on("error", gone);
   }
 
+  /** The process it says it is in: reported once checked, before it has any session. */
+  private async checkProcess(conn: Conn, pid: unknown): Promise<void> {
+    const runs = await runsDsh(pid, this.snapshots);
+    if (conn.hello === null || !this.conns.has(conn)) return;
+    if (runs) {
+      conn.hello.pid = pid as number;
+      this.o.onSessions?.();
+      return;
+    }
+    this.o.log(
+      `dsh plugin of ${conn.hello.dshHome}: process ${JSON.stringify(pid ?? null).slice(0, 40)} is not a live process of this user that dsh runs in; left out`,
+    );
+  }
+
   private onLine(conn: Conn, m: unknown): void {
     if (!isObject(m) || typeof m["type"] !== "string") return;
     if (conn.hello === null) {
@@ -346,17 +367,14 @@ export class PluginChannel {
       conn.hello = {
         dshHome,
         profile: typeof m["profile"] === "string" ? m["profile"] : null,
-        pid: ownProcess(m["pid"]) ? m["pid"] : null,
+        pid: null,
       };
       send(conn.socket, { type: "hello", ok: true, version: this.o.version });
       this.o.log(
         `dsh plugin ${version} connected: ${conn.hello.profile ?? "a profile"} of ${dshHome}` +
-          (conn.hello.pid === null
-            ? ": its process id is not a live process of this user, left out"
-            : ` (pid ${conn.hello.pid})`),
+          (typeof m["pid"] === "number" ? ` (pid ${m["pid"]})` : ""),
       );
-      // The process it is in, before it reports a session.
-      this.o.onSessions?.();
+      void this.checkProcess(conn, m["pid"]);
       return;
     }
     const home = conn.hello.dshHome;

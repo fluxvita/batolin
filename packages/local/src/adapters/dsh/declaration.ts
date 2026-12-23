@@ -14,7 +14,7 @@ export const ACCOUNT_ENV = ["DSH_HOME"] as const;
  * command in one of them is known only as some dsh session (4.2, 4.11).
  */
 export const HOST_PROCESS = {
-  exe: ["dsh", "node"],
+  exe: ["dsh", "node", "bun", "deno"],
   exclude_args: [],
   resident_args: [],
   include_args: ["@deepseek-ai/dsh/lib/bin.js"],
