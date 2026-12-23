@@ -305,6 +305,7 @@ export class DshAdapter {
             if (typeof info !== "string") this.launched.set(ref.session_id, info);
           }
         }
+        this.dropEnded();
         return Promise.resolve();
       case "assigned":
         this.own(event);
@@ -327,6 +328,18 @@ export class DshAdapter {
         return Promise.resolve();
       default:
         return Promise.resolve();
+    }
+  }
+
+  /**
+   * What waited for instances that are no longer there (ended while this adapter was away): not
+   * sent. The local process marked it unconfirmed, and its sender was told so.
+   */
+  private dropEnded(): void {
+    for (const [id, queue] of [...this.pending]) {
+      const kept = queue.filter((e) => this.owned.get(id)?.instance === e.instance);
+      if (kept.length > 0) this.pending.set(id, kept);
+      else this.pending.delete(id);
     }
   }
 
@@ -567,8 +580,9 @@ export class DshAdapter {
   private async scan(link: AdapterLink): Promise<void> {
     try {
       // Every account taken in is read, whether or not a seat has a session there: one left out
-      // is one this adapter could not list. And batolin's own sessions, each looked for under its
-      // own DSH_HOME, only that one: a data directory that is neither is never read (4.11 "dsh").
+      // is one this adapter could not list. No other data directory is (4.11 "dsh"), not even
+      // that of an instance of batolin's whose account was just taken out: it is not listed, and
+      // only finishes its batch (4.8).
       const homes = new Map<string, Set<string> | null>();
       const read = (home: string) => {
         if (homes.has(home)) return;
@@ -578,9 +592,6 @@ export class DshAdapter {
         for (const id of ids) if (present?.has(id)) this.onDisk.add(id);
       };
       for (const e of this.scanEnvs) read(e["DSH_HOME"] || this.dshHome());
-      for (const i of this.owned.values()) {
-        if (this.launched.has(i.session_id)) read(this.homeOf(i.session_id));
-      }
       // Sessions a person opened, as the plugin reports them: the held ones and those titled
       // <line>:<seat> (4.2); every other title stays in this process.
       const fromPlugin = [...(this.channel?.sessions().values() ?? [])]

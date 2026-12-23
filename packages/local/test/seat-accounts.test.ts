@@ -16,7 +16,7 @@ import {
   until,
   writeFileSync,
 } from "./helpers.ts";
-import { ok } from "./world.ts";
+import { code, ok } from "./world.ts";
 
 assertNotRoot();
 
@@ -137,6 +137,11 @@ async function rig(t: TestContext, dsh: unknown, env: Record<string, string> = {
     orch,
     send,
     live,
+    /** What a sender waiting for the seat to be done with `id` is told. */
+    waited: async (id: string) => {
+      const w = { seat: "review", until: ["idle"], after: id, timeout_ms: 8000 };
+      return code(await orch.request("seat.wait", w));
+    },
     stage: (id: string) => store.messaging.delivery(id, "review")?.stage,
     hold: (p: Promise<void> | null) => {
       hold = p;
@@ -153,9 +158,9 @@ test("no account taken in: not started, and why; taken in: started without seat 
   assert.equal(r.batches.length, 0);
   const s = await r.status();
   assert.equal(s.state, "failed");
-  const code = { code: "account_not_taken_in", kind: "dsh", variable: "DSH_HOME" };
-  assert.deepEqual(s.launcher, { ...code, wanted: null, accounts: [] });
-  assert.deepEqual((await r.status(r.orch)).launcher, code, "a session: no directories");
+  const why = { code: "account_not_taken_in", kind: "dsh", variable: "DSH_HOME" };
+  assert.deepEqual(s.launcher, { ...why, wanted: null, accounts: [] });
+  assert.deepEqual((await r.status(r.orch)).launcher, why, "a session: no directories");
   r.configure({ env: {} });
   await r.adopt();
   await until(() => r.batches.length === 1 && r.live());
@@ -225,11 +230,34 @@ test("the last account taken out with no adapter there: ended all the same", asy
   const stop = await r.start();
   await until(() => r.live());
   await settle();
+  // One message in a batch that runs (its turn began, so it is done with, 4.14), one waiting for
+  // that batch: handed over, and never started.
+  r.hold(new Promise(() => {}));
+  const ids = [await r.send("running"), await r.send("waiting")];
+  await until(() => ids.every((id) => r.stage(id) === "handed"));
+  const told = r.waited(ids[1] as string);
   await stop();
+  r.hold(null);
   r.configure(undefined);
   await r.adopt();
   await until(() => !r.live());
+  assert.equal(r.stage(ids[1] as string), "unconfirmed");
+  assert.equal(await told, "delivery_unconfirmed");
   await settle();
   const s = await r.status();
   assert.deepEqual([s.state, s.launcher?.["code"]], ["failed", "account_not_taken_in"]);
+  // The account and the adapter back: the seat goes on, without those two.
+  const before = r.batches.length;
+  r.configure({ env: {} });
+  await r.adopt();
+  await r.start();
+  await until(() => r.live());
+  await settle();
+  assert.doesNotMatch(
+    r.batches
+      .slice(before)
+      .map((b) => b.prompt)
+      .join("\n"),
+    /running|waiting/,
+  );
 });

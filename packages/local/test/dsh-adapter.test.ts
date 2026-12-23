@@ -248,6 +248,51 @@ test("a session someone has open waits and is tried again; a batch at a time per
   assert.equal(calls, 4);
 });
 
+// Fails if a batch that waited for an instance is started after the adapter came back and the
+// instance is no longer there (4.8: ended meanwhile, what it was handed unconfirmed), or one of
+// an instance still there is not.
+test("back after a gap: what waited for an instance that ended is not sent", async (t) => {
+  for (const ended of [true, false]) {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((res) => {
+      release = res;
+    });
+    const prompts: string[] = [];
+    const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
+      runBatch: async (o) => {
+        prompts.push(o.prompt);
+        o.onRead?.();
+        if (o.prompt === "running") await gate;
+        return ok();
+      },
+    });
+    await r.adapter.onEvent({ event: "launch", ...launch() });
+    const ref = { line: "default", seat: "review", instance: "1.1", session_id: S1, pid: 0 };
+    void r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["1"], text: "running" });
+    void r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["2"], text: "waiting" });
+    const instances = ended ? [] : [{ ...ref, launch: launch() }];
+    await r.adapter.onEvent({ event: "instances", instances });
+    release();
+    await new Promise((x) => setTimeout(x, 30));
+    await r.adapter.scanOnce();
+    await new Promise((x) => setTimeout(x, 30));
+    assert.deepEqual(prompts, ["begin", "running", ...(ended ? [] : ["waiting"])]);
+  }
+});
+
+// Fails if the data directory of an account taken out is still read or listed because an
+// instance of batolin's there has yet to end (4.8).
+test("an account taken out while an instance ends: read and listed no more", async (t) => {
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
+  mkdirSync(join(r.dshHome, "sessions", "-w-", S1), { recursive: true });
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  await r.adapter.scanOnce();
+  assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params["listed"], [{}]);
+  await r.adapter.onEvent({ event: "scan", scan: [] });
+  await r.adapter.scanOnce();
+  assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params, { sessions: [], listed: [] });
+});
+
 test("the scan lists sessions still on disk, and a working then idle state", async (t) => {
   const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
   mkdirSync(join(r.dshHome, "sessions"));
