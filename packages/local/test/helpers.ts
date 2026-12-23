@@ -23,12 +23,19 @@ import { type CheckedHome, HOME_ENV, type Paths, pathsFor } from "../src/home.ts
 import { makeCertificate } from "../src/hub/lan/certificate.ts";
 import { CLAUDE_CODE_MAIN } from "../src/local/builtin-adapters.ts";
 import { LocalProcess, type Registry } from "../src/local/process.ts";
+import { processTableForTests } from "../src/local/proctree.ts";
 import { Store } from "../src/local/store/store.ts";
 import { LocalLog } from "../src/log.ts";
 
 // The tests' own process tree may be a host session's (they may run inside one): the command
 // line's process tree check says operator unless a test passes its own (Io.inHostSession).
 processTreeForTests.inHostSession = async () => false;
+// The same for a local process run in this one: this test is where the process tree begins.
+processTableForTests.root = process.pid;
+// And for the ones started as processes of their own, through a preload of this directory's.
+process.env["BL_TEST_ROOT_PID"] = String(process.pid);
+process.env["NODE_OPTIONS"] =
+  `${process.env["NODE_OPTIONS"] ?? ""} --import=${new URL("./root-tree.ts", import.meta.url).href}`.trim();
 
 export { LOCAL_MAIN };
 

@@ -1,0 +1,35 @@
+// Runs the system's own `ps` (4.2). By its absolute path, never PATH's, and with none of the
+// caller's environment but the time zone: a session's command line could otherwise put a `ps` of
+// its own first, or have the command lines cut short (COLUMNS), and pass for a person's.
+
+import { execFile } from "node:child_process";
+
+/** Where `ps` is: macOS has the one; Linux distributions one or both. */
+export const PS_PATHS: readonly string[] =
+  process.platform === "linux" ? ["/usr/bin/ps", "/bin/ps"] : ["/bin/ps"];
+
+/**
+ * The output of `ps`; rejects when it fails, or is at none of `paths`. The error says nothing of
+ * the output: it can hold other processes' environments.
+ */
+export async function runPs(
+  args: readonly string[],
+  o: { timeout: number; maxBuffer: number },
+  paths: readonly string[] = PS_PATHS,
+): Promise<string> {
+  const tz = process.env["TZ"];
+  // LC_ALL: a fixed format for lstart ("Wed Dec  2 15:46:09 2026"), so it parses as a time.
+  const env = { PATH: "/bin:/usr/bin", LC_ALL: "C", ...(tz === undefined ? {} : { TZ: tz }) };
+  for (const path of paths) {
+    const out = await new Promise<string | null>((resolve, reject) => {
+      execFile(path, [...args], { ...o, encoding: "utf8", env }, (error, stdout) => {
+        if (error === null) resolve(stdout);
+        // Not at this path: the next one. Any other failure is one.
+        else if (error.code === "ENOENT") resolve(null);
+        else reject(new Error("ps failed"));
+      });
+    });
+    if (out !== null) return out;
+  }
+  throw new Error("no ps");
+}
