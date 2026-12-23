@@ -10,3 +10,4 @@
 - `start` also lists the Claude Code and dsh accounts set in its own environment (`CLAUDE_CONFIG_DIR`, `DSH_HOME`) and those your running sessions use. It reads only those variables of the running sessions.
 - Once dsh is taken in, `start` lists its profiles and puts the plugin into those you choose. With `--yes`, it puts the plugin only into those named with `--dsh-profile <name>`.
 - The dsh that put the plugin into a profile is recorded. `account rm` and `uninstall` use it first to take the plugin out.
+- A session cannot name the program batolin runs (`--exe`, `--dsh`), and `hosts.json` is written only after you have made your choice in `start`.
