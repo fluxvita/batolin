@@ -14,7 +14,8 @@
 
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
-import { type ProcessTable, sameStart } from "./proctree.ts";
+import { sameStart } from "./process-start.ts";
+import type { ProcessTable } from "./proctree.ts";
 import type { InstanceRecord } from "./store/identities.ts";
 import type { Store } from "./store/store.ts";
 

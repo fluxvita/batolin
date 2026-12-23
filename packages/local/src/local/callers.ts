@@ -22,12 +22,12 @@ import type { Conn, RequestContext } from "./connections.ts";
 import { BUILTIN_HOST_PROCESS, hostByFeatures, type KnownHost } from "./host-process.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
 import type { NamePolicy } from "./policy.ts";
+import { sameStart } from "./process-start.ts";
 import {
   ancestors,
   looksLikeHostProcess,
   type ProcessSnapshots,
   type ProcessTable,
-  sameStart,
 } from "./proctree.ts";
 import type {
   Identities,
@@ -631,7 +631,7 @@ export class Callers {
       }
       const hosts = this.knownHosts();
       for (const p of chain) {
-        const start = t.get(p)?.start ?? "";
+        const start = t.get(p)?.start ?? null;
         const listed = this.o.hostSessions.byPid(p);
         const session: RecordedSession = {
           host: listed?.host ?? null,

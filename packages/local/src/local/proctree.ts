@@ -1,4 +1,5 @@
 import { statSync } from "node:fs";
+import { type ProcessStart, parseLstart } from "./process-start.ts";
 import { runPs } from "./ps.ts";
 
 // The process table, to walk from a caller's pid up to its host session (4.2). One snapshot
@@ -13,8 +14,8 @@ const PS_MAX_BUFFER = 8 * 1024 * 1024;
 export interface ProcessEntry {
   ppid: number;
   uid: number;
-  /** When the process started, as ps prints it (whitespace normalised); compared, not parsed. */
-  start: string;
+  /** When the process started; null if ps did not say. */
+  start: ProcessStart | null;
   /** Its executable's name (ps `ucomm`: no directory; cut to the platform's length). */
   exe: string;
   /** Its command line as ps prints it (whitespace normalised); empty if none was printed. */
@@ -45,7 +46,7 @@ export function parseProcessTable(output: string): ProcessTable {
     table.set(pid, {
       ppid,
       uid,
-      start: parts.slice(3, 3 + LSTART_WORDS).join(" "),
+      start: parseLstart(parts.slice(3, 3 + LSTART_WORDS).join(" ")),
       exe: parts[3 + LSTART_WORDS] ?? "",
       args: parts.slice(4 + LSTART_WORDS).join(" "),
     });
@@ -287,19 +288,6 @@ export class ProcessSnapshots {
     this.cached = { at: this.now(), table };
     return table;
   }
-}
-
-/**
- * Whether two start times (as ps prints them) are the same process start. Compared as times
- * with a tolerance of one second when both parse (Linux derives lstart from the boot time and
- * can round differently between reads); otherwise as text.
- */
-export function sameStart(a: string | null, b: string | null): boolean {
-  if (a === null || b === null) return false;
-  const ta = Date.parse(a);
-  const tb = Date.parse(b);
-  if (Number.isNaN(ta) || Number.isNaN(tb)) return a === b;
-  return Math.abs(ta - tb) <= 1000;
 }
 
 /**
