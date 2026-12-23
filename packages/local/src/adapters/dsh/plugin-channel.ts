@@ -147,10 +147,13 @@ export async function dshProcess(
 ): Promise<DshProcess | null> {
   if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1) return null;
   // The shared snapshot may be older than the process.
-  const p = (await snapshots.current())?.get(pid) ?? (await snapshots.fresh())?.get(pid);
-  if (p === undefined || p.uid !== euid || !namedAsHost(p.exe, p.args, HOST_PROCESS.exe)) {
-    return null;
-  }
+  let table = await snapshots.current();
+  if (table?.get(pid) === undefined) table = await snapshots.fresh();
+  const p = table?.get(pid);
+  if (table === null || p === undefined || p.uid !== euid) return null;
+  // Without its command line, by the executable alone.
+  const args = (await snapshots.commandsOf(table, [pid])).get(pid)?.args ?? "";
+  if (!namedAsHost(p.exe, args, HOST_PROCESS.exe)) return null;
   return { pid, started_at: p.start };
 }
 

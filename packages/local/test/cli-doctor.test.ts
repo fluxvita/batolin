@@ -72,6 +72,34 @@ const seat = (name: string, run: string, line = "default", kind = "claude-code")
 });
 
 describe("batolin doctor: the adapters", () => {
+  // Fails if a person whose commands counted as a session's for want of a process table is not
+  // told by doctor, on whichever line; or is told of what is long past.
+  it("callers whose processes could not be read lately", async (t) => {
+    const { local, env } = await serve(t, [seat("bot", "manual", "ops")]);
+    const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const failed = (minutes: number, line: string, message: string) =>
+      local.store?.appendEvent({
+        ts: at(minutes),
+        type: "degraded",
+        line,
+        reason: "process_lookup_failed",
+        message,
+      });
+    const said = async () =>
+      JSON.parse((await cli(["doctor", "--json"], env)).stdout)
+        .checks.filter((c: { code: string }) => c.code === "process_lookup_failed")
+        .map((c: { level: string; message: string }) => `${c.level}: ${c.message}`);
+    failed(120, "default", "long past");
+    assert.deepEqual(await said(), []);
+    failed(9, "default", "ps failed");
+    failed(5, "ops", "ps did not finish within 2000 ms");
+    const [message, ...more] = await said();
+    assert.deepEqual(more, []);
+    assert.match(message, /^info: .*of 2 caller\(s\).*: ps did not finish within 2000 ms;/);
+    failed(2, "ops", "ps failed");
+    assert.match((await said())[0], /^warning: .*of 3 caller\(s\)/);
+  });
+
   // Fails if a host of declared seats with no adapter online is not named in a warning, whatever
   // the seats' run (manual too) and line, a warning changes the exit code, or "none online" is
   // not said.
