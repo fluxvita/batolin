@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { freePort } from "../hub/ports.ts";
 import { type Device, devices } from "./devices.ts";
+import { NOT_AMONG_FEW } from "./few.ts";
 import { CONFIRMED, connected, hubUp, joined, localsUp, seat, seats, teamShared } from "./steps.ts";
 
 // A LAN hub handed over to a device whose batolin is a later one (5.11, decision record 0040),
@@ -15,7 +16,9 @@ interface HubState {
   moved_away: unknown;
 }
 
-describe("a hand-over between different batolin versions, every part a process of its own", () => {
+describe("a hand-over between different batolin versions, every part a process of its own", {
+  skip: NOT_AMONG_FEW,
+}, () => {
   // Fails if the hub is handed over to a device whose hub storage is another version's, or the
   // refusal does not name the device to upgrade first; if anything is left of it (a proposal, a
   // hub no longer serving, a message not getting through); or if, the versions equal again, the
