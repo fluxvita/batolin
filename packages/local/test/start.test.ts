@@ -951,6 +951,40 @@ describe("start: the hosts' executables (4.13 step 2)", () => {
 });
 
 describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
+  // Fails if the profile batolin's seats run in is made without being chosen (--yes alone), not
+  // made with --dsh-seat-profile, or made again once there (dsh would replace it).
+  it("--dsh-seat-profile: made only when given, from the sdk template, once", async (t) => {
+    const s = await serve(t);
+    const profile = join(s.home, ".dsh", "profiles", "batolin");
+    mkdirSync(join(s.home, ".dsh", "profiles"), { recursive: true });
+    const log = join(s.home, "dsh-calls.log");
+    const fakeDsh = join(s.home, "dsh-bin", "dsh");
+    mkdirSync(join(s.home, "dsh-bin"));
+    writeFileSync(
+      fakeDsh,
+      `#!/bin/sh\necho "$*" >> ${JSON.stringify(log)}\n[ "$1" = "--version" ] && echo 0.3.0-rc.4\n[ "$3" = "--from-default-profile" ] && mkdir -p "$DSH_HOME/profiles/$2"\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    assert.equal((await cli(["account", "add", "--host", "dsh", "--yes"], s.env)).code, EXIT.ok);
+    const start = async (...more: string[]) => {
+      const argv = ["start", "--yes", "--line", "proj", "--exe", `dsh=${fakeDsh}`, "--json"];
+      const r = await cli([...argv, ...more], s.env);
+      assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
+      const accounts = JSON.parse(r.stdout).accounts as { host: string; seat_profile?: unknown }[];
+      return accounts.find((a) => a.host === "dsh")?.seat_profile;
+    };
+    const makes = () =>
+      readFileSync(log, "utf8")
+        .split("\n")
+        .filter((l) => l.includes("--from-default-profile"));
+    assert.equal(await start(), "skipped");
+    assert.equal(existsSync(profile), false);
+    assert.equal(await start("--dsh-seat-profile"), "made");
+    assert.equal(existsSync(profile), true);
+    assert.equal(await start("--dsh-seat-profile"), null);
+    assert.deepEqual(makes(), ["--profile batolin --from-default-profile sdk"]);
+  });
+
   // Fails if, with --yes, a profile not named with --dsh-profile gets the plugin, the named one
   // does not (dsh's own `plugin add`, then recorded in accounts.json), a profile with it already
   // is not shown so, or a named profile that does not exist is not a usage error.
