@@ -15,7 +15,7 @@ export interface JoinPort extends Pick<JoinView, "seatOf" | "holder" | "elsewher
    * Why the session may not be this seat now, checked as when it joined (4.2); null when it may.
    * A seat with management rights never: an operator gives it again.
    */
-  refusal: (line: string, seat: string, session: JoinRecord) => string | null;
+  refusal: (line: string, seat: string, session: JoinRecord) => JoinRefusal | null;
   /** Whether the seat has a live instance, or a launch out. */
   busy: (line: string, seat: string) => boolean;
   /**
@@ -23,6 +23,8 @@ export interface JoinPort extends Pick<JoinView, "seatOf" | "holder" | "elsewher
    * background; `then` is called once it is.
    */
   registered: (line: string, seat: string, then: () => void) => boolean;
+  /** Why that did not succeed the last time; null when it is not known to fail. */
+  unregistered: (line: string, seat: string) => JoinRefusal | null;
   /** The session becomes the seat's new instance. */
   become: (record: JoinRecord) => void;
 }
@@ -40,13 +42,27 @@ export interface JoinWaiting {
   since: number;
 }
 
+/** Why a session that joined a seat, and is open, is not that seat (4.14 `joins_refused`). */
+export type JoinRefusal =
+  | "line_missing"
+  | "not_allowed"
+  | "name_taken"
+  | "offline"
+  | "admin"
+  | "superseded";
+
+/** 4.14 local.status `joins_refused`. */
 export interface JoinRefused {
   host: string;
   session_id: string;
+  name: string | null;
   line: string;
   seat: string;
-  reason: string;
+  reason: JoinRefusal;
 }
+
+/** The most of them local.status gives (4.14). */
+export const REFUSED_MAX = 50;
 
 const at = (line: string, seat: string) => `${line}\u0000${seat}`;
 
@@ -96,7 +112,11 @@ export class JoinedSessions {
     for (const d of oldDepartures(this.joins.departuresOf(host), view)) {
       this.joins.forgetDeparture(d);
     }
-    const { drop, renamed } = judgeJoins(records, view);
+    const { superseded, drop, renamed } = judgeJoins(records, view);
+    for (const { record, by } of superseded) {
+      this.joins.put({ ...record, supersededBy: by });
+      this.log(`${record.line}:${record.seat} went to another session than ${record.sessionId}`);
+    }
     for (const { record, why } of drop) {
       this.joins.drop(record);
       this.log(`${record.sessionId} is no more ${record.line}:${record.seat}: ${why}`);
@@ -114,19 +134,33 @@ export class JoinedSessions {
     const left = this.joins.ofHost(host).filter((r) => !gone.has(r));
     const waiting = new Map<string, JoinWaiting[]>();
     const refused: JoinRefused[] = [];
+    const refuse = (r: JoinRecord, reason: JoinRefusal) => {
+      const s = open.find((o) => o.sessionId === r.sessionId && o.account === r.account);
+      if (s === undefined || refused.length >= REFUSED_MAX) return;
+      refused.push({
+        ...{ host, session_id: r.sessionId, name: s.name, line: r.line, seat: r.seat, reason },
+      });
+    };
+    for (const r of left) {
+      if (r.supersededBy !== null && this.port.seatOf(r) === null) refuse(r, "superseded");
+    }
     for (const { line, seat, records: queue } of judgeJoins(left, view).waiting) {
       for (const r of queue) {
         const reason = this.port.refusal(line, seat, r);
         if (reason !== null) {
-          refused.push({ host, session_id: r.sessionId, line, seat, reason });
+          refuse(r, reason);
           continue;
         }
-        if (
-          !this.port.busy(line, seat) &&
-          this.port.registered(line, seat, () => this.again(host))
-        ) {
-          this.port.become(r);
-          continue;
+        if (!this.port.busy(line, seat)) {
+          if (this.port.registered(line, seat, () => this.again(host))) {
+            this.port.become(r);
+            continue;
+          }
+          const problem = this.port.unregistered(line, seat);
+          if (problem !== null) {
+            refuse(r, problem);
+            continue;
+          }
         }
         const s = open.find((o) => o.sessionId === r.sessionId && o.account === r.account);
         const list = waiting.get(at(line, seat)) ?? [];
@@ -170,7 +204,10 @@ export class JoinedSessions {
     const s = open.find((o) => o.sessionId === r.sessionId && o.account === r.account);
     let next = r;
     if (s === undefined) {
-      if (r.since !== null && complete.has(r.account)) next = { ...r, since: null };
+      // A superseded one keeps it: it was open since, and told.
+      if (r.since !== null && complete.has(r.account) && r.supersededBy === null) {
+        next = { ...r, since: null };
+      }
     } else {
       next = {
         ...r,

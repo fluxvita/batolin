@@ -28,6 +28,7 @@ const HOST = "claude-code";
 const record = (sessionId: string, seat = "dev", over: Partial<JoinRecord> = {}): JoinRecord => ({
   ...{ host: HOST, account: ACCOUNT, sessionId, line: "team", seat, by: "session" as const },
   ...{ name: "notes", pid: 10, pidStart: "s", since: NOW - 1000, seen: NOW - 1000 },
+  supersededBy: null,
   ...over,
 });
 const open = (
@@ -43,7 +44,7 @@ const view = (over: Partial<JoinView> = {}): JoinView => ({
   ...{ holder: () => null, elsewhere: () => false },
   ...over,
 });
-const none = { drop: [], renamed: [], waiting: [] };
+const none = { superseded: [], drop: [], renamed: [], waiting: [] };
 
 // Fails if a session that joined, open again, does not come back to its seat; does while closed; or
 // one that is a seat now is moved (its own, or the one its environment says for this run).
@@ -86,14 +87,29 @@ test("waiting for a seat: first come, first", () => {
 // own session, does not; or it is judged closed by a list that does not cover its account yet.
 test("superseded: closed, and the seat another session's", () => {
   const r = record("a");
-  const dropped = [{ record: r, why: "superseded" }];
-  assert.deepEqual(judgeJoins([r], view({ holder: () => "b" })).drop, dropped);
-  assert.deepEqual(judgeJoins([r], view({ holder: () => "other" })).drop, dropped);
-  assert.deepEqual(judgeJoins([r], view({ elsewhere: () => true })).drop, dropped);
+  const by = (session: string) => [{ record: r, by: session }];
+  assert.deepEqual(judgeJoins([r], view({ holder: () => "b" })).superseded, by("b"));
+  assert.deepEqual(judgeJoins([r], view({ holder: () => "other" })).superseded, by(""));
+  assert.deepEqual(judgeJoins([r], view({ elsewhere: () => true })).superseded, by(""));
   assert.deepEqual(judgeJoins([r], view({ holder: () => "a" })), none, "still its instance");
-  assert.deepEqual(judgeJoins([r], view({ holder: () => "b", open: [open("a")] })).drop, []);
+  assert.deepEqual(judgeJoins([r], view({ holder: () => "b", open: [open("a")] })).superseded, []);
   const unlisted = view({ holder: () => "b", complete: (a) => a !== ACCOUNT });
   assert.deepEqual(judgeJoins([r], unlisted), none, "not known to be closed");
+});
+
+// Fails if a superseded session comes back (the seat free again, or its name another seat's); if its
+// record goes before it has been opened once, to be told, or stays once it has been.
+test("superseded: told once opened, then forgotten; never back", () => {
+  const r = record("a", "dev", { supersededBy: "b", since: null });
+  assert.deepEqual(judgeJoins([r], view()), none, "closed: not told yet");
+  assert.deepEqual(judgeJoins([r], view({ holder: () => "b" })), none);
+  for (const name of ["notes", "team:qa"])
+    assert.deepEqual(judgeJoins([r], view({ open: [open("a", name)] })), none, name);
+  const told = { ...r, since: NOW - 5 };
+  assert.deepEqual(judgeJoins([told], view({ open: [open("a")] })), none, "while open");
+  assert.deepEqual(judgeJoins([told], view()).drop, [{ record: told, why: "told" }]);
+  const old = { ...r, seen: NOW - JOIN_KEPT_MS - 1 };
+  assert.deepEqual(judgeJoins([old], view()).drop, [{ record: old, why: "old" }]);
 });
 
 // Fails if a record is kept, or lost, on the wrong side of 90 days; one open is dropped for its age.
@@ -111,7 +127,7 @@ test("renamed to another seat's name: the record goes along", () => {
   const r = record("a", "dev", { name: "team:old" });
   const judged = (name: string | null) => judgeJoins([r], view({ open: [open("a", name)] }));
   assert.deepEqual(judged("team:qa"), {
-    ...{ drop: [], waiting: [] },
+    ...{ superseded: [], drop: [], waiting: [] },
     renamed: [{ record: r, line: "team", seat: "qa" }],
   });
   for (const name of ["team:old", "team:dev", "fix: login", "Team:QA", "notes", null]) {

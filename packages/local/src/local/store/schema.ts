@@ -433,7 +433,9 @@ const INSTANCE_BECAME = `
 // Sessions that joined a seat explicitly (4.2, 0045), by session id: a session opened again is that
 // seat again. `account` is its account environment as the host's adapter lists it (canonical JSON).
 // `since` orders those that wait for the same seat: when it was first seen open since it was last
-// closed; null while it is closed. And those that left: not taken by their name again.
+// closed; null while it is closed. `superseded_by`: the seat went to that session since ('' when
+// not known), and this one does not come back to it; kept until it has been opened once, to be told.
+// And those that left: not taken by their name again.
 const JOINS = `
   CREATE TABLE joins (
     host       TEXT NOT NULL,
@@ -447,6 +449,7 @@ const JOINS = `
     pid_start  TEXT,
     since      INTEGER,
     seen       INTEGER NOT NULL,
+    superseded_by TEXT,
     PRIMARY KEY (host, account, session_id)
   ) STRICT;
   CREATE INDEX joins_by_seat ON joins (line, seat);

@@ -26,6 +26,7 @@ import { type BuiltinState, explicitDefault, singleLogin } from "./builtin-adapt
 import type { ConfigStore } from "./config-store.ts";
 import type { ConnectionCounts } from "./connection-caps.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
+import type { JoinRefused } from "./joined-sessions.ts";
 import type { ResidentProcess } from "./resident.ts";
 import type { RulesStore } from "./rules-store.ts";
 import { type SessionOf, setupCaller } from "./setup.ts";
@@ -81,6 +82,8 @@ export interface LocalStatus {
   builtin_adapters: BuiltinState[];
   /** The accounts paused (4.16): `[{kind, host_env, reason, since, until, seat}]`; none yet. */
   paused_accounts: Record<string, unknown>[];
+  /** Operators only (4.2, 0045): sessions open that joined a seat and are not that seat. */
+  joins_refused?: JoinRefused[];
   /** The adapters online: each one's declaration as it said hello, and what it scans (4.14). */
   adapters: OnlineAdapterStatus[];
   /**

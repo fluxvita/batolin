@@ -4093,7 +4093,7 @@ describe("a session that joined a seat (4.2, 0045)", () => {
     s.store.joins.put({
       ...{ host: "claude-code", account: '[["CLAUDE_CONFIG_DIR",""]]', sessionId: "late" },
       ...{ line: "default", seat: "dev", by: "operator", name: null, pid: null, pidStart: null },
-      ...{ since: null, seen: Date.now() },
+      ...{ since: null, seen: Date.now(), supersededBy: null },
     });
     const late = session("late", "late", 4504);
     await s.list(a, n, late);
@@ -4135,10 +4135,57 @@ describe("a session that joined a seat (4.2, 0045)", () => {
     );
     assert.deepEqual(joined(s).sort(), ["a default:dev", "b default:dev"]);
     await s.list(b);
-    assert.deepEqual(joined(s), ["b default:dev"]);
+    const mark = () =>
+      s.store.joins.ofHost("claude-code").map((r) => [r.sessionId, r.supersededBy]);
+    assert.deepEqual(mark().sort(), [
+      ["a", "b"],
+      ["b", null],
+    ]);
     await s.only();
     await s.list(session("a"));
-    assert.equal(s.held("dev"), null);
+    assert.equal(s.held("dev"), null, "free again, and not its");
+    assert.deepEqual(s.local.adapters?.joined.refused(), [
+      {
+        ...{ host: "claude-code", session_id: "a", name: "notes", line: "default", seat: "dev" },
+        reason: "superseded",
+      },
+    ]);
+    // Told to an operator, and to the session itself as it connects; to no other.
+    const of = async (fields: Record<string, unknown>) => {
+      const conn = await s.sb.raw();
+      const hello = await conn.helloReply(fields);
+      const { joins_refused } = ok(await conn.request("local.status", {}));
+      conn.close();
+      return [hello["superseded"], (joins_refused as unknown[] | undefined)?.length];
+    };
+    const as = (id: string) => ({ session_hint: { host: "claude-code", session_id: id } });
+    assert.deepEqual(await of({}), [undefined, 1]);
+    assert.deepEqual(await of(as("a")), [{ line: "default", seat: "dev" }, undefined]);
+    assert.deepEqual(await of(as("x")), [undefined, undefined]);
+    // Of the seat's name now, it may be it as any other; and is told no more.
+    await s.list(session("a", "default:dev"));
+    ok(await s.claim("a", "dev"));
+    assert.equal(s.held("dev"), "a");
+    assert.deepEqual(mark(), [["b", null]]);
+    await s.list(session("a", "default:dev"));
+    assert.deepEqual(s.local.adapters?.joined.refused(), []);
+  });
+
+  // Fails if a session whose seat went to another is told of it for ever: once opened and closed
+  // again, it has been.
+  it("superseded: told while open, then forgotten", async (t) => {
+    const s = await rig(t);
+    const b = session("b", "b", 4501);
+    await s.list(session("a"), b);
+    ok(await s.give("a", "dev"));
+    await s.only(b);
+    ok(await s.give("b", "dev"));
+    for (let i = 0; i < 3; i++) await s.list(b);
+    assert.deepEqual(joined(s).sort(), ["a default:dev", "b default:dev"], "not told yet");
+    for (let i = 0; i < 3; i++) await s.list(session("a"), b);
+    assert.equal(s.local.adapters?.joined.refused().length, 1);
+    await s.list(b);
+    assert.deepEqual(joined(s), ["b default:dev"]);
   });
 
   // Fails if a session renamed to another seat while it was closed does not go there, or to one it
@@ -4178,7 +4225,7 @@ describe("a session that joined a seat (4.2, 0045)", () => {
     assert.equal(s.held("boss"), null);
     const [refused] = s.local.adapters?.joined.refused() ?? [];
     assert.deepEqual([refused?.session_id, refused?.seat], ["a", "boss"]);
-    assert.match(refused?.reason ?? "", /management rights/);
+    assert.equal(refused?.reason, "admin");
     assert.deepEqual(joined(s), ["a default:boss"], "kept, for when it may again");
   });
 

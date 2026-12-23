@@ -27,6 +27,11 @@ export interface JoinRecord extends SessionKey, SessionProcess {
   since: number | null;
   /** When it was last seen open (ms). */
   seen: number;
+  /**
+   * The session that took the seat since ("" when not known): this one does not come back to it.
+   * Null while the record holds. `since` then says that it has been opened again, and told.
+   */
+  supersededBy: string | null;
 }
 
 export interface DepartureRecord extends SessionKey, SessionProcess {
@@ -53,10 +58,14 @@ export class Joins {
     this.db
       .prepare(
         `INSERT OR REPLACE INTO joins
-           (host, account, session_id, line, seat, joined_by, name, pid, pid_start, since, seen)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (host, account, session_id, line, seat, joined_by, name, pid, pid_start, since, seen,
+            superseded_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(...key(r), r.line, r.seat, r.by, r.name, r.pid, r.pidStart, r.since, r.seen);
+      .run(
+        ...key(r),
+        ...[r.line, r.seat, r.by, r.name, r.pid, r.pidStart, r.since, r.seen, r.supersededBy],
+      );
   }
 
   get(k: SessionKey): JoinRecord | null {
@@ -70,6 +79,16 @@ export class Joins {
       .prepare("SELECT * FROM joins WHERE host = ? ORDER BY seen, session_id")
       .all(host);
     return (rows as Row[]).map(joined);
+  }
+
+  /** The seat that went to another session while this one, by its id alone, was closed. */
+  supersededSeat(sessionId: string): { line: string; seat: string } | null {
+    const row = this.db
+      .prepare(
+        "SELECT line, seat FROM joins WHERE session_id = ? AND superseded_by IS NOT NULL LIMIT 1",
+      )
+      .get(sessionId) as { line: string; seat: string } | undefined;
+    return row === undefined ? null : { line: row.line, seat: row.seat };
   }
 
   drop(k: SessionKey): boolean {
@@ -131,6 +150,7 @@ const joined = (r: Row): JoinRecord => ({
   name: r["name"] as string | null,
   since: r["since"] === null ? null : Number(r["since"]),
   seen: Number(r["seen"]),
+  supersededBy: r["superseded_by"] as string | null,
 });
 const left = (r: Row): DepartureRecord => ({
   ...session(r),

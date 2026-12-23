@@ -149,6 +149,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   private readonly refused = new Map<string, { until: number; error: ProtocolError }>();
   /** Registrations waited for in the background, by who waits, line and seat. */
   private readonly renaming = new Set<string>();
+  /** Names whose registration in the background failed the last time, and why. */
+  private readonly unregistered = new Map<string, "name_taken" | "not_allowed" | "offline">();
   private readonly previous = new Map<string, ListedSession[]>();
   /** host kind → the scan environments (canonical) its last list and the one before left out. */
   private readonly unlistedNow = new Map<string, Set<string>>();
@@ -205,21 +207,22 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         return cloud.named(line, "seat", seat);
       },
       refusal: (line, seat, { host, account, by }) => {
-        if (!this.lineExists(line)) return `there is no line ${line} here any more`;
+        if (!this.lineExists(line)) return "line_missing";
+        if (this.o.policy.hasAdmin(line, seat)) return "admin";
         // As a claim (4.13, 4.14): of a host that is on, in an account taken in.
-        if (this.o.hostOff?.(host) === true) return `${host} is not enabled`;
+        if (this.o.hostOff?.(host) === true) return "not_allowed";
         if (
           explicitDefault(host, this.o.declarations.get(host)) &&
           !this.configuredEnvs(host).some((e) => canonical(e) === account)
         ) {
-          return `its account of ${host} is not taken in`;
+          return "not_allowed";
         }
         try {
           this.mayTake(line, seat);
           if (by === "session") this.mayRegister(line, seat);
           return null;
-        } catch (error) {
-          return (error as Error).message;
+        } catch {
+          return "not_allowed";
         }
       },
       // A launch of batolin's left without a result is the seat's to bind.
@@ -233,6 +236,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         this.registerInBackground("a session that joined", line, seat, then);
         return false;
       },
+      unregistered: (line, seat) => this.unregistered.get(`${line}\u0000${seat}`) ?? null,
       become: (r) => this.comesBack(r),
     };
   }
@@ -275,7 +279,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   private joinOf(host: string, sessionId: string): JoinRecord | null {
     const s = this.listed.get(host)?.find((x) => x.session_id === sessionId);
     if (s === undefined) return null;
-    return this.o.store.joins.get({ host, account: this.accountOf(host, s), sessionId });
+    const r = this.o.store.joins.get({ host, account: this.accountOf(host, s), sessionId });
+    return r?.supersededBy === null ? r : null;
   }
 
   /**
@@ -298,7 +303,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const now = this.now();
     this.o.store.joins.put({
       ...{ host, account: this.accountOf(host, s), sessionId, line, seat, by, name: s.name },
-      ...{ pid: s.pid, pidStart: startText(pidStart), since: now, seen: now },
+      ...{ pid: s.pid, pidStart: startText(pidStart), since: now, seen: now, supersededBy: null },
     });
     return true;
   }
@@ -861,7 +866,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   private registerInBackground(who: string, line: string, seat: string, then: () => void): void {
     const cloud = this.cloudNames;
     if (cloud === null) return;
-    const k = `${who}\u0000${line}\u0000${seat}`;
+    const name = `${line}\u0000${seat}`;
+    const k = `${who}\u0000${name}`;
     if (this.renaming.has(k)) return;
     this.renaming.add(k);
     void cloud.locks
@@ -871,10 +877,16 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       .then(
         () => {
           this.renaming.delete(k);
+          this.unregistered.delete(name);
           if (!this.stopped) then();
         },
         (err: unknown) => {
           this.renaming.delete(k);
+          const why = err instanceof ProtocolError ? err.code : "";
+          this.unregistered.set(
+            name,
+            why === "name_taken" || why === "not_allowed" ? why : "offline",
+          );
           this.o.log?.(`${line}:${seat} not registered for ${who}: ${(err as Error).message}`);
         },
       );
@@ -1255,9 +1267,11 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     if (already !== null) return already;
     // 4.2: what it joined comes before its name; a new name of another seat is followed from the
     // session list, the record with it.
-    const its = this.o.store.joins.get({
+    const record = this.o.store.joins.get({
       ...{ host, account: this.accountOf(host, { host_env: hostEnv }), sessionId },
     });
+    // One superseded holds no more: neither back from its name, nor as joined once it has a seat.
+    const its = record?.supersededBy === null ? record : null;
     if (its !== null && (its.line !== line || its.seat !== seat)) {
       throw new ProtocolError(
         "session_held",
@@ -1308,6 +1322,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         throw new ProtocolError("taken", `${ahead.sessionId} joined ${seat} before`);
       }
       const instance = this.newClaimed(host, line, seat, { sessionId, pid, hostEnv, caps });
+      if (record !== null && its === null) this.o.store.joins.drop(record);
       // It joined this seat, and is found by its name before its record: as one that joined.
       if (its !== null) {
         identities.setClaimedName(instance.seq, null);

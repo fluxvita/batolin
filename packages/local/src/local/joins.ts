@@ -32,8 +32,10 @@ export interface JoinView {
 }
 
 export interface JoinVerdict {
-  /** Records of no more use: the seat went to another session, or long not seen. */
-  drop: { record: JoinRecord; why: "superseded" | "old" }[];
+  /** Records whose seat went to another session while they were closed ("" when not known). */
+  superseded: { record: JoinRecord; by: string }[];
+  /** Records of no more use: long not seen, or superseded and since told so. */
+  drop: { record: JoinRecord; why: "told" | "old" }[];
   /** Named as another seat since (also while closed): the record goes with the name (4.2). */
   renamed: { record: JoinRecord; line: string; seat: string }[];
   /** For each seat, the sessions to be it, in the order they take it. */
@@ -52,7 +54,7 @@ export function seatNamed(name: string | null): { line: string; seat: string } |
 }
 
 export function judgeJoins(records: readonly JoinRecord[], v: JoinView): JoinVerdict {
-  const verdict: JoinVerdict = { drop: [], renamed: [], waiting: [] };
+  const verdict: JoinVerdict = { superseded: [], drop: [], renamed: [], waiting: [] };
   const seats = new Map<string, JoinVerdict["waiting"][number]>();
   // In the order they were first seen open; those seen at once, in the order of the list.
   const place = (r: JoinRecord) => v.open.findIndex((o) => same(o, r));
@@ -65,13 +67,20 @@ export function judgeJoins(records: readonly JoinRecord[], v: JoinView): JoinVer
     if (open === undefined) {
       if (!v.complete(record.account)) continue;
       const holder = v.holder(line, seat);
-      if ((holder !== null && holder !== record.sessionId) || v.elsewhere(line, seat)) {
-        verdict.drop.push({ record, why: "superseded" });
+      if (record.supersededBy !== null && record.since !== null) {
+        verdict.drop.push({ record, why: "told" });
       } else if (v.now - record.seen > JOIN_KEPT_MS) {
         verdict.drop.push({ record, why: "old" });
+      } else if (record.supersededBy !== null) {
+        continue;
+      } else if (holder !== null && holder !== record.sessionId) {
+        verdict.superseded.push({ record, by: holder === "other" ? "" : holder });
+      } else if (v.elsewhere(line, seat)) {
+        verdict.superseded.push({ record, by: "" });
       }
       continue;
     }
+    if (record.supersededBy !== null) continue;
     // A seat already: this one, or the one its environment says for this run (BATOLIN_SEAT).
     if (v.seatOf(record) !== null) continue;
     const named = open.name === record.name ? null : seatNamed(open.name);

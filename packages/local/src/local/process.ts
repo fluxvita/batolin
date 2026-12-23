@@ -87,6 +87,7 @@ import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./ho
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { hubAcceptHandlers, ownMoved } from "./hub-accept.ts";
 import { hubStanding, leftHub } from "./hub-standing.ts";
+import { REFUSED_MAX } from "./joined-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
 import { LineEvents, type LineEventsOptions } from "./line-events.ts";
 import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
@@ -886,6 +887,9 @@ export class LocalProcess {
         resident_processes: resident ? await this.residentProcesses() : [],
         // The accounts paused (4.16): none until pausing is built (the field is there, empty).
         paused_accounts: [],
+        ...(caller.kind === "operator"
+          ? { joins_refused: this.adapters?.joined.refused().slice(0, REFUSED_MAX) ?? [] }
+          : {}),
         cloud: {
           ...(this.cloud?.status() ?? {
             state: "none",
@@ -1060,7 +1064,16 @@ export class LocalProcess {
               ? { lines: this.status?.linesWithSeats(HELLO_LINES_MAX) ?? [] }
               : {}),
           };
-          return { ...extra, fields: { ...extra?.fields, ...fields } };
+          // 4.2: a session whose seat went to another while it was closed is told so at its start.
+          const id = caller.kind === "unclaimed" ? this.callers.sessionIdOf(conn) : null;
+          const superseded = id === null ? null : (store?.joins.supersededSeat(id) ?? null);
+          return {
+            ...extra,
+            fields: {
+              ...{ ...extra?.fields, ...fields },
+              ...(superseded === null ? {} : { superseded }),
+            },
+          };
         },
         closed: (conn) => {
           // An adapter going away: its seats' reported states are void (4.14).
