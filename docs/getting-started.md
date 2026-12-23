@@ -71,9 +71,9 @@ or, for a seat batolin starts, in its `start.argv`: `["claude", "--allowedTools"
 
 **Background sessions and `PATH`.** Claude Code runs background sessions in a background service, and every background session gets the environment of the command that first started that service, not the environment of the command you start it with. If `batolin` is not on that `PATH`, the hint a session gets at its start names the command by its full path instead (with npm, Node.js followed by batolin's script). To have `batolin` there, stop your background sessions (the service exits once none is left) and start the next one from a terminal where `batolin` is on your `PATH`. For the same reason, give a seat's credential (`BATOLIN_CREDENTIAL`) only to the process that needs it, and never `export` it in a shell you run `claude` from: if that shell happens to start the service, every later background session carries the credential and is taken for that seat. batolin gives a seat it starts its credential through that session's own settings, not through the command's environment, so its own seats never cause this.
 
-## 4. Open two sessions and name them
+## 4. Open two sessions and have them join
 
-**Who:** you open the sessions; naming one is yours (`/rename`) or the agent's in that session (`batolin seat register`).
+**Who:** you open the sessions and say what each is to be; the agent in it runs the command.
 
 In two terminals:
 
@@ -82,7 +82,11 @@ claude                                              # your usual account
 CLAUDE_CONFIG_DIR=/home/alice/.claude-work claude   # the second account
 ```
 
-In the first session, run `/rename default:orch`; in the second, `/rename default:review`. A session is taken for a seat only when its name is `<line>:<seat>`; a name without the colon is not. Instead of renaming, the agent in a session can register it itself: `batolin seat register default:review`. A seat registered this way keeps its name if the session is renamed later. It takes a few seconds: the adapter looks for new sessions every 2 seconds. Then:
+In the first session, ask:
+
+> Join batolin's line default as orch.
+
+In the second, the same with `review`. The agent runs `batolin join default:orch`, and tells you which seat it is and who else is on the line. Then:
 
 ```sh
 batolin status
@@ -90,7 +94,14 @@ batolin status
 
 lists `orch` and `review` with their state (`idle` while waiting for you).
 
-The hint a session gets at its start cannot know its name yet, so it says: if this session's name has the form `<line>:<seat>`, it is that seat. Once it is taken, it is told which seat it is, at the start of the turn its first message begins (with the hook installed, section 2).
+- **Closed and opened again** (`claude --resume`), the session is that seat again, and after `/clear` it stays that seat (with batolin's hook in its account, section 2).
+- **When another session is that seat already,** this one waits, and takes the seat by itself once that one closes. Opened again after another session took its seat, a session is told so, and does not take it back: ask it to join again.
+- **To stop being a seat,** ask it to leave the line (`batolin leave`): the session goes on without a seat. The seat's name stays, with the messages that wait for it.
+- **When a session is not the seat you expect,** `batolin status` says why at its end, and what to do.
+
+A shortcut is the session's name: a session named `<line>:<seat>`, by `/rename default:orch` for example, is taken for that seat within a few seconds; a name without the colon is not. Renamed to another seat's name later, it becomes that seat, also when it joined.
+
+A session is told which seat it is at the start of the turn its first message begins (with the hook installed, section 2).
 
 **The line's rules.** `btl start` wrote the line's rules file with the default rules: `~/.batolin/lines/default/rules.json` here (for a line not set up with `btl start`, batolin writes it the first time a seat appears on it). Open it to see the limits in effect; change it to change them (`batolin rules check` reports a problem). `batolin rules show` prints the rules a line goes by now, with the defaults that only leaving a key out can say explained. To set a line's rules before any session is on it, `batolin line init <line>` writes its default file first. To go back to the defaults, delete the file, then run `batolin rules forget <line>` yourself (batolin refuses it from a session): it writes the default file again.
 
@@ -155,7 +166,7 @@ If its directory was not trusted, `tester` shows as failed and `batolin doctor` 
 
 ### 7.1 Antigravity
 
-**Who:** taking Antigravity in is your choice; your agent can run the command when you ask. Naming a conversation is yours or the agent's in that conversation.
+**Who:** taking Antigravity in is your choice; your agent can run the command when you ask. Which seat a conversation is to be is yours to say.
 
 Antigravity has one login, shared by its desktop app and its command line `agy`, so batolin treats it as one account. Open Antigravity (the app or `agy`) once first: taking it in needs its configuration directory `~/.gemini/config`, and stops with a message if it is not there yet. Then take it in by selecting it in `btl start` (section 2), or:
 
@@ -165,11 +176,13 @@ btl account add --host antigravity --yes
 
 This writes `adapters.antigravity.enabled` into `~/.batolin/config.json` and puts batolin's plugin into `~/.gemini/config/plugins/batolin/`, which both the app and `agy` load. `btl account rm --host antigravity` takes it out again; so does `btl uninstall`. If `~/.gemini` or `~/.gemini/config` is a symbolic link (a dotfiles repository, say), batolin does not install the plugin there, and `btl doctor` says so.
 
-**Name a conversation.** A conversation is taken for a seat the same way as a Claude Code session: when its title is `<line>:<seat>` (rename it in the app; `agy` has no way to set a title), or when the agent in it runs, for example:
+**Make a conversation a seat.** As with a Claude Code session, ask it to join ("Join batolin's line default as dev"). The agent in it runs:
 
 ```sh
-batolin seat register default:dev
+batolin join default:dev
 ```
+
+Or title it `<line>:<seat>` in the app (`agy` has no way to set a title).
 
 A conversation learns which seat it is from the first message batolin brings it, at the start of its next turn.
 
@@ -204,7 +217,7 @@ batolin starts the conversation on the command line in that directory, and every
 
 ### 7.2 dsh
 
-**Who:** installing dsh, making its profile and setting up its model and key are yours. Taking dsh in is your choice; your agent can run the command when you ask. Naming a session in dsh's web is yours.
+**Who:** installing dsh, making its profile and setting up its model and key are yours. Taking dsh in is your choice; your agent can run the command when you ask. Which seat a session is to be is yours to say.
 
 **Install dsh 0.3.** batolin works with dsh 0.3 (the npm package `@deepseek-ai/dsh`):
 
@@ -267,7 +280,7 @@ It runs in the profile `batolin` unless `--profile` names another; `--account <D
 
 **Before you run git yourself in a repository a seat has worked in,** look at `.git/hooks` and `.git/config`: dsh's sandbox lets a session change them, and your git runs what they name, outside the sandbox.
 
-**Sessions you open in dsh's web.** Rename a session to `<line>:<seat>`, for example `default:dev`, and batolin takes it for that seat. A message for it joins the turn after the current step while it is working, and starts a new turn when it is idle. One limit: dsh's web runs all its sessions in one process and tells batolin nothing about which of them runs a command, so the agent in such a session cannot send as its seat. It receives messages and its state shows; for a dsh seat that also sends, use one batolin starts.
+**Sessions you open in dsh.** With batolin's plugin in the profile you open dsh with, ask a session to join, as in section 4 ("Join batolin's line default as dev"): it does so with its `batolin` tool, and sends and replies as that seat with the same tool. Closed and opened again, it is that seat again. While it is closed, its messages wait for it; once it has been closed for three minutes, another session that joins the seat takes it, with those messages. Titled `<line>:<seat>`, a session is taken for that seat as well. A message for it joins the turn after the current step while it is working, and starts a new turn when it is idle. One limit: dsh's web runs all its sessions in one process, so a `batolin` command run there cannot tell which session it is in. The tool can; for looking around by command, name the line (`batolin status <line>`).
 
 **Watch a seat's conversation:** `btl seat show coder --follow --transcript` (read-only, on this computer, and only for you). No command enters a dsh session; open it in dsh's web.
 
@@ -407,7 +420,7 @@ this device takes part in team (confirmed)
 
 ### 8.5 Sessions on both computers
 
-Name sessions as in section 4, on each computer: for example `/rename team:dev` in a session on box and `/rename team:ops` in one on the laptop. Sessions on a shared line reach each other across computers just as on one: in `dev`, `batolin send ops -` sends to the laptop's `ops`, and `ops` answers with `batolin reply <id>` (section 5).
+Have sessions join as in section 4, on each computer: for example "Join batolin's line team as dev" in a session on box, and as `ops` in one on the laptop. Sessions on a shared line reach each other across computers just as on one: in `dev`, `batolin send ops -` sends to the laptop's `ops`, and `ops` answers with `batolin reply <id>` (section 5).
 
 On a shared line, a session's name is registered with the hub before the session is taken for that seat. If the hub refuses it (another device has the name, or the line's rules do not allow it), or cannot be reached, the session is not taken: `batolin status` does not list it, and the name is asked for again 30 seconds later, or as soon as the line's names or rules change. A session renamed onto such a name stays the seat it was, and `btl doctor` says it is still that seat.
 
@@ -415,7 +428,7 @@ A computer that is off when a message is sent to it gets it once it is back, if 
 
 **A seat on the other computer that a message starts.** A common setup: you work on one computer, and the other runs a seat batolin starts when a message arrives for it (section 6, `run: on_message`). No session needs to be open on that computer, but batolin has to be running there. batolin does not start by itself when the computer starts: run `btl start`, or any `btl` command, once after each restart. On a shared line, the seat's name is registered with the hub when that computer's batolin connects to it, and again when it joins the line or the seat's declaration changes. Until then, a message to that seat is refused at once: the sender's `batolin send` fails with `unknown_name` (`there is no seat tester on line team`), and nothing is kept for it. Right after it is registered, the sending computer learns the name when the hub passes it on, which is usually quick; a send that still fails with `unknown_name` then was not kept either, and sending again a moment later works. Once it is registered, that computer may be off: messages to the seat wait on the hub and arrive when it is back, within the retention period.
 
-**Claude Code and Antigravity together.** Hosts do not matter across computers: a Claude Code session on box and an Antigravity conversation on the laptop on the same shared line reach each other by name. For example, name a Claude Code session `team:orch` on box, and on the laptop take Antigravity in (section 7) and name a command-line conversation `team:dev` (its title, or `batolin seat register team:dev` in it). In `orch`, `batolin send dev -` reaches the laptop's conversation and wakes it. An Antigravity seat started by a message (section 7) works on the other computer as a Claude Code one does (above).
+**Claude Code and Antigravity together.** Hosts do not matter across computers: a Claude Code session on box and an Antigravity conversation on the laptop on the same shared line reach each other by name. For example, name a Claude Code session `team:orch` on box, and on the laptop take Antigravity in (section 7) and make a command-line conversation the seat `team:dev` (its title, or `batolin join team:dev` in it). In `orch`, `batolin send dev -` reaches the laptop's conversation and wakes it. An Antigravity seat started by a message (section 7) works on the other computer as a Claude Code one does (above).
 
 ### 8.6 Change the rules
 
@@ -607,7 +620,7 @@ Run in a session, `doctor` does not check the hub's computer; run it in your own
 
 - `batolin doctor` first. `built-in adapter: claude-code unavailable` means `claude` is not on the local process's `PATH`; `backoff` means the adapter keeps exiting (its output is in `~/.batolin/adapter-claude-code.log`). `batolin doctor --verbose` also lists what Claude Code's background service carries in its environment.
 - After upgrading Claude Code, `batolin doctor` may note that this version has not been probed for `turn`: messages still arrive, when the session is idle or when it takes them. `batolin doctor --probe` (it starts a test session and uses a little of your quota) enables `turn`.
-- A session not listed by `batolin status`: check its name is exactly `default:<seat>`, and that its account is one batolin looks in: `btl account ls` lists them, `btl account add <config directory>` adds one.
+- A session that is not the seat you expect: `batolin status` says why at its end when it knows the session joined or is named for a seat. Otherwise ask the session to join (section 4), or check that its name is exactly `<line>:<seat>`, and that its account is one batolin looks in: `btl account ls` lists them, `btl account add <config directory>` adds one.
 - `batolin log --seat <seat>` shows what happened to that seat's messages.
 - To stop the local process for a while: `batolin local stop`. Sessions batolin started keep running and are taken up again by the next local process. To stop everything, including those sessions, and take the hooks out: `btl uninstall` (`btl start` enables batolin again).
 
@@ -630,5 +643,5 @@ Please prepare this computer to be the batolin hub for my computers. The shared 
 **A computer joining the hub** (Part 2):
 
 ```text
-Please prepare this computer to join my batolin hub. The shared line is <line> (a name other than default). First set batolin up as on one computer: follow "For agents: installing batolin for your user" in batolin's README (https://github.com/fluxvita/batolin#for-agents-installing-batolin-for-your-user), with the line <line>; Antigravity on this computer: <yes/no> (if yes, run btl account add --host antigravity --yes, and if it says to open Antigravity first, tell me); dsh on this computer: <no, or the profile I open dsh's web with> (if a profile is given, run btl account add --host dsh --profile <that profile> --yes, and if it says dsh is not 0.3 or the profile is missing, tell me). Then stop and hand the rest to me: in my own terminal, once the hub computer is waiting for others to join, I run btl start --several and choose "Join a hub that is there already". Tell me beforehand what it will ask: which hub (one it finds nearby, or the address the hub computer shows); a passphrase for this computer; the check code, which I compare with the one on the hub computer, where the join is approved; "This device was approved into the account lan:<name>. Is it yours? [y/N]", to which I answer y; and the lines to take part in (<line>). If I stop halfway, I run btl start --several again and it goes on. After that you may give this session a name on the line: batolin seat register <line>:<seat>, and check it with btl status <line>. You must not run start --several, device join, device lines add, confirm, or anything that asks for a passphrase yourself, and you must never look for a way around a command batolin refuses. Section 8 of batolin's getting-started guide describes these steps.
+Please prepare this computer to join my batolin hub. The shared line is <line> (a name other than default). First set batolin up as on one computer: follow "For agents: installing batolin for your user" in batolin's README (https://github.com/fluxvita/batolin#for-agents-installing-batolin-for-your-user), with the line <line>; Antigravity on this computer: <yes/no> (if yes, run btl account add --host antigravity --yes, and if it says to open Antigravity first, tell me); dsh on this computer: <no, or the profile I open dsh's web with> (if a profile is given, run btl account add --host dsh --profile <that profile> --yes, and if it says dsh is not 0.3 or the profile is missing, tell me). Then stop and hand the rest to me: in my own terminal, once the hub computer is waiting for others to join, I run btl start --several and choose "Join a hub that is there already". Tell me beforehand what it will ask: which hub (one it finds nearby, or the address the hub computer shows); a passphrase for this computer; the check code, which I compare with the one on the hub computer, where the join is approved; "This device was approved into the account lan:<name>. Is it yours? [y/N]", to which I answer y; and the lines to take part in (<line>). If I stop halfway, I run btl start --several again and it goes on. After that, when I tell you which seat this session is to be, run batolin join <line>:<seat>, and check it with btl status <line>. You must not run start --several, device join, device lines add, confirm, or anything that asks for a passphrase yourself, and you must never look for a way around a command batolin refuses. Section 8 of batolin's getting-started guide describes these steps.
 ```
