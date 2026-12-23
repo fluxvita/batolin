@@ -105,6 +105,14 @@ async function serve(
   return { sb, local, store, open, adapter, device };
 }
 
+/** dsh's, as its own adapter declares it. */
+const DSH = testDeclaration("dsh", {
+  account_env: ["DSH_HOME"],
+  default_account: "explicit",
+  install_dirs: ["~/.local/share/dsh/bin"],
+  instances: "per_batch",
+});
+
 const DEV = {
   line: "default",
   name: "dev",
@@ -163,12 +171,6 @@ describe("adapter.attach (4.14)", () => {
 });
 
 describe("dsh's scan list (4.11 dsh)", () => {
-  const DSH = testDeclaration("dsh", {
-    account_env: ["DSH_HOME"],
-    default_account: "explicit",
-    install_dirs: ["~/.local/share/dsh/bin"],
-    instances: "per_batch",
-  });
   // Fails if dsh's default account (~/.dsh) is in its adapter's scan list without being taken in
   // itself (adapters.dsh.env written), or is left out once it is.
   it("the default only when adapters.dsh.env is written", async (t) => {
@@ -1216,6 +1218,35 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
       }),
     );
     assert.equal(s.store.messaging.delivery(id, "dev")?.stage, "unconfirmed");
+  });
+
+  // Fails if the adapter would be started again (its host's executable changed) while a launch it
+  // was sent has no result, whose session nobody would claim, or while a per_batch host's
+  // instance is at work, whose batch it runs; or never again because an instance is just there.
+  it("adapterBusy: a launch out; a per_batch host's instance at work", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    assert.equal(s.local.adapterBusy("claude-code"), true);
+    assert.equal(s.local.adapterBusy("dsh"), false);
+    const caps = { push: ["turn"], confirms: false };
+    const started = { launch: launch["launch"], session_id: "s1", pid: 4242, capabilities: caps };
+    ok(await a.conn.request("adapter.started", started));
+    assert.equal(s.local.adapterBusy("claude-code"), false, "its sessions run on without it");
+    await s.adapter(DSH);
+    s.store.identities.newInstance(
+      "default",
+      "rev",
+      "session",
+      { push: ["turn"], take: [], confirms: false },
+      { host: "dsh", sessionId: "d1", hostPid: null, hostStart: null },
+    );
+    assert.equal(s.local.adapterBusy("dsh"), true, "not known to be idle");
+    const isIdle = s.local.states?.isIdle.bind(s.local.states);
+    assert.ok(s.local.states && isIdle);
+    s.local.states.isIdle = () => true;
+    assert.equal(s.local.adapterBusy("dsh"), false);
   });
 
   // Fails if adapter.failed's code (4.14 as of !265) does not reach the launcher (host_untrusted

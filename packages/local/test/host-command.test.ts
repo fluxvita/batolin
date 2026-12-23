@@ -124,26 +124,32 @@ test("foundExe: the path as found, not the real file", (t) => {
   assert.equal(foundExe("dsh", "/nonexistent"), null);
 });
 
-// Fails if a dsh recorded in accounts.json under a directory that goes with a shell (a link to the
-// installation) is kept so, when it is recorded or once it is read; or its link is followed.
+// Fails if a dsh recorded in accounts.json under fnm's directory of a shell (a link to the
+// installation) is kept so, when it is recorded or once it is read; its link is followed; or
+// another link on the way, a person's own, is resolved.
 test("accounts.json's dsh: its directory's real path, also one recorded before", (t) => {
   const d = realpathSync(mkdtempSync(join(tmpdir(), "bl-refs-")));
   t.after(() => rmSync(d, { recursive: true, force: true }));
   mkdirSync(join(d, "install", "bin"), { recursive: true });
   writeFileSync(join(d, "install", "bin.js"), "#!/bin/sh\n", { mode: 0o755 });
   symlinkSync("../bin.js", join(d, "install", "bin", "dsh"));
-  symlinkSync(join(d, "install"), join(d, "shell"));
+  mkdirSync(join(d, "fnm_multishells"));
+  symlinkSync(join(d, "install"), join(d, "fnm_multishells", "1_2"));
+  symlinkSync(join(d, "install"), join(d, "current"));
+  const mine = join(d, "current", "bin", "dsh");
+  assert.equal(foundExe(mine, undefined), mine);
   const stable = join(d, "install", "bin", "dsh");
-  assert.equal(foundExe(join(d, "shell", "bin", "dsh"), undefined), stable);
+  const shell = join(d, "fnm_multishells", "1_2", "bin", "dsh");
+  assert.equal(foundExe(shell, undefined), stable);
   const data = join(d, "data");
   mkdirSync(data, { mode: 0o700 });
   const account = { host: "dsh", config_dir: "/h", default: true };
   const refs = new AccountRefs(data);
   refs.sync([account]);
-  assert.ok(refs.addProfile("dsh", "/h", "web", join(d, "shell", "bin", "dsh")));
+  assert.ok(refs.addProfile("dsh", "/h", "web", shell));
   assert.equal(refs.dshOf("dsh", "/h"), stable);
   const file = join(data, "accounts.json");
-  const old = readFileSync(file, "utf8").replace(stable, join(d, "shell", "bin", "dsh"));
+  const old = readFileSync(file, "utf8").replace(stable, shell);
   writeFileSync(file, old, { mode: 0o600 });
   assert.equal(new AccountRefs(data).dshOf("dsh", "/h"), stable);
   assert.ok(readFileSync(file, "utf8").includes(stable), "written back");

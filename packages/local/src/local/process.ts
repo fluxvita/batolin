@@ -1263,6 +1263,21 @@ export class LocalProcess {
     return this.callers.externalAdapter(host);
   }
 
+  /**
+   * Whether stopping the adapter of `host` would cut something short (4.14 "什么时候拉"): a launch
+   * with no result, whose session nobody would claim; the batch at hand of a per_batch host,
+   * which its adapter runs itself.
+   */
+  adapterBusy(host: string): boolean {
+    const store = this.store;
+    if (store === null) return false;
+    if (store.launcher.active().some((l) => l.kind === host && l.result === "pending")) return true;
+    if (!perBatch(this.declarations.get(host))) return false;
+    return store.identities
+      .liveInstancesOf(host)
+      .some(({ line, seat }) => this.states?.isIdle(line, seat) !== true);
+  }
+
   /** What each connection holds (diagnostics, tests). */
   connectionStats(): ConnectionStats[] {
     return this.net.stats();
@@ -2345,13 +2360,7 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
   const builtin = builtinAdapters(paths.home, parts.config, log, {
     externalConnected: (host) => (local === null ? false : local.externalAdapter(host)),
     adopt: (host, connection) => local?.adoptBuiltin(host, connection),
-    // A per_batch host's adapter runs the batch at hand itself: not stopped in the middle of one.
-    busy: (host) =>
-      local !== null &&
-      perBatch(local.declarations.get(host)) &&
-      store.identities
-        .liveInstancesOf(host)
-        .some(({ line, seat }) => parts.states?.isIdle(line, seat) !== true),
+    busy: (host) => local?.adapterBusy(host) === true,
     refind: (host) => refinder.looking(host),
   });
   const refinder = new HostRefinder({
@@ -2533,6 +2542,7 @@ function builtinAdapters(
       return hostAvailable(host, process.env["PATH"], currentHosts(home)[host]?.exe ?? null);
     },
     exe: (host) => currentHosts(home)[host]?.exe ?? null,
+    refind: (host) => void late.refind(host),
     externalConnected: late.externalConnected,
     adopt: late.adopt,
     ...(late.busy === undefined ? {} : { busy: late.busy }),

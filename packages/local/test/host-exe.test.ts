@@ -262,7 +262,39 @@ describe("a path that stays (4.13 可执行文件)", () => {
     assert.deepEqual(r.host, { exe: f.exe, version: "0.3.0", found_by: "path" });
     assert.deepEqual(ran, [f.exe]);
     const given = await findHost(DSH, { PATH: "" }, { ...o, given: join(f.shell, "bin/dsh") });
-    assert.equal(given.host?.exe, f.exe, "--exe too");
+    assert.equal(given.host?.exe, f.exe, "--exe too: that directory goes, whoever names it");
+  });
+
+  // Fails if a link a person keeps to lead to the version of the day (`current`) is pinned to
+  // today's, when it is given or each time it is read.
+  it("given by a person: as given", async (t) => {
+    const home = dir(t);
+    fake(join(home, "v1/dsh"), "0.3.0");
+    symlinkSync("v1", join(home, "current"));
+    const mine = join(home, "current/dsh");
+    const r = await findHost(DSH, { PATH: "" }, { home, systemDirs: [], given: mine });
+    assert.deepEqual(r.host, { exe: mine, version: "0.3.0", found_by: "given" });
+    const data = dir(t);
+    writeHost(data, "dsh", { exe: mine, version: "0.3.0", found_by: "given" });
+    assert.equal(currentHosts(data)["dsh"]?.exe, mine);
+    assert.equal(readHosts(data)["dsh"]?.exe, mine);
+  });
+
+  // Fails if the local process, which a session's command may have started with that session's
+  // environment, takes a program from its PATH (or a Node directory it names) before the places
+  // everyone has; or does not look there at all.
+  it("looked for again: what the environment names comes last", async (t) => {
+    const f = fnm(t);
+    const data = dir(t);
+    const theirs = fake(join(f.home, "session-bin/dsh"), "0.3.9");
+    fake(join(f.home, "session-nvm/versions/node/v99/bin/dsh"), "0.3.9");
+    const env = { PATH: join(f.home, "session-bin"), NVM_DIR: join(f.home, "session-nvm") };
+    writeHost(data, "dsh", { exe: "/gone/dsh", version: "0.3.0", found_by: "path" });
+    const o = { home: f.home, systemDirs: [] };
+    assert.equal((await searchAgain(data, "dsh", DSH, env, o))?.exe, f.exe);
+    assert.equal((await findHost(DSH, env, o)).host?.exe, theirs, "a person's start: PATH first");
+    rmSync(join(f.home, ".local/share/fnm"), { recursive: true });
+    assert.equal((await searchAgain(data, "dsh", DSH, env, o))?.exe, theirs);
   });
 
   // Fails if a shim is followed to the program all of them lead to (Volta's goes by the name it is

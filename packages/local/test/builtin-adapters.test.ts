@@ -308,16 +308,22 @@ test("active false: not started, not listed, not managed; turned off, stopped", 
 });
 
 // Fails if an adapter goes on with an executable that is another by now, is stopped in the middle
-// of its work for that, or is stopped although there is none to start it with instead.
+// of its work for that, or is stopped although there is none to start it with instead; or one
+// gone while the adapter runs is not looked for.
 test("its host's executable changed: started again with it, not while busy", () => {
   let exe: string | null = "/shell/dsh";
   let busy = true;
-  const r = rig({ hosts: ["dsh"], exe: () => exe, busy: () => busy });
+  let looked = 0;
+  const refind = () => void looked++;
+  const r = rig({ hosts: ["dsh"], exe: () => exe, busy: () => busy, refind });
   r.b.start();
   r.b.reconcile();
   assert.deepEqual(r.children[0]?.signals, []);
+  assert.equal(looked, 0);
+  // Gone while it runs: looked for again, and not stopped for nothing.
   exe = null;
   r.b.reconcile();
+  assert.equal(looked, 1);
   exe = "/install/dsh";
   r.b.reconcile();
   assert.deepEqual(r.children[0]?.signals, [], "busy");

@@ -195,6 +195,8 @@ export interface BuiltinOptions {
   available: (host: string) => boolean;
   /** The executable `host`'s adapter is started with now; one that changed starts it again. */
   exe?: (host: string) => string | null;
+  /** Looks for `host`'s executable again if the one recorded is gone; reconcile follows. */
+  refind?: (host: string) => void;
   /** Whether the adapter of `host` is in the middle of work a stop would cut short. */
   busy?: (host: string) => boolean;
   /** Whether an adapter other than the builtin one is connected for `host`. */
@@ -292,11 +294,13 @@ export class BuiltinAdapters {
   /**
    * The host's executable is another by now (hosts.json brought up to date): the running adapter
    * would go on with the old one, so it is started again, once no batch of it would be cut short.
-   * None now (gone, not found again) is no reason to stop it.
+   * None now is no reason to stop it: one gone is looked for again, and what is found starts it
+   * again here.
    */
   private exeChanged(host: string, s: Slot): void {
     if (s.child === null || s.stopping) return;
     const exe = this.o.exe?.(host) ?? null;
+    if (exe === null) this.o.refind?.(host);
     if (exe === null || exe === s.exe || this.o.busy?.(host) === true) return;
     this.o.log(`adapter ${host}: its host's executable is ${exe} now; started again with it`);
     void this.stopChild(host);
