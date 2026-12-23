@@ -20,6 +20,7 @@
 // `checks`, each {level, code, message, …}. Only errors change the exit code (5).
 
 import { join } from "node:path";
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
 import { type Client, RequestError } from "../../client.ts";
 import { readCloudFile } from "../../cloud/cloud-file.ts";
@@ -32,6 +33,7 @@ import { hookEntryProblems } from "../../hook-entry.ts";
 import { hubDir } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
+import { goneHost } from "../../local/host-exe.ts";
 import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { type DeclaredSeat, validateConfig } from "../../protocol/config.ts";
@@ -195,15 +197,20 @@ interface BuiltinAdapterStatus {
 export function builtinChecks(
   builtins: readonly BuiltinAdapterStatus[],
   declaredHosts: readonly string[],
+  /** The host's executable recorded in hosts.json, when its file is gone. */
+  gone: (host: string) => string | null = () => null,
 ): Finding[] {
   const found: Finding[] = [];
   for (const b of builtins) {
     if (b.state !== "backoff" && b.state !== "unavailable") continue;
     const level = declaredHosts.includes(b.host) ? "error" : "warning";
+    const lost = b.state === "unavailable" ? gone(b.host) : null;
     const why =
-      b.state === "unavailable"
-        ? "its host's command is not on PATH"
-        : `it exited (${b.last_exit ?? "?"}) and is started again at ${b.next_start_at ?? "?"}`;
+      lost !== null
+        ? `${lost}, which batolin recorded for its host, is not there any more, and no other was found: batolin start looks for it again`
+        : b.state === "unavailable"
+          ? "its host's command is not on PATH"
+          : `it exited (${b.last_exit ?? "?"}) and is started again at ${b.next_start_at ?? "?"}`;
     found.push({
       level,
       code: "builtin_adapter",
@@ -346,6 +353,12 @@ interface SeatObject {
   account?: string | null;
 }
 
+/** Whether a session's name is a seat's, `<line>:<seat>` (4.2). */
+function namesSeat(name: string): boolean {
+  const at = name.indexOf(":");
+  return at >= 0 && isName(name.slice(0, at)) && isName(name.slice(at + 1));
+}
+
 /**
  * The seat checks of 4.11 (as !260 gives them), all warnings: a session a person opened that
  * was taken for a seat (an instance with a host session and no `open`) whose hook has never
@@ -402,14 +415,14 @@ export function seatChecks(
         message: `${where} is a session you opened without ${what} (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; ${fix}`,
       });
     }
-    // 4.2: renamed, and still this seat: the new name could not be taken (yet), or this kind
-    // of instance does not follow renames.
-    if (typeof o.name_mismatch === "string") {
+    // 4.2: named as another seat, and still this one. Any other name is no mistake (a session
+    // rebound or registered may have any).
+    if (typeof o.name_mismatch === "string" && namesSeat(o.name_mismatch)) {
       found.push({
         level: "warning",
         code: "name_mismatch",
         host: o.host ?? o.line,
-        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: the new name cannot be taken now (another instance has it, or the rules or ${upstream} do not allow it), or is not a valid <line>:<seat>, or this instance does not follow renames (batolin started it, it became the seat by seat register or seat rebind, or it was claimed before an upgrade to a batolin that follows renames); to move it, use batolin seat rebind or batolin seat unregister`,
+        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or ${upstream} do not allow it, it has management rights, it is under a wildcard seat, or it is declared and this session registered itself), or this session does not follow renames (batolin started it, it was declared by BATOLIN_SEAT, or it became the seat under an older batolin); to move it, use batolin seat rebind or batolin seat unregister`,
       });
     }
     // 4.14 start_failed: its launch failed and the launcher does not try again by itself.
@@ -464,15 +477,28 @@ export function modeInArgvChecks(
 
 /** How far back doctor looks for callers whose processes could not be read. */
 const LOOKUP_WINDOW_MS = 60 * 60 * 1000;
+/** So many failures and no more, all over by now, are a busy moment, not a warning. */
+const LOOKUP_FEW = 2;
 
 /**
  * Callers whose processes could not be read (4.14 `process_lookup_failed`): they counted as
- * sessions, a person's own commands too. One warning, with the last one's reason.
+ * sessions, a person's own commands too. One finding, with the last one's reason: a warning, or
+ * info when there were few and none since `started`, when this doctor began to connect itself.
  */
-export function lookupChecks(events: readonly RunEvent[]): Finding[] {
+export function lookupChecks(events: readonly RunEvent[], started: string): Finding[] {
   const last = [...events].sort((a, b) => (a.ts < b.ts ? -1 : 1)).at(-1);
   if (last === undefined) return [];
   const why = last.message ?? "ps failed";
+  if (events.length <= LOOKUP_FEW && last.ts < started) {
+    return [
+      {
+        level: "info",
+        code: "process_lookup_failed",
+        host: "local",
+        message: `the processes of ${events.length} caller(s) could not be read, last at ${last.ts}: ${why}; they counted as an agent session's then, and it has recovered: they can be read now`,
+      },
+    ];
+  }
   return [
     {
       level: "warning",
@@ -632,6 +658,7 @@ export async function doctorReport(
   // reason. It starts the local process if needed: whether it can start is part of the check.
   // doctor runs with the disabled mark too, and may start the local process (4.13 uninstall);
   // not for a session: it could then install the hooks back (4.13 "接入命令").
+  const started = new Date().toISOString();
   const home = resolveHome(ctx.env);
   const sessionWhileDisabled = isDisabled(home) && (await isSession(ctx, null));
   const client = await ctx.connect(
@@ -830,7 +857,7 @@ export async function doctorReport(
   if (!seated.some((l) => l.line === "default")) {
     await failedOn(await ctx.connect({ line: "default" }));
   }
-  checks.push(...lookupChecks(failed));
+  checks.push(...lookupChecks(failed, started));
 
   // The current line (4.13 "当前 line") no longer exists (retired, 4.15), or never did: the
   // setting stays, and commands without a line look at a line with nothing on it.
@@ -871,7 +898,7 @@ export async function doctorReport(
       await isSession(ctx, null),
     )),
     ...(await twice),
-    ...builtinChecks(builtins, local.declared_hosts ?? []),
+    ...builtinChecks(builtins, local.declared_hosts ?? [], (host) => goneHost(home, host)),
     ...(device.kind === "unusable"
       ? [
           {

@@ -113,7 +113,7 @@ export async function runAntigravityHook(deps: AntigravityHookDeps): Promise<str
       // Only a declared seat registers (4.2); it is told its seat by the claimed notice (4.6).
       if (identity.kind === "declared" && left() > 0) {
         await deps.exchange(
-          { hello, requests: [{ op: "seat.register", name: identity.seat }] },
+          { hello, requests: [{ op: "seat.register", name: identity.seat, via: "env" }] },
           left(),
         );
       }

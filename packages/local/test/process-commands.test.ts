@@ -197,10 +197,17 @@ describe("command lines read apart from the process table (4.2)", () => {
     assert.equal(events.length, 2);
     assert.match(events[1]?.message ?? "", /process 250, above the caller/);
     // doctor says it, once, with the last reason.
-    const checks = lookupChecks(events);
+    const checks = lookupChecks(events, events[1]?.ts ?? "");
     assert.equal(checks.length, 1);
+    assert.equal(checks[0]?.level, "warning", "still so while doctor runs");
     assert.match(checks[0]?.message ?? "", /of 2 caller\(s\).*process 250/);
-    assert.deepEqual(lookupChecks([]), []);
+    assert.deepEqual(lookupChecks([], "2026"), []);
+    // Few, and over before doctor began: no warning. Many: one all the same.
+    const over = (n: number) => lookupChecks(Array(n).fill(events[1]), "2999")[0];
+    assert.equal(over(1)?.level, "info");
+    assert.equal(over(2)?.level, "info");
+    assert.match(over(2)?.message ?? "", /process 250.*it has recovered/);
+    assert.equal(over(3)?.level, "warning");
   });
 
   // Fails if a command a listed session runs itself (a hook) costs a second ps. With a shell in

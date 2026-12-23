@@ -14,29 +14,15 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { removeTree } from "../helpers.ts";
 import { freePort } from "../hub/ports.ts";
-import { type Device, devices, ENTRY, NODE_OPTIONS, PASS } from "./devices.ts";
+import { type Device, devices, ENTRY, NODE_OPTIONS } from "./devices.ts";
 import { E2E_MARKER, E2E_PREFIX, E2E_ROOT_ENV } from "./root.ts";
+import { cloud, connected, hubUp, joined, localsUp, seat, seats, teamShared } from "./steps.ts";
 
 // Two devices on a LAN hub, set up and used as a person does it (5.11, 4.13, decision record
 // 0035), every command, local process and hub a process of its own (devices.ts). What
 // ../hub/acceptance-chain.test.ts does in the test's own process is here for the processes and
 // the questions: the check code compared in what each side printed, the passphrases typed; then a
 // line left while the hub is off.
-
-const PASSPHRASE = /Passphrase of this device's confirm key, to confirm it: $/;
-const CONFIRM_NOW = /Confirm it now with this device's confirm key\?.*\[y\/r\/N\] $/;
-
-/** The line's status as `batolin status` gives it: the seats, by name. */
-async function seats(d: Device): Promise<Map<string, string | null>> {
-  const r = await d.json<{ seat: string; device_name?: string | null }[]>(["status", "team"]);
-  return new Map(r.map((s) => [s.seat, s.device_name ?? null]));
-}
-
-interface Cloud {
-  state: string;
-  lines: string[];
-}
-const cloud = async (d: Device) => (await d.json<{ cloud: Cloud }>(["local", "status"])).cloud;
 
 const leaving = (d: Device): string[] => {
   const file = join(d.home, "leaving.json");
@@ -59,15 +45,7 @@ describe("two devices on a LAN hub, every part a process of its own", () => {
     const laptop = all.device("laptop");
     const port = await freePort("127.0.0.1");
 
-    const connected = (d: Device) =>
-      all.wait(`${d.name} connected`, async () =>
-        (await cloud(d)).state === "connected" ? true : null,
-      );
-
-    await all.step("each device's local process started, by a command", async () => {
-      // As after batolin start: hub start does not start box's.
-      for (const d of [box, laptop]) await d.ok(["line", "ls"]);
-    });
+    await localsUp(all, [box, laptop]);
 
     await all.step("no LAN address to be had: the real network is out of reach", async () => {
       // Without loopback.ts this would set up a hub on the computer's own LAN address: not one
@@ -77,88 +55,12 @@ describe("two devices on a LAN hub, every part a process of its own", () => {
       assert.match(r.stderr, /no private IPv4 address/);
     });
 
-    await all.step("hub start on box, on 127.0.0.1 only", async () => {
-      await box.ok(
-        // --allow-idle-sleep: the tests' hub does not hold this computer awake.
-        ["hub", "start", "--listen", `127.0.0.1:${port}`, "--same-user", "--allow-idle-sleep"],
-        {
-          answers: [
-            { when: /The administrator's account name: $/, type: "julian" },
-            { when: /Passphrase for this device's confirm key: $/, type: PASS },
-            { when: /Passphrase for this device's confirm key, again: $/, type: PASS },
-          ],
-        },
-      );
-      const { listen } = await box.json<{ listen: string[] }>(["hub", "status"]);
-      if (listen.length !== 1 || listen[0] !== `127.0.0.1:${port}`) {
-        await box.cli(["hub", "stop"]);
-        assert.fail(`the hub listened on ${listen.join(", ")}: stopped`);
-      }
-      // hub start returns before this device is connected to it; approving needs that.
-      await connected(box);
-    });
+    await hubUp(all, box, port);
 
-    await all.step("laptop joins, box approves, the check codes the same", async () => {
-      const approve = (userCode: string, shown: string) =>
-        box.ok(["device", "approve", userCode], {
-          answers: [
-            {
-              when: /Is "(.+)" at hand, and does it show the check code (\S+)\? \[y\/N\] $/,
-              type: (m) => {
-                assert.deepEqual([m[1], m[2]], ["laptop", shown], "as laptop shows it");
-                return "y";
-              },
-            },
-            { when: PASSPHRASE, type: PASS },
-          ],
-        });
-      const joined = await laptop.ok(
-        ["device", "join", "--name", "laptop", "--lan", `127.0.0.1:${port}`],
-        {
-          answers: [
-            { when: /A passphrase for this device's confirm key \(.*\): $/, type: PASS },
-            { when: /A passphrase for this device's confirm key \(.*\), again: $/, type: PASS },
-            {
-              when: /This device was approved into the account (\S+)\. Is it yours\? \[y\/N\] $/,
-              type: (m) => {
-                assert.equal(m[1], "lan:julian");
-                return "y";
-              },
-            },
-          ],
-          onOutput: (text) => {
-            const m = /user code .*: +(\S+)\n +check code .*: +(\S+)\n/.exec(text);
-            return m === null ? null : approve(m[1] as string, m[2] as string);
-          },
-        },
-      );
-      assert.match(joined.stdout, /joined the LAN hub .* connected/);
-      const listed = async (d: Device) =>
-        (await d.json<{ name: string; check_code: string }[]>(["device", "list"]))
-          .map((x) => `${x.name} ${x.check_code}`)
-          .sort();
-      const onBox = await listed(box);
-      assert.equal(onBox.length, 2, onBox.join(", "));
-      assert.deepEqual(await listed(laptop), onBox, "the same devices, the same check codes");
-    });
+    await joined(all, box, laptop, port);
 
-    await all.step("team shared from box, laptop added", async () => {
-      await box.ok(["line", "init", "team"]);
-      const answers = [
-        { when: CONFIRM_NOW, type: "y" },
-        { when: PASSPHRASE, type: PASS },
-      ];
-      await box.ok(["line", "share", "team"], { answers });
-      await laptop.ok(["device", "lines", "add", "team"], { answers });
-      for (const d of [box, laptop]) {
-        assert.deepEqual((await d.json<{ lines: string[] }>(["device", "lines"])).lines, ["team"]);
-      }
-    });
+    await teamShared(all, box, laptop);
 
-    const seat = async (d: Device, name: string) => {
-      const r = await d.json<{ credential: string }>(["seat", "register", `team:${name}`]);
-      return { env: { BATOLIN_CREDENTIAL: r.credential } };
-    };
     await all.step("a message from box to laptop, and its reply", async () => {
       const dev = await seat(box, "dev");
       const ops = await seat(laptop, "ops");
@@ -229,7 +131,7 @@ describe("two devices on a LAN hub, every part a process of its own", () => {
 
     await all.step("laptop restarted, the hub on: not back in team", async () => {
       await restart();
-      await connected(laptop);
+      await connected(all, laptop);
       // Asked of the hub, so after its hello has been taken.
       await laptop.ok(["device", "list"]);
       assert.deepEqual((await cloud(laptop)).lines, []);

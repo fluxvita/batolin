@@ -88,14 +88,16 @@ describe("batolin doctor: the adapters", () => {
     const said = async () =>
       JSON.parse((await cli(["doctor", "--json"], env)).stdout)
         .checks.filter((c: { code: string }) => c.code === "process_lookup_failed")
-        .map((c: { message: string }) => c.message);
+        .map((c: { level: string; message: string }) => `${c.level}: ${c.message}`);
     failed(120, "default", "long past");
     assert.deepEqual(await said(), []);
     failed(9, "default", "ps failed");
     failed(5, "ops", "ps did not finish within 2000 ms");
     const [message, ...more] = await said();
     assert.deepEqual(more, []);
-    assert.match(message, /of 2 caller\(s\).*: ps did not finish within 2000 ms;/);
+    assert.match(message, /^info: .*of 2 caller\(s\).*: ps did not finish within 2000 ms;/);
+    failed(2, "ops", "ps failed");
+    assert.match((await said())[0], /^warning: .*of 3 caller\(s\)/);
   });
 
   // Fails if a host of declared seats with no adapter online is not named in a warning, whatever
