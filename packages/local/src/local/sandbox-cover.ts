@@ -176,9 +176,9 @@ function names(dir: string): string[] {
 
 /**
  * Why a seat of `host`, which has these facts, is not started as `start` says; null when it may
- * be. Its working directory holds one of batolin's or is in it, or a temporary directory holds
- * one; it can write the whole home directory; or the host's program, the Node.js beside it, or its account directory is where it can
- * write.
+ * be. Not when its working directory is in one of batolin's own or in its account directory, nor
+ * when it can write (its working directory or a temporary one holds it) one of batolin's, the
+ * whole home directory, the host's program, the Node.js beside that, or its account directory.
  */
 export function sandboxCovers(
   host: string,
