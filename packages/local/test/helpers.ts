@@ -39,6 +39,17 @@ process.env["NODE_OPTIONS"] =
 
 export { LOCAL_MAIN };
 
+// ---- Never without the guard ----
+//
+// scripts/test-guard.ts keeps the tests off the person's files, accounts and programs. It is there
+// only when loaded by the way the tests are run; without it they would go on, and nothing said.
+
+if ((globalThis as Record<symbol, unknown>)[Symbol.for("batolin.test-guard")] !== true) {
+  throw new Error(
+    "the tests' guard is not loaded: run them with pnpm test, or with node --test --import ../../scripts/test-stdout.ts",
+  );
+}
+
 // ---- Never the user's real data directory ------------------------------------------------
 //
 // A test that reaches the default location (no BATOLIN_HOME, or code that ignores it) would
@@ -586,12 +597,14 @@ function pidsWhere(script: string, match: (home: string) => boolean): number[] {
  */
 export function pidsWithEnv(name: string, value: string): number[] {
   const entry = `${name}=${value}`;
+  // More after it, as in a NODE_OPTIONS the tests' guard is added to (scripts/test-guard.ts).
+  const has = (e: string) => e === entry || e.startsWith(`${entry} `);
   return ps(["-A", "-ww", "-o", "pid=,command="])
     .split("\n")
     .filter((l) => l.includes(process.execPath))
     .map((l) => Number.parseInt(l.trim(), 10))
     .filter((pid) => Number.isInteger(pid) && pid > 0 && pid !== process.pid)
-    .filter((pid) => (environmentOrNull(pid) ?? []).includes(entry));
+    .filter((pid) => (environmentOrNull(pid) ?? []).some(has));
 }
 
 /** The environment a process was started with, as `NAME=value` entries. */
