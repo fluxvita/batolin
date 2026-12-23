@@ -1243,7 +1243,15 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     for (const p of profiles) mkdirSync(join(s.home, ".dsh", "profiles", p), { recursive: true });
     const log = join(s.home, "dsh-calls.log");
     const dsh = join(s.home, "dsh");
-    const script = `#!/bin/sh\necho "$*" >> ${JSON.stringify(log)}\n[ "$1" = "--version" ] && echo 0.3.0\nexit 0\n`;
+    // Makes the profile it is told to, as dsh does with --from-default-profile.
+    const script = [
+      "#!/bin/sh",
+      `echo "$*" >> ${JSON.stringify(log)}`,
+      '[ "$1" = "--version" ] && echo 0.3.0',
+      `[ "$3" = "--from-default-profile" ] && mkdir -p "${join(s.home, ".dsh", "profiles")}/$2"`,
+      "exit 0",
+      "",
+    ].join("\n");
     writeFileSync(dsh, script, { mode: 0o755 });
     const add = await cli(["account", "add", "--host", "dsh", "--yes"], s.env);
     assert.equal(add.code, EXIT.ok, add.stderr);
@@ -1253,18 +1261,21 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
 
   // Fails if a question after the list is never answered: the list pauses the terminal's input as
   // it ends, and an input paused does not go on because someone listens to it. Each question start
-  // asks after the list, in one run: the dsh profiles (yes, then no) and the current line.
+  // asks after the list, in one run: the dsh profiles (yes, then no), the one for batolin's
+  // seats, and the current line.
   it("the list, then every question after it", async (t) => {
     const s = await withDsh(t, ["headless", "web"]);
     const term = onTerminal(t, ["start", "--exe", `dsh=${s.dsh}`], s.env);
     await term.type("Add a path", "\r");
     await term.type("into the dsh profile headless", "y\r");
     await term.type("into the dsh profile web", "n\r");
+    await term.type("Make the dsh profile batolin", "y\r");
     await term.type("The current line", "proj\r");
     const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
     assert.ok(code === EXIT.ok || code === EXIT.problems, `${code}\n${term.out()}`);
     assert.match(s.calls(), /plugin --profile headless add file:/);
     assert.doesNotMatch(s.calls(), /--profile web/);
+    assert.match(s.calls(), /--profile batolin --from-default-profile sdk/);
     assert.match(term.out(), /current line: proj/);
   });
 
@@ -1281,7 +1292,7 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
       await term.type("into the dsh profile headless", key);
       const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
       assert.equal(code, exit, term.out());
-      assert.doesNotMatch(term.out(), /into the dsh profile web/);
+      assert.doesNotMatch(term.out(), /into the dsh profile web|Make the dsh profile/);
       assert.doesNotMatch(s.calls(), /plugin --profile/);
     }
   });

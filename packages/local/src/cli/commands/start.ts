@@ -446,10 +446,28 @@ class Lines {
     }
   }
 
+  /** Whether the input has ended with nothing left of it: nobody is there to answer. */
+  get over(): boolean {
+    return this.ended && this.buffer === "";
+  }
+
   /** Stops reading (so the process can exit). */
   close(): void {
     this.ctx.stdin.pause();
   }
+}
+
+/**
+ * A question whose answer is no unless it is y or yes; not asked, and no, once the input has
+ * ended (Ctrl-D at an earlier one). Interrupted (Ctrl-C), it ends the command, so nothing chosen
+ * otherwise is still done.
+ */
+async function askYes(ctx: CommandContext, lines: Lines, question: string): Promise<boolean> {
+  if (lines.over) return false;
+  ctx.stdout.write(question);
+  const answer = (await lines.next())?.toLowerCase();
+  if (ctx.signal.aborted) throw new AbortedError("batolin start", ctx.signal.reason);
+  return answer === "y" || answer === "yes";
 }
 
 /** The connection to a local process of this command line's version (step 1). */
@@ -1356,23 +1374,18 @@ async function dshProfiles(
   );
   const profiles: DshPluginStep["profiles"] = [];
   let failed = false;
-  let ask = o.ask;
   for (const name of names) {
     if (installed.has(name)) {
       profiles.push({ name, plugin: "installed" });
       continue;
     }
     let chosen = o.named.includes(name);
-    if (!chosen && ask) {
-      ctx.stdout.write(
+    if (!chosen && o.ask) {
+      chosen = await askYes(
+        ctx,
+        o.lines,
         `Put batolin's plugin into the dsh profile ${name} (for the sessions you open there)? [y/N] `,
       );
-      const given = await o.lines.next();
-      if (ctx.signal.aborted) throw new AbortedError("batolin start", ctx.signal.reason);
-      // The input ended here: nobody is there to answer the others.
-      if (given === null) ask = false;
-      const answer = given?.toLowerCase() ?? "";
-      chosen = answer === "y" || answer === "yes";
     }
     if (!chosen) {
       profiles.push({ name, plugin: "skipped" });
@@ -1424,11 +1437,11 @@ async function dshSeatProfile(
   }
   let chosen = o.chosen;
   if (!chosen && o.ask) {
-    ctx.stdout.write(
+    chosen = await askYes(
+      ctx,
+      o.lines,
       `Make the dsh profile ${name} in ${o.dshHome}, for the seats batolin starts? [y/N] `,
     );
-    const answer = (await o.lines.next())?.toLowerCase() ?? "";
-    chosen = answer === "y" || answer === "yes";
   }
   if (!chosen) return "skipped";
   const dir = join(o.dshHome, "profiles", name);
