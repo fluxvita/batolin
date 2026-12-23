@@ -38,6 +38,7 @@ import { rulesFileOf } from "../../local/line-files.ts";
 import { processAlive } from "../../local/lock.ts";
 import { ProcessSnapshots, type ProcessTable } from "../../local/proctree.ts";
 import { type EnvReader, platformEnvReader } from "../../local/resident.ts";
+import { LOCAL_STOP_WAIT_MS } from "../../local/stop.ts";
 import { onPath } from "../../path-lookup.ts";
 import { validateConfig } from "../../protocol/config.ts";
 import { VERSION } from "../../version.ts";
@@ -445,7 +446,7 @@ export async function localProcess(
   }
   await client.request("local.stop", {}, { signal: ctx.signal });
   client.close();
-  const deadline = Date.now() + (deps.stopWaitMs ?? 15_000);
+  const deadline = Date.now() + (deps.stopWaitMs ?? LOCAL_STOP_WAIT_MS);
   for (;;) {
     let probe: Client | null = null;
     try {

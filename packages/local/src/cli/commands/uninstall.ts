@@ -33,6 +33,7 @@ import { DISABLED_FILE, prepareHome, resolveHome } from "../../home.ts";
 import { hubDir, stopHubProcess } from "../../hub/lan/control.ts";
 import { ACCOUNTS_FILE, PROFILE_NAME } from "../../local/account-refs.ts";
 import { processAlive } from "../../local/lock.ts";
+import { exited, lockingProcess } from "../../local/stop.ts";
 import { Store } from "../../local/store/store.ts";
 import {
   applyPlugin,
@@ -111,6 +112,29 @@ async function running(ctx: CommandContext): Promise<Client | null> {
     if (err instanceof LocalUnavailable) return null;
     throw err;
   }
+}
+
+/**
+ * With no local process answering: null once it is certain that none runs, else why it is not.
+ * Not answering is not enough (a connection lost, one that is stopping): what holds the data
+ * directory's lock has it open, and is waited for up to `ms` to exit.
+ */
+async function notGone(
+  ctx: CommandContext,
+  home: string,
+  ms: number,
+  refused: string | null,
+): Promise<string | null> {
+  let holder: number | null;
+  try {
+    holder = await lockingProcess(home);
+  } catch (err) {
+    return (err as Error).message;
+  }
+  if (holder === null) return refused;
+  if (await exited(holder, ms, ctx.signal)) return null;
+  if (ctx.signal.aborted) throw new AbortedError("batolin uninstall", ctx.signal.reason);
+  return `${refused ?? "it does not answer"} (pid ${holder})`;
 }
 
 /** A seat of this device with a live instance in a host session (from status.get). */
@@ -419,7 +443,22 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       // 3. Stopping: the mark first, then the local process (with the instances it started).
       // A step that fails is said and the next ones still done (4.13).
       writeFileSync(join(home, DISABLED_FILE), "");
-      client = client ?? (await running(ctx).catch(() => null));
+      let refused: string | null = null;
+      if (client === null) {
+        // Started since the first look, perhaps, or on its way out: only certain is certain.
+        try {
+          client = await running(ctx);
+        } catch (err) {
+          if (err instanceof AbortedError) throw err;
+          refused = (err as Error).message;
+        }
+        const why =
+          client === null ? await notGone(ctx, home, deps.stopWaitMs ?? 40_000, refused) : null;
+        if (why !== null) {
+          say(`the local process could not be asked to stop: ${why}`);
+          result.stop.ok = false;
+        }
+      }
       if (client !== null) {
         let live: LiveSeat[] = [];
         try {

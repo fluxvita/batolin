@@ -284,6 +284,50 @@ describe("batolin uninstall: the stop step, with a fake local process", () => {
     assert.equal(stuck.result().data_dir.deleted, false);
   });
 
+  // Fails if what is not certain is taken for "not running" and --purge deletes the data
+  // directory: the local process started after the first look and refusing (stopping, for longer
+  // than is waited for), or not answering while its process still has the directory open; or if a
+  // leftover lock, its pid another program's by now, keeps the directory for ever.
+  it("--purge: not deleted unless it is certain that none runs", async (t) => {
+    const purge = { values: { yes: true, purge: true }, positionals: [] };
+    const gone = new LocalUnavailable("not running");
+    const stopping = new RequestError({ code: "internal", message: "it is stopping" });
+    /** Uninstall where connecting gives `gone`, once at the stop step `then`; `pid` in the lock. */
+    const run = async (then: Error, pid: number | null, stopWaitMs = 300) => {
+      const f = fake(t);
+      if (pid !== null) writeFileSync(join(f.sb.home, "local.pid"), `${pid}\n`, { mode: 0o600 });
+      const connect = async () => {
+        throw existsSync(join(f.sb.home, "disabled")) ? then : gone;
+      };
+      const ctx = { ...f.ctx, connect } as unknown as CommandContext;
+      const code = await uninstallCommand({ stopWaitMs }).run(ctx, purge);
+      const r = f.result();
+      assert.equal(existsSync(f.sb.home), !r.data_dir.deleted);
+      return { code, deleted: r.data_dir.deleted, ok: r.stop.ok };
+    };
+    /** A process looking like a local process (its entry point), or not, living `ms`. */
+    const lives = (ms: number, local = true) => {
+      const dir = join(new Sandbox(t).home, local ? "local" : "other");
+      mkdirSync(dir);
+      const entry = join(dir, "main.js");
+      writeFileSync(entry, `setTimeout(() => {}, ${ms})`);
+      const child = spawn(process.execPath, [entry]);
+      t.after(() => child.kill("SIGKILL"));
+      return child.pid as number;
+    };
+    const kept = { code: EXIT.error, deleted: false, ok: false };
+    assert.deepEqual(await run(stopping, null), kept, "refused");
+    assert.deepEqual(await run(gone, lives(60_000)), kept, "no answer, its process there");
+    const finishing = lives(700);
+    const waited = await run(gone, finishing, 20_000);
+    assert.deepEqual([waited.deleted, waited.ok], [true, true], "waited for, then deleted");
+    assert.equal(alive(finishing), false);
+    const other = await run(gone, lives(60_000, false));
+    assert.deepEqual([other.deleted, other.ok], [true, true], "another program's pid");
+    const none = await run(gone, null);
+    assert.deepEqual([none.deleted, none.ok], [true, true], "none runs");
+  });
+
   // Fails if an interruption while submitting the revocation is taken for a failure to submit
   // (exit 1) rather than going on as an interruption (130).
   it("interrupted while submitting: an interruption", async (t) => {
