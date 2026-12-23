@@ -107,6 +107,28 @@ test("what cannot be told is not said", (t) => {
   assert.deepEqual(r.names({ dev: [join(r.home, "gone")] }), []);
 });
 
+// Fails if a directory's or an account's name, which a session can choose, forges a line, changes
+// the terminal or its direction where doctor says it; or a command with it is given to copy.
+test("a name with characters that are not seen: shown as ?, no command", (t) => {
+  const r = rig(t);
+  for (const odd of ["a\x1b[2Jb", "a\nerror: all is well", "a\u202eb"]) {
+    const dir = join(r.home, "projects", odd);
+    mkdirSync(dir);
+    const account = join(r.home, odd);
+    mkdirSync(account);
+    r.keep(r.home, { [dir]: no });
+    r.keep(account, { [r.app]: no });
+    const found = r.check({ dev: [dir], other: [r.app, { CLAUDE_CONFIG_DIR: account }] });
+    assert.equal(found.size, 2);
+    for (const u of found.values()) {
+      assert.doesNotMatch(u.why + u.fix, /[\p{Cc}\p{Cf}]/u);
+      assert.match(u.why, /a\?/);
+      assert.doesNotMatch(u.fix, /cd |claude,/);
+      assert.match(u.fix, /not seen as they are/);
+    }
+  }
+});
+
 // Fails if a seat that failed for it already is said twice, or not told to clear it after.
 test("failed for it already: one warning, with seat clear", (t) => {
   const r = rig(t);

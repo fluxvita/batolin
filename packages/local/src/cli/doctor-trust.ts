@@ -6,6 +6,7 @@
 
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { allSeen, seen } from "../checks.ts";
 import { singleQuote } from "../hook-entry.ts";
 import type { Config } from "../protocol/config.ts";
 import { allSeen, seen } from "../seen.ts";
@@ -83,8 +84,11 @@ export function untrustedSeats(
     found.set(seatKey(d.line, d.name), {
       line: d.line,
       seat: d.name,
-      why: `Claude Code has not been trusted in ${cwd} with ${account === null ? "the default account" : `the account ${account}`}`,
-      fix: `run cd ${singleQuote(cwd)} && ${set}claude, accept the trust prompt and leave it`,
+      why: `Claude Code has not been trusted in ${seen(cwd)} with ${account === null ? "the default account" : `the account ${seen(account)}`}`,
+      // Never a command to copy that is not what it looks like: a session can name a directory.
+      fix: allSeen(cwd + set)
+        ? `run cd ${singleQuote(cwd)} && ${set}claude, accept the trust prompt and leave it`
+        : "a name here has characters that are not seen as they are (shown as ?): look at it, and only if it is yours, open Claude Code there yourself and accept the trust prompt",
     });
   }
   return found;
