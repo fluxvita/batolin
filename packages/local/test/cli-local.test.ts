@@ -4,18 +4,21 @@
 // output, and the exit codes of 4.13.
 
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
-import { EXIT } from "../src/cli/command.ts";
+import { type CommandContext, EXIT } from "../src/cli/command.ts";
+import { localStop, localStopHooks } from "../src/cli/commands/local.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { BUILTIN_SESSION_VARIABLES } from "../src/env.ts";
 import { accountDir } from "../src/local/accounts.ts";
 import { localParts } from "../src/local/process.ts";
 import { VERSION } from "../src/version.ts";
 import {
+  alive,
   assertNotRoot,
   identity,
   inProcessWithStore,
@@ -188,6 +191,43 @@ describe("batolin local stop", () => {
     assert.match(r.stdout, /instances batolin started keep running/);
     assert.equal(r.stderr, "", "the connection closed in time");
     await local.stopped;
+  });
+
+  // Fails if the command says stopped while the process is still there: its connection closes
+  // first, then it has its files to finish with (here half a second); or, one that does not
+  // exit in time, is said to have stopped.
+  it("returns once the process has exited; one that does not in time: said, exit 1", async (t) => {
+    const lingering = (ms: number) => {
+      const child = spawn(process.execPath, ["-e", `setTimeout(() => {}, ${ms})`]);
+      t.after(() => child.kill("SIGKILL"));
+      return child.pid as number;
+    };
+    const stop = async (pid: number) => {
+      const said: string[] = [];
+      const ctx = {
+        connect: async () => ({
+          request: async (op: string) => (op === "local.status" ? { pid } : {}),
+          onClose: (f: () => void) => f(),
+        }),
+        signal: new AbortController().signal,
+        emit: (_r: unknown, text: () => string) => said.push(text()),
+      } as unknown as CommandContext;
+      const run = localStop.run(ctx, { values: {}, positionals: [] });
+      return { run, said };
+    };
+    const soon = lingering(500);
+    const a = await stop(soon);
+    assert.equal(await a.run, EXIT.ok);
+    assert.equal(alive(soon), false, "exited when it returns");
+    assert.match(a.said.join(""), /^stopped the local process/);
+    t.after(() => {
+      localStopHooks.waitMs = waitMs;
+    });
+    const { waitMs } = localStopHooks;
+    localStopHooks.waitMs = 200;
+    const b = await stop(lingering(60_000));
+    await assert.rejects(b.run, /has not exited after/);
+    assert.deepEqual(b.said, []);
   });
 
   // Fails if stopping a local process that is not running fails (a script stopping twice), or

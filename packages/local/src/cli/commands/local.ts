@@ -1,11 +1,15 @@
 // `batolin local status` and `batolin local stop` (4.13; 4.14 local.status, local.stop).
 
-import { LocalUnavailable } from "../../client.ts";
+import { AbortedError, LocalUnavailable, RequestError } from "../../client.ts";
 import type { LocalStatus } from "../../local/admin.ts";
+import { exited } from "../../local/stop.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 
-/** How long `local stop` waits for the local process to close the connection. */
-const STOP_WAIT_MS = 15_000;
+/**
+ * How long `local stop` waits for the local process to exit: its own steps take up to about 20 s
+ * (the requests in flight, the builtin adapters, the connections).
+ */
+const STOP_WAIT_MS = 25_000;
 
 function noArguments(positionals: string[], usage: string): void {
   if (positionals.length > 0)
@@ -38,6 +42,24 @@ export const localStatus: Command = {
   },
 };
 
+/** Replaced by tests. */
+export const localStopHooks = { waitMs: STOP_WAIT_MS };
+
+/**
+ * Whether the local process `pid` has exited within `ms`; one running in this very process (an
+ * embedding one) has stopped once it closed the connection.
+ */
+async function stopped(
+  pid: number,
+  closed: Promise<void>,
+  ms: number,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (pid !== process.pid) return exited(pid, ms, signal);
+  const late = new Promise<false>((r) => setTimeout(() => r(false), ms).unref());
+  return Promise.race([closed.then(() => true), late]);
+}
+
 export const localStop: Command = {
   name: "local stop",
   summary: "stop the local process (the instances batolin started keep running)",
@@ -55,17 +77,16 @@ export const localStop: Command = {
       return EXIT.ok;
     }
     const { pid } = (await client.request("local.status")) as LocalStatus;
-    const closed = new Promise<boolean>((resolve) => client.onClose(() => resolve(true)));
+    const closed = new Promise<void>((resolve) => client.onClose(() => resolve()));
     const result = await client.request("local.stop");
-    // The reply comes first; the local process then answers what is in flight and closes.
-    const gone = await Promise.race([
-      closed,
-      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), STOP_WAIT_MS).unref()),
-    ]);
-    if (!gone) {
-      ctx.stderr.write(
-        `batolin: the local process (pid ${pid}) has not closed the connection yet\n`,
-      );
+    // The reply comes first; the local process then answers what is in flight, closes, and has
+    // its files to finish with: only once it has exited is it stopped (4.13).
+    if (!(await stopped(pid, closed, localStopHooks.waitMs, ctx.signal))) {
+      if (ctx.signal.aborted) throw new AbortedError("local stop", ctx.signal.reason);
+      throw new RequestError({
+        code: "internal",
+        message: `the local process (pid ${pid}) was asked to stop and has not exited after ${Math.round(localStopHooks.waitMs / 1000)} s: it is still finishing`,
+      });
     }
     ctx.emit(result, () =>
       [
