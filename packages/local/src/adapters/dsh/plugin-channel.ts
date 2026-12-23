@@ -10,6 +10,8 @@
 //     approval/asked, approval/decided {session_id, tool, call_id}
 //     delivered {delivery_id, ok, error}                 the answer to a deliver
 //     publish {request_id, session_id, action, to, id, text}   the tool `batolin` (decision 0039)
+//     problem {message}                                  what the plugin could not do (its tool not
+//                                                        registered, say): logged for doctor
 //   adapter → plugin
 //     hello {ok, version} | {ok: false, error}
 //     deliver {session_id, mode, text, delivery_id}      steer (now) or followup (turn), then flush
@@ -105,6 +107,8 @@ interface Conn {
   waiting: Map<string, (r: { ok: boolean; error: string | null }) => void>;
   /** Its publish requests in flight. */
   publishing: number;
+  /** The problems it reported, each logged once. */
+  problems: Set<string>;
 }
 
 /** The key of a session across processes. */
@@ -237,7 +241,14 @@ export class PluginChannel {
       );
       waiting[0]?.socket.destroy();
     }
-    const conn: Conn = { socket, hello: null, sessions: [], waiting: new Map(), publishing: 0 };
+    const conn: Conn = {
+      socket,
+      hello: null,
+      sessions: [],
+      waiting: new Map(),
+      publishing: 0,
+      problems: new Set(),
+    };
     this.conns.add(conn);
     // No hello in time: closed, so connections that never speak cannot keep the plugin out.
     const helloTimer = setTimeout(() => {
@@ -366,6 +377,14 @@ export class PluginChannel {
       case "publish":
         void this.publish(conn, home, m);
         return;
+      case "problem": {
+        // What a plugin could not do there (its tool, say): logged, at most once per text.
+        const text = typeof m["message"] === "string" ? m["message"].slice(0, 400) : null;
+        if (text === null || conn.problems.has(text) || conn.problems.size >= 8) return;
+        conn.problems.add(text);
+        this.o.log(`dsh plugin (${conn.hello.profile ?? "a profile"} of ${home}): ${text}`);
+        return;
+      }
       case "delivered": {
         const id = m["delivery_id"];
         const w = typeof id === "string" ? conn.waiting.get(id) : undefined;
