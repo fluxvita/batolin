@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { createSocket } from "node:dgram";
 import { chmodSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { isIP } from "node:net";
-import { networkInterfaces, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { listenProblem } from "../../src/hub/lan/addresses.ts";
@@ -35,6 +35,7 @@ import {
   TYPE,
 } from "../../src/hub/lan/mdns/wire.ts";
 import { openLanStores, startLanHub } from "../../src/hub/lan/start.ts";
+import { LAN, lanInterfaces, lanOnLoopback } from "./lan-on-loopback.ts";
 import { freePort } from "./ports.ts";
 
 const NET = "KioqKioqKioqKioqKioqKg";
@@ -370,13 +371,18 @@ describe("the hub advertises with a LAN address only (5.11)", () => {
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const hub = initHub(dir, {
       networkId: NET,
-      port: 0,
+      // The same port on both addresses, off the ephemeral range (ports.ts).
+      port: await freePort("127.0.0.1", "::1"),
       listen: { address, explicit: true, interface: null, network: null, gateway: null },
     });
     const s = openLanStores(dir);
     s.relay.close();
     s.control.close();
-    const started = await startLanHub(dir, { log: () => {}, mdns: transport });
+    const started = await startLanHub(dir, {
+      log: () => {},
+      mdns: transport,
+      interfaces: lanInterfaces,
+    });
     t.after(() => started.close());
     return { hub, started };
   }
@@ -385,16 +391,15 @@ describe("the hub advertises with a LAN address only (5.11)", () => {
   // that address), or does not say goodbye when it closes; or one on loopback (::1 here, as the
   // tests' hubs) advertises at all.
   it("a LAN address: advertised, goodbye on close; loopback: nothing", async (t) => {
-    const lan = Object.values(networkInterfaces())
-      .flat()
-      .find((i) => i !== undefined && i.family === "IPv4" && !i.internal)?.address;
-    assert.ok(lan !== undefined, "this machine has a LAN address");
+    const asked = lanOnLoopback(t);
     const n = network();
-    const { hub, started } = await hubOn(t, lan, n.transport);
+    const { hub, started } = await hubOn(t, LAN.address, n.transport);
+    assert.ok(asked.includes(LAN.address), "it listens on its LAN address");
+    assert.ok(n.sent.length > 0, "advertised");
     const first = decode((n.sent[0] as { packet: Buffer }).packet) as Message;
     const srv = first.additional.find((r) => r.type === TYPE.SRV) as { port: number };
     const a = first.additional.find((r) => r.type === TYPE.A) as { address: string };
-    assert.deepEqual([srv.port, a.address], [started.port, lan]);
+    assert.deepEqual([srv.port, a.address], [started.port, LAN.address]);
     assert.ok(first.answers[0]?.type === TYPE.PTR);
     assert.match(JSON.stringify(first), new RegExp(hub.file.certificate.fingerprint.slice(0, 10)));
     await started.close();
