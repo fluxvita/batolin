@@ -12,13 +12,14 @@ import { fileURLToPath } from "node:url";
 import { withoutSessionVariables } from "../../env.ts";
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { HOME_ENV, prepareHome } from "../../home.ts";
-import { processAlive } from "../../local/lock.ts";
+import { processAlive, removeStaleLock } from "../../local/lock.ts";
 import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
 import { holderAuthorization, holderConfirmed, LOCK_FILE, recordedKey } from "../process.ts";
 import { nextStep, readAcceptRecord } from "./accept-record.ts";
 import { initNetwork } from "./accounts.ts";
 import type { AwakeState } from "./awake.ts";
 import { pemOf } from "./certificate.ts";
+import { lockHolder } from "./holder.ts";
 import {
   CERT_FILE,
   HUB_FILE,
@@ -43,8 +44,8 @@ export const ENABLED_FILE = "enabled";
 /** The hub process's log in its directory (as the local process's local.log). */
 export const HUB_LOG = "hub.log";
 
-/** How long `hub stop` waits for the process to exit (5.11, with orch's 10 s). */
-export const STOP_WAIT_MS = 10_000;
+/** How long `hub stop` waits for the process to exit (5.11, initial value). */
+export const STOP_WAIT_MS = 25_000;
 
 /** The hub's directory in the data directory `home`. */
 export function hubDir(home: string): string {
@@ -161,36 +162,86 @@ export async function spawnHub(
 export type StopResult =
   | { state: "not_running" }
   | { state: "stopped"; pid: number }
-  | { state: "timeout"; pid: number };
+  /** Asked to stop and still there. `sure`: that it is this hub's process (holder.ts). */
+  | { state: "timeout"; pid: number; sure: boolean }
+  /** It does not answer, and that it is this hub's process is not certain: nothing sent to it. */
+  | { state: "unsure"; pid: number; is: "hub" | "unknown" };
 
 /**
  * `batolin hub stop` (5.11): the enabled mark removed first (it is not started again alongside
- * the local process, even if what follows fails), then SIGTERM to the process holding the lock,
- * once it answers as the holder; waits up to `waitMs` for it to exit.
+ * the local process, even if what follows fails), then the process stopped.
  */
-export async function stopHub(dir: string, waitMs = STOP_WAIT_MS): Promise<StopResult> {
+export async function stopHub(
+  dir: string,
+  waitMs = STOP_WAIT_MS,
+  agreed?: number,
+): Promise<StopResult> {
   disableHub(dir);
-  return stopHubProcess(dir, waitMs);
+  return stopHubProcess(dir, waitMs, agreed);
 }
 
 /**
- * The hub's process stopped, its enabled mark left as it is (uninstall, 5.11: the data directory's
- * disabled mark keeps it from being started alongside): SIGTERM to the process holding the lock,
- * once it answers as the holder; waits up to `waitMs` for it to exit.
+ * SIGTERM to the hub's process, the enabled mark left as it is, and up to `waitMs` for it to exit.
+ * One that does not answer is told by the lock (holder.ts): sent it when it is certainly the hub's,
+ * or the pid a person `agreed` to. A lock that names another process now is taken away, and that
+ * process left alone.
  */
-export async function stopHubProcess(dir: string, waitMs = STOP_WAIT_MS): Promise<StopResult> {
-  const pid = await runningHub(dir);
-  if (pid === null) return { state: "not_running" };
-  process.kill(pid, "SIGTERM");
-  const end = Date.now() + waitMs;
-  while (Date.now() < end) {
-    if (!processAlive(pid)) return { state: "stopped", pid };
-    await new Promise((r) => setTimeout(r, 50));
+export async function stopHubProcess(
+  dir: string,
+  waitMs = STOP_WAIT_MS,
+  agreed?: number,
+): Promise<StopResult> {
+  let pid = await runningHub(dir);
+  let sure = pid !== null;
+  if (pid === null) {
+    const holder = await lockHolder(dir);
+    if (holder === null) return { state: "not_running" };
+    if (holder.is === "other") {
+      removeStaleLock(join(dir, LOCK_FILE), holder.lock);
+      return { state: "not_running" };
+    }
+    if (!holder.sure && !(holder.is === "hub" && holder.pid === agreed)) {
+      return { state: "unsure", pid: holder.pid, is: holder.is };
+    }
+    ({ pid, sure } = holder);
   }
-  return { state: "timeout", pid };
+  signal(pid, "SIGTERM");
+  return (await gone(pid, waitMs)) ? { state: "stopped", pid } : { state: "timeout", pid, sure };
 }
 
-/** What `batolin hub status` shows (5.11). */
+/**
+ * Ends the hub's process `pid` that SIGTERM did not (SIGKILL): only while it is still the one that
+ * holds the lock. Its storage is written in transactions; what was on its way is sent again by the
+ * devices. False when it is there still, or is not the hub's any more.
+ */
+export async function killHubProcess(dir: string, pid: number, waitMs = 5_000): Promise<boolean> {
+  const holder = await lockHolder(dir);
+  if (holder?.pid !== pid) return !processAlive(pid);
+  if (holder.is !== "hub") return false;
+  signal(pid, "SIGKILL");
+  return gone(pid, waitMs);
+}
+
+function signal(pid: number, name: "SIGTERM" | "SIGKILL"): void {
+  try {
+    process.kill(pid, name);
+  } catch (err) {
+    // Gone meanwhile.
+    if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
+  }
+}
+
+/** Waits up to `ms` for the process `pid` to exit; whether it has. */
+async function gone(pid: number, ms: number): Promise<boolean> {
+  const end = Date.now() + ms;
+  for (;;) {
+    if (!processAlive(pid)) return true;
+    if (Date.now() >= end) return false;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+/** A hand-over from here, as `batolin hub status` shows it (5.11). */
 export interface MovedAway {
   state: "moving" | "moved";
   proposal_id: string;
@@ -205,8 +256,15 @@ export interface MovedAway {
   exp: number | null;
 }
 
+/** What `batolin hub status` shows (5.11). */
 export interface HubStatus {
+  /** Its process answered, as the hub's. */
   running: boolean;
+  /**
+   * The lock's process is there and did not answer in time (busy, or stuck): not "not running".
+   * Null when it answered, or none is there.
+   */
+  not_answering: { pid: number } | null;
   pid: number | null;
   /** The batolin version its process runs; null when it is not running, or does not say (older). */
   version: string | null;
@@ -235,6 +293,11 @@ export interface HubStatus {
    * come where the network went, hub.moved); null when it has not been.
    */
   moved_away: MovedAway | null;
+  /**
+   * control.db could not be read (locked past the wait, or damaged): `admin` and `moved_away` are
+   * null for not being known, not for there being none.
+   */
+  storage_unread: boolean;
   /** A hand-over to this machine not finished yet (hub accept), or null. */
   handover: { proposal_id: string; stage: string; next: string | null } | null;
 }
@@ -267,8 +330,11 @@ export async function hubStatus(dir: string): Promise<HubStatus | null> {
   const addr = pid === null ? null : recordedKey(dir);
   const port = addr?.port ?? hub.file.port;
   const live = addr === null ? null : await askStatus(addr, hub.der);
+  const holder = pid === null ? await lockHolder(dir) : null;
+  const stored = readStored(dir, hub.file.epoch);
   return {
     running: pid !== null,
+    not_answering: holder === null || holder.is === "other" ? null : { pid: holder.pid },
     pid,
     version: live?.version ?? null,
     enabled: hubEnabled(dir),
@@ -277,12 +343,13 @@ export async function hubStatus(dir: string): Promise<HubStatus | null> {
     fingerprint: hub.file.certificate.fingerprint,
     network_id: hub.file.network_id,
     epoch: hub.file.epoch,
-    admin: adminOf(dir),
+    admin: stored.admin,
     online_devices: live?.online_devices ?? null,
     pending_joins: live?.pending_joins ?? null,
     allow_idle_sleep: hub.file.allow_idle_sleep === true,
     idle_sleep: live?.idle_sleep ?? null,
-    moved_away: movedAwayOf(dir, hub.file.epoch),
+    moved_away: stored.moved_away,
+    storage_unread: stored.unread,
     handover: handoverOf(dir),
     log: join(dir, HUB_LOG),
   };
@@ -293,51 +360,88 @@ export function answered(s: HubStatus): boolean {
   return s.online_devices !== null;
 }
 
-/** This hub's hand-over to another device, from control.db (read-only), or null. */
-function movedAwayOf(dir: string, epoch: number): MovedAway | null {
+/**
+ * What hub status takes from control.db, in one look: a store that is locked is waited for once.
+ * `unread` when it could not be read; not for a table of the LAN chain not made yet (none then).
+ */
+function readStored(
+  dir: string,
+  epoch: number,
+): { admin: string | null; moved_away: MovedAway | null; unread: boolean } {
+  const out = { admin: null as string | null, moved_away: null as MovedAway | null, unread: false };
   const path = join(dir, "control.db");
-  if (!existsSync(path)) return null;
-  const db = new DatabaseSync(path, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
+  if (!existsSync(path)) return out;
+  let db: DatabaseSync | null = null;
   try {
-    const row = db
-      .prepare(
-        `SELECT h.state AS state, h.proposal_id AS proposal_id, h.target_device AS device,
-                d.name AS device_name, h.address AS address, h.moved_content AS content, h.exp AS exp
-         FROM lan_handovers h LEFT JOIN devices d ON d.id = h.target_device
-         WHERE h.state IN ('moving', 'moved') ORDER BY h.started_at DESC LIMIT 1`,
-      )
-      .get() as
-      | {
-          state: "moving" | "moved";
-          proposal_id: string;
-          device: string;
-          device_name: string | null;
-          address: string | null;
-          content: string | null;
-          exp: number | null;
-        }
-      | undefined;
-    if (row === undefined) return null;
-    let moved: { epoch?: unknown } = {};
-    try {
-      if (row.content !== null)
-        moved = JSON.parse(Buffer.from(row.content, "base64url").toString());
-    } catch {}
-    return {
-      state: row.state,
-      proposal_id: row.proposal_id,
-      device: row.device,
-      device_name: row.device_name,
-      address: row.address,
-      epoch: typeof moved.epoch === "number" ? moved.epoch : epoch + 1,
-      exp: row.exp,
-    };
+    db = new DatabaseSync(path, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
+    out.moved_away = ifMade(db, "lan_handovers", movedAwayOf, epoch);
+    out.admin = ifMade(db, "lan_accounts", adminOf, epoch);
   } catch {
-    // Before the LAN chain made its table: never handed over.
-    return null;
+    out.unread = true;
   } finally {
-    db.close();
+    db?.close();
   }
+  return out;
+}
+
+/** `read`, once the LAN chain has made `table`; null before. */
+function ifMade<T>(
+  db: DatabaseSync,
+  table: string,
+  read: (db: DatabaseSync, epoch: number) => T | null,
+  epoch: number,
+): T | null {
+  const made = db
+    .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?")
+    .get(table);
+  return made === undefined ? null : read(db, epoch);
+}
+
+/** This hub's hand-over to another device, from control.db; null when there is none. */
+function movedAwayOf(db: DatabaseSync, epoch: number): MovedAway | null {
+  const row = db
+    .prepare(
+      `SELECT h.state AS state, h.proposal_id AS proposal_id, h.target_device AS device,
+              d.name AS device_name, h.address AS address, h.moved_content AS content, h.exp AS exp
+       FROM lan_handovers h LEFT JOIN devices d ON d.id = h.target_device
+       WHERE h.state IN ('moving', 'moved') ORDER BY h.started_at DESC LIMIT 1`,
+    )
+    .get() as
+    | {
+        state: "moving" | "moved";
+        proposal_id: string;
+        device: string;
+        device_name: string | null;
+        address: string | null;
+        content: string | null;
+        exp: number | null;
+      }
+    | undefined;
+  if (row === undefined) return null;
+  let moved: { epoch?: unknown } = {};
+  try {
+    if (row.content !== null) moved = JSON.parse(Buffer.from(row.content, "base64url").toString());
+  } catch {}
+  return {
+    state: row.state,
+    proposal_id: row.proposal_id,
+    device: row.device,
+    device_name: row.device_name,
+    address: row.address,
+    epoch: typeof moved.epoch === "number" ? moved.epoch : epoch + 1,
+    exp: row.exp,
+  };
+}
+
+/** The administrator's account name, from control.db; null before one is made. */
+function adminOf(db: DatabaseSync): string | null {
+  const row = db
+    .prepare(
+      `SELECT a.name AS name FROM meta m JOIN lan_accounts a ON a.user_id = m.value
+       WHERE m.key = 'lan_admin'`,
+    )
+    .get() as { name: string } | undefined;
+  return row === undefined ? null : `lan:${row.name}`;
 }
 
 /** A hand-over to this machine not finished yet (hub accept, handover.json), or null. */
@@ -353,27 +457,6 @@ export function handoverOf(
 function listenOf(file: HubFile, port: number): string[] {
   const hosts = ["127.0.0.1", ...(file.listen.address === null ? [] : [file.listen.address])];
   return hosts.map((h) => `${h.includes(":") ? `[${h}]` : h}:${port}`);
-}
-
-/** The administrator's account, read from control.db (read-only), or null. */
-function adminOf(dir: string): string | null {
-  const path = join(dir, "control.db");
-  if (!existsSync(path)) return null;
-  const db = new DatabaseSync(path, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
-  try {
-    const row = db
-      .prepare(
-        `SELECT a.name AS name FROM meta m JOIN lan_accounts a ON a.user_id = m.value
-         WHERE m.key = 'lan_admin'`,
-      )
-      .get() as { name: string } | undefined;
-    return row === undefined ? null : `lan:${row.name}`;
-  } catch {
-    // Before the LAN chain made its table: no administrator yet.
-    return null;
-  } finally {
-    db.close();
-  }
 }
 
 /** GET HUB_STATUS_PATH on 127.0.0.1, its certificate pinned; null if it does not answer so. */

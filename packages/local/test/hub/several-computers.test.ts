@@ -272,7 +272,13 @@ describe("the lines a member takes part in", () => {
 
 describe("two computers, start to end", () => {
   /** The step on `c` as a person in a terminal: answers scripted, the passphrase from its file. */
-  function step(c: Computer, script: [RegExp, unknown][], o: SeveralDeps, listen?: string) {
+  function step(
+    c: Computer,
+    script: [RegExp, unknown][],
+    o: SeveralDeps,
+    listen?: string,
+    drops: Record<string, unknown>[] = [],
+  ) {
     const said: string[] = [];
     const a = answers(script);
     const ctx = {
@@ -283,7 +289,19 @@ describe("two computers, start to end", () => {
       signal: new AbortController().signal,
       json: false,
       inHostSession: async () => false,
-      connect: c.operator,
+      // Its first looks for joins meet a connection that has gone, once for each of `drops`.
+      connect: async () => {
+        const client = await c.operator();
+        const request = client.request.bind(client);
+        client.request = async (op: string, p?: Record<string, unknown>, more?: object) => {
+          const gone = p?.["operation"] === "join.list" ? drops.shift() : undefined;
+          if (gone !== undefined) {
+            throw new RequestError({ code: "offline", message: "the connection went", ...gone });
+          }
+          return request(op, p, more);
+        };
+        return client;
+      },
       emit: () => {},
       readStdin: async () => "",
     } as unknown as CommandContext;
@@ -320,6 +338,8 @@ describe("two computers, start to end", () => {
     if (port === null) return t.skip("no ::1 here");
     const box = await computer(t, "box");
     const desk = await computer(t, "desk");
+    // Not sent, and lost on its way: neither ends the wait for the other computer.
+    const drops = [{ sent: false }, { sent: true }, { sent: false }];
     let met = false;
     // Failed before they met: the one waiting ends too, or this process never would.
     t.after(() => {
@@ -339,6 +359,7 @@ describe("two computers, start to end", () => {
       ],
       { pause },
       `[::1]:${port}`,
+      drops,
     );
     const waiting = async () => first.said.some((s) => s.startsWith("waiting for the other"));
     for (let i = 0; i < 600 && !(await waiting()); i++) await pause();
@@ -354,10 +375,17 @@ describe("two computers, start to end", () => {
       ],
       { nearby: async () => [] },
     );
-    assert.deepEqual(await second.done, { failed: false }, second.said.join("\n"));
-    met = true;
+    // The first must still be waiting: were it over, nobody would approve the second.
+    const over = first.done.then(() => "over");
+    const joined = second.done.then((r) => {
+      met = true;
+      return r;
+    });
+    assert.notEqual(await Promise.race([joined, over]), "over", first.said.join("\n"));
+    assert.deepEqual(await joined, { failed: false }, second.said.join("\n"));
     assert.deepEqual(await first.done, { failed: false }, first.said.join("\n"));
     assert.deepEqual([first.left, second.left], [[], []]);
+    assert.equal(drops.length, 0, "the connection went while it waited");
     for (const c of [box, desk]) {
       const s = (await c.request("local.status")) as {
         current_line: string;

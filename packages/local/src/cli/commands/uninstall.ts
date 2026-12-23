@@ -535,8 +535,9 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       // The LAN hub's process, its enabled mark kept (5.11).
       if (hub && result.hub !== null) {
         const stopped = await stopHubProcess(hubDir(home), deps.stopWaitMs ?? 40_000);
-        result.hub.stopped = stopped.state !== "timeout";
-        if (stopped.state === "timeout") {
+        const there = stopped.state === "timeout" || stopped.state === "unsure";
+        result.hub.stopped = !there;
+        if (there) {
           say(`the LAN hub's process (${stopped.pid}) has not stopped: batolin hub stop`);
           failed = true;
         } else if (stopped.state === "stopped") {
