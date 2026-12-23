@@ -224,6 +224,15 @@ export interface LauncherOptions {
   sessionOnlyEnv?: () => readonly string[];
   /** A host's account variables (4.14 `account_env`): an empty one is not handed on (4.11). */
   accountEnv?: (host: string) => readonly string[];
+  /**
+   * The environment a seat's instance gets, PATH without what its session can write (4.11), and
+   * what is recorded of the entries left out; empty for none.
+   */
+  seatEnv?: (
+    host: string,
+    start: { argv: readonly string[]; cwd: string; permission_mode: string | null },
+    env: Record<string, string>,
+  ) => { env: Record<string, string>; left: string };
   idle?: IdleSource;
   wake?: WakeSource;
   usage?: Usage;
@@ -325,6 +334,8 @@ export class Launcher implements AdapterListener {
    * for its adapter; see dropStaleAsks.
    */
   private readonly askedFor = new Set<string>();
+  /** What was left out of each seat's PATH the last time: the same is recorded once. */
+  private readonly shortened = new Map<string, string>();
   private readonly o: Required<
     Pick<LauncherOptions, "env" | "idle" | "wake" | "usage" | "claimed" | "exists" | "now">
   > &
@@ -1048,17 +1059,48 @@ export class Launcher implements AdapterListener {
         permission_mode: spec.permission_mode,
         prompt: spec.prompt,
         options: { ...spec.options },
-        env: instanceEnv(
-          { ...spec, requires: [] },
-          this.o.env,
-          { line, seat, socket: this.o.socket },
-          this.o.sessionOnlyEnv?.() ?? [],
-          this.o.accountEnv?.(l.kind) ?? [],
+        env: this.outsideWritable(
+          l,
+          spec,
+          instanceEnv(
+            { ...spec, requires: [] },
+            this.o.env,
+            { line, seat, socket: this.o.socket },
+            this.o.sessionOnlyEnv?.() ?? [],
+            this.o.accountEnv?.(l.kind) ?? [],
+          ),
         ),
       },
       resume: null,
       first_launch: l.firstLaunch ?? l.launch,
     };
+  }
+
+  /**
+   * The environment made for a start or a later batch, PATH without what the session can write
+   * (4.11). What was left out is recorded when it is not what it was the last time: also for an
+   * instance that ran on past a restart of this process, and once, with an empty message, when it
+   * is nothing any more.
+   */
+  private outsideWritable(
+    d: { kind: string; line: string; seat: string },
+    start: { argv: readonly string[]; cwd: string; permission_mode: string | null },
+    made: Record<string, string>,
+  ): Record<string, string> {
+    const { env, left } = this.o.seatEnv?.(d.kind, start, made) ?? { env: made, left: "" };
+    const key = seatKey(d.line, d.seat);
+    if ((this.shortened.get(key) ?? "") !== left) {
+      this.o.record({
+        ts: new Date(this.o.now()).toISOString(),
+        type: "degraded",
+        line: d.line,
+        seat: d.seat,
+        reason: "path_shortened",
+        message: left,
+      });
+    }
+    this.shortened.set(key, left);
+    return env;
   }
 
   private launch(d: DeclaredSeat, a: Action & { kind: "launch" }, now: number): void {
@@ -1085,17 +1127,21 @@ export class Launcher implements AdapterListener {
       this.again = true;
       return;
     }
-    const env = instanceEnv(
+    const env = this.outsideWritable(
+      { kind: d.kind, line: d.line, seat: d.name },
       start,
-      this.o.env,
-      {
-        line: d.line,
-        seat: d.name,
-        socket: this.o.socket,
-        credential: issued.credential,
-      },
-      this.o.sessionOnlyEnv?.() ?? [],
-      this.o.accountEnv?.(d.kind) ?? [],
+      instanceEnv(
+        start,
+        this.o.env,
+        {
+          line: d.line,
+          seat: d.name,
+          socket: this.o.socket,
+          credential: issued.credential,
+        },
+        this.o.sessionOnlyEnv?.() ?? [],
+        this.o.accountEnv?.(d.kind) ?? [],
+      ),
     );
     // A resume names the session's first launch, under which the adapter keeps its settings; a
     // session recorded without one is named by this launch.

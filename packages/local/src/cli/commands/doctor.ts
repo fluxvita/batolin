@@ -36,7 +36,13 @@ import type { LocalStatus } from "../../local/admin.ts";
 import { goneHost } from "../../local/host-exe.ts";
 import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
-import { type Config, type DeclaredSeat, validateConfig } from "../../protocol/config.ts";
+import { NO_BATOLIN, sandboxWrites } from "../../local/writable.ts";
+import {
+  type Config,
+  type DeclaredSeat,
+  type Start,
+  validateConfig,
+} from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
@@ -548,6 +554,48 @@ export function lookupChecks(events: readonly RunEvent[], started: string): Find
 }
 
 /**
+ * Seats run without some entries of PATH, as their session can write there (4.11), by what was
+ * recorded last. Said with what
+ * to do in the session; a warning when it does not find batolin, and so cannot answer.
+ */
+export function shortenedChecks(events: readonly RunEvent[]): Finding[] {
+  const last = new Map<string, RunEvent>();
+  for (const e of [...events].sort((a, b) => (a.ts < b.ts ? -1 : 1))) {
+    if (e.reason === "path_shortened") last.set(seatKey(e.line ?? "", e.seat ?? ""), e);
+  }
+  return [...last.values()].flatMap((e) => {
+    const left = e.message ?? "";
+    if (left === "") return [];
+    const mute = left.endsWith(NO_BATOLIN);
+    const what = `seat ${e.seat} on line ${e.line} runs, since ${e.ts}, without these entries of PATH, which its session could write or which depend on the directory it is in: ${shown(left)}`;
+    return [
+      {
+        level: mute ? ("warning" as const) : ("info" as const),
+        code: "path_shortened",
+        host: e.line ?? "default",
+        message: mute
+          ? `${what}; it gets messages and cannot answer them: give it a working directory that does not hold batolin (not your home directory), or install batolin elsewhere`
+          : `${what}; in the session, run a command from there by its full path, or a project's own with pnpm exec or npx`,
+      },
+    ];
+  });
+}
+
+/** A seat's last such record since `from`, however much it has done since: newest first. */
+async function lastShortened(on: Client, seat: string, from: string): Promise<RunEvent[]> {
+  for (let before: string | null | undefined; before !== null; ) {
+    const page = (await on.request("log.query", {
+      ...{ seat, from, limit: 1000 },
+      ...(before === undefined ? {} : { before }),
+    })) as { events: RunEvent[]; next: string | null };
+    const found = page.events.filter((e) => e.reason === "path_shortened");
+    if (found.length > 0) return found;
+    before = page.next ?? null;
+  }
+  return [];
+}
+
+/**
  * An online adapter whose default capabilities lack `turn` (4.11: Claude Code on a version not
  * in the table of versions `later` was probed on): info, worded by what it means for the person
  * first, with the probe to run if they want it.
@@ -900,6 +948,17 @@ export async function doctorReport(
     const there = await ctx.connect({ line });
     await failedOn(there);
     const objects = (await there.request("status.get")) as SeatObject[];
+    // What was left out of the PATH of its seats whose sandbox writes (4.11), each from its own
+    // last events.
+    for (const { seat } of objects) {
+      const mine = (d: { line: string; start: Start | null; kind: string }) =>
+        d.line === line && d.start !== null && sandboxWrites(d.kind, d.start.permission_mode);
+      const declared =
+        config?.seats.some((d) => d.name === seat && mine(d)) ||
+        config?.wildcards.some((d) => seat.startsWith(d.prefix) && mine(d));
+      if (!declared) continue;
+      checks.push(...shortenedChecks(await lastShortened(there, seat, String(local.started_at))));
+    }
     checks.push(
       ...seatChecks(
         objects,

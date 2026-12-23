@@ -21,6 +21,7 @@ import {
 import { BACKOFF, WAIT_FOR_SESSION } from "../src/launcher/plan.ts";
 import { localParts, openFileStores } from "../src/local/process.ts";
 import { type RunEvent, Store } from "../src/local/store/store.ts";
+import { NO_BATOLIN, seatEnv } from "../src/local/writable.ts";
 import { identity, inProcessWithStore, removeTree, Sandbox, writeFileSync } from "./helpers.ts";
 
 const T0 = Date.parse("2026-12-02T10:00:00.000Z");
@@ -276,6 +277,76 @@ test("an empty account variable is not handed to the host", (t) => {
   const { instance } = startLast(w, l) as { instance: string };
   const later = l.perBatchLaunch("default", "dev", instance);
   assert.deepEqual(seen(later?.start.env), [undefined, undefined, ""]);
+});
+
+// Fails if what a seat's session can write stays on its PATH, at a launch or for a later batch,
+// start.env's own PATH is let through, or what was left out is not recorded, or is each time.
+test("a sandbox that writes: PATH without what the session can write, recorded once", (t) => {
+  const start = { argv: ["dsh"], cwd: "/srv/app", prompt: "p" };
+  const dsh = (env?: object) => ({
+    version: 1,
+    seats: [
+      seat("dev", { kind: "dsh", start: { ...start, ...(env === undefined ? {} : { env }) } }),
+    ],
+  });
+  const w = world(t, dsh());
+  w.adapters.up.add("dsh");
+  const PATH = ":bin:/tmp/x:/usr/bin";
+  const l = w.launcher({
+    env: { HOME: "/home/test", PATH },
+    seatEnv: (...a) => seatEnv(...a, { entryDir: "/tmp/data/bin", hostExe: null }),
+  });
+  const said = () => w.events().filter((e) => e.reason === "path_shortened");
+  assert.equal(w.adapters.last().start.env["PATH"], "/usr/bin");
+  const { instance } = startLast(w, l) as { instance: string };
+  assert.equal(l.perBatchLaunch("default", "dev", instance)?.start.env["PATH"], "/usr/bin");
+  const { ts, ...event } = said()[0] as RunEvent;
+  assert.deepEqual(event, {
+    ...{ type: "degraded", line: "default", seat: "dev" },
+    ...{ reason: "path_shortened", message: `(an empty entry), bin, /tmp/x; ${NO_BATOLIN}` },
+  });
+  const again = (sid: string) => {
+    l.exited({ line: "default", seat: "dev", instance: last });
+    w.clock.advance(120_000);
+    last = (startLast(w, l, sid) as { instance: string }).instance;
+  };
+  let last = instance;
+  again("s-1");
+  assert.equal(said().length, 1, "the same: once");
+  writeConfig(w.dir, dsh({ PATH: "/tmp/y:/bin" }));
+  again("s-1");
+  assert.equal(w.adapters.last().start.env["PATH"], "/bin");
+  assert.equal(said().length, 2);
+  writeConfig(w.dir, dsh({ PATH: "/bin" }));
+  again("s-1");
+  assert.deepEqual([said().length, said().at(-1)?.message], [3, ""], "nothing any more: once");
+  again("s-1");
+  assert.equal(said().length, 3);
+});
+
+// Fails if a seat that runs on past a restart of the local process (after an update, say) gets the
+// shorter PATH at its next batch and nothing is recorded, or is at every batch.
+test("a sandbox that writes: recorded for an instance that runs on, once", (t) => {
+  const start = { argv: ["dsh"], cwd: "/srv/app", prompt: "p" };
+  const w = world(t, { version: 1, seats: [seat("dev", { kind: "dsh", start })] });
+  w.adapters.up.add("dsh");
+  const env = { HOME: "/home/test", PATH: "/tmp/z:/bin" };
+  const before = w.launcher({ env });
+  const { instance } = startLast(w, before) as { instance: string };
+  assert.equal(w.adapters.last().start.env["PATH"], env.PATH, "as an older version did");
+  before.stop();
+  const l = w.launcher({
+    env,
+    seatEnv: (...a) => seatEnv(...a, { entryDir: "/tmp/data/bin", hostExe: null }),
+  });
+  for (let i = 0; i < 2; i++) {
+    assert.equal(l.perBatchLaunch("default", "dev", instance)?.start.env["PATH"], "/bin");
+  }
+  const said = w.events().filter((e) => e.reason === "path_shortened");
+  assert.deepEqual(
+    said.map((e) => [e.line, e.seat, e.message]),
+    [["default", "dev", `/tmp/z; ${NO_BATOLIN}`]],
+  );
 });
 
 // Fails if a crash is not abnormal, the restart ignores the backoff, does not resume, or is

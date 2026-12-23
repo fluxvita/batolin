@@ -58,6 +58,8 @@ export interface ConfigGuardOptions {
   home: string;
   /** Why the process table could not be read the last time. */
   psFailure(): PsError["why"] | null;
+  /** The same for a person, with how it failed. */
+  psProblem?(): string | null;
   readOnlyModes(host: string): readonly string[];
   launches: {
     active(): LaunchRow[];
@@ -137,5 +139,6 @@ function noTable(o: ConfigGuardOptions, op: string): string {
     op === "local.stop"
       ? `. To stop the local process at once, look first whether ps -p <pid> -o command= shows batolin, <pid> being what ${o.home}/local.pid holds (the file may be old, and the pid another program's by now); only then kill <pid>`
       : "";
-  return `${base}: try again in a while${byHand}`;
+  const why = o.psProblem?.() ?? null;
+  return `${base}${why === null ? "" : ` (${why})`}: try again in a while${byHand}`;
 }

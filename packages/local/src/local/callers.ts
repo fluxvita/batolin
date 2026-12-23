@@ -128,6 +128,8 @@ export interface CallerOrigin {
    * A session it names is not counted as that one's (4.14).
    */
   unknownOrigin?: UnknownOrigin;
+  /** With `no_table`: why the processes could not be read then. */
+  tableProblem?: string;
   /**
    * Set when a process's features alone told that it is in some session of this host (4.2); which
    * one, if it is known at all, is by a marker, which anyone can write.
@@ -419,12 +421,16 @@ export class Callers {
   /** What a refusal is answered with: a caller refused for giving no pid is told to give it. */
   explain(conn: Conn, error: ProtocolError): ProtocolError {
     const origin = this.identities.get(conn)?.unknownOrigin;
-    // The whole table not read: the command line says so itself (cli/main.ts).
-    if (error.code !== "not_allowed" || origin === undefined || origin === "no_table") return error;
+    if (error.code !== "not_allowed" || origin === undefined) return error;
+    // Said already (config-guard.ts).
+    if (origin === "no_table" && error.message.includes("processes cannot be read")) return error;
+    // The whole table not read: as it was at this connection's hello; it may be read by now.
     const why =
-      origin === "unread"
-        ? "a process above this one could not be read, so it counts as a session: try again"
-        : `this connection's hello ${origin === "no_pid" ? "gave no pid" : "gave a pid that could not be checked"}, so it counts as a session: a program of your own gives its process id as pid in hello`;
+      origin === "no_table"
+        ? `this computer's processes could not be read when it connected (${this.identities.get(conn)?.tableProblem}), so it counts as a session: try again`
+        : origin === "unread"
+          ? "a process above this one could not be read, so it counts as a session: try again"
+          : `this connection's hello ${origin === "no_pid" ? "gave no pid" : "gave a pid that could not be checked"}, so it counts as a session: a program of your own gives its process id as pid in hello`;
     return new ProtocolError(error.code, `${error.message}; ${why}`, error.extra);
   }
 
@@ -482,7 +488,7 @@ export class Callers {
         if (where.pid !== "checked") {
           const why =
             where.pid === "no_table"
-              ? "and this computer's processes cannot be read to check it"
+              ? `and this computer's processes cannot be read to check it (${this.o.snapshots.problem ?? "ps failed"})`
               : hello.pid === undefined
                 ? "which gave none"
                 : "and the one given could not be checked";
@@ -531,6 +537,7 @@ export class Callers {
         caller: { kind: "unclaimed", line },
         session: where.hint ?? EMPTY_SESSION,
         unknownOrigin: "no_table",
+        tableProblem: this.o.snapshots.problem ?? "ps failed",
       };
     }
     if (where.unread !== undefined) {

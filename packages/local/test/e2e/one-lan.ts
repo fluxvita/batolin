@@ -1,0 +1,72 @@
+// Loaded by the processes of devices on one local network of a test's own (Device.also): the
+// commands that choose an address of the computer's by themselves (batolin start --several) find
+// one here, and nothing leaves the computer. Beside loopback, each has an Ethernet interface at
+// LAN, a made-up private address; listening there, and connecting to it, is on another loopback
+// address. The hub's own port is one the test found free: 7443 may be the user's own hub's.
+//
+// Anything else that would listen or connect off loopback throws.
+
+import { registerHooks, syncBuiltinESMExports } from "node:module";
+import net from "node:net";
+import os from "node:os";
+
+/** The made-up address, as devices.ts's tests type it. */
+const LAN = "192.168.77.1";
+const real = process.env["BL_E2E_LAN_ON"] as string;
+const port = Number(process.env["BL_E2E_LAN_PORT"]);
+if (!/^(::1|127\.\d+\.\d+\.\d+)$/.test(real) || !(port > 1024))
+  throw new Error("one-lan: not set up");
+
+const loopback = os.networkInterfaces();
+os.networkInterfaces = () => ({
+  ...loopback,
+  [process.platform === "darwin" ? "en0" : "eth0"]: [
+    {
+      address: LAN,
+      netmask: "255.255.255.0",
+      family: "IPv4",
+      mac: "02:00:00:00:00:01",
+      internal: false,
+      cidr: `${LAN}/24`,
+    },
+  ],
+});
+syncBuiltinESMExports();
+
+const onLoopback = (host: unknown): string => {
+  const h = String(host ?? "localhost");
+  if (h === LAN) return real;
+  if (h === "localhost" || h === "::1" || /^127\./.test(h)) return h;
+  throw new Error(`one-lan: ${h} is off loopback`);
+};
+type Any = (this: unknown, ...args: unknown[]) => unknown;
+const listen = net.Server.prototype.listen as unknown as Any;
+net.Server.prototype.listen = function (this: net.Server, ...args: unknown[]) {
+  // By port, a host; or by path (a socket file).
+  if (typeof args[0] === "number") args[1] = onLoopback(args[1]);
+  else if (typeof args[0] === "object" && args[0] !== null) {
+    const o = args[0] as { port?: number; host?: string };
+    if (o.port !== undefined) args[0] = { ...o, host: onLoopback(o.host) };
+  }
+  return listen.apply(this, args);
+} as typeof net.Server.prototype.listen;
+const connect = net.Socket.prototype.connect as unknown as Any;
+net.Socket.prototype.connect = function (this: net.Socket, ...args: unknown[]) {
+  // As net.connect normalizes its arguments ([options, callback]), or as they are given.
+  const list = Array.isArray(args[0]) ? (args[0] as unknown[]) : args;
+  const o = list[0] as { host?: string; port?: number; path?: string | null } | number | string;
+  if (typeof o === "object" && o.port !== undefined && !o.path) o.host = onLoopback(o.host);
+  else if (typeof o === "number") list[1] = onLoopback(list[1]);
+  return connect.apply(this, args);
+} as typeof net.Socket.prototype.connect;
+
+registerHooks({
+  load(url, context, next) {
+    const r = next(url, context);
+    if (!url.endsWith("/src/hub/lan/addresses.ts")) return r;
+    const text = String(r.source);
+    const source = text.replace(/DEFAULT_PORT = 7443\b/, `DEFAULT_PORT = ${port}`);
+    if (source === text) throw new Error("one-lan: no DEFAULT_PORT in addresses.ts");
+    return { ...r, source };
+  },
+});
