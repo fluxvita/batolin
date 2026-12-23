@@ -249,6 +249,49 @@ describe("batolin account", () => {
     );
   });
 
+  // Fails if the name of a directory a session took in reaches the terminal as it is, in what
+  // the person runs later: a line of its own, or one that changes the terminal.
+  it("a directory's odd name: shown as ? by add, ls, rm and uninstall", async (t) => {
+    const s = await serve(t, { version: 1 });
+    const home = join(s.accounts, "home");
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    const e = { BATOLIN_HOME: s.sb.home, HOME: home, PATH: "/usr/bin:/bin" };
+    const odd = join(s.accounts, "a\x1b[2J\nforged: \u202eb");
+    mkdirSync(odd);
+    for (const argv of [
+      ["account", "add", odd, "--yes"],
+      ["account", "ls"],
+      ["account", "rm", odd, "--yes"],
+      ["account", "add", odd, "--yes"],
+      ["uninstall", "--yes"],
+    ]) {
+      const r = await cli(argv, e);
+      const said = r.stdout + r.stderr;
+      assert.match(said, /a\?\[2J\?forged: \?b/, argv.join(" "));
+      assert.doesNotMatch(said, /^forged|(?!\n)[\p{Cc}\p{Cf}]/mu, argv.join(" "));
+    }
+  });
+
+  // Fails if the command to run again leaves the directory unquoted (a space, or more, in it), or
+  // is given for a name that is not what it looks like.
+  it("the hook not installed: what to run again", async (t) => {
+    const s = await serve(t, { version: 1 });
+    const home = join(s.accounts, "home");
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    const e = { BATOLIN_HOME: s.sb.home, HOME: home, PATH: "/usr/bin:/bin" };
+    for (const [name, says] of [
+      ["my acc; x", /then run batolin account add '[^']*\/my acc; x' again/],
+      ["a\u202eb", /then run batolin account add again with that directory/],
+    ] as const) {
+      const dir = join(s.accounts, name);
+      mkdirSync(dir);
+      symlinkSync(join(home, "elsewhere.json"), join(dir, "settings.json"));
+      const r = await cli(["account", "add", dir, "--yes"], e);
+      assert.equal(r.code, EXIT.error);
+      assert.match(r.stderr, says);
+    }
+  });
+
   // Fails if --label does not reach the account's display name (ls's LABEL), or one that is not
   // a display name is not a usage error before anything is written.
   it("add --label: shown by ls; a bad one refused before writing", async (t) => {

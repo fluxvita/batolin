@@ -20,6 +20,7 @@ import { resolveHome } from "../../home.ts";
 import { PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
 import { findHost, readHosts } from "../../local/host-exe.ts";
+import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseExe, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
@@ -235,7 +236,7 @@ export async function dshAccountAdd(
   const exe = profile === null ? null : await dshOf(ctx, values, dshHome);
   const config = join(resolveHome(ctx.env), "config.json");
   const out = (line: string) => {
-    if (!ctx.json) ctx.stdout.write(`${line}\n`);
+    if (!ctx.json) ctx.stdout.write(`${seen(line)}\n`);
   };
   out(`${config}: take in the dsh account ${dshHome}`);
   if (profileDir !== null) {
@@ -266,7 +267,7 @@ export async function dshAccountAdd(
   const failure = await putPlugin(ctx, client, recorder, exe, dshHome, profile);
   if (failure !== null) {
     ctx.stderr.write(
-      `batolin: the account is taken in, the plugin is not in ${profile}: ${failure}\n`,
+      `batolin: the account is taken in, the plugin is not in ${profile}: ${seen(failure.replaceAll("\n", " "))}\n`,
     );
     return EXIT.error;
   }
@@ -327,7 +328,7 @@ export async function dshAccountRm(
   if (session && givenDsh(values)) throw refuseExe("account rm");
   const config = join(resolveHome(ctx.env), "config.json");
   const out = (line: string) => {
-    if (!ctx.json) ctx.stdout.write(`${line}\n`);
+    if (!ctx.json) ctx.stdout.write(`${seen(line)}\n`);
   };
   out(`${config}: take out the dsh account ${dshHome}`);
   out("and batolin's dsh plugin, from the profiles it was put in (dsh plugin remove)");
@@ -362,7 +363,7 @@ export async function dshAccountRm(
       failed = true;
       await recorder.failed([pkg], r.output.slice(0, 1024));
       ctx.stderr.write(
-        `batolin: the plugin is still in ${profile}: ${r.output.trim().slice(0, 400)}\n`,
+        `batolin: the plugin is still in ${profile}: ${seen(r.output.trim().slice(0, 400).replaceAll("\n", " "))}\n`,
       );
     } else {
       out(`batolin's dsh plugin is out of ${profile}`);

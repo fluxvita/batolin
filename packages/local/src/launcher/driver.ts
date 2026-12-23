@@ -94,7 +94,7 @@ export interface StartedReport {
   /** Null for a per_batch host's conversation with no process now (4.14). */
   pid: number | null;
   /** The host process's start time from the process table, when known. */
-  start?: string | null;
+  start?: number | null;
   capabilities?: { push: string[]; take: string[]; confirms: boolean };
 }
 
@@ -135,7 +135,7 @@ export interface LaunchCredentials {
       host: string;
       sessionId: string;
       pid: number | null;
-      start?: string | null;
+      start?: number | null;
       capabilities?: { push: string[]; take: string[]; confirms: boolean };
     },
   ): { instance: string };

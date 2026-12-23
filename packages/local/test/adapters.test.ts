@@ -460,69 +460,147 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     assert.match(String(ok(await a.conn.request("adapter.claim", claim))["instance"]), /^2\./);
   });
 
-  // Fails if an instance batolin started on a line on the cloud is kept once its holder is no
-  // longer the control plane's (4.14 as of !234, !245): ended, detached, with a state entry
-  // naming both holders, once only; the seat waits for it (stopping_previous), then resumes it.
-  it("a started instance whose holder is stale: ended and detached", async (t) => {
-    const s = await serve(t, { version: 1, seats: [{ ...DEV, line: "ops" }] }, true);
-    const put = (holder: number) =>
+  // Fails if a session that was here when the line was joined is let go because its name had been
+  // registered there before (another holder, 5.0): it goes on as the seat, a new instance, its
+  // adapter told; what it was handed and did not finish is unconfirmed. Fails too if one that
+  // came after the line was joined is taken for one that was here, or a second pull renews it.
+  it("here when the line was joined, another holder: renewed, its adapter told", async (t) => {
+    const s = await serve(t, { version: 1, seats: [] }, true);
+    const put = (names: Record<string, number>) =>
       s.store.cloudLines.put({
         line: "ops",
-        version: holder,
+        version: 1,
         retention_days: 14,
         rulesText: JSON.stringify({ version: 1 }),
         rulesProblem: null,
-        names: [{ kind: "seat", name: "dev", device: s.device as string, holder }],
+        names: Object.entries(names).map(([name, holder]) => ({
+          kind: "seat",
+          name,
+          device: s.device as string,
+          holder,
+        })),
         subscriptions: [],
       });
-    s.store.cloudLines.setJoined(["ops"]);
-    put(1);
     const a = await s.adapter();
     await a.event("instances");
-    const launch = await a.event("launch");
-    const started = ok(
-      await a.conn.request("adapter.started", {
-        launch: launch["launch"],
-        session_id: "s1",
-        pid: 4242,
-        capabilities: { push: ["now"], confirms: false },
-      }),
-    );
-    assert.match(String(started["instance"]), /^1\./);
-    put(2);
-    assert.notEqual(s.store.identities.seat("ops", "dev")?.instance?.ended, null);
-    const launcher = s.local.launcher;
-    assert.ok(launcher);
+    const take = async (seat: string) =>
+      ok(
+        await a.conn.request("adapter.claim", {
+          line: "ops",
+          seat,
+          session_id: `session-${seat}`,
+          pid: seat === "dev" ? 4242 : 4243,
+          host_env: { CLAUDE_CONFIG_DIR: "/c" },
+          capabilities: { push: ["now"], confirms: true },
+        }),
+      );
+    const now = (seat: string) => s.store.identities.seat("ops", seat)?.instance ?? null;
+    assert.match(String((await take("dev"))["instance"]), /^1\./);
+    const before = now("dev");
+    const id = s.store.identities.issueCredential("seat", "ops", "dev").credential;
+    const own = await s.sb.raw();
+    t.after(() => own.close());
+    assert.equal((await own.helloReply({ credential: id }))["ok"], true);
+    s.store.cloudLines.setJoined(["ops"]);
+    put({ dev: 3 });
+    const after = now("dev");
+    assert.match(after?.instance ?? "", /^3\./);
+    assert.notEqual(s.store.identities.instance(before?.seq as number)?.ended, null);
+    const kept = (x: typeof before) => {
+      const { seq: _s, instance: _i, holder: _h, ended: _e, created: _c, ...rest } = x ?? {};
+      return rest;
+    };
+    assert.deepEqual(kept(after), kept(before), "all that is known of the session");
+    assert.equal(after?.ended, null);
+    // Its connections were the earlier instance: told to connect again.
+    const cut = await own.next((f) => f["id"] === null, 3000).catch(() => ({}));
+    assert.equal(code(cut), "caller_changed");
+    assert.equal(s.store.identities.verifyCredential(id)?.name, "dev", "its credential");
+    const told = await a.event("assigned").catch(() => ({}) as Record<string, unknown>);
     assert.deepEqual(
-      launcher.detached("claude-code").map((d) => d.instance),
-      [started["instance"]],
+      [told["seat"], told["session_id"], told["instance"]],
+      ["dev", "session-dev", after?.instance],
     );
-    const ended = () =>
-      s.store
-        .events()
-        .filter((e) => e.type === "state" && e.seat === "dev" && /holder/.test(e.reason ?? ""));
-    assert.equal(ended().length, 1);
-    assert.match(ended()[0]?.reason ?? "", /holder 1 is not the control plane's 2/);
-    // The same snapshot again, or another pull: ended once only.
-    put(2);
-    assert.equal(ended().length, 1, "once");
-    // Not started while its previous session runs (4.14 as of !245): stopping_previous.
-    launcher.poke();
-    await assert.rejects(a.event("launch", 1000), /timed out/);
-    assert.deepEqual(launcher.reason("ops", "dev"), { code: "stopping_previous" });
-    // Once it has exited, the same session is resumed.
-    ok(
-      await a.conn.request("adapter.exited", {
-        line: "ops",
-        seat: "dev",
-        instance: started["instance"],
-      }),
-    );
-    launcher.poke();
-    const again = await a.event("launch");
-    assert.equal(again["seat"], "dev");
-    assert.equal(again["resume"], "s1", JSON.stringify(again));
+    put({ dev: 3 });
+    assert.equal(now("dev")?.instance, after?.instance, "once");
+    // Come after the line was joined: its holder changed since, it is let go.
+    put({ dev: 3, late: 1 });
+    await take("late");
+    put({ dev: 3, late: 2 });
+    assert.notEqual(now("late")?.ended, null);
+    assert.equal(now("dev")?.ended, null);
   });
+
+  // Fails if an instance batolin started on a line on the cloud is kept once its holder is no
+  // longer the control plane's (4.14 as of !234, !245): ended, detached, with a state entry
+  // naming both holders, once only; the seat waits for it (stopping_previous), then resumes it.
+  // Started before the line was joined or after: the same.
+  for (const joined of ["before", "after"]) {
+    it(`a started instance whose holder is stale: ended and detached (joined ${joined})`, async (t) => {
+      const s = await serve(t, { version: 1, seats: [{ ...DEV, line: "ops" }] }, true);
+      const put = (holder: number) =>
+        s.store.cloudLines.put({
+          line: "ops",
+          version: holder,
+          retention_days: 14,
+          rulesText: JSON.stringify({ version: 1 }),
+          rulesProblem: null,
+          names: [{ kind: "seat", name: "dev", device: s.device as string, holder }],
+          subscriptions: [],
+        });
+      const join = () => {
+        s.store.cloudLines.setJoined(["ops"]);
+        put(1);
+      };
+      if (joined === "before") join();
+      const a = await s.adapter();
+      await a.event("instances");
+      const launch = await a.event("launch");
+      const started = ok(
+        await a.conn.request("adapter.started", {
+          launch: launch["launch"],
+          session_id: "s1",
+          pid: 4242,
+          capabilities: { push: ["now"], confirms: false },
+        }),
+      );
+      assert.match(String(started["instance"]), /^1\./);
+      if (joined === "after") s.store.cloudLines.setJoined(["ops"]);
+      put(2);
+      assert.notEqual(s.store.identities.seat("ops", "dev")?.instance?.ended, null);
+      const launcher = s.local.launcher;
+      assert.ok(launcher);
+      assert.deepEqual(
+        launcher.detached("claude-code").map((d) => d.instance),
+        [started["instance"]],
+      );
+      const ended = () =>
+        s.store
+          .events()
+          .filter((e) => e.type === "state" && e.seat === "dev" && /holder/.test(e.reason ?? ""));
+      assert.equal(ended().length, 1);
+      assert.match(ended()[0]?.reason ?? "", /holder 1 is not the control plane's 2/);
+      // The same snapshot again, or another pull: ended once only.
+      put(2);
+      assert.equal(ended().length, 1, "once");
+      // Not started while its previous session runs (4.14 as of !245): stopping_previous.
+      launcher.poke();
+      await assert.rejects(a.event("launch", 1000), /timed out/);
+      assert.deepEqual(launcher.reason("ops", "dev"), { code: "stopping_previous" });
+      // Once it has exited, the same session is resumed.
+      ok(
+        await a.conn.request("adapter.exited", {
+          line: "ops",
+          seat: "dev",
+          instance: started["instance"],
+        }),
+      );
+      launcher.poke();
+      const again = await a.event("launch");
+      assert.equal(again["seat"], "dev");
+      assert.equal(again["resume"], "s1", JSON.stringify(again));
+    });
+  }
 
   /** A declared seat dev started through the adapter: its instance. */
   async function startedDev(t: TestContext) {
@@ -1292,7 +1370,7 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
         host: "claude-code",
         sessionId: null,
         hostPid: 7000,
-        hostStart: "Wed Dec  2 11:03:10 2026",
+        hostStart: Date.UTC(2026, 11, 2, 11, 3, 10),
       },
     );
     for (const i of [byId, byPid])
@@ -3002,7 +3080,7 @@ describe("instances: per_batch (4.7, 4.14)", () => {
       host: "antigravity",
       sessionId: "c2",
       hostPid: 5010,
-      hostStart: "Mon Dec 14 22:00:00 2026",
+      hostStart: Date.UTC(2026, 11, 14, 22, 0, 0),
     });
     assert.equal(made.hostPid, null);
     assert.equal(made.hostStart, null);
@@ -3011,15 +3089,15 @@ describe("instances: per_batch (4.7, 4.14)", () => {
       host: "claude-code",
       sessionId: "s3",
       hostPid: 5011,
-      hostStart: "Mon Dec 14 22:00:00 2026",
+      hostStart: Date.UTC(2026, 11, 14, 22, 0, 0),
     });
     assert.equal(resident.hostPid, 5011);
-    assert.equal(resident.hostStart, "Mon Dec 14 22:00:00 2026");
+    assert.equal(resident.hostStart, Date.UTC(2026, 11, 14, 22, 0, 0));
     const handed = s.store.identities.handToAdapter(made.seq, {
       host: "antigravity",
       sessionId: "c2",
       hostPid: 5012,
-      hostStart: "Mon Dec 14 22:01:00 2026",
+      hostStart: Date.UTC(2026, 11, 14, 22, 1, 0),
       defaults: { push: [], confirms: false },
     });
     assert.equal(handed?.hostPid, null);
@@ -3083,7 +3161,7 @@ describe("instances: per_batch (4.7, 4.14)", () => {
           host: "antigravity",
           sessionId: null,
           hostPid: 5010,
-          hostStart: "Mon Dec 14 22:00:00 2026",
+          hostStart: Date.UTC(2026, 11, 14, 22, 0, 0),
         }),
       /an instance of antigravity needs its session id/,
     );
