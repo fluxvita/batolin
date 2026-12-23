@@ -61,7 +61,7 @@ test("SessionStart: a declared seat registers, and nothing is brought in", async
     { ...IN_CONVERSATION, BATOLIN_SEAT: "fe", BATOLIN_LINE: "ops" },
     () => [{ ok: true, result: {} } as Reply],
   );
-  assert.deepEqual(r.plans[0]?.requests, [{ op: "seat.register", name: "fe" }]);
+  assert.deepEqual(r.plans[0]?.requests, [{ op: "seat.register", name: "fe", via: "env" }]);
   assert.deepEqual(r.plans[0]?.hello.session_hint, { host: "antigravity", session_id: C1 });
   assert.equal(r.plans[0]?.hello.line, "ops");
   assert.deepEqual(r.out, inject(null));

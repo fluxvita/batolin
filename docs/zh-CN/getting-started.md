@@ -111,7 +111,7 @@ batolin status
 
 ## 6. 有消息才启动的席位
 
-**谁来做**：信任目录由你来做；声明席位是改 `~/.batolin/config.json`，你吩咐了 Agent 就可以做（它先读 `batolin guide rules`），你再看一眼它写了什么。
+**谁来做**：信任目录由你来做；声明席位是一条命令（`btl seat add`），你吩咐了 Agent 就可以执行，你再看一眼它写了什么。会话里不能给席位指定自己的启动命令，也不能用跳过询问的权限模式：这两样由你在自己的终端里做。
 
 先用这个席位要用的账号，信任它的工作目录（第 3 节）：
 
@@ -119,7 +119,13 @@ batolin status
 cd /home/alice/projects/app && claude    # accept the trust prompt, then exit
 ```
 
-再在 `~/.batolin/config.json` 里、`adapters` 旁边声明它：
+再声明它：
+
+```sh
+btl seat add tester --host claude-code --cwd /home/alice/projects/app
+```
+
+它先列出要写什么、问一次（不在终端里要带 `--yes`），备份 `config.json`，batolin 立即采用这个席位。不带 `--cwd` 时是当前目录；`--run always` 或 `manual` 改它什么时候起；`--prompt`、`--account <配置目录>` 设其余的；自己的启动命令写在 `--` 之后。`btl seat add` 往 `~/.batolin/config.json` 里写的是下面这些，你也可以手写：
 
 ```json
 {
@@ -138,7 +144,7 @@ cd /home/alice/projects/app && claude    # accept the trust prompt, then exit
 }
 ```
 
-执行 `batolin status`，让它马上被采用。在 `orch` 里说：
+手写的话，执行 `batolin status`，让它马上被采用。在 `orch` 里说：
 
 > Ask the tester seat to run the unit tests and report the result, and wait for it.
 
@@ -210,7 +216,7 @@ dsh --version      # should print 0.3.something
 
 如果你的 `PATH` 上排在前面的是另一份 dsh（例如给终端界面用的旧版本），留着它，在下面的 `btl account` 命令里用 `--dsh <路径>` 指明 0.3 的那一份。照 dsh 的提示配好一次模型提供方的密钥（例如在 `dsh web` 里）。batolin 从不读 dsh 的密钥和配置。
 
-**给 batolin 的席位建一个 profile。** batolin 启动的席位在一个专用的 dsh profile 里跑，你日常用的 profile 保持原样。用 dsh 的 `sdk` 模板建一个，只建一次：
+**给 batolin 的席位建一个 profile。** batolin 启动的席位在一个专用的 dsh profile 里跑，你日常用的 profile 保持原样。接入了 dsh 之后，`btl start` 会多一项替你建它（默认不勾；不在终端里用 `--dsh-seat-profile`）；`btl seat add` 声明 dsh 席位时，那个 profile 还没有也会问你要不要建。手动建，就用 dsh 的 `sdk` 模板建一个，只建一次：
 
 ```sh
 dsh --profile batolin --from-default-profile sdk < /dev/null
@@ -228,7 +234,13 @@ btl account add --host dsh --profile web
 
 `~/.dsh` 是你日常用的 dsh，所以只有你自己接入它，它才算一个账号。`btl start` 会列出 dsh，不勾选；接入别的 `DSH_HOME` 也不会顺带接入 `~/.dsh`。
 
-**有消息才启动的席位**，同第 6 节，写 `"kind": "dsh"`，profile 写在 `argv` 里，模型写在 `options` 里：
+**有消息才启动的席位**，同第 6 节，写明 dsh 要用的提供方和模型：
+
+```sh
+btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provider> --model <model>
+```
+
+它在 `batolin` 这个 profile 里跑，`--profile` 可以换一个；`--account <DSH_HOME>` 指另一个 dsh 目录。它写进去的是 `"kind": "dsh"`，profile 在 `argv` 里，模型在 `options` 里：
 
 ```json
 {

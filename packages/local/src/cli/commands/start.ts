@@ -26,18 +26,23 @@ import { AbortedError, type Client, LocalUnavailable, RequestError } from "../..
 import { readOwnFile } from "../../files.ts";
 import { DISABLED_FILE, isDisabled, prepareHome, resolveHome } from "../../home.ts";
 import { CLI_ENTRY, hookEntryPath, writeHookEntry } from "../../hook-entry.ts";
+import { hubDir } from "../../hub/lan/control.ts";
+import { HUB_FILE } from "../../hub/lan/hub-data.ts";
 import { AccountRefs, PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
 import {
+  fileThere,
   findHost,
   HOSTS_FILE,
   type FoundBy as HostFoundBy,
+  readHosts,
   writeHost,
 } from "../../local/host-exe.ts";
 import { rulesFileOf } from "../../local/line-files.ts";
 import { processAlive } from "../../local/lock.ts";
-import { ProcessSnapshots, type ProcessTable } from "../../local/proctree.ts";
+import { type CommandTable, ProcessSnapshots } from "../../local/proctree.ts";
 import { type EnvReader, platformEnvReader } from "../../local/resident.ts";
+import { DEFAULT_DSH_PROFILE } from "../../local/seat-defaults.ts";
 import { LOCAL_STOP_WAIT_MS } from "../../local/stop.ts";
 import { onPath } from "../../path-lookup.ts";
 import { validateConfig } from "../../protocol/config.ts";
@@ -52,6 +57,8 @@ import {
   UsageError,
 } from "../command.ts";
 import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
+import { askWith, connectedWithin } from "../hub-connection.ts";
+import { type Renewed, renewHub } from "../hub-renew.ts";
 import { checklist, type Terminal, typeLine, visible } from "../picker.ts";
 import {
   isSession,
@@ -63,7 +70,7 @@ import {
 } from "../setup-run.ts";
 import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.ts";
 import { doctor } from "./doctor.ts";
-import { putPlugin } from "./dsh-account.ts";
+import { createDshProfile, hasDshProfile, putPlugin } from "./dsh-account.ts";
 import { hookInstall } from "./hook-setup.ts";
 
 /** How an account was found (4.13 start --json `found_by`). */
@@ -87,7 +94,7 @@ export interface StartDeps {
   /** How long to wait for an old local process to go (ms). */
   stopWaitMs?: number;
   /** The process table and an environment reader, for the running hosts' accounts (tests). */
-  processes?: () => Promise<ProcessTable | null>;
+  processes?: () => Promise<CommandTable | null>;
   readEnv?: EnvReader;
   /** Homebrew's and the system's bin directories to look in for the hosts (tests: none). */
   systemDirs?: readonly { dir: string; found_by: HostFoundBy }[];
@@ -117,6 +124,8 @@ export interface SingleHost {
   hook: string | null;
   /** dsh: the account's directory (its DSH_HOME); null for a host with one login. */
   config_dir?: string | null;
+  /** dsh: what became of the profile batolin's seats run in (0041); null when not offered. */
+  seat_profile?: "made" | "skipped" | "failed" | null;
   /** dsh: how it was found (the default ~/.dsh, the environment, a running dsh). */
   found_by?: FoundBy;
 }
@@ -380,12 +389,14 @@ async function quietly(
 /**
  * Lines from standard input, one at a time: what comes after a line in the same chunk (pasted,
  * or piped) is kept for the next. Null at its end or on interruption.
+ *
+ * It listens only while a line is waited for, and starts the input again each time: the lists
+ * (picker.ts) read the same input and pause it as they end, and one paused does not go on
+ * because someone listens to it.
  */
 class Lines {
   private buffer = "";
   private ended = false;
-  private waiting: (() => void) | null = null;
-  private listening = false;
 
   private readonly ctx: CommandContext;
 
@@ -393,30 +404,37 @@ class Lines {
     this.ctx = ctx;
   }
 
-  private listen(): void {
-    if (this.listening) return;
-    this.listening = true;
-    const wake = () => {
-      const w = this.waiting;
-      this.waiting = null;
-      w?.();
-    };
-    this.ctx.stdin.on("data", (chunk: Buffer | string) => {
-      this.buffer += chunk.toString();
-      wake();
-    });
-    this.ctx.stdin.on("end", () => {
-      this.ended = true;
-      wake();
-    });
-    this.ctx.signal.addEventListener("abort", () => {
-      this.ended = true;
-      wake();
+  /** More input into the buffer, or the end of it. */
+  private more(): Promise<void> {
+    const { stdin, signal } = this.ctx;
+    return new Promise((done) => {
+      const finish = () => {
+        stdin.off("data", onData);
+        stdin.off("end", onEnd);
+        stdin.off("close", onEnd);
+        signal.removeEventListener("abort", onEnd);
+        stdin.pause();
+        done();
+      };
+      const onData = (chunk: Buffer | string) => {
+        this.buffer += chunk.toString();
+        finish();
+      };
+      const onEnd = () => {
+        this.ended = true;
+        finish();
+      };
+      // Ended while nobody listened: its end is not told again.
+      if (stdin.readableEnded || stdin.destroyed) return onEnd();
+      stdin.on("data", onData);
+      stdin.on("end", onEnd);
+      stdin.on("close", onEnd);
+      signal.addEventListener("abort", onEnd);
+      stdin.resume();
     });
   }
 
   async next(): Promise<string | null> {
-    this.listen();
     for (;;) {
       const nl = this.buffer.indexOf("\n");
       if (nl >= 0) {
@@ -430,16 +448,32 @@ class Lines {
         this.buffer = "";
         return rest;
       }
-      await new Promise<void>((r) => {
-        this.waiting = r;
-      });
+      await this.more();
     }
+  }
+
+  /** Whether the input has ended with nothing left of it: nobody is there to answer. */
+  get over(): boolean {
+    return this.ended && this.buffer === "";
   }
 
   /** Stops reading (so the process can exit). */
   close(): void {
     this.ctx.stdin.pause();
   }
+}
+
+/**
+ * A question whose answer is no unless it is y or yes; not asked, and no, once the input has
+ * ended (Ctrl-D at an earlier one). Interrupted (Ctrl-C), it ends the command, so nothing chosen
+ * otherwise is still done.
+ */
+async function askYes(ctx: CommandContext, lines: Lines, question: string): Promise<boolean> {
+  if (lines.over) return false;
+  ctx.stdout.write(question);
+  const answer = (await lines.next())?.toLowerCase();
+  if (ctx.signal.aborted) throw new AbortedError("batolin start", ctx.signal.reason);
+  return answer === "y" || answer === "yes";
 }
 
 /** The connection to a local process of this command line's version (step 1). */
@@ -513,6 +547,77 @@ export async function localProcess(
   return { client, replaced: true };
 }
 
+/** How long start waits for this computer to be connected to its hub again. */
+const BACK_ON_HUB_MS = 8_000;
+
+/** Waits a little until the local process is connected to the hub just started here. */
+async function backOnHub(ctx: CommandContext, client: Client): Promise<void> {
+  try {
+    const { cloud } = (await client.request("local.status", {}, { signal: ctx.signal })) as {
+      cloud?: { mode?: unknown } | null;
+    };
+    // A computer that runs a hub and is no member of any has nothing to wait for.
+    if (cloud?.mode === "lan") {
+      await connectedWithin(askWith(ctx, client), BACK_ON_HUB_MS, { stopped: true });
+    }
+  } catch (err) {
+    if (ctx.signal.aborted) throw err;
+    // The check that follows says how it stands.
+  }
+}
+
+/** Says what became of this computer's hub (renewHub); false when it needs seeing to. */
+function hubRenewed(
+  r: Renewed,
+  say: (text: string) => void,
+  warn: (text: string) => void,
+): boolean {
+  const was = "version" in r && r.version !== null ? `version ${r.version}` : "an older version";
+  switch (r.state) {
+    case "none":
+    case "current":
+      return true;
+    case "restarted":
+      say(
+        `hub: from ${was} to ${VERSION} (pid ${r.pid}); the devices were cut for a few seconds and connect again by themselves`,
+      );
+      return true;
+    case "newer":
+      warn(
+        `this computer's hub runs ${was} and its data is newer than this batolin (${VERSION}) knows: left as it is; update batolin here`,
+      );
+      return true;
+    case "busy":
+      warn(
+        `this computer's hub runs ${was} and is left as it is: ${r.what === "moving" ? "it is being handed over" : "a hub is being taken over here"}. Run batolin start again once that is done (batolin hub status)`,
+      );
+      return true;
+    case "not_stopped":
+      warn(
+        `this computer's hub (pid ${r.pid}, ${was}) was told to stop and is still finishing: run batolin start again once it has`,
+      );
+      return false;
+    case "not_started":
+      warn(
+        `this computer's hub is stopped now: it did not start with ${VERSION}: ${r.reason}; try batolin hub start`,
+      );
+      return false;
+    case "not_answering":
+      warn(
+        `this computer's hub was started with ${VERSION} (pid ${r.pid}) and has not answered yet: see batolin hub status`,
+      );
+      return false;
+    case "started":
+      say(`hub: was not running, started (pid ${r.pid})`);
+      return true;
+    case "unanswered":
+      warn(
+        `this computer's hub (pid ${r.pid}) did not say which version it runs: left as it is; see batolin hub status, and if it still does not answer, batolin hub stop (or, if that does not stop it, kill ${r.pid}), then batolin hub start`,
+      );
+      return true;
+  }
+}
+
 /**
  * Stops the local process this command started (by its pid from local.status: a session may
  * not ask it to stop, 4.14), waiting a little for it to go. Best effort.
@@ -552,13 +657,14 @@ export function startCommand(deps: StartDeps = {}): Command {
     name: "start",
     summary: "get started: the local process, your accounts, the current line, a check",
     usage:
-      "batolin start [--yes] [--account <config directory>]... [--exe <host>=<path>]... [--dsh <path>] [--dsh-profile <name>]... [--line <line>]",
+      "batolin start [--yes] [--account <config directory>]... [--exe <host>=<path>|<host>=auto]... [--dsh <path>] [--dsh-profile <name>]... [--dsh-seat-profile] [--line <line>]",
     options: {
       yes: { type: "boolean" },
       account: { type: "string", multiple: true },
       exe: { type: "string", multiple: true },
       dsh: { type: "string" },
       "dsh-profile": { type: "string", multiple: true },
+      "dsh-seat-profile": { type: "boolean" },
     },
     async run(ctx, { values, positionals }) {
       if (positionals.length > 0) throw new UsageError("takes no arguments");
@@ -636,6 +742,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       const say = (text: string) => {
         if (!ctx.json) ctx.stdout.write(`${seen(text)}\n`);
       };
+      const warn = (text: string) => ctx.stderr.write(`batolin: ${seen(text)}\n`);
       let failed = false;
 
       // 1. The local process (connected to past the disabled mark, which goes once it is up:
@@ -679,6 +786,18 @@ export function startCommand(deps: StartDeps = {}): Command {
         `local process: pid ${status.pid}, version ${status.version}${replaced ? " (replaced)" : ""}`,
       );
 
+      // This computer's hub too, whether or not the local process was replaced now: an update of
+      // batolin changes neither until it is restarted. The hub is a person's (5.11).
+      const hub = session ? null : await renewHub(home, ctx.env);
+      if (hub !== null && !hubRenewed(hub, say, warn)) failed = true;
+      // This computer back on it before the check below: not said to be offline for that.
+      if (hub?.state === "restarted" || hub?.state === "started") await backOnHub(ctx, client);
+      if (session && replaced && existsSync(join(hubDir(home), HUB_FILE))) {
+        warn(
+          "this computer's hub is a person's: if it runs, batolin start in your own terminal has it run this version too",
+        );
+      }
+
       // 2. The hosts (their executables, hosts.json), then the accounts.
       // Looked for now, recorded only once the person has chosen (below).
       const hosts = await findHosts(ctx, exeGiven, say, deps.systemDirs);
@@ -688,7 +807,7 @@ export function startCommand(deps: StartDeps = {}): Command {
         given.length > 0
           ? []
           : await runningAccounts(
-              await (deps.processes ?? (() => new ProcessSnapshots().current()))(),
+              await (deps.processes ?? (() => new ProcessSnapshots().full()))(),
               process.getuid?.() ?? -1,
               deps.readEnv ?? platformEnvReader(),
             );
@@ -777,8 +896,13 @@ export function startCommand(deps: StartDeps = {}): Command {
           ? []
           : [{ host, exe: h.exe, version: h.version, found_by: h.found_by as HostFoundBy }],
       );
-      if (exes.length > 0) {
+      // Chosen no more, and no other found: not left recorded as the person's choice.
+      const forgotten = Object.keys(exeGiven).filter(
+        (host) => exeGiven[host] === AUTO && hosts[host]?.exe === null,
+      );
+      if (exes.length > 0 || forgotten.length > 0) {
         await recorder.before([join(home, HOSTS_FILE)]);
+        for (const host of forgotten) writeHost(home, host, null);
         for (const f of exes) {
           writeHost(home, f.host, { exe: f.exe, version: f.version, found_by: f.found_by });
         }
@@ -870,6 +994,16 @@ export function startCommand(deps: StartDeps = {}): Command {
               say,
             });
             if (dshPlugin.failed) failed = true;
+            s.seat_profile = await dshSeatProfile(ctx, {
+              recorder,
+              lines,
+              ask: interactive && !yes,
+              chosen: values["dsh-seat-profile"] === true,
+              dshHome: s.config_dir ?? join(homeDir, ".dsh"),
+              exe: dshPlugin.dsh?.path ?? null,
+              say,
+            });
+            if (s.seat_profile === "failed") failed = true;
           }
           continue;
         }
@@ -982,6 +1116,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       );
       const json = {
         local: { pid: status.pid, version: status.version, replaced },
+        ...(hub === null || hub.state === "none" ? {} : { hub }),
         hosts,
         accounts: [
           ...accounts,
@@ -996,7 +1131,11 @@ export function startCommand(deps: StartDeps = {}): Command {
             skill: s.selected ? "skipped" : null,
             // dsh: the dsh used, and its profiles with the plugin (4.13 step 2).
             ...(s.host === "dsh" && dshPlugin !== null
-              ? { dsh: dshPlugin.dsh, profiles: dshPlugin.profiles }
+              ? {
+                  dsh: dshPlugin.dsh,
+                  profiles: dshPlugin.profiles,
+                  seat_profile: s.seat_profile ?? null,
+                }
               : {}),
           })),
         ],
@@ -1176,7 +1315,13 @@ async function askLine(term: Terminal, lines: Lines): Promise<string | null> {
   }
 }
 
-/** --exe <host>=<path>, and --dsh <path>: by host, each an absolute path (usage error if not). */
+/** `--exe <host>=auto`: the one chosen before is forgotten, the fixed places looked in again. */
+const AUTO = "auto";
+
+/**
+ * --exe <host>=<path>, and --dsh <path>: by host, each an absolute path (usage error if not), or
+ * AUTO (--exe only).
+ */
 export function parseExeGiven(
   exe: readonly string[],
   dsh: string | undefined,
@@ -1189,8 +1334,8 @@ export function parseExeGiven(
         `--exe: no host ${host} (${Object.keys(BUILTIN_HOST_LOOKUP).join(", ")})`,
       );
     }
-    const full = expandHome(path, homeDir);
-    if (!full.startsWith("/"))
+    const full = path === AUTO ? AUTO : expandHome(path, homeDir);
+    if (full !== AUTO && !full.startsWith("/"))
       throw new UsageError(`--exe ${host}: give an absolute path, not ${path}`);
     if (out[host] !== undefined && out[host] !== full) {
       throw new UsageError(`--exe ${host} is given twice`);
@@ -1199,10 +1344,11 @@ export function parseExeGiven(
   };
   for (const e of exe) {
     const i = e.indexOf("=");
-    if (i <= 0 || i === e.length - 1) throw new UsageError("--exe is <host>=<path>");
+    if (i <= 0 || i === e.length - 1)
+      throw new UsageError("--exe is <host>=<path>, or <host>=auto");
     put(e.slice(0, i), e.slice(i + 1));
   }
-  if (dsh !== undefined) put("dsh", dsh);
+  if (dsh !== undefined) put("dsh", dsh === AUTO ? `./${dsh}` : dsh);
   return out;
 }
 
@@ -1228,11 +1374,27 @@ async function findHosts(
   >
 > {
   const out: Awaited<ReturnType<typeof findHosts>> = {};
+  const home = resolveHome(ctx.env);
+  const recorded = readHosts(home);
   for (const [host, lookup] of Object.entries(BUILTIN_HOST_LOOKUP)) {
-    const r = await findHost(lookup, ctx.env, {
-      ...(given[host] === undefined ? {} : { given: given[host] }),
-      ...(systemDirs === undefined ? {} : { systemDirs }),
+    const places = systemDirs === undefined ? {} : { systemDirs };
+    // One a person chose with --exe stays theirs while it is there and still fits.
+    const chosen =
+      recorded[host]?.found_by === "given" && given[host] !== AUTO ? recorded[host].exe : undefined;
+    const named = given[host] === AUTO ? undefined : given[host];
+    const alone = named ?? (chosen !== undefined && fileThere(chosen) ? chosen : undefined);
+    let r = await findHost(lookup, ctx.env, {
+      ...places,
+      ...(alone === undefined ? {} : { given: alone }),
     });
+    if (r.host === null && named === undefined && alone !== undefined) {
+      const more = await findHost(lookup, ctx.env, places);
+      r = { host: more.host, tried: [...r.tried, ...more.tried] };
+    }
+    const gone = recorded[host]?.exe;
+    if (gone !== undefined && !fileThere(gone)) {
+      say(`${lookup.command}: ${gone}, used until now, is not there any more: looked for again`);
+    }
     out[host] = {
       exe: r.host?.exe ?? null,
       version: r.host?.version ?? null,
@@ -1246,13 +1408,17 @@ async function findHosts(
         passed.length === 0
           ? ""
           : `; passed over: ${passed.map((x) => `${x.path} (${x.version ?? "no version"})`).join(", ")}${wants}`;
-      say(`${lookup.command}: ${r.host.exe} (${r.host.version}, ${r.host.found_by})${why}`);
+      const how =
+        r.host.found_by === "given"
+          ? `the one you chose; --exe ${host}=auto looks for one again`
+          : r.host.found_by;
+      say(`${lookup.command}: ${r.host.exe} (${r.host.version}, ${how})${why}`);
     } else if (r.tried.length > 0) {
       say(
         `${lookup.command}: none usable${wants}: tried ${r.tried.map((x) => `${x.path} (${x.version ?? "no version"})`).join(", ")}${INSTALL[host] ?? ""}`,
       );
-    } else if (given[host] !== undefined) {
-      say(`${lookup.command}: ${given[host]} is not there`);
+    } else if (named !== undefined) {
+      say(`${lookup.command}: ${named} is not there`);
     }
   }
   return out;
@@ -1338,11 +1504,11 @@ async function dshProfiles(
     }
     let chosen = o.named.includes(name);
     if (!chosen && o.ask) {
-      ctx.stdout.write(
+      chosen = await askYes(
+        ctx,
+        o.lines,
         `Put batolin's plugin into the dsh profile ${name} (for the sessions you open there)? [y/N] `,
       );
-      const answer = (await o.lines.next())?.toLowerCase() ?? "";
-      chosen = answer === "y" || answer === "yes";
     }
     if (!chosen) {
       profiles.push({ name, plugin: "skipped" });
@@ -1364,6 +1530,54 @@ async function dshProfiles(
     }
   }
   return { dsh: { path: o.exe, version: o.version }, profiles, failed };
+}
+
+/**
+ * 4.13 step 2 "dsh 的专用 profile" (decision 0041): for a dsh account taken in whose
+ * `profiles/batolin` is not there, that profile made from dsh's `sdk` template for the seats
+ * batolin starts, if chosen: asked in a terminal (no by default), else only with
+ * --dsh-seat-profile. One there is never offered nor made again (dsh would replace it, a
+ * person's changes lost). Null: not offered.
+ */
+async function dshSeatProfile(
+  ctx: CommandContext,
+  o: {
+    recorder: SetupRecorder;
+    lines: Lines;
+    ask: boolean;
+    chosen: boolean;
+    dshHome: string;
+    exe: string | null;
+    say: (text: string) => void;
+  },
+): Promise<"made" | "skipped" | "failed" | null> {
+  const name = DEFAULT_DSH_PROFILE;
+  if (hasDshProfile(o.dshHome, name)) return null;
+  if (o.exe === null) {
+    if (!o.chosen) return null;
+    o.say(`dsh: no usable dsh found, so profile ${name} is not made`);
+    return "failed";
+  }
+  let chosen = o.chosen;
+  if (!chosen && o.ask) {
+    chosen = await askYes(
+      ctx,
+      o.lines,
+      `Make the dsh profile ${name} in ${o.dshHome}, for the seats batolin starts? [y/N] `,
+    );
+  }
+  if (!chosen) return "skipped";
+  const dir = join(o.dshHome, "profiles", name);
+  await o.recorder.before([dir], [{ host: "dsh", config_dir: o.dshHome, action: "add" }]);
+  const problem = await createDshProfile(ctx, o.exe, o.dshHome, name);
+  if (problem !== null) {
+    await o.recorder.failed([dir], problem);
+    o.say(`dsh: profile ${name} is not made: ${problem}`);
+    return "failed";
+  }
+  o.recorder.changed(`dsh profile ${name} made`);
+  o.say(`dsh: profile ${name} is made, for the seats batolin starts (batolin seat add --host dsh)`);
+  return "made";
 }
 
 /** A directory's real path, or itself when it is not there. */

@@ -21,6 +21,7 @@ import { LAN_NAME } from "../../hub/lan/accounts.ts";
 import { candidates, DEFAULT_PORT, isPrivateIPv4, parseListen } from "../../hub/lan/addresses.ts";
 import type { AwakeState } from "../../hub/lan/awake.ts";
 import {
+  answered,
   enableHub,
   type HubStatus,
   handoverOf,
@@ -39,6 +40,7 @@ import { listenProblemNow } from "../../local/hub-accept.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, pendingContent } from "../confirming.ts";
+import { otherVersion } from "../doctor-lan.ts";
 import { askWith, connectedWithin, oldHubWithin, viaHub, waitText } from "../hub-connection.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { visible } from "../picker.ts";
@@ -139,7 +141,10 @@ async function connectHere(ctx: CommandContext): Promise<void> {
 /** What hub status says of the hub `s`, line by line. */
 export function hubStatusLines(s: HubStatus): string[] {
   return [
-    s.running ? `running (pid ${s.pid})` : `not running${s.enabled ? "" : " (stopped)"}`,
+    s.running
+      ? `running (pid ${s.pid}), version ${s.version !== null ? visible(s.version) : answered(s) ? "not known (an older batolin's)" : "not known (it does not answer now)"}`
+      : `not running${s.enabled ? "" : " (stopped)"}`,
+    ...(otherVersion(s) === null ? [] : [`  ${otherVersion(s)}`]),
     ...movedAwayLines(s.moved_away),
     `listening on: ${s.listen.join(", ")}`,
     `certificate fingerprint: ${s.fingerprint}`,
@@ -244,7 +249,7 @@ export const hubUserReset: Command = {
 };
 
 /** A line typed on the terminal after `question` (on stderr); null at the input's end. */
-async function readLine(ctx: CommandContext, question: string): Promise<string | null> {
+export async function readLine(ctx: CommandContext, question: string): Promise<string | null> {
   ctx.stderr.write(question);
   return new Promise<string | null>((done) => {
     let text = "";
@@ -268,7 +273,7 @@ async function readLine(ctx: CommandContext, question: string): Promise<string |
   });
 }
 
-function interactive(ctx: CommandContext): boolean {
+export function interactive(ctx: CommandContext): boolean {
   return (
     (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
     (ctx.stderr as { isTTY?: boolean }).isTTY === true

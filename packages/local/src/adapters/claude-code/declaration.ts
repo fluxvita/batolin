@@ -74,6 +74,12 @@ export const PERMISSION_MODES = [
 export const SKIP_PERMISSION_MODES = ["bypassPermissions"] as const;
 
 /**
+ * The permission modes a session may declare a seat with (4.13, 4.14
+ * `session_permission_modes`): asking as the default does, or stricter.
+ */
+export const SESSION_PERMISSION_MODES = ["plan", "manual"] as const;
+
+/**
  * How to open a session the host's own way (4.14 `open_command`): `claude attach` with the short
  * id `claude agents` lists, which this adapter reports as `host_id`. attach opens a running
  * background session and takes the short id, not the session id: `claude attach <session id>`
@@ -104,6 +110,7 @@ export function declaration(
     session_only_env: [...SESSION_ONLY_ENV],
     permission_modes: [...PERMISSION_MODES],
     skip_permission_modes: [...SKIP_PERMISSION_MODES],
+    session_permission_modes: [...SESSION_PERMISSION_MODES],
     open_command: OPEN_COMMAND === null ? null : [...OPEN_COMMAND],
     // Entering a running session is attaching to it, by the same short id (4.14).
     attach_command: [...ATTACH_COMMAND],

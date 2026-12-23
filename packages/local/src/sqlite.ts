@@ -56,12 +56,13 @@ export function openDatabase(path: string, options: OpenDatabaseOptions): Databa
     }
     const macos = process.platform === "darwin";
     const fullfsync = macos && options.fullfsync !== false;
+    // First, for the next takes a lock too: another process at it (the cloud's administrator
+    // commands beside the running cloud, hub status as the hub starts) is waited for, a few
+    // seconds, instead of failing at once with "database is locked".
+    setPragma(db, "busy_timeout", String(BUSY_TIMEOUT_MS), BUSY_TIMEOUT_MS);
     setPragma(db, "journal_mode", "WAL", "wal");
     setPragma(db, "synchronous", "FULL", 2);
     setPragma(db, "foreign_keys", "ON", 1);
-    // Another process writing (the cloud's administrator commands beside the running cloud) is
-    // waited for, a few seconds, instead of failing at once with "database is locked".
-    setPragma(db, "busy_timeout", String(BUSY_TIMEOUT_MS), BUSY_TIMEOUT_MS);
     if (macos) {
       setPragma(db, "fullfsync", fullfsync ? "ON" : "OFF", fullfsync ? 1 : 0);
       setPragma(db, "checkpoint_fullfsync", fullfsync ? "ON" : "OFF", fullfsync ? 1 : 0);
