@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { accountChecks } from "../src/cli/doctor-accounts.ts";
 import { validateConfig } from "../src/protocol/config.ts";
+import "./helpers.ts";
 
 const seat = (
   name: string,
@@ -47,4 +51,31 @@ test("declared seats in an account not taken in", () => {
   assert.match(none[0]?.message ?? "", /\(none is\)/);
   const taken = configOf({ adapters: { dsh: { env: {} } }, seats: [seat("a", "dsh")] });
   assert.deepEqual(accountChecks(taken, {}), []);
+});
+
+// Fails if a seat whose account is taken in under another spelling is told to take it in: account
+// add answers that it is there already, and the seat stays as it is.
+test("the same directory written otherwise: told to write it as it was taken in", (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-same-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const work = join(dir, "work");
+  mkdirSync(work);
+  symlinkSync(work, join(dir, "link"));
+  const said = (entry: Record<string, string>, own: string, pass = false) => {
+    const env = { DSH_HOME: own };
+    const seats = [pass ? seat("a", "dsh", {}, ["DSH_HOME"]) : seat("a", "dsh", env)];
+    const found = accountChecks(configOf({ adapters: { dsh: { scan: [entry] } }, seats }), env);
+    return found.map((c) => c.message).join("");
+  };
+  const as = `is not started: set DSH_HOME to ${work} in the seat's start.env in config.json`;
+  for (const own of [join(dir, "link"), `${work}/`]) {
+    for (const pass of [false, true]) {
+      const text = said({ DSH_HOME: work }, own, pass);
+      assert.ok(text.endsWith(as), text);
+      assert.doesNotMatch(text, /account add/);
+    }
+  }
+  assert.match(said({}, join(homedir(), ".dsh")), /take DSH_HOME out of the seat's start\.env/);
+  assert.equal(said({ DSH_HOME: work }, work), "");
+  assert.match(said({ DSH_HOME: work }, join(dir, "other")), /run batolin account add/);
 });

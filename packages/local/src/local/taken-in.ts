@@ -70,6 +70,26 @@ export function spelledDefault(
   return envs.find((e) => accountDir(host, e) === own) ?? null;
 }
 
+/**
+ * The entry of the same directory as what `env` names, for one not taken in as it is written there
+ * (a link to it, a slash more, or the default one named): taking that in once more changes
+ * nothing, it has to be written as the entry is. Its variable, "" for the default one; else null.
+ */
+export function sameTakenIn(
+  config: Config | null,
+  host: string,
+  declared: Declared | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+): string | null {
+  const account = explicitVariables(host, declared);
+  const variable = account?.[0];
+  if (config === null || account === null || variable === undefined) return null;
+  const dir = accountDir(host, accountOnly(env, account));
+  if (dir === null) return null;
+  const same = takenIn(config, host, account).find((e) => accountDir(host, e) === dir);
+  return same?.[variable] ?? null;
+}
+
 /** The account a seat would run in, not taken in (4.14 launcher `account_not_taken_in`). */
 export interface NotTakenIn {
   /** The variable that selects it, e.g. DSH_HOME. */
