@@ -628,6 +628,7 @@ stateDiagram-v2
   送消息：一轮在跑时 `steer`（在当前这一步之后进会话，`now`），空闲时 `followup`（叫醒新的一轮，`turn`），送完 `flush`，正常回来才算确认（`confirms`）。dsh 的 web 一个进程服务它开着的所有会话，命令执行工具也不设会话变量，所以这种会话里的命令只认得出「某个 dsh 会话」，按 4.2 当作未认领的会话：会话里的 Agent 用命令行发，不是以席位的身份。要以席位的身份发，用插件注册的工具（下面「插件的工具」，决定记录 0039）。
 - **来源**：插件送的消息，来源固定是 `plugin:batolin`，由一个常量给出，构造消息只认它，要有测试（断言每条送出的消息都是这个来源，并做变异检查）：写成字面量 `plugin` 会让被叫醒的那一轮以错误结束，坏消息卡在收件箱里，连进程都退不出（实测）。这是护栏。sdk 的 `session/prompt` 由 dsh 自己记成 `user`。两条路送进去的，模型都看成用户说的，4.6 的包装是唯一的反证（同 Antigravity，8.2）。
 - **状态**：sdk 是 `session.status` 的 `running`、`idle`；插件是 `agent/status`。一轮结束是 `turn/end`，`reason.kind` 为 `completed` 或 `error`。先 `turn/end` 后 `idle`。审批挂着时仍是 `running`，由上面的审批事件认出 `blocked`。别的失败原因（额度、网络）实测之前只报一轮结束、不归类。
+- **列出会话**（`adapter.sessions`，4.14）：每个接入的账号都读 `DSH_HOME/sessions/`，不管有没有席位在里面；它和其中每个工作区的目录都读成了才放进 `listed`（目录不存在算空、算读成），读了一部分不算。会话在磁盘上、或者插件正报着，就算还在：人开的会话认领以后，dsh 关掉、插件断开重连时照常列出，席位不放开，会话删掉了实例才退出（4.7，`per_batch`）。
 - **会话记录**（`seat.transcript.follow`，4.14）：跟着 `DSH_HOME/sessions/<工作区>/<会话 ID>/session.v4.jsonl.zstd`（会话 ID 的两种形状见上），它按批追加、每批一个 zstd 帧，逐帧往后读。`user/message` 来源为 `user` 的是 `user`、为 `plugin:batolin` 的是 `batolin`；`assistant/message` 是 `assistant`；`tool/call`、`tool/result` 是 `tool_call`、`tool_result`；dsh 自己加的提示（`time-context` 等）和别的事件跳过。格式名带版本（`format v4`），换版本要重新核对。
 - **信号**：上下文取每次请求的 `request/context`（`contextWindow`）和 `assistant/message` 的用量；额度是 `unknown`（dsh 按提供方取模型，没有统一的额度出口）。
 - 宿主包装消息的标签（`host_tags`）实测里没有见到，为空；宿主版本变了要重测。

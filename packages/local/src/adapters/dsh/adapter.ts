@@ -134,6 +134,8 @@ export class DshAdapter {
   private readonly held = new Map<string, Held>();
   /** The account environments to scan (4.14 `scan`): which DSH_HOMEs are taken in. */
   private scanEnvs: Record<string, string>[] = [];
+  /** The `DSH_HOME` the local process gave with an instance, by session; absent: the default. */
+  private readonly instanceHomes = new Map<string, string>();
   /** The last refusal logged for a claim, by session id. */
   private readonly claimRefusals = new Map<string, string>();
   /** The state last reported for each instance, and when. */
@@ -314,6 +316,9 @@ export class DshAdapter {
   }
 
   private own(ref: InstanceRef): void {
+    const home = ref.host_env?.["DSH_HOME"];
+    if (home) this.instanceHomes.set(ref.session_id, home);
+    else this.instanceHomes.delete(ref.session_id);
     this.owned.set(ref.session_id, {
       line: ref.line,
       seat: ref.seat,
@@ -513,6 +518,7 @@ export class DshAdapter {
     this.owned.delete(ref.session_id);
     this.launched.delete(ref.session_id);
     this.held.delete(ref.session_id);
+    this.instanceHomes.delete(ref.session_id);
     this.reported.delete(ref.session_id);
     await this.tryRequest("adapter.exited", {
       line: ref.line,
@@ -535,17 +541,21 @@ export class DshAdapter {
   /**
    * Reports the instances' sessions that are still on disk (a session deleted in dsh is missing
    * from the list, and the local process ends its instance after two lists), then each one's
-   * state, and sends what waits.
+   * state, and sends what waits. A session a person opened stays listed while dsh is closed or
+   * its plugin is reconnecting: its instance ends only once the session is gone (4.7, per_batch).
    */
   private async scan(link: AdapterLink): Promise<void> {
     try {
-      // batolin's own sessions, each looked for under its own DSH_HOME, only that one: a data
-      // directory that is not an account taken in is never read (4.11 "dsh").
+      // Every account taken in is read, whether or not a seat has a session there: one left out
+      // is one this adapter could not list. And batolin's own sessions, each looked for under its
+      // own DSH_HOME, only that one: a data directory that is neither is never read (4.11 "dsh").
       const homes = new Map<string, Set<string> | null>();
-      for (const i of this.owned.values()) {
-        if (!this.launched.has(i.session_id)) continue;
-        const home = this.homeOf(i.session_id);
+      const read = (home: string) => {
         if (!homes.has(home)) homes.set(home, sessionsOnDisk(home));
+      };
+      for (const e of this.scanEnvs) read(e["DSH_HOME"] || this.dshHome());
+      for (const i of this.owned.values()) {
+        if (this.launched.has(i.session_id)) read(this.homeOf(i.session_id));
       }
       // Sessions a person opened, as the plugin reports them: the held ones and those titled
       // <line>:<seat> (4.2); every other title stays in this process.
@@ -560,10 +570,11 @@ export class DshAdapter {
       await link.request("adapter.sessions", {
         sessions: [
           ...[...this.owned.values()]
-            .filter((i) => !pluginIds.has(i.session_id) && this.launched.has(i.session_id))
+            .filter((i) => !pluginIds.has(i.session_id))
             .filter((i) => {
+              // Not read (a person's session of an account taken out): not listed.
               const present = homes.get(this.homeOf(i.session_id));
-              return present === null || present === undefined || present.has(i.session_id);
+              return present === null || present?.has(i.session_id) === true;
             })
             .map((i) => ({
               session_id: i.session_id,
@@ -735,9 +746,14 @@ export class DshAdapter {
     await this.transcripts.start(e.tid, e.tail, path, dshParser, "zstd");
   }
 
-  /** A session's data directory: its launch's `DSH_HOME`, else the default account's. */
+  /**
+   * A session's data directory: its launch's `DSH_HOME`; for one a person opened, the plugin's,
+   * or the instance's as the local process has it; else the default account's.
+   */
   private homeOf(id: string): string {
-    return this.launched.get(id)?.env["DSH_HOME"] || this.dshHome();
+    const launched = this.launched.get(id);
+    if (launched !== undefined) return launched.env["DSH_HOME"] || this.dshHome();
+    return this.held.get(id)?.dshHome || this.instanceHomes.get(id) || this.dshHome();
   }
 
   /** Listens for batolin's dsh plugin (4.11 "dsh"); a failure is logged, the adapter goes on. */
@@ -964,8 +980,9 @@ function presetOf(mode: string | null): string | null {
 }
 
 /**
- * The session ids under a data directory's `sessions/<workspace>/`, or null when it cannot be
- * read (a missing directory is no sessions).
+ * The session ids under a data directory's `sessions/<workspace>/`, or null when it, or any of
+ * its workspaces, cannot be read (a missing directory is no sessions): read in part, a session
+ * not seen is not known to be gone.
  */
 export function sessionsOnDisk(home: string): Set<string> | null {
   const root = join(home, "sessions");
@@ -981,8 +998,9 @@ export function sessionsOnDisk(home: string): Set<string> | null {
     try {
       if (!statSync(join(root, w)).isDirectory()) continue;
       names = readdirSync(join(root, w));
-    } catch {
-      continue;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      return null;
     }
     for (const n of names) if (SESSION_ID.test(n)) out.add(n);
   }

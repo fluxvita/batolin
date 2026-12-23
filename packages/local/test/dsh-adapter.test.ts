@@ -3,7 +3,7 @@
 // run, and nothing under ~/.dsh is read (DSH_HOME points at a temporary directory).
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -13,7 +13,13 @@ import {
   RequestError,
 } from "../src/adapters/claude-code/link.ts";
 import type { LaunchEvent } from "../src/adapters/claude-code/types.ts";
-import { contextOf, DshAdapter, type DshOptions, runInfo } from "../src/adapters/dsh/adapter.ts";
+import {
+  contextOf,
+  DshAdapter,
+  type DshOptions,
+  runInfo,
+  sessionsOnDisk,
+} from "../src/adapters/dsh/adapter.ts";
 import type { BatchOptions, BatchResult } from "../src/adapters/dsh/batch.ts";
 import { declaration } from "../src/adapters/dsh/declaration.ts";
 
@@ -565,6 +571,61 @@ test("a session under another DSH_HOME is looked for there only, with that envir
     ],
     listed: [{ DSH_HOME: other }],
   });
+});
+
+// Fails if an account taken in with no session of batolin's is left out of `listed` (doctor then
+// says its sessions cannot be listed), or one whose workspaces cannot all be read is in it (the
+// local process would end the instances not seen).
+test("every account taken in is listed as read; one read in part is not", async (t) => {
+  const other = mkdtempSync(join(tmpdir(), "bl-dshother-"));
+  t.after(() => rmSync(other, { recursive: true, force: true }));
+  const r = await rig(t, () => ({}));
+  await r.adapter.onEvent({ event: "scan", scan: [{}, { DSH_HOME: other }] });
+  await r.adapter.scanOnce();
+  assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params, {
+    sessions: [],
+    listed: [{}, { DSH_HOME: other }],
+  });
+  const w = join(other, "sessions", "-w-");
+  mkdirSync(w, { recursive: true });
+  chmodSync(w, 0o000);
+  try {
+    assert.equal(sessionsOnDisk(other), null, "a workspace that cannot be read");
+    await r.adapter.scanOnce();
+  } finally {
+    // Before the directory is removed.
+    chmodSync(w, 0o700);
+  }
+  assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params["listed"], [{}]);
+});
+
+// Fails if a session a person opened is no longer listed once dsh is closed or its plugin is
+// reconnecting (its seat would be lost after two lists), is looked for under another DSH_HOME
+// than its instance's, or is still listed once deleted.
+test("a person's session stays listed without its plugin, until it is gone from disk", async (t) => {
+  const other = mkdtempSync(join(tmpdir(), "bl-dshother-"));
+  t.after(() => rmSync(other, { recursive: true, force: true }));
+  const r = await rig(t, () => ({}));
+  const tui = "d22d5137-3018-4e1f-a8de-8febb1874966";
+  const dir = join(other, "sessions", "-w-", tui);
+  mkdirSync(dir, { recursive: true });
+  const host_env = { DSH_HOME: other };
+  await r.adapter.onEvent({
+    event: "instances",
+    instances: [
+      { line: "default", seat: "review", instance: "2.1", session_id: tui, pid: 0, host_env },
+    ],
+    scan: [{}, host_env],
+  });
+  await r.adapter.scanOnce();
+  const last = () => r.ops("adapter.sessions").at(-1)?.params;
+  assert.deepEqual(last(), {
+    sessions: [{ session_id: tui, pid: null, name: null, status: null, state: null, host_env }],
+    listed: [{}, host_env],
+  });
+  rmSync(dir, { recursive: true });
+  await r.adapter.scanOnce();
+  assert.deepEqual(last(), { sessions: [], listed: [{}, host_env] });
 });
 
 // Fails if a session's environment is not the configured entry for its DSH_HOME: the default
