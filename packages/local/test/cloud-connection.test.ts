@@ -79,6 +79,7 @@ const flush = async () => {
 
 /** One socket the fake dial handed out: what was sent on it, and the server's side. */
 class FakeSocket {
+  readonly localAddress = "192.168.1.5";
   sent: Record<string, unknown>[] = [];
   closes: [number | undefined, string | undefined][] = [];
   readonly o: DialOptions;
@@ -203,6 +204,19 @@ function decode(jws: string) {
 }
 
 describe("connecting", () => {
+  // Fails if the address the open connection goes from is not given (a network change elsewhere
+  // would cut it, CloudLink), or one is given without a connection.
+  it("the connection's own address: while it is open", async () => {
+    const r = rig();
+    assert.equal(r.conn.localAddress(), null);
+    r.conn.start();
+    const s = await r.up();
+    assert.equal(r.conn.localAddress(), "192.168.1.5");
+    s.drop();
+    await flush();
+    assert.equal(r.conn.localAddress(), null, "dropped");
+  });
+
   // Fails if the handshake does not carry the token and a proof for GET on the connection's
   // address with that token's ath, or the first frame is not hello with the version and the
   // queue position, or the state and hello's reply are not passed on.
