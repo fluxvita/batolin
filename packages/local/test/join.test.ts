@@ -461,6 +461,18 @@ it("still named for a seat it is not: why", async (t) => {
   ok(await s.from("terminal", "seat.rebind", give, { line: "team" }));
   await s.list(a, b, s.sessions.c);
   assert.deepEqual((await why()).sort(), ["a team:dev left", "b team:qa rebound"]);
+  // One whose name never said the seat it left has nothing to be told.
+  ok(await s.join("c", "ops:web"));
+  ok(await s.from("c", "session.leave"));
+  assert.equal((await why()).length, 2);
+  // Started again with BATOLIN_SEAT, a is that seat, by its environment.
+  s.state.start = LATER;
+  const hello = { client: { kind: "hook", version: "0" }, pid: 300, line: "team" };
+  const env = { name: "dev", via: "env" };
+  ok(await (await s.conn.open(hello)).request("seat.register", env));
+  await s.list(a, b, s.sessions.c);
+  assert.deepEqual(await why(), ["b team:qa rebound"]);
+  s.state.start = T;
   await s.list({ ...a, name: "notes" }, s.sessions.c);
   assert.deepEqual(await why(), []);
   await s.list(a, b, s.sessions.c);
