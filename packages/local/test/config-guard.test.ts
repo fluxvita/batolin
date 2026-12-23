@@ -16,6 +16,7 @@ import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { PsError } from "../src/local/ps.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { identity, inProcessWithStore, Sandbox, testDeclaration } from "./helpers.ts";
+import { NO_PROCESSES } from "./test-commands.ts";
 
 const EUID = process.geteuid?.() ?? 0;
 const T = "Wed Dec 23 10:00:00 2026";
@@ -383,6 +384,8 @@ describe("the six requests that change batolin's configuration (4.13)", () => {
     let asked = 0;
     const run = (why: PsError["why"]) =>
       startCommand({
+        // Never the accounts of the hosts running on this computer, were it to go on.
+        ...NO_PROCESSES,
         snapshots: () =>
           new ProcessSnapshots({ read: () => Promise.reject(new PsError(why, why)) }),
       }).run(
