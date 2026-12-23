@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -1081,6 +1082,128 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
     assert.deepEqual(makes(), ["--profile batolin --from-default-profile sdk"]);
   });
 
+  // Fails if, after an upgrade, a profile keeps the older batolin's plugin (also with --yes, as it
+  // was chosen once), the person is not told to restart dsh; one never chosen gets it so; or one
+  // that is current, newer, or was taken out by hand is touched. Or if a second profile's plugin
+  // changes with the first's (its files are links to batolin's) and is taken for current.
+  it("a profile with an older batolin's plugin: brought up to date", async (t) => {
+    const s = await serve(t);
+    const profiles = join(s.home, ".dsh", "profiles");
+    for (const p of ["web", "tui"]) mkdirSync(join(profiles, p), { recursive: true });
+    const says = join(s.home, "dsh-does");
+    const calls = join(s.home, "dsh-calls.log");
+    const dsh = join(s.home, "dsh");
+    // As dsh (its pnpm): `plugin --profile <p> add file:<dir>` links the package's files into the
+    // profile, in place of those there. "lose": those taken out, then it fails; "half": one of
+    // them cut short, then it fails; "idle": nothing
+    // done and no error; "fail": nothing done.
+    const script = [
+      "#!/bin/sh",
+      '[ "$1" = "--version" ] && echo 0.3.0 && exit 0',
+      `echo "$*" >> ${JSON.stringify(calls)}`,
+      `to="${profiles}/$3/node_modules/batolin-dsh-plugin"`,
+      `does=$(cat ${JSON.stringify(says)} 2>/dev/null)`,
+      '[ "$does" = idle ] && exit 0',
+      '[ "$does" = fail ] && echo "no network" && exit 1',
+      'rm -rf "$to"',
+      '[ "$does" = lose ] && echo "no space left" && exit 1',
+      'mkdir -p "$to"',
+      `[ "$does" = half ] && echo '{"na' > "$to/package.json" && echo "killed" && exit 1`,
+      'ln "${5#file:}"/* "$to"/',
+      "",
+    ].join("\n");
+    writeFileSync(dsh, script, { mode: 0o755 });
+    const put = ["account", "add", "--host", "dsh", "--profile", "web", "--dsh", dsh, "--yes"];
+    const added = await cli(put, s.env);
+    assert.equal(added.code, EXIT.ok, added.stderr);
+    const file = join(profiles, "web", "node_modules", "batolin-dsh-plugin", "package.json");
+    const version = (v?: string) => {
+      const doc = JSON.parse(readFileSync(file, "utf8")) as { version: string };
+      if (v !== undefined) {
+        rmSync(file);
+        writeFileSync(file, JSON.stringify({ ...doc, version: v }));
+      }
+      return doc.version;
+    };
+    const start = async () => {
+      writeFileSync(calls, "");
+      const r = await cli(["start", "--yes", "--exe", `dsh=${dsh}`, "--json"], s.env);
+      const mine = (JSON.parse(r.stdout).accounts as { host: string; profiles?: unknown }[]).find(
+        (a) => a.host === "dsh",
+      );
+      return { profiles: mine?.profiles, ran: readFileSync(calls, "utf8") };
+    };
+    const is = (web: string) => [
+      { name: "tui", plugin: "skipped" },
+      { name: "web", plugin: web },
+    ];
+    for (const same of [VERSION, "99.0.0"]) {
+      version(same);
+      assert.deepEqual(await start(), { profiles: is("installed"), ran: "" }, same);
+    }
+    version("0.1.0");
+    const updated = await start();
+    assert.deepEqual(updated.profiles, is("updated"));
+    assert.match(updated.ran, /^plugin --profile web add file:\S+\n$/);
+    assert.equal(version(), VERSION);
+    version("0.1.0");
+    const said = (await cli(["start", "--yes", "--exe", `dsh=${dsh}`], s.env)).stdout;
+    assert.match(
+      said,
+      /plugin in web is updated from 0\.1\.0 to \S+: restart dsh with that profile/,
+    );
+    rmSync(join(profiles, "web", "node_modules"), { recursive: true });
+    assert.deepEqual(await start(), { profiles: is("installed"), ran: "" }, "taken out by hand");
+    // What dsh did, as found there afterwards and not as it says.
+    const told = async (does: string) => {
+      writeFileSync(says, does);
+      return await cli(["start", "--yes", "--exe", `dsh=${dsh}`], s.env);
+    };
+    assert.equal((await cli(put, s.env)).code, EXIT.ok);
+    for (const [does, text] of [
+      ["fail", /plugin in web is still that of 0\.1\.0: no network/],
+      ["idle", /plugin in web is still that of 0\.1\.0: dsh reported no error/],
+      [
+        "lose",
+        /plugin is no longer in web: no space left; to put it back: batolin account add --host dsh \S+\/\.dsh --profile web/,
+      ],
+    ] as const) {
+      if (does !== "lose") version("0.1.0");
+      const r = await told(does);
+      assert.match(r.stdout, text);
+      assert.notEqual(r.code, EXIT.ok, does);
+    }
+    assert.throws(() => version(), "gone");
+    for (let i = 0; i < 2; i++) {
+      const r = await told("half");
+      assert.match(r.stdout, /plugin in web cannot be read after its update: killed; to put it/);
+      assert.notEqual(r.code, EXIT.ok, "said each time");
+    }
+    writeFileSync(says, "");
+    assert.deepEqual((await start()).profiles, is("updated"), "the update begun goes on");
+    assert.equal(version(), VERSION);
+    rmSync(join(profiles, "web", "node_modules"), { recursive: true });
+    assert.deepEqual(await start(), { profiles: is("installed"), ran: "" }, "only that once");
+    // Two profiles with one batolin's files, linked: each is brought up to date.
+    for (const p of ["web", "tui"]) {
+      const at = put.map((a) => (a === "web" ? p : a));
+      assert.equal((await cli(at, s.env)).code, EXIT.ok);
+    }
+    const shared = join(s.env["BATOLIN_HOME"] as string, "dsh-plugin", "package.json");
+    const doc = JSON.parse(readFileSync(shared, "utf8")) as object;
+    writeFileSync(shared, JSON.stringify({ ...doc, version: "0.1.0" }));
+    for (const p of ["web", "tui"]) {
+      const its = join(profiles, p, "node_modules", "batolin-dsh-plugin", "package.json");
+      rmSync(its);
+      linkSync(shared, its);
+    }
+    assert.equal(version(), "0.1.0", "linked");
+    assert.deepEqual((await start()).profiles, [
+      { name: "tui", plugin: "updated" },
+      { name: "web", plugin: "updated" },
+    ]);
+  });
+
   // Fails if, with --yes, a profile not named with --dsh-profile gets the plugin, the named one
   // does not (dsh's own `plugin add`, then recorded in accounts.json), a profile with it already
   // is not shown so, or a named profile that does not exist is not a usage error.
@@ -1390,7 +1513,7 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
   // Fails if a question after the list is never answered: the list pauses the terminal's input as
   // it ends, and an input paused does not go on because someone listens to it. Each question start
   // asks after the list, in one run: the dsh profiles (yes, then no), the one for batolin's
-  // seats, and the current line.
+  // seats, the current line, and several computers (not now).
   it("the list, then every question after it", async (t) => {
     const s = await withDsh(t, ["headless", "web"]);
     const term = onTerminal(t, ["start", "--exe", `dsh=${s.dsh}`], s.env);
@@ -1399,6 +1522,7 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     await term.type("into the dsh profile web", "n\r");
     await term.type("Make the dsh profile batolin", "y\r");
     await term.type("The current line", "proj\r");
+    await term.type("Several computers used together?", "\r");
     const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
     assert.ok(code === EXIT.ok || code === EXIT.problems, `${code}\n${term.out()}`);
     assert.match(s.calls(), /plugin --profile headless add file:/);
@@ -1423,5 +1547,83 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
       assert.doesNotMatch(term.out(), /into the dsh profile web|Make the dsh profile/);
       assert.doesNotMatch(s.calls(), /plugin --profile/);
     }
+  });
+});
+
+describe("batolin start: several computers (4.13, decision 0041)", () => {
+  const ENDS = "batolin guide shows";
+  const ASKS = "Several computers used together?";
+  /** The first of `texts` that `term` shows; whatever it asks then is given up. */
+  const shows = async (term: ReturnType<typeof terminal>, ...texts: string[]) => {
+    const seen = () => texts.find((x) => term.out().includes(x));
+    await until(() => seen() !== undefined, 20_000);
+    if (seen() !== ENDS) term.stdin.write(KEY.ctrlC);
+    return seen();
+  };
+
+  // Fails if a person in a terminal is not asked once everything here is right, "not now" is the
+  // default (Enter) and not asked again, only a line left saying how to come back; or if it is
+  // asked with --yes, or its way back told where nothing was asked or answered.
+  it("asked once, after the check; then only how to come back", async (t) => {
+    const s = await serve(t);
+    const first = terminal();
+    const run = startIn(s, first, ["--line", "p"], undefined, false);
+    await first.type("Add a path", KEY.enter);
+    await first.type("Several computers used together?", KEY.enter);
+    const r = await within(run, `not ended: ${first.out()}`, 20_000);
+    assert.equal(r.code, EXIT.ok, first.out());
+    assert.match(first.out(), /several computers: not now/);
+    const again = terminal();
+    const second = startIn(s, again, [], undefined, false);
+    await again.type("Add a path", KEY.enter);
+    assert.equal(await shows(again, ASKS, ENDS), ENDS, "not asked again");
+    await second;
+    assert.match(again.out(), /Several computers used together: batolin start --several/);
+    const quiet = await cli(["start", "--yes"], s.env);
+    assert.doesNotMatch(quiet.stdout, /everal/, "--yes: not a word of it");
+    // Something wrong here: put right first, not asked.
+    rmSync(join(s.sb.home, "start.json"));
+    writeFileSync(join(s.sb.home, "lines", "p", "rules.json"), "{ broken");
+    const wrong = terminal();
+    const third = startIn(s, wrong, [], undefined, false);
+    await wrong.type("Add a path", KEY.enter);
+    assert.equal(await shows(wrong, ASKS, ENDS), ENDS, "not asked");
+    assert.equal((await third).code, EXIT.problems);
+    assert.doesNotMatch(wrong.out(), /everal computers/);
+  });
+
+  // Fails if --several asks for the accounts or the line, does not come to its question though
+  // "not now" was answered, or takes in an account only found.
+  it("--several: straight to it", async (t) => {
+    const s = await serve(t);
+    writeFileSync(join(s.sb.home, "start.json"), '{"version":1,"several":"later"}');
+    const term = terminal();
+    const run = startIn(s, term, ["--several"], undefined, false);
+    assert.equal(await shows(term, "Add a path", "The current line", ASKS), ASKS);
+    const { code } = await run;
+    assert.equal(code, EXIT.ok);
+    assert.doesNotMatch(term.out(), /Add a path|The current line/);
+    assert.match(term.out(), /to go on: batolin start --several/);
+    assert.equal(existsSync(join(s.home, ".claude-accounts", "work", "settings.json")), false);
+  });
+
+  // Fails if --several does anything off a terminal, with --yes or --json (a usage error), or is
+  // taken from a session (not_allowed: a hub, a join, an approval are a person's).
+  it("--several refused: off a terminal, with --yes or --json, from a session", async (t) => {
+    const s = await serve(t);
+    const off = await cli(["start", "--several"], s.env);
+    assert.equal(off.code, EXIT.usage);
+    assert.match(off.stderr, /batolin hub start/);
+    for (const more of [["--yes"], ["--json"]]) {
+      const { code } = await startIn(s, terminal(), ["--several", ...more], undefined, false);
+      assert.equal(code, EXIT.usage, more.join());
+    }
+    const env = { ...s.env, CLAUDE_CODE_SESSION_ID: "11111111-1111-4111-8111-111111111111" };
+    for (const more of [[], ["--yes"]]) {
+      const r = await cli(["start", "--several", ...more], env);
+      assert.equal(r.code, EXIT.error);
+      assert.match(r.stderr, /for an operator/);
+    }
+    assert.equal(existsSync(join(s.home, ".claude", "settings.json")), false, "nothing done");
   });
 });

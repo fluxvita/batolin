@@ -554,6 +554,14 @@ describe("seats on other devices", () => {
       },
     });
     assert.equal(remote.isRemote("ops", "w-2"), true);
+    // Registered here just now, the names not pulled again yet: this device's.
+    const just = new RemoteSeats({
+      lines: LINES,
+      deviceId: () => ME,
+      holds: (line, seat) => line === "ops" && seat === "w-2",
+      channel: { request: async () => ({}) },
+    });
+    assert.equal(just.isRemote("ops", "w-2"), false);
     answers.push({
       ok: true,
       result: {

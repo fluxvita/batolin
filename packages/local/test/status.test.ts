@@ -548,6 +548,69 @@ describe("status.follow of a whole line (4.14, no seats)", () => {
     assert.deepEqual(unwatched, ["w-2"], "closed: the remote seat no longer watched");
   });
 
+  // Fails if a seat another device holds is given, followed, counted or reported by a record of
+  // the same name left here (registered before the line was joined) or a declaration here, and
+  // not as its own device says; or if a name that moves there while followed stays this one's.
+  it("a seat held elsewhere with a record here: its own device's word", async (t) => {
+    const held = new Set(["orch", "dev"]);
+    const far = (seat: string) => ({
+      line: "default",
+      seat,
+      state: "working",
+      instance: "2.1",
+      device_name: "laptop",
+      remote_reason: null,
+    });
+    const f = await lineFollow(t, {
+      isRemote: (_line, seat) => held.has(seat),
+      get: async (_line, seat) => far(seat),
+      list: async () => [...held].map(far) as never,
+      follow: async () => () => {},
+      wait: async () => null,
+      names: () => [...held].map((name) => ({ kind: "seat" as const, name, holder: 2 })),
+      watch: () => () => {},
+      latest: (_line, seat) => far(seat) as never,
+    });
+    await f.w.seat("bot");
+    await f.w.seat("orch");
+    f.declare(["dev"]);
+    const ask = async (op: string, frame: Record<string, unknown> = {}) => {
+      const h = f.status.handlers().find(([name]) => name === op)?.[1];
+      assert.ok(h, op);
+      return (await h({
+        conn: {} as Conn,
+        caller: { kind: "operator", line: "default" },
+        request: { id: "g", op, frame },
+      } as unknown as RequestContext)) as Record<string, unknown>[];
+    };
+    const shown = (await ask("status.get")).map((o) => [o["seat"], o["state"], o["device_name"]]);
+    assert.deepEqual(
+      shown.filter(([seat]) => seat !== "bot"),
+      [
+        ["orch", "working", "laptop"],
+        ["dev", "working", "laptop"],
+      ],
+    );
+    assert.equal(shown.length, 3, "each name once");
+    assert.deepEqual(f.status.seatNames("default"), ["bot"], "counted here: only its own");
+    assert.equal(await f.status.currentSeat("default", "orch"), null, "not reported from here");
+
+    await f.open();
+    const states = () =>
+      f.sent
+        .filter((e) => e.event === "state")
+        .map((e) => e.fields["status"] as Record<string, unknown>)
+        .map((o) => `${o["seat"]}:${o["device_name"] ?? "here"}`);
+    assert.deepEqual(states().sort(), ["bot:here", "dev:laptop", "orch:laptop"]);
+    // The name goes to another device while it is followed: gone from here, then there.
+    f.sent.length = 0;
+    held.add("bot");
+    f.status.namesChanged("default");
+    await until(() => f.seen().includes("state:bot"));
+    assert.deepEqual(f.seen(), ["gone:bot:released", "state:bot"]);
+    assert.deepEqual(states(), ["bot:laptop"]);
+  });
+
   // Fails if a seat on another device loses what its device reported (0033: its signals, the
   // attach command, its account's identifier) to this device's own reading (unknown, null).
   it("a remote seat keeps its device's signals and account", async (t) => {

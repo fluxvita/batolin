@@ -27,6 +27,7 @@ import {
 import {
   asTakenIn,
   builtinSeatFacts,
+  ownTakenIn,
   type SeatHostFacts,
   sessionSeatProblem,
 } from "../../local/seat-session.ts";
@@ -177,20 +178,22 @@ export const seatAdd: Command = {
       ...(values["replace"] === true ? { replace: true } : {}),
     };
 
-    // The account the seat runs in: the one named, else the host's own directory.
+    // The account the seat runs in: the one named, else the default (4.11 "dsh").
+    const dshHome = account ?? join(ctx.env["HOME"] || homedir(), ".dsh");
+    // local.status does not say default_account: a host of batolin's own keeps its own.
+    const online = status.adapters?.find((a) => a.host === host);
+    const facts =
+      online === undefined ? builtinSeatFacts(host) : { ...builtinSeatFacts(host), ...online };
+    const accounts = status.configured_accounts ?? [];
+    // The host's own directory, which none named means, whatever adapters.<host>.env says.
     const ownDir = OWN_DIR[host];
     const own = ownDir === undefined ? null : realOr(join(ctx.env["HOME"] || homedir(), ownDir));
-    const dshHome = account ?? join(ctx.env["HOME"] || homedir(), ".dsh");
     // Everything that may refuse it, before anything is asked, recorded or made. Held here to a
     // session's limits too: the local process may not see that this is a session's command.
     if (session) {
-      // local.status does not say default_account: a host of batolin's own keeps its own.
-      const online = status.adapters?.find((a) => a.host === host);
-      const facts =
-        online === undefined ? builtinSeatFacts(host) : { ...builtinSeatFacts(host), ...online };
       const why = sessionSeatProblem(params, {
         facts,
-        accounts: status.configured_accounts ?? [],
+        accounts,
         defaultDir: own,
         wildcards: status.wildcard_seats ?? [],
       });
@@ -201,15 +204,17 @@ export const seatAdd: Command = {
         });
       }
     }
-    // The local process writes the account as the one taken in that it is (seat.add): shown. None
-    // named is the host's own directory, whatever adapters.<host>.env says.
-    const variable = (status.adapters?.find((a) => a.host === host) ?? builtinSeatFacts(host))
-      ?.account_env[0];
+    // The local process writes the account as the one taken in that it is (seat.add): shown.
+    const variable = facts?.account_env[0];
     let accountAs: string | null = null;
     if (account === undefined) {
-      if (own !== null) accountAs = `its account: ${own} (the host's own; --account names another)`;
+      if (own !== null) {
+        accountAs = `its account: ${own} (the host's own; --account names another)`;
+        if (facts !== undefined && !ownTakenIn(host, facts, accounts, own)) {
+          accountAs += "\nbatolin has not taken that account in: batolin account add does";
+        }
+      }
     } else if (variable !== undefined) {
-      const accounts = status.configured_accounts ?? [];
       const { written } = asTakenIn(host, account, variable, accounts, own);
       if (written === null) {
         accountAs = `its account: ${own} (the host's own, which is what none written means)`;

@@ -821,13 +821,15 @@ export interface Integration {
  * the local process, then `env_pass` from the local process (those it has), then `start.env`,
  * then the `BATOLIN_*` variables; later ones override earlier ones. Nothing else of the local
  * process's environment reaches the instance. Never a session-only variable (4.11): the built-in
- * list's, nor `sessionOnly` (what the adapters declared).
+ * list's, nor `sessionOnly` (what the adapters declared). A variable of `accountEnv` (the
+ * adapter's account_env) with an empty value is one not written (4.11): left out.
  */
 export function instanceEnv(
   start: Start,
   local: Readonly<Record<string, string | undefined>>,
   integration: Integration,
   sessionOnly: readonly string[] = [],
+  accountEnv: readonly string[] = [],
 ): Record<string, string> {
   // Null prototype, and only own string values of the local environment: an inherited key such
   // as constructor never becomes a variable.
@@ -843,6 +845,7 @@ export function instanceEnv(
   // Session-only variables are never taken, even if a configuration slipped them in (4.11).
   for (const k of start.env_pass) if (!session.has(k)) take(k);
   for (const [k, v] of Object.entries(start.env)) if (!session.has(k)) out[k] = v;
+  for (const k of accountEnv) if (out[k] === "") delete out[k];
   out["BATOLIN"] = "1";
   out["BATOLIN_LINE"] = integration.line;
   out["BATOLIN_SEAT"] = integration.seat;

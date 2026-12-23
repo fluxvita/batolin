@@ -256,6 +256,107 @@ describe("device lines add: base (0029)", () => {
   });
 });
 
+describe("device lines add: several at once", () => {
+  // Fails if what comes along with each line is not said with the line it is on, before it is
+  // submitted and after; or if a name on both lines cannot be told apart in --json. One line
+  // alone: said without it.
+  it("what comes along, line by line", async (t) => {
+    for (const given of [["team", "lab"], ["team"]]) {
+      const p = pulling(t, 0);
+      const plain = p.client.request.bind(p.client);
+      const on = (line: string) =>
+        ({
+          request: async (op: string, params?: unknown) => {
+            if (op === "status.get") return [{ seat: "dev", state: "idle", instance: "1.1" }];
+            if (op === "log.query") {
+              const taken = { type: "registration", action: "register", reason: "name_taken" };
+              return { events: line === "lab" ? [taken] : [] };
+            }
+            if (op === "local.status") return { cloud: { registering: [] } };
+            return plain(op, params as never);
+          },
+        }) as unknown as Client;
+      let out: unknown = null;
+      let text = "";
+      let before = "";
+      (p.ctx.stderr as PassThrough).on("data", (d: Buffer) => {
+        before += d.toString();
+      });
+      const ctx = {
+        ...p.ctx,
+        connect: async (o?: { line?: string }) => (o?.line === undefined ? p.client : on(o.line)),
+        emit: (result: unknown, say: () => string) => {
+          out = result;
+          text = say();
+        },
+      } as CommandContext;
+      // line.list there knows team only: lab's rules are taken as pulled too.
+      const listed = p.client.request.bind(p.client);
+      p.client.request = (async (op: string, params?: unknown) => {
+        if (op === "line.list") return given.map((line) => ({ line, rules: { state: "ok" } }));
+        const r = (await listed(op, params as never)) as { cloud?: { lines: string[] } };
+        if (op === "local.status" && (r.cloud?.lines.length ?? 0) > 0)
+          r.cloud = { ...r.cloud, lines: given };
+        return r;
+      }) as never;
+      const add = deviceLinesChangeCommand("add", { sleep: async () => {} });
+      await add.run(ctx, { values: {} as never, positionals: given });
+      const { registered, not_registered: not } = out as {
+        registered: string[];
+        not_registered: { name: string; reason: string }[];
+      };
+      if (given.length === 1) {
+        assert.match(before, /^its seats here go on .* too: dev$/m);
+        assert.deepEqual([registered, not], [["dev"], []]);
+        continue;
+      }
+      assert.match(before, /^team: its seats here go on .* too: dev$/m);
+      assert.match(before, /^lab: its seats here go on .* too: dev$/m);
+      assert.match(text, /^team: registered on .*: 1 \(dev\)$/m);
+      assert.match(text, /^lab: not registered on .*: seat dev: name_taken$/m);
+      assert.deepEqual(registered, ["team:dev"]);
+      assert.deepEqual(
+        not.map((x) => [x.name, x.reason]),
+        [["lab:dev", "name_taken"]],
+      );
+    }
+  });
+
+  // Fails if several lines are several proposals (each confirmed with the passphrase), one given
+  // twice is sent twice, or not each one's rules are waited for; or if with one taken part in
+  // already, one that is no name, or none given, anything is submitted; or if the command to run
+  // again does not name them all.
+  it("one proposal; refused whole", async (t) => {
+    const add = deviceLinesChangeCommand("add", { sleep: async () => {} });
+    const p = pulling(t, 0, { lines: ["alpha"] });
+    await add.run(p.ctx, { values: {} as never, positionals: ["team", "lab", "team"] });
+    assert.deepEqual(
+      p.proposed.map((x) => x?.["params"]),
+      [{ device: K1, lines: ["alpha", "lab", "team"], base: ["alpha"] }],
+    );
+    for (const [given, why] of [
+      [["team", "alpha"], /takes part in alpha already/],
+      [["team", "No Name"], /"No Name" is not a line name/],
+      [[], /one line or more/],
+    ] as const) {
+      const r = pulling(t, 0, { lines: ["alpha"] });
+      await assert.rejects(
+        Promise.resolve(add.run(r.ctx, { values: {} as never, positionals: [...given] })),
+        why,
+      );
+      assert.deepEqual(r.proposed, []);
+    }
+    const changed = pulling(t, 0, {
+      lines: ["alpha"],
+      decided: { state: "failed", reason: "lines_changed" },
+    });
+    await assert.rejects(
+      Promise.resolve(add.run(changed.ctx, { values: {} as never, positionals: ["team", "lab"] })),
+      /run batolin device lines add team lab again/,
+    );
+  });
+});
+
 describe("device lines remove: here at once (0035)", () => {
   // Fails if it submits a proposal (it asks for no passphrase and waits for no hub), does not
   // ask the local process to leave the line, or does not say whether the hub has it yet.

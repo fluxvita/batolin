@@ -31,6 +31,8 @@ pnpm install
 pnpm check      # typecheck, lint, tests; the same checks GitHub Actions runs on a pull request
 ```
 
+**What tests may reach.** Every test process loads `scripts/test-guard.ts`, and so does every node process it starts. A write outside the temporary directory and this checkout throws and fails the test file, even when the code under test takes the error. The environment of a process that no test started cannot be read, and a host's program installed on your computer (`claude`, `dsh`, `agy`, `codex`) does not start: put a stand-in on `PATH`. Run tests with `pnpm test`, or with the same `--import ../../scripts/test-stdout.ts`; without it nothing of this holds. It is a guardrail: programs other than node, and SQLite, are not covered.
+
 **Tests on a real machine.** A test that runs a batolin of its own against a host's real data must not claim the user's sessions. Claude Code tests use a temporary `HOME` and `CLAUDE_CONFIG_DIR`, so the user's sessions are invisible to them. Antigravity's login works only with the real `HOME`, so its tests can see the user's real conversations: set `adapters.<host>.claim` to `"launched"` in the test's `config.json`, and batolin takes over only the instances it started and claims nothing by session name or title.
 
 The choice of language, layout and tools is recorded in [`docs/zh-CN/process/decisions/0002-implementation-baseline.md`](docs/zh-CN/process/decisions/0002-implementation-baseline.md).

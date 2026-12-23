@@ -9,6 +9,7 @@
 import { RequestError } from "../../client.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 import { askInTerminal, type Choice, confirmHere, inTerminal } from "../confirming.ts";
+import { viaHub } from "../hub-connection.ts";
 import { type Submitted, showable } from "../proposal-wait.ts";
 
 const DEVICE_ID = /^[A-Za-z0-9_-]{43}$/;
@@ -42,11 +43,10 @@ export function deviceRejoinCommand(deps: RejoinDeps = {}): Command {
       const passphraseFile =
         typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined;
       const client = await ctx.connect();
-      const submitted = (await client.request(
-        "cloud.propose",
-        { kind: "device.rejoin", params },
-        { signal: ctx.signal },
-      )) as Submitted;
+      const submitted = (await viaHub(ctx, client, "cloud.propose", {
+        kind: "device.rejoin",
+        params,
+      })) as Submitted;
       if (!showable(submitted) || !PROPOSAL_ID.test(submitted.proposal_id)) {
         throw new RequestError({ code: "internal", message: "cloud.propose gave no proposal id" });
       }
