@@ -439,6 +439,41 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
     assert.equal((await add(t, "operator", dsh)).code, null, "a person's: written");
   });
 
+  // Fails if a session's seat without an account reaches the host's own directory while only
+  // another is taken in (config.json's env names that one), or is refused once it is taken in; or
+  // if an empty value in env is written out, or keeps the directory it means from counting.
+  it("no account given, env naming another: refused until the host's own is taken in", async (t) => {
+    const dirs = realpathSync(new Sandbox(t).home);
+    const own = join(homedir(), ".claude");
+    mkdirSync(own, { recursive: true });
+    const env = { CLAUDE_CONFIG_DIR: dirs };
+    const by = (kind: "operator" | "unclaimed", settings: object, more: object = {}) =>
+      add(t, kind, { ...PLAIN, ...more }, { adapters: { "claude-code": settings } });
+    const envOf = (r: { seats?: unknown }) =>
+      ((r.seats ?? []) as { start: Record<string, unknown> }[])[0]?.start["env"];
+    const refused = await by("unclaimed", { env });
+    assert.deepEqual([refused.code, refused.seats], ["not_allowed", undefined]);
+    assert.equal((await by("operator", { env })).code, null, "a person's: written");
+    const empty = { CLAUDE_CONFIG_DIR: "" };
+    for (const settings of [
+      { env, scan: [{ CLAUDE_CONFIG_DIR: own }] },
+      { env, scan: [{}] },
+      { env, scan: [empty] },
+      { env: empty },
+      { scan: [env] },
+    ]) {
+      const r = await by("unclaimed", settings);
+      assert.deepEqual([r.code, envOf(r)], [null, undefined], JSON.stringify(settings));
+    }
+    for (const kind of ["operator", "unclaimed"] as const) {
+      const r = await by(kind, { env: empty }, { account: own });
+      assert.deepEqual([r.code, envOf(r)], [null, undefined], `${kind}: an empty one is none`);
+    }
+    // Not a way around: a session gives no env, an empty account variable included.
+    const around = await by("unclaimed", { env }, { env: empty });
+    assert.deepEqual([around.code, around.seats], ["not_allowed", undefined]);
+  });
+
   // Fails if a session may declare a name a person's wildcard seat covers (its own declaration
   // would come first), or not one beside it, or on another line.
   it("a name a wildcard seat covers: a person's only", async (t) => {
@@ -546,10 +581,13 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
   it("over the socket: a session's connection held to it, an operator's not", async (t) => {
     const sb = new Sandbox(t, { config: true });
     writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1 }), { mode: 0o600 });
-    const uid = (process.geteuid?.() ?? 0) + 1;
+    // 400: a command in a Claude Code session.
+    const row = (pid: number, ppid: number, name: string) =>
+      `${pid} ${ppid} ${process.geteuid?.() ?? 0} Wed Dec 23 10:00:00 2026 ${name} ${name}`;
+    const table = `${row(390, 1, "claude")}\n${row(400, 390, "zsh")}`;
     const local = inProcessWithStore(t, sb, (store) => ({
       ...localParts(sb.paths, store, () => {}),
-      snapshots: new ProcessSnapshots({ read: async () => `400 1 ${uid} x` }),
+      snapshots: new ProcessSnapshots({ read: async () => table }),
     }));
     await local.start(identity(sb.home));
     const session = await sb.raw();
@@ -754,6 +792,9 @@ describe("batolin seat add as a session", () => {
     symlinkSync(taken, link);
     const ok = await run(true, "team:dev", "dsh", dsh(link, "--permission-mode", "read-only"));
     assert.equal(ok.code, EXIT.ok, ok.stderr);
+    // What a read-only one costs, where it can still be chosen otherwise (4.13).
+    const cost = /read-only: for as long as this seat has an instance.*in a terminal of your own/;
+    assert.match(ok.stderr, cost);
     assert.ok(existsSync(join(taken, "profiles", "batolin")), "its profile made");
     const added = (seatsOf(home) as { name: unknown; start: { env?: unknown } }[]).find(
       (x) => x.name === "dev",
@@ -762,14 +803,16 @@ describe("batolin seat add as a session", () => {
     // A person's likewise, and shown before anything is asked; one not taken in: as given.
     const mine = await run(false, "team:mine", "dsh", dsh(link));
     assert.equal(mine.code, EXIT.ok, mine.stderr);
+    assert.doesNotMatch(mine.stderr, cost);
     assert.ok(
       mine.stderr.includes(`its account ${link}, taken in already, is written as: ${taken}`),
     );
     const plain = await run(false, "team:plain", "dsh", dsh(other));
     assert.equal(plain.code, EXIT.ok, plain.stderr);
     assert.doesNotMatch(plain.stderr, /is written as|its account/);
-    // None named: which directory that is.
+    // None named: which directory that is, and that it is not taken in here.
     const none = await run(false, "team:none", "dsh", model);
+    assert.match(none.stderr, /has not taken that account in/);
     assert.ok(
       none.stderr.includes(`its account: ${join(home, ".dsh")} (the host's own`),
       none.stderr,

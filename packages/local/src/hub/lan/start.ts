@@ -61,6 +61,7 @@ import { ownStart } from "./holder.ts";
 import { type Listen, readHub, writeHubFile } from "./hub-data.ts";
 import { hubSchema } from "./hub-schema.ts";
 import { Joining } from "./joining.ts";
+import { LinesAvailable } from "./lines-available.ts";
 import { LocalResetRefused, resetAdminLocally } from "./local-reset.ts";
 import { Advertiser, advertisable, type MdnsTransport } from "./mdns/service.ts";
 import type { AddressCheck } from "./moved.ts";
@@ -410,7 +411,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       onAccountsChanged: (listener) => controlPlane.onAccountsChanged(listener),
       control: controlPlane,
       channel: controlPlane,
-      lanOps: lanOpsOf(confirming, joining, {
+      lanOps: lanOpsOf(confirming, joining, new LinesAvailable(db), {
         ops: HANDOVER_OPS,
         handle: (c, op, params, streams) => handOver.handle(c, op, params, streams),
       }),

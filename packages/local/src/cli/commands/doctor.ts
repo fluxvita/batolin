@@ -36,7 +36,7 @@ import type { LocalStatus } from "../../local/admin.ts";
 import { goneHost } from "../../local/host-exe.ts";
 import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
-import { type Config, validateConfig } from "../../protocol/config.ts";
+import { type Config, type DeclaredSeat, validateConfig } from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
@@ -460,6 +460,29 @@ export function seatChecks(
   return found;
 }
 
+/**
+ * Seats whose start.argv gives Claude Code a permission mode that start.permission_mode does not
+ * say (4.13): batolin does not read a host's options, so it does not know a read-only one.
+ */
+export function modeInArgvChecks(
+  seats: readonly Pick<DeclaredSeat, "line" | "name" | "kind" | "start">[],
+): Finding[] {
+  return seats
+    .filter(
+      ({ kind, start }) =>
+        kind === "claude-code" &&
+        start !== null &&
+        start.permission_mode === null &&
+        start.argv.some((a) => a === "--permission-mode" || a.startsWith("--permission-mode=")),
+    )
+    .map(({ line, name }) => ({
+      level: "warning",
+      code: "permission_mode_in_argv",
+      host: "claude-code",
+      message: `the seat ${line}:${name} gives --permission-mode in start.argv, which batolin does not read: write it as start.permission_mode, or a read-only seat is not kept from changing batolin's configuration`,
+    }));
+}
+
 /** How far back doctor looks for callers whose processes could not be read. */
 const LOOKUP_WINDOW_MS = 60 * 60 * 1000;
 /** So many failures and no more, all over by now, are a busy moment, not a warning. */
@@ -796,6 +819,7 @@ export async function doctorReport(
       const text = readOwnFile(join(own.home, "config.json"));
       config = text === null ? null : (validateConfig(text).config ?? null);
       enabled = config?.adapters.get("antigravity")?.enabled === true;
+      checks.push(...modeInArgvChecks(config?.seats ?? []));
     } catch {
       // Not readable: the rules checks say why.
     }
@@ -855,6 +879,23 @@ export async function doctorReport(
         message: `seat ${o.seat} on line ${line} is declared but not registered on ${upstreamOf(cloud.mode)}: ${shown(l.last_error)}`,
       });
     }
+  }
+
+  // Declared here, the name another device's: the seat's state is that device's, so this is
+  // told apart from the lines' state objects (4.14 declared_elsewhere).
+  const elsewhere = (
+    local as {
+      declared_elsewhere?: { line: string; seat: string; device_name?: string | null }[];
+    }
+  ).declared_elsewhere;
+  for (const { line, seat, device_name } of elsewhere ?? []) {
+    const holder = device_name == null ? "another device" : `your device ${shown(device_name)}`;
+    checks.push({
+      level: "warning",
+      code: "not_registered",
+      host: line,
+      message: `seat ${seat} on line ${line} is declared here, but ${holder} holds the name: it does not start here. Take it out of config.json here, or let the name go there: batolin seat unregister ${seat} --line ${line}`,
+    });
   }
 
   for (const u of untrusted.values()) {

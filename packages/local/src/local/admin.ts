@@ -111,6 +111,8 @@ export interface LocalStatus {
   wildcard_seats: WildcardStatus[];
   /** The prefixes other devices hold on the lines on the cloud (5.10 holds, 4.8). */
   remote_wildcard_seats: { line: string; prefix: string }[];
+  /** Seats declared here whose names other devices hold (5.0): they do not start here. */
+  declared_elsewhere: { line: string; seat: string; device_name: string | null }[];
 }
 
 export interface AdminOptions {
