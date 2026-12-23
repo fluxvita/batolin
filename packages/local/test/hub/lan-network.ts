@@ -338,7 +338,7 @@ export async function computer(
  * data directory is still there, only when the hub running in it is still `pid`: a pid reused by
  * another process since is not signalled.
  */
-async function stopByPid(pid: number, dir: string): Promise<void> {
+export async function stopByPid(pid: number, dir: string): Promise<void> {
   // Never this test's own process (an in-process hub's lock names it).
   if (pid === process.pid || !processAlive(pid)) return;
   if (existsSync(dir) && (await runningHub(dir)) !== pid) return;
