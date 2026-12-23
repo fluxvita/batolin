@@ -207,6 +207,7 @@ export function apply(ctx, config = {}) {
           ready = true;
           retry = retryMin;
           sessions();
+          if (toolProblem !== null) send({ type: "problem", message: toolProblem });
         } else if (m.type === "deliver" && ready) {
           void deliver(m);
         } else if (m.type === "published" && typeof m.request_id === "string") {
@@ -233,6 +234,9 @@ export function apply(ctx, config = {}) {
     s.on("error", again);
     s.on("close", again);
   };
+  // Connected first, before anything here can fail: a plugin that cannot register its tool still
+  // reaches batolin (its sessions claimed, messages delivered) and says what went wrong.
+  open();
 
   ctx.on("agent/created", ({ agent }) => {
     const id = agent.session?.id;
@@ -298,6 +302,10 @@ export function apply(ctx, config = {}) {
       });
     });
 
+  /** Why the tool batolin is not registered, told to the adapter once connected; null: it is. */
+  let toolProblem = null;
+  let unregister = null;
+  try {
   const tool = defineTool({
     name: "batolin",
     host: "independent",
@@ -343,7 +351,12 @@ export function apply(ctx, config = {}) {
     },
   });
   const tools = ctx.get("tools");
-  const unregister = typeof tools?.register === "function" ? tools.register(tool) : null;
+  if (typeof tools?.register !== "function") throw new Error("this dsh gives the plugin no tools service");
+  unregister = tools.register(tool);
+  } catch (error) {
+    toolProblem = "the tool batolin is not registered: " + String(error?.message ?? error).slice(0, 300);
+    send({ type: "problem", message: toolProblem });
+  }
 
   ctx.on("dispose", () => {
     if (typeof unregister === "function") unregister();
@@ -351,7 +364,6 @@ export function apply(ctx, config = {}) {
     if (timer !== null) clearTimeout(timer);
     socket?.destroy();
   });
-  open();
 }
 `;
 }

@@ -58,6 +58,8 @@ async function setup(
     onPublish?: ChannelOptions["onPublish"];
     agents?: Map<string, unknown>;
     toolTimeoutMs?: number;
+    /** dsh's defineTool refuses the tool (a dsh the tool's definition does not suit). */
+    defineToolThrows?: string;
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "bl-dplg-"));
@@ -72,7 +74,9 @@ async function setup(
   );
   writeFileSync(
     join(pkg, "node_modules", "@deepseek-ai", "dsh-tools", "index.js"),
-    "export function defineTool(d) { return d; }\n",
+    o.defineToolThrows === undefined
+      ? "export function defineTool(d) { return d; }\n"
+      : `export function defineTool() { throw new Error(${JSON.stringify(o.defineToolThrows)}); }\n`,
   );
   for (const [name, text] of Object.entries(pluginFiles(o.version ?? "0.3.0"))) {
     writeFileSync(join(pkg, name), text);
@@ -87,10 +91,11 @@ async function setup(
     "let n = 0; export function createUserMessage(input) { n += 1; return { id: 'm' + n, role: 'user', ...input }; }\n",
   );
   const socketPath = join(dir, "dsh-plugin.sock");
+  const logs: string[] = [];
   const channel = new PluginChannel({
     path: socketPath,
     version: "0.3.0",
-    log: () => {},
+    log: (l) => logs.push(l),
     isAccount: () => true,
     ...(o.onPublish === undefined ? {} : { onPublish: o.onPublish }),
   });
@@ -146,7 +151,17 @@ async function setup(
       retryMs: 20,
       ...(o.toolTimeoutMs === undefined ? {} : { toolTimeoutMs: o.toolTimeoutMs }),
     });
-  return { channel, start, emit, flushed, mod, pkg, tools, unregistered: () => unregistered };
+  return {
+    channel,
+    start,
+    emit,
+    flushed,
+    mod,
+    pkg,
+    tools,
+    logs,
+    unregistered: () => unregistered,
+  };
 }
 
 test("the files: a bundle patch inserting the plugin, dsh 0.3 engines, batolin's version", () => {
@@ -423,4 +438,22 @@ test("the tool: timeout, cancel, a late answer dropped; unregistered on dispose"
   assert.equal((await next)["id"], "third");
   s.emit("dispose");
   assert.equal(s.unregistered(), 1);
+});
+
+// Fails if a tool dsh refuses to register keeps the plugin from reaching batolin (its sessions not
+// reported, so none claimed), or the refusal is not told to the adapter (logged, once).
+test("the tool not registered: the plugin connects all the same, and says why", async (t) => {
+  const s = await setup(t, { defineToolThrows: "parameters.action: enum not supported" });
+  await s.channel.listen();
+  s.start();
+  s.emit("agent/created", { agent: agent(S1) });
+  await until(() => s.channel.sessions().size === 1);
+  assert.equal(s.tools.length, 0, "no tool");
+  await until(() => s.logs.some((l) => l.includes("not registered")));
+  const said = s.logs.filter((l) => l.includes("not registered"));
+  assert.equal(said.length, 1);
+  assert.match(
+    said[0] ?? "",
+    /web of \/h\/dsh\): the tool batolin is not registered: parameters\.action: enum not supported/,
+  );
 });
