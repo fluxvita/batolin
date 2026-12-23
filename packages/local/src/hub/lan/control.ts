@@ -14,6 +14,7 @@ import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { HOME_ENV, isDisabled, prepareHome } from "../../home.ts";
 import { processAlive } from "../../local/lock.ts";
 import { compareVersions } from "../../semver.ts";
+import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
 import { VERSION } from "../../version.ts";
 import { holderAuthorization, holderConfirmed, LOCK_FILE, recordedKey } from "../process.ts";
 import { nextStep, readAcceptRecord } from "./accept-record.ts";
@@ -301,7 +302,7 @@ export function newerThanThis(version: string | null): boolean {
 function opensStorage(dir: string): boolean {
   const ours = hubSchema();
   const of = (file: string, read: (db: DatabaseSync) => boolean): boolean => {
-    const db = new DatabaseSync(join(dir, file), { readOnly: true });
+    const db = new DatabaseSync(join(dir, file), { readOnly: true, timeout: BUSY_TIMEOUT_MS });
     try {
       return read(db);
     } finally {
@@ -411,7 +412,7 @@ async function started(
 function movedAwayOf(dir: string, epoch: number): MovedAway | null {
   const path = join(dir, "control.db");
   if (!existsSync(path)) return null;
-  const db = new DatabaseSync(path, { readOnly: true });
+  const db = new DatabaseSync(path, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
   try {
     const row = db
       .prepare(
@@ -473,7 +474,7 @@ function listenOf(file: HubFile, port: number): string[] {
 function adminOf(dir: string): string | null {
   const path = join(dir, "control.db");
   if (!existsSync(path)) return null;
-  const db = new DatabaseSync(path, { readOnly: true });
+  const db = new DatabaseSync(path, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
   try {
     const row = db
       .prepare(
