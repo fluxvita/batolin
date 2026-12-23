@@ -72,6 +72,7 @@ async function rig(t: TestContext) {
   /** dsh open: its plugin connected, the session reported. `answer` false: it never answers. */
   const open = (answer = true) => {
     const texts: string[] = [];
+    const shown: unknown[] = [];
     let closed = false;
     let socket: ReturnType<typeof connect> | null = null;
     const dial = () => {
@@ -92,6 +93,7 @@ async function rig(t: TestContext) {
             send({ type: "sessions", sessions: [session] });
           } else if (m["type"] === "deliver") {
             texts.push(m["text"] as string);
+            shown.push(m["shown"]);
             if (answer) send({ type: "delivered", delivery_id: m["delivery_id"], ok: true });
           }
         }
@@ -106,7 +108,7 @@ async function rig(t: TestContext) {
       socket?.destroy();
     };
     t.after(close);
-    return { texts, close };
+    return { texts, shown, close };
   };
   store.identities.newInstance(
     "default",
@@ -153,6 +155,8 @@ test("dsh closed, the adapter restarted: messages wait in the queue, then arrive
   await until(() => r.push()?.length === 2);
   const zero = await r.send("zero");
   await until(() => r.stage(zero) === "confirmed");
+  // What the person is shown comes through as the local process made it (4.14 `shown`).
+  assert.deepEqual(first.shown, [{ sender: "orch", session: "default:orch", text: "zero" }]);
   first.close();
   await until(() => r.push()?.length === 0);
   const one = await r.send("one");

@@ -286,7 +286,7 @@ function isSystemFrom(from: unknown): boolean {
 }
 
 /** The `from:` value, or null when any part of it is not valid. */
-function fromLine(from: unknown): string | null {
+export function fromLine(from: unknown): string | null {
   if (typeof from !== "object" || from === null) return null;
   const f = from as Record<string, unknown>;
   if (f["kind"] === "system") return "system";
@@ -297,7 +297,7 @@ function fromLine(from: unknown): string | null {
   return null;
 }
 
-function isSeatFrom(from: unknown): from is { kind: "seat"; name: unknown } {
+export function isSeatFrom(from: unknown): from is { kind: "seat"; name: unknown } {
   return typeof from === "object" && from !== null && (from as { kind?: unknown }).kind === "seat";
 }
 

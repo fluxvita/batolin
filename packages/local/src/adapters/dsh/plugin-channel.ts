@@ -14,7 +14,7 @@
 //                                                        registered, say): logged for doctor
 //   adapter → plugin
 //     hello {ok, version} | {ok: false, error}
-//     deliver {session_id, mode, text, delivery_id}      steer (now) or followup (turn), then flush
+//     deliver {session_id, mode, text, delivery_id, shown?}   steer (now) or followup (turn), flush
 //     published {request_id, ok, id, status, error: {code, message}}   the answer to a publish
 //
 // Sessions are keyed by (DSH_HOME, session id): several processes may serve one DSH_HOME. The
@@ -23,6 +23,7 @@
 
 import { chmodSync, lstatSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
+import type { Shown } from "../claude-code/types.ts";
 import { SESSION_ID } from "./batch.ts";
 
 /** One line's most bytes: a line longer than this ends the connection. */
@@ -218,6 +219,7 @@ export class PluginChannel {
     sessionId: string,
     mode: "now" | "turn",
     text: string,
+    shown?: Shown,
   ): Promise<{ ok: boolean; error: string | null }> {
     const conn = this.holders.get(sessionKey(dshHome, sessionId));
     if (conn === undefined) return Promise.resolve({ ok: false, error: "no_plugin" });
@@ -233,7 +235,14 @@ export class PluginChannel {
         clearTimeout(timer);
         resolve(r);
       });
-      send(conn.socket, { type: "deliver", session_id: sessionId, mode, text, delivery_id: id });
+      send(conn.socket, {
+        type: "deliver",
+        session_id: sessionId,
+        mode,
+        text,
+        delivery_id: id,
+        ...(shown === undefined ? {} : { shown }),
+      });
     });
   }
 
