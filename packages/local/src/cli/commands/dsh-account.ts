@@ -21,8 +21,9 @@ import { resolveHome } from "../../home.ts";
 import { PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
 import { currentHosts, findHost, givenPath, stablePath } from "../../local/host-exe.ts";
-import { seen } from "../../seen.ts";
+import { allSeen, seen } from "../../seen.ts";
 import { compareVersions } from "../../semver.ts";
+import { quoteWord } from "../../ui/shell.ts";
 import { VERSION } from "../../version.ts";
 import { type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseExe, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
@@ -390,9 +391,11 @@ export function setUpdating(home: string, dshHome: string, profile: string, on: 
   replaceOwnFile(home, UPDATING, `${JSON.stringify(all)}\n`);
 }
 
-/** The command that puts the plugin into a profile. */
-export const putCommand = (dshHome: string, profile: string) =>
-  `batolin account add --host dsh ${dshHome} --profile ${profile}`;
+/** How to put the plugin back into a profile; none for a directory whose name is not all seen. */
+export const putBack = (dshHome: string, profile: string) =>
+  allSeen(dshHome)
+    ? `; to put it back: batolin account add --host dsh ${quoteWord(dshHome)} --profile ${profile}`
+    : "";
 
 /**
  * Puts batolin's plugin into a profile of a dsh account taken in (4.11 "dsh"): its files as this

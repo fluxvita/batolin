@@ -1002,7 +1002,8 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
     const calls = join(s.home, "dsh-calls.log");
     const dsh = join(s.home, "dsh");
     // As dsh (its pnpm): `plugin --profile <p> add file:<dir>` links the package's files into the
-    // profile, in place of those there. "lose": those taken out, then it fails; "idle": nothing
+    // profile, in place of those there. "lose": those taken out, then it fails; "half": one of
+    // them cut short, then it fails; "idle": nothing
     // done and no error; "fail": nothing done.
     const script = [
       "#!/bin/sh",
@@ -1014,7 +1015,9 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
       '[ "$does" = fail ] && echo "no network" && exit 1',
       'rm -rf "$to"',
       '[ "$does" = lose ] && echo "no space left" && exit 1',
-      'mkdir -p "$to" && ln "${5#file:}"/* "$to"/',
+      'mkdir -p "$to"',
+      `[ "$does" = half ] && echo '{"na' > "$to/package.json" && echo "killed" && exit 1`,
+      'ln "${5#file:}"/* "$to"/',
       "",
     ].join("\n");
     writeFileSync(dsh, script, { mode: 0o755 });
@@ -1079,6 +1082,11 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
       assert.notEqual(r.code, EXIT.ok, does);
     }
     assert.throws(() => version(), "gone");
+    for (let i = 0; i < 2; i++) {
+      const r = await told("half");
+      assert.match(r.stdout, /plugin in web cannot be read after its update: killed; to put it/);
+      assert.notEqual(r.code, EXIT.ok, "said each time");
+    }
     writeFileSync(says, "");
     assert.deepEqual((await start()).profiles, is("updated"), "the update begun goes on");
     assert.equal(version(), VERSION);

@@ -75,7 +75,7 @@ import {
   isOlder,
   isUpdating,
   pluginVersion,
-  putCommand,
+  putBack,
   putPlugin,
   setUpdating,
 } from "./dsh-account.ts";
@@ -1508,10 +1508,11 @@ async function dshProfiles(
   for (const name of names) {
     const has = installed.has(name);
     const before = has ? pluginVersion(o.dshHome, name) : null;
-    // Not there though an update was begun: that one goes on. Not there otherwise: taken out.
-    const lost = has && before === null && isUpdating(home, o.dshHome, name);
+    // Not there, or half there, though an update was begun: that one goes on. Else not there: a
+    // person took it out.
+    const lost = has && typeof before !== "string" && isUpdating(home, o.dshHome, name);
     if (has && !lost && !isOlder(before)) {
-      if (before !== null) setUpdating(home, o.dshHome, name, false);
+      if (typeof before === "string") setUpdating(home, o.dshHome, name, false);
       profiles.push({ name, plugin: "installed" });
       continue;
     }
@@ -1535,11 +1536,11 @@ async function dshProfiles(
     const failure = await putPlugin(ctx, o.client, o.recorder, o.exe, o.dshHome, name);
     // An update is what is there afterwards, not what dsh says of it.
     const after = has ? pluginVersion(o.dshHome, name) : VERSION;
-    if (has && after !== null) setUpdating(home, o.dshHome, name, false);
+    if (has && typeof after === "string") setUpdating(home, o.dshHome, name, false);
     if (failure === null && after === VERSION) {
       o.recorder.changed(`batolin's dsh plugin put into ${name}`);
       const what =
-        !has || before === null
+        !has || typeof before !== "string"
           ? `is in ${name}`
           : `in ${name} is updated from ${before} to ${VERSION}`;
       o.say(`dsh: batolin's plugin ${what}: restart dsh with that profile to load it`);
@@ -1550,9 +1551,9 @@ async function dshProfiles(
       const what = !has
         ? `is not in ${name}: ${why}`
         : after === null
-          ? `is no longer in ${name}: ${why}; to put it back: ${putCommand(o.dshHome, name)}`
+          ? `is no longer in ${name}: ${why}${putBack(o.dshHome, name)}`
           : after === undefined
-            ? `in ${name} cannot be read after its update: ${why}`
+            ? `in ${name} cannot be read after its update: ${why}${putBack(o.dshHome, name)}`
             : after === VERSION
               ? `in ${name} is that of ${VERSION} now, but dsh failed: ${why}`
               : `in ${name} is still that of ${after}: ${why}`;
