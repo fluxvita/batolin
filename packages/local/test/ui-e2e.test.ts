@@ -1,0 +1,681 @@
+// Opt-in headless Chromium CDP end-to-end test suite for batolin ui (0034 UI page API).
+// Skipped by default: set `BATOLIN_E2E_CHROME=/path/to/chrome` to enable. When unset, this file
+// does not scan user or system directories and does not spawn `demo/ui-demo.ts`.
+//
+// When enabled, boots `demo/ui-demo.ts` (real UiServer + strict CSP + one-time tokens) and drives
+// Chromium via Node's built-in WebSocket + DevTools Protocol:
+//   - Zero console errors, zero uncaught exceptions, zero CSP violations across /, /overlay, /signal-lab
+//   - Decision inbox proposal flow (`proposal.show` -> widens + passphrase confirm)
+//   - Pending join claim flow (`join.claim` -> `proposal.show` verification code)
+//   - Seat drawer (`seat.enter`, read-only transcript, disabled composer)
+//   - Operations view (rules, accounts, doctor)
+//   - Overlay (/overlay): 3 tabs (needs / active / all) and bead morph
+//   - Signal Bead Lab (/signal-lab): alabaster default and zero borders
+//
+// Set `E2E_SCREENSHOT_DIR=/path` to dump visual QA PNG screenshots for every major state.
+
+import assert from "node:assert/strict";
+import { type ChildProcess, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, describe, it } from "node:test";
+
+const CHROME_BIN = process.env["BATOLIN_E2E_CHROME"]?.trim() || null;
+
+async function getFreePort(): Promise<number> {
+  return await new Promise((resolve, reject) => {
+    const srv = createServer();
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      if (addr && typeof addr === "object") {
+        const port = addr.port;
+        srv.close(() => resolve(port));
+      } else {
+        srv.close(() => reject(new Error("no port")));
+      }
+    });
+    srv.on("error", reject);
+  });
+}
+
+async function waitForHttp(url: string, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const r = await fetch(url);
+      if (r.ok || r.status === 302) return;
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`Timed out waiting for ${url}`);
+}
+
+class CdpSession {
+  private ws: WebSocket;
+  private nextId = 1;
+  private pending = new Map<
+    number,
+    { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }
+  >();
+  readonly consoleErrors: string[] = [];
+  readonly pageErrors: string[] = [];
+
+  private constructor(ws: WebSocket) {
+    this.ws = ws;
+    ws.addEventListener("message", (ev) => {
+      const msg = JSON.parse(String(ev.data)) as {
+        id?: number;
+        result?: Record<string, unknown>;
+        error?: { message?: string };
+        method?: string;
+        params?: Record<string, unknown>;
+      };
+      if (msg.id !== undefined) {
+        const p = this.pending.get(msg.id);
+        if (p) {
+          this.pending.delete(msg.id);
+          if (msg.error) p.reject(new Error(msg.error.message ?? "CDP error"));
+          else p.resolve(msg.result ?? {});
+        }
+        return;
+      }
+      if (msg.method === "Runtime.exceptionThrown") {
+        const det = msg.params?.["exceptionDetails"] as
+          | { text?: string; exception?: { description?: string } }
+          | undefined;
+        this.pageErrors.push(det?.exception?.description ?? det?.text ?? "exceptionThrown");
+      } else if (msg.method === "Runtime.consoleAPICalled" && msg.params?.["type"] === "error") {
+        const args = (msg.params?.["args"] as { value?: unknown; description?: string }[]) ?? [];
+        this.consoleErrors.push(args.map((a) => String(a.value ?? a.description ?? "")).join(" "));
+      } else if (msg.method === "Log.entryAdded") {
+        const entry = msg.params?.["entry"] as
+          | { level?: string; source?: string; text?: string }
+          | undefined;
+        if (entry?.level === "error") {
+          this.consoleErrors.push(`[${entry.source ?? "log"}] ${entry.text ?? ""}`);
+        }
+      }
+    });
+  }
+
+  static async connect(wsUrl: string): Promise<CdpSession> {
+    const ws = new WebSocket(wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", () => reject(new Error("CDP WebSocket failed")), { once: true });
+    });
+    const session = new CdpSession(ws);
+    await session.send("Page.enable");
+    await session.send("Runtime.enable");
+    await session.send("Log.enable");
+    await session.send("Emulation.setDeviceMetricsOverride", {
+      width: 1360,
+      height: 860,
+      deviceScaleFactor: 2,
+      mobile: false,
+    });
+    return session;
+  }
+
+  async send(
+    method: string,
+    params: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    const id = this.nextId++;
+    return await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`CDP timeout: ${method}`));
+      }, 15_000);
+      this.pending.set(id, {
+        resolve: (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+        reject: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async eval<T = unknown>(expression: string): Promise<T> {
+    const res = await this.send("Runtime.evaluate", {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const ex = res["exceptionDetails"] as
+      | { text?: string; exception?: { description?: string } }
+      | undefined;
+    if (ex) {
+      throw new Error(ex.exception?.description ?? ex.text ?? "Eval failed");
+    }
+    const val = res["result"] as { value?: T } | undefined;
+    return val?.value as T;
+  }
+
+  async waitFor(expression: string, timeoutMs = 8000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await this.eval<boolean>(`Boolean(${expression})`)) return;
+      await new Promise((r) => setTimeout(r, 70));
+    }
+    throw new Error(
+      `waitFor timed out: ${expression}\npageErrors=${JSON.stringify(this.pageErrors)}\nconsoleErrors=${JSON.stringify(this.consoleErrors)}`,
+    );
+  }
+
+  async click(selector: string): Promise<void> {
+    const ok = await this.eval<boolean>(`(() => {
+      const n = document.querySelector(${JSON.stringify(selector)});
+      if (!n) return false;
+      if (typeof n.click === "function") {
+        n.click();
+      } else {
+        n.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      }
+      return true;
+    })()`);
+    assert.equal(ok, true, `click target not found: ${selector}`);
+  }
+
+  async clickReal(selector: string): Promise<void> {
+    const pt = await this.eval<{ x: number; y: number } | null>(`(() => {
+      const n = document.querySelector(${JSON.stringify(selector)});
+      if (!n) return null;
+      const r = n.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return null;
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    assert.ok(pt !== null, `clickReal target not visible: ${selector}`);
+    await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y });
+    await this.send("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x: pt.x,
+      y: pt.y,
+      button: "left",
+      clickCount: 1,
+    });
+    await this.send("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x: pt.x,
+      y: pt.y,
+      button: "left",
+      clickCount: 1,
+    });
+  }
+
+  async screenshot(name: string): Promise<void> {
+    const dir = process.env["E2E_SCREENSHOT_DIR"];
+    if (!dir) return;
+    mkdirSync(dir, { recursive: true });
+    const res = await this.send("Page.captureScreenshot", { format: "png" });
+    const data = String(res["data"] ?? "");
+    if (data) writeFileSync(join(dir, `${name}.png`), Buffer.from(data, "base64"));
+  }
+
+  close(): void {
+    try {
+      this.ws.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+describe("batolin ui: opt-in headless Chromium E2E suite", {
+  skip: CHROME_BIN === null,
+}, () => {
+  let demoPort = 0;
+  let cdpPort = 0;
+  let demoProc: ChildProcess | null = null;
+  let chromeProc: ChildProcess | null = null;
+  let userDataDir = "";
+
+  async function openPage(url: string): Promise<{ cdp: CdpSession; targetId: string }> {
+    const res = await fetch(`http://127.0.0.1:${cdpPort}/json/new?${encodeURIComponent(url)}`, {
+      method: "PUT",
+    });
+    const tab = (await res.json()) as { id: string; webSocketDebuggerUrl: string };
+    const cdp = await CdpSession.connect(tab.webSocketDebuggerUrl);
+    return { cdp, targetId: tab.id };
+  }
+
+  async function closePage(cdp: CdpSession, targetId: string): Promise<void> {
+    cdp.close();
+    await fetch(`http://127.0.0.1:${cdpPort}/json/close/${targetId}`).catch(() => {});
+  }
+
+  before(async () => {
+    demoPort = await getFreePort();
+    cdpPort = await getFreePort();
+    userDataDir = mkdtempSync(join(tmpdir(), "batolin-e2e-chrome-"));
+
+    if (CHROME_BIN === null) throw new Error("BATOLIN_E2E_CHROME is not set");
+    const demoScript = new URL("../demo/ui-demo.ts", import.meta.url).pathname;
+    demoProc = spawn(process.execPath, [demoScript], {
+      env: { ...process.env, PORT: String(demoPort), UI_DEMO_NO_AUTOPLAY: "1" },
+      stdio: "ignore",
+    });
+    chromeProc = spawn(
+      CHROME_BIN,
+      [
+        "--headless=new",
+        `--remote-debugging-port=${cdpPort}`,
+        `--user-data-dir=${userDataDir}`,
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-extensions",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-gpu",
+        "--window-size=1360,860",
+        "about:blank",
+      ],
+      { stdio: "ignore" },
+    );
+    await Promise.all([
+      waitForHttp(`http://127.0.0.1:${demoPort}/signal-lab`, 15_000),
+      waitForHttp(`http://127.0.0.1:${cdpPort}/json/version`, 20_000),
+    ]);
+  });
+
+  after(async () => {
+    const killAndWait = (proc: ChildProcess | null) =>
+      new Promise<void>((resolve) => {
+        if (!proc || proc.exitCode !== null) return resolve();
+        proc.once("exit", () => resolve());
+        proc.kill("SIGTERM");
+        setTimeout(() => {
+          if (proc.exitCode === null) proc.kill("SIGKILL");
+          resolve();
+        }, 1200);
+      });
+    await Promise.all([killAndWait(chromeProc), killAndWait(demoProc)]);
+    if (userDataDir) {
+      rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+    }
+  });
+
+  it("Web App: 0034 decision inbox (proposal.show + join.claim), seat drawer, and operations view", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+      await cdp.waitFor('!document.getElementById("needs-pill")?.hidden');
+      await cdp.screenshot("01-entry-desk");
+
+      // Switch to my-fleet line
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('!document.getElementById("territory-viewport").hidden');
+      await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
+      await cdp.screenshot("02-spatial-canvas");
+
+      // Helper: assert NO element carrying `hidden` is rendered with display !== "none".
+      const assertNoVisibleHidden = async (stage: string) => {
+        const leaks = await cdp.eval<string[]>(`(() => {
+          const bad = [];
+          for (const el of document.querySelectorAll("[hidden]")) {
+            const disp = getComputedStyle(el).display;
+            if (disp !== "none") {
+              bad.push((el.id ? "#" + el.id : el.tagName.toLowerCase()) + " (display:" + disp + ")");
+            }
+          }
+          return bad;
+        })()`);
+        assert.deepEqual(
+          leaks,
+          [],
+          `[${stage}] elements with [hidden] must compute display:none, got: ${leaks.join(", ")}`,
+        );
+      };
+
+      await assertNoVisibleHidden("board");
+
+      // Open triage dock and inspect a line.rules proposal via proposal.show
+      await cdp.click("#needs-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock [data-triage-proposal]") !== null');
+      await cdp.click('#triage-dock [data-triage-proposal-kind="line.rules"]');
+      await cdp.waitFor('!document.getElementById("proposal-sheet").hidden');
+      await cdp.waitFor(
+        '(document.getElementById("proposal-sheet")?.textContent ?? "").includes("放宽 open 规则")',
+      );
+      const passAttrs = await cdp.eval<{ type: string; autocomplete: string }>(`(() => {
+        const inp = document.querySelector('#proposal-sheet input[type="password"]');
+        return { type: inp?.getAttribute("type") ?? "", autocomplete: inp?.getAttribute("autocomplete") ?? "" };
+      })()`);
+      assert.equal(passAttrs.type, "password");
+      assert.equal(passAttrs.autocomplete, "off");
+
+      // Submit proposal.confirm with passphrase
+      await cdp.eval(`(() => {
+        const inp = document.querySelector('#proposal-sheet input[type="password"]');
+        inp.value = "demo-passphrase";
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click('#proposal-sheet [data-prop-confirm="1"]');
+      await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
+
+      // Inspect hub.handover acceptance sheet -> confirm checkbox label wraps inside 500px sheet
+      await cdp.waitFor(
+        "document.querySelector('#triage-dock [data-triage-proposal-kind=\"hub.handover\"]') !== null",
+      );
+      await cdp.click('#triage-dock [data-triage-proposal-kind="hub.handover"]');
+      await cdp.waitFor('!document.getElementById("proposal-sheet").hidden');
+      await cdp.waitFor('document.getElementById("prop-same-user") !== null');
+      const wrapCheck = await cdp.eval<{
+        sheetScrollW: number;
+        sheetClientW: number;
+        labelW: number;
+        sheetW: number;
+        labelH: number;
+      }>(`(() => {
+        const sheet = document.getElementById("proposal-sheet");
+        const lbl = document.getElementById("prop-same-user").closest("label");
+        const sr = sheet.getBoundingClientRect();
+        const lr = lbl.getBoundingClientRect();
+        return {
+          sheetScrollW: sheet.scrollWidth,
+          sheetClientW: sheet.clientWidth,
+          labelW: lr.width,
+          sheetW: sr.width,
+          labelH: lr.height,
+        };
+      })()`);
+      assert.ok(
+        wrapCheck.labelW <= wrapCheck.sheetW && wrapCheck.labelH > 24,
+        `hub.handover checkbox label must wrap inside sheet: ${JSON.stringify(wrapCheck)}`,
+      );
+      assert.ok(
+        wrapCheck.sheetScrollW <= wrapCheck.sheetClientW + 1,
+        `proposal sheet must not overflow horizontally: ${JSON.stringify(wrapCheck)}`,
+      );
+      await cdp.click("#proposal-sheet .prop-head .ic-btn");
+      await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
+
+      // Claim pending join -> calls join.claim then proposal.show and renders real verification code
+      await cdp.waitFor('document.querySelector("#triage-dock [data-triage-join]") !== null');
+      await cdp.click("#triage-dock [data-triage-join]");
+      await cdp.waitFor('!document.getElementById("proposal-sheet").hidden');
+      await cdp.click('#proposal-sheet [data-join-claim="1"]');
+      await cdp.waitFor(
+        '(document.getElementById("proposal-sheet")?.textContent ?? "").includes("A7F2-91C4")',
+      );
+      await cdp.click("#proposal-sheet .prop-head .ic-btn");
+      await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
+
+      // Collapse triage dock, open @ui seat drawer, verify disabled composer & read-only transcript
+      await cdp.click("#needs-pill");
+      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      const composerState = await cdp.eval<{
+        inputDisabled: boolean;
+        sendDisabled: boolean;
+        hint: string;
+      }>(`(() => ({
+        inputDisabled: Boolean(document.getElementById("drawer-compose-input")?.disabled),
+        sendDisabled: Boolean(document.getElementById("drawer-compose-send")?.disabled),
+        hint: document.getElementById("drawer-compose-hint")?.textContent ?? "",
+      }))()`);
+      assert.equal(
+        composerState.inputDisabled,
+        true,
+        "composer input must be disabled under 0034 API",
+      );
+      assert.equal(
+        composerState.sendDisabled,
+        true,
+        "composer send button must be disabled under 0034 API",
+      );
+      assert.ok(
+        composerState.hint.includes("not supported"),
+        `composer hint must explain unavailability: ${composerState.hint}`,
+      );
+      await cdp.click("#drawer-tab-transcript");
+      await cdp.waitFor('!document.getElementById("drawer-transcript-pane").hidden');
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // Open Threads view (collab) and verify real content + zero [hidden] leaks
+      await cdp.click('button[data-view="collab"]');
+      await cdp.waitFor('!document.getElementById("view-collab").hidden');
+      await cdp.waitFor('document.querySelectorAll("#tasks .task-item").length >= 1');
+      await cdp.waitFor('document.querySelectorAll("#roster .member").length >= 1');
+      const threadBodyLen = await cdp.eval<number>(
+        '(document.getElementById("thread-body")?.textContent ?? "").trim().length',
+      );
+      assert.ok(threadBodyLen > 0, "Threads view must render message body content");
+      await assertNoVisibleHidden("threads");
+
+      // Open Operations view (rules / accounts / doctor) and verify [hidden] + log.query backfill
+      await cdp.click('button[data-view="dev"]');
+      await cdp.waitFor('!document.getElementById("view-dev").hidden');
+      await cdp.waitFor(
+        '(document.getElementById("accounts")?.textContent ?? "").includes("claude-code")',
+      );
+      await cdp.waitFor(
+        '(document.getElementById("doctor")?.textContent ?? "").includes("local_ok")',
+      );
+      await cdp.waitFor(
+        '(document.getElementById("log")?.textContent ?? "").includes("history-only-backfill")',
+      );
+      const lineOptions = await cdp.eval<{ value: string; text: string }[]>(`
+        Array.from(document.getElementById("line-select").options).map((o) => ({
+          value: o.value,
+          text: o.textContent ?? "",
+        }))
+      `);
+      const starterOpt = lineOptions.find((o) => o.value === "starter");
+      const fleetOpt = lineOptions.find((o) => o.value === "my-fleet");
+      assert.ok(
+        starterOpt?.text.includes("(current)"),
+        `starter must remain marked (current) despite historical line event: ${JSON.stringify(lineOptions)}`,
+      );
+      assert.equal(
+        fleetOpt?.text.includes("(current)") ?? false,
+        false,
+        `my-fleet must not be marked (current) from backfilled log history: ${JSON.stringify(lineOptions)}`,
+      );
+      await assertNoVisibleHidden("ops");
+      const rulesBtnDisp = await cdp.eval<{ edit: string; save: string; cancel: string }>(`({
+        edit: getComputedStyle(document.getElementById("rules-edit-btn")).display,
+        save: getComputedStyle(document.getElementById("rules-save-btn")).display,
+        cancel: getComputedStyle(document.getElementById("rules-cancel-btn")).display,
+      })`);
+      assert.notEqual(rulesBtnDisp.edit, "none", "rules edit button must be visible");
+      assert.equal(rulesBtnDisp.save, "none", "rules save button must be hidden when not editing");
+      assert.equal(
+        rulesBtnDisp.cancel,
+        "none",
+        "rules cancel button must be hidden when not editing",
+      );
+
+      // Verify 420px narrow viewport & 900px viewport: no horizontal overflow or topbar overlap on Ops
+      for (const vp of [
+        { width: 420, height: 840, checkOverlap: true },
+        { width: 900, height: 800, checkOverlap: false },
+      ]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width: vp.width,
+          height: vp.height,
+          deviceScaleFactor: 2,
+          mobile: false,
+        });
+        await new Promise((r) => setTimeout(r, 120));
+        const layout = await cdp.eval<{ scrollW: number; innerW: number; overlaps: string[] }>(
+          `(() => {
+            const overlaps = [];
+            if (${String(vp.checkOverlap)}) {
+              const ids = [
+                ["left", document.querySelector(".top-left-group")],
+                ["views", document.querySelector(".views")],
+                ["right", document.querySelector(".top-right")],
+              ];
+              for (let i = 0; i < ids.length; i++) {
+                for (let j = i + 1; j < ids.length; j++) {
+                  const a = ids[i][1].getBoundingClientRect();
+                  const b = ids[j][1].getBoundingClientRect();
+                  const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+                  const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+                  if (ox > 1 && oy > 1) overlaps.push(ids[i][0] + "<->" + ids[j][0]);
+                }
+              }
+            }
+            return {
+              scrollW: document.documentElement.scrollWidth,
+              innerW: window.innerWidth,
+              overlaps,
+            };
+          })()`,
+        );
+        assert.ok(
+          layout.scrollW <= layout.innerW + 1,
+          `Ops must not overflow at ${vp.width}px: ${JSON.stringify(layout)}`,
+        );
+        assert.deepEqual(
+          layout.overlaps,
+          [],
+          `Top bar elements must not overlap at ${vp.width}px: ${layout.overlaps.join(", ")}`,
+        );
+      }
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1360,
+        height: 860,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+
+      // Back to Board -> verify Permission Lens + Orbital Cosmos
+      await cdp.click('button[data-view="now"]');
+      await cdp.waitFor('!document.getElementById("view-now").hidden');
+
+      // Top-left line picker menu must stay open after async line.list returns, switch lines, and toggle closed
+      await cdp.click("#line-picker-btn");
+      await cdp.waitFor('!document.getElementById("ui-menu").hidden');
+      await new Promise((r) => setTimeout(r, 200));
+      const menuState = await cdp.eval<{
+        hidden: boolean;
+        display: string;
+        expanded: string | null;
+        options: string[];
+      }>(`(() => {
+        const m = document.getElementById("ui-menu");
+        return {
+          hidden: m.hidden,
+          display: getComputedStyle(m).display,
+          expanded: document.getElementById("line-picker-btn").getAttribute("aria-expanded"),
+          options: Array.from(m.querySelectorAll('[role="option"] .ui-menu-lbl')).map((n) => n.textContent ?? ""),
+        };
+      })()`);
+      assert.equal(menuState.hidden, false, "line menu must stay open after async line.list");
+      assert.notEqual(menuState.display, "none", "line menu must remain visible");
+      assert.equal(menuState.expanded, "true");
+      assert.ok(menuState.options.includes("my-fleet"), JSON.stringify(menuState));
+      assert.ok(menuState.options.includes("starter"), JSON.stringify(menuState));
+
+      // Second click on trigger toggles menu closed
+      await cdp.click("#line-picker-btn");
+      await cdp.waitFor('document.getElementById("ui-menu").hidden');
+
+      // Re-open, wait for async refresh, click starter option to switch lines
+      await cdp.click("#line-picker-btn");
+      await cdp.waitFor('!document.getElementById("ui-menu").hidden');
+      await new Promise((r) => setTimeout(r, 200));
+      const switched = await cdp.eval<boolean>(`(() => {
+        const opt = Array.from(document.querySelectorAll('#ui-menu [role="option"]'))
+          .find((el) => el.querySelector(".ui-menu-lbl")?.textContent === "starter");
+        if (!opt) return false;
+        opt.click();
+        return true;
+      })()`);
+      assert.equal(switched, true, "starter option must be clickable inside open line menu");
+      await cdp.waitFor(
+        'document.getElementById("ui-menu").hidden && document.getElementById("line-select").value === "starter"',
+      );
+      // Switch back to my-fleet for remaining Board checks
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
+
+      await cdp.click("#lens-perm-btn");
+      await cdp.waitFor('!document.getElementById("perm-inspector").hidden');
+      await cdp.click("#lens-flow-btn");
+      await cdp.click("#overview-toggle-btn");
+      await cdp.waitFor('!document.getElementById("constellation-view").hidden');
+      await cdp.click("#const-exit-btn");
+
+      assert.deepEqual(cdp.pageErrors, [], `Uncaught page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(
+        cdp.consoleErrors,
+        [],
+        `Console/CSP errors: ${cdp.consoleErrors.join("; ")}`,
+      );
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("Overlay (/overlay): 3 tabs (needs/active/all), bead morph, zero console errors", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/overlay`);
+    try {
+      await cdp.waitFor('document.getElementById("ov-vessel") !== null');
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("ov-tab-review") === null'),
+        true,
+        "review tab must not exist under 0034 API",
+      );
+      await cdp.eval('window.__batolinOverlay.onCommand("bead")');
+      await cdp.waitFor('document.getElementById("ov-vessel").classList.contains("is-bead")');
+      assert.deepEqual(cdp.pageErrors, [], `Overlay page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(
+        cdp.consoleErrors,
+        [],
+        `Overlay console errors: ${cdp.consoleErrors.join("; ")}`,
+      );
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("Signal Bead Lab (/signal-lab): alabaster default, zero borders, zero console errors", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/signal-lab`);
+    try {
+      await cdp.waitFor('document.getElementById("desktop") !== null');
+      assert.equal(
+        await cdp.eval<string>('document.getElementById("desktop").dataset.material'),
+        "alabaster",
+      );
+      assert.equal(
+        await cdp.eval<string>(
+          'getComputedStyle(document.getElementById("drop-shell")).borderTopWidth',
+        ),
+        "0px",
+      );
+      await cdp.click("#btn-p1");
+      await cdp.waitFor('document.getElementById("morph-svg")?.dataset.phase === "glyph"');
+      assert.deepEqual(cdp.pageErrors, [], `Signal lab errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(
+        cdp.consoleErrors,
+        [],
+        `Signal lab console errors: ${cdp.consoleErrors.join("; ")}`,
+      );
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+});
