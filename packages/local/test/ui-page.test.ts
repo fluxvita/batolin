@@ -44,6 +44,7 @@ import {
   createOpsViewController,
   parseRulesCheckJudged,
 } from "../src/ui/page/ops-view.js";
+import { createPopoversController } from "../src/ui/page/popovers.js";
 import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
 import { formatDurationShort, renderPlainText, visible } from "../src/ui/page/text.js";
 import { normalizeDecisionInbox } from "../src/ui/page/threads.js";
@@ -2629,5 +2630,84 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       { id: "m_hist_1", line: "my-fleet" },
       { id: "m_live_1", line: "my-fleet" },
     ]);
+  });
+
+  it("refreshes open porcelain menu in place without toggling it closed or reopening after close", () => {
+    const dom = installFakeDom(["ui-menu", "line-picker-btn", "other-btn"]);
+    const prevWin = (globalThis as Record<string, unknown>)["window"];
+    try {
+      const trigger = dom.el("line-picker-btn") as unknown as Record<string, unknown> & {
+        getAttribute: (k: string) => string | null;
+      };
+      const other = dom.el("other-btn");
+      const menu = dom.el("ui-menu") as unknown as Record<string, unknown> & { hidden: boolean };
+      trigger["getBoundingClientRect"] = () => ({ left: 20, bottom: 44 });
+      menu["style"] = {};
+      menu.hidden = true;
+      (globalThis as Record<string, unknown>)["window"] = { innerWidth: 1280, innerHeight: 800 };
+      const ctrl = createPopoversController({
+        page: { line: "my-fleet" },
+        el: dom.el as never,
+        isOverlaySurface: false,
+        saveNotifyPrefs: () => {},
+        playNotificationChime: () => {},
+        showLiveNudge: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        renderSeatDrawer: () => {},
+        setQuietMode: () => {},
+      });
+
+      // Open -> async refresh updates items and keeps menu open
+      ctrl.openPorcelainMenu(trigger as never, [
+        { value: "starter", label: "starter", onSelect: () => {} },
+      ]);
+      assert.equal(menu.hidden, false);
+      assert.equal(trigger.getAttribute("aria-expanded"), "true");
+
+      const updated = ctrl.updatePorcelainMenu(trigger as never, [
+        { value: "starter", label: "starter", onSelect: () => {} },
+        { value: "new-line", label: "new-line", onSelect: () => {} },
+      ]);
+      assert.equal(updated, true);
+      assert.equal(menu.hidden, false);
+      assert.equal(trigger.getAttribute("aria-expanded"), "true");
+      assert.ok(
+        dom.findAll(menu as never, () => true).some((n) => n.textContent.includes("new-line")),
+      );
+
+      // Update targeting a different trigger does not hijack the open menu
+      assert.equal(
+        ctrl.updatePorcelainMenu(other as never, [
+          { value: "wrong", label: "wrong", onSelect: () => {} },
+        ]),
+        false,
+      );
+      assert.ok(
+        dom.findAll(menu as never, () => true).some((n) => n.textContent.includes("new-line")),
+      );
+
+      // Second click on same trigger toggles closed
+      ctrl.openPorcelainMenu(trigger as never, [
+        { value: "starter", label: "starter", onSelect: () => {} },
+      ]);
+      assert.equal(menu.hidden, true);
+      assert.equal(trigger.getAttribute("aria-expanded"), "false");
+
+      // Late async refresh after close must NOT reopen the menu
+      assert.equal(
+        ctrl.updatePorcelainMenu(trigger as never, [
+          { value: "late", label: "late", onSelect: () => {} },
+        ]),
+        false,
+      );
+      assert.equal(menu.hidden, true);
+    } finally {
+      if (prevWin === undefined) delete (globalThis as Record<string, unknown>)["window"];
+      else (globalThis as Record<string, unknown>)["window"] = prevWin;
+      dom.restore();
+    }
   });
 });

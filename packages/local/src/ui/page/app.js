@@ -1972,10 +1972,9 @@ function wire() {
     }));
   const openLineMenu = (/** @type {HTMLElement} */ trigger) => {
     popoversCtrl.openPorcelainMenu(trigger, buildLineMenuItems());
+    if (trigger.getAttribute("aria-expanded") !== "true") return;
     void loadLines().then(() => {
-      if (trigger.getAttribute("aria-expanded") === "true") {
-        popoversCtrl.openPorcelainMenu(trigger, buildLineMenuItems());
-      }
+      popoversCtrl.updatePorcelainMenu(trigger, buildLineMenuItems());
     });
   };
   el("line-picker-btn").addEventListener("click", () => openLineMenu(el("line-picker-btn")));

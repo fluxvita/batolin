@@ -560,6 +560,58 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       // Back to Board -> verify Permission Lens + Orbital Cosmos
       await cdp.click('button[data-view="now"]');
       await cdp.waitFor('!document.getElementById("view-now").hidden');
+
+      // Top-left line picker menu must stay open after async line.list returns, switch lines, and toggle closed
+      await cdp.click("#line-picker-btn");
+      await cdp.waitFor('!document.getElementById("ui-menu").hidden');
+      await new Promise((r) => setTimeout(r, 200));
+      const menuState = await cdp.eval<{
+        hidden: boolean;
+        display: string;
+        expanded: string | null;
+        options: string[];
+      }>(`(() => {
+        const m = document.getElementById("ui-menu");
+        return {
+          hidden: m.hidden,
+          display: getComputedStyle(m).display,
+          expanded: document.getElementById("line-picker-btn").getAttribute("aria-expanded"),
+          options: Array.from(m.querySelectorAll('[role="option"] .ui-menu-lbl')).map((n) => n.textContent ?? ""),
+        };
+      })()`);
+      assert.equal(menuState.hidden, false, "line menu must stay open after async line.list");
+      assert.notEqual(menuState.display, "none", "line menu must remain visible");
+      assert.equal(menuState.expanded, "true");
+      assert.ok(menuState.options.includes("my-fleet"), JSON.stringify(menuState));
+      assert.ok(menuState.options.includes("starter"), JSON.stringify(menuState));
+
+      // Second click on trigger toggles menu closed
+      await cdp.click("#line-picker-btn");
+      await cdp.waitFor('document.getElementById("ui-menu").hidden');
+
+      // Re-open, wait for async refresh, click starter option to switch lines
+      await cdp.click("#line-picker-btn");
+      await cdp.waitFor('!document.getElementById("ui-menu").hidden');
+      await new Promise((r) => setTimeout(r, 200));
+      const switched = await cdp.eval<boolean>(`(() => {
+        const opt = Array.from(document.querySelectorAll('#ui-menu [role="option"]'))
+          .find((el) => el.querySelector(".ui-menu-lbl")?.textContent === "starter");
+        if (!opt) return false;
+        opt.click();
+        return true;
+      })()`);
+      assert.equal(switched, true, "starter option must be clickable inside open line menu");
+      await cdp.waitFor(
+        'document.getElementById("ui-menu").hidden && document.getElementById("line-select").value === "starter"',
+      );
+      // Switch back to my-fleet for remaining Board checks
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
+
       await cdp.click("#lens-perm-btn");
       await cdp.waitFor('!document.getElementById("perm-inspector").hidden');
       await cdp.click("#lens-flow-btn");

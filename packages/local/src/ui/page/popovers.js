@@ -55,20 +55,11 @@ export function createPopoversController(deps) {
   }
 
   /**
-   * Opens a floating listbox menu anchored to `trigger`.
-   * @param {HTMLElement} trigger
+   * Renders listbox options inside `#ui-menu`.
+   * @param {HTMLElement} menu
    * @param {{ value: string, label: string, meta?: string, dot?: string, selected?: boolean, onSelect: () => void }[]} items
    */
-  function openPorcelainMenu(trigger, items) {
-    const menu = document.getElementById("ui-menu");
-    if (menu === null) return;
-    if (activeMenuTrigger === trigger && !menu.hidden) {
-      closePorcelainMenu();
-      return;
-    }
-    closePorcelainMenu();
-    activeMenuTrigger = trigger;
-    trigger.setAttribute("aria-expanded", "true");
+  function fillPorcelainMenu(menu, items) {
     menu.replaceChildren();
     for (const it of items) {
       const btn = document.createElement("button");
@@ -92,10 +83,41 @@ export function createPopoversController(deps) {
       });
       menu.append(btn);
     }
+  }
+
+  /**
+   * Opens a floating listbox menu anchored to `trigger` (toggles closed if already open for it).
+   * @param {HTMLElement} trigger
+   * @param {{ value: string, label: string, meta?: string, dot?: string, selected?: boolean, onSelect: () => void }[]} items
+   */
+  function openPorcelainMenu(trigger, items) {
+    const menu = document.getElementById("ui-menu");
+    if (menu === null) return;
+    if (activeMenuTrigger === trigger && !menu.hidden) {
+      closePorcelainMenu();
+      return;
+    }
+    closePorcelainMenu();
+    activeMenuTrigger = trigger;
+    trigger.setAttribute("aria-expanded", "true");
+    fillPorcelainMenu(menu, items);
     const r = trigger.getBoundingClientRect();
     menu.style.left = `${Math.max(8, Math.min(window.innerWidth - 228, r.left))}px`;
     menu.style.top = `${Math.min(window.innerHeight - 240, r.bottom + 6)}px`;
     menu.hidden = false;
+  }
+
+  /**
+   * Refreshes an already-open menu owned by `trigger` without toggling or reopening it.
+   * Returns `true` if the menu was still open for `trigger` and updated in place.
+   * @param {HTMLElement} trigger
+   * @param {{ value: string, label: string, meta?: string, dot?: string, selected?: boolean, onSelect: () => void }[]} items
+   */
+  function updatePorcelainMenu(trigger, items) {
+    const menu = document.getElementById("ui-menu");
+    if (menu === null || menu.hidden || activeMenuTrigger !== trigger) return false;
+    fillPorcelainMenu(menu, items);
+    return true;
   }
 
   function closeAvatarPopover() {
@@ -412,6 +434,7 @@ export function createPopoversController(deps) {
   return {
     closePorcelainMenu,
     openPorcelainMenu,
+    updatePorcelainMenu,
     closeAvatarPopover,
     openAvatarPopover,
     hideUiTooltip,
