@@ -466,7 +466,7 @@ class Lines {
  */
 async function askYes(ctx: CommandContext, lines: Lines, question: string): Promise<boolean> {
   if (lines.over) return false;
-  ctx.stdout.write(question);
+  ctx.stdout.write(seen(question));
   const answer = (await lines.next())?.toLowerCase();
   if (ctx.signal.aborted) throw new AbortedError("batolin start", ctx.signal.reason);
   return answer === "y" || answer === "yes";
