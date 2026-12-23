@@ -36,6 +36,7 @@ import {
   until,
   writeFileSync,
 } from "./helpers.ts";
+import { onTerminal } from "./pty.ts";
 import { NO_PROCESSES, TEST_COMMANDS } from "./test-commands.ts";
 
 assertNotRoot();
@@ -1155,5 +1156,62 @@ describe("start: what a session may not redirect (8.3)", () => {
     const bySession = await run({ ...s.env, CLAUDE_CODE_SESSION_ID: "x" });
     assert.equal(at(bySession, inTree), undefined, "a session: a work tree's left out");
     assert.equal(at(bySession, plain)?.selected, false);
+  });
+});
+
+describe("batolin start on a real terminal (a pseudo-terminal)", () => {
+  /** A dsh with these profiles, its account taken in; what it was run with. */
+  async function withDsh(t: TestContext, profiles: string[]) {
+    const s = await serve(t);
+    for (const p of profiles) mkdirSync(join(s.home, ".dsh", "profiles", p), { recursive: true });
+    const log = join(s.home, "dsh-calls.log");
+    const dsh = join(s.home, "dsh");
+    const script = [
+      "#!/bin/sh",
+      `echo "$*" >> ${JSON.stringify(log)}`,
+      '[ "$1" = "--version" ] && echo 0.3.0',
+      "exit 0",
+      "",
+    ].join("\n");
+    writeFileSync(dsh, script, { mode: 0o755 });
+    const add = await cli(["account", "add", "--host", "dsh", "--yes"], s.env);
+    assert.equal(add.code, EXIT.ok, add.stderr);
+    const calls = () => readFileSync(log, "utf8");
+    return { ...s, dsh, calls };
+  }
+
+  // Fails if a question after the list is never answered: the list pauses the terminal's input as
+  // it ends, and an input paused does not go on because someone listens to it. Each question start
+  // asks after the list, in one run: the dsh profiles (yes, then no), and the current line.
+  it("the list, then every question after it", async (t) => {
+    const s = await withDsh(t, ["headless", "web"]);
+    const term = onTerminal(t, ["start", "--exe", `dsh=${s.dsh}`], s.env);
+    await term.type("Add a path", "\r");
+    await term.type("into the dsh profile headless", "y\r");
+    await term.type("into the dsh profile web", "n\r");
+    await term.type("The current line", "proj\r");
+    const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
+    assert.ok(code === EXIT.ok || code === EXIT.problems, `${code}\n${term.out()}`);
+    assert.match(s.calls(), /plugin --profile headless add file:/);
+    assert.doesNotMatch(s.calls(), /--profile web/);
+    assert.match(term.out(), /current line: proj/);
+  });
+
+  // Fails if Ctrl-D at a question leaves a later one waiting for an input that has ended, or
+  // asks the rest of the profiles; or Ctrl-C there still puts the plugin into one that was named.
+  it("Ctrl-D or Ctrl-C at a question after the list: the command ends", async (t) => {
+    for (const [key, exit, named] of [
+      [KEY.ctrlD, EXIT.ok, []],
+      [KEY.ctrlC, 130, ["--dsh-profile", "web"]],
+    ] as const) {
+      const s = await withDsh(t, ["headless", "web"]);
+      const term = onTerminal(t, ["start", "--exe", `dsh=${s.dsh}`, ...named], s.env);
+      await term.type("Add a path", "\r");
+      await term.type("into the dsh profile headless", key);
+      const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
+      assert.equal(code, exit, term.out());
+      assert.doesNotMatch(term.out(), /into the dsh profile web/);
+      assert.doesNotMatch(s.calls(), /plugin --profile/);
+    }
   });
 });
