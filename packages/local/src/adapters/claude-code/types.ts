@@ -154,4 +154,18 @@ export interface DeliverEvent extends InstanceRef {
   mode: DeliveryMode;
   ids: string[];
   text: string;
+  /** The same batch for a person to read (4.14); absent from a local process that predates it. */
+  shown?: Shown;
+}
+
+/**
+ * A batch as a host that shows received messages to a person shows it (4.14 `deliver`): made by
+ * the local process beside `text`, never sent to the model.
+ */
+export interface Shown {
+  /** The batch's senders, each as after `From` (4.6), joined with `, `. */
+  sender: string;
+  /** `<line>:<seat>` when the batch has one sender and it is a seat, else null. */
+  session: string | null;
+  text: string;
 }

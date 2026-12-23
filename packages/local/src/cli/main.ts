@@ -8,9 +8,18 @@ import { realpathSync } from "node:fs";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { AbortedError, Client, DisabledError, LocalUnavailable, RequestError } from "../client.ts";
+import {
+  AbortedError,
+  AdvisedError,
+  Client,
+  DisabledError,
+  LocalUnavailable,
+  RequestError,
+} from "../client.ts";
 import { upstreamForEnv } from "../cloud/deployment.ts";
 import { UnsafeHomeError } from "../home.ts";
+import { ProcessSnapshots } from "../local/proctree.ts";
+import { LOCAL_STOP_WAIT_MS } from "../local/stop.ts";
 import { VERSION } from "../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "./command.ts";
 import { accountAdd, accountLs, accountRm } from "./commands/account.ts";
@@ -72,9 +81,6 @@ import { noticesText } from "./notices.ts";
 import { visible } from "./picker.ts";
 import { LeftPending } from "./proposal-wait.ts";
 import { inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
-
-/** How long a command waits for a local process that is stopping, to be started anew. */
-const STOPPING_WAIT_MS = 25_000;
 
 export { sessionHint };
 
@@ -167,6 +173,8 @@ export interface Io {
   again?: AbortSignal;
   /** In place of the process tree check (tests run inside whatever session runs them). */
   inHostSession?: () => Promise<boolean>;
+  /** In place of this computer's processes, for that check (tests). */
+  processes?: ProcessSnapshots;
 }
 
 interface Globals {
@@ -263,7 +271,10 @@ export async function main(
     signal,
     ...(io.again === undefined ? {} : { again: io.again }),
     json: globals.json,
-    inHostSession: io.inHostSession ?? processTreeForTests.inHostSession ?? (() => inHostSession()),
+    inHostSession:
+      io.inHostSession ??
+      (io.processes === undefined ? processTreeForTests.inHostSession : undefined) ??
+      (() => inHostSession(process.pid, io.processes)),
     ...(globals.line === undefined ? {} : { line: globals.line }),
     async connect(options = {}) {
       const hint = sessionHint(io.env);
@@ -273,7 +284,7 @@ export async function main(
         client: { kind: "cli", version: VERSION },
         env: io.env,
         autospawn: options.autospawn ?? true,
-        stoppingWaitMs: options.stoppingWaitMs ?? STOPPING_WAIT_MS,
+        stoppingWaitMs: options.stoppingWaitMs ?? LOCAL_STOP_WAIT_MS,
         ...(options.ignoreDisabled === true ? { ignoreDisabled: true } : {}),
         signal,
         ...(hint === null ? {} : { sessionHint: hint }),
@@ -322,6 +333,7 @@ export async function main(
     // understand.
     if (command.quiet === true) return EXIT.ok;
     if (outputClosed.aborted) return closedExit(outputClosed.reason as OutputClosed, io);
+    await explainRefusal(e, io);
     return report(e, command, globals.json, io);
   } finally {
     for (const c of clients) c.close();
@@ -351,6 +363,20 @@ function usageOf(e: Error): string {
   return `${option}'s value starts with "-" (a device id may): write it as ${option}=<value>, as in ${option}=-abc`;
 }
 
+/**
+ * Before a refusal: a caller whose processes cannot be read counts as a session's (4.2), and a
+ * person refused for that alone is told so, with what is missing. On standard error, also with
+ * --json, whose output stays the error object.
+ */
+async function explainRefusal(e: unknown, io: Io): Promise<void> {
+  if (!(e instanceof RequestError) || e.code !== "not_allowed") return;
+  const processes = io.processes ?? new ProcessSnapshots();
+  if ((await processes.fresh()) !== null) return;
+  io.stderr.write(
+    `batolin: this computer's processes cannot be read: ${processes.problem ?? "ps failed"}; so this command counts as an agent session's, not as yours\n`,
+  );
+}
+
 /** Maps an error to its message and exit code (4.13). */
 function report(e: unknown, command: Command, json: boolean, io: Io): number {
   const err = (text: string) => io.stderr.write(`${text}\n`);
@@ -365,6 +391,7 @@ function report(e: unknown, command: Command, json: boolean, io: Io): number {
     if (json) asJson(e.code, e.message, e.details);
     // A message may come from the hub, through the local process: shown as data.
     else err(`batolin: ${visible(e.code)}: ${visible(e.message)}`);
+    if (!json && e instanceof AdvisedError) for (const line of e.advice) err(visible(line));
     // A short id that is more than one message (4.6, 0037): a usage error, the whole ids listed.
     if (e.code === "ambiguous") {
       const candidates = e.details["candidates"];

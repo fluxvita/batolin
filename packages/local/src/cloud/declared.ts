@@ -57,6 +57,8 @@ interface Failure {
 }
 
 export class DeclaredSeats {
+  /** A name's registration failed for the first time, and is retried. Set by the local process. */
+  retrying: (line: string, seat: string, code: string) => void = () => {};
   private readonly o: DeclaredSeatsOptions;
   private readonly now: () => number;
   private running: Promise<void> | null = null;
@@ -231,6 +233,7 @@ export class DeclaredSeats {
         ? FAILED_RETRY_FIRST_MS
         : Math.min(before.delay * 2, FAILED_RETRY_MAX_MS);
     this.failures.set(k, { code, device, retryAt: this.now() + delay, delay });
+    if (before === undefined && action === "register") this.retrying(line, name, code);
     if (before !== undefined && before.code === code && before.device === device) return;
     this.o.log(`cloud: ${action} of declared seat ${name} on line ${line} failed: ${String(err)}`);
     this.o.record({

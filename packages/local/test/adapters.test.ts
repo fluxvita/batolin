@@ -1206,6 +1206,11 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     const batch = await a.conn.next((f) => f["event"] === "deliver");
     assert.deepEqual((batch["ids"] as string[]).sort(), [id, notice.messageId].sort());
     assert.match(String(batch["text"]), /this session is now seat rev on line default/);
+    // The same batch for a person to read (4.14): beside the text, without its markers.
+    const shown = batch["shown"] as { sender: string; session: string | null; text: string };
+    assert.deepEqual([shown.sender, shown.session], ["orch, system", null]);
+    assert.match(shown.text, /^From orch\n {2}review this\n\nFrom system\n {2}this session is now/);
+    assert.doesNotMatch(shown.text, /<<<|batolin reply/);
   });
 
   // Fails if a started that is refused (its launch failed already) marks the seat's current
@@ -1293,7 +1298,7 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
         host: "claude-code",
         sessionId: null,
         hostPid: 7000,
-        hostStart: "Wed Dec  2 11:03:10 2026",
+        hostStart: Date.UTC(2026, 11, 2, 11, 3, 10),
       },
     );
     for (const i of [byId, byPid])
@@ -3003,7 +3008,7 @@ describe("instances: per_batch (4.7, 4.14)", () => {
       host: "antigravity",
       sessionId: "c2",
       hostPid: 5010,
-      hostStart: "Mon Dec 14 22:00:00 2026",
+      hostStart: Date.UTC(2026, 11, 14, 22, 0, 0),
     });
     assert.equal(made.hostPid, null);
     assert.equal(made.hostStart, null);
@@ -3012,15 +3017,15 @@ describe("instances: per_batch (4.7, 4.14)", () => {
       host: "claude-code",
       sessionId: "s3",
       hostPid: 5011,
-      hostStart: "Mon Dec 14 22:00:00 2026",
+      hostStart: Date.UTC(2026, 11, 14, 22, 0, 0),
     });
     assert.equal(resident.hostPid, 5011);
-    assert.equal(resident.hostStart, "Mon Dec 14 22:00:00 2026");
+    assert.equal(resident.hostStart, Date.UTC(2026, 11, 14, 22, 0, 0));
     const handed = s.store.identities.handToAdapter(made.seq, {
       host: "antigravity",
       sessionId: "c2",
       hostPid: 5012,
-      hostStart: "Mon Dec 14 22:01:00 2026",
+      hostStart: Date.UTC(2026, 11, 14, 22, 1, 0),
       defaults: { push: [], confirms: false },
     });
     assert.equal(handed?.hostPid, null);
@@ -3084,7 +3089,7 @@ describe("instances: per_batch (4.7, 4.14)", () => {
           host: "antigravity",
           sessionId: null,
           hostPid: 5010,
-          hostStart: "Mon Dec 14 22:00:00 2026",
+          hostStart: Date.UTC(2026, 11, 14, 22, 0, 0),
         }),
       /an instance of antigravity needs its session id/,
     );

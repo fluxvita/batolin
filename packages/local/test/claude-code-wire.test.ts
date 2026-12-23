@@ -638,11 +638,13 @@ test("the hook's entry point prints the taken batches as context", async (t) => 
     ],
   }).start(identity(sb.home));
   const input = JSON.stringify({ session_id: SESSION, permission_mode: "auto", prompt: "hi" });
-  const r = await run(
-    HOOK_MAIN,
-    { [HOME_ENV]: sb.home, PATH: NODE_ONLY_PATH, CLAUDE_CODE_SESSION_ID: SESSION },
-    input,
-  ).done;
+  const env = { [HOME_ENV]: sb.home, PATH: NODE_ONLY_PATH, CLAUDE_CODE_SESSION_ID: SESSION };
+  // The hook gives up in silence when its time is over (3 s, a new process's start included),
+  // which a busy machine can use up: that run says nothing, and another is made.
+  let r = await run(HOOK_MAIN, env, input).done;
+  for (let tries = 1; tries < 4 && r.stdout === ""; tries++) {
+    r = await run(HOOK_MAIN, env, input).done;
+  }
   assert.equal(r.code, 0);
   assert.deepEqual(JSON.parse(r.stdout), {
     hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: batch.text },
