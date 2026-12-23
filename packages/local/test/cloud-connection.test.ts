@@ -15,6 +15,7 @@ import {
 import type { RenewResult } from "../src/cloud/token-client.ts";
 import type { DialOptions, DialResult } from "../src/cloud/websocket.ts";
 import { type DeviceKey, thumbprint } from "../src/device-key.ts";
+import { hubSchema } from "../src/hub/lan/hub-schema.ts";
 
 // The device's connection to the cloud (5.10 "连接"), with the token endpoint, the dialling and
 // the clock stood in: what it sends, when it tries again, and what each end code does.
@@ -78,6 +79,7 @@ const flush = async () => {
 
 /** One socket the fake dial handed out: what was sent on it, and the server's side. */
 class FakeSocket {
+  readonly localAddress = "192.168.1.5";
   sent: Record<string, unknown>[] = [];
   closes: [number | undefined, string | undefined][] = [];
   readonly o: DialOptions;
@@ -202,6 +204,19 @@ function decode(jws: string) {
 }
 
 describe("connecting", () => {
+  // Fails if the address the open connection goes from is not given (a network change elsewhere
+  // would cut it, CloudLink), or one is given without a connection.
+  it("the connection's own address: while it is open", async () => {
+    const r = rig();
+    assert.equal(r.conn.localAddress(), null);
+    r.conn.start();
+    const s = await r.up();
+    assert.equal(r.conn.localAddress(), "192.168.1.5");
+    s.drop();
+    await flush();
+    assert.equal(r.conn.localAddress(), null, "dropped");
+  });
+
   // Fails if the handshake does not carry the token and a proof for GET on the connection's
   // address with that token's ath, or the first frame is not hello with the version and the
   // queue position, or the state and hello's reply are not passed on.
@@ -239,15 +254,25 @@ describe("connecting", () => {
       {
         op: "hello",
         v: 1,
-        device: { version: "0.0.0-test", rules_versions: [1, 2, 3] },
+        device: { version: "0.0.0-test", rules_versions: [1, 2, 3], hub_schema: hubSchema() },
         queue: { id: "q-1", seq: 7 },
       },
     ]);
     assert.deepEqual(r.states, ["connecting"]);
+    assert.equal(r.conn.hubOfHello(), null, "no reply yet");
     await r.up();
     assert.deepEqual(r.states, ["connecting", "connected"]);
     assert.equal(r.hellos.length, 1);
     assert.equal(r.conn.state, "connected");
+    // A reply without `hub` (a public deployment, a hub from before 0040): undefined, kept apart
+    // from no reply at all; one with it: as given (hub accept's check, 0040).
+    assert.equal(r.conn.hubOfHello(), undefined);
+    const lan = { device_name: "box", version: "0.2.0", hub_schema: hubSchema() };
+    r.conn.connectNow();
+    await flush();
+    (r.sockets.at(-1) as FakeSocket).hello({ device_id: KEY.thumbprint, lines: [], hub: lan });
+    await flush();
+    assert.deepEqual(r.conn.hubOfHello(), lan);
   });
 
   // Fails if a token with time left is renewed again, or one with under 5 minutes is not.

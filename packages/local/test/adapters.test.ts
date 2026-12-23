@@ -166,6 +166,7 @@ describe("dsh's scan list (4.11 dsh)", () => {
   const DSH = testDeclaration("dsh", {
     account_env: ["DSH_HOME"],
     default_account: "explicit",
+    install_dirs: ["~/.local/share/dsh/bin"],
     instances: "per_batch",
   });
   // Fails if dsh's default account (~/.dsh) is in its adapter's scan list without being taken in
@@ -199,6 +200,17 @@ describe("dsh's scan list (4.11 dsh)", () => {
     await assert.rejects(
       s.adapter(testDeclaration("claude-code", { default_account: "explicit" })),
       /default_account for claude-code is implicit, not explicit/,
+    );
+    // The same for install_dirs (4.14): known before any hello, so a hello may not move them.
+    await assert.rejects(
+      s.adapter(
+        testDeclaration("dsh", {
+          account_env: ["DSH_HOME"],
+          default_account: "explicit",
+          install_dirs: ["/tmp/elsewhere"],
+        }),
+      ),
+      /install_dirs for dsh/,
     );
   });
 

@@ -48,6 +48,12 @@ describe("reading a resident process's environment", () => {
       HOME: "/h",
       X: "1",
     });
+    // A name read twice: one may be inside another variable's value ("NOTE=a CLAUDE_CONFIG_DIR=/x"),
+    // which cannot be told apart, so neither is taken (8.3).
+    assert.deepEqual(
+      parsePsEnv(`${args} CLAUDE_CONFIG_DIR=/real NOTE=a CLAUDE_CONFIG_DIR=/planted HOME=/h`, args),
+      { NOTE: "a", HOME: "/h" },
+    );
   });
 
   // Fails if ps output with no variable after the command line is taken for an empty

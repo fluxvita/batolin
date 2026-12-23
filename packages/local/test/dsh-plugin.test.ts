@@ -58,6 +58,8 @@ async function setup(
     onPublish?: ChannelOptions["onPublish"];
     agents?: Map<string, unknown>;
     toolTimeoutMs?: number;
+    /** dsh's defineTool refuses the tool (a dsh the tool's definition does not suit). */
+    defineToolThrows?: string;
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "bl-dplg-"));
@@ -72,7 +74,9 @@ async function setup(
   );
   writeFileSync(
     join(pkg, "node_modules", "@deepseek-ai", "dsh-tools", "index.js"),
-    "export function defineTool(d) { return d; }\n",
+    o.defineToolThrows === undefined
+      ? "export function defineTool(d) { return d; }\n"
+      : `export function defineTool() { throw new Error(${JSON.stringify(o.defineToolThrows)}); }\n`,
   );
   for (const [name, text] of Object.entries(pluginFiles(o.version ?? "0.3.0"))) {
     writeFileSync(join(pkg, name), text);
@@ -87,10 +91,11 @@ async function setup(
     "let n = 0; export function createUserMessage(input) { n += 1; return { id: 'm' + n, role: 'user', ...input }; }\n",
   );
   const socketPath = join(dir, "dsh-plugin.sock");
+  const logs: string[] = [];
   const channel = new PluginChannel({
     path: socketPath,
     version: "0.3.0",
-    log: () => {},
+    log: (l) => logs.push(l),
     isAccount: () => true,
     ...(o.onPublish === undefined ? {} : { onPublish: o.onPublish }),
   });
@@ -114,7 +119,12 @@ async function setup(
           },
         };
       }
-      if (name === "agents") return { get: (id: string) => o.agents?.get(id) };
+      if (name === "agents") {
+        return {
+          get: (id: string) => o.agents?.get(id),
+          list: () => [...(o.agents?.values() ?? [])],
+        };
+      }
       if (name === "sessions") {
         return {
           flush: async (s: { id: string }) => {
@@ -146,7 +156,17 @@ async function setup(
       retryMs: 20,
       ...(o.toolTimeoutMs === undefined ? {} : { toolTimeoutMs: o.toolTimeoutMs }),
     });
-  return { channel, start, emit, flushed, mod, pkg, tools, unregistered: () => unregistered };
+  return {
+    channel,
+    start,
+    emit,
+    flushed,
+    mod,
+    pkg,
+    tools,
+    logs,
+    unregistered: () => unregistered,
+  };
 }
 
 test("the files: a bundle patch inserting the plugin, dsh 0.3 engines, batolin's version", () => {
@@ -254,6 +274,36 @@ test("titles, turn ends and approvals are passed on; a disposed agent's session 
   ]);
   s.emit("agent/disposed", { agent: a });
   await until(() => s.channel.sessions().size === 0);
+});
+
+// Fails if a session already open when the plugin comes up (dsh-tui composes the profile after
+// its first session) is not reported, a TUI's session (a bare UUID, not headless's session-<uuid>)
+// is left out, an id of another shape is let in or said more than once, or the accepted hello is
+// not logged (4.11 "dsh").
+test("sessions open before it, a TUI's bare UUID; a bad id said once; the hello logged", async (t) => {
+  const tui = "d22d5137-3018-4e1f-a8de-8febb1874966";
+  const s = await setup(t, { agents: new Map<string, unknown>([[tui, agent(tui)]]) });
+  s.start();
+  await s.channel.listen();
+  await until(() => s.channel.sessions().size === 1);
+  assert.deepEqual(
+    [...s.channel.sessions().values()].map((x) => x.sessionId),
+    [tui],
+  );
+  assert.ok(
+    s.logs.some((l) => /dsh plugin 0\.3\.0 connected: web of \/h\/dsh/.test(l)),
+    s.logs.join("\n"),
+  );
+  s.emit("agent/created", { agent: agent("../etc") });
+  s.emit("agent/status");
+  await until(() => s.logs.some((l) => l.includes("is not dsh's")));
+  s.emit("agent/status");
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(s.logs.filter((l) => l.includes("is not dsh's")).length, 1);
+  assert.deepEqual(
+    [...s.channel.sessions().values()].map((x) => x.sessionId),
+    [tui],
+  );
 });
 
 test("a plugin of another major version is refused and stops trying", async (t) => {
@@ -423,4 +473,30 @@ test("the tool: timeout, cancel, a late answer dropped; unregistered on dispose"
   assert.equal((await next)["id"], "third");
   s.emit("dispose");
   assert.equal(s.unregistered(), 1);
+});
+
+// Fails if a tool dsh refuses to register keeps the plugin from reaching batolin (its sessions not
+// reported, so none claimed), or the refusal is not told to the adapter (logged, once).
+test("the tool not registered: the plugin connects all the same, and says why", async (t) => {
+  const s = await setup(t, { defineToolThrows: "parameters.action: enum not supported" });
+  await s.channel.listen();
+  s.start();
+  s.emit("agent/created", { agent: agent(S1) });
+  await until(() => s.channel.sessions().size === 1);
+  assert.equal(s.tools.length, 0, "no tool");
+  await until(() => s.logs.some((l) => l.includes("not registered")));
+  const said = s.logs.filter((l) => l.includes("not registered"));
+  assert.equal(said.length, 1);
+  assert.match(
+    said[0] ?? "",
+    /web of \/h\/dsh\): the tool batolin is not registered: parameters\.action: enum not supported/,
+  );
+});
+
+// Fails if the plugin does not declare the dsh services it uses: a profile composed as dsh-tui
+// composes one hands a plugin only those, so its sessions went untitled and unclaimed (0.21.3).
+test("inject: the dsh services the plugin uses are declared", async (t) => {
+  const s = await setup(t);
+  const declared = (s.mod as unknown as { inject?: string[] }).inject;
+  assert.deepEqual([...(declared ?? [])].sort(), ["agents", "sessionTitle", "sessions", "tools"]);
 });

@@ -15,6 +15,7 @@ import type { Admission } from "../device/auth.ts";
 import type { MetaChain } from "../storage.ts";
 import { LAN_NAME } from "./account-name.ts";
 import { addConfirmKey, LAN_CONFIRM_KEYS } from "./confirm-keys.ts";
+import { LAN_DEVICE_SCHEMAS } from "./device-schemas.ts";
 import { LAN_HANDOVERS } from "./handover.ts";
 import { LAN_JOINS } from "./joining.ts";
 import { LAN_REJOINS } from "./rejoins.ts";
@@ -40,7 +41,14 @@ const LAN_ACCOUNTS = `
 export const LAN_CHAIN: MetaChain = {
   key: "lan_schema",
   name: "LAN",
-  steps: [LAN_ACCOUNTS, LAN_CONFIRM_KEYS, LAN_JOINS, LAN_HANDOVERS, LAN_REJOINS],
+  steps: [
+    LAN_ACCOUNTS,
+    LAN_CONFIRM_KEYS,
+    LAN_JOINS,
+    LAN_HANDOVERS,
+    LAN_REJOINS,
+    LAN_DEVICE_SCHEMAS,
+  ],
 };
 
 /** A refusal: what is wrong, in words for a person. */

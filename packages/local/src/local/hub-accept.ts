@@ -47,6 +47,13 @@ import { enableHub, hubDir, runningHubAt, spawnHub } from "../hub/lan/control.ts
 import { chunkBytes, HANDED_OVER, TRANSFER_MS } from "../hub/lan/handover.ts";
 import { initHub, type Listen, readHub, writeHubFile } from "../hub/lan/hub-data.ts";
 import {
+  hubSchema,
+  mismatch,
+  mismatchError,
+  parseHubSchema,
+  reportedVersion,
+} from "../hub/lan/hub-schema.ts";
+import {
   type AddressCheck,
   checkMoved,
   type Moved,
@@ -54,12 +61,15 @@ import {
   movedAddressProblem,
 } from "../hub/lan/moved.ts";
 import { openLanStores } from "../hub/lan/start.ts";
+import { VERSION } from "../version.ts";
 import { operatorOnly } from "./cloud-proposals.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 
 /** The control channel to the old hub (CloudLink): requests, and streams opened on it. */
 export interface HubPort {
   request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  /** The hub's `hub` in its last hello reply (0040): null before one, undefined if it had none. */
+  hubOfHello?(): unknown;
   openStream(
     op: string,
     params: Record<string, unknown>,
@@ -685,6 +695,38 @@ export function listenProblemNow(address: string, port: number): Promise<string 
 const PROPOSAL_ID = /^[A-Za-z0-9_-]{22}$/;
 
 /**
+ * Decision 0040, check 2: this device's hub storage version against the hub's (its hello reply),
+ * before the second confirmation. Throws schema_mismatch, naming whose batolin to upgrade (the
+ * hub's when it did not say); offline when there has been no reply to compare with yet.
+ */
+function sameHubSchema(home: string, hub: HubPort): void {
+  // null: no reply yet; undefined: a reply without `hub` (a hub from before 0040).
+  const said = hub.hubOfHello === undefined ? null : hub.hubOfHello();
+  if (said === null) {
+    throw new ProtocolError(
+      "offline",
+      "not connected to the hub yet: its hub storage version is not known (decision 0040)",
+    );
+  }
+  const s = (typeof said === "object" ? said : {}) as Record<string, unknown>;
+  const text = (v: unknown) => (typeof v === "string" ? v : null);
+  const cloud = readCloudFile(home);
+  const m = mismatch(
+    {
+      device_name: text(s["device_name"]),
+      version: reportedVersion(s["version"]),
+      hub_schema: parseHubSchema(s["hub_schema"]),
+    },
+    {
+      device_name: cloud.kind === "present" ? cloud.file.device_name : null,
+      version: VERSION,
+      hub_schema: hubSchema(),
+    },
+  );
+  if (m !== null) throw mismatchError(m);
+}
+
+/**
  * The local request `hub.accept {proposal_id, listen, port}` (operators only): the target's half
  * of a hand-over the person on this device has just confirmed (batolin hub accept). Without a
  * link to a LAN hub: not_found.
@@ -722,7 +764,11 @@ export function hubAcceptHandlers(o: {
           if (id !== undefined && (typeof id !== "string" || !PROPOSAL_ID.test(id))) {
             throw new ProtocolError("bad_request", "proposal_id");
           }
-          return { under_way: acceptCheck(o.home, id as string | undefined) };
+          const under = acceptCheck(o.home, id as string | undefined);
+          // 0040: confirmed here only between equal hub storage versions, before anything
+          // freezes; one under way was checked when it was confirmed.
+          if (under === null && o.hub !== null) sameHubSchema(o.home, o.hub);
+          return { under_way: under };
         }
         if (typeof id !== "string" || !PROPOSAL_ID.test(id)) {
           throw new ProtocolError("bad_request", "proposal_id");

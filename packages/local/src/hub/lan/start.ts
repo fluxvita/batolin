@@ -9,12 +9,13 @@ import type { IncomingMessage } from "node:http";
 import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import { networkInterfaces } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { readOwnFile, sweepReplaceTemps } from "../../files.ts";
 import { prepareHome } from "../../home.ts";
 import { acquirePidLock, releasePidLock } from "../../local/lock.ts";
 import { openDatabase } from "../../sqlite.ts";
+import { VERSION } from "../../version.ts";
 import { ControlPlane } from "../control/plane.ts";
 import { DeviceAuth } from "../device/auth.ts";
 import { Notices } from "../device/notices.ts";
@@ -46,9 +47,18 @@ import { keepAwake } from "./awake.ts";
 import { pemOf } from "./certificate.ts";
 import { revokeConfirmKeysOfDevice } from "./confirm-keys.ts";
 import { Confirming } from "./confirming.ts";
+import { recordDeviceSchema } from "./device-schemas.ts";
 import { FOLLOW_MS, followAddress } from "./follow.ts";
+import {
+  HANDED_OVER_FILE,
+  type HandedOver,
+  handedOverRecord,
+  pastExp,
+  writeHandedOver,
+} from "./handed-over.ts";
 import { HANDOVER_OPS, Handover } from "./handover.ts";
 import { type Listen, readHub, writeHubFile } from "./hub-data.ts";
+import { hubSchema } from "./hub-schema.ts";
 import { Joining } from "./joining.ts";
 import { LocalResetRefused, resetAdminLocally } from "./local-reset.ts";
 import { Advertiser, advertisable, type MdnsTransport } from "./mdns/service.ts";
@@ -140,6 +150,21 @@ export function openLanStores(dir: string): { control: DatabaseSync; relay: Data
 }
 
 /**
+ * The name of this machine's own device (0040's details): its cloud.json, next to the hub's
+ * data directory (`<data directory>/hub`); null when it cannot be read.
+ */
+export function hubDeviceName(dir: string): string | null {
+  // Read here, not through cloud-file.ts: the hub's core stays apart from the device's (0028).
+  try {
+    const text = readOwnFile(join(dirname(dir), "cloud.json"));
+    const name = text === null ? null : (JSON.parse(text) as { device_name?: unknown }).device_name;
+    return typeof name === "string" ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Starts the LAN hub whose files are in `dir`. Refuses (throws) when the directory fails its
  * check, another process holds its lock, the hub is not initialized or its files do not agree,
  * a database fails to open, or an address cannot be listened on. Nothing is left held after a
@@ -179,6 +204,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     if (hub === null) {
       throw new LanHubStartError(`${checked.path} has no hub: batolin hub start initializes it`);
     }
+    // hub.json, under a name retire() does not shadow.
+    const hubFile = hub.file;
     // A hand-over to this machine not yet committed (5.11): nothing listens before the old hub's
     // hub.moved exists.
     const accepting = readAcceptRecord(checked.path);
@@ -206,6 +233,11 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       db.close();
     });
     startHooks.afterStores();
+    // Past its hand-over's exp while this machine was off (5.11 step 4): retired now, before
+    // anything listens or is advertised, and never started again.
+    if (pastExp(db, options.now?.() ?? Date.now())) {
+      throw new Retiring(handedOverRecord(db, hub.file.network_id));
+    }
     // The holder's key (process.ts ADDR_FILE): in the recorded address only, never sent.
     const key = newHolderKey();
     const holderRequests = new HolderRequests(key, options.now);
@@ -247,18 +279,19 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       if (retiring || self === null) return;
       retiring = true;
       const hub = self;
+      // What it leaves (handed-over.json), read while its database is open.
+      let record: HandedOver | null = null;
+      try {
+        record = handedOverRecord(db, hubFile.network_id);
+      } catch (err) {
+        log(`retiring: the hand-over's record not read: ${String(err)}`);
+      }
       void hub
         .close()
         .catch((err: unknown) => log(`retiring: closing: ${String(err)}`))
         .then(() => {
           // Each on its own: one that cannot be removed does not keep the others.
-          for (const name of RETIRED_FILES) {
-            try {
-              rmSync(join(checked.path, name), { force: true });
-            } catch (err) {
-              log(`retiring: ${name} not removed: ${String(err)}`);
-            }
-          }
+          leaveRecord(checked.path, record, log);
           log("retired: this hub's key and state are removed");
         })
         .finally(() => options.onRetired?.());
@@ -288,6 +321,11 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     handover = new Handover({
       db,
       relayDb,
+      ownSide: () => ({
+        device_name: hubDeviceName(checked.path),
+        version: VERSION,
+        hub_schema: hubSchema(),
+      }),
       proposals,
       networkId: hub.file.network_id,
       epoch: hub.file.epoch,
@@ -373,6 +411,22 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         ops: HANDOVER_OPS,
         handle: (c, op, params, streams) => handOver.handle(c, op, params, streams),
       }),
+      // What each device says of the hub's storage version, and the hub's own (0040).
+      lanHello: {
+        hub: () => ({
+          device_name: hubDeviceName(checked.path),
+          version: VERSION,
+          hub_schema: hubSchema(),
+        }),
+        seen: (device, version, schema) =>
+          recordDeviceSchema(
+            db,
+            device,
+            version,
+            schema,
+            Math.floor((options.now?.() ?? Date.now()) / 1000),
+          ),
+      },
       // Handing over: every change refused; handed over: hub.moved to whoever connects.
       frozen: () => handOver.frozen(),
       movedEvent: () => handOver.movedEvent(),
@@ -728,7 +782,45 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
   } catch (err) {
     await closeServers();
     undo();
+    if (err instanceof Retiring) {
+      leaveRecord(checked.path, err.record, log);
+      log("retired at start: handed over, past its exp: this hub's key and state are removed");
+      throw new LanHubStartError(
+        "this hub was handed over and its hand-over is past its exp: it is retired (batolin hub status)",
+      );
+    }
     throw err;
+  }
+}
+
+/** Thrown inside startLanHub: the hub is to retire (past its hand-over's exp), with its record. */
+class Retiring extends Error {
+  readonly record: HandedOver | null;
+  constructor(record: HandedOver | null) {
+    super("retiring");
+    this.record = record;
+  }
+}
+
+/**
+ * The hub retired (5.11 step 4): its record written (handed-over.json), then its key and every
+ * file only the hub uses removed, each on its own (one that cannot be does not keep the others).
+ * hub.log stays.
+ */
+function leaveRecord(dir: string, record: HandedOver | null, log: (line: string) => void): void {
+  if (record !== null) {
+    try {
+      writeHandedOver(dir, record);
+    } catch (err) {
+      log(`retiring: ${HANDED_OVER_FILE} not written: ${String(err)}`);
+    }
+  }
+  for (const name of RETIRED_FILES) {
+    try {
+      rmSync(join(dir, name), { force: true });
+    } catch (err) {
+      log(`retiring: ${name} not removed: ${String(err)}`);
+    }
   }
 }
 

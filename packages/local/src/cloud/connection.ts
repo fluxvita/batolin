@@ -33,6 +33,7 @@
 // hello's reply and the events, and makes requests.
 
 import type { DeviceKey } from "../device-key.ts";
+import { hubSchema } from "../hub/lan/hub-schema.ts";
 
 /** The rules versions this device acts on, reported in hello (5.10 rules_versions). */
 export const DEVICE_RULES_VERSIONS: readonly number[] = [1, 2, 3];
@@ -82,6 +83,8 @@ export const REAL_TIMERS: ConnectionTimers = {
 
 /** The part of a WebSocketClient the connection uses. */
 export interface Socket {
+  /** This machine's address the connection goes from (WebSocketClient); null: not known. */
+  readonly localAddress?: string | null;
   send(text: string): boolean;
   close(code?: number, reason?: string): void;
 }
@@ -180,6 +183,17 @@ export class CloudConnection {
   /** The cloud's clock minus the device's (ms), from the last token reply; null before one. */
   skew(): number | null {
     return this.o.skew?.() ?? null;
+  }
+
+  /** The last hello reply taken; null before one. */
+  private helloReply: Record<string, unknown> | null = null;
+
+  /**
+   * A LAN hub's `hub` in the last hello reply (0040): null before any reply, undefined when the
+   * reply had none (a hub from before 0040).
+   */
+  hubOfHello(): unknown {
+    return this.helloReply === null ? null : this.helloReply["hub"];
   }
 
   /** Starts connecting (and keeping connected). */
@@ -295,6 +309,14 @@ export class CloudConnection {
     return this.stateNow === "connected" ? this.connections : null;
   }
 
+  /**
+   * This machine's address the open connection goes from (before hello's reply too); null
+   * without a connection, or when it is not known.
+   */
+  localAddress(): string | null {
+    return this.link?.socket?.localAddress ?? null;
+  }
+
   private setState(state: ConnectionState): void {
     if (state === this.stateNow) return;
     this.stateNow = state;
@@ -403,7 +425,13 @@ export class CloudConnection {
         v: 1,
         // The rules versions this device acts on (4.15, 5.10): the cloud gives no newer. 3: a
         // collaborator's view, and whose each name is (parties) in every decision (6.2).
-        device: { version: this.o.version, rules_versions: DEVICE_RULES_VERSIONS },
+        // hub_schema: the hub storage version this batolin builds a new hub at (0040), for a
+        // LAN hub's hand-over to this device.
+        device: {
+          version: this.o.version,
+          rules_versions: DEVICE_RULES_VERSIONS,
+          hub_schema: hubSchema(),
+        },
         queue: this.o.queue(),
       }),
     );
@@ -413,6 +441,7 @@ export class CloudConnection {
   private helloTaken(link: Link, reply: Record<string, unknown>): void {
     this.timers.clearTimeout(link.helloTimer);
     link.helloDone = true;
+    this.helloReply = reply;
     this.connections += 1;
     this.backoff = BACKOFF_FIRST_MS;
     this.setState("connected");

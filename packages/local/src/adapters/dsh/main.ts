@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { checkHome, resolveHome, UnsafeHomeError } from "../../home.ts";
 import { VERSION } from "../../version.ts";
 import { connectAdapter } from "../claude-code/wire.ts";
+import { hostExeFrom } from "../host-command.ts";
 import { DshAdapter } from "./adapter.ts";
 
 process.stderr.on("error", () => {});
@@ -46,6 +47,8 @@ const adapter = new DshAdapter({
   // Where batolin's dsh plugin connects (4.11 "dsh").
   pluginSocket: join(home, "dsh-plugin.sock"),
   builtin: BUILTIN,
+  // The dsh batolin start found (hosts.json), handed by the local process (4.14).
+  hostExe: hostExeFrom(process.env),
   log,
 });
 let running: Promise<void> | null = null;

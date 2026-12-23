@@ -51,6 +51,17 @@ export function looksLikeAccount(dir: string, host: AccountHost = "claude-code")
  * not look like an account directory, or is in a git working tree (a prompt in a message
  * could otherwise have settings and a skill written into a project and committed with it).
  */
+/**
+ * A session naming the program batolin runs (--exe, --dsh): refused, before anything is run
+ * (8.3: hosts.json and accounts.json's dsh redirect what batolin runs later).
+ */
+export function refuseExe(what: string): RequestError {
+  return new RequestError({
+    code: "not_allowed",
+    message: `${what}: a session does not name the program batolin runs (--exe, --dsh): run it in your own terminal`,
+  });
+}
+
 export function refuseSessionDir(
   dir: string,
   what: string,
@@ -119,7 +130,8 @@ export class SetupRecorder {
 
   private readonly ctx: CommandContext;
   private readonly client: Client | null;
-  private readonly session: boolean;
+  /** Whether a session runs the command (4.13): what it may send is narrower. */
+  readonly session: boolean;
   readonly command: string;
 
   constructor(ctx: CommandContext, client: Client | null, session: boolean, command: string) {
