@@ -215,8 +215,7 @@ describe("batolin statusline install and uninstall", () => {
 
 /** `statusline run` as its own process, as the host runs it. */
 function runLine(env: NodeJS.ProcessEnv, input = "{}") {
-  return new Promise<{ out: string; ms: number }>((resolve) => {
-    const t0 = performance.now();
+  return new Promise<{ out: string }>((resolve) => {
     const child = spawn(process.execPath, [CLI_ENTRY, "statusline", "run"], {
       env,
       stdio: ["pipe", "pipe", "ignore"],
@@ -226,9 +225,20 @@ function runLine(env: NodeJS.ProcessEnv, input = "{}") {
     child.stdout.on("data", (c: string) => {
       out += c;
     });
-    child.on("close", () => resolve({ out, ms: performance.now() - t0 }));
+    child.on("close", () => resolve({ out }));
     child.stdin.end(input);
   });
+}
+
+/**
+ * What the status line shows, asked again while it shows nothing: it gives up after 2 s from its
+ * start, by design, which on a busy computer is not enough. One that never finds what it is to
+ * show shows nothing each time.
+ */
+async function shown(env: NodeJS.ProcessEnv): Promise<string> {
+  let out = "";
+  for (let i = 0; i < 6 && out === ""; i++) out = (await runLine(env)).out;
+  return out;
 }
 
 describe("batolin statusline: what is batolin's, and the record", () => {
@@ -266,6 +276,8 @@ describe("batolin statusline: what is batolin's, and the record", () => {
   // is run (M3): it would run itself.
   it("a batolin status line in the record is never run", async (t) => {
     const s = await serve(t);
+    // Left behind by the command as soon as it is run, whatever becomes of its output.
+    const ran = join(s.home, "ran");
     writeFileSync(
       s.file,
       `${JSON.stringify({ statusLine: { type: "command", command: s.ours } })}\n`,
@@ -277,7 +289,7 @@ describe("batolin statusline: what is batolin's, and the record", () => {
         accounts: [
           {
             config_dir: s.dir,
-            status_line: { type: "command", command: `${s.ours} | cat; printf LOOP` },
+            status_line: { type: "command", command: `: > "${ran}"; ${s.ours} | cat; printf LOOP` },
           },
         ],
       })}\n`,
@@ -285,7 +297,7 @@ describe("batolin statusline: what is batolin's, and the record", () => {
     );
     const r = await runLine(s.env);
     assert.equal(r.out, "");
-    assert.ok(r.ms < 1500, `${r.ms} ms`);
+    assert.equal(existsSync(ran), false, "not run");
   });
 
   // Fails if the record is not found when CLAUDE_CONFIG_DIR names the account through a link or
@@ -299,11 +311,11 @@ describe("batolin statusline: what is batolin's, and the record", () => {
     assert.equal((await run(["statusline", "install", "--yes"], s.env)).code, EXIT.ok);
     const link = join(s.home, "claude-link");
     symlinkSync(s.dir, link);
-    assert.equal((await runLine({ ...s.env, CLAUDE_CONFIG_DIR: link })).out, "mine");
+    assert.equal(await shown({ ...s.env, CLAUDE_CONFIG_DIR: link }), "mine");
     const upper = s.dir.replace(/\.claude$/, ".CLAUDE");
     if (existsSync(upper)) {
       // A file system that ignores case (macOS by default).
-      assert.equal((await runLine({ ...s.env, CLAUDE_CONFIG_DIR: upper })).out, "mine");
+      assert.equal(await shown({ ...s.env, CLAUDE_CONFIG_DIR: upper }), "mine");
       // Installed through another case: recorded as the file system spells it, found again.
       assert.equal((await run(["statusline", "uninstall", "--yes"], s.env)).code, EXIT.ok);
       const r = await run(["statusline", "install", "--yes", "--config-dir", upper], s.env);

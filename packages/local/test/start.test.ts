@@ -317,6 +317,33 @@ describe("batolin start: a local process of another version", () => {
     );
   });
 
+  // Fails if start gives an old version less time to go than its own steps may take (about 20 s)
+  // or than local stop does (4.13: 25 s), or has no limit.
+  it("the old one given 25 s to stop", async (t) => {
+    const old = ctxWith(t, ["0.0.1"], "0.0.1");
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    let ended = "";
+    const run = localProcess(old.ctx, old.sb.home, {}, () => {}).then(
+      () => {
+        ended = "replaced";
+      },
+      (e: Error) => {
+        ended = e.message;
+      },
+    );
+    const pass = async (ms: number) => {
+      for (let i = 0; i < ms; i += 100) {
+        for (let k = 0; k < 5; k++) await new Promise((r) => setImmediate(r));
+        t.mock.timers.tick(100);
+      }
+    };
+    await pass(24_000);
+    assert.equal(ended, "", "still waited for");
+    await pass(3_000);
+    assert.match(ended, /did not stop/);
+    await run;
+  });
+
   // Fails if the disabled mark is taken away before the local process is up: one that cannot
   // be started (exit 4) must leave batolin disabled.
   it("no local process: the disabled mark stays", async (t) => {
@@ -937,7 +964,7 @@ describe("start: accounts from the environment and running sessions (4.13 step 2
     const row = (exe: string, args: string, owner = uid) => ({
       ppid: 1,
       uid: owner,
-      start: "x",
+      start: null,
       exe,
       args,
     });
@@ -1065,7 +1092,7 @@ describe("start: what a session may not redirect (8.3)", () => {
     for (const d of [join(plain, "projects"), join(inTree, "projects"), join(repo, ".git")])
       mkdirSync(d, { recursive: true });
     const uid = process.getuid?.() ?? 0;
-    const row = (args: string) => ({ ppid: 1, uid, start: "x", exe: "claude", args });
+    const row = (args: string) => ({ ppid: 1, uid, start: null, exe: "claude", args });
     const table = new Map([
       [201, row("claude --resume a")],
       [202, row("claude --resume b")],

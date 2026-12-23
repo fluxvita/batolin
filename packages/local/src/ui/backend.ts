@@ -23,11 +23,12 @@ import { readOwnFile } from "../files.ts";
 import { isDisabled } from "../home.ts";
 import { listenProblemNow } from "../local/hub-accept.ts";
 import { FOLLOWED_FIELDS } from "../local/local-follow.ts";
-import { validateConfig } from "../protocol/config.ts";
+import { type Config, validateConfig } from "../protocol/config.ts";
 import { VERSION } from "../version.ts";
 import { BOARD_LINES_MAX, type BoardSource, Boards, type Inbox, linesParam } from "./board.ts";
 import { INBOX_OPS, PRESENCE, UiInbox } from "./inbox.ts";
 import { Presence } from "./presence.ts";
+import { RulesGuard } from "./rules-guard.ts";
 import type { Timers, UiBackend, UpstreamState } from "./server.ts";
 import { shellLine } from "./shell.ts";
 import type { Terminals } from "./terminal.ts";
@@ -144,6 +145,10 @@ export class CliBackend implements UiBackend {
     const { client } = await this.clientFor(line);
     if (op === "account.list") return accountRows(this.o.ctx, client);
     if (op === "primary.list") return this.primary(client);
+    if (op === "rules.write") return this.rulesGuard(client).write(params);
+    if (op === "rules.check" && RulesGuard.asks(params)) {
+      return this.rulesGuard(client).check(params);
+    }
     return client.request(op, params, { signal: this.o.ctx.signal });
   }
 
@@ -425,15 +430,29 @@ export class CliBackend implements UiBackend {
     return out;
   }
 
-  /** config.json's ui.primary, read as it is now; none when it cannot be read or is not valid. */
+  /** config.json's ui.primary; none when it cannot be read or is not valid. */
   private configuredPrimary(): { line: string; seat: string }[] {
-    if (this.o.home === null) return [];
+    return this.config()?.ui.primary ?? [];
+  }
+
+  /** config.json, read as it is now; null when it cannot be read or is not valid. */
+  private config(): Config | null {
+    if (this.o.home === null) return null;
     try {
       const text = readOwnFile(join(this.o.home, "config.json"));
-      return text === null ? [] : (validateConfig(text).config?.ui.primary ?? []);
+      return text === null ? null : validateConfig(text).config;
     } catch {
-      return [];
+      return null;
     }
+  }
+
+  /** What a rules text not saved yet would widen, and rules.write held to it (4.13). */
+  private rulesGuard(client: Client): RulesGuard {
+    const declared = this.config()?.seats ?? [];
+    return new RulesGuard({
+      ask: (op, params) => client.request(op, params, { signal: this.o.ctx.signal }),
+      isDeclared: (line, name) => declared.some((s) => s.line === line && s.name === name),
+    });
   }
 
   /**

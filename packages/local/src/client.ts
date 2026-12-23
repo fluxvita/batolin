@@ -68,6 +68,19 @@ export class RequestError extends Error {
 }
 
 /**
+ * A refusal made here with what to do about it, a line each (also `advice` in --json). Only an
+ * error of this class has its lines printed as lines: a message that came over the connection
+ * is shown on one, whatever it holds.
+ */
+export class AdvisedError extends RequestError {
+  readonly advice: readonly string[];
+  constructor(code: string, message: string, advice: readonly string[]) {
+    super({ code, message, advice });
+    this.advice = advice;
+  }
+}
+
+/**
  * The operation was cancelled through its AbortSignal. `name` is `"AbortError"` (as for other
  * cancelled operations in Node); `cause` is the signal's reason.
  */

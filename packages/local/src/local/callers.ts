@@ -22,12 +22,12 @@ import type { Conn, RequestContext } from "./connections.ts";
 import { BUILTIN_HOST_PROCESS, hostByFeatures, type KnownHost } from "./host-process.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
 import type { NamePolicy } from "./policy.ts";
+import { sameStart } from "./process-start.ts";
 import {
   ancestors,
   looksLikeHostProcess,
   type ProcessSnapshots,
   type ProcessTable,
-  sameStart,
 } from "./proctree.ts";
 import type {
   Identities,
@@ -631,7 +631,7 @@ export class Callers {
       }
       const hosts = this.knownHosts();
       for (const p of chain) {
-        const start = t.get(p)?.start ?? "";
+        const start = t.get(p)?.start ?? null;
         const listed = this.o.hostSessions.byPid(p);
         const session: RecordedSession = {
           host: listed?.host ?? null,
@@ -1230,7 +1230,8 @@ export class Callers {
   /**
    * A seat of a wildcard seat's name let go here (4.8: idle, its wildcard seat gone, or its name
    * no longer allowed): its record, credentials and what was queued go as seat.unregister's do,
-   * and every connection identified as it is retired. Called with no instance and nothing queued.
+   * and every connection identified as it is retired. A wildcard's has no instance and nothing
+   * queued by then; one whose name the hub refused (5.0) may have both.
    */
   retireName(line: string, name: string): void {
     const identities = this.o.identities;
