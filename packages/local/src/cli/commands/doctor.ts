@@ -38,13 +38,18 @@ import {
   type Guarded,
   guardedBy,
   SANDBOX_COVERS,
-  type SandboxFacts,
   sandboxCovers,
 } from "../../local/sandbox-cover.ts";
 import { builtinSeatFacts } from "../../local/seat-session.ts";
 import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
-import { type Config, type DeclaredSeat, validateConfig } from "../../protocol/config.ts";
+import { NO_BATOLIN, type SandboxFacts, writingSandbox } from "../../local/writable.ts";
+import {
+  type Config,
+  type DeclaredSeat,
+  type Start,
+  validateConfig,
+} from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
@@ -62,6 +67,7 @@ import { wildcardChecks } from "../doctor-wildcard.ts";
 import { hookChecks } from "../hook-check.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
+import { waitingForSession } from "../text.ts";
 import { hookState } from "./account.ts";
 import { geminiConfigDir } from "./antigravity-setup.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
@@ -461,7 +467,7 @@ export function seatChecks(
       // Judged anew at every plan: nothing to clear (4.8).
       const covers = l.reason === SANDBOX_COVERS;
       found.push({
-        level: "warning",
+        level: covers ? "error" : "warning",
         code: covers ? SANDBOX_COVERS : "start_failed",
         host: o.line,
         ...(covers ? { line: o.line, seat: o.seat } : {}),
@@ -470,6 +476,16 @@ export function seatChecks(
           : l.retry === "on_message"
             ? `${where} could not be started at ${shown(l.at ?? "-")} (${why}); it is tried again when a message can wake it, or now with batolin seat clear ${o.seat} --line ${o.line}`
             : `${where} failed: it could not be started at ${shown(l.at ?? "-")} (${why}) and is not tried again; once the cause is dealt with, run batolin seat clear ${o.seat} --line ${o.line}`,
+      });
+    }
+    // 4.8: no failure, but nobody else ends it, and its messages wait.
+    const waiting = waitingForSession(o.launcher, o.seat, o.line);
+    if (waiting !== null) {
+      found.push({
+        level: "warning",
+        code: "waiting_for_session",
+        host: o.line,
+        message: `${where} is ${waiting}`,
       });
     }
     if (o.launcher?.code === "host_untrusted") {
@@ -530,12 +546,12 @@ export function coveringChecks(
       ? []
       : [
           {
-            level: "warning" as const,
+            level: "error" as const,
             code: SANDBOX_COVERS,
             host: kind,
             line,
             seat: named,
-            message: `seat ${shown(named)} on line ${line} is not started: ${shown(why)}`,
+            message: `seat ${shown(named)} on line ${line} is not started: ${seen(why)}`,
           },
         ];
   });
@@ -573,6 +589,48 @@ export function lookupChecks(events: readonly RunEvent[], started: string): Find
       message: `in the last hour the processes of ${events.length} caller(s) could not be read, last at ${last.ts}: ${why}; without a credential such a caller counts as an agent session's, your own commands too, until they can be read again`,
     },
   ];
+}
+
+/**
+ * Seats run without some entries of PATH, as their session can write there (4.11), by what was
+ * recorded last. Said with what
+ * to do in the session; a warning when it does not find batolin, and so cannot answer.
+ */
+export function shortenedChecks(events: readonly RunEvent[]): Finding[] {
+  const last = new Map<string, RunEvent>();
+  for (const e of [...events].sort((a, b) => (a.ts < b.ts ? -1 : 1))) {
+    if (e.reason === "path_shortened") last.set(seatKey(e.line ?? "", e.seat ?? ""), e);
+  }
+  return [...last.values()].flatMap((e) => {
+    const left = e.message ?? "";
+    if (left === "") return [];
+    const mute = left.endsWith(NO_BATOLIN);
+    const what = `seat ${e.seat} on line ${e.line} runs, since ${e.ts}, without these entries of PATH, which its session could write or which depend on the directory it is in: ${shown(left)}`;
+    return [
+      {
+        level: mute ? ("warning" as const) : ("info" as const),
+        code: "path_shortened",
+        host: e.line ?? "default",
+        message: mute
+          ? `${what}; it gets messages and cannot answer them: give it a working directory that does not hold batolin (not your home directory), or install batolin elsewhere`
+          : `${what}; in the session, run a command from there by its full path, or a project's own with pnpm exec or npx`,
+      },
+    ];
+  });
+}
+
+/** A seat's last such record since `from`, however much it has done since: newest first. */
+async function lastShortened(on: Client, seat: string, from: string): Promise<RunEvent[]> {
+  for (let before: string | null | undefined; before !== null; ) {
+    const page = (await on.request("log.query", {
+      ...{ seat, from, limit: 1000 },
+      ...(before === undefined ? {} : { before }),
+    })) as { events: RunEvent[]; next: string | null };
+    const found = page.events.filter((e) => e.reason === "path_shortened");
+    if (found.length > 0) return found;
+    before = page.next ?? null;
+  }
+  return [];
 }
 
 /**
@@ -916,6 +974,19 @@ export async function doctorReport(
     const there = await ctx.connect({ line });
     await failedOn(there);
     const objects = (await there.request("status.get")) as SeatObject[];
+    // What was left out of the PATH of its seats whose sandbox writes (4.11), each from its own
+    // last events.
+    for (const { seat } of objects) {
+      const mine = (d: { line: string; start: Start | null; kind: string }) =>
+        d.line === line &&
+        d.start !== null &&
+        writingSandbox(builtinSeatFacts(d.kind), d.start.permission_mode) !== null;
+      const declared =
+        config?.seats.some((d) => d.name === seat && mine(d)) ||
+        config?.wildcards.some((d) => seat.startsWith(d.prefix) && mine(d));
+      if (!declared) continue;
+      checks.push(...shortenedChecks(await lastShortened(there, seat, String(local.started_at))));
+    }
     checks.push(
       ...seatChecks(
         objects,
@@ -995,16 +1066,14 @@ export async function doctorReport(
   if (!seated.some((l) => l.line === "default")) {
     await failedOn(await ctx.connect({ line: "default" }));
   }
-  // Of the declared seats, wildcard ones too, those not said by their state already.
+  // Every declared seat, wildcard ones too, in full: a state object keeps the beginning only.
   if (config !== null) {
-    const said = new Set(
-      checks.flatMap((c) => (c.code === SANDBOX_COVERS ? [`${c["line"]}:${c["seat"]}`] : [])),
+    const covering = coveringChecks(config, guardedBy(own.home, ctx.env));
+    const said = new Set(covering.map((c) => `${c["line"]}:${c["seat"]}`));
+    const others = checks.filter(
+      (c) => c.code !== SANDBOX_COVERS || !said.has(`${c["line"]}:${c["seat"]}`),
     );
-    checks.push(
-      ...coveringChecks(config, guardedBy(own.home, ctx.env)).filter(
-        (c) => !said.has(`${c["line"]}:${c["seat"]}`),
-      ),
-    );
+    checks.splice(0, checks.length, ...others, ...covering);
   }
   checks.push(...lookupChecks(failed, started));
 

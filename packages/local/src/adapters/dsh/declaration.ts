@@ -52,6 +52,9 @@ export const READ_ONLY_PERMISSION_MODES = ["read-only"] as const;
 /** The preset that is a sandbox which can write the working directory (4.8). */
 export const SANDBOX_WRITE_MODES = ["workspace-write"] as const;
 
+/** dsh's own variable for it, which some profiles read. */
+export const MODE_VARIABLE = "DSH_PERMISSION_MODE";
+
 /** dsh's own when a seat names none: its `sdk` template's, which batolin's profile is made from. */
 export const DEFAULT_PERMISSION_MODE = "workspace-write";
 

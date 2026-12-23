@@ -18,9 +18,11 @@ import {
   STALE_STOP_MAX_MS,
   type Timers,
 } from "../src/launcher/driver.ts";
-import { BACKOFF } from "../src/launcher/plan.ts";
+import { BACKOFF, WAIT_FOR_SESSION } from "../src/launcher/plan.ts";
 import { localParts, openFileStores } from "../src/local/process.ts";
+import { builtinSeatFacts } from "../src/local/seat-session.ts";
 import { type RunEvent, Store } from "../src/local/store/store.ts";
+import { NO_BATOLIN, seatEnv } from "../src/local/writable.ts";
 import { identity, inProcessWithStore, removeTree, Sandbox, writeFileSync } from "./helpers.ts";
 
 const T0 = Date.parse("2026-12-02T10:00:00.000Z");
@@ -276,6 +278,78 @@ test("an empty account variable is not handed to the host", (t) => {
   const { instance } = startLast(w, l) as { instance: string };
   const later = l.perBatchLaunch("default", "dev", instance);
   assert.deepEqual(seen(later?.start.env), [undefined, undefined, ""]);
+});
+
+// Fails if what a seat's session can write stays on its PATH, at a launch or for a later batch,
+// start.env's own PATH is let through, or what was left out is not recorded, or is each time.
+test("a sandbox that writes: PATH without what the session can write, recorded once", (t) => {
+  const start = { argv: ["dsh"], cwd: "/srv/app", prompt: "p" };
+  const dsh = (env?: object) => ({
+    version: 1,
+    seats: [
+      seat("dev", { kind: "dsh", start: { ...start, ...(env === undefined ? {} : { env }) } }),
+    ],
+  });
+  const w = world(t, dsh());
+  w.adapters.up.add("dsh");
+  const PATH = ":bin:/tmp/x:/usr/bin";
+  const l = w.launcher({
+    env: { HOME: "/home/test", PATH },
+    seatEnv: (...a) =>
+      seatEnv(...a, { facts: builtinSeatFacts(a[0]), entryDir: "/tmp/data/bin", hostExe: null }),
+  });
+  const said = () => w.events().filter((e) => e.reason === "path_shortened");
+  assert.equal(w.adapters.last().start.env["PATH"], "/usr/bin");
+  const { instance } = startLast(w, l) as { instance: string };
+  assert.equal(l.perBatchLaunch("default", "dev", instance)?.start.env["PATH"], "/usr/bin");
+  const { ts, ...event } = said()[0] as RunEvent;
+  assert.deepEqual(event, {
+    ...{ type: "degraded", line: "default", seat: "dev" },
+    ...{ reason: "path_shortened", message: `(an empty entry), bin, /tmp/x; ${NO_BATOLIN}` },
+  });
+  const again = (sid: string) => {
+    l.exited({ line: "default", seat: "dev", instance: last });
+    w.clock.advance(120_000);
+    last = (startLast(w, l, sid) as { instance: string }).instance;
+  };
+  let last = instance;
+  again("s-1");
+  assert.equal(said().length, 1, "the same: once");
+  writeConfig(w.dir, dsh({ PATH: "/tmp/y:/bin" }));
+  again("s-1");
+  assert.equal(w.adapters.last().start.env["PATH"], "/bin");
+  assert.equal(said().length, 2);
+  writeConfig(w.dir, dsh({ PATH: "/bin" }));
+  again("s-1");
+  assert.deepEqual([said().length, said().at(-1)?.message], [3, ""], "nothing any more: once");
+  again("s-1");
+  assert.equal(said().length, 3);
+});
+
+// Fails if a seat that runs on past a restart of the local process (after an update, say) gets the
+// shorter PATH at its next batch and nothing is recorded, or is at every batch.
+test("a sandbox that writes: recorded for an instance that runs on, once", (t) => {
+  const start = { argv: ["dsh"], cwd: "/srv/app", prompt: "p" };
+  const w = world(t, { version: 1, seats: [seat("dev", { kind: "dsh", start })] });
+  w.adapters.up.add("dsh");
+  const env = { HOME: "/home/test", PATH: "/tmp/z:/bin" };
+  const before = w.launcher({ env });
+  const { instance } = startLast(w, before) as { instance: string };
+  assert.equal(w.adapters.last().start.env["PATH"], env.PATH, "as an older version did");
+  before.stop();
+  const l = w.launcher({
+    env,
+    seatEnv: (...a) =>
+      seatEnv(...a, { facts: builtinSeatFacts(a[0]), entryDir: "/tmp/data/bin", hostExe: null }),
+  });
+  for (let i = 0; i < 2; i++) {
+    assert.equal(l.perBatchLaunch("default", "dev", instance)?.start.env["PATH"], "/bin");
+  }
+  const said = w.events().filter((e) => e.reason === "path_shortened");
+  assert.deepEqual(
+    said.map((e) => [e.line, e.seat, e.message]),
+    [["default", "dev", `/tmp/z; ${NO_BATOLIN}`]],
+  );
 });
 
 // Fails if a crash is not abnormal, the restart ignores the backoff, does not resume, or is
@@ -689,6 +763,138 @@ test("a changed start that keeps failing backs off and fails like any other", (t
   assert.equal(w.store.launcher.seat("default", "dev").failed?.code, "too_many_restarts");
   // The first launch after the change was not a restart; the five after it were.
   assert.equal(w.adapters.launches.length, 1 + 1 + 5);
+});
+
+// 4.8 "要续接的会话正开着".
+const open = (w: ReturnType<typeof world>, l: Launcher) =>
+  l.failed({ launch: w.adapters.last().launch, reason: "it runs", code: "still_running" });
+
+// Fails if a session open elsewhere is given up for a new one, is tried again at once or never,
+// counts as a restart, a failed launch or a start of the hour, is in the run log for each try, or
+// the end of the wait is not in it.
+test("still_running: the same session waited for, counting for nothing", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  startLast(w, l);
+  l.exited({ line: "default", seat: "dev", instance: "1.1" });
+  w.clock.advance(BACKOFF.initialMs);
+  const since = w.clock.now;
+  let wait: number = WAIT_FOR_SESSION.initialMs;
+  for (let i = 0; i < 40; i++) {
+    const sent = w.adapters.launches.length;
+    assert.equal(w.adapters.last().resume, "s-1", `try ${i}`);
+    open(w, l);
+    const next_at = w.clock.now + wait;
+    assert.deepEqual(l.reason("default", "dev"), {
+      code: "waiting_for_session",
+      session_id: "s-1",
+      since,
+      next_at,
+    });
+    assert.equal(w.store.launcher.restarts("default", "dev", w.clock.now).length, 0);
+    w.clock.advance(wait - 1);
+    assert.equal(w.adapters.launches.length, sent, "not before");
+    w.clock.advance(1);
+    assert.equal(w.adapters.launches.length, sent + 1);
+    wait = Math.min(wait * 2, WAIT_FOR_SESSION.maxMs);
+  }
+  const kept = w.store.launcher.seat("default", "dev");
+  assert.deepEqual([kept.failed, kept.resumeFailed, kept.startFailed], [null, null, null]);
+  assert.equal(w.store.launcher.startsSince(w.clock.now).length, 1, "the one out now");
+  startLast(w, l);
+  const log = w.events().map((e) => e.reason ?? "");
+  assert.equal(log.filter((e) => e.includes("s-1 is open elsewhere")).length, 1);
+  assert.match(log.at(-1) ?? "", /resumed, after waiting since .* for session s-1 to be closed/);
+});
+
+// Fails if seats waiting for their sessions use up the hour's starts, and a healthy one, whose
+// session nobody has open, does not come up.
+test("three seats waiting: another starts as usual", (t) => {
+  const w = world(t, {
+    version: 1,
+    launcher: { starts_per_hour: 8 },
+    seats: [seat("a"), seat("b"), seat("c"), seat("d", { run: "on_message" })],
+  });
+  let wake = false;
+  const l = w.launcher({ wake: { canWake: () => wake } });
+  for (const [i, e] of [...w.adapters.launches].entries()) {
+    l.started({ launch: e.launch, host: "claude-code", session_id: `s-${i}`, pid: 1 });
+  }
+  for (const [i, e] of [...w.adapters.launches].entries()) {
+    l.exited({ line: "default", seat: e.seat, instance: `1.${i + 1}` });
+  }
+  let answered = 3;
+  for (let m = 0; m < 40; m++) {
+    w.clock.advance(60_000);
+    for (const e of w.adapters.launches.slice(answered)) {
+      l.failed({ launch: e.launch, reason: "it runs", code: "still_running" });
+    }
+    answered = w.adapters.launches.length;
+  }
+  assert.ok(answered > 20, `${answered} tries`);
+  for (const s of ["a", "b", "c"])
+    assert.equal(l.reason("default", s)?.code, "waiting_for_session");
+  wake = true;
+  l.poke();
+  assert.equal(w.adapters.last().seat, "d");
+});
+
+// Fails if, the session closed, the seat waits for its next try; one of another host or id
+// closing ends the wait; or seat start does not try at once.
+test("the session closed, or seat start: tried at once", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  startLast(w, l);
+  l.exited({ line: "default", seat: "dev", instance: "1.1" });
+  w.clock.advance(BACKOFF.initialMs);
+  open(w, l);
+  const sent = w.adapters.launches.length;
+  l.sessionClosed("dsh", "s-1");
+  l.sessionClosed("claude-code", "s-2");
+  assert.equal(w.adapters.launches.length, sent);
+  l.sessionClosed("claude-code", "s-1");
+  assert.equal(w.adapters.launches.length, sent + 1);
+  open(w, l);
+  l.resumeSeat("default", "dev");
+  assert.equal(w.adapters.launches.length, sent + 2);
+  assert.equal(w.adapters.last().resume, "s-1");
+});
+
+// Fails if a seat waiting for its session whose account is taken out says it waits for the
+// session (closing it would not help), tries it, or does not go on in it once both are right.
+test("waiting for its session, its account taken out: the account is what is said", (t) => {
+  const w = world(t, ONE);
+  let out = false;
+  const missing = { variable: "CLAUDE_CONFIG_DIR", wanted: null, accounts: [] };
+  const l = w.launcher({ notTakenIn: () => (out ? missing : null) });
+  startLast(w, l);
+  l.exited({ line: "default", seat: "dev", instance: "1.1" });
+  w.clock.advance(BACKOFF.initialMs);
+  open(w, l);
+  assert.equal(l.reason("default", "dev")?.code, "waiting_for_session");
+  out = true;
+  l.poke();
+  assert.equal(l.reason("default", "dev")?.code, "account_not_taken_in");
+  const sent = w.adapters.launches.length;
+  l.sessionClosed("claude-code", "s-1");
+  assert.equal(w.adapters.launches.length, sent);
+  assert.equal(l.reason("default", "dev")?.code, "account_not_taken_in");
+  out = false;
+  l.poke();
+  assert.equal(w.adapters.launches.length, sent + 1);
+  assert.equal(w.adapters.last().resume, "s-1");
+});
+
+// Fails if a new session asked for by name still waits for the old one, or resumes it.
+test("startAfresh: a new session, the old one given up", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  startLast(w, l);
+  l.exited({ line: "default", seat: "dev", instance: "1.1" });
+  w.clock.advance(BACKOFF.initialMs);
+  open(w, l);
+  l.startAfresh("default", "dev");
+  assert.equal(w.adapters.last().resume, null);
 });
 
 // Fails if seat stop while the launch is out leaves the instance running once it starts.

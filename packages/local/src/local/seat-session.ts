@@ -16,8 +16,8 @@ import { declaration as antigravity } from "../adapters/antigravity/declaration.
 import { declaration as claudeCode } from "../adapters/claude-code/declaration.ts";
 import { declaration as dsh } from "../adapters/dsh/declaration.ts";
 import { type WildcardSeat, wildcardMatches } from "../protocol/config.ts";
-import type { SandboxFacts } from "./sandbox-cover.ts";
 import { isSessionArgv } from "./seat-defaults.ts";
+import type { SandboxFacts } from "./writable.ts";
 
 /** The longest prompt a session's seat may have (bytes, UTF-8; guardrail). */
 export const PROMPT_MAX_BYTES = 8 * 1024;

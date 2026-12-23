@@ -1262,6 +1262,48 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     }
   });
 
+  // Fails if a seat waiting for its session (4.8) is started again while the host still lists it,
+  // or after one list without it (one bad listing starts nothing), or not after two; or one never
+  // listed is taken for closed: with it every list would start another try.
+  it("still_running: the session closed, seen in the lists: resumed at once", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const session = { session_id: "s1", pid: 4242, name: null, status: "idle", state: null };
+    const list = async (...sessions: object[]) =>
+      ok(await a.conn.request("adapter.sessions", { listed: LISTED, sessions }));
+    const first = await a.event("launch");
+    ok(
+      await a.conn.request("adapter.started", {
+        launch: first["launch"],
+        session_id: "s1",
+        pid: 4242,
+        capabilities: { push: ["turn"], confirms: false },
+      }),
+    );
+    await list(session);
+    await list();
+    await list();
+    const open = async () => {
+      const resume = await a.event("launch");
+      assert.equal(resume["resume"], "s1");
+      const failed = { launch: resume["launch"], reason: "it runs", code: "still_running" };
+      ok(await a.conn.request("adapter.failed", failed));
+      assert.equal(s.local.launcher?.view("default", "dev")?.code, "waiting_for_session");
+    };
+    const tries = () => s.store.launcher.active().length;
+    await open();
+    for (let i = 0; i < 4; i++) await list();
+    assert.equal(tries(), 0, "never listed: nothing told");
+    await list(session);
+    await list();
+    await list(session);
+    await list();
+    assert.equal(tries(), 0, "one list without it");
+    await list();
+    await open();
+  });
+
   // Fails if a session taken for a seat by its name is not sent a claimed notice saying which
   // seat it is (4.13 as of !270), or the notice wakes the session by itself, or it does not go
   // in with the first batch that wakes it (passive, carried by a waking batch, 4.6).

@@ -263,6 +263,10 @@ It runs in the profile `batolin` unless `--profile` names another; `--account <D
 
 **Approvals.** No one is there to approve a tool call in such a turn, so dsh refuses at once what it would have asked you about; the agent gets the error and goes on, and you can see it in the seat's conversation (below). Allow what the seat needs in the `batolin` profile, or set `"permission_mode"` in `start` to one of dsh's presets, `read-only` or `workspace-write`.
 
+**What a writing seat finds on `PATH`.** A seat in `workspace-write`, which is also what it is in when `start` names no `permission_mode`, gets your `PATH` without the directories its session can write (its working directory, the temporary directories) and without relative entries. A project's own tools are run by their path or with `pnpm exec` or `npx`. `btl doctor` lists what was left out. Do not give such a seat your home directory as its working directory: it may then not find batolin itself, and cannot answer; `btl doctor` warns of that.
+
+**Before you run git yourself in a repository a seat has worked in,** look at `.git/hooks` and `.git/config`: dsh's sandbox lets a session change them, and your git runs what they name, outside the sandbox.
+
 **Sessions you open in dsh's web.** Rename a session to `<line>:<seat>`, for example `default:dev`, and batolin takes it for that seat. A message for it joins the turn after the current step while it is working, and starts a new turn when it is idle. One limit: dsh's web runs all its sessions in one process and tells batolin nothing about which of them runs a command, so the agent in such a session cannot send as its seat. It receives messages and its state shows; for a dsh seat that also sends, use one batolin starts.
 
 **Watch a seat's conversation:** `btl seat show coder --follow --transcript` (read-only, on this computer, and only for you). No command enters a dsh session; open it in dsh's web.
@@ -322,10 +326,10 @@ btl device join --lan 192.168.1.20
 Without an address, it looks for hubs on the network and lists them to choose from. It asks for a new passphrase for this device's confirm key, twice; if this computer has a confirm key already, it asks for that key's passphrase instead. Off a terminal, give `--passphrase-file <path>` and `--account lan:<name>`, the account you expect it to be approved into. Then:
 
 ```
-To approve this device, run on another device of yours: batolin device approve VQBC-WKMG
-  user code (type it on your other device):        VQBC-WKMG
-  check code (compare it there, do not type it):  V6PEC-1MKA2
-If it shows another check code, refuse there. Waiting for the approval…
+Check code (compare it there, do not type it): V6PEC-1MKA2
+Look at the hub's computer: if batolin start waits there, it asks about this device now. If nothing asks there, run on that computer, or on another device of yours:
+  batolin device approve VQBC-WKMG
+Approve it only if the check code shown there is this one. Waiting for the approval…
 ```
 
 The approval has to come within 5 minutes; after that, run `device join` again.
@@ -383,13 +387,7 @@ On box, put the line `team` on the hub:
 btl line share team
 ```
 
-```
-To put team on the hub, confirm at:
-  batolin confirm IR-sdN7UieJnx0UWEX0W_g (on one of your devices)
-Waiting for the confirmation… (nothing changes until then)
-```
-
-Then it shows the proposal and asks `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`, and box's passphrase:
+It shows the proposal and asks `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`, and box's passphrase:
 
 ```
 team is on the hub, and this device takes part in it (confirmed); lines/team/rules.json is now the draft of its rules
@@ -427,13 +425,7 @@ On a shared line, `~/.batolin/lines/team/rules.json` is a draft: the rules in ef
 btl rules push team
 ```
 
-```
-To change the rules of team, confirm at:
-  batolin confirm FR-MvKb_caNMIPV6lObxYA (on one of your devices)
-Waiting for the confirmation… (the rules in effect stay until then)
-```
-
-Then it shows the proposal and asks `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`, and your passphrase:
+It shows the proposal and asks `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`, and your passphrase:
 
 ```
 Proposal FR-MvKb_caNMIPV6lObxYA: line.rules

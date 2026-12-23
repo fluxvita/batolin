@@ -41,6 +41,9 @@ describe("a dsh seat on another device, every part a process of its own", {
           start: {
             argv: ["dsh", "--profile", "batolin"],
             cwd: laptop.userHome,
+            // The stand-in is below its working directory, and all of this in a temporary one: a
+            // seat whose sandbox writes there does not find it on PATH (4.11).
+            permission_mode: "danger-full-access",
             options: { provider: "example", model: "example-model" },
           },
         },

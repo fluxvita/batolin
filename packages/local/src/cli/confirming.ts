@@ -262,7 +262,9 @@ export async function confirmHere(
     !Array.isArray(listed) ||
     !listed.some((p) => p?.proposal_id === id && p.may_confirm === true)
   ) {
-    ctx.stderr.write(`${whoConfirms(o.submitted.confirm_by ?? null)}: ${hint}\n`);
+    ctx.stderr.write(
+      `${whoConfirms(o.submitted.confirm_by ?? null)}: ${hint}\nWaiting for it… (nothing changes until then)\n`,
+    );
     return "not_ours";
   }
   // The proposal just submitted, and of its kind: never another pending one (as batolin confirm).
@@ -351,6 +353,22 @@ export async function askInTerminal(ctx: CommandContext, question: string): Prom
   if (/^y(es)?$/i.test(answer)) return "confirm";
   if (/^r(eject)?$/i.test(answer)) return "reject";
   return "leave";
+}
+
+/**
+ * Tells that `submitted` is pending. As text only when it is confirmed elsewhere: asked right here
+ * (confirmHere), where to confirm it and that it is waited for would only stand in the way of its
+ * page and the question.
+ */
+export function tellPending(
+  ctx: CommandContext,
+  submitted: Submitted,
+  here: { ask: unknown; passphraseFile: string | undefined },
+  text: () => string,
+): void {
+  const askedHere =
+    submitted.confirm_url === null && (here.ask !== null || here.passphraseFile !== undefined);
+  if (ctx.json || !askedHere) ctx.emit({ state: "pending", ...submitted }, text);
 }
 
 /** Whether standard input and output are both a terminal. */

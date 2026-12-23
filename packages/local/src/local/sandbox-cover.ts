@@ -5,19 +5,12 @@
 import { existsSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { MODE_VARIABLE as DSH_MODE_VARIABLE } from "../adapters/dsh/declaration.ts";
 import { currentHosts } from "./host-exe.ts";
-import { throughWritable } from "./writable.ts";
+import { type SandboxFacts, throughWritable, writingSandbox } from "./writable.ts";
 
 /** The reason of such a seat's `start_failed` (4.14). */
 export const SANDBOX_COVERS = "sandbox_covers_batolin";
-
-/** What of a host's declaration says how its seats are sandboxed (4.14 `hello`). */
-export interface SandboxFacts {
-  /** The permission modes that are a sandbox which can write the working directory. */
-  sandbox_write_modes?: readonly string[];
-  /** The mode a seat that writes none runs in. */
-  default_permission_mode?: string;
-}
 
 /** What of batolin's such a seat may not reach. */
 export interface Own {
@@ -25,6 +18,9 @@ export interface Own {
   what: string;
   path: string;
 }
+
+/** Hosts' own variables for a mode: for a hint, never for what is decided (4.8). */
+const MODE_VARIABLES = [DSH_MODE_VARIABLE];
 
 /** What a seat is started with, as far as it matters here. */
 export interface SeatStart {
@@ -112,8 +108,8 @@ export function sandboxCovers(
   start: SeatStart,
   o: Guarded,
 ): string | null {
-  const runsIn = start.permission_mode ?? facts?.default_permission_mode ?? null;
-  if (runsIn === null || !(facts?.sandbox_write_modes ?? []).includes(runsIn)) return null;
+  const runsIn = writingSandbox(facts, start.permission_mode);
+  if (runsIn === null) return null;
   const writable = [start.cwd, ...tempDirs(start, o)];
   const program = hostProgram(host, start, o, writable);
   const hit =
@@ -123,8 +119,11 @@ export function sandboxCovers(
     (program !== null && throughWritable(program, writable)
       ? { what: `the ${host} it runs`, path: program }
       : undefined);
-  return hit === undefined
-    ? null
-    : // The remedy first: a state object keeps 256 characters of it.
-      `give it another working directory, or a mode without a sandbox: from ${start.cwd} its sandbox (${runsIn}) could write ${hit.what}, ${hit.path}`;
+  if (hit === undefined) return null;
+  // The remedy first: a state object keeps 256 characters of it.
+  const why = `give it another working directory, or a mode without a sandbox: from ${start.cwd} its sandbox (${runsIn}) could write ${hit.what}, ${hit.path}`;
+  const elsewhere = start.permission_mode === null && MODE_VARIABLES.some((k) => start.env?.[k]);
+  return elsewhere
+    ? `${why}. start.permission_mode is not set, so batolin takes this seat as ${runsIn}. If it runs in another mode, write that mode as start.permission_mode`
+    : why;
 }

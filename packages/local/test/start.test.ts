@@ -603,6 +603,21 @@ describe("batolin start in a terminal: the checklist", () => {
     assert.deepEqual(allow(".claude"), ["Bash(batolin:*)"]);
   });
 
+  // Fails if --allow-batolin does not hold for an account added in the list.
+  it("--allow-batolin: an account added by its path too", async (t) => {
+    const s = await serve(t);
+    mkdirSync(join(s.home, "mine", "projects"), { recursive: true });
+    const term = terminal();
+    const run = startIn(s, term, ["--line", "p", "--allow-batolin"]);
+    await term.type("Add a path", KEY.up + KEY.enter);
+    await term.type("configuration directory", "~/mine\r");
+    await term.type("Add a path", KEY.enter);
+    const { json } = await run;
+    assert.ok(dirsOf(json).includes(join(s.home, "mine")));
+    const settings = readFileSync(join(s.home, "mine", "settings.json"), "utf8");
+    assert.deepEqual(JSON.parse(settings).permissions?.allow, ["Bash(batolin:*)"]);
+  });
+
   // Fails if a path added that does not exist is taken in, one that does not look like an account
   // is taken in without a yes, or Ctrl-C while adding a path does not go back to the list.
   it("Add a path: not there refused; asked again; Ctrl-C back to the list", async (t) => {
@@ -1476,6 +1491,33 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     assert.equal(add.code, EXIT.ok, add.stderr);
     const calls = () => readFileSync(log, "utf8");
     return { ...s, dsh, calls };
+  }
+
+  // Fails if start stays up, showing nothing more, once a person has said no to a hub here, or
+  // pressed Ctrl-C at that question or at its passphrase.
+  for (const [what, keys] of [
+    ["no", [["Go on?", "n\r"]]],
+    ["Ctrl-C at the question", [["Go on?", "\u0003"]]],
+    [
+      "Ctrl-C at the passphrase",
+      [
+        ["Go on?", "y\r"],
+        ["administrator's account name", "julian\r"],
+        ["Passphrase", "\u0003"],
+      ],
+    ],
+  ] as [string, [string, string][]][]) {
+    it(`a hub declined (${what}): it ends`, async (t) => {
+      const s = await serve(t);
+      const term = onTerminal(t, ["start", "--several"], s.env);
+      await term.type("Several computers used together?", "\u001b[B\r");
+      for (const [shown, typed] of keys) await term.type(shown, typed);
+      const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
+      assert.match(term.out(), /stopped here/);
+      assert.doesNotMatch(term.out(), /has no hub|Next: /);
+      // Ctrl-C at a line typed is the signal's; in raw mode (the passphrase) it is a key.
+      assert.equal(code, what === "Ctrl-C at the question" ? 130 : EXIT.ok, term.out());
+    });
   }
 
   // Fails if a question after the list is never answered: the list pauses the terminal's input as

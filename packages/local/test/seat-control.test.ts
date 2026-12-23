@@ -173,6 +173,77 @@ describe("what each does", () => {
   });
 });
 
+describe("seat.start with new_session (4.8, 4.14)", () => {
+  /** The seat's session open elsewhere: its resume failed so. */
+  async function waiting(t: TestContext) {
+    const w = await serve(t);
+    const r = started(w);
+    const session = w.store.launcher.seat("default", "dev").lastSession?.session_id;
+    assert.ok(session);
+    // As the adapters' side does with an exit: the instance ended, then the launcher told.
+    const live = w.store.identities.seat("default", "dev")?.instance;
+    if (live != null) w.store.identities.endInstance(live.seq);
+    w.local.launcher?.exited({ line: "default", seat: "dev", instance: r?.instance as string });
+    w.local.launcher?.resumeSeat("default", "dev");
+    const resume = w.launches.at(-1);
+    assert.equal(resume?.resume, session);
+    w.local.launcher?.failed({
+      launch: resume?.launch as string,
+      reason: "it runs",
+      code: "still_running",
+    });
+    return { ...w, session };
+  }
+
+  // Fails if it resumes the last session after all, a seat may ask for it, a value that is no
+  // boolean passes, or it is done to a seat whose instance is live.
+  it("starts afresh; operators only; taken with a live instance", async (t) => {
+    const w = await waiting(t);
+    const operator = await w.conn();
+    const ask = (c: RawConn, new_session: unknown) =>
+      c.request("seat.start", { seat: "dev", new_session });
+    assert.equal(code(await ask(operator, "yes")), "bad_request");
+    w.store.identities.newInstance(
+      "default",
+      "orch",
+      "operator",
+      { push: [], take: ["now"], confirms: false },
+      { host: null, sessionId: null, hostPid: null, hostStart: null },
+    );
+    const { credential } = w.store.identities.issueCredential("seat", "default", "orch");
+    assert.equal(code(await ask(await w.conn({ credential }), true)), "not_allowed");
+    const sent = w.launches.length;
+    assert.equal((await ask(operator, true))["ok"], true);
+    assert.equal(w.launches.length, sent + 1);
+    assert.equal(w.launches.at(-1)?.resume, null);
+    assert.equal(code(await ask(operator, true)), "taken", "its launch is out");
+  });
+
+  // Fails if status, seat show or doctor do not say which session, since when, when it is tried
+  // again and the three ways out; or the command does it without a yes.
+  it("what a person sees and runs", async (t) => {
+    const w = await waiting(t);
+    const env = { BATOLIN_HOME: w.sb.home, HOME: w.sb.home } as NodeJS.ProcessEnv;
+    for (const argv of [["status"], ["seat", "show", "dev"], ["doctor"]]) {
+      const said = (await cli(argv, env)).stdout;
+      assert.match(said, new RegExp(`waiting since \\S+ for its session ${w.session}`), argv[0]);
+      assert.match(said, /open elsewhere \(looked at again at \S+\): close it there/);
+      assert.match(said, /batolin seat rebind/);
+      assert.match(said, /batolin seat start dev --line default --new-session/);
+    }
+    const sent = w.launches.length;
+    const asked = await cli(["seat", "start", "dev", "--new-session"], env);
+    assert.equal(asked.exit, EXIT.usage);
+    assert.match(asked.stderr, /needs --yes when not run in a terminal/);
+    assert.equal(w.launches.length, sent);
+    const done = await cli(["seat", "start", "dev", "--new-session", "--yes"], env);
+    assert.equal(done.exit, EXIT.ok, done.stderr);
+    assert.match(done.stdout, /in a new session/);
+    assert.equal(w.launches.at(-1)?.resume, null);
+    assert.equal((await cli(["seat", "start", "dev", "--yes"], env)).exit, EXIT.usage);
+  });
+});
+
 describe("the seats they apply to", () => {
   // Fails if a seat the configuration does not declare (here one an operator registered) is
   // started, stopped or cleared, an unknown seat is not reported as such, or a bad name passes.

@@ -497,6 +497,38 @@ describe("the processes an adapter reports (4.14 session_processes)", () => {
     assert.equal((await chosen(s, { pid: 300 })).from, "default", "not in the last report");
   });
 
+  // Fails if a command with --json in a session that is not known does not say so beside its
+  // output, says it in more than a line, or it gets into the output, whose shape programs read.
+  it("line: with --json, said on standard error", async (t) => {
+    const text = [
+      row(200, 1, "node", `${NODE} ${NPM}/bin/dsh web`),
+      row(process.pid, 200, "node", `${NODE} ${CLI} status`),
+    ].join("\n");
+    const s = await serve(t, text);
+    seats(s, { d1: "team" });
+    const io = { out: "", err: "" };
+    const into = (k: "out" | "err") => {
+      const p = new PassThrough();
+      p.on("data", (d) => {
+        io[k] += String(d);
+      });
+      return p;
+    };
+    await main(["--json", "status"], {
+      env: { BATOLIN_HOME: s.sb.home },
+      stdin: Readable.from([]),
+      stdout: into("out"),
+      stderr: into("err"),
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.match(
+      io.err,
+      /^batolin: batolin cannot tell which session .* seats on this device: team\. .*\n$/,
+    );
+    assert.doesNotMatch(io.out, /cannot tell/);
+    JSON.parse(io.out);
+  });
+
   // Fails if a session that is known (its marker), or a person, is told what is for one that is
   // not known, or chosen a line for.
   it("line: a known session and a person, as before", async (t) => {
@@ -508,6 +540,24 @@ describe("the processes an adapter reports (4.14 session_processes)", () => {
     const person = await chosen(s, { pid: 300 });
     assert.deepEqual(person.caller, { kind: "operator", line: "default" });
     assert.deepEqual([person.from, person.lines], ["current", undefined]);
+  });
+
+  // Fails if a session that its marker names, in a host process whose seats are on another line, is
+  // put on that line: it is known, whatever process it is in (its connections alone count by the
+  // process, 4.14). Or if it is told what is for one that is not known.
+  it("line: a session its marker names, in a process with seats: never theirs", async (t) => {
+    const s = await serve(t, under("node", OTHER));
+    const a = await s.adapter(dsh());
+    seats(s, { d1: "team", mine: "other" });
+    await a.request("adapter.sessions", report([{ pid: 200, sessions: ["d1", "plain"] }]));
+    // Without one: the line of the seats there. The same process, so the marker alone decides.
+    assert.equal((await chosen(s, { pid: 300 })).line, "team");
+    const named = await chosen(s, { pid: 300, session_hint: { host: "dsh", session_id: "plain" } });
+    assert.deepEqual(named.caller, { kind: "unclaimed", line: "default" });
+    assert.deepEqual([named.line, named.from, named.lines], ["default", "default", undefined]);
+    // One that is a seat is on its own.
+    const seat = await chosen(s, { pid: 300, session_hint: { host: "dsh", session_id: "mine" } });
+    assert.equal((seat.caller as { line: string }).line, "other");
   });
 
   // Fails if a front end nobody declared makes its sessions operators though the plugin in it is

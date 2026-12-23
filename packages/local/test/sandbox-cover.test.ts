@@ -171,6 +171,29 @@ describe("batolin's own hosts", () => {
     for (const m of [null, "plan", "acceptEdits"]) assert.equal(judge("claude-code", m), false);
   });
 
+  // Fails if a mode in dsh's own variable decides (whether it does anything is the profile's), or
+  // the person is not told where to write it; or is with nothing there, or a mode written.
+  it("a mode in the host's own variable: not read, but said", (t) => {
+    const p = place(t);
+    const judge = (env: Record<string, string>, permission_mode: string | null = null) =>
+      sandboxCovers(
+        "dsh",
+        builtinSeatFacts("dsh"),
+        { argv: ["dsh"], cwd: p.at("home"), permission_mode, env },
+        p.guarded,
+      ) ?? "";
+    const hint =
+      /takes this seat as workspace-write\. If .* write that mode as start\.permission_mode$/;
+    assert.match(judge({ DSH_PERMISSION_MODE: "read-only" }), hint);
+    for (const none of [
+      judge({}),
+      judge({ DSH_PERMISSION_MODE: "read-only" }, "workspace-write"),
+    ]) {
+      assert.match(none, /could write/);
+      assert.doesNotMatch(none, hint);
+    }
+  });
+
   // Fails if the declaration's fields are dropped, or ones naming an unknown mode are taken.
   it("the declaration's two fields", async (t) => {
     const sb = new Sandbox(t);
@@ -273,8 +296,8 @@ describe("batolin's own hosts", () => {
     assert.deepEqual(
       found.map((c) => [c.level, c.code, c["seat"]]),
       [
-        ["warning", "sandbox_covers_batolin", "bad"],
-        ["warning", "sandbox_covers_batolin", "wk-…"],
+        ["error", "sandbox_covers_batolin", "bad"],
+        ["error", "sandbox_covers_batolin", "wk-…"],
       ],
     );
     assert.match(found[0]?.message ?? "", /^seat bad on line default is not started: give it/);

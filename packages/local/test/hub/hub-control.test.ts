@@ -466,6 +466,33 @@ describe("hub start", () => {
     assert.equal((await hubStatus(dir))?.admin, "lan:julian");
   });
 
+  // Fails if "no" to going on starts a hub that was never set up (it said the hub did not start:
+  // no hub here), fails, or leaves anything made.
+  it("declined: nothing set up, nothing started", async (t) => {
+    const home = emptyHome(t);
+    const tty = { isTTY: true };
+    const said: string[] = [];
+    const out = () => {
+      const s = Object.assign(new PassThrough(), tty);
+      s.on("data", (d: Buffer) => said.push(d.toString()));
+      return s;
+    };
+    const argv = ["hub", "start", "--listen", "127.0.0.1:0", "--admin", "julian"];
+    const io = {
+      env: { [HOME_ENV]: home, PATH: process.env["PATH"] ?? "" },
+      stdin: Object.assign(Readable.from(["n\n"]), tty),
+      stdout: out(),
+      stderr: out(),
+      inHostSession: async () => false,
+    };
+    const code = await main(argv, io, COMMANDS);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(code, EXIT.ok, said.join(""));
+    assert.match(said.join(""), /Go on\? \[y\/N\] .*nothing changed/s);
+    assert.doesNotMatch(said.join(""), /did not start|no hub/);
+    assert.equal(existsSync(join(hubDir(home), "hub.json")), false);
+  });
+
   // Fails if a first start goes ahead without what it needs off a terminal (--admin, the
   // passphrase file), with an account name or a --listen address that is not one, on a device
   // joined elsewhere, or for a session; each leaving nothing made.
