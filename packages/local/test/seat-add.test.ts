@@ -12,7 +12,15 @@ import type { RequestContext } from "../src/local/connections.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { defaultPrompt } from "../src/local/seat-defaults.ts";
-import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
+import { Store } from "../src/local/store/store.ts";
+import {
+  assertNotRoot,
+  identity,
+  inProcessWithStore,
+  Sandbox,
+  TEST_HOME,
+  writeFileSync,
+} from "./helpers.ts";
 
 assertNotRoot();
 
@@ -182,10 +190,10 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
   }
   type Kind = "operator" | "unclaimed" | "seat";
   /**
-   * A local process set up as `o` says, and seat.add on it with `params` from a caller of
+   * A data directory set up as `o` says, and seat.add on it with `params` from a caller of
    * `kind`: its code (null: done), and the seats then.
    */
-  async function rig(t: TestContext, o: Setup = {}) {
+  function rig(t: TestContext, o: Setup = {}) {
     const sb = new Sandbox(t, { config: true });
     const seats = {
       ...(o.before === undefined ? {} : { seats: o.before }),
@@ -194,13 +202,10 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
     writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, ...seats }), {
       mode: 0o600,
     });
-    let parts: ReturnType<typeof localParts> | null = null;
-    const local = inProcessWithStore(t, sb, (store) => {
-      parts = localParts(sb.paths, store, () => {});
-      return parts;
-    });
-    await local.start(identity(sb.home));
-    const p = parts as unknown as ReturnType<typeof localParts>;
+    // The handler with the parts it uses, no local process started (each took seconds).
+    const store = Store.open(sb.paths.store, { fullfsync: false });
+    t.after(() => store.close());
+    const p = localParts(sb.paths, store, () => {});
     const handler = new Map(
       accountHandlers({
         home: sb.home,
@@ -227,9 +232,9 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
       }
     };
   }
-  /** seat.add on a local process of its own. */
+  /** seat.add on a data directory of its own. */
   const add = async (t: TestContext, kind: Kind, params: Record<string, unknown>, o: Setup = {}) =>
-    (await rig(t, o))(kind, params);
+    rig(t, o)(kind, params);
 
   // Fails if a session (one claimed as a seat too) may give any one of what is not its to give,
   // everything else as it may: each alone, so that nothing but its own check refuses it. env
@@ -252,7 +257,7 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
       "an option": { options: { provider: "p" } },
       "a prompt over 8 KiB": { prompt: "é".repeat(4 * 1024 + 1) },
     };
-    const on = await rig(t);
+    const on = rig(t);
     for (const [what, more] of Object.entries(refused)) {
       for (const kind of ["unclaimed", "seat"] as const) {
         const r = on(kind, { ...PLAIN, ...more });
@@ -319,6 +324,21 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
     assert.equal(person.code, null, "a person: any");
   });
 
+  // Fails if a session's seat without an account is taken on a host whose default account counts
+  // only once taken in (dsh's ~/.dsh), when it was not; or is refused when it was.
+  it("no account given: the default one, where it must be taken in", async (t) => {
+    const facts = () => ({ account_env: ["DSH_HOME"], default_account: "explicit" as const });
+    const dsh = { ...PLAIN, host: "dsh", options: { provider: "p", model: "m" }, check: true };
+    const other = { dsh: { scan: [{ DSH_HOME: join(TEST_HOME, "elsewhere") }] } };
+    for (const adapters of [{}, other]) {
+      const r = await add(t, "unclaimed", dsh, { facts, adapters });
+      assert.deepEqual([r.code, r.seats], ["not_allowed", undefined]);
+    }
+    const own = await add(t, "unclaimed", dsh, { adapters: { dsh: { env: {} } } });
+    assert.equal(own.code, null, "taken in");
+    assert.equal((await add(t, "operator", dsh)).code, null, "a person's: written");
+  });
+
   // Fails if a session may declare a name a person's wildcard seat covers (its own declaration
   // would come first), or not one beside it, or on another line.
   it("a name a wildcard seat covers: a person's only", async (t) => {
@@ -368,7 +388,7 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
     assert.equal((await add(t, "unclaimed", params, { adapters })).code, null);
     const strict = { ...params, permission_mode: "read-only" };
     assert.equal((await add(t, "unclaimed", strict, { adapters })).code, null);
-    const on = await rig(t, { adapters });
+    const on = rig(t, { adapters });
     for (const more of [
       { argv: ["dsh", "--profile", "nope"] },
       { argv: ["dsh", "--profile", "../outside"] },
@@ -541,6 +561,7 @@ describe("batolin seat add as a session", () => {
       ["team:dev", "dsh", dsh(taken, "--permission-mode", "danger-full-access")],
       ["team:dev", "dsh", dsh(taken, "--permission-mode", "workspace-write")],
       ["team:dev", "dsh", dsh(other)],
+      ["team:dev", "dsh", model],
       ["team:wk1", "dsh", dsh(taken)],
     ];
     const untouched = (what: string) => {

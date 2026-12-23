@@ -10,6 +10,7 @@
 // that by the one check (seat-session.ts) here and in the local process. Then the local process
 // checks the seat as it would write it (seat.add's `check`), so that one refused leaves nothing.
 
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { RequestError } from "../../client.ts";
@@ -40,6 +41,15 @@ const WHEN: Record<(typeof RUNS)[number], string> = {
   always: "it starts now, and is started again whenever it ends",
   manual: "it starts when you run batolin seat start",
 };
+
+/** `path`'s real path; as it is when it is not there. */
+function realOr(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
 
 export const seatAdd: Command = {
   name: "seat add",
@@ -132,12 +142,19 @@ export const seatAdd: Command = {
       ...(values["replace"] === true ? { replace: true } : {}),
     };
 
+    // The account the seat runs in: the one named, else the default (4.11 "dsh").
+    const dshHome = account ?? join(ctx.env["HOME"] || homedir(), ".dsh");
     // Everything that may refuse it, before anything is asked, recorded or made. Held here to a
     // session's limits too: the local process may not see that this is a session's command.
     if (session) {
+      // local.status does not say default_account: a host of batolin's own keeps its own.
+      const online = status.adapters?.find((a) => a.host === host);
+      const facts =
+        online === undefined ? builtinSeatFacts(host) : { ...builtinSeatFacts(host), ...online };
       const why = sessionSeatProblem(params, {
-        facts: status.adapters?.find((a) => a.host === host) ?? builtinSeatFacts(host),
+        facts,
         accounts: status.configured_accounts ?? [],
+        defaultDir: host === "dsh" ? realOr(dshHome) : null,
         wildcards: status.wildcard_seats ?? [],
       });
       if (why !== null) {
@@ -167,8 +184,6 @@ export const seatAdd: Command = {
     ctx.stderr.write(
       `${config}: declare ${line}:${name} (${host}, ${run}), in ${cwd}, starting: ${argv.join(" ")}\n`,
     );
-    // The account the seat runs in: the one named, else the default (4.11 "dsh").
-    const dshHome = account ?? join(ctx.env["HOME"] || homedir(), ".dsh");
     const profileDir = join(dshHome, "profiles", profile);
     const makeProfile = host === "dsh" && argv[0] === "dsh" && !hasDshProfile(dshHome, profile);
     if (makeProfile) {

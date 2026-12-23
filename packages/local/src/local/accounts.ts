@@ -437,6 +437,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       const why = sessionSeatProblem(f, {
         facts,
         accounts: o.configured?.() ?? [],
+        defaultDir: accountDir(host, {}),
         wildcards: config?.wildcards ?? [],
       });
       if (why !== null) throw refuse(why);

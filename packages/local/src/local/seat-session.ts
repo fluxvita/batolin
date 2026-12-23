@@ -25,6 +25,7 @@ export const PROMPT_MAX_BYTES = 8 * 1024;
 export interface SeatHostFacts {
   account_env: readonly string[];
   session_permission_modes?: readonly string[];
+  default_account?: "implicit" | "explicit";
 }
 
 /** What is set up here that a session's seat is judged by, besides its own parameters. */
@@ -33,6 +34,8 @@ export interface SeatScope {
   facts: SeatHostFacts | undefined;
   /** The accounts taken in (4.14 `configured_accounts`): of each host, its real directory. */
   accounts: readonly { host: string; config_dir: string | null }[];
+  /** The real directory of the host's default account, where a seat without one runs. */
+  defaultDir: string | null;
   /** The wildcard seats declared (4.8). */
   wildcards: readonly Pick<WildcardSeat, "line" | "prefix">[];
 }
@@ -82,7 +85,7 @@ function real(path: string): string | null {
 /** Why a session may not declare the seat `params` (seat.add's) describe; null when it may. */
 export function sessionSeatProblem(
   params: Readonly<Record<string, unknown>>,
-  { facts, accounts, wildcards }: SeatScope,
+  { facts, accounts, defaultDir, wildcards }: SeatScope,
 ): string | null {
   const host = params["host"] as string;
   if (facts === undefined) return `no ${host} adapter has said what it allows`;
@@ -95,10 +98,11 @@ export function sessionSeatProblem(
     return `${line}:${name} is a seat of the declared ${over.prefix}* already, which a session may not declare otherwise`;
   }
   const account = params["account"];
-  if (account !== undefined) {
-    const dir = real(account as string);
+  // None given: the default account, which on some hosts counts only once taken in (4.14).
+  if (account !== undefined || facts.default_account === "explicit") {
+    const dir = account === undefined ? defaultDir : real(account as string);
     if (dir === null || !accounts.some((a) => a.host === host && a.config_dir === dir)) {
-      return `${account} is not a ${host} account batolin has taken in`;
+      return `${account ?? `the default account (${defaultDir ?? "unknown"})`} is not a ${host} account batolin has taken in`;
     }
   }
   const { run, prompt, permission_mode: mode, options, argv } = params;
