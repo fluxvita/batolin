@@ -59,7 +59,6 @@ async function sessions(t: TestContext, c: Computer, seats: string[]) {
     const client = await connect(c.home, {
       client: { kind: "hook", version: "0.0.0-test" },
       line: "team",
-      pid: null,
       sessionHint: { host: "testhost", session_id: `s-${s}` },
     });
     t.after(() => client.close());

@@ -452,10 +452,13 @@ export class RawConn {
     return this.next((f) => f["id"] === id && "ok" in f);
   }
 
-  /** Sends hello (with `fields` added) and returns the reply, whatever it is. */
+  /**
+   * Sends hello (with `fields` added) and returns the reply, whatever it is. With this test's pid,
+   * as every client sends its own: an operator's. `pid: undefined` sends none.
+   */
   async helloReply(fields: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
     this.write(
-      `${JSON.stringify({ op: "hello", v: PROTOCOL_VERSION, client: { kind: "test" }, ...fields })}\n`,
+      `${JSON.stringify({ op: "hello", v: PROTOCOL_VERSION, client: { kind: "test" }, pid: process.pid, ...fields })}\n`,
     );
     return this.next((f) => f["id"] === null);
   }
