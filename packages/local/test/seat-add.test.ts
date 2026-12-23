@@ -737,6 +737,30 @@ describe("batolin seat add as a session", () => {
     assert.deepEqual(written?.start.argv, ["claude"]);
   });
 
+  // Fails if a dsh seat that would never start, its sandbox writing batolin's data directory, is
+  // written, a profile made for it, or a person's is let through; or one elsewhere is refused.
+  it("a sandbox that could write batolin's own: not declared", async (t) => {
+    const sb = await serve(t);
+    const home = realpathSync(sb.home);
+    const { env, calls } = fakeDsh(home);
+    const add = (cwd: string, ...more: string[]) =>
+      cli(
+        [
+          ...["seat", "add", "team:dev", "--host", "dsh", "--cwd", cwd, "--yes"],
+          ...["--provider", "p", "--model", "m", ...more],
+        ],
+        env,
+      );
+    for (const cwd of [home, join(home, "..")]) {
+      const r = await add(cwd);
+      assert.equal(r.code, EXIT.usage, r.stderr);
+      assert.match(r.stderr, /give it another working directory.*workspace-write.*data directory/);
+      assert.equal(seatsOf(home), undefined);
+      assert.equal(existsSync(calls), false, "dsh not run");
+    }
+    assert.equal((await add(home, "--permission-mode", "read-only")).code, EXIT.ok);
+  });
+
   // Fails if what a session may not declare is written, or a dsh profile, a backup or a record is
   // left behind, when only the command line can tell that it is a session's (its variables
   // cleared: the local process takes the connection for an operator's); or if a person's seat

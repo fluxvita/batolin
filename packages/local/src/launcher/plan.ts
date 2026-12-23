@@ -86,6 +86,8 @@ export interface Current {
   perBatch?: boolean;
   /** Ours, and in an account not taken in (4.8): ended once idle, whatever the seat's run. */
   notTakenIn?: AccountNotTakenIn | null;
+  /** Ours, and started where its sandbox could write batolin's own (4.8): ended once idle. */
+  covers?: StartFailure | null;
 }
 
 /** What has happened to the seat's instances, as the driver records it. */
@@ -173,6 +175,8 @@ export interface PlanInput {
   hostSettingsInvalid: (kind: string) => boolean;
   /** The account a declared seat would start in, when it has to be taken in first (4.8). */
   notTakenIn?: (line: string, seat: string) => AccountNotTakenIn | null;
+  /** Why a declared seat may not start: its sandbox could write batolin's own (4.8). */
+  covers?: (line: string, seat: string) => StartFailure | null;
   /** Whether a path in `start.requires` exists (4.8). */
   exists: (path: string) => boolean;
   /**
@@ -447,6 +451,19 @@ export function plan(input: PlanInput): Plan {
       } else report(seat, { code: "stop_when_idle" });
       continue;
     }
+    const covers = cur.ours && cur.phase === "running" ? (cur.covers ?? null) : null;
+    if (covers !== null) {
+      if (cur.idle || (cur.perBatch === true && !input.hostReady(seat.spec.kind))) {
+        actions.push({
+          kind: "stop",
+          line: seat.line,
+          seat: seat.name,
+          instance: cur.instance,
+          reason: { code: "start_failed", retry: "none", ...covers },
+        });
+      } else report(seat, { code: "stop_when_idle" });
+      continue;
+    }
     // Run became manual: it runs on, and is not started again once it ends (4.8).
     if (seat.spec.run === "manual") continue;
     if (
@@ -476,6 +493,15 @@ export function plan(input: PlanInput): Plan {
   for (const seat of input.seats) {
     if (seat.current !== null || seat.spec === null) continue;
     if (seat.control.failed !== null) continue;
+    // Where it would start its sandbox could write batolin's own (4.8). Said whether it is wanted
+    // or not, not only once a message waits for it; judged at each plan, so that another working
+    // directory in the configuration is enough.
+    const covers =
+      seat.spec.run === "manual" ? null : (input.covers?.(seat.line, seat.name) ?? null);
+    if (covers !== null) {
+      report(seat, { code: "start_failed", retry: "none", ...covers });
+      continue;
+    }
     // Waiting for the previous session to stop, to resume it (4.14 as of !245): not a restart.
     if (seat.stoppingPrevious === true) {
       report(seat, { code: "stopping_previous" });

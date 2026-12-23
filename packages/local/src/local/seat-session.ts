@@ -16,13 +16,14 @@ import { declaration as antigravity } from "../adapters/antigravity/declaration.
 import { declaration as claudeCode } from "../adapters/claude-code/declaration.ts";
 import { declaration as dsh } from "../adapters/dsh/declaration.ts";
 import { type WildcardSeat, wildcardMatches } from "../protocol/config.ts";
+import type { SandboxFacts } from "./sandbox-cover.ts";
 import { isSessionArgv } from "./seat-defaults.ts";
 
 /** The longest prompt a session's seat may have (bytes, UTF-8; guardrail). */
 export const PROMPT_MAX_BYTES = 8 * 1024;
 
 /** What a seat is judged by: its host adapter's declaration (4.14 `hello`). */
-export interface SeatHostFacts {
+export interface SeatHostFacts extends SandboxFacts {
   account_env: readonly string[];
   session_permission_modes?: readonly string[];
   default_account?: "implicit" | "explicit";

@@ -250,6 +250,11 @@ export interface LauncherOptions {
     env: Readonly<Record<string, string>>,
     config: Config,
   ) => Record<string, string> | null;
+  /**
+   * Why a seat of `kind` started like this may not be (4.8 "沙箱改得了 batolin 自己的，不启动"), for a
+   * person; null when it may (the default).
+   */
+  covers?: (kind: string, start: { cwd: string; permission_mode: string | null }) => string | null;
   now?: () => number;
   random?: () => number;
   timers?: Timers;
@@ -259,6 +264,9 @@ export interface LauncherOptions {
 }
 
 const seatKey = (line: string, seat: string) => `${line}\u0000${seat}`;
+
+/** The reason of a seat whose sandbox could write batolin's own (local/sandbox-cover.ts). */
+const SANDBOX_COVERS = "sandbox_covers_batolin";
 
 /** The longest `message` of a start_failed (4.14), in characters. */
 export const START_FAILED_MESSAGE_MAX = 256;
@@ -322,6 +330,8 @@ export class Launcher implements AdapterListener {
   private readonly random: () => number;
   private readonly log: (line: string) => void;
   /** The current report for each seat (the state object's `launcher`, through view()). */
+  /** Since when each such seat is known not to start: its report's `at` stays the same. */
+  private readonly coveredSince = new Map<string, number>();
   private readonly reports = new Map<string, Reason>();
   /**
    * The stops this process has pushed, by launch handle, with the host kind. A stop recorded but
@@ -760,6 +770,18 @@ export class Launcher implements AdapterListener {
           ? null
           : this.outside(d.kind, line, name, d.start, config);
       },
+      covers: (line, name) => {
+        const key = seatKey(line, name);
+        const d = declared.get(key);
+        const why = d === undefined || d.start === null ? null : this.o.covers?.(d.kind, d.start);
+        if (why == null) {
+          this.coveredSince.delete(key);
+          return null;
+        }
+        const at = this.coveredSince.get(key) ?? now;
+        this.coveredSince.set(key, at);
+        return startFailure(at, SANDBOX_COVERS, why);
+      },
       exists: this.o.exists,
       hostReady: (kind) => this.o.adapters.online(kind),
     });
@@ -801,6 +823,13 @@ export class Launcher implements AdapterListener {
     return this.o.notTakenIn(kind, env, config);
   }
 
+  /** The same of one running: whether where it was launched its sandbox could write batolin's own. */
+  private launchedCovering(l: LaunchRow): StartFailure | null {
+    const spec = l.result === "started" ? parseRunSpec(l.runSpec) : null;
+    const why = spec === null ? null : (this.o.covers?.(l.kind, spec) ?? null);
+    return why === null ? null : startFailure(l.requested, SANDBOX_COVERS, why);
+  }
+
   /** The variables that name the account of this start, when it is taken in by name only (4.8). */
   private accountName(
     d: DeclaredSeat,
@@ -832,6 +861,7 @@ export class Launcher implements AdapterListener {
         idle: l.result === "started" && this.o.idle.isIdle(line, seat),
         ...(this.o.perBatch?.(l.kind) === true ? { perBatch: true } : {}),
         notTakenIn: this.launchedOutside(l),
+        covers: this.launchedCovering(l),
       };
     }
     const other = this.o.claimed.current(line, seat);
