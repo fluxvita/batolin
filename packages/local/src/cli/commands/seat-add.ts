@@ -14,6 +14,7 @@ import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { RequestError } from "../../client.ts";
+import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
 import {
   DEFAULT_DSH_PROFILE,
@@ -27,7 +28,10 @@ import {
   type SeatHostFacts,
   sessionSeatProblem,
 } from "../../local/seat-session.ts";
-import { type Command, EXIT, UsageError } from "../command.ts";
+import { validateConfig } from "../../protocol/config.ts";
+import { seen } from "../../seen.ts";
+import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { seatKey, untrustedSeats } from "../doctor-trust.ts";
 import { isSession, SetupRecorder } from "../setup-run.ts";
 import { createDshProfile, findDsh, hasDshProfile } from "./dsh-account.ts";
 import { confirm } from "./hook-setup.ts";
@@ -52,6 +56,19 @@ function realOr(path: string): string {
     return realpathSync(path);
   } catch {
     return path;
+  }
+}
+
+/** Why the seat just declared cannot start yet for its directory's trust, and what to run; null. */
+function untrustedNow(ctx: CommandContext, line: string, name: string): string | null {
+  try {
+    const text = readOwnFile(join(resolveHome(ctx.env), "config.json"));
+    const config = text === null ? null : (validateConfig(text).config ?? null);
+    const u = untrustedSeats(config, ctx.env).get(seatKey(line, name));
+    return u === undefined ? null : `it cannot start yet: ${u.why}; ${u.fix}`;
+  } catch {
+    // Declared all the same: doctor says it too.
+    return null;
   }
 }
 
@@ -249,6 +266,9 @@ export const seatAdd: Command = {
       await recorder.failed([config], "config.json was not changed");
       throw e;
     }
+    // What the person has to do before it can start (4.13 "还没被信任的目录").
+    const untrusted = untrustedNow(ctx, line, name);
+    if (untrusted !== null) ctx.stderr.write(`batolin: ${seen(untrusted)}\n`);
     ctx.emit(
       {
         seat: `${line}:${name}`,

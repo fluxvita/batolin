@@ -135,6 +135,35 @@ describe("batolin seat add", () => {
     assert.equal((seatsOf(sb.home) ?? []).length, 1);
   });
 
+  // Fails if a seat whose directory nobody has trusted with its account is declared without
+  // saying that it cannot start yet and what to run, one that can start is said not to, or a
+  // file of the host's that cannot be read stops the declaration.
+  it("the directory not trusted yet: declared, and what to do first", async (t) => {
+    const sb = await serve(t);
+    const cwd = join(realpathSync(sb.home), "work");
+    mkdirSync(cwd);
+    const env = { BATOLIN_HOME: sb.home, HOME: sb.home, PATH: "/usr/bin:/bin" };
+    const trust = (accepted: boolean) =>
+      writeFileSync(
+        join(sb.home, ".claude.json"),
+        JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: accepted } } }),
+      );
+    const add = (name: string) =>
+      cli(["seat", "add", `team:${name}`, "--host", "claude-code", "--cwd", cwd, "--yes"], env);
+    trust(false);
+    const r = await add("one");
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.match(r.stdout, /declared team:one/);
+    assert.match(r.stderr, /it cannot start yet: Claude Code has not been trusted in .*work with/);
+    assert.ok(r.stderr.includes(`run cd '${cwd}' && claude, accept the trust prompt`), r.stderr);
+    trust(true);
+    assert.doesNotMatch((await add("two")).stderr, /cannot start yet/);
+    writeFileSync(join(sb.home, ".claude.json"), "{broken");
+    const broken = await add("three");
+    assert.equal(broken.code, EXIT.ok);
+    assert.doesNotMatch(broken.stderr, /cannot start yet/);
+  });
+
   // Fails if a dsh seat is written without its provider and model (off a terminal: a usage
   // error, nothing written), or without its profile in argv; or its profile, not there, is not
   // made with dsh's own command (--yes), or one there is made again.
