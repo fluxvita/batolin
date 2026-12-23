@@ -102,7 +102,7 @@ emit({ type: "turn.started" });
 if (s.hang) setInterval(() => {}, 1000);
 else {
   if (s.leavesChild) {
-    const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, 8000)"], { stdio: ["ignore", "inherit", "inherit"], detached: true });
+    const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: ["ignore", "inherit", "inherit"], detached: true });
     fs.writeFileSync(path.join(dir, "child.pid"), String(c.pid));
     c.unref();
   }

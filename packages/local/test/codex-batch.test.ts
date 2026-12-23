@@ -116,11 +116,13 @@ test("a resume that comes back as another session is resume_copy, not read", asy
 });
 
 test("a turn that hangs is ended at the time limit, by SIGKILL when it must be", async (t) => {
-  const f = fakeCodex(t, { hang: true });
-  const r = await runBatch({ ...base(f), timeoutMs: 700 });
+  // Long enough for the process to be up on a busy machine; the two run at once.
+  const limited = (f: ReturnType<typeof fakeCodex>) => runBatch({ ...base(f), timeoutMs: 4_000 });
+  const [r, killed] = await Promise.all([
+    limited(fakeCodex(t, { hang: true })),
+    limited(fakeCodex(t, { hang: true, stubborn: true })),
+  ]);
   assert.deepEqual([r.read, r.timedOut, r.turn, r.exit], [true, true, null, 1]);
-  f.set({ hang: true, stubborn: true });
-  const killed = await runBatch({ ...base(f), timeoutMs: 700 });
   assert.deepEqual([killed.timedOut, killed.signal], [true, "SIGKILL"]);
 });
 
@@ -140,7 +142,7 @@ test("a process left behind with stdout open does not hold the batch", async (t)
   const begun = Date.now();
   const r = await runBatch(base(f));
   assert.deepEqual([r.turn, r.exit], ["completed", 0]);
-  assert.ok(Date.now() - begun < 6_000);
+  assert.ok(Date.now() - begun < 15_000);
 });
 
 test("a failed turn's class goes by the message's beginning; any other text is unknown", () => {
