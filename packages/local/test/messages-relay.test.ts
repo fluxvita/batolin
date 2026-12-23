@@ -17,7 +17,7 @@ import {
   until,
   writeFileSync,
 } from "./helpers.ts";
-import { code, ok } from "./world.ts";
+import { code, GH, ok } from "./world.ts";
 
 // msg.publish on a line on the cloud, as localParts wires it (5.3 "谁决定一条消息投给谁", 5.10
 // msg.send, 4.14 as of !233): a seat held here is delivered to here; another seat and a Thread
@@ -108,6 +108,7 @@ async function serve(t: TestContext, answer: () => Record<string, unknown>) {
     return c;
   };
   return {
+    home: sb.home,
     local,
     store,
     sent,
@@ -128,6 +129,51 @@ async function serve(t: TestContext, answer: () => Record<string, unknown>) {
 const ACCEPTED = { accepted: true };
 
 describe("msg.publish on a line on the cloud", () => {
+  // Fails if a source is told nobody subscribes when a seat on another device does (its record
+  // here or none), or somebody does when it is only a seat gone from here; or if a notice for a
+  // seat another device holds is queued here because a record of that name was left here.
+  it("a seat held elsewhere: its subscription counts, its notices are not queued here", async (t) => {
+    const s = await serve(t, () => ACCEPTED);
+    const rules = { version: 1, sources: GH, seats: [{ match: ["dev", "dev2", "far"] }] };
+    // A source from before the line was joined: none registers on one on the cloud (5.10).
+    s.store.cloudLines.setJoined([]);
+    mkdirSync(join(s.home, "lines", "ops"), { mode: 0o700 });
+    writeFileSync(join(s.home, "lines", "ops", "rules.json"), JSON.stringify(rules), {
+      mode: 0o600,
+    });
+    const op = await s.raw({ line: "ops" });
+    const r = ok(await op.request("source.register", { name: "gh" }));
+    s.store.cloudLines.setJoined(["ops"]);
+    s.pull([], rules);
+    const gh = await s.raw({ credential: r["credential"] });
+    const asked = async () => ok(await gh.request("sub.exists", { subject: "t.gh.a.b" }))["exists"];
+    assert.equal(await asked(), false);
+    s.pull([{ seat: "ghost", subject: "t.gh.>" }], rules);
+    assert.equal(await asked(), false, "held here, with no seat here: gone");
+    s.pull([{ seat: "far", subject: "t.gh.>" }], rules);
+    assert.equal(await asked(), true, "no record here");
+    s.store.cloudLines.setJoined([]);
+    s.store.identities.newInstance("ops", "far", "operator", DEFAULT_SEAT_CAPABILITIES, {
+      host: null,
+      sessionId: null,
+      hostPid: null,
+      hostStart: null,
+    });
+    s.store.cloudLines.setJoined(["ops"]);
+    const both = [
+      { seat: "far", subject: "t.gh.>" },
+      { seat: "far", subject: "$sys.seat.dev2" },
+      { seat: "dev", subject: "$sys.seat.dev2" },
+    ];
+    s.pull(both, rules);
+    await s.seat("dev");
+    assert.equal(await asked(), true, "an old record here");
+    s.local.messages?.sendSeatState({ line: "ops", seat: "dev2", state: "idle", launcher: null });
+    const queued = (seat: string) => s.store.messaging.queueOf("ops", seat, ["queued"]).length;
+    assert.equal(queued("dev"), 1, "held here: told");
+    assert.equal(queued("far"), 0, "held elsewhere: not from here");
+  });
+
   // Fails if a name on no device, under a prefix another device holds (5.10 sync.pull holds,
   // name.hold), is not handed to the relay (it registers it there); the prefix alone, or a name
   // under no prefix, is anything but unknown_name; or such a name is taken while offline.

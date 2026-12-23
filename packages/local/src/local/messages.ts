@@ -609,7 +609,15 @@ export class Messages {
     });
   }
 
+  /** Whether `seat` is a name another device holds, on a line on the cloud (as cached). */
+  private heldElsewhere(line: string, seat: string): boolean {
+    const { relay } = this.o;
+    return relay?.isJoined(line) === true && relay.named(line, seat) && !relay.holds(line, seat);
+  }
+
+  /** Whether `seat` is a seat here: not one another device holds, though a record is here. */
   private seatExists(line: string, seat: string): boolean {
+    if (this.heldElsewhere(line, seat)) return false;
     return (
       this.o.store.identities.seat(line, seat) !== null || this.o.policy.isDeclared(line, seat)
     );
@@ -787,7 +795,12 @@ export class Messages {
     const may = mayAskExists(rules, caller.name, pattern, parties);
     if (!may.ok) throw new ProtocolError("not_allowed", may.reason);
     this.sync(caller.line);
-    return { exists: exists(rules, pattern, this.liveSubscriptions(caller.line), parties) };
+    // Those of seats on other devices count too: what the source publishes reaches them.
+    const live = this.liveSubscriptions(caller.line);
+    const far = this.subscriptionsOf(caller.line).filter((s) =>
+      this.heldElsewhere(caller.line, s.seat),
+    );
+    return { exists: exists(rules, pattern, [...live, ...far], parties) };
   }
 
   /**
