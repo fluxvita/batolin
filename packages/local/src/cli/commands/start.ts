@@ -41,6 +41,7 @@ import { type EnvReader, platformEnvReader } from "../../local/resident.ts";
 import { LOCAL_STOP_WAIT_MS } from "../../local/stop.ts";
 import { onPath } from "../../path-lookup.ts";
 import { validateConfig } from "../../protocol/config.ts";
+import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { workTreeOf } from "../../work-tree.ts";
 import {
@@ -605,7 +606,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       }
       const lines = new Lines(ctx);
       const say = (text: string) => {
-        if (!ctx.json) ctx.stdout.write(`${text}\n`);
+        if (!ctx.json) ctx.stdout.write(`${seen(text)}\n`);
       };
       let failed = false;
 
@@ -1111,7 +1112,7 @@ async function askEach(
   for (const a of accounts) {
     if (a.found_by === "default") continue;
     term.output.write(
-      `Take in ${a.config_dir} (${FOUND_BY[a.found_by]})? ${a.selected ? "[Y/n]" : "[y/N]"} `,
+      `Take in ${visible(a.config_dir)} (${FOUND_BY[a.found_by]})? ${a.selected ? "[Y/n]" : "[y/N]"} `,
     );
     const answer = await lines.next();
     if (answer === null) return "aborted";
