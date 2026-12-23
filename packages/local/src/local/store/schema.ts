@@ -430,6 +430,12 @@ const INSTANCE_BECAME = `
   ALTER TABLE instances ADD COLUMN became_name TEXT;
 `;
 
+// A confirm_key.added notice's key (5.11): JSON {device_id, key, first}, null when the hub did not
+// say (an older one), and for every other notice.
+const CLOUD_NOTICE_KEY = `
+  ALTER TABLE cloud_notices ADD COLUMN key_json TEXT;
+`;
+
 // What a launch started with, for the later batches of a per_batch host's instance (4.8, 4.14
 // \`instances\`): JSON {argv, cwd, permission_mode, prompt, env, env_pass}, env as config.json
 // writes it and env_pass by name only: no credential, no value taken from the environment.
@@ -724,6 +730,7 @@ export const MIGRATIONS: readonly string[] = [
   LAUNCHER_START_FAILED,
   CLOUD_LINES_INSTANCES_BEFORE,
   INSTANCE_BECAME,
+  CLOUD_NOTICE_KEY,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

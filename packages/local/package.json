@@ -1,6 +1,6 @@
 {
   "name": "@fluxvita/batolin",
-  "version": "0.2.1-rc.4",
+  "version": "0.2.1",
   "description": "The local process, CLI and host adapters of batolin",
   "license": "Apache-2.0",
   "homepage": "https://github.com/fluxvita/batolin#readme",
@@ -31,6 +31,7 @@
     "build": "rm -rf dist && tsc -p tsconfig.build.json && node -e \"import('node:fs').then(f=>{f.mkdirSync('dist/ui/page',{recursive:true});f.copyFileSync('src/ui/page/app.css','dist/ui/page/app.css')})\"",
     "typecheck": "tsc -p . --noEmit",
     "test": "node --test --import ../../scripts/test-stdout.ts --test-concurrency=4 --test-timeout=30000 --test-force-exit 'test/**/*.test.ts'",
+    "test:browser": "node --test --import ../../scripts/test-stdout.ts --test-timeout=60000 --test-force-exit test/ui-e2e.test.ts",
     "bench": "node scripts/cold-start.ts",
     "bench:store": "node scripts/store-bench.ts"
   },

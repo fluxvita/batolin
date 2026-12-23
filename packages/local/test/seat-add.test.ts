@@ -439,6 +439,41 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
     assert.equal((await add(t, "operator", dsh)).code, null, "a person's: written");
   });
 
+  // Fails if a session's seat without an account reaches the host's own directory while only
+  // another is taken in (config.json's env names that one), or is refused once it is taken in; or
+  // if an empty value in env is written out, or keeps the directory it means from counting.
+  it("no account given, env naming another: refused until the host's own is taken in", async (t) => {
+    const dirs = realpathSync(new Sandbox(t).home);
+    const own = join(homedir(), ".claude");
+    mkdirSync(own, { recursive: true });
+    const env = { CLAUDE_CONFIG_DIR: dirs };
+    const by = (kind: "operator" | "unclaimed", settings: object, more: object = {}) =>
+      add(t, kind, { ...PLAIN, ...more }, { adapters: { "claude-code": settings } });
+    const envOf = (r: { seats?: unknown }) =>
+      ((r.seats ?? []) as { start: Record<string, unknown> }[])[0]?.start["env"];
+    const refused = await by("unclaimed", { env });
+    assert.deepEqual([refused.code, refused.seats], ["not_allowed", undefined]);
+    assert.equal((await by("operator", { env })).code, null, "a person's: written");
+    const empty = { CLAUDE_CONFIG_DIR: "" };
+    for (const settings of [
+      { env, scan: [{ CLAUDE_CONFIG_DIR: own }] },
+      { env, scan: [{}] },
+      { env, scan: [empty] },
+      { env: empty },
+      { scan: [env] },
+    ]) {
+      const r = await by("unclaimed", settings);
+      assert.deepEqual([r.code, envOf(r)], [null, undefined], JSON.stringify(settings));
+    }
+    for (const kind of ["operator", "unclaimed"] as const) {
+      const r = await by(kind, { env: empty }, { account: own });
+      assert.deepEqual([r.code, envOf(r)], [null, undefined], `${kind}: an empty one is none`);
+    }
+    // Not a way around: a session gives no env, an empty account variable included.
+    const around = await by("unclaimed", { env }, { env: empty });
+    assert.deepEqual([around.code, around.seats], ["not_allowed", undefined]);
+  });
+
   // Fails if a session may declare a name a person's wildcard seat covers (its own declaration
   // would come first), or not one beside it, or on another line.
   it("a name a wildcard seat covers: a person's only", async (t) => {
@@ -775,8 +810,9 @@ describe("batolin seat add as a session", () => {
     const plain = await run(false, "team:plain", "dsh", dsh(other));
     assert.equal(plain.code, EXIT.ok, plain.stderr);
     assert.doesNotMatch(plain.stderr, /is written as|its account/);
-    // None named: which directory that is.
+    // None named: which directory that is, and that it is not taken in here.
     const none = await run(false, "team:none", "dsh", model);
+    assert.match(none.stderr, /has not taken that account in/);
     assert.ok(
       none.stderr.includes(`its account: ${join(home, ".dsh")} (the host's own`),
       none.stderr,

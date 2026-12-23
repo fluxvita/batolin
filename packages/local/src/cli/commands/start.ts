@@ -57,6 +57,7 @@ import {
   UsageError,
 } from "../command.ts";
 import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
+import { askWith, connectedWithin } from "../hub-connection.ts";
 import { type Renewed, renewHub } from "../hub-renew.ts";
 import { checklist, type Terminal, typeLine, visible } from "../picker.ts";
 import {
@@ -69,9 +70,18 @@ import {
 } from "../setup-run.ts";
 import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.ts";
 import { doctor } from "./doctor.ts";
-import { createDshProfile, hasDshProfile, putPlugin } from "./dsh-account.ts";
+import {
+  createDshProfile,
+  hasDshProfile,
+  isOlder,
+  isUpdating,
+  pluginVersion,
+  putBack,
+  putPlugin,
+  setUpdating,
+} from "./dsh-account.ts";
 import { hookInstall } from "./hook-setup.ts";
-import { connectedWithin } from "./hub.ts";
+import { answeredLater, partOf, SEVERAL, type SeveralDeps, severalComputers } from "./several.ts";
 
 /** How an account was found (4.13 start --json `found_by`). */
 export type FoundBy = "default" | "scan" | "resident" | "env" | "home" | "given";
@@ -93,6 +103,8 @@ export interface Account {
 export interface StartDeps {
   /** How long to wait for an old local process to go (ms). */
   stopWaitMs?: number;
+  /** The several-computers step's answers and commands. */
+  several?: SeveralDeps;
   /** The process table and an environment reader, for the running hosts' accounts (tests). */
   processes?: () => Promise<CommandTable | null>;
   readEnv?: EnvReader;
@@ -559,7 +571,9 @@ async function backOnHub(ctx: CommandContext, client: Client): Promise<void> {
       cloud?: { mode?: unknown } | null;
     };
     // A computer that runs a hub and is no member of any has nothing to wait for.
-    if (cloud?.mode === "lan") await connectedWithin(ctx, client, BACK_ON_HUB_MS);
+    if (cloud?.mode === "lan") {
+      await connectedWithin(askWith(ctx, client), BACK_ON_HUB_MS, { stopped: true });
+    }
   } catch (err) {
     if (ctx.signal.aborted) throw err;
     // The check that follows says how it stands.
@@ -657,7 +671,8 @@ export function startCommand(deps: StartDeps = {}): Command {
     name: "start",
     summary: "get started: the local process, your accounts, the current line, a check",
     usage:
-      "batolin start [--yes] [--account <config directory>]... [--exe <host>=<path>|<host>=auto]... [--dsh <path>] [--dsh-profile <name>]... [--dsh-seat-profile] [--line <line>]",
+      "batolin start [--yes] [--account <config directory>]... [--exe <host>=<path>|<host>=auto]... [--dsh <path>] [--dsh-profile <name>]... [--dsh-seat-profile] [--line <line>]\n" +
+      "       batolin start --several",
     options: {
       yes: { type: "boolean" },
       account: { type: "string", multiple: true },
@@ -665,6 +680,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       dsh: { type: "string" },
       "dsh-profile": { type: "string", multiple: true },
       "dsh-seat-profile": { type: "boolean" },
+      several: { type: "boolean" },
     },
     async run(ctx, { values, positionals }) {
       if (positionals.length > 0) throw new UsageError("takes no arguments");
@@ -680,6 +696,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       // Sessions too (4.13 "接入命令"), as if not in a terminal. Told before anything is started
       // when this environment is a session's; again once connected, by the connection.
       const yes = values["yes"] === true;
+      const several = values["several"] === true;
       // Who the caller is before anything is started: the running local process's
       // identification, or with none (as after uninstall) this environment and process tree.
       let running: Client | null = null;
@@ -699,6 +716,13 @@ export function startCommand(deps: StartDeps = {}): Command {
         });
       }
       const sessionChecks = () => {
+        // Starting a hub, joining, approving and confirming are a person's (4.13).
+        if (several) {
+          throw new RequestError({
+            code: "not_allowed",
+            message: `${SEVERAL} is for an operator: run it in your own terminal`,
+          });
+        }
         if (!yes) throw new UsageError("batolin start needs --yes when a session runs it");
       };
       if (preSession) sessionChecks();
@@ -706,6 +730,11 @@ export function startCommand(deps: StartDeps = {}): Command {
       const tty =
         (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
         (ctx.stdout as { isTTY?: boolean }).isTTY === true;
+      if (several && (!tty || yes || ctx.json)) {
+        throw new UsageError(
+          "--several asks in a terminal, without --yes or --json; elsewhere use the commands themselves: batolin hub start, batolin line share, batolin device join --lan, batolin device lines add",
+        );
+      }
       if (!tty && !yes) {
         throw new UsageError("batolin start needs --yes when not run in a terminal");
       }
@@ -891,7 +920,11 @@ export function startCommand(deps: StartDeps = {}): Command {
         output: ctx.stdout,
         signal: ctx.signal,
       };
-      if (interactive && !yes) {
+      if (several) {
+        // Only what is taken in already (4.13): nothing new is taken in on the way.
+        for (const a of accounts) a.selected = a.found_by === "default" || a.found_by === "scan";
+        for (const s of singles) s.selected = s.enabled;
+      } else if (interactive && !yes) {
         const picked = await pickAccounts(term, lines, accounts, add, homeDir, singles);
         if (picked === "aborted") {
           lines.close();
@@ -1061,7 +1094,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       let line: string;
       if (lineGiven !== undefined) line = lineGiven;
       else if (current !== null) line = current;
-      else if (interactive && !yes) {
+      else if (interactive && !yes && !several) {
         const asked = await askLine(term, lines);
         if (asked === null) {
           lines.close();
@@ -1119,9 +1152,26 @@ export function startCommand(deps: StartDeps = {}): Command {
       if (found.length === 0) say("check: no problems");
       else for (const f of found) say(`check: ${f}`);
 
-      // 5. What next.
+      // 5. Several computers: asked once, of a person in a terminal, nothing wrong here.
+      let lineNow = line;
+      let hint = false;
+      if (interactive && !yes && !ctx.json) {
+        const before = (await partOf(client, home, ctx.signal)) !== null || answeredLater(home);
+        const wrong = check.code !== EXIT.ok && check.code !== EXIT.problems;
+        if (several || (!before && !wrong && check.code !== EXIT.problems)) {
+          const r = await severalComputers(ctx, { home, line, say }, deps.several);
+          if (r.failed) failed = true;
+          const now = (await client.request("local.status", {}, { signal: ctx.signal })) as {
+            current_line?: string | null;
+          };
+          lineNow = now.current_line ?? line;
+        } else hint = before;
+      }
+
+      // 6. What next.
+      if (hint) say(`Several computers used together: ${SEVERAL}`);
       say(
-        `Next: in each session (other accounts' too), rename it to ${line}:<name> (in Claude Code, /rename ${line}:<name>); in a session, batolin guide shows how to use batolin.`,
+        `Next: in each session (other accounts' too), rename it to ${lineNow}:<name> (in Claude Code, /rename ${lineNow}:<name>); in a session, batolin guide shows how to use batolin.`,
       );
       const json = {
         local: { pid: status.pid, version: status.version, replaced },
@@ -1441,7 +1491,7 @@ const INSTALL: Record<string, string> = {
 /** Step 2's dsh plugin (4.13): the dsh used, each profile and what became of the plugin in it. */
 export interface DshPluginStep {
   dsh: { path: string; version: string } | null;
-  profiles: { name: string; plugin: "installed" | "added" | "skipped" | "failed" }[];
+  profiles: { name: string; plugin: "installed" | "added" | "updated" | "skipped" | "failed" }[];
   failed: boolean;
 }
 
@@ -1449,6 +1499,8 @@ export interface DshPluginStep {
  * The profiles of a dsh account taken in, and batolin's plugin put into those chosen (4.13 step 2,
  * 4.11 "dsh"): asked one by one in a terminal (not chosen unless said), else only those named
  * with --dsh-profile. With no usable dsh, none listed, none put in; failed if some were named.
+ * One that has the plugin of an older batolin gets this one's, asked or not: it was chosen once,
+ * and nothing else brings it up to date after an upgrade.
  */
 async function dshProfiles(
   ctx: CommandContext,
@@ -1501,17 +1553,22 @@ async function dshProfiles(
       );
     return { dsh: null, profiles: [], failed: false };
   }
-  const installed = new Set(
-    new AccountRefs(resolveHome(ctx.env)).profilesOf("dsh", realOrSelf(o.dshHome)),
-  );
+  const home = resolveHome(ctx.env);
+  const installed = new Set(new AccountRefs(home).profilesOf("dsh", realOrSelf(o.dshHome)));
   const profiles: DshPluginStep["profiles"] = [];
   let failed = false;
   for (const name of names) {
-    if (installed.has(name)) {
+    const has = installed.has(name);
+    const before = has ? pluginVersion(o.dshHome, name) : null;
+    // Not there, or half there, though an update was begun: that one goes on. Else not there: a
+    // person took it out.
+    const lost = has && typeof before !== "string" && isUpdating(home, o.dshHome, name);
+    if (has && !lost && !isOlder(before)) {
+      if (typeof before === "string") setUpdating(home, o.dshHome, name, false);
       profiles.push({ name, plugin: "installed" });
       continue;
     }
-    let chosen = o.named.includes(name);
+    let chosen = has || o.named.includes(name);
     if (!chosen && o.ask) {
       chosen = await askYes(
         ctx,
@@ -1527,14 +1584,32 @@ async function dshProfiles(
       [join(profilesDir, name, "package.json")],
       [{ host: "dsh", config_dir: o.dshHome, action: "add" }],
     );
+    if (has) setUpdating(home, o.dshHome, name, true);
     const failure = await putPlugin(ctx, o.client, o.recorder, o.exe, o.dshHome, name);
-    if (failure === null) {
+    // An update is what is there afterwards, not what dsh says of it.
+    const after = has ? pluginVersion(o.dshHome, name) : VERSION;
+    if (has && typeof after === "string") setUpdating(home, o.dshHome, name, false);
+    if (failure === null && after === VERSION) {
       o.recorder.changed(`batolin's dsh plugin put into ${name}`);
-      o.say(`dsh: batolin's plugin is in ${name}: restart dsh with that profile to load it`);
-      profiles.push({ name, plugin: "added" });
+      const what =
+        !has || typeof before !== "string"
+          ? `is in ${name}`
+          : `in ${name} is updated from ${before} to ${VERSION}`;
+      o.say(`dsh: batolin's plugin ${what}: restart dsh with that profile to load it`);
+      profiles.push({ name, plugin: has ? "updated" : "added" });
     } else {
       failed = true;
-      o.say(`dsh: batolin's plugin is not in ${name}: ${failure}`);
+      const why = failure ?? "dsh reported no error";
+      const what = !has
+        ? `is not in ${name}: ${why}`
+        : after === null
+          ? `is no longer in ${name}: ${why}${putBack(o.dshHome, name)}`
+          : after === undefined
+            ? `in ${name} cannot be read after its update: ${why}${putBack(o.dshHome, name)}`
+            : after === VERSION
+              ? `in ${name} is that of ${VERSION} now, but dsh failed: ${why}`
+              : `in ${name} is still that of ${after}: ${why}`;
+      o.say(`dsh: batolin's plugin ${what}`);
       profiles.push({ name, plugin: "failed" });
     }
   }

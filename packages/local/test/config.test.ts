@@ -401,6 +401,12 @@ test("the instance environment is an allowlist, in the order of 4.15", () => {
       BATOLIN_CREDENTIAL: "c-1", // never the local process's own
     },
   );
+  // An account variable with an empty value is one not written, wherever it comes from (4.11);
+  // another variable's empty value is handed on.
+  const blank = { ...START, env: { A: "", ACCOUNT: "" }, env_pass: ["PASSED"] };
+  const local = { ...LOCAL, PASSED: "" };
+  const made = instanceEnv(blank, local, INTEGRATION, [], ["ACCOUNT", "PASSED"]);
+  assert.deepEqual([made["A"], "ACCOUNT" in made, "PASSED" in made], ["", false, false]);
   // Nothing else of the local process reaches the instance.
   for (const k of [
     "AWS_SECRET_ACCESS_KEY",
