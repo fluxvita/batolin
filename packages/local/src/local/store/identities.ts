@@ -1,7 +1,13 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Capabilities } from "../../protocol/hello.ts";
-import { sameStart } from "../proctree.ts";
+import {
+  type ProcessStart,
+  type RecordedStart,
+  readStart,
+  sameStart,
+  startText,
+} from "../process-start.ts";
 
 // Seats, instances, sources and credentials in the local store (migration 2).
 
@@ -32,7 +38,7 @@ export interface RecordedSession {
   sessionId: string | null;
   hostPid: number | null;
   /** The host process's start time, recorded with its pid. */
-  hostStart: string | null;
+  hostStart: RecordedStart | null;
 }
 
 export interface InstanceRecord extends RecordedSession {
@@ -107,7 +113,7 @@ export interface StartedReport {
   /** Null for a per_batch host's conversation with no process now (4.14). */
   pid: number | null;
   /** The process's start time from the process table, recorded against pid reuse. */
-  start?: string | null;
+  start?: ProcessStart | null;
   capabilities?: Capabilities;
 }
 
@@ -152,11 +158,11 @@ export class Identities {
   private hostProcess(
     host: string | null,
     hostPid: number | null,
-    hostStart: string | null,
+    hostStart: RecordedStart | null,
   ): { hostPid: number | null; hostStart: string | null } {
     return host !== null && this.perBatch(host)
       ? { hostPid: null, hostStart: null }
-      : { hostPid, hostStart };
+      : { hostPid, hostStart: startText(hostStart) };
   }
   /** Settlement of launches pending in this process: held hellos wait on these. */
   private readonly waiters = new Map<
@@ -311,7 +317,7 @@ export class Identities {
       host: r["host"] as string | null,
       sessionId: r["session_id"] as string | null,
       hostPid: r["host_pid"] as number | null,
-      hostStart: r["host_start"] as string | null,
+      hostStart: readStart(r["host_start"] as string | null),
       capabilities: JSON.parse(r["capabilities"] as string) as Capabilities,
       ended: r["ended"] as string | null,
       hostEnv:
@@ -463,7 +469,7 @@ export class Identities {
       sessionId: string;
       hostPid: number | null;
       /** Its process's start time, when the process table has it. */
-      hostStart: string | null;
+      hostStart: ProcessStart | null;
       defaults: Pick<Capabilities, "push" | "confirms">;
     },
   ): InstanceRecord | null {
@@ -649,7 +655,7 @@ export class Identities {
    * The seat whose current instance recorded this host session: by host pid and the start time
    * recorded with it (a reused pid does not match), or by (host, session id).
    */
-  seatByRecordedPid(pid: number, start: string): SeatRecord | null {
+  seatByRecordedPid(pid: number, start: ProcessStart | null): SeatRecord | null {
     const rows = this.db
       .prepare(
         `SELECT s.line, s.name, i.host_start FROM seats s JOIN instances i ON i.seq = s.instance_seq
@@ -657,7 +663,7 @@ export class Identities {
       )
       .all(pid) as { line: string; name: string; host_start: string | null }[];
     // The same process only if it started when the recorded one did: a reused pid is not it.
-    const row = rows.find((r) => sameStart(r.host_start, start));
+    const row = rows.find((r) => sameStart(readStart(r.host_start), start));
     return row === undefined ? null : this.seat(row.line, row.name);
   }
 

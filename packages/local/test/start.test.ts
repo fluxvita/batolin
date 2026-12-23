@@ -937,7 +937,7 @@ describe("start: accounts from the environment and running sessions (4.13 step 2
     const row = (exe: string, args: string, owner = uid) => ({
       ppid: 1,
       uid: owner,
-      start: "x",
+      start: null,
       exe,
       args,
     });
@@ -1065,7 +1065,7 @@ describe("start: what a session may not redirect (8.3)", () => {
     for (const d of [join(plain, "projects"), join(inTree, "projects"), join(repo, ".git")])
       mkdirSync(d, { recursive: true });
     const uid = process.getuid?.() ?? 0;
-    const row = (args: string) => ({ ppid: 1, uid, start: "x", exe: "claude", args });
+    const row = (args: string) => ({ ppid: 1, uid, start: null, exe: "claude", args });
     const table = new Map([
       [201, row("claude --resume a")],
       [202, row("claude --resume b")],
