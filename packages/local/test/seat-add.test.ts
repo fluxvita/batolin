@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -13,6 +13,7 @@ import type { RequestContext } from "../src/local/connections.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { defaultPrompt } from "../src/local/seat-defaults.ts";
+import { asTakenIn } from "../src/local/seat-session.ts";
 import { Store } from "../src/local/store/store.ts";
 import {
   assertNotRoot,
@@ -331,6 +332,23 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
     const byName = await add(t, "unclaimed", { ...PLAIN, account: own }, { adapters });
     const [seat] = (byName.seats ?? []) as { start: Record<string, unknown> }[];
     assert.deepEqual([byName.code, seat?.start["env"]], [null, undefined]);
+    // adapters.<host>.env naming another does not change what no variable means: ~/.claude named
+    // is written by none, taken in or not; the one `env` names is written out.
+    const env = { CLAUDE_CONFIG_DIR: account };
+    for (const [kind, scan] of [
+      ["operator", []],
+      ["operator", [{}]],
+      ["unclaimed", [{}]],
+    ] as const) {
+      const o = { adapters: { "claude-code": { env, scan } } };
+      const envOf = async (named: string) => {
+        const r = await add(t, kind, { ...PLAIN, account: named }, o);
+        const [x] = (r.seats ?? []) as { start: Record<string, unknown> }[];
+        return [r.code, x?.start["env"]];
+      };
+      assert.deepEqual(await envOf(own), [null, undefined], kind);
+      assert.deepEqual(await envOf(account), [null, env], kind);
+    }
     for (const given of [other, join(dirs, "nowhere")]) {
       const r = await add(t, "unclaimed", { ...PLAIN, account: given }, { adapters });
       assert.deepEqual([r.code, r.seats], ["not_allowed", undefined], given);
@@ -490,6 +508,76 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
   });
 });
 
+describe("how an account named is written", () => {
+  // Fails if one not taken in is not told apart from the default one (a session is refused then,
+  // also when a link was pointed elsewhere since it was checked).
+  it("asTakenIn: taken in or not, and how", (t) => {
+    const dir = realpathSync(new Sandbox(t).home);
+    const at = (accounts: Parameters<typeof asTakenIn>[3], own: string | null = null) => {
+      const r = asTakenIn("h", dir, "V", accounts, own);
+      return [r.taken, r.written];
+    };
+    assert.deepEqual(at([]), [false, dir]);
+    assert.deepEqual(at([], dir), [false, null], "the host's own, not taken in");
+    assert.deepEqual(at([{ host: "other", config_dir: dir, env: {} }]), [false, dir]);
+    assert.deepEqual(at([{ host: "h", config_dir: dir, env: {} }], dir), [true, null]);
+    assert.deepEqual(at([{ host: "h", config_dir: dir, env: { V: "as" } }], dir), [true, "as"]);
+  });
+
+  // Fails if a session's account, one taken in when it was checked and another by the time it is
+  // written, is written as the session named it.
+  it("a link pointed elsewhere between the two looks: refused", async (t) => {
+    const dirs = realpathSync(new Sandbox(t).home);
+    const [taken, other, link] = ["taken", "other", "link"].map((n) => join(dirs, n)) as [
+      string,
+      string,
+      string,
+    ];
+    mkdirSync(taken);
+    mkdirSync(other);
+    symlinkSync(taken, link);
+    const sb = new Sandbox(t, { config: true });
+    const store = Store.open(sb.paths.store, { fullfsync: false });
+    t.after(() => store.close());
+    const p = localParts(sb.paths, store, () => {});
+    const accounts = [
+      { host: "claude-code", config_dir: taken, env: { CLAUDE_CONFIG_DIR: taken } },
+    ];
+    const handler = new Map(
+      accountHandlers({
+        home: sb.home,
+        config: p.config,
+        adoption: (p.rules as NonNullable<typeof p.rules>).adoption,
+        accountEnv: () => undefined,
+        configured: () => accounts,
+        // Asked for between the check and the writing: the link pointed elsewhere then.
+        seatFacts: () => ({
+          get account_env() {
+            if (checked) {
+              rmSync(link);
+              symlinkSync(other, link);
+            }
+            return ["CLAUDE_CONFIG_DIR"];
+          },
+          get session_permission_modes() {
+            checked = true;
+            return ["plan"];
+          },
+        }),
+      }),
+    ).get("seat.add") as (ctx: RequestContext) => unknown;
+    let checked = false;
+    const frame = { id: "1", op: "seat.add", ...PLAIN, permission_mode: "plan", account: link };
+    const ctx = { caller: { kind: "unclaimed" }, request: { frame } } as unknown as RequestContext;
+    assert.throws(
+      () => handler(ctx),
+      (e: { code?: string }) => e.code === "not_allowed",
+    );
+    assert.equal(checked, true);
+    assert.equal(seatsOf(sb.home), undefined);
+  });
+});
+
 describe("batolin seat add as a session", () => {
   // Fails if a session's seat add cannot be recorded (setup.record's commands lack it), is not
   // written with a session's defaults (Claude Code without --allowedTools), or a session's --run
@@ -618,7 +706,13 @@ describe("batolin seat add as a session", () => {
     );
     const plain = await run(false, "team:plain", "dsh", dsh(other));
     assert.equal(plain.code, EXIT.ok, plain.stderr);
-    assert.doesNotMatch(plain.stderr, /is written as/);
+    assert.doesNotMatch(plain.stderr, /is written as|its account/);
+    // None named: which directory that is.
+    const none = await run(false, "team:none", "dsh", model);
+    assert.ok(
+      none.stderr.includes(`its account: ${join(home, ".dsh")} (the host's own`),
+      none.stderr,
+    );
     const envs = Object.fromEntries(
       (seatsOf(home) as { name: unknown; start: { env?: unknown } }[]).map((x) => [
         String(x.name),

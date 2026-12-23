@@ -453,8 +453,13 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     if (account !== undefined) {
       const variable = facts?.account_env[0];
       if (variable === undefined) throw bad(`${host} has no account to name`);
-      const written = asTakenIn(host, account, variable, taken);
-      if (written !== null) accountEnv[variable] = written;
+      const own = accountDir(host, {});
+      const named = asTakenIn(host, account, variable, taken, own);
+      // Looked at again since it was checked (a link pointed elsewhere meanwhile): not written.
+      if (session && !named.taken) {
+        throw refuse(`${account} is not a ${host} account batolin has taken in`);
+      }
+      if (named.written !== null) accountEnv[variable] = named.written;
     }
     const argv = f["argv"] ?? defaultArgv(host, undefined, session);
     if (argv === null) throw bad(`${host} has no default command: argv must be given`);

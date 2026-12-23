@@ -43,6 +43,9 @@ const WHEN: Record<(typeof RUNS)[number], string> = {
   manual: "it starts when you run batolin seat start",
 };
 
+/** The hosts' own account directories, below the home directory. */
+const OWN_DIR: Readonly<Record<string, string>> = { "claude-code": ".claude", dsh: ".dsh" };
+
 /** `path`'s real path; as it is when it is not there. */
 function realOr(path: string): string {
   try {
@@ -167,13 +170,23 @@ export const seatAdd: Command = {
         });
       }
     }
-    // The local process writes the account as the one taken in that it is (seat.add): shown.
+    // The local process writes the account as the one taken in that it is (seat.add): shown. None
+    // named is the host's own directory, whatever adapters.<host>.env says.
     const variable = (status.adapters?.find((a) => a.host === host) ?? builtinSeatFacts(host))
       ?.account_env[0];
+    const ownDir = OWN_DIR[host];
+    const own = ownDir === undefined ? null : realOr(join(ctx.env["HOME"] || homedir(), ownDir));
     let accountAs: string | null = null;
-    if (account !== undefined && variable !== undefined) {
-      const written = asTakenIn(host, account, variable, status.configured_accounts ?? []);
-      if (written !== account) accountAs = written ?? "the default account";
+    if (account === undefined) {
+      if (own !== null) accountAs = `its account: ${own} (the host's own; --account names another)`;
+    } else if (variable !== undefined) {
+      const accounts = status.configured_accounts ?? [];
+      const { written } = asTakenIn(host, account, variable, accounts, own);
+      if (written === null) {
+        accountAs = `its account: ${own} (the host's own, which is what none written means)`;
+      } else if (written !== account) {
+        accountAs = `its account ${account}, taken in already, is written as: ${written}`;
+      }
     }
     const request = async (more: { check?: true } = {}) => {
       try {
@@ -198,7 +211,7 @@ export const seatAdd: Command = {
     const profileDir = join(dshHome, "profiles", profile);
     const makeProfile = host === "dsh" && argv[0] === "dsh" && !hasDshProfile(dshHome, profile);
     if (accountAs !== null) {
-      ctx.stderr.write(`its account ${account}, taken in already, is written as: ${accountAs}\n`);
+      ctx.stderr.write(`${accountAs}\n`);
     }
     if (makeProfile) {
       ctx.stderr.write(

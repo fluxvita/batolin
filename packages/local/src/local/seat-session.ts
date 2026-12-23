@@ -130,19 +130,23 @@ export function sessionSeatProblem(
 }
 
 /**
- * How `account`, named for a seat, is written (a person's and a session's alike): as the account
- * taken in that it is, by real path, is written itself (its scan entry's `variable`), the
- * launcher comparing the two as they are; null for the default account, written nowhere. One not
- * taken in as it is named: a person may declare a seat of it (a session may not,
- * sessionSeatProblem), and the launcher says so then.
+ * How `account`, named for a seat, is written (a person's and a session's alike), and whether it
+ * is one taken in, by real path. As the account taken in is written itself (its scan entry's, or
+ * `env`'s, `variable`), the launcher comparing the two as they are; one not taken in as it is
+ * named. Null: no variable, which always means the host's own directory (`ownDir`), never the
+ * one adapters.<host>.env names: so only for that one.
  */
 export function asTakenIn(
   host: string,
   account: string,
   variable: string,
   accounts: readonly { host: string; config_dir: string | null; env?: Record<string, string> }[],
-): string | null {
+  ownDir: string | null,
+): { taken: boolean; written: string | null } {
   const dir = real(account);
-  const taken = accounts.find((a) => a.host === host && dir !== null && a.config_dir === dir);
-  return taken === undefined ? account : (taken.env?.[variable] ?? null);
+  const entry = accounts.find((a) => a.host === host && dir !== null && a.config_dir === dir);
+  const written = entry?.env?.[variable];
+  if (written !== undefined) return { taken: true, written };
+  const own = dir !== null && dir === ownDir;
+  return { taken: entry !== undefined, written: own ? null : account };
 }
