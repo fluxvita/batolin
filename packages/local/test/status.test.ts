@@ -129,6 +129,7 @@ describe("the state object (4.14)", () => {
         waiting_for: null,
         same_name: [],
         name_mismatch: null,
+        reply_blocked: null,
         launcher: null,
         open: null,
         // An operator's only (4.14): no host session here, so none is known.

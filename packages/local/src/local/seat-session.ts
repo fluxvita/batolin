@@ -14,6 +14,7 @@
 import { realpathSync } from "node:fs";
 import { declaration as antigravity } from "../adapters/antigravity/declaration.ts";
 import { declaration as claudeCode } from "../adapters/claude-code/declaration.ts";
+import { declaration as codex } from "../adapters/codex/declaration.ts";
 import { declaration as dsh } from "../adapters/dsh/declaration.ts";
 import { type WildcardSeat, wildcardMatches } from "../protocol/config.ts";
 import { isSessionArgv } from "./seat-defaults.ts";
@@ -49,6 +50,8 @@ export function builtinSeatFacts(host: string): SeatHostFacts | undefined {
       return antigravity();
     case "dsh":
       return dsh();
+    case "codex":
+      return codex();
     default:
       return undefined;
   }
@@ -57,6 +60,7 @@ export function builtinSeatFacts(host: string): SeatHostFacts | undefined {
 /** The start.options a session may set, by host. */
 const SESSION_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   dsh: ["provider", "model"],
+  codex: ["model"],
 };
 
 /** The parameters of seat.add a session may give (4.14). */

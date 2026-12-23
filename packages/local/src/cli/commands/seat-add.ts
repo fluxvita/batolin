@@ -13,6 +13,7 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { replyBlocked } from "../../adapters/codex/declaration.ts";
 import { RequestError } from "../../client.ts";
 import { resolveHome } from "../../home.ts";
 import {
@@ -27,8 +28,10 @@ import {
   type SeatHostFacts,
   sessionSeatProblem,
 } from "../../local/seat-session.ts";
+import { seen } from "../../seen.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 import { isSession, SetupRecorder } from "../setup-run.ts";
+import { codexRepoChecks } from "./doctor.ts";
 import { createDshProfile, findDsh, hasDshProfile } from "./dsh-account.ts";
 import { confirm } from "./hook-setup.ts";
 import { interactive, readLine } from "./hub.ts";
@@ -44,7 +47,11 @@ const WHEN: Record<(typeof RUNS)[number], string> = {
 };
 
 /** The hosts' own account directories, below the home directory. */
-const OWN_DIR: Readonly<Record<string, string>> = { "claude-code": ".claude", dsh: ".dsh" };
+const OWN_DIR: Readonly<Record<string, string>> = {
+  "claude-code": ".claude",
+  dsh: ".dsh",
+  codex: ".codex",
+};
 
 /** `path`'s real path; as it is when it is not there. */
 function realOr(path: string): string {
@@ -120,8 +127,12 @@ export const seatAdd: Command = {
         }
         options[k] = v;
       }
-    } else if (values["provider"] !== undefined || values["model"] !== undefined) {
-      throw new UsageError("--provider and --model are for --host dsh");
+    } else if (values["provider"] !== undefined) {
+      throw new UsageError("--provider is for --host dsh");
+    } else if (values["model"] !== undefined) {
+      if (host !== "codex") throw new UsageError("--model is for --host dsh and --host codex");
+      // Codex's own default without one (4.13).
+      options["model"] = values["model"] as string;
     }
 
     const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
@@ -144,11 +155,13 @@ export const seatAdd: Command = {
       argv,
       ...(account === undefined ? {} : { account }),
       ...(mode === undefined ? {} : { permission_mode: mode }),
-      ...(host === "dsh" ? { options } : {}),
+      ...(Object.keys(options).length > 0 ? { options } : {}),
       ...(values["replace"] === true ? { replace: true } : {}),
     };
 
-    // The account the seat runs in: the one named, else the default (4.11 "dsh").
+    // The account the seat runs in: the one named, else the host's own directory.
+    const ownDir = OWN_DIR[host];
+    const own = ownDir === undefined ? null : realOr(join(ctx.env["HOME"] || homedir(), ownDir));
     const dshHome = account ?? join(ctx.env["HOME"] || homedir(), ".dsh");
     // Everything that may refuse it, before anything is asked, recorded or made. Held here to a
     // session's limits too: the local process may not see that this is a session's command.
@@ -160,7 +173,7 @@ export const seatAdd: Command = {
       const why = sessionSeatProblem(params, {
         facts,
         accounts: status.configured_accounts ?? [],
-        defaultDir: host === "dsh" ? realOr(dshHome) : null,
+        defaultDir: own,
         wildcards: status.wildcard_seats ?? [],
       });
       if (why !== null) {
@@ -174,8 +187,6 @@ export const seatAdd: Command = {
     // named is the host's own directory, whatever adapters.<host>.env says.
     const variable = (status.adapters?.find((a) => a.host === host) ?? builtinSeatFacts(host))
       ?.account_env[0];
-    const ownDir = OWN_DIR[host];
-    const own = ownDir === undefined ? null : realOr(join(ctx.env["HOME"] || homedir(), ownDir));
     let accountAs: string | null = null;
     if (account === undefined) {
       if (own !== null) accountAs = `its account: ${own} (the host's own; --account names another)`;
@@ -218,6 +229,11 @@ export const seatAdd: Command = {
         `and make dsh profile ${profile} in ${dshHome} (dsh --profile ${profile} --from-default-profile sdk)\n`,
       );
     }
+    if (host === "codex" && replyBlocked((mode as string | undefined) ?? null) !== null) {
+      ctx.stderr.write(
+        "it will receive messages and cannot answer them: Codex's sandbox keeps its commands from batolin (only --permission-mode danger-full-access, no sandbox at all, lets it)\n",
+      );
+    }
     if (!yes) {
       if (!interactive(ctx))
         throw new UsageError("seat add needs --yes when not run in a terminal");
@@ -248,6 +264,12 @@ export const seatAdd: Command = {
     } catch (e) {
       await recorder.failed([config], "config.json was not changed");
       throw e;
+    }
+    if (host === "codex") {
+      const seat = { line, name, kind: host, start: { argv, cwd } };
+      for (const { message } of codexRepoChecks({ seats: [seat], wildcards: [] })) {
+        ctx.stderr.write(`batolin: ${seen(message)}\n`);
+      }
     }
     ctx.emit(
       {

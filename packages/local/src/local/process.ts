@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import type { SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
+import { HOST as CODEX, replyBlocked as codexReplyBlocked } from "../adapters/codex/declaration.ts";
 import { AccountLink } from "../cloud/account-link.ts";
 import { CloudLink, type CloudLinkOptions } from "../cloud/cloud-link.ts";
 import { Confirmable } from "../cloud/confirmable.ts";
@@ -39,7 +40,7 @@ import {
 import { CLI_ENTRY, writeHookEntry } from "../hook-entry.ts";
 import { type AddressCheck, movedAddressProblem } from "../hub/lan/moved.ts";
 import { startHubAlong } from "../hub/lan/start-along.ts";
-import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
+import { type AdapterPort, Launcher, NO_ADAPTERS, parseRunSpec } from "../launcher/driver.ts";
 import { LocalLog } from "../log.ts";
 import { CONFIG_DEFAULTS, type Config, checkAgainstAdapter } from "../protocol/config.ts";
 import { perBatch } from "../protocol/hello.ts";
@@ -591,6 +592,21 @@ export class LocalProcess {
                 .filter((d) => d.line === line)
                 .map((d) => d.name),
             declaredLines: () => (extra.config?.view().config?.seats ?? []).map((d) => d.line),
+            // 4.11 "Codex": what its instance was started with, else what it would be.
+            replyBlocked: (line, seat, instance) => {
+              if (instance === null) {
+                const d = extra.config
+                  ?.view()
+                  .config?.seats.find((s) => s.line === line && s.name === seat);
+                return d?.kind === CODEX && d.start !== null
+                  ? codexReplyBlocked(d.start.permission_mode)
+                  : null;
+              }
+              const l = store.launcher.running(line, seat, instance);
+              return l?.kind === CODEX
+                ? codexReplyBlocked(parseRunSpec(l.runSpec)?.permission_mode ?? null)
+                : null;
+            },
             lineDirs: () => extra.rules?.lineDirs() ?? [],
             joinedLines: () => store?.cloudLines.joined() ?? [],
             ...(extra.rules === undefined

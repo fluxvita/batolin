@@ -44,7 +44,7 @@ export interface BatchOptions {
   env: Readonly<Record<string, string>>;
   /** The session to go on with, or null for a new one, whose id Codex chooses. */
   resume: string | null;
-  sandbox: string | null;
+  sandbox: string;
   model: string | null;
   prompt: string;
   /** Called once when Codex began the batch's turn, with the session's id. */
@@ -76,7 +76,7 @@ export interface BatchResult {
 export function execArgs(o: {
   extraArgs?: readonly string[];
   cwd: string;
-  sandbox: string | null;
+  sandbox: string;
   model: string | null;
   resume: string | null;
 }): string[] {
@@ -86,7 +86,8 @@ export function execArgs(o: {
     "--json",
     "-C",
     o.cwd,
-    ...(o.sandbox === null ? [] : ["-s", o.sandbox]),
+    "-s",
+    o.sandbox,
     ...(o.model === null ? [] : [`--model=${o.model}`]),
     ...(o.resume === null ? [] : ["resume", o.resume]),
     "-",

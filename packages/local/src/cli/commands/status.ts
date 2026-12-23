@@ -75,6 +75,9 @@ function note(o: StateObject): string {
   if (typeof o["name_mismatch"] === "string") {
     parts.push(`its session is named ${shown(o["name_mismatch"])}`);
   }
+  if (typeof o["reply_blocked"] === "string") {
+    parts.push(`receives only, cannot answer (${shown(o["reply_blocked"])})`);
+  }
   const launcher = launcherText(o["launcher"]);
   if (launcher !== null) parts.push(`launcher: ${launcher}`);
   if (typeof o["unconfirmed"] === "number" && o["unconfirmed"] > 0) {
@@ -325,6 +328,9 @@ export function showSeat(o: StateObject): string {
     `waiting for: ${shown(String(o["waiting_for"] ?? "-"))}`,
     `same-name sessions: ${list(sameName.map((s) => `${seen(s.name)} (session ${seen(s.session_id)}${s.pid === null ? "" : `, pid ${s.pid}`})`))}`,
     `session name: ${typeof o["name_mismatch"] === "string" ? `${shown(o["name_mismatch"])} (not this seat's)` : "-"}`,
+    ...(typeof o["reply_blocked"] === "string"
+      ? [`cannot answer: ${shown(o["reply_blocked"])} (its commands do not reach batolin)`]
+      : []),
     `launcher: ${launcherText(o["launcher"]) ?? "-"}`,
     `open: ${open === null ? "-" : openText(open)}`,
     ...(attach === undefined ? [] : [`attach: ${attach === null ? "-" : openText(attach)}`]),

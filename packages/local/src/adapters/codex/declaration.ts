@@ -15,6 +15,23 @@ export const SANDBOX_MODES = ["read-only", "workspace-write", "danger-full-acces
 /** The mode with no sandbox at all (4.11 `skip_permission_modes`). */
 export const SKIP_PERMISSION_MODES = ["danger-full-access"] as const;
 
+/** The modes a session may declare a seat with (4.13): only the strictest. */
+export const SESSION_PERMISSION_MODES = ["read-only"] as const;
+
+/** The mode a seat that writes none runs in (4.11): Codex's own default is not guessed at. */
+export const DEFAULT_PERMISSION_MODE = "read-only";
+
+/**
+ * Why the commands of a seat in `mode` do not reach batolin (4.14 `reply_blocked`): Codex's
+ * sandbox lets them open no socket, the local process's neither, so that the seat receives and
+ * cannot answer. Null for the mode without a sandbox.
+ */
+export function replyBlocked(mode: string | null): "sandbox" | null {
+  return (SKIP_PERMISSION_MODES as readonly string[]).includes(mode ?? DEFAULT_PERMISSION_MODE)
+    ? null
+    : "sandbox";
+}
+
 /** The session marker in the commands a session runs (4.2 `session_hint`). */
 export const SESSION_ENV = ["CODEX_THREAD_ID"] as const;
 
@@ -69,6 +86,7 @@ export function declaration(): AdapterDeclaration {
     account_env: [...ACCOUNT_ENV],
     permission_modes: [...SANDBOX_MODES],
     skip_permission_modes: [...SKIP_PERMISSION_MODES],
+    session_permission_modes: [...SESSION_PERMISSION_MODES],
     open_command: null,
     host_tags: [],
     instances: "per_batch",

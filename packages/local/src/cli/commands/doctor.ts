@@ -351,6 +351,7 @@ interface SeatObject {
     message?: string;
   } | null;
   name_mismatch?: string | null;
+  reply_blocked?: string | null;
   /** The instance's account, its configuration directory (an operator's object, 4.14). */
   account?: string | null;
 }
@@ -429,6 +430,15 @@ export function seatChecks(
         message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or ${upstream} do not allow it, it has management rights, it is under a wildcard seat, or it is declared and this session registered itself), or this session does not follow renames (batolin started it, it was declared by BATOLIN_SEAT, or it became the seat under an older batolin); to move it, use batolin seat rebind or batolin seat unregister`,
       });
     }
+    // 4.11 "Codex": it receives and cannot answer; who writes to it would wait for nothing.
+    if (typeof o.reply_blocked === "string") {
+      found.push({
+        level: "warning",
+        code: "reply_blocked",
+        host: o.host ?? "codex",
+        message: `${where} receives messages and cannot answer them: its host's sandbox (${shown(o.reply_blocked)}) keeps its commands from batolin. Only start.permission_mode danger-full-access, which has no sandbox at all, lets it`,
+      });
+    }
     // 4.14 start_failed: its launch failed and the launcher does not try again by itself.
     if (o.launcher?.code === "start_failed") {
       const l = o.launcher;
@@ -467,13 +477,24 @@ const CODEX_NO_REPO = [
   "--yolo",
 ];
 
+/** What codexRepoChecks reads of a declared seat. */
+interface RepoSeat {
+  line: string;
+  name: string;
+  kind: string;
+  start: { argv: readonly string[]; cwd: string } | null;
+}
+
 /**
  * A declared Codex seat whose start.cwd is in no git repository: `codex exec` refuses it, and
  * accepting Codex's trust prompt there does not change that (research/codex-probes). Told before
  * the seat is started; batolin does not add the option by itself. A directory that is not there
  * is not this check's.
  */
-export function codexRepoChecks(config: Pick<Config, "seats" | "wildcards">): Finding[] {
+export function codexRepoChecks(config: {
+  seats: readonly RepoSeat[];
+  wildcards: readonly (Omit<RepoSeat, "name"> & { prefix: string })[];
+}): Finding[] {
   const seats = [
     ...config.seats.map((s) => ({ ...s, named: s.name })),
     ...config.wildcards.map((w) => ({ ...w, named: `${w.prefix}…` })),

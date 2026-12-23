@@ -21,7 +21,12 @@ import {
 
 assertNotRoot();
 
-async function rig(t: TestContext, where: "repo" | "plain", scenario: Scenario = {}) {
+async function rig(
+  t: TestContext,
+  where: "repo" | "plain",
+  scenario: Scenario = {},
+  mode: string | null = "read-only",
+) {
   const f = fakeCodex(t, scenario);
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
@@ -37,7 +42,7 @@ async function rig(t: TestContext, where: "repo" | "plain", scenario: Scenario =
       argv: ["codex"],
       cwd: f[where],
       prompt: "You are the be seat.",
-      permission_mode: "read-only",
+      ...(mode === null ? {} : { permission_mode: mode }),
       env: { PATH: `${f.bin}:/usr/bin:/bin`, CODEX_HOME: f.home },
     },
   };
@@ -100,6 +105,30 @@ describe("the Codex adapter against a local process", () => {
     assert.ok(!second?.argv.some((a) => a.includes("Look at it.")), "never in argv");
     assert.ok(second?.argv.includes("read-only"), "the declared mode on every batch");
     assert.equal(r.instance()?.ended, null);
+  });
+
+  // Fails if a seat that writes no mode runs in whatever the user's own Codex settings say, or its
+  // status does not say that it cannot answer; or says so of one without a sandbox.
+  it("no mode written: read-only; status says it cannot answer", async (t) => {
+    const op = async (r: Awaited<ReturnType<typeof rig>>) => {
+      const c = await r.sb.raw();
+      t.after(() => c.close());
+      await c.helloReply();
+      const got = (await c.request("status.get", { seat: "be" }))["result"] as object[];
+      return got[0] as { reply_blocked: string | null };
+    };
+    const none = await rig(t, "repo", {}, null);
+    await until(() => none.instance() !== null);
+    const argv = none.f.calls()[0]?.argv ?? [];
+    assert.equal(argv[argv.indexOf("-s") + 1], "read-only");
+    assert.equal((await op(none)).reply_blocked, "sandbox");
+    const free = await rig(t, "repo", {}, "danger-full-access");
+    await until(() => free.instance() !== null);
+    assert.equal((await op(free)).reply_blocked, null);
+    // Not started yet: by what is declared.
+    const failed = await rig(t, "plain", {}, null);
+    await until(() => failed.store.identities.latestLaunch("default", "be")?.state === "failed");
+    assert.equal((await op(failed)).reply_blocked, "sandbox");
   });
 
   it("a directory that is no git repository: the launch fails, and is not waited out", async (t) => {

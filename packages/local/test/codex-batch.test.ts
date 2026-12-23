@@ -45,10 +45,10 @@ test("a new session, then a resume: the text on stdin only, the options before r
   );
 });
 
-test("the seat's own options come first; no mode and no model say nothing", () => {
+test("the seat's own options come first; the mode always, no model says nothing", () => {
   assert.deepEqual(
-    execArgs({ extraArgs: ["--oss"], cwd: "/w", sandbox: null, model: null, resume: null }),
-    ["exec", "--oss", "--json", "-C", "/w", "-"],
+    execArgs({ extraArgs: ["--oss"], cwd: "/w", sandbox: "read-only", model: null, resume: null }),
+    ["exec", "--oss", "--json", "-C", "/w", "-s", "read-only", "-"],
   );
 });
 

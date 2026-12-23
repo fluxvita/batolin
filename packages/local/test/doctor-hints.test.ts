@@ -199,3 +199,11 @@ test("seatChecks: a seat named source is warned about; a source so named is not"
   assert.match(String(found[0]?.message), /give it another name/);
   assert.deepEqual(seatChecks([seat({ seat: "source", state: "unknown", since: null })]), []);
 });
+
+// Fails if doctor does not say that a seat cannot answer, or says so of one that can.
+test("a seat whose sandbox keeps it from answering: a warning", () => {
+  const [found, ...more] = seatChecks([seat({ reply_blocked: "sandbox", host: "codex" })]);
+  assert.deepEqual([found?.level, found?.code, more], ["warning", "reply_blocked", []]);
+  assert.match(found?.message ?? "", /cannot answer them.*danger-full-access/);
+  assert.deepEqual(seatChecks([seat({ reply_blocked: null })]), []);
+});

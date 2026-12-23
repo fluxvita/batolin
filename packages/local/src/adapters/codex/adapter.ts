@@ -19,7 +19,7 @@ import type { DeliverEvent, InstanceRef, LaunchEvent, LaunchStart } from "../cla
 import { hostCommand } from "../host-command.ts";
 import { AmbiguousRecord, TranscriptStreams } from "../transcript.ts";
 import { type BatchOptions, type BatchResult, runBatch, SESSION_ID } from "./batch.ts";
-import { declaration, SANDBOX_MODES } from "./declaration.ts";
+import { DEFAULT_PERMISSION_MODE, declaration, SANDBOX_MODES } from "./declaration.ts";
 import { type CodexRecord, codexParser, findRecord } from "./transcript.ts";
 
 export interface CodexOptions {
@@ -61,7 +61,7 @@ export interface RunInfo {
   extraArgs: string[];
   cwd: string;
   env: Record<string, string>;
-  sandbox: string | null;
+  sandbox: string;
   model: string | null;
 }
 
@@ -556,8 +556,9 @@ export function runInfo(start: LaunchStart, hostExe: string | null = null): RunI
   if (extraArgs[0] !== undefined && !extraArgs[0].startsWith("-")) {
     return `start.argv is codex and options of codex exec, not ${JSON.stringify(extraArgs[0])}`;
   }
-  const mode = start.permission_mode;
-  if (mode !== null && !(SANDBOX_MODES as readonly string[]).includes(mode)) {
+  // None written: the strictest, never the default of the user's own Codex settings (4.11).
+  const mode = start.permission_mode ?? DEFAULT_PERMISSION_MODE;
+  if (!(SANDBOX_MODES as readonly string[]).includes(mode)) {
     return `start.permission_mode is not a Codex sandbox mode: ${mode}`;
   }
   // `codex` as such: the one recorded (4.14); a path, as written.

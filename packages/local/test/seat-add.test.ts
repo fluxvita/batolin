@@ -643,6 +643,60 @@ describe("batolin seat add as a session", () => {
     assert.deepEqual(written?.start.argv, ["claude"]);
   });
 
+  // Fails if a Codex seat is not written with its defaults and the model given, or the person is not
+  // told that it cannot answer, or that its directory is in no git repository; or a session may
+  // declare one that is not held to the sandbox, or in ~/.codex nobody took in.
+  it("a Codex seat: its defaults, and what to know of it", async (t) => {
+    const sb = await serve(t);
+    const home = realpathSync(sb.home);
+    const codex = join(home, "codex-taken");
+    mkdirSync(join(home, ".codex"));
+    mkdirSync(codex);
+    mkdirSync(join(home, "repo", ".git"), { recursive: true });
+    const scan = { version: 1, adapters: { codex: { scan: [{ CODEX_HOME: codex }] } } };
+    writeFileSync(join(home, "config.json"), JSON.stringify(scan), { mode: 0o600 });
+    const env = { BATOLIN_HOME: home, HOME: home, PATH: "/usr/bin:/bin" };
+    const add = (session: boolean, name: string, cwd: string, ...more: string[]) =>
+      cli(
+        ["seat", "add", `team:${name}`, "--host", "codex", "--cwd", cwd, "--yes", ...more],
+        env,
+        "",
+        session,
+      );
+    const plain = await add(false, "one", home, "--model", "m", "--account", codex);
+    assert.equal(plain.code, EXIT.ok, plain.stderr);
+    assert.match(plain.stderr, /receive messages and cannot answer them/);
+    assert.match(plain.stderr, /Codex runs only in a git repository.*--skip-git-repo-check/);
+    const [one] = seatsOf(home) as { kind: string; start: Record<string, unknown> }[];
+    assert.equal(one?.kind, "codex");
+    assert.deepEqual(one?.start["argv"], ["codex"]);
+    assert.deepEqual(one?.start["options"], { model: "m" });
+    assert.deepEqual(one?.start["env"], { CODEX_HOME: codex });
+    const free = await add(
+      false,
+      "two",
+      join(home, "repo"),
+      ...["--account", codex, "--permission-mode", "danger-full-access"],
+    );
+    assert.equal(free.code, EXIT.ok, free.stderr);
+    assert.doesNotMatch(free.stderr, /cannot answer|git repository/);
+    const two = seatsOf(home)?.[1] as { start: Record<string, unknown> };
+    assert.equal(two.start["options"], undefined);
+    // A session's.
+    const mine = ["--account", codex, "--permission-mode"];
+    assert.equal((await add(true, "three", home, ...mine, "read-only")).code, EXIT.ok);
+    for (const mode of ["workspace-write", "danger-full-access"]) {
+      assert.match((await add(true, "four", home, ...mine, mode)).stderr, /may not declare/);
+    }
+    assert.match(
+      (await add(true, "four", home)).stderr,
+      /the default account \(.*\/\.codex\) is not a codex/,
+    );
+    assert.equal(seatsOf(home)?.length, 3);
+    const usage = await add(false, "five", home, "--provider", "p", "--account", codex);
+    assert.equal(usage.code, EXIT.usage);
+  });
+
   // Fails if what a session may not declare is written, or a dsh profile, a backup or a record is
   // left behind, when only the command line can tell that it is a session's (its variables
   // cleared: the local process takes the connection for an operator's); or if a person's seat
