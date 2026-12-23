@@ -552,8 +552,12 @@ export class Callers {
         its &&
         this.o.isJoined?.(where.seat.line, where.seat.name)
       ) {
-        const { host, sessionId, hostPid, hostStart } = its;
-        const session = { host, sessionId, hostPid, hostStart };
+        const session = await this.recordedSession(its);
+        // It left the seat its environment says, and joined this one since: this one's, whatever
+        // line its hooks go on giving.
+        if (this.o.hasLeft?.(session) === true) {
+          return { caller: { kind: "seat", ...where.seat }, ...some };
+        }
         return { caller: { kind: "unclaimed", line: hello.line }, session, ...some };
       }
       this.checkLine(hello, where.seat.line);
@@ -1025,8 +1029,7 @@ export class Callers {
       const identity = this.identities.get(ctx.conn);
       const instance = this.requireIdentities().seat(own.line, own.name)?.instance ?? null;
       if (identity !== undefined && instance !== null) {
-        const { host, sessionId, hostPid, hostStart } = instance;
-        identity.session = { host, sessionId, hostPid, hostStart };
+        identity.session = await this.recordedSession(instance);
         ctx = { ...ctx, caller: { kind: "unclaimed", line: own.line } };
       }
     }
@@ -1099,11 +1102,17 @@ export class Callers {
     if (instance === null || instance.ended !== null) {
       return { session: EMPTY_SESSION, byProcess: false, instance: null };
     }
-    const { host, sessionId, hostPid } = instance;
-    const table = hostPid === null ? null : await this.o.snapshots.current();
-    const hostStart = instance.hostStart ?? table?.get(hostPid as number)?.start ?? null;
+    const { hostPid } = instance;
     const byProcess = hostPid !== null && identity?.chain?.includes(hostPid) === true;
-    return { session: { host, sessionId, hostPid, hostStart }, byProcess, instance };
+    return { session: await this.recordedSession(instance), byProcess, instance };
+  }
+
+  /** An instance's session, with its process's start by the process table when none is recorded. */
+  private async recordedSession(instance: InstanceRecord): Promise<RecordedSession> {
+    const { host, sessionId, hostPid, hostStart } = instance;
+    if (hostPid === null || hostStart !== null) return { host, sessionId, hostPid, hostStart };
+    const start = (await this.o.snapshots.current())?.get(hostPid)?.start ?? null;
+    return { host, sessionId, hostPid, hostStart: start };
   }
 
   /** Whether batolin started this session: it is its seat's, and neither moves nor leaves. */

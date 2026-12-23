@@ -40,6 +40,9 @@ export interface DepartureRecord extends SessionKey, SessionProcess {
   seen: number;
 }
 
+/** How long a process that left is remembered: none runs for longer, to speak of. */
+const LEFT_KEPT_MS = 90 * 24 * 60 * 60 * 1000;
+
 type Row = Record<string, string | number | null>;
 
 const key = (k: SessionKey) => [k.host, k.account, k.sessionId] as const;
@@ -121,6 +124,21 @@ export class Joins {
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(...key(r), r.name, r.pid, r.pidStart, r.seen);
+    this.db.prepare("DELETE FROM left_processes WHERE seen < ?").run(r.seen - LEFT_KEPT_MS);
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO left_processes (host, session_id, pid, pid_start, seen)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(r.host, r.sessionId, r.pid, r.pidStart, r.seen);
+  }
+
+  /** The processes of a host whose session left its seat, whatever it joined since. */
+  leftProcesses(host: string): (SessionProcess & { sessionId: string })[] {
+    const rows = this.db
+      .prepare("SELECT session_id, pid, pid_start FROM left_processes WHERE host = ?")
+      .all(host);
+    return (rows as Row[]).map((r) => ({ ...process(r), sessionId: r["session_id"] as string }));
   }
 
   departure(k: SessionKey): DepartureRecord | null {

@@ -313,17 +313,28 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
   // process, whatever its id is by then; or does not in another process.
   it("BATOLIN_SEAT: not again in this process, again in another", async (t) => {
     const s = await rig(t);
-    const hook = (id: string) =>
-      s.from(
-        "a",
-        "seat.register",
-        { name: "dev", via: "env" },
-        { line: "team", session_hint: { host: "claude-code", session_id: id } },
-      );
+    const hello = (id: string) => ({
+      ...{ client: { kind: "hook", version: "0" }, pid: 300, line: "team" },
+      session_hint: { host: "claude-code", session_id: id },
+    });
+    const hook = async (id: string) =>
+      (await s.conn.open(hello(id))).request("seat.register", { name: "dev", via: "env" });
     ok(await hook("a"));
     ok(await s.from("a", "session.leave"));
     assert.equal(code(await hook("a")), "session_held");
-    await s.list({ ...s.sessions.a, session_id: "a2" });
+    // Nor once it joined another, or waits for one: not taken from that (compacted, say).
+    ok(await s.join("b", "ops:busy"));
+    assert.equal((ok(await s.join("a", "ops:busy")) as Frame)["waiting"], true);
+    assert.equal(code(await hook("a")), "session_held");
+    ok(await s.join("a", "ops:qa"));
+    assert.equal(code(await hook("a")), "session_held");
+    assert.deepEqual([s.held("team:dev"), s.held("ops:qa")], [null, "a"]);
+    // Its hooks go on giving the line of its environment: they speak for the seat it joined.
+    const { caller } = (await (await s.sb.raw()).helloReply(hello("a"))) as { caller: Frame };
+    assert.deepEqual([caller["kind"], caller["line"], caller["name"]], ["seat", "ops", "qa"]);
+    ok(await s.from("a", "session.leave"));
+    // Cleared: another id, the same process.
+    await s.list({ ...s.sessions.a, session_id: "a2" }, s.sessions.b);
     assert.equal(code(await hook("a2")), "session_held");
     s.state.start = LATER;
     ok(await hook("a2"));
@@ -398,6 +409,17 @@ it("seat rebind to the session that has the seat: kept from then on", async (t) 
   await s.only();
   await s.list({ ...a, name: "notes" });
   assert.equal(s.held("team:dev"), "a");
+});
+
+// Fails if a credential the session had for its seat still makes one that seat once it left.
+it("a seat left: its credential is of no more use", async (t) => {
+  const s = await rig(t);
+  const reg = { name: "dev", via: "command" };
+  const { credential } = ok(await s.from("a", "seat.register", reg, { line: "team" })) as Frame;
+  assert.equal(typeof credential, "string");
+  ok(await s.from("a", "session.leave"));
+  const reply = await (await s.sb.raw()).helloReply({ credential });
+  assert.equal(error(reply)["code"], "bad_credential");
 });
 
 // Fails if one that joins again, told by its marker alone, stays one that left (review of 0045's

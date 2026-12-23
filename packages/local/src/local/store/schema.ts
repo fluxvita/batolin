@@ -465,6 +465,19 @@ const JOINS = `
   ) STRICT;
 `;
 
+// The processes whose session left its seat (4.2 "离开"): the seat that their environment says
+// (BATOLIN_SEAT) is theirs no more, whatever they join since; another process's is.
+const LEFT_PROCESSES = `
+  CREATE TABLE left_processes (
+    host       TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    pid        INTEGER,
+    pid_start  TEXT,
+    seen       INTEGER NOT NULL,
+    PRIMARY KEY (host, session_id)
+  ) STRICT;
+`;
+
 // A confirm_key.added notice's key (5.11): JSON {device_id, key, first}, null when the hub did not
 // say (an older one), and for every other notice.
 const CLOUD_NOTICE_KEY = `
@@ -767,6 +780,7 @@ export const MIGRATIONS: readonly string[] = [
   INSTANCE_BECAME,
   CLOUD_NOTICE_KEY,
   JOINS,
+  LEFT_PROCESSES,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

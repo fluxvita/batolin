@@ -392,15 +392,16 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
 
   /**
    * Whether this process's session left its seat (4.2 "离开"): its environment, which says a seat
-   * for one run, does not make it that seat again, whatever its id is by now. A host whose process
-   * runs many is told by the session id.
+   * for one run, does not make it that seat again, whatever its id is by now and whatever it
+   * joined since. In a host whose process runs many, its session id has to be the same too.
    */
   hasLeft(session: RecordedSession): boolean {
     const { host, sessionId, hostPid, hostStart } = session;
     if (host === null) return false;
     const many = this.perBatch(host);
-    return this.o.store.joins.departuresOf(host).some((d) => {
-      if (many || d.pid === null || hostPid === null) return d.sessionId === sessionId;
+    return this.o.store.joins.leftProcesses(host).some((d) => {
+      if (many && d.sessionId !== sessionId) return false;
+      if (d.pid === null || hostPid === null) return d.sessionId === sessionId;
       const start = readStart(d.pidStart);
       return d.pid === hostPid && (start === null || sameStart(start, hostStart));
     });
