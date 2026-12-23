@@ -525,6 +525,14 @@ async function commit(o: AcceptOptions, dir: string, r: AcceptRecord): Promise<A
       // Unfrozen (or not ours): the network is the old hub's still; what was made goes.
       wipe(dir);
     }
+    if (err instanceof ProtocolError && err.code === "offline") {
+      // Whether the old hub took it is not known; asked again, it answers the same (5.11).
+      throw new ProtocolError(
+        "offline",
+        `${err.message}. Run batolin hub accept again on this computer: it goes on from here and finishes the hand-over`,
+        err.extra,
+      );
+    }
     throw err;
   }
   return committed(o, dir, sending, moved);

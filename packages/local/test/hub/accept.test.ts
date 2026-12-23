@@ -24,7 +24,7 @@ import { PassThrough, Readable } from "node:stream";
 import { before, describe, it, type TestContext } from "node:test";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { type CommandContext, EXIT, UsageError } from "../../src/cli/command.ts";
-import { hubAccept, hubAcceptHooks } from "../../src/cli/commands/hub.ts";
+import { hubAccept, hubAcceptHooks, RESUME_WAIT_MS } from "../../src/cli/commands/hub.ts";
 import { COMMANDS, main } from "../../src/cli/main.ts";
 import { type Client, LocalUnavailable, RequestError } from "../../src/client.ts";
 import {
@@ -1079,7 +1079,12 @@ describe("the local process restarted mid-commit (review of #191)", () => {
         LISTEN,
         PORT,
       ),
-      /went/,
+      // Said too: what to do then, with whether it was sent still told.
+      (e: unknown) =>
+        e instanceof ProtocolError &&
+        e.code === "offline" &&
+        e.extra["sent"] === true &&
+        /went\. Run batolin hub accept again on this computer/.test(e.message),
     );
     assert.equal(readAcceptRecord(s.dir)?.stage, "committing", "kept: no answer is no failure");
     assert.ok(existsSync(join(s.dir, "control.db")));
@@ -1391,6 +1396,7 @@ describe("hub accept on the command line (review of #191)", () => {
         if (op === "hub.accept(check)") {
           return { under_way: { proposal_id: "h".repeat(22), stage: "committing" } };
         }
+        if (op === "local.status") return { cloud: { state: "connected" } };
         if (op === "hub.accept") {
           controller.abort();
           return new Error("aborted");
@@ -1404,8 +1410,58 @@ describe("hub accept on the command line (review of #191)", () => {
     writeRecord(dir, { proposal_id: "h".repeat(22), stage: "committing", fingerprint: "f" });
     hubAcceptHooks.probe = async () => "taken";
     await assert.rejects(c.run(), /aborted/);
-    assert.deepEqual(c.sent, ["hub.accept(check)", "hub.accept"]);
+    assert.deepEqual(c.sent, ["hub.accept(check)", "local.status", "hub.accept"]);
+    assert.doesNotMatch(c.err.join(""), /waiting/, "connected already: nothing waited for");
     assert.match(c.err.join(""), /local process goes on with the hand-over; batolin hub status/);
+  });
+
+  // Fails if hub accept, run again right after the connection to the old hub went (as its error
+  // says to), fails at once with offline, instead of having the device connect now, saying what
+  // it waits for, and going on once connected; or waits when the old hub is needed no more
+  // (committed; its hub.moved come meanwhile: it may never be back); or, not connected in time,
+  // does not ask at all (hub.accept says offline).
+  it("a hand-over under way, not connected: waited for, while it is needed", async (t) => {
+    const resume = async (o: { stages: string[]; states: string[]; ms?: number }) => {
+      const { stages, states } = o;
+      const next = (list: string[]) => (list.length > 1 ? list.shift() : list[0]) as string;
+      const c = cli(t, (op) => {
+        if (op === "hub.accept(check)") {
+          return { under_way: { proposal_id: "h".repeat(22), stage: next(stages) } };
+        }
+        if (op === "local.status") return { cloud: { state: next(states) } };
+        if (op === "device.connect") return {};
+        if (op === "hub.accept") return { address: "a", fingerprint: "f", epoch: 2, pid: 1 };
+        return new Error(`not expected: ${op}`);
+      });
+      const dir = prepareHome(hubDir(c.home), undefined, { socket: false }).path;
+      writeRecord(dir, { proposal_id: "h".repeat(22), stage: "committing", fingerprint: "f" });
+      hubAcceptHooks.resumeWaitMs = o.ms ?? 60_000;
+      try {
+        await c.run();
+      } finally {
+        hubAcceptHooks.resumeWaitMs = RESUME_WAIT_MS;
+      }
+      assert.equal(c.sent.at(-1), "hub.accept", "asked in the end");
+      const count = (op: string) => c.sent.filter((s) => s === op).length;
+      return {
+        connects: count("device.connect"),
+        said: /waiting for the conn/.test(c.err.join("")),
+      };
+    };
+    const back = await resume({
+      stages: ["committing"],
+      states: ["offline", "connecting", "connected"],
+    });
+    assert.deepEqual(back, { connects: 1, said: true });
+    const done = await resume({ stages: ["committed"], states: ["offline"] });
+    assert.deepEqual(done, { connects: 0, said: false }, "the old hub needed no more");
+    // Seen by a look while waiting: the wait ends there, not at its limit.
+    const stages = ["committing", "committing", "committed"];
+    const moved = await resume({ stages, states: ["offline"], ms: 3_000 });
+    assert.deepEqual(moved, { connects: 1, said: true });
+    assert.equal(stages.length, 1, "its hub.moved, come meanwhile, looked for");
+    const late = await resume({ stages: ["committing"], states: ["offline"], ms: 300 });
+    assert.deepEqual(late, { connects: 1, said: true }, "not in time: asked all the same");
   });
 });
 
