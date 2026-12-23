@@ -23,6 +23,8 @@ import {
   type SeatSpec,
   type StartFailure,
   startFingerprint,
+  WAIT_FOR_SESSION,
+  type WaitingForSession,
 } from "./plan.ts";
 import { type LauncherView, launcherView } from "./view.ts";
 
@@ -110,6 +112,8 @@ export interface AdapterListener {
   exited(report: InstanceRef): void;
   /** The adapter of this kind went away: its launches with no result have failed. */
   adapterGone(kind: string): void;
+  /** A session a launch failed for as `still_running` is in the host's list no more. */
+  sessionClosed?(kind: string, sessionId: string): void;
 }
 
 /** The identities' launch credentials (store.identities). */
@@ -267,6 +271,8 @@ export function describeReason(r: Reason): string {
       return `required path missing: ${r.path}`;
     case "host_untrusted":
       return `the host has not been trusted in ${r.cwd}: open it there once and accept the trust prompt, then seat clear`;
+    case "waiting_for_session":
+      return `session ${r.session_id} is open elsewhere: waiting for it to be closed`;
     case "no_adapter":
       return `no ${r.kind} adapter online`;
     case "host_settings_invalid":
@@ -280,9 +286,14 @@ export function describeReason(r: Reason): string {
   }
 }
 
+/** A seat's wait for its session: the host's kind, and how long between the last two tries. */
+type Waiting = WaitingForSession & { kind: string; wait: number };
+
 export class Launcher implements AdapterListener {
   /** The launches stopAll marked as stopped by batolin (unmarkUnstopped takes it back). */
   private readonly markedByStopAll = new Set<string>();
+  /** Seats waiting for the session they are to go on in, open elsewhere (4.8), by seatKey. */
+  private readonly waiting = new Map<string, Waiting>();
   /**
    * Seats a person asked to start with seat start, not started yet only because their adapter
    * is offline: that start, once it goes out, is no wake (4.10). Kept only while the seat waits
@@ -466,8 +477,25 @@ export class Launcher implements AdapterListener {
     // Only the launch this seat start brings about is one a person asked for (4.10): the plan
     // runs here, at once, and the mark goes after it unless the seat now waits for its adapter.
     this.askedFor.add(seatKey(line, seat));
+    this.tryNow(line, seat);
     this.o.records.updateSeat(line, seat, { paused: false, lastExit: null });
     this.poke();
+  }
+
+  /**
+   * `batolin seat start --new-session`: gives the seat's last session up, whose conversation is
+   * not carried over, and starts afresh, whatever kept the seat down.
+   */
+  startAfresh(line: string, seat: string): void {
+    const last = this.o.records.seat(line, seat).lastSession;
+    this.o.records.updateSeat(line, seat, {
+      failed: null,
+      failedAt: null,
+      startFailed: null,
+      ...(last === null ? {} : { resumeFailed: last.session_id }),
+    });
+    this.o.records.clearRestarts(line, seat);
+    this.resumeSeat(line, seat);
   }
 
   /**
@@ -494,6 +522,7 @@ export class Launcher implements AdapterListener {
       startFailed: null,
     });
     this.o.records.clearRestarts(line, seat);
+    this.tryNow(line, seat);
     this.poke();
   }
 
@@ -521,6 +550,8 @@ export class Launcher implements AdapterListener {
     // Asked to stop while it was pending (stopAll): stopped now that it runs.
     const settled = this.o.records.launch(l.launch);
     if (settled?.stoppedByUs === true) this.requestStop(settled);
+    const waited = this.waiting.get(seatKey(l.line, l.seat));
+    this.waiting.delete(seatKey(l.line, l.seat));
     // The session's first launch, as the launch event named it.
     this.o.records.updateSeat(l.line, l.seat, {
       lastSession: {
@@ -538,7 +569,12 @@ export class Launcher implements AdapterListener {
       line: l.line,
       seat: l.seat,
       reason:
-        l.mode === "resume" ? `instance ${bound.instance} resumed` : `instance ${bound.instance}`,
+        (l.mode === "resume"
+          ? `instance ${bound.instance} resumed`
+          : `instance ${bound.instance}`) +
+        (waited === undefined
+          ? ""
+          : `, after waiting since ${new Date(waited.since).toISOString()} for session ${waited.session_id} to be closed`),
     });
     this.poke();
     return bound;
@@ -563,6 +599,11 @@ export class Launcher implements AdapterListener {
         seat: l.seat,
         reason: `launch failed: ${describeReason(reason)}`,
       });
+      this.poke();
+      return;
+    }
+    if (report.code === "still_running" && l.resumeSession !== null) {
+      this.sessionOpen(l, l.resumeSession, now);
       this.poke();
       return;
     }
@@ -692,6 +733,7 @@ export class Launcher implements AdapterListener {
           lastExit: rec.lastExit,
           startFailed: rec.startFailed,
           restarts: this.o.records.restarts(line, name, now),
+          waiting: this.waiting.get(seatKey(line, name)) ?? null,
         },
         wake: d?.run === "on_message" && this.o.wake.canWake(line, name),
         // Its previous session (ended for a stale holder) still runs: waited for, then resumed.
@@ -1002,8 +1044,10 @@ export class Launcher implements AdapterListener {
     // asked for with seat start is not, nor an on_message seat's (the message that woke it
     // counts when it is delivered). Charged as the launch is sent: one that then fails or times
     // out has counted all the same; its backoff bounds how often that happens.
+    // A try for a session still open was charged when the wait began.
     const asked = this.askedFor.delete(seatKey(d.line, d.name));
-    if (d.run === "always" && !asked) this.o.usage.chargeStart(d.line, d.name);
+    const waiting = this.waiting.has(seatKey(d.line, d.name));
+    if (d.run === "always" && !asked && !waiting) this.o.usage.chargeStart(d.line, d.name);
     const timeoutMs = (this.o.config.view().config?.launcher.launch_timeout_seconds ?? 60) * 1000;
     this.launchTimers.set(
       issued.launch,
@@ -1054,6 +1098,7 @@ export class Launcher implements AdapterListener {
     failure?: StartFailure,
   ): void {
     this.clearLaunchTimer(l.launch);
+    if (result !== "adapter_gone") this.waiting.delete(seatKey(l.line, l.seat));
     this.o.credentials.failLaunch(l.launch, result);
     this.o.records.settle(l.launch, result, now);
     // A resume the adapter refused or that never answered is not tried again; one cut short by
@@ -1073,6 +1118,50 @@ export class Launcher implements AdapterListener {
       seat: l.seat,
       reason: why,
     });
+  }
+
+  /**
+   * The session to resume is open elsewhere (4.8 "要续接的会话正开着"; mostly a person has it
+   * open): waited for, as a new one would go on without what was said in it. No process was
+   * started, so the launch is as if it had not been: no failure, no restart, no start of the hour.
+   */
+  private sessionOpen(l: LaunchRow, session: string, now: number): void {
+    this.clearLaunchTimer(l.launch);
+    this.o.credentials.failLaunch(l.launch, "failed");
+    this.o.records.dropLaunch(l.launch);
+    this.o.records.dropRestart(l.line, l.seat, l.requested);
+    const key = seatKey(l.line, l.seat);
+    const before = this.waiting.get(key);
+    const again = before?.session_id === session ? before : undefined;
+    const wait =
+      again === undefined
+        ? WAIT_FOR_SESSION.initialMs
+        : Math.min(again.wait * 2, WAIT_FOR_SESSION.maxMs);
+    const since = again?.since ?? now;
+    this.waiting.set(key, { kind: l.kind, session_id: session, since, until: now + wait, wait });
+    // Once as the wait begins, once as it ends (started); not for each try in between.
+    if (again !== undefined) return;
+    this.o.record({
+      ts: new Date(now).toISOString(),
+      type: "failed",
+      line: l.line,
+      seat: l.seat,
+      reason: `not resumed: session ${session} is open elsewhere; waiting for it to be closed`,
+    });
+  }
+
+  /** The next try of a seat waiting for its session is now, still the same wait. */
+  private tryNow(line: string, seat: string): void {
+    const w = this.waiting.get(seatKey(line, seat));
+    if (w !== undefined) w.until = 0;
+  }
+
+  /** An adapter's list no longer has a session: a seat waiting for it goes on in it at once. */
+  sessionClosed(kind: string, sessionId: string): void {
+    for (const w of this.waiting.values()) {
+      if (w.kind === kind && w.session_id === sessionId) w.until = 0;
+    }
+    this.poke();
   }
 
   private clearLaunchTimer(launch: string): void {

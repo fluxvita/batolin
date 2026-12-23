@@ -7,6 +7,7 @@ import type { Reason } from "./plan.ts";
 export type LauncherView =
   | { code: "not_registered"; last_error: string | null; device: string | null }
   | { code: "backoff"; until: string; restarts: number }
+  | { code: "waiting_for_session"; session_id: string; since: string; next_at: string }
   | { code: "too_many_restarts"; restarts: number; window_ms: number }
   | { code: "requires_missing"; path: string }
   | { code: "host_untrusted"; cwd: string }
@@ -43,6 +44,13 @@ export function launcherView(reason: Reason | null): LauncherView | null {
   switch (reason.code) {
     case "backoff":
       return { code: "backoff", until: iso(reason.until), restarts: reason.restarts };
+    case "waiting_for_session":
+      return {
+        code: "waiting_for_session",
+        session_id: reason.session_id,
+        since: iso(reason.since),
+        next_at: iso(reason.next_at),
+      };
     case "limit_starts_per_hour":
       return { code: "limit_starts_per_hour", max: reason.max, next_at: iso(reason.next_at) };
     case "start_failed":

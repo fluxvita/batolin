@@ -47,6 +47,7 @@ import { wildcardChecks } from "../doctor-wildcard.ts";
 import { hookChecks } from "../hook-check.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
+import { waitingForSession } from "../text.ts";
 import { hookState } from "./account.ts";
 import { geminiConfigDir } from "./antigravity-setup.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
@@ -404,6 +405,16 @@ export function seatChecks(
           l.retry === "on_message"
             ? `${where} could not be started at ${shown(l.at ?? "-")} (${why}); it is tried again when a message can wake it, or now with batolin seat clear ${o.seat} --line ${o.line}`
             : `${where} failed: it could not be started at ${shown(l.at ?? "-")} (${why}) and is not tried again; once the cause is dealt with, run batolin seat clear ${o.seat} --line ${o.line}`,
+      });
+    }
+    // 4.8: no failure, but nobody else ends it, and its messages wait.
+    const waiting = waitingForSession(o.launcher, o.seat, o.line);
+    if (waiting !== null) {
+      found.push({
+        level: "warning",
+        code: "waiting_for_session",
+        host: o.line,
+        message: `${where} is ${waiting}`,
       });
     }
     if (o.launcher?.code === "host_untrusted") {

@@ -4,6 +4,7 @@
 
 import type { Client } from "../client.ts";
 import { UsageError } from "./command.ts";
+import { visible } from "./picker.ts";
 
 export type From =
   | { kind: "seat"; name: string; instance?: string }
@@ -112,4 +113,23 @@ export function duration(value: unknown, name: string): number {
 export function onLine(client: Pick<Client, "caller">, text: string): string {
   const c = client.caller;
   return "line" in c ? `line ${c.line}\n${text}` : text;
+}
+
+/**
+ * A seat whose session is open elsewhere (4.8, launcher `waiting_for_session`): which, since when,
+ * when it is tried again, and what a person can do; null for any other launcher account.
+ */
+export function waitingForSession(launcher: unknown, seat: string, line: string): string | null {
+  if (typeof launcher !== "object" || launcher === null) return null;
+  const l = launcher as Record<string, unknown>;
+  if (l["code"] !== "waiting_for_session") return null;
+  const [session, since, next] = [l["session_id"], l["since"], l["next_at"]].map((v) =>
+    typeof v === "string" ? visible(v) : "?",
+  );
+  const at = `${seat} --line ${line}`;
+  return (
+    `waiting since ${since} for its session ${session}, which is open elsewhere (looked at again at ${next}): ` +
+    `close it there and the seat goes on in it; or give that session the seat with batolin seat rebind; ` +
+    `or give its conversation up and start a new one with batolin seat start ${at} --new-session`
+  );
 }

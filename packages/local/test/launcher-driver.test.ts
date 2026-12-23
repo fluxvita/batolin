@@ -17,7 +17,7 @@ import {
   STALE_STOP_MAX_MS,
   type Timers,
 } from "../src/launcher/driver.ts";
-import { BACKOFF } from "../src/launcher/plan.ts";
+import { BACKOFF, WAIT_FOR_SESSION } from "../src/launcher/plan.ts";
 import { localParts, openFileStores } from "../src/local/process.ts";
 import { type RunEvent, Store } from "../src/local/store/store.ts";
 import { identity, inProcessWithStore, removeTree, Sandbox, writeFileSync } from "./helpers.ts";
@@ -670,6 +670,113 @@ test("a changed start that keeps failing backs off and fails like any other", (t
   assert.equal(w.store.launcher.seat("default", "dev").failed?.code, "too_many_restarts");
   // The first launch after the change was not a restart; the five after it were.
   assert.equal(w.adapters.launches.length, 1 + 1 + 5);
+});
+
+// 4.8 "要续接的会话正开着".
+const open = (w: ReturnType<typeof world>, l: Launcher) =>
+  l.failed({ launch: w.adapters.last().launch, reason: "it runs", code: "still_running" });
+
+// Fails if a session open elsewhere is given up for a new one, is tried again at once or never,
+// counts as a restart, a failed launch or a start of the hour, is in the run log for each try, or
+// the end of the wait is not in it.
+test("still_running: the same session waited for, counting for nothing", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  startLast(w, l);
+  l.exited({ line: "default", seat: "dev", instance: "1.1" });
+  w.clock.advance(BACKOFF.initialMs);
+  const since = w.clock.now;
+  let wait: number = WAIT_FOR_SESSION.initialMs;
+  for (let i = 0; i < 40; i++) {
+    const sent = w.adapters.launches.length;
+    assert.equal(w.adapters.last().resume, "s-1", `try ${i}`);
+    open(w, l);
+    const next_at = w.clock.now + wait;
+    assert.deepEqual(l.reason("default", "dev"), {
+      code: "waiting_for_session",
+      session_id: "s-1",
+      since,
+      next_at,
+    });
+    assert.equal(w.store.launcher.restarts("default", "dev", w.clock.now).length, 0);
+    w.clock.advance(wait - 1);
+    assert.equal(w.adapters.launches.length, sent, "not before");
+    w.clock.advance(1);
+    assert.equal(w.adapters.launches.length, sent + 1);
+    wait = Math.min(wait * 2, WAIT_FOR_SESSION.maxMs);
+  }
+  const kept = w.store.launcher.seat("default", "dev");
+  assert.deepEqual([kept.failed, kept.resumeFailed, kept.startFailed], [null, null, null]);
+  assert.equal(w.store.launcher.startsSince(w.clock.now).length, 1, "the one out now");
+  startLast(w, l);
+  const log = w.events().map((e) => e.reason ?? "");
+  assert.equal(log.filter((e) => e.includes("s-1 is open elsewhere")).length, 1);
+  assert.match(log.at(-1) ?? "", /resumed, after waiting since .* for session s-1 to be closed/);
+});
+
+// Fails if seats waiting for their sessions use up the hour's starts, and a healthy one, whose
+// session nobody has open, does not come up.
+test("three seats waiting: another starts as usual", (t) => {
+  const w = world(t, {
+    version: 1,
+    launcher: { starts_per_hour: 8 },
+    seats: [seat("a"), seat("b"), seat("c"), seat("d", { run: "on_message" })],
+  });
+  let wake = false;
+  const l = w.launcher({ wake: { canWake: () => wake } });
+  for (const [i, e] of [...w.adapters.launches].entries()) {
+    l.started({ launch: e.launch, host: "claude-code", session_id: `s-${i}`, pid: 1 });
+  }
+  for (const [i, e] of [...w.adapters.launches].entries()) {
+    l.exited({ line: "default", seat: e.seat, instance: `1.${i + 1}` });
+  }
+  let answered = 3;
+  for (let m = 0; m < 40; m++) {
+    w.clock.advance(60_000);
+    for (const e of w.adapters.launches.slice(answered)) {
+      l.failed({ launch: e.launch, reason: "it runs", code: "still_running" });
+    }
+    answered = w.adapters.launches.length;
+  }
+  assert.ok(answered > 20, `${answered} tries`);
+  for (const s of ["a", "b", "c"])
+    assert.equal(l.reason("default", s)?.code, "waiting_for_session");
+  wake = true;
+  l.poke();
+  assert.equal(w.adapters.last().seat, "d");
+});
+
+// Fails if, the session closed, the seat waits for its next try; one of another host or id
+// closing ends the wait; or seat start does not try at once.
+test("the session closed, or seat start: tried at once", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  startLast(w, l);
+  l.exited({ line: "default", seat: "dev", instance: "1.1" });
+  w.clock.advance(BACKOFF.initialMs);
+  open(w, l);
+  const sent = w.adapters.launches.length;
+  l.sessionClosed("dsh", "s-1");
+  l.sessionClosed("claude-code", "s-2");
+  assert.equal(w.adapters.launches.length, sent);
+  l.sessionClosed("claude-code", "s-1");
+  assert.equal(w.adapters.launches.length, sent + 1);
+  open(w, l);
+  l.resumeSeat("default", "dev");
+  assert.equal(w.adapters.launches.length, sent + 2);
+  assert.equal(w.adapters.last().resume, "s-1");
+});
+
+// Fails if a new session asked for by name still waits for the old one, or resumes it.
+test("startAfresh: a new session, the old one given up", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  startLast(w, l);
+  l.exited({ line: "default", seat: "dev", instance: "1.1" });
+  w.clock.advance(BACKOFF.initialMs);
+  open(w, l);
+  l.startAfresh("default", "dev");
+  assert.equal(w.adapters.last().resume, null);
 });
 
 // Fails if seat stop while the launch is out leaves the instance running once it starts.
