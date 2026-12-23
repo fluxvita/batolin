@@ -11,10 +11,23 @@ import { pathToFileURL } from "node:url";
 import { type ChannelOptions, PluginChannel } from "../src/adapters/dsh/plugin-channel.ts";
 import { PLUGIN_PACKAGE, pluginFiles } from "../src/adapters/dsh/plugin-files.ts";
 
+/** What a tool has the UI show (dsh's generic card). */
+interface Card {
+  card: string;
+  title: string;
+  content?: { type: string; text: string }[];
+}
+
 /** A tool as the plugin defines it (the stand-in defineTool returns it as given). */
 interface Tool {
   name: string;
   timeoutMs?: number;
+  presentCall: (args: unknown) => Card;
+  presentResult: (args: unknown, result: unknown) => Card;
+  output: {
+    render: (args: unknown, value: unknown) => { type: string; text: string }[];
+    presentationMeta: (args: unknown, value: unknown) => Record<string, unknown>;
+  };
   execute: (
     args: Record<string, unknown>,
     exec?: Record<string, unknown>,
@@ -509,6 +522,61 @@ test("the tool: timeout, cancel, a late answer dropped; unregistered on dispose"
   assert.equal((await next)["id"], "third");
   s.emit("dispose");
   assert.equal(s.unregistered(), 1);
+});
+
+// Fails if a call is shown as its raw arguments; not alike to how a received one is; a reply
+// without whom it went to; the message not as sent (its lines), or cut without saying so; why it
+// was not sent left out; or what the model gets changed for it. Or if text of the model's or of
+// another's acts on the terminal, or breaks the card's one-line head.
+test("the tool's card: what was sent to whom; the model's result as before", async (t) => {
+  const s = await setup(t, {
+    onPublish: async (p) =>
+      p.text === "refused"
+        ? { ok: false, code: "not_allowed", message: "the rules\nsay no\x1b[2J" }
+        : p.action === "status"
+          ? { ok: true, id: null, status: { line: "team", seat: "dev", connected: true } }
+          : { ok: true, id: "01MID", to: p.action === "reply" ? "orch" : null, status: null },
+  });
+  await s.channel.listen();
+  s.start();
+  s.emit("agent/created", { agent: agent(S1) });
+  await until(() => s.channel.sessions().size === 1);
+  const tool = s.tools[0] as Tool;
+  /** The call and its result as dsh keeps and replays them: JSON, the presenters asked anew. */
+  const shown = async (args: Record<string, unknown>) => {
+    const value = await tool.execute(args, { agent: agent(S1) });
+    const content = tool.output.render(args, value);
+    const meta = tool.output.presentationMeta(args, value);
+    const kept = JSON.parse(JSON.stringify({ content, isError: false, meta }));
+    return {
+      model: content.map((c) => c.text).join(""),
+      call: tool.presentCall(args),
+      done: tool.presentResult(args, kept),
+    };
+  };
+  const text = (c: Card) => (c.content ?? []).map((b) => b.text).join("");
+  const sent = await shown({ action: "send", to: "orch", text: "one\n\ttwo ❤️" });
+  assert.equal(sent.model, "Sent to orch (id 01MID).");
+  for (const c of [sent.call, sent.done]) {
+    assert.deepEqual(
+      [c.card, c.title, text(c)],
+      ["generic", "batolin · send → orch", "one\n\ttwo ❤️"],
+    );
+  }
+  const reply = await shown({ action: "reply", id: "9T4N", text: "ok" });
+  assert.equal(reply.model, "Replied (id 01MID).");
+  assert.equal(reply.call.title, "batolin · reply → message 9T4N", "not known yet");
+  assert.deepEqual([reply.done.title, text(reply.done)], ["batolin · reply → orch", "ok"]);
+  const status = await shown({ action: "status" });
+  assert.deepEqual([status.call.title, status.call.content], ["batolin · status", undefined]);
+  assert.match(text(status.done), /^This session is seat dev on line team; .*$/);
+  const refused = await shown({ action: "send", to: "a\x1b[2J\nb", text: "refused" });
+  assert.equal(refused.done.title, "batolin · send → a?[2J?b");
+  assert.equal(text(refused.done), "not sent: not_allowed: the rules?say no?[2J\n\nrefused");
+  const long = await shown({ action: "send", to: "orch", text: `\x1b${"é".repeat(5000)}` });
+  assert.match(text(long.done), /^\?é+\n\[truncated: 4000 of 5001 characters\]$/);
+  const broken = tool.presentResult({ action: "send", to: "x" }, { content: [], isError: true });
+  assert.match(text(broken), /^not sent: /);
 });
 
 // Fails if a tool dsh refuses to register keeps the plugin from reaching batolin (its sessions not

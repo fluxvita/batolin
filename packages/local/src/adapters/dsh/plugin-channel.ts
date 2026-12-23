@@ -15,7 +15,7 @@
 //   adapter → plugin
 //     hello {ok, version} | {ok: false, error}
 //     deliver {session_id, mode, text, delivery_id, shown?}   steer (now) or followup (turn), flush
-//     published {request_id, ok, id, status, error: {code, message}}   the answer to a publish
+//     published {request_id, ok, id, to?, status, error: {code, message}}   the answer to a publish
 //
 // Sessions are keyed by (DSH_HOME, session id): several processes may serve one DSH_HOME. The
 // socket is a guardrail, not a boundary (8.1 premise 1): a process of the same user can connect
@@ -65,6 +65,8 @@ export type PublishAnswer =
   | {
       ok: true;
       id: string | null;
+      /** reply: the seat it went to, when it is one. */
+      to?: string | null;
       status: { line: string; seat: string; connected: boolean } | null;
     }
   | { ok: false; code: string; message: string };
@@ -516,7 +518,14 @@ export class PluginChannel {
       send(
         conn.socket,
         a.ok
-          ? { type: "published", request_id: requestId, ok: true, id: a.id, status: a.status }
+          ? {
+              type: "published",
+              request_id: requestId,
+              ok: true,
+              id: a.id,
+              ...(a.to == null ? {} : { to: a.to }),
+              status: a.status,
+            }
           : {
               type: "published",
               request_id: requestId,
