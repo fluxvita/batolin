@@ -112,9 +112,20 @@
 - **经常驻服务的审批**：服务端发出审批请求后一直等客户端回答，没有超时（`app-server/src/bespoke_event_handling.rs`）。
 - **可执行文件**：npm 的 `codex` 是 `bin/codex.js`。它在较新的 Node 上用 `process.execve` 换成平台包里的原生程序 `…/vendor/<平台>/bin/codex`，进程表里只剩原生程序；较旧的 Node 和 Windows 上，`node` 进程留着做父进程。
 
+写适配器时又读到的（同一标签，2026-12-23；除末条外都没有实测）：
+
+- **`codex exec` 只在 git 版本库里跑**：从工作目录往上找不到 `.git`、又没带 `--skip-git-repo-check` 时，往标准错误写一句「Not inside a trusted directory …」，退出码 1（`exec/src/lib.rs` 的 `run_exec_session`；带 `--dangerously-bypass-approvals-and-sandbox` 时也不查）。它只看 `.git`，在 Codex 里信任这个目录不改变这一点。
+- **选项的位置**：`-C`、`-s` 是 `exec` 的选项，要写在 `resume` 前面。`exec resume` 收到不是 UUID 的文字时当成会话名去找，找不到就开一个新会话（`exec/src/lib.rs` 的 `resolve_resume_thread_id`）。
+- **一个进程可能跑好几轮**：会话设了目标（goal）时，`turn.completed` 之后同一个进程接着跑下一轮（`exec/src/lib.rs` 的 `finish_turn`）。`error` 事件可能只是重试；一轮被打断时没有结束事件，退出码 1。`turn.failed` 只有 `message`，没有错误码。
+- **exec 的新会话用 Paginated 的记录方式**（`exec/src/lib.rs` 的 `thread_start_params_from_config`、`rollout/src/policy.rs`；服务端不支持时退回 Legacy）：不存 `user_message`，改存 `event_msg` 的 `item_completed`，其中 `item.type` 为 `UserMessage`，客户端给了 `clientUserMessageId` 的带 `client_id`。
+- **`role: user` 的 `response_item` 不都是人说的**：Codex 把 `AGENTS.md`、环境说明等自己加的内容也记在这个角色下。
+- **会话记录可能不止一份**：回退（revert）之后会话 ID 不变，另起一份 `rollout-<时间>-<会话 ID>_<记录 ID>.jsonl`，Codex 按文件名取最新的。压缩后的 `.jsonl.zst` 整份是一个帧；会话接着跑时还原成 `.jsonl`，删掉压缩的那份（`rollout/src/compression.rs`、`rollout_file_name.rs`）。
+- **会话里的命令是谁的子进程**：默认情况下由托管会话的那个 Codex 进程直接起（`core/src/spawn.rs`、`exec-server/src/local_process.rs`），终端界面的会话交给常驻服务托管时，就是 `codex app-server` 的子进程。Linux 上的帮手程序（`utils/pty/src/spawn_helper_main.rs`）和 macOS 的 `sandbox-exec` 都是原地换成目标命令，不改变父进程。
+- **`codex --version` 会往 `CODEX_HOME` 里写**（实测，0.177.3，一次）：在空的临时 `CODEX_HOME` 里建了 `tmp/arg0-macos/`。
+
 ## 9. 适配器的实现计划（判断，交 design 写规格）
 
-依据是 §2 到 §5 的只读调研、§8 的源码阅读和官方文档，没有实测。标「待定」的是规格要做的选择，标「待测」的要等 §10 的实测。
+依据是 §2 到 §5 的只读调研、§8 的源码阅读和官方文档，没有实测。这是当时的计划；后来定下的以规格 4.11「Codex」为准，和这里不同的主要有：`default_account` 是 `explicit`；`app-server` 在认调用方时算会话的进程；会话记录里「人说的话」不按 `role` 认。标「待定」的是规格要做的选择，标「待测」的要等 §10 的实测。
 
 **宿主声明**（4.14）：
 - `accounts`：`config_dir`，`account_env` 为 `["CODEX_HOME"]`（不设时 `~/.codex`）。凭据（`auth.json`）、会话、常驻服务的 socket 都按 `CODEX_HOME` 分开，一个 `CODEX_HOME` 是一个账号。
@@ -185,3 +196,29 @@
 7. `token_count` 事件里有没有窗口大小和额度。
 8. `turn.failed` 在额度用完、网络错误、登录过期时的 `error.message`，用来按 4.16 归类。
 9. 0.177.3 和 0.179.0 在 §8 这些点上有没有不同。
+10. 终端界面的会话交给常驻服务托管时，会话里执行的命令的父进程是不是 `codex app-server`（§8 读源码是）。
+11. **最要紧，先做**：真的 `codex exec` 会话里，模型执行的 `batolin` 命令按 §11 的设置能不能连上 batolin；0.179.0 和 Linux 上是不是一样。连不上，Codex 席位就只能收、不能回。
+
+## 11. 沙箱和 batolin 的本机 socket（实测，2026-12-23）
+
+macOS，`codex-cli` 0.177.3。用 Codex 自带的 `codex sandbox` 在沙箱里执行一条命令，不登录、不耗额度；`CODEX_HOME`、batolin 的数据目录、工作目录都是临时的。每种各跑一次。没有测：`codex exec` 的会话里、0.179.0、Linux。
+
+| 沙箱 | 连 unix socket | `batolin status` | 外网 |
+|---|---|---|---|
+| `read-only` | `EPERM` | 失败 | 不通 |
+| `workspace-write` | `EPERM` | 失败 | 不通 |
+| `workspace-write`，`network_access = true` | 通 | 成功 | 通 |
+| `danger-full-access` | 通 | 成功 | 通 |
+| `read-only`，`features.network_proxy` 加 `unix_sockets` | `EPERM` | 失败 | 不通 |
+| `workspace-write`，`network_access = true`，`features.network_proxy` 加 `unix_sockets` | 通 | 成功 | 不通 |
+| 权限档案：`extends = ":read-only"`，只放行 batolin 的 socket | 没单独试 | 成功 | 不通 |
+| 权限档案：`extends = ":workspace"`，只放行 batolin 的 socket | 没单独试 | 成功 | 不通 |
+
+- **默认的两种沙箱里，会话里的命令连不上 batolin。**
+- 只放行一个 socket 的权限档案可以全用 `-c` 带进去，不改用户的配置文件（在 `codex sandbox` 上试的）：
+  - `-c 'features.network_proxy=true'`
+  - `-c 'permissions.batolin={extends=":read-only",network={enabled=true,unix_sockets={"<socket 的绝对路径>"="allow"}}}'`
+  - `-c 'default_permissions="batolin"'`
+- `:read-only` 的那份写不了工作目录里的文件，`:workspace` 的那份可以。
+- 源码（0.179.0）和这些一致：macOS 断网的沙箱只放行清单里的 unix socket（`sandboxing/src/seatbelt.rs`）；Linux 断网时 seccomp 禁掉 `connect`，`AF_UNIX` 也算（`linux-sandbox/src/seccomp.rs`）。
+- 被沙箱拒掉的命令，exec 没有当场放行的办法（§8 的审批）。`rules` 里判为允许的命令不进沙箱（`core/src/exec_policy.rs`），但那是用户自己的规则文件。

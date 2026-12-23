@@ -276,7 +276,7 @@ function context(t: TestContext, answers: Record<string, unknown>) {
       lines.push(o.line);
       return {
         request: async (op: string) => {
-          const a = answers[op];
+          const a = answers[op] ?? (op === "log.query" ? { events: [], next: null } : undefined);
           return typeof a === "function" ? (a as (line?: string) => unknown)(o.line) : a;
         },
       } as unknown as Client;

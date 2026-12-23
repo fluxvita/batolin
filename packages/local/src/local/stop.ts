@@ -46,8 +46,9 @@ export async function lockingProcess(
 ): Promise<number | null> {
   const pid = Number.parseInt(readOwnFile(pathsFor(home).pid) ?? "", 10);
   if (!Number.isInteger(pid) || pid <= 0 || !processAlive(pid)) return null;
-  const entry = (await snapshots.fresh())?.get(pid);
-  // The table not read, or the process not in it: not known to be another.
+  const table = await snapshots.fresh();
+  const entry = table === null ? undefined : (await snapshots.commandsOf(table, [pid])).get(pid);
+  // Its command line not read, or the process not there: not known to be another.
   return entry === undefined || ENTRY.test(entry.args) ? pid : null;
 }
 
