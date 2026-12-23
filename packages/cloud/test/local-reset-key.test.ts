@@ -21,6 +21,7 @@ import { pathsFor, prepareHome } from "@fluxvita/batolin/src/home.ts";
 import { LocalProcess } from "@fluxvita/batolin/src/local/process.ts";
 import { LocalLog } from "@fluxvita/batolin/src/log.ts";
 import { SESSION_COOKIE } from "../src/web/http.ts";
+import "./process-root.ts";
 import { confirm, ORIGIN, rig } from "./proposal-rig.ts";
 
 /** The cloud's https address reached on its loopback port. */

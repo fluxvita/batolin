@@ -5,7 +5,7 @@
 import { existsSync, rmSync, unlinkSync } from "node:fs";
 import { hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
-import { RequestError } from "../../client.ts";
+import { type Client, RequestError } from "../../client.ts";
 import {
   certificateFingerprint,
   MAX_DEVICE_NAME_BYTES,
@@ -112,21 +112,56 @@ export const hubStatusCommand: Command = {
   },
 };
 
+/** How long hub start waits for this machine's local process to be connected to the hub. */
+const CONNECT_WAIT_MS = 5_000;
+/** How long hub accept, going on with a hand-over, waits for the connection to the old hub. */
+export const RESUME_WAIT_MS = 15_000;
+const CONNECT_LOOK_MS = 100;
+
 /**
- * The hub just started here: this machine's own local process, if it runs and is not connected,
- * connects to it now (device.connect), instead of after its back-off (up to a minute on a LAN).
- * Nothing is said if it cannot be asked: it connects on its own later.
+ * Has this computer's local process connect to its hub now (device.connect), instead of after
+ * its back-off, and waits up to `ms` for it, or until `enough` says there is no more need to.
+ * `waiting` is called once when it is not connected yet. Whether it is connected at the end.
  */
-async function connectHere(ctx: CommandContext): Promise<void> {
-  try {
-    const client = await ctx.connect({ autospawn: false });
+async function connectedWithin(
+  ctx: CommandContext,
+  client: Client,
+  ms: number,
+  o: { waiting?: () => void; enough?: () => Promise<boolean> } = {},
+): Promise<boolean> {
+  const connected = async () => {
     const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
       cloud?: { state?: unknown } | null;
     };
-    if (status.cloud != null && status.cloud.state !== "connected") {
-      await client.request("device.connect", {}, { signal: ctx.signal });
-    }
-  } catch {}
+    return status.cloud?.state === "connected";
+  };
+  if (await connected()) return true;
+  o.waiting?.();
+  await client.request("device.connect", {}, { signal: ctx.signal });
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (await connected()) return true;
+    if ((await o.enough?.()) === true) return false;
+    await new Promise((r) => setTimeout(r, CONNECT_LOOK_MS));
+  }
+  return false;
+}
+
+/**
+ * The hub runs here: this machine's own local process, started if it is not running, connects to
+ * it now and is waited for a little: the next command (device approve, line share) goes through
+ * it. What is in the way is said on standard error; the hub runs all the same.
+ */
+async function connectHere(ctx: CommandContext): Promise<void> {
+  try {
+    if (await connectedWithin(ctx, await ctx.connect(), CONNECT_WAIT_MS)) return;
+    ctx.stderr.write(
+      "batolin: this computer has not connected to its hub yet; batolin status shows when it has\n",
+    );
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    ctx.stderr.write(`batolin: this computer is not connected to its hub: ${visible(why)}\n`);
+  }
 }
 
 /** What hub status says of the hub `s`, line by line. */
@@ -392,6 +427,7 @@ export const hubStart: Command = {
       if (pid !== null) {
         const allow = values["allow-idle-sleep"] === true;
         const changed = setAllowIdleSleep(dir, allow);
+        await connectHere(ctx);
         ctx.emit({ state: "running", pid, allow_idle_sleep: allow }, () =>
           [
             `the hub is running already (pid ${pid})`,
@@ -642,7 +678,10 @@ function idleSleep(allow: boolean, live: AwakeState | null): string {
 }
 
 /** Test-only: how hub accept finds the new hub's address and port free (listenProblemNow). */
-export const hubAcceptHooks = { probe: listenProblemNow };
+export const hubAcceptHooks = { probe: listenProblemNow, resumeWaitMs: RESUME_WAIT_MS };
+
+/** Whether a hand-over at `stage` (5.11) still asks the old hub for something. */
+const needsOldHub = (stage: string) => stage !== "committed" && stage !== "started";
 
 export const hubAccept: Command = {
   name: "hub accept",
@@ -716,6 +755,25 @@ export const hubAccept: Command = {
       { signal: ctx.signal },
     )) as { under_way: { proposal_id: string; stage: string } | null };
     let id = given ?? under?.proposal_id;
+    if (under !== null && needsOldHub(under.stage)) {
+      // Run again right after the connection went, as its error says to: the local process
+      // connects again only after its back-off. Not there in time: hub.accept says offline. No
+      // more need of the old hub once its hub.moved came meanwhile (it may be gone for good).
+      await connectedWithin(ctx, client, hubAcceptHooks.resumeWaitMs, {
+        waiting: () =>
+          ctx.stderr.write(
+            `batolin: a hand-over is under way here (${visible(under.stage)}): waiting for the connection to the old hub, up to ${Math.ceil(hubAcceptHooks.resumeWaitMs / 1000)} s\n`,
+          ),
+        enough: async () => {
+          const now = (await client.request(
+            "hub.accept",
+            { check: true, proposal_id: under.proposal_id },
+            { signal: ctx.signal },
+          )) as { under_way: { stage: string } | null };
+          return now.under_way === null || !needsOldHub(now.under_way.stage);
+        },
+      });
+    }
     if (under === null) {
       id ??= await handoverToMe(control, me);
       if (id === undefined) {

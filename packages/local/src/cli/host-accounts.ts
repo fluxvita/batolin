@@ -8,17 +8,13 @@
 import { isAbsolute } from "node:path";
 import { HOST_PROCESS as CLAUDE_PROCESS } from "../adapters/claude-code/declaration.ts";
 import { HOST_PROCESS as DSH_PROCESS } from "../adapters/dsh/declaration.ts";
-import { hasArgs, looksLikeHostProcess, type ProcessTable } from "../local/proctree.ts";
+import { type HostProcess, looksLikeHostProcess, type ProcessTable } from "../local/proctree.ts";
 import type { EnvReader } from "../local/resident.ts";
 
 /** What start needs of a host to find its accounts: its processes and its account variables. */
 export interface AccountSource {
   host: string;
-  hostProcess: {
-    exe: readonly string[];
-    exclude_args: readonly string[];
-    include_args?: readonly string[];
-  };
+  hostProcess: HostProcess;
   accountEnv: readonly string[];
 }
 
@@ -59,8 +55,6 @@ export async function runningAccounts(
     if (p.uid !== uid) continue;
     for (const s of sources) {
       if (!looksLikeHostProcess(p.exe, p.args, s.hostProcess)) continue;
-      const include = s.hostProcess.include_args ?? [];
-      if (include.length > 0 && !hasArgs(p.args, include)) continue;
       const read = await readEnv(pid, p.args);
       if (read === null) continue;
       const env = accountEnvOf(read.env, s.accountEnv);

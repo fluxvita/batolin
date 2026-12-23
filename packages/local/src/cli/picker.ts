@@ -7,6 +7,7 @@
 
 import { emitKeypressEvents } from "node:readline";
 import type { Readable, Writable } from "node:stream";
+import { seen } from "../seen.ts";
 
 /** The terminal the lists are drawn on. */
 export interface Terminal {
@@ -100,15 +101,8 @@ function erase(out: Writable, rows: number): void {
   if (rows > 0) out.write(`\x1b[${rows}F\x1b[J`);
 }
 
-/**
- * Text as it may go to the terminal: a control or format character (an escape sequence's start, a
- * line break, a direction mark), a line or paragraph separator, or a Hangul filler (which shows
- * as blank space) shown as "?", so a name cannot move the cursor, change the terminal or pass for
- * a line of the command's own.
- */
-export function visible(text: string): string {
-  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u115F\u1160\u3164\uFFA0]/gu, "?");
-}
+/** Text as it may go to the terminal, on a line of ours (seen.ts). */
+export const visible = seen;
 
 /** How many columns `ch` takes: 2 for East Asian wide and emoji, else 1. */
 function columns(ch: string): number {

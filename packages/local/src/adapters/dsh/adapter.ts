@@ -13,7 +13,7 @@
 // Sessions a person opened are not this loop's: they are reached through batolin's dsh plugin.
 
 import { randomUUID } from "node:crypto";
-import { readdirSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseSeatName } from "../claude-code/discover.ts";
@@ -32,6 +32,7 @@ import {
 } from "./batch.ts";
 import { declaration } from "./declaration.ts";
 import {
+  DELIVER_TIMEOUT_MS,
   PluginChannel,
   type PluginEvent,
   type PluginPublish,
@@ -73,6 +74,8 @@ export interface DshOptions {
    * no plugin channel (tests).
    */
   pluginSocket?: string | null;
+  /** How long a plugin has to answer a batch (tests). */
+  pluginAnswerMs?: number;
 }
 
 /** A launch's first prompt when the seat declares no start.prompt: a turn needs one. */
@@ -91,6 +94,9 @@ interface Held {
   /** The tool of the approval it waits on, from the plugin's events. */
   approval: string | null;
 }
+
+/** What a session's plugin takes: it steers a running one (now) and wakes an idle one (turn). */
+const PLUGIN_PUSH = ["now", "turn"] as const;
 
 /** How the batches of a batolin-started session run: its launch's start. */
 interface RunInfo {
@@ -130,10 +136,20 @@ export class DshAdapter {
   private readonly transcripts: TranscriptStreams;
   /** The plugin channel, once listening. */
   private channel: PluginChannel | null = null;
+  /**
+   * The sessions a person opened that can be sent to now: their plugin had them at the last scan,
+   * and has not been found gone since. Another's instance is reported to take no push (4.14):
+   * its messages wait in the local process's queue, over restarts too, until it is here again.
+   */
+  private reachable: Set<string> = new Set();
   /** Sessions held through the plugin, by session id. */
   private readonly held = new Map<string, Held>();
   /** The account environments to scan (4.14 `scan`): which DSH_HOMEs are taken in. */
   private scanEnvs: Record<string, string>[] = [];
+  /** The `DSH_HOME` the local process gave with an instance, by session; absent: the default. */
+  private readonly instanceHomes = new Map<string, string>();
+  /** The instances' sessions seen on disk since this adapter started. */
+  private readonly onDisk = new Set<string>();
   /** The last refusal logged for a claim, by session id. */
   private readonly claimRefusals = new Map<string, string>();
   /** The state last reported for each instance, and when. */
@@ -155,6 +171,7 @@ export class DshAdapter {
       findRecord,
       transcriptPollMs: 500,
       pluginSocket: null,
+      pluginAnswerMs: DELIVER_TIMEOUT_MS,
       ...options,
     };
     this.transcripts = new TranscriptStreams({
@@ -314,6 +331,9 @@ export class DshAdapter {
   }
 
   private own(ref: InstanceRef): void {
+    const home = ref.host_env?.["DSH_HOME"];
+    if (home) this.instanceHomes.set(ref.session_id, home);
+    else this.instanceHomes.delete(ref.session_id);
     this.owned.set(ref.session_id, {
       line: ref.line,
       seat: ref.seat,
@@ -422,37 +442,41 @@ export class DshAdapter {
 
   /**
    * A turn batch (4.11 "dsh"): queued for its session, sent in a batch of its own once no batch
-   * of ours runs in it. Only batolin-started sessions run batches here; anything else is acked
-   * failed at once.
+   * of ours runs in it. One for a session a person opened goes through its plugin. A session of
+   * no instance here is acked failed at once.
    */
   private async deliver(event: DeliverEvent): Promise<void> {
-    const held = this.held.get(event.session_id);
-    if (held !== undefined && !this.launched.has(event.session_id)) {
-      await this.deliverThroughPlugin(event, held);
+    const id = event.session_id;
+    if (!this.launched.has(id) && this.owned.has(id)) {
+      await this.deliverThroughPlugin(event);
       return;
     }
     if (event.mode !== "turn") {
       await this.ack(event, "mode_not_supported");
       return;
     }
-    if (!this.launched.has(event.session_id)) {
+    if (!this.launched.has(id)) {
       await this.ack(event, "not_started_by_batolin");
       return;
     }
-    const queue = this.pending.get(event.session_id) ?? [];
+    const queue = this.pending.get(id) ?? [];
     queue.push(event);
-    this.pending.set(event.session_id, queue);
-    this.pump(event.session_id);
+    this.pending.set(id, queue);
+    this.pump(id);
   }
 
-  private async ack(event: DeliverEvent, reason: string): Promise<void> {
-    this.o.log(`deliver ${event.line}:${event.seat} ${event.instance}: failed (${reason})`);
+  private async ack(
+    event: DeliverEvent,
+    reason: string,
+    stage: "failed" | "unconfirmed" = "failed",
+  ): Promise<void> {
+    this.o.log(`deliver ${event.line}:${event.seat} ${event.instance}: ${stage} (${reason})`);
     await this.tryRequest("inbox.ack", {
       line: event.line,
       seat: event.seat,
       instance: event.instance,
       ids: event.ids,
-      stage: "failed",
+      stage,
       reason,
     });
   }
@@ -513,6 +537,8 @@ export class DshAdapter {
     this.owned.delete(ref.session_id);
     this.launched.delete(ref.session_id);
     this.held.delete(ref.session_id);
+    this.instanceHomes.delete(ref.session_id);
+    this.onDisk.delete(ref.session_id);
     this.reported.delete(ref.session_id);
     await this.tryRequest("adapter.exited", {
       line: ref.line,
@@ -535,17 +561,25 @@ export class DshAdapter {
   /**
    * Reports the instances' sessions that are still on disk (a session deleted in dsh is missing
    * from the list, and the local process ends its instance after two lists), then each one's
-   * state, and sends what waits.
+   * state, and sends what waits. A session a person opened stays listed while dsh is closed or
+   * its plugin is reconnecting: its instance ends only once the session is gone (4.7, per_batch).
    */
   private async scan(link: AdapterLink): Promise<void> {
     try {
-      // batolin's own sessions, each looked for under its own DSH_HOME, only that one: a data
-      // directory that is not an account taken in is never read (4.11 "dsh").
+      // Every account taken in is read, whether or not a seat has a session there: one left out
+      // is one this adapter could not list. And batolin's own sessions, each looked for under its
+      // own DSH_HOME, only that one: a data directory that is neither is never read (4.11 "dsh").
       const homes = new Map<string, Set<string> | null>();
+      const read = (home: string) => {
+        if (homes.has(home)) return;
+        const ids = [...this.owned.keys()].filter((id) => this.homeOf(id) === home);
+        const present = sessionsOnDisk(home, ids.length > 0);
+        homes.set(home, present);
+        for (const id of ids) if (present?.has(id)) this.onDisk.add(id);
+      };
+      for (const e of this.scanEnvs) read(e["DSH_HOME"] || this.dshHome());
       for (const i of this.owned.values()) {
-        if (!this.launched.has(i.session_id)) continue;
-        const home = this.homeOf(i.session_id);
-        if (!homes.has(home)) homes.set(home, sessionsOnDisk(home));
+        if (this.launched.has(i.session_id)) read(this.homeOf(i.session_id));
       }
       // Sessions a person opened, as the plugin reports them: the held ones and those titled
       // <line>:<seat> (4.2); every other title stays in this process.
@@ -557,13 +591,27 @@ export class DshAdapter {
             (this.owned.has(s.sessionId) || parseSeatName(s.title) !== null),
         );
       const pluginIds = new Set(fromPlugin.map((s) => s.sessionId));
+      // The processes a person's sessions run in, whatever they are named (4.2: a command under
+      // one is a session's, never the operator's). A local process without the field ignores it.
+      const processes = this.channel?.processes() ?? [];
       await link.request("adapter.sessions", {
+        ...(processes.length === 0
+          ? {}
+          : {
+              session_processes: processes.map((p) =>
+                p.started_at === null ? { pid: p.pid } : { pid: p.pid, started_at: p.started_at },
+              ),
+            }),
         sessions: [
           ...[...this.owned.values()]
-            .filter((i) => !pluginIds.has(i.session_id) && this.launched.has(i.session_id))
+            .filter((i) => !pluginIds.has(i.session_id))
             .filter((i) => {
+              // Not read (a person's session of an account taken out): not listed.
               const present = homes.get(this.homeOf(i.session_id));
-              return present === null || present === undefined || present.has(i.session_id);
+              if (present === undefined) return false;
+              if (present === null || present.has(i.session_id)) return true;
+              // A person's, opened and perhaps not written yet: gone only after it was seen.
+              return !this.launched.has(i.session_id) && !this.onDisk.has(i.session_id);
             })
             .map((i) => ({
               session_id: i.session_id,
@@ -588,6 +636,9 @@ export class DshAdapter {
           .filter(([, present]) => present !== null)
           .map(([home]) => this.envOf(home)),
       });
+      this.channel?.reported(processes);
+      // Reached through their plugin from here on: the local process has judged their titles.
+      this.reachable = pluginIds;
       for (const s of fromPlugin) {
         if (!this.owned.has(s.sessionId)) await this.claim(link, s);
         // Held already (an adapter restarted: the instance came back with the list): reached
@@ -632,7 +683,11 @@ export class DshAdapter {
           ? { host_status: "busy" as const, host_state: "working" as const }
           : { host_status: "idle" as const, host_state: "idle" as const };
     const waitingFor = waiting === undefined ? null : `approval of ${waiting}`;
-    const state = JSON.stringify([observed, waitingFor]);
+    // A person's session: what can be sent to it now. A new instance (a rename) is told anew.
+    const push = this.launched.has(id)
+      ? null
+      : { push: this.reachable.has(id) ? PLUGIN_PUSH : [], confirms: true };
+    const state = JSON.stringify([observed, waitingFor, push, i.instance]);
     const seq = this.o.now();
     const last = this.reported.get(id);
     if (last !== undefined && last.state === state && seq - last.at < this.o.fullReportMs) return;
@@ -644,6 +699,7 @@ export class DshAdapter {
         seq,
         observed,
         ...(waitingFor === null ? {} : { waiting_for: waitingFor }),
+        ...(push === null ? {} : { capabilities: push }),
       });
       this.reported.set(id, { state, at: seq });
     } catch (error) {
@@ -735,9 +791,14 @@ export class DshAdapter {
     await this.transcripts.start(e.tid, e.tail, path, dshParser, "zstd");
   }
 
-  /** A session's data directory: its launch's `DSH_HOME`, else the default account's. */
+  /**
+   * A session's data directory: its launch's `DSH_HOME`; for one a person opened, the plugin's,
+   * or the instance's as the local process has it; else the default account's.
+   */
   private homeOf(id: string): string {
-    return this.launched.get(id)?.env["DSH_HOME"] || this.dshHome();
+    const launched = this.launched.get(id);
+    if (launched !== undefined) return launched.env["DSH_HOME"] || this.dshHome();
+    return this.held.get(id)?.dshHome || this.instanceHomes.get(id) || this.dshHome();
   }
 
   /** Listens for batolin's dsh plugin (4.11 "dsh"); a failure is logged, the adapter goes on. */
@@ -745,6 +806,7 @@ export class DshAdapter {
     if (this.o.pluginSocket === null || this.channel !== null) return;
     const channel = new PluginChannel({
       path: this.o.pluginSocket,
+      answerTimeoutMs: this.o.pluginAnswerMs,
       version: this.o.version,
       log: this.o.log,
       isAccount: (home) => this.isAccount(home),
@@ -860,7 +922,7 @@ export class DshAdapter {
         host_env: this.envOf(s.dshHome),
         // The plugin steers a running session (now) and wakes an idle one (turn), and flushes:
         // a confirmed delivery (4.11 "dsh").
-        capabilities: { push: ["now", "turn"], confirms: true },
+        capabilities: { push: PLUGIN_PUSH, confirms: true },
       })) as { instance: string };
       this.claimRefusals.delete(s.sessionId);
       this.owned.set(s.sessionId, {
@@ -881,22 +943,26 @@ export class DshAdapter {
   }
 
   /** A batch for a session a person opened: through the plugin, confirmed once flushed. */
-  private async deliverThroughPlugin(event: DeliverEvent, held: Held): Promise<void> {
+  private async deliverThroughPlugin(event: DeliverEvent): Promise<void> {
     if (event.mode !== "now" && event.mode !== "turn") {
       await this.ack(event, "mode_not_supported");
       return;
     }
-    const r = (await this.channel?.deliver(
-      held.dshHome,
-      event.session_id,
-      event.mode,
-      event.text,
-    )) ?? {
-      ok: false,
-      error: "no_plugin",
-    };
-    if (!r.ok) {
-      await this.ack(event, r.error ?? "not_delivered");
+    const id = event.session_id;
+    const r = this.reachable.has(id)
+      ? await this.channel?.deliver(this.homeOf(id), id, event.mode, event.text, event.shown)
+      : undefined;
+    if (r?.ok !== true) {
+      const reason = r?.error ?? "no_plugin";
+      if (reason === "no_plugin" || reason === "plugin_gone") {
+        // Told first that nothing can be sent: what goes back to the queue stays there.
+        this.reachable.delete(id);
+        await this.reportState(id, false);
+      }
+      // Written to the plugin, and no answer: it may be in the session. Not failed, which is for
+      // what certainly is not (4.14), and would be sent again.
+      const uncertain = reason === "plugin_gone" || reason === "no_answer";
+      await this.ack(event, reason, uncertain ? "unconfirmed" : "failed");
       return;
     }
     await this.tryRequest("inbox.ack", {
@@ -964,30 +1030,37 @@ function presetOf(mode: string | null): string | null {
 }
 
 /**
- * The session ids under a data directory's `sessions/<workspace>/`, or null when it cannot be
- * read (a missing directory is no sessions).
+ * The session ids under a data directory's `sessions/<workspace>/`, or null when it, or any of
+ * its workspaces, cannot be read: read in part, a session not seen is not known to be gone. No
+ * `sessions` directory is no sessions, unless some are `expected` there (an instance's): then the
+ * disk it is on is away, or it was moved. So is a workspace linked to a place not there now.
  */
-export function sessionsOnDisk(home: string): Set<string> | null {
+export function sessionsOnDisk(home: string, expected = false): Set<string> | null {
   const root = join(home, "sessions");
   let workspaces: string[];
   try {
     workspaces = readdirSync(root);
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? new Set() : null;
+    return isMissing(error) && !expected ? new Set() : null;
   }
   const out = new Set<string>();
   for (const w of workspaces) {
+    const path = join(root, w);
     let names: string[];
     try {
-      if (!statSync(join(root, w)).isDirectory()) continue;
-      names = readdirSync(join(root, w));
-    } catch {
-      continue;
+      if (!statSync(path).isDirectory()) continue;
+      names = readdirSync(path);
+    } catch (error) {
+      // Removed since it was listed: nothing in it. Still listed: a link to what is not there.
+      if (isMissing(error) && lstatSync(path, { throwIfNoEntry: false }) === undefined) continue;
+      return null;
     }
     for (const n of names) if (SESSION_ID.test(n)) out.add(n);
   }
   return out;
 }
+
+const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 
 /** An approval as the question signal (4.11 "dsh"): its tool and call id; null when none waits. */
 function questionOf(pending: { tool: string; toolUseId: string | null } | null) {

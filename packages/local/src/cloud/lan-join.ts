@@ -27,6 +27,7 @@ import { type CloudAddress, cloudAddress } from "./address.ts";
 import { type CloudFile, readCloudFile, writeCloudFile } from "./cloud-file.ts";
 import { abortableSleep, CLIENT_ID, DEVICE_CODE_GRANT, type Pending } from "./join.ts";
 import { publicJwk } from "./jws.ts";
+import { leaveFirst, listensAt, ownHub, shownAddress } from "./own-hub.ts";
 import { observingFetch, type Pin, pinnedFetch, pinnedTls } from "./pinned.ts";
 import { dpopProof } from "./proofs.ts";
 import { type OAuthReply, TokenClient, tokenFrom } from "./token-client.ts";
@@ -108,13 +109,20 @@ export interface LanJoined {
   file: CloudFile;
   /** cloud.json was there already, for this hub and this key: nothing was asked. */
   already: boolean;
+  /** Joined already, and the hub is this very computer's. */
+  here?: boolean;
 }
 
 /**
  * cloud.json as it is for a join to `origin`: null when there is none; this hub's for this key,
- * joined already; else a LanJoinError (another hub or cloud, another key, an unusable file).
+ * joined already; else an error (another hub or cloud, another key, an unusable file), which says
+ * how to join it after all (`account`: --account, as given or to be filled in).
  */
-export function joinedAlready(home: string, origin: string): LanJoined | null {
+export function joinedAlready(
+  home: string,
+  origin: string,
+  account: string | null = null,
+): LanJoined | null {
   const address = cloudAddress(origin);
   const state = readCloudFile(home);
   if (state.kind === "unusable") {
@@ -124,20 +132,21 @@ export function joinedAlready(home: string, origin: string): LanJoined | null {
   const had = state.file;
   const key = readDeviceKey(home);
   const mine = key.kind === "present" ? key.key.thumbprint : null;
-  if (had.mode === "lan" && had.origin === address.origin && had.device_id === mine) {
-    return { file: had, already: true };
+  const own = ownHub(home, had);
+  // Its own hub by any address it listens on: 127.0.0.1 is what cloud.json has there.
+  const same = had.origin === address.origin || (own !== null && listensAt(own, address.origin));
+  if (had.mode === "lan" && same && had.device_id === mine) {
+    return { file: had, already: true, here: own !== null };
   }
-  throw new LanJoinError({
-    code: "not_allowed",
-    message: `this device is registered to ${had.origin} as ${had.device_id}; a device joins one cloud or LAN hub (batolin device reset-key first)`,
-  });
+  const into = account === null ? "" : ` --account ${account}`;
+  throw leaveFirst(home, had, `batolin device join --lan ${shownAddress(address.origin)}${into}`);
 }
 
 /** Joins the LAN hub at `o.origin` and writes cloud.json; or finds it joined already. */
 export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
   const address = cloudAddress(o.origin);
   if (o.rejoin === undefined) {
-    const had = joinedAlready(o.home, o.origin);
+    const had = joinedAlready(o.home, o.origin, o.account);
     if (had !== null) return had;
   }
   const now = o.now ?? Date.now;

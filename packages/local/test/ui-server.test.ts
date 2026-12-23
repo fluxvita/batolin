@@ -10,6 +10,7 @@ import { request } from "node:http";
 import { connect as netConnect } from "node:net";
 import { describe, it, type TestContext } from "node:test";
 import { WebSocket } from "ws";
+import { RequestError } from "../src/client.ts";
 import { uiAssets } from "../src/ui/assets.ts";
 import {
   CHANGES,
@@ -17,6 +18,8 @@ import {
   FOLLOWS,
   INBOX,
   LISTED,
+  MAX_BODY_BYTES,
+  MAX_LARGE_BODY_BYTES,
   MAX_SOCKETS_PER_SESSION,
   READ_ONLY,
   sameSecret,
@@ -50,6 +53,9 @@ function fakeBackend() {
     request: async (op, params, line, session) => {
       calls.push({ op, params, line });
       sessions.push(session);
+      // An error to answer with, when a test gives one.
+      const refusal = params["refusal"] as { code: string; message: string } | undefined;
+      if (refusal !== undefined) throw new RequestError(refusal);
       return { answered: op };
     },
     follow: async (op, params, line, onEvent) => {
@@ -622,6 +628,93 @@ describe("batolin ui: the credential and the list", () => {
       assert.equal(r.status, 403, String(authorization));
     }
     assert.equal(s.fake.calls.length, 0);
+  });
+
+  // Fails if a rules file as large as may be saved cannot be sent (rules.check, rules.write), or
+  // anything may be past its cap: another request 64 KiB, these 1 MiB, the exchange 64 KiB; or a
+  // body past 64 KiB is taken from a request without the credential.
+  it("the body's cap: 1 MiB for rules.check and rules.write, else 64 KiB", async (t) => {
+    const s = await start(t);
+    const auth = { authorization: `Bearer ${await session(s)}` };
+    /** A request of `op` whose body is `bytes` long. */
+    const sized = (op: string, bytes: number) => {
+      const body = { op, params: { text: "" } };
+      body.params.text = "x".repeat(bytes - JSON.stringify(body).length);
+      return body;
+    };
+    const status = async (op: string, bytes: number, headers: Record<string, string>) =>
+      (await post(s, "api", sized(op, bytes), headers)).status;
+    for (const op of ["rules.check", "rules.write"]) {
+      assert.equal(await status(op, MAX_LARGE_BODY_BYTES, auth), 200, op);
+      assert.equal(await status(op, MAX_LARGE_BODY_BYTES + 1, auth), 413, op);
+      assert.equal(await status(op, MAX_BODY_BYTES + 1, {}), 403, op);
+    }
+    assert.equal(await status("line.list", MAX_BODY_BYTES, auth), 200);
+    assert.equal(await status("line.list", MAX_BODY_BYTES + 1, auth), 413);
+    assert.deepEqual(
+      s.fake.calls.map((c) => c.op),
+      ["rules.check", "rules.write", "line.list"],
+    );
+    const exchange = { token: "x".repeat(MAX_BODY_BYTES) };
+    assert.equal((await post(s, "session", exchange)).status, 413);
+  });
+
+  // Fails if a request refused before its body has come (no credential, too large) is not
+  // answered at once, or the rest of its body is taken: the connection must be cut although the
+  // sender goes on; or if a refusal without a body to come costs the connection.
+  it("refused with its body still coming: answered, then cut", async (t) => {
+    const s = await start(t);
+    const auth = `Authorization: Bearer ${await session(s)}\r\n`;
+    const send = async (credential: string, first: number) => {
+      const total = 512 * 1024 * 1024;
+      const sock = netConnect(s.port, "127.0.0.1");
+      t.after(() => sock.destroy());
+      sock.on("error", () => {});
+      let got = "";
+      sock.on("data", (d: Buffer) => {
+        got += d.toString();
+      });
+      sock.write(
+        `POST ${s.base}api HTTP/1.1\r\nHost: ${s.host}\r\nOrigin: ${s.origin}\r\n${credential}Content-Length: ${total}\r\n\r\n${"x".repeat(first)}`,
+      );
+      // A slow sender: a byte now and then, never the end.
+      const more = setInterval(() => sock.write("x"), 20);
+      const closed = await new Promise<boolean>((res) => {
+        const late = setTimeout(() => res(false), 10_000);
+        sock.once("close", () => {
+          clearTimeout(late);
+          res(true);
+        });
+      });
+      clearInterval(more);
+      return { closed, got };
+    };
+    const [without, large] = await Promise.all([
+      send("", 10),
+      send(auth, MAX_LARGE_BODY_BYTES + 1),
+    ]);
+    assert.match(without.got, /^HTTP\/1\.1 403 [\s\S]*Connection: close[\s\S]*"session"/i);
+    assert.match(large.got, /^HTTP\/1\.1 413 [\s\S]*Connection: close[\s\S]*"too_large"/i);
+    assert.deepEqual([without.closed, large.closed], [true, true]);
+    const none = await fetch(`${s.origin}${s.base}nothing-here`);
+    assert.equal(none.status, 404);
+    assert.notEqual(none.headers.get("connection"), "close");
+  });
+
+  // Fails if widens_unseen does not bring what is to be shown and its hash, or another error
+  // brings more than its code and message.
+  it("an error: its code and message; widens_unseen's lines and hash too", async (t) => {
+    const s = await start(t);
+    const auth = { authorization: `Bearer ${await session(s)}` };
+    const error = async (refusal: Record<string, unknown>) =>
+      JSON.parse((await post(s, "api", { op: "rules.write", params: { refusal } }, auth)).body)
+        .error;
+    const unseen = { code: "widens_unseen", message: "m", widens: ["w"], widens_sha256: "h" };
+    assert.deepEqual(await error({ ...unseen, more: 1 }), unseen);
+    assert.deepEqual(await error({ ...unseen, code: "bad_request" }), {
+      code: "bad_request",
+      message: "m",
+    });
   });
 
   // Fails if a request off the list is forwarded (an admin request, a rules push or a leave

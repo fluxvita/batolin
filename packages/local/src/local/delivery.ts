@@ -11,6 +11,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type DeliveryMode, type LimitName, MODES } from "@fluxvita/batolin-protocol/rules.ts";
+import type { Shown } from "../adapters/claude-code/types.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import { Written } from "./connections.ts";
@@ -23,6 +24,7 @@ import {
   shortIds,
 } from "./format.ts";
 import { currentMode, type Messages } from "./messages.ts";
+import { shownOf } from "./shown.ts";
 import { BUSY } from "./states.ts";
 import type { Handed, Delivery as Row } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
@@ -47,6 +49,8 @@ export interface Batch {
   ids: string[];
   mode: DeliveryMode;
   text: string;
+  /** A pushed batch as a person is shown it (4.14 `deliver`); not in inbox.take's reply. */
+  shown?: Shown;
 }
 
 /**
@@ -506,6 +510,11 @@ export class Delivery {
               line,
               current.map((x) => x.block),
             ) as string,
+            shown: shownOf(
+              line,
+              current.map((x) => x.c.message),
+              options,
+            ),
           },
           handed: current.map((x) => ({ messageId: x.c.row.messageId, seat, mode: x.c.mode })),
           senders: [
@@ -682,7 +691,9 @@ export class Delivery {
    * inbox.ack (4.14): `ids` of messages handed to this seat; `confirmed` (it entered
    * the session) or `failed` (it certainly did not; `reason` goes to the run log only, never into
    * a notice). A failed one goes back to the queue; MAX_ATTEMPTS in a row stop it at `failed`,
-   * and the seat gets a notice. Only a handed delivery changes (4.14): one in any
+   * and the seat gets a notice. An adapter's `unconfirmed`: given to the host, and no telling any
+   * more whether it entered the session; marked so, not sent again, its place among the batches
+   * not finished free. Only a handed delivery changes (4.14): one in any
    * other stage (confirmed, which is final; queued or held; stopped at failed; unconfirmed) is
    * left as it is, with no error and no attempt counted. An id that is no delivery of this seat
    * on this line (expired and removed, never existed, someone else's) is skipped and listed in
@@ -701,10 +712,15 @@ export class Delivery {
       throw bad("ids must be a non-empty array of message ids");
     }
     const stage = p["stage"];
-    if (stage !== "confirmed" && stage !== "failed") throw bad("stage must be confirmed or failed");
+    if (stage === "unconfirmed" && caller.kind !== "adapter") {
+      throw bad("only an adapter acknowledges as unconfirmed");
+    }
+    if (stage !== "confirmed" && stage !== "failed" && stage !== "unconfirmed") {
+      throw bad("stage must be confirmed, failed or unconfirmed");
+    }
     const reason = p["reason"];
-    if (stage === "failed" && (typeof reason !== "string" || reason === "")) {
-      throw bad("a failed ack needs a reason");
+    if (stage !== "confirmed" && (typeof reason !== "string" || reason === "")) {
+      throw bad(`an ack as ${stage} needs a reason`);
     }
     if (reason !== undefined && (typeof reason !== "string" || Buffer.byteLength(reason) > 1024)) {
       throw bad("reason must be a string of at most 1024 bytes");
@@ -758,10 +774,16 @@ export class Delivery {
           message_id: d.messageId,
           ...(m === null ? {} : { subject: m.subject }),
           ...(typeof reason === "string" ? { reason } : {}),
+          // Which instance it was given to: a later one may hold the seat by the time it is read.
+          ...(stage === "unconfirmed" ? { instance: p["instance"] as string } : {}),
         };
         store.appendEvent(event);
         if (stage === "confirmed") {
           store.messaging.setStage(d.messageId, seat, "confirmed");
+          continue;
+        }
+        if (stage === "unconfirmed") {
+          store.messaging.markUnconfirmed({ only: [{ messageId: d.messageId, seat }] });
           continue;
         }
         const now = store.messaging.failAttempt(d.messageId, seat, MAX_ATTEMPTS);
@@ -782,7 +804,7 @@ export class Delivery {
       const [line, seat] = k.split("\u0000") as [string, string];
       this.queued(line, [seat]);
     }
-    // A confirmed batch is no longer pending on the instance: the next may go (4.14).
+    // An acknowledged batch is no longer pending on the instance: the next may go (4.14).
     if (rows.length > 0) this.pushFor(target.line, target.seat);
     return { unknown };
   }

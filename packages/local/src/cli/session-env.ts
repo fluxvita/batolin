@@ -7,15 +7,14 @@
 
 import {
   HOST as ANTIGRAVITY,
-  HOST_PROCESS as ANTIGRAVITY_HOST_PROCESS,
   SESSION_ENV as ANTIGRAVITY_SESSION_ENV,
 } from "../adapters/antigravity/declaration.ts";
 import {
   HOST as CLAUDE_CODE,
-  HOST_PROCESS as CLAUDE_CODE_HOST_PROCESS,
   SESSION_ENV as CLAUDE_CODE_SESSION_ENV,
 } from "../adapters/claude-code/declaration.ts";
-import { ancestors, looksLikeHostProcess, ProcessSnapshots } from "../local/proctree.ts";
+import { insideHost } from "../local/host-process.ts";
+import { ProcessSnapshots } from "../local/proctree.ts";
 
 /** Every built-in adapter's host kind and its session variables. */
 export const BUILT_IN_SESSION_ENV: readonly { host: string; env: readonly string[] }[] = [
@@ -42,15 +41,6 @@ export function sessionVarsInEnv(env: NodeJS.ProcessEnv): string[] {
   );
 }
 
-/** Every built-in adapter's host session process (4.2's recognition by the process tree). */
-export const BUILT_IN_HOST_PROCESS: readonly {
-  host: string;
-  hostProcess: { exe: readonly string[]; exclude_args: readonly string[] };
-}[] = [
-  { host: CLAUDE_CODE, hostProcess: CLAUDE_CODE_HOST_PROCESS },
-  { host: ANTIGRAVITY, hostProcess: ANTIGRAVITY_HOST_PROCESS },
-];
-
 /**
  * Whether this process runs inside a built-in host's session by its process tree (4.2): an
  * ancestor that looks like a host session process. With no local process to identify the
@@ -63,16 +53,7 @@ export async function inHostSession(
 ): Promise<boolean> {
   const table = await snapshots.fresh();
   if (table === null || !table.has(pid)) return true;
-  for (const p of ancestors(table, pid).slice(1)) {
-    const entry = table.get(p);
-    if (entry === undefined) continue;
-    if (
-      BUILT_IN_HOST_PROCESS.some((h) => looksLikeHostProcess(entry.exe, entry.args, h.hostProcess))
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return insideHost(table, pid);
 }
 
 /**
