@@ -1,5 +1,17 @@
 # @fluxvita/batolin
 
+## 0.2.1-rc.2
+
+### Patch Changes
+
+- 2dca56b: An `adapters.dsh` entry in `config.json` that takes no dsh account in (only `claim`, say) no longer starts the dsh adapter: it starts once `env` or `scan` has an entry, as `batolin account add --host dsh` writes them. An Antigravity entry that is not enabled is no longer listed in `local.status`'s `configured_accounts` and `accounts`, so `batolin hub start` no longer asks for `--same-user` on its account.
+- 9ad6031: batolin's dsh plugin reaches batolin even when dsh will not take its `batolin` tool. Before, a refusal while registering the tool kept the plugin from connecting at all, so none of that profile's sessions were claimed, and nothing said why. The plugin now connects first. If its tool is not registered, it tells batolin why, and the reason is written to `~/.batolin/adapter-dsh.log`.
+  
+  In dsh-tui, sessions you open and title `<line>:<seat>` are now claimed. The plugin now declares the dsh services it uses. Without that, dsh-tui handed it none of them, so the plugin reported every session without a title and none was claimed. Run `batolin account add --host dsh --profile <name>` again to put the new plugin into a profile it is already in, then restart dsh-tui.
+- 2dca56b: `batolin hub status` on a hub handed over to another device says so right after whether it runs: to which device, at which address and epoch, that it is frozen, and until when it still tells devices that come late where the network went (`moved_away` under `--json`). It used to show only "running ... epoch 1". After `batolin hub start`, this machine's own batolin connects to the hub at once, instead of after the back-off of its failed tries (it took about 7 seconds).
+- 2dca56b: `batolin uninstall --purge` with the hub or cloud unreachable says why as it is: "cannot be reached now (offline)" when the connection is refused, or "did not connect within 10 s" after waiting, no longer "within 10 s" for a refusal that came at once. It exits 1, since the device is not revoked yet, and says so on its last line, with the `batolin device revoke` command to run on another device. A Claude account directory that is not there no longer fails the uninstall (`hook uninstall` reports it `unchanged`). `hook install` and `hook uninstall` say once, not twice, what they left alone.
+- @fluxvita/batolin-protocol@0.2.1-rc.2
+
 ## 0.2.1-rc.1
 
 ### Patch Changes
