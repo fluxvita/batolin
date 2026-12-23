@@ -470,7 +470,7 @@ class Lines {
  */
 async function askYes(ctx: CommandContext, lines: Lines, question: string): Promise<boolean> {
   if (lines.over) return false;
-  ctx.stdout.write(question);
+  ctx.stdout.write(seen(question));
   const answer = (await lines.next())?.toLowerCase();
   if (ctx.signal.aborted) throw new AbortedError("batolin start", ctx.signal.reason);
   return answer === "y" || answer === "yes";
@@ -1268,7 +1268,7 @@ async function askEach(
 ): Promise<"done" | "aborted"> {
   for (const s of singles) {
     if (s.blocked !== undefined) {
-      term.output.write(`${s.label}: ${s.blocked}\n`);
+      term.output.write(`${visible(`${s.label}: ${s.blocked}`)}\n`);
       continue;
     }
     term.output.write(`Take in ${s.label}? ${s.selected ? "[Y/n]" : "[y/N]"} `);

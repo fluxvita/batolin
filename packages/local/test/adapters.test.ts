@@ -2576,6 +2576,11 @@ describe("the push path (4.14 deliver)", () => {
     assert.equal(delivery(s, held)?.stage, "queued");
     ok(await s.report("idle", "idle"));
     assert.deepEqual((await s.delivers(1))[0]?.["ids"], [held]);
+    // Nothing is kept of a seat unregistered.
+    const { pushedTo } = s.local.delivery as unknown as { pushedTo: Map<string, unknown> };
+    assert.deepEqual([...pushedTo.keys()].sort(), ["default\u0000dev", "default\u0000pal"]);
+    s.store.identities.removeSeat("default", "pal");
+    assert.deepEqual([...pushedTo.keys()], ["default\u0000dev"]);
   });
 
   // Fails if a batch acknowledged by a host that confirms does not free its place.
