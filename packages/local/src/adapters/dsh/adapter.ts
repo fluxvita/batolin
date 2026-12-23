@@ -92,6 +92,9 @@ interface Held {
   approval: string | null;
 }
 
+/** What a session's plugin takes: it steers a running one (now) and wakes an idle one (turn). */
+const PLUGIN_PUSH = ["now", "turn"] as const;
+
 /** How the batches of a batolin-started session run: its launch's start. */
 interface RunInfo {
   exe: string;
@@ -122,7 +125,7 @@ export class DshAdapter {
   private readonly launched = new Map<string, RunInfo>();
   /** The batch running in a session, by its id: one at a time. */
   private readonly batches = new Map<string, AbortController>();
-  /** Batches waiting for their session (a batch of ours, or its plugin), by its id, in order. */
+  /** Turn batches waiting for their session, by its id, in order. */
   private readonly pending = new Map<string, DeliverEvent[]>();
   /** The approval each session's batch waits on, by session id (its tool). */
   private readonly approvals = new Map<string, string>();
@@ -130,6 +133,12 @@ export class DshAdapter {
   private readonly transcripts: TranscriptStreams;
   /** The plugin channel, once listening. */
   private channel: PluginChannel | null = null;
+  /**
+   * The sessions a person opened that can be sent to now: their plugin had them at the last scan,
+   * and has not been found gone since. Another's instance is reported to take no push (4.14):
+   * its messages wait in the local process's queue, over restarts too, until it is here again.
+   */
+  private reachable: Set<string> = new Set();
   /** Sessions held through the plugin, by session id. */
   private readonly held = new Map<string, Held>();
   /** The account environments to scan (4.14 `scan`): which DSH_HOMEs are taken in. */
@@ -429,21 +438,13 @@ export class DshAdapter {
 
   /**
    * A turn batch (4.11 "dsh"): queued for its session, sent in a batch of its own once no batch
-   * of ours runs in it. For a session a person opened: through its plugin, now, or kept while
-   * dsh is closed or the plugin is reconnecting (that is no failure), and sent once a scan has
-   * the session from it again. A session of no instance here is acked failed at once.
+   * of ours runs in it. One for a session a person opened goes through its plugin. A session of
+   * no instance here is acked failed at once.
    */
   private async deliver(event: DeliverEvent): Promise<void> {
     const id = event.session_id;
     if (!this.launched.has(id) && this.owned.has(id)) {
-      if (event.mode !== "now" && event.mode !== "turn") {
-        await this.ack(event, "mode_not_supported");
-      } else if (this.pending.has(id) || !this.pluginHas(id)) {
-        this.keep(event);
-        this.o.log(`deliver ${event.line}:${event.seat}: kept until its plugin has the session`);
-      } else {
-        await this.deliverThroughPlugin(event);
-      }
+      await this.deliverThroughPlugin(event);
       return;
     }
     if (event.mode !== "turn") {
@@ -454,38 +455,10 @@ export class DshAdapter {
       await this.ack(event, "not_started_by_batolin");
       return;
     }
-    this.keep(event);
-    this.pump(id);
-  }
-
-  private keep(event: DeliverEvent): void {
-    const queue = this.pending.get(event.session_id) ?? [];
+    const queue = this.pending.get(id) ?? [];
     queue.push(event);
-    this.pending.set(event.session_id, queue);
-  }
-
-  /** Whether a connected plugin has the session a person opened now. */
-  private pluginHas(id: string): boolean {
-    return this.channel?.sessions().has(sessionKey(this.homeOf(id), id)) === true;
-  }
-
-  /**
-   * Sends what was kept for sessions a person opened, in order. Only those this scan listed from
-   * their plugin (`listed`): the local process has judged their titles, and one renamed while
-   * dsh was closed is another instance's, or no seat's, by now.
-   */
-  private sendKept(listed: ReadonlySet<string>): void {
-    for (const id of [...this.pending.keys()]) {
-      if (this.launched.has(id)) continue;
-      const owner = this.owned.get(id);
-      if (owner !== undefined && !(listed.has(id) && this.pluginHas(id))) continue;
-      const queue = this.pending.get(id) ?? [];
-      this.pending.delete(id);
-      for (const event of queue) {
-        if (owner?.instance === event.instance) void this.deliverThroughPlugin(event);
-        else void this.ack(event, "instance_gone");
-      }
-    }
+    this.pending.set(id, queue);
+    this.pump(id);
   }
 
   private async ack(event: DeliverEvent, reason: string): Promise<void> {
@@ -645,6 +618,8 @@ export class DshAdapter {
           .filter(([, present]) => present !== null)
           .map(([home]) => this.envOf(home)),
       });
+      // Reached through their plugin from here on: the local process has judged their titles.
+      this.reachable = pluginIds;
       for (const s of fromPlugin) {
         if (!this.owned.has(s.sessionId)) await this.claim(link, s);
         // Held already (an adapter restarted: the instance came back with the list): reached
@@ -654,8 +629,7 @@ export class DshAdapter {
         }
       }
       for (const i of this.owned.values()) await this.reportState(i.session_id, false);
-      for (const id of [...this.pending.keys()]) if (this.launched.has(id)) this.pump(id);
-      this.sendKept(pluginIds);
+      for (const id of [...this.pending.keys()]) this.pump(id);
     } catch (error) {
       this.o.log(`scan: ${(error as Error).message}`);
     }
@@ -690,7 +664,11 @@ export class DshAdapter {
           ? { host_status: "busy" as const, host_state: "working" as const }
           : { host_status: "idle" as const, host_state: "idle" as const };
     const waitingFor = waiting === undefined ? null : `approval of ${waiting}`;
-    const state = JSON.stringify([observed, waitingFor]);
+    // A person's session: what can be sent to it now. A new instance (a rename) is told anew.
+    const push = this.launched.has(id)
+      ? null
+      : { push: this.reachable.has(id) ? PLUGIN_PUSH : [], confirms: true };
+    const state = JSON.stringify([observed, waitingFor, push, i.instance]);
     const seq = this.o.now();
     const last = this.reported.get(id);
     if (last !== undefined && last.state === state && seq - last.at < this.o.fullReportMs) return;
@@ -702,6 +680,7 @@ export class DshAdapter {
         seq,
         observed,
         ...(waitingFor === null ? {} : { waiting_for: waitingFor }),
+        ...(push === null ? {} : { capabilities: push }),
       });
       this.reported.set(id, { state, at: seq });
     } catch (error) {
@@ -923,7 +902,7 @@ export class DshAdapter {
         host_env: this.envOf(s.dshHome),
         // The plugin steers a running session (now) and wakes an idle one (turn), and flushes:
         // a confirmed delivery (4.11 "dsh").
-        capabilities: { push: ["now", "turn"], confirms: true },
+        capabilities: { push: PLUGIN_PUSH, confirms: true },
       })) as { instance: string };
       this.claimRefusals.delete(s.sessionId);
       this.owned.set(s.sessionId, {
@@ -945,17 +924,22 @@ export class DshAdapter {
 
   /** A batch for a session a person opened: through the plugin, confirmed once flushed. */
   private async deliverThroughPlugin(event: DeliverEvent): Promise<void> {
-    const r = (await this.channel?.deliver(
-      this.homeOf(event.session_id),
-      event.session_id,
-      event.mode as "now" | "turn",
-      event.text,
-    )) ?? {
-      ok: false,
-      error: "no_plugin",
-    };
-    if (!r.ok) {
-      await this.ack(event, r.error ?? "not_delivered");
+    if (event.mode !== "now" && event.mode !== "turn") {
+      await this.ack(event, "mode_not_supported");
+      return;
+    }
+    const id = event.session_id;
+    const r = this.reachable.has(id)
+      ? await this.channel?.deliver(this.homeOf(id), id, event.mode, event.text)
+      : undefined;
+    if (r?.ok !== true) {
+      const reason = r?.error ?? "no_plugin";
+      if (reason === "no_plugin" || reason === "plugin_gone") {
+        // Told first that nothing can be sent: the batch goes back to the queue and stays there.
+        this.reachable.delete(id);
+        await this.reportState(id, false);
+      }
+      await this.ack(event, reason);
       return;
     }
     await this.tryRequest("inbox.ack", {

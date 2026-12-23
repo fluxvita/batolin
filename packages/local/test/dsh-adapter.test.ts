@@ -644,61 +644,58 @@ test("the plugin gone: one not written yet stays; one is looked for under its pl
   assert.deepEqual(await last(), { sessions: [], listed: [{}, host_env] }, "seen, then deleted");
 });
 
-// Fails if a message to a session whose dsh is closed is answered failed (after a few it is
-// never sent again), is not sent once its plugin has the session again, or is sent out of
-// order or twice.
-test("the plugin away: messages kept, then each sent once, in order", async (t) => {
+/** What an instance's reports say can be sent to it, in order, each change once. */
+const pushes = (p: { ops: (op: string) => { params: Record<string, unknown> }[] }) =>
+  p
+    .ops("seat.report")
+    .flatMap((r) => (r.params["capabilities"] as { push: string[] } | undefined)?.push.join() ?? [])
+    .filter((x, i, all) => x !== all[i - 1]);
+
+// Fails if an instance whose dsh is closed is not reported to take no push (the local process
+// would push to it), or not reported again once its plugin has the session. dsh-e2e has the rest.
+test("the plugin away: no push; back: now and turn again", async (t) => {
   const p = await pluginRig(t, (op) => (op === "adapter.claim" ? { instance: "2.1" } : {}));
   const S = { session_id: S2, title: "default:review" };
   p.send({ type: "sessions", sessions: [S] });
-  await eventually(() => p.ops("adapter.claim").length > 0);
-  await p.adapter.scanOnce();
+  await eventually(() => pushes(p).length === 1);
   p.drop();
-  await eventually(() => p.ops("adapter.sessions").at(-1)?.params["sessions"] !== undefined);
   await new Promise((x) => setTimeout(x, 20));
+  await p.adapter.scanOnce();
+  assert.deepEqual(pushes(p), ["now,turn", ""]);
+  await again(t, p, [S]);
+  await eventually(() => pushes(p).length === 3);
+  assert.deepEqual(pushes(p), ["now,turn", "", "now,turn"]);
+});
+
+// Fails if a batch for a session whose plugin is away is answered failed before the local process
+// is told nothing can be sent (it would push it again at once, until given up); or if a new
+// instance (a rename) is not told what can be sent to it.
+test("a batch with the plugin away: no push reported first, then failed", async (t) => {
+  const p = await pluginRig(t, () => ({}));
+  p.drop();
   const ref = { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0 };
+  const instances = [{ ...ref, host_env: {} }];
+  await p.adapter.onEvent({ event: "instances", instances, scan: [{}] });
   await p.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "one" });
-  await p.adapter.onEvent({ event: "deliver", ...ref, mode: "now", ids: ["m2"], text: "two" });
-  await p.adapter.scanOnce();
-  assert.deepEqual(p.ops("inbox.ack"), [], "no failure while dsh is closed");
-  const { texts } = await again(t, p, [S]);
-  await eventually(() => p.ops("inbox.ack").length === 2);
-  await p.adapter.scanOnce();
-  assert.deepEqual(texts, ["one", "two"]);
+  const ops = p.sent.map((s) => s.op).filter((op) => op === "seat.report" || op === "inbox.ack");
+  assert.deepEqual(ops, ["seat.report", "inbox.ack"]);
+  assert.deepEqual(pushes(p), [""]);
   assert.deepEqual(
-    p.ops("inbox.ack").map((a) => [a.params["ids"], a.params["stage"]]),
-    [
-      [["m1"], "confirmed"],
-      [["m2"], "confirmed"],
-    ],
+    ["stage", "reason"].map((k) => p.ops("inbox.ack")[0]?.params[k]),
+    ["failed", "no_plugin"],
+  );
+  await p.adapter.onEvent({ event: "assigned", ...ref, seat: "fe", instance: "3.1" });
+  await p.adapter.scanOnce();
+  const last = p.ops("seat.report").at(-1)?.params;
+  assert.deepEqual(
+    [last?.["instance"], last?.["capabilities"]],
+    ["3.1", { push: [], confirms: true }],
   );
 });
 
-// Fails if, after the adapter restarts with dsh closed, a message to a session a person opened
-// is failed as one batolin did not start; or, once back, it goes to the session although its
-// instance is another by now (renamed while dsh was closed).
-test("restarted with the plugin away: kept too; not sent to another instance", async (t) => {
-  for (const renamed of [false, true]) {
-    const p = await pluginRig(t, () => ({}));
-    p.drop();
-    const ref = { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0 };
-    const instances = [{ ...ref, host_env: {} }];
-    await p.adapter.onEvent({ event: "instances", instances, scan: [{}] });
-    await p.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "one" });
-    await p.adapter.scanOnce();
-    assert.deepEqual(p.ops("inbox.ack"), []);
-    if (renamed)
-      await p.adapter.onEvent({ event: "assigned", ...ref, seat: "fe", instance: "3.1" });
-    const { texts } = await again(t, p, [{ session_id: S2, title: "default:review" }]);
-    await eventually(() => p.ops("inbox.ack").length > 0);
-    assert.deepEqual(texts, renamed ? [] : ["one"]);
-    assert.equal(p.ops("inbox.ack")[0]?.params["stage"], renamed ? "failed" : "confirmed");
-  }
-});
-
-// Fails if a kept message goes out at the end of a scan that began before the plugin was back:
-// the local process has not judged the session's title yet (it may be another seat's by now).
-test("the plugin back in the middle of a scan: sent only after the next", async (t) => {
+// Fails if a session is reported to take pushes at the end of a scan that began before its plugin
+// was back: the local process has not judged its title yet (it may be another seat's by now).
+test("the plugin back in the middle of a scan: pushes only after the next", async (t) => {
   let gate: Promise<void> | null = null;
   const p = await pluginRig(t, (op) =>
     op === "adapter.sessions" && gate !== null ? gate.then(() => ({})) : {},
@@ -707,7 +704,6 @@ test("the plugin back in the middle of a scan: sent only after the next", async 
   const ref = { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0 };
   const instances = [{ ...ref, host_env: {} }];
   await p.adapter.onEvent({ event: "instances", instances, scan: [{}] });
-  await p.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "one" });
   await p.adapter.scanOnce();
   let open: () => void = () => {};
   gate = new Promise((res) => {
@@ -716,16 +712,14 @@ test("the plugin back in the middle of a scan: sent only after the next", async 
   const before = p.ops("adapter.sessions").length;
   const scan = p.adapter.scanOnce();
   await eventually(() => p.ops("adapter.sessions").length > before);
-  const { texts } = await again(t, p, [{ session_id: S2, title: "default:review" }]);
+  await again(t, p, [{ session_id: S2, title: "default:review" }]);
   await new Promise((x) => setTimeout(x, 50));
   gate = null;
   open();
   await scan;
-  await new Promise((x) => setTimeout(x, 20));
-  assert.deepEqual(texts, [], "not judged yet");
+  assert.deepEqual(pushes(p), [""], "not judged yet");
   await p.adapter.scanOnce();
-  await eventually(() => texts.length > 0);
-  assert.deepEqual(texts, ["one"]);
+  assert.deepEqual(pushes(p), ["", "now,turn"]);
 });
 
 test("a plugin of a DSH_HOME not taken in is refused", async (t) => {
