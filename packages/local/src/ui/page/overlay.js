@@ -3876,7 +3876,7 @@ export function createOverlayController(deps) {
                 const hoBtn = document.createElement("button");
                 hoBtn.type = "button";
                 hoBtn.className = "ov-foot-btn";
-                hoBtn.title = `上下文 ${sHealth.pct}% · 一键交接给干净新席位`;
+                hoBtn.title = `上下文 ${sHealth.pct}% · 一键无损接力（先落盘交接单，有总控自动同步换班）`;
                 hoBtn.append(iconEl(document, "handover", { size: 11 }));
                 hoBtn.addEventListener("click", (ev) => {
                   ev.stopPropagation();

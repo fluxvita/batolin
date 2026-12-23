@@ -76,12 +76,12 @@ import {
 } from "./motion.js";
 import {
   activeSnoozeEntries,
-  buildHandoverPrompt,
   collectReviewItems,
   DEFAULT_SNOOZE_MS,
   fireBackgroundDesktopNotification as fireDesktopNotif,
   formatHistoryTime,
   isSnoozed,
+  planSeatHandover,
   recordDecisionHistory,
   showLiveNudgeBar,
   snoozeKey,
@@ -4645,7 +4645,12 @@ function defaultWildcardPool(line, preferredPrefix = "") {
 function previewAutoSpawn(line, objects, preferredPrefix = "") {
   const pool = defaultWildcardPool(line, preferredPrefix);
   if (pool === null) return null;
-  const existing = [...objects.values()].filter(isSeat).map((o) => String(o["seat"]));
+  const existing = new Set([...objects.values()].filter(isSeat).map((o) => String(o["seat"])));
+  for (const snap of page.allLines.values()) {
+    for (const o of snap.objects.values()) {
+      if (isSeat(o)) existing.add(String(o["seat"]));
+    }
+  }
   const seatName = nextWildcardSeatName(pool, existing);
   if (seatName === null) return null;
   return { pool, seatName };
@@ -7325,19 +7330,34 @@ function renderSeatDrawer() {
       const isUrgentCtx = health !== null && (health.tier === "warm" || health.tier === "critical");
       healBar.className = `sd-heal-bar${isUrgentCtx ? " is-urgent" : ""}`;
       const lineNow = page.line ?? "";
-      const nextAuto = previewAutoSpawn(lineNow, page.status.objects);
+      const hubNow = hubOfRules(page.rules);
+      const hasOtherHub = hubNow !== null && hubNow !== seat;
+      const isFallbackMode =
+        seatSt === "failed" || seatSt === "stopped" || (health?.pct ?? 0) >= 100;
+      const nextAuto =
+        isFallbackMode && !hasOtherHub ? previewAutoSpawn(lineNow, page.status.objects) : null;
       const handoverTarget = nextAuto !== null ? `@${nextAuto.seatName}` : "新席位";
 
-      if (isUrgentCtx || seatSt === "working" || seatSt === "blocked") {
+      if (isUrgentCtx || seatSt === "working" || seatSt === "blocked" || seatSt === "failed") {
         const hoBtn = document.createElement("button");
         hoBtn.type = "button";
         hoBtn.className = `sd-heal-btn${isUrgentCtx ? " is-handover" : ""}`;
         hoBtn.dataset["healAction"] = "handover";
-        hoBtn.title = `打包当前工作区与线程进度，一键交接至干净 0% 上下文席位 (${handoverTarget})`;
-        hoBtn.append(
-          iconEl(document, "handover", { size: 12 }),
-          t("span", isUrgentCtx ? `干净接力 → ${handoverTarget}` : `接力 → ${handoverTarget}`),
-        );
+        const hoLabel = isFallbackMode
+          ? hasOtherHub
+            ? `兜底换班 → @${hubNow}`
+            : `兜底接力 → ${handoverTarget}`
+          : hasOtherHub
+            ? `无损接力 · 同步 @${hubNow}`
+            : "一键无损接力";
+        hoBtn.title = isFallbackMode
+          ? hasOtherHub
+            ? `原席位不可响应，附带只读 transcript 与产物锚点通知总控 @${hubNow} 直接拉起 0% 新会话原地换班`
+            : `原席位不可响应，附带只读 transcript 与产物锚点直接拉起 0% 新席位 (${handoverTarget})`
+          : hasOtherHub
+            ? `方案 A：先由 @${seat} 落盘无损交接文档，并同步总控 @${hubNow} 原地拉起 0% 新会话接棒并归档旧会话`
+            : `方案 A：先由 @${seat} 落盘无损交接文档与接棒指引，方便干净新会话零失忆接手`;
+        hoBtn.append(iconEl(document, "handover", { size: 12 }), t("span", hoLabel));
         hoBtn.addEventListener("click", () => void handoverSeat(seat, lineNow, hoBtn));
         healBar.append(hoBtn);
       }
@@ -11177,7 +11197,8 @@ function renderHistoryPopover() {
   }
 }
 
-/** 1-click Context Handover: packages context/worktree state and spawns a clean 0%-context seat via 0031 wildcard.
+/** 1-click Context Handover (Plan A: old seat authors lossless handover doc + syncs hub/router
+ * for in-place 0%-context swap & archive; automatic Plan B fallback when old seat is dead/100%).
  * @param {string} seat @param {string} line @param {HTMLButtonElement | null} [btn] */
 async function handoverSeat(seat, line, btn = null) {
   const targetLine = line || page.line || "my-fleet";
@@ -11192,34 +11213,82 @@ async function handoverSeat(seat, line, btn = null) {
       ? [...page.threads.values()]
       : [...(page.allLines.get(targetLine)?.threads.values() ?? [])];
   const seatThreads = lineThreads.filter((th) => th.assignees.includes(seat) || th.opener === seat);
-  const prompt = buildHandoverPrompt(seat, seatObj, seatThreads, health?.pct ?? null);
-  const auto = previewAutoSpawn(targetLine, snapObjs);
   const hub = hubOfRules(
     targetLine === page.line ? page.rules : (page.allLines.get(targetLine)?.rules ?? null),
   );
-  const nextSeat = auto !== null ? auto.seatName : hub && hub !== seat ? hub : seat;
+  const hubObj = hub !== null ? snapObjs.get(hub) : undefined;
+  const auto = previewAutoSpawn(targetLine, snapObjs);
+  const plan = planSeatHandover({
+    seat,
+    seatObj,
+    seatThreads,
+    ctxPct: health?.pct ?? null,
+    hubSeat: hub,
+    hubObj,
+    fallbackSpawnSeat: auto?.seatName ?? null,
+  });
+  const fromTitle = seatTitle(seatObj, seat);
+  const fromSessionId =
+    typeof seatObj?.["session_id"] === "string" && seatObj["session_id"].trim() !== ""
+      ? seatObj["session_id"].trim()
+      : null;
   if (btn !== null) btn.disabled = true;
 
   const commitHandover = async () => {
+    const handoverMeta = {
+      strategy: plan.strategy,
+      from_seat: seat,
+      from_title: fromTitle,
+      from_session_id: fromSessionId,
+      hub_seat: hub,
+      handover_path: plan.handoverPath,
+      ctx_pct: health?.pct ?? null,
+    };
     const r = await ask(
       "msg.publish",
-      { subject: `seat.${nextSeat}`, body: prompt, mode: "turn" },
+      {
+        subject: `seat.${plan.primary.targetSeat}`,
+        body: plan.primary.body,
+        mode: "turn",
+        ...(plan.primary.isSpawn ? { expect_new: true } : {}),
+        handover: { ...handoverMeta, phase: plan.primary.phase },
+      },
       targetLine,
     );
     if (!r.ok && !page.demo) {
+      if (btn !== null) btn.disabled = false;
       if (isOverlaySurface) showOverlayToast(`接力失败: ${r.error.code}`);
       else setNowNote(`接力失败：${r.error.code}`);
       return;
     }
-    if (auto !== null) {
-      recordSpawnedNameInLocalStatus(targetLine, auto.pool.prefix, nextSeat);
+    if (plan.primary.isSpawn && auto !== null) {
+      recordSpawnedNameInLocalStatus(targetLine, auto.pool.prefix, plan.primary.targetSeat);
     }
-    if (page.demo) {
+
+    let hubSyncFailed = "";
+    if (plan.hubSync !== null && !page.demo) {
+      const syncRes = await ask(
+        "msg.publish",
+        {
+          subject: `seat.${plan.hubSync.targetSeat}`,
+          body: plan.hubSync.body,
+          mode: "turn",
+          handover: { ...handoverMeta, phase: "hub_sync" },
+        },
+        targetLine,
+      );
+      if (!syncRes.ok) {
+        hubSyncFailed = syncRes.error.code;
+      }
+    }
+
+    if (page.demo && plan.primary.isSpawn) {
       const targetMap =
         targetLine === page.line
           ? page.status.objects
           : (page.allLines.get(targetLine)?.objects ?? null);
       if (targetMap !== null) {
+        const nextSeat = plan.primary.targetSeat;
         if (nextSeat !== seat && !targetMap.has(nextSeat)) {
           targetMap.set(nextSeat, {
             seat: nextSeat,
@@ -11236,31 +11305,64 @@ async function handoverSeat(seat, line, btn = null) {
         if (targetLine === page.line) page.statusRev++;
       }
     }
+
+    const histSummary =
+      plan.strategy === "plan_a"
+        ? plan.hubSync !== null
+          ? `方案 A 交接整理 → @${seat}（同步总控 @${plan.hubSync.targetSeat}${health ? ` · 原 ${health.pct}%` : ""}）`
+          : `方案 A 交接整理 → @${seat}${health ? ` (原 ${health.pct}%)` : ""}`
+        : plan.strategy === "plan_b_hub"
+          ? `兜底换班交由总控 @${plan.primary.targetSeat}（${plan.fallbackReason ?? "原席位不可响应"}）`
+          : `兜底直切 → @${plan.primary.targetSeat}${health ? ` (原 ${health.pct}%)` : ""}`;
     recordDecisionHistory(page.decisionHistory, {
       kind: "handover",
       line: targetLine,
       seat,
-      summary: `交接至干净席位 @${nextSeat}${health ? ` (原 ${health.pct}%)` : ""}`,
+      summary: histSummary,
     });
     syncHistoryDot();
+
+    const toastMsg =
+      hubSyncFailed !== ""
+        ? `已通知 @${seat} 落盘交接单，但同步总控 @${plan.hubSync?.targetSeat} 失败 (${hubSyncFailed})`
+        : plan.strategy === "plan_a"
+          ? plan.hubSync !== null
+            ? `已通知 @${seat} 落盘交接单，并同步总控 @${plan.hubSync.targetSeat} 接棒换班`
+            : `已通知 @${seat} 落盘交接文档与接棒指引`
+          : plan.strategy === "plan_b_hub"
+            ? `原席位不可响应，已带锚点同步总控 @${plan.primary.targetSeat} 直接换班`
+            : `原席位不可响应，已带锚点拉起 @${plan.primary.targetSeat} 兜底接力`;
+
     if (isOverlaySurface) {
-      showOverlayToast(`已交接 @${seat} → @${nextSeat} (0% 上下文)`);
+      showOverlayToast(toastMsg);
       renderOverlayShell(true);
     } else {
       showLiveNudge({
-        tone: "done",
-        priority: "完成",
-        seat: nextSeat,
-        title: `已完成干净接力：@${seat} → @${nextSeat}`,
-        sub: "新席位以 0% 上下文接管当前线程与工作区",
-        drainMs: 3000,
+        tone: hubSyncFailed !== "" ? "warn" : "done",
+        priority: hubSyncFailed !== "" ? "注意" : "接力",
+        seat: plan.hubSync?.targetSeat ?? plan.primary.targetSeat,
+        title: toastMsg,
+        sub:
+          plan.strategy === "plan_a"
+            ? `交接文档：${plan.handoverPath}`
+            : "已附带只读 Transcript 与产物目录锚点",
+        drainMs: 3600,
       });
       draw();
     }
   };
 
+  const undoLabel =
+    plan.strategy === "plan_a"
+      ? plan.hubSync !== null
+        ? `即将通知 @${seat} 落盘交接单并同步总控 @${plan.hubSync.targetSeat}`
+        : `即将通知 @${seat} 落盘无损交接单`
+      : plan.strategy === "plan_b_hub"
+        ? `即将同步总控 @${plan.primary.targetSeat} 兜底换班 @${seat}`
+        : `即将拉起 @${plan.primary.targetSeat} 兜底接力 @${seat}`;
+
   queueUndoableAction({
-    label: `即将交接 @${seat} → @${nextSeat}`,
+    label: undoLabel,
     commitLabel: "立即接力",
     delayMs: 4000,
     commit: commitHandover,

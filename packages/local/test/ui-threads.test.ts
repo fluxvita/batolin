@@ -29,11 +29,13 @@ import {
 import { hostIconName } from "../src/ui/page/icons.js";
 import {
   activeSnoozeEntries,
+  buildHandoverHubSyncPrompt,
   buildHandoverPrompt,
   collectReviewItems,
   extractSeatChecks,
   formatHistoryTime,
   isSnoozed,
+  planSeatHandover,
   recordDecisionHistory,
   snoozeKey,
 } from "../src/ui/page/notify.js";
@@ -2701,5 +2703,118 @@ describe("batolin ui: worktree telemetry, collab archive search & urgency smart 
         ["person_msg", "ops_q"],
       ],
     );
+  });
+
+  it("plans Plan A lossless handover (direct prep to old seat + hub sync) and falls back to Plan B when unresponsive", () => {
+    const outreachSeat = {
+      seat: "user-outreach",
+      session_name: "用户拆解",
+      session_id: "1072a1dd-ce28-483c-a7c9-76e8b6fbb8e4",
+      state: "idle",
+      instance: { pid: 1 },
+      signals: {
+        context_anchors: {
+          transcript_path: "/home/u/.agent/brain/1072a1dd/transcript.jsonl",
+          artifact_dir: "/home/u/.agent/brain/1072a1dd",
+          cwd: "/home/u/work/outreach",
+        },
+      },
+    };
+    const routerSeat = {
+      seat: "router",
+      session_name: "总控调度",
+      session_id: "beeef08f-1e18-4c06-bf4d-de82d2f9c621",
+      state: "idle",
+      instance: { pid: 2 },
+    };
+
+    // 1. Alive seat on Star line -> Plan A: Stage 1 goes directly to old seat, plus hubSync to router
+    const planA = planSeatHandover({
+      seat: "user-outreach",
+      seatObj: outreachSeat,
+      seatThreads: [],
+      ctxPct: 82,
+      hubSeat: "router",
+      hubObj: routerSeat,
+      fallbackSpawnSeat: "agy-2",
+      dateStr: "2026-12-23",
+    });
+    assert.equal(planA.strategy, "plan_a");
+    assert.equal(planA.handoverPath, "/home/u/.agent/brain/1072a1dd/handover-2026-12-23.md");
+    assert.equal(planA.primary.targetSeat, "user-outreach");
+    assert.equal(planA.primary.phase, "prep");
+    assert.equal(planA.primary.isSpawn, false);
+    assert.ok(planA.primary.body.includes("handover-2026-12-23.md"));
+    assert.ok(planA.primary.body.includes("beeef08f-1e18-4c06-bf4d-de82d2f9c621"));
+    assert.ok(planA.primary.body.includes("@router（总控调度）"));
+    assert.ok(planA.hubSync !== null);
+    assert.equal(planA.hubSync.targetSeat, "router");
+    assert.ok(planA.hubSync.body.includes("第一棒交接整理指令已直接下发给原席位"));
+    assert.ok(planA.hubSync.body.includes("/home/u/.agent/brain/1072a1dd/transcript.jsonl"));
+    assert.ok(
+      planA.hubSync.body.includes("replace-route") || planA.hubSync.body.includes("原子路由替换"),
+    );
+
+    // 2. Alive seat on Mesh line (no hub) -> Plan A prep to old seat only, hubSync is null
+    const planAMesh = planSeatHandover({
+      seat: "user-outreach",
+      seatObj: outreachSeat,
+      seatThreads: [],
+      ctxPct: 86,
+      hubSeat: null,
+      fallbackSpawnSeat: "agy-2",
+      dateStr: "2026-12-23",
+    });
+    assert.equal(planAMesh.strategy, "plan_a");
+    assert.equal(planAMesh.primary.targetSeat, "user-outreach");
+    assert.equal(planAMesh.hubSync, null);
+    assert.ok(!planAMesh.primary.body.includes("通知总控"));
+
+    // 3. Dead/failed seat on Star line -> Plan B fallback directly to hub with read-only anchors
+    const planBHub = planSeatHandover({
+      seat: "user-outreach",
+      seatObj: { ...outreachSeat, state: "failed" },
+      seatThreads: [],
+      ctxPct: 95,
+      hubSeat: "router",
+      hubObj: routerSeat,
+      fallbackSpawnSeat: "agy-2",
+      dateStr: "2026-12-23",
+    });
+    assert.equal(planBHub.strategy, "plan_b_hub");
+    assert.equal(planBHub.primary.targetSeat, "router");
+    assert.equal(planBHub.primary.isSpawn, false);
+    assert.equal(planBHub.hubSync, null);
+    assert.ok(planBHub.primary.body.includes("跳过第一棒"));
+    assert.ok(planBHub.primary.body.includes("/home/u/.agent/brain/1072a1dd/transcript.jsonl"));
+
+    // 4. Maxed 100% seat on Mesh line -> Plan B spawns collision-free wildcard seat with anchors
+    const planBSpawn = planSeatHandover({
+      seat: "user-outreach",
+      seatObj: outreachSeat,
+      seatThreads: [],
+      ctxPct: 100,
+      hubSeat: null,
+      fallbackSpawnSeat: "agy-2",
+      dateStr: "2026-12-23",
+    });
+    assert.equal(planBSpawn.strategy, "plan_b_spawn");
+    assert.equal(planBSpawn.primary.targetSeat, "agy-2");
+    assert.equal(planBSpawn.primary.isSpawn, true);
+    assert.equal(planBSpawn.hubSync, null);
+    assert.ok(planBSpawn.primary.body.includes("兜底直切"));
+    assert.ok(planBSpawn.primary.body.includes("/home/u/.agent/brain/1072a1dd/transcript.jsonl"));
+
+    // Direct hub sync builder smoke check
+    const syncText = buildHandoverHubSyncPrompt({
+      strategy: "plan_a",
+      fromSeat: "user-outreach",
+      seatObj: outreachSeat,
+      seatThreads: [],
+      ctxPct: 82,
+      handoverPath: "/tmp/handover.md",
+      hubSeat: "router",
+    });
+    assert.ok(syncText.includes("/tmp/handover.md"));
   });
 });
