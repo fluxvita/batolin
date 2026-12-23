@@ -1,5 +1,5 @@
 ---
-"@fluxvita/batolin": minor
+"@fluxvita/batolin": patch
 ---
 
 A program of your own that connects to batolin's socket now has to give its process id in `hello`. Without one, or with one that is not a live process of yours, it is treated as a session and refused what only you may do, and an adapter is refused. The `batolin` commands already do this, in every released version. In Node:
