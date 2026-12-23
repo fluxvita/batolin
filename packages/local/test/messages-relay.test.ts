@@ -27,10 +27,14 @@ import { code, GH, ok } from "./world.ts";
 const ORIGIN = "https://batolin.example.com";
 const OTHER = "B".repeat(43);
 
-async function serve(t: TestContext, answer: () => Record<string, unknown>) {
+async function serve(
+  t: TestContext,
+  answer: () => Record<string, unknown>,
+  declared: Record<string, unknown>[] = [],
+) {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
-  writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats: [] }), {
+  writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats: declared }), {
     mode: 0o600,
   });
   const key = deviceKey(sb.home);
@@ -172,6 +176,22 @@ describe("msg.publish on a line on the cloud", () => {
     const queued = (seat: string) => s.store.messaging.queueOf("ops", seat, ["queued"]).length;
     assert.equal(queued("dev"), 1, "held here: told");
     assert.equal(queued("far"), 0, "held elsewhere: not from here");
+  });
+
+  // Fails if a seat declared here whose name another device holds is not in local.status's
+  // declared_elsewhere, or one held here is.
+  it("declared here, held elsewhere: local.status says so", async (t) => {
+    const seat = (name: string) => ({
+      line: "ops",
+      name,
+      kind: "claude-code",
+      run: "manual",
+      start: { argv: ["claude"], cwd: "/tmp" },
+    });
+    const s = await serve(t, () => ACCEPTED, [seat("far"), seat("dev")]);
+    const op = await s.raw({ line: "ops" });
+    const r = ok(await op.request("local.status", {}));
+    assert.deepEqual(r["declared_elsewhere"], [{ line: "ops", seat: "far", device_name: null }]);
   });
 
   // Fails if a name on no device, under a prefix another device holds (5.10 sync.pull holds,

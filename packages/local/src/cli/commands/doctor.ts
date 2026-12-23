@@ -809,6 +809,23 @@ export async function doctorReport(
     }
   }
 
+  // Declared here, the name another device's: the seat's state is that device's, so this is
+  // told apart from the lines' state objects (4.14 declared_elsewhere).
+  const elsewhere = (
+    local as {
+      declared_elsewhere?: { line: string; seat: string; device_name?: string | null }[];
+    }
+  ).declared_elsewhere;
+  for (const { line, seat, device_name } of elsewhere ?? []) {
+    const holder = device_name == null ? "another device" : `your device ${shown(device_name)}`;
+    checks.push({
+      level: "warning",
+      code: "not_registered",
+      host: line,
+      message: `seat ${seat} on line ${line} is declared here, but ${holder} holds the name: it does not start here. Take it out of config.json here, or let the name go there: batolin seat unregister ${seat} --line ${line}`,
+    });
+  }
+
   for (const u of untrusted.values()) {
     checks.push({
       level: "warning",
