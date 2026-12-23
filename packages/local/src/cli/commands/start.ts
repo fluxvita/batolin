@@ -383,12 +383,14 @@ async function quietly(
 /**
  * Lines from standard input, one at a time: what comes after a line in the same chunk (pasted,
  * or piped) is kept for the next. Null at its end or on interruption.
+ *
+ * It listens only while a line is waited for, and starts the input again each time: the lists
+ * (picker.ts) read the same input and pause it as they end, and one paused does not go on
+ * because someone listens to it.
  */
 class Lines {
   private buffer = "";
   private ended = false;
-  private waiting: (() => void) | null = null;
-  private listening = false;
 
   private readonly ctx: CommandContext;
 
@@ -396,30 +398,37 @@ class Lines {
     this.ctx = ctx;
   }
 
-  private listen(): void {
-    if (this.listening) return;
-    this.listening = true;
-    const wake = () => {
-      const w = this.waiting;
-      this.waiting = null;
-      w?.();
-    };
-    this.ctx.stdin.on("data", (chunk: Buffer | string) => {
-      this.buffer += chunk.toString();
-      wake();
-    });
-    this.ctx.stdin.on("end", () => {
-      this.ended = true;
-      wake();
-    });
-    this.ctx.signal.addEventListener("abort", () => {
-      this.ended = true;
-      wake();
+  /** More input into the buffer, or the end of it. */
+  private more(): Promise<void> {
+    const { stdin, signal } = this.ctx;
+    return new Promise((done) => {
+      const finish = () => {
+        stdin.off("data", onData);
+        stdin.off("end", onEnd);
+        stdin.off("close", onEnd);
+        signal.removeEventListener("abort", onEnd);
+        stdin.pause();
+        done();
+      };
+      const onData = (chunk: Buffer | string) => {
+        this.buffer += chunk.toString();
+        finish();
+      };
+      const onEnd = () => {
+        this.ended = true;
+        finish();
+      };
+      // Ended while nobody listened: its end is not told again.
+      if (stdin.readableEnded || stdin.destroyed) return onEnd();
+      stdin.on("data", onData);
+      stdin.on("end", onEnd);
+      stdin.on("close", onEnd);
+      signal.addEventListener("abort", onEnd);
+      stdin.resume();
     });
   }
 
   async next(): Promise<string | null> {
-    this.listen();
     for (;;) {
       const nl = this.buffer.indexOf("\n");
       if (nl >= 0) {
@@ -433,16 +442,32 @@ class Lines {
         this.buffer = "";
         return rest;
       }
-      await new Promise<void>((r) => {
-        this.waiting = r;
-      });
+      await this.more();
     }
+  }
+
+  /** Whether the input has ended with nothing left of it: nobody is there to answer. */
+  get over(): boolean {
+    return this.ended && this.buffer === "";
   }
 
   /** Stops reading (so the process can exit). */
   close(): void {
     this.ctx.stdin.pause();
   }
+}
+
+/**
+ * A question whose answer is no unless it is y or yes; not asked, and no, once the input has
+ * ended (Ctrl-D at an earlier one). Interrupted (Ctrl-C), it ends the command, so nothing chosen
+ * otherwise is still done.
+ */
+async function askYes(ctx: CommandContext, lines: Lines, question: string): Promise<boolean> {
+  if (lines.over) return false;
+  ctx.stdout.write(question);
+  const answer = (await lines.next())?.toLowerCase();
+  if (ctx.signal.aborted) throw new AbortedError("batolin start", ctx.signal.reason);
+  return answer === "y" || answer === "yes";
 }
 
 /** The connection to a local process of this command line's version (step 1). */
@@ -1356,11 +1381,11 @@ async function dshProfiles(
     }
     let chosen = o.named.includes(name);
     if (!chosen && o.ask) {
-      ctx.stdout.write(
+      chosen = await askYes(
+        ctx,
+        o.lines,
         `Put batolin's plugin into the dsh profile ${name} (for the sessions you open there)? [y/N] `,
       );
-      const answer = (await o.lines.next())?.toLowerCase() ?? "";
-      chosen = answer === "y" || answer === "yes";
     }
     if (!chosen) {
       profiles.push({ name, plugin: "skipped" });
@@ -1412,11 +1437,11 @@ async function dshSeatProfile(
   }
   let chosen = o.chosen;
   if (!chosen && o.ask) {
-    ctx.stdout.write(
+    chosen = await askYes(
+      ctx,
+      o.lines,
       `Make the dsh profile ${name} in ${o.dshHome}, for the seats batolin starts? [y/N] `,
     );
-    const answer = (await o.lines.next())?.toLowerCase() ?? "";
-    chosen = answer === "y" || answer === "yes";
   }
   if (!chosen) return "skipped";
   const dir = join(o.dshHome, "profiles", name);
