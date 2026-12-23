@@ -206,6 +206,14 @@ export class JoinedSessions {
     this.again(host);
   }
 
+  /** The session of this process goes on under another id: open still, in the last list too. */
+  goesOnAs(host: string, pid: number, sessionId: string): void {
+    const last = this.last.get(host);
+    if (last === undefined) return;
+    const open = last.open.map((s) => (s.pid === pid ? { ...s, sessionId } : s));
+    this.last.set(host, { ...last, open });
+  }
+
   /** Judged again with the host's last list; nothing once its adapter is gone. */
   again(host: string): void {
     const last = this.last.get(host);

@@ -599,7 +599,10 @@ export class ClaudeCodeAdapter {
       ...entry,
       host_env: read.source.get(entry.session_id) ?? {},
     }));
-    await this.tryRequest("adapter.sessions", { sessions, listed: read.listedEnvs });
+    await this.tryRequest("adapter.sessions", {
+      ...{ sessions, listed: read.listedEnvs },
+      scan_started_at: Math.floor(seq),
+    });
     this.learnEnvironments(read);
 
     const current = [...before.values()].filter((o) => this.owned.get(key(o.ref)) === o);

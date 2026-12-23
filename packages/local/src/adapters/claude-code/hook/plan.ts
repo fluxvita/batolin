@@ -83,7 +83,8 @@ export type HookRequest =
       capabilities?: { take: ("passive" | "turn")[] };
     }
   | { op: "inbox.take"; at: "turn_start"; max_bytes: number }
-  | { op: "seat.register"; name: string; via: "env" };
+  | { op: "seat.register"; name: string; via: "env" }
+  | { op: "session.cleared" };
 
 export interface HookPlan {
   hello: Hello;

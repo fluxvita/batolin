@@ -153,6 +153,8 @@ interface Identity extends CallerOrigin {
   lineOfProcess?: boolean;
   /** One of the operator's reserved connections (4.14). */
   reserved?: boolean;
+  /** The session its marker names (session.cleared). */
+  hint?: RecordedSession;
   /** That pid and its ancestors when the hello was identified (it may be reparented since). */
   chain?: number[];
   /**
@@ -241,6 +243,12 @@ export interface CallersOptions {
   ) => JoinRefusal | "unlisted" | "started" | null;
   stopWaiting?: (session: RecordedSession) => { line: string; seat: string } | null;
   hasLeft?: (session: RecordedSession) => boolean;
+  /** A conversation goes on under another id (Adapters.cleared). */
+  cleared?: (
+    host: string,
+    sessionId: string,
+    above: readonly { pid: number; start: ProcessStart }[],
+  ) => { line: string; seat: string; instance: string }[];
   /** Who waits for a seat of `host` takes one that is free now (JoinedSessions.again). */
   judgeJoined?: (host: string) => void;
   /** The lines of this device (4.15 "列出的 line"), for one that is not there. */
@@ -350,6 +358,8 @@ export class Callers {
       if (hello.pid !== undefined && identity.caller.kind !== "adapter") {
         const t = await this.o.snapshots.current();
         if (t !== null) identity.chain = ancestors(t, hello.pid);
+        const hint = this.hintSession(hello);
+        if (hint !== null) identity.hint = hint;
       }
       // A registration, rebind or credential change while this hello was being identified (by
       // pid, by hint, by credential) may have made what it read stale: identified again, so it
@@ -1015,6 +1025,7 @@ export class Callers {
       ["seat.unregister", (ctx) => this.unregisterSeat(ctx)],
       ["session.join", (ctx) => this.joinSeat(ctx)],
       ["session.leave", (ctx) => this.leaveSeat(ctx)],
+      ["session.cleared", (ctx) => this.sessionCleared(ctx)],
       ["seat.rebind", (ctx) => this.rebindSeat(ctx)],
       ["source.register", (ctx) => this.registerSource(ctx)],
     ];
@@ -1276,6 +1287,23 @@ export class Callers {
     this.requireIdentities().setClaimedName(instance.seq, null);
     this.became(line, seat, instance.seq, "registered");
     return true;
+  }
+
+  /** `session.cleared` (4.2 "清空对话", 4.14): a hook's, its hello with the session's new id. */
+  private async sessionCleared(ctx: RequestContext): Promise<unknown> {
+    const { kind } = ctx.caller;
+    if (kind !== "seat" && kind !== "unclaimed") {
+      throw new ProtocolError("not_allowed", "only a session's hook says that it was cleared");
+    }
+    const identity = this.identities.get(ctx.conn);
+    const { host, sessionId } = identity?.hint ?? EMPTY_SESSION;
+    const table = await this.o.snapshots.current();
+    if (host === null || sessionId === null || table === null) return { moved: [] };
+    const above = (identity?.chain ?? []).flatMap((pid) => {
+      const start = table.get(pid)?.start;
+      return start == null ? [] : [{ pid, start }];
+    });
+    return { moved: this.o.cleared?.(host, sessionId, above) ?? [] };
   }
 
   /**

@@ -392,6 +392,7 @@ export class LocalProcess {
         this.adapters === null ? "unlisted" : this.adapters.waitToJoin(session, line, seat),
       stopWaiting: (session) => this.adapters?.stopWaiting(session) ?? null,
       hasLeft: (session) => this.adapters?.hasLeft(session) ?? false,
+      cleared: (host, sessionId, above) => this.adapters?.cleared(host, sessionId, above) ?? [],
       judgeJoined: (host) => this.adapters?.joined.again(host),
       ...(store === null ? {} : { knownLines: () => this.status?.listedLines() ?? [] }),
       recordJoin: (line, seat, by, pidStart) =>
