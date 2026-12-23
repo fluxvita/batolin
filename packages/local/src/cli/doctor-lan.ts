@@ -137,7 +137,14 @@ export async function hubMachineChecks(
   if (s === null) return [];
   const out: Finding[] = [];
   const host = "hub";
-  if (s.enabled && !s.running) {
+  if (s.not_answering !== null) {
+    out.push({
+      level: "warning",
+      code: "hub_not_answering",
+      host,
+      message: `the LAN hub's process (pid ${s.not_answering.pid}) is there and does not answer: busy, or stuck. If it stays so: batolin hub stop, then batolin hub start (its log: ${s.log})`,
+    });
+  } else if (s.enabled && !s.running) {
     out.push({
       level: "error",
       code: "hub_not_running",

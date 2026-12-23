@@ -57,6 +57,7 @@ import {
   writeHandedOver,
 } from "./handed-over.ts";
 import { HANDOVER_OPS, Handover } from "./handover.ts";
+import { ownStart } from "./holder.ts";
 import { type Listen, readHub, writeHubFile } from "./hub-data.ts";
 import { hubSchema } from "./hub-schema.ts";
 import { Joining } from "./joining.ts";
@@ -175,10 +176,12 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
   const now = options.now === undefined ? {} : { now: options.now };
   const checked = prepareHome(dir, undefined, { socket: false });
   const lockPath = join(checked.path, LOCK_FILE);
+  const start = await ownStart();
   // Nothing is written in the data directory before the lock is ours.
   const locked = await acquirePidLock({
     path: lockPath,
     answers: (pid) => holderAnswers(checked.path, pid),
+    ...(start === undefined ? {} : { start }),
   });
   if (!locked) throw new LanHubStartError(`another hub process holds ${lockPath}`);
   const cleanup: (() => void)[] = [() => releasePidLock(lockPath)];

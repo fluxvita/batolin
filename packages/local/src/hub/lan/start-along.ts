@@ -7,6 +7,7 @@
 
 import { isDisabled } from "../../home.ts";
 import { hubDir, hubEnabled, runningHub, spawnHub } from "./control.ts";
+import { lockHolder } from "./holder.ts";
 
 export type Along = "started" | "running" | "not_enabled" | "disabled" | "failed";
 
@@ -18,13 +19,21 @@ export interface AlongOptions {
   env?: NodeJS.ProcessEnv;
 }
 
+/** The pid of the hub's process: one that answers, or is there and does not (busy, stuck). */
+async function hubThere(dir: string): Promise<number | null> {
+  const pid = await runningHub(dir);
+  if (pid !== null) return pid;
+  const holder = await lockHolder(dir);
+  return holder?.is === "hub" ? holder.pid : null;
+}
+
 /** Starts the hub of the data directory `home` if it is enabled and not running: what was done. */
 export async function startHubAlong(home: string, o: AlongOptions): Promise<Along> {
   if (isDisabled(home)) return "disabled";
   const dir = hubDir(home);
   if (!hubEnabled(dir)) return "not_enabled";
   try {
-    if ((await (o.running ?? runningHub)(dir)) !== null) return "running";
+    if ((await (o.running ?? hubThere)(dir)) !== null) return "running";
     const r = await (o.spawn ?? spawnHub)(home, o.env ?? process.env);
     if (r.ok) {
       o.log(`hub: started along with the local process (pid ${r.pid})`);

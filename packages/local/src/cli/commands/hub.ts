@@ -28,6 +28,7 @@ import {
   hubDir,
   hubStatus,
   initializeHub,
+  killHubProcess,
   runningHub,
   STOP_WAIT_MS,
   spawnHub,
@@ -39,11 +40,12 @@ import { type Listen, readHub, setAllowIdleSleep, writeHubFile } from "../../hub
 import { listenProblemNow } from "../../local/hub-accept.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
-import { decide, pendingContent } from "../confirming.ts";
+import { decide, inTerminal, pendingContent } from "../confirming.ts";
 import { otherVersion } from "../doctor-lan.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
+import { askInTerminal } from "./device-approve.ts";
 
 function noArguments(positionals: string[]): void {
   if (positionals.length > 0) throw new UsageError(`unexpected argument ${positionals[0]}`);
@@ -60,13 +62,27 @@ async function operatorHubDir(ctx: CommandContext, what: string): Promise<string
   return hubDir(prepareHome(resolveHome(ctx.env)).path);
 }
 
+/** What hub stop asks; replaced by tests. */
+export const hubStopHooks = { ask: askInTerminal, waitMs: STOP_WAIT_MS };
+
 export const hubStop: Command = {
   name: "hub stop",
   summary: "stop the LAN hub on this machine; it is not started again until hub start",
-  usage: "batolin hub stop",
-  async run(ctx, { positionals }) {
+  usage: "batolin hub stop [--force]",
+  options: { force: { type: "boolean" } },
+  async run(ctx, { values, positionals }) {
     noArguments(positionals);
-    const r = await stopHub(await operatorHubDir(ctx, "hub stop"));
+    const dir = await operatorHubDir(ctx, "hub stop");
+    const { ask, waitMs } = hubStopHooks;
+    let r = await stopHub(dir, waitMs);
+    if (r.state === "unsure" && r.is === "hub" && !ctx.json && inTerminal(ctx)) {
+      // Its lock is an older batolin's: a person looks, whatever was given (5.11).
+      const yes = await ask(
+        ctx,
+        `process ${r.pid} does not answer. It runs a batolin hub, but its lock does not say that it is this one (ps -p ${r.pid} -o lstart=,command= shows it). Stop it?`,
+      );
+      if (yes) r = await stopHub(dir, waitMs, r.pid);
+    }
     switch (r.state) {
       case "not_running":
         ctx.emit(r, () => "the hub is not running; it will not be started again until hub start");
@@ -74,9 +90,37 @@ export const hubStop: Command = {
       case "stopped":
         ctx.emit(r, () => `stopped the hub (pid ${r.pid})`);
         return EXIT.ok;
-      case "timeout":
-        ctx.emit(r, () => `the hub (pid ${r.pid}) has not exited within ${STOP_WAIT_MS / 1000} s`);
+      case "unsure": {
+        const { pid } = r;
+        ctx.emit(
+          r,
+          () =>
+            `process ${pid} holds the hub's lock and does not answer, and it is not certain that it is this hub: nothing was sent to it. See what it is (ps -p ${pid} -o lstart=,command=), and if it is the hub: kill ${pid}`,
+        );
         return EXIT.error;
+      }
+      case "timeout": {
+        const { pid, sure } = r;
+        const waited = `the hub (pid ${pid}) has not exited within ${waitMs / 1000} s`;
+        const end =
+          (sure && values["force"] === true) ||
+          (!ctx.json &&
+            inTerminal(ctx) &&
+            (await ask(
+              ctx,
+              `${waited}: it does not react. End it by force? Its data is safe, and the devices send again what was on its way.`,
+            )));
+        if (end && (await killHubProcess(dir, pid))) {
+          ctx.emit({ state: "killed", pid }, () => `ended the hub by force (pid ${pid})`);
+          return EXIT.ok;
+        }
+        ctx.emit(r, () =>
+          end
+            ? `the hub (pid ${pid}) could not be ended by force: see ps -p ${pid} -o lstart=,command=`
+            : `${waited}; to end it by force: batolin hub stop${sure ? " --force" : ", in your own terminal"}`,
+        );
+        return EXIT.error;
+      }
     }
   },
 };
@@ -171,13 +215,20 @@ export function hubStatusLines(s: HubStatus): string[] {
   return [
     s.running
       ? `running (pid ${s.pid}), version ${s.version !== null ? visible(s.version) : answered(s) ? "not known (an older batolin's)" : "not known (it does not answer now)"}`
-      : `not running${s.enabled ? "" : " (stopped)"}`,
+      : s.not_answering !== null
+        ? `not answering (pid ${s.not_answering.pid}): its process is there, busy or stuck. If it stays so: batolin hub stop, then batolin hub start`
+        : `not running${s.enabled ? "" : " (stopped)"}`,
     ...(otherVersion(s) === null ? [] : [`  ${otherVersion(s)}`]),
     ...movedAwayLines(s.moved_away),
     `listening on: ${s.listen.join(", ")}`,
     `certificate fingerprint: ${s.fingerprint}`,
     `network: ${s.network_id}, epoch ${s.epoch}`,
-    `administrator: ${s.admin ?? "none yet"}`,
+    `administrator: ${s.admin ?? (s.storage_unread ? "not known" : "none yet")}`,
+    ...(s.storage_unread
+      ? [
+          "its storage could not be read (another process has it locked, or it is damaged): whether it is being handed over is not known",
+        ]
+      : []),
     `idle sleep: ${idleSleep(s.allow_idle_sleep, s.idle_sleep)}`,
     ...(s.online_devices === null ? [] : [`devices connected: ${s.online_devices}`]),
     ...(s.pending_joins === null
@@ -452,6 +503,13 @@ export const hubStart: Command = {
     setAllowIdleSleep(dir, allow);
     const started = await spawnHub(home, ctx.env);
     if (!started.ok) {
+      const there = (await hubStatus(dir))?.not_answering;
+      if (there != null && there.pid !== started.pid) {
+        throw new RequestError({
+          code: "internal",
+          message: `the hub did not start: its process from before (pid ${there.pid}) is there still and does not answer. batolin hub stop ends it; then batolin hub start`,
+        });
+      }
       throw new RequestError({
         code: "internal",
         message: `the hub did not start: ${started.reason}`,
@@ -507,7 +565,7 @@ async function relisten(
   dir: string,
   given: string,
 ): Promise<void> {
-  const pid = await runningHub(dir);
+  const pid = (await runningHub(dir)) ?? (await hubStatus(dir))?.not_answering?.pid ?? null;
   if (pid !== null) {
     throw new RequestError({
       code: "not_allowed",
