@@ -68,6 +68,7 @@ import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.
 import { doctor } from "./doctor.ts";
 import { createDshProfile, hasDshProfile, putPlugin } from "./dsh-account.ts";
 import { hookInstall } from "./hook-setup.ts";
+import { connectedWithin } from "./hub.ts";
 
 /** How an account was found (4.13 start --json `found_by`). */
 export type FoundBy = "default" | "scan" | "resident" | "env" | "home" | "given";
@@ -518,6 +519,23 @@ export async function localProcess(
   return { client, replaced: true };
 }
 
+/** How long start waits for this computer to be connected to its hub again. */
+const BACK_ON_HUB_MS = 8_000;
+
+/** Waits a little until the local process is connected to the hub just started here. */
+async function backOnHub(ctx: CommandContext, client: Client): Promise<void> {
+  try {
+    const { cloud } = (await client.request("local.status", {}, { signal: ctx.signal })) as {
+      cloud?: { mode?: unknown } | null;
+    };
+    // A computer that runs a hub and is no member of any has nothing to wait for.
+    if (cloud?.mode === "lan") await connectedWithin(ctx, client, BACK_ON_HUB_MS);
+  } catch (err) {
+    if (ctx.signal.aborted) throw err;
+    // The check that follows says how it stands.
+  }
+}
+
 /** Says what became of this computer's hub (renewHub); false when it needs seeing to. */
 function hubRenewed(
   r: Renewed,
@@ -546,7 +564,7 @@ function hubRenewed(
       return true;
     case "not_stopped":
       warn(
-        `this computer's hub (pid ${r.pid}, ${was}) was told to stop and is still finishing: once it has, run batolin hub start`,
+        `this computer's hub (pid ${r.pid}, ${was}) was told to stop and is still finishing: run batolin start again once it has`,
       );
       return false;
     case "not_started":
@@ -554,6 +572,19 @@ function hubRenewed(
         `this computer's hub is stopped now: it did not start with ${VERSION}: ${r.reason}; try batolin hub start`,
       );
       return false;
+    case "not_answering":
+      warn(
+        `this computer's hub was started with ${VERSION} (pid ${r.pid}) and has not answered yet: see batolin hub status`,
+      );
+      return false;
+    case "started":
+      say(`hub: was not running, started (pid ${r.pid})`);
+      return true;
+    case "unanswered":
+      warn(
+        `this computer's hub (pid ${r.pid}) did not say which version it runs: left as it is; run batolin start again, or see batolin hub status`,
+      );
+      return true;
   }
 }
 
@@ -729,6 +760,8 @@ export function startCommand(deps: StartDeps = {}): Command {
       // batolin changes neither until it is restarted. The hub is a person's (5.11).
       const hub = session ? null : await renewHub(home, ctx.env);
       if (hub !== null && !hubRenewed(hub, say, warn)) failed = true;
+      // This computer back on it before the check below: not said to be offline for that.
+      if (hub?.state === "restarted" || hub?.state === "started") await backOnHub(ctx, client);
       if (session && replaced && existsSync(join(hubDir(home), HUB_FILE))) {
         warn(
           "this computer's hub is a person's: if it runs, batolin start in your own terminal has it run this version too",

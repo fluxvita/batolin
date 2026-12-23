@@ -4,7 +4,7 @@
 // held off, its LAN address lost). The levels are 5.11's; where it names none, as noted below.
 
 import type { Check } from "../checks.ts";
-import { type HubStatus, hubDir, hubStatus, newerThanThis } from "../hub/lan/control.ts";
+import { answered, type HubStatus, hubDir, hubStatus, newerThanThis } from "../hub/lan/control.ts";
 import { readHub } from "../hub/lan/hub-data.ts";
 import { discover, type Found } from "../hub/lan/mdns/service.ts";
 import { VERSION } from "../version.ts";
@@ -17,7 +17,8 @@ type Finding = Check & { host: string };
  * null when it runs this one, or none runs.
  */
 export function otherVersion(s: HubStatus): string | null {
-  if (!s.running || s.version === VERSION) return null;
+  // One that does not answer says nothing of its version.
+  if (!s.running || !answered(s) || s.version === VERSION) return null;
   const its = s.version === null ? "an older version" : `version ${visible(s.version)}`;
   if (newerThanThis(s.version)) {
     return `it runs ${its}, newer than this batolin (${VERSION}): update batolin here`;

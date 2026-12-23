@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { withoutSessionVariables } from "../../env.ts";
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
-import { HOME_ENV, prepareHome } from "../../home.ts";
+import { HOME_ENV, isDisabled, prepareHome } from "../../home.ts";
 import { processAlive } from "../../local/lock.ts";
 import { compareVersions } from "../../semver.ts";
 import { VERSION } from "../../version.ts";
@@ -76,6 +76,13 @@ export function disableHub(dir: string): void {
   }
 }
 
+/** The pid the hub's lock names, or null. */
+function lockPid(dir: string): number | null {
+  const text = readOwnFile(join(dir, LOCK_FILE));
+  const pid = text === null ? Number.NaN : Number.parseInt(text.trim(), 10);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+}
+
 /**
  * The pid of the hub's process running for `dir`, or null: the lock's pid, taken only on a
  * confirmed answer (holderConfirmed: its health check at the recorded address gives 200 with
@@ -85,9 +92,8 @@ export function disableHub(dir: string): void {
  * another process's is never taken (the lock's own judging, holderAnswers, leans the other way).
  */
 export async function runningHub(dir: string): Promise<number | null> {
-  const text = readOwnFile(join(dir, LOCK_FILE));
-  const pid = text === null ? Number.NaN : Number.parseInt(text.trim(), 10);
-  if (!Number.isSafeInteger(pid) || pid <= 0 || !processAlive(pid)) return null;
+  const pid = lockPid(dir);
+  if (pid === null || !processAlive(pid)) return null;
   let der: Buffer;
   try {
     const hub = readHub(dir);
@@ -109,7 +115,7 @@ export async function spawnHub(
   home: string,
   env: NodeJS.ProcessEnv = process.env,
   waitMs = 10_000,
-): Promise<{ ok: true; pid: number } | { ok: false; reason: string }> {
+): Promise<{ ok: true; pid: number } | { ok: false; reason: string; pid?: number }> {
   const child = spawn(process.execPath, [HUB_MAIN], {
     detached: true,
     stdio: ["ignore", "ignore", "pipe"],
@@ -148,7 +154,9 @@ export async function spawnHub(
     await new Promise((r) => setTimeout(r, 50));
   }
   release();
-  return { ok: false, reason: `it did not answer within ${waitMs / 1000} s` };
+  // It runs, and may answer yet: its pid with the refusal.
+  const late = exited === null && child.pid !== undefined ? { pid: child.pid } : {};
+  return { ok: false, reason: `it did not answer within ${waitMs / 1000} s`, ...late };
 }
 
 export type StopResult =
@@ -319,8 +327,12 @@ function opensStorage(dir: string): boolean {
 
 /** What became of a hub looked at for its version (renewHub). */
 export type Renewed =
-  /** None runs here (an enabled one is started along with the local process), or it is current. */
+  /** None here that is to run, or it is current. */
   | { state: "none" | "current" }
+  /** It was to run (enabled) and did not: started. */
+  | { state: "started"; pid: number }
+  /** It runs, and did not say how it stands: left, for its version is not known. */
+  | { state: "unanswered"; pid: number }
   /**
    * Of a newer version than this one, or its data at a storage version this one does not know (it
    * would refuse to open it, and the network be left without a hub): left.
@@ -331,14 +343,17 @@ export type Renewed =
   | { state: "restarted"; version: string | null; pid: number }
   /** Not stopped in time: it runs on as it was. */
   | { state: "not_stopped"; version: string | null; pid: number }
-  /** Stopped, and none answers now. */
-  | { state: "not_started"; version: string | null; reason: string };
+  /** Stopped before or now, and it did not start. */
+  | { state: "not_started"; reason: string }
+  /** Started, and no answer from it yet. */
+  | { state: "not_answering"; pid: number };
 
 /**
- * Has this computer's hub run this version of batolin (5.11): one that runs another, an older one,
- * or does not say which (older), is stopped, its process waited for, and started again as it was:
- * the same address, certificate and epoch, so the devices come back to it by themselves. Its
- * enabled mark is not touched. `env`: the environment the new one is started with.
+ * Has this computer's hub run this version of batolin (5.11): one that runs an older one, or that
+ * answers and does not say which (older), is stopped, its process waited for, and started again
+ * as it was: the same address, certificate and epoch, so the devices come back to it by
+ * themselves. One that is enabled and does not run is started: stopped by an update that went no
+ * further, say. The enabled mark is not touched. `env`: the environment it is started with.
  */
 export async function renewHub(
   home: string,
@@ -347,7 +362,14 @@ export async function renewHub(
 ): Promise<Renewed> {
   const dir = hubDir(home);
   const s = await hubStatus(dir);
-  if (s === null || !s.running) return { state: "none" };
+  if (s === null) return { state: "none" };
+  if (!s.running || s.pid === null) {
+    // As what starts the local process does (start-along.ts); a take-over under way is its own.
+    if (!s.enabled || isDisabled(home) || s.handover !== null) return { state: "none" };
+    return started(home, env, dir, null);
+  }
+  // Not known what it runs: neither restarted for nothing, nor a newer one put back.
+  if (!answered(s)) return { state: "unanswered", pid: s.pid };
   const { version } = s;
   if (version === VERSION) return { state: "current" };
   if (newerThanThis(version) || !opensStorage(dir)) return { state: "newer", version };
@@ -355,13 +377,34 @@ export async function renewHub(
   if (s.handover !== null) return { state: "busy", version, what: "accepting" };
   const stopped = await stopHubProcess(dir, waitMs);
   if (stopped.state === "timeout") return { state: "not_stopped", version, pid: stopped.pid };
-  const started = await spawnHub(home, env);
-  if (started.ok) return { state: "restarted", version, pid: started.pid };
+  return started(home, env, dir, { version });
+}
+
+/** Whether the running hub said how it stands (its count of devices is always in the answer). */
+export function answered(s: HubStatus): boolean {
+  return s.online_devices !== null;
+}
+
+/** The hub started: "restarted" from `was`, or "started"; else why it is not, or not yet. */
+async function started(
+  home: string,
+  env: NodeJS.ProcessEnv,
+  dir: string,
+  was: { version: string | null } | null,
+): Promise<Renewed> {
+  const up = (pid: number): Renewed =>
+    was === null ? { state: "started", pid } : { state: "restarted", version: was.version, pid };
+  const r = await spawnHub(home, env);
+  if (r.ok) return up(r.pid);
   // Another may have started it meanwhile (a hook, along with the local process).
   const now = await hubStatus(dir);
-  return now?.running === true && now.version === VERSION && now.pid !== null
-    ? { state: "restarted", version, pid: now.pid }
-    : { state: "not_started", version, reason: started.reason };
+  if (now?.running === true && now.pid !== null && now.version === VERSION) return up(now.pid);
+  if (r.pid !== undefined) return { state: "not_answering", pid: r.pid };
+  // Refused for one that has the directory still and does not answer: it is not stopped.
+  const holder = lockPid(dir);
+  return holder !== null && processAlive(holder)
+    ? { state: "unanswered", pid: holder }
+    : { state: "not_started", reason: r.reason };
 }
 
 /** This hub's hand-over to another device, from control.db (read-only), or null. */

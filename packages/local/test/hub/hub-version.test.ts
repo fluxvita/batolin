@@ -18,6 +18,7 @@ import {
   spawnHub,
   stopHubProcess,
 } from "../../src/hub/lan/control.ts";
+import { processAlive } from "../../src/local/lock.ts";
 import { VERSION } from "../../src/version.ts";
 import { assertNotRoot, writeFileSync } from "../helpers.ts";
 import { TEST_COMMANDS } from "../test-commands.ts";
@@ -50,6 +51,13 @@ async function runAs(c: Computer, version: string): Promise<void> {
   const s = await spawnHub(c.home, env);
   assert.ok(s.ok, JSON.stringify(s));
   await c.noteHub();
+}
+
+/** renewHub, the hub it leaves running noted, to be stopped whatever becomes of the test. */
+async function renew(c: Computer, e: NodeJS.ProcessEnv, waitMs?: number) {
+  const r = await renewHub(c.home, e, waitMs);
+  await c.noteHub();
+  return r;
 }
 
 const PATH = "/usr/bin:/bin";
@@ -118,6 +126,8 @@ describe("a hub of another version (4.13, 5.11)", () => {
       }
       const r = await going;
       assert.match(r.text, new RegExp(`hub: from .* to ${VERSION.replaceAll(".", "\\.")} `));
+      // This computer was back on it before the check at the end.
+      assert.doesNotMatch(r.text, /is not online/);
       const after = await status(c);
       assert.equal(after.version, VERSION);
       assert.notEqual(after.pid, before.pid);
@@ -145,7 +155,7 @@ describe("a hub of another version (4.13, 5.11)", () => {
   it("newer, or its data newer: left as it is", { timeout: 60_000 }, async (t) => {
     const { c } = await hubOf(t, "99.0.0");
     const { pid } = await status(c);
-    assert.deepEqual(await renewHub(c.home, env), { state: "newer", version: "99.0.0" });
+    assert.deepEqual(await renew(c, env), { state: "newer", version: "99.0.0" });
     assert.equal((await status(c)).pid, pid);
     const said = await start(t, c);
     assert.match(said.text, /runs version 99\.0\.0 and its data is newer .*left as it is/);
@@ -164,7 +174,7 @@ describe("a hub of another version (4.13, 5.11)", () => {
           ? db.prepare("SELECT value FROM meta WHERE key = 'lan_schema'").get()
           : null;
       db.exec(sql);
-      assert.equal((await renewHub(c.home, env)).state, "newer", file);
+      assert.equal((await renew(c, env)).state, "newer", file);
       db.exec(
         lan === null
           ? `PRAGMA user_version = ${was}`
@@ -208,7 +218,7 @@ describe("a hub of another version (4.13, 5.11)", () => {
       db.close();
     };
     state("moving");
-    assert.deepEqual(await renewHub(c.home, env), {
+    assert.deepEqual(await renew(c, env), {
       state: "busy",
       version: "0.0.9",
       what: "moving",
@@ -229,7 +239,7 @@ describe("a hub of another version (4.13, 5.11)", () => {
         old_epoch: 1,
       });
       assert.deepEqual(
-        await renewHub(c.home, env),
+        await renew(c, env),
         { state: "busy", version: "0.0.9", what: "accepting" },
         stage,
       );
@@ -237,7 +247,7 @@ describe("a hub of another version (4.13, 5.11)", () => {
     assert.equal((await status(c)).pid, pid);
     rmSync(join(hubDir(c.home), HANDOVER_FILE));
     state("moved");
-    const r = await renewHub(c.home, env);
+    const r = await renew(c, env);
     await c.noteHub();
     assert.equal(r.state, "restarted");
   });
@@ -250,7 +260,7 @@ describe("a hub of another version (4.13, 5.11)", () => {
   }, async (t) => {
     const { c } = await hubOf(t, "0.0.9");
     const broken = { PATH, NODE_OPTIONS: "--import data:text/javascript,process.exit(7)" };
-    const r = await renewHub(c.home, broken);
+    const r = await renew(c, broken);
     assert.equal(r.state, "not_started", JSON.stringify(r));
     assert.equal((await status(c)).running, false);
     assert.equal(hubEnabled(hubDir(c.home)), true);
@@ -262,13 +272,51 @@ describe("a hub of another version (4.13, 5.11)", () => {
     await c.noteHub();
     // Told to stop and not gone in time: not killed, and no second one beside it.
     const { pid } = await status(c);
-    assert.deepEqual(await renewHub(c.home, env, 0), {
+    assert.deepEqual(await renew(c, env, 0), {
       state: "not_stopped",
       version: "0.0.9",
       pid: pid as number,
     });
     assert.ok(await until(async () => !(await status(c)).running, 20_000));
     assert.equal(hubEnabled(hubDir(c.home)), true);
+    // Gone since: the next start brings it back, though nothing else would before the computer is
+    // started again.
+    const back = await start(t, c);
+    assert.match(back.text, /^hub: was not running, started \(pid \d+\)$/m);
+    assert.doesNotMatch(back.text, /is not online/);
+    assert.equal((await status(c)).version, VERSION);
+    // Stopped by the person: left so.
+    assert.equal((await c.cli(["hub", "stop"])).code, EXIT.ok);
+    assert.deepEqual(await renew(c, env), { state: "none" });
+  });
+
+  // Fails if a hub that runs and does not say how it stands is taken for an older one (restarted
+  // for nothing, or a newer one put back), or one that hangs for a stopped one; or if one slow to
+  // answer after its start is said to be stopped.
+  it("no word from it: left; slow to answer: said so", { timeout: 120_000 }, async (t) => {
+    const { c } = await hubOf(t, "silent");
+    const { pid } = await status(c);
+    assert.deepEqual(await renew(c, env), { state: "unanswered", pid });
+    assert.equal((await status(c)).pid, pid);
+    assert.doesNotMatch((await c.cli(["hub", "status"])).stdout, /^ +it runs|an older/m);
+    process.kill(pid as number, "SIGSTOP");
+    try {
+      assert.deepEqual(await renew(c, env), { state: "unanswered", pid });
+    } finally {
+      process.kill(pid as number, "SIGCONT");
+    }
+    assert.equal((await stopHubProcess(hubDir(c.home))).state, "stopped");
+    const slow = "data:text/javascript,await%20new%20Promise((r)=>setTimeout(r,14000))";
+    const r = await renew(c, { PATH, NODE_OPTIONS: `--import ${slow}` });
+    // Whatever it was taken for: no process of this test's is left.
+    t.after(() => {
+      const left = "pid" in r ? r.pid : null;
+      if (left !== null && processAlive(left)) process.kill(left, "SIGKILL");
+    });
+    assert.equal(r.state, "not_answering", JSON.stringify(r));
+    assert.ok(await until(async () => (await status(c)).running, 20_000));
+    await c.noteHub();
+    assert.equal((await status(c)).pid, (r as { pid: number }).pid);
   });
 
   // Fails if a session has the hub restarted (it is a person's), or hub status and doctor do not
@@ -293,7 +341,7 @@ describe("a hub of another version (4.13, 5.11)", () => {
       (await doctor()).map((x) => x.level),
       ["warning"],
     );
-    assert.equal((await renewHub(c.home, env)).state, "restarted");
+    assert.equal((await renew(c, env)).state, "restarted");
     await c.noteHub();
     assert.deepEqual(await doctor(), []);
     assert.doesNotMatch((await c.cli(["hub", "status"])).stdout, /it runs/);
