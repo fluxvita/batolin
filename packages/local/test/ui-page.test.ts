@@ -1,11 +1,14 @@
 // batolin ui's page scripts (4.13), run in Node with stand-ins for the browser's objects: data
 // made visible as plain text, the token wiped from the address at once, no session with a
-// Service Worker registered, the credential kept in this tab's sessionStorage only; and a scan
-// that keeps the scripts off every way of putting a string into the page as HTML or code.
+// Service Worker registered, the credential kept in this tab's sessionStorage only; a scan that
+// keeps the scripts off every way of putting a string into the page as HTML or code; and unit
+// checks for 0034 capability detection, proposal.show -> confirm/reject hash binding, join.claim
+// -> proposal.show, seat.enter parsing, widening rule detection, and external app.css bundling.
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { uiAssets } from "../src/ui/assets.ts";
 import {
   call,
   STORAGE_KEY,
@@ -13,10 +16,72 @@ import {
   startSession,
   tokenFromHash,
 } from "../src/ui/page/boot.js";
-import { visible } from "../src/ui/page/text.js";
+import {
+  accountEnvPayload,
+  handleBoardEnded,
+  hasVersionChanged,
+  parseSeatEnterResult,
+  parseUiInfo,
+} from "../src/ui/page/capabilities.js";
+import { renderRelations } from "../src/ui/page/collab.js";
+import {
+  claimPendingJoin,
+  createInboxSheetController,
+  fetchHubAddresses,
+  fetchProposalDetail,
+  rejectPendingJoin,
+  submitHubAccept,
+  submitProposalDecision,
+} from "../src/ui/page/inbox-sheet.js";
+import {
+  evaluateLiveNudges,
+  HISTORICAL_NUDGE_GRACE_MS,
+  MAX_SEEN_NUDGE_KEYS,
+  makeAlertSeatOpener,
+} from "../src/ui/page/notify.js";
+import {
+  applyLogRecord,
+  createOpsViewController,
+  parseRulesCheckJudged,
+} from "../src/ui/page/ops-view.js";
+import { createPopoversController } from "../src/ui/page/popovers.js";
+import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
+import { formatDurationShort, renderPlainText, visible } from "../src/ui/page/text.js";
+import { normalizeDecisionInbox } from "../src/ui/page/threads.js";
+import { renderTimelineRail } from "../src/ui/page/timeline-rail.js";
+import { renderTriageDock } from "../src/ui/page/triage-dock.js";
 
 const PAGE = new URL("../src/ui/page/", import.meta.url);
 const TOKEN = "BBBBBBBBBBBBBBBBBBBBBB";
+
+const EXPECTED_PAGE_SCRIPTS = [
+  "app.js",
+  "avatars.js",
+  "boot.js",
+  "canvas-camera.js",
+  "canvas-shared.js",
+  "capabilities.js",
+  "collab-view.js",
+  "collab.js",
+  "constellation.js",
+  "dom.js",
+  "graph.js",
+  "icons.js",
+  "inbox-sheet.js",
+  "model.js",
+  "motion.js",
+  "notify.js",
+  "ops-view.js",
+  "overlay.js",
+  "overview.js",
+  "perm-inspector.js",
+  "popovers.js",
+  "seat-drawer.js",
+  "text.js",
+  "threads.js",
+  "timeline-rail.js",
+  "triage-dock.js",
+];
 
 describe("visible", () => {
   // Fails if a control character, DEL, a C1 character, a line separator or a character that
@@ -178,11 +243,11 @@ describe("opening a session", () => {
   });
 });
 
-describe("the page's scripts", () => {
+describe("the page's scripts and assets", () => {
   // Fails if a page script uses any way of turning a string into HTML or code: innerHTML,
   // outerHTML, insertAdjacentHTML, document.write, eval, new Function, string timers,
   // DOMParser, createContextualFragment, srcdoc, or a localStorage/cookie credential.
-  it("no string becomes HTML or code", () => {
+  it("no string becomes HTML or code, and no unlisted msg.publish or attach command construction", () => {
     const forbidden = [
       /\binnerHTML\b/,
       /\bouterHTML\b/,
@@ -197,12 +262,2452 @@ describe("the page's scripts", () => {
       /\blocalStorage\b/,
       /\bdocument\.cookie\b/,
       /\bserviceWorker\.register\b/,
+      /\bmsg\.publish\b/,
+      /\bbatolin attach\b/,
+      /\bopenArtifactPreview\b/,
     ];
     const files = readdirSync(PAGE).filter((f) => f.endsWith(".js"));
-    assert.deepEqual(files.sort(), ["app.js", "boot.js", "model.js", "text.js"]);
+    assert.deepEqual(files.sort(), EXPECTED_PAGE_SCRIPTS);
     for (const f of files) {
       const text = readFileSync(new URL(f, PAGE), "utf8");
       for (const re of forbidden) assert.ok(!re.test(text), `${f}: ${re}`);
+    }
+  });
+
+  it("uiAssets() serves external app.css and every split page script", () => {
+    const assets = uiAssets();
+    const css = assets.get("app.css");
+    assert.ok(css !== undefined, "app.css must be present in uiAssets()");
+    assert.equal(css.type, "text/css; charset=utf-8");
+    assert.ok(css.body.length > 1000, "app.css must contain extracted stylesheet");
+    for (const script of EXPECTED_PAGE_SCRIPTS) {
+      const entry = assets.get(script);
+      assert.ok(entry !== undefined, `missing asset ${script}`);
+      assert.equal(entry.type, "text/javascript; charset=utf-8");
+    }
+  });
+
+  it("every relative ES module import across page scripts resolves to an exported symbol", () => {
+    const exportsByFile = new Map<string, Set<string>>();
+    for (const f of EXPECTED_PAGE_SCRIPTS) {
+      const src = readFileSync(new URL(f, PAGE), "utf8");
+      const ex = new Set<string>();
+      for (const m of src.matchAll(
+        /export\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z0-9_$]+)/g,
+      )) {
+        if (m[1]) ex.add(m[1]);
+      }
+      for (const m of src.matchAll(/export\s*\{([^}]+)\}/g)) {
+        for (const part of (m[1] ?? "").split(",")) {
+          const p = part.trim();
+          if (!p) continue;
+          const asM = /\bas\s+([A-Za-z0-9_$]+)$/.exec(p);
+          ex.add(asM?.[1] ?? p);
+        }
+      }
+      exportsByFile.set(f, ex);
+    }
+    for (const f of EXPECTED_PAGE_SCRIPTS) {
+      const src = readFileSync(new URL(f, PAGE), "utf8");
+      for (const m of src.matchAll(/import\s*\{([^}]+)\}\s*from\s*"\.\/([^"]+)"/g)) {
+        const target = m[2] ?? "";
+        const ex = exportsByFile.get(target);
+        assert.ok(ex !== undefined, `${f} imports missing module ./${target}`);
+        for (const part of (m[1] ?? "").split(",")) {
+          const p = part.trim();
+          if (!p) continue;
+          const orig = p.split(/\s+as\s+/)[0]?.trim() ?? "";
+          assert.ok(ex.has(orig), `${f} imports missing export "${orig}" from ./${target}`);
+        }
+      }
+    }
+  });
+});
+
+describe("0034 UI page API helpers", () => {
+  it("derives capabilities strictly from ui.info (api, version, presence)", () => {
+    const caps = parseUiInfo({ api: 1, version: "0.2.1", presence: ["passphrase"] });
+    assert.deepEqual(caps, {
+      api: 1,
+      version: "0.2.1",
+      presence: ["passphrase"],
+      supportsApiV1: true,
+      supportsPassphrase: true,
+    });
+
+    // Version string containing "demo" must NEVER grant passphrase capability when presence is empty.
+    const noPresence = parseUiInfo({ api: 1, version: "0.2.1-demo", presence: [] });
+    assert.equal(noPresence.supportsApiV1, true);
+    assert.equal(noPresence.supportsPassphrase, false);
+
+    assert.equal(hasVersionChanged("0.2.1", "0.2.1"), false);
+    assert.equal(hasVersionChanged("0.2.1", "0.2.2"), true);
+    assert.equal(hasVersionChanged("", "0.2.2"), false);
+  });
+
+  it("calls proposal.show and binds proposal.confirm / proposal.reject / hub.accept to its content_sha256", async () => {
+    const calls: { op: string; params: Record<string, unknown> | undefined }[] = [];
+    const sha = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let failChanged = false;
+
+    const ask = async (op: string, params?: Record<string, unknown>) => {
+      calls.push({ op, params });
+      if (op === "proposal.show") {
+        return {
+          ok: true as const,
+          result: {
+            proposal_id: params?.["proposal_id"],
+            kind: "line.rules",
+            may_confirm: true,
+            expires_at: "2026-12-22T18:00:00Z",
+            content_sha256: sha,
+            page: {
+              title: "Update rules on team-line",
+              widens: ["passive -> turn for sam-*"],
+              lines: ["line: team-line"],
+            },
+          },
+        };
+      }
+      if (op === "proposal.confirm") {
+        if (failChanged) {
+          return {
+            ok: false as const,
+            error: { code: "content_changed", message: "proposal changed" },
+          };
+        }
+        return { ok: true as const, result: { state: "confirmed" } };
+      }
+      if (op === "proposal.reject") {
+        return { ok: true as const, result: { state: "rejected" } };
+      }
+      if (op === "hub.addresses") {
+        return {
+          ok: true as const,
+          result: [{ address: "192.168.1.20:7420", interface: "en0" }],
+        };
+      }
+      if (op === "hub.accept") {
+        return {
+          ok: true as const,
+          result: { address: "192.168.1.20:7420", fingerprint: "sha256:abc", epoch: 2 },
+        };
+      }
+      return { ok: false as const, error: { code: "not_listed" } };
+    };
+
+    const shown = await fetchProposalDetail(ask, "prop_12345678901234567");
+    assert.equal(shown.ok, true);
+    if (!shown.ok) throw new Error("expected ok");
+    assert.equal(shown.detail.content_sha256, sha);
+    assert.deepEqual(shown.detail.page.widens, ["passive -> turn for sam-*"]);
+
+    const confirmed = await submitProposalDecision(ask, {
+      proposalId: shown.detail.proposal_id,
+      contentSha256: shown.detail.content_sha256,
+      action: "confirm",
+      passphrase: "correct horse battery staple",
+    });
+    assert.equal(confirmed.ok, true);
+    assert.deepEqual(calls[1], {
+      op: "proposal.confirm",
+      params: {
+        proposal_id: "prop_12345678901234567",
+        content_sha256: sha,
+        proof: { kind: "passphrase", passphrase: "correct horse battery staple" },
+      },
+    });
+
+    failChanged = true;
+    const stale = await submitProposalDecision(ask, {
+      proposalId: shown.detail.proposal_id,
+      contentSha256: shown.detail.content_sha256,
+      action: "confirm",
+      passphrase: "correct horse battery staple",
+    });
+    assert.equal(stale.ok, false);
+    if (!stale.ok) assert.equal(stale.error.code, "content_changed");
+
+    const addrs = await fetchHubAddresses(ask);
+    assert.equal(addrs.ok, true);
+    if (addrs.ok) assert.equal(addrs.addresses[0]?.address, "192.168.1.20:7420");
+
+    const accepted = await submitHubAccept(ask, {
+      proposalId: "prop_handover123456789",
+      contentSha256: sha,
+      listen: "192.168.1.20:7420",
+      sameUser: true,
+      passphrase: "correct horse battery staple",
+    });
+    assert.equal(accepted.ok, true);
+    assert.deepEqual(calls[calls.length - 1], {
+      op: "hub.accept",
+      params: {
+        proposal_id: "prop_handover123456789",
+        content_sha256: sha,
+        listen: "192.168.1.20:7420",
+        same_user: true,
+        proof: { kind: "passphrase", passphrase: "correct horse battery staple" },
+      },
+    });
+  });
+
+  it("claims pending join via join.claim and hands returned proposal_id to proposal.show", async () => {
+    const calls: { op: string; params: Record<string, unknown> | undefined }[] = [];
+    const ask = async (op: string, params?: Record<string, unknown>) => {
+      calls.push({ op, params });
+      if (op === "join.claim") {
+        return { ok: true as const, result: { proposal_id: "joinPropId0123456789AB" } };
+      }
+      if (op === "proposal.show") {
+        return {
+          ok: true as const,
+          result: {
+            proposal_id: params?.["proposal_id"],
+            kind: "device.join",
+            may_confirm: true,
+            expires_at: "2026-12-22T18:15:00Z",
+            content_sha256: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+            page: {
+              title: "Approve alice-air",
+              widens: ["Grant LAN membership to alice-air"],
+              lines: ["verification_code: A7F2-91C4"],
+            },
+          },
+        };
+      }
+      if (op === "join.reject") {
+        return { ok: true as const, result: {} };
+      }
+      return { ok: false as const, error: { code: "not_listed" } };
+    };
+
+    const claimed = await claimPendingJoin(ask, 1);
+    assert.deepEqual(claimed, { ok: true, proposal_id: "joinPropId0123456789AB" });
+    if (!claimed.ok) throw new Error("expected ok");
+    const detail = await fetchProposalDetail(ask, claimed.proposal_id);
+    assert.equal(detail.ok, true);
+    if (detail.ok) {
+      assert.ok(detail.detail.page.lines.some((l) => l.includes("A7F2-91C4")));
+    }
+    assert.deepEqual(
+      calls.map((c) => c.op),
+      ["join.claim", "proposal.show"],
+    );
+
+    const rejected = await rejectPendingJoin(ask, 2);
+    assert.equal(rejected.ok, true);
+  });
+
+  it("parses seat.enter, maps account.add env payloads, and detects widening rule changes", async () => {
+    const enter = parseSeatEnterResult({
+      where: "remote",
+      opened: false,
+      command: {
+        argv: ["claude", "--resume", "sess_1"],
+        env: { CLAUDE_CONFIG_DIR: "~/.claude-work" },
+        shell: "CLAUDE_CONFIG_DIR=~/.claude-work claude --resume sess_1",
+        device_name: "dev-desktop",
+      },
+    });
+    assert.deepEqual(enter, {
+      where: "remote",
+      opened: false,
+      command: {
+        argv: ["claude", "--resume", "sess_1"],
+        env: { CLAUDE_CONFIG_DIR: "~/.claude-work" },
+        shell: "CLAUDE_CONFIG_DIR=~/.claude-work claude --resume sess_1",
+        device_name: "dev-desktop",
+      },
+    });
+    assert.equal(parseSeatEnterResult({ where: "local", opened: false }), null);
+
+    assert.deepEqual(accountEnvPayload("claude-code", "/Users/alice/.claude-work"), {
+      host: "claude-code",
+      env: { CLAUDE_CONFIG_DIR: "/Users/alice/.claude-work" },
+    });
+    assert.deepEqual(accountEnvPayload("dsh", "/Users/alice/.dsh"), {
+      host: "dsh",
+      env: { DSH_HOME: "/Users/alice/.dsh" },
+    });
+    assert.deepEqual(accountEnvPayload("antigravity", "/ignored"), {
+      host: "antigravity",
+      env: {},
+    });
+
+    const parsed = parseRulesCheckJudged({
+      ok: true,
+      problems: [],
+      widens: ["names: names removed"],
+      lines: ["limits: lowered"],
+      takes_effect: true,
+      widens_sha256: "HASH_WIDENS_123",
+    });
+    assert.deepEqual(parsed, {
+      ok: true,
+      problems: [],
+      widens: ["names: names removed"],
+      lines: ["limits: lowered"],
+      takes_effect: true,
+      widens_sha256: "HASH_WIDENS_123",
+    });
+    // Fail closed on legacy pre-#441 { ok, problems } responses or missing hash for widenings.
+    assert.equal(parseRulesCheckJudged({ ok: true, problems: [] }), null);
+    assert.equal(
+      parseRulesCheckJudged({
+        ok: true,
+        problems: [],
+        widens: ["names widened"],
+        lines: [],
+        takes_effect: true,
+        widens_sha256: null,
+      }),
+      null,
+    );
+    assert.deepEqual(parseRulesCheckJudged({ ok: false, problems: [{ severity: "error" }] }), {
+      ok: false,
+      problems: [{ severity: "error" }],
+      widens: null,
+      lines: null,
+      takes_effect: null,
+      widens_sha256: null,
+    });
+    const unseen = await call(
+      async () => ({
+        status: 400,
+        json: async () => ({
+          ok: false,
+          error: {
+            code: "widens_unseen",
+            message: "show first",
+            widens: ["names widened"],
+            widens_sha256: "W_SHA_1",
+          },
+        }),
+      }),
+      "cred",
+      "rules.write",
+      { line: "team" },
+    );
+    assert.deepEqual(unseen, {
+      ok: false,
+      status: 400,
+      error: {
+        code: "widens_unseen",
+        message: "show first",
+        widens: ["names widened"],
+        widens_sha256: "W_SHA_1",
+      },
+    });
+  });
+
+  it("gates live nudge seeding until backfill & msg.get drain finish, ignores historical threads, and bounds seen keys", () => {
+    const activatedAt = 1_700_000_000_000;
+    const seen = new Set<string>();
+
+    // While backfill is still running or msg.get fetches are in-flight, seeding MUST NOT complete.
+    const r1 = evaluateLiveNudges({
+      seeded: false,
+      backfillDone: false,
+      inFlightCount: 0,
+      queueLength: 0,
+      seenKeys: seen,
+      lineActivatedAt: activatedAt,
+      alerts: [{ key: "alert:a" }],
+      doneThreads: [{ key: "done:my-fleet:t1", updatedMs: activatedAt - 60_000 }],
+      completions: [{ key: "comp:my-fleet:ui:c1", finishedMs: activatedAt - 30_000 }],
+    });
+    assert.equal(r1.nextSeeded, false);
+    assert.equal(r1.freshAlerts.length, 0);
+    assert.equal(r1.freshDone.length, 0);
+    assert.equal(r1.freshCompletions.length, 0);
+
+    const r2 = evaluateLiveNudges({
+      seeded: r1.nextSeeded,
+      backfillDone: true,
+      inFlightCount: 1,
+      queueLength: 0,
+      seenKeys: seen,
+      lineActivatedAt: activatedAt,
+      alerts: [{ key: "alert:a" }],
+      doneThreads: [{ key: "done:my-fleet:t2", updatedMs: activatedAt - 5_000 }],
+      completions: [],
+    });
+    assert.equal(r2.nextSeeded, false, "in-flight msg.get keeps seeding pending");
+    assert.equal(r2.freshDone.length, 0);
+
+    // Once backfillDone && inFlightCount === 0 && queueLength === 0, seeding completes silently.
+    const r3 = evaluateLiveNudges({
+      seeded: r2.nextSeeded,
+      backfillDone: true,
+      inFlightCount: 0,
+      queueLength: 0,
+      seenKeys: seen,
+      lineActivatedAt: activatedAt,
+      alerts: [{ key: "alert:a" }],
+      doneThreads: [{ key: "done:my-fleet:t2", updatedMs: activatedAt - 5_000 }],
+      completions: [],
+    });
+    assert.equal(r3.nextSeeded, true);
+    assert.equal(r3.freshAlerts.length, 0);
+    assert.equal(r3.freshDone.length, 0);
+
+    // After seeding: a late-arriving historical done thread older than lineActivatedAt - 10s is suppressed,
+    // while a brand-new live done thread / alert fires.
+    const r4 = evaluateLiveNudges({
+      seeded: true,
+      backfillDone: true,
+      inFlightCount: 0,
+      queueLength: 0,
+      seenKeys: seen,
+      lineActivatedAt: activatedAt,
+      alerts: [{ key: "alert:a" }, { key: "alert:new" }],
+      doneThreads: [
+        {
+          key: "done:my-fleet:old",
+          updatedMs: activatedAt - HISTORICAL_NUDGE_GRACE_MS - 1,
+        },
+        { key: "done:my-fleet:fresh", updatedMs: activatedAt + 500 },
+      ],
+      completions: [
+        {
+          key: "comp:my-fleet:ui:old",
+          finishedMs: activatedAt - HISTORICAL_NUDGE_GRACE_MS - 1,
+        },
+        { key: "comp:my-fleet:ui:fresh", finishedMs: activatedAt + 500 },
+      ],
+    });
+    assert.deepEqual(
+      r4.freshAlerts.map((x) => x.key),
+      ["alert:new"],
+    );
+    assert.deepEqual(
+      r4.freshDone.map((x) => x.key),
+      ["done:my-fleet:fresh"],
+    );
+    assert.deepEqual(
+      r4.freshCompletions.map((x) => x.key),
+      ["comp:my-fleet:ui:fresh"],
+    );
+
+    // Seen set stays bounded at MAX_SEEN_NUDGE_KEYS.
+    const bounded = new Set<string>();
+    evaluateLiveNudges({
+      seeded: false,
+      backfillDone: true,
+      inFlightCount: 0,
+      queueLength: 0,
+      seenKeys: bounded,
+      lineActivatedAt: activatedAt,
+      alerts: Array.from({ length: MAX_SEEN_NUDGE_KEYS + 40 }, (_, i) => ({ key: `k:${i}` })),
+      doneThreads: [],
+      completions: [],
+    });
+    assert.equal(bounded.size, MAX_SEEN_NUDGE_KEYS);
+  });
+});
+
+describe("renderPlainText (pure DOM, CSP safe)", () => {
+  type FakeNode = {
+    tag: string;
+    className: string;
+    textContent: string;
+    href?: string;
+    target?: string;
+    rel?: string;
+    type?: string;
+    title?: string;
+    children: FakeNode[];
+    listeners: Record<string, ((ev: { stopPropagation: () => void }) => void)[]>;
+    classList: {
+      set: Set<string>;
+      add: (...c: string[]) => void;
+      remove: (...c: string[]) => void;
+      contains: (c: string) => boolean;
+      toggle: (c: string, force?: boolean) => void;
+    };
+    appendChild: (n: FakeNode) => FakeNode;
+    append: (...ns: FakeNode[]) => void;
+    addEventListener: (ev: string, fn: (e: { stopPropagation: () => void }) => void) => void;
+  };
+
+  function fakeDoc() {
+    const makeEl = (tag: string): FakeNode => {
+      const set = new Set<string>();
+      const node: FakeNode = {
+        tag,
+        className: "",
+        textContent: "",
+        children: [],
+        listeners: {},
+        classList: {
+          set,
+          add: (...cs) => {
+            for (const c of cs) set.add(c);
+          },
+          remove: (...cs) => {
+            for (const c of cs) set.delete(c);
+          },
+          contains: (c) => set.has(c),
+          toggle: (c, force) => {
+            const on = force === undefined ? !set.has(c) : force;
+            if (on) set.add(c);
+            else set.delete(c);
+          },
+        },
+        appendChild: (n) => {
+          node.children.push(n);
+          return n;
+        },
+        append: (...ns) => {
+          node.children.push(...ns);
+        },
+        addEventListener: (ev, fn) => {
+          const list = node.listeners[ev] ?? [];
+          list.push(fn);
+          node.listeners[ev] = list;
+        },
+      };
+      return node;
+    };
+    return {
+      createElement: (tag: string) => makeEl(tag),
+      createElementNS: (_ns: string, tag: string) => makeEl(tag),
+      createTextNode: (txt: string) => ({ ...makeEl("#text"), textContent: txt }),
+    };
+  }
+
+  function findAll(root: FakeNode, pred: (n: FakeNode) => boolean): FakeNode[] {
+    const out: FakeNode[] = [];
+    const walk = (n: FakeNode) => {
+      if (pred(n)) out.push(n);
+      for (const ch of n.children) walk(ch);
+    };
+    walk(root);
+    return out;
+  }
+
+  it("renders literal plain text with no link spoofing, no dropped table columns, and visible bidi marks", () => {
+    const doc = fakeDoc();
+    const raw = [
+      "See [https://github.com/fluxvita/batolin](https://evil.example/x)",
+      "File [app.js](file:///tmp/demo/app.js) and [bad](javascript:alert(1))",
+      "| A | B |",
+      "| --- | --- |",
+      "| 1 | 2 | EXTRA_COL |",
+      "bidi \u202espoof",
+    ].join("\n");
+
+    const el = renderPlainText(
+      doc as unknown as Parameters<typeof renderPlainText>[0],
+      raw,
+    ) as unknown as FakeNode;
+
+    assert.equal(findAll(el, (n) => n.tag === "a").length, 0);
+    assert.equal(findAll(el, (n) => n.tag === "table").length, 0);
+    assert.equal(findAll(el, (n) => n.className === "md-file-chip").length, 0);
+    const body = el.children[0]?.textContent ?? "";
+    assert.ok(body.includes("[https://github.com/fluxvita/batolin](https://evil.example/x)"));
+    assert.ok(body.includes("[app.js](file:///tmp/demo/app.js)"));
+    assert.ok(body.includes("EXTRA_COL"));
+    assert.ok(body.includes("⟨U+202E⟩"));
+  });
+
+  it("formats short durations and clamps collapsible long plain-text replies", () => {
+    assert.equal(formatDurationShort(15_000), "15s");
+    assert.equal(formatDurationShort(134_000), "2m14s");
+    assert.equal(formatDurationShort(3_660_000), "1h01m");
+
+    const doc = fakeDoc();
+    const longText = Array.from({ length: 26 }, (_, i) => `- line ${i + 1}`).join("\n");
+    const root = renderPlainText(
+      doc as unknown as Parameters<typeof renderPlainText>[0],
+      longText,
+      {
+        collapsible: true,
+        collapseLines: 10,
+      },
+    ) as unknown as FakeNode;
+    const content = root.children[0];
+    const toggle = root.children[1];
+    assert.ok(content !== undefined && toggle !== undefined);
+    assert.equal(content.classList.contains("is-clamped"), true);
+    assert.equal(toggle.textContent, "Show more");
+    toggle.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+    assert.equal(content.classList.contains("is-clamped"), false);
+    assert.equal(toggle.textContent, "Collapse");
+
+    const events: boolean[] = [];
+    const expandedRoot = renderPlainText(
+      doc as unknown as Parameters<typeof renderPlainText>[0],
+      longText,
+      {
+        collapsible: true,
+        collapseLines: 10,
+        expanded: true,
+        onToggleExpand: (next) => events.push(next),
+      },
+    ) as unknown as FakeNode;
+    const expContent = expandedRoot.children[0];
+    const expToggle = expandedRoot.children[1];
+    assert.ok(expContent !== undefined && expToggle !== undefined);
+    assert.equal(expContent.classList.contains("is-clamped"), false);
+    assert.equal(expToggle.textContent, "Collapse");
+    expToggle.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+    assert.equal(expContent.classList.contains("is-clamped"), true);
+    assert.equal(expToggle.textContent, "Show more");
+    assert.deepEqual(events, [false]);
+  });
+});
+
+describe("0034 controllers (real server shapes & mutation guards)", () => {
+  type FakeEl = {
+    tag: string;
+    id: string;
+    className: string;
+    textContent: string;
+    value: string;
+    type: string;
+    autocomplete: string;
+    placeholder: string;
+    title: string;
+    spellcheck: boolean;
+    hidden: boolean;
+    disabled: boolean;
+    checked: boolean;
+    tabIndex: number;
+    scrollTop: number;
+    dataset: Record<string, string>;
+    attrs: Record<string, string>;
+    children: FakeEl[];
+    readonly childNodes: FakeEl[];
+    listeners: Record<
+      string,
+      ((ev: { preventDefault?: () => void; stopPropagation?: () => void }) => unknown)[]
+    >;
+    classList: {
+      set: Set<string>;
+      add: (...c: string[]) => void;
+      remove: (...c: string[]) => void;
+      contains: (c: string) => boolean;
+      toggle: (c: string, force?: boolean) => void;
+    };
+    parentNode: FakeEl | null;
+    readonly nextElementSibling: FakeEl | null;
+    appendChild: (n: FakeEl) => FakeEl;
+    append: (...ns: FakeEl[]) => void;
+    insertBefore: (n: FakeEl, ref: FakeEl | null) => FakeEl;
+    remove: () => void;
+    replaceChildren: (...ns: FakeEl[]) => void;
+    addEventListener: (
+      ev: string,
+      fn: (e: { preventDefault?: () => void; stopPropagation?: () => void }) => unknown,
+    ) => void;
+    getAttribute: (k: string) => string | null;
+    setAttribute: (k: string, v: string) => void;
+    removeAttribute: (k: string) => void;
+    focus: () => void;
+    blur: () => void;
+    contains: (other: FakeEl | null) => boolean;
+    querySelector: (sel: string) => FakeEl | null;
+    getBoundingClientRect: () => { width: number; height: number; top: number; left: number };
+    dispatch: (ev: string) => Promise<void>;
+  };
+
+  function installFakeDom(ids: string[]) {
+    const byId = new Map<string, FakeEl>();
+    const makeEl = (tag: string, id = ""): FakeEl => {
+      const set = new Set<string>();
+      const node: FakeEl = {
+        tag,
+        id,
+        className: "",
+        textContent: "",
+        value: "",
+        type: "",
+        autocomplete: "",
+        placeholder: "",
+        title: "",
+        spellcheck: false,
+        hidden: false,
+        disabled: false,
+        checked: false,
+        tabIndex: 0,
+        scrollTop: 0,
+        dataset: {},
+        attrs: {},
+        children: [],
+        get childNodes() {
+          return node.children;
+        },
+        listeners: {},
+        classList: {
+          set,
+          add: (...cs) => {
+            for (const c of cs) set.add(c);
+          },
+          remove: (...cs) => {
+            for (const c of cs) set.delete(c);
+          },
+          contains: (c) => set.has(c),
+          toggle: (c, force) => {
+            const on = force === undefined ? !set.has(c) : force;
+            if (on) set.add(c);
+            else set.delete(c);
+          },
+        },
+        parentNode: null,
+        get nextElementSibling() {
+          if (node.parentNode === null) return null;
+          const idx = node.parentNode.children.indexOf(node);
+          return idx >= 0 ? (node.parentNode.children[idx + 1] ?? null) : null;
+        },
+        appendChild: (n) => {
+          n.parentNode = node;
+          node.children.push(n);
+          return n;
+        },
+        append: (...ns) => {
+          for (const n of ns) {
+            n.parentNode = node;
+            node.children.push(n);
+          }
+        },
+        insertBefore: (n, ref) => {
+          n.remove();
+          n.parentNode = node;
+          if (ref === null) {
+            node.children.push(n);
+            return n;
+          }
+          const idx = node.children.indexOf(ref);
+          if (idx < 0) node.children.push(n);
+          else node.children.splice(idx, 0, n);
+          return n;
+        },
+        remove: () => {
+          if (node.parentNode === null) return;
+          const idx = node.parentNode.children.indexOf(node);
+          if (idx >= 0) node.parentNode.children.splice(idx, 1);
+          node.parentNode = null;
+        },
+        replaceChildren: (...ns) => {
+          for (const prev of node.children) prev.parentNode = null;
+          for (const n of ns) n.parentNode = node;
+          node.children = [...ns];
+        },
+        addEventListener: (ev, fn) => {
+          const list = node.listeners[ev] ?? [];
+          list.push(fn);
+          node.listeners[ev] = list;
+        },
+        getAttribute: (k) => node.attrs[k] ?? null,
+        setAttribute: (k, v) => {
+          node.attrs[k] = v;
+        },
+        removeAttribute: (k) => {
+          delete node.attrs[k];
+        },
+        focus: () => {
+          fakeDocument.activeElement = node;
+        },
+        blur: () => {
+          if (fakeDocument.activeElement === node) fakeDocument.activeElement = null;
+        },
+        contains: (other) => {
+          if (other === null) return false;
+          if (other === node) return true;
+          return node.children.some((c) => c.contains(other));
+        },
+        querySelector: () => null,
+        getBoundingClientRect: () => ({ width: 80, height: 28, top: 0, left: 0 }),
+        dispatch: async (ev) => {
+          for (const fn of node.listeners[ev] ?? []) {
+            await fn({ preventDefault: () => {}, stopPropagation: () => {} });
+          }
+        },
+      };
+      return node;
+    };
+
+    const roots: FakeEl[] = ids.map((id) => {
+      const n = makeEl("div", id);
+      byId.set(id, n);
+      return n;
+    });
+
+    const findById = (id: string, cur: FakeEl): FakeEl | null => {
+      if (cur.id === id) return cur;
+      for (const ch of cur.children) {
+        const hit = findById(id, ch);
+        if (hit !== null) return hit;
+      }
+      return null;
+    };
+    const findAll = (cur: FakeEl, pred: (n: FakeEl) => boolean): FakeEl[] => {
+      const out: FakeEl[] = [];
+      if (pred(cur)) out.push(cur);
+      for (const ch of cur.children) out.push(...findAll(ch, pred));
+      return out;
+    };
+    const body = makeEl("body");
+    const fakeDocument = {
+      activeElement: null as FakeEl | null,
+      body,
+      createElement: (tag: string) => makeEl(tag),
+      createElementNS: (_ns: string, tag: string) => makeEl(tag),
+      createTextNode: (txt: string) => ({ ...makeEl("#text"), textContent: txt }),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getElementById: (id: string) => {
+        const top = byId.get(id);
+        if (top !== undefined) return top;
+        for (const r of roots) {
+          const hit = findById(id, r);
+          if (hit !== null) return hit;
+        }
+        return null;
+      },
+    };
+    const prevDoc = (globalThis as Record<string, unknown>)["document"];
+    const prevRaf = (globalThis as Record<string, unknown>)["requestAnimationFrame"];
+    const prevCaf = (globalThis as Record<string, unknown>)["cancelAnimationFrame"];
+    const prevWin = (globalThis as Record<string, unknown>)["window"];
+    const prevHTMLEl = (globalThis as Record<string, unknown>)["HTMLElement"];
+    const prevHTMLBtn = (globalThis as Record<string, unknown>)["HTMLButtonElement"];
+    (globalThis as Record<string, unknown>)["document"] = fakeDocument;
+    (globalThis as Record<string, unknown>)["requestAnimationFrame"] = (fn: () => void) => {
+      fn();
+      return 0;
+    };
+    (globalThis as Record<string, unknown>)["cancelAnimationFrame"] = () => {};
+    (globalThis as Record<string, unknown>)["window"] = {
+      matchMedia: () => ({ matches: true }),
+    };
+    (globalThis as Record<string, unknown>)["HTMLElement"] = class {};
+    (globalThis as Record<string, unknown>)["HTMLButtonElement"] = class {};
+
+    const restore = () => {
+      (globalThis as Record<string, unknown>)["document"] = prevDoc;
+      (globalThis as Record<string, unknown>)["requestAnimationFrame"] = prevRaf;
+      (globalThis as Record<string, unknown>)["cancelAnimationFrame"] = prevCaf;
+      (globalThis as Record<string, unknown>)["window"] = prevWin;
+      (globalThis as Record<string, unknown>)["HTMLElement"] = prevHTMLEl;
+      (globalThis as Record<string, unknown>)["HTMLButtonElement"] = prevHTMLBtn;
+    };
+    return {
+      doc: fakeDocument,
+      el: (id: string) => byId.get(id) ?? makeEl("div", id),
+      findAll,
+      restore,
+    };
+  }
+
+  async function flush() {
+    await new Promise((r) => setTimeout(r, 0));
+  }
+
+  it("inbox sheet checks state, clears password field, binds exact proposal_id/hash, and claims by returned id", async () => {
+    const dom = installFakeDom(["proposal-sheet", "proposal-backdrop"]);
+    try {
+      const PROPOSAL_ID = "propIdFromServer012345";
+      const CLAIMED_ID = "claimedFromHub01234567";
+      const SHA = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+      const EXP_SEC = Math.floor((Date.now() + 900_000) / 1000);
+      let confirmReply: Record<string, unknown> = { state: "failed", reason: "rules_changed" };
+      const calls: { op: string; params: Record<string, unknown> | undefined }[] = [];
+      const history: unknown[] = [];
+      const receipts: string[] = [];
+
+      const page = {
+        activeProposal: null,
+        activeJoin: null,
+        activeDecision: null,
+        decisionCtxExpanded: false,
+        capabilities: { supportsPassphrase: true },
+      };
+      const ctrl = createInboxSheetController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>) => {
+          calls.push({ op, params });
+          if (op === "proposal.show") {
+            return {
+              ok: true as const,
+              result: {
+                proposal_id: params?.["proposal_id"],
+                kind: "line.rules",
+                may_confirm: true,
+                expires_at: EXP_SEC,
+                content_sha256: SHA,
+                page: {
+                  title: "Update rules",
+                  widens: ["seats[].publish widened to >"],
+                  lines: ["verification_code: 1234-5678"],
+                },
+              },
+            };
+          }
+          if (op === "proposal.confirm") return { ok: true as const, result: confirmReply };
+          if (op === "proposal.reject") return { ok: true as const, result: { state: "rejected" } };
+          if (op === "join.claim")
+            return { ok: true as const, result: { proposal_id: CLAIMED_ID } };
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        isOverlaySurface: false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        refreshInbox: async () => {},
+        recordHistory: (e: unknown) => history.push(e),
+        showReceipt: (msg: string) => receipts.push(msg),
+        enterSeatAction: async () => {},
+        openSeatDrawer: () => {},
+        snoozeBlocker: () => {},
+      });
+
+      // 1) Open proposal with real integer-second exp from proposal.show (#3)
+      await ctrl.openProposalSheet(PROPOSAL_ID);
+      const sheet = dom.el("proposal-sheet");
+      assert.equal(sheet.hidden, false);
+      assert.equal(
+        (page.activeProposal as unknown as { detail: { expires_at_ms: number } }).detail
+          .expires_at_ms,
+        EXP_SEC * 1000,
+      );
+
+      // Mutation 4: passphrase field MUST be type="password" and autocomplete="off"
+      const pass = dom.doc.getElementById("prop-passphrase");
+      assert.ok(pass !== null);
+      assert.equal(pass.type, "password");
+      assert.equal(pass.autocomplete, "off");
+
+      // Mutation 5 + 3 + 1: `failed` MUST fail without closing sheet, MUST clear passphrase, MUST pass real proposal_id (not hash)
+      const form = dom.findAll(sheet, (n) => n.tag === "form")[0];
+      assert.ok(form !== undefined);
+      pass.value = "my-secret-passphrase";
+      await form.dispatch("submit");
+      await flush();
+      assert.equal(pass.value, "");
+      assert.equal(page.activeProposal !== null, true);
+      assert.equal(history.length, 0);
+      assert.equal(receipts.length, 0);
+      const errsFailed = dom.findAll(sheet, (n) => n.className === "prop-err" && !n.hidden);
+      assert.ok(
+        errsFailed.some(
+          (e) => e.textContent.includes("failed") && e.textContent.includes("rules_changed"),
+        ),
+      );
+      assert.equal(calls[calls.length - 1]?.op, "proposal.confirm");
+      assert.equal(calls[calls.length - 1]?.params?.["proposal_id"], PROPOSAL_ID);
+      assert.equal(calls[calls.length - 1]?.params?.["content_sha256"], SHA);
+
+      // `not_pending` MUST fail without closing sheet
+      confirmReply = { state: "not_pending" };
+      pass.value = "my-secret-passphrase";
+      await form.dispatch("submit");
+      await flush();
+      assert.equal(pass.value, "");
+      assert.equal(page.activeProposal !== null, true);
+      assert.equal(history.length, 0);
+      assert.ok(
+        dom
+          .findAll(sheet, (n) => n.className === "prop-err" && !n.hidden)
+          .some((e) => e.textContent.includes("not_pending")),
+      );
+
+      // `pending` MUST display confirm_by and NOT close sheet
+      confirmReply = {
+        state: "pending",
+        confirm_by: { account: "lan:alice", device_name: "backup-mac" },
+      };
+      pass.value = "my-secret-passphrase";
+      await form.dispatch("submit");
+      await flush();
+      assert.equal(pass.value, "");
+      assert.equal(page.activeProposal !== null, true);
+      assert.equal(history.length, 0);
+      assert.ok(
+        dom
+          .findAll(sheet, (n) => n.className === "prop-err" && !n.hidden)
+          .some((e) => e.textContent.includes("lan:alice") && e.textContent.includes("backup-mac")),
+      );
+
+      // `confirmed` succeeds, clears passphrase, records history, and closes sheet
+      confirmReply = { state: "confirmed" };
+      pass.value = "my-secret-passphrase";
+      await form.dispatch("submit");
+      await flush();
+      assert.equal(pass.value, "");
+      assert.equal(page.activeProposal, null);
+      assert.equal(history.length, 1);
+      assert.equal(receipts.length, 1);
+
+      // Mutation 2: join.claim -> proposal.show MUST pass returned proposal_id, never index
+      ctrl.openJoinSheet({
+        index: 7,
+        device_name: "new-laptop",
+        address: "192.168.1.55",
+        created: new Date().toISOString(),
+        rejoin: false,
+      });
+      const claimBtn = dom.findAll(sheet, (n) => n.dataset["joinClaim"] === "1")[0];
+      assert.ok(claimBtn !== undefined);
+      await claimBtn.dispatch("click");
+      const showAfterClaim = calls.slice(-1)[0];
+      assert.equal(showAfterClaim?.op, "proposal.show");
+      assert.equal(showAfterClaim?.params?.["proposal_id"], CLAIMED_ID);
+      assert.notEqual(showAfterClaim?.params?.["proposal_id"], "7");
+      assert.notEqual(showAfterClaim?.params?.["proposal_id"], 7);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("preserves typed passphrase when hub.addresses arrives and explains same_user consequence (#10, #11)", async () => {
+    const dom = installFakeDom(["proposal-sheet", "proposal-backdrop"]);
+    try {
+      let resolveAddrs!: (v: unknown) => void;
+      const addrPromise = new Promise((r) => {
+        resolveAddrs = r;
+      });
+      const page = {
+        activeProposal: null,
+        activeJoin: null,
+        activeDecision: null,
+        decisionCtxExpanded: false,
+        capabilities: { supportsPassphrase: true },
+      };
+      const ctrl = createInboxSheetController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string) => {
+          if (op === "proposal.show") {
+            return {
+              ok: true as const,
+              result: {
+                proposal_id: "handoverProp0123456789",
+                kind: "hub.handover",
+                may_confirm: true,
+                target_here: true,
+                expires_at: Math.floor((Date.now() + 600_000) / 1000),
+                content_sha256: "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+                page: { title: "Hand over hub", widens: [], lines: ["target: this device"] },
+              },
+            };
+          }
+          if (op === "hub.addresses") return addrPromise;
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        isOverlaySurface: false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        refreshInbox: async () => {},
+        recordHistory: () => {},
+        showReceipt: () => {},
+        enterSeatAction: async () => {},
+        openSeatDrawer: () => {},
+        snoozeBlocker: () => {},
+      });
+
+      const openP = ctrl.openProposalSheet("handoverProp0123456789");
+      await flush();
+      const pass = dom.doc.getElementById("prop-passphrase");
+      assert.ok(pass !== null);
+      pass.value = "keep-me-typed";
+
+      resolveAddrs({
+        ok: true,
+        result: [{ address: "192.168.1.20:7420", interface: "en0" }],
+      });
+      await openP;
+
+      assert.equal(dom.doc.getElementById("prop-passphrase"), pass);
+      assert.equal(pass.value, "keep-me-typed");
+      assert.ok(dom.doc.getElementById("prop-hub-listen") !== null);
+      const sheetText = dom
+        .findAll(dom.el("proposal-sheet"), (n) => n.tag === "span")
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(sheetText.includes("current OS user's directory"));
+      assert.ok(sheetText.includes("can modify it directly"));
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("handles hub.handover target_here=true (hub.accept), false (proposal.confirm), and null (fail closed) (#4)", async () => {
+    const dom = installFakeDom(["proposal-sheet", "proposal-backdrop"]);
+    try {
+      let targetHere: boolean | null = false;
+      const calls: { op: string; params: Record<string, unknown> | undefined }[] = [];
+      const page = {
+        activeProposal: null,
+        activeJoin: null,
+        activeDecision: null,
+        decisionCtxExpanded: false,
+        capabilities: { supportsPassphrase: true },
+      };
+      const ctrl = createInboxSheetController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>) => {
+          calls.push({ op, params });
+          if (op === "proposal.show") {
+            return {
+              ok: true as const,
+              result: {
+                proposal_id: "handoverTarget01234567",
+                kind: "hub.handover",
+                may_confirm: true,
+                ...(targetHere !== null ? { target_here: targetHere } : {}),
+                expires_at: Math.floor((Date.now() + 600_000) / 1000),
+                content_sha256: "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+                page: { title: "Hand over hub", widens: [], lines: ["target: backup-mac"] },
+              },
+            };
+          }
+          if (op === "proposal.confirm") {
+            return {
+              ok: true as const,
+              result: {
+                state: "pending",
+                confirm_by: { account: "lan:alice", device_name: "backup-mac" },
+              },
+            };
+          }
+          if (op === "proposal.reject") return { ok: true as const, result: { state: "rejected" } };
+          if (op === "hub.addresses") {
+            return {
+              ok: true as const,
+              result: [{ address: "192.168.1.20:7420", interface: "en0" }],
+            };
+          }
+          if (op === "hub.accept") {
+            return {
+              ok: true as const,
+              result: { address: "192.168.1.20:7420", fingerprint: "f", epoch: 2 },
+            };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        isOverlaySurface: false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        refreshInbox: async () => {},
+        recordHistory: () => {},
+        showReceipt: () => {},
+        enterSeatAction: async () => {},
+        openSeatDrawer: () => {},
+        snoozeBlocker: () => {},
+      });
+
+      const sheet = dom.el("proposal-sheet");
+
+      // target_here: false -> administrator's first confirmation uses proposal.confirm (no hub.addresses, no same_user)
+      await ctrl.openProposalSheet("handoverTarget01234567");
+      assert.equal(
+        calls.some((c) => c.op === "hub.addresses"),
+        false,
+      );
+      assert.equal(dom.doc.getElementById("prop-same-user"), null);
+      const passFirst = dom.doc.getElementById("prop-passphrase");
+      const formFirst = dom.findAll(sheet, (n) => n.tag === "form")[0];
+      assert.ok(passFirst !== null && formFirst !== undefined);
+      passFirst.value = "first-confirm-secret";
+      await formFirst.dispatch("submit");
+      await flush();
+      assert.equal(passFirst.value, "");
+      assert.equal(calls.slice(-1)[0]?.op, "proposal.confirm");
+      assert.equal(page.activeProposal !== null, true);
+      assert.ok(
+        dom
+          .findAll(sheet, (n) => n.className === "prop-err" && !n.hidden)
+          .some((e) => e.textContent.includes("backup-mac")),
+      );
+
+      // target_here missing/null -> fail closed: no confirm button, no hub.addresses, reject still works
+      targetHere = null;
+      calls.length = 0;
+      await ctrl.openProposalSheet("handoverTarget01234567");
+      assert.equal(
+        calls.some((c) => c.op === "hub.addresses"),
+        false,
+      );
+      assert.equal(dom.findAll(sheet, (n) => n.dataset["propConfirm"] === "1").length, 0);
+      const passUnknown = dom.doc.getElementById("prop-passphrase");
+      const formUnknown = dom.findAll(sheet, (n) => n.tag === "form")[0];
+      assert.ok(passUnknown !== null && formUnknown !== undefined);
+      passUnknown.value = "should-clear-on-enter";
+      await formUnknown.dispatch("submit");
+      await flush();
+      assert.equal(passUnknown.value, "");
+      assert.equal(
+        calls.some((c) => c.op === "hub.accept" || c.op === "proposal.confirm"),
+        false,
+      );
+      assert.ok(
+        dom
+          .findAll(sheet, (n) => n.className === "prop-err" && !n.hidden)
+          .some((e) => e.textContent.includes("target_here")),
+      );
+      const passWithdraw = dom.doc.getElementById("prop-passphrase");
+      const rejectBtn = dom
+        .findAll(sheet, (n) => n.tag === "button")
+        .find((n) => n.textContent === "Reject proposal");
+      assert.ok(passWithdraw !== null && rejectBtn !== undefined);
+      passWithdraw.value = "withdraw-secret";
+      await rejectBtn.dispatch("click");
+      await flush();
+      assert.equal(calls.slice(-1)[0]?.op, "proposal.reject");
+      assert.equal(page.activeProposal, null);
+
+      // target_here: true -> fetches hub.addresses and submits hub.accept
+      targetHere = true;
+      calls.length = 0;
+      await ctrl.openProposalSheet("handoverTarget01234567");
+      assert.equal(
+        calls.some((c) => c.op === "hub.addresses"),
+        true,
+      );
+      assert.ok(dom.doc.getElementById("prop-same-user") !== null);
+      const passAccept = dom.doc.getElementById("prop-passphrase");
+      const formAccept = dom.findAll(sheet, (n) => n.tag === "form")[0];
+      assert.ok(passAccept !== null && formAccept !== undefined);
+      passAccept.value = "accept-secret";
+      await formAccept.dispatch("submit");
+      await flush();
+      assert.equal(passAccept.value, "");
+      assert.equal(calls.slice(-1)[0]?.op, "hub.accept");
+      assert.equal(page.activeProposal, null);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("uses #439/#441 rules.check widening hash, fails closed on legacy server, and handles widens_unseen (Mutation 6, #2)", async () => {
+    const dom = installFakeDom([
+      "rules",
+      "rules-verdict",
+      "rules-edit-btn",
+      "rules-save-btn",
+      "rules-cancel-btn",
+    ]);
+    try {
+      const checks: Record<string, unknown>[] = [];
+      const writes: Record<string, unknown>[] = [];
+      const receipts: string[] = [];
+      let checkMode: "legacy" | "widen" | "draft" | "invalid" | "file_changed" = "legacy";
+      let returnUnseenOnce = false;
+      const page = {
+        line: "team-line",
+        rules: { version: 3, star: { hub: "lead" }, grants: [] },
+        rulesRev: 1,
+        rulesEditing: false,
+        rulesEditText: "",
+        rulesSourceHeading: "",
+        rulesRawJson: "",
+        rawAccountsList: [],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const ctrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>) => {
+          if (op === "rules.read") {
+            return {
+              ok: true as const,
+              result: {
+                path: "lines/team-line/rules.json",
+                text: JSON.stringify(page.rules),
+                hash: "a".repeat(64),
+              },
+            };
+          }
+          if (op === "rules.check") {
+            checks.push(params ?? {});
+            if (checkMode === "legacy")
+              return { ok: true as const, result: { ok: true, problems: [] } };
+            if (checkMode === "file_changed") {
+              return { ok: false as const, error: { code: "file_changed", message: "changed" } };
+            }
+            if (checkMode === "invalid") {
+              return {
+                ok: true as const,
+                result: {
+                  ok: false,
+                  problems: [{ severity: "error", message: "bad rules" }],
+                  widens: null,
+                  lines: null,
+                  takes_effect: null,
+                  widens_sha256: null,
+                },
+              };
+            }
+            if (checkMode === "draft") {
+              return {
+                ok: true as const,
+                result: {
+                  ok: true,
+                  problems: [],
+                  widens: ["grants: a grant added"],
+                  lines: [],
+                  takes_effect: false,
+                  widens_sha256: "DRAFT_HASH",
+                },
+              };
+            }
+            return {
+              ok: true as const,
+              result: {
+                ok: true,
+                problems: [],
+                widens: ["star: star changed", "grants: a grant added"],
+                lines: ["limits: lowered"],
+                takes_effect: true,
+                widens_sha256: "WIDENS_HASH_1",
+              },
+            };
+          }
+          if (op === "rules.write") {
+            writes.push(params ?? {});
+            if (returnUnseenOnce) {
+              returnUnseenOnce = false;
+              return {
+                ok: false as const,
+                error: {
+                  code: "widens_unseen",
+                  message: "re-check required",
+                  widens: ["star: star changed"],
+                  widens_sha256: "WIDENS_HASH_2",
+                },
+              };
+            }
+            return { ok: true as const, result: { hash: "b".repeat(64) } };
+          }
+          if (op === "rules.show") {
+            return {
+              ok: true as const,
+              result: { line: "team-line", source: "rules.json", rules: page.rules, defaulted: [] },
+            };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        showError: () => {},
+        showReceipt: (msg: string) => receipts.push(msg),
+        draw: () => {},
+      });
+
+      await ctrl.startRulesEdit();
+      const ed = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed !== null);
+      ed.value = JSON.stringify({
+        version: 3,
+        star: { hub: "other-hub" },
+        grants: [{ user: "lan:sam", publish: { allow: ["seat.*"] } }],
+      });
+
+      // Legacy pre-#441 response fails closed (never calls rules.write)
+      await ctrl.saveEditedRules();
+      assert.equal(writes.length, 0);
+      assert.deepEqual(checks[0], {
+        line: "team-line",
+        text: ed.value,
+        base_hash: "a".repeat(64),
+      });
+      assert.equal(dom.el("rules-verdict").className, "rules-verdict is-bad");
+
+      // file_changed and invalid both block rules.write
+      checkMode = "file_changed";
+      await ctrl.saveEditedRules();
+      assert.equal(writes.length, 0);
+      checkMode = "invalid";
+      await ctrl.saveEditedRules();
+      assert.equal(writes.length, 0);
+
+      // Widening local rules: first save warns and does NOT write
+      checkMode = "widen";
+      await ctrl.saveEditedRules();
+      assert.equal(writes.length, 0);
+      assert.equal(dom.findAll(dom.el("rules"), (n) => n.className === "prop-widens").length, 1);
+      assert.equal(dom.el("rules-verdict").className, "rules-verdict is-bad");
+
+      // Second save sends widens_sha256; if server answers widens_unseen, caches new hash and warns
+      returnUnseenOnce = true;
+      await ctrl.saveEditedRules();
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0]?.["widens_sha256"], "WIDENS_HASH_1");
+      assert.ok(receipts.some((r) => r.includes("widens_unseen")));
+
+      // Editing text clears pending widening confirmation
+      const edAfterUnseen = dom.doc.getElementById("rules-editor-input");
+      assert.ok(edAfterUnseen !== null);
+      edAfterUnseen.value = `${edAfterUnseen.value} `;
+      await edAfterUnseen.dispatch("input");
+      await ctrl.saveEditedRules();
+      assert.equal(writes.length, 1);
+
+      // Re-saving unchanged text sends the hash from rules.check and succeeds
+      await ctrl.saveEditedRules();
+      assert.equal(writes.length, 2);
+      assert.equal(writes[1]?.["base_hash"], "a".repeat(64));
+      assert.equal(writes[1]?.["widens_sha256"], "WIDENS_HASH_1");
+
+      // Networked draft (takes_effect: false) saves directly without widens_sha256
+      checkMode = "draft";
+      writes.length = 0;
+      await ctrl.startRulesEdit();
+      const edDraft = dom.doc.getElementById("rules-editor-input");
+      assert.ok(edDraft !== null);
+      edDraft.value = JSON.stringify({ version: 3, grants: [{ user: "lan:sam" }] });
+      await ctrl.saveEditedRules();
+      assert.equal(writes.length, 1);
+      assert.equal("widens_sha256" in (writes[0] ?? {}), false);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("keeps {line, seat} across drawer queue, transcript, enter, stop, and clear (#7)", async () => {
+    const dom = installFakeDom([
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-notice",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "triage-dock",
+      "proposal-sheet",
+      "proposal-backdrop",
+    ]);
+    try {
+      const asks: { op: string; line: string | null | undefined; params: unknown }[] = [];
+      const wsFrames: Record<string, unknown>[] = [];
+      const lineBSeat = {
+        seat: "shared",
+        state: "blocked",
+        host: "claude-code",
+        user: "alice",
+        device_name: "laptop-b",
+        session_name: "Bad \u202eTitle",
+        capabilities: { attach: true },
+      };
+      const page: Record<string, unknown> = {
+        line: "line-a",
+        connected: true,
+        nextId: 1,
+        me: "alice",
+        localDevice: "laptop-a",
+        status: {
+          objects: new Map([
+            ["shared", { seat: "shared", state: "idle", host: "claude-code", user: "alice" }],
+          ]),
+        },
+        allLines: new Map([
+          ["line-b", { line: "line-b", objects: new Map([["shared", lineBSeat]]) }],
+        ]),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "overview",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "all",
+        queueTickets: (() => {
+          let seq = 0;
+          let key = "";
+          return {
+            begin(k: string) {
+              key = k;
+              return ++seq;
+            },
+            current(t: number, k: string) {
+              return t === seq && k === key;
+            },
+          };
+        })(),
+        activeProposal: null,
+        activeJoin: null,
+        activeDecision: null,
+        decisionCtxExpanded: false,
+        capabilities: { supportsPassphrase: true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>, line?: string | null) => {
+          asks.push({ op, line, params });
+          if (op === "queue.list") return { ok: true as const, result: [] };
+          if (op === "seat.enter") {
+            return {
+              ok: true as const,
+              result: {
+                where: "remote",
+                opened: false,
+                command: { argv: ["claude"], env: {}, shell: "claude", device_name: "laptop-b" },
+              },
+            };
+          }
+          return { ok: true as const, result: {} };
+        }) as never,
+        sendWs: (frame) => {
+          wsFrames.push(frame);
+          return true;
+        },
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      let openedArgs: { seat: string; opts: unknown } | null = null;
+      const inboxCtrl = createInboxSheetController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: false as const, error: { code: "not_listed" } })) as never,
+        isOverlaySurface: false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        refreshInbox: async () => {},
+        recordHistory: () => {},
+        showReceipt: () => {},
+        enterSeatAction: async () => {},
+        openSeatDrawer: (seat, opts) => {
+          openedArgs = { seat, opts };
+          drawerCtrl.openSeatDrawer(seat, opts);
+        },
+        snoozeBlocker: () => {},
+      });
+
+      inboxCtrl.openDecisionSheet({
+        key: "q|line-b|shared",
+        line: "line-b",
+        seat: "shared",
+        priority: "P1",
+        title: "Need review",
+        detail: "Confirm",
+        question: { title: "Need review", detail: "Confirm", text: "", optionItems: [] } as never,
+      });
+      const inspectBtn = dom
+        .findAll(dom.el("proposal-sheet"), (n) => n.tag === "button")
+        .find((n) => n.textContent === "View seat details");
+      assert.ok(inspectBtn !== undefined);
+      await inspectBtn.dispatch("click");
+      await flush();
+
+      assert.deepEqual(openedArgs, { seat: "shared", opts: { line: "line-b" } });
+      assert.equal(page["queueLine"], "line-b");
+      assert.ok(dom.el("drawer-seat-name").textContent.includes("⟨U+202E⟩"));
+      assert.ok(dom.el("drawer-seat-sub").textContent.startsWith("line-b"));
+      assert.equal(asks.find((a) => a.op === "queue.list")?.line, "line-b");
+      assert.equal(
+        wsFrames.find((f) => f["follow"] === "seat.transcript.follow")?.["line"],
+        "line-b",
+      );
+
+      const clrBtn = dom
+        .findAll(dom.el("drawer-actions"), (n) => n.tag === "button")
+        .find((n) => n.title.includes("seat.clear"));
+      assert.ok(clrBtn !== undefined);
+      await clrBtn.dispatch("click");
+      await flush();
+      assert.equal(asks.find((a) => a.op === "seat.clear")?.line, "line-b");
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("latches editingLine across rules.read, rules.check, and rules.write when switching lines", async () => {
+    const dom = installFakeDom([
+      "rules",
+      "rules-verdict",
+      "rules-edit-btn",
+      "rules-save-btn",
+      "rules-cancel-btn",
+    ]);
+    try {
+      const sameDefaultHash = "d".repeat(64);
+      const calls: { op: string; argLine: string | null | undefined; paramLine: unknown }[] = [];
+      const receipts: string[] = [];
+      let releaseCheck!: () => void;
+      const checkGate = new Promise<void>((r) => {
+        releaseCheck = r;
+      });
+      const page = {
+        line: "line-a",
+        rules: { version: 3, grants: [] },
+        rulesRev: 1,
+        rulesEditing: false,
+        rulesEditText: "",
+        rulesSourceHeading: "",
+        rulesRawJson: '{"version":3}',
+        rawAccountsList: [],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const ctrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>, line?: string | null) => {
+          calls.push({ op, argLine: line, paramLine: params?.["line"] });
+          if (op === "rules.read") {
+            return {
+              ok: true as const,
+              result: {
+                path: "lines/line-a/rules.json",
+                text: '{"version":3}',
+                hash: sameDefaultHash,
+              },
+            };
+          }
+          if (op === "rules.check") {
+            await checkGate;
+            return {
+              ok: true as const,
+              result: {
+                ok: true,
+                problems: [],
+                widens: [],
+                lines: [],
+                takes_effect: true,
+                widens_sha256: null,
+              },
+            };
+          }
+          if (op === "rules.write") {
+            return { ok: true as const, result: { hash: "e".repeat(64) } };
+          }
+          if (op === "rules.show") {
+            return {
+              ok: true as const,
+              result: { line, source: "rules.json", rules: { version: 3 }, defaulted: [] },
+            };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        showError: () => {},
+        showReceipt: (msg: string) => receipts.push(msg),
+        draw: () => {},
+      });
+
+      await ctrl.startRulesEdit();
+      const ed = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed !== null);
+      ed.value = '{"version":3,"grants":[]}';
+
+      // Switch to line-b while rules.check is in flight; rules.write must still target line-a.
+      const saveP = ctrl.saveEditedRules();
+      page.line = "line-b";
+      releaseCheck();
+      await saveP;
+
+      const checkCall = calls.find((c) => c.op === "rules.check");
+      const writeCall = calls.find((c) => c.op === "rules.write");
+      assert.equal(checkCall?.argLine, "line-a");
+      assert.equal(checkCall?.paramLine, "line-a");
+      assert.equal(writeCall?.argLine, "line-a");
+      assert.equal(writeCall?.paramLine, "line-a");
+      assert.equal(
+        calls.some((c) => c.op === "rules.show"),
+        false,
+      );
+      assert.ok(receipts.some((r) => r.includes("line-a")));
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("discards stale rules.check responses when a new edit session starts on another line", async () => {
+    const dom = installFakeDom([
+      "rules",
+      "rules-verdict",
+      "rules-edit-btn",
+      "rules-save-btn",
+      "rules-cancel-btn",
+    ]);
+    try {
+      const writes: Record<string, unknown>[] = [];
+      let releaseLineACheck!: () => void;
+      const lineACheckGate = new Promise<void>((r) => {
+        releaseLineACheck = r;
+      });
+      const textA = '{"version":3,"grants":[{"user":"lan:a"}]}';
+      const textB = '{"version":3,"grants":[{"user":"lan:b"}]}';
+      const page = {
+        line: "line-a",
+        rules: { version: 3, grants: [] },
+        rulesRev: 1,
+        rulesEditing: false,
+        rulesEditText: "",
+        rulesSourceHeading: "",
+        rulesRawJson: '{"version":3}',
+        rawAccountsList: [],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const ctrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>, line?: string | null) => {
+          if (op === "rules.read") {
+            return {
+              ok: true as const,
+              result: {
+                path: `lines/${line}/rules.json`,
+                text: line === "line-a" ? textA : textB,
+                hash: line === "line-a" ? "a".repeat(64) : "b".repeat(64),
+              },
+            };
+          }
+          if (op === "rules.check") {
+            if (line === "line-a") {
+              await lineACheckGate;
+              return {
+                ok: true as const,
+                result: {
+                  ok: true,
+                  problems: [],
+                  widens: ["grants: a widened"],
+                  lines: [],
+                  takes_effect: true,
+                  widens_sha256: "WIDENS_A",
+                },
+              };
+            }
+            return {
+              ok: true as const,
+              result: {
+                ok: true,
+                problems: [],
+                widens: [],
+                lines: [],
+                takes_effect: true,
+                widens_sha256: null,
+              },
+            };
+          }
+          if (op === "rules.write") {
+            writes.push({ ...(params ?? {}), line });
+            return { ok: true as const, result: { hash: "c".repeat(64) } };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        showError: () => {},
+        showReceipt: () => {},
+        draw: () => {},
+      });
+
+      await ctrl.startRulesEdit();
+      const edA = dom.doc.getElementById("rules-editor-input");
+      assert.ok(edA !== null);
+      edA.value = textA;
+      const saveAP = ctrl.saveEditedRules();
+
+      // Switch to line-b and open a new edit session before line-a's rules.check resolves.
+      page.line = "line-b";
+      await ctrl.startRulesEdit();
+      const edB = dom.doc.getElementById("rules-editor-input");
+      assert.ok(edB !== null);
+      const userDraftB = '{"version":3,"grants":[{"user":"lan:b-edited"}]}';
+      edB.value = userDraftB;
+      page.rulesEditText = userDraftB;
+
+      // Resolve stale line-a widening check: must NOT overwrite line-b's editor, verdict, or pendingWidening.
+      releaseLineACheck();
+      await saveAP;
+
+      assert.equal(page.rulesEditText, userDraftB);
+      assert.equal(dom.doc.getElementById("rules-editor-input")?.value, userDraftB);
+      assert.equal(dom.findAll(dom.el("rules"), (n) => n.className === "prop-widens").length, 0);
+      assert.equal(dom.el("rules-verdict").hidden, true);
+      assert.equal(writes.length, 0);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("binds notification seat actions to the originating line", () => {
+    const opened: { seat: string; opts: unknown }[] = [];
+    const openAction = makeAlertSeatOpener(
+      (seat, opts) => {
+        opened.push({ seat, opts });
+      },
+      "shared",
+      "line-a",
+    );
+    openAction();
+    assert.deepEqual(opened, [{ seat: "shared", opts: { line: "line-a" } }]);
+  });
+
+  it("renders full visible URLs for waiting-item links in seat drawer", async () => {
+    const dom = installFakeDom([
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-notice",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "triage-dock",
+    ]);
+    try {
+      const fullUrl = "https://github.com/acme/web/pull/1?tab=files#diff-abc";
+      const page: Record<string, unknown> = {
+        line: "line-a",
+        connected: false,
+        nextId: 1,
+        me: "alice",
+        localDevice: "laptop-a",
+        status: {
+          objects: new Map([
+            [
+              "dev",
+              {
+                seat: "dev",
+                state: "blocked",
+                host: "claude-code",
+                user: "alice",
+                waiting_for: `Review ${fullUrl}`,
+              },
+            ],
+          ]),
+        },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "overview",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "all",
+        queueTickets: { begin: () => 1, current: () => true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        sendWs: () => false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+      drawerCtrl.openSeatDrawer("dev");
+      await flush();
+      const link = dom.findAll(dom.el("drawer-health-sec"), (n) => n.tag === "a")[0];
+      assert.ok(link !== undefined);
+      const label = dom.findAll(link, (n) => n.tag === "span")[0];
+      assert.equal(label?.textContent, fullUrl);
+      assert.equal(link.title, fullUrl);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("escapes control and bidi characters in dynamic titles across views", async () => {
+    const dom = installFakeDom(["accounts", "triage-dock", "needs-pill"]);
+    try {
+      const poison = "dev\u001b[31m\u202e";
+      const page = {
+        line: "line-a",
+        rawAccountsList: [{ host: "claude-code", config_dir: poison, hook: "installed" }],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const opsCtrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: page.rawAccountsList })) as never,
+        showError: () => {},
+        showReceipt: () => {},
+        draw: () => {},
+      });
+      await opsCtrl.loadAccounts();
+      const acctRow = dom.findAll(dom.el("accounts"), (n) => n.className === "acct-row-item")[0];
+      assert.ok(acctRow !== undefined);
+      assert.ok(acctRow.title.includes("⟨U+202E⟩"));
+      assert.equal(acctRow.title.includes("\u202e"), false);
+
+      const objects = new Map<string, Record<string, unknown>>([
+        [
+          "s1",
+          {
+            seat: "s1",
+            session_name: poison,
+            state: "blocked",
+            device_name: poison,
+            instance: {},
+            attention: { kind: "question" },
+            waiting_for: "help",
+          },
+        ],
+        ["s2", { seat: "s2", state: "idle", device_name: poison, instance: {} }],
+      ]);
+      renderTriageDock({
+        doc: dom.doc as never,
+        dockEl: dom.el("triage-dock") as never,
+        needsPill: dom.el("needs-pill") as never,
+        objects,
+        threads: new Map(),
+        localDevice: "local",
+        archivedAlerts: new Set(),
+        otherLineBlockers: [],
+        triageOpen: true,
+        suppressDock: false,
+        activeIndex: 0,
+        now: Date.now(),
+        onToggleOpen: () => {},
+        onClear: () => {},
+        onOpenThread: () => {},
+        onInspectSeat: () => {},
+        onJumpOtherLine: () => {},
+      });
+      const tagBtn = dom.findAll(dom.el("triage-dock"), (n) =>
+        n.className.includes("tr-seat-tag"),
+      )[0];
+      assert.ok(tagBtn !== undefined);
+      assert.ok(tagBtn.title.includes("⟨U+202E⟩"));
+      assert.equal(tagBtn.title.includes("\u202e"), false);
+
+      const mkList = () => dom.doc.createElement("div");
+      const relMap = mkList();
+      const relOpen = mkList();
+      const relPeople = mkList();
+      const threadMap = new Map([
+        [
+          "t1",
+          {
+            id: "t1",
+            title: "Main",
+            status: "quiet" as const,
+            opener: "s1",
+            assignees: ["s1"],
+            participants: ["s1"],
+            messages: [],
+            parent: null,
+            children: [],
+            updated: "2026-12-23T00:00:00Z",
+          },
+        ],
+        [
+          "t2",
+          {
+            id: "t2",
+            title: poison,
+            status: "quiet" as const,
+            opener: "s1",
+            assignees: ["s1"],
+            participants: ["s1"],
+            messages: [],
+            parent: null,
+            children: [],
+            updated: "2026-12-23T00:01:00Z",
+          },
+        ],
+      ]);
+      renderRelations(
+        { map: relMap as never, list: relOpen as never, people: relPeople as never },
+        {
+          threads: threadMap as never,
+          selected: "t1",
+          states: objects as never,
+          me: "alice",
+          onSelect: () => {},
+        } as never,
+      );
+      const sharedBtn = dom.findAll(relMap, (n) => n.className === "shared-row")[0];
+      const openBtn = dom.findAll(relOpen, (n) => n.className === "open-row")[0];
+      assert.ok(sharedBtn?.title.includes("⟨U+202E⟩"));
+      assert.equal(sharedBtn?.title.includes("\u202e"), false);
+      assert.ok(openBtn?.title.includes("⟨U+202E⟩"));
+      assert.equal(openBtn?.title.includes("\u202e"), false);
+
+      const covEl = mkList();
+      renderTimelineRail({
+        doc: dom.doc as never,
+        filtersEl: mkList() as never,
+        covEl: covEl as never,
+        hintEl: mkList() as never,
+        bodyEl: mkList() as never,
+        objects,
+        messages: new Map(),
+        threads: threadMap as never,
+        localDevice: "local",
+        me: "alice",
+        filter: "all",
+        highlightedThread: null,
+        selectedSeat: null,
+        constellationMode: false,
+        onFilterChange: () => {},
+        onHighlightThread: () => {},
+        onOpenThread: () => {},
+        onInspectSeat: () => {},
+        onCloseThread: () => {},
+        onJumpLineThread: () => {},
+      });
+      assert.ok(covEl.title.includes("⟨U+202E⟩"));
+      assert.equal(covEl.title.includes("\u202e"), false);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("clears boardId, leaves live status, and notifies when board.follow ends", () => {
+    const page: { boardId: number | null; boardEndReason: string | null } = {
+      boardId: 7,
+      boardEndReason: null,
+    };
+    const says: [string, string][] = [];
+    const receipts: [string, boolean | undefined][] = [];
+    let draws = 0;
+    const deps = {
+      say: (text: string, cls: string) => says.push([text, cls]),
+      showReceipt: (msg: string, isError?: boolean) => receipts.push([msg, isError]),
+      draw: () => {
+        draws++;
+      },
+    };
+
+    assert.equal(handleBoardEnded(page, { type: "ended", id: 99 }, deps), false);
+    assert.equal(page.boardId, 7);
+    assert.equal(draws, 0);
+
+    const handled = handleBoardEnded(
+      page,
+      { type: "ended", id: 7, error: { code: "session_lost", message: "dropped" } },
+      deps,
+    );
+    assert.equal(handled, true);
+    assert.equal(page.boardId, null);
+    assert.equal(page.boardEndReason, "session_lost");
+    assert.deepEqual(says, [["stopped (session_lost)", "off"]]);
+    assert.deepEqual(receipts, [
+      ["Board follow ended (session_lost: dropped); live updates stopped.", true],
+    ]);
+    assert.equal(draws, 1);
+
+    page.boardId = 8;
+    assert.equal(handleBoardEnded(page, { type: "ended", id: 8 }, deps), true);
+    assert.equal(page.boardId, null);
+    assert.equal(page.boardEndReason, "ended");
+  });
+
+  it("evicts expired ms-int proposals and parses real server timestamps (#3)", () => {
+    const now = 1_766_000_000_000;
+    const inbox = normalizeDecisionInbox(
+      {
+        rev: 5,
+        proposals: [
+          {
+            proposal_id: "p_expired",
+            kind: "line.rules",
+            created: now - 120_000,
+            expires_at: now - 1000,
+            may_confirm: true,
+          },
+          {
+            proposal_id: "p_later",
+            kind: "line.rules",
+            created: now - 60_000,
+            expires_at: now + 600_000,
+            may_confirm: true,
+          },
+          {
+            proposal_id: "p_soon",
+            kind: "device.join",
+            created: now - 30_000,
+            expires_at: now + 60_000,
+            may_confirm: true,
+          },
+          {
+            proposal_id: "p_withdraw_only",
+            kind: "hub.handover",
+            created: now - 90_000,
+            expires_at: now + 30_000,
+            may_confirm: false,
+          },
+        ],
+        joins: [],
+      },
+      now,
+    );
+    assert.deepEqual(
+      inbox.proposals.map((p) => p.proposal_id),
+      ["p_soon", "p_later", "p_withdraw_only"],
+    );
+    assert.equal(inbox.proposals[0]?.expires_at_ms, now + 60_000);
+    assert.equal(inbox.proposals[0]?.created_ms, now - 30_000);
+  });
+
+  it("keeps demo simulation helpers out of src/ui/page/overlay.js (#5)", () => {
+    const overlaySrc = readFileSync(new URL("overlay.js", PAGE), "utf8");
+    for (const banned of [
+      "OVERLAY_PREVIEW_EVENTS",
+      "simulateBlocker",
+      "simulateDone",
+      "ov-sim-btn",
+      "ov-preview-dock",
+    ]) {
+      assert.equal(overlaySrc.includes(banned), false, `overlay.js must not contain ${banned}`);
+    }
+  });
+
+  it("reports empty hub.addresses honestly instead of hanging on Loading", async () => {
+    const dom = installFakeDom(["proposal-sheet", "proposal-backdrop"]);
+    try {
+      const page: Record<string, unknown> = {
+        capabilities: { supportsPassphrase: true },
+        activeProposal: null,
+        activeJoin: null,
+        activeDecision: null,
+      };
+      const ctrl = createInboxSheetController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string) => {
+          if (op === "proposal.show") {
+            return {
+              ok: true as const,
+              result: {
+                proposal_id: "p_empty_addr",
+                kind: "hub.handover",
+                content_sha256: "f".repeat(64),
+                may_confirm: true,
+                target_here: true,
+                page: { title: "Take over hub", widens: [], lines: [] },
+              },
+            };
+          }
+          if (op === "hub.addresses") {
+            return { ok: true as const, result: [] };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        isOverlaySurface: false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        refreshInbox: async () => {},
+        recordHistory: () => {},
+        showReceipt: () => {},
+        enterSeatAction: async () => {},
+        openSeatDrawer: () => {},
+        snoozeBlocker: () => {},
+      });
+
+      await ctrl.openProposalSheet("p_empty_addr");
+      const text = dom
+        .findAll(dom.el("proposal-sheet"), () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.equal(text.includes("Loading local listen addresses"), false);
+      assert.ok(text.includes("No usable local LAN listen addresses"), text);
+      assert.ok(text.includes("batolin hub accept"), text);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("preserves Saved verdict across loadRules and reports in-flight rules.write failure after line switch", async () => {
+    const dom = installFakeDom([
+      "rules",
+      "rules-verdict",
+      "rules-edit-btn",
+      "rules-save-btn",
+      "rules-cancel-btn",
+    ]);
+    try {
+      const receipts: { msg: string; isError: boolean }[] = [];
+      let releaseWrite!: () => void;
+      let shouldFailWrite = false;
+      const writeGate = new Promise<void>((r) => {
+        releaseWrite = r;
+      });
+      const page = {
+        line: "line-a",
+        rules: { version: 3 },
+        rulesRev: 1,
+        rulesEditing: false,
+        rulesEditText: "",
+        rulesSourceHeading: "",
+        rulesRawJson: '{"version":3}',
+        rawAccountsList: [],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const ctrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, _params?: Record<string, unknown>, line?: string | null) => {
+          if (op === "rules.read") {
+            return {
+              ok: true as const,
+              result: {
+                path: `lines/${line}/rules.json`,
+                text: '{"version":3}',
+                hash: "a".repeat(64),
+              },
+            };
+          }
+          if (op === "rules.check") {
+            return {
+              ok: true as const,
+              result: {
+                ok: true,
+                problems: [],
+                widens: [],
+                lines: [],
+                takes_effect: false,
+                widens_sha256: null,
+              },
+            };
+          }
+          if (op === "rules.write") {
+            if (shouldFailWrite) {
+              await writeGate;
+              return { ok: false as const, error: { code: "io_error", message: "disk full" } };
+            }
+            return { ok: true as const, result: { hash: "b".repeat(64) } };
+          }
+          if (op === "rules.show") {
+            return {
+              ok: true as const,
+              result: { line, source: "rules.json", rules: { version: 3 }, defaulted: [] },
+            };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        showError: () => {},
+        showReceipt: (msg: string, isError = false) => receipts.push({ msg, isError }),
+        draw: () => {},
+      });
+
+      // 1. Saved draft verdict survives loadRules() reload
+      await ctrl.startRulesEdit();
+      assert.equal(ctrl.isRulesDirty(), false);
+      const ed1 = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed1 !== null);
+      ed1.value = '{"version":3,"note":"draft"}';
+      assert.equal(ctrl.isRulesDirty(), true);
+      await ctrl.saveEditedRules();
+      const verdict = dom.doc.getElementById("rules-verdict");
+      assert.equal(verdict?.hidden, false);
+      const verdictText = dom
+        .findAll(dom.el("rules-verdict"), () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(verdictText.includes("Saved draft"), verdictText);
+      assert.ok(
+        receipts.some((r) => !r.isError && r.msg.includes("line-a") && r.msg.includes("draft")),
+      );
+
+      // 2. In-flight rules.write failure after switching lines still reports line name
+      shouldFailWrite = true;
+      await ctrl.startRulesEdit();
+      const ed2 = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed2 !== null);
+      ed2.value = '{"version":3,"note":"fail"}';
+      const saveP = ctrl.saveEditedRules();
+      await Promise.resolve();
+      await Promise.resolve();
+      page.line = "line-b";
+      await ctrl.loadRules();
+      releaseWrite();
+      await saveP;
+      assert.ok(
+        receipts.some((r) => r.isError && r.msg.includes("line-a") && r.msg.includes("disk full")),
+        `expected failure receipt naming line-a, got: ${JSON.stringify(receipts)}`,
+      );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("ignores line-change and queue-stale side effects during log.query backfill while keeping them live", () => {
+    const logRows: Record<string, unknown>[] = [];
+    const fetchedMsgs: { id: string; line: string }[] = [];
+    const lineChanges: { refetch: boolean; current?: string }[] = [];
+    let queueRefreshes = 0;
+    let currentLine = "starter";
+    const ctx = {
+      currentLine: "my-fleet",
+      queueSeat: "orch",
+      addLogRow: (rec: Record<string, unknown>) => logRows.push(rec),
+      queueMsgFetch: (id: string, line: string) => fetchedMsgs.push({ id, line }),
+      onLineChange: (lc: { refetch: boolean; current?: string }) => {
+        if (lc.current !== undefined) currentLine = lc.current;
+        lineChanges.push(lc);
+      },
+      refreshQueue: () => {
+        queueRefreshes++;
+      },
+    };
+
+    // Historical backfill (live = false)
+    applyLogRecord({ type: "line", line: "my-fleet", action: "current" }, "my-fleet", false, ctx);
+    applyLogRecord(
+      { type: "handed", seat: "orch", message_id: "m_hist_1" },
+      "my-fleet",
+      false,
+      ctx,
+    );
+    assert.equal(currentLine, "starter");
+    assert.equal(lineChanges.length, 0);
+    assert.equal(queueRefreshes, 0);
+    assert.equal(logRows.length, 2);
+    assert.deepEqual(fetchedMsgs, [{ id: "m_hist_1", line: "my-fleet" }]);
+
+    // Live stream (live = true)
+    applyLogRecord({ type: "line", line: "my-fleet", action: "current" }, "my-fleet", true, ctx);
+    applyLogRecord({ type: "handed", seat: "orch", message_id: "m_live_1" }, "my-fleet", true, ctx);
+    assert.equal(currentLine, "my-fleet");
+    assert.deepEqual(lineChanges, [{ refetch: true, current: "my-fleet" }]);
+    assert.equal(queueRefreshes, 1);
+    assert.equal(logRows.length, 4);
+    assert.deepEqual(fetchedMsgs, [
+      { id: "m_hist_1", line: "my-fleet" },
+      { id: "m_live_1", line: "my-fleet" },
+    ]);
+  });
+
+  it("refreshes open porcelain menu in place without toggling it closed or reopening after close", () => {
+    const dom = installFakeDom(["ui-menu", "line-picker-btn", "other-btn"]);
+    const prevWin = (globalThis as Record<string, unknown>)["window"];
+    try {
+      const trigger = dom.el("line-picker-btn") as unknown as Record<string, unknown> & {
+        getAttribute: (k: string) => string | null;
+      };
+      const other = dom.el("other-btn");
+      const menu = dom.el("ui-menu") as unknown as Record<string, unknown> & { hidden: boolean };
+      trigger["getBoundingClientRect"] = () => ({ left: 20, bottom: 44 });
+      menu["style"] = {};
+      menu.hidden = true;
+      (globalThis as Record<string, unknown>)["window"] = { innerWidth: 1280, innerHeight: 800 };
+      const ctrl = createPopoversController({
+        page: { line: "my-fleet" },
+        el: dom.el as never,
+        isOverlaySurface: false,
+        saveNotifyPrefs: () => {},
+        playNotificationChime: () => {},
+        showLiveNudge: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        renderSeatDrawer: () => {},
+        setQuietMode: () => {},
+      });
+
+      // Open -> async refresh updates items and keeps menu open
+      ctrl.openPorcelainMenu(trigger as never, [
+        { value: "starter", label: "starter", onSelect: () => {} },
+      ]);
+      assert.equal(menu.hidden, false);
+      assert.equal(trigger.getAttribute("aria-expanded"), "true");
+
+      const updated = ctrl.updatePorcelainMenu(trigger as never, [
+        { value: "starter", label: "starter", onSelect: () => {} },
+        { value: "new-line", label: "new-line", onSelect: () => {} },
+      ]);
+      assert.equal(updated, true);
+      assert.equal(menu.hidden, false);
+      assert.equal(trigger.getAttribute("aria-expanded"), "true");
+      assert.ok(
+        dom.findAll(menu as never, () => true).some((n) => n.textContent.includes("new-line")),
+      );
+
+      // Update targeting a different trigger does not hijack the open menu
+      assert.equal(
+        ctrl.updatePorcelainMenu(other as never, [
+          { value: "wrong", label: "wrong", onSelect: () => {} },
+        ]),
+        false,
+      );
+      assert.ok(
+        dom.findAll(menu as never, () => true).some((n) => n.textContent.includes("new-line")),
+      );
+
+      // Second click on same trigger toggles closed
+      ctrl.openPorcelainMenu(trigger as never, [
+        { value: "starter", label: "starter", onSelect: () => {} },
+      ]);
+      assert.equal(menu.hidden, true);
+      assert.equal(trigger.getAttribute("aria-expanded"), "false");
+
+      // Late async refresh after close must NOT reopen the menu
+      assert.equal(
+        ctrl.updatePorcelainMenu(trigger as never, [
+          { value: "late", label: "late", onSelect: () => {} },
+        ]),
+        false,
+      );
+      assert.equal(menu.hidden, true);
+    } finally {
+      if (prevWin === undefined) delete (globalThis as Record<string, unknown>)["window"];
+      else (globalThis as Record<string, unknown>)["window"] = prevWin;
+      dom.restore();
     }
   });
 });
