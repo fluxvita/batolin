@@ -47,7 +47,11 @@ const MAX_MESSAGE = 1024;
 const bad = (message: string) => new ProtocolError("bad_request", message);
 
 /** Who a setup event names, from the connection: never from what the command line reports. */
-export function setupCaller(caller: Caller, conn: Conn, sessionOf: SessionOf): SetupCaller | null {
+export function setupCaller(
+  caller: Caller,
+  conn: Conn,
+  sessionOf: SessionOf,
+): Exclude<SetupCaller, "batolin"> | null {
   if (caller.kind === "operator") return "operator";
   if (caller.kind === "seat") return { seat: caller.name, line: caller.line };
   // The session 4.2 identified (the process tree first), not what the hello hints.
@@ -62,6 +66,8 @@ export function ownSetupEvent(
   conn: Conn,
   sessionOf: SessionOf,
 ): boolean {
+  // One of batolin's own is nobody's who asks.
+  if (e.caller === "batolin") return false;
   const mine = setupCaller(caller, conn, sessionOf);
   if (mine === null || e.caller === undefined) return false;
   if (mine === "operator" || e.caller === "operator") return mine === e.caller;
