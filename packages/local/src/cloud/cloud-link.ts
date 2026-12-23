@@ -3,13 +3,16 @@
 // for what it says, made once the file is there, made again when it changes, closed when it
 // goes. The same look notices waking up (the clock jumped past the look's own interval) and a
 // network change (the machine's addresses changed): both connect again at once with the
-// back-off reset (5.10), except after replaced, revoked or reregister_required, which wait for
+// back-off reset (5.10); but an open connection is left alone while the address it goes from is
+// still the machine's (macOS gives awdl0 and llw0 a new link-local address every few minutes);
+// and except after replaced, revoked or reregister_required, which wait for
 // `batolin device connect` (device.connect, 4.14).
 //
 // local.status's `cloud` (4.14) comes from here: `none` without a usable cloud.json and device
 // key, else the connection's state.
 
 import { lstatSync } from "node:fs";
+import { isIPv4 } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { isErrorCode, ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
@@ -99,6 +102,8 @@ export interface Link {
   skew(): number | null;
   /** The current connection's number, null while not connected (CloudConnection). */
   connectionId?(): number | null;
+  /** The machine's address the open connection goes from; null: none, or not known. */
+  localAddress?(): string | null;
 }
 
 /**
@@ -305,6 +310,17 @@ export function dispatchState(
       log(`cloud: a state handler failed: ${String(err)}`);
     }
   }
+}
+
+/**
+ * Whether `address`, a connection's own end, is still the machine's: one of `addresses` (as
+ * machineAddresses gives them), or loopback, which does not go.
+ */
+export function stillHere(address: string, addresses: string): boolean {
+  // A socket may give an IPv4 address as IPv6 (::ffff:), and a link-local one with its zone.
+  const bare = address.replace(/^::ffff:(?=\d+\.)/i, "").replace(/%.*$/, "");
+  if (bare === "::1" || (isIPv4(bare) && bare.startsWith("127."))) return true;
+  return addresses.split(",").includes(bare);
 }
 
 /** The machine's non-internal addresses; "" when they cannot be read (a restricted sandbox). */
@@ -635,7 +651,11 @@ export class CloudLink {
         this.nextSeek = 0;
         this.seekGap = SEEK_FIRST_MS;
       }
-      if ((slept || moved) && this.current !== null && !WAITING.has(this.current.link.state)) {
+      // An address that came or went elsewhere does not touch an open connection: dropping it
+      // would lose the requests on their way.
+      const own = this.current?.link.localAddress?.() ?? null;
+      const cut = moved && (own === null || !stillHere(own, addresses));
+      if ((slept || cut) && this.current !== null && !WAITING.has(this.current.link.state)) {
         this.o.log(`cloud: ${slept ? "woke up" : "the network changed"}; connecting again`);
         this.current.link.wake();
       }

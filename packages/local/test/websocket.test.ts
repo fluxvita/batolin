@@ -92,7 +92,8 @@ async function open(port: number, r: ReturnType<typeof recorder>, max?: number) 
 
 describe("against a ws server", () => {
   // Fails if the handshake does not carry the caller's headers to the server, the frames sent
-  // are not masked (ws closes on an unmasked client frame), or text does not go both ways.
+  // are not masked (ws closes on an unmasked client frame), text does not go both ways, or the
+  // address the connection goes from is not said, or is forgotten once closed.
   it("the handshake with the caller's headers; text both ways", async (t) => {
     let seen: Record<string, unknown> = {};
     const port = await wsServer(t, (ws, headers) => {
@@ -109,8 +110,10 @@ describe("against a ws server", () => {
     assert.equal(ws.send(big), true);
     await until(() => r.messages.length >= 2);
     assert.deepEqual(r.messages, ["echo:hi", `echo:${big}`]);
+    assert.equal(ws.localAddress, "127.0.0.1");
     ws.close();
     assert.equal((await within(r.done)).code, 1000);
+    assert.equal(ws.localAddress, "127.0.0.1");
   });
 
   // Fails if a ping is not answered with a pong carrying its payload, or not reported.
@@ -236,6 +239,7 @@ describe("against a ws server", () => {
     got.socket.send("hi");
     await until(() => r.messages.length >= 1);
     assert.deepEqual(r.messages, ["echo:hi"]);
+    assert.equal(got.socket.localAddress, "::1", "over TLS too");
     got.socket.close();
   });
 
