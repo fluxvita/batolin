@@ -64,6 +64,10 @@ export function hubUp(all: Devices, box: Device, port: number): Promise<void> {
   });
 }
 
+/** The two codes a joining device shows, each at the end of a line: by their form, not the words. */
+export const USER_CODE = /[ :]([0-9A-Z]{4}-[0-9A-Z]{4})\n/;
+export const CHECK_CODE = /[ :]([0-9A-Z]{5}-[0-9A-Z]{5})\n/;
+
 /** `laptop` joined to the hub at `port`, approved on `box`, the check codes compared. */
 export function joined(all: Devices, box: Device, laptop: Device, port: number): Promise<void> {
   return all.step("laptop joins, box approves, the check codes the same", async () => {
@@ -95,11 +99,8 @@ export function joined(all: Devices, box: Device, laptop: Device, port: number):
           },
         ],
         onOutput: (text) => {
-          const now = /^Check code .*: (\S+)\n[\s\S]*?batolin device approve (\S+)\n/m.exec(text);
-          if (now !== null) return approve(now[2] as string, now[1] as string);
-          // As batolin up to 0.2.1 says it: some of these run one on this end.
-          const m = /user code .*: +(\S+)\n +check code .*: +(\S+)\n/.exec(text);
-          return m === null ? null : approve(m[1] as string, m[2] as string);
+          const [user, check] = [USER_CODE.exec(text)?.[1], CHECK_CODE.exec(text)?.[1]];
+          return user === undefined || check === undefined ? null : approve(user, check);
         },
       },
     );

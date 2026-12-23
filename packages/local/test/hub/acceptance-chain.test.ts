@@ -6,7 +6,7 @@ import { EXIT } from "../../src/cli/command.ts";
 import { hubDir } from "../../src/hub/lan/control.ts";
 import type { MdnsTransport } from "../../src/hub/lan/mdns/service.ts";
 import { startLanHub } from "../../src/hub/lan/start.ts";
-import { connect, testDeclaration } from "../helpers.ts";
+import { connect, STAND_IN_PID, testDeclaration } from "../helpers.ts";
 import {
   arrives,
   type Computer,
@@ -134,7 +134,7 @@ describe("#188's acceptance: one account, three computers (5.11)", () => {
     });
     t.after(() => adapter.close());
     await adapter.stream("adapter.attach", {}, () => {});
-    const session = { session_id: "s-rev", pid: 4242 };
+    const session = { session_id: "s-rev", pid: STAND_IN_PID };
     await adapter.request("adapter.sessions", {
       listed: [{}],
       sessions: [{ ...session, name: "team:rev", status: "idle", state: null, host_env: {} }],
@@ -447,7 +447,7 @@ async function launchingAdapter(t: TestContext, c: Computer) {
       .request("adapter.started", {
         launch: e["launch"],
         session_id: `s-${n}`,
-        pid: 5000 + n,
+        pid: STAND_IN_PID + n,
         capabilities: { push: ["now"], confirms: false },
       })
       .catch(() => {});

@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../../src/cli/command.ts";
 import type { Client, RequestError } from "../../src/client.ts";
-import { connect, testDeclaration } from "../helpers.ts";
+import { connect, STAND_IN_PID, testDeclaration } from "../helpers.ts";
 import { type Computer, computer, freePort, until } from "./lan-network.ts";
 
 // A line in use is put on a LAN hub, or taken part in, while seats run on it (5.0 "第一次参加一条
@@ -39,7 +39,7 @@ async function sessions(t: TestContext, c: Computer, seats: string[]) {
     listed: [{}],
     sessions: seats.map((s, i) => ({
       session_id: `s-${s}`,
-      pid: 4242 + i,
+      pid: STAND_IN_PID + i,
       name: `team:${s}`,
       status: "idle",
       state: null,
@@ -52,7 +52,7 @@ async function sessions(t: TestContext, c: Computer, seats: string[]) {
       line: "team",
       seat: s,
       session_id: `s-${s}`,
-      pid: 4242 + i,
+      pid: STAND_IN_PID + i,
       host_env: {},
       capabilities: { push: [], confirms: false },
     })) as { instance: string };
