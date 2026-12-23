@@ -709,6 +709,9 @@ describe("batolin seat add as a session", () => {
     symlinkSync(taken, link);
     const ok = await run(true, "team:dev", "dsh", dsh(link, "--permission-mode", "read-only"));
     assert.equal(ok.code, EXIT.ok, ok.stderr);
+    // What a read-only one costs, where it can still be chosen otherwise (4.13).
+    const cost = /read-only: for as long as this seat has an instance.*in a terminal of your own/;
+    assert.match(ok.stderr, cost);
     assert.ok(existsSync(join(taken, "profiles", "batolin")), "its profile made");
     const added = (seatsOf(home) as { name: unknown; start: { env?: unknown } }[]).find(
       (x) => x.name === "dev",
@@ -717,6 +720,7 @@ describe("batolin seat add as a session", () => {
     // A person's likewise, and shown before anything is asked; one not taken in: as given.
     const mine = await run(false, "team:mine", "dsh", dsh(link));
     assert.equal(mine.code, EXIT.ok, mine.stderr);
+    assert.doesNotMatch(mine.stderr, cost);
     assert.ok(
       mine.stderr.includes(`its account ${link}, taken in already, is written as: ${taken}`),
     );

@@ -11,6 +11,7 @@ import { SetupRecorder } from "../src/cli/setup-run.ts";
 import { RequestError } from "../src/client.ts";
 import { CONFIG_REQUESTS, readOnlyModes } from "../src/local/config-guard.ts";
 import { localParts, type Registry } from "../src/local/process.ts";
+import { parseLstart } from "../src/local/process-start.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { PsError } from "../src/local/ps.ts";
 import type { Store } from "../src/local/store/store.ts";
@@ -67,14 +68,21 @@ async function serve(t: TestContext, read: () => Promise<string>, extra: Partial
     return out;
   };
   /** A seat with an instance batolin started in `mode`; its credential. */
-  const started = (name: string, kind: string, mode: string | null, sessionId: string) => {
+  const started = (
+    name: string,
+    kind: string,
+    mode: string | null,
+    sessionId: string,
+    hostPid: number | null = null,
+    start = T,
+  ) => {
     const issued = store.identities.issueCredential("seat", "default", name);
     const instance = store.identities.newInstance(
       "default",
       name,
       "operator",
       { push: ["turn"], take: [], confirms: false },
-      { host: kind, sessionId, hostPid: null, hostStart: null },
+      { host: kind, sessionId, hostPid, hostStart: hostPid === null ? null : parseLstart(start) },
     );
     const launch = `launch-${name}`;
     store.launcher.addLaunch({
@@ -208,6 +216,64 @@ describe("the six requests that change batolin's configuration (4.13)", () => {
     all(await s.ask({ pid: 300, credential: plan.credential }), /^not_allowed: .*read-only/);
     all(await s.ask({ pid: 300, credential: auto.credential }), /^reached$/);
     all(await s.ask({ pid: 300, credential: none.credential }), /^reached$/);
+  });
+
+  // Fails if a session started read-only may change the configuration once another took its seat
+  // (seat rebind) and it is not stopped yet: a session known, and no seat's, or another seat's by
+  // now; known by its id, or by its process when it has another id by now (/clear).
+  it("a read-only session replaced in its seat, still running: refused", async (t) => {
+    let sessionId = "s1";
+    const listed = () => ({ host: "claude-code", sessionId, pid: 510, claimed: null });
+    const s = await serve(t, async () => TABLE, {
+      hostSessions: {
+        byPid: (p) => (p === 510 ? listed() : null),
+        bySessionId: (_, id) => (id === sessionId ? listed() : null),
+      },
+    });
+    // An instance before it, so that its number is not the holder's too.
+    s.started("first", "claude-code", null, "s0");
+    const { launch } = s.started("reader", "claude-code", "plan", "s1", 510);
+    const caps = { push: [], take: [], confirms: false };
+    const other = { host: "claude-code", sessionId: "s9", hostPid: null, hostStart: null };
+    s.store.identities.newInstance("default", "reader", "operator", caps, other);
+    s.store.launcher.markDetached(launch);
+    const refused =
+      /^not_allowed: .*session batolin started read-only \(for the seat default:reader\)/;
+    all(await s.ask({ pid: 500 }), refused);
+    sessionId = "s2";
+    all(await s.ask({ pid: 500 }), refused);
+    // Another seat's by now.
+    const now = { host: "claude-code", sessionId: "s1", hostPid: 510, hostStart: parseLstart(T) };
+    s.store.identities.newInstance("default", "second", "operator", caps, now);
+    sessionId = "s1";
+    const conn = await s.sb.raw();
+    t.after(() => conn.close());
+    const caller = (await conn.helloReply({ pid: 500 }))["caller"] as { name?: string };
+    assert.equal(caller.name, "second");
+    all(await s.ask({ pid: 500 }), refused);
+    // Over; a person who resumes it has a session of their own.
+    s.store.launcher.markExited(launch, 3);
+    all(await s.ask({ pid: 500 }), /^reached$/);
+  });
+
+  // Fails if a replaced session with no process on record is not known by its id, or a process that
+  // has its pid by now is taken for it.
+  it("a replaced session: by its id alone; not by a pid used again", async (t) => {
+    const listed = { host: "claude-code", sessionId: "s1", pid: 510, claimed: null };
+    const hostSessions = {
+      byPid: (p: number) => (p === 510 ? listed : null),
+      bySessionId: () => null,
+    };
+    const caps = { push: [], take: [], confirms: false };
+    const other = { host: "claude-code", sessionId: "s9", hostPid: null, hostStart: null };
+    const byId = await serve(t, async () => TABLE, { hostSessions });
+    byId.started("reader", "claude-code", "plan", "s1");
+    byId.store.identities.newInstance("default", "reader", "operator", caps, other);
+    all(await byId.ask({ pid: 500 }), /^not_allowed: .*for the seat default:reader/);
+    const again = await serve(t, async () => TABLE, { hostSessions });
+    again.started("reader", "claude-code", "plan", "s7", 510, "Wed Dec 23 08:00:00 2026");
+    again.store.identities.newInstance("default", "reader", "operator", caps, other);
+    all(await again.ask({ pid: 500 }), /^reached$/);
   });
 
   // Fails if a command of a dsh seat started read-only gets past by leaving its credential out: its

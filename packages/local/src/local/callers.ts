@@ -107,6 +107,8 @@ export interface CallerOrigin {
    * one, if it is known at all, is by a marker, which anyone can write.
    */
   someSessionOf?: string;
+  /** The host session it is in, as far as it is known: an unclaimed one's, or its seat's. */
+  session?: RecordedSession;
 }
 
 /** What identification found for a connection, beyond the Caller sent in the hello reply. */
@@ -114,8 +116,6 @@ interface Identity extends CallerOrigin {
   caller: Caller;
   /** The credential the connection was identified by. */
   credentialId?: string;
-  /** For unclaimed sessions: the session it is (to register it, and to retire it after). */
-  session?: RecordedSession;
   /** The pid its hello gave: a rebind retires the connections inside the session it names. */
   pid?: number;
   /** That pid and its ancestors when the hello was identified (it may be reparented since). */
@@ -315,8 +315,15 @@ export class Callers {
 
   /** What little tells where this connection's caller comes from (4.13). */
   origin(conn: Conn): CallerOrigin {
-    const { unknownOrigin, someSessionOf } = this.identities.get(conn) ?? {};
+    const identity = this.identities.get(conn);
+    const { unknownOrigin, someSessionOf } = identity ?? {};
+    const c = identity?.caller;
+    const session =
+      c?.kind === "seat"
+        ? (this.o.identities?.seat(c.line, c.name)?.instance ?? undefined)
+        : identity?.session;
     return {
+      ...(session === undefined ? {} : { session }),
       ...(unknownOrigin === undefined ? {} : { unknownOrigin }),
       ...(someSessionOf === undefined ? {} : { someSessionOf }),
     };

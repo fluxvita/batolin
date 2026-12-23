@@ -108,6 +108,7 @@ import { setupHandlers } from "./setup.ts";
 import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
 import { Status, type StatusObject, type StatusOptions } from "./status.ts";
+import { instanceSeqOf } from "./store/identities.ts";
 import { Store } from "./store/store.ts";
 import { Transcripts } from "./transcripts.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
@@ -1000,6 +1001,10 @@ export class LocalProcess {
                   this.declarations.get(host),
                 ),
               launches: store?.launcher ?? null,
+              instance: (name) => {
+                const seq = instanceSeqOf(name);
+                return Number.isInteger(seq) ? (store?.identities.instance(seq) ?? null) : null;
+              },
             },
             request.op,
             caller,

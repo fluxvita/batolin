@@ -18,7 +18,9 @@ import {
 import { parseRunSpec } from "../launcher/driver.ts";
 import type { AdapterDeclaration } from "../protocol/hello.ts";
 import type { CallerOrigin } from "./callers.ts";
+import { sameStart } from "./process-start.ts";
 import type { PsError } from "./ps.ts";
+import type { RecordedSession } from "./store/identities.ts";
 import type { LaunchRow } from "./store/launcher.ts";
 
 /** The six (4.13). */
@@ -58,9 +60,10 @@ export interface ConfigGuardOptions {
   psFailure(): PsError["why"] | null;
   readOnlyModes(host: string): readonly string[];
   launches: {
-    running(line: string, seat: string, instance: string): LaunchRow | null;
     active(): LaunchRow[];
   } | null;
+  /** What was recorded of an instance, also of one that is its seat's no more. */
+  instance(name: string): RecordedSession | null;
 }
 
 /** Throws not_allowed when this caller may not make this request; does nothing for any other. */
@@ -82,26 +85,46 @@ export function guardConfig(
     const mode = parseRunSpec(l.runSpec)?.permission_mode ?? null;
     return mode !== null && o.readOnlyModes(l.kind).includes(mode);
   };
-  if (caller.kind === "seat") {
-    const l = o.launches?.running(caller.line, caller.name, caller.instance) ?? null;
-    if (l !== null && readOnly(l)) {
-      throw refusal(
-        "not for a seat batolin started read-only; the person does it in a terminal of their own",
-      );
-    }
+  const active = (o.launches?.active() ?? []).filter(readOnly);
+  // The session counts, not the seat it is now (4.13): one started read-only and then replaced
+  // (seat rebind) or taken out of the configuration goes on until it is stopped.
+  const own = active.find(
+    (l) =>
+      (caller.kind === "seat" &&
+        l.line === caller.line &&
+        l.seat === caller.name &&
+        l.instance === caller.instance) ||
+      (origin.session !== undefined && inSession(l, origin.session, o)),
+  );
+  if (own !== undefined) {
+    throw refusal(
+      `not for a session batolin started read-only (for the seat ${own.line}:${own.seat}); the person does it in a terminal of their own`,
+    );
   }
   // In some session of a host, told by a process's features only: it may be that of a seat
   // started read-only, its credential left out. A marker that says otherwise is its own word.
   const { someSessionOf: host } = origin;
-  const seat =
-    host === undefined
-      ? undefined
-      : o.launches?.active().find((l) => l.kind === host && readOnly(l));
+  const seat = host === undefined ? undefined : active.find((l) => l.kind === host);
   if (seat !== undefined) {
     throw refusal(
       `this command runs in a session of ${host}, which one cannot be told for certain, and it may be that of the seat ${seat.line}:${seat.seat}, which batolin started read-only; the person does it in a terminal of their own`,
     );
   }
+}
+
+/** Whether `session` is the one this launch started: by its id, or by the process recorded. */
+function inSession(l: LaunchRow, session: RecordedSession, o: ConfigGuardOptions): boolean {
+  if (session.host !== null && session.host !== l.kind) return false;
+  if (session.sessionId !== null && session.sessionId === (l.sessionId ?? l.resumeSession)) {
+    return true;
+  }
+  const recorded = l.instance === null ? null : o.instance(l.instance);
+  return (
+    recorded !== null &&
+    recorded.hostPid !== null &&
+    recorded.hostPid === session.hostPid &&
+    sameStart(recorded.hostStart, session.hostStart)
+  );
 }
 
 function noTable(o: ConfigGuardOptions, op: string): string {
