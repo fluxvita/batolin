@@ -181,21 +181,24 @@ test("dsh closed while the adapter was down: back to the queue, not given up", a
   assert.equal(times(second.texts, "one"), 1);
 });
 
-// Fails if a batch whose plugin went before it answered is given up, or tried again and again
-// while the plugin is away.
-test("dsh closed before it answered: the batch goes back to the queue, sent on reopening", async (t) => {
+// Fails if a batch given to the plugin that went without an answer (it may be in the session) is
+// sent a second time, or is not unconfirmed once the adapter is gone (4.14); or if the next
+// message does not go.
+test("dsh closed before it answered: unconfirmed, not sent twice; the next one goes", async (t) => {
   const r = await rig(t);
-  await r.start();
+  const stop = await r.start();
   const first = r.open(false);
   await until(() => r.push()?.length === 2);
   const one = await r.send("one");
   await until(() => first.texts.length === 1);
   first.close();
-  await until(() => r.push()?.length === 0 && r.stage(one) === "queued");
-  await settle();
-  assert.equal(r.failures(one), 1, "not tried while nothing could be sent");
-  assert.equal(r.stage(one), "queued");
+  await until(() => r.push()?.length === 0);
+  const two = await r.send("two");
   const second = r.open();
-  await until(() => r.stage(one) === "confirmed");
-  assert.equal(times(second.texts, "one"), 1);
+  await until(() => r.stage(two) === "confirmed");
+  await settle();
+  assert.deepEqual([times(second.texts, "one"), times(second.texts, "two")], [0, 1]);
+  assert.deepEqual([r.stage(one), r.failures(one)], ["handed", 0]);
+  await stop();
+  assert.equal(r.stage(one), "unconfirmed");
 });

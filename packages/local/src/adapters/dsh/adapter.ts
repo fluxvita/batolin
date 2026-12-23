@@ -32,6 +32,7 @@ import {
 } from "./batch.ts";
 import { declaration } from "./declaration.ts";
 import {
+  DELIVER_TIMEOUT_MS,
   PluginChannel,
   type PluginEvent,
   type PluginPublish,
@@ -73,6 +74,8 @@ export interface DshOptions {
    * no plugin channel (tests).
    */
   pluginSocket?: string | null;
+  /** How long a plugin has to answer a batch (tests). */
+  pluginAnswerMs?: number;
 }
 
 /** A launch's first prompt when the seat declares no start.prompt: a turn needs one. */
@@ -168,6 +171,7 @@ export class DshAdapter {
       findRecord,
       transcriptPollMs: 500,
       pluginSocket: null,
+      pluginAnswerMs: DELIVER_TIMEOUT_MS,
       ...options,
     };
     this.transcripts = new TranscriptStreams({
@@ -787,6 +791,7 @@ export class DshAdapter {
     if (this.o.pluginSocket === null || this.channel !== null) return;
     const channel = new PluginChannel({
       path: this.o.pluginSocket,
+      answerTimeoutMs: this.o.pluginAnswerMs,
       version: this.o.version,
       log: this.o.log,
       isAccount: (home) => this.isAccount(home),
@@ -935,9 +940,15 @@ export class DshAdapter {
     if (r?.ok !== true) {
       const reason = r?.error ?? "no_plugin";
       if (reason === "no_plugin" || reason === "plugin_gone") {
-        // Told first that nothing can be sent: the batch goes back to the queue and stays there.
+        // Told first that nothing can be sent: what goes back to the queue stays there.
         this.reachable.delete(id);
         await this.reportState(id, false);
+      }
+      if (reason === "plugin_gone" || reason === "no_answer") {
+        // Written to the plugin, and no answer: it may be in the session. Not a definite failure
+        // (4.14), so no ack: unconfirmed later, never sent again by itself.
+        this.o.log(`deliver ${event.line}:${event.seat} ${event.instance}: uncertain (${reason})`);
+        return;
       }
       await this.ack(event, reason);
       return;

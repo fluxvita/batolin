@@ -399,10 +399,11 @@ test("transcript.open follows a held session's zstd record; others end gone", as
 async function pluginRig(
   t: TestContext,
   answer: (op: string, params: Record<string, unknown>) => unknown,
+  over: Partial<DshOptions> = {},
 ) {
   const { connect } = await import("node:net");
   const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
-  const r = await rig(t, answer, { pluginSocket: sock });
+  const r = await rig(t, answer, { pluginSocket: sock, ...over });
   const socket = connect(sock);
   await new Promise<void>((res) => socket.once("connect", () => res()));
   t.after(() => socket.destroy());
@@ -691,6 +692,21 @@ test("a batch with the plugin away: no push reported first, then failed", async 
     [last?.["instance"], last?.["capabilities"]],
     ["3.1", { push: [], confirms: true }],
   );
+});
+
+// Fails if a batch the plugin was given and never answered is acked at all (4.14: failed is for
+// one that certainly did not enter the session, and is sent again).
+test("a batch the plugin never answers: no ack", async (t) => {
+  const p = await pluginRig(t, () => ({}), { pluginAnswerMs: 30 });
+  const ref = { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0 };
+  const instances = [{ ...ref, host_env: {} }];
+  await p.adapter.onEvent({ event: "instances", instances, scan: [{}] });
+  p.send({ type: "sessions", sessions: [{ session_id: S2, title: "default:review" }] });
+  await eventually(() => pushes(p).at(-1) === "now,turn");
+  p.setAnswer(() => ({ type: "nothing" }));
+  await p.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "one" });
+  assert.equal(p.got.filter((m) => m["type"] === "deliver").length, 1);
+  assert.deepEqual(p.ops("inbox.ack"), []);
 });
 
 // Fails if a session is reported to take pushes at the end of a scan that began before its plugin
