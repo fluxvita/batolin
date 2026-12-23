@@ -284,6 +284,13 @@ describe("batolin device join --lan: what stays and what goes (#187's review)", 
     );
     assert.equal(elsewhere.code, EXIT.error);
     assert.match(elsewhere.stderr, /not_allowed: this device is registered to/);
+    // A member, no hub of its own: revoked there in the ordinary way, and what that means.
+    assert.match(
+      elsewhere.stderr,
+      /\n {2}batolin device reset-key\n {2}batolin device join --lan 127/,
+    );
+    assert.match(elsewhere.stderr, /no longer synced/);
+    assert.doesNotMatch(elsewhere.stderr, /hub stop|--force/);
   });
 
   // Fails if a key made here is left when the join is interrupted before approval, or one

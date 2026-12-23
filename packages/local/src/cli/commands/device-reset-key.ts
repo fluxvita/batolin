@@ -13,6 +13,7 @@
 import { AbortedError, type Client, RequestError } from "../../client.ts";
 import { type CloudFile, readCloudFile } from "../../cloud/cloud-file.ts";
 import { lookForIt, upstreamForEnv } from "../../cloud/deployment.ts";
+import { ownHub } from "../../cloud/own-hub.ts";
 import { type CloudStatus, resetKey } from "../../cloud/reset-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -70,6 +71,8 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
           unreachable = (err as Error).message;
         }
       }
+      const before = readCloudFile(home);
+      const own = before.kind === "present" && ownHub(home, before.file) !== null;
       const reset = await resetKey({
         home,
         cloud,
@@ -168,8 +171,10 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
         },
       });
       // A LAN hub's device joins again with --lan, at the hub's address (5.11).
-      const join =
-        reset.mode === "lan"
+      const join = own
+        ? // Its own hub was what it left: that one is not what it joins next.
+          "--lan <the other hub's address>"
+        : reset.mode === "lan"
           ? `--lan ${reset.origin === null ? "<hub address>" : new URL(reset.origin).host}`
           : reset.origin === null
             ? "<cloud address>"

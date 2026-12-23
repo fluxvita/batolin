@@ -408,6 +408,15 @@ async function joinLanCommand(
     }
   }
   const { device_id: deviceId, device_name: deviceName } = joined.file;
+  if (joined.here === true) {
+    // The hub's own computer: the command was meant for another one. Nothing to wait for.
+    ctx.emit(
+      { state: "registered", hub_here: true, origin, device_id: deviceId, device_name: deviceName },
+      () =>
+        "this computer is that hub, and is registered to it already: nothing changed. Run this command on the computer that is to join it, then batolin device approve here",
+    );
+    return EXIT.ok;
+  }
   if (joined.already) {
     ctx.stderr.write(`batolin: this device has joined ${origin} already\n`);
   }
