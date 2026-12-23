@@ -40,10 +40,13 @@ const ENTRY = /\/local\/main\.[cm]?[jt]s(\s|$)/;
  * starting process takes a lock over by, an old lock that does not answer is not taken for
  * stale; a process that is not a local process (a leftover lock, its pid used again) is null.
  */
-export async function lockingProcess(home: string): Promise<number | null> {
+export async function lockingProcess(
+  home: string,
+  snapshots: ProcessSnapshots = new ProcessSnapshots(),
+): Promise<number | null> {
   const pid = Number.parseInt(readOwnFile(pathsFor(home).pid) ?? "", 10);
   if (!Number.isInteger(pid) || pid <= 0 || !processAlive(pid)) return null;
-  const entry = (await new ProcessSnapshots().fresh())?.get(pid);
+  const entry = (await snapshots.fresh())?.get(pid);
   // The table not read, or the process not in it: not known to be another.
   return entry === undefined || ENTRY.test(entry.args) ? pid : null;
 }

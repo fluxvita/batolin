@@ -20,6 +20,7 @@ import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { dataDirId } from "../src/data-id.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { localParts } from "../src/local/process.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { Store } from "../src/local/store/store.ts";
 import {
   alive,
@@ -293,17 +294,31 @@ describe("batolin uninstall: the stop step, with a fake local process", () => {
     const gone = new LocalUnavailable("not running");
     const stopping = new RequestError({ code: "internal", message: "it is stopping" });
     /** Uninstall where connecting gives `gone`, once at the stop step `then`; `pid` in the lock. */
-    const run = async (then: Error, pid: number | null, stopWaitMs = 300) => {
+    let said = "";
+    let lock = "";
+    const run = async (
+      then: Error,
+      pid: number | null,
+      stopWaitMs = 300,
+      snapshots?: ProcessSnapshots,
+    ) => {
       const f = fake(t);
+      lock = join(f.sb.home, "local.pid");
       if (pid !== null) writeFileSync(join(f.sb.home, "local.pid"), `${pid}\n`, { mode: 0o600 });
       const connect = async () => {
         throw existsSync(join(f.sb.home, "disabled")) ? then : gone;
       };
-      const ctx = { ...f.ctx, connect } as unknown as CommandContext;
-      const code = await uninstallCommand({ stopWaitMs }).run(ctx, purge);
-      const r = f.result();
-      assert.equal(existsSync(f.sb.home), !r.data_dir.deleted);
-      return { code, deleted: r.data_dir.deleted, ok: r.stop.ok };
+      // As a person sees it (--json leaves the text out).
+      said = "";
+      const stdout = new PassThrough().on("data", (d: Buffer) => {
+        said += d.toString();
+      });
+      const ctx = { ...f.ctx, connect, stdout, json: false } as unknown as CommandContext;
+      const deps = { stopWaitMs, ...(snapshots === undefined ? {} : { snapshots }) };
+      const code = await uninstallCommand(deps).run(ctx, purge);
+      await new Promise((done) => setImmediate(done));
+      said += f.stderr.join("");
+      return { code, deleted: !existsSync(f.sb.home) };
     };
     /** A process looking like a local process (its entry point), or not, living `ms`. */
     const lives = (ms: number, local = true) => {
@@ -315,17 +330,36 @@ describe("batolin uninstall: the stop step, with a fake local process", () => {
       t.after(() => child.kill("SIGKILL"));
       return child.pid as number;
     };
-    const kept = { code: EXIT.error, deleted: false, ok: false };
+    const kept = { code: EXIT.error, deleted: false };
+    const deleted = { code: EXIT.ok, deleted: true };
     assert.deepEqual(await run(stopping, null), kept, "refused");
-    assert.deepEqual(await run(gone, lives(60_000)), kept, "no answer, its process there");
+    assert.match(said, /still running: batolin local stop, then this again/);
+    const silent = lives(60_000);
+    assert.deepEqual(await run(gone, silent), kept, "no answer, its process there");
+    // batolin local stop would say that none runs: the way out is another.
+    assert.doesNotMatch(said, /batolin local stop/);
+    assert.ok(said.includes(`process ${silent} still holds`), said);
+    assert.ok(said.includes(lock), "the lock file named");
+    assert.match(said, /If it is not batolin's .*delete that lock file, then run this again/);
     const finishing = lives(700);
     const waited = await run(gone, finishing, 20_000);
-    assert.deepEqual([waited.deleted, waited.ok], [true, true], "waited for, then deleted");
+    assert.deepEqual(waited, deleted, "waited for, then deleted");
     assert.equal(alive(finishing), false);
     const other = await run(gone, lives(60_000, false));
-    assert.deepEqual([other.deleted, other.ok], [true, true], "another program's pid");
+    assert.deepEqual(other, deleted, "another program's pid");
+    // What it is cannot be told: taken for a local process, whatever it is.
+    const unread = new ProcessSnapshots({
+      read: async () => {
+        throw new Error("ps failed");
+      },
+    });
+    const absent = new ProcessSnapshots({ read: async () => "" });
+    for (const table of [unread, absent]) {
+      const program = lives(60_000, false);
+      assert.deepEqual(await run(gone, program, 300, table), kept, "the process table not read");
+    }
     const none = await run(gone, null);
-    assert.deepEqual([none.deleted, none.ok], [true, true], "none runs");
+    assert.deepEqual(none, deleted, "none runs");
   });
 
   // Fails if an interruption while submitting the revocation is taken for a failure to submit
