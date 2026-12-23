@@ -1,0 +1,291 @@
+// Several devices on one computer, everything a process of its own: each device a data directory
+// and a HOME in one temporary directory, each command `node entry.ts <command>`, its local process
+// started by the command that needs it (local/main.ts, detached, as on a person's computer), the
+// hub by `hub start`. For what runs in the test's own process, see ../hub/lan-network.ts.
+//
+// - Never the real network: the hub is given 127.0.0.1 and a port (../hub/ports.ts), so it
+//   advertises nothing (5.11), and a device whose hub is at 127.0.0.1 never looks for it by mDNS
+//   (cloud-link.ts seek). Two commands multicast whatever they are given, and must not be used
+//   here: `doctor` on a device that joined a LAN hub (it looks for a second hub advertising the
+//   network), and `device join --lan` without an address. `cli` refuses both.
+// - Never the user's hosts: the environment is made from nothing, and the adapters that come with
+//   batolin are off.
+// - Everything started is stopped after the test, passed, failed or timed out: the pids are noted
+//   from the data directories' locks after each command. One still running after that, or one
+//   never noted, fails the test. Only a process whose environment names this test's own directory
+//   is signalled.
+
+import assert from "node:assert/strict";
+import { type ChildProcess, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import { hubDir } from "../../src/hub/lan/control.ts";
+import { LOCK_FILE } from "../../src/hub/process.ts";
+import { alive, pidsWithEnv, removeTree } from "../helpers.ts";
+import { E2E_MARKER, E2E_PREFIX, E2E_ROOT_ENV, E2E_TERMINAL_ENV } from "./root.ts";
+
+export const ENTRY = fileURLToPath(new URL("./entry.ts", import.meta.url));
+
+/** The most one command may take before it is killed and the test fails. */
+const COMMAND_MS = 60_000;
+
+/** The passphrase of every device's confirm key here. */
+export const PASS = "correct horse battery staple";
+
+export interface Ran {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  /** Both, as they came. */
+  all: string;
+}
+
+/** What a person types once `when` shows: a line, or one made from what `when` matched. */
+export interface Answer {
+  when: RegExp;
+  type: string | ((match: RegExpExecArray) => string | Promise<string>);
+}
+
+export interface RunOptions {
+  /** Standard input's text (a message's body); not with `answers`. */
+  input?: string;
+  /** Run as in a terminal, each question answered in turn; all of them must be asked. */
+  answers?: Answer[];
+  /**
+   * Given what it printed so far each time more comes, until it gives a promise (what is done
+   * elsewhere meanwhile): waited for, and its failure ends the command at once.
+   */
+  onOutput?: (text: string) => Promise<unknown> | null;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface Device {
+  name: string;
+  home: string;
+  /** Runs `batolin <argv>` on this device. */
+  cli(argv: string[], o?: RunOptions): Promise<Ran>;
+  /** As cli; fails unless it exits 0. */
+  ok(argv: string[], o?: RunOptions): Promise<Ran>;
+  /** As ok, with --json: what it printed. */
+  json<T>(argv: string[], o?: RunOptions): Promise<T>;
+}
+
+export interface Devices {
+  device(name: string): Device;
+  /** One step a person takes: a failure in it names it, with the last commands and the logs. */
+  step<T>(name: string, fn: () => Promise<T>): Promise<T>;
+  /** Said at the end of the test: without it, the last commands and the logs are shown. */
+  done(): void;
+  /** Waits until `f` gives something other than null; else fails, saying `what`. */
+  wait<T>(what: string, f: () => Promise<T | null>): Promise<T>;
+}
+
+/** The devices of one test, with everything they start gone after it. */
+export function devices(t: TestContext): Devices {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), E2E_PREFIX)));
+  writeFileSync(join(root, E2E_MARKER), "");
+  const homes = new Map<string, string>();
+  const commands = new Set<ChildProcess>();
+  /** Local processes and hubs seen running, by pid. */
+  const noted = new Map<number, string>();
+  const history: string[] = [];
+  let at = "before the first step";
+  let done = false;
+
+  const note = () => {
+    for (const [name, home] of homes) {
+      for (const [what, file] of [
+        ["local process", join(home, "local.pid")],
+        ["hub", join(hubDir(home), LOCK_FILE)],
+      ] as const) {
+        const pid = Number.parseInt(textOf(file), 10);
+        if (Number.isSafeInteger(pid) && pid > 0 && alive(pid)) noted.set(pid, `${name}'s ${what}`);
+      }
+    }
+  };
+  /** The processes of this test: their environment names its directory. */
+  const running = () => pidsWithEnv(E2E_ROOT_ENV, root);
+  const logs = () =>
+    [...homes]
+      .flatMap(([name, home]) =>
+        [join(home, "local.log"), join(hubDir(home), "hub.log")].map((file) => {
+          const text = textOf(file).trimEnd().split("\n").slice(-15).join("\n");
+          return text === ""
+            ? ""
+            : `--- ${name}: ${file.slice(home.length + 1)} (its end)\n${text}`;
+        }),
+      )
+      .filter((x) => x !== "")
+      .join("\n");
+
+  t.after(async () => {
+    if (!done) t.diagnostic(`stopped at: ${at}\n${history.slice(-3).join("\n")}\n${logs()}`);
+    for (const c of commands) c.kill("SIGKILL");
+    note();
+    const mine = new Set(running());
+    const signal = (s: NodeJS.Signals) => {
+      for (const pid of noted.keys()) if (mine.has(pid) && alive(pid)) process.kill(pid, s);
+    };
+    signal("SIGTERM");
+    const end = Date.now() + 5_000;
+    while (running().length > 0 && Date.now() < end) await sleep(50);
+    // What SIGTERM did not end, and what was never noted: killed too, and said.
+    const left = running();
+    for (const pid of left) process.kill(pid, "SIGKILL");
+    while (running().length > 0 && Date.now() < end + 5_000) await sleep(50);
+    const still = running();
+    removeTree(root);
+    assert.deepEqual(still, [], "processes of this test that SIGKILL did not end");
+    assert.deepEqual(
+      left.map((pid) => `${pid} (${noted.get(pid) ?? "never noted"})`),
+      [],
+      "processes of this test that SIGTERM by the pids noted did not end",
+    );
+  });
+
+  const run = async (name: string, home: string, argv: string[], o: RunOptions): Promise<Ran> => {
+    assert.ok(!t.signal.aborted, "the test is over: nothing more is started");
+    assert.ok(
+      argv[0] !== "doctor" && !(argv.at(-1) === "--lan"),
+      `${argv.join(" ")} multicasts on the real network: not in these tests`,
+    );
+    const child = spawn(process.execPath, [ENTRY, ...argv], {
+      cwd: root,
+      env: {
+        PATH: "/usr/bin:/bin",
+        TMPDIR: tmpdir(),
+        HOME: join(root, name, "h"),
+        BATOLIN_HOME: home,
+        [E2E_ROOT_ENV]: root,
+        // Each command loads all of batolin from source: compiled once for this test's processes.
+        NODE_COMPILE_CACHE: join(root, "cache"),
+        ...(o.answers === undefined ? {} : { [E2E_TERMINAL_ENV]: "1" }),
+        ...o.env,
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    commands.add(child);
+    const out = { stdout: "", stderr: "", all: "" };
+    // Gone before it read its input: its exit says why.
+    child.stdin.on("error", () => {});
+    const answers = [...(o.answers ?? [])];
+    let from = 0;
+    let typing: Promise<void> = Promise.resolve();
+    let wrong: unknown = null;
+    let meanwhile: Promise<unknown> | null = null;
+    const fail = (err: unknown) => {
+      wrong ??= err;
+      child.kill("SIGKILL");
+    };
+    const answer = async () => {
+      for (let next = answers[0]; next !== undefined; next = answers[0]) {
+        const m = next.when.exec(out.all.slice(from));
+        if (m === null) return;
+        from += m.index + m[0].length;
+        answers.shift();
+        const line = typeof next.type === "string" ? next.type : await next.type(m);
+        child.stdin.write(`${line}\n`);
+      }
+      child.stdin.end();
+    };
+    const take = (k: "stdout" | "stderr") => (d: string) => {
+      out[k] += d;
+      out.all += d;
+      if (meanwhile === null) {
+        meanwhile = o.onOutput?.(out.all) ?? null;
+        meanwhile?.catch(fail);
+      }
+      if (o.answers === undefined) return;
+      typing = typing.then(answer).catch(fail);
+    };
+    child.stdout.setEncoding("utf8").on("data", take("stdout"));
+    child.stderr.setEncoding("utf8").on("data", take("stderr"));
+    if (o.answers === undefined) child.stdin.end(o.input ?? "");
+    let late = false;
+    const timer = setTimeout(() => {
+      late = true;
+      child.kill("SIGKILL");
+    }, COMMAND_MS);
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", (c) => resolve(c));
+    });
+    clearTimeout(timer);
+    commands.delete(child);
+    await typing;
+    if (meanwhile !== null) await (meanwhile as Promise<unknown>).catch(fail);
+    note();
+    const said = `${name}$ batolin ${argv.join(" ")}\n${out.all.trimEnd()}\n[exit ${code}]`;
+    history.push(said);
+    if (wrong !== null) throw wrong;
+    assert.ok(!late, `${argv.join(" ")} on ${name}: not done in ${COMMAND_MS / 1000} s`);
+    assert.deepEqual(
+      answers.map((a) => String(a.when)),
+      [],
+      `questions ${argv.join(" ")} did not ask on ${name}\n${said}`,
+    );
+    return { code, ...out };
+  };
+
+  return {
+    device(name) {
+      const home = join(root, name, "d");
+      mkdirSync(join(root, name, "h"), { recursive: true, mode: 0o700 });
+      mkdirSync(home, { mode: 0o700 });
+      const off = { builtin: false };
+      writeFileSync(
+        join(home, "config.json"),
+        `${JSON.stringify({ version: 1, adapters: { "claude-code": off, antigravity: off, dsh: off } })}\n`,
+        { mode: 0o600 },
+      );
+      homes.set(name, home);
+      const self: Device = {
+        name,
+        home,
+        cli: (argv, o = {}) => run(name, home, argv, o),
+        async ok(argv, o = {}) {
+          const r = await self.cli(argv, o);
+          assert.equal(r.code, 0, `batolin ${argv.join(" ")} on ${name}:\n${r.all}`);
+          return r;
+        },
+        async json<T>(argv: string[], o: RunOptions = {}) {
+          return JSON.parse((await self.ok([...argv, "--json"], o)).stdout) as T;
+        },
+      };
+      return self;
+    },
+    async step(name, fn) {
+      at = name;
+      try {
+        return await fn();
+      } catch (err) {
+        throw new Error(`step "${name}": ${(err as Error).message}`, { cause: err });
+      }
+    },
+    done() {
+      done = true;
+    },
+    async wait(what, f) {
+      const end = Date.now() + 30_000;
+      for (;;) {
+        const r = await f();
+        if (r !== null) return r;
+        assert.ok(Date.now() < end, `${what}: not within 30 s`);
+        await sleep(200);
+      }
+    },
+  };
+}
+
+function textOf(file: string): string {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

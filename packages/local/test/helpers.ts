@@ -570,6 +570,20 @@ function pidsWhere(script: string, match: (home: string) => boolean): number[] {
   );
 }
 
+/**
+ * PIDs of this user's Node.js processes started with `name`=`value` in their environment: a value
+ * only the test's own processes have (its temporary directory).
+ */
+export function pidsWithEnv(name: string, value: string): number[] {
+  const entry = `${name}=${value}`;
+  return ps(["-A", "-ww", "-o", "pid=,command="])
+    .split("\n")
+    .filter((l) => l.includes(process.execPath))
+    .map((l) => Number.parseInt(l.trim(), 10))
+    .filter((pid) => Number.isInteger(pid) && pid > 0 && pid !== process.pid)
+    .filter((pid) => (environmentOrNull(pid) ?? []).includes(entry));
+}
+
 /** The environment a process was started with, as `NAME=value` entries. */
 export function environmentOf(pid: number): string[] {
   const env = environmentOrNull(pid);
