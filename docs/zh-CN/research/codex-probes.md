@@ -224,3 +224,15 @@ macOS，`codex-cli` 0.177.3。用 Codex 自带的 `codex sandbox` 在沙箱里�
 - `:read-only` 的那份写不了工作目录里的文件，`:workspace` 的那份可以。
 - 源码（0.179.0）和这些一致：macOS 断网的沙箱只放行清单里的 unix socket（`sandboxing/src/seatbelt.rs`）；Linux 断网时 seccomp 禁掉 `connect`，`AF_UNIX` 也算（`linux-sandbox/src/seccomp.rs`）。
 - 被沙箱拒掉的命令，exec 没有当场放行的办法（§8 的审批）。`rules` 里判为允许的命令不进沙箱（`core/src/exec_policy.rs`），但那是用户自己的规则文件。
+
+## 12. 一批没开始就退出时的样子（实测，2026-12-23）
+
+macOS，`codex-cli` 0.179.0，临时的 `CODEX_HOME`，没有登录，不耗额度，各一次。正文写在命令行参数里，标准输入是空的；适配器用的是 `-`、正文从标准输入送，那种写法没有单独看过。
+
+| 情形 | 退出码 | 标准错误 |
+|---|---|---|
+| 没有登录 | 1 | 第二行 ``Error: Not logged in. Run `codex login` or set CODEX_API_KEY.`` |
+| 不在 git 版本库里 | 1 | 第二行 `Not inside a trusted directory and --skip-git-repo-check was not specified.` |
+
+- 两种的第一行都是 `Reading additional input from stdin. Close stdin to start the turn.`，和原因无关：要逐行找，不能只看第一行。
+- 原因的文字和 §8 从源码读到的一致。

@@ -163,6 +163,18 @@ test("a failed turn's class goes by the message's beginning; any other text is u
   for (const [message, expected] of cases) assert.equal(turnFailure(message), expected, message);
 });
 
+// What Codex 0.179.0 wrote (research/codex-probes §12). Fails if the reason is looked for on the
+// first line only, which says nothing of it.
+test("a start refused, as a real Codex words it", () => {
+  const first = "Reading additional input from stdin. Close stdin to start the turn.\n";
+  const login = "Error: Not logged in. Run `codex login` or set CODEX_API_KEY.\n";
+  assert.equal(startFailure(first + login, 1).code, "not_logged_in");
+  const plain = "Not inside a trusted directory and --skip-git-repo-check was not specified.\n";
+  const refused = startFailure(first + plain, 1);
+  assert.equal(refused.code, "bad_start");
+  assert.match(refused.reason, /only in a git repository/);
+});
+
 test("stderr with nothing known in it: not_started, with its last line", () => {
   assert.deepEqual(startFailure("Reading prompt\nError: something new\n", 1), {
     code: "not_started",
