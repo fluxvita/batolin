@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { type ChildProcess, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -134,7 +135,54 @@ async function rig(t: TestContext) {
   };
   const instance = () => store.identities.seat("default", "review")?.instance?.instance;
   const log = () => store.events();
-  return { start, open, send, stage, push, failures, waited, instance, log };
+  /** Who a command run by the process `pid` is, to the local process. */
+  const caller = async (pid: number) => {
+    const conn = await sb.raw();
+    const reply = await conn.helloReply({ pid });
+    conn.close();
+    return (reply["caller"] as { kind: string } | undefined)?.kind;
+  };
+  /**
+   * A front end no declaration knows: a real process, named node, with the plugin in it and a
+   * command running below. `close` cuts the plugin's connection for good; the process stays.
+   */
+  const frontEnd = async (home = dshHome) => {
+    const file = join(dir, "front-end.cjs");
+    writeFileSync(
+      file,
+      `const { connect } = require("node:net");
+const { spawn } = require("node:child_process");
+let s = null, closed = false;
+const dial = () => {
+  if (closed) return;
+  s = connect(${JSON.stringify(sock)});
+  s.on("connect", () => s.write(JSON.stringify({ type: "hello", version: "0.0.0", dsh_home: process.argv[2], pid: process.pid }) + "\\n"));
+  s.on("error", () => {});
+  s.on("close", () => setTimeout(dial, 10));
+  s.resume();
+};
+dial();
+process.stdin.once("data", () => { closed = true; s.destroy(); console.log("closed"); });
+spawn("/bin/sh", ["-c", "echo $$; read x"], { stdio: ["pipe", "inherit", "inherit"] });
+`,
+    );
+    const child: ChildProcess = spawn(process.execPath, [file, home], {
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    t.after(() => child.kill("SIGKILL"));
+    const line = () =>
+      new Promise<string>((res) =>
+        child.stdout?.once("data", (d: Buffer) => res(String(d).trim())),
+      );
+    const command = Number(await line());
+    const close = async () => {
+      const said = line();
+      child.stdin?.write("x");
+      assert.equal(await said, "closed");
+    };
+    return { command, close };
+  };
+  return { start, open, send, stage, push, failures, waited, instance, log, caller, frontEnd };
 }
 
 const times = (texts: string[], body: string) =>
@@ -241,4 +289,38 @@ test("a plugin that never answers, 9 times: unconfirmed; the next still goes", a
   await r.send("the tenth");
   await until(() => times(mute.texts, "the tenth") === 1);
   assert.equal(times(mute.texts, "lost 1"), 1, "each once");
+});
+
+// The two halves of 4.14 `session_processes` were written apart, each with its own idea of the
+// shape: this runs what the real adapter sends into the real local process, from a real process.
+// Fails if a command under a front end nobody declared is the operator's once the plugin in it
+// connected; or again while the plugin is away, or a new adapter has not heard of it.
+test("a command in an undeclared front end is a session's, also in the gaps", async (t) => {
+  const r = await rig(t);
+  const f = await r.frontEnd();
+  assert.equal(await r.caller(f.command), "operator", "nothing tells of it yet");
+  const stop = await r.start();
+  const isSession = async () => {
+    for (let i = 0; i < 200 && (await r.caller(f.command)) !== "unclaimed"; i++) await settle();
+    return r.caller(f.command);
+  };
+  assert.equal(await isSession(), "unclaimed");
+  await f.close();
+  await settle();
+  assert.equal(await r.caller(f.command), "unclaimed", "the plugin away");
+  await stop();
+  assert.equal(await r.caller(f.command), "unclaimed", "the adapter away");
+  await r.start();
+  await settle();
+  assert.equal(await r.caller(f.command), "unclaimed", "a new adapter, not told of it");
+});
+
+// Fails if the same command is the operator's when the plugin is refused: its DSH_HOME is not
+// taken in, and batolin leaves its sessions alone, but they are sessions.
+test("a front end whose plugin is refused: its commands are a session's all the same", async (t) => {
+  const r = await rig(t);
+  await r.start();
+  const f = await r.frontEnd("/not/taken/in");
+  for (let i = 0; i < 50 && (await r.caller(f.command)) !== "unclaimed"; i++) await settle();
+  assert.equal(await r.caller(f.command), "unclaimed");
 });

@@ -128,7 +128,12 @@ const PEOPLE: [string, string, string][] = [
   ["a deno program", "deno", "deno run -A /Users/alice/app/main.ts"],
 ];
 
-async function serve(t: TestContext, text: string | (() => string), extra: Partial<Registry> = {}) {
+async function serve(
+  t: TestContext,
+  text: string | (() => string),
+  extra: Partial<Registry> = {},
+  log: (line: string) => void = () => {},
+) {
   const sb = new Sandbox(t);
   let clock = 0;
   const snapshots = new ProcessSnapshots({
@@ -136,7 +141,7 @@ async function serve(t: TestContext, text: string | (() => string), extra: Parti
     read: async () => (typeof text === "string" ? text : text()),
   });
   const local = inProcessWithStore(t, sb, (store) => ({
-    ...localParts(sb.paths, store, () => {}),
+    ...localParts(sb.paths, store, log),
     snapshots,
     ...extra,
   }));
@@ -391,8 +396,9 @@ describe("the processes an adapter reports (4.14 session_processes)", () => {
   const report = (pids: unknown) => ({ sessions: [], listed: [], session_processes: pids });
 
   // Fails if a front end nobody declared makes its sessions operators though the plugin in it is
-  // connected, or they become operators again in a gap of the adapter's connection.
-  it("a command under one is a session's, also while the adapter is away", async (t) => {
+  // connected, or they become operators again in a gap: the adapter away, or back and not yet
+  // told of the process (its plugin still to reconnect).
+  it("a command under one is a session's, also in every gap of the reports", async (t) => {
     const s = await serve(t, under("node", OTHER));
     assert.equal((await s.hello({ pid: 300 })).what, "operator");
     const a = await s.adapter(dsh());
@@ -402,7 +408,9 @@ describe("the processes an adapter reports (4.14 session_processes)", () => {
     assert.equal((await s.hello({ pid: 300 })).what, "unclaimed");
     const again = await s.adapter(dsh());
     await again.request("adapter.sessions", report([]));
-    assert.equal((await s.hello({ pid: 300 })).what, "operator", "the full set each time");
+    assert.equal((await s.hello({ pid: 300 })).what, "unclaimed", "not in this report");
+    await again.request("adapter.sessions", { sessions: [], listed: [] });
+    assert.equal((await s.hello({ pid: 300 })).what, "unclaimed", "no field at all");
   });
 
   // Fails if a pid used again by another process keeps making its commands a session's, also
@@ -421,6 +429,50 @@ describe("the processes an adapter reports (4.14 session_processes)", () => {
     assert.equal((await s.hello({ pid: 300 })).what, "operator");
     await a.request("adapter.sessions", report([{ pid: 200 }]));
     assert.equal((await s.hello({ pid: 300 })).what, "operator");
+  });
+
+  // Fails if a process that ended keeps its place, so that once 64 have been known no new one is
+  // taken; if more than 64 are known; or if leaving one out is not said, or said at each report.
+  it("at most 64 known, those that ended first out of the way", async (t) => {
+    const ids = Array.from({ length: 64 }, (_, i) => 1000 + i);
+    let alive = ids;
+    const logs: string[] = [];
+    const s = await serve(
+      t,
+      () =>
+        [
+          ...[...alive, 2000].flatMap((p) => [
+            row(p, 1, "node", OTHER),
+            row(p + 5000, p, "node", `${NODE} ${CLI} status`),
+          ]),
+        ].join("\n"),
+      {},
+      (l) => logs.push(l),
+    );
+    const a = await s.adapter(dsh());
+    const tell = (pids: number[]) =>
+      a.request("adapter.sessions", report(pids.map((pid) => ({ pid }))));
+    await tell(ids);
+    for (let i = 0; i < 3; i++) await tell([2000]);
+    assert.equal((await s.hello({ pid: 7000 })).what, "operator", "full: not taken");
+    const full = () => logs.filter((l) => l.includes("1 more left out")).length;
+    assert.equal(full(), 1, "said once");
+    alive = ids.slice(1);
+    await tell([2000]);
+    assert.equal((await s.hello({ pid: 7000 })).what, "unclaimed", "one ended: taken");
+    assert.equal((await s.hello({ pid: 6063 })).what, "unclaimed", "the others stay");
+  });
+
+  // Fails if one of two reports sent together is lost.
+  it("two reports at once: both count", async (t) => {
+    const rows = [200, 210].flatMap((p) => [
+      row(p, 1, "node", OTHER),
+      row(p + 100, p, "node", `${NODE} ${CLI} status`),
+    ]);
+    const s = await serve(t, rows.join("\n"));
+    const a = await s.adapter(dsh());
+    await Promise.all([200, 210].map((pid) => a.request("adapter.sessions", report([{ pid }]))));
+    for (const pid of [300, 310]) assert.equal((await s.hello({ pid })).what, "unclaimed");
   });
 
   // Fails if a report can make a person's terminal, or everything under batolin, a session.
