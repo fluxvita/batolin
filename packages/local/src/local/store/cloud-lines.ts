@@ -301,6 +301,20 @@ export class CloudLines {
     };
   }
 
+  /**
+   * Called with the lines about to be no longer taken part in (left, another hub joined, the hub
+   * forgotten), while their cache and queue are still there.
+   */
+  beforeLeft: (lines: readonly string[]) => void = () => {};
+
+  /** The device whose cache this is (claim), or null. */
+  ownerDevice(): string | null {
+    const r = this.db.prepare("SELECT device_id FROM cloud_cache_owner WHERE id = 1").get() as
+      | { device_id: string }
+      | undefined;
+    return r?.device_id ?? null;
+  }
+
   /** The lines taken part in, sorted. */
   joined(): string[] {
     const rows = this.db.prepare("SELECT line FROM cloud_lines ORDER BY line").all() as {
@@ -315,6 +329,14 @@ export class CloudLines {
     return this.joinedSet.has(line);
   }
 
+  /** Whether the instance `seq` was on this device before it joined `line` (5.0). */
+  hereBefore(line: string, seq: number): boolean {
+    const r = this.db
+      .prepare("SELECT instances_before FROM cloud_lines WHERE line = ?")
+      .get(line) as { instances_before: number } | undefined;
+    return r !== undefined && seq <= r.instances_before;
+  }
+
   /**
    * Sets the lines taken part in (hello's `lines`, lines.changed, a leave): the others' rows go,
    * new ones get an empty row. The outbox's messages of a line no longer taken part in go
@@ -326,6 +348,7 @@ export class CloudLines {
     const added = [...after].filter((l) => !before.has(l)).sort();
     const removed = [...before].filter((l) => !after.has(l)).sort();
     const gone = new Set(removed);
+    if (removed.length > 0) this.beforeLeft(removed);
     // Not one out for the relay now: its answer says what became of it (CloudOutbox).
     const dropped = this.outbox()
       .filter((i) => gone.has(i.line) && !this.sending(i.messageId))
@@ -343,7 +366,10 @@ export class CloudLines {
         this.landed.delete(l);
       }
       for (const id of dropped) unsend.run(id);
-      const ins = this.db.prepare("INSERT INTO cloud_lines (line) VALUES (?)");
+      const ins = this.db.prepare(
+        `INSERT INTO cloud_lines (line, instances_before)
+         VALUES (?, (SELECT coalesce(max(seq), 0) FROM instances))`,
+      );
       for (const l of added) ins.run(l);
       this.db.exec("COMMIT");
       this.changed();
@@ -375,6 +401,7 @@ export class CloudLines {
   /** Forgets every line, and whose cache it was. */
   clear(): void {
     const before = this.joined();
+    if (before.length > 0) this.beforeLeft(before);
     const dropped = this.outbox().map((i) => i.messageId);
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -403,6 +430,7 @@ export class CloudLines {
       .get() as { origin: string; device_id: string } | undefined;
     if (owner?.origin === origin && owner.device_id === deviceId) return false;
     const before = this.joined();
+    if (before.length > 0) this.beforeLeft(before);
     const dropped = this.outbox().map((i) => i.messageId);
     this.db.exec("BEGIN IMMEDIATE");
     try {

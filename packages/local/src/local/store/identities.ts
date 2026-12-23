@@ -1,7 +1,13 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Capabilities } from "../../protocol/hello.ts";
-import { sameStart } from "../proctree.ts";
+import {
+  type ProcessStart,
+  type RecordedStart,
+  readStart,
+  sameStart,
+  startText,
+} from "../process-start.ts";
 
 // Seats, instances, sources and credentials in the local store (migration 2).
 
@@ -32,7 +38,7 @@ export interface RecordedSession {
   sessionId: string | null;
   hostPid: number | null;
   /** The host process's start time, recorded with its pid. */
-  hostStart: string | null;
+  hostStart: RecordedStart | null;
 }
 
 export interface InstanceRecord extends RecordedSession {
@@ -65,6 +71,13 @@ export interface InstanceRecord extends RecordedSession {
    */
   claimedName: string | null;
 }
+
+/**
+ * What a renewed instance has from the one before it, beside its session and capabilities.
+ * host_start as it is written: an older batolin's (WallStart) is never written again otherwise.
+ */
+const KEPT_BY_RENEWAL =
+  "host_start, host_env, host_id, reported_caps, skips_confirmation, host_error_at, host_error, claimed_name";
 
 export interface SeatRecord {
   line: string;
@@ -103,7 +116,7 @@ export interface StartedReport {
   /** Null for a per_batch host's conversation with no process now (4.14). */
   pid: number | null;
   /** The process's start time from the process table, recorded against pid reuse. */
-  start?: string | null;
+  start?: ProcessStart | null;
   capabilities?: Capabilities;
 }
 
@@ -148,11 +161,11 @@ export class Identities {
   private hostProcess(
     host: string | null,
     hostPid: number | null,
-    hostStart: string | null,
+    hostStart: RecordedStart | null,
   ): { hostPid: number | null; hostStart: string | null } {
     return host !== null && this.perBatch(host)
       ? { hostPid: null, hostStart: null }
-      : { hostPid, hostStart };
+      : { hostPid, hostStart: startText(hostStart) };
   }
   /** Settlement of launches pending in this process: held hellos wait on these. */
   private readonly waiters = new Map<
@@ -307,7 +320,7 @@ export class Identities {
       host: r["host"] as string | null,
       sessionId: r["session_id"] as string | null,
       hostPid: r["host_pid"] as number | null,
-      hostStart: r["host_start"] as string | null,
+      hostStart: readStart(r["host_start"] as string | null),
       capabilities: JSON.parse(r["capabilities"] as string) as Capabilities,
       ended: r["ended"] as string | null,
       hostEnv:
@@ -459,7 +472,7 @@ export class Identities {
       sessionId: string;
       hostPid: number | null;
       /** Its process's start time, when the process table has it. */
-      hostStart: string | null;
+      hostStart: ProcessStart | null;
       defaults: Pick<Capabilities, "push" | "confirms">;
     },
   ): InstanceRecord | null {
@@ -554,6 +567,19 @@ export class Identities {
   }
 
   /**
+   * The seat's live instance ends and the same host session goes on as a new one, with the holder
+   * its name has now (5.0): all that is known of the session is kept, its credentials too.
+   */
+  renewInstance(line: string, name: string): InstanceRecord {
+    const seat = this.seat(line, name);
+    const old = seat?.instance ?? null;
+    if (seat === null || old === null || old.ended !== null) {
+      throw new Error(`${name} on ${line} has no live instance to renew`);
+    }
+    return this.newInstance(line, name, seat.registeredBy, old.capabilities, old, old.seq);
+  }
+
+  /**
    * Creates the seat if it does not exist and gives it a new current instance (ending the
    * previous one): with `session` recorded for a seat a session registered.
    */
@@ -563,6 +589,7 @@ export class Identities {
     registeredBy: "operator" | "session" | "declared",
     capabilities: Capabilities,
     session: RecordedSession,
+    renews: number | null = null,
   ): InstanceRecord {
     const ts = this.ts();
     // 4.14 as of !234: on a line on the cloud, no instance before the name is registered there.
@@ -609,6 +636,14 @@ export class Identities {
       this.db
         .prepare("UPDATE seats SET instance_seq = ?, registered_by = ? WHERE line = ? AND name = ?")
         .run(seq, registeredBy, line, name);
+      if (renews !== null) {
+        this.db
+          .prepare(
+            `UPDATE instances SET (${KEPT_BY_RENEWAL}) =
+               (SELECT ${KEPT_BY_RENEWAL} FROM instances WHERE seq = ?) WHERE seq = ?`,
+          )
+          .run(renews, seq);
+      }
       this.db.exec("COMMIT");
       this.rev++;
       this.changed(line, name);
@@ -623,7 +658,7 @@ export class Identities {
    * The seat whose current instance recorded this host session: by host pid and the start time
    * recorded with it (a reused pid does not match), or by (host, session id).
    */
-  seatByRecordedPid(pid: number, start: string): SeatRecord | null {
+  seatByRecordedPid(pid: number, start: ProcessStart | null): SeatRecord | null {
     const rows = this.db
       .prepare(
         `SELECT s.line, s.name, i.host_start FROM seats s JOIN instances i ON i.seq = s.instance_seq
@@ -631,7 +666,7 @@ export class Identities {
       )
       .all(pid) as { line: string; name: string; host_start: string | null }[];
     // The same process only if it started when the recorded one did: a reused pid is not it.
-    const row = rows.find((r) => sameStart(r.host_start, start));
+    const row = rows.find((r) => sameStart(readStart(r.host_start), start));
     return row === undefined ? null : this.seat(row.line, row.name);
   }
 

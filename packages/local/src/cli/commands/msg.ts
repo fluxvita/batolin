@@ -2,6 +2,7 @@
 // with `as: text`), which is also the recipient's read receipt. With --json, the message
 // object as the local process gives it.
 
+import { seenText } from "../../seen.ts";
 import { type Command, UsageError } from "../command.ts";
 
 export const msgGet: Command = {
@@ -17,9 +18,12 @@ export const msgGet: Command = {
       { message_id: id, as: ctx.json ? "object" : "text" },
       { signal: ctx.signal },
     )) as { text?: string };
-    // The text is printed exactly as given: it already ends with LF (4.6).
+    // The text is printed exactly as given: it already ends with LF (4.6). Only on a terminal is
+    // what it would act on shown as "?": a session that reads it, or a pipe, gets the message.
+    const text = result.text ?? "";
+    const terminal = (ctx.stdout as { isTTY?: boolean }).isTTY === true;
     if (ctx.json) ctx.emit(result, () => "");
-    else ctx.stdout.write(result.text ?? "");
+    else ctx.stdout.write(terminal ? seenText(text) : text);
     return undefined;
   },
 };

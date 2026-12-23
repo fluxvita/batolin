@@ -11,6 +11,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type DeliveryMode, type LimitName, MODES } from "@fluxvita/batolin-protocol/rules.ts";
+import type { Shown } from "../adapters/claude-code/types.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import { Written } from "./connections.ts";
@@ -23,6 +24,7 @@ import {
   shortIds,
 } from "./format.ts";
 import { currentMode, type Messages } from "./messages.ts";
+import { shownOf } from "./shown.ts";
 import { BUSY } from "./states.ts";
 import type { Handed, Delivery as Row } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
@@ -47,6 +49,8 @@ export interface Batch {
   ids: string[];
   mode: DeliveryMode;
   text: string;
+  /** A pushed batch as a person is shown it (4.14 `deliver`); not in inbox.take's reply. */
+  shown?: Shown;
 }
 
 /**
@@ -506,6 +510,11 @@ export class Delivery {
               line,
               current.map((x) => x.block),
             ) as string,
+            shown: shownOf(
+              line,
+              current.map((x) => x.c.message),
+              options,
+            ),
           },
           handed: current.map((x) => ({ messageId: x.c.row.messageId, seat, mode: x.c.mode })),
           senders: [

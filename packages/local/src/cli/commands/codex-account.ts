@@ -6,6 +6,7 @@ import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { resolveHome } from "../../home.ts";
+import { seen } from "../../seen.ts";
 import { type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
 import { confirm } from "./hook-setup.ts";
@@ -29,7 +30,7 @@ export async function codexAccount(
   if (session && mode === "add") refuseSessionDir(codexHome, command, "codex");
   const config = join(resolveHome(ctx.env), "config.json");
   const out = (line: string) => {
-    if (!ctx.json) ctx.stdout.write(`${line}\n`);
+    if (!ctx.json) ctx.stdout.write(`${seen(line)}\n`);
   };
   out(`${config}: take ${mode === "add" ? "in" : "out"} the Codex account ${codexHome}`);
   if (values["yes"] !== true) {
