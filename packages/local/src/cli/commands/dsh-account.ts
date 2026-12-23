@@ -20,6 +20,7 @@ import { resolveHome } from "../../home.ts";
 import { PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
 import { findHost, readHosts } from "../../local/host-exe.ts";
+import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseExe, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
@@ -27,6 +28,9 @@ import { confirm } from "./hook-setup.ts";
 
 /** How long one `dsh` command may take before it is ended. */
 const DSH_TIMEOUT_MS = 120_000;
+
+/** After the time limit's SIGTERM, how long before its process group is killed. */
+const KILL_AFTER_MS = 2_000;
 
 /** The data directory a dsh account is: the one given, else ~/.dsh; as its real path. */
 function dshHomeOf(ctx: CommandContext, positionals: string[]): string {
@@ -48,12 +52,13 @@ function isDir(path: string): boolean {
   }
 }
 
-/** Runs `dsh` with the account's DSH_HOME; never through a shell. */
-function runDsh(
+/** Runs `dsh` with the account's DSH_HOME; never through a shell, its standard input empty. */
+export function runDsh(
   ctx: CommandContext,
   exe: string,
   dshHome: string,
   args: string[],
+  timeoutMs: number = DSH_TIMEOUT_MS,
 ): Promise<{ code: number | null; output: string }> {
   return new Promise((done) => {
     let output = "";
@@ -63,9 +68,11 @@ function runDsh(
       const path = exe.startsWith("/")
         ? `${dirname(exe)}${delimiter}${ctx.env["PATH"] ?? ""}`
         : (ctx.env["PATH"] ?? "");
+      // A process group of its own: ended whole at the time limit, what it started with it.
       child = spawn(exe, args, {
         env: { ...ctx.env, PATH: path, DSH_HOME: dshHome },
         stdio: ["ignore", "pipe", "pipe"],
+        detached: true,
       });
     } catch (error) {
       done({ code: null, output: (error as Error).message });
@@ -76,7 +83,20 @@ function runDsh(
     };
     child.stdout?.on("data", keep);
     child.stderr?.on("data", keep);
-    const timer = setTimeout(() => child.kill("SIGTERM"), DSH_TIMEOUT_MS);
+    const group = (signal: NodeJS.Signals) => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, signal);
+      } catch {
+        // Gone already.
+      }
+    };
+    let kill: NodeJS.Timeout | undefined;
+    // At the limit: the group asked to end, then made to after KILL_AFTER_MS.
+    const timer = setTimeout(() => {
+      group("SIGTERM");
+      kill = setTimeout(() => group("SIGKILL"), KILL_AFTER_MS);
+      kill.unref();
+    }, timeoutMs);
     timer.unref();
     child.on("error", (e) => {
       clearTimeout(timer);
@@ -84,9 +104,49 @@ function runDsh(
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      if (kill !== undefined) {
+        clearTimeout(kill);
+        group("SIGKILL");
+      }
       done({ code, output });
     });
   });
+}
+
+/** How long making a profile may take (4.13 "dsh 的专用 profile": 60 s, initial value). */
+export const PROFILE_TIMEOUT_MS = 60_000;
+
+/** Whether `<dshHome>/profiles/<profile>` is there. */
+export function hasDshProfile(dshHome: string, profile: string): boolean {
+  return isDir(join(dshHome, "profiles", profile));
+}
+
+/**
+ * Makes dsh profile `profile` from dsh's `sdk` template (`dsh --profile <profile>
+ * --from-default-profile sdk`, which makes it and exits): null, or what went wrong. Never for a
+ * profile that is there (it would be replaced by the template, a person's changes lost): the
+ * caller checks first (4.13).
+ */
+export async function createDshProfile(
+  ctx: CommandContext,
+  exe: string,
+  dshHome: string,
+  profile: string,
+): Promise<string | null> {
+  if (hasDshProfile(dshHome, profile)) return `profile ${profile} is there already: left as it is`;
+  const r = await runDsh(
+    ctx,
+    exe,
+    dshHome,
+    ["--profile", profile, "--from-default-profile", "sdk"],
+    PROFILE_TIMEOUT_MS,
+  );
+  if (r.code !== 0) {
+    return `dsh did not make profile ${profile} (exit ${r.code ?? "none"}): ${r.output.trim().split("\n")[0] ?? ""}`;
+  }
+  return hasDshProfile(dshHome, profile)
+    ? null
+    : `dsh ran, but ${profile} is not in ${dshHome}/profiles`;
 }
 
 /** Whether `exe` is dsh 0.3, and what it says its version is. */
@@ -235,7 +295,7 @@ export async function dshAccountAdd(
   const exe = profile === null ? null : await dshOf(ctx, values, dshHome);
   const config = join(resolveHome(ctx.env), "config.json");
   const out = (line: string) => {
-    if (!ctx.json) ctx.stdout.write(`${line}\n`);
+    if (!ctx.json) ctx.stdout.write(`${seen(line)}\n`);
   };
   out(`${config}: take in the dsh account ${dshHome}`);
   if (profileDir !== null) {
@@ -266,7 +326,7 @@ export async function dshAccountAdd(
   const failure = await putPlugin(ctx, client, recorder, exe, dshHome, profile);
   if (failure !== null) {
     ctx.stderr.write(
-      `batolin: the account is taken in, the plugin is not in ${profile}: ${failure}\n`,
+      `batolin: the account is taken in, the plugin is not in ${profile}: ${seen(failure.replaceAll("\n", " "))}\n`,
     );
     return EXIT.error;
   }
@@ -327,7 +387,7 @@ export async function dshAccountRm(
   if (session && givenDsh(values)) throw refuseExe("account rm");
   const config = join(resolveHome(ctx.env), "config.json");
   const out = (line: string) => {
-    if (!ctx.json) ctx.stdout.write(`${line}\n`);
+    if (!ctx.json) ctx.stdout.write(`${seen(line)}\n`);
   };
   out(`${config}: take out the dsh account ${dshHome}`);
   out("and batolin's dsh plugin, from the profiles it was put in (dsh plugin remove)");
@@ -362,7 +422,7 @@ export async function dshAccountRm(
       failed = true;
       await recorder.failed([pkg], r.output.slice(0, 1024));
       ctx.stderr.write(
-        `batolin: the plugin is still in ${profile}: ${r.output.trim().slice(0, 400)}\n`,
+        `batolin: the plugin is still in ${profile}: ${seen(r.output.trim().slice(0, 400).replaceAll("\n", " "))}\n`,
       );
     } else {
       out(`batolin's dsh plugin is out of ${profile}`);

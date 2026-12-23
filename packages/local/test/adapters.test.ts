@@ -145,6 +145,7 @@ describe("adapter.attach (4.14)", () => {
         session_start_hint: true,
         permission_modes: [],
         skip_permission_modes: [],
+        session_permission_modes: [],
         session_env: [],
         session_only_env: [],
         host_tags: [],
@@ -2824,6 +2825,138 @@ describe("a session renamed after it was claimed (4.2, 4.14)", () => {
     await list(a, session("default:busy"));
     assert.equal(live(s, "rev"), null);
     assert.equal(live(s, "busy")?.sessionId, "s-r", "followed once the seat was free");
+  });
+
+  /** The session s-r registers itself as `seat`, as `via` says. */
+  const register = async (s: Awaited<ReturnType<typeof serve>>, seat: string, via?: string) => {
+    const conn = await s.open({
+      client: { kind: "hook", version: "0.0.0-test" },
+      session_hint: { host: "claude-code", session_id: "s-r" },
+    });
+    return conn.request("seat.register", { name: seat, ...(via === undefined ? {} : { via }) });
+  };
+  const rebind = async (s: Awaited<ReturnType<typeof serve>>, seat: string, more: object = {}) => {
+    const op = await s.open();
+    const r = await op.request("seat.rebind", { seat, session_id: "s-r", ...more });
+    op.close();
+    return r;
+  };
+  /** The one live seat of the session s-r. */
+  const seatNow = (s: Awaited<ReturnType<typeof serve>>) =>
+    s.store.identities
+      .liveInstancesOf("claude-code")
+      .filter((x) => x.instance.sessionId === "s-r")
+      .map((x) => x.seat)
+      .join();
+
+  // Fails if a session rebound to a seat does not follow a rename to another seat's name; if a
+  // name it had all along, one that is no seat's, or none, moves it or takes its seat away; or
+  // if, once named as its seat, it is not as one claimed by that name (no colon: it leaves).
+  it("rebound: its name as it was moves nothing; another seat's name, it follows", async (t) => {
+    const s = await serve(t, { version: 1, seats: [{ ...DEV, name: "decl", run: "manual" }] });
+    const a = await s.adapter();
+    await a.event("instances");
+    await list(a, session("default:other"));
+    ok(await claim(a, "first", "s-x", 4700));
+    ok(
+      await a.conn.request("adapter.exited", {
+        line: "default",
+        seat: "first",
+        instance: live(s, "first")?.instance,
+      }),
+    );
+    ok(await rebind(s, "first"));
+    for (const name of ["default:other", null, "my notes", "Not:A Seat", "default:other"]) {
+      await list(a, session(name));
+      assert.equal(seatNow(s), "first", String(name));
+    }
+    // A declared seat too: an operator gave the session its seat.
+    await list(a, session("default:decl"));
+    assert.equal(seatNow(s), "decl");
+    await list(a, session("plain"));
+    assert.equal(seatNow(s), "", "followed once: as claimed by its name, it leaves");
+    // Named as its seat: the same instance, claimed by that name from then on.
+    await list(a, session("x"));
+    ok(await rebind(s, "first"));
+    const before = live(s, "first")?.instance;
+    await list(a, session("default:first"));
+    assert.equal(live(s, "first")?.instance, before);
+    await list(a, session("plain"));
+    assert.equal(seatNow(s), "");
+  });
+
+  // Fails if a session with no name yet when it was rebound is moved by the first it is given.
+  it("rebound before the host gave a name: the first one is what it is renamed from", async (t) => {
+    const s = await serve(t, { version: 1 });
+    const a = await s.adapter();
+    await a.event("instances");
+    await list(a, session(null));
+    ok(await rebind(s, "one", { create: true }));
+    await list(a, session("default:two"));
+    assert.equal(seatNow(s), "one");
+    await list(a, session("default:three"));
+    assert.equal(seatNow(s), "three");
+  });
+
+  // Fails if a session that registered itself does not follow to another name it could register;
+  // if by one rename, or two, it gets what it could not (a declared seat, an operator's); or
+  // if one that did not say it was the command that registered it (a
+  // hook, an older batolin) follows.
+  it("registered by itself: only to what it could register, however often", async (t) => {
+    const s = await serve(t, { version: 1, seats: [{ ...DEV, name: "decl", run: "manual" }] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const op = await s.open();
+    ok(await op.request("seat.register", { name: "ops" }));
+    const { instance } = s.store.identities.seat("default", "ops") ?? {};
+    s.store.identities.endInstance(instance?.seq as number);
+    await list(a, session("notes"));
+    ok(await register(s, "one", "command"));
+    // Named as its own seat first: no way around either.
+    for (const name of ["default:decl", "default:ops", "plain", "default:one", "default:decl"]) {
+      await list(a, session(name));
+      assert.equal(seatNow(s), "one", name);
+    }
+    await list(a, session("default:two"));
+    assert.equal(seatNow(s), "two");
+    for (const name of ["default:decl", "default:ops", "plain", "default:two"]) {
+      await list(a, session(name));
+      assert.equal(seatNow(s), "two", `after one rename: ${name}`);
+    }
+    await list(a, session("default:decl"));
+    assert.equal(seatNow(s), "two", "named as its seat, then again");
+  });
+
+  it("registered by a hook, or not said how: it does not follow", async (t) => {
+    for (const via of ["env", undefined]) {
+      const s = await serve(t, { version: 1 });
+      const a = await s.adapter();
+      await a.event("instances");
+      await list(a, session("notes"));
+      ok(await register(s, "one", via));
+      await list(a, session("default:two"));
+      assert.equal(seatNow(s), "one", String(via));
+      assert.equal(await mismatch(s, "one"), "default:two");
+    }
+    const s = await serve(t, { version: 1 });
+    const a = await s.adapter();
+    await list(a, session("notes"));
+    assert.equal(code(await register(s, "one", "else")), "bad_request");
+  });
+
+  // Fails if a seat never registered is made by a rebind that did not say so, or is not when it
+  // did; or if one the rules do not allow, or a reserved one, is.
+  it("rebind to a seat never registered: only with create", async (t) => {
+    const s = await serve(t, { version: 1 });
+    const a = await s.adapter();
+    await a.event("instances");
+    await list(a, session("x"));
+    assert.equal(code(await rebind(s, "new")), "not_found");
+    assert.equal(s.store.identities.seat("default", "new"), null);
+    assert.equal(code(await rebind(s, "system", { create: true })), "bad_request");
+    assert.equal(code(await rebind(s, "new", { create: "yes" })), "bad_request");
+    ok(await rebind(s, "new", { create: true }));
+    assert.equal(seatNow(s), "new");
   });
 
   // Fails if a rename to a name without a colon does not leave the seat (the instance exits and

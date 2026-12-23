@@ -20,12 +20,12 @@
 // `checks`, each {level, code, message, …}. Only errors change the exit code (5).
 
 import { join } from "node:path";
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
 import { type Client, RequestError } from "../../client.ts";
 import { readCloudFile } from "../../cloud/cloud-file.ts";
 import { type Upstream, upstreamOf } from "../../cloud/deployment.ts";
 import type { Registering } from "../../cloud/existing.ts";
-import { UNSEEN } from "../../cloud/join.ts";
 import { existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
 import { isDisabled, resolveEndpoint, resolveHome } from "../../home.ts";
@@ -35,6 +35,7 @@ import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { validateConfig } from "../../protocol/config.ts";
+import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -320,7 +321,7 @@ const SHOWN_MAX = 200;
 
 /** Text from elsewhere, shown: no character that is not seen as it is, at most SHOWN_MAX. */
 export function shown(text: string): string {
-  const clean = text.replace(new RegExp(`[${UNSEEN}]`, "gu"), "?");
+  const clean = seen(text);
   return [...clean].length > SHOWN_MAX ? `${[...clean].slice(0, SHOWN_MAX).join("")}…` : clean;
 }
 
@@ -344,6 +345,12 @@ interface SeatObject {
   name_mismatch?: string | null;
   /** The instance's account, its configuration directory (an operator's object, 4.14). */
   account?: string | null;
+}
+
+/** Whether a session's name is a seat's, `<line>:<seat>` (4.2). */
+function namesSeat(name: string): boolean {
+  const at = name.indexOf(":");
+  return at >= 0 && isName(name.slice(0, at)) && isName(name.slice(at + 1));
 }
 
 /**
@@ -402,14 +409,14 @@ export function seatChecks(
         message: `${where} is a session you opened without ${what} (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; ${fix}`,
       });
     }
-    // 4.2: renamed, and still this seat: the new name could not be taken (yet), or this kind
-    // of instance does not follow renames.
-    if (typeof o.name_mismatch === "string") {
+    // 4.2: named as another seat, and still this one. Any other name is no mistake (a session
+    // rebound or registered may have any).
+    if (typeof o.name_mismatch === "string" && namesSeat(o.name_mismatch)) {
       found.push({
         level: "warning",
         code: "name_mismatch",
         host: o.host ?? o.line,
-        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: the new name cannot be taken now (another instance has it, or the rules or ${upstream} do not allow it), or is not a valid <line>:<seat>, or this instance does not follow renames (batolin started it, it became the seat by seat register or seat rebind, or it was claimed before an upgrade to a batolin that follows renames); to move it, use batolin seat rebind or batolin seat unregister`,
+        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or ${upstream} do not allow it, it has management rights, it is under a wildcard seat, or it is declared and this session registered itself), or this session does not follow renames (batolin started it, it was declared by BATOLIN_SEAT, or it became the seat under an older batolin); to move it, use batolin seat rebind or batolin seat unregister`,
       });
     }
     // 4.14 start_failed: its launch failed and the launcher does not try again by itself.
@@ -890,7 +897,7 @@ export async function doctorReport(
       ),
       // The rules files' are listed above, with where they are.
       ...all.filter((c) => c.code !== "rules").map(checkText),
-      ...notes.map((n) => `note: ${n}`),
+      ...notes.map((n) => `note: ${seen(n)}`),
       `${counts.error} error${counts.error === 1 ? "" : "s"}, ${counts.warning} warning${counts.warning === 1 ? "" : "s"}, ${counts.info} info`,
     ].join("\n");
   return { json, text, problems: hasErrors(all) };
