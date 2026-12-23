@@ -36,7 +36,7 @@ import {
   HISTORICAL_NUDGE_GRACE_MS,
   MAX_SEEN_NUDGE_KEYS,
 } from "../src/ui/page/notify.js";
-import { createOpsViewController, findWideningRuleChanges } from "../src/ui/page/ops-view.js";
+import { createOpsViewController, parseRulesCheckJudged } from "../src/ui/page/ops-view.js";
 import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
 import { formatDurationShort, renderPlainText, visible } from "../src/ui/page/text.js";
 import { normalizeDecisionInbox } from "../src/ui/page/threads.js";
@@ -483,7 +483,7 @@ describe("0034 UI page API helpers", () => {
     assert.equal(rejected.ok, true);
   });
 
-  it("parses seat.enter, maps account.add env payloads, and detects widening rule changes", () => {
+  it("parses seat.enter, maps account.add env payloads, and detects widening rule changes", async () => {
     const enter = parseSeatEnterResult({
       where: "remote",
       opened: false,
@@ -519,32 +519,70 @@ describe("0034 UI page API helpers", () => {
       env: {},
     });
 
-    const widens = findWideningRuleChanges(
-      {
-        version: 3,
-        star: { hub: "pm" },
-        open: [
-          {
-            from: { user: "alice", match: "pm" },
-            to: { user: "julian", match: "julian-*" },
-            deliver: "passive",
-          },
-        ],
-      },
-      {
-        version: 3,
-        star: { hub: "pm" },
-        open: [
-          {
-            from: { user: "alice", match: "pm" },
-            to: { user: "julian", match: "julian-*" },
-            deliver: "turn",
-          },
-        ],
-      },
+    const parsed = parseRulesCheckJudged({
+      ok: true,
+      problems: [],
+      widens: ["names: names removed"],
+      lines: ["limits: lowered"],
+      takes_effect: true,
+      widens_sha256: "HASH_WIDENS_123",
+    });
+    assert.deepEqual(parsed, {
+      ok: true,
+      problems: [],
+      widens: ["names: names removed"],
+      lines: ["limits: lowered"],
+      takes_effect: true,
+      widens_sha256: "HASH_WIDENS_123",
+    });
+    // Fail closed on legacy pre-#441 { ok, problems } responses or missing hash for widenings.
+    assert.equal(parseRulesCheckJudged({ ok: true, problems: [] }), null);
+    assert.equal(
+      parseRulesCheckJudged({
+        ok: true,
+        problems: [],
+        widens: ["names widened"],
+        lines: [],
+        takes_effect: true,
+        widens_sha256: null,
+      }),
+      null,
     );
-    assert.equal(widens.length, 1);
-    assert.ok(widens[0]?.includes("turn"));
+    assert.deepEqual(parseRulesCheckJudged({ ok: false, problems: [{ severity: "error" }] }), {
+      ok: false,
+      problems: [{ severity: "error" }],
+      widens: null,
+      lines: null,
+      takes_effect: null,
+      widens_sha256: null,
+    });
+    const unseen = await call(
+      async () => ({
+        status: 400,
+        json: async () => ({
+          ok: false,
+          error: {
+            code: "widens_unseen",
+            message: "show first",
+            widens: ["names widened"],
+            widens_sha256: "W_SHA_1",
+          },
+        }),
+      }),
+      "cred",
+      "rules.write",
+      { line: "team" },
+    );
+    assert.deepEqual(unseen, {
+      ok: false,
+      status: 400,
+      error: {
+        code: "widens_unseen",
+        message: "show first",
+        widens: ["names widened"],
+        widens_sha256: "W_SHA_1",
+      },
+    });
   });
 
   it("gates live nudge seeding until backfill & msg.get drain finish, ignores historical threads, and bounds seen keys", () => {
@@ -1201,6 +1239,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
                 proposal_id: "handoverProp0123456789",
                 kind: "hub.handover",
                 may_confirm: true,
+                target_here: true,
                 expires_at: Math.floor((Date.now() + 600_000) / 1000),
                 content_sha256: "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
                 page: { title: "Hand over hub", widens: [], lines: ["target: this device"] },
@@ -1250,7 +1289,151 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
-  it("blocks first rules.write on widening changes until reviewed again (Mutation 6)", async () => {
+  it("handles hub.handover target_here=true (hub.accept), false (proposal.confirm), and null (fail closed) (#4)", async () => {
+    const dom = installFakeDom(["proposal-sheet", "proposal-backdrop"]);
+    try {
+      let targetHere: boolean | null = false;
+      const calls: { op: string; params: Record<string, unknown> | undefined }[] = [];
+      const page = {
+        activeProposal: null,
+        activeJoin: null,
+        activeDecision: null,
+        decisionCtxExpanded: false,
+        capabilities: { supportsPassphrase: true },
+      };
+      const ctrl = createInboxSheetController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>) => {
+          calls.push({ op, params });
+          if (op === "proposal.show") {
+            return {
+              ok: true as const,
+              result: {
+                proposal_id: "handoverTarget01234567",
+                kind: "hub.handover",
+                may_confirm: true,
+                ...(targetHere !== null ? { target_here: targetHere } : {}),
+                expires_at: Math.floor((Date.now() + 600_000) / 1000),
+                content_sha256: "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+                page: { title: "Hand over hub", widens: [], lines: ["target: backup-mac"] },
+              },
+            };
+          }
+          if (op === "proposal.confirm") {
+            return {
+              ok: true as const,
+              result: {
+                state: "pending",
+                confirm_by: { account: "lan:alice", device_name: "backup-mac" },
+              },
+            };
+          }
+          if (op === "proposal.reject") return { ok: true as const, result: { state: "rejected" } };
+          if (op === "hub.addresses") {
+            return {
+              ok: true as const,
+              result: [{ address: "192.168.1.20:7420", interface: "en0" }],
+            };
+          }
+          if (op === "hub.accept") {
+            return {
+              ok: true as const,
+              result: { address: "192.168.1.20:7420", fingerprint: "f", epoch: 2 },
+            };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        isOverlaySurface: false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        refreshInbox: async () => {},
+        recordHistory: () => {},
+        showReceipt: () => {},
+        enterSeatAction: async () => {},
+        openSeatDrawer: () => {},
+        snoozeBlocker: () => {},
+      });
+
+      const sheet = dom.el("proposal-sheet");
+
+      // target_here: false -> administrator's first confirmation uses proposal.confirm (no hub.addresses, no same_user)
+      await ctrl.openProposalSheet("handoverTarget01234567");
+      assert.equal(
+        calls.some((c) => c.op === "hub.addresses"),
+        false,
+      );
+      assert.equal(dom.doc.getElementById("prop-same-user"), null);
+      const passFirst = dom.doc.getElementById("prop-passphrase");
+      const formFirst = dom.findAll(sheet, (n) => n.tag === "form")[0];
+      assert.ok(passFirst !== null && formFirst !== undefined);
+      passFirst.value = "first-confirm-secret";
+      await formFirst.dispatch("submit");
+      await flush();
+      assert.equal(passFirst.value, "");
+      assert.equal(calls.slice(-1)[0]?.op, "proposal.confirm");
+      assert.equal(page.activeProposal !== null, true);
+      assert.ok(
+        dom
+          .findAll(sheet, (n) => n.className === "prop-err" && !n.hidden)
+          .some((e) => e.textContent.includes("backup-mac")),
+      );
+
+      // target_here missing/null -> fail closed: no confirm button, no hub.addresses, reject still works
+      targetHere = null;
+      calls.length = 0;
+      await ctrl.openProposalSheet("handoverTarget01234567");
+      assert.equal(
+        calls.some((c) => c.op === "hub.addresses"),
+        false,
+      );
+      assert.equal(dom.findAll(sheet, (n) => n.dataset["propConfirm"] === "1").length, 0);
+      const formUnknown = dom.findAll(sheet, (n) => n.tag === "form")[0];
+      assert.ok(formUnknown !== undefined);
+      await formUnknown.dispatch("submit");
+      await flush();
+      assert.equal(
+        calls.some((c) => c.op === "hub.accept" || c.op === "proposal.confirm"),
+        false,
+      );
+      const passWithdraw = dom.doc.getElementById("prop-passphrase");
+      const rejectBtn = dom
+        .findAll(sheet, (n) => n.tag === "button")
+        .find((n) => n.textContent === "拒绝提案");
+      assert.ok(passWithdraw !== null && rejectBtn !== undefined);
+      passWithdraw.value = "withdraw-secret";
+      await rejectBtn.dispatch("click");
+      await flush();
+      assert.equal(calls.slice(-1)[0]?.op, "proposal.reject");
+      assert.equal(page.activeProposal, null);
+
+      // target_here: true -> fetches hub.addresses and submits hub.accept
+      targetHere = true;
+      calls.length = 0;
+      await ctrl.openProposalSheet("handoverTarget01234567");
+      assert.equal(
+        calls.some((c) => c.op === "hub.addresses"),
+        true,
+      );
+      assert.ok(dom.doc.getElementById("prop-same-user") !== null);
+      const passAccept = dom.doc.getElementById("prop-passphrase");
+      const formAccept = dom.findAll(sheet, (n) => n.tag === "form")[0];
+      assert.ok(passAccept !== null && formAccept !== undefined);
+      passAccept.value = "accept-secret";
+      await formAccept.dispatch("submit");
+      await flush();
+      assert.equal(passAccept.value, "");
+      assert.equal(calls.slice(-1)[0]?.op, "hub.accept");
+      assert.equal(page.activeProposal, null);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("uses #439/#441 rules.check widening hash, fails closed on legacy server, and handles widens_unseen (Mutation 6, #2)", async () => {
     const dom = installFakeDom([
       "rules",
       "rules-verdict",
@@ -1259,7 +1442,11 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "rules-cancel-btn",
     ]);
     try {
+      const checks: Record<string, unknown>[] = [];
       const writes: Record<string, unknown>[] = [];
+      const receipts: string[] = [];
+      let checkMode: "legacy" | "widen" | "draft" | "invalid" | "file_changed" = "legacy";
+      let returnUnseenOnce = false;
       const page = {
         line: "team-line",
         rules: { version: 3, star: { hub: "lead" }, grants: [] },
@@ -1283,15 +1470,70 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
               result: {
                 path: "lines/team-line/rules.json",
                 text: JSON.stringify(page.rules),
-                hash: "hash-base-1234",
+                hash: "a".repeat(64),
               },
             };
           }
-          if (op === "rules.check")
-            return { ok: true as const, result: { ok: true, problems: [] } };
+          if (op === "rules.check") {
+            checks.push(params ?? {});
+            if (checkMode === "legacy")
+              return { ok: true as const, result: { ok: true, problems: [] } };
+            if (checkMode === "file_changed") {
+              return { ok: false as const, error: { code: "file_changed", message: "changed" } };
+            }
+            if (checkMode === "invalid") {
+              return {
+                ok: true as const,
+                result: {
+                  ok: false,
+                  problems: [{ severity: "error", message: "bad rules" }],
+                  widens: null,
+                  lines: null,
+                  takes_effect: null,
+                  widens_sha256: null,
+                },
+              };
+            }
+            if (checkMode === "draft") {
+              return {
+                ok: true as const,
+                result: {
+                  ok: true,
+                  problems: [],
+                  widens: ["grants: a grant added"],
+                  lines: [],
+                  takes_effect: false,
+                  widens_sha256: "DRAFT_HASH",
+                },
+              };
+            }
+            return {
+              ok: true as const,
+              result: {
+                ok: true,
+                problems: [],
+                widens: ["star: star changed", "grants: a grant added"],
+                lines: ["limits: lowered"],
+                takes_effect: true,
+                widens_sha256: "WIDENS_HASH_1",
+              },
+            };
+          }
           if (op === "rules.write") {
             writes.push(params ?? {});
-            return { ok: true as const, result: { hash: "hash-next-5678" } };
+            if (returnUnseenOnce) {
+              returnUnseenOnce = false;
+              return {
+                ok: false as const,
+                error: {
+                  code: "widens_unseen",
+                  message: "re-check required",
+                  widens: ["star: star changed"],
+                  widens_sha256: "WIDENS_HASH_2",
+                },
+              };
+            }
+            return { ok: true as const, result: { hash: "b".repeat(64) } };
           }
           if (op === "rules.show") {
             return {
@@ -1302,7 +1544,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           return { ok: false as const, error: { code: "not_listed" } };
         }) as never,
         showError: () => {},
-        showReceipt: () => {},
+        showReceipt: (msg: string) => receipts.push(msg),
         draw: () => {},
       });
 
@@ -1315,16 +1557,62 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         grants: [{ user: "lan:sam", publish: { allow: ["seat.*"] } }],
       });
 
-      // First save MUST warn and NOT write
+      // Legacy pre-#441 response fails closed (never calls rules.write)
       await ctrl.saveEditedRules();
       assert.equal(writes.length, 0);
-      assert.ok(dom.findAll(dom.el("rules"), (n) => n.className === "prop-widens").length === 1);
+      assert.deepEqual(checks[0], {
+        line: "team-line",
+        text: ed.value,
+        base_hash: "a".repeat(64),
+      });
       assert.equal(dom.el("rules-verdict").className, "rules-verdict is-bad");
 
-      // Second save with unchanged text writes with exact base_hash
+      // file_changed and invalid both block rules.write
+      checkMode = "file_changed";
+      await ctrl.saveEditedRules();
+      assert.equal(writes.length, 0);
+      checkMode = "invalid";
+      await ctrl.saveEditedRules();
+      assert.equal(writes.length, 0);
+
+      // Widening local rules: first save warns and does NOT write
+      checkMode = "widen";
+      await ctrl.saveEditedRules();
+      assert.equal(writes.length, 0);
+      assert.equal(dom.findAll(dom.el("rules"), (n) => n.className === "prop-widens").length, 1);
+      assert.equal(dom.el("rules-verdict").className, "rules-verdict is-bad");
+
+      // Second save sends widens_sha256; if server answers widens_unseen, caches new hash and warns
+      returnUnseenOnce = true;
       await ctrl.saveEditedRules();
       assert.equal(writes.length, 1);
-      assert.equal(writes[0]?.["base_hash"], "hash-base-1234");
+      assert.equal(writes[0]?.["widens_sha256"], "WIDENS_HASH_1");
+      assert.ok(receipts.some((r) => r.includes("widens_unseen")));
+
+      // Editing text clears pending widening confirmation
+      const edAfterUnseen = dom.doc.getElementById("rules-editor-input");
+      assert.ok(edAfterUnseen !== null);
+      edAfterUnseen.value = `${edAfterUnseen.value} `;
+      await edAfterUnseen.dispatch("input");
+      await ctrl.saveEditedRules();
+      assert.equal(writes.length, 1);
+
+      // Re-saving unchanged text sends the hash from rules.check and succeeds
+      await ctrl.saveEditedRules();
+      assert.equal(writes.length, 2);
+      assert.equal(writes[1]?.["base_hash"], "a".repeat(64));
+      assert.equal(writes[1]?.["widens_sha256"], "WIDENS_HASH_1");
+
+      // Networked draft (takes_effect: false) saves directly without widens_sha256
+      checkMode = "draft";
+      writes.length = 0;
+      await ctrl.startRulesEdit();
+      const edDraft = dom.doc.getElementById("rules-editor-input");
+      assert.ok(edDraft !== null);
+      edDraft.value = JSON.stringify({ version: 3, grants: [{ user: "lan:sam" }] });
+      await ctrl.saveEditedRules();
+      assert.equal(writes.length, 1);
+      assert.equal("widens_sha256" in (writes[0] ?? {}), false);
     } finally {
       dom.restore();
     }

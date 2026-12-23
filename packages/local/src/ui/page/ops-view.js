@@ -1,7 +1,8 @@
 // Operations view (`#view-dev`, spec §4.13):
 //   - Run log (`log.follow` / `log.query` / `msg.get`)
-//   - Rules (`rules.show`, `rules.read`, `rules.check`, `rules.write` with `base_hash` and
-//     explicit widening-change review before writing)
+//   - Rules (`rules.show`, `rules.read`, `rules.check { line, text, base_hash }`, `rules.write`
+//     with `base_hash` and `widens_sha256` per #439/#441; fails closed if the ui process does
+//     not return the widening judgment)
 //   - Accounts (`account.list`, `account.add`, `account.remove` using `{ host, env }`)
 //   - Doctor (`doctor` grouped by `error` / `warning` / `info`)
 // Pure DOM nodes only; 100% CSP safe.
@@ -18,56 +19,54 @@ function t(tag, text, o) {
 }
 
 /**
- * Finds rule changes between `prev` and `next` that may widen permissions (new grants, new
- * cross-user `open` entries, elevated deliver modes, or wildcard declarations).
- * Surfaced separately for review before calling `rules.write` (spec §4.13).
- * @param {Record<string, unknown> | null} prev
- * @param {Record<string, unknown> | null} next
- * @returns {string[]}
+ * @typedef {{
+ *   ok: boolean,
+ *   problems: { severity?: string, message?: string }[],
+ *   widens: string[] | null,
+ *   lines: string[] | null,
+ *   takes_effect: boolean | null,
+ *   widens_sha256: string | null,
+ * }} RulesCheckJudged
  */
-export function findWideningRuleChanges(prev, next) {
-  if (next === null || typeof next !== "object") return [];
-  /** @type {string[]} */
-  const widens = [];
-  const prevGrants = new Set(
-    (Array.isArray(prev?.["grants"]) ? prev["grants"] : []).map((g) => JSON.stringify(g)),
-  );
-  const nextGrants = Array.isArray(next["grants"]) ? next["grants"] : [];
-  for (const g of nextGrants) {
-    if (g === null || typeof g !== "object") continue;
-    const rec = /** @type {Record<string, unknown>} */ (g);
-    if (rec["effect"] === "deny" || rec["action"] === "deny") continue;
-    const key = JSON.stringify(g);
-    if (!prevGrants.has(key)) {
-      const seat = String(rec["seat"] ?? rec["from"] ?? "*");
-      widens.push(`新增或放宽 grants 规则：${seat}`);
-    }
+
+/**
+ * Validates the `#439`/`#441` response shape for `rules.check { line, text, base_hash }`.
+ * Returns `null` when required fields are missing or inconsistent (e.g., pre-`#441` backend),
+ * so callers fail closed instead of guessing widenings locally.
+ * @param {unknown} raw
+ * @returns {RulesCheckJudged | null}
+ */
+export function parseRulesCheckJudged(raw) {
+  if (raw === null || typeof raw !== "object") return null;
+  const r = /** @type {Record<string, unknown>} */ (raw);
+  if (typeof r["ok"] !== "boolean" || !Array.isArray(r["problems"])) return null;
+  const problems = /** @type {{ severity?: string, message?: string }[]} */ (r["problems"]);
+  if (!r["ok"]) {
+    return {
+      ok: false,
+      problems,
+      widens: null,
+      lines: null,
+      takes_effect: null,
+      widens_sha256: null,
+    };
   }
-  const prevOpen = new Set(
-    (Array.isArray(prev?.["open"]) ? prev["open"] : []).map((o) => JSON.stringify(o)),
-  );
-  const nextOpen = Array.isArray(next["open"]) ? next["open"] : [];
-  for (const op of nextOpen) {
-    if (op === null || typeof op !== "object") continue;
-    const key = JSON.stringify(op);
-    if (!prevOpen.has(key)) {
-      const rec = /** @type {Record<string, unknown>} */ (op);
-      const deliver = typeof rec["deliver"] === "string" ? rec["deliver"] : "turn";
-      widens.push(`新增或变更跨用户 open 规则（deliver: ${deliver}）`);
-    }
-  }
-  const prevHub =
-    prev?.["star"] !== null && typeof prev?.["star"] === "object"
-      ? /** @type {{ hub?: unknown }} */ (prev["star"]).hub
-      : null;
-  const nextHub =
-    next["star"] !== null && typeof next["star"] === "object"
-      ? /** @type {{ hub?: unknown }} */ (next["star"]).hub
-      : null;
-  if (typeof nextHub === "string" && nextHub !== prevHub) {
-    widens.push(`变更 star.hub 主控席位：${String(prevHub ?? "无")} -> ${nextHub}`);
-  }
-  return widens;
+  if (!Array.isArray(r["widens"]) || !Array.isArray(r["lines"])) return null;
+  if (typeof r["takes_effect"] !== "boolean") return null;
+  const widens = r["widens"].filter((x) => typeof x === "string");
+  const lines = r["lines"].filter((x) => typeof x === "string");
+  if (widens.length !== r["widens"].length || lines.length !== r["lines"].length) return null;
+  const hashRaw = r["widens_sha256"];
+  if (hashRaw !== null && (typeof hashRaw !== "string" || hashRaw === "")) return null;
+  if (widens.length > 0 && hashRaw === null) return null;
+  return {
+    ok: true,
+    problems,
+    widens,
+    lines,
+    takes_effect: r["takes_effect"],
+    widens_sha256: hashRaw,
+  };
 }
 
 /**
@@ -86,10 +85,11 @@ export function createOpsViewController(deps) {
   const maxLogRows = deps.maxLogRows ?? 500;
   /** @type {string | null} */
   let rulesBaseHash = null;
-  /** @type {string | null} */
-  let pendingWideningText = null;
-  /** @type {string[]} */
-  let pendingWideningLines = [];
+  /**
+   * Last `#439`/`#441` widening result shown to the operator for confirmation.
+   * @type {{ text: string, baseHash: string | null, widens: string[], lines: string[], widensSha256: string } | null}
+   */
+  let pendingWidening = null;
 
   /** @param {Record<string, unknown>} record */
   function addLogRow(record) {
@@ -167,24 +167,29 @@ export function createOpsViewController(deps) {
       ta.value = page.rulesEditText;
       ta.addEventListener("input", () => {
         page.rulesEditText = ta.value;
-        if (pendingWideningText !== null && pendingWideningText !== ta.value) {
-          pendingWideningText = null;
-          pendingWideningLines = [];
+        if (pendingWidening !== null && pendingWidening.text !== ta.value) {
+          pendingWidening = null;
         }
       });
       /** @type {Node[]} */
       const children = [t("div", page.rulesSourceHeading, { className: "hint" })];
-      if (pendingWideningLines.length > 0) {
+      if (pendingWidening !== null && pendingWidening.widens.length > 0) {
         const wBox = document.createElement("div");
         wBox.className = "prop-widens";
         wBox.append(
-          t("div", "以下改动可能放宽权限，请确认后再次点击保存写入：", {
+          t("div", "以下改动可能放宽权限且会立即生效，请确认后再次点击保存写入：", {
             className: "prop-widens-head",
           }),
         );
         const ul = document.createElement("ul");
-        for (const l of pendingWideningLines) ul.append(t("li", l));
+        for (const l of pendingWidening.widens) ul.append(t("li", l));
         wBox.append(ul);
+        if (pendingWidening.lines.length > 0) {
+          wBox.append(t("div", "其余改动：", { className: "drawer-subhead" }));
+          const otherUl = document.createElement("ul");
+          for (const l of pendingWidening.lines) otherUl.append(t("li", l));
+          wBox.append(otherUl);
+        }
         children.push(wBox);
       }
       children.push(ta);
@@ -200,8 +205,7 @@ export function createOpsViewController(deps) {
 
   async function startRulesEdit() {
     if (page.line === null) return;
-    pendingWideningText = null;
-    pendingWideningLines = [];
+    pendingWidening = null;
     const r = await deps.ask("rules.read", { line: page.line }, page.line);
     if (!r.ok) {
       setRulesVerdict(false, r.error.code, r.error.message ?? "");
@@ -222,41 +226,90 @@ export function createOpsViewController(deps) {
 
   function cancelRulesEdit() {
     page.rulesEditing = false;
-    pendingWideningText = null;
-    pendingWideningLines = [];
+    pendingWidening = null;
     clearRulesVerdict();
     renderRulesPanel();
   }
 
   async function checkCurrentRules() {
     if (page.line === null) return;
-    let body = page.rulesRawJson;
     const ed = /** @type {HTMLTextAreaElement | null} */ (
       document.getElementById("rules-editor-input")
     );
-    if (page.rulesEditing && ed !== null) body = ed.value;
+    if (!page.rulesEditing || ed === null) {
+      const r = await deps.ask("rules.check", {}, page.line);
+      if (!r.ok) {
+        setRulesVerdict(false, r.error.code, r.error.message ?? "");
+        return;
+      }
+      const res =
+        /** @type {{ ok?: boolean, problems?: { severity?: string, message?: string }[] }} */ (
+          r.result
+        );
+      const problems = Array.isArray(res?.problems) ? res.problems : [];
+      const errs = problems.filter((p) => p.severity === "error");
+      if (res?.ok === false || errs.length > 0) {
+        setRulesVerdict(
+          false,
+          `${errs.length} 项错误`,
+          errs.map((e) => e.message ?? "").join("; "),
+        );
+        return;
+      }
+      setRulesVerdict(true, problems.length > 0 ? `OK (${problems.length} 警告)` : "OK");
+      return;
+    }
+
+    const body = ed.value;
     try {
       JSON.parse(body);
     } catch (err) {
       setRulesVerdict(false, "JSON 语法错误", err instanceof Error ? err.message : String(err));
       return;
     }
-    const r = await deps.ask("rules.check", {}, page.line);
+    const r = await deps.ask(
+      "rules.check",
+      { line: page.line, text: body, base_hash: rulesBaseHash },
+      page.line,
+    );
     if (!r.ok) {
-      setRulesVerdict(false, r.error.code, r.error.message ?? "");
+      const msg =
+        r.error.code === "file_changed"
+          ? "文件已在外部修改（file_changed），请取消后重新进入编辑。"
+          : (r.error.message ?? r.error.code);
+      setRulesVerdict(false, r.error.code, msg);
       return;
     }
-    const res =
-      /** @type {{ ok?: boolean, problems?: { severity?: string, message?: string }[] }} */ (
-        r.result
+    const judged = parseRulesCheckJudged(r.result);
+    if (judged === null) {
+      setRulesVerdict(
+        false,
+        "不支持规则放宽检查",
+        "当前界面进程未返回 rules.check 的 widens/lines/takes_effect/widens_sha256（需要 #439/#441）。",
       );
-    const problems = Array.isArray(res?.problems) ? res.problems : [];
-    const errs = problems.filter((p) => p.severity === "error");
-    if (res?.ok === false || errs.length > 0) {
+      return;
+    }
+    const errs = judged.problems.filter((p) => p.severity === "error");
+    if (!judged.ok || errs.length > 0) {
       setRulesVerdict(false, `${errs.length} 项错误`, errs.map((e) => e.message ?? "").join("; "));
       return;
     }
-    setRulesVerdict(true, problems.length > 0 ? `OK (${problems.length} 警告)` : "OK");
+    const widens = judged.widens ?? [];
+    if (judged.takes_effect && widens.length > 0) {
+      setRulesVerdict(false, `OK · 放宽 ${widens.length} 项（立即生效）`, widens.join("\n"));
+      return;
+    }
+    if (!judged.takes_effect) {
+      setRulesVerdict(
+        true,
+        widens.length > 0 ? `草稿（放宽 ${widens.length} 项，需确认后生效）` : "草稿 OK",
+      );
+      return;
+    }
+    setRulesVerdict(
+      true,
+      judged.problems.length > 0 ? `OK (${judged.problems.length} 警告)` : "OK",
+    );
   }
 
   async function saveEditedRules() {
@@ -266,38 +319,102 @@ export function createOpsViewController(deps) {
     );
     if (ed === null) return;
     const text = ed.value;
-    /** @type {Record<string, unknown>} */
-    let parsed;
     try {
-      parsed = /** @type {Record<string, unknown>} */ (JSON.parse(text));
+      JSON.parse(text);
     } catch (err) {
       setRulesVerdict(false, "JSON 语法错误", err instanceof Error ? err.message : String(err));
       triggerShake(ed);
       return;
     }
 
-    // Spec §4.13: run rules.check and highlight widening changes before rules.write.
-    const chk = await deps.ask("rules.check", {}, page.line);
-    if (!chk.ok) {
-      setRulesVerdict(false, chk.error.code, chk.error.message ?? "");
-      triggerShake(ed);
-      return;
-    }
-    const widens = findWideningRuleChanges(page.rules, parsed);
-    if (widens.length > 0 && pendingWideningText !== text) {
-      pendingWideningText = text;
-      pendingWideningLines = widens;
-      setRulesVerdict(false, `放宽 ${widens.length} 项，请复核后再次保存`);
-      renderRulesPanel();
-      return;
-    }
-
-    const r = await deps.ask(
-      "rules.write",
+    // Spec §4.13 (#439/#441): ask the ui process what the unsaved text widens against base_hash.
+    const chk = await deps.ask(
+      "rules.check",
       { line: page.line, text, base_hash: rulesBaseHash },
       page.line,
     );
+    if (!chk.ok) {
+      const msg =
+        chk.error.code === "file_changed"
+          ? "文件已在外部修改（file_changed），请取消后重新进入编辑。"
+          : (chk.error.message ?? chk.error.code);
+      if (chk.error.code === "file_changed") pendingWidening = null;
+      setRulesVerdict(false, chk.error.code, msg);
+      deps.showReceipt(msg, true);
+      triggerShake(ed);
+      return;
+    }
+    const judged = parseRulesCheckJudged(chk.result);
+    if (judged === null) {
+      const msg =
+        "当前界面进程未返回 rules.check 的 widens/lines/takes_effect/widens_sha256（需要 #439/#441），未写入。";
+      setRulesVerdict(false, "不支持规则放宽检查", msg);
+      deps.showReceipt(msg, true);
+      triggerShake(ed);
+      return;
+    }
+    const errs = judged.problems.filter((p) => p.severity === "error");
+    if (!judged.ok || errs.length > 0) {
+      setRulesVerdict(false, `${errs.length} 项错误`, errs.map((e) => e.message ?? "").join("; "));
+      triggerShake(ed);
+      return;
+    }
+    const widens = judged.widens ?? [];
+    const lines = judged.lines ?? [];
+    const widensSha = judged.widens_sha256;
+    const needsSeenHash = judged.takes_effect === true && widens.length > 0;
+    if (needsSeenHash) {
+      if (
+        widensSha === null ||
+        pendingWidening === null ||
+        pendingWidening.text !== text ||
+        pendingWidening.baseHash !== rulesBaseHash ||
+        pendingWidening.widensSha256 !== widensSha
+      ) {
+        if (widensSha !== null) {
+          page.rulesEditText = text;
+          pendingWidening = {
+            text,
+            baseHash: rulesBaseHash,
+            widens,
+            lines,
+            widensSha256: widensSha,
+          };
+        }
+        setRulesVerdict(false, `放宽 ${widens.length} 项，请复核后再次保存`, widens.join("\n"));
+        renderRulesPanel();
+        return;
+      }
+    }
+
+    /** @type {Record<string, unknown>} */
+    const writeParams = { line: page.line, text, base_hash: rulesBaseHash };
+    if (needsSeenHash && widensSha !== null) {
+      writeParams["widens_sha256"] = widensSha;
+    }
+    const r = await deps.ask("rules.write", writeParams, page.line);
     if (!r.ok) {
+      if (r.error.code === "widens_unseen") {
+        const errWidens = Array.isArray(r.error.widens) ? r.error.widens : [];
+        const errSha = typeof r.error.widens_sha256 === "string" ? r.error.widens_sha256 : null;
+        if (errWidens.length > 0 && errSha !== null) {
+          page.rulesEditText = text;
+          pendingWidening = {
+            text,
+            baseHash: rulesBaseHash,
+            widens: errWidens,
+            lines: [],
+            widensSha256: errSha,
+          };
+          renderRulesPanel();
+        }
+        const msg = "存在尚未复核的放宽改动（widens_unseen），请确认后再次保存。";
+        setRulesVerdict(false, "widens_unseen", msg);
+        deps.showReceipt(msg, true);
+        triggerShake(ed);
+        return;
+      }
+      if (r.error.code === "file_changed") pendingWidening = null;
       const msg =
         r.error.code === "file_changed"
           ? "文件已在外部修改（file_changed），请取消后重新进入编辑。"
@@ -309,10 +426,9 @@ export function createOpsViewController(deps) {
     }
     const res = /** @type {{ hash?: unknown }} */ (r.result);
     if (typeof res?.hash === "string") rulesBaseHash = res.hash;
-    pendingWideningText = null;
-    pendingWideningLines = [];
+    pendingWidening = null;
     page.rulesEditing = false;
-    setRulesVerdict(true, "已写入");
+    setRulesVerdict(true, judged.takes_effect ? "已写入" : "已保存草稿");
     await loadRules();
   }
 

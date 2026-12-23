@@ -16,6 +16,9 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { EMPTY_DIRECTORY, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
+import { canonicalize } from "../src/hub/proposals/jcs.ts";
+import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
 import { uiAssets } from "../src/ui/assets.ts";
 import { type UiBackend, UiServer } from "../src/ui/server.ts";
 
@@ -1550,21 +1553,92 @@ const backend: UiBackend = {
         if (baseHash !== null && baseHash !== currentHash) {
           throw reqErr("file_changed", "rules file changed since rules.read");
         }
-        let parsed: Obj;
-        try {
-          parsed = JSON.parse(text) as Obj;
-          if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-            throw new Error("not an object");
-          }
-        } catch {
-          throw reqErr("bad_request", "rules text must be a valid JSON object");
+        const checked = validateRules(
+          text,
+          target.name,
+          `lines/${target.name}/rules.json`,
+          EMPTY_DIRECTORY,
+          {
+            localOnly: true,
+          },
+        );
+        if (checked.problems.some((p) => p.severity === "error")) {
+          throw reqErr("bad_request", "rules text is not valid");
         }
+        const diff = rulesChanges(target.rulesText, text);
+        const widens = diff.raising.map((c) => `${c.key}: ${c.what}`);
+        if (widens.length > 0) {
+          const textSha = sha256Hex(text);
+          const expected = createHash("sha256")
+            .update(canonicalize({ base_hash: baseHash, text_sha256: textSha, widens }))
+            .digest("base64url");
+          if (params["widens_sha256"] !== expected) {
+            throw Object.assign(
+              reqErr("widens_unseen", "these rules may give more than before, at once"),
+              { details: { widens, widens_sha256: expected } },
+            );
+          }
+        }
+        const parsed = JSON.parse(text) as Obj;
         target.rules = parsed;
         target.rulesText = text.endsWith("\n") ? text : `${text}\n`;
         return { hash: sha256Hex(target.rulesText), problems: [] };
       }
-      case "rules.check":
-        return { ok: true, problems: [] };
+      case "rules.check": {
+        const hasAny = ["line", "text", "base_hash"].some((k) => params[k] !== undefined);
+        if (!hasAny) return { ok: true, problems: [] };
+        if (
+          typeof params["line"] !== "string" ||
+          typeof params["text"] !== "string" ||
+          (params["base_hash"] !== null && typeof params["base_hash"] !== "string")
+        ) {
+          throw reqErr("bad_request", "rules.check takes line, text and base_hash together");
+        }
+        const target = lineOf(params["line"]);
+        const baseHash = params["base_hash"];
+        if (baseHash !== sha256Hex(target.rulesText)) {
+          throw reqErr("file_changed", "rules file changed since rules.read");
+        }
+        const text = params["text"];
+        const checked = validateRules(
+          text,
+          target.name,
+          `lines/${target.name}/rules.json`,
+          EMPTY_DIRECTORY,
+          {
+            localOnly: true,
+          },
+        );
+        const hasErr = checked.problems.some((p) => p.severity === "error");
+        if (hasErr) {
+          return {
+            ok: false,
+            problems: checked.problems,
+            widens: null,
+            lines: null,
+            takes_effect: null,
+            widens_sha256: null,
+          };
+        }
+        const diff = rulesChanges(target.rulesText, text);
+        const widens = diff.raising.map((c) => `${c.key}: ${c.what}`);
+        const linesOut = diff.other.map((c) => `${c.key}: ${c.what}`);
+        const textSha = sha256Hex(text);
+        const widensSha =
+          widens.length === 0
+            ? null
+            : createHash("sha256")
+                .update(canonicalize({ base_hash: baseHash, text_sha256: textSha, widens }))
+                .digest("base64url");
+        return {
+          ok: true,
+          problems: checked.problems,
+          widens,
+          lines: linesOut,
+          takes_effect: true,
+          widens_sha256: widensSha,
+        };
+      }
       case "status.get":
         return [...l.objects.values()];
       case "queue.list":
@@ -1630,6 +1704,7 @@ const backend: UiBackend = {
           proposal_id: p.proposal_id,
           kind: p.kind,
           may_confirm: p.may_confirm,
+          target_here: p.kind === "hub.handover" ? Boolean(p.handover_to_me) : null,
           expires_at: p.expires_at,
           content_sha256: proposalContentHash(p),
           page: {

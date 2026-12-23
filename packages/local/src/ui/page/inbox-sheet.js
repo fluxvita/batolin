@@ -26,6 +26,7 @@ function t(tag, text, o) {
  *   proposal_id: string,
  *   kind: string,
  *   may_confirm: boolean,
+ *   target_here: boolean | null,
  *   expires_at: string | null,
  *   expires_at_ms: number | null,
  *   content_sha256: string,
@@ -71,12 +72,15 @@ export async function fetchProposalDetail(askFn, proposalId) {
     };
   }
   const expiresAtMs = parseTimestampMs(raw["expires_at"], "s");
+  const targetHere =
+    raw["target_here"] === true ? true : raw["target_here"] === false ? false : null;
   return {
     ok: true,
     detail: {
       proposal_id: typeof raw["proposal_id"] === "string" ? raw["proposal_id"] : proposalId,
       kind: typeof raw["kind"] === "string" ? raw["kind"] : "proposal",
       may_confirm: raw["may_confirm"] === true,
+      target_here: targetHere,
       expires_at: expiresAtMs !== null ? new Date(expiresAtMs).toISOString() : null,
       expires_at_ms: expiresAtMs,
       content_sha256,
@@ -309,7 +313,12 @@ export function createInboxSheetController(deps) {
     page.activeProposal.detail = res.detail;
     renderProposalSheet();
 
-    if (res.detail.kind === "hub.handover" && res.detail.may_confirm) {
+    // Spec §4.13 (#439/#441): only fetch hub.addresses when target_here === true (hub.accept).
+    if (
+      res.detail.kind === "hub.handover" &&
+      res.detail.may_confirm &&
+      res.detail.target_here === true
+    ) {
       const addrRes = await fetchHubAddresses(deps.ask);
       if (mySeq !== loadSeq || page.activeProposal === null) return;
       if (addrRes.ok) {
@@ -559,6 +568,9 @@ export function createInboxSheetController(deps) {
       const form = document.createElement("form");
       form.className = "prop-proof";
       const isHandover = detail.kind === "hub.handover";
+      const isHandoverAccept = isHandover && detail.target_here === true;
+      const isHandoverFirstConfirm = isHandover && detail.target_here === false;
+      const isHandoverUnknown = isHandover && detail.target_here === null;
       const supportsPassphrase = page.capabilities.supportsPassphrase === true;
 
       if (!supportsPassphrase) {
@@ -577,7 +589,7 @@ export function createInboxSheetController(deps) {
       /** @type {HTMLInputElement | null} */
       let sameUserCheck = null;
 
-      if (isHandover && detail.may_confirm) {
+      if (isHandoverAccept && detail.may_confirm) {
         const addrHost = document.createElement("div");
         addrHost.id = "prop-hub-addr-host";
         renderHubAddressHost(addrHost, pState);
@@ -596,6 +608,16 @@ export function createInboxSheetController(deps) {
           ),
         );
         form.append(suLabel);
+      }
+
+      if (isHandoverUnknown && detail.may_confirm) {
+        form.append(
+          t(
+            "p",
+            "当前界面进程未在 proposal.show 中返回 target_here（需要支持 #439/#441 的版本），无法从网页区分管理员首次确认与目标设备接手；仍可拒绝/撤回，或改用命令行执行 batolin confirm / batolin hub accept。",
+            { className: "prop-err" },
+          ),
+        );
       }
 
       if (!detail.may_confirm) {
@@ -624,14 +646,21 @@ export function createInboxSheetController(deps) {
       rejectBtn.textContent = detail.may_confirm ? "拒绝提案" : "撤回提案";
       /** @type {HTMLButtonElement | null} */
       let confirmBtn = null;
-      if (detail.may_confirm) {
+      if (detail.may_confirm && !isHandoverUnknown) {
         confirmBtn = document.createElement("button");
         confirmBtn.type = "submit";
         confirmBtn.className = "btn-gold sm";
         confirmBtn.dataset["propConfirm"] = "1";
         confirmBtn.append(
           iconEl(document, "key", { size: 12 }),
-          t("span", isHandover ? "确认并接手中枢 (hub.accept)" : "核对无误并签名确认"),
+          t(
+            "span",
+            isHandoverAccept
+              ? "确认并接手中枢 (hub.accept)"
+              : isHandoverFirstConfirm
+                ? "确认移交提案 (proposal.confirm)"
+                : "核对无误并签名确认",
+          ),
         );
       }
 
@@ -647,11 +676,18 @@ export function createInboxSheetController(deps) {
         if (confirmBtn !== null) confirmBtn.disabled = true;
         rejectBtn.disabled = true;
         errP.hidden = true;
+        if (action === "confirm" && isHandoverUnknown) {
+          errP.textContent =
+            "缺少 target_here，无法确定应调用 proposal.confirm 还是 hub.accept（请升级或使用命令行）。";
+          errP.hidden = false;
+          pass.value = "";
+          return;
+        }
         try {
           const listenSelect = /** @type {HTMLSelectElement | null} */ (
             document.getElementById("prop-hub-listen")
           );
-          const usingHubAccept = action === "confirm" && isHandover;
+          const usingHubAccept = action === "confirm" && isHandoverAccept;
           const r = usingHubAccept
             ? await submitHubAccept(deps.ask, {
                 proposalId: detail.proposal_id,
@@ -727,14 +763,14 @@ export function createInboxSheetController(deps) {
             seat: detail.proposal_id.slice(0, 8),
             summary:
               action === "confirm"
-                ? isHandover
+                ? usingHubAccept
                   ? "已确认并接手中枢"
                   : "已签名确认提案"
                 : "已拒绝/撤回提案",
           });
           deps.showReceipt(
             action === "confirm"
-              ? isHandover
+              ? usingHubAccept
                 ? "已确认并完成中枢接手"
                 : "提案已确认"
               : "提案已拒绝",
@@ -753,7 +789,7 @@ export function createInboxSheetController(deps) {
 
       form.addEventListener("submit", (e) => {
         e.preventDefault();
-        if (detail.may_confirm) void submitDecision("confirm");
+        if (detail.may_confirm && !isHandoverUnknown) void submitDecision("confirm");
       });
       rejectBtn.addEventListener("click", () => void submitDecision("reject"));
       foot.append(rejectBtn, ...(confirmBtn !== null ? [confirmBtn] : []));
