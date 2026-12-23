@@ -984,6 +984,18 @@ function needPermission(l: Line, name: string, what: string) {
 
 function seedFleet() {
   const l = fleet;
+  // Historical records present only in log.query (never pushed by live log.follow):
+  // an old "current line became my-fleet" event must not override current="starter".
+  record(
+    l,
+    { type: "line", line: "my-fleet", action: "current" },
+    new Date(Date.now() - 90 * 60_000).toISOString(),
+  );
+  record(
+    l,
+    { type: "notice", seat: "orch", reason: "history-only-backfill" },
+    new Date(Date.now() - 85 * 60_000).toISOString(),
+  );
   const t1 = send(
     l,
     P,
@@ -1952,11 +1964,6 @@ const backend: UiBackend = {
     setTimeout(() => {
       if (li.kind === "status") {
         for (const o of l.objects.values()) onEvent({ event: "state", status: { ...o } });
-      } else {
-        const backlog = l.log
-          .filter((x) => matches(params, x))
-          .sort((a, b) => String(a["ts"]).localeCompare(String(b["ts"])));
-        for (const r of backlog.slice(-200)) onEvent({ event: "log", record: r });
       }
     }, 10);
     return {

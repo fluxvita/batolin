@@ -9,7 +9,7 @@
 
 import { accountEnvPayload } from "./capabilities.js";
 import { hostIconName, iconEl } from "./icons.js";
-import { doctorGroups, logRow, rulesView } from "./model.js";
+import { doctorGroups, lineChange, logRow, queueStale, rulesView } from "./model.js";
 import { triggerShake } from "./motion.js";
 import { textElement, visible } from "./text.js";
 
@@ -28,6 +28,38 @@ function t(tag, text, o) {
  *   widens_sha256: string | null,
  * }} RulesCheckJudged
  */
+
+/**
+ * Dispatches one run-log record. Historical backfill (`live === false`) appends the row and queues
+ * referenced message fetches only; line-change updates/refetches and queue-stale refreshes run
+ * strictly on live stream records (`live === true`).
+ * @param {Record<string, unknown>} record
+ * @param {string} line
+ * @param {boolean} live
+ * @param {{
+ *   currentLine: string | null,
+ *   queueSeat: string | null,
+ *   addLogRow: (record: Record<string, unknown>) => void,
+ *   queueMsgFetch: (id: string, line: string) => void,
+ *   onLineChange: (lc: { refetch: boolean, current?: string }) => void,
+ *   refreshQueue: () => void,
+ * }} ctx
+ */
+export function applyLogRecord(record, line, live, ctx) {
+  if (line === ctx.currentLine) ctx.addLogRow(record);
+  const msgId = typeof record["message_id"] === "string" ? record["message_id"] : null;
+  if (msgId !== null) ctx.queueMsgFetch(msgId, line);
+  if (!live) return;
+  const lc = lineChange(/** @type {never} */ (record));
+  if (lc.refetch) ctx.onLineChange(lc);
+  if (
+    line === ctx.currentLine &&
+    ctx.queueSeat !== null &&
+    queueStale({ event: "log", record }, ctx.queueSeat)
+  ) {
+    ctx.refreshQueue();
+  }
+}
 
 /**
  * Validates the `#439`/`#441` response shape for `rules.check { line, text, base_hash }`.

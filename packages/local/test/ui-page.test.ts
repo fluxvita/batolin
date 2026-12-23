@@ -39,7 +39,11 @@ import {
   MAX_SEEN_NUDGE_KEYS,
   makeAlertSeatOpener,
 } from "../src/ui/page/notify.js";
-import { createOpsViewController, parseRulesCheckJudged } from "../src/ui/page/ops-view.js";
+import {
+  applyLogRecord,
+  createOpsViewController,
+  parseRulesCheckJudged,
+} from "../src/ui/page/ops-view.js";
 import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
 import { formatDurationShort, renderPlainText, visible } from "../src/ui/page/text.js";
 import { normalizeDecisionInbox } from "../src/ui/page/threads.js";
@@ -2578,5 +2582,52 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     } finally {
       dom.restore();
     }
+  });
+
+  it("ignores line-change and queue-stale side effects during log.query backfill while keeping them live", () => {
+    const logRows: Record<string, unknown>[] = [];
+    const fetchedMsgs: { id: string; line: string }[] = [];
+    const lineChanges: { refetch: boolean; current?: string }[] = [];
+    let queueRefreshes = 0;
+    let currentLine = "starter";
+    const ctx = {
+      currentLine: "my-fleet",
+      queueSeat: "orch",
+      addLogRow: (rec: Record<string, unknown>) => logRows.push(rec),
+      queueMsgFetch: (id: string, line: string) => fetchedMsgs.push({ id, line }),
+      onLineChange: (lc: { refetch: boolean; current?: string }) => {
+        if (lc.current !== undefined) currentLine = lc.current;
+        lineChanges.push(lc);
+      },
+      refreshQueue: () => {
+        queueRefreshes++;
+      },
+    };
+
+    // Historical backfill (live = false)
+    applyLogRecord({ type: "line", line: "my-fleet", action: "current" }, "my-fleet", false, ctx);
+    applyLogRecord(
+      { type: "handed", seat: "orch", message_id: "m_hist_1" },
+      "my-fleet",
+      false,
+      ctx,
+    );
+    assert.equal(currentLine, "starter");
+    assert.equal(lineChanges.length, 0);
+    assert.equal(queueRefreshes, 0);
+    assert.equal(logRows.length, 2);
+    assert.deepEqual(fetchedMsgs, [{ id: "m_hist_1", line: "my-fleet" }]);
+
+    // Live stream (live = true)
+    applyLogRecord({ type: "line", line: "my-fleet", action: "current" }, "my-fleet", true, ctx);
+    applyLogRecord({ type: "handed", seat: "orch", message_id: "m_live_1" }, "my-fleet", true, ctx);
+    assert.equal(currentLine, "my-fleet");
+    assert.deepEqual(lineChanges, [{ refetch: true, current: "my-fleet" }]);
+    assert.equal(queueRefreshes, 1);
+    assert.equal(logRows.length, 4);
+    assert.deepEqual(fetchedMsgs, [
+      { id: "m_hist_1", line: "my-fleet" },
+      { id: "m_live_1", line: "my-fleet" },
+    ]);
   });
 });

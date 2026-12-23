@@ -468,7 +468,26 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         '(document.getElementById("doctor")?.textContent ?? "").includes("local_ok")',
       );
-      await cdp.waitFor('document.querySelectorAll("#log .log-row").length >= 1');
+      await cdp.waitFor(
+        '(document.getElementById("log")?.textContent ?? "").includes("history-only-backfill")',
+      );
+      const lineOptions = await cdp.eval<{ value: string; text: string }[]>(`
+        Array.from(document.getElementById("line-select").options).map((o) => ({
+          value: o.value,
+          text: o.textContent ?? "",
+        }))
+      `);
+      const starterOpt = lineOptions.find((o) => o.value === "starter");
+      const fleetOpt = lineOptions.find((o) => o.value === "my-fleet");
+      assert.ok(
+        starterOpt?.text.includes("(current)"),
+        `starter must remain marked (current) despite historical line event: ${JSON.stringify(lineOptions)}`,
+      );
+      assert.equal(
+        fleetOpt?.text.includes("(current)") ?? false,
+        false,
+        `my-fleet must not be marked (current) from backfilled log history: ${JSON.stringify(lineOptions)}`,
+      );
       await assertNoVisibleHidden("ops");
       const rulesBtnDisp = await cdp.eval<{ edit: string; save: string; cancel: string }>(`({
         edit: getComputedStyle(document.getElementById("rules-edit-btn")).display,

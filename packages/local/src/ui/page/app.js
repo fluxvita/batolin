@@ -17,16 +17,7 @@ import { createCollabViewController } from "./collab-view.js";
 import { isSeat, normalizeTranscript, seatBackground, seatTitle, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
-import {
-  applyStatus,
-  latestOnly,
-  lineChange,
-  lineRows,
-  logParams,
-  queueStale,
-  refresher,
-  statusView,
-} from "./model.js";
+import { applyStatus, latestOnly, lineRows, logParams, refresher, statusView } from "./model.js";
 import {
   hideOverlaySurface,
   playNotificationChime as playChime,
@@ -41,7 +32,7 @@ import {
   recordDecisionHistory,
   showLiveNudgeBar,
 } from "./notify.js";
-import { createOpsViewController } from "./ops-view.js";
+import { applyLogRecord, createOpsViewController } from "./ops-view.js";
 import { createOverlayController, isOverlaySurface, postNativeOverlay } from "./overlay.js";
 import {
   initAmbientCanvas,
@@ -987,7 +978,7 @@ async function backfillLine(line) {
   }
   if (logRes.ok) {
     for (const rec of logQueryEvents(logRes.result)) {
-      ingestLogRecord(rec, line, true);
+      ingestLogRecord(rec, line, false);
     }
   }
   if (line === page.line) page.backfillDone = true;
@@ -996,21 +987,17 @@ async function backfillLine(line) {
 
 /** @param {Record<string, unknown>} record @param {string} line @param {boolean} live */
 function ingestLogRecord(record, line, live) {
-  if (line === page.line && live) opsCtrl.addLogRow(record);
-  const lc = lineChange(/** @type {never} */ (record));
-  if (lc.refetch) {
-    if (lc.current !== undefined) page.current = lc.current;
-    void loadLines();
-  }
-  const msgId = typeof record["message_id"] === "string" ? record["message_id"] : null;
-  if (msgId !== null) queueMsgFetch(msgId, line);
-  if (
-    line === page.line &&
-    page.queueSeat !== null &&
-    queueStale(/** @type {never} */ (record), page.queueSeat)
-  ) {
-    page.queueRefresh?.soon();
-  }
+  applyLogRecord(record, line, live, {
+    currentLine: page.line,
+    queueSeat: page.queueSeat,
+    addLogRow: opsCtrl.addLogRow,
+    queueMsgFetch,
+    onLineChange: (lc) => {
+      if (lc.current !== undefined) page.current = lc.current;
+      void loadLines();
+    },
+    refreshQueue: () => page.queueRefresh?.soon(),
+  });
 }
 
 function followLineLog() {
