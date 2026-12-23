@@ -35,9 +35,16 @@ test("a dsh seat whose sandbox covers batolin's own files", (t) => {
   symlinkSync(join(pkg, "bin.js"), join(bin, "dsh"));
   /** Where the home directory is: elsewhere, but where a case is about it. */
   let HOME = join(dir, "elsewhere");
-  const said = (cwd: string, mode?: string, env: Record<string, string> = {}, kind = "dsh") => {
+  const said = (
+    cwd: string,
+    mode?: string,
+    env: Record<string, string> = {},
+    kind = "dsh",
+    exe = "dsh",
+    env_pass: string[] = [],
+  ) => {
     const start = {
-      ...{ argv: ["dsh"], cwd, env, options: { provider: "p", model: "m" } },
+      ...{ argv: [exe], cwd, env, env_pass, options: { provider: "p", model: "m" } },
       ...(mode === undefined ? {} : { permission_mode: mode }),
     };
     const seats = [{ line: "team", name: "dev", kind, run: "manual", start }];
@@ -68,6 +75,9 @@ test("a dsh seat whose sandbox covers batolin's own files", (t) => {
   assert.match(said(acct.DSH_HOME, undefined, acct), settings);
   assert.match(said(join(dir, "acct", "sessions"), undefined, acct), settings);
   assert.equal(said(acct.DSH_HOME), "", "another seat's account");
+  // Relative: from the seat's working directory, not from where doctor runs.
+  assert.match(said(join(dir, "acct"), undefined, { DSH_HOME: "../acct/sessions" }), /sessions\)/);
+  assert.match(said(pkg, undefined, {}, "dsh", "./bin.js"), /contains dsh's own program/);
   HOME = "/none";
   assert.match(said(dir), /contains batolin's own program/, "the outermost of several");
   // The home directory alone, when it is among them; its account is ~/.dsh then.
@@ -87,6 +97,11 @@ test("a dsh seat whose sandbox covers batolin's own files", (t) => {
       said(home, undefined, { DSH_PERMISSION_MODE: mode }),
       `seat team:dev gives its mode only as DSH_PERMISSION_MODE. From 0.3.0 on batolin looks at start.permission_mode alone and will not start this seat, as it works in ${home}, which contains batolin's data directory (${data}). Write the mode as start.permission_mode, or give it another start.cwd.`,
     );
+  // Passed on from the local process: whatever its value; not when the mode is written.
+  const passed = (mode?: string) => said(home, mode, {}, "dsh", "dsh", ["DSH_PERMISSION_MODE"]);
+  assert.match(passed(), /gives its mode only as DSH_PERMISSION_MODE/);
+  assert.match(passed("workspace-write"), /its sandbox does not keep/);
+  assert.equal(passed("read-only"), "");
   for (const none of [
     said(join(home, "project")),
     said(join(home, ".batolin-notes")),

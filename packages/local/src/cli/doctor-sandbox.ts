@@ -47,8 +47,13 @@ export interface SandboxPlaces {
 }
 
 /** The executable a seat's `argv[0]` runs, and the node beside it, as far as they are there. */
-function hostProgram(command: string, path: string | undefined, dsh: string | null): string[] {
-  const named = command.includes(sep) ? command : null;
+function hostProgram(
+  cwd: string,
+  command: string,
+  path: string | undefined,
+  dsh: string | null,
+): string[] {
+  const named = command.includes(sep) ? resolve(cwd, command) : null;
   const looked = (path ?? "")
     .split(delimiter)
     .filter(isAbsolute)
@@ -63,13 +68,17 @@ export function sandboxChecks(config: Config | null, o: SandboxPlaces): SandboxC
   const home = env["HOME"] || homedir();
   return (config?.seats ?? []).flatMap(({ line, name, kind, start }) => {
     if (kind !== "dsh" || start === null) return [];
-    // Not written, dsh's own default is workspace-write.
-    const mode = start.permission_mode ?? (start.env["DSH_PERMISSION_MODE"] || "workspace-write");
-    // Another one, by the environment only: 0.3.0 does not look there, and takes it for the default.
-    const byEnv = start.permission_mode == null && mode !== "workspace-write";
+    // Not written, dsh's own default is workspace-write. By the environment only, 0.3.0 does not
+    // look there and takes it for the default: said, also of one passed on, whose value is that of
+    // the local process's environment and not known here. (config.json has it in one of the two.)
+    const { permission_mode: written, env: given, env_pass: passed } = start;
+    const MODE = "DSH_PERMISSION_MODE";
+    const mode = written ?? (given[MODE] || "workspace-write");
+    const byEnv = written == null && (mode !== "workspace-write" || passed.includes(MODE));
     if (mode !== "workspace-write" && !byEnv) return [];
     const its = (k: string) => start.env[k] ?? (start.env_pass.includes(k) ? env[k] : undefined);
-    const account = real(its("DSH_HOME") || join(home, ".dsh"));
+    // Relative ones as the seat's own process takes them: from its working directory.
+    const account = real(resolve(start.cwd, its("DSH_HOME") || join(home, ".dsh")));
     const cwd = real(start.cwd);
     const covers = (path: string) => path === cwd || inside(path, cwd);
     const at = (what: string, path: string) => ({ what, path });
@@ -77,7 +86,7 @@ export function sandboxChecks(config: Config | null, o: SandboxPlaces): SandboxC
       at("batolin's data directory", real(dataDir)),
       at("dsh's settings and sessions", account),
       ...program.map((p) => at("batolin's own program", real(p))),
-      ...hostProgram(start.argv[0] ?? "dsh", its("PATH") ?? env["PATH"], dsh).map((p) =>
+      ...hostProgram(start.cwd, start.argv[0] ?? "dsh", its("PATH") ?? env["PATH"], dsh).map((p) =>
         at("dsh's own program", real(p)),
       ),
     ];
