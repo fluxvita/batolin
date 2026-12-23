@@ -420,6 +420,16 @@ export class LocalProcess {
                     }
                     return declared && ds.notRegistered(line, seat) ? "declared" : null;
                   },
+                  unreached: (line: string, subject: string) =>
+                    extra.cloudSubs?.unreached(
+                      line,
+                      subject,
+                      // Until the first answer for the name (DeclaredSeats' for a declared one).
+                      (seat) =>
+                        extra.existingSeats?.unanswered(line, seat) === true &&
+                        (extra.declaredSeats as DeclaredSeats).lastError(line, seat) === null,
+                      (seat) => cloudNames?.holds(line, "seat", seat) === true,
+                    ) ?? [],
                 }),
             ...(extra.cloudSubs === undefined ? {} : { cloudSubs: extra.cloudSubs }),
             ...(wildcards === null ? {} : { wildcards }),
@@ -466,6 +476,11 @@ export class LocalProcess {
     // A seat here before its line was joined, its name refused there (5.0): let go here.
     const existing = extra.existingSeats;
     if (existing !== undefined && messages !== null && store !== null && cloudNames !== undefined) {
+      const retrying = (line: string, seat: string, code: string) => {
+        if (existing.pending(line, seat)) messages.registrationRetrying(line, seat, code);
+      };
+      existing.retrying = retrying;
+      if (extra.declaredSeats !== undefined) extra.declaredSeats.retrying = retrying;
       existing.letGo = async (line, seat, why) => {
         const told = messages.registrationRefused(line, seat, why.code, why.device);
         // Handed to its session first, or a little later all the same (none may be there).
@@ -477,10 +492,10 @@ export class LocalProcess {
         await cloudNames.locks.run(line, seat, async () => {
           // Stopping, the line left meanwhile, or the name got after all: it stays.
           if (this.isStopped || !existing.pending(line, seat)) return;
-          const left = store.messaging.unfinishedTo(line, seat).filter((id) => id !== told);
-          this.status?.undeliverable(line, seat, left);
+          const left = store.messaging.leftTo(line, seat);
+          this.status?.letGo(line, seat, left);
           this.callers.retireName(line, seat);
-          messages.undelivered(line, seat, left);
+          messages.undelivered(line, seat, left.never);
           this.log.write(`seat ${seat} let go on line ${line}: ${why.code}`);
         });
       };
@@ -1930,6 +1945,7 @@ export function localParts(
       step("adopting subscriptions", () =>
         adoptLocalSubscriptions(store, store.cloudLines.joined()),
       );
+      cloudSubs?.bringWaiting();
       // Step 3, then step 4: a failure of one does not hold up the next (5.10).
       // The wildcard seats' prefixes first (5.10 name.hold), then the names.
       await stepAsync("step 3, the prefixes", () => declaredHolds.reconcile());
@@ -1962,7 +1978,10 @@ export function localParts(
     },
     // 5.0 "第一次参加一条 line": the line's own subscriptions here become requests to the
     // control plane (queued, sent at step 4); the local table keeps none for it.
-    joined: (lines) => adoptLocalSubscriptions(store, lines),
+    joined: (lines) => {
+      adoptLocalSubscriptions(store, lines);
+      cloudSubs?.bring(lines);
+    },
   });
   // The cloud's notices to this user's devices (5.10): kept once, acknowledged, recorded in the
   // run log (notice), shown to the operator (helloExtra). On the cloud link made just below.

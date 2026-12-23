@@ -411,16 +411,19 @@ export class Status {
   }
 
   /** Messages dropped with a seat let go, by line, seat and id: a wait on one says so. */
-  private readonly dropped = new Set<string>();
+  private readonly dropped = new Map<string, "delivery_failed" | "delivery_unconfirmed">();
 
   /**
-   * Messages to `seat` that will not be delivered, the seat being let go (5.0): waits after one
-   * end with delivery_failed. Before the seat goes.
+   * What becomes of the messages to `seat`, being let go (5.0): waits after one never handed to it
+   * end with delivery_failed, after one that may be in its session with delivery_unconfirmed.
+   * Before the seat goes.
    */
-  undeliverable(line: string, seat: string, ids: readonly string[]): void {
-    for (const id of ids) this.dropped.add(`${key(line, seat)}\0${id}`);
+  letGo(line: string, seat: string, left: { never: readonly string[]; maybe: readonly string[] }) {
+    const name = (id: string) => `${key(line, seat)}\0${id}`;
+    for (const id of left.never) this.dropped.set(name(id), "delivery_failed");
+    for (const id of left.maybe) this.dropped.set(name(id), "delivery_unconfirmed");
     // Only to answer the waits there are and those just coming: not kept without end.
-    for (const old of this.dropped) {
+    for (const old of this.dropped.keys()) {
       if (this.dropped.size <= 1000) break;
       this.dropped.delete(old);
     }
@@ -1407,10 +1410,13 @@ export class Status {
   private turnStart(line: string, k: Known, id: string): number | null {
     const notFound = new ProtocolError("not_found", `no message ${id} to ${k.name}`);
     if (!isCanonicalUlid(id)) throw notFound;
-    if (this.dropped.has(`${key(line, k.name)}\0${id}`)) {
+    const dropped = this.dropped.get(`${key(line, k.name)}\0${id}`);
+    if (dropped !== undefined) {
       throw new ProtocolError(
-        "delivery_failed",
-        `message ${id} will not be delivered: seat ${k.name} was let go`,
+        dropped,
+        dropped === "delivery_failed"
+          ? `message ${id} will not be delivered: seat ${k.name} was let go`
+          : `message ${id} may or may not have entered ${k.name}: the seat was let go`,
       );
     }
     const d = this.o.store.messaging.delivery(id, k.name);

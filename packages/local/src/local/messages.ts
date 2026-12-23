@@ -100,6 +100,11 @@ export interface MessagesOptions {
    */
   notRegistered?: (line: string, seat: string) => "declared" | "pending" | null;
   /**
+   * The seats here that subscribe to `subject` and that the relay does not reach by it yet, a
+   * line just joined (5.0, CloudSubs.unreached): published now, they would miss it, unsaid.
+   */
+  unreached?: (line: string, subject: string) => string[];
+  /**
    * Subscriptions on lines on the cloud (5.0): the control plane's table, changed through it;
    * the local table is for the other lines.
    */
@@ -389,6 +394,18 @@ export class Messages {
       throw new ProtocolError("unknown_name", `there is no seat ${inbox} on line ${line}`);
     }
     const relayed = relay !== null && !here;
+    // A Thread the relay delivers: not taken while a subscriber here is not one there yet. With
+    // the relay out of reach it is delivered here by the table, those subscriptions included.
+    if (relayed && inbox === null && relay?.connected() === true) {
+      const missing = this.o.unreached?.(line, subject) ?? [];
+      if (missing.length > 0) {
+        throw new ProtocolError(
+          "not_registered",
+          `${missing.join(", ")} on line ${line} ${missing.length === 1 ? "subscribes" : "subscribe"} to ${subject}, and ${missing.length === 1 ? "is" : "are"} being registered on ${this.o.upstream?.() ?? "the cloud"} now: try again in a moment`,
+          { pending: true },
+        );
+      }
+    }
 
     const ts = new Date(this.now()).toISOString();
     const message: StoredMessage = {
@@ -1007,6 +1024,13 @@ export class Messages {
     );
   }
 
+  /** A seat's name could not be registered yet, and is retried (5.0): its session told, once. */
+  registrationRetrying(line: string, seat: string, code: string): void {
+    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
+    const known = /^[a-z][a-z_]*$/.test(code) ? code : "unknown";
+    this.sendNotice(line, rules, { kind: "registration_retrying", seat, line, code: known });
+  }
+
   /** The hub refused a seat's name as its line was joined (5.0): its session told; the id. */
   registrationRefused(line: string, seat: string, code: string, device: string | null): string {
     const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
@@ -1020,8 +1044,9 @@ export class Messages {
   }
 
   /**
-   * Messages to `seat`, let go, that it had not finished (5.0): each sender that is a seat here
-   * is told (message_rejected, unregistered), so that none goes without a word.
+   * Messages to `seat`, let go, that it was never handed (5.0): each sender that is a seat here
+   * is told (message_rejected, unregistered), so that none goes without a word. Not those it was
+   * handed: they may be in its session.
    */
   undelivered(line: string, seat: string, ids: readonly string[]): void {
     const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;

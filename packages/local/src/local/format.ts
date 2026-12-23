@@ -532,6 +532,8 @@ export type Notice =
       code: string;
       device: string | null;
     }
+  /** Its line joined, this seat's name could not be registered there yet: retried (5.0). */
+  | { kind: "registration_retrying"; seat: string; line: string; code: string }
   /** A session was taken for this seat (4.6, 4.13 as of !270): which seat it is now. */
   | { kind: "claimed"; seat: string; line: string }
   /**
@@ -669,6 +671,16 @@ export function notice(
       return {
         subject: inbox,
         body: `message ${n.id} was not queued for ${names(n.seats)}: their queues are full\n`,
+      };
+    case "registration_retrying":
+      if (!isName(n.line)) throw new Error(`not a line name: ${n.line}`);
+      if (!WORD.test(n.code)) throw new Error(`not a code: ${n.code}`);
+      return {
+        subject: inbox,
+        body:
+          `line ${n.line} is on ${upstream} now, and the name ${n.seat} could not be registered ` +
+          `there yet (${n.code}); it is being tried again. Until it is, this seat misses the ` +
+          "messages of the Threads it subscribes to\n",
       };
     case "registration_refused": {
       if (!isName(n.line)) throw new Error(`not a line name: ${n.line}`);

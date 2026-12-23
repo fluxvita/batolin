@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../../src/cli/command.ts";
 import type { Client, RequestError } from "../../src/client.ts";
@@ -176,10 +177,58 @@ describe("a line shared while seats run on it", () => {
     assert.ok((await queued()).includes("before"), "its queue too");
   });
 
+  // Fails if, seats publishing to Threads without a stop while the line is shared, one message
+  // answered ok does not reach a subscriber here (the relay had it before the subscription), or
+  // reaches it twice; or if publishing is refused for anything but the names on their way.
+  it("Threads published to all along: each one taken arrives, once", {
+    timeout: 120_000,
+  }, async (t) => {
+    const { c } = await box(t);
+    const subscribers = ["s1", "s2", "s3", "s4", "s5"];
+    const publishers = ["a1", "p1", "z1"];
+    const s = await sessions(t, c, [...publishers, ...subscribers]);
+    for (const name of subscribers) {
+      await (s[name] as (typeof s)[string]).client.request("sub.add", { subject: "t.load.>" });
+    }
+    let sharing = true;
+    const taken: string[] = [];
+    const answers = new Set<string>();
+    const publishing = publishers.map(async (p) => {
+      const { client } = s[p] as (typeof s)[string];
+      let after = 0;
+      for (let n = 0; after < 10; n++) {
+        const body = `${p}-${n}`;
+        const r = await send(client, "t.load.x", body);
+        answers.add(r);
+        if (r === "ok") taken.push(body);
+        if (!sharing && r === "ok") after++;
+        await new Promise((res) => setTimeout(res, 5));
+      }
+    });
+    await share(c);
+    sharing = false;
+    await Promise.all(publishing);
+    assert.deepEqual(
+      [...answers].filter((a) => a !== "ok" && a !== "not_registered, pending"),
+      [],
+    );
+    for (const name of subscribers) {
+      const got = async () => (await c.queuedFor("team", name)).filter((b) => /^[apz]1-/.test(b));
+      await soon(async () => (await got()).length >= taken.length);
+      const have = await got();
+      assert.deepEqual(
+        taken.filter((b) => have.filter((h) => h === b).length !== 1),
+        [],
+        `${name}: not once, of ${taken.length} taken`,
+      );
+    }
+  });
+
   // Fails if a seat whose name another device has there stays (it could send nothing, without a
   // word), or its session is not told why before it goes, or is not let go; if the senders of
-  // what it had not finished are not told, or a wait on such a message goes on; or if another
-  // seat of the line is held up by it.
+  // what it was never handed are not told, or a wait on such a message goes on; if one it was
+  // handed, which may be in its session, is said not to arrive; or if another seat of the line is
+  // held up by it.
   it("a name another device has: told, let go, the senders told", {
     timeout: 120_000,
   }, async (t) => {
@@ -196,12 +245,22 @@ describe("a line shared while seats run on it", () => {
       subject: "seat.rev",
       body: "unfinished",
     })) as { id: string };
-    const waiting = dev.client
-      .request("seat.wait", { seat: "rev", after: id, until: ["idle"] })
-      .then(
+    const { id: handed } = (await dev.client.request("msg.publish", {
+      subject: "seat.rev",
+      body: "handed",
+    })) as { id: string };
+    // As an adapter hands one over that its session has not confirmed.
+    const db = new DatabaseSync(d.sb.paths.store);
+    db.prepare(
+      "UPDATE deliveries SET stage = 'handed', awaits_ack = 1 WHERE message_id = ? AND seat = 'rev'",
+    ).run(handed);
+    db.close();
+    const waitFor = (after: string) =>
+      dev.client.request("seat.wait", { seat: "rev", after, until: ["idle"] }).then(
         () => "met",
         (e: RequestError) => e.code,
       );
+    const waiting = Promise.all([waitFor(id), waitFor(handed)]);
     const add = await d.cli(["device", "lines", "add", "team", "--passphrase-file", d.passFile]);
     assert.equal(add.code, EXIT.ok, add.stderr);
     // The notice, while the seat is still there.
@@ -214,10 +273,11 @@ describe("a line shared while seats run on it", () => {
     assert.match(notice, /name_taken/);
     assert.match(notice, /batolin seat register team:<name>/);
     assert.ok(await soon(() => rev.closed(), 20_000), "its session let go");
-    assert.equal(await waiting, "delivery_failed");
+    assert.deepEqual(await waiting, ["delivery_failed", "delivery_unconfirmed"]);
     const told = async () => (await d.queuedFor("team", "dev")).join("");
     assert.ok(await soon(async () => (await told()).includes(id)), await told());
     assert.match(await told(), /refused for seat rev \(unregistered\)/);
+    assert.ok(!(await told()).includes(handed), "it may be in its session");
     // The other one goes on, and rev is the other device's now.
     assert.ok(await soon(async () => (await send(dev.client, "seat.rev", "to box")) === "ok"));
     assert.ok(await soon(async () => (await c.queuedFor("team", "rev")).includes("to box")));

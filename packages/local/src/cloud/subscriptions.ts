@@ -20,6 +20,7 @@
 //   queued or answered change: it is the rules'.
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { matches } from "@fluxvita/batolin-protocol/subjects.ts";
 import type {
   CachedSubscription,
   CloudLines,
@@ -60,6 +61,8 @@ export class CloudSubs {
     string,
     { change: SubChange; mark: number; static: boolean }[]
   >();
+  /** The queued changes (seq) that came along with a line joined, not answered yet. */
+  private readonly brought = new Set<number>();
   private running: Promise<void> | null = null;
   /** The table of `line` may have changed (a change answered, queued, dropped, forgotten). */
   onChanged: (line: string) => void = () => {};
@@ -85,15 +88,57 @@ export class CloudSubs {
     return table;
   }
 
+  /**
+   * What is queued for `lines` came along with them, just joined (5.0): until each is answered,
+   * its seat is one `unreached` gives. A change queued while offline is not such a one.
+   */
+  bring(lines: readonly string[]): void {
+    for (const line of lines) for (const q of this.o.lines.queued(line)) this.brought.add(q.seq);
+  }
+
+  /** As bring, at a hello: what still waits for its seat's name from a join before it. */
+  bringWaiting(): void {
+    for (const q of this.o.lines.queued()) {
+      if (this.o.unregistered?.(q.line, q.seat) === true) this.brought.add(q.seq);
+    }
+  }
+
+  /**
+   * The seats here that subscribe to `subject` on `line`, just joined, and that the relay does
+   * not reach by it yet (5.0): their name is on its way (`pending`; the rules' subscriptions
+   * count too), or it is in (`holds`) and what came along is not answered yet.
+   */
+  unreached(
+    line: string,
+    subject: string,
+    pending: (seat: string) => boolean,
+    holds: (seat: string) => boolean,
+  ): string[] {
+    const seats = new Set<string>();
+    for (const s of this.table(line)) {
+      if (matches(s.subject, subject) && pending(s.seat)) seats.add(s.seat);
+    }
+    // Off the queue only once answered (flushOnce).
+    for (const q of this.o.lines.queued(line)) {
+      if (!this.brought.has(q.seq) || q.action !== "add") continue;
+      if (matches(q.subject, subject) && holds(q.seat)) seats.add(q.seat);
+    }
+    return [...seats];
+  }
+
   /** sub.add or sub.remove of a seat of this device on `line`, made or queued. */
   async change(line: string, change: SubChange): Promise<ChangeResult> {
     // Behind what is queued for the seat: after it, in order (another seat's, waiting for its
     // name, does not hold this one's back). Its own name not there yet: queued too.
-    if (
-      this.o.lines.queued(line).some((q) => q.seat === change.seat) ||
-      this.o.unregistered?.(line, change.seat) === true
-    ) {
+    const waiting = this.o.unregistered?.(line, change.seat) === true;
+    const before = this.o.lines.queued(line).filter((q) => q.seat === change.seat);
+    if (waiting || before.length > 0) {
       this.enqueue(line, change);
+      // Made while the seat's others that came along wait: one of them.
+      if (waiting || before.some((q) => this.brought.has(q.seq))) {
+        const last = this.o.lines.queued(line).findLast((q) => q.seat === change.seat);
+        if (last !== undefined) this.brought.add(last.seq);
+      }
       return "queued";
     }
     const reply = await this.send(line, change);
@@ -178,9 +223,11 @@ export class CloudSubs {
         // table never misses it).
         this.note(next.line, next, reply.static);
         this.o.lines.dequeue(next.seq);
+        this.brought.delete(next.seq);
         continue;
       }
       this.o.lines.dequeue(next.seq);
+      this.brought.delete(next.seq);
       this.changed(next.line);
       this.o.log(
         `cloud: queued sub.${next.action} of ${next.subject} for seat ${next.seat} on line ` +

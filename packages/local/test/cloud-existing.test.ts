@@ -14,6 +14,7 @@ function rig(seats: Record<string, boolean>, answers: Record<string, ProtocolErr
   const asked: string[] = [];
   const events: RunEvent[] = [];
   const gone: [string, Refusal][] = [];
+  const retried: [string, string][] = [];
   let joined = true;
   let now = 1_000_000;
   const existing = new ExistingSeats({
@@ -42,8 +43,10 @@ function rig(seats: Record<string, boolean>, answers: Record<string, ProtocolErr
     gone.push([seat, why]);
     return new Promise(() => {});
   };
+  existing.retrying = (_line, seat, code) => retried.push([seat, code]);
   return {
     existing,
+    retried,
     held,
     asked,
     events,
@@ -94,6 +97,7 @@ describe("the seats a line had before it was joined", () => {
       ["b", { code: "not_allowed", device: null }],
     ]);
     assert.deepEqual(r.asked, ["a", "b", "c"]);
+    assert.deepEqual([r.retried, r.existing.unanswered("team", "a")], [[], false]);
     assert.deepEqual(
       r.events.map((e) => [e.type, e.seat, e.reason, e.device]),
       [
@@ -114,7 +118,13 @@ describe("the seats a line had before it was joined", () => {
     await r.existing.afterHello();
     assert.deepEqual(r.asked, ["a", "b", "b", "c"]);
     const f = rig({ a: true }, { a: refusal("internal") });
+    // A Thread it subscribes to waits for the name's first answer, no longer; and it is told.
+    assert.equal(f.existing.unanswered("team", "a"), true);
     await f.existing.reconcile();
+    assert.deepEqual(
+      [f.existing.unanswered("team", "a"), f.existing.pending("team", "a")],
+      [false, true],
+    );
     await f.existing.reconcile();
     assert.deepEqual([f.asked.length, f.gone.length, f.events.length], [1, 0, 1]);
     f.pass(EXISTING_RETRY_FIRST_MS);
@@ -122,5 +132,6 @@ describe("the seats a line had before it was joined", () => {
     assert.deepEqual([f.asked.length, f.events.length], [2, 1], "again; said once");
     await f.existing.afterHello();
     assert.equal(f.asked.length, 3, "a new hello: at once");
+    assert.deepEqual(f.retried, [["a", "internal"]], "told once");
   });
 });

@@ -48,6 +48,8 @@ export class ExistingSeats {
    * Set by the local process.
    */
   letGo: (line: string, seat: string, why: Refusal) => Promise<void> = async () => {};
+  /** A name failed for the first time, and is being retried: told once. Set likewise. */
+  retrying: (line: string, seat: string, code: string) => void = () => {};
   private readonly o: ExistingSeatsOptions;
   private readonly now: () => number;
   private running: Promise<void> | null = null;
@@ -69,6 +71,15 @@ export class ExistingSeats {
       !this.o.names.holds(line, "seat", seat) &&
       this.o.inUse(line, seat)
     );
+  }
+
+  /**
+   * As pending, and the hub has not answered for the name yet: a Thread it subscribes to is held
+   * until then (Messages), no longer: one that is only retried does not stop it for the others.
+   */
+  unanswered(line: string, seat: string): boolean {
+    const key = `${line}\0${seat}`;
+    return !this.failures.has(key) && !this.going.has(key) && this.pending(line, seat);
   }
 
   /** A new hello: what failed is tried again. */
@@ -147,6 +158,7 @@ export class ExistingSeats {
         ? EXISTING_RETRY_FIRST_MS
         : Math.min(before.delay * 2, EXISTING_RETRY_MAX_MS);
     this.failures.set(key, { code, at: this.now() + delay, delay });
+    if (before === undefined) this.retrying(line, seat, code);
     if (before?.code === code) return;
     this.o.log(`cloud: registering seat ${seat} on line ${line} failed: ${String(err)}`);
     this.recordRefusal(line, seat, code, null);
