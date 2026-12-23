@@ -17,7 +17,7 @@ import { type Command, type CommandContext, EXIT, type OptionValues } from "../c
 import { checklist, chooseOne, enterWithin, type Terminal, typeLine, visible } from "../picker.ts";
 import { deviceApprove } from "./device-approve.ts";
 import { deviceJoin, nearbyHubs } from "./device-join.ts";
-import { deviceLinesAddSeveral } from "./device-lines.ts";
+import { deviceLinesAdd } from "./device-lines.ts";
 import { hubStart, joinCommand } from "./hub.ts";
 import { lineUse } from "./line.ts";
 import { lineShare } from "./line-share.ts";
@@ -336,8 +336,8 @@ class Step {
       this.o.say("no line added (batolin device lines add <line> any time)");
       return;
     }
-    this.single = `batolin device lines add ${wanted[0]}`;
-    const r = await this.run(deviceLinesAddSeveral, {}, wanted);
+    this.single = `batolin device lines add ${wanted.join(" ")}`;
+    const r = await this.run(deviceLinesAdd, {}, wanted);
     if (r["state"] !== "confirmed") throw new GaveUp("no line added");
     this.done.push(`this computer takes part in ${wanted.join(", ")}`);
     if (wanted.length === 1) await this.useLine(wanted[0] as string);

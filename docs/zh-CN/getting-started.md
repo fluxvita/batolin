@@ -397,7 +397,7 @@ Waiting for the confirmation… (nothing changes until then)
 team is on the hub, and this device takes part in it (confirmed); lines/team/rules.json is now the draft of its rules
 ```
 
-在 laptop 上参加它（同样确认，用 laptop 的口令）：
+在 laptop 上参加它（同样确认，用 laptop 的口令；可以一次给几条 line）：
 
 ```sh
 btl device lines add team
@@ -634,11 +634,11 @@ the device "desk" is revoked
 **当中枢的电脑**（第二部分）：
 
 ```text
-请把这台电脑准备成我几台电脑的 batolin 中枢。共享的 line 是 <line>（不能叫 default）。先照一台电脑的做法装好 batolin：照 batolin 的 README 里「For agents: installing batolin for your user」那一节做（https://github.com/fluxvita/batolin#for-agents-installing-batolin-for-your-user），用 line <line>；这台电脑上用不用 Antigravity：<用/不用>（用的话执行 btl account add --host antigravity --yes，如果它说要先打开 Antigravity，告诉我）；这台电脑上用不用 dsh：<不用，或者我打开 dsh 的 web 用的 profile>（给了 profile 的话执行 btl account add --host dsh --profile <那个 profile> --yes，如果它说 dsh 不是 0.3 或者没有那个 profile，告诉我）。然后停下来，把中枢的步骤一步一步交给我，每一步之后等我：(1) 在我自己的终端里执行 btl hub start，选管理员的账号名和口令，记下它打印的 "other devices join with" 那一行。它会提醒这个用户接入了 Claude 账号，问 "Go on? [y/N]"：只有我自己用的中枢，我答 y；别人要依靠的中枢，batolin 入门指南第 8.1 节说要改用一个单独的操作系统用户来跑。(2) 执行 btl line share <line>，用我的口令确认。(3) 有别的电脑加入时，在这里执行 btl device approve，只有核对码和那台电脑上显示的一样才批准。hub start、line share、device approve、confirm，以及任何要口令的命令，你都不能自己执行；batolin 拒绝的命令，绝不要找办法绕过去。这些步骤在 batolin 入门指南的第 8 节。
+请把这台电脑准备成我几台电脑的 batolin 中枢。共享的 line 是 <line>（不能叫 default）。先照一台电脑的做法装好 batolin：照 batolin 的 README 里「For agents: installing batolin for your user」那一节做（https://github.com/fluxvita/batolin#for-agents-installing-batolin-for-your-user），用 line <line>；这台电脑上用不用 Antigravity：<用/不用>（用的话执行 btl account add --host antigravity --yes，如果它说要先打开 Antigravity，告诉我）；这台电脑上用不用 dsh：<不用，或者我打开 dsh 的 web 用的 profile>（给了 profile 的话执行 btl account add --host dsh --profile <那个 profile> --yes，如果它说 dsh 不是 0.3 或者没有那个 profile，告诉我）。然后停下来，剩下的交给我：我在自己的终端里执行 btl start --several，选「Start a hub on this computer」。先告诉我它会问什么：管理员的账号名和口令（都由我定）；"Go on? [y/N]"，因为这个用户接入了 Claude 账号（只有我自己用的中枢，我答 y；别人要依靠的中枢，batolin 入门指南第 8.1 节说要改用一个单独的操作系统用户来跑）；共享哪条 line（<line>）；以及用我的口令确认。之后它等我别的电脑加入，只有核对码和那台电脑上显示的一样我才批准。中途停下的话，我再执行 btl start --several，它接着做。start --several、hub start、line share、device approve、confirm，以及任何要口令的命令，你都不能自己执行；batolin 拒绝的命令，绝不要找办法绕过去。这些步骤在 batolin 入门指南的第 8 节。
 ```
 
 **加入中枢的电脑**（第二部分）：
 
 ```text
-请把这台电脑准备好，加入我的 batolin 中枢。共享的 line 是 <line>（不能叫 default）。先照一台电脑的做法装好 batolin：照 batolin 的 README 里「For agents: installing batolin for your user」那一节做（https://github.com/fluxvita/batolin#for-agents-installing-batolin-for-your-user），用 line <line>；这台电脑上用不用 Antigravity：<用/不用>（用的话执行 btl account add --host antigravity --yes，如果它说要先打开 Antigravity，告诉我）；这台电脑上用不用 dsh：<不用，或者我打开 dsh 的 web 用的 profile>（给了 profile 的话执行 btl account add --host dsh --profile <那个 profile> --yes，如果它说 dsh 不是 0.3 或者没有那个 profile，告诉我）。然后停下来，把加入的步骤一步一步交给我，每一步之后等我：(1) 在我自己的终端里执行中枢打印的那条命令 btl device join --lan <中枢地址>，为这台电脑选一个口令，并把核对码和中枢那台电脑上 btl device approve 显示的比对。批准之后它会问 "This device was approved into the account lan:<名字>. Is it yours? [y/N]"：我答 y。(2) 等中枢那台电脑共享了这条 line 之后，执行 btl device lines add <line>，用这台电脑的口令确认。之后你可以给这个会话起一个这条 line 上的名字：batolin seat register <line>:<席位>，再用 btl status <line> 核对。device join、device lines add、confirm，以及任何要口令的命令，你都不能自己执行；batolin 拒绝的命令，绝不要找办法绕过去。这些步骤在 batolin 入门指南的第 8 节。
+请把这台电脑准备好，加入我的 batolin 中枢。共享的 line 是 <line>（不能叫 default）。先照一台电脑的做法装好 batolin：照 batolin 的 README 里「For agents: installing batolin for your user」那一节做（https://github.com/fluxvita/batolin#for-agents-installing-batolin-for-your-user），用 line <line>；这台电脑上用不用 Antigravity：<用/不用>（用的话执行 btl account add --host antigravity --yes，如果它说要先打开 Antigravity，告诉我）；这台电脑上用不用 dsh：<不用，或者我打开 dsh 的 web 用的 profile>（给了 profile 的话执行 btl account add --host dsh --profile <那个 profile> --yes，如果它说 dsh 不是 0.3 或者没有那个 profile，告诉我）。然后停下来，剩下的交给我：等中枢那台电脑在等别的电脑加入时，我在自己的终端里执行 btl start --several，选「Join a hub that is there already」。先告诉我它会问什么：加入哪个中枢（它在附近找到的，或者中枢那台电脑显示的地址）；这台电脑的口令；核对码，我和中枢那台电脑上的比对，由那边批准；"This device was approved into the account lan:<名字>. Is it yours? [y/N]"，我答 y；以及要参加哪些 line（<line>）。中途停下的话，我再执行 btl start --several，它接着做。之后你可以给这个会话起一个这条 line 上的名字：batolin seat register <line>:<席位>，再用 btl status <line> 核对。start --several、device join、device lines add、confirm，以及任何要口令的命令，你都不能自己执行；batolin 拒绝的命令，绝不要找办法绕过去。这些步骤在 batolin 入门指南的第 8 节。
 ```

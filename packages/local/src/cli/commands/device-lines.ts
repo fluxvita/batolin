@@ -1,4 +1,4 @@
-// `batolin device lines`, `device lines add <line>`, `device lines remove <line>` (4.13, 5.10
+// `batolin device lines`, `device lines add <line>...`, `device lines remove <line>` (4.13, 5.10
 // device.lines, device.lines.leave): the lines on the cloud this device takes part in, listed;
 // one added, confirmed by the person the device belongs to; or one left, here at once and without
 // a passphrase, the hub told when it is reached (decision record 0035).
@@ -38,23 +38,17 @@ export const deviceLines: Command = {
 };
 
 /** `device lines add`, its waits replaceable by tests (5.10 device.lines, confirmed). */
-export function deviceLinesChangeCommand(
-  change: "add",
-  deps: WaitDeps = {},
-  /** Several lines at once, in one proposal (batolin start's step). */
-  several = false,
-): Command {
+export function deviceLinesChangeCommand(change: "add", deps: WaitDeps = {}): Command {
   return {
     name: `device lines ${change}`,
-    summary: "have this device take part in a line on the cloud or LAN hub",
-    usage: `batolin device lines ${change} <line> [--timeout <seconds>] [--passphrase-file <path>]`,
+    summary: "have this device take part in lines on the cloud or LAN hub",
+    usage: `batolin device lines ${change} <line>... [--timeout <seconds>] [--passphrase-file <path>]`,
     options: { timeout: { type: "string" }, "passphrase-file": { type: "string" } },
     async run(ctx, { values, positionals }) {
-      if (positionals.length === 0 || (!several && positionals.length > 1)) {
-        throw new UsageError("takes one line");
-      }
+      if (positionals.length === 0) throw new UsageError("takes one line or more");
       const wrong = positionals.find((l) => !isName(l));
       if (wrong !== undefined) throw new UsageError(`${JSON.stringify(wrong)} is not a line name`);
+      // Several in one proposal: confirmed once.
       const line = positionals.join(", ");
       timeoutOf(values);
       const client = await operator(ctx, `batolin device lines ${change}`);
@@ -102,7 +96,7 @@ export function deviceLinesChangeCommand(
           throw new RequestError({
             code: err.code,
             reason: "lines_changed",
-            message: `this device's lines changed before it was confirmed; nothing changed: run batolin device lines ${change} ${line} again`,
+            message: `this device's lines changed before it was confirmed; nothing changed: run batolin device lines ${change} ${positionals.join(" ")} again`,
           });
         }
         throw err;
@@ -132,9 +126,6 @@ export function deviceLinesChangeCommand(
 }
 
 export const deviceLinesAdd: Command = deviceLinesChangeCommand("add");
-
-/** Not a command of its own: several lines, one proposal, for batolin start --several. */
-export const deviceLinesAddSeveral: Command = deviceLinesChangeCommand("add", {}, true);
 /**
  * `device lines remove <line>` (4.13, decision record 0035): left here at once, with no proposal
  * and no passphrase, the hub there or not; the hub is told now, or when it is reached.

@@ -256,6 +256,42 @@ describe("device lines add: base (0029)", () => {
   });
 });
 
+describe("device lines add: several at once", () => {
+  // Fails if several lines are several proposals (each confirmed with the passphrase), one given
+  // twice is sent twice, or not each one's rules are waited for; or if with one taken part in
+  // already, one that is no name, or none given, anything is submitted; or if the command to run
+  // again does not name them all.
+  it("one proposal; refused whole", async (t) => {
+    const add = deviceLinesChangeCommand("add", { sleep: async () => {} });
+    const p = pulling(t, 0, { lines: ["alpha"] });
+    await add.run(p.ctx, { values: {} as never, positionals: ["team", "lab", "team"] });
+    assert.deepEqual(
+      p.proposed.map((x) => x?.["params"]),
+      [{ device: K1, lines: ["alpha", "lab", "team"], base: ["alpha"] }],
+    );
+    for (const [given, why] of [
+      [["team", "alpha"], /takes part in alpha already/],
+      [["team", "No Name"], /"No Name" is not a line name/],
+      [[], /one line or more/],
+    ] as const) {
+      const r = pulling(t, 0, { lines: ["alpha"] });
+      await assert.rejects(
+        Promise.resolve(add.run(r.ctx, { values: {} as never, positionals: [...given] })),
+        why,
+      );
+      assert.deepEqual(r.proposed, []);
+    }
+    const changed = pulling(t, 0, {
+      lines: ["alpha"],
+      decided: { state: "failed", reason: "lines_changed" },
+    });
+    await assert.rejects(
+      Promise.resolve(add.run(changed.ctx, { values: {} as never, positionals: ["team", "lab"] })),
+      /run batolin device lines add team lab again/,
+    );
+  });
+});
+
 describe("device lines remove: here at once (0035)", () => {
   // Fails if it submits a proposal (it asks for no passphrase and waits for no hub), does not
   // ask the local process to leave the line, or does not say whether the hub has it yet.
