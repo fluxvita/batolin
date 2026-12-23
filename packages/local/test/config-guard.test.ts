@@ -185,7 +185,10 @@ describe("the six requests that change batolin's configuration (4.13)", () => {
     const { credential } = s.started("dev", "claude-code", null, "s1");
     broken = true;
     const slow = await s.ask({ pid: 300 });
-    all(slow, /^not_allowed: .*your own commands are refused too: try again in a while/);
+    all(
+      slow,
+      /^not_allowed: .*your own commands are refused too \(ps did not finish within 2000 ms\): try again in a while/,
+    );
     const byHand = slow.filter((a) => a.includes(join(s.sb.home, "local.pid")));
     assert.equal(byHand.length, 1);
     assert.match(byHand[0] ?? "", /: local\.stop .*ps -p <pid> -o command=.*only then kill/);

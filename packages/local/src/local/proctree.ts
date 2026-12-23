@@ -1,6 +1,6 @@
 import { statSync } from "node:fs";
 import { type ProcessStart, parseLstart, sameStart } from "./process-start.ts";
-import { PsError, runPs } from "./ps.ts";
+import { onceMore, PsError, runPs } from "./ps.ts";
 
 // The process table, to walk from a caller's pid up to its host session (4.2). One snapshot
 // (`ps -A -o pid=,ppid=,uid=,lstart=,ucomm=`) serves every hello within SNAPSHOT_TTL_MS, so a
@@ -319,7 +319,7 @@ export class ProcessSnapshots {
    * shared one.
    */
   fresh(): Promise<ProcessTable | null> {
-    const table = (this.o.read ?? (() => readPs(TABLE_FIELDS)))().then(
+    const table = onceMore(this.o.read ?? (() => readPs(TABLE_FIELDS))).then(
       (out): ProcessTable => {
         this.problem = null;
         this.failure = null;
@@ -346,7 +346,7 @@ export class ProcessSnapshots {
     if (cachedFull !== null && this.now() - cachedFull.at < SNAPSHOT_TTL_MS) {
       return cachedFull.table;
     }
-    const table = (this.o.read ?? (() => readPs(COMMAND_FIELDS)))().then(
+    const table = onceMore(this.o.read ?? (() => readPs(COMMAND_FIELDS))).then(
       (out) => this.rooted(parseProcessTable(out)),
       () => null,
     );
@@ -393,7 +393,9 @@ export class ProcessSnapshots {
     const read =
       this.o.readCommands ??
       ((some: readonly number[]) => readPs(COMMAND_FIELDS, ["-p", some.join(",")]));
-    const one = async (some: readonly number[]) => [...parseProcessTable(await read(some))];
+    const one = async (some: readonly number[]) => [
+      ...parseProcessTable(await onceMore(() => read(some))),
+    ];
     let rows: [number, CommandProcess][];
     try {
       rows = await one(pids);

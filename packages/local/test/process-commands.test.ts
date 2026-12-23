@@ -4,17 +4,19 @@
 // every batolin on the computer, the person's own too.
 
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { dshProcess } from "../src/adapters/dsh/plugin-channel.ts";
 import { lookupChecks } from "../src/cli/commands/doctor.ts";
 import { inHostSession } from "../src/cli/session-env.ts";
 import { localParts, type Registry } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
-import { PsError } from "../src/local/ps.ts";
+import { PsError, runPs } from "../src/local/ps.ts";
 import { lockingProcess } from "../src/local/stop.ts";
 import type { Store } from "../src/local/store/store.ts";
-import { identity, inProcessWithStore, Sandbox } from "./helpers.ts";
+import { identity, inProcessWithStore, Sandbox, testDeclaration } from "./helpers.ts";
 
 const EUID = process.geteuid?.() ?? 0;
 const T = "Wed Dec 23 10:00:00 2026";
@@ -87,6 +89,84 @@ async function both(t: TestContext, make: () => ReturnType<typeof psOf>) {
   return [what, (await inHostSession(300, make().snapshots)) ? "session" : "person"];
 }
 
+describe("a computer that stalls, or whose ps fails (4.2)", () => {
+  const slow = () => new PsError("timed_out", "ps did not finish within 2000 ms");
+  /** The processes of a person's command at 300, after these failures; how often they were read. */
+  function failing(...failures: Error[]) {
+    let reads = 0;
+    const row = (p: number, up: number) => `${p} ${up} ${EUID} ${T} zsh -zsh`;
+    const snapshots = new ProcessSnapshots({
+      read: async () => {
+        reads++;
+        const failure = failures.shift();
+        if (failure !== undefined) throw failure;
+        return `${row(100, 1)}\n${row(300, 100)}`;
+      },
+    });
+    return { snapshots, reads: () => reads };
+  }
+
+  // Fails if one reading not done in time makes a person's command a session's, or takes an adapter
+  // away; or if a failure that would only come again is asked for again.
+  it("not in time once: read again; any other failure: not", async (t) => {
+    const once = failing(slow());
+    assert.equal((await (await serve(t, once.snapshots)).hello({ pid: 300 })).what, "operator");
+    assert.equal(once.reads(), 2);
+    for (const why of ["missing", "failed", "too_long"] as const) {
+      const other = failing(new PsError(why, `ps: ${why}`));
+      const s = await serve(t, other.snapshots);
+      assert.equal((await s.hello({ pid: 300 })).what, "unclaimed", why);
+      assert.equal(other.reads(), 1, why);
+    }
+  });
+
+  // Fails if it is read for ever, or if the refusal does not say why, as it was at hello: the
+  // processes can be read by the time the command is refused.
+  it("not in time twice: refused, with why it was then", async (t) => {
+    const ps = failing(slow(), slow());
+    const s = await serve(t, ps.snapshots);
+    const { conn, what } = await s.hello({ pid: 300 });
+    assert.deepEqual([what, ps.reads()], ["unclaimed", 2]);
+    assert.notEqual(await ps.snapshots.fresh(), null, "read by now");
+    const r = await conn.request("seat.unregister", { seat: "nobody" });
+    const { code, message } = r["error"] as { code: string; message: string };
+    assert.equal(code, "not_allowed");
+    assert.match(
+      message,
+      /could not be read when it connected \(ps did not finish within 2000 ms\)/,
+    );
+    const log = s.store.events().filter((e) => e.reason === "process_lookup_failed");
+    assert.match(JSON.stringify(log), /did not finish within 2000 ms/);
+  });
+
+  // Fails if an adapter refused for it is not told why.
+  it("an adapter of another program: told why", async (t) => {
+    const s = await serve(t, failing(slow(), slow()).snapshots);
+    const conn = await s.sb.raw();
+    t.after(() => conn.close());
+    const adapter = testDeclaration("claude-code", {});
+    const r = await conn.helloReply({
+      client: { kind: "adapter", version: "9.9" },
+      adapter,
+      pid: 300,
+    });
+    assert.match(JSON.stringify(r["error"]), /cannot be read to check it \(ps did not finish/);
+  });
+
+  // Fails if how ps ended is not said, or if its own output or command line is.
+  it("ps that fails: its exit code", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "bl-ps-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const ps = join(dir, "ps");
+    writeFileSync(ps, "#!/bin/sh\necho secret; echo secret >&2; exit 3\n", { mode: 0o755 });
+    const limits = { timeout: 10_000, maxBuffer: 1 << 20 };
+    await assert.rejects(runPs(["-A"], limits, [ps]), (e: PsError) => {
+      assert.deepEqual([e.why, e.message], ["failed", "ps failed (exit code 3)"]);
+      return true;
+    });
+  });
+});
+
 describe("command lines read apart from the process table (4.2)", () => {
   // Fails if the command lines of processes that are not above the caller are asked for: any of
   // them, made long enough, would then make a person's command a session's.
@@ -142,7 +222,7 @@ describe("command lines read apart from the process table (4.2)", () => {
   // computer too busy for one, that many more.
   it("ps failed: not asked for each", async (t) => {
     const ps = psOf(under("fish", "fish"), () => {
-      throw new PsError("timed_out", "ps did not finish");
+      throw new PsError("failed", "ps failed (exit code 1)");
     });
     const s = await serve(t, ps.snapshots);
     assert.equal((await s.hello({ pid: 300 })).what, "unclaimed");

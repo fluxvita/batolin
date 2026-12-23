@@ -13,6 +13,7 @@ import type { Conn, RequestContext } from "../src/local/connections.ts";
 import { MAX_PENDING_BATCHES } from "../src/local/delivery.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "../src/local/policy.ts";
 import { localParts } from "../src/local/process.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
 import type { Store } from "../src/local/store/store.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
 import {
@@ -42,12 +43,24 @@ const DECLARATION = testDeclaration("claude-code", {
   open_command: ["claude", "--resume", "{session_id}"],
 });
 
+/**
+ * This computer's processes with the test's own alone, at the top: every connection here is its. A
+ * busy computer may not give the real ones in time (ps.ts).
+ */
+const ALONE = () =>
+  new ProcessSnapshots({
+    read: async () =>
+      `${process.pid} 1 ${process.geteuid?.() ?? 0} Wed Dec 23 10:00:00 2026 node node\n`,
+  });
+
 /** A local process over `config` (config.json), as the local process wires it. */
 async function serve(
   t: TestContext,
   config: Record<string, unknown> = { version: 1 },
   /** Joined to a cloud (cloud.json, this device's key) whose connection answers ok. */
   cloud = false,
+  /** This computer's processes read with the real ps, not the one made up. */
+  realPs = false,
 ) {
   const sb = new Sandbox(t);
   const device = cloud ? deviceKey(sb.home).thumbprint : null;
@@ -77,9 +90,10 @@ async function serve(
       mode: 0o600,
     },
   );
-  const local = inProcessWithStore(t, sb, (store) =>
-    localParts(sb.paths, store, () => {}, undefined, cloud ? makeLink : undefined),
-  );
+  const local = inProcessWithStore(t, sb, (store) => ({
+    ...localParts(sb.paths, store, () => {}, undefined, cloud ? makeLink : undefined),
+    ...(realPs ? {} : { snapshots: ALONE() }),
+  }));
   await local.start(identity(sb.home));
   const store = local.store as Store;
   const conns: RawConn[] = [];
@@ -1153,7 +1167,7 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
   // Fails if the sessions an adapter lists do not identify callers: a hello from a listed
   // session's process is that session's seat.
   it("a hello from a listed, claimed session is its seat", async (t) => {
-    const s = await serve(t);
+    const s = await serve(t, undefined, false, true);
     const a = await s.adapter();
     await a.event("instances");
     ok(
