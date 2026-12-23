@@ -8,6 +8,10 @@
 // - and should one still be left unwritten when it ends, the process ends with code 1, so the
 //   runner fails the file instead of counting less.
 
+// It loads test-left.ts too: a batolin process the file's tests left running fails it.
+
+import "./test-left.ts";
+
 type Handle = { setBlocking?: (blocking: boolean) => unknown };
 
 const handle = (process.stdout as unknown as { _handle?: Handle })._handle;
