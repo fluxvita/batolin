@@ -369,6 +369,7 @@ export class LocalProcess {
       ...(extra.launchTimeoutMs === undefined ? {} : { launchTimeoutMs: extra.launchTimeoutMs }),
       record: (event) => store?.appendEvent(event),
       retire: (conn) => net?.retire(conn),
+      giveWay: (conn) => net?.giveWay(conn),
       declarations: this.declarations,
       beforeNewInstance: (line, seat) => this.adapters?.beforeNewInstance(line, seat),
       detach: (line, seat, instance) => this.launcher?.detach(line, seat, instance),
@@ -849,6 +850,10 @@ export class LocalProcess {
           ...new Set((extra.config?.view().config?.seats ?? []).map((s) => s.kind)),
         ].sort(),
         configured_accounts: configured,
+        connections: {
+          ...(await this.callers.counts(caller.kind === "operator")),
+          waiting: this.net.waiting(caller.kind === "operator"),
+        },
         remote_accounts: (await extra.accountLink?.remote()) ?? [],
         accounts: accountStatuses(
           configured,
@@ -1008,6 +1013,9 @@ export class LocalProcess {
           if (c?.kind === "seat" || c?.kind === "source")
             this.status?.touch(c.kind, c.line, c.name);
         },
+        held: (conn) => this.callers.isHeld(conn),
+        reserved: (conn) => this.callers.isReserved(conn),
+        reservedRefusal: () => this.callers.reservedRefusal(),
         retiring: (conn) => {
           this.delivery?.connRetiring(conn);
           this.status?.connRetiring(conn);
