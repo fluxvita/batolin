@@ -853,10 +853,14 @@ export function hostCapabilities(o) {
 
 /**
  * @typedef {{ id: string, label: string, desc: string, recommended: boolean, target_route?: string | null, action_scope?: string | null }} DecisionOption
+ * @typedef {{ at: string, text: string, running: boolean }} IdeReplySignal
  * @typedef {{
  *   kind: "permission" | "question" | "other",
  *   tool: string | null,
  *   toolUseId: string | null,
+ *   approvalId?: string | null,
+ *   createdAt?: string | null,
+ *   ideActivity?: IdeReplySignal | null,
  *   title: string | null,
  *   text: string | null,
  *   detail: string | null,
@@ -886,6 +890,18 @@ export function seatQuestion(o) {
       q["kind"] === "permission" ? "permission" : q["kind"] === "question" ? "question" : "other";
     const tool = str(q["tool"]);
     const toolUseId = str(q["tool_use_id"]);
+    const approvalId = str(q["approval_id"]);
+    const createdAt = str(q["created_at"]);
+    const rawIdeAct = /** @type {Record<string, unknown> | null | undefined} */ (q["ide_activity"]);
+    const ideActAt = rawIdeAct && typeof rawIdeAct === "object" ? str(rawIdeAct["at"]) : null;
+    const ideActivity =
+      ideActAt !== null
+        ? {
+            at: ideActAt,
+            text: str(rawIdeAct?.["text"]) ?? "",
+            running: rawIdeAct?.["running"] === true,
+          }
+        : null;
     const title = str(q["title"]);
     const text = str(q["text"]) ?? title ?? str(o["waiting_for"]);
     const detail = str(q["detail"]);
@@ -924,6 +940,9 @@ export function seatQuestion(o) {
       kind: k,
       tool,
       toolUseId,
+      ...(approvalId !== null ? { approvalId } : {}),
+      ...(createdAt !== null ? { createdAt } : {}),
+      ...(ideActivity !== null ? { ideActivity } : {}),
       title,
       text,
       detail,
@@ -953,6 +972,62 @@ export function seatQuestion(o) {
     };
   }
   return null;
+}
+
+/**
+ * Extracts latest direct IDE user reply telemetry (`signals.last_ide_reply`) if reported by adapter.
+ * @param {StateObject | null | undefined} obj
+ * @returns {IdeReplySignal | null}
+ */
+export function seatIdeReply(obj) {
+  if (obj === null || obj === undefined) return null;
+  const sig = /** @type {Record<string, unknown> | undefined} */ (obj["signals"]);
+  const raw = /** @type {Record<string, unknown> | null | undefined} */ (sig?.["last_ide_reply"]);
+  if (raw === null || raw === undefined || typeof raw !== "object") return null;
+  const at = str(raw["at"]);
+  if (at === null) return null;
+  return {
+    at,
+    text: str(raw["text"]) ?? "",
+    running: raw["running"] === true,
+  };
+}
+
+/**
+ * Determines whether the user has already replied directly inside the IDE after a pending decision
+ * was created (within a 2-hour window), returning a concise non-destructive indicator badge payload.
+ * @param {StateObject | null | undefined} seatObj
+ * @param {SeatQuestion | null | undefined} question
+ * @param {string | null | undefined} createdTs
+ * @param {number} [nowMs]
+ * @returns {{ at: string, text: string, running: boolean, label: string, tooltip: string } | null}
+ */
+export function matchIdeActivityForDecision(seatObj, question, createdTs, nowMs = Date.now()) {
+  if (question?.tool === "ask_question") return null;
+  const direct = question?.ideActivity ?? null;
+  const fallback = seatIdeReply(seatObj);
+  const candidate = direct ?? fallback;
+  if (candidate === null) return null;
+  const replyMs = Date.parse(candidate.at);
+  if (Number.isNaN(replyMs)) return null;
+  if (nowMs - replyMs > 2 * 3600_000) return null;
+  if (direct === null) {
+    const baseTs = question?.createdAt ?? createdTs ?? null;
+    if (baseTs === null) return null;
+    const createdMs = Date.parse(baseTs);
+    if (Number.isNaN(createdMs) || replyMs <= createdMs) return null;
+  }
+  const clipped =
+    candidate.text.length > 14 ? `${candidate.text.slice(0, 13)}…` : candidate.text.trim();
+  const label = candidate.running
+    ? "IDE 已介入 · 执行中"
+    : clipped !== ""
+      ? `IDE 已介入「${clipped}」`
+      : "IDE 已直接回复";
+  const tooltip = candidate.text
+    ? `你在 IDE 直接回复了「${candidate.text}」${candidate.running ? "（会话执行中）" : ""}；如已处理可点「已在 IDE 处理」消卡，避免重复派发`
+    : "检测到你在 IDE 直接回复了该会话；如已处理可点「已在 IDE 处理」消卡";
+  return { at: candidate.at, text: candidate.text, running: candidate.running, label, tooltip };
 }
 
 const IRREVERSIBLE_OPT_RE =

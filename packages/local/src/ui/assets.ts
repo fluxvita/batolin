@@ -7463,6 +7463,17 @@ html[data-batolin-surface="overlay"] .undo-toast {
 .sig-badge.is-ok { background: rgba(16, 185, 129, .10); color: #047857; }
 .sig-badge.is-warn { background: rgba(245, 184, 46, .16); color: var(--gold-ink); }
 .sig-badge.is-bad { background: rgba(225, 29, 72, .10); color: #be123c; }
+.ide-engaged-tag {
+  flex: none;
+  white-space: nowrap;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  height: 19px;
+  padding: 0 6px;
+  font-size: 10px;
+  font-weight: 600;
+}
 .drawer-wt-pill {
   display: inline-flex;
   align-items: center;

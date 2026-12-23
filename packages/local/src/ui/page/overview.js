@@ -28,6 +28,7 @@ import {
   contextHealth,
   hostCapabilities,
   isSeatUnreadCompletion,
+  matchIdeActivityForDecision,
   seatBackground,
   seatCompletion,
   seatGroup,
@@ -982,6 +983,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
  *   onOpenJoin?: (j: import("./threads.js").DecisionJoin) => void,
  *   onOpenDecision?: (item: import("./threads.js").AttentionItem) => void,
  *   onQuickChooseDecision?: (item: import("./threads.js").AttentionItem, opt: import("./graph.js").SeatQuestionOption, btn?: HTMLButtonElement | null) => void,
+ *   onDismissHandledInIde?: (item: import("./threads.js").AttentionItem, btn?: HTMLButtonElement | null) => void,
  *   onCyclePriority?: (key: string, current: "P0" | "P1" | "P2") => void,
  * }} ctx
  * @returns {{ count: number, totalAllLines: number }}
@@ -1156,6 +1158,24 @@ export function renderTriageDock(ctx) {
     msg.title = visible(item.detail || item.title);
     top.append(pBtn, tag, msg);
 
+    const thObj = item.threadId !== undefined ? ctx.threads.get(item.threadId) : undefined;
+    const ideAct =
+      item.kind === "question" || item.kind === "person_msg"
+        ? matchIdeActivityForDecision(
+            seatObj,
+            item.question,
+            thObj?.messages[0]?.ts ?? null,
+            ctx.now,
+          )
+        : null;
+    if (ideAct !== null) {
+      const ideBadge = te(doc, "span", ideAct.label, {
+        className: "sig-badge is-ok ide-engaged-tag",
+      });
+      ideBadge.title = ideAct.tooltip;
+      top.append(ideBadge);
+    }
+
     const att = /** @type {{ since?: unknown } | undefined} */ (seatObj?.["attention"]);
     const sinceTs =
       typeof att?.since === "string"
@@ -1222,6 +1242,15 @@ export function renderTriageDock(ctx) {
       );
       decBtn.addEventListener("click", () => ctx.onOpenDecision?.(item));
       decRow.append(decBtn);
+      if (ctx.onDismissHandledInIde !== undefined) {
+        const doneIdeBtn = doc.createElement("button");
+        doneIdeBtn.type = "button";
+        doneIdeBtn.className = "btn-subtle sm";
+        doneIdeBtn.title = "已在 IDE 直接回复处理，关闭此待决卡（不重复派发）";
+        doneIdeBtn.append(iconEl(doc, "check", { size: 11 }), te(doc, "span", "已在 IDE 处理"));
+        doneIdeBtn.addEventListener("click", () => ctx.onDismissHandledInIde?.(item, doneIdeBtn));
+        decRow.append(doneIdeBtn);
+      }
       if (item.threadId !== undefined) {
         const thBtn = doc.createElement("button");
         thBtn.type = "button";
@@ -1297,6 +1326,16 @@ export function renderTriageDock(ctx) {
         if (ok) input.value = "";
       });
       form.append(input, sendBtn);
+      if (ctx.onDismissHandledInIde !== undefined) {
+        const doneIdeBtn = doc.createElement("button");
+        doneIdeBtn.type = "button";
+        doneIdeBtn.className = "ic-btn sm";
+        doneIdeBtn.title = "已在 IDE 直接回复处理，一键消卡（不重复派发）";
+        doneIdeBtn.setAttribute("aria-label", "已在 IDE 处理");
+        doneIdeBtn.append(iconEl(doc, "check", { size: 12 }));
+        doneIdeBtn.addEventListener("click", () => ctx.onDismissHandledInIde?.(item, doneIdeBtn));
+        form.append(doneIdeBtn);
+      }
       if (item.threadId !== undefined) {
         const thBtn = doc.createElement("button");
         thBtn.type = "button";

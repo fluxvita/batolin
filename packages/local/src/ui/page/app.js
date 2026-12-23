@@ -36,6 +36,7 @@ import {
   isArchivedSeat,
   isSeat,
   isSeatUnreadCompletion,
+  matchIdeActivityForDecision,
   normalizeTranscript,
   seatBackground,
   seatCompletion,
@@ -4142,6 +4143,19 @@ function renderAll() {
         },
         `[决策方案 ${opt.id}] ${opt.label}`,
         { btn: btn ?? null, autoAdvance: false },
+      );
+    },
+    onDismissHandledInIde: (it, btn) => {
+      void dismissDecisionHandledInIde(
+        {
+          key: it.key,
+          line: page.line ?? "",
+          seat: it.seat ?? it.title.split(" · ")[0] ?? "",
+          ...(it.threadId !== undefined ? { threadId: it.threadId } : {}),
+          approvalId: it.question?.approvalId ?? null,
+          title: it.question?.title ?? it.detail ?? it.title,
+        },
+        btn,
       );
     },
     onCyclePriority: (key, cur) => {
@@ -9792,9 +9806,33 @@ function renderMultiOptionDecisionSheet(sheet, d) {
     ...(decSigMeta?.links ?? []).filter((x) => !seenRefUrls.has(x.url)),
   ];
   const decArts = extractSeatArtifacts(decSeatObj);
-  if (links.length > 0 || decArts !== null || (decSigMeta?.badges.length ?? 0) > 0) {
+  const decThread =
+    d.threadId !== undefined
+      ? d.line === page.line
+        ? page.threads.get(d.threadId)
+        : page.allLines.get(d.line)?.threads.get(d.threadId)
+      : undefined;
+  const decIdeAct = matchIdeActivityForDecision(
+    decSeatObj,
+    d.question,
+    decThread?.messages[0]?.ts ?? null,
+    Date.now(),
+  );
+  if (
+    decIdeAct !== null ||
+    links.length > 0 ||
+    decArts !== null ||
+    (decSigMeta?.badges.length ?? 0) > 0
+  ) {
     const refRow = document.createElement("div");
     refRow.className = "dec-ref-row";
+    if (decIdeAct !== null) {
+      const ideBadge = t("span", decIdeAct.label, {
+        className: "sig-badge is-ok ide-engaged-tag",
+      });
+      ideBadge.title = decIdeAct.tooltip;
+      refRow.append(ideBadge);
+    }
     for (const b of decSigMeta?.badges ?? []) {
       refRow.append(t("span", b.label, { className: `sig-badge is-${b.tone}` }));
     }
@@ -9977,6 +10015,25 @@ function renderMultiOptionDecisionSheet(sheet, d) {
   cancelBtn.className = "btn-subtle sm";
   cancelBtn.textContent = "稍后";
   cancelBtn.addEventListener("click", closeProposalSheet);
+  const handledIdeBtn = document.createElement("button");
+  handledIdeBtn.type = "button";
+  handledIdeBtn.className = "btn-subtle sm";
+  handledIdeBtn.title = "已在 IDE 直接回复处理，一键消卡（不重复派发）";
+  handledIdeBtn.append(iconEl(document, "check", { size: 11 }), t("span", "已在 IDE 处理"));
+  handledIdeBtn.addEventListener("click", () => {
+    void dismissDecisionHandledInIde(
+      {
+        key: d.key,
+        ...(d.overlayKey !== undefined ? { overlayKey: d.overlayKey } : {}),
+        line: d.line,
+        seat: d.seat,
+        ...(d.threadId !== undefined ? { threadId: d.threadId } : {}),
+        approvalId: d.question.approvalId ?? null,
+        title: d.title,
+      },
+      handledIdeBtn,
+    );
+  });
   const hint = t(
     "span",
     opts.length > 0
@@ -9984,7 +10041,7 @@ function renderMultiOptionDecisionSheet(sheet, d) {
       : "回车发送 · 4s 内可 ⌘Z 撤销",
     { className: "dec-foot-hint" },
   );
-  foot.append(cancelBtn, hint);
+  foot.append(cancelBtn, handledIdeBtn, hint);
   sheet.append(foot);
 }
 
@@ -11195,6 +11252,90 @@ function renderHistoryPopover() {
     );
     pop.append(row);
   }
+}
+
+/**
+ * 1-click "Handled in IDE" dismiss for a pending decision/approval card:
+ * marks the approval resolved on the backend without dispatching a duplicate task,
+ * and sends `kind: "done"` on the thread so pure Batolin lines close it cleanly too.
+ * @param {{
+ *   key: string,
+ *   overlayKey?: string,
+ *   line: string,
+ *   seat: string,
+ *   threadId?: string,
+ *   approvalId?: string | null,
+ *   title?: string,
+ * }} item
+ * @param {HTMLButtonElement | null} [btn]
+ * @returns {Promise<boolean>}
+ */
+async function dismissDecisionHandledInIde(item, btn = null) {
+  const targetLine = item.line || page.line || "";
+  if (btn !== null) btn.disabled = true;
+  if (!page.demo) {
+    const r = await ask(
+      "msg.publish",
+      {
+        subject: `seat.${item.seat}`,
+        body: "[已在 IDE 处理] 该事项已在 IDE 直接回复处理，关闭此待决卡（无需重新派发）",
+        mode: "turn",
+        kind: "done",
+        ...(item.threadId !== undefined ? { reply_to: item.threadId, refs: [item.threadId] } : {}),
+        dismiss_approval: {
+          ...(item.approvalId ? { approval_id: item.approvalId } : {}),
+          reason: "handled_in_ide",
+        },
+      },
+      targetLine,
+    );
+    if (!r.ok) {
+      if (btn !== null) btn.disabled = false;
+      const errMsg = `消卡失败: ${r.error.code}`;
+      if (isOverlaySurface) showOverlayToast(errMsg);
+      else setNowNote(errMsg);
+      return false;
+    }
+  }
+  page.archivedAlerts.add(item.key);
+  if (item.overlayKey) {
+    page.archivedAlerts.add(item.overlayKey);
+    overlayState.resolvedKeys.add(item.overlayKey);
+  }
+  if (item.threadId !== undefined) {
+    page.closedThreads.add(item.threadId);
+    if (targetLine === page.line) {
+      page.threads = buildThreads(page.messages.values(), page.status.objects, {
+        closedIds: page.closedThreads,
+      });
+    }
+  }
+  if (page.activeDecision?.key === item.key) {
+    closeProposalSheet();
+  }
+  recordDecisionHistory(page.decisionHistory, {
+    kind: "decide",
+    line: targetLine,
+    seat: item.seat,
+    summary: `已在 IDE 处理 · 消卡${item.title ? ` (${item.title.slice(0, 32)})` : ""}`,
+    ...(item.threadId !== undefined ? { threadId: item.threadId } : {}),
+  });
+  syncHistoryDot();
+  if (isOverlaySurface) {
+    showOverlayToast("已消卡（已在 IDE 处理，未重复派发）");
+    renderOverlayShell(true);
+  } else {
+    showLiveNudge({
+      tone: "done",
+      priority: "消卡",
+      seat: item.seat,
+      title: "已关闭待决卡（已在 IDE 处理）",
+      sub: "已同步备案，未触发重复派发",
+      drainMs: 2600,
+    });
+    draw();
+  }
+  return true;
 }
 
 /** 1-click Context Handover (Plan A: old seat authors lossless handover doc + syncs hub/router
@@ -14825,6 +14966,7 @@ const overlayCtrl = createOverlayController({
   ackSeatCompletion,
   ackAllCompletions,
   snoozeBlocker,
+  dismissHandledInIde: dismissDecisionHandledInIde,
   unsnoozeAllBlockers,
   handoverSeat,
   interruptSeat,

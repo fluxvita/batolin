@@ -13,6 +13,7 @@ import {
   hostCapabilities,
   isSeat,
   isSeatUnreadCompletion,
+  matchIdeActivityForDecision,
   normalizeTranscript,
   seatBackground,
   seatCompletion,
@@ -48,7 +49,7 @@ function t(tag, text, o) {
   return textElement(document, tag, text, o);
 }
 
-/** @typedef {{ key: string, line: string, seat: string, seatTitle?: string | null, kind: string, priority: "P0" | "P1" | "P2", detail: string, fullBody?: string, bad: boolean, simulated?: boolean, cmd: string, threadId?: string, canAttach?: boolean, question?: import("./graph.js").SeatQuestion, proposal?: import("./threads.js").DecisionProposal, join?: import("./threads.js").DecisionJoin }} OverlayBlocker */
+/** @typedef {{ key: string, alertKey?: string, createdAt?: string | null, line: string, seat: string, seatTitle?: string | null, kind: string, priority: "P0" | "P1" | "P2", detail: string, fullBody?: string, bad: boolean, simulated?: boolean, cmd: string, threadId?: string, canAttach?: boolean, question?: import("./graph.js").SeatQuestion, proposal?: import("./threads.js").DecisionProposal, join?: import("./threads.js").DecisionJoin }} OverlayBlocker */
 
 /** @typedef {{ id: string, name: string, size: number, mime?: string, isImage: boolean, file?: File, path?: string, url?: string | null, text?: string, uploading?: boolean, uploadPromise?: Promise<string | null> | null }} OverlayAttachment */
 
@@ -140,6 +141,7 @@ const DEMO_SIM_EVENTS = [
  *   ackSeatCompletion: (line: string, seat: string, obj: Record<string, unknown> | undefined) => boolean,
  *   ackAllCompletions: () => void,
  *   snoozeBlocker: (key: string, seat: string, line: string, detail: string) => void,
+ *   dismissHandledInIde: (opts: { key: string, overlayKey?: string, line: string, seat: string, threadId?: string, approvalId?: string | null, title?: string }, btn?: HTMLButtonElement | null) => Promise<boolean>,
  *   unsnoozeAllBlockers: () => void,
  *   handoverSeat: (seat: string, line: string, btn?: HTMLButtonElement | null) => Promise<void>,
  *   interruptSeat: (seat: string, line: string, btn?: HTMLButtonElement | null) => void,
@@ -498,6 +500,8 @@ export function createOverlayController(deps) {
           it.question?.detail || it.question?.text || threadFullBody || it.detail || it.title;
         blockers.push({
           key,
+          alertKey: it.key,
+          createdAt: it.question?.createdAt ?? thObj?.messages[0]?.ts ?? null,
           line: s.line,
           seat: seatName || it.badge,
           seatTitle: seatName ? seatTitle(obj, seatName) : null,
@@ -3303,11 +3307,21 @@ export function createOverlayController(deps) {
 
               const isQ = b.kind === "question" || b.kind === "person_msg";
               const isGov = b.kind === "proposal" || b.kind === "join";
+              const isIdeAskRow = b.question?.tool === "ask_question";
               const optCount = b.question?.optionItems.length ?? 0;
               const bSeatObj =
                 b.line === page.line
                   ? page.status.objects.get(b.seat)
                   : page.allLines.get(b.line)?.objects.get(b.seat);
+              const ideAct =
+                isQ && !isIdeAskRow
+                  ? matchIdeActivityForDecision(
+                      bSeatObj,
+                      b.question,
+                      b.createdAt ?? null,
+                      Date.now(),
+                    )
+                  : null;
               const bArts = !isGov ? extractSeatArtifacts(bSeatObj) : null;
               if (bArts?.galleryUrl) {
                 const aBtn = document.createElement("button");
@@ -3324,6 +3338,35 @@ export function createOverlayController(deps) {
                   deps.openArtifactPreview(u);
                 });
                 acts.append(aBtn);
+              }
+              if (isQ && !isIdeAskRow && !b.simulated) {
+                const doneIdeRowBtn = document.createElement("button");
+                doneIdeRowBtn.type = "button";
+                doneIdeRowBtn.className = "ov-foot-btn";
+                doneIdeRowBtn.title = "已在 IDE 处理 · 一键消卡（不重复派发）";
+                doneIdeRowBtn.setAttribute("aria-label", "已在 IDE 处理");
+                doneIdeRowBtn.append(iconEl(document, "check", { size: 11 }));
+                doneIdeRowBtn.addEventListener("click", async (ev) => {
+                  ev.stopPropagation();
+                  const ok = await deps.dismissHandledInIde(
+                    {
+                      key: b.alertKey ?? b.key,
+                      overlayKey: b.key,
+                      line: b.line,
+                      seat: b.seat,
+                      ...(b.threadId !== undefined ? { threadId: b.threadId } : {}),
+                      approvalId: b.question?.approvalId ?? null,
+                      title: b.detail,
+                    },
+                    doneIdeRowBtn,
+                  );
+                  if (ok) {
+                    state.resolvedKeys.add(b.key);
+                    if (state.replyKey === b.key) state.replyKey = null;
+                    render(true);
+                  }
+                });
+                acts.append(doneIdeRowBtn);
               }
               const snoozeBtnRow = document.createElement("button");
               snoozeBtnRow.type = "button";
@@ -3488,6 +3531,17 @@ export function createOverlayController(deps) {
                   ? [t("span", b.line, { className: "ov-row-line" })]
                   : []),
                 t("span", b.detail, { className: "ov-row-text" }),
+                ...(ideAct !== null
+                  ? [
+                      (() => {
+                        const badge = t("span", ideAct.label, {
+                          className: "sig-badge is-ok ide-engaged-tag",
+                        });
+                        badge.title = ideAct.tooltip;
+                        return badge;
+                      })(),
+                    ]
+                  : []),
                 acts,
               );
               row.append(mainRow);
@@ -3520,6 +3574,34 @@ export function createOverlayController(deps) {
                     triggerJelly();
                   });
                   dHead.append(openSeatBtn);
+                }
+                if (!isIdeAsk && !b.simulated) {
+                  const doneIdeInlineBtn = document.createElement("button");
+                  doneIdeInlineBtn.type = "button";
+                  doneIdeInlineBtn.className = "ov-foot-btn";
+                  doneIdeInlineBtn.title = "已在 IDE 直接回复处理，一键消卡（不重复派发）";
+                  doneIdeInlineBtn.textContent = "已在 IDE 处理";
+                  doneIdeInlineBtn.addEventListener("click", async (ev) => {
+                    ev.stopPropagation();
+                    const ok = await deps.dismissHandledInIde(
+                      {
+                        key: b.alertKey ?? b.key,
+                        overlayKey: b.key,
+                        line: b.line,
+                        seat: b.seat,
+                        ...(b.threadId !== undefined ? { threadId: b.threadId } : {}),
+                        approvalId: b.question?.approvalId ?? null,
+                        title: b.detail,
+                      },
+                      doneIdeInlineBtn,
+                    );
+                    if (ok) {
+                      state.resolvedKeys.add(b.key);
+                      state.replyKey = null;
+                      render(true);
+                    }
+                  });
+                  dHead.append(doneIdeInlineBtn);
                 }
                 const blkMdKey = `blk|${b.key}`;
                 detailBox.append(

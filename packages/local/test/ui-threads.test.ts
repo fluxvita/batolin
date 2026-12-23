@@ -17,10 +17,12 @@ import {
   hostCapabilities,
   isSeatUnreadCompletion,
   layout,
+  matchIdeActivityForDecision,
   normalizePriority,
   normalizeTranscript,
   seatCompletion,
   seatGroup,
+  seatIdeReply,
   seatQuestion,
   seatTitle,
   territoryLayout,
@@ -2816,5 +2818,79 @@ describe("batolin ui: worktree telemetry, collab archive search & urgency smart 
       hubSeat: "router",
     });
     assert.ok(syncText.includes("/tmp/handover.md"));
+  });
+
+  it("matches direct IDE replies to pending decisions without falsely flagging newer approvals or ask_question", () => {
+    const seatObj = {
+      seat: "user-outreach",
+      state: "blocked",
+      instance: { pid: 1 },
+      signals: {
+        last_ide_reply: {
+          at: "2026-12-23T03:31:44.000Z",
+          text: "确认",
+          running: true,
+        },
+        question: {
+          kind: "question",
+          priority: "P1",
+          approval_id: "apr_1",
+          created_at: "2026-12-23T03:26:28.000Z",
+          title: "[P1 勘误终稿待批外发] Barry & Dimi",
+          text: "[P1 勘误终稿待批外发] Barry & Dimi",
+          ide_activity: {
+            at: "2026-12-23T03:31:44.000Z",
+            text: "确认",
+            running: true,
+          },
+          options: [{ id: "send", label: "发送", recommended: true }],
+        },
+      },
+    };
+    const nowMs = Date.parse("2026-12-23T03:32:17.000Z");
+    const sq = seatQuestion(seatObj);
+    assert.equal(sq?.approvalId, "apr_1");
+    assert.equal(sq?.ideActivity?.text, "确认");
+    assert.equal(seatIdeReply(seatObj)?.running, true);
+
+    // 1. Direct question signal with ide_activity -> running label
+    const m1 = matchIdeActivityForDecision(seatObj, sq, null, nowMs);
+    assert.ok(m1 !== null);
+    assert.equal(m1.label, "IDE 已介入 · 执行中");
+
+    // 2. Sibling person_msg created BEFORE IDE reply -> shows reply preview when idle
+    const idleSeat = {
+      ...seatObj,
+      signals: {
+        last_ide_reply: { at: "2026-12-23T03:31:44.000Z", text: "确认", running: false },
+      },
+    };
+    const m2 = matchIdeActivityForDecision(idleSeat, null, "2026-12-23T03:26:28.000Z", nowMs);
+    assert.equal(m2?.label, "IDE 已介入「确认」");
+
+    // 3. Newer approval created AFTER IDE reply -> must NOT show false IDE engagement
+    const mNewer = matchIdeActivityForDecision(idleSeat, null, "2026-12-23T03:32:00.000Z", nowMs);
+    assert.equal(mNewer, null);
+
+    // 4. Native IDE ask_question never gets duplicate IDE-engaged badge
+    const mAsk = matchIdeActivityForDecision(
+      idleSeat,
+      {
+        kind: "question",
+        tool: "ask_question",
+        toolUseId: "ask_1",
+        title: "Q",
+        text: "Q",
+        detail: null,
+        priority: "P1",
+        ref: null,
+        url: null,
+        options: [],
+        optionItems: [],
+      },
+      "2026-12-23T03:20:00.000Z",
+      nowMs,
+    );
+    assert.equal(mAsk, null);
   });
 });
