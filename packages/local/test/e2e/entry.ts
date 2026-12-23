@@ -3,6 +3,7 @@
 //
 // - It refuses to run unless the data directory and HOME are inside the temporary directory the
 //   test made (E2E_ROOT): an environment variable forgotten must not reach the user's ~/.batolin.
+//   Without loopback.ts loaded it refuses too: the real network must not be within reach.
 //   Checked before any of batolin is loaded.
 // - The process tree check says operator (processTreeForTests, the hook the other tests use): the
 //   tests may themselves run inside a host session, where hub start and the like are refused.
@@ -15,7 +16,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
-import { E2E_MARKER, E2E_PREFIX, E2E_ROOT_ENV, E2E_TERMINAL_ENV } from "./root.ts";
+import { E2E_CONFINED, E2E_MARKER, E2E_PREFIX, E2E_ROOT_ENV, E2E_TERMINAL_ENV } from "./root.ts";
 
 function refuse(why: string): never {
   process.stderr.write(`e2e entry: refusing to run: ${why}\n`);
@@ -50,6 +51,9 @@ if (dirname(root) !== realpathSync(tmpdir()) || !basename(root).startsWith(E2E_P
 insideRoot(root, "BATOLIN_HOME");
 insideRoot(root, "HOME");
 if ((process.env["BATOLIN_SOCKET"] ?? "") !== "") refuse("BATOLIN_SOCKET is set");
+if ((globalThis as Record<symbol, unknown>)[E2E_CONFINED] !== true) {
+  refuse("loopback.ts is not loaded: the real network would be within reach");
+}
 
 const { processTreeForTests } = await import("../../src/cli/session-env.ts");
 const { main } = await import("../../src/cli/main.ts");

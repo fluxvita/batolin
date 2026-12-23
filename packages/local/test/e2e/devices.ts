@@ -28,7 +28,7 @@ import { E2E_MARKER, E2E_PREFIX, E2E_ROOT_ENV, E2E_TERMINAL_ENV } from "./root.t
 export const ENTRY = fileURLToPath(new URL("./entry.ts", import.meta.url));
 
 /** Preloads loopback.ts into every process, by its URL (no spaces, where NODE_OPTIONS splits). */
-const NODE_OPTIONS = `--import=${new URL("./loopback.ts", import.meta.url).href}`;
+export const NODE_OPTIONS = `--import=${new URL("./loopback.ts", import.meta.url).href}`;
 
 /** The most one command may take before it is killed and the test fails. */
 const COMMAND_MS = 60_000;
@@ -126,7 +126,11 @@ export function devices(t: TestContext): Devices {
     if (!done) t.diagnostic(`stopped at: ${at}\n${history.slice(-3).join("\n")}\n${logs()}`);
     for (const c of commands) c.kill("SIGKILL");
     note();
+    const up = [...noted.keys()].filter(alive);
     const mine = new Set(running());
+    // Running before the look and after it, and not seen by it: the look is broken, and what it
+    // says of the rest (nothing left) is worth nothing.
+    const unseen = up.filter((pid) => alive(pid) && !mine.has(pid));
     const confined = new Set(pidsWithEnv("NODE_OPTIONS", NODE_OPTIONS));
     const open = [...mine].filter((pid) => !confined.has(pid)).map((pid) => noted.get(pid) ?? pid);
     const signal = (s: NodeJS.Signals) => {
@@ -146,6 +150,11 @@ export function devices(t: TestContext): Devices {
     await gone(left);
     const still = left.filter(alive);
     removeTree(root);
+    assert.deepEqual(
+      unseen.map((pid) => `${pid} (${noted.get(pid)})`),
+      [],
+      "processes of this test the look for them did not see: not stopped",
+    );
     assert.deepEqual(open, [], "processes of this test without loopback.ts");
     assert.deepEqual(still, [], "processes of this test that SIGKILL did not end");
     assert.deepEqual(

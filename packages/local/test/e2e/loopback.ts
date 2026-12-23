@@ -11,6 +11,7 @@
 import dgram from "node:dgram";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
+import { E2E_CONFINED } from "./root.ts";
 
 os.networkInterfaces = () => ({
   lo: [
@@ -28,3 +29,5 @@ dgram.createSocket = () => {
   throw new Error("no UDP in these tests (test/e2e/loopback.ts)");
 };
 syncBuiltinESMExports();
+// Last: only once all of the above holds. entry.ts refuses to run without it.
+(globalThis as Record<symbol, unknown>)[E2E_CONFINED] = true;

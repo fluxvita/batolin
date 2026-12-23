@@ -6,5 +6,7 @@ export const E2E_ROOT_ENV = "BL_E2E_ROOT";
 export const E2E_TERMINAL_ENV = "BL_E2E_TERMINAL";
 /** The directory's name begins with this (short: a socket's path is 104 bytes at most on macOS). */
 export const E2E_PREFIX = "ble-";
+/** Set on globalThis by loopback.ts: this process has the loopback interface alone and no UDP. */
+export const E2E_CONFINED = Symbol.for("batolin.e2e.loopback");
 /** A file in it, saying these tests made it. */
 export const E2E_MARKER = "e2e-root";

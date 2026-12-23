@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { removeTree } from "../helpers.ts";
 import { freePort } from "../hub/ports.ts";
-import { type Device, devices, ENTRY, PASS } from "./devices.ts";
+import { type Device, devices, ENTRY, NODE_OPTIONS, PASS } from "./devices.ts";
 import { E2E_MARKER, E2E_PREFIX, E2E_ROOT_ENV } from "./root.ts";
 
 // Two devices on a LAN hub, set up and used as a person does it (5.11, 4.13, decision record
@@ -241,8 +241,8 @@ describe("two devices on a LAN hub, every part a process of its own", () => {
 
 describe("the entry these tests run the command line through", () => {
   // Fails if it runs with a data directory or a HOME that is not there or is outside the test's own
-  // temporary directory (through a link too), or without such a directory. --version alone is
-  // asked for: it reads and writes nothing, should the refusal be broken.
+  // temporary directory (through a link too), or without such a directory, or without loopback.ts.
+  // --version alone is asked for: it reads and writes nothing, should the refusal be broken.
   it("refuses a data directory or HOME that is not the test's", (t) => {
     const made = (marker: boolean) => {
       const dir = realpathSync(mkdtempSync(join(tmpdir(), E2E_PREFIX)));
@@ -254,7 +254,12 @@ describe("the entry these tests run the command line through", () => {
     const root = made(true);
     const elsewhere = made(false);
     symlinkSync(elsewhere, join(root, "link"));
-    const inside = { [E2E_ROOT_ENV]: root, HOME: join(root, "d"), BATOLIN_HOME: join(root, "d") };
+    const inside = {
+      [E2E_ROOT_ENV]: root,
+      HOME: join(root, "d"),
+      BATOLIN_HOME: join(root, "d"),
+      NODE_OPTIONS,
+    };
     const run = (env: Record<string, string | undefined>) =>
       spawnSync(process.execPath, [ENTRY, "--version"], {
         env: { PATH: "/usr/bin:/bin", TMPDIR: tmpdir(), ...env },
@@ -270,6 +275,7 @@ describe("the entry these tests run the command line through", () => {
       { BATOLIN_HOME: join(root, "link") },
       { BATOLIN_HOME: join(root, "absent") },
       { HOME: undefined },
+      { NODE_OPTIONS: undefined },
       { HOME: join(elsewhere, "d") },
       { BATOLIN_SOCKET: join(elsewhere, "batolin.sock") },
     ]) {
