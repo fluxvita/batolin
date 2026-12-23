@@ -1699,7 +1699,7 @@ export function openLauncher(
       const d = shared.declarations.get(kind);
       return (
         d !== undefined &&
-        checkAgainstAdapter(config, kind, hostFacts(d, store?.sessionOnlyEnv() ?? [])).length > 0
+        checkAgainstAdapter(config, kind, hostFacts(d, store.sessionOnlyEnv())).length > 0
       );
     },
     records: store.launcher,

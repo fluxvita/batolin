@@ -342,6 +342,7 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
     assert.notDeepEqual(over.seats, before);
     const backup = join(over.home, "config.json.bak");
     assert.deepEqual(over.r, { changed: true, backup });
+    assert.equal(existsSync(backup), true);
     assert.deepEqual(JSON.parse(readFileSync(backup, "utf8")).seats, before);
   });
 
@@ -427,41 +428,46 @@ describe("batolin seat add as a session", () => {
 });
 
 describe("dsh run with a time limit", () => {
-  // Fails if, at the limit, only dsh itself is asked to end: a dsh that ignores SIGTERM, and what
-  // it started, must be gone (the process group, then SIGKILL).
+  // Fails if, at the limit, only dsh itself is ended, or it is only asked to: a dsh that ignores
+  // SIGTERM, and what it started, must both be gone (its process group, then SIGKILL).
   it("the whole process group ended, SIGKILL after SIGTERM", async (t) => {
-    const sb = new Sandbox(t);
-    const pids = join(sb.home, "pids");
-    const exe = join(sb.home, "dsh");
-    writeFileSync(
-      exe,
-      `#!${process.execPath}
-const { spawn } = require("node:child_process");
-const { writeFileSync } = require("node:fs");
-process.on("SIGTERM", () => {});
-const c = spawn("sleep", ["30"], { stdio: "ignore" });
-writeFileSync(${JSON.stringify(pids)}, process.pid + " " + c.pid);
-setInterval(() => {}, 1000);
-`,
-      { mode: 0o755 },
-    );
-    const ctx = { env: { PATH: "/usr/bin:/bin" } } as unknown as Parameters<typeof runDsh>[0];
-    const r = await runDsh(ctx, exe, sb.home, [], 3000);
-    assert.notEqual(r.code, 0);
-    const alive = (pid: number) => {
+    const signal = (pid: number, s: NodeJS.Signals | 0) => {
       try {
-        process.kill(pid, 0);
-        return true;
+        return process.kill(pid, s);
       } catch {
         return false;
       }
     };
-    const [dshPid, sleepPid] = readFileSync(pids, "utf8").split(" ").map(Number);
-    let gone = false;
-    for (let i = 0; i < 50 && !gone; i++) {
-      gone = !alive(dshPid as number) && !alive(sleepPid as number);
-      if (!gone) await new Promise((res) => setTimeout(res, 100));
+    let file = "";
+    const pids = () =>
+      existsSync(file) ? readFileSync(file, "utf8").trim().split(" ").map(Number) : [];
+    // Before the sandbox's own clean-up, which takes the pids' file away.
+    t.after(() => {
+      for (const p of pids()) signal(p, "SIGKILL");
+    });
+    const sb = new Sandbox(t);
+    file = join(sb.home, "pids");
+    const exe = join(sb.home, "dsh");
+    // An ignored signal stays ignored in what sh starts.
+    writeFileSync(exe, `#!/bin/sh\ntrap '' TERM\nsleep 60 &\necho "$$ $!" > "${file}"\nwait\n`, {
+      mode: 0o755,
+    });
+    const ctx = { env: { PATH: "/usr/bin:/bin" } } as unknown as Parameters<typeof runDsh>[0];
+    // A new script's first start may take longer than the limit (macOS checks it, a loaded
+    // machine): only a run in which it had started counts, so again with a longer limit.
+    for (const limit of [500, 4_000, 16_000]) {
+      const late = new Promise<"late">((r) => setTimeout(() => r("late"), limit + 15_000).unref());
+      const r = await Promise.race([runDsh(ctx, exe, sb.home, [], limit), late]);
+      assert.notEqual(r, "late", `ended within 15 s of its ${limit} ms limit`);
+      if (pids().length === 2) break;
     }
-    assert.equal(gone, true, "dsh and its child ended");
+    assert.equal(pids().length, 2, "dsh had started");
+    for (let i = 0; i < 100 && pids().some((p) => signal(p, 0)); i++) {
+      await new Promise((res) => setTimeout(res, 20));
+    }
+    assert.deepEqual(
+      pids().map((p) => signal(p, 0)),
+      [false, false],
+    );
   });
 });
