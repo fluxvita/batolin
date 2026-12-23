@@ -68,6 +68,8 @@ const ANSWERS: readonly string[] = ["proposal.confirm", "proposal.reject"];
 
 /** How long a challenge's connection is remembered (the hub's nonces live 5 minutes). */
 const CHALLENGE_KEPT_MS = 5 * 60_000;
+/** How long what a proposal was shown with is remembered: past its own life (5.10). */
+const SHOWN_KEPT_MS = 30 * 60_000;
 /** At most this many challenges remembered at once (the oldest go first). */
 const CHALLENGES_KEPT = 256;
 
@@ -131,6 +133,12 @@ export async function ask(
   );
 }
 
+/** A device a device.approve registers, and its confirm key's thumbprint. */
+interface Approved {
+  device: string;
+  confirmKey: string;
+}
+
 export interface ProposalOptions {
   /** The checked data directory (cloud.json, the device key). */
   home: string;
@@ -141,6 +149,8 @@ export interface ProposalOptions {
   lines?: Pick<CloudLines, "get" | "selfUser">;
   /** Whether the control channel is connected (collaborator.list's `stale`). */
   connected?: () => boolean;
+  /** A device was approved by `proposal`, confirmed on this device just now (5.11). */
+  approved?: (proposal: string, a: Approved) => void;
   /** Whether this device is leaving a line, its leave not with the hub yet (0035). */
   leaving?: (line: string) => boolean;
 }
@@ -241,13 +251,29 @@ export async function submitProposal(
   return { proposal_id: id, confirm_url: url };
 }
 
+/** What a proposal shown would register (device.approve); null for any other, or a rejoin. */
+function approvedBy(shown: unknown): Approved | null {
+  const { content } = (shown ?? {}) as { content?: { kind?: unknown; params?: unknown } };
+  if (content?.kind !== "device.approve") return null;
+  const p = (content.params ?? {}) as Record<string, unknown>;
+  const { device, confirm_key: confirmKey } = p;
+  if (typeof device !== "string" || typeof confirmKey !== "string") return null;
+  return p["rejoin"] === true ? null : { device, confirmKey };
+}
+
 export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][] {
   const now = o.now ?? Date.now;
   // proposal_id → the connection its last challenge was given on, and when.
   const challenges = new Map<string, { connection: number | null; at: number }>();
+  // proposal_id → the device a device.approve was last shown with here: what is confirmed.
+  const approving = new Map<string, Approved & { at: number }>();
   const forget = (t: number) => {
     for (const [id, c] of challenges) {
       if (t - c.at > CHALLENGE_KEPT_MS) challenges.delete(id);
+    }
+    for (const [id, a] of approving) if (t - a.at > SHOWN_KEPT_MS) approving.delete(id);
+    while (approving.size > CHALLENGES_KEPT) {
+      approving.delete(approving.keys().next().value as string);
     }
     while (challenges.size > CHALLENGES_KEPT) {
       const oldest = challenges.keys().next().value as string;
@@ -299,6 +325,15 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
           // nonce bound to the old one.
           if (op === "proposal.challenge") challenges.set(id, { connection, at: t });
           else if (ANSWERS.includes(op)) challenges.delete(id);
+          if (op === "proposal.show") {
+            const a = approvedBy(result);
+            if (a === null) approving.delete(id);
+            else approving.set(id, { ...a, at: t });
+          } else if (op === "proposal.confirm") {
+            const a = approving.get(id);
+            const { state } = (result ?? {}) as { state?: unknown };
+            if (a !== undefined && state === "confirmed") o.approved?.(id, a);
+          }
         }
         return result;
       },

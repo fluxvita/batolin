@@ -166,7 +166,15 @@ export type RegisteredBy = "device_code" | "join_key";
 export function registerDeviceIn(
   db: DatabaseSync,
   ops: ConfirmedOps,
-  d: { device: string; user: string; name: string; by: RegisteredBy; now: number },
+  d: {
+    device: string;
+    user: string;
+    name: string;
+    by: RegisteredBy;
+    now: number;
+    /** The proposal that approved it, on a LAN hub (5.11): said in device.added, with the device. */
+    proposal?: string;
+  },
 ): { revived: boolean } {
   const had = db
     .prepare("SELECT user, name, revoked_at, created, last_renewed FROM devices WHERE id = ?")
@@ -206,7 +214,13 @@ export function registerDeviceIn(
   }
   // A revived device keeps its name: the notice gives the name it goes by.
   const name = revived && had !== undefined ? had.name : d.name;
-  addNotice(db, d.user, { event: "device.added", device_name: name, method: d.by }, d.now);
+  const which = d.proposal === undefined ? {} : { device_id: d.device, proposal_id: d.proposal };
+  addNotice(
+    db,
+    d.user,
+    { event: "device.added", device_name: name, method: d.by, ...which },
+    d.now,
+  );
   new Notices(db, () => d.now).startCursor(d.device);
   return { revived };
 }

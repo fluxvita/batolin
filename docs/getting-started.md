@@ -366,7 +366,7 @@ While proposals wait for this device's confirmation (this approval, a line to sh
 1 proposal waits for this device's confirmation: batolin confirm
 ```
 
-The next command you run on each of your devices shows what happened to your account:
+The next command you run on each of your other devices shows what happened to your account (box says nothing of it: you approved the laptop there):
 
 ```
 batolin: !! notices from the hub about your account:

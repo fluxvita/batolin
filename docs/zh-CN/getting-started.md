@@ -368,7 +368,7 @@ joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8z
 1 proposal waits for this device's confirmation: batolin confirm
 ```
 
-你在自己每台设备上执行的下一条命令，会显示你的账号发生了什么：
+你在自己别的每台设备上执行的下一条命令，会显示你的账号发生了什么（box 上不说：laptop 就是在那里批准的）：
 
 ```
 batolin: !! notices from the hub about your account:
