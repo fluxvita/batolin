@@ -29,7 +29,8 @@ import {
   sessionSeatProblem,
 } from "../../local/seat-session.ts";
 import { validateConfig } from "../../protocol/config.ts";
-import { seen } from "../../seen.ts";
+import { allSeen, seen } from "../../seen.ts";
+import { quoteWord } from "../../ui/shell.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { seatKey, untrustedSeats } from "../doctor-trust.ts";
 import { isSession, SetupRecorder } from "../setup-run.ts";
@@ -222,17 +223,19 @@ export const seatAdd: Command = {
 
     // What changes, then asked once (off a terminal, --yes).
     const config = join(resolveHome(ctx.env), "config.json");
-    ctx.stderr.write(
-      `${config}: declare ${line}:${name} (${host}, ${run}), in ${cwd}, starting: ${argv.join(" ")}\n`,
+    // Each a line of its own, whatever a directory given is named.
+    const say = (text: string) => ctx.stderr.write(`${seen(text)}\n`);
+    say(
+      `${config}: declare ${line}:${name} (${host}, ${run}), in ${cwd}, starting: ${argv.join(" ")}`,
     );
     const profileDir = join(dshHome, "profiles", profile);
     const makeProfile = host === "dsh" && argv[0] === "dsh" && !hasDshProfile(dshHome, profile);
     if (accountAs !== null) {
-      ctx.stderr.write(`${accountAs}\n`);
+      say(accountAs);
     }
     if (makeProfile) {
-      ctx.stderr.write(
-        `and make dsh profile ${profile} in ${dshHome} (dsh --profile ${profile} --from-default-profile sdk)\n`,
+      say(
+        `and make dsh profile ${profile} in ${dshHome} (dsh --profile ${profile} --from-default-profile sdk)`,
       );
     }
     if (!yes) {
@@ -254,8 +257,11 @@ export const seatAdd: Command = {
       if (problem === null) recorder.changed(`dsh profile ${profile} made`);
       else {
         await recorder.failed([profileDir], problem);
-        ctx.stderr.write(
-          `batolin: dsh profile ${profile} was not made: ${problem}\nthe seat cannot start until it is: DSH_HOME=${dshHome} dsh --profile ${profile} --from-default-profile sdk < /dev/null\n`,
+        say(`batolin: dsh profile ${profile} was not made: ${problem}`);
+        say(
+          allSeen(dshHome)
+            ? `the seat cannot start until it is: DSH_HOME=${quoteWord(dshHome)} dsh --profile ${profile} --from-default-profile sdk < /dev/null`
+            : `the seat cannot start until it is, in ${dshHome}, whose name has characters that are not seen (shown as ?)`,
         );
       }
     }
@@ -268,7 +274,7 @@ export const seatAdd: Command = {
     }
     // What the person has to do before it can start (4.13 "还没被信任的目录").
     const untrusted = untrustedNow(ctx, line, name);
-    if (untrusted !== null) ctx.stderr.write(`batolin: ${seen(untrusted)}\n`);
+    if (untrusted !== null) say(`batolin: ${untrusted}`);
     ctx.emit(
       {
         seat: `${line}:${name}`,

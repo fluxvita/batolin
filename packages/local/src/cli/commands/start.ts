@@ -1149,7 +1149,7 @@ async function askEach(
 ): Promise<"done" | "aborted"> {
   for (const s of singles) {
     if (s.blocked !== undefined) {
-      term.output.write(`${s.label}: ${s.blocked}\n`);
+      term.output.write(`${visible(`${s.label}: ${s.blocked}`)}\n`);
       continue;
     }
     term.output.write(`Take in ${s.label}? ${s.selected ? "[Y/n]" : "[y/N]"} `);

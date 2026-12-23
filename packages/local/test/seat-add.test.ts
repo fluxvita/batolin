@@ -135,6 +135,25 @@ describe("batolin seat add", () => {
     assert.equal((seatsOf(sb.home) ?? []).length, 1);
   });
 
+  // Fails if the name of the seat's directory or account starts another line of what is asked, or
+  // changes the terminal: a session can name both.
+  it("an odd directory and account: shown on their line", async (t) => {
+    const sb = await serve(t);
+    const env = { BATOLIN_HOME: sb.home, HOME: sb.home, PATH: "/usr/bin:/bin" };
+    const odd = join(realpathSync(sb.home), "a\x1b[2J\nforged \u202eb");
+    const link = join(sb.home, "link\nforged");
+    mkdirSync(odd);
+    symlinkSync(odd, link);
+    assert.equal((await cli(["account", "add", odd, "--yes"], env)).code, EXIT.ok);
+    const r = await cli(
+      ["seat", "add", "x", "--host", "claude-code", "--cwd", odd, "--account", link, "--yes"],
+      env,
+    );
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.match(r.stderr, /its account .* is written as: /);
+    assert.doesNotMatch(r.stderr, /^forged|(?!\n)[\p{Cc}\p{Cf}]/mu);
+  });
+
   // Fails if a seat whose directory nobody has trusted with its account is declared without
   // saying that it cannot start yet and what to run, one that can start is said not to, or a
   // file of the host's that cannot be read stops the declaration.
