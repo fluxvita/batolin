@@ -591,7 +591,11 @@ export class DshAdapter {
             (this.owned.has(s.sessionId) || parseSeatName(s.title) !== null),
         );
       const pluginIds = new Set(fromPlugin.map((s) => s.sessionId));
+      // The processes a person's sessions run in, whatever they are named (4.2: a command under
+      // one is a session's, never the operator's). A local process without the field ignores it.
+      const processes = this.channel?.processes() ?? [];
       await link.request("adapter.sessions", {
+        ...(processes.length === 0 ? {} : { session_processes: processes.map((pid) => ({ pid })) }),
         sessions: [
           ...[...this.owned.values()]
             .filter((i) => !pluginIds.has(i.session_id))
@@ -626,6 +630,7 @@ export class DshAdapter {
           .filter(([, present]) => present !== null)
           .map(([home]) => this.envOf(home)),
       });
+      this.channel?.reported(processes);
       // Reached through their plugin from here on: the local process has judged their titles.
       this.reachable = pluginIds;
       for (const s of fromPlugin) {

@@ -385,7 +385,8 @@ test("recheck: the plugins of a DSH_HOME no longer taken in are closed", async (
   accounts.delete("/h");
   ch.recheck();
   await until(() => ch.sessions().size === 1);
-  assert.equal(gone.socket.destroyed || gone.socket.readableEnded, true);
+  // The other end learns of it a moment later.
+  await until(() => gone.socket.destroyed || gone.socket.readableEnded);
   assert.ok(ch.sessions().has(sessionKey("/k", S2)));
 });
 
