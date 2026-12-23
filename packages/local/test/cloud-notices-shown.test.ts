@@ -257,11 +257,10 @@ describe("the confirm key this device has just registered itself (5.11)", () => 
   // Fails if it is told of on this device (it would only alarm the person who made it), or if
   // any other is not: another device's, a reset's, a key that is not the one here, one an older
   // hub says less of, or one when this device's own files cannot tell.
-  it("not told of here; every other is", (t) => {
+  it("not told of here; every other is", async (t) => {
     const sb = new Sandbox(t);
     const mine = "M".repeat(43);
     const jwk = createConfirmKey(sb.home, "correct horse battery staple");
-    writeCloudFile(sb.home, { origin: ORIGIN, device_id: mine, device_name: "box" });
     const own = {
       action: "confirm_key.added",
       at: 10,
@@ -278,12 +277,23 @@ describe("the confirm key this device has just registered itself (5.11)", () => 
       { ...own, action: "confirm_key.revoked" },
       { action: own.action, at: 10, device: "box", reason: null },
     ];
-    assert.deepEqual(worthTelling([own], sb.home), []);
-    assert.deepEqual(worthTelling([own, ...others], sb.home), others);
+    let asked = 0;
+    const told = (list: Record<string, unknown>[], id: string | null = mine) =>
+      worthTelling(list, sb.home, async () => {
+        asked++;
+        return id;
+      });
+    assert.deepEqual(await told(others.slice(1, 2)), others.slice(1, 2));
+    assert.equal(asked, 0, "nothing asked for any other notice");
+    assert.deepEqual(await told([own]), []);
+    assert.deepEqual(await told([own], null), [own], "not known which device this is");
+    const failed = worthTelling([own], sb.home, () => Promise.reject(new Error("gone")));
+    assert.deepEqual(await failed, [own], "not answered");
+    assert.deepEqual(await told([own, ...others]), others);
     writeFileSync(join(sb.home, CONFIRM_KEY_FILE), "{}", { mode: 0o600 });
-    assert.deepEqual(worthTelling([own], sb.home), [own], "its key not to be read");
+    assert.deepEqual(await told([own]), [own], "its key not to be read");
     rmSync(join(sb.home, CONFIRM_KEY_FILE));
-    assert.deepEqual(worthTelling([own], sb.home), [own], "no key here");
+    assert.deepEqual(await told([own]), [own], "no key here");
   });
 
   // Fails if the hub's word on the key is lost between its connection and an operator's hello.
