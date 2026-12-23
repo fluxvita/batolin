@@ -32,10 +32,10 @@ import { confirmJwk } from "./confirm-jwk.ts";
 import { stopByPid } from "./lan-network.ts";
 
 const NETWORK = "EREREREREREREREREREREQ";
-/** This process's start, as ps prints lstart (compared, not parsed). */
+/** This process's start, as ps prints lstart in UTC. */
 const STARTED = new Date(Date.now() - process.uptime() * 1000)
-  .toString()
-  .replace(/^(\w+) (\w+) (\d+) (\d+) ([\d:]+).*$/, "$1 $2 $3 $5 $4");
+  .toUTCString()
+  .replace(/^(\w+), (\d+) (\w+) (\d+) ([\d:]+).*$/, "$1 $3 $2 $5 $4");
 
 async function until(f: () => boolean, ms: number): Promise<boolean> {
   const end = Date.now() + ms;

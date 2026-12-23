@@ -373,14 +373,20 @@ describe("step 3: declared seats registered and unregistered", () => {
 });
 
 describe("not_registered: cannot send", () => {
-  // Fails if a seat the cloud has not registered can send, or one it has cannot.
-  it("msg.publish from a declared seat not registered: not_registered", async (t) => {
+  // Fails if a seat the cloud has not registered can send, or one it has cannot; if sending to
+  // one is unknown_name (it exists) or let through; or if one that was there before the line was
+  // joined, its name on the way, is not told apart (pending: a retry soon does).
+  it("msg.publish from or to a seat not registered: not_registered", async (t) => {
     const w = await world(
       t,
       { version: 1 },
       {
         policy: { ...DEFAULT_POLICY, isDeclared: () => true },
-        declaredSeats: { notRegistered: (_line: string, seat: string) => seat === "w-1" } as never,
+        declaredSeats: {
+          notRegistered: (_line: string, seat: string) => seat === "w-1",
+          lastError: () => null,
+        } as never,
+        existingSeats: { pending: (_line: string, seat: string) => seat === "w-3" } as never,
       },
     );
     const w1 = await w.seat("w-1");
@@ -389,7 +395,15 @@ describe("not_registered: cannot send", () => {
       code(await w1.request("msg.publish", { subject: "seat.w-2", body: "x" })),
       "not_registered",
     );
-    assert.equal((await w2.request("msg.publish", { subject: "seat.w-1", body: "x" }))["ok"], true);
+    const w3 = await w.seat("w-3");
+    const publish = async (c: typeof w1, to: string) => {
+      const r = await c.request("msg.publish", { subject: `seat.${to}`, body: "x" });
+      return [code(r) ?? "ok", (r["error"] as { pending?: true } | undefined)?.pending ?? false];
+    };
+    assert.deepEqual(await publish(w2, "w-1"), ["not_registered", false]);
+    assert.deepEqual(await publish(w2, "w-3"), ["not_registered", true]);
+    assert.deepEqual(await publish(w3, "w-2"), ["not_registered", true]);
+    assert.deepEqual(await publish(w2, "w-2"), ["ok", false]);
   });
 });
 
