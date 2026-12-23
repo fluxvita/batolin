@@ -16,6 +16,7 @@ import { join, resolve } from "node:path";
 import { RequestError } from "../../client.ts";
 import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
+import { readOnlyModes } from "../../local/config-guard.ts";
 import {
   DEFAULT_DSH_PROFILE,
   defaultArgv,
@@ -232,6 +233,13 @@ export const seatAdd: Command = {
     const makeProfile = host === "dsh" && argv[0] === "dsh" && !hasDshProfile(dshHome, profile);
     if (accountAs !== null) {
       say(accountAs);
+    }
+    // Where a person can still choose (4.13): one process per batch, so a command's session is
+    // not told for certain.
+    if (host === "dsh" && readOnlyModes(host, false, undefined).includes(String(mode))) {
+      ctx.stderr.write(
+        `read-only: for as long as this seat has an instance, an idle one too, no ${host} session, your own included, can change batolin's configuration; you can in a terminal of your own\n`,
+      );
     }
     if (makeProfile) {
       say(
