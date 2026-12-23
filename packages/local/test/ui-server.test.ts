@@ -659,6 +659,48 @@ describe("batolin ui: the credential and the list", () => {
     assert.equal((await post(s, "session", exchange)).status, 413);
   });
 
+  // Fails if a request refused before its body has come (no credential, too large) is not
+  // answered at once, or the rest of its body is taken: the connection must be cut although the
+  // sender goes on; or if a refusal without a body to come costs the connection.
+  it("refused with its body still coming: answered, then cut", async (t) => {
+    const s = await start(t);
+    const auth = `Authorization: Bearer ${await session(s)}\r\n`;
+    const send = async (credential: string, first: number) => {
+      const total = 512 * 1024 * 1024;
+      const sock = netConnect(s.port, "127.0.0.1");
+      t.after(() => sock.destroy());
+      sock.on("error", () => {});
+      let got = "";
+      sock.on("data", (d: Buffer) => {
+        got += d.toString();
+      });
+      sock.write(
+        `POST ${s.base}api HTTP/1.1\r\nHost: ${s.host}\r\nOrigin: ${s.origin}\r\n${credential}Content-Length: ${total}\r\n\r\n${"x".repeat(first)}`,
+      );
+      // A slow sender: a byte now and then, never the end.
+      const more = setInterval(() => sock.write("x"), 20);
+      const closed = await new Promise<boolean>((res) => {
+        const late = setTimeout(() => res(false), 10_000);
+        sock.once("close", () => {
+          clearTimeout(late);
+          res(true);
+        });
+      });
+      clearInterval(more);
+      return { closed, got };
+    };
+    const [without, large] = await Promise.all([
+      send("", 10),
+      send(auth, MAX_LARGE_BODY_BYTES + 1),
+    ]);
+    assert.match(without.got, /^HTTP\/1\.1 403 [\s\S]*Connection: close[\s\S]*"session"/i);
+    assert.match(large.got, /^HTTP\/1\.1 413 [\s\S]*Connection: close[\s\S]*"too_large"/i);
+    assert.deepEqual([without.closed, large.closed], [true, true]);
+    const none = await fetch(`${s.origin}${s.base}nothing-here`);
+    assert.equal(none.status, 404);
+    assert.notEqual(none.headers.get("connection"), "close");
+  });
+
   // Fails if widens_unseen does not bring what is to be shown and its hash, or another error
   // brings more than its code and message.
   it("an error: its code and message; widens_unseen's lines and hash too", async (t) => {

@@ -87,7 +87,7 @@ export class RulesGuard {
       widens,
       lines,
       takes_effect: !joined,
-      widens_sha256: widens.length === 0 ? null : widensHash(base, text, widens),
+      widens_sha256: widens.length === 0 ? null : widensHash(line, base, text, widens),
     };
   }
 
@@ -177,9 +177,14 @@ const changed = (line: string) =>
   });
 
 /** What the person saw, bound to what it was about (4.13 `widens_sha256`). */
-export function widensHash(base: string | null, text: string, widens: string[]): string {
+export function widensHash(
+  line: string,
+  base: string | null,
+  text: string,
+  widens: string[],
+): string {
   const text_sha256 = createHash("sha256").update(text).digest("hex");
   return createHash("sha256")
-    .update(canonicalize({ base_hash: base, text_sha256, widens }))
+    .update(canonicalize({ line, base_hash: base, text_sha256, widens }))
     .digest("base64url");
 }

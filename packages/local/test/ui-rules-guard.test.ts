@@ -80,6 +80,7 @@ describe("rules.check of a text not saved yet (4.13)", () => {
       createHash("sha256")
         .update(
           canonicalize({
+            line: "team",
             base_hash: sha256(NARROW),
             text_sha256: sha256(OPEN),
             widens: wider.widens,

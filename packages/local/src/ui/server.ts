@@ -44,6 +44,8 @@ export const MAX_BODY_BYTES = 64 * 1024;
  * escapes. Read only for a request with a session's credential.
  */
 export const MAX_LARGE_BODY_BYTES = 1024 * 1024;
+/** How long a refused request's body is still thrown away before the connection is cut. */
+const UNREAD_MS = 500;
 /** The requests that carry a rules file's text. */
 export const LARGE_OPS: ReadonlySet<string> = new Set(["rules.check", "rules.write"]);
 /** The streams one WebSocket may follow at once (guardrail). */
@@ -329,8 +331,22 @@ export class UiServer {
 
   private send(res: ServerResponse, status: number, type: string, body: string | Buffer): void {
     const bytes = typeof body === "string" ? Buffer.from(body, "utf8") : body;
-    res.writeHead(status, this.headers(type, { "Content-Length": bytes.length }));
-    res.end(bytes);
+    const length = { "Content-Length": bytes.length };
+    if (status < 400 || !bodyToCome(res.req)) {
+      res.writeHead(status, this.headers(type, length));
+      res.end(bytes);
+      return;
+    }
+    // Refused before its body was all here: the rest is not taken. Answered whole now, but cut
+    // only a little later: closed with data unread, the answer would be lost to the page.
+    res.writeHead(status, this.headers(type, { ...length, Connection: "close" }));
+    res.write(bytes);
+    const cut = () => {
+      clearTimeout(timer);
+      res.end();
+    };
+    const timer = setTimeout(cut, UNREAD_MS);
+    res.req.once("end", cut).once("close", cut).resume();
   }
 
   private json(res: ServerResponse, status: number, value: unknown): void {
@@ -714,6 +730,12 @@ function errorOf(err: unknown): { code: string; message: string; [field: string]
       ? { widens: e.details?.["widens"], widens_sha256: e.details?.["widens_sha256"] }
       : {}),
   };
+}
+
+/** Whether some of `req`'s body has not come yet. */
+function bodyToCome(req: IncomingMessage): boolean {
+  const none = (req.headers["content-length"] ?? "0") === "0";
+  return !req.complete && !(none && req.headers["transfer-encoding"] === undefined);
 }
 
 /** The body as UTF-8, or null past `max` bytes. */
