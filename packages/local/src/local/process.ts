@@ -1483,7 +1483,7 @@ export class LocalProcess {
     });
     if (hosts.length === 0) return [];
     return residentReport({
-      table: await this.snapshots.current(),
+      table: await this.snapshots.full(),
       hosts,
       uid: process.geteuid?.() ?? -1,
       read: this.envReader,
