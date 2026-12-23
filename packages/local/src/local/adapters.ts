@@ -783,6 +783,10 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     let table = await snapshots.current();
     if (table === null || reported.some((p) => !table?.has(p.pid))) table = await snapshots.fresh();
     if (table === null) return;
+    const commands = await snapshots.commandsOf(
+      table,
+      reported.map((p) => p.pid),
+    );
     const ended = new Set<number>();
     for (const [pid, start] of known) {
       if (sameStart(table.get(pid)?.start ?? null, start)) continue;
@@ -802,7 +806,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         // Not told when it started: one that has just ended is not taken for the next.
       } else if (ended.has(pid)) continue;
       if (e === undefined || e.uid !== (process.geteuid?.() ?? -1) || own.has(pid)) continue;
-      if (!namedAsHost(e.exe, e.args, exe)) continue;
+      // Without its command line, by the executable alone.
+      if (!namedAsHost(e.exe, commands.get(pid)?.args ?? "", exe)) continue;
       if (known.size >= SESSION_PROCESSES_MAX) left += 1;
       else known.set(pid, e.start);
     }

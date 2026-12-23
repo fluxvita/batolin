@@ -1,0 +1,235 @@
+// Command lines are read apart from the process table, and of the few processes above a caller
+// only (4.2): nobody's long one takes the table away, and one that cannot be read is taken on the
+// stricter side. ps is made up here: real processes with megabytes of arguments would be read by
+// every batolin on the computer, the person's own too.
+
+import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { describe, it, type TestContext } from "node:test";
+import { dshProcess } from "../src/adapters/dsh/plugin-channel.ts";
+import { inHostSession } from "../src/cli/session-env.ts";
+import { localParts, type Registry } from "../src/local/process.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
+import { PsError } from "../src/local/ps.ts";
+import { lockingProcess } from "../src/local/stop.ts";
+import type { Store } from "../src/local/store/store.ts";
+import { identity, inProcessWithStore, Sandbox } from "./helpers.ts";
+
+const EUID = process.geteuid?.() ?? 0;
+const T = "Wed Dec 23 10:00:00 2026";
+const LATER = "Wed Dec 23 11:00:00 2026";
+const tooLong = () => new PsError("too_long", "ps gave more than 8 bytes");
+
+/** pid → its parent, ucomm and command line. */
+type Rows = Record<number, [number, string, string]>;
+
+/** batolin (300) run by a shell (250) run by `comm args` (200), under a login shell; 999 apart. */
+const under = (comm: string, args: string): Rows => ({
+  100: [1, "zsh", "-zsh"],
+  200: [100, comm, args],
+  250: [200, "zsh", "/bin/zsh -c batolin status"],
+  300: [250, "node", "node /opt/bin/batolin status"],
+  999: [1, "tool", "tool xxxxxxxx"],
+});
+
+/** A ps of two steps over `rows`: `commands` may stand in the way of the second. */
+function psOf(
+  rows: Rows,
+  commands: (pids: readonly number[], text: string) => string = (_, text) => text,
+) {
+  const asked: number[][] = [];
+  let tables = 0;
+  let clock = 0;
+  const lines = (pids: readonly number[], args: boolean) =>
+    pids
+      .map((p) => [p, rows[p]] as const)
+      .flatMap(([p, r]) =>
+        r === undefined ? [] : [`${p} ${r[0]} ${EUID} ${T} ${r[1]}${args ? ` ${r[2]}` : ""}`],
+      )
+      .join("\n");
+  const snapshots = new ProcessSnapshots({
+    now: () => (clock += 5_000),
+    read: async () => {
+      tables++;
+      return lines(Object.keys(rows).map(Number), false);
+    },
+    readCommands: async (pids) => {
+      asked.push([...pids]);
+      return commands(pids, lines(pids, true));
+    },
+  });
+  return { snapshots, asked, tables: () => tables };
+}
+
+async function serve(t: TestContext, snapshots: ProcessSnapshots, extra: Partial<Registry> = {}) {
+  const sb = new Sandbox(t);
+  const local = inProcessWithStore(t, sb, (store) => ({
+    ...localParts(sb.paths, store, () => {}),
+    snapshots,
+    ...extra,
+  }));
+  await local.start(identity(sb.home));
+  const hello = async (fields: Record<string, unknown>) => {
+    const conn = await sb.raw();
+    t.after(() => conn.close());
+    const reply = await conn.helloReply(fields);
+    const said = (reply["caller"] ?? reply["error"]) as Record<string, unknown>;
+    return { conn, what: said["kind"] ?? said["code"] };
+  };
+  return { sb, store: local.store as Store, hello };
+}
+
+/** What a caller at 300 is, to the local process and to the command line alone. */
+async function both(t: TestContext, make: () => ReturnType<typeof psOf>) {
+  const s = await serve(t, make().snapshots);
+  const { what } = await s.hello({ pid: 300 });
+  return [what, (await inHostSession(300, make().snapshots)) ? "session" : "person"];
+}
+
+describe("command lines read apart from the process table (4.2)", () => {
+  // Fails if the command lines of processes that are not above the caller are asked for: any of
+  // them, made long enough, would then make a person's command a session's.
+  it("only those above the caller are read", async (t) => {
+    const ps = psOf(under("fish", "fish"));
+    const s = await serve(t, ps.snapshots);
+    assert.equal((await s.hello({ pid: 300 })).what, "operator");
+    assert.deepEqual(ps.asked, [[250, 200, 100]]);
+    assert.equal(await inHostSession(300, ps.snapshots), false);
+    assert.deepEqual(ps.asked.at(-1), [250, 200, 100]);
+  });
+
+  // Fails if a host run by an interpreter, which only its command line tells, is no longer known.
+  it("a session's is still told by its command line", async (t) => {
+    assert.deepEqual(await both(t, () => psOf(under("node", "node /opt/bin/dsh web"))), [
+      "unclaimed",
+      "session",
+    ]);
+    assert.deepEqual(await both(t, () => psOf(under("node", "node server.js"))), [
+      "operator",
+      "person",
+    ]);
+  });
+
+  // Fails if lines too long together make all of them unread, or one too long by itself is taken
+  // for a person's.
+  it("too long together: each by itself; one too long alone counts as a session's", async (t) => {
+    const together = (pids: readonly number[], text: string) => {
+      if (pids.length > 1) throw tooLong();
+      return text;
+    };
+    const person = under("fish", "fish");
+    assert.deepEqual(await both(t, () => psOf(person, together)), ["operator", "person"]);
+    const one = (pids: readonly number[], text: string) => {
+      if (pids.includes(200)) throw tooLong();
+      return text;
+    };
+    assert.deepEqual(await both(t, () => psOf(person, one)), ["unclaimed", "session"]);
+  });
+
+  // Fails if ps failing or running out of time is followed by one ps for each process: on a
+  // computer too busy for one, that many more.
+  it("ps failed: not asked for each", async (t) => {
+    const ps = psOf(under("fish", "fish"), () => {
+      throw new PsError("timed_out", "ps did not finish");
+    });
+    const s = await serve(t, ps.snapshots);
+    assert.equal((await s.hello({ pid: 300 })).what, "unclaimed");
+    assert.deepEqual(ps.asked, [
+      [250, 200, 100],
+      [250, 200, 100],
+    ]);
+  });
+
+  // Fails if another process's command line is taken for the one in the table because it has its
+  // pid by now; or if one that ended in between is not looked at once more.
+  it("a pid that is another's by now is not read; once more, then a session's", async (t) => {
+    const later = (text: string) =>
+      text.replace(`200 100 ${EUID} ${T}`, `200 100 ${EUID} ${LATER}`);
+    const person = under("fish", "fish");
+    assert.deepEqual(await both(t, () => psOf(person, (_, text) => later(text))), [
+      "unclaimed",
+      "session",
+    ]);
+    const once = () => {
+      let n = 0;
+      return psOf(person, (_, text) => (n++ === 0 ? later(text) : text));
+    };
+    assert.deepEqual(await both(t, once), ["operator", "person"]);
+  });
+
+  // Fails if a valid credential is refused because a process above could not be read.
+  it("one not read: a credential goes on; a marker is no seat", async (t) => {
+    const ps = psOf(under("fish", "fish"), () => "");
+    const s = await serve(t, ps.snapshots);
+    s.store.identities.newInstance(
+      "default",
+      "dev",
+      "operator",
+      { push: [], take: [], confirms: false },
+      {
+        host: "claude-code",
+        sessionId: "s7",
+        hostPid: null,
+        hostStart: null,
+      },
+    );
+    const { credential } = s.store.identities.issueCredential("seat", "default", "dev");
+    assert.equal((await s.hello({ pid: 300, credential })).what, "seat");
+    const session_hint = { host: "claude-code", session_id: "s7" };
+    assert.equal((await s.hello({ pid: 300, session_hint })).what, "unclaimed");
+  });
+
+  // Fails if a command a listed session runs itself (a hook) costs a second ps. With a shell in
+  // between it does: that could be another host's session, inside the listed one.
+  it("a listed session right above: no command line is read", async (t) => {
+    const ps = psOf(under("claude", "claude"));
+    const listed = { host: "claude-code", sessionId: "s1", pid: 200, claimed: null };
+    const s = await serve(t, ps.snapshots, {
+      hostSessions: {
+        byPid: (p) => (p === 200 ? listed : null),
+        bySessionId: () => null,
+      },
+    });
+    assert.equal((await s.hello({ pid: 250 })).what, "unclaimed");
+    assert.deepEqual(ps.asked, []);
+    assert.equal((await s.hello({ pid: 300 })).what, "unclaimed");
+    assert.deepEqual(ps.asked, [[250, 200, 100]]);
+  });
+
+  // Fails if several asking at once, or again of the same table, run ps for each.
+  it("read once for one table", async () => {
+    const ps = psOf(under("fish", "fish"));
+    const table = await ps.snapshots.fresh();
+    assert.ok(table);
+    assert.equal("args" in (table.get(200) ?? {}), false, "none in the table");
+    const [a, b] = await Promise.all([
+      ps.snapshots.commandsOf(table, [200, 100]),
+      ps.snapshots.commandsOf(table, [200, 7]),
+    ]);
+    assert.equal(a.get(200)?.args, "fish");
+    assert.deepEqual([...b.keys()], [200]);
+    assert.deepEqual(ps.asked, [[200, 100]]);
+  });
+
+  // Fails if a process whose command line cannot be read is no longer known by its executable, or
+  // the process holding the lock is then taken for another one.
+  it("elsewhere: by the executable alone, and the lock's holder stays its holder", async (t) => {
+    const unread = (rows: Rows) => psOf(rows, () => "").snapshots;
+    assert.notEqual(await dshProcess(200, unread(under("dsh", "dsh web"))), null);
+    assert.equal(await dshProcess(200, unread(under("fish", "fish"))), null);
+    const sb = new Sandbox(t);
+    writeFileSync(sb.paths.pid, `${process.pid}\n`);
+    const own = (args: string): Rows => ({ [process.pid]: [1, "node", args] });
+    assert.equal(await lockingProcess(sb.home, unread(own("node x"))), process.pid);
+    assert.equal(await lockingProcess(sb.home, psOf(own("node x")).snapshots), null);
+  });
+
+  // Fails if the run record does not say why the processes could not be read.
+  it("the record of a table not read says why", async (t) => {
+    const read = () => Promise.reject(new PsError("timed_out", "ps did not finish within 2000 ms"));
+    const s = await serve(t, new ProcessSnapshots({ read }));
+    assert.equal((await s.hello({ pid: 300 })).what, "unclaimed");
+    const event = s.store.events().find((e) => e.reason === "process_lookup_failed");
+    assert.equal(event?.message, "ps did not finish within 2000 ms");
+  });
+});

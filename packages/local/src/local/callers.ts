@@ -25,6 +25,7 @@ import type { NamePolicy } from "./policy.ts";
 import { sameStart } from "./process-start.ts";
 import {
   ancestors,
+  type CommandTable,
   looksLikeHostProcess,
   type ProcessSnapshots,
   type ProcessTable,
@@ -83,9 +84,10 @@ interface Location {
   seat: { line: string; name: string; instance: string } | null;
   /**
    * Set when only a process's features told (4.2): the caller is in some session of this host,
-   * which one is not known. `session` then says nothing more.
+   * which one is not known. `session` then says nothing more. Null when not even the host is: a
+   * process above the caller could not be read, and may be a session's.
    */
-  someSessionOf?: string;
+  someSessionOf?: string | null;
 }
 
 /** What identification found for a connection, beyond the Caller sent in the hello reply. */
@@ -429,7 +431,8 @@ export class Callers {
       // In some session of a host (4.2): a batch of a per_batch seat runs in a process that is
       // on no record, so that alone refuses nothing; another host's session does, and so does a
       // marker that names another session.
-      if (bound?.host != null && bound.host !== where.someSessionOf) return reject(holder.line);
+      const { someSessionOf: host } = where;
+      if (host !== null && bound?.host != null && bound.host !== host) return reject(holder.line);
       if (where.hint !== null && !sameSession(where.hint, bound)) return reject(holder.line);
     } else if (where.session !== null && !sameSession(where.session, bound)) {
       return reject(holder.line);
@@ -605,16 +608,22 @@ export class Callers {
    */
   private async locate(hello: Hello, line: string): Promise<Location> {
     let checked: Location["pid"] = hello.pid === undefined ? "unchecked" : "checked";
-    let someSessionOf: string | undefined;
+    let someSessionOf: string | null | undefined;
     if (hello.pid !== undefined) {
       const walked = await this.walk(hello.pid);
       if (walked === "ps_failed") {
         // 4.2: the walk is not possible; the checks that need it are skipped, and recorded.
-        this.record({ type: FALLBACK_EVENT, line, reason: "process_lookup_failed" });
+        const { problem } = this.o.snapshots;
+        this.record({
+          type: FALLBACK_EVENT,
+          line,
+          reason: "process_lookup_failed",
+          ...(problem === null ? {} : { message: problem }),
+        });
         checked = "no_table";
       } else if (walked === "unverified") {
         checked = "unchecked";
-      } else if (typeof walked?.someSessionOf === "string") {
+      } else if (walked !== null && walked.someSessionOf !== undefined) {
         someSessionOf = walked.someSessionOf;
       } else if (walked !== null) {
         return { pid: checked, hint: this.hintSession(hello), ...walked };
@@ -656,7 +665,8 @@ export class Callers {
       return table !== null;
     };
     if (!table.has(pid) && !(await refresh())) return "ps_failed";
-    for (;;) {
+    let commands: CommandTable | null = null;
+    again: for (;;) {
       const t = table as ProcessTable;
       const self = t.get(pid);
       if (self === undefined || self.uid !== this.euid) return "unverified";
@@ -686,10 +696,25 @@ export class Callers {
         if (listed !== null) return { session, seat: null };
         // By its features, never the caller's own process: that is the command itself.
         if (p === pid) continue;
-        const entry = t.get(p);
-        const host =
-          this.o.hostSessions.hostRunning?.(p, start) ??
-          (entry === undefined ? null : hostByFeatures(entry, hosts));
+        const running = this.o.hostSessions.hostRunning?.(p, start) ?? null;
+        if (running !== null) return { session: EMPTY_SESSION, seat: null, someSessionOf: running };
+        if (commands === null) {
+          // Read only when it comes to them, and then from the first process on again: what is
+          // known of the ones passed may have changed in between.
+          commands = await this.o.snapshots.commandsOf(t, chain.slice(1));
+          continue again;
+        }
+        const entry = commands.get(p);
+        if (entry === undefined) {
+          // Ended in between, perhaps: the table is read once more. Else it may be a session's.
+          if (!refreshed) {
+            if (!(await refresh())) return "ps_failed";
+            commands = null;
+            continue again;
+          }
+          return { session: EMPTY_SESSION, seat: null, someSessionOf: null };
+        }
+        const host = hostByFeatures(entry, hosts);
         if (host !== null) return { session: EMPTY_SESSION, seat: null, someSessionOf: host };
       }
       return null;
@@ -1086,7 +1111,7 @@ export class Callers {
       }
       table = await this.o.snapshots.fresh();
       if (table === null) throw new ProtocolError("internal", "the process table cannot be read");
-      const entry = table.get(pid);
+      const entry = (await this.o.snapshots.commandsOf(table, [pid])).get(pid);
       const host =
         entry === undefined || entry.uid !== this.euid
           ? null
