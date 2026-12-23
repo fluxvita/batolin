@@ -22,6 +22,11 @@ export function instanceName(seq: number, holder = 1): string {
   return `${holder}.${seq}`;
 }
 
+/** The local sequence of an instance number, by which the store has it (NaN for none). */
+export function instanceSeqOf(name: string): number {
+  return Number(name.split(".")[1]);
+}
+
 /**
  * A seat on a line on the cloud whose name this device does not hold there (not registered,
  * or not yet): no instance is made for it (4.14 `from` as of !234).

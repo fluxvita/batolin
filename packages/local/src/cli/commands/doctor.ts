@@ -34,8 +34,9 @@ import { hubDir } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import { goneHost } from "../../local/host-exe.ts";
+import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
-import { type Config, validateConfig } from "../../protocol/config.ts";
+import { type Config, type DeclaredSeat, validateConfig } from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
@@ -460,6 +461,63 @@ export function seatChecks(
 }
 
 /**
+ * Seats whose start.argv gives Claude Code a permission mode that start.permission_mode does not
+ * say (4.13): batolin does not read a host's options, so it does not know a read-only one.
+ */
+export function modeInArgvChecks(
+  seats: readonly Pick<DeclaredSeat, "line" | "name" | "kind" | "start">[],
+): Finding[] {
+  return seats
+    .filter(
+      ({ kind, start }) =>
+        kind === "claude-code" &&
+        start !== null &&
+        start.permission_mode === null &&
+        start.argv.some((a) => a === "--permission-mode" || a.startsWith("--permission-mode=")),
+    )
+    .map(({ line, name }) => ({
+      level: "warning",
+      code: "permission_mode_in_argv",
+      host: "claude-code",
+      message: `the seat ${line}:${name} gives --permission-mode in start.argv, which batolin does not read: write it as start.permission_mode, or a read-only seat is not kept from changing batolin's configuration`,
+    }));
+}
+
+/** How far back doctor looks for callers whose processes could not be read. */
+const LOOKUP_WINDOW_MS = 60 * 60 * 1000;
+/** So many failures and no more, all over by now, are a busy moment, not a warning. */
+const LOOKUP_FEW = 2;
+
+/**
+ * Callers whose processes could not be read (4.14 `process_lookup_failed`): they counted as
+ * sessions, a person's own commands too. One finding, with the last one's reason: a warning, or
+ * info when there were few and none since `started`, when this doctor began to connect itself.
+ */
+export function lookupChecks(events: readonly RunEvent[], started: string): Finding[] {
+  const last = [...events].sort((a, b) => (a.ts < b.ts ? -1 : 1)).at(-1);
+  if (last === undefined) return [];
+  const why = last.message ?? "ps failed";
+  if (events.length <= LOOKUP_FEW && last.ts < started) {
+    return [
+      {
+        level: "info",
+        code: "process_lookup_failed",
+        host: "local",
+        message: `the processes of ${events.length} caller(s) could not be read, last at ${last.ts}: ${why}; they counted as an agent session's then, and it has recovered: they can be read now`,
+      },
+    ];
+  }
+  return [
+    {
+      level: "warning",
+      code: "process_lookup_failed",
+      host: "local",
+      message: `in the last hour the processes of ${events.length} caller(s) could not be read, last at ${last.ts}: ${why}; without a credential such a caller counts as an agent session's, your own commands too, until they can be read again`,
+    },
+  ];
+}
+
+/**
  * An online adapter whose default capabilities lack `turn` (4.11: Claude Code on a version not
  * in the table of versions `later` was probed on): info, worded by what it means for the person
  * first, with the probe to run if they want it.
@@ -609,6 +667,7 @@ export async function doctorReport(
   // reason. It starts the local process if needed: whether it can start is part of the check.
   // doctor runs with the disabled mark too, and may start the local process (4.13 uninstall);
   // not for a session: it could then install the hooks back (4.13 "接入命令").
+  const started = new Date().toISOString();
   const home = resolveHome(ctx.env);
   const sessionWhileDisabled = isDisabled(home) && (await isSession(ctx, null));
   let client: Client;
@@ -760,6 +819,7 @@ export async function doctorReport(
       const text = readOwnFile(join(own.home, "config.json"));
       config = text === null ? null : (validateConfig(text).config ?? null);
       enabled = config?.adapters.get("antigravity")?.enabled === true;
+      checks.push(...modeInArgvChecks(config?.seats ?? []));
     } catch {
       // Not readable: the rules checks say why.
     }
@@ -779,11 +839,23 @@ export async function doctorReport(
   // lines on the cloud the declared seats that could not be registered (4.13).
   const cloud = (local as { cloud?: CloudStatus }).cloud;
   const lines = (await client.request("line.list")) as { line: string; seats?: number }[];
+  // Callers whose processes could not be read lately (4.2, 4.14): recorded on the line each
+  // named, or on the default one, asked last if it has no seats.
+  const since = new Date(Date.now() - LOOKUP_WINDOW_MS).toISOString();
+  const failed: RunEvent[] = [];
+  const failedOn = async (on: Client) => {
+    const log = (await on.request("log.query", { from: since, limit: 1000 })) as {
+      events: RunEvent[];
+    };
+    failed.push(...log.events.filter((e) => e.reason === "process_lookup_failed"));
+  };
+  const seated = lines.filter((l) => (l.seats ?? 1) > 0);
   // Declared seats in a directory nobody trusted yet (4.13), before they fail for it: one that
   // has failed is said once, by seatChecks.
   const untrusted = untrustedSeats(config, ctx.env);
-  for (const { line } of lines.filter((l) => (l.seats ?? 1) > 0)) {
+  for (const { line } of seated) {
     const there = await ctx.connect({ line });
+    await failedOn(there);
     const objects = (await there.request("status.get")) as SeatObject[];
     checks.push(
       ...seatChecks(
@@ -843,6 +915,11 @@ export async function doctorReport(
       message: `the local process runs version ${local.version}, this command line is ${VERSION}: run batolin local stop, and the next command starts it with the installed version`,
     });
   }
+
+  if (!seated.some((l) => l.line === "default")) {
+    await failedOn(await ctx.connect({ line: "default" }));
+  }
+  checks.push(...lookupChecks(failed, started));
 
   // The current line (4.13 "当前 line") no longer exists (retired, 4.15), or never did: the
   // setting stays, and commands without a line look at a line with nothing on it.

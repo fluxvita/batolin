@@ -8,9 +8,18 @@ import { execFile } from "node:child_process";
 export const PS_PATHS: readonly string[] =
   process.platform === "linux" ? ["/usr/bin/ps", "/bin/ps"] : ["/bin/ps"];
 
+/** Why `ps` gave nothing. Its message is for a person, and says nothing of the output. */
+export class PsError extends Error {
+  readonly why: "missing" | "too_long" | "timed_out" | "failed";
+  constructor(why: PsError["why"], message: string) {
+    super(message);
+    this.why = why;
+  }
+}
+
 /**
- * The output of `ps`; rejects when it fails, or is at none of `paths`. The error says nothing of
- * the output: it can hold other processes' environments.
+ * The output of `ps`; rejects with a PsError when it fails, or is at none of `paths`. The error
+ * says nothing of the output: it can hold other processes' environments.
  */
 export async function runPs(
   args: readonly string[],
@@ -26,10 +35,14 @@ export async function runPs(
         if (error === null) resolve(stdout);
         // Not at this path: the next one. Any other failure is one.
         else if (error.code === "ENOENT") resolve(null);
-        else reject(new Error("ps failed"));
+        else if ((error.code as unknown) === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+          reject(new PsError("too_long", `ps gave more than ${o.maxBuffer} bytes`));
+        } else if (error.killed === true) {
+          reject(new PsError("timed_out", `ps did not finish within ${o.timeout} ms`));
+        } else reject(new PsError("failed", "ps failed"));
       });
     });
     if (out !== null) return out;
   }
-  throw new Error(`ps was not found (${paths.join(", ")})`);
+  throw new PsError("missing", `ps was not found (${paths.join(", ")})`);
 }

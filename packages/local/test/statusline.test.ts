@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
+  existsSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -159,20 +160,29 @@ test("runStatusLine: no identity, nothing sent; no command of theirs, nothing sh
 // Fails if a local process that does not answer holds up the person's status line past the
 // time limit.
 test("runStatusLine: a report that hangs does not hold the output up", async () => {
-  const { exchange } = exchangeRecorder(() => new Promise<never>(() => {}));
-  const t0 = performance.now();
-  const out = await runStatusLine({
+  // The limit is reached once the report is under way.
+  let over = false;
+  const { plans, exchange } = exchangeRecorder(() => {
+    over = true;
+    return new Promise<never>(() => {});
+  });
+  const shown = runStatusLine({
     stdin: stdinOf(JSON.stringify(INPUT)),
     env: { BATOLIN: "1", BATOLIN_CREDENTIAL: "bt1.example" },
     pid: 1,
     startedAt: Date.now(),
-    elapsedMs: () => performance.now() - t0,
+    elapsedMs: () => (over ? STATUSLINE_BUDGET_MS : 0),
     exchange,
     userCommand: "x",
     run: async () => "shown",
   });
-  assert.equal(out, "shown");
-  assert.ok(performance.now() - t0 < STATUSLINE_BUDGET_MS + 500);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const held = new Promise<string>((res) => {
+    timer = setTimeout(res, 20_000, "held up");
+  });
+  assert.equal(await Promise.race([shown, held]), "shown");
+  clearTimeout(timer);
+  assert.equal(plans.length, 1, "a report was under way");
 });
 
 /** A temporary account directory whose settings run `command` as the status line. */
@@ -190,21 +200,33 @@ function account(t: TestContext, command: string | null) {
 
 const CLI = new URL("../src/cli/main.ts", import.meta.url).pathname;
 
-function cli(env: Record<string, string>, input: string) {
-  return new Promise<{ code: number | null; out: string; ms: number }>((resolve) => {
-    const t0 = performance.now();
-    const child = spawn(process.execPath, [CLI, "statusline", "run"], {
-      env,
-      stdio: ["pipe", "pipe", "ignore"],
-    });
-    let out = "";
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (c: string) => {
-      out += c;
-    });
-    child.on("close", (code) => resolve({ code, out, ms: performance.now() - t0 }));
+const CLOCK = new URL("./statusline-clock.mjs", import.meta.url).href;
+
+/**
+ * Runs the CLI's status line for the account `dir`, its time limit reached once the file `once`
+ * has something in it (none: not while it runs), and whether it was reached.
+ */
+async function cli(dir: string, input: string, once?: string) {
+  const firedFile = join(dir, "fired");
+  const child = spawn(process.execPath, ["--import", CLOCK, CLI, "statusline", "run"], {
+    env: {
+      PATH: process.env["PATH"] ?? "",
+      CLAUDE_CONFIG_DIR: dir,
+      BL_TEST_FIRED: firedFile,
+      ...(once === undefined ? {} : { BL_TEST_LIMIT_ONCE: once }),
+    },
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  let out = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (c: string) => {
+    out += c;
+  });
+  const code = await new Promise<number | null>((resolve) => {
+    child.on("close", resolve);
     child.stdin.end(input);
   });
+  return { code, out, limit: existsSync(firedFile) };
 }
 
 // Fails if the CLI does not run the person's own command from the account's settings with the
@@ -212,11 +234,11 @@ function cli(env: Record<string, string>, input: string) {
 test("statusline run: the account's own status line, as it came", async (t) => {
   const dir = account(t, `printf 'mine:'; wc -c | tr -d ' '`);
   const input = JSON.stringify(INPUT);
-  const r = await cli({ PATH: process.env["PATH"] ?? "", CLAUDE_CONFIG_DIR: dir }, input);
+  const r = await cli(dir, input);
   assert.equal(r.code, 0);
   assert.equal(r.out.trim(), `mine:${Buffer.byteLength(input)}`);
   // Done when the person's command is: never held to the limit on every refresh.
-  assert.ok(r.ms < STATUSLINE_BUDGET_MS - 500, `${r.ms} ms`);
+  assert.equal(r.limit, false, "ended without its limit");
 });
 
 // Fails if a person's command that does not end holds the status line up past the limit, its
@@ -224,19 +246,20 @@ test("statusline run: the account's own status line, as it came", async (t) => {
 test("statusline run: a slow command is cut at the limit, its output so far shown", async (t) => {
   const dir = account(t, null);
   const pidFile = join(dir, "sleeper.pid");
+  const ended = join(dir, "ended");
   writeFileSync(
     join(dir, "settings.json"),
     JSON.stringify({
       statusLine: {
         type: "command",
-        command: `printf 'partial'; sleep 30 & echo $! > '${pidFile}'; wait`,
+        command: `printf 'partial'; sleep 30 & echo $! > '${pidFile}'; wait; echo > '${ended}'`,
       },
     }),
   );
-  const r = await cli({ PATH: process.env["PATH"] ?? "", CLAUDE_CONFIG_DIR: dir }, "{}");
+  const r = await cli(dir, "{}", pidFile);
   assert.equal(r.code, 0);
   assert.equal(r.out, "partial");
-  assert.ok(r.ms < STATUSLINE_BUDGET_MS + 1500, `${r.ms} ms`);
+  assert.equal(existsSync(ended), false, "cut before the command ended by itself");
   const pid = Number(readFileSync(pidFile, "utf8").trim());
   let alive = true;
   for (let i = 0; i < 50 && alive; i++) {
@@ -270,25 +293,28 @@ test("statusline run: run again inside the person's command, nothing (no chain)"
 test("statusline run: a process left in its own session does not hold it up", async (t) => {
   const dir = account(t, null);
   const pidFile = join(dir, "escaped.pid");
+  const ended = join(dir, "ended");
+  // It says its process id once it is in its own session, and when it ends by itself.
+  const escaped =
+    `POSIX::setsid(); open(F, ">", "${pidFile}"); print F $$; close(F); ` +
+    `sleep 30; open(F, ">", "${ended}");`;
   writeFileSync(
     join(dir, "settings.json"),
     JSON.stringify({
       statusLine: {
         type: "command",
-        command: `printf x; perl -MPOSIX -e 'POSIX::setsid(); sleep 30' & echo $! > '${pidFile}'`,
+        command: `printf x; perl -MPOSIX -e '${escaped}' &`,
       },
     }),
   );
-  t.after(() => {
-    try {
-      process.kill(Number(readFileSync(pidFile, "utf8").trim()), "SIGKILL");
-    } catch {
-      // Gone.
-    }
-  });
-  const r = await cli({ PATH: process.env["PATH"] ?? "", CLAUDE_CONFIG_DIR: dir }, "{}");
+  const r = await cli(dir, "{}", pidFile);
+  try {
+    process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL");
+  } catch {
+    // Gone.
+  }
   assert.equal(r.out, "x");
-  assert.ok(r.ms < STATUSLINE_BUDGET_MS + 1500, `${r.ms} ms`);
+  assert.equal(existsSync(ended), false, "ended before the process left behind did");
 });
 
 // Fails if output past the bound loses a chunk in the middle and then goes on with later ones
@@ -299,7 +325,7 @@ test("statusline run: output past the bound is cut, never spliced", async (t) =>
     t,
     `head -c 60000 /dev/zero | tr '\\0' a; sleep 0.2; head -c 10000 /dev/zero | tr '\\0' b; sleep 0.2; printf TAIL`,
   );
-  const r = await cli({ PATH: process.env["PATH"] ?? "", CLAUDE_CONFIG_DIR: dir }, "{}");
+  const r = await cli(dir, "{}");
   assert.ok(Buffer.byteLength(r.out) <= OUTPUT_MAX_BYTES, `${Buffer.byteLength(r.out)}`);
   assert.equal(r.out, "a".repeat(60000), "a beginning of what it printed, nothing spliced");
 });
