@@ -215,8 +215,7 @@ describe("batolin statusline install and uninstall", () => {
 
 /** `statusline run` as its own process, as the host runs it. */
 function runLine(env: NodeJS.ProcessEnv, input = "{}") {
-  return new Promise<{ out: string; ms: number }>((resolve) => {
-    const t0 = performance.now();
+  return new Promise<{ out: string }>((resolve) => {
     const child = spawn(process.execPath, [CLI_ENTRY, "statusline", "run"], {
       env,
       stdio: ["pipe", "pipe", "ignore"],
@@ -226,7 +225,7 @@ function runLine(env: NodeJS.ProcessEnv, input = "{}") {
     child.stdout.on("data", (c: string) => {
       out += c;
     });
-    child.on("close", () => resolve({ out, ms: performance.now() - t0 }));
+    child.on("close", () => resolve({ out }));
     child.stdin.end(input);
   });
 }
@@ -266,6 +265,8 @@ describe("batolin statusline: what is batolin's, and the record", () => {
   // is run (M3): it would run itself.
   it("a batolin status line in the record is never run", async (t) => {
     const s = await serve(t);
+    // Left behind by the command as soon as it is run, whatever becomes of its output.
+    const ran = join(s.home, "ran");
     writeFileSync(
       s.file,
       `${JSON.stringify({ statusLine: { type: "command", command: s.ours } })}\n`,
@@ -277,7 +278,7 @@ describe("batolin statusline: what is batolin's, and the record", () => {
         accounts: [
           {
             config_dir: s.dir,
-            status_line: { type: "command", command: `${s.ours} | cat; printf LOOP` },
+            status_line: { type: "command", command: `: > "${ran}"; ${s.ours} | cat; printf LOOP` },
           },
         ],
       })}\n`,
@@ -285,7 +286,7 @@ describe("batolin statusline: what is batolin's, and the record", () => {
     );
     const r = await runLine(s.env);
     assert.equal(r.out, "");
-    assert.ok(r.ms < 1500, `${r.ms} ms`);
+    assert.equal(existsSync(ran), false, "not run");
   });
 
   // Fails if the record is not found when CLAUDE_CONFIG_DIR names the account through a link or

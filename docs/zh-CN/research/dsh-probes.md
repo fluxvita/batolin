@@ -272,3 +272,12 @@
 4. `timeoutMs` 到时，结果是不是超时，插件照 `exec.signal` 停下后，`published` 晚到的回执被丢掉。
 5. 连 `dsh web` 的别的客户端里，工具的调用和结果显示成什么样。
 6. 0.3 的插件兼容性声明要写什么，缺了会不会让插件被跳过。
+
+## 11. 送进会话的消息在界面上显示什么（读代码，界面没有打开看过）
+
+版本：dsh 0.3.0-rc.2，dsh-tui 0.21.3。
+
+- **dsh-tui**：来源不是 `user` 的消息归为「插入的内容」，正文置空，人看不到收到了什么。来源的 `kind` 以 `plugin:` 开头、`form` 为 `relay`、`transcript.text` 是非空字符串时，才画成对方的消息，显示 `transcript` 的 `sender` 和 `text`；`plugin` 和 `action`（`receive`、`ask`、`reply`）都有时，前面另有一段说明。
+- **dsh web**（`dsh-client-ui-chat`）：`relay` 还要来源里有 `senderSessionId`（非空字符串）才换画法，写出「来自哪个会话」；没有时和不写 `form` 一样。batolin 的席位不是 dsh 的会话 ID，不填，所以 web 的画法不变。
+- **写盘的检查收这个形状**：用 `dsh-session-format-v3-to-v4` 的 `assertV4RowAdmission` 实际跑过，`user/message` 和 `agent/inbox/spliced` 两种行都收；只有 `kind` 写成 `plugin` 时拒绝（§4）。0.3.0-rc.4 的这个文件和 rc.2 逐字节相同。
+- **`transcript` 不进模型的上下文**：`dsh-llm-deepseek` 和 `dsh-llm-pi-ai` 拼请求时，用户消息只取 `content`，来源只在模型自己的消息上读。

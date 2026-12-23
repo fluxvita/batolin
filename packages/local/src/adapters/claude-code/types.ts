@@ -47,6 +47,10 @@ export interface AdapterDeclaration {
     resident_args: string[];
     /** 4.14 `include_args`: for a host run by a general interpreter (dsh under `node`). */
     include_args?: string[];
+    /** 4.14: the scripts by which an interpreter among `exe` is the host. */
+    scripts?: Record<string, string[]>;
+    /** 4.14: which excluded processes run sessions themselves; left out: none. */
+    multi_session_args?: string[];
   };
   session_env: string[];
   default_capabilities: Capabilities;
@@ -147,5 +151,19 @@ export interface LaunchEvent {
 export interface DeliverEvent extends InstanceRef {
   mode: DeliveryMode;
   ids: string[];
+  text: string;
+  /** The same batch for a person to read (4.14); absent from a local process that predates it. */
+  shown?: Shown;
+}
+
+/**
+ * A batch as a host that shows received messages to a person shows it (4.14 `deliver`): made by
+ * the local process beside `text`, never sent to the model.
+ */
+export interface Shown {
+  /** The batch's senders, each as after `From` (4.6), joined with `, `. */
+  sender: string;
+  /** `<line>:<seat>` when the batch has one sender and it is a seat, else null. */
+  session: string | null;
   text: string;
 }

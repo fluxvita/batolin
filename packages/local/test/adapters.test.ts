@@ -1205,6 +1205,11 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     const batch = await a.conn.next((f) => f["event"] === "deliver");
     assert.deepEqual((batch["ids"] as string[]).sort(), [id, notice.messageId].sort());
     assert.match(String(batch["text"]), /this session is now seat rev on line default/);
+    // The same batch for a person to read (4.14): beside the text, without its markers.
+    const shown = batch["shown"] as { sender: string; session: string | null; text: string };
+    assert.deepEqual([shown.sender, shown.session], ["orch, system", null]);
+    assert.match(shown.text, /^From orch\n {2}review this\n\nFrom system\n {2}this session is now/);
+    assert.doesNotMatch(shown.text, /<<<|batolin reply/);
   });
 
   // Fails if a started that is refused (its launch failed already) marks the seat's current
