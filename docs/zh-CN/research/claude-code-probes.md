@@ -635,7 +635,7 @@ Claude Code 2.1.330，macOS。目的是查第一版范围第 5 节里挡第 2 �
 
 ## 14. 第八轮实测：会话 ID 什么时候变（2026-12-23）
 
-Claude Code 2.1.356，macOS 26.7.3，`--model haiku`，共十轮。要回答的是：席位和会话的对应关系，能不能靠会话 ID 记住（决定记录 0045）。交互式会话用 `screen` 起，环境同 §10；测试会话带 `--setting-sources project`，不加载用户的设置，hook 用 `--settings` 传。每一步对照三处：会话列表（`claude agents --json --all`）、会话里执行的命令看到的 `CLAUDE_CODE_SESSION_ID`、hook 输入里的 `session_id`。测完已停止、移除，会话列表恢复原样。
+Claude Code 2.1.356，macOS 26.7.3，`--model haiku`，共十轮。要回答的是：席位和会话的对应关系，能不能靠会话 ID 记住（决定记录 0045）。交互式会话用 `screen` 起，环境同 §10；测试会话带 `--setting-sources project`，不加载用户的设置，hook 用 `--settings` 传。每一步对照三处：会话列表（`claude agents --json --all`）、环境变量 `CLAUDE_CODE_SESSION_ID`（`/exit` 后续接、强杀后续接、`/clear` 之后，各看了一次会话里执行的命令；其余看的是 hook 进程里的）、hook 输入里的 `session_id`。测完已停止、移除，会话列表恢复原样。
 
 ### 结论
 
