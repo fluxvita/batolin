@@ -149,7 +149,13 @@ describe("a line shared while seats run on it", () => {
     assert.equal(await send(rev.client, "seat.dev", "back"), "ok");
     const subs = async () => JSON.stringify(await rev.client.request("sub.list"));
     assert.ok(await soon(async () => (await subs()).includes("t.demo.news")), await subs());
-    assert.equal(await send(dev.client, "t.demo.news", "news"), "ok");
+    // Listed while its answer is still on its way: until then publishing to it is refused.
+    const last = { came: "" };
+    const taken = async () => {
+      last.came = await send(dev.client, "t.demo.news", "news");
+      return last.came === "ok";
+    };
+    assert.ok(await soon(taken), last.came);
     const queued = () => c.queuedFor("team", "rev");
     assert.ok(await soon(async () => (await queued()).includes("news")), (await queued()).join());
     const got = await queued();

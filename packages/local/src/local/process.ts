@@ -515,7 +515,8 @@ export class LocalProcess {
         const subs = extra.cloudSubs;
         store.cloudLines.beforeLeft = (lines) => {
           try {
-            keepSubscriptions(store, subs, lines);
+            const held = (l: string, seat: string) => cloudNames?.holds(l, "seat", seat) === true;
+            keepSubscriptions(store, subs, held, lines);
           } catch (err) {
             // Leaving is not held up by it.
             log.write(`keeping the subscriptions of ${lines.join(", ")} failed: ${String(err)}`);

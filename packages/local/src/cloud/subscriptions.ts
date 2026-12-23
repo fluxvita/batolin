@@ -366,19 +366,31 @@ export function adoptLocalSubscriptions(store: Store, lines: readonly string[]):
 }
 
 /**
- * Lines about to be left (4.13 `device lines remove`): what the seats here subscribe to on them,
- * queued changes included, goes back to the local table, for the line only here that each is from
- * now on. The rules' own (static) stay behind; the local rules are judged by Messages.sync, which
- * takes away what they do not allow and tells the seat.
+ * Lines about to be left (4.13 `device lines remove`): what the seats of this device subscribe to
+ * on them goes back to the local table, for the line only here that each is from now on. Of a
+ * name this device holds there, the table's; of one still waiting for its name, or refused it
+ * (another device's by that name may be in the table), only what is queued here. The rules' own
+ * (static) stay behind; the local rules are judged by Messages.lineLeft, which takes away what
+ * they do not allow and tells the seat.
  */
 export function keepSubscriptions(
   store: Store,
   subs: Pick<CloudSubs, "table">,
+  holds: (line: string, seat: string) => boolean,
   lines: readonly string[],
 ): void {
   store.transaction(() => {
+    // Another hub joined: this device's id is another by now, the cache's owner is the one then.
+    const owner = store.cloudLines.ownerDevice();
     for (const line of lines) {
-      for (const s of subs.table(line)) {
+      const names = store.cloudLines.get(line)?.names ?? [];
+      const held = (seat: string) =>
+        holds(line, seat) ||
+        (owner !== null &&
+          names.some((n) => n.kind === "seat" && n.name === seat && n.device === owner));
+      let mine = subs.table(line).filter((s) => held(s.seat));
+      for (const q of store.cloudLines.queued(line)) if (!held(q.seat)) mine = apply(mine, q);
+      for (const s of mine) {
         if (s.static || store.identities.seat(line, s.seat) === null) continue;
         store.messaging.putSubscription(line, s.seat, s.subject, s.fallback);
       }

@@ -12,6 +12,7 @@ import { code, GH, ok, world } from "./world.ts";
 // !225).
 
 const ME = "A".repeat(43);
+const OTHER = "B".repeat(43);
 type World = Awaited<ReturnType<typeof world>>;
 
 /** A world whose default line is on the cloud, pulled with `subscriptions` and `rules`. */
@@ -20,10 +21,11 @@ async function joined(
   answer: (op: string, p: Record<string, unknown>) => Record<string, unknown>,
   subscriptions: CachedSubscription[] = [],
   rules: Record<string, unknown> = { version: 1, sources: GH },
-  o: { cloudNames?: boolean } = {},
+  o: { cloudNames?: boolean; others?: string[]; empty?: string[] } = {},
 ) {
   const sent: { op: string; params: Record<string, unknown> }[] = [];
   let store: Store | null = null;
+  let device = ME;
   const lines = new Proxy(
     {},
     {
@@ -36,7 +38,7 @@ async function joined(
   );
   const subs = new CloudSubs({
     lines: lines as never,
-    deviceId: () => ME,
+    deviceId: () => device,
     request: async (op, params) => {
       sent.push({ op, params });
       return answer(op, params);
@@ -45,7 +47,7 @@ async function joined(
   });
   const names = new CloudNames({
     lines: lines as never,
-    deviceId: () => ME,
+    deviceId: () => device,
     request: async () => OK,
   });
   const w = await world(t, rules, {
@@ -61,12 +63,25 @@ async function joined(
       retention_days: 14,
       rulesText: JSON.stringify(rules),
       rulesProblem: null,
-      names: [{ kind: "seat", name: "dev", device: ME, holder: 1 }],
+      names: [
+        { kind: "seat", name: "dev", device: ME, holder: 1 },
+        ...(o.empty ?? []).map((name) => ({ kind: "seat" as const, name, device: ME, holder: 1 })),
+        ...(o.others ?? []).map((name) => ({
+          kind: "seat" as const,
+          name,
+          device: OTHER,
+          holder: 1,
+        })),
+      ],
       subscriptions,
     });
   };
   join();
-  return { w, sent, subs, join };
+  /** cloud.json names another device from now on (another hub joined). */
+  const become = (id: string) => {
+    device = id;
+  };
+  return { w, sent, subs, join, become };
 }
 
 const OK = { id: "1", ok: true };
@@ -276,10 +291,18 @@ describe("a line on the hub left: its subscriptions (4.13 device lines remove)",
   // Fails if a seat here has to subscribe again once the line is only here (left, another hub
   // joined, the hub forgotten): what it had there, changes still queued included, is in the local
   // table; or if one the local rules do not allow stays, or goes without the seat being told; or
-  // if another device's seat's, or the hub's rules' own, comes along.
+  // if another device's comes along (an old seat here by its name too), or the hub's rules' own;
+  // of a seat here whose name is not in yet, what is queued does. Nor one of a name with no seat
+  // here: a later seat by that name would have it.
   for (const [how, leave] of [
-    ["left", (w: World) => void w.store.cloudLines.setJoined([])],
-    ["another hub", (w: World) => void w.store.cloudLines.claim("https://192.0.2.8:7443", "B")],
+    ["left", (w: World, _become: (id: string) => void) => void w.store.cloudLines.setJoined([])],
+    [
+      "another hub",
+      (w: World, become: (id: string) => void) => {
+        become("C".repeat(43));
+        w.store.cloudLines.claim("https://192.0.2.8:7443", "C".repeat(43));
+      },
+    ],
     ["forgotten", (w: World) => w.store.cloudLines.clear()],
   ] as const) {
     it(`kept here: ${how}`, async (t) => {
@@ -287,7 +310,7 @@ describe("a line on the hub left: its subscriptions (4.13 device lines remove)",
         ...{ seat, subject, fallback: false, static: false },
         ...more,
       });
-      const { w, subs, join } = await joined(
+      const { w, subs, join, become } = await joined(
         t,
         () => {
           throw new ProtocolError("offline", "gone", { sent: false });
@@ -297,27 +320,34 @@ describe("a line on the hub left: its subscriptions (4.13 device lines remove)",
           sub("dev", "t.no.x"),
           sub("dev", "t.gone.x"),
           sub("w-9", "t.a.x"),
+          sub("gone", "t.a.x"),
           sub("dev", "t.s.x", { static: true }),
         ],
         { version: 1, seats: [{ match: ["dev"], subscribe: { deny: ["t.no.>"] } }] },
+        { cloudNames: true, others: ["w-9"], empty: ["gone"] },
       );
       const dev = await w.seat("dev");
       // In step with its own rules before it is joined, and with no others while it is.
       w.store.cloudLines.setJoined([]);
+      await w.seat("w-9");
+      await w.seat("new");
+      w.store.cloudLines.claim("https://192.0.2.7:7443", ME);
       ok(await dev.request("sub.list", {}));
       for (const x of w.store.messaging.subscriptions("default")) {
         w.store.messaging.removeSubscription("default", x.seat, x.subject);
       }
       const before = w.store.messaging.deliveriesIn("default", ["queued"]).length;
       join();
-      const queue = (action: "add" | "remove", subject: string) =>
-        subs.change("default", { action, seat: "dev", subject, fallback: false });
+      const queue = (action: "add" | "remove", subject: string, seat = "dev") =>
+        subs.change("default", { action, seat, subject, fallback: false });
       assert.equal(await queue("add", "t.new.x"), "queued");
       assert.equal(await queue("remove", "t.gone.x"), "queued");
-      leave(w);
+      assert.equal(await queue("add", "t.a.y", "new"), "queued");
+      leave(w, become);
       assert.deepEqual(w.store.messaging.subscriptions("default"), [
         sub("dev", "t.a.x", { fallback: true }),
         sub("dev", "t.new.x"),
+        sub("new", "t.a.y"),
       ]);
       const told = w.store.messaging
         .deliveriesIn("default", ["queued"])

@@ -503,6 +503,9 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     assert.match(String((await take("dev"))["instance"]), /^1\./);
     const before = now("dev");
     const id = s.store.identities.issueCredential("seat", "ops", "dev").credential;
+    const own = await s.sb.raw();
+    t.after(() => own.close());
+    assert.equal((await own.helloReply({ credential: id }))["ok"], true);
     s.store.cloudLines.setJoined(["ops"]);
     put({ dev: 3 });
     const after = now("dev");
@@ -514,6 +517,9 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     };
     assert.deepEqual(kept(after), kept(before), "all that is known of the session");
     assert.equal(after?.ended, null);
+    // Its connections were the earlier instance: told to connect again.
+    const cut = await own.next((f) => f["id"] === null, 3000).catch(() => ({}));
+    assert.equal(code(cut), "caller_changed");
     assert.equal(s.store.identities.verifyCredential(id)?.name, "dev", "its credential");
     const told = await a.event("assigned").catch(() => ({}) as Record<string, unknown>);
     assert.deepEqual(

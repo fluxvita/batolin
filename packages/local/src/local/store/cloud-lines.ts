@@ -307,6 +307,14 @@ export class CloudLines {
    */
   beforeLeft: (lines: readonly string[]) => void = () => {};
 
+  /** The device whose cache this is (claim), or null. */
+  ownerDevice(): string | null {
+    const r = this.db.prepare("SELECT device_id FROM cloud_cache_owner WHERE id = 1").get() as
+      | { device_id: string }
+      | undefined;
+    return r?.device_id ?? null;
+  }
+
   /** The lines taken part in, sorted. */
   joined(): string[] {
     const rows = this.db.prepare("SELECT line FROM cloud_lines ORDER BY line").all() as {

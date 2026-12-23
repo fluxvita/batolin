@@ -72,9 +72,12 @@ export interface InstanceRecord extends RecordedSession {
   claimedName: string | null;
 }
 
-/** What a renewed instance has from the one before it, beside its session and capabilities. */
+/**
+ * What a renewed instance has from the one before it, beside its session and capabilities.
+ * host_start as it is written: an older batolin's (WallStart) is never written again otherwise.
+ */
 const KEPT_BY_RENEWAL =
-  "host_env, host_id, reported_caps, skips_confirmation, host_error_at, host_error, claimed_name";
+  "host_start, host_env, host_id, reported_caps, skips_confirmation, host_error_at, host_error, claimed_name";
 
 export interface SeatRecord {
   line: string;
