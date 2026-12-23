@@ -18,6 +18,7 @@ import {
   parseCapabilities,
   perBatch,
 } from "../protocol/hello.ts";
+import type { TakenFrom } from "./adapters.ts";
 import {
   CONNECTION_CAPS,
   type ConnectionCounts,
@@ -233,6 +234,17 @@ export interface CallersOptions {
     why: "left" | "rebound",
     start?: RecordedStart | null,
   ) => void;
+  /** The names of a line's seats on this device (Status.seatNames). */
+  seatNames?: (line: string) => string[];
+  /** The seat of a session closed for long, taken for one that joins it (Adapters.takeOver). */
+  closedHolder?: (line: string, seat: string) => object | null;
+  takeOver?: (line: string, seat: string) => TakenFrom | null;
+  /** The session an adapter speaks for, open in its last list (Adapters.openSession). */
+  openSession?: (
+    host: string,
+    sessionId: string,
+    env: Record<string, string>,
+  ) => RecordedSession | null;
   /** Who waits for a seat unregistered just now takes it (Adapters.nextFor). */
   nextFor?: (line: string, seat: string) => { session_name: string | null } | null;
   /** Joining a seat another session has, and leaving (4.13 "加入"): Adapters, of those names. */
@@ -296,11 +308,14 @@ const EMPTY_SESSION: RecordedSession = {
   hostStart: null,
 };
 
+/** The most other seats adapter.join names. */
+const SEATS_TOLD_MAX = 20;
+
 /** Of a host whose commands do not tell which session they run in (4.2). */
 const notTold = (inDsh: string) =>
   new ProtocolError(
     "bad_request",
-    `which session this command runs in cannot be told; in dsh, ${inDsh}`,
+    `which session this command runs in cannot be told; in dsh, use the batolin tool there instead; without it, ${inDsh}`,
   );
 
 export class Callers {
@@ -1026,6 +1041,8 @@ export class Callers {
       ["session.join", (ctx) => this.joinSeat(ctx)],
       ["session.leave", (ctx) => this.leaveSeat(ctx)],
       ["session.cleared", (ctx) => this.sessionCleared(ctx)],
+      ["adapter.join", (ctx) => this.adapterJoin(ctx)],
+      ["adapter.leave", (ctx) => this.adapterLeave(ctx)],
       ["seat.rebind", (ctx) => this.rebindSeat(ctx)],
       ["source.register", (ctx) => this.registerSource(ctx)],
     ];
@@ -1173,6 +1190,21 @@ export class Callers {
         "only a session joins a seat; an operator gives one with seat rebind",
       );
     }
+    const { session, byProcess, instance } = await this.sessionOf(ctx);
+    return this.joinAs(ctx, { session, known: byProcess, instance });
+  }
+
+  /**
+   * session.join for the session `who`: that of the caller, or the one an adapter speaks for
+   * (`caller` then is that session as its own request would have it).
+   */
+  private async joinAs(
+    ctx: RequestContext,
+    who: { session: RecordedSession; known: boolean; instance: InstanceRecord | null },
+    spokenFor?: Caller,
+  ): Promise<unknown> {
+    const { session, known: byProcess, instance } = who;
+    const caller = spokenFor ?? ctx.caller;
     const { line, name, new_line: create } = ctx.request.frame;
     for (const [what, value] of Object.entries({ line, name })) {
       if (!isName(value)) {
@@ -1187,9 +1219,8 @@ export class Callers {
       throw new ProtocolError("bad_request", `name: ${RESERVED_SEAT_REASON}`);
     }
     this.lineThere(to, create);
-    const { session, byProcess, instance } = await this.sessionOf(ctx);
     if (session.hostPid === null && session.sessionId === null) {
-      throw notTold("title the session <line>:<name> instead");
+      throw notTold("title the session <line>:<name>");
     }
     if (caller.kind === "seat") {
       if (instance === null)
@@ -1202,15 +1233,27 @@ export class Callers {
       }
       const why = this.mayNotMove(instance, `${caller.line}:${caller.name}`);
       if (why !== null) throw why;
-      const identity = this.identities.get(ctx.conn);
-      if (identity !== undefined) identity.session = session;
     }
     const asSession: RequestContext = { ...ctx, caller: { kind: "unclaimed", line: to } };
+    const as = { session, known: byProcess, adapter: spokenFor !== undefined };
     try {
-      const r = await this.locks().run(to, seat, () =>
-        this.registerSeatNow(asSession, to, seat, DEFAULT_SEAT_CAPABILITIES, "join", byProcess),
-      );
-      return { joined: true, line: to, seat, instance: r.instance, recorded: r.recorded };
+      const { r, from } = await this.locks().run(to, seat, async () => {
+        const now = () =>
+          this.registerSeatNow(asSession, to, seat, DEFAULT_SEAT_CAPABILITIES, "join", as);
+        try {
+          return { r: await now(), from: null };
+        } catch (err) {
+          // Of a session closed for long: this one's, all else about it checked by then (4.2).
+          const free = err instanceof ProtocolError && err.code === "taken" && byProcess;
+          if (!free || this.o.closedHolder?.(to, seat) == null) throw err;
+          const from = this.o.takeOver?.(to, seat) ?? null;
+          return { r: await now(), from };
+        }
+      });
+      return {
+        ...{ joined: true, line: to, seat, instance: r.instance, recorded: r.recorded },
+        ...(from === null ? {} : { taken_from: from }),
+      };
     } catch (err) {
       const its = this.requireIdentities().seat(to, seat);
       const held = its?.instance ?? null;
@@ -1289,6 +1332,57 @@ export class Callers {
     return true;
   }
 
+  /**
+   * The session an adapter asks for (4.14 adapter.join, adapter.leave): of its host, open in its
+   * last list, and neither started by batolin nor declared by its environment. Which of these
+   * fails is not said (a guardrail within one user, 8.1).
+   */
+  private spokenFor(ctx: RequestContext): {
+    caller: Caller;
+    session: RecordedSession;
+    instance: InstanceRecord | null;
+  } {
+    const refused = () =>
+      new ProtocolError("not_allowed", "this adapter has no such session open that may do this");
+    const { caller } = ctx;
+    const { session_id: id, host_env: env } = ctx.request.frame;
+    if (caller.kind !== "adapter") throw refused();
+    if (typeof id !== "string" || id === "") throw refused();
+    if (typeof env !== "object" || env === null || Array.isArray(env)) throw refused();
+    if (Object.values(env).some((v) => typeof v !== "string")) throw refused();
+    const session = this.o.openSession?.(caller.host, id, env as Record<string, string>) ?? null;
+    const identities = this.requireIdentities();
+    if (session === null || identities.startedSession(caller.host, id)) throw refused();
+    const held = identities.liveInstanceOfSession(id);
+    const instance =
+      held === null ? null : (identities.seat(held.line, held.seat)?.instance ?? null);
+    if (held === null || instance === null) {
+      return { caller: { kind: "unclaimed", line: DEFAULT_LINE }, session, instance: null };
+    }
+    if (this.mayNotMove(instance, held.seat) !== null) throw refused();
+    return {
+      caller: { kind: "seat", line: held.line, name: held.seat, instance: instance.instance },
+      ...{ session, instance },
+    };
+  }
+
+  /** `adapter.join` (4.11 "dsh", 4.14): as that session's own session.join. */
+  private async adapterJoin(ctx: RequestContext): Promise<unknown> {
+    const { caller, session, instance } = this.spokenFor(ctx);
+    // Which session it is, its adapter says: as good as its process (4.2 "加入记录").
+    const r = (await this.joinAs(ctx, { session, known: true, instance }, caller)) as object;
+    // Who else is on the line: the adapter cannot ask as the seat (4.11 "dsh").
+    const { line, name } = ctx.request.frame;
+    const seats = this.o.seatNames?.(line as string) ?? [];
+    return { ...r, seats: seats.filter((s) => s !== name).slice(0, SEATS_TOLD_MAX) };
+  }
+
+  /** `adapter.leave`: as that session's own session.leave. */
+  private adapterLeave(ctx: RequestContext): unknown {
+    const { caller, session, instance } = this.spokenFor(ctx);
+    return this.leaveAs(caller, { session, instance });
+  }
+
   /** `session.cleared` (4.2 "清空对话", 4.14): a hook's, its hello with the session's new id. */
   private async sessionCleared(ctx: RequestContext): Promise<unknown> {
     const { kind } = ctx.caller;
@@ -1321,9 +1415,17 @@ export class Callers {
     if (caller.kind !== "seat" && caller.kind !== "unclaimed") {
       throw new ProtocolError("not_allowed", "only a session leaves its seat");
     }
-    const { session, instance } = await this.sessionOf(ctx);
+    return this.leaveAs(caller, await this.sessionOf(ctx));
+  }
+
+  /** session.leave for that session, as `caller`: its own request's, or an adapter's for it. */
+  private leaveAs(
+    caller: Caller,
+    { session, instance }: { session: RecordedSession; instance: InstanceRecord | null },
+  ): unknown {
+    if (caller.kind !== "seat" && caller.kind !== "unclaimed") return { left: null };
     if (caller.kind === "unclaimed" && session.hostPid === null && session.sessionId === null) {
-      throw notTold("change the session's title instead");
+      throw notTold("change the session's title");
     }
     if (caller.kind === "unclaimed") return { left: this.o.stopWaiting?.(session) ?? null };
     if (instance === null) return { left: null };
@@ -1416,6 +1518,8 @@ export class Callers {
     ctx: RequestContext,
     line: string,
     name: string,
+    /** The session meant, when it is not as the connection's hello found it. */
+    meant?: RecordedSession,
   ): Promise<{ existing: SeatRecord | null; session: RecordedSession }> {
     const { caller } = ctx;
     if (caller.kind === "unclaimed" && this.o.configInvalid?.() === true) {
@@ -1435,15 +1539,7 @@ export class Callers {
         throw new ProtocolError("taken", `seat ${name} has a host session; use seat rebind`);
       }
     } else {
-      // 4.14: an unclaimed session cannot take an operator's seat, or one with a live
-      // instance; it can take over a seat whose previous instance was a host session.
-      if (
-        existing !== null &&
-        (existing.registeredBy === "operator" || (await this.live(existing)))
-      ) {
-        throw new ProtocolError("taken", `seat ${name} is taken`);
-      }
-      session = this.identities.get(ctx.conn)?.session ?? EMPTY_SESSION;
+      session = meant ?? this.identities.get(ctx.conn)?.session ?? EMPTY_SESSION;
       // A host with one login turned off (4.13): its conversations stay sessions, but none of
       // them becomes a seat until it is turned on again.
       if (session.host !== null && this.o.hostOff?.(session.host) === true) {
@@ -1451,6 +1547,14 @@ export class Callers {
           "not_allowed",
           `${session.host} is not enabled: its conversations do not take seats (batolin account add --host ${session.host})`,
         );
+      }
+      // 4.14: an unclaimed session cannot take an operator's seat, or one with a live
+      // instance; it can take over a seat whose previous instance was a host session.
+      if (
+        existing !== null &&
+        (existing.registeredBy === "operator" || (await this.live(existing)))
+      ) {
+        throw new ProtocolError("taken", `seat ${name} is taken`);
       }
       if (session.hostPid === null && session.sessionId === null) {
         // Nothing would identify this session again, and any other session could take the
@@ -1471,13 +1575,16 @@ export class Callers {
     capabilities: Capabilities,
     /** 4.14 `via`: by the command in the session, it follows a rename (4.2); or by its hook. */
     via: "command" | "env" | "join" | undefined,
-    /** Its process says which session it is, not its marker alone; as its hello found, if absent. */
-    known?: boolean,
+    /**
+     * The session meant, and whether its process (or its adapter) says so, not its marker alone; as
+     * the hello found them, if absent. `adapter`: asked by its adapter, whose connection stays.
+     */
+    as?: { session: RecordedSession; known: boolean; adapter: boolean },
   ): Promise<{ seat: string; instance: string; credential?: string; recorded?: boolean }> {
     const follows = via === "command" || via === "join";
     const { caller } = ctx;
     const identities = this.requireIdentities();
-    let { session } = await this.admitSeat(ctx, line, name);
+    let { session } = await this.admitSeat(ctx, line, name, as?.session);
     // 5.0: a new name on a line taken part in on the cloud needs the control plane to judge it
     // the line's only one (offline: refused, not queued); a name this device already holds
     // goes on by the cache, offline too. The new instance carries the cloud's holder (4.14
@@ -1489,7 +1596,7 @@ export class Callers {
       await cloud.register(line, "seat", name);
       // Judged again: while the cloud answered, the seat may have been taken here, the caller
       // gone, or config.json changed.
-      ({ session } = await this.admitSeat(ctx, line, name));
+      ({ session } = await this.admitSeat(ctx, line, name, as?.session));
     }
     // 4.2: a session is one seat at a time. Its adapter may have claimed it by its name since
     // this connection was made (a hook connects, then registers, and a scan can fall between).
@@ -1517,7 +1624,7 @@ export class Callers {
     // not taken).
     const listed = caller.kind === "unclaimed" ? this.listedUnclaimed(session) : null;
     // Which session it is, told by its process and not by its marker alone (4.2 "加入记录").
-    const byProcess = known ?? session.hostPid !== null;
+    const byProcess = as?.known ?? session.hostPid !== null;
     const { hostStart: byStart } = session;
     let caps = capabilities;
     if (listed !== null) {
@@ -1582,7 +1689,7 @@ export class Callers {
     this.retireSeat(line, name, instance.instance);
     if (caller.kind === "unclaimed") {
       // This connection, and any other of the same session, is now that seat (4.14).
-      this.o.retire(ctx.conn);
+      if (as?.adapter !== true) this.o.retire(ctx.conn);
       this.retireSession(session);
     }
     // The seat it left for this one is free.

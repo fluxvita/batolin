@@ -446,6 +446,70 @@ test("the tool: the calling agent's session, a subagent's root; never the argume
   assert.equal(seen.length, 2, "no caller: nothing sent");
 });
 
+// Fails if a subagent, a question asked beside a session, or a session of a kind not known here
+// joins or leaves by the tool, or a person's fork cannot; if the call goes for another session than
+// its own; or what came of it is not what the model is told.
+test("the tool: join and leave, by the session itself only", async (t) => {
+  const seen: { sessionId: string; seat: string | null; newLine: boolean }[] = [];
+  let answer: object = {};
+  const of = (header: unknown) => ({ ...agent(S1), session: { id: S1, cwd: "/work", header } });
+  const s = await setup(t, {
+    onPublish: async (p) => {
+      seen.push(p);
+      return answer as never;
+    },
+  });
+  await s.channel.listen();
+  s.start();
+  s.emit("agent/created", { agent: agent(S1) });
+  await until(() => s.channel.sessions().size === 1);
+  const tool = s.tools.find((x) => x.name === "batolin");
+  assert.ok(tool);
+  const call = async (args: Record<string, unknown>, header: unknown = {}) =>
+    (await tool.execute(args, { agent: of(header) }))["summary"] as string;
+  const join = { action: "join", seat: "team:dev" };
+  for (const [header, why] of [
+    [{ origin: "subagent", parentSession: S2 }, /Only the main session/],
+    [{ origin: "side", parentSession: S2 }, /Only the main session/],
+    [{ origin: "rewind" }, /title it <line>:<seat>/],
+    [null, /cannot tell/],
+  ] as const) {
+    assert.match(await call(join, header), why);
+    assert.match(await call({ action: "leave" }, header), why);
+  }
+  assert.equal(seen.length, 0, "none of them asked");
+  const ok = (more: object) => ({ ok: true, id: null, status: null, more });
+  const now = { joined: true, line: "team", seat: "dev", instance: "1.1", seats: ["qa", "web"] };
+  answer = ok(now);
+  assert.equal(
+    await call({ ...join, new_line: true }, { parentSession: S2 }),
+    "This session is now seat dev on line team. Other seats on this line: qa, web.",
+    "a person's fork",
+  );
+  assert.deepEqual([seen[0]?.sessionId, seen[0]?.seat, seen[0]?.newLine], [S1, "team:dev", true]);
+  const closed_since = "2026-12-24T01:02:03.000Z";
+  answer = ok({ ...now, seats: [], taken_from: { session_name: "old", closed_since, queued: 2 } });
+  assert.match(
+    await call(join),
+    /It was "old"'s, closed since .*; 2 message\(s\) wait.*No other seats/,
+  );
+  answer = ok({ joined: false, waiting: true, held_by: { session_name: "b", since: "x" } });
+  assert.match(await call(join), /^team:dev is another session's now \("b"\): this session waits/);
+  answer = ok({ left: { line: "team", seat: "dev" } });
+  assert.match(await call({ action: "leave" }), /^This session left team:dev, and goes on/);
+  answer = ok({ left: null });
+  assert.match(await call({ action: "leave" }), /no seat, and waits for none/);
+  answer = { ok: false, code: "unknown_name", message: "no line", lines: ["team", "ops"] };
+  assert.match(
+    await call({ action: "join", seat: "taem:dev" }),
+    /no line taem on this computer \(its lines: team, ops\).*new_line true/,
+  );
+  answer = { ok: false, code: "bad_request", message: "action is send, reply or status" };
+  assert.match(await call(join), /older than this plugin.*batolin start/);
+  answer = { ok: false, code: "not_seat", message: "this session waits for team:dev" };
+  assert.match(await call({ action: "status" }), /waits for team:dev/);
+});
+
 // Fails if a subagent whose parent is not known, or more than 16 levels deep, is counted as some
 // session instead of refused.
 test("rootSessionOf: up the parents, at most 16; unknown: none", async () => {

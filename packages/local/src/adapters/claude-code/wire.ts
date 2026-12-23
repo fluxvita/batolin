@@ -42,7 +42,9 @@ function endpointOptions(endpoint: Endpoint): {
 }
 
 function toLinkError(error: unknown): unknown {
-  return error instanceof ClientRequestError ? new RequestError(error.code, error.message) : error;
+  return error instanceof ClientRequestError
+    ? new RequestError(error.code, error.message, error.details)
+    : error;
 }
 
 /**

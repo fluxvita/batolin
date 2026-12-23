@@ -387,6 +387,11 @@ export class LocalProcess {
       dropJoins: (host, sessionId) => store?.joins.dropSession(host, sessionId),
       takenFrom: (seat, instance, why, start) =>
         this.adapters?.takenFrom(seat, instance, why, start),
+      seatNames: (line) => this.status?.seatNames(line) ?? [],
+      closedHolder: (line, seat) => this.adapters?.closedHolder(line, seat) ?? null,
+      takeOver: (line, seat) => this.adapters?.takeOver(line, seat) ?? null,
+      openSession: (host, sessionId, env) =>
+        this.adapters?.openSession(host, sessionId, env) ?? null,
       nextFor: (line, seat) => this.adapters?.nextFor(line, seat) ?? null,
       waitToJoin: (session, line, seat) =>
         this.adapters === null ? "unlisted" : this.adapters.waitToJoin(session, line, seat),

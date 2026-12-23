@@ -26,6 +26,7 @@ import type { BatchOptions, BatchResult } from "../src/adapters/dsh/batch.ts";
 import { declaration } from "../src/adapters/dsh/declaration.ts";
 import { dshProcess } from "../src/adapters/dsh/plugin-channel.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
+import { until } from "./helpers.ts";
 
 const S1 = "session-0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
 const S2 = "session-7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3";
@@ -509,7 +510,10 @@ test("a plugin session titled <line>:<seat> is listed and claimed, now and turn,
   }[];
   assert.deepEqual(
     listed.map((s) => [s.session_id, s.name]),
-    [[S2, "default:review"]],
+    [
+      [S2, "default:review"],
+      [S1, null],
+    ],
     "other titles stay here",
   );
   assert.deepEqual(p.ops("adapter.claim")[0]?.params, {
@@ -1340,6 +1344,82 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
     seat: "review",
     connected: false,
   });
+});
+
+// Fails if the tool's join and leave are not asked for the session that called, once the local
+// process knows of it; if one that joined is not reached as that seat at once, or one that left
+// still is; or if what the local process answers, a refusal's lines too, is not passed on; or a
+// session that waits, or lost its seat, is not told so by status.
+test("join and leave: through adapter.join and adapter.leave", async (t) => {
+  let answer: () => unknown = () => ({});
+  let notSeats: object[] = [];
+  let taken = () => {};
+  let listed: Promise<void> = Promise.resolve();
+  const p = await pluginRig(t, (op) => {
+    if (op === "adapter.sessions") return listed.then(() => ({ not_seats: notSeats }));
+    if (op === "adapter.join" || op === "adapter.leave") return answer();
+    return op === "adapter.publish" ? { id: "01JABCDEFGHJKMNPQRSTVWXYZ0" } : {};
+  });
+  let n = 0;
+  const ask = async (m: object) => {
+    const id = `j${++n}`;
+    p.send({ type: "publish", request_id: id, session_id: S1, ...m });
+    await until(() => p.got.some((g) => g["request_id"] === id));
+    return p.got.find((g) => g["request_id"] === id) as Record<string, unknown>;
+  };
+  const code = (r: Record<string, unknown>) => (r["error"] as { code?: string } | undefined)?.code;
+  p.send({ type: "sessions", sessions: [{ session_id: S1, title: "notes", status: "idle" }] });
+  const joined = {
+    ...{ joined: true, line: "team", seat: "dev", instance: "3.1", recorded: true },
+    seats: ["qa"],
+  };
+  answer = () => joined;
+  // The local process is slow to take the list: not asked before it has.
+  listed = new Promise((x) => {
+    taken = x;
+  });
+  const asking = ask({ action: "join", seat: "team:dev", new_line: true });
+  await new Promise((x) => setTimeout(x, 30));
+  assert.equal(p.ops("adapter.join").length, 0);
+  taken();
+  const r = await asking;
+  assert.deepEqual(
+    { ...r, type: undefined, request_id: undefined },
+    { ...joined, ok: true, id: null, status: null, type: undefined, request_id: undefined },
+  );
+  const ops = p.sent;
+  const at = ops.findIndex((o) => o.op === "adapter.join");
+  const env = (ops[at]?.params ?? {})["host_env"];
+  assert.deepEqual(ops[at]?.params, {
+    ...{ session_id: S1, host_env: env, line: "team", name: "dev", new_line: true },
+  });
+  const before = ops.slice(0, at).filter((o) => o.op === "adapter.sessions");
+  const known = before.at(-1)?.params["sessions"] as { session_id: string; host_env: unknown }[];
+  assert.deepEqual([known[0]?.session_id, known[0]?.host_env], [S1, env], "reported first");
+  await until(() => p.ops("seat.report").length > 0);
+  const report = p.ops("seat.report").at(-1)?.params;
+  assert.deepEqual(report?.["capabilities"], { push: ["now", "turn"], confirms: true });
+  assert.equal((await ask({ action: "send", to: "qa", text: "hi" }))["ok"], true);
+  answer = () => ({ left: { line: "team", seat: "dev" } });
+  assert.deepEqual((await ask({ action: "leave" }))["left"], { line: "team", seat: "dev" });
+  assert.equal(code(await ask({ action: "send", to: "qa", text: "hi" })), "not_seat");
+  answer = () => {
+    throw new RequestError("unknown_name", "there is no line taem", { lines: ["team"] });
+  };
+  assert.deepEqual((await ask({ action: "join", seat: "taem:dev" }))["error"], {
+    ...{ code: "unknown_name", message: "there is no line taem", lines: ["team"] },
+  });
+  assert.equal(code(await ask({ action: "join", seat: "dev" })), "bad_request");
+  assert.equal(p.ops("adapter.join").length, 2, "no line given: not asked");
+  for (const [why, said] of [
+    ["waiting", /waits for team:dev/],
+    ["superseded", /is team:dev no more.*join it again/],
+  ] as const) {
+    notSeats = [{ session_id: S1, line: "team", seat: "dev", why }];
+    await p.adapter.scanOnce();
+    const { error } = (await ask({ action: "status" })) as { error: { message: string } };
+    assert.match(error.message, said);
+  }
 });
 
 // Fails if a session batolin launched, reported by the plugin as well, may publish through the
