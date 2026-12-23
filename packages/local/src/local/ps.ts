@@ -25,19 +25,6 @@ function howItEnded(error: { code?: unknown; signal?: unknown }): string {
 }
 
 /**
- * `read`, and once more when `ps` did not finish in time: a computer that stalls for a moment is
- * no reason to refuse a person (4.2). Any other failure would come again.
- */
-export async function onceMore(read: () => Promise<string>): Promise<string> {
-  try {
-    return await read();
-  } catch (error) {
-    if (!(error instanceof PsError) || error.why !== "timed_out") throw error;
-    return read();
-  }
-}
-
-/**
  * The output of `ps`; rejects with a PsError when it fails, or is at none of `paths`. The error
  * says nothing of the output: it can hold other processes' environments.
  */

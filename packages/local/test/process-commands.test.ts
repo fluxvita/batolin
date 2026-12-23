@@ -120,6 +120,41 @@ describe("a computer that stalls, or whose ps fails (4.2)", () => {
     }
   });
 
+  // Fails if command lines not read in time once make a person's command a session's.
+  it("a command line not in time once: read again", async (t) => {
+    let late = true;
+    const ps = psOf(under("fish", "fish"), (_, text) => {
+      if (!late) return text;
+      late = false;
+      throw slow();
+    });
+    assert.equal((await (await serve(t, ps.snapshots)).hello({ pid: 300 })).what, "operator");
+    assert.equal(ps.asked.length, 2);
+  });
+
+  // Fails if each of the readings one caller takes is asked for again: a person would wait for
+  // all of them. After a while one is again.
+  it("one more between them all, in five seconds", async () => {
+    let [clock, reads] = [0, 0];
+    const snapshots = new ProcessSnapshots({
+      now: () => clock,
+      read: async () => {
+        reads++;
+        throw slow();
+      },
+    });
+    for (const [at, total] of [
+      [0, 2],
+      [2_000, 3],
+      [4_999, 4],
+      [5_000, 6],
+    ] as const) {
+      clock = at;
+      assert.equal(await snapshots.fresh(), null);
+      assert.equal(reads, total, `at ${at} ms`);
+    }
+  });
+
   // Fails if it is read for ever, or if the refusal does not say why, as it was at hello: the
   // processes can be read by the time the command is refused.
   it("not in time twice: refused, with why it was then", async (t) => {
