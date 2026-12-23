@@ -57,6 +57,7 @@ import {
   UsageError,
 } from "../command.ts";
 import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
+import { askWith, connectedWithin } from "../hub-connection.ts";
 import { type Renewed, renewHub } from "../hub-renew.ts";
 import { checklist, type Terminal, typeLine, visible } from "../picker.ts";
 import {
@@ -71,7 +72,6 @@ import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.
 import { doctor } from "./doctor.ts";
 import { createDshProfile, hasDshProfile, putPlugin } from "./dsh-account.ts";
 import { hookInstall } from "./hook-setup.ts";
-import { connectedWithin } from "./hub.ts";
 
 /** How an account was found (4.13 start --json `found_by`). */
 export type FoundBy = "default" | "scan" | "resident" | "env" | "home" | "given";
@@ -557,7 +557,9 @@ async function backOnHub(ctx: CommandContext, client: Client): Promise<void> {
       cloud?: { mode?: unknown } | null;
     };
     // A computer that runs a hub and is no member of any has nothing to wait for.
-    if (cloud?.mode === "lan") await connectedWithin(ctx, client, BACK_ON_HUB_MS);
+    if (cloud?.mode === "lan") {
+      await connectedWithin(askWith(ctx, client), BACK_ON_HUB_MS, { stopped: true });
+    }
   } catch (err) {
     if (ctx.signal.aborted) throw err;
     // The check that follows says how it stands.
