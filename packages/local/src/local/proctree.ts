@@ -289,6 +289,8 @@ export class ProcessSnapshots {
 
   /** Why the last reading gave no table, for a person; null when it gave one. */
   problem: string | null = null;
+  /** The same as one of ps.ts's reasons. */
+  failure: PsError["why"] | null = null;
 
   private rooted<T extends ProcessEntry>(table: ReadonlyMap<number, T>): ReadonlyMap<number, T> {
     const { root } = processTableForTests;
@@ -320,11 +322,13 @@ export class ProcessSnapshots {
     const table = (this.o.read ?? (() => readPs(TABLE_FIELDS)))().then(
       (out): ProcessTable => {
         this.problem = null;
+        this.failure = null;
         const parsed = parseProcessTable(out);
         return this.rooted(this.commandsApart() ? withoutCommands(parsed) : parsed);
       },
       (error: Error) => {
         this.problem = error.message;
+        this.failure = error instanceof PsError ? error.why : "failed";
         return null;
       },
     );

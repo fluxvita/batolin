@@ -2511,6 +2511,51 @@ describe("the push path (4.14 deliver)", () => {
     assert.deepEqual(next?.["ids"], [held]);
   });
 
+  // Fails if what is pushed to another seat lets a full one take more (one count for all of them,
+  // begun anew with each other seat's), and its host, past its limit, drops them without a word.
+  it("the limit is each seat's own: another one's messages do not lift it", async (t) => {
+    const s = await pushable(t);
+    ok(await s.report("busy"));
+    const pal = ok(
+      await s.a.conn.request("adapter.claim", {
+        line: "default",
+        seat: "pal",
+        session_id: "s2",
+        pid: 4343,
+        host_env: { [ACCOUNT]: "" },
+        capabilities: { push: ["now", "turn"], confirms: false },
+      }),
+    )["instance"];
+    ok(
+      await s.a.conn.request("seat.report", {
+        seq: Date.now(),
+        line: "default",
+        seat: "pal",
+        instance: pal,
+        observed: { host_status: "busy" },
+      }),
+    );
+    for (let i = 0; i < MAX_PENDING_BATCHES; i++) {
+      await s.send(`n${i}`, "now");
+      assert.equal((await s.delivers(1)).length, 1, `batch ${i}`);
+    }
+    ok(await s.orch.request("msg.publish", { subject: "seat.pal", body: "hi", deliver: "now" }));
+    assert.deepEqual(
+      (await s.delivers(1)).map((d) => d["seat"]),
+      ["pal"],
+    );
+    const held = await s.send("held", "now");
+    assert.deepEqual(await s.delivers(), [], "dev is still full");
+    assert.equal(delivery(s, held)?.stage, "queued");
+    ok(await s.report("idle", "idle"));
+    assert.deepEqual((await s.delivers(1))[0]?.["ids"], [held]);
+    // Nothing is kept of a seat unregistered.
+    const { pushedTo } = s.local.delivery as unknown as { pushedTo: Map<string, unknown> };
+    assert.deepEqual([...pushedTo.keys()].sort(), ["default\u0000dev", "default\u0000pal"]);
+    s.store.identities.removeSeat("default", "pal");
+    assert.deepEqual([...pushedTo.keys()], ["default\u0000dev"]);
+  });
+
   // Fails if a batch acknowledged by a host that confirms does not free its place.
   it("a host that confirms: an ack frees a place", async (t) => {
     const s = await pushable(t, {}, { push: ["now", "turn"], confirms: true });

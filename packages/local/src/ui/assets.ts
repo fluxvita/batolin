@@ -1,12 +1,39 @@
-// batolin ui's page and its files (4.13): served under the random prefix without a credential,
-// and holding none of batolin's data. The scripts are plain JavaScript files next to this one
-// (page/, copied into dist by the build); the shell, the style and the icon are here. Nothing is
-// read by the request's path: the server looks names up in this map.
+// batolin ui's page assets (spec §4.13 & decision 0034): served under the random prefix without a
+// credential, and holding none of batolin's data. The scripts and stylesheet live in page/ next to
+// this module and are copied into dist/ on build. Nothing is read by the request's path: the
+// server looks names up in this fixed map.
 
 import { readFileSync } from "node:fs";
 import type { Asset } from "./server.ts";
 
-const SCRIPTS = ["app.js", "boot.js", "model.js", "text.js"] as const;
+const SCRIPTS = [
+  "app.js",
+  "avatars.js",
+  "boot.js",
+  "canvas-camera.js",
+  "canvas-shared.js",
+  "capabilities.js",
+  "collab-view.js",
+  "collab.js",
+  "constellation.js",
+  "dom.js",
+  "graph.js",
+  "icons.js",
+  "inbox-sheet.js",
+  "model.js",
+  "motion.js",
+  "notify.js",
+  "ops-view.js",
+  "overlay.js",
+  "overview.js",
+  "perm-inspector.js",
+  "popovers.js",
+  "seat-drawer.js",
+  "text.js",
+  "threads.js",
+  "timeline-rail.js",
+  "triage-dock.js",
+] as const;
 
 const SHELL = `<!doctype html>
 <html lang="en">
@@ -15,65 +42,366 @@ const SHELL = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>batolin</title>
 <link rel="stylesheet" href="app.css">
-<link rel="icon" href="icon.svg">
+<link id="app-favicon" rel="icon" href="icon.svg">
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<header><h1>batolin</h1><p id="status" role="status">Opening a session…</p></header>
-<nav aria-label="Lines"><h2>Lines</h2><ul id="lines"></ul></nav>
+<header class="top">
+<div class="top-left-group">
+<div class="top-left">
+<button type="button" id="brand-home-btn" class="brand" title="All lines overview (G)" aria-label="All lines overview"><img src="icon.svg" alt="" width="20" height="20"><h1>batolin</h1></button>
+<span class="top-sep">/</span>
+<select id="line-select" class="sr-only-sel" tabindex="-1" aria-hidden="true"></select>
+<button type="button" id="line-picker-btn" class="line-picker-btn" title="Switch active line" aria-haspopup="listbox" aria-expanded="false"><span id="line-picker-dot" class="ui-picker-dot"></span><span id="line-picker-label">…</span><span class="ui-picker-chev" data-icon="chevron-down"></span></button>
+<div id="line-badges" class="line-badges" aria-label="Line summary"></div>
+</div>
+<button type="button" id="entry-plus-btn" class="top-plus-btn" title="Entry view (⌘.)" aria-label="Entry view" aria-pressed="false"><span class="btn-ic" data-icon="plus"></span></button>
+</div>
+<nav aria-label="Views" class="views">
+<span id="nav-slider" class="nav-slider" aria-hidden="true"></span>
+<button type="button" data-view="now" class="selected" title="Board and seat topology"><span class="nav-ic" data-icon="canvas"></span><span>Board</span></button>
+<button type="button" data-view="collab" title="Message threads"><span class="nav-ic" data-icon="threads"></span><span>Threads</span></button>
+<button type="button" data-view="dev" title="Logs, rules, accounts, and doctor"><span class="nav-ic" data-icon="ops"></span><span>Ops</span></button>
+</nav>
+<div class="top-right">
+<button type="button" id="bg-pill" class="bg-pill-btn" title="Background tasks summary" hidden></button>
+<button type="button" id="needs-pill" class="needs-btn" title="Decision inbox and seats needing attention" hidden></button>
+<button type="button" id="history-toggle-btn" class="hdr-btn is-icon-only" title="Session activity" aria-label="Session activity" aria-expanded="false"><span class="btn-ic" data-icon="clock"></span></button>
+<button type="button" id="notify-toggle-btn" class="hdr-btn is-icon-only" title="Notification settings" aria-label="Notification settings" aria-expanded="false"><span class="btn-ic" data-icon="bell"></span></button>
+<button type="button" id="quiet-toggle-btn" class="hdr-btn is-icon-only" title="Quiet mode (P0 alerts only)" aria-label="Quiet mode" aria-pressed="false"><span class="btn-ic" data-icon="sleep"></span></button>
+<button type="button" id="desk-toggle-btn" class="hdr-btn is-icon-only" title="Entry view (⌘.)" aria-label="Entry view" hidden><span class="btn-ic" data-icon="desk"></span><span id="desk-toggle-label" class="sr-only">Entry</span></button>
+<button type="button" id="overview-toggle-btn" class="hdr-btn is-icon-only" title="All lines overview (G)" aria-label="All lines overview"><span class="btn-ic" data-icon="orbit"></span><span id="overview-toggle-label" class="sr-only">All lines</span></button>
+<button type="button" id="quick-dispatch-btn" class="hdr-btn is-gold-soft" title="Jump to seat or line (⌘K)" aria-label="Quick jump"><span class="btn-ic" data-icon="search"></span><kbd>⌘K</kbd></button>
+<span id="status" role="status" class="conn" title="Local process connection status">…</span>
+</div>
+</header>
+<div id="bg-popover" class="bg-popover" role="dialog" aria-label="Background tasks" hidden></div>
+<div id="history-popover" class="history-popover" role="dialog" aria-label="Session activity" hidden></div>
+<div id="notify-popover" class="notify-popover" role="dialog" aria-label="Notification settings" hidden></div>
+<div id="live-nudge-bar" class="live-nudge-bar" role="status" aria-live="polite" hidden></div>
+
 <main>
-<section><h2>Line <span id="line-name"></span></h2><div id="seats" class="cards"></div></section>
-<section><h2>Queue <span id="queue-name"></span></h2><p class="hint">Choose a seat above.</p><ul id="queue"></ul></section>
-<section><h2>Run log</h2>
-<form id="log-filter"><label>Seat <input name="seat" autocomplete="off"></label> <label>Subject <input name="subject" autocomplete="off"></label> <button type="submit">Filter</button></form>
-<ul id="log" class="log"></ul><div id="message"></div></section>
-<section><h2>Rules in effect</h2><div id="rules"></div></section>
-<section><h2>Accounts and hooks</h2><button id="accounts-again" type="button">Refresh</button><div id="accounts"></div></section>
-<section><h2>doctor</h2><button id="doctor-again" type="button">Check again</button><div id="doctor"></div></section>
+<div id="view-now" class="workspace-shell">
+<section id="canvas-stage" class="canvas-stage" aria-label="Board canvas">
+<canvas id="canvas-ambient" class="canvas-ambient" aria-hidden="true"></canvas>
+
+<!-- Entry desk surface -->
+<section id="entry-desk" class="entry-desk" aria-label="Entry overview" hidden>
+<div class="ed-inner">
+<div id="entry-presence" class="ed-presence"></div>
+<form id="entry-form" class="ed-card">
+<div class="ed-input-wrap">
+<textarea id="entry-text" rows="2" disabled placeholder="Sending messages from the web UI is not supported yet (requires person-sender protocol); enter the seat below or switch to Board."></textarea>
+</div>
+<div id="entry-note" class="cmd-note-row"></div>
+<div class="ed-foot">
+<div class="ed-foot-left">
+<button type="button" id="entry-open-board-btn" class="btn-subtle sm"><span>Open board</span></button>
+</div>
+<button type="submit" id="entry-send-btn" class="btn-gold" disabled title="Sending from the web UI is not supported yet"><span class="btn-ic" data-icon="send"></span><span>Send unavailable</span></button>
+</div>
+</form>
+<div id="entry-zero-bar" class="ed-zero-bar" hidden></div>
+<div id="entry-doorways" class="ed-doorways"></div>
+</div>
+</section>
+
+<!-- Decision Inbox & Permission Inspector -->
+<div id="triage-dock" class="triage-dock" hidden></div>
+<div id="perm-inspector" class="perm-inspector" hidden></div>
+
+<!-- Top-Right Canvas Controls -->
+<div class="canvas-float-tr">
+<div id="lens-switch" class="lens-switch" role="tablist" aria-label="Canvas lens switch">
+<span id="lens-slider" class="seg-slider" aria-hidden="true"></span>
+<button type="button" id="lens-flow-btn" class="lens-btn is-on" title="State and flow lens" aria-label="State"><span class="btn-ic" data-icon="pulse"></span></button>
+<button type="button" id="lens-perm-btn" class="lens-btn" title="Permission rules lens (P)" aria-label="Permissions"><span class="btn-ic" data-icon="shield"></span></button>
+</div>
+<div class="canvas-meta" id="canvas-meta"></div>
+<div class="canvas-controls">
+<button type="button" id="ctrl-rules" class="ctrl-btn is-on" title="Show / hide rule edges (L)"><span class="btn-ic" data-icon="layers"></span></button>
+<button type="button" id="ctrl-active-only" class="ctrl-btn" title="Highlight active and abnormal seats only"><span class="btn-ic" data-icon="filter"></span></button>
+<button type="button" id="ctrl-smart-sort" class="ctrl-btn" title="Reorder seats by urgency (S)"><span class="btn-ic" data-icon="spark"></span></button>
+<button type="button" id="ctrl-reset-pos" class="ctrl-btn" title="Reset layout positions" hidden><span class="btn-ic" data-icon="reset-pos"></span></button>
+<button type="button" id="ctrl-clear-focus" class="ctrl-btn is-accent" title="Clear highlight and filter (Esc)" hidden><span class="btn-ic" data-icon="close"></span></button>
+</div>
+</div>
+
+<!-- Needs-Attention Swimlane -->
+<div id="attention-swimlane" class="attn-swimlane" role="region" aria-label="Seats and proposals needing attention" hidden></div>
+
+<!-- Interactive Pan/Zoom Board Viewport -->
+<div id="territory-viewport" class="territory-viewport" aria-label="Board viewport: drag to pan, scroll to zoom">
+<div id="territory-world" class="territory-world">
+<div class="territory-stage-stack">
+<div id="territory-graph" class="territory-graph"></div>
+<svg id="canvas-fx-layer" class="canvas-fx-layer" aria-hidden="true"></svg>
+</div>
+</div>
+<div id="marquee-box" class="marquee-box" hidden></div>
+<div id="canvas-tooltip" class="canvas-tooltip" hidden></div>
+</div>
+
+<!-- Multi-Line Constellation Overview -->
+<div id="constellation-view" class="constellation-view" hidden>
+<div class="const-head">
+<div class="const-title"><span class="btn-ic" data-icon="orbit"></span><h2>All lines</h2></div>
+<div class="const-actions">
+<button type="button" id="const-exit-btn" class="btn-glass sm" title="Back to active line (G)"><span class="btn-ic" data-icon="zoom-in"></span><kbd>G</kbd></button>
+</div>
+</div>
+<div id="cosmos-viewport" class="cosmos-viewport" aria-label="All lines overview canvas">
+<div id="cosmos-stage" class="cosmos-stage"></div>
+<div id="cosmos-tooltip" class="canvas-tooltip" hidden></div>
+</div>
+</div>
+
+<!-- Bottom-Left Canvas Tools -->
+<div id="canvas-left-dock" class="canvas-left-dock">
+<div id="canvas-tools" class="canvas-tools" aria-label="Canvas tools">
+<span id="tool-slider" class="seg-slider" aria-hidden="true"></span>
+<button type="button" id="tool-pan-btn" class="zh-btn is-on" title="Pan tool (H)"><span class="btn-ic" data-icon="hand"></span></button>
+<button type="button" id="tool-select-btn" class="zh-btn" title="Box select tool (V)"><span class="btn-ic" data-icon="cursor"></span></button>
+</div>
+</div>
+
+<!-- Bottom-Center Quick Jump Trigger -->
+<button type="button" id="skydive-pill" class="skydive-pill" title="Jump to seat or switch line (⌘K)">
+<span class="sk-dot"></span>
+<span class="sk-label">Jump to @seat / line…</span>
+<kbd class="sk-kbd">⌘K</kbd>
+</button>
+
+<!-- Bottom-Right MiniMap & Zoom HUD -->
+<div id="canvas-minimap" class="canvas-minimap" aria-label="Canvas minimap"></div>
+<div id="zoom-hud" class="zoom-hud" aria-label="Canvas zoom">
+<button type="button" id="zoom-out-btn" class="zh-btn" title="Zoom out (-)"><span class="btn-ic" data-icon="zoom-out"></span></button>
+<button type="button" id="zoom-pct-btn" class="zh-pct" title="Reset zoom to 100% (0)">100%</button>
+<button type="button" id="zoom-in-btn" class="zh-btn" title="Zoom in (+)"><span class="btn-ic" data-icon="zoom-in"></span></button>
+<span class="zh-sep"></span>
+<button type="button" id="zoom-fit-btn" class="zh-btn" title="Fit to viewport (F)"><span class="btn-ic" data-icon="fit"></span></button>
+<button type="button" id="zoom-map-btn" class="zh-btn is-on" title="Toggle minimap (M)"><span class="btn-ic" data-icon="map"></span></button>
+<button type="button" id="zoom-const-btn" class="zh-btn" title="Toggle all lines overview (G)"><span class="btn-ic" data-icon="overview"></span></button>
+</div>
+
+<!-- Account Quota Rail -->
+<div id="account-rail" class="account-rail" aria-label="Account quotas" hidden></div>
+</section>
+
+<!-- Bottom Thread Timeline -->
+<section id="timeline-dock" class="timeline-dock" aria-label="Thread timeline">
+<div class="tl-head">
+<div class="tl-head-left">
+<span class="tl-title-ic" data-icon="timeline"></span>
+<div id="tl-filters" class="tl-filters" role="tablist" aria-label="Timeline filters"></div>
+<span id="tl-coverage" class="tl-cov" hidden></span>
+</div>
+<div class="tl-head-right">
+<span id="tl-hint" class="tl-hint"></span>
+<button type="button" id="tl-toggle-size" class="ic-btn sm" title="Expand / collapse timeline"><span class="btn-ic" data-icon="chevron-up"></span></button>
+</div>
+</div>
+<div id="tl-body" class="tl-body"></div>
+</section>
+</div>
+
+<div id="view-collab" class="collab" hidden>
+<aside class="rail">
+<section class="rail-sec rail-threads"><div class="rail-head"><h3>Threads</h3></div><div id="tasks-filter-bar" class="tasks-filter-bar"><div class="tasks-search-wrap"><span class="btn-ic" data-icon="search"></span><input id="tasks-search" type="search" autocomplete="off" placeholder="Search threads, seats…" aria-label="Filter threads"></div><div id="tasks-status-pills" class="tasks-status-pills" role="tablist" aria-label="Thread status filters"></div></div><p id="tasks-coverage" class="cov-banner" hidden></p><ul id="tasks" class="tasks"></ul></section>
+<section class="rail-sec rail-roster"><div class="rail-head"><h3>Seats</h3></div><div id="roster" class="roster"></div></section>
+</aside>
+<section class="thread">
+<div id="thread-head" class="thread-headwrap"></div>
+<ol id="thread-body" class="timeline"></ol>
+<form id="composer" class="composer">
+<div class="composer-to"><select id="composer-to" class="sr-only-sel" tabindex="-1" aria-hidden="true"></select><button type="button" id="composer-to-btn" class="ui-picker-btn is-composer" disabled title="Sending from the web UI is not supported yet" aria-haspopup="listbox" aria-expanded="false"><span class="btn-ic" data-icon="send"></span><span id="composer-to-label">…</span><span class="ui-picker-chev" data-icon="chevron-down"></span></button><span id="composer-mode" class="composer-mode-pill">Read-only</span><label id="composer-cc-wrap" class="check-pill cc" hidden><input type="checkbox" id="composer-cc" disabled><span>CC</span></label><label class="check-pill"><input type="checkbox" id="composer-now-mode" disabled><span>now</span></label><div id="composer-risks" class="cmd-risks" hidden></div></div>
+<p id="composer-guard" class="cmd-guard" hidden></p>
+<textarea id="composer-text" rows="2" disabled placeholder="Sending messages from the web UI is not supported yet (requires person-sender protocol)."></textarea>
+<div class="composer-foot"><p id="composer-note" class="hint"></p><button type="submit" id="composer-send" class="btn-gold sm" disabled title="Sending from the web UI is not supported yet"><span class="btn-ic" data-icon="send"></span><span>Send unavailable</span></button></div>
+</form>
+</section>
+<aside class="context">
+<div class="context-card">
+<section class="ctx-sec"><h3>Causal links (refs)</h3><div id="rel-map" class="rel-map"></div></section>
+<section class="ctx-sec"><h3>Other open</h3><ul id="rel-list" class="open-list"></ul></section>
+<section class="ctx-sec"><h3>Participants</h3><ul id="participants" class="people"></ul></section>
+</div>
+</aside>
+</div>
+
+<div id="view-dev" class="room dev" hidden>
+<section class="panel dev-prefs"><div class="dev-prefs-left"><h3>Session prefs</h3><span class="btn-ic dev-info-ic" data-icon="info" title="Stored in this tab session only; never modifies local config or rules"></span></div><button type="button" id="default-view-btn" class="btn-subtle sm">Default view: Board</button></section>
+<section class="screen log-panel"><div class="screen-head"><h2>Run log</h2>
+<form id="log-filter"><input name="seat" autocomplete="off" placeholder="seat" aria-label="seat"><input name="subject" autocomplete="off" placeholder="subject" aria-label="subject"><button type="submit" title="Filter logs" aria-label="Filter"><span class="btn-ic" data-icon="filter"></span></button></form></div>
+<ul id="log" class="log"></ul><div id="message" class="message"></div></section>
+<section class="screen rules-panel"><div class="screen-head"><h2>Rules</h2><div class="rules-actions"><span id="rules-verdict" class="rules-verdict" hidden></span><button type="button" id="rules-check-btn" class="ic-btn sm" title="Check rules (rules.check)"><span class="btn-ic" data-icon="check"></span></button><button type="button" id="rules-edit-btn" class="ic-btn sm" title="Read and edit rules (rules.read / rules.write)"><span class="btn-ic" data-icon="edit"></span></button><button type="button" id="rules-save-btn" class="btn-gold sm" title="Write rules (rules.write)" hidden><span class="btn-ic" data-icon="save"></span></button><button type="button" id="rules-cancel-btn" class="ic-btn sm" title="Cancel edit" hidden><span class="btn-ic" data-icon="close"></span></button></div></div><div id="rules"></div></section>
+<section class="panel side-sec"><div class="card-head"><h3>Accounts</h3><div class="card-head-acts"><button id="account-add-btn" type="button" class="ic-btn sm" title="Add account (account.add)"><span class="btn-ic" data-icon="plus"></span></button><button id="accounts-again" type="button" class="ic-btn sm" title="Refresh accounts"><span class="btn-ic" data-icon="refresh"></span></button></div></div><form id="account-add-form" class="acct-add-bar" hidden><select id="acct-add-host" aria-label="host"><option value="claude-code">claude-code</option><option value="dsh">dsh</option><option value="antigravity">antigravity</option></select><input id="acct-add-dir" type="text" placeholder="/path/to/config-dir" autocomplete="off" aria-label="config_dir"><button type="submit" class="btn-gold sm" title="Add account"><span class="btn-ic" data-icon="check"></span></button><button type="button" id="acct-add-cancel" class="ic-btn sm" title="Cancel"><span class="btn-ic" data-icon="close"></span></button></form><div id="accounts"></div></section>
+<section class="panel side-sec"><div class="card-head"><h3>Doctor</h3><button id="doctor-again" type="button" class="ic-btn sm" title="Re-run doctor"><span class="btn-ic" data-icon="refresh"></span></button></div><div id="doctor"></div></section>
+</div>
 </main>
+
+<!-- Cross-Line Quick Jump Palette (⌘K) -->
+<div id="palette-backdrop" class="palette-backdrop" hidden></div>
+<section id="cmd-palette" class="cmd-palette" role="dialog" aria-label="Quick jump to seat or line" hidden>
+<form id="now-composer" class="pal-form">
+<div class="pal-top">
+<div class="pal-top-left">
+<select id="pal-line-select" class="sr-only-sel" tabindex="-1" aria-hidden="true"></select>
+<button type="button" id="pal-line-btn" class="ui-picker-btn is-pal" title="Switch active line" aria-haspopup="listbox" aria-expanded="false"><span id="pal-line-dot" class="ui-picker-dot"></span><span id="pal-line-label">…</span><span class="ui-picker-chev" data-icon="chevron-down"></span></button>
+</div>
+<button type="button" id="pal-close-btn" class="ic-btn" title="Close (Esc)"><span class="btn-ic" data-icon="close"></span></button>
+</div>
+<div class="cmd-input-wrap">
+<input id="now-text" type="search" autocomplete="off" class="ov-search-input" placeholder="Search seats or lines (Enter to open)…">
+</div>
+<div id="pal-results" class="pal-results"></div>
+<div id="now-note-row" class="cmd-note-row"><span id="now-note" class="cmd-note"></span></div>
+<div class="pal-foot">
+<div class="pal-tools">
+<button type="button" id="pal-use-line-btn" class="btn-subtle sm" title="Set selected line as the local active line (line.use)">Set active line</button>
+</div>
+<div class="pal-submit-wrap">
+<button type="submit" id="now-send" class="btn-gold" disabled title="Sending from the web UI is not supported yet"><span class="btn-ic" data-icon="send"></span><span>Send unavailable</span></button>
+</div>
+</div>
+</form>
+</section>
+
+<!-- Status Receipt Toast -->
+<div id="now-receipt" class="toast-receipt" hidden></div>
+
+<!-- Slide-Over Seat Detail Drawer -->
+<div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+<aside id="seat-drawer" class="seat-drawer" role="dialog" aria-label="Seat details" hidden>
+<div class="drawer-head">
+<div class="drawer-head-info">
+<div class="drawer-title-row"><span id="drawer-host-ic" class="drawer-host-ic"></span><h2 id="drawer-seat-name"></h2><span id="drawer-seat-state" class="state-pill"></span></div>
+<p id="drawer-seat-sub" class="hint mono"></p>
+</div>
+<div class="drawer-head-right">
+<div id="drawer-actions" class="drawer-actions"></div>
+<button type="button" id="drawer-close" class="ic-btn" title="Close (Esc)"><span class="btn-ic" data-icon="close"></span></button>
+</div>
+</div>
+<div id="drawer-tabs" class="drawer-tabs" role="tablist" aria-label="Seat detail tabs">
+<span id="drawer-tab-slider" class="seg-slider" aria-hidden="true"></span>
+<button type="button" id="drawer-tab-overview" class="drawer-tab is-on" role="tab" aria-selected="true" title="Overview and queue"><span class="btn-ic" data-icon="layers"></span><span>Overview</span></button>
+<button type="button" id="drawer-tab-transcript" class="drawer-tab" role="tab" aria-selected="false" title="Read-only transcript (seat.transcript.follow)"><span class="btn-ic" data-icon="transcript"></span><span>Transcript</span><span id="drawer-tx-badge" class="drawer-tab-cnt" hidden>0</span></button>
+</div>
+<div class="drawer-split">
+<div id="drawer-overview-pane" class="drawer-pane drawer-pane-left">
+<section id="drawer-ephemeral-sec" class="drawer-ephemeral-sec" hidden></section>
+<section id="drawer-question-sec" class="drawer-sec is-gold-sec" hidden></section>
+<section id="drawer-health-sec" class="drawer-health" hidden></section>
+<section id="drawer-bg-sec" class="drawer-sec is-sky-sec" hidden></section>
+<section id="drawer-steps-sec" class="drawer-sec" hidden>
+<div class="drawer-sec-head"><span class="drawer-subhead">Current steps</span></div>
+<div id="drawer-steps" class="drawer-steps"></div>
+</section>
+<div class="drawer-sec-head"><span class="drawer-subhead">Queue and delivery</span><span id="drawer-queue-cnt" class="badge-muted mono">0</span></div>
+<ul id="drawer-queue" class="queue"></ul>
+<details class="drawer-meta-fold" open>
+<summary class="drawer-subhead">State object fields</summary>
+<dl id="drawer-detail" class="detail"></dl>
+</details>
+</div>
+<div id="drawer-transcript-pane" class="drawer-pane drawer-pane-right" hidden>
+<section id="drawer-result-sec" class="drawer-result-sec" hidden></section>
+<div class="tx-toolbar">
+<div id="drawer-tx-filters" class="tx-filters">
+<button type="button" class="tx-filter is-on" data-tx-filter="all" title="All entries"><span class="btn-ic" data-icon="layers"></span><span>All</span></button>
+<button type="button" class="tx-filter" data-tx-filter="chat" title="Messages only"><span class="btn-ic" data-icon="chat"></span><span>Chat</span></button>
+<button type="button" class="tx-filter" data-tx-filter="tools" title="Tool calls only"><span class="btn-ic" data-icon="tool"></span><span>Tools</span></button>
+</div>
+<span id="drawer-tx-scope" class="badge-muted"><span class="btn-ic" data-icon="lock"></span><span>Read-only</span></span>
+</div>
+<div id="drawer-tx-notice" class="tx-notice" hidden></div>
+<ul id="drawer-tx-list" class="tx-list"></ul>
+</div>
+</div>
+<form id="drawer-composer" class="drawer-composer">
+<textarea id="drawer-compose-input" class="drawer-compose-input" rows="2" disabled placeholder="Sending messages from the web UI is not supported yet."></textarea>
+<div class="drawer-compose-foot">
+<div class="drawer-compose-left">
+<button type="button" id="drawer-compose-attach" class="btn-subtle sm drawer-compose-attach-btn" disabled><span class="btn-ic" data-icon="paperclip"></span><span>Attach</span></button>
+<label class="check-inline"><input type="checkbox" id="drawer-compose-now" disabled><span>now</span></label>
+<span id="drawer-compose-hint" class="hint">Sending messages from the web UI is not supported yet</span>
+</div>
+<button type="submit" id="drawer-compose-send" class="btn-gold sm" disabled><span class="btn-ic" data-icon="send"></span><span>Send unavailable</span></button>
+</div>
+</form>
+</aside>
+
+<!-- 0034 Decision Inbox Confirmation Sheet -->
+<div id="proposal-backdrop" class="drawer-backdrop" hidden></div>
+<section id="proposal-sheet" class="proposal-sheet" aria-label="Proposals and device join confirmation" hidden></section>
+<section id="overlay-shell" class="overlay-shell" aria-label="Desktop overlay" hidden></section>
+<div id="morph-layer" class="morph-layer" aria-hidden="true"></div>
+<div id="ui-menu" class="ui-menu" role="listbox" hidden></div>
+<div id="avatar-popover" class="avatar-popover" role="dialog" aria-label="Seat avatar settings" hidden></div>
+<div id="ui-tooltip" class="ui-tooltip" role="tooltip" hidden></div>
 </body>
 </html>
 `;
 
-const STYLE = `:root { color-scheme: light dark; font-family: system-ui, sans-serif; --line: #8884; }
-body { margin: 0 auto; max-width: 72rem; padding: 1rem; display: grid; gap: 1rem; grid-template-columns: 14rem 1fr; }
-header { grid-column: 1 / -1; }
-@media (max-width: 40rem) { body { grid-template-columns: 1fr; } }
-h1 { font-size: 1.25rem; margin: 0; }
-h2 { font-size: 1.05rem; margin: 1rem 0 0.5rem; }
-h3 { font-size: 0.95rem; margin: 0.75rem 0 0.25rem; }
-#status { margin: 0.25rem 0 0; }
-ul { padding-left: 1.25rem; margin: 0.25rem 0; }
-li, dd, pre, p, span, time { white-space: pre-wrap; overflow-wrap: anywhere; }
-nav ul { list-style: none; padding: 0; }
-button { font: inherit; text-align: left; background: none; border: 1px solid var(--line); border-radius: 4px; padding: 0.15rem 0.4rem; cursor: pointer; }
-button.selected { font-weight: 600; }
-.cards { display: grid; gap: 0.5rem; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); }
-article { border: 1px solid var(--line); border-radius: 6px; padding: 0.5rem; }
-dl { display: grid; grid-template-columns: auto 1fr; gap: 0.1rem 0.6rem; margin: 0.4rem 0 0; }
-dt { opacity: 0.7; }
-dd { margin: 0; }
-.log { list-style: none; padding: 0; max-height: 24rem; overflow: auto; font-family: ui-monospace, monospace; font-size: 0.85rem; }
-pre { background: #8881; padding: 0.5rem; border-radius: 4px; }
-.error { color: #c33; }
-.hint { opacity: 0.7; margin: 0; }
+// Board favicons (same-origin SVG, CSP img-src 'self').
+const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0%" stop-color="#38bdf8"/>
+<stop offset="52%" stop-color="#0ea5e9"/>
+<stop offset="100%" stop-color="#f5b82e"/>
+</linearGradient>
+</defs>
+<rect x="1.5" y="1.5" width="21" height="21" rx="5.5" fill="#111318"/>
+<circle cx="12" cy="12" r="6.5" fill="none" stroke="url(#bg)" stroke-width="1.35" stroke-opacity=".92"/>
+<path d="M12 4.2v2.4M12 17.4v2.4M4.2 12h2.4M17.4 12h2.4" stroke="#ffffff" stroke-opacity=".42" stroke-width="1.2" stroke-linecap="round"/>
+<circle cx="12" cy="12" r="2.3" fill="url(#bg)"/>
+</svg>
 `;
 
-const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#4a6fa5"/></svg>
+const ICON_WORKING = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<rect x="1.5" y="1.5" width="21" height="21" rx="5.5" fill="#111318"/>
+<circle cx="12" cy="12" r="6.8" fill="none" stroke="#38bdf8" stroke-width="2" stroke-dasharray="30 14" stroke-linecap="round"/>
+<circle cx="12" cy="12" r="2.4" fill="#0ea5e9"/>
+</svg>
 `;
 
-/** The files by name under the prefix; "" is the shell. */
-export function uiAssets(): Map<string, Asset> {
-  const assets = new Map<string, Asset>([
+const ICON_QUESTION = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<rect x="1.5" y="1.5" width="21" height="21" rx="5.5" fill="#e5a119"/>
+<path d="M9.1 9.5C9.1 6.5 14.9 6.5 14.9 9.5C14.9 11.4 12.6 12 12 13.4" fill="none" stroke="#111318" stroke-width="2.4" stroke-linecap="round"/>
+<circle cx="12" cy="17.3" r="1.65" fill="#111318"/>
+</svg>
+`;
+
+const ICON_ALERT = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<rect x="1.5" y="1.5" width="21" height="21" rx="5.5" fill="#e11d48"/>
+<path d="M12 6.5V13.5" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round"/>
+<circle cx="12" cy="17.4" r="1.7" fill="#ffffff"/>
+</svg>
+`;
+
+/** The page and its assets, loaded once from disk. */
+export function uiAssets(): ReadonlyMap<string, Asset> {
+  const map = new Map<string, Asset>([
     ["", { type: "text/html; charset=utf-8", body: Buffer.from(SHELL) }],
-    ["app.css", { type: "text/css; charset=utf-8", body: Buffer.from(STYLE) }],
+    [
+      "app.css",
+      {
+        type: "text/css; charset=utf-8",
+        body: readFileSync(new URL("./page/app.css", import.meta.url)),
+      },
+    ],
     ["icon.svg", { type: "image/svg+xml", body: Buffer.from(ICON) }],
+    ["icon-working.svg", { type: "image/svg+xml", body: Buffer.from(ICON_WORKING) }],
+    ["icon-question.svg", { type: "image/svg+xml", body: Buffer.from(ICON_QUESTION) }],
+    ["icon-alert.svg", { type: "image/svg+xml", body: Buffer.from(ICON_ALERT) }],
   ]);
   for (const name of SCRIPTS) {
-    assets.set(name, {
+    map.set(name, {
       type: "text/javascript; charset=utf-8",
       body: readFileSync(new URL(`./page/${name}`, import.meta.url)),
     });
   }
-  return assets;
+  return map;
 }

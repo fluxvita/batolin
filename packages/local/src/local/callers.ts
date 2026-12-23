@@ -110,15 +110,33 @@ interface Location {
   within?: HostProcessRef;
   /** With someSessionOf null: that process. */
   unread?: number;
+  /** The host whose session it is in by a process's features, also when a marker told which. */
+  byFeatures?: string;
+}
+
+/** What tells little of where a caller comes from, for the requests it matters to (4.13). */
+export interface CallerOrigin {
+  /**
+   * Set for an unclaimed session that is one only because nothing tells where it comes from
+   * (4.13 "不知道从哪里来的"): it gave no pid, or one that does not check out; or the process
+   * table, or a process above it, could not be read. Not set for a session known to be one.
+   * A session it names is not counted as that one's (4.14).
+   */
+  unknownOrigin?: UnknownOrigin;
+  /**
+   * Set when a process's features alone told that it is in some session of this host (4.2); which
+   * one, if it is known at all, is by a marker, which anyone can write.
+   */
+  someSessionOf?: string;
+  /** The host session it is in, as far as it is known: an unclaimed one's, or its seat's. */
+  session?: RecordedSession;
 }
 
 /** What identification found for a connection, beyond the Caller sent in the hello reply. */
-interface Identity {
+interface Identity extends CallerOrigin {
   caller: Caller;
   /** The credential the connection was identified by. */
   credentialId?: string;
-  /** For unclaimed sessions: the session it is (to register it, and to retire it after). */
-  session?: RecordedSession;
   /** The pid its hello gave: a rebind retires the connections inside the session it names. */
   pid?: number;
   /** In some session of a host, which is not known: the host's process (Location.within). */
@@ -132,13 +150,6 @@ interface Identity {
    * once nothing can refuse it any more.
    */
   startOver?: boolean;
-  /**
-   * Set for an unclaimed session that is one only because nothing tells where it comes from
-   * (4.13 "不知道从哪里来的"). Not set for a session known to be one. A session it names is not
-   * counted as that one's (4.14); and the requests that change the configuration are to be refused
-   * to these whatever else holds (#478).
-   */
-  unknownOrigin?: UnknownOrigin;
 }
 
 /** How many times a hello is identified again when identities changed meanwhile. */
@@ -374,6 +385,22 @@ export class Callers {
     return new ProtocolError(error.code, `${error.message}; ${why}`, error.extra);
   }
 
+  /** What little tells where this connection's caller comes from (4.13). */
+  origin(conn: Conn): CallerOrigin {
+    const identity = this.identities.get(conn);
+    const { unknownOrigin, someSessionOf } = identity ?? {};
+    const c = identity?.caller;
+    const session =
+      c?.kind === "seat"
+        ? (this.o.identities?.seat(c.line, c.name)?.instance ?? undefined)
+        : identity?.session;
+    return {
+      ...(session === undefined ? {} : { session }),
+      ...(unknownOrigin === undefined ? {} : { unknownOrigin }),
+      ...(someSessionOf === undefined ? {} : { someSessionOf }),
+    };
+  }
+
   /** Forgets a closed connection. */
   closed(conn: Conn): void {
     this.onClose.get(conn)?.();
@@ -467,15 +494,17 @@ export class Callers {
       const caller: Caller = { kind: "unclaimed", line };
       return { caller, session: EMPTY_SESSION, unknownOrigin: "unread" };
     }
+    const some = where.byFeatures === undefined ? {} : { someSessionOf: where.byFeatures };
     if (where.seat !== null) {
       this.checkLine(hello, where.seat.line);
-      return { caller: { kind: "seat", ...where.seat } };
+      return { caller: { kind: "seat", ...where.seat }, ...some };
     }
     if (where.session !== null) {
       return {
         caller: { kind: "unclaimed", line },
         session: where.session,
         ...(where.within === undefined ? {} : { within: where.within }),
+        ...some,
       };
     }
     // 4.14 hello `line`: an operator without one is on the current line.
@@ -729,6 +758,7 @@ export class Callers {
       }
     }
     const hint = this.hintSession(hello);
+    const byFeatures = typeof someSessionOf === "string" ? { byFeatures: someSessionOf } : {};
     if (someSessionOf !== undefined && hint?.host !== someSessionOf) {
       // Never an operator. Its process is not recorded as the session's: it may run others.
       return {
@@ -739,18 +769,27 @@ export class Callers {
         someSessionOf,
         ...(within === undefined ? {} : { within }),
         ...(unread === undefined ? {} : { unread }),
+        ...byFeatures,
       };
     }
     if (hint !== null) {
       const listed = this.o.hostSessions.bySessionId(hint.host as string, hint.sessionId as string);
       if (listed?.claimed) {
-        return { pid: checked, hint, session: hint, seat: claimedRef(listed.claimed) };
+        return {
+          pid: checked,
+          hint,
+          session: hint,
+          seat: claimedRef(listed.claimed),
+          ...byFeatures,
+        };
       }
       const recorded =
         this.o.identities?.seatByRecordedSession(hint.host as string, hint.sessionId as string) ??
         null;
-      if (recorded !== null) return { pid: checked, hint, session: hint, seat: seatRef(recorded) };
-      return { pid: checked, hint, session: hint, seat: null };
+      if (recorded !== null) {
+        return { pid: checked, hint, session: hint, seat: seatRef(recorded), ...byFeatures };
+      }
+      return { pid: checked, hint, session: hint, seat: null, ...byFeatures };
     }
     return { pid: checked, hint: null, session: null, seat: null };
   }
