@@ -115,10 +115,20 @@ function summaryOf(args, r) {
 
 /** Characters a terminal would act on, or that are there without being seen: shown as "?". */
 const UNSEEN = new RegExp(${JSON.stringify(UNSEEN.source)}, "gv");
+/** Of how many replies the plugin remembers whom they went to, for their cards. */
+const REPLIES_KEPT = 100;
 /** The most of a message a card shows (as much as of one received). */
 export const CARD_TEXT_MAX = 4000;
 
-const line = (text) => String(text ?? "").replace(UNSEEN, "?");
+/** The most of a card's head, or of why a message was not sent, shown on its one line. */
+const CARD_LINE_MAX = 200;
+
+/** A text on one line of a card, cut when long. */
+const line = (text) => {
+  const all = [...String(text ?? "")];
+  const shown = all.slice(0, CARD_LINE_MAX).join("").replace(UNSEEN, "?");
+  return all.length <= CARD_LINE_MAX ? shown : shown + "…";
+};
 
 /** A message's text as a card shows it: its lines kept, cut with how much there is. */
 function cardText(text) {
@@ -389,7 +399,7 @@ export function apply(ctx, config = {}) {
   /** Why the tool batolin is not registered, told to the adapter once connected; null: it is. */
   let toolProblem = null;
   let unregister = null;
-  /** Whom each reply went to, by its message's id, until its result is kept. */
+  /** Whom the last replies went to, by their messages' ids (kept: dsh may ask more than once). */
   const repliedTo = new Map();
   try {
   const tool = defineTool({
@@ -418,7 +428,6 @@ export function apply(ctx, config = {}) {
       // For the card alone, kept with the result: whom a reply went to. The model never sees it.
       presentationMeta: (_args, value) => {
         const to = repliedTo.get(value?.id);
-        repliedTo.delete(value?.id);
         return to === undefined ? {} : { to };
       },
     },
@@ -438,6 +447,7 @@ export function apply(ctx, config = {}) {
       const r = await publish(session, args ?? {}, exec?.signal);
       if (action === "reply" && typeof r.id === "string" && typeof r.to === "string") {
         repliedTo.set(r.id, r.to);
+        if (repliedTo.size > REPLIES_KEPT) repliedTo.delete(repliedTo.keys().next().value);
       }
       return {
         action,

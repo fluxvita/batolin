@@ -539,7 +539,12 @@ test("the tool's card: what was sent to whom; the model's result as before", asy
         ? { ok: false, code: "not_allowed", message: "the rules\nsay no\x1b[2J" }
         : p.action === "status"
           ? { ok: true, id: null, status: { line: "team", seat: "dev", connected: true } }
-          : { ok: true, id: "01MID", to: p.action === "reply" ? "orch" : null, status: null },
+          : {
+              ok: true,
+              id: p.action === "reply" && p.id !== "9T4N" ? `01${p.id}` : "01MID",
+              to: p.action === "reply" ? "orch" : null,
+              status: null,
+            },
   });
   await s.channel.listen();
   s.start();
@@ -579,6 +584,22 @@ test("the tool's card: what was sent to whom; the model's result as before", asy
   assert.equal(text(refused.done), "not sent: not_allowed: the rules?say no?[2J\n\nrefused");
   const long = await shown({ action: "send", to: "orch", text: `\x1b${"é".repeat(5000)}` });
   assert.match(text(long.done), /^\?é+\n\[truncated: 4000 of 5001 characters\]$/);
+  const far = `r${"é".repeat(300)}`;
+  const cut = await shown({ action: "send", to: far, text: "x" });
+  assert.equal(cut.done.title, `batolin · send → r${"é".repeat(199)}…`);
+  const why = [{ type: "text", text: "é".repeat(300) }];
+  const failed = tool.presentResult({ action: "send", to: "x", text: "hi" }, { content: why });
+  assert.equal(text(failed), `not sent: ${"é".repeat(200)}…\n\nhi`);
+  // Whom a reply went to: asked again, the same; of the last hundred only.
+  const meta = (id: string) => tool.output.presentationMeta({}, { id });
+  assert.deepEqual([meta("01MID"), meta("01MID")], [{ to: "orch" }, { to: "orch" }]);
+  for (let i = 0; i < 100; i++) {
+    await tool.execute({ action: "reply", id: `N${i}`, text: "ok" }, { agent: agent(S1) });
+  }
+  assert.deepEqual(
+    [meta("01MID"), meta("01N0"), meta("01N99")],
+    [{}, { to: "orch" }, { to: "orch" }],
+  );
   const broken = tool.presentResult({ action: "send", to: "x" }, { content: [], isError: true });
   assert.match(text(broken), /^not sent: /);
 });
