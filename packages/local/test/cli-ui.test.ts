@@ -253,11 +253,16 @@ describe("batolin ui", () => {
     const none = await api(server, credential, { op: "status.get", line: "nosuch" });
     assert.deepEqual([none.ok, none.error?.code], [false, "unknown_name"]);
     assert.equal(r.backend().openConnections, 1, "no connection for a line not there");
-    for (const line of names) {
+    const ask = async (line: string) => {
       const g = await api(server, credential, { op: "status.get", line });
       assert.equal(g.ok, true, `${line}: ${JSON.stringify(g)}`);
       assert.ok(r.backend().openConnections <= 1 + MAX_LINE_CONNECTIONS);
-    }
+    };
+    // Up to the cap side by side (one after another they take most of the time a test has, on a
+    // busy computer all of it), then past it one at a time.
+    await Promise.all(names.slice(0, MAX_LINE_CONNECTIONS).map(ask));
+    assert.equal(r.backend().openConnections, 1 + MAX_LINE_CONNECTIONS);
+    for (const line of names.slice(MAX_LINE_CONNECTIONS)) await ask(line);
     assert.equal(r.backend().openConnections, 1 + MAX_LINE_CONNECTIONS);
     r.stop();
     await r.done;

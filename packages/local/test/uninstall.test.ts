@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,8 +20,16 @@ import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { dataDirId } from "../src/data-id.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { localParts } from "../src/local/process.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { Store } from "../src/local/store/store.ts";
-import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
+import {
+  alive,
+  assertNotRoot,
+  identity,
+  inProcessWithStore,
+  Sandbox,
+  writeFileSync,
+} from "./helpers.ts";
 import { TEST_COMMANDS } from "./test-commands.ts";
 
 assertNotRoot();
@@ -168,7 +177,7 @@ describe("batolin uninstall: the stop step, with a fake local process", () => {
    */
   function fake(
     t: TestContext,
-    o: { sticks?: boolean; propose?: () => never; cloud?: string } = {},
+    o: { sticks?: boolean; propose?: () => never; cloud?: string; pid?: number } = {},
   ) {
     const sb = new Sandbox(t);
     const asked: { op: string; params: unknown }[] = [];
@@ -190,7 +199,7 @@ describe("batolin uninstall: the stop step, with a fake local process", () => {
           if (!o.sticks) stopped = true;
           return { stopping: [{ line: "default", seat: "bot", instance: "1.2" }] };
         }
-        if (op === "local.status") return { cloud: { state: o.cloud ?? "connected" } };
+        if (op === "local.status") return { cloud: { state: o.cloud ?? "connected" }, pid: o.pid };
         if (op === "cloud.propose" && o.propose !== undefined) o.propose();
         return {};
       },
@@ -248,6 +257,112 @@ describe("batolin uninstall: the stop step, with a fake local process", () => {
     assert.equal(f.result().stop.ok, false);
     assert.equal(f.result().data_dir.deleted, false);
     assert.ok(existsSync(f.sb.home));
+  });
+
+  // Fails if --purge deletes the data directory once the local process no longer answers, its
+  // process still there with files to finish with; or if one that does not exit in time does not
+  // keep the directory.
+  it("--purge: deleted only once the process has exited", async (t) => {
+    const lingering = (ms: number) => {
+      const child = spawn(process.execPath, ["-e", `setTimeout(() => {}, ${ms})`]);
+      t.after(() => child.kill("SIGKILL"));
+      return child.pid as number;
+    };
+    const purge = { values: { yes: true, purge: true }, positionals: [] };
+    const pid = lingering(800);
+    const f = fake(t, { pid });
+    let early = false;
+    const watch = setInterval(() => {
+      if (!existsSync(f.sb.home) && alive(pid)) early = true;
+    }, 5);
+    t.after(() => clearInterval(watch));
+    await uninstallCommand({ stopWaitMs: 20_000 }).run(f.ctx, purge);
+    assert.equal(f.result().data_dir.deleted, true);
+    assert.equal(alive(pid), false);
+    assert.equal(early, false, "not before it exited");
+    const stuck = fake(t, { pid: lingering(60_000) });
+    assert.equal(await uninstallCommand({ stopWaitMs: 300 }).run(stuck.ctx, purge), EXIT.error);
+    assert.equal(stuck.result().data_dir.deleted, false);
+  });
+
+  // Fails if what is not certain is taken for "not running" and --purge deletes the data
+  // directory: the local process started after the first look and refusing (stopping, for longer
+  // than is waited for), or not answering while its process still has the directory open; or if a
+  // leftover lock, its pid another program's by now, keeps the directory for ever.
+  it("--purge: not deleted unless it is certain that none runs", async (t) => {
+    const purge = { values: { yes: true, purge: true }, positionals: [] };
+    const gone = new LocalUnavailable("not running");
+    const stopping = new RequestError({ code: "internal", message: "it is stopping" });
+    /** Uninstall where connecting gives `gone`, once at the stop step `then`; `pid` in the lock. */
+    let said = "";
+    let lock = "";
+    const run = async (
+      then: Error,
+      pid: number | null,
+      stopWaitMs = 300,
+      snapshots?: ProcessSnapshots,
+    ) => {
+      const f = fake(t);
+      lock = join(f.sb.home, "local.pid");
+      if (pid !== null) writeFileSync(join(f.sb.home, "local.pid"), `${pid}\n`, { mode: 0o600 });
+      const connect = async () => {
+        throw existsSync(join(f.sb.home, "disabled")) ? then : gone;
+      };
+      // As a person sees it (--json leaves the text out).
+      said = "";
+      const stdout = new PassThrough().on("data", (d: Buffer) => {
+        said += d.toString();
+      });
+      const ctx = { ...f.ctx, connect, stdout, json: false } as unknown as CommandContext;
+      const deps = { stopWaitMs, ...(snapshots === undefined ? {} : { snapshots }) };
+      const code = await uninstallCommand(deps).run(ctx, purge);
+      await new Promise((done) => setImmediate(done));
+      said += f.stderr.join("");
+      return { code, deleted: !existsSync(f.sb.home) };
+    };
+    /** A process looking like a local process (its entry point), or not, living `ms`. */
+    const lives = (ms: number, local = true) => {
+      const dir = join(new Sandbox(t).home, local ? "local" : "other");
+      mkdirSync(dir);
+      const entry = join(dir, "main.js");
+      writeFileSync(entry, `setTimeout(() => {}, ${ms})`);
+      const child = spawn(process.execPath, [entry]);
+      t.after(() => child.kill("SIGKILL"));
+      return child.pid as number;
+    };
+    const kept = { code: EXIT.error, deleted: false };
+    const deleted = { code: EXIT.ok, deleted: true };
+    assert.deepEqual(await run(stopping, null), kept, "refused");
+    assert.match(said, /still running: batolin local stop, then this again/);
+    const silent = lives(60_000);
+    assert.deepEqual(await run(gone, silent), kept, "no answer, its process there");
+    // batolin local stop would say that none runs: the way out is another.
+    assert.doesNotMatch(said, /batolin local stop/);
+    assert.ok(said.includes(`process ${silent} still holds`), said);
+    assert.ok(said.includes(lock), "the lock file named");
+    assert.match(
+      said,
+      /If it is not this data directory's batolin .*delete that lock file, then run this again/,
+    );
+    const finishing = lives(700);
+    const waited = await run(gone, finishing, 20_000);
+    assert.deepEqual(waited, deleted, "waited for, then deleted");
+    assert.equal(alive(finishing), false);
+    const other = await run(gone, lives(60_000, false));
+    assert.deepEqual(other, deleted, "another program's pid");
+    // What it is cannot be told: taken for a local process, whatever it is.
+    const unread = new ProcessSnapshots({
+      read: async () => {
+        throw new Error("ps failed");
+      },
+    });
+    const absent = new ProcessSnapshots({ read: async () => "" });
+    for (const table of [unread, absent]) {
+      const program = lives(60_000, false);
+      assert.deepEqual(await run(gone, program, 300, table), kept, "the process table not read");
+    }
+    const none = await run(gone, null);
+    assert.deepEqual(none, deleted, "none runs");
   });
 
   // Fails if an interruption while submitting the revocation is taken for a failure to submit

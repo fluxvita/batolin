@@ -55,7 +55,7 @@ export const TEXT_MAX_BYTES = 2048;
 // Control and invisible characters (5.10 status.report), and lone surrogates, which the hub
 // refuses: each is shown as "?". Line breaks and tabs become a space first, so a multi-line
 // message stays readable as one line of plain text.
-const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Cs}]/gu;
+export const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Cs}]/gu;
 
 /** The text made visible and cut to TEXT_MAX_BYTES at a character boundary. */
 export function clip(text: string): { text: string; truncated: boolean } {
@@ -119,7 +119,7 @@ const CHUNK = 256 * 1024;
 const MAX_ZSTD_READ = 16 * 1024 * 1024;
 /** What one zstd frame may decode to: a frame decoding to more is skipped, never held whole. */
 const MAX_FRAME_OUTPUT = 16 * 1024 * 1024;
-/** The longest line kept across frames; past it, the line is dropped up to its newline. */
+/** The longest line taken; past it, the line is dropped up to its newline. */
 const MAX_LINE = 4 * 1024 * 1024;
 
 /** The most entries one `adapter.transcript` carries; the local process refuses more (4.14). */
@@ -312,7 +312,7 @@ export class TranscriptFollower {
   private parse: LineParser | null = null;
   /** zstd: the text after the last newline of what was decoded, ended by a later frame. */
   private rest = "";
-  /** zstd: a line past maxLine is being dropped, up to its newline. */
+  /** A line longer than is taken is being dropped, up to its newline. */
   private dropping = false;
 
   /**
@@ -338,13 +338,7 @@ export class TranscriptFollower {
     if (this.rest.length > maxLine) {
       this.rest = "";
       this.dropping = true;
-      skipped = [
-        finish({
-          at: null,
-          kind: "unknown",
-          text: `[a line of the record was skipped: it is longer than ${maxLine} characters]`,
-        }),
-      ];
+      skipped = [skippedLine(`${maxLine} characters`)];
     }
     if (lastNewline < 0) return skipped;
     if (this.parse === null) this.parse = this.o.parser();
@@ -454,21 +448,28 @@ export class TranscriptFollower {
       if (info.size < this.offset) throw Object.assign(new Error("shrank"), { code: "SHRANK" });
       if (info.size === this.offset) return [];
       if (this.o.framing === "zstd") return await this.readFromZstd(file, info.size);
-      const length = Math.min(info.size - this.offset, 4 * 1024 * 1024);
+      const length = Math.min(info.size - this.offset, MAX_LINE);
       const buffer = Buffer.alloc(length);
       const { bytesRead } = await file.read(buffer, 0, length, this.offset);
       const data = buffer.subarray(0, bytesRead);
       const lastNewline = data.lastIndexOf(0x0a);
       if (lastNewline < 0) {
-        // One line longer than the read: skip it whole rather than wait for ever.
-        if (bytesRead === 4 * 1024 * 1024) this.offset += bytesRead;
-        return [];
+        // One line longer than the read: skip it whole rather than wait for ever, and say so once.
+        if (bytesRead < MAX_LINE) return [];
+        this.offset += bytesRead;
+        if (this.dropping) return [];
+        this.dropping = true;
+        return [skippedLine(`${MAX_LINE} bytes`)];
       }
       this.offset += lastNewline + 1;
+      // The end of a line being skipped is no line of its own.
+      const from = this.dropping ? data.indexOf(0x0a) + 1 : 0;
+      this.dropping = false;
+      if (from > lastNewline) return [];
       if (this.parse === null) this.parse = this.o.parser();
       const parse = this.parse;
       return data
-        .subarray(0, lastNewline)
+        .subarray(from, lastNewline)
         .toString("utf8")
         .split("\n")
         .flatMap((line) => safeParse(parse, line))
@@ -477,6 +478,12 @@ export class TranscriptFollower {
       await file.close();
     }
   }
+}
+
+/** The entry that says a line was left out. */
+function skippedLine(limit: string): TranscriptEntry {
+  const text = `[a line of the record was skipped: it is longer than ${limit}]`;
+  return finish({ at: null, kind: "unknown", text });
 }
 
 function safeParse(parse: LineParser, line: string): RawEntry[] {

@@ -230,6 +230,42 @@ test("now steers a running session, turn follows up; flushed; every message from
   assert.equal(s.mod.SOURCE, "plugin:batolin");
   assert.ok(a.sent.every((x) => x.message.source.kind === "plugin:batolin"));
   assert.deepEqual(a.sent[0]?.message.content, [{ type: "text", text: "batch one" }]);
+  assert.deepEqual(a.sent[0]?.message.source, { kind: "plugin:batolin" }, "nothing to show");
+});
+
+// Fails if a batch with something to show a person is not in the shape dsh-tui draws (form relay,
+// a transcript with its text), any of that is in what the model gets, a field is left undefined
+// (dsh refuses the message), or a batch with nothing to show gets the shape.
+test("what a person is shown goes in the source, never in what the model gets", async (t) => {
+  const s = await setup(t);
+  await s.channel.listen();
+  s.start();
+  const a = agent(S1);
+  s.emit("agent/created", { agent: a });
+  await until(() => s.channel.sessions().size === 1);
+  const shown = { sender: "orch", session: "default:orch", text: "re: your AB12\nfor the person" };
+  await s.channel.deliver("/h/dsh", S1, "turn", "for the model", shown);
+  await s.channel.deliver("/h/dsh", S1, "turn", "two", { ...shown, sender: "a, b", session: null });
+  await s.channel.deliver("/h/dsh", S1, "turn", "three", { ...shown, text: "" });
+  const [one, two, three] = a.sent.map((x) => x.message);
+  assert.deepEqual(one?.source, {
+    kind: "plugin:batolin",
+    form: "relay",
+    transcript: {
+      plugin: "batolin",
+      action: "receive",
+      sender: "orch",
+      sessionId: "default:orch",
+      text: "re: your AB12\nfor the person",
+    },
+  });
+  assert.deepEqual(one?.content, [{ type: "text", text: "for the model" }], "the model's alone");
+  assert.deepEqual(
+    (two?.source as { transcript?: object } | undefined)?.transcript,
+    { plugin: "batolin", action: "receive", sender: "a, b", sessionId: "", text: shown.text },
+    "no one session: empty, never undefined",
+  );
+  assert.deepEqual(three?.source, { kind: "plugin:batolin" });
 });
 
 test("a flush that fails, or a session it does not serve, answers not ok", async (t) => {

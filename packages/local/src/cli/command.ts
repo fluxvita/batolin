@@ -86,6 +86,8 @@ export interface CommandContext {
     autospawn?: boolean;
     line?: string;
     ignoreDisabled?: boolean;
+    /** How long to wait for one that is stopping (ConnectOptions); 0: said as it is. */
+    stoppingWaitMs?: number;
   }): Promise<Client>;
   /**
    * Writes one result: with `--json` as one line of JSON (so a stream gives NDJSON), otherwise
