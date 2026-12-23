@@ -110,7 +110,7 @@ interface RunInfo {
   approvalTimeoutMs: number | null;
 }
 
-/** The most sessions told of one process (4.14 `session_processes`, initial value). */
+/** Up to how many sessions of one process are told (4.14 `session_processes`, initial value). */
 const PROCESS_SESSIONS_MAX = 64;
 
 /** How long an approval waits for an answer before it is rejected (0038, initial value). */
@@ -606,7 +606,10 @@ export class DshAdapter {
                 return {
                   pid: p.pid,
                   ...(p.started_at === null ? {} : { started_at: p.started_at }),
-                  ...(ids.length === 0 ? {} : { sessions: ids.slice(0, PROCESS_SESSIONS_MAX) }),
+                  // All or none: seats missing from a list cut short would pick a wrong line.
+                  ...(ids.length === 0 || ids.length > PROCESS_SESSIONS_MAX
+                    ? {}
+                    : { sessions: ids }),
                 };
               }),
             }),

@@ -478,6 +478,7 @@ describe("the processes an adapter reports (4.14 session_processes)", () => {
       ["two lines", ["d1", "d3"]],
       ["no seats", ["plain"]],
       ["none told", []],
+      ["too many to tell", ["d1", ...Array.from({ length: 64 }, (_, i) => `x${i}`)]],
     ] as const) {
       await tell([...sessions]);
       const c = await chosen(s, { pid: 300 });

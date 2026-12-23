@@ -1529,7 +1529,7 @@ const SESSION_PROCESSES_MAX = 64;
 interface ReportedProcess {
   pid: number;
   started_at: number | null;
-  /** The ids of the sessions in it now; none from an adapter that does not say. */
+  /** The ids of all the sessions in it now; none when they are not known, or too many. */
   sessions: string[];
 }
 
@@ -1539,7 +1539,7 @@ interface RunningProcess {
   sessions: string[];
 }
 
-/** The most sessions of one process that are told (4.14, initial value); the rest are left out. */
+/** Up to how many sessions of one process are told (4.14, initial value): past it, not known. */
 const PROCESS_SESSIONS_MAX = 64;
 
 /** `session_processes` (4.14): `[{pid, started_at?, sessions?}]`, optional. */
@@ -1565,7 +1565,7 @@ function parseProcesses(value: unknown): ReportedProcess[] {
     return {
       pid,
       started_at: (at as number | undefined) ?? null,
-      sessions: (ids as string[]).slice(0, PROCESS_SESSIONS_MAX),
+      sessions: ids.length > PROCESS_SESSIONS_MAX ? [] : (ids as string[]),
     };
   });
 }

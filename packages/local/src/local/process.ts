@@ -119,7 +119,6 @@ export const STOP_INSTANCES_MS = 30_000;
 /** How long a seat whose name the hub refused is kept for its session to be told (5.0). */
 const LET_GO_MS = 10_000;
 
-/** The local process: owns the socket and the lock of one data directory. */
 /** The most lines with seats a hello reply names (4.14 `lines`, initial value). */
 const HELLO_LINES_MAX = 5;
 
@@ -133,6 +132,7 @@ const FOLLOW_EVENTS: ReadonlySet<string> = new Set([
   "line",
 ]);
 
+/** The local process: owns the socket and the lock of one data directory. */
 export class LocalProcess {
   private readonly paths: Paths;
   private readonly log: LocalLog;
