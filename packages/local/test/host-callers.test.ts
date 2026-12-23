@@ -504,6 +504,9 @@ describe("the processes an adapter reports (4.14 session_processes)", () => {
     const text = [
       row(200, 1, "claude", "claude --resume x"),
       row(300, 200, "node", `${NODE} ${CLI} seat register dev`),
+      // Another session, which no adapter lists, with a command in it.
+      row(500, 1, "claude", "claude"),
+      row(600, 500, "node", `${NODE} ${CLI} seat register dev`),
     ].join("\n");
     const s = await serve(t, text);
     const a = await s.adapter(claude(null));
@@ -527,6 +530,7 @@ describe("the processes an adapter reports (4.14 session_processes)", () => {
     const hint = { session_hint: { host: "claude-code", session_id: "c1" } };
     assert.deepEqual(await register("hooked", "env", { pid: 300 }), []);
     assert.deepEqual(await register("marked", "command", hint), []);
+    assert.deepEqual(await register("elsewhere", "command", { ...hint, pid: 600 }), []);
     assert.deepEqual(await register("dev", "command", { pid: 300 }), [
       ["c1", "dev", "session", "notes", 200],
     ]);
