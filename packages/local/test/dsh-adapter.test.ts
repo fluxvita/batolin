@@ -3,7 +3,7 @@
 // run, and nothing under ~/.dsh is read (DSH_HOME points at a temporary directory).
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -13,7 +13,13 @@ import {
   RequestError,
 } from "../src/adapters/claude-code/link.ts";
 import type { LaunchEvent } from "../src/adapters/claude-code/types.ts";
-import { contextOf, DshAdapter, type DshOptions, runInfo } from "../src/adapters/dsh/adapter.ts";
+import {
+  contextOf,
+  DshAdapter,
+  type DshOptions,
+  runInfo,
+  sessionsOnDisk,
+} from "../src/adapters/dsh/adapter.ts";
 import type { BatchOptions, BatchResult } from "../src/adapters/dsh/batch.ts";
 import { declaration } from "../src/adapters/dsh/declaration.ts";
 
@@ -244,6 +250,7 @@ test("a session someone has open waits and is tried again; a batch at a time per
 
 test("the scan lists sessions still on disk, and a working then idle state", async (t) => {
   const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
+  mkdirSync(join(r.dshHome, "sessions"));
   await r.adapter.onEvent({ event: "launch", ...launch() });
   await r.adapter.scanOnce();
   const listed = r.ops("adapter.sessions").at(-1)?.params;
@@ -392,10 +399,11 @@ test("transcript.open follows a held session's zstd record; others end gone", as
 async function pluginRig(
   t: TestContext,
   answer: (op: string, params: Record<string, unknown>) => unknown,
+  over: Partial<DshOptions> = {},
 ) {
   const { connect } = await import("node:net");
   const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
-  const r = await rig(t, answer, { pluginSocket: sock });
+  const r = await rig(t, answer, { pluginSocket: sock, ...over });
   const socket = connect(sock);
   await new Promise<void>((res) => socket.once("connect", () => res()));
   t.after(() => socket.destroy());
@@ -424,6 +432,7 @@ async function pluginRig(
     sock,
     got,
     send,
+    drop: () => socket.destroy(),
     setAnswer: (f: typeof deliverAnswer) => {
       deliverAnswer = f;
     },
@@ -520,6 +529,251 @@ test("a plugin session's state follows the plugin: running, and waiting on an ap
   assert.deepEqual(last()?.["observed"], { host_status: "idle", host_state: "idle" });
 });
 
+/** A plugin connecting again to `sock`, its first list sent: the batches it is given, by text. */
+async function again(
+  t: TestContext,
+  p: { sock: string; dshHome: string },
+  sessions: { session_id: string; title: string }[],
+): Promise<{ texts: string[]; drop: () => void }> {
+  const { connect } = await import("node:net");
+  const texts: string[] = [];
+  const socket = connect(p.sock);
+  t.after(() => socket.destroy());
+  socket.setEncoding("utf8");
+  let buf = "";
+  socket.on("data", (d: string) => {
+    buf += d;
+    for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
+      const m = JSON.parse(buf.slice(0, nl)) as Record<string, unknown>;
+      buf = buf.slice(nl + 1);
+      if (m["type"] === "hello") {
+        socket.write(`${JSON.stringify({ type: "sessions", sessions })}\n`);
+      } else if (m["type"] === "deliver") {
+        texts.push(m["text"] as string);
+        const id = m["delivery_id"];
+        socket.write(`${JSON.stringify({ type: "delivered", delivery_id: id, ok: true })}\n`);
+      }
+    }
+  });
+  await new Promise<void>((res) => socket.once("connect", () => res()));
+  const hello = { type: "hello", version: "0.0.0", dsh_home: p.dshHome, profile: "web", pid: 8 };
+  socket.write(`${JSON.stringify(hello)}\n`);
+  return { texts, drop: () => socket.destroy() };
+}
+
+const eventually = async (pred: () => boolean) => {
+  for (let i = 0; i < 1000 && !pred(); i++) await new Promise((x) => setTimeout(x, 2));
+};
+
+// Fails if what is only away for now is taken for a person's session being gone, and its seat let
+// go: DSH_HOME not there (its disk not mounted), or there and empty, no sessions directory, or a
+// workspace linked to a place not there. Also if the session itself is dropped from the list.
+test("a disk that is away: the account not read, the session still listed", async (t) => {
+  const base = mkdtempSync(join(tmpdir(), "bl-dshaway-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const other = join(base, "home");
+  const real = join(base, "real");
+  const make = () => {
+    mkdirSync(join(real, S2), { recursive: true });
+    mkdirSync(join(other, "sessions"), { recursive: true });
+    symlinkSync(real, join(other, "sessions", "-w-"));
+  };
+  make();
+  const r = await rig(t, () => ({}));
+  const host_env = { DSH_HOME: other };
+  const ref = { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0 };
+  await r.adapter.onEvent({
+    event: "instances",
+    instances: [{ ...ref, host_env }],
+    scan: [host_env],
+  });
+  const list = async () => {
+    await r.adapter.scanOnce();
+    const p = r.ops("adapter.sessions").at(-1)?.params as {
+      sessions: { session_id: string }[];
+      listed: unknown[];
+    };
+    return { sessions: p.sessions.map((s) => s.session_id), listed: p.listed };
+  };
+  assert.deepEqual(await list(), { sessions: [S2], listed: [host_env] }, "seen on disk");
+  const away: [string, () => void][] = [
+    ["no DSH_HOME", () => rmSync(other, { recursive: true })],
+    ["an empty DSH_HOME", () => mkdirSync(other)],
+    [
+      "a workspace's target not there",
+      () => {
+        make();
+        rmSync(real, { recursive: true });
+      },
+    ],
+  ];
+  for (const [why, change] of away) {
+    change();
+    assert.deepEqual(await list(), { sessions: [S2], listed: [] }, why);
+  }
+  // The workspace itself removed: read in full, and the session is gone.
+  rmSync(join(other, "sessions", "-w-"));
+  assert.deepEqual(await list(), { sessions: [], listed: [host_env] });
+});
+
+// Fails if a session a person has just opened, not on disk yet, is taken for gone when its plugin
+// goes; or a session of another account is looked for under the default DSH_HOME, not its
+// plugin's, once the plugin is away.
+test("the plugin gone: one not written yet stays; one is looked for under its plugin's home", async (t) => {
+  const other = mkdtempSync(join(tmpdir(), "bl-dshother-"));
+  t.after(() => rmSync(other, { recursive: true, force: true }));
+  const p = await pluginRig(t, (op) => (op === "adapter.claim" ? { instance: "2.1" } : {}));
+  mkdirSync(join(p.dshHome, "sessions"));
+  mkdirSync(join(other, "sessions", "-w-"), { recursive: true });
+  const host_env = { DSH_HOME: other };
+  await p.adapter.onEvent({ event: "scan", scan: [{}, host_env] });
+  const S = { session_id: S2, title: "default:review" };
+  const plugin = await again(t, { sock: p.sock, dshHome: other }, [S]);
+  await eventually(() => p.ops("adapter.claim").length > 0);
+  await p.adapter.scanOnce();
+  plugin.drop();
+  await new Promise((x) => setTimeout(x, 20));
+  const last = async () => {
+    await p.adapter.scanOnce();
+    return p.ops("adapter.sessions").at(-1)?.params;
+  };
+  const row = { session_id: S2, pid: null, name: null, status: null, state: null, host_env };
+  assert.deepEqual(await last(), { sessions: [row], listed: [{}, host_env] }, "not written yet");
+  mkdirSync(join(other, "sessions", "-w-", S2));
+  assert.deepEqual(await last(), { sessions: [row], listed: [{}, host_env] }, "on disk there");
+  rmSync(join(other, "sessions", "-w-", S2), { recursive: true });
+  assert.deepEqual(await last(), { sessions: [], listed: [{}, host_env] }, "seen, then deleted");
+});
+
+/** What an instance's reports say can be sent to it, in order, each change once. */
+const pushes = (p: { ops: (op: string) => { params: Record<string, unknown> }[] }) =>
+  p
+    .ops("seat.report")
+    .flatMap((r) => (r.params["capabilities"] as { push: string[] } | undefined)?.push.join() ?? [])
+    .filter((x, i, all) => x !== all[i - 1]);
+
+// Fails if an instance whose dsh is closed is not reported to take no push (the local process
+// would push to it), or not reported again once its plugin has the session. dsh-e2e has the rest.
+test("the plugin away: no push; back: now and turn again", async (t) => {
+  const p = await pluginRig(t, (op) => (op === "adapter.claim" ? { instance: "2.1" } : {}));
+  const S = { session_id: S2, title: "default:review" };
+  p.send({ type: "sessions", sessions: [S] });
+  await eventually(() => pushes(p).length === 1);
+  p.drop();
+  await new Promise((x) => setTimeout(x, 20));
+  await p.adapter.scanOnce();
+  assert.deepEqual(pushes(p), ["now,turn", ""]);
+  await again(t, p, [S]);
+  await eventually(() => pushes(p).length === 3);
+  assert.deepEqual(pushes(p), ["now,turn", "", "now,turn"]);
+});
+
+// Fails if a batch for a session whose plugin is away is answered failed before the local process
+// is told nothing can be sent (it would push it again at once, until given up); or if a new
+// instance (a rename) is not told what can be sent to it.
+test("a batch with the plugin away: no push reported first, then failed", async (t) => {
+  const p = await pluginRig(t, () => ({}));
+  p.drop();
+  const ref = { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0 };
+  const instances = [{ ...ref, host_env: {} }];
+  await p.adapter.onEvent({ event: "instances", instances, scan: [{}] });
+  await p.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "one" });
+  const ops = p.sent.map((s) => s.op).filter((op) => op === "seat.report" || op === "inbox.ack");
+  assert.deepEqual(ops, ["seat.report", "inbox.ack"]);
+  assert.deepEqual(pushes(p), [""]);
+  assert.deepEqual(
+    ["stage", "reason"].map((k) => p.ops("inbox.ack")[0]?.params[k]),
+    ["failed", "no_plugin"],
+  );
+  await p.adapter.onEvent({ event: "assigned", ...ref, seat: "fe", instance: "3.1" });
+  await p.adapter.scanOnce();
+  const last = p.ops("seat.report").at(-1)?.params;
+  assert.deepEqual(
+    [last?.["instance"], last?.["capabilities"]],
+    ["3.1", { push: [], confirms: true }],
+  );
+});
+
+// Fails if a batch the plugin was given and never answered is acked as anything but unconfirmed
+// (4.14: failed is for one that certainly did not enter the session, and is sent again).
+test("a batch the plugin never answers: unconfirmed", async (t) => {
+  const p = await pluginRig(t, () => ({}), { pluginAnswerMs: 30 });
+  const ref = { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0 };
+  const instances = [{ ...ref, host_env: {} }];
+  await p.adapter.onEvent({ event: "instances", instances, scan: [{}] });
+  p.send({ type: "sessions", sessions: [{ session_id: S2, title: "default:review" }] });
+  await eventually(() => pushes(p).at(-1) === "now,turn");
+  p.setAnswer(() => ({ type: "nothing" }));
+  await p.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "one" });
+  assert.equal(p.got.filter((m) => m["type"] === "deliver").length, 1);
+  assert.deepEqual(p.ops("inbox.ack")[0]?.params, {
+    line: "default",
+    seat: "review",
+    instance: "2.1",
+    ids: ["m1"],
+    stage: "unconfirmed",
+    reason: "no_answer",
+  });
+});
+
+// Fails if a batch goes to a session its plugin has, before the local process has judged the
+// session's title in a list (it may be another seat's by now): it must go back to the queue.
+test("the plugin back, its list not answered yet: nothing is sent", async (t) => {
+  let gate: Promise<void> | null = null;
+  const p = await pluginRig(t, (op) =>
+    op === "adapter.sessions" && gate !== null ? gate.then(() => ({})) : {},
+  );
+  p.drop();
+  const ref = { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0 };
+  const instances = [{ ...ref, host_env: {} }];
+  await p.adapter.onEvent({ event: "instances", instances, scan: [{}] });
+  await p.adapter.scanOnce();
+  let open: () => void = () => {};
+  gate = new Promise((res) => {
+    open = res;
+  });
+  const { texts } = await again(t, p, [{ session_id: S2, title: "default:review" }]);
+  // The list with it is out, and waits for its answer.
+  await eventually(() =>
+    JSON.stringify(p.ops("adapter.sessions").at(-1)?.params).includes("default:review"),
+  );
+  await p.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "one" });
+  assert.deepEqual(texts, []);
+  assert.equal(p.ops("inbox.ack")[0]?.params["stage"], "failed");
+  assert.deepEqual(pushes(p), [""]);
+  gate = null;
+  open();
+});
+
+// Fails if a session is reported to take pushes at the end of a scan that began before its plugin
+// was back: the local process has not judged its title yet (it may be another seat's by now).
+test("the plugin back in the middle of a scan: pushes only after the next", async (t) => {
+  let gate: Promise<void> | null = null;
+  const p = await pluginRig(t, (op) =>
+    op === "adapter.sessions" && gate !== null ? gate.then(() => ({})) : {},
+  );
+  p.drop();
+  const ref = { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0 };
+  const instances = [{ ...ref, host_env: {} }];
+  await p.adapter.onEvent({ event: "instances", instances, scan: [{}] });
+  await p.adapter.scanOnce();
+  let open: () => void = () => {};
+  gate = new Promise((res) => {
+    open = res;
+  });
+  const before = p.ops("adapter.sessions").length;
+  const scan = p.adapter.scanOnce();
+  await eventually(() => p.ops("adapter.sessions").length > before);
+  await again(t, p, [{ session_id: S2, title: "default:review" }]);
+  await new Promise((x) => setTimeout(x, 50));
+  gate = null;
+  open();
+  await scan;
+  assert.deepEqual(pushes(p), [""], "not judged yet");
+  await p.adapter.scanOnce();
+  assert.deepEqual(pushes(p), ["", "now,turn"]);
+});
+
 test("a plugin of a DSH_HOME not taken in is refused", async (t) => {
   const { connect } = await import("node:net");
   const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
@@ -565,6 +819,61 @@ test("a session under another DSH_HOME is looked for there only, with that envir
     ],
     listed: [{ DSH_HOME: other }],
   });
+});
+
+// Fails if an account taken in with no session of batolin's is left out of `listed` (doctor then
+// says its sessions cannot be listed), or one whose workspaces cannot all be read is in it (the
+// local process would end the instances not seen).
+test("every account taken in is listed as read; one read in part is not", async (t) => {
+  const other = mkdtempSync(join(tmpdir(), "bl-dshother-"));
+  t.after(() => rmSync(other, { recursive: true, force: true }));
+  const r = await rig(t, () => ({}));
+  await r.adapter.onEvent({ event: "scan", scan: [{}, { DSH_HOME: other }] });
+  await r.adapter.scanOnce();
+  assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params, {
+    sessions: [],
+    listed: [{}, { DSH_HOME: other }],
+  });
+  const w = join(other, "sessions", "-w-");
+  mkdirSync(w, { recursive: true });
+  chmodSync(w, 0o000);
+  try {
+    assert.equal(sessionsOnDisk(other), null, "a workspace that cannot be read");
+    await r.adapter.scanOnce();
+  } finally {
+    // Before the directory is removed.
+    chmodSync(w, 0o700);
+  }
+  assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params["listed"], [{}]);
+});
+
+// Fails if a session a person opened is no longer listed once dsh is closed or its plugin is
+// reconnecting (its seat would be lost after two lists), is looked for under another DSH_HOME
+// than its instance's, or is still listed once deleted.
+test("a person's session stays listed without its plugin, until it is gone from disk", async (t) => {
+  const other = mkdtempSync(join(tmpdir(), "bl-dshother-"));
+  t.after(() => rmSync(other, { recursive: true, force: true }));
+  const r = await rig(t, () => ({}));
+  const tui = "d22d5137-3018-4e1f-a8de-8febb1874966";
+  const dir = join(other, "sessions", "-w-", tui);
+  mkdirSync(dir, { recursive: true });
+  const host_env = { DSH_HOME: other };
+  await r.adapter.onEvent({
+    event: "instances",
+    instances: [
+      { line: "default", seat: "review", instance: "2.1", session_id: tui, pid: 0, host_env },
+    ],
+    scan: [{}, host_env],
+  });
+  await r.adapter.scanOnce();
+  const last = () => r.ops("adapter.sessions").at(-1)?.params;
+  assert.deepEqual(last(), {
+    sessions: [{ session_id: tui, pid: null, name: null, status: null, state: null, host_env }],
+    listed: [{}, host_env],
+  });
+  rmSync(dir, { recursive: true });
+  await r.adapter.scanOnce();
+  assert.deepEqual(last(), { sessions: [], listed: [{}, host_env] });
 });
 
 // Fails if a session's environment is not the configured entry for its DSH_HOME: the default

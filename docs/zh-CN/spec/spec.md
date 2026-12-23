@@ -638,6 +638,7 @@ stateDiagram-v2
   - **给人看的**：`deliver` 带 `shown` 时，来源另写 `form: "relay"` 和 `transcript: {plugin: "batolin", action: "receive", sender, sessionId, text}`，`sender`、`text` 取自 `shown`，`sessionId` 取自 `shown.session`，它是 `null` 时写空串。dsh-tui 只有看到这个形状才把消息画出来，没有时画成空的，人看不到收到了什么（读代码，dsh-tui 0.21.3）；dsh 的 web 照旧。送给模型的内容和 `kind` 一字不变，`transcript` 不进模型的上下文。没有 `shown` 时只写 `kind`。
   - sdk 的 `session/prompt` 由 dsh 自己记成 `user`。两条路送进去的，模型都看成用户说的，4.6 的包装是唯一的反证（同 Antigravity，8.2）。
 - **状态**：sdk 是 `session.status` 的 `running`、`idle`；插件是 `agent/status`。一轮结束是 `turn/end`，`reason.kind` 为 `completed` 或 `error`。先 `turn/end` 后 `idle`。审批挂着时仍是 `running`，由上面的审批事件认出 `blocked`。别的失败原因（额度、网络）实测之前只报一轮结束、不归类。
+- **列出会话**（`adapter.sessions`，4.14）：每个接入的账号都读 `DSH_HOME/sessions/`，不管有没有席位在里面；它和其中每个工作区的目录都读成了才放进 `listed`，读了一部分不算。`sessions/` 不存在时，这个账号下没有实例才算空、算读成；有实例的算没读成（盘没挂上，或目录被挪走）。工作区的目录是链接而目标不在的，同样算没读成。会话在磁盘上、或者插件正报着，就算还在；人刚打开、适配器还没在磁盘上见过的，插件断开后也照常列出，见过之后不在了才算没了。所以人开的会话认领以后，dsh 关掉、插件断开重连时照常列出，席位不放开，会话删掉了实例才退出（4.7，`per_batch`）。插件不在时，适配器报这个实例的 `push` 为空，送给它的消息留在本机进程的队列里（重启也在），插件再报出这个会话时报回来，再送。还没写给插件就发现它不在的那一批回 `failed`，回到队列；已经写给插件、没有回执它就断开的，先报 `push` 为空、再回 `unconfirmed`（4.14）；插件在、但 30 秒（初值）没有回执的，也回 `unconfirmed`。两种都不再送，免得送两遍。适配器从没在磁盘上见过、现在插件也不报的会话（例如人刚打开、还没写过盘就关掉了），分不清是没了还是还没写，会一直列出，席位不会自己放开，要人执行 `batolin seat unregister <席位>`。
 - **会话记录**（`seat.transcript.follow`，4.14）：跟着 `DSH_HOME/sessions/<工作区>/<会话 ID>/session.v4.jsonl.zstd`（会话 ID 的两种形状见上），它按批追加、每批一个 zstd 帧，逐帧往后读。`user/message` 来源为 `user` 的是 `user`、为 `plugin:batolin` 的是 `batolin`；`assistant/message` 是 `assistant`；`tool/call`、`tool/result` 是 `tool_call`、`tool_result`；dsh 自己加的提示（`time-context` 等）和别的事件跳过。格式名带版本（`format v4`），换版本要重新核对。
 - **信号**：上下文取每次请求的 `request/context`（`contextWindow`）和 `assistant/message` 的用量；额度是 `unknown`（dsh 按提供方取模型，没有统一的额度出口）。
 - 宿主包装消息的标签（`host_tags`）实测里没有见到，为空；宿主版本变了要重测。
@@ -921,7 +922,7 @@ flowchart LR
     - `blocked` 的席位，本机的和这个用户看得到的别的设备上的都算：显示 `attention` 或 `waiting_for`（等人批准命令、等人回答、一轮因宿主出错结束，4.16），按钮是「进入」。卡住的事要在宿主里处理（批准、回答），batolin 不替人批准。
     - 人在场的证明：确认、拒绝和批准都要人在场（5.11「人在场」）。在界面里用通行密钥（签名模型见 `process/decisions/` 里随实测定下的那份）；用不了通行密钥时（Linux 上没有、没登记），页面里输这台设备的口令，界面进程用确认密钥签，和命令行同一份代码。口令只经界面进程的内存，不写盘、不进运行记录。连的是公网部署时，打开云端的确认地址。
   - **席位详情**：点看板的一行打开。只显示 batolin 自己知道的：状态对象的全部字段；`attention`；状态变化的时间线（这个席位的 `state`、`exited`、`attention` 运行记录）；收发的消息（`log.query` 按席位，点开看正文）；排队和送达（下面）。会话本身的内容经「进入」去宿主那里看，界面里不显示（§1「不做壳」）。
-    - 每个席位的排队和送达：先用 `queue.list` 取一次，之后收到和这个席位有关的运行记录事件（`accepted`、`handed`、`confirmed`、`failed`、`expired`、`lost`、`state`、`exited` 等）和 `files` 事件时，重新取一次 `queue.list`，不按事件自己推算阶段（事件对不出全部变化：交出后被标为未确认、`hold` 和排队之间的来回、一轮边界上自然结束的）；短时间里的多个事件合并成一次重取（例如 300 毫秒内的，初值），另外每 30 秒（初值）也重取一次；
+    - 每个席位的排队和送达：先用 `queue.list` 取一次，之后收到和这个席位有关的运行记录事件（`accepted`、`handed`、`confirmed`、`failed`、`unconfirmed`、`expired`、`lost`、`state`、`exited` 等）和 `files` 事件时，重新取一次 `queue.list`，不按事件自己推算阶段（事件对不出全部变化：交出后被标为未确认、`hold` 和排队之间的来回、一轮边界上自然结束的）；短时间里的多个事件合并成一次重取（例如 300 毫秒内的，初值），另外每 30 秒（初值）也重取一次；
     - 账号和 hook，按宿主分组（同 `account ls`）；
     - `doctor` 的结果，按 `error`、`warning`、`info` 分组；
     - 实际生效的规则（`rules.show`），默认值标出来。
@@ -1134,7 +1135,7 @@ flowchart LR
 | `msg.get` | S、U、O | `message_id`；可选 `as`：`object`（默认）或 `text`；可选 `mark_read`：布尔，默认 `true` | 消息对象，或 `{text}`：按 4.6 包装好的文本。查询方是收件方时记为「已读」（见下面「收件的各步」）；`mark_read` 为 `false` 时不记，投递的状态一概不变（`batolin reply` 查发件方就这样查，4.6） | 4.6、4.12 |
 | `msg.recent` | S、U、O | `subject`；可选 `limit`、`before` | `{messages, next}` | 4.12 |
 | `inbox.take` | S | `at`：`turn_start` 或 `idle`；可选 `max_bytes`（默认和最大都是批的上限）、`wait_ms` | `{batches: [{ids, mode, text}], more}` | 4.6 |
-| `inbox.ack` | S、A | `ids`；`stage`：`confirmed` 或 `failed`；`failed` 时带 `reason`；A 另带 `line`、`seat`、`instance`（必填，照抄 `deliver` 事件里的），指明是哪个实例的投递：同一条消息可能同时投给这个适配器负责的几个席位 | `{unknown}`：`ids` 里找不到的（已过期清掉、不存在、不是调用方这个席位收件的投递；适配器调用时，不是它指明的那个实例的投递），其余照常处理；状态怎么转换见「收件的各步」 | 4.6 |
+| `inbox.ack` | S、A | `ids`；`stage`：`confirmed`、`failed`，适配器另有 `unconfirmed`（席位自己的连接用它回 `bad_request`）；`failed`、`unconfirmed` 时带 `reason`；A 另带 `line`、`seat`、`instance`（必填，照抄 `deliver` 事件里的），指明是哪个实例的投递：同一条消息可能同时投给这个适配器负责的几个席位 | `{unknown}`：`ids` 里找不到的（已过期清掉、不存在、不是调用方这个席位收件的投递；适配器调用时，不是它指明的那个实例的投递），其余照常处理；状态怎么转换见「收件的各步」 | 4.6 |
 | `sub.add` | S | `subject`；可选 `fallback` | `{seat, subject, fallback, static}` | 4.4 |
 | `sub.remove` | S | `subject` | — | 4.4 |
 | `sub.list` | S、U、O | 可选 `seat` | `[{seat, subject, fallback, static}]` | 4.4 |
@@ -1203,7 +1204,7 @@ flowchart LR
   - 事先声明的席位、有管理权限的席位都可以改绑（4.2）；来源不能。
 - **注销**（`seat.unregister`）：只能注销登记来的席位；本机配置里事先声明的回 `not_allowed`（从配置里删掉它，4.8）。联网的 line 上先经控制面注销（5.10 的 `name.unregister`），离线时回 `offline`（5.0）。注销时：凭据吊销，用它认定的连接收到 `caller_changed`；还有实例的，人打开的会话成为未认领的会话；它的动态订阅（`sub.add` 加的）删掉，规则里的静态订阅不受影响：那是规则对这个名字的声明，名字没有了就对谁都不生效，同名重新登记时照规则重新生效；队列里还没结束的消息（排队中的、`hold` 的、交出了还没结束的、未确认的、停在 `failed` 的）清掉，各写一条 `expired` 运行记录（`reason` 是 `unregistered`）；名字释放，之后可以重新登记。
 - 带凭据连接的 harness，`hello` 就是登记，不用再调用 `seat.register`。
-- 运行记录事件：`{ts, type, line?, seat?, subject?, message_id?, from?, mode?, limited_by?, reason?, file?, device?, action?, instance?}`。`line` 只在整台设备的事件上不写（本机配置的 `files` 事件、启动器每小时启动次数和并发实例数的 `degraded` 事件）；`log.query`、`log.follow` 按 `line` 筛时，结果里也包括这些不属于任何 line 的事件，因为它们影响每个 line；`line` 类型的事件（下面）操作者按 line 筛时也包括，看着一条 line 的界面也要知道别的 line 出现了、当前 line 换了；席位和来源只看到自己那条 line 的（同 `line.list`，别的 line 的名字不给它们）。`type` 是 `accepted`、`handed`、`confirmed`、`failed`、`rejected`、`limited`、`state`、`claimed`、`started`、`exited` 、`degraded`、`files`、`expired`、`attention`、`registration`、`notice`、`subscription`、`not_sent`、`line`、`setup` 之一。
+- 运行记录事件：`{ts, type, line?, seat?, subject?, message_id?, from?, mode?, limited_by?, reason?, file?, device?, action?, instance?}`。`line` 只在整台设备的事件上不写（本机配置的 `files` 事件、启动器每小时启动次数和并发实例数的 `degraded` 事件）；`log.query`、`log.follow` 按 `line` 筛时，结果里也包括这些不属于任何 line 的事件，因为它们影响每个 line；`line` 类型的事件（下面）操作者按 line 筛时也包括，看着一条 line 的界面也要知道别的 line 出现了、当前 line 换了；席位和来源只看到自己那条 line 的（同 `line.list`，别的 line 的名字不给它们）。`type` 是 `accepted`、`handed`、`confirmed`、`failed`、`unconfirmed`（带 `line`、`seat`、`message_id`、`instance` 和 `reason`；`reason` 是适配器给的类别，固定的几个词，例如 `plugin_gone`、`no_answer`，不是自由文本。只在适配器用 `inbox.ack` 报的时候写；实例退出、适配器断开、本机进程重启时标为未确认的不写，所以没有这种条目不等于都确认了，要看 `queue.list`）、`rejected`、`limited`、`state`、`claimed`、`started`、`exited` 、`degraded`、`files`、`expired`、`attention`、`registration`、`notice`、`subscription`、`not_sent`、`line`、`setup` 之一。
   - `degraded`：一项核对或能力在运行中退化了，但照常运行，`reason` 是 `remote_follow_limit`（合成远端席位状态的云端流到了上限，5.10）、`notify_failed`（通知命令没跑成，4.16）、`process_lookup_failed`（沿进程关系查不了，4.14「调用方」）、`take_expired`（`take` 能力失效，见下面「能力」）、`launcher_instances`（启动器到了并发实例数上限，4.8）、`launcher_starts`（启动器到了每小时启动次数上限，4.8）、`rules_file_write_failed`（没能写出一个 line 的默认规则文件，带 `line`，4.15「默认规则文件」）、`instance_not_stopped`（`local.stop` 带 `instances` 时，到时还没停下的 batolin 启动的实例，带 `line`、`seat`、`instance`）、`hook_entry_unsafe`（固定的入口要指向的 Node 或入口文件所在的路径没通过属主和权限的核对，没有改入口，4.13）、`skip_permission_declared`、`skip_permission_hook`、`skip_permission_blocked`（认定席位处于跳过确认的模式、不再推送，4.11；三个值分别对应认出来的依据：本机配置声明的 `start.permission_mode`、hook 报的 `permission_mode`、第一次推送后立刻变成 `blocked`）、`host_list_failed`（适配器这一次没能列出 `scan` 里的某个环境，见下面「适配器」）之一。
   - `files`：规则文件或本机配置的采用状态变了（4.15），`reason` 是 `adopted`、`stale`、`invalid`、`conflict`、`forgotten` 之一，另带 `file`。
   - `attention`：席位的 `attention` 变了，或者为它做了一件事（4.16）。`reason` 是 `permission`、`question`、`host_error`、`quota`、`account`（进入）、`cleared`（清掉）、`recover`（推了一次恢复的文案）、`exhausted`（恢复的次数用完）、`paused`、`resumed`（这个席位所在的账号暂停、解除）之一。
@@ -1275,7 +1276,8 @@ flowchart LR
 
   停在 `failed`（送入失败后不再送）的不算结束：它从没进过会话，发件方要能在 `queue.list` 里看到它；它不按条数清理，满保留期后按 4.10 清掉。
 - **未确认**：交出之后、结束之前，发生了实例退出（不论怎么得知：适配器报的 `adapter.exited`、从会话列表里消失、换了实例、没有宿主会话的席位最后一条连接断开）、适配器断开或本机进程重启，这些消息标为「未确认」，给不给得出确认都一样：给得出确认的，等的确认不会再来，回确认的那一方（这个实例、送入它的适配器）已经不在了，或者本机进程重启后不知道它还在不在。所有退出的路径一律这样处理。这些消息列进 `unconfirmed` 和 `queue.list`，可以用 `msg.get` 补读。标为未确认之后，席位的状态之后怎么变都不改变它；只有收件方用 `msg.get` 读到，它才结束。取件的连接断开不算上面任何一种（Claude Code 的 hook 每次都是一条用完就断的短连接）；只有没有宿主会话的席位，它最后一条连接断开等于实例退出（4.14 的 `seat.register`）。
-- **`inbox.ack` 的状态转换**：只有处在 `handed` 的投递按 `stage` 转换（`confirmed` 结束；`failed` 按上面「送不进去」回到队列或停在 `failed`）。`confirmed` 是终态：之后再报 `confirmed` 或 `failed` 都不改状态、不计失败次数、不报错。对不在 `handed` 的消息（排队中的、`hold` 的、已经停在 `failed` 的、未确认的）报任何 `stage`，同样不改状态、不报错。标为未确认之后才到的确认，就是这种情形。
+  - **由适配器报的**：已经送出去、却再也没法知道进没进会话的，适配器回 `inbox.ack` 的 `unconfirmed`，同样标为未确认、不再送，发件方的 `wait --after` 随即回 `delivery_unconfirmed`，不用等到实例退出；这一批不再占「交出、还没结束」的名额（「送入」的 8 批）。例如 dsh 的插件收下之后没有回执就断开，或者在时限之内一直不回。它不是 `failed`：`failed` 是确定没有进入会话，会再送一遍，用在这里就可能送两遍。旧版本的本机进程对它回 `bad_request`，适配器就当没有回过，这一批留在已交出，照上面几种情形处理。
+- **`inbox.ack` 的状态转换**：只有处在 `handed` 的投递按 `stage` 转换（`confirmed` 结束；`failed` 按上面「送不进去」回到队列或停在 `failed`；`unconfirmed` 标为未确认，不计失败次数）。`confirmed` 是终态：之后再报 `confirmed` 或 `failed` 都不改状态、不计失败次数、不报错。对不在 `handed` 的消息（排队中的、`hold` 的、已经停在 `failed` 的、未确认的）报任何 `stage`，同样不改状态、不报错。标为未确认之后才到的确认，就是这种情形。
 
 **取**
 
