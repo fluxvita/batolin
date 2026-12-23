@@ -1,11 +1,16 @@
 import { statSync } from "node:fs";
-import { type ProcessStart, parseLstart } from "./process-start.ts";
-import { runPs } from "./ps.ts";
+import { type ProcessStart, parseLstart, sameStart } from "./process-start.ts";
+import { PsError, runPs } from "./ps.ts";
 
 // The process table, to walk from a caller's pid up to its host session (4.2). One snapshot
-// (`ps -A -o pid=,ppid=,uid=,lstart=`) serves every hello within SNAPSHOT_TTL_MS, so a burst of
-// hooks does not run ps once each, and the walk itself happens in memory. The start time tells
-// a recorded host process from a later one that reused its pid (4.14).
+// (`ps -A -o pid=,ppid=,uid=,lstart=,ucomm=`) serves every hello within SNAPSHOT_TTL_MS, so a
+// burst of hooks does not run ps once each, and the walk itself happens in memory. The start time
+// tells a recorded host process from a later one that reused its pid (4.14).
+//
+// Command lines are not in it: anyone's may be a megabyte long, and a few of those would take the
+// whole table past what is read. They are read apart, for the few processes they matter of
+// (commandsOf), each checked by its start time to be the one the table has. One that cannot be
+// read costs that process alone.
 
 export const SNAPSHOT_TTL_MS = 1000;
 const PS_TIMEOUT_MS = 2000;
@@ -18,6 +23,10 @@ export interface ProcessEntry {
   start: ProcessStart | null;
   /** Its executable's name (ps `ucomm`: no directory; cut to the platform's length). */
   exe: string;
+}
+
+/** A process with its command line. */
+export interface CommandProcess extends ProcessEntry {
   /** Its command line as ps prints it (whitespace normalised); empty if none was printed. */
   args: string;
 }
@@ -28,13 +37,16 @@ const LSTART_WORDS = 5;
 /** pid → its parent and owner. */
 export type ProcessTable = ReadonlyMap<number, ProcessEntry>;
 
+/** pid → the same with its command line. */
+export type CommandTable = ReadonlyMap<number, CommandProcess>;
+
 /**
  * Parses `ps -A -o pid=,ppid=,uid=,lstart=,ucomm=,args=` output; lines it cannot read are
  * skipped. `ucomm` is one word (an executable whose name has a space is misread: it is then no
  * host session process).
  */
-export function parseProcessTable(output: string): ProcessTable {
-  const table = new Map<number, ProcessEntry>();
+export function parseProcessTable(output: string): CommandTable {
+  const table = new Map<number, CommandProcess>();
   for (const line of output.split("\n")) {
     const parts = line.trim().split(/\s+/);
     if (parts.length < 4) continue;
@@ -250,30 +262,46 @@ export function ancestors(table: ProcessTable, pid: number): number[] {
   return chain;
 }
 
+interface SnapshotOptions {
+  now?: () => number;
+  /** For tests: a table with every command line in it, in place of all that ps is asked. */
+  read?: () => Promise<string>;
+  /** For tests: what ps gives of these processes, `read` then being without command lines. */
+  readCommands?: (pids: readonly number[]) => Promise<string>;
+}
+
 /** Takes process snapshots, shared for SNAPSHOT_TTL_MS. */
 export class ProcessSnapshots {
   private cached: { at: number; table: Promise<ProcessTable | null> } | null = null;
+  private cachedFull: { at: number; table: Promise<CommandTable | null> } | null = null;
+  /** The command lines read so far of each table's processes; null for one that was not. */
+  private readonly commands = new WeakMap<
+    ProcessTable,
+    Map<number, Promise<CommandProcess | null>>
+  >();
   private readonly now: () => number;
-  private readonly read: () => Promise<string>;
+  private readonly o: SnapshotOptions;
 
-  constructor(options: { now?: () => number; read?: () => Promise<string> } = {}) {
+  constructor(options: SnapshotOptions = {}) {
     this.now = options.now ?? Date.now;
-    this.read = options.read ?? readPs;
+    this.o = options;
   }
 
   /** Why the last reading gave no table, for a person; null when it gave one. */
   problem: string | null = null;
 
-  private rooted(table: ProcessTable): ProcessTable {
+  private rooted<T extends ProcessEntry>(table: ReadonlyMap<number, T>): ReadonlyMap<number, T> {
     const { root } = processTableForTests;
     if (root === undefined) return table;
     const entry = table.get(root);
+    if (this.o.read === undefined) {
+      return entry === undefined ? table : new Map([...table, [root, { ...entry, ppid: 1 }]]);
+    }
+    if (entry !== undefined) return table;
     // A table a test made up need not name the test itself: a person's process, then.
-    if (entry === undefined && this.read === readPs) return table;
-    const own = entry ?? { uid: process.geteuid?.() ?? -1, start: null, exe: "node", args: "node" };
-    return this.read === readPs || entry === undefined
-      ? new Map([...table, [root, { ...own, ppid: 1 }]])
-      : table;
+    const uid = process.geteuid?.() ?? -1;
+    const own: CommandProcess = { ppid: 1, uid, start: null, exe: "node", args: "node" };
+    return new Map([...table, [root, own as unknown as T]]);
   }
 
   /** The process table, or null if ps failed or timed out (the caller then fails closed). */
@@ -289,10 +317,11 @@ export class ProcessSnapshots {
    * shared one.
    */
   fresh(): Promise<ProcessTable | null> {
-    const table = this.read().then(
-      (out) => {
+    const table = (this.o.read ?? (() => readPs(TABLE_FIELDS)))().then(
+      (out): ProcessTable => {
         this.problem = null;
-        return this.rooted(parseProcessTable(out));
+        const parsed = parseProcessTable(out);
+        return this.rooted(this.commandsApart() ? withoutCommands(parsed) : parsed);
       },
       (error: Error) => {
         this.problem = error.message;
@@ -302,17 +331,101 @@ export class ProcessSnapshots {
     this.cached = { at: this.now(), table };
     return table;
   }
+
+  /**
+   * Every process with its command line, or null if they cannot be read, which any process with
+   * a long one can bring about: only to look for processes nobody named (4.11 resident ones), never
+   * to tell who a caller is.
+   */
+  full(): Promise<CommandTable | null> {
+    const { cachedFull } = this;
+    if (cachedFull !== null && this.now() - cachedFull.at < SNAPSHOT_TTL_MS) {
+      return cachedFull.table;
+    }
+    const table = (this.o.read ?? (() => readPs(COMMAND_FIELDS)))().then(
+      (out) => this.rooted(parseProcessTable(out)),
+      () => null,
+    );
+    this.cachedFull = { at: this.now(), table };
+    return table;
+  }
+
+  /**
+   * These processes of `table` with their command lines. One is left out when it cannot be read:
+   * gone since, its pid another's by now, or ps failed. The caller then takes the stricter side.
+   */
+  async commandsOf(table: ProcessTable, pids: readonly number[]): Promise<CommandTable> {
+    const known = this.commands.get(table) ?? new Map<number, Promise<CommandProcess | null>>();
+    this.commands.set(table, known);
+    const wanted = pids.filter((p) => table.has(p));
+    if (this.commandsApart()) {
+      const missing = wanted.filter((p) => !known.has(p));
+      if (missing.length > 0) {
+        const read = this.readCommands(table, missing);
+        for (const pid of missing) {
+          known.set(
+            pid,
+            read.then((t) => t.get(pid) ?? null),
+          );
+        }
+      }
+    }
+    const out = new Map<number, CommandProcess>();
+    for (const pid of wanted) {
+      const process = this.commandsApart()
+        ? await known.get(pid)
+        : (table.get(pid) as CommandProcess);
+      if (process != null) out.set(pid, process);
+    }
+    return out;
+  }
+
+  /** Whether command lines are read apart: always, but for a table a test made up whole. */
+  private commandsApart(): boolean {
+    return this.o.read === undefined || this.o.readCommands !== undefined;
+  }
+
+  private async readCommands(table: ProcessTable, pids: readonly number[]): Promise<CommandTable> {
+    const read =
+      this.o.readCommands ??
+      ((some: readonly number[]) => readPs(COMMAND_FIELDS, ["-p", some.join(",")]));
+    const one = async (some: readonly number[]) => [...parseProcessTable(await read(some))];
+    let rows: [number, CommandProcess][];
+    try {
+      rows = await one(pids);
+    } catch (error) {
+      if (!(error instanceof PsError) || error.why !== "too_long" || pids.length === 1) {
+        return new Map();
+      }
+      // Too long together: each by itself, so that a long one costs none but itself.
+      rows = (await Promise.all(pids.map((p) => one([p]).catch(() => [])))).flat();
+    }
+    return new Map(
+      rows.filter(([pid, p]) => {
+        const listed = table.get(pid);
+        return pids.includes(pid) && listed !== undefined && sameStart(listed.start, p.start);
+      }),
+    );
+  }
+}
+
+/** A table without command lines, as ps gives it when not asked for them. */
+function withoutCommands(table: CommandTable): ProcessTable {
+  return new Map([...table].map(([pid, { args: _, ...entry }]) => [pid, entry]));
 }
 
 /**
  * For a test run, which may itself be inside a host's session: the process with this pid is taken
- * to have no parent in a table read from ps, and to be in one a test made up. Set in-process only: nothing a command is given
- * (no option, no variable) can set it.
+ * to have no parent in a table read from ps, and to be in one a test made up. Set in-process
+ * only: nothing a command is given (no option, no variable) can set it.
  */
 export const processTableForTests: { root?: number } = {};
 
-function readPs(): Promise<string> {
-  return runPs(["-A", "-o", "pid=,ppid=,uid=,lstart=,ucomm=,args="], {
+const TABLE_FIELDS = "pid=,ppid=,uid=,lstart=,ucomm=";
+const COMMAND_FIELDS = `${TABLE_FIELDS},args=`;
+
+function readPs(fields: string, which: readonly string[] = ["-A"]): Promise<string> {
+  return runPs([...which, "-o", fields], {
     timeout: PS_TIMEOUT_MS,
     maxBuffer: PS_MAX_BUFFER,
   });

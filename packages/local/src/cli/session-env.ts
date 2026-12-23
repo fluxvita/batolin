@@ -14,7 +14,7 @@ import {
   SESSION_ENV as CLAUDE_CODE_SESSION_ENV,
 } from "../adapters/claude-code/declaration.ts";
 import { insideHost } from "../local/host-process.ts";
-import { ProcessSnapshots } from "../local/proctree.ts";
+import { ancestors, ProcessSnapshots } from "../local/proctree.ts";
 
 /** Every built-in adapter's host kind and its session variables. */
 export const BUILT_IN_SESSION_ENV: readonly { host: string; env: readonly string[] }[] = [
@@ -51,9 +51,15 @@ export async function inHostSession(
   pid: number = process.pid,
   snapshots: ProcessSnapshots = new ProcessSnapshots(),
 ): Promise<boolean> {
-  const table = await snapshots.fresh();
-  if (table === null || !table.has(pid)) return true;
-  return insideHost(table, pid);
+  for (let again = false; ; again = true) {
+    const table = await snapshots.fresh();
+    if (table === null || !table.has(pid)) return true;
+    const above = ancestors(table, pid).slice(1);
+    const commands = await snapshots.commandsOf(table, above);
+    // One of them ended in between, perhaps: looked at once more.
+    if (commands.size < above.length && !again) continue;
+    return insideHost(table, commands, pid);
+  }
 }
 
 /**
