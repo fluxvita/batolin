@@ -2213,7 +2213,13 @@ sequenceDiagram
     - `invite.create`、`invite.revoke`、`invite.accept`：公网部署里，邀请链接只显示在确认页上，接受也在网页上；局域网没有网页，这两段都还没有规定。在规定之前不接受，免得确认之后生成一个谁也拿不到、或者拿到了也兑换不了的秘密。
   - 只在局域网有的种类，都从设备的 `proposal.submit` 交：`user.add`（`{name}`，管理员确认）、`user.reset`（`{name}`，管理员确认，下面「忘了口令」）、`hub.handover`（管理员确认，之后由目标设备本身再确认一次：经目标设备的连接、用它自己的确认密钥签，也就是由 `batolin hub accept` 做；目标账号的其他设备不能代它确认，只能拒绝）、`device.rejoin`（设备归属的那个人确认，下面「移交中枢」）。这两种的参数指定一台设备，二选一：`device`（设备标识）或者 `device_name`（调用方账号下的设备名，在账号内唯一）；两个都给或者都不给回 `bad_request`，按名字找不到回 `not_found`。中枢解析之后，提案内容里一律存 `device`（标识），另加 `device_name` 和 `account`，供确认时显示。替别的账号的设备交（管理员替人交 `device.rejoin`，或者 `hub.handover` 的目标在别的账号下）只能给 `device`：名字只在账号内唯一。按 `device` 交 `device.rejoin` 时，设备不属于调用方的账号、调用方又不是管理员，一律回 `not_found`，和设备不存在一样，不让人拿它探测别人有哪些设备。
   - 通知（5.10）在局域网里加上这几种，推给这个账号的所有设备：
-    - `confirm_key.added`、`confirm_key.revoked`：`{device_name, at, by}`。`device_name` 是确认密钥所在的那台设备；`by` 是确认了这件事的那台设备的名字，没有别的设备确认时为 `null`（中枢那台在 `hub start` 时登记、配对码加入、设备放弃自己、`--local` 重设）。有了 `by`，本人看得出是不是自己的哪台设备干的。
+    - `confirm_key.added`、`confirm_key.revoked`：`{device_name, at, by}`，`confirm_key.added` 另带 `device_id`、`key`（这把公钥的 JWK 指纹，RFC 7638，同设备标识的写法）、`first`（这台设备的记录上是不是第一把）。`device_name` 是确认密钥所在的那台设备；`by` 是确认了这件事的那台设备的名字，没有别的设备确认时为 `null`（中枢那台在 `hub start` 时登记、配对码加入、设备放弃自己、`--local` 重设）。有了 `by`，本人看得出是不是自己的哪台设备干的。
+    - **这台设备自己刚登记的那一把，在这台设备上不提示**：人刚在这里起了中枢或者加入，再说「不是你就去吊销」只会吓着他。显示通知的一方（命令行、`batolin ui`）在三样都对上时略过它：`device_id` 是这台设备，`first` 为 `true`，`key` 等于本机 `confirm-key.json` 里 `public_jwk` 的指纹。略过的照常确认收到、留在运行记录里。
+      - 别的设备上照旧提示。
+      - 重设来的（`first` 为 `false`，不论 `--code` 还是 `--local`）照旧在每台设备上提示：重设是换掉已有的一把，正是要人留意的。
+      - 指纹对不上的照旧提示：可能是拷走了设备私钥的人用另一把登记的。
+      - 没有这几个字段的（中枢的版本旧）照旧提示。
+      - 这是护栏：同一个操作系统用户之下的程序能换掉 `confirm-key.json`（4.15）。
     - `user.reset`：`{at, by}`，`by` 同上（管理员确认时是管理员那台设备的名字，`--local` 时为 `null`）。
 - 改口令只在本机：`batolin device passphrase` 输入旧口令解开私钥，再用新口令加密存回，中枢不知道也不用知道。
 
