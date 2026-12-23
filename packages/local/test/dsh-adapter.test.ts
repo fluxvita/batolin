@@ -3,9 +3,10 @@
 // run, and nothing under ~/.dsh is read (DSH_HOME points at a temporary directory).
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import {
   type AdapterEvent,
@@ -581,6 +582,48 @@ test("the environment reported is the configured entry for the session's DSH_HOM
   };
   assert.deepEqual(listed.sessions[0]?.host_env, { DSH_HOME: r.dshHome });
   assert.deepEqual(listed.listed, [{ DSH_HOME: r.dshHome }]);
+});
+
+// Fails if the process an accepted plugin is in is not reported (a command under it would be the
+// operator's, 4.2) before it has any session, twice for two plugins of one process, still after
+// the connection goes, or when it is not a live process of this user (4.14 session_processes).
+test("the processes plugins connect from: checked, each once, gone with the connection", async (t) => {
+  const { connect } = await import("node:net");
+  const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
+  t.after(() => rmSync(dirname(sock), { recursive: true, force: true }));
+  const logs: string[] = [];
+  const r = await rig(t, () => ({}), { pluginSocket: sock, log: (l) => logs.push(l) });
+  const last = () => r.ops("adapter.sessions").at(-1)?.params;
+  const plugin = async (pid: unknown) => {
+    const socket = connect(sock);
+    t.after(() => socket.destroy());
+    await new Promise<void>((res) => socket.once("connect", () => res()));
+    const hello = { type: "hello", version: "0.0.0", dsh_home: r.dshHome, pid };
+    const answered = new Promise<void>((res) => socket.once("data", () => res()));
+    socket.write(`${JSON.stringify(hello)}\n`);
+    await answered;
+    return socket;
+  };
+  const until = async (pred: () => boolean) => {
+    for (let i = 0; i < 1000 && !pred(); i++) await new Promise((x) => setTimeout(x, 2));
+  };
+  const same = (pids: number[]) =>
+    JSON.stringify(last()?.["session_processes"]) === JSON.stringify(pids);
+  const one = await plugin(process.pid);
+  await until(() => same([process.pid]));
+  assert.deepEqual(last()?.["session_processes"], [process.pid], "with no session yet");
+  const two = await plugin(process.pid);
+  // A process that has ended, init (another user's), and what is no process id.
+  const ended = spawnSync(process.execPath, ["-e", ""]).pid;
+  for (const bad of [ended, 1, 0, -1, 1.5, "7", null]) await plugin(bad);
+  await r.adapter.scanOnce();
+  await r.adapter.scanOnce();
+  assert.deepEqual(last()?.["session_processes"], [process.pid]);
+  assert.equal(logs.filter((l) => l.includes("not a live process of this user")).length, 7);
+  one.destroy();
+  two.destroy();
+  await until(() => last() !== undefined && !("session_processes" in (last() as object)));
+  assert.equal("session_processes" in (last() as object), false, "none: not written");
 });
 
 // Fails if, after the adapter restarts, a session a person opened that it held already is not

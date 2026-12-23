@@ -102,6 +102,7 @@ export interface ChannelOptions {
 
 interface Conn {
   socket: Socket;
+  /** `pid`: as the plugin says, once checked (ownProcess); null when it does not hold. */
   hello: { dshHome: string; profile: string | null; pid: number | null } | null;
   sessions: PluginSession[];
   waiting: Map<string, (r: { ok: boolean; error: string | null }) => void>;
@@ -111,6 +112,21 @@ interface Conn {
   problems: Set<string>;
   /** The session ids it reported that are not dsh's shape, each logged once (at most 16). */
   badIds: Set<string>;
+}
+
+/**
+ * Whether `pid` is a live process of this user (4.11 "dsh"): a signal 0 reaches it. What the
+ * plugin says of itself, not the connection's peer (Node gives none, decision 0002): a guardrail,
+ * and all a false one does is have commands under that process taken for a session's (4.2).
+ */
+export function ownProcess(pid: unknown): pid is number {
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The key of a session across processes. */
@@ -189,6 +205,12 @@ export class PluginChannel {
       if (s !== undefined) out.set(key, s);
     }
     return out;
+  }
+
+  /** The processes the accepted plugins are in, now (4.14 `session_processes`), each once. */
+  processes(): number[] {
+    const pids = [...this.conns].flatMap((c) => c.hello?.pid ?? []);
+    return [...new Set(pids)].sort((a, b) => a - b);
   }
 
   /** Which connection holds each session: the first to report it, until it stops. */
@@ -289,7 +311,7 @@ export class PluginChannel {
       conn.sessions = [];
       this.hold(conn);
       for (const c of this.conns) this.hold(c);
-      if (conn.sessions.length > 0) this.o.onSessions?.();
+      if (conn.hello !== null) this.o.onSessions?.();
     };
     socket.on("close", gone);
     socket.on("error", gone);
@@ -324,13 +346,17 @@ export class PluginChannel {
       conn.hello = {
         dshHome,
         profile: typeof m["profile"] === "string" ? m["profile"] : null,
-        pid: typeof m["pid"] === "number" ? m["pid"] : null,
+        pid: ownProcess(m["pid"]) ? m["pid"] : null,
       };
       send(conn.socket, { type: "hello", ok: true, version: this.o.version });
       this.o.log(
         `dsh plugin ${version} connected: ${conn.hello.profile ?? "a profile"} of ${dshHome}` +
-          (conn.hello.pid === null ? "" : ` (pid ${conn.hello.pid})`),
+          (conn.hello.pid === null
+            ? ": its process id is not a live process of this user, left out"
+            : ` (pid ${conn.hello.pid})`),
       );
+      // The process it is in, before it reports a session.
+      this.o.onSessions?.();
       return;
     }
     const home = conn.hello.dshHome;
