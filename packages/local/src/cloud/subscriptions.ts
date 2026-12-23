@@ -14,10 +14,13 @@
 //   so it is for lines joined while connected, once pulled. A change the cloud refuses is
 //   taken off the queue and reported (onRefused: a `subscription` run log entry and a
 //   subscription_rejected notice to the seat); offline stops it until the next hello.
+// - A change of a seat here whose name is not registered there yet waits in the queue for it (a
+//   line joined with seats on it, 5.0), whatever the others' do.
 // - A static subscription (from the rules, as the control plane marks it) is not changed by a
 //   queued or answered change: it is the rules'.
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { matches } from "@fluxvita/batolin-protocol/subjects.ts";
 import type {
   CachedSubscription,
   CloudLines,
@@ -36,6 +39,12 @@ export interface CloudSubsOptions {
   deviceId(): string | null;
   /** A request on the connection (CloudLink.request): rejects with offline when unanswered. */
   request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  /**
+   * Whether `seat` is a seat here whose name is not registered there yet (5.0): its changes stay
+   * queued until it is (sent before, the control plane refuses them, not_owner, and they are
+   * lost). Absent: none.
+   */
+  unregistered?(line: string, seat: string): boolean;
   log(line: string): void;
 }
 
@@ -52,6 +61,8 @@ export class CloudSubs {
     string,
     { change: SubChange; mark: number; static: boolean }[]
   >();
+  /** The queued changes (seq) that came along with a line joined, not answered yet. */
+  private readonly brought = new Set<number>();
   private running: Promise<void> | null = null;
   /** The table of `line` may have changed (a change answered, queued, dropped, forgotten). */
   onChanged: (line: string) => void = () => {};
@@ -77,11 +88,57 @@ export class CloudSubs {
     return table;
   }
 
+  /**
+   * What is queued for `lines` came along with them, just joined (5.0): until each is answered,
+   * its seat is one `unreached` gives. A change queued while offline is not such a one.
+   */
+  bring(lines: readonly string[]): void {
+    for (const line of lines) for (const q of this.o.lines.queued(line)) this.brought.add(q.seq);
+  }
+
+  /** As bring, at a hello: what still waits for its seat's name from a join before it. */
+  bringWaiting(): void {
+    for (const q of this.o.lines.queued()) {
+      if (this.o.unregistered?.(q.line, q.seat) === true) this.brought.add(q.seq);
+    }
+  }
+
+  /**
+   * The seats here that subscribe to `subject` on `line`, just joined, and that the relay does
+   * not reach by it yet (5.0): their name is on its way (`pending`; the rules' subscriptions
+   * count too), or it is in (`holds`) and what came along is not answered yet.
+   */
+  unreached(
+    line: string,
+    subject: string,
+    pending: (seat: string) => boolean,
+    holds: (seat: string) => boolean,
+  ): string[] {
+    const seats = new Set<string>();
+    for (const s of this.table(line)) {
+      if (matches(s.subject, subject) && pending(s.seat)) seats.add(s.seat);
+    }
+    // Off the queue only once answered (flushOnce).
+    for (const q of this.o.lines.queued(line)) {
+      if (!this.brought.has(q.seq) || q.action !== "add") continue;
+      if (matches(q.subject, subject) && holds(q.seat)) seats.add(q.seat);
+    }
+    return [...seats];
+  }
+
   /** sub.add or sub.remove of a seat of this device on `line`, made or queued. */
   async change(line: string, change: SubChange): Promise<ChangeResult> {
-    // Behind what is queued for the line: after it, in order.
-    if (this.o.lines.queued(line).length > 0) {
+    // Behind what is queued for the seat: after it, in order (another seat's, waiting for its
+    // name, does not hold this one's back). Its own name not there yet: queued too.
+    const waiting = this.o.unregistered?.(line, change.seat) === true;
+    const before = this.o.lines.queued(line).filter((q) => q.seat === change.seat);
+    if (waiting || before.length > 0) {
       this.enqueue(line, change);
+      // Made while the seat's others that came along wait: one of them.
+      if (waiting || before.some((q) => this.brought.has(q.seq))) {
+        const last = this.o.lines.queued(line).findLast((q) => q.seat === change.seat);
+        if (last !== undefined) this.brought.add(last.seq);
+      }
       return "queued";
     }
     const reply = await this.send(line, change);
@@ -155,7 +212,9 @@ export class CloudSubs {
 
   private async flushOnce(): Promise<void> {
     for (;;) {
-      const next: QueuedSubChange | undefined = this.o.lines.queued()[0];
+      const next: QueuedSubChange | undefined = this.o.lines
+        .queued()
+        .find((q) => this.o.unregistered?.(q.line, q.seat) !== true);
       if (next === undefined) return;
       const reply = await this.send(next.line, next);
       if (reply === "offline") return;
@@ -164,9 +223,11 @@ export class CloudSubs {
         // table never misses it).
         this.note(next.line, next, reply.static);
         this.o.lines.dequeue(next.seq);
+        this.brought.delete(next.seq);
         continue;
       }
       this.o.lines.dequeue(next.seq);
+      this.brought.delete(next.seq);
       this.changed(next.line);
       this.o.log(
         `cloud: queued sub.${next.action} of ${next.subject} for seat ${next.seat} on line ` +
@@ -300,6 +361,39 @@ export function adoptLocalSubscriptions(store: Store, lines: readonly string[]):
       }
       // The static ones stay: the rules file's, in effect again once the line is left (5.0).
       store.messaging.clearDynamic(line);
+    }
+  });
+}
+
+/**
+ * Lines about to be left (4.13 `device lines remove`): what the seats of this device subscribe to
+ * on them goes back to the local table, for the line only here that each is from now on. Of a
+ * name this device holds there, the table's; of one still waiting for its name, or refused it
+ * (another device's by that name may be in the table), only what is queued here. The rules' own
+ * (static) stay behind; the local rules are judged by Messages.lineLeft, which takes away what
+ * they do not allow and tells the seat.
+ */
+export function keepSubscriptions(
+  store: Store,
+  subs: Pick<CloudSubs, "table">,
+  holds: (line: string, seat: string) => boolean,
+  lines: readonly string[],
+): void {
+  store.transaction(() => {
+    // Another hub joined: this device's id is another by now, the cache's owner is the one then.
+    const owner = store.cloudLines.ownerDevice();
+    for (const line of lines) {
+      const names = store.cloudLines.get(line)?.names ?? [];
+      const held = (seat: string) =>
+        holds(line, seat) ||
+        (owner !== null &&
+          names.some((n) => n.kind === "seat" && n.name === seat && n.device === owner));
+      let mine = subs.table(line).filter((s) => held(s.seat));
+      for (const q of store.cloudLines.queued(line)) if (!held(q.seat)) mine = apply(mine, q);
+      for (const s of mine) {
+        if (s.static || store.identities.seat(line, s.seat) === null) continue;
+        store.messaging.putSubscription(line, s.seat, s.subject, s.fallback);
+      }
     }
   });
 }

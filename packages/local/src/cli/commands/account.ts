@@ -13,6 +13,8 @@ import { resolveHome } from "../../home.ts";
 import { labelProblem } from "../../local/account-refs.ts";
 import { validateConfig } from "../../protocol/config.ts";
 import { table } from "../../render.ts";
+import { allSeen, seen } from "../../seen.ts";
+import { quoteWord } from "../../ui/shell.ts";
 import { VERSION } from "../../version.ts";
 import { recordAllowed } from "../allowed-record.ts";
 import { pluginState } from "../antigravity-plugin.ts";
@@ -116,6 +118,13 @@ async function singleHost(
     );
   }
   return plugin.exit;
+}
+
+/** What to run again, the directory quoted; no command when its name is not what it looks like. */
+function againText(what: "add" | "rm", dir: string): string {
+  return allSeen(dir)
+    ? `run batolin account ${what} ${quoteWord(dir)} again`
+    : `run batolin account ${what} again with that directory (its name has characters that are not seen)`;
 }
 
 /** A directory as written into scan (4.13): absolute from here, then its real path. */
@@ -354,10 +363,10 @@ export const accountLs: Command = {
       table(
         ["CONFIG DIR", "", "LABEL", "HOOK", "SESSIONS", "QUOTA"],
         accounts.map((a) => [
-          a.config_dir || "-",
+          seen(a.config_dir) || "-",
           a.default ? "default" : "",
-          // Checked by the local process (no unseen characters), as accounts.json is read.
-          a.label ?? "-",
+          // One not given is the directory's own name.
+          seen(a.label ?? "-"),
           a.hook,
           a.sessions,
           quotaText(a.quota),
@@ -429,8 +438,8 @@ export const accountAdd: Command = {
     if (!ctx.json) {
       ctx.stdout.write(
         r.changed
-          ? `batolin looks for sessions in ${dir} now${r.backup === null ? "" : ` (config.json as it was: ${r.backup})`}\n`
-          : `${dir} is an account batolin looks in already\n`,
+          ? `batolin looks for sessions in ${seen(dir)} now${r.backup === null ? "" : ` (config.json as it was: ${r.backup})`}\n`
+          : `${seen(dir)} is an account batolin looks in already\n`,
       );
     }
     // The other half of taking it in: its hook (as hook install --config-dir).
@@ -444,7 +453,7 @@ export const accountAdd: Command = {
     });
     if (hook !== EXIT.ok) {
       ctx.stderr.write(
-        `batolin: the account is in scan, its hook is not installed: fix that, then run batolin account add ${dir} again\n`,
+        `batolin: the account is in scan, its hook is not installed: fix that, then ${againText("add", dir)}\n`,
       );
     }
     return hook ?? EXIT.ok;
@@ -496,8 +505,8 @@ export const accountRm: Command = {
     if (!ctx.json) {
       ctx.stdout.write(
         r.changed
-          ? `batolin no longer looks for sessions in ${dir}${r.backup === null ? "" : ` (config.json as it was: ${r.backup})`}\n`
-          : `${dir} is not an account batolin looks in\n`,
+          ? `batolin no longer looks for sessions in ${seen(dir)}${r.backup === null ? "" : ` (config.json as it was: ${r.backup})`}\n`
+          : `${seen(dir)} is not an account batolin looks in\n`,
       );
     }
     // The other half of taking it out: its hook (as hook uninstall --config-dir); no use left.
@@ -520,7 +529,7 @@ export const accountRm: Command = {
     });
     if (hook !== EXIT.ok) {
       ctx.stderr.write(
-        `batolin: the account is out of scan, its hook is still there: fix that, then run batolin account rm ${dir} again\n`,
+        `batolin: the account is out of scan, its hook is still there: fix that, then ${againText("rm", dir)}\n`,
       );
     }
     return hook ?? EXIT.ok;

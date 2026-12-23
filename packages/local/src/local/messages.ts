@@ -94,10 +94,21 @@ export interface MessagesOptions {
   /** The usage limits, for what msg.publish estimates (4.6 item 5). */
   usage?: Pick<UsageLimits, "limitedBy">;
   /**
-   * A declared seat on a line on the cloud not registered there yet (5.0): a session that
-   * claimed it cannot send (not_registered).
+   * A seat here whose name is not registered on the cloud its line is on (5.0): declared, or
+   * there before the line was joined and being registered ("pending": a little later it is).
+   * It cannot send, nor be sent to here (not_registered). Null for any other name.
    */
-  notRegistered?: (line: string, seat: string) => boolean;
+  notRegistered?: (line: string, seat: string) => "declared" | "pending" | null;
+  /**
+   * A source here whose name is not registered on the hub its line is on (5.0): "pending" while
+   * it may come in a moment, "refused" until the line's rules bind it to this device; else null.
+   */
+  sourceState?: (line: string, source: string) => "pending" | "refused" | null;
+  /**
+   * The seats here that subscribe to `subject` and that the relay does not reach by it yet, a
+   * line just joined (5.0, CloudSubs.unreached): published now, they would miss it, unsaid.
+   */
+  unreached?: (line: string, subject: string) => string[];
   /**
    * Subscriptions on lines on the cloud (5.0): the control plane's table, changed through it;
    * the local table is for the other lines.
@@ -289,17 +300,16 @@ export class Messages {
     const size = bytes(body);
 
     const line = caller.line;
-    if (caller.kind === "seat" && this.o.notRegistered?.(line, caller.name)) {
-      throw new ProtocolError(
-        "not_registered",
-        `seat ${caller.name} is declared on line ${line}, which is on ${this.o.upstream?.() ?? "the cloud"}, and not registered there yet`,
-      );
-    }
+    if (caller.kind === "seat") this.registered(line, caller.name);
+    else this.sourceRegistered(line, caller.name);
     // 4.15 "发布的判断顺序", 6.2: on a line on the cloud shared with collaborators, a recipient
     // name not in the cache is not seen, answered as not there (not_allowed, before the rules,
     // never unknown_name). A name this device holds, or declares, is not this step's.
     const seen = parseSubject(subject);
     const to = seen.ok && seen.value.kind === "seat" ? seen.value.seat : null;
+    // Here, its name not in yet: it exists, so never unknown_name. One another device has there
+    // is that device's: the relay's to deliver.
+    if (to !== null && this.o.relay?.named(line, to) !== true) this.registered(line, to);
     if (to !== null && this.unseen(line, to)) {
       const reason = `no seat ${to} on line ${line} that this sender may reach`;
       this.record({
@@ -390,6 +400,18 @@ export class Messages {
       throw new ProtocolError("unknown_name", `there is no seat ${inbox} on line ${line}`);
     }
     const relayed = relay !== null && !here;
+    // A Thread the relay delivers: not taken while a subscriber here is not one there yet. With
+    // the relay out of reach it is delivered here by the table, those subscriptions included.
+    if (relayed && inbox === null && relay?.connected() === true) {
+      const missing = this.o.unreached?.(line, subject) ?? [];
+      if (missing.length > 0) {
+        throw new ProtocolError(
+          "not_registered",
+          `${missing.join(", ")} on line ${line} ${missing.length === 1 ? "subscribes" : "subscribe"} to ${subject}, and ${missing.length === 1 ? "is" : "are"} being registered on ${this.o.upstream?.() ?? "the cloud"} now: try again in a moment`,
+          { pending: true },
+        );
+      }
+    }
 
     const ts = new Date(this.now()).toISOString();
     const message: StoredMessage = {
@@ -864,6 +886,15 @@ export class Messages {
   }
 
   /**
+   * `line` is only here from now on (left, 5.0), its subscriptions back in the local table: judged
+   * by its own rules, seen before or not.
+   */
+  lineLeft(line: string): void {
+    this.synced.delete(line);
+    this.sync(line);
+  }
+
+  /**
    * Dynamic subscriptions a pull of a line on the cloud no longer has (5.10 line.rules: the rules
    * changed, and the control plane deleted those they no longer allow): each seat of this device
    * (`heldHere`) whose subscription the line's new rules do not allow gets a
@@ -891,10 +922,11 @@ export class Messages {
    * Sends a system notice (4.6) to its seat: not limited by the queue and taking no share
    * (4.10); its ceiling from the seat's caps and the `system` default.
    */
-  sendNotice(line: string, rules: Rules, n: Notice): void {
+  sendNotice(line: string, rules: Rules, n: Notice): string {
     const { message, delivery } = this.noticeMessage(line, rules, n);
     this.o.store.accept(message, [delivery]);
     this.onQueued(line, [n.seat]);
+    return message.id;
   }
 
   /**
@@ -987,6 +1019,82 @@ export class Messages {
       message,
       delivery: { seat: to, sender: "system", bytes: bytes(body), ceiling: top },
     };
+  }
+
+  /** Throws not_registered for a seat here whose name is not on the cloud yet (5.0). */
+  private registered(line: string, seat: string): void {
+    const state = this.o.notRegistered?.(line, seat) ?? null;
+    if (state === null) return;
+    const up = this.o.upstream?.() ?? "the cloud";
+    if (state === "pending") {
+      throw new ProtocolError(
+        "not_registered",
+        `seat ${seat} is being registered on line ${line}, which is on ${up} now: try again in a moment`,
+        { pending: true },
+      );
+    }
+    throw new ProtocolError(
+      "not_registered",
+      `seat ${seat} is declared on line ${line}, which is on ${up}, and not registered there yet`,
+    );
+  }
+
+  /** Throws not_registered for a source whose name is not on the hub yet (5.0). */
+  private sourceRegistered(line: string, source: string): void {
+    const state = this.o.sourceState?.(line, source) ?? null;
+    if (state === null) return;
+    const up = this.o.upstream?.() ?? "the cloud";
+    if (state === "refused") {
+      throw new ProtocolError(
+        "not_registered",
+        `${up} refused source ${source} on line ${line}: its rules must bind it to this device in devices`,
+      );
+    }
+    throw new ProtocolError(
+      "not_registered",
+      `source ${source} is being registered on line ${line}, which is on ${up} now: try again in a moment`,
+      { pending: true },
+    );
+  }
+
+  /** A seat's name could not be registered yet, and is retried (5.0): its session told, once. */
+  registrationRetrying(line: string, seat: string, code: string): void {
+    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
+    const known = /^[a-z][a-z_]*$/.test(code) ? code : "unknown";
+    this.sendNotice(line, rules, { kind: "registration_retrying", seat, line, code: known });
+  }
+
+  /** The hub refused a seat's name as its line was joined (5.0): its session told; the id. */
+  registrationRefused(line: string, seat: string, code: string, device: string | null): string {
+    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
+    return this.sendNotice(line, rules, {
+      kind: "registration_refused",
+      seat,
+      line,
+      code,
+      device,
+    });
+  }
+
+  /**
+   * Messages to `seat`, let go, that it was never handed (5.0): each sender that is a seat here
+   * is told (message_rejected, unregistered), so that none goes without a word. Not those it was
+   * handed: they may be in its session.
+   */
+  undelivered(line: string, seat: string, ids: readonly string[]): void {
+    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
+    for (const id of ids) {
+      const from = this.o.store.getMessage(id)?.from;
+      if (from?.kind !== "seat" || from.name === seat || !this.seatExists(line, from.name))
+        continue;
+      this.sendNotice(line, rules, {
+        kind: "message_rejected",
+        seat: from.name,
+        id,
+        reason: "unregistered",
+        recipient: seat,
+      });
+    }
   }
 
   /**

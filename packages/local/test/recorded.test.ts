@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { localParts } from "../src/local/process.ts";
+import { parseLstart } from "../src/local/process-start.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { Store } from "../src/local/store/store.ts";
 import {
@@ -544,7 +545,12 @@ describe("a recorded process gone (4.14)", () => {
       "bot",
       "session",
       { push: [], take: ["now", "turn", "passive"], confirms: true },
-      { host: "claude-code", sessionId: null, hostPid: SESSION_PID, hostStart: STARTED },
+      {
+        host: "claude-code",
+        sessionId: null,
+        hostPid: SESSION_PID,
+        hostStart: parseLstart(STARTED),
+      },
     );
     r.table([]);
     await r.local.recorded?.check();
@@ -577,7 +583,12 @@ describe("a recorded process gone (4.14)", () => {
       "bot",
       "session",
       { push: [], take: [], confirms: false },
-      { host: "claude-code", sessionId: null, hostPid: SESSION_PID, hostStart: STARTED },
+      {
+        host: "claude-code",
+        sessionId: null,
+        hostPid: SESSION_PID,
+        hostStart: parseLstart(STARTED),
+      },
     );
     await r.local.recorded?.check();
     assert.equal(r.instance("bot")?.ended, null);
@@ -767,7 +778,7 @@ describe("a seat with no host session whose last connection closes (4.14)", () =
       "bot",
       "session",
       { push: [], take: ["now", "turn", "passive"], confirms: false },
-      { host: null, sessionId: null, hostPid: SESSION_PID, hostStart: STARTED },
+      { host: null, sessionId: null, hostPid: SESSION_PID, hostStart: parseLstart(STARTED) },
     );
     const { credential } = ids.issueCredential("seat", "default", "bot");
     const conn = await r.open({ credential });

@@ -48,6 +48,7 @@ import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
 import { hookEntryPath, isHookEntryFile, readHookEntry } from "../../hook-entry.ts";
 import { validateConfig } from "../../protocol/config.ts";
+import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { ALLOWED_FILE, readAllowed, recordAllowed } from "../allowed-record.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -640,7 +641,7 @@ async function runHooks(
       isDirectory(d) &&
       !allowsBatolin(d);
     if (offered) {
-      ctx.stderr.write(`Allow batolin's commands in ${d} too? ${ALLOW_MEANS}.\n`);
+      ctx.stderr.write(`Allow batolin's commands in ${seen(d)} too? ${ALLOW_MEANS}.\n`);
       allow = await confirm(ctx, "Allow them?", false);
     }
     // Not added when it could not be recorded: nothing would take it out again.
@@ -649,7 +650,7 @@ async function runHooks(
       plan.out.allowed = "failed";
       plans.push(plan);
       ctx.stderr.write(
-        `batolin: warning: batolin's commands are not allowed in ${d}: ${allowedFile} cannot be read (${recorded.why}), so it could not be recorded: fix it, or delete it if it records nothing you need\n`,
+        `batolin: warning: batolin's commands are not allowed in ${seen(d)}: ${allowedFile} cannot be read (${recorded.why}), so it could not be recorded: fix it, or delete it if it records nothing you need\n`,
       );
       continue;
     }
@@ -658,7 +659,7 @@ async function runHooks(
   if (mode === "uninstall" && "why" in recorded) {
     for (const p of plans.filter((x) => x.out.allowed === "kept")) {
       ctx.stderr.write(
-        `batolin: warning: ${ALLOW_RULE} stays in permissions.allow of ${p.out.settings}: ${allowedFile} cannot be read (${recorded.why}), so whether batolin put it there is not known: take it out yourself if you do not want it\n`,
+        `batolin: warning: ${ALLOW_RULE} stays in permissions.allow of ${seen(p.out.settings)}: ${allowedFile} cannot be read (${recorded.why}), so whether batolin put it there is not known: take it out yourself if you do not want it\n`,
       );
     }
   }
@@ -685,7 +686,7 @@ async function runHooks(
   }
 
   const out = (text: string) => {
-    if (!ctx.json) ctx.stdout.write(`${text}\n`);
+    if (!ctx.json) ctx.stdout.write(`${seen(text)}\n`);
   };
   const toWrite = plans.filter((p) => p.write !== null || p.skill?.change != null);
   // The directories something was to be written in: only theirs get a result line after the
@@ -759,7 +760,7 @@ async function runHooks(
       ctx.stderr.write(
         allowed
           ? `batolin: warning: ${allowedFile} could not be written (${why})\n`
-          : `batolin: warning: ${allowedFile} still names ${p.out.config_dir} (${why})\n`,
+          : `batolin: warning: ${allowedFile} still names ${seen(p.out.config_dir)} (${why})\n`,
       );
       return false;
     }
@@ -816,8 +817,8 @@ async function runHooks(
       .filter((r) => planned.has(r) || skillLine(r) !== null || allowLine(r) !== null)
       .map((r) =>
         [
-          `${r.settings}: ${r.result}: ${r.message}`,
-          ...(r.backup === null ? [] : [`  the file as it was: ${r.backup}`]),
+          seen(`${r.settings}: ${r.result}: ${r.message}`),
+          ...(r.backup === null ? [] : [seen(`  the file as it was: ${r.backup}`)]),
           ...(skillLine(r) === null ? [] : [skillLine(r) as string]),
           ...(allowLine(r) === null ? [] : [allowLine(r) as string]),
         ].join("\n"),

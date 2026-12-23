@@ -48,6 +48,43 @@ describe("cloudChecks", () => {
     assert.deepEqual(cloudChecks(status("connected", { leaving_problem: null }) as never), []);
   });
 
+  // Fails if a name from before a line was joined that could not be registered there is not a
+  // warning with the line, the name, why, and when it is tried again or what to change; or if one
+  // still waiting for its first answer is one.
+  it("names not registered on a joined line: a warning each", () => {
+    const at = "2026-01-02T03:04:05.000Z";
+    const row = (
+      kind: string,
+      name: string,
+      last_error: string | null,
+      next_at: string | null,
+    ) => ({
+      line: "team",
+      kind,
+      name,
+      last_error,
+      next_at,
+    });
+    const registering = [
+      row("seat", "new", null, null),
+      row("seat", "dev", "internal", at),
+      row("source", "ci", "not_allowed", at),
+      row("source", "cron", "internal", null),
+    ];
+    const found = cloudChecks(status("connected", { registering }) as never);
+    assert.deepEqual(
+      found.map((c) => [c.level, c.code]),
+      Array.from({ length: 3 }, () => ["warning", "name_not_registered"]),
+    );
+    const [dev, ci, cron] = found.map((c) => c.message) as [string, string, string];
+    assert.match(dev, /seat dev on line team .*internal; it gets no Thread .*tried again at 2026-/);
+    assert.match(
+      ci,
+      /source ci on line team .*not_allowed; .* devices \(batolin rules push team\)/,
+    );
+    assert.match(cron, /source cron .*can send nothing .*at the next connection/);
+  });
+
   // Fails if a state's level is not 4.13's (unusable, revoked, reregister_required errors;
   // replaced, not_admitted warnings; the others nothing), or the hint is missing.
   it("each state's level and hint", () => {
