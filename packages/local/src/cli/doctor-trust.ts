@@ -6,7 +6,6 @@
 
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { allSeen, seen } from "../checks.ts";
 import { singleQuote } from "../hook-entry.ts";
 import type { Config } from "../protocol/config.ts";
 import { allSeen, seen } from "../seen.ts";
