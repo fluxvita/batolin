@@ -58,6 +58,12 @@ import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 
 export const name = "batolin";
+/**
+ * The dsh services it uses, declared: a profile composed as dsh-tui composes one hands a plugin
+ * only those (ctx.get of another is empty there, and its sessions would go untitled, unclaimed).
+ * Each is required: the plugin waits until all four are there, as every DSH profile has them.
+ */
+export const inject = ["agents", "sessions", "sessionTitle", "tools"];
 export const VERSION = ${JSON.stringify(version)};
 /** The source of every message this plugin writes into a session. Never the bare "plugin". */
 export const SOURCE = ${JSON.stringify(PLUGIN_SOURCE)};

@@ -457,3 +457,11 @@ test("the tool not registered: the plugin connects all the same, and says why", 
     /web of \/h\/dsh\): the tool batolin is not registered: parameters\.action: enum not supported/,
   );
 });
+
+// Fails if the plugin does not declare the dsh services it uses: a profile composed as dsh-tui
+// composes one hands a plugin only those, so its sessions went untitled and unclaimed (0.21.3).
+test("inject: the dsh services the plugin uses are declared", async (t) => {
+  const s = await setup(t);
+  const declared = (s.mod as unknown as { inject?: string[] }).inject;
+  assert.deepEqual([...(declared ?? [])].sort(), ["agents", "sessionTitle", "sessions", "tools"]);
+});
