@@ -7,7 +7,7 @@ import { SENDING_UNAVAILABLE_MESSAGE } from "./capabilities.js";
 import { renderRelations, renderRoster, renderTasks, renderThread } from "./collab.js";
 import { isSeat } from "./graph.js";
 import { textElement } from "./text.js";
-import { buildThreads, deviceCoverage, filterThreads, rootOf, threadOrder } from "./threads.js";
+import { buildThreads, filterThreads, threadOrder } from "./threads.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string }} [o] */
 function t(tag, text, o) {
@@ -43,13 +43,6 @@ export function createCollabViewController(deps) {
       .filter(isSeat)
       .map((o) => String(o["seat"]))
       .sort();
-    const star = page.rules?.["star"];
-    const hub =
-      star !== null &&
-      typeof star === "object" &&
-      typeof (/** @type {any} */ (star).hub) === "string"
-        ? /** @type {any} */ (star).hub
-        : null;
 
     const threadsMap = buildThreads(page.messages.values(), page.status.objects, {
       closedIds: page.closedThreads,
@@ -86,14 +79,31 @@ export function createCollabViewController(deps) {
       }),
     );
 
-    const visibleRoots = filterThreads(allRoots, page.collabSearch, page.collabStatus, threadsMap);
-    const cov = deviceCoverage(allObjs, page.localDevice);
     const covBanner = el("tasks-coverage");
-    covBanner.hidden = !cov.partial;
-    if (cov.partial) {
-      covBanner.textContent = `Showing messages seen by this device (${cov.localDevice}) only; remote devices: ${cov.remoteDevices.join(", ")}`;
-    }
+    const activeThread =
+      page.selectedThread !== null ? (threadsMap.get(page.selectedThread) ?? null) : null;
+    const view = {
+      threads: threadsMap,
+      line: page.line,
+      states: page.status.objects,
+      deliveries: new Map(),
+      rules: page.rules,
+      localDevice: page.localDevice,
+      me: page.me,
+      selected: activeThread?.id ?? null,
+      now,
+      searchQuery: page.collabSearch,
+      statusFilter: page.collabStatus,
+      archivedAlerts: deps.effectiveHiddenAlertKeys(),
+      onSelect: (/** @type {string | null} */ id) => selectThread(id, true),
+      onEnterSeat: (/** @type {string} */ seat, /** @type {HTMLButtonElement} */ btn) =>
+        void deps.enterSeatAction(seat, page.line ?? "", btn),
+      onClear: (/** @type {string} */ seat) => void deps.clearSeat(seat),
+      onToggleClose: (/** @type {string} */ id) => deps.closeThreadLocally(id),
+      onFocusReply: (/** @type {string} */ seat) => deps.openSeatDrawer(seat),
+    };
 
+    const visibleRoots = filterThreads(allRoots, page.collabSearch, page.collabStatus, threadsMap);
     if (
       page.selectedThread === null ||
       !threadsMap.has(page.selectedThread) ||
@@ -104,52 +114,13 @@ export function createCollabViewController(deps) {
       } else if (page.selectedThread !== null && !threadsMap.has(page.selectedThread)) {
         page.selectedThread = visibleRoots[0]?.id ?? null;
       }
+      view.selected = page.selectedThread;
     }
 
-    const activeThread =
-      page.selectedThread !== null ? (threadsMap.get(page.selectedThread) ?? null) : null;
-    const activeRootId = activeThread !== null ? rootOf(threadsMap, activeThread.id) : null;
-
-    renderTasks(document, el("tasks"), {
-      threads: threadsMap,
-      roots: visibleRoots,
-      selected: page.selectedThread,
-      now,
-      onSelect: (id) => selectThread(id, true),
-    });
-
-    renderRoster(document, el("roster"), {
-      objects: page.status.objects,
-      hub,
-      localDevice: page.localDevice,
-      me: page.me,
-      onInspect: (seat) => deps.openSeatDrawer(seat),
-    });
-
-    renderThread(document, el("thread-head"), el("thread-body"), {
-      thread: activeThread,
-      threads: threadsMap,
-      objects: page.status.objects,
-      localDevice: page.localDevice,
-      archivedAlerts: deps.effectiveHiddenAlertKeys(),
-      now,
-      onSelect: (id) => selectThread(id, true),
-      onFocusReply: () => {},
-      onEnterSeat: (seat, btn) => void deps.enterSeatAction(seat, page.line ?? "", btn),
-      onClear: (seat) => void deps.clearSeat(seat),
-      onClose: (id) => deps.closeThreadLocally(id),
-    });
-
-    renderRelations(document, el("rel-map"), el("rel-list"), el("participants"), {
-      threads: threadsMap,
-      selected: activeThread,
-      rootId: activeRootId,
-      objects: page.status.objects,
-      hub,
-      now,
-      onSelect: (id) => selectThread(id, true),
-      onInspect: (seat) => deps.openSeatDrawer(seat),
-    });
+    renderTasks(el("tasks"), covBanner, view);
+    renderRoster(el("roster"), view);
+    renderThread({ head: el("thread-head"), body: el("thread-body") }, view);
+    renderRelations({ map: el("rel-map"), list: el("rel-list"), people: el("participants") }, view);
 
     // Composer is read-only / disabled under the shipped 0034 UI page API.
     const toSel = /** @type {HTMLSelectElement} */ (el("composer-to"));

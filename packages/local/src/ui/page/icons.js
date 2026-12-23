@@ -435,7 +435,7 @@ export function iconEl(doc, name, opts = {}) {
  * @returns {string}
  */
 export function hostIconName(host) {
-  if (!host) return "claude";
+  if (!host) return "server";
   const h = host.toLowerCase();
   if (h === "dsh" || h.startsWith("dsh-") || h.includes("deepseek")) return "dsh";
   if (h.includes("codex") || h.includes("openai")) return "codex";

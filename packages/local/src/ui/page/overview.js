@@ -2029,7 +2029,11 @@ export function renderTerritoryCanvas(ctx) {
           return;
         }
         const waitTxt = typeof n.obj["waiting_for"] === "string" ? n.obj["waiting_for"] : "";
-        const hostTxt = n.isBlackbox ? "hidden" : String(n.obj["host"] ?? "claude-code");
+        const hostTxt = n.isBlackbox
+          ? "hidden"
+          : typeof n.obj["host"] === "string" && n.obj["host"] !== ""
+            ? n.obj["host"]
+            : "unknown host";
         const devTxt = n.isBlackbox ? "device hidden (§6.2)" : (n.device ?? ctx.localDevice);
         const sessTitle = !n.isBlackbox ? seatTitle(n.obj, n.name) : null;
         const headLabel = sessTitle !== null ? `${sessTitle} (@${n.name})` : `@${n.name}`;

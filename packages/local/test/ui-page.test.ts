@@ -2405,4 +2405,178 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(overlaySrc.includes(banned), false, `overlay.js must not contain ${banned}`);
     }
   });
+
+  it("reports empty hub.addresses honestly instead of hanging on Loading", async () => {
+    const dom = installFakeDom(["proposal-sheet", "proposal-backdrop"]);
+    try {
+      const page: Record<string, unknown> = {
+        capabilities: { supportsPassphrase: true },
+        activeProposal: null,
+        activeJoin: null,
+        activeDecision: null,
+      };
+      const ctrl = createInboxSheetController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string) => {
+          if (op === "proposal.show") {
+            return {
+              ok: true as const,
+              result: {
+                proposal_id: "p_empty_addr",
+                kind: "hub.handover",
+                content_sha256: "f".repeat(64),
+                may_confirm: true,
+                target_here: true,
+                page: { title: "Take over hub", widens: [], lines: [] },
+              },
+            };
+          }
+          if (op === "hub.addresses") {
+            return { ok: true as const, result: [] };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        isOverlaySurface: false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        refreshInbox: async () => {},
+        recordHistory: () => {},
+        showReceipt: () => {},
+        enterSeatAction: async () => {},
+        openSeatDrawer: () => {},
+        snoozeBlocker: () => {},
+      });
+
+      await ctrl.openProposalSheet("p_empty_addr");
+      const text = dom
+        .findAll(dom.el("proposal-sheet"), () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.equal(text.includes("Loading local listen addresses"), false);
+      assert.ok(text.includes("No usable local LAN listen addresses"), text);
+      assert.ok(text.includes("batolin hub accept"), text);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("preserves Saved verdict across loadRules and reports in-flight rules.write failure after line switch", async () => {
+    const dom = installFakeDom([
+      "rules",
+      "rules-verdict",
+      "rules-edit-btn",
+      "rules-save-btn",
+      "rules-cancel-btn",
+    ]);
+    try {
+      const receipts: { msg: string; isError: boolean }[] = [];
+      let releaseWrite!: () => void;
+      let shouldFailWrite = false;
+      const writeGate = new Promise<void>((r) => {
+        releaseWrite = r;
+      });
+      const page = {
+        line: "line-a",
+        rules: { version: 3 },
+        rulesRev: 1,
+        rulesEditing: false,
+        rulesEditText: "",
+        rulesSourceHeading: "",
+        rulesRawJson: '{"version":3}',
+        rawAccountsList: [],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const ctrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, _params?: Record<string, unknown>, line?: string | null) => {
+          if (op === "rules.read") {
+            return {
+              ok: true as const,
+              result: {
+                path: `lines/${line}/rules.json`,
+                text: '{"version":3}',
+                hash: "a".repeat(64),
+              },
+            };
+          }
+          if (op === "rules.check") {
+            return {
+              ok: true as const,
+              result: {
+                ok: true,
+                problems: [],
+                widens: [],
+                lines: [],
+                takes_effect: false,
+                widens_sha256: null,
+              },
+            };
+          }
+          if (op === "rules.write") {
+            if (shouldFailWrite) {
+              await writeGate;
+              return { ok: false as const, error: { code: "io_error", message: "disk full" } };
+            }
+            return { ok: true as const, result: { hash: "b".repeat(64) } };
+          }
+          if (op === "rules.show") {
+            return {
+              ok: true as const,
+              result: { line, source: "rules.json", rules: { version: 3 }, defaulted: [] },
+            };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        showError: () => {},
+        showReceipt: (msg: string, isError = false) => receipts.push({ msg, isError }),
+        draw: () => {},
+      });
+
+      // 1. Saved draft verdict survives loadRules() reload
+      await ctrl.startRulesEdit();
+      assert.equal(ctrl.isRulesDirty(), false);
+      const ed1 = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed1 !== null);
+      ed1.value = '{"version":3,"note":"draft"}';
+      assert.equal(ctrl.isRulesDirty(), true);
+      await ctrl.saveEditedRules();
+      const verdict = dom.doc.getElementById("rules-verdict");
+      assert.equal(verdict?.hidden, false);
+      const verdictText = dom
+        .findAll(dom.el("rules-verdict"), () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(verdictText.includes("Saved draft"), verdictText);
+      assert.ok(
+        receipts.some((r) => !r.isError && r.msg.includes("line-a") && r.msg.includes("draft")),
+      );
+
+      // 2. In-flight rules.write failure after switching lines still reports line name
+      shouldFailWrite = true;
+      await ctrl.startRulesEdit();
+      const ed2 = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed2 !== null);
+      ed2.value = '{"version":3,"note":"fail"}';
+      const saveP = ctrl.saveEditedRules();
+      await Promise.resolve();
+      await Promise.resolve();
+      page.line = "line-b";
+      await ctrl.loadRules();
+      releaseWrite();
+      await saveP;
+      assert.ok(
+        receipts.some((r) => r.isError && r.msg.includes("line-a") && r.msg.includes("disk full")),
+        `expected failure receipt naming line-a, got: ${JSON.stringify(receipts)}`,
+      );
+    } finally {
+      dom.restore();
+    }
+  });
 });

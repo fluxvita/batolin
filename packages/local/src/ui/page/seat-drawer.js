@@ -27,13 +27,7 @@ import {
   updateSegmentedSlider,
 } from "./motion.js";
 import { postNativeOverlay } from "./overlay.js";
-import {
-  formatDurationShort,
-  formatRelativeShort,
-  renderPlainText,
-  textElement,
-  visible,
-} from "./text.js";
+import { formatRelativeShort, renderPlainText, textElement, visible } from "./text.js";
 import { parseLinks } from "./threads.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
@@ -106,7 +100,7 @@ export function createSeatDrawerController(deps) {
   /** @param {"overview" | "transcript"} tab */
   function setDrawerTab(tab) {
     page.drawerTab = tab;
-    const wide = window.matchMedia("(min-width: 820px)").matches;
+    const wide = window.matchMedia("(min-width: 720px)").matches;
     el("drawer-tab-overview").classList.toggle("is-on", tab === "overview");
     el("drawer-tab-overview").setAttribute("aria-selected", String(tab === "overview"));
     el("drawer-tab-transcript").classList.toggle("is-on", tab === "transcript");
@@ -388,7 +382,7 @@ export function createSeatDrawerController(deps) {
     const st = stateClass(o?.["state"]);
     const caps = hostCapabilities(o);
     const title = seatTitle(o, seat);
-    const hostName = typeof o?.["host"] === "string" ? o["host"] : caps.host;
+    const hostName = typeof o?.["host"] === "string" && o["host"] !== "" ? o["host"] : "";
     const dev =
       typeof o?.["device_name"] === "string" && o["device_name"] !== ""
         ? o["device_name"]
@@ -400,7 +394,9 @@ export function createSeatDrawerController(deps) {
     const statePill = el("drawer-seat-state");
     statePill.className = `state-pill st-${st}`;
     statePill.textContent = st;
-    el("drawer-seat-sub").textContent = visible(`${line ?? ""} · ${hostName} · ${dev}`);
+    el("drawer-seat-sub").textContent = visible(
+      `${line ?? ""} · ${hostName || "unknown host"} · ${dev}`,
+    );
 
     const actions = el("drawer-actions");
     actions.replaceChildren();

@@ -1567,7 +1567,14 @@ const backend: UiBackend = {
         if (widens.length > 0) {
           const textSha = sha256Hex(text);
           const expected = createHash("sha256")
-            .update(canonicalize({ base_hash: baseHash, text_sha256: textSha, widens }))
+            .update(
+              canonicalize({
+                line: target.name,
+                base_hash: baseHash,
+                text_sha256: textSha,
+                widens,
+              }),
+            )
             .digest("base64url");
           if (params["widens_sha256"] !== expected) {
             throw Object.assign(
@@ -1625,7 +1632,14 @@ const backend: UiBackend = {
           widens.length === 0
             ? null
             : createHash("sha256")
-                .update(canonicalize({ base_hash: baseHash, text_sha256: textSha, widens }))
+                .update(
+                  canonicalize({
+                    line: target.name,
+                    base_hash: baseHash,
+                    text_sha256: textSha,
+                    widens,
+                  }),
+                )
                 .digest("base64url");
         return {
           ok: true,
@@ -1647,7 +1661,11 @@ const backend: UiBackend = {
       }
       case "log.query": {
         const limit = typeof params["limit"] === "number" ? Math.min(params["limit"], 500) : 200;
-        return l.log.filter((r) => matches(params, r)).slice(-limit);
+        const events = l.log
+          .filter((r) => matches(params, r))
+          .slice(-limit)
+          .reverse();
+        return { events, next: null };
       }
       case "seat.start": {
         const name = String(params["seat"] ?? "");

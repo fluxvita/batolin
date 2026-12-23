@@ -87,6 +87,8 @@ export function createOpsViewController(deps) {
   let rulesBaseHash = null;
   /** @type {string | null} */
   let editingLine = null;
+  let rulesOriginalText = "";
+  let inFlightWrites = 0;
   let editSeq = 0;
   /**
    * Last `#439`/`#441` widening result shown to the operator for confirmation.
@@ -235,7 +237,9 @@ export function createOpsViewController(deps) {
     );
     editingLine = line;
     rulesBaseHash = typeof raw?.hash === "string" ? raw.hash : null;
-    page.rulesEditText = typeof raw?.text === "string" ? raw.text : page.rulesRawJson;
+    const loadedText = typeof raw?.text === "string" ? raw.text : page.rulesRawJson;
+    rulesOriginalText = loadedText;
+    page.rulesEditText = loadedText;
     if (typeof raw?.path === "string" && raw.path !== "") {
       page.rulesSourceHeading = `${raw.path}${rulesBaseHash ? ` (${rulesBaseHash.slice(0, 12)})` : ""}`;
     }
@@ -248,10 +252,28 @@ export function createOpsViewController(deps) {
     editSeq++;
     editingLine = null;
     rulesBaseHash = null;
+    rulesOriginalText = "";
     page.rulesEditing = false;
     pendingWidening = null;
     clearRulesVerdict();
     renderRulesPanel();
+  }
+
+  function isRulesDirty() {
+    if (!page.rulesEditing) return false;
+    const ed = /** @type {HTMLTextAreaElement | null} */ (
+      document.getElementById("rules-editor-input")
+    );
+    const cur = ed !== null ? ed.value : page.rulesEditText;
+    return cur !== rulesOriginalText;
+  }
+
+  function getEditingLine() {
+    return editingLine;
+  }
+
+  function hasInFlightRulesWrite() {
+    return inFlightWrites > 0;
   }
 
   async function checkCurrentRules() {
@@ -421,10 +443,18 @@ export function createOpsViewController(deps) {
     if (needsSeenHash && widensSha !== null) {
       writeParams["widens_sha256"] = widensSha;
     }
-    const r = await deps.ask("rules.write", writeParams, line);
+    inFlightWrites++;
+    let r;
+    try {
+      r = await deps.ask("rules.write", writeParams, line);
+    } finally {
+      inFlightWrites--;
+    }
     if (!r.ok) {
-      if (editSeq !== myEdit) return;
       if (r.error.code === "widens_unseen") {
+        const msg = `Unreviewed widening changes for ${line} (widens_unseen); confirm and save again.`;
+        deps.showReceipt(msg, true);
+        if (editSeq !== myEdit || editingLine !== line) return;
         const errWidens = Array.isArray(r.error.widens) ? r.error.widens : [];
         const errSha = typeof r.error.widens_sha256 === "string" ? r.error.widens_sha256 : null;
         if (errWidens.length > 0 && errSha !== null) {
@@ -439,42 +469,45 @@ export function createOpsViewController(deps) {
           };
           renderRulesPanel();
         }
-        const msg = "Unreviewed widening changes (widens_unseen); confirm and save again.";
         setRulesVerdict(false, "widens_unseen", msg);
-        deps.showReceipt(msg, true);
         triggerShake(ed);
         return;
       }
-      if (r.error.code === "file_changed") pendingWidening = null;
-      const msg =
+      const detail =
         r.error.code === "file_changed"
           ? "File changed on disk (file_changed); cancel and re-open edit mode."
           : (r.error.message ?? r.error.code);
-      setRulesVerdict(false, r.error.code, msg);
-      deps.showReceipt(msg, true);
+      deps.showReceipt(`Failed to save rules for ${line}: ${detail}`, true);
+      if (editSeq !== myEdit || editingLine !== line) return;
+      if (r.error.code === "file_changed") pendingWidening = null;
+      setRulesVerdict(false, r.error.code, detail);
       triggerShake(ed);
       return;
     }
     const res = /** @type {{ hash?: unknown }} */ (r.result);
+    const savedMsg = judged.takes_effect
+      ? `Saved rules for ${line} (live).`
+      : `Saved draft rules for ${line} (not yet in effect).`;
+    deps.showReceipt(savedMsg);
     if (editSeq !== myEdit) {
-      deps.showReceipt(`Saved rules for ${line} (${judged.takes_effect ? "live" : "draft"}).`);
       return;
     }
     editSeq++;
     rulesBaseHash = typeof res?.hash === "string" ? res.hash : null;
     editingLine = null;
+    rulesOriginalText = "";
     pendingWidening = null;
     page.rulesEditing = false;
     if (page.line === line) {
-      setRulesVerdict(true, judged.takes_effect ? "Saved (live)" : "Saved draft");
-      await loadRules();
+      const verdictMsg = judged.takes_effect ? "Saved (live)" : "Saved draft";
+      await loadRules({ keepVerdict: { ok: true, msg: verdictMsg, detail: savedMsg } });
     } else {
-      deps.showReceipt(`Saved rules for ${line} (${judged.takes_effect ? "live" : "draft"}).`);
       renderRulesPanel();
     }
   }
 
-  async function loadRules() {
+  /** @param {{ keepVerdict?: { ok: boolean, msg: string, detail?: string } }} [opts] */
+  async function loadRules(opts = {}) {
     const target = el("rules");
     const line = page.line;
     if (line === null) return;
@@ -490,9 +523,14 @@ export function createOpsViewController(deps) {
     editSeq++;
     editingLine = null;
     rulesBaseHash = null;
+    rulesOriginalText = "";
     pendingWidening = null;
     page.rulesEditing = false;
-    clearRulesVerdict();
+    if (opts.keepVerdict !== undefined) {
+      setRulesVerdict(opts.keepVerdict.ok, opts.keepVerdict.msg, opts.keepVerdict.detail ?? "");
+    } else {
+      clearRulesVerdict();
+    }
     renderRulesPanel();
     deps.draw();
   }
@@ -501,7 +539,7 @@ export function createOpsViewController(deps) {
     const target = el("accounts");
     const list = page.rawAccountsList;
     page.localAccounts = list.map((a) => ({
-      host: String(a.host ?? "claude-code"),
+      host: typeof a.host === "string" && a.host !== "" ? a.host : "unknown",
       ...(typeof a.config_dir === "string" ? { config_dir: a.config_dir } : {}),
       ...(typeof a.hook === "string" ? { hook: a.hook } : {}),
     }));
@@ -509,7 +547,7 @@ export function createOpsViewController(deps) {
     /** @type {Map<string, typeof list>} */
     const byHost = new Map();
     for (const item of list) {
-      const h = typeof item.host === "string" ? item.host : "other";
+      const h = typeof item.host === "string" && item.host !== "" ? item.host : "unknown";
       const arr = byHost.get(h) ?? [];
       arr.push(item);
       byHost.set(h, arr);
@@ -661,6 +699,9 @@ export function createOpsViewController(deps) {
     renderRulesPanel,
     startRulesEdit,
     cancelRulesEdit,
+    isRulesDirty,
+    getEditingLine,
+    hasInFlightRulesWrite,
     checkCurrentRules,
     saveEditedRules,
     loadAccounts,

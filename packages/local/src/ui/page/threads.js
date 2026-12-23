@@ -1305,17 +1305,19 @@ export function accountQuotaPools(objects, me) {
     const owner = typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : null;
     // Never reveal or aggregate foreign collaborators' private accounts (§6.2).
     if (owner !== null && owner !== me) continue;
-    const host = typeof o["host"] === "string" && o["host"] !== "" ? o["host"] : "claude-code";
+    const host = typeof o["host"] === "string" && o["host"] !== "" ? o["host"] : "unknown";
     const acct =
       typeof o["account"] === "string" && o["account"] !== ""
         ? o["account"]
-        : host === "codex"
-          ? "~/.codex"
-          : host === "antigravity"
-            ? "antigravity"
-            : host === "dsh"
-              ? "~/.dsh"
-              : "~/.claude";
+        : host === "claude-code"
+          ? "~/.claude"
+          : host === "codex"
+            ? "~/.codex"
+            : host === "antigravity"
+              ? "antigravity"
+              : host === "dsh"
+                ? "~/.dsh"
+                : "unknown";
     const key = `${host}|${acct}`;
     const signals = /** @type {{ quota?: { level?: unknown, used?: unknown } } | undefined} */ (
       o["signals"]
@@ -2099,7 +2101,7 @@ export function sharedResourceGraph(lineSnapshots, localDevice, me) {
       // Account quota pool aggregation
       const acct = typeof o["account"] === "string" && o["account"] !== "" ? o["account"] : null;
       if (acct !== null) {
-        const host = typeof o["host"] === "string" && o["host"] !== "" ? o["host"] : "claude-code";
+        const host = typeof o["host"] === "string" && o["host"] !== "" ? o["host"] : "unknown";
         const qKey = `${host}|${acct}`;
         const signals = /** @type {{ quota?: { level?: unknown, used?: unknown } } | undefined} */ (
           o["signals"]
@@ -2407,7 +2409,7 @@ export function normalizeWildcardPools(rawLocal, line) {
       out.push({
         line,
         prefix,
-        kind: typeof w["kind"] === "string" && w["kind"] !== "" ? w["kind"] : "claude-code",
+        kind: typeof w["kind"] === "string" && w["kind"] !== "" ? w["kind"] : "unknown",
         cwd: typeof w["cwd"] === "string" ? w["cwd"] : "",
         permissionMode: typeof w["permission_mode"] === "string" ? w["permission_mode"] : null,
         maxRunning: typeof w["max_running"] === "number" ? w["max_running"] : 2,
@@ -2433,7 +2435,7 @@ export function normalizeWildcardPools(rawLocal, line) {
       out.push({
         line,
         prefix,
-        kind: typeof w["kind"] === "string" && w["kind"] !== "" ? w["kind"] : "claude-code",
+        kind: typeof w["kind"] === "string" && w["kind"] !== "" ? w["kind"] : "unknown",
         cwd: typeof w["cwd"] === "string" ? w["cwd"] : "",
         permissionMode: null,
         maxRunning: typeof w["max_running"] === "number" ? w["max_running"] : 8,

@@ -255,6 +255,15 @@ export function createInboxSheetController(deps) {
           className: "hint",
         }),
       );
+    } else if (pState?.hubAddressesLoaded === true) {
+      host.className = "";
+      host.append(
+        t(
+          "p",
+          "No usable local LAN listen addresses were returned by hub.addresses. Check your network interfaces or hub listen configuration, or accept the handover from a terminal with batolin hub accept.",
+          { className: "hint" },
+        ),
+      );
     } else {
       host.className = "";
       host.append(t("p", "Loading local listen addresses (hub.addresses)…", { className: "hint" }));
@@ -291,6 +300,7 @@ export function createInboxSheetController(deps) {
       error: null,
       detail: null,
       hubAddresses: [],
+      hubAddressesLoaded: false,
       hubAddressesError: null,
       fromJoin: opts.fromJoin === true,
       banner: opts.banner ?? "",
@@ -325,8 +335,10 @@ export function createInboxSheetController(deps) {
       if (mySeq !== loadSeq || page.activeProposal === null) return;
       if (addrRes.ok) {
         page.activeProposal.hubAddresses = addrRes.addresses;
+        page.activeProposal.hubAddressesLoaded = true;
       } else {
         page.activeProposal.hubAddressesError = addrRes.error;
+        page.activeProposal.hubAddressesLoaded = true;
       }
       // Patch only the address picker container so any typed passphrase stays intact (#10).
       const host = document.getElementById("prop-hub-addr-host");

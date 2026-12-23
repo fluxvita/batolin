@@ -323,6 +323,27 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
       await cdp.screenshot("02-spatial-canvas");
 
+      // Helper: assert NO element carrying `hidden` is rendered with display !== "none".
+      const assertNoVisibleHidden = async (stage: string) => {
+        const leaks = await cdp.eval<string[]>(`(() => {
+          const bad = [];
+          for (const el of document.querySelectorAll("[hidden]")) {
+            const disp = getComputedStyle(el).display;
+            if (disp !== "none") {
+              bad.push((el.id ? "#" + el.id : el.tagName.toLowerCase()) + " (display:" + disp + ")");
+            }
+          }
+          return bad;
+        })()`);
+        assert.deepEqual(
+          leaks,
+          [],
+          `[${stage}] elements with [hidden] must compute display:none, got: ${leaks.join(", ")}`,
+        );
+      };
+
+      await assertNoVisibleHidden("board");
+
       // Open triage dock and inspect a line.rules proposal via proposal.show
       await cdp.click("#needs-pill");
       await cdp.waitFor('document.querySelector("#triage-dock [data-triage-proposal]") !== null');
@@ -345,6 +366,43 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         inp.dispatchEvent(new Event("input", { bubbles: true }));
       })()`);
       await cdp.click('#proposal-sheet [data-prop-confirm="1"]');
+      await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
+
+      // Inspect hub.handover acceptance sheet -> confirm checkbox label wraps inside 500px sheet
+      await cdp.waitFor(
+        "document.querySelector('#triage-dock [data-triage-proposal-kind=\"hub.handover\"]') !== null",
+      );
+      await cdp.click('#triage-dock [data-triage-proposal-kind="hub.handover"]');
+      await cdp.waitFor('!document.getElementById("proposal-sheet").hidden');
+      await cdp.waitFor('document.getElementById("prop-same-user") !== null');
+      const wrapCheck = await cdp.eval<{
+        sheetScrollW: number;
+        sheetClientW: number;
+        labelW: number;
+        sheetW: number;
+        labelH: number;
+      }>(`(() => {
+        const sheet = document.getElementById("proposal-sheet");
+        const lbl = document.getElementById("prop-same-user").closest("label");
+        const sr = sheet.getBoundingClientRect();
+        const lr = lbl.getBoundingClientRect();
+        return {
+          sheetScrollW: sheet.scrollWidth,
+          sheetClientW: sheet.clientWidth,
+          labelW: lr.width,
+          sheetW: sr.width,
+          labelH: lr.height,
+        };
+      })()`);
+      assert.ok(
+        wrapCheck.labelW <= wrapCheck.sheetW && wrapCheck.labelH > 24,
+        `hub.handover checkbox label must wrap inside sheet: ${JSON.stringify(wrapCheck)}`,
+      );
+      assert.ok(
+        wrapCheck.sheetScrollW <= wrapCheck.sheetClientW + 1,
+        `proposal sheet must not overflow horizontally: ${JSON.stringify(wrapCheck)}`,
+      );
+      await cdp.click("#proposal-sheet .prop-head .ic-btn");
       await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
 
       // Claim pending join -> calls join.claim then proposal.show and renders real verification code
@@ -382,7 +440,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         "composer send button must be disabled under 0034 API",
       );
       assert.ok(
-        composerState.hint.includes("暂不支持"),
+        composerState.hint.includes("not supported"),
         `composer hint must explain unavailability: ${composerState.hint}`,
       );
       await cdp.click("#drawer-tab-transcript");
@@ -390,11 +448,18 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
 
-      // Open Threads view (collab)
+      // Open Threads view (collab) and verify real content + zero [hidden] leaks
       await cdp.click('button[data-view="collab"]');
       await cdp.waitFor('!document.getElementById("view-collab").hidden');
+      await cdp.waitFor('document.querySelectorAll("#tasks .task-item").length >= 1');
+      await cdp.waitFor('document.querySelectorAll("#roster .member").length >= 1');
+      const threadBodyLen = await cdp.eval<number>(
+        '(document.getElementById("thread-body")?.textContent ?? "").trim().length',
+      );
+      assert.ok(threadBodyLen > 0, "Threads view must render message body content");
+      await assertNoVisibleHidden("threads");
 
-      // Open Operations view (rules / accounts / doctor)
+      // Open Operations view (rules / accounts / doctor) and verify [hidden] + log.query backfill
       await cdp.click('button[data-view="dev"]');
       await cdp.waitFor('!document.getElementById("view-dev").hidden');
       await cdp.waitFor(
@@ -403,6 +468,75 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         '(document.getElementById("doctor")?.textContent ?? "").includes("local_ok")',
       );
+      await cdp.waitFor('document.querySelectorAll("#log .log-row").length >= 1');
+      await assertNoVisibleHidden("ops");
+      const rulesBtnDisp = await cdp.eval<{ edit: string; save: string; cancel: string }>(`({
+        edit: getComputedStyle(document.getElementById("rules-edit-btn")).display,
+        save: getComputedStyle(document.getElementById("rules-save-btn")).display,
+        cancel: getComputedStyle(document.getElementById("rules-cancel-btn")).display,
+      })`);
+      assert.notEqual(rulesBtnDisp.edit, "none", "rules edit button must be visible");
+      assert.equal(rulesBtnDisp.save, "none", "rules save button must be hidden when not editing");
+      assert.equal(
+        rulesBtnDisp.cancel,
+        "none",
+        "rules cancel button must be hidden when not editing",
+      );
+
+      // Verify 420px narrow viewport & 900px viewport: no horizontal overflow or topbar overlap on Ops
+      for (const vp of [
+        { width: 420, height: 840, checkOverlap: true },
+        { width: 900, height: 800, checkOverlap: false },
+      ]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width: vp.width,
+          height: vp.height,
+          deviceScaleFactor: 2,
+          mobile: false,
+        });
+        await new Promise((r) => setTimeout(r, 120));
+        const layout = await cdp.eval<{ scrollW: number; innerW: number; overlaps: string[] }>(
+          `(() => {
+            const overlaps = [];
+            if (${String(vp.checkOverlap)}) {
+              const ids = [
+                ["left", document.querySelector(".top-left-group")],
+                ["views", document.querySelector(".views")],
+                ["right", document.querySelector(".top-right")],
+              ];
+              for (let i = 0; i < ids.length; i++) {
+                for (let j = i + 1; j < ids.length; j++) {
+                  const a = ids[i][1].getBoundingClientRect();
+                  const b = ids[j][1].getBoundingClientRect();
+                  const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+                  const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+                  if (ox > 1 && oy > 1) overlaps.push(ids[i][0] + "<->" + ids[j][0]);
+                }
+              }
+            }
+            return {
+              scrollW: document.documentElement.scrollWidth,
+              innerW: window.innerWidth,
+              overlaps,
+            };
+          })()`,
+        );
+        assert.ok(
+          layout.scrollW <= layout.innerW + 1,
+          `Ops must not overflow at ${vp.width}px: ${JSON.stringify(layout)}`,
+        );
+        assert.deepEqual(
+          layout.overlaps,
+          [],
+          `Top bar elements must not overlap at ${vp.width}px: ${layout.overlaps.join(", ")}`,
+        );
+      }
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1360,
+        height: 860,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
 
       // Back to Board -> verify Permission Lens + Orbital Cosmos
       await cdp.click('button[data-view="now"]');

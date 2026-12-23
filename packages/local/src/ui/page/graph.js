@@ -738,7 +738,7 @@ export function contextHealth(input) {
  * @returns {{ host: string, canAttach: boolean, canSteerNow: boolean, supportsTranscript: boolean, defaultAccountExplicit: boolean }}
  */
 export function hostCapabilities(o) {
-  const host = typeof o?.["host"] === "string" && o["host"] !== "" ? o["host"] : "claude-code";
+  const host = typeof o?.["host"] === "string" && o["host"] !== "" ? o["host"] : "";
   const isDsh = host === "dsh" || host.startsWith("dsh-");
   const hasExplicitAttach =
     typeof o?.["attach"] === "object" && o?.["attach"] !== null

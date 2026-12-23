@@ -809,13 +809,12 @@ async function fetchLineSnapshot(line) {
     const rObj = /** @type {{ rules?: Record<string, unknown> | null }} */ (rulesRes.result);
     snap.rules = rObj.rules ?? null;
   }
-  if (logRes.ok && Array.isArray(logRes.result)) {
-    for (const rec of logRes.result) {
-      if (rec !== null && typeof rec === "object") {
-        const msgId = typeof rec["message_id"] === "string" ? rec["message_id"] : null;
-        if (msgId !== null && !snap.messages.has(msgId)) {
-          queueMsgFetch(msgId, line);
-        }
+  if (logRes.ok) {
+    const events = logQueryEvents(logRes.result);
+    for (const rec of events) {
+      const msgId = typeof rec["message_id"] === "string" ? rec["message_id"] : null;
+      if (msgId !== null && !snap.messages.has(msgId)) {
+        queueMsgFetch(msgId, line);
       }
     }
   }
@@ -865,12 +864,40 @@ async function loadLines() {
   draw();
 }
 
+/**
+ * Extracts chronological run-log records from a `log.query` response (`{ events, next }` per spec
+ * §4.14, ordered newest-first by `seq`, or a legacy bare array).
+ * @param {unknown} raw
+ * @returns {Record<string, unknown>[]}
+ */
+function logQueryEvents(raw) {
+  if (Array.isArray(raw)) {
+    return raw.filter((x) => x !== null && typeof x === "object");
+  }
+  if (raw !== null && typeof raw === "object") {
+    const evs = /** @type {Record<string, unknown>} */ (raw)["events"];
+    if (Array.isArray(evs)) {
+      return evs.filter((x) => x !== null && typeof x === "object").reverse();
+    }
+  }
+  return [];
+}
+
 /** @param {string} line */
 function selectLine(line) {
   if (page.line === line) return;
-  page.line = line;
   const sel = /** @type {HTMLSelectElement} */ (el("line-select"));
   const palSel = /** @type {HTMLSelectElement} */ (el("pal-line-select"));
+  if (page.line !== null && !opsCtrl.hasInFlightRulesWrite() && opsCtrl.isRulesDirty()) {
+    const editLn = opsCtrl.getEditingLine() ?? page.line;
+    if (!window.confirm(`Discard unsaved rules changes for ${editLn}?`)) {
+      sel.value = page.line;
+      palSel.value = page.line;
+      syncLinePickerButton();
+      return;
+    }
+  }
+  page.line = line;
   sel.value = line;
   palSel.value = line;
   syncLinePickerButton();
@@ -958,11 +985,9 @@ async function backfillLine(line) {
       }
     }
   }
-  if (logRes.ok && Array.isArray(logRes.result)) {
-    for (const rec of logRes.result) {
-      if (rec !== null && typeof rec === "object") {
-        ingestLogRecord(/** @type {Record<string, unknown>} */ (rec), line, false);
-      }
+  if (logRes.ok) {
+    for (const rec of logQueryEvents(logRes.result)) {
+      ingestLogRecord(rec, line, true);
     }
   }
   if (line === page.line) page.backfillDone = true;
@@ -973,8 +998,8 @@ async function backfillLine(line) {
 function ingestLogRecord(record, line, live) {
   if (line === page.line && live) opsCtrl.addLogRow(record);
   const lc = lineChange(/** @type {never} */ (record));
-  if (lc !== null) {
-    if (lc.kind === "current") page.current = lc.line;
+  if (lc.refetch) {
+    if (lc.current !== undefined) page.current = lc.current;
     void loadLines();
   }
   const msgId = typeof record["message_id"] === "string" ? record["message_id"] : null;
@@ -1946,21 +1971,25 @@ function wire() {
     showReceipt(SENDING_UNAVAILABLE_MESSAGE, true);
   });
 
-  // Line selector menu
+  // Line selector menu (refresh line.list on open so newly created lines appear without reload)
+  const buildLineMenuItems = () =>
+    page.lineOrder.map((ln) => ({
+      value: ln,
+      label: ln,
+      meta: ln === page.current ? "current" : "",
+      selected: ln === page.line,
+      onSelect: () => {
+        selectLine(ln);
+        if (page.paletteOpen) renderPaletteResults();
+      },
+    }));
   const openLineMenu = (/** @type {HTMLElement} */ trigger) => {
-    popoversCtrl.openPorcelainMenu(
-      trigger,
-      page.lineOrder.map((ln) => ({
-        value: ln,
-        label: ln,
-        meta: ln === page.current ? "current" : "",
-        selected: ln === page.line,
-        onSelect: () => {
-          selectLine(ln);
-          if (page.paletteOpen) renderPaletteResults();
-        },
-      })),
-    );
+    popoversCtrl.openPorcelainMenu(trigger, buildLineMenuItems());
+    void loadLines().then(() => {
+      if (trigger.getAttribute("aria-expanded") === "true") {
+        popoversCtrl.openPorcelainMenu(trigger, buildLineMenuItems());
+      }
+    });
   };
   el("line-picker-btn").addEventListener("click", () => openLineMenu(el("line-picker-btn")));
   el("pal-line-btn").addEventListener("click", () => openLineMenu(el("pal-line-btn")));
