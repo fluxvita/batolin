@@ -340,7 +340,10 @@ describe("batolin uninstall: the stop step, with a fake local process", () => {
     assert.doesNotMatch(said, /batolin local stop/);
     assert.ok(said.includes(`process ${silent} still holds`), said);
     assert.ok(said.includes(lock), "the lock file named");
-    assert.match(said, /If it is not batolin's .*delete that lock file, then run this again/);
+    assert.match(
+      said,
+      /If it is not this data directory's batolin .*delete that lock file, then run this again/,
+    );
     const finishing = lives(700);
     const waited = await run(gone, finishing, 20_000);
     assert.deepEqual(waited, deleted, "waited for, then deleted");

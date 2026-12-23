@@ -529,7 +529,7 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
           : holder === null
             ? "batolin is disabled, but its local process is still running: batolin local stop, then this again"
             : // local stop would say that none runs: it does not answer.
-              `batolin is disabled, but process ${holder} still holds the data directory (its lock, ${pathsFor(home).pid}, names it) and does not answer. Once it has exited, run this again. If it is not batolin's (ps -p ${holder} -o command= shows what it is), delete that lock file, then run this again`,
+              `batolin is disabled, but process ${holder} still holds the data directory (its lock, ${pathsFor(home).pid}, names it) and does not answer. Once it has exited, run this again. If it is not this data directory's batolin (ps -p ${holder} -o command= shows what it is), delete that lock file, then run this again`,
       );
 
       // 4. The data directory: not deleted under a local process still running.
