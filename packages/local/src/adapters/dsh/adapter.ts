@@ -110,6 +110,9 @@ interface RunInfo {
   approvalTimeoutMs: number | null;
 }
 
+/** Up to how many sessions of one process are told (4.14 `session_processes`, initial value). */
+const PROCESS_SESSIONS_MAX = 64;
+
 /** How long an approval waits for an answer before it is rejected (0038, initial value). */
 export const APPROVAL_TIMEOUT_SECONDS = 600;
 
@@ -609,9 +612,17 @@ export class DshAdapter {
         ...(processes.length === 0
           ? {}
           : {
-              session_processes: processes.map((p) =>
-                p.started_at === null ? { pid: p.pid } : { pid: p.pid, started_at: p.started_at },
-              ),
+              session_processes: processes.map((p) => {
+                const ids = this.channel?.sessionsIn(p.pid) ?? [];
+                return {
+                  pid: p.pid,
+                  ...(p.started_at === null ? {} : { started_at: p.started_at }),
+                  // All or none: seats missing from a list cut short would pick a wrong line.
+                  ...(ids.length === 0 || ids.length > PROCESS_SESSIONS_MAX
+                    ? {}
+                    : { sessions: ids }),
+                };
+              }),
             }),
         sessions: [
           ...[...this.owned.values()]

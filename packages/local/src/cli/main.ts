@@ -82,6 +82,7 @@ import { noticesText } from "./notices.ts";
 import { visible } from "./picker.ts";
 import { LeftPending } from "./proposal-wait.ts";
 import { inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
+import { unknownSession } from "./text.ts";
 
 export { sessionHint };
 
@@ -296,6 +297,11 @@ export async function main(
       // 4.14: the cloud's notices, shown prominently on standard error (also with --json).
       if (client.cloudNotices.length > 0) {
         io.stderr.write(noticesText(client.cloudNotices, upstreamForEnv(io.env)));
+      }
+      // With --json, whose output keeps its shape, beside it (4.13); in the text by onLine.
+      if (globals.json) {
+        const unknown = unknownSession(client);
+        if (unknown !== null) io.stderr.write(`batolin: ${unknown.replaceAll("\n", " ")}\n`);
       }
       return client;
     },

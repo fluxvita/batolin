@@ -137,6 +137,13 @@ async function rig(t: TestContext) {
   };
   const instance = () => store.identities.seat("default", "review")?.instance?.instance;
   const log = () => store.events();
+  /** The line a command run by the process `pid` gets when it names none, and how. */
+  const lineOf = async (pid: number) => {
+    const conn = await sb.raw();
+    const reply = await conn.helloReply({ pid });
+    conn.close();
+    return `${String(reply["line"])} (${String(reply["line_from"])})`;
+  };
   /** Who a command run by the process `pid` is, to the local process. */
   const caller = async (pid: number) => {
     const conn = await sb.raw();
@@ -147,8 +154,9 @@ async function rig(t: TestContext) {
   /**
    * A front end no declaration knows: a real process, named node, with the plugin in it and a
    * command running below. `close` cuts the plugin's connection for good; the process stays.
+   * `title`: it has a session of this title, which it reports.
    */
-  const frontEnd = async (home = dshHome) => {
+  const frontEnd = async (home = dshHome, title = "") => {
     const file = join(dir, "front-end.cjs");
     writeFileSync(
       file,
@@ -161,14 +169,16 @@ const dial = () => {
   s.on("connect", () => s.write(JSON.stringify({ type: "hello", version: "0.0.0", dsh_home: process.argv[2], pid: process.pid }) + "\\n"));
   s.on("error", () => {});
   s.on("close", () => setTimeout(dial, 10));
-  s.resume();
+  s.once("data", () => {
+    if (process.argv[3]) s.write(JSON.stringify({ type: "sessions", sessions: [{ session_id: ${JSON.stringify(TUI)}, title: process.argv[3], status: "idle" }] }) + "\\n");
+  });
 };
 dial();
 process.stdin.once("data", () => { closed = true; s.destroy(); console.log("closed"); });
 spawn("/bin/sh", ["-c", "echo $$; read x"], { stdio: ["pipe", "inherit", "inherit"] });
 `,
     );
-    const child: ChildProcess = spawn(process.execPath, [file, home], {
+    const child: ChildProcess = spawn(process.execPath, [file, home, title], {
       stdio: ["pipe", "pipe", "inherit"],
     });
     t.after(() => child.kill("SIGKILL"));
@@ -184,7 +194,20 @@ spawn("/bin/sh", ["-c", "echo $$; read x"], { stdio: ["pipe", "inherit", "inheri
     };
     return { command, close };
   };
-  return { start, open, send, stage, push, failures, waited, instance, log, caller, frontEnd };
+  return {
+    start,
+    open,
+    send,
+    stage,
+    push,
+    failures,
+    waited,
+    instance,
+    log,
+    caller,
+    lineOf,
+    frontEnd,
+  };
 }
 
 const times = (texts: string[], body: string) =>
@@ -317,6 +340,17 @@ test("a command in an undeclared front end is a session's, also in the gaps", as
   await r.start();
   await settle();
   assert.equal(await r.caller(f.command), "unclaimed", "a new adapter, not told of it");
+});
+
+// Fails if the sessions the real adapter tells of a process do not pick the line of a command in
+// it that names none (4.14 hello `line`), or it is taken for the seat it only shares it with.
+test("a command that names no line: that of the seat in its dsh process", async (t) => {
+  const r = await rig(t);
+  await r.start();
+  const f = await r.frontEnd(undefined, "team:dev");
+  for (let i = 0; i < 100 && (await r.lineOf(f.command)) !== "team (process)"; i++) await settle();
+  assert.equal(await r.lineOf(f.command), "team (process)");
+  assert.equal(await r.caller(f.command), "unclaimed");
 });
 
 // Fails if the same command is the operator's when the plugin is refused: its DSH_HOME is not

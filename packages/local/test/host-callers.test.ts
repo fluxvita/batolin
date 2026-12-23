@@ -444,6 +444,72 @@ describe("the processes an adapter reports (4.14 session_processes)", () => {
   const OTHER = `${NODE} /Users/alice/.dsh/profiles/mine/front-end.js`;
   const report = (pids: unknown) => ({ sessions: [], listed: [], session_processes: pids });
 
+  /** Live seats of dsh sessions: `session` → its line. */
+  const seats = (s: Awaited<ReturnType<typeof serve>>, of: Record<string, string>) => {
+    for (const [session, line] of Object.entries(of)) {
+      s.store.identities.newInstance(
+        line,
+        `seat-${session}`,
+        "session",
+        { push: ["turn"], take: [], confirms: false },
+        { host: "dsh", sessionId: session, hostPid: null, hostStart: null },
+      );
+    }
+  };
+  const chosen = async (s: Awaited<ReturnType<typeof serve>>, fields: Record<string, unknown>) => {
+    const conn = await s.sb.raw();
+    const r = await conn.helloReply(fields);
+    conn.close();
+    return { caller: r["caller"], line: r["line"], from: r["line_from"], lines: r["lines"] };
+  };
+
+  // Fails if a command in a dsh process that names no line does not look at the line the seats in
+  // that process are on; is taken for one of them; or gets that line although it named another,
+  // the seats are on two, none of its sessions is a seat, or the seat's session is elsewhere now.
+  it("line: that of the seats in the same process, when it is one", async (t) => {
+    const s = await serve(t, under("node", OTHER));
+    const a = await s.adapter(dsh());
+    const tell = (sessions: string[]) =>
+      a.request("adapter.sessions", report([{ pid: 200, sessions }]));
+    seats(s, { d1: "team", d2: "team", d3: "other" });
+    await tell(["d1", "d2", "plain"]);
+    const caller = { kind: "unclaimed", line: "team" };
+    assert.deepEqual(await chosen(s, { pid: 300 }), {
+      caller,
+      line: "team",
+      from: "process",
+      lines: undefined,
+    });
+    const named = await chosen(s, { pid: 300, line: "other" });
+    assert.deepEqual([named.line, named.from, named.lines], ["other", "given", undefined]);
+    for (const [why, sessions] of [
+      ["two lines", ["d1", "d3"]],
+      ["no seats", ["plain"]],
+      ["none told", []],
+      ["too many to tell", ["d1", ...Array.from({ length: 64 }, (_, i) => `x${i}`)]],
+    ] as const) {
+      await tell([...sessions]);
+      const c = await chosen(s, { pid: 300 });
+      assert.deepEqual([c.line, c.from, c.lines], ["default", "default", ["other", "team"]], why);
+    }
+    await tell(["d1"]);
+    await a.request("adapter.sessions", report([]));
+    assert.equal((await chosen(s, { pid: 300 })).from, "default", "not in the last report");
+  });
+
+  // Fails if a session that is known (its marker), or a person, is told what is for one that is
+  // not known, or chosen a line for.
+  it("line: a known session and a person, as before", async (t) => {
+    const s = await serve(t, under("zsh", "-zsh"));
+    seats(s, { d1: "team" });
+    const hint = { host: "claude-code", session_id: "c1" };
+    const known = await chosen(s, { pid: 300, session_hint: hint });
+    assert.deepEqual([known.line, known.from, known.lines], ["default", "default", undefined]);
+    const person = await chosen(s, { pid: 300 });
+    assert.deepEqual(person.caller, { kind: "operator", line: "default" });
+    assert.deepEqual([person.from, person.lines], ["current", undefined]);
+  });
+
   // Fails if a front end nobody declared makes its sessions operators though the plugin in it is
   // connected, or they become operators again in a gap: the adapter away, or back and not yet
   // told of the process (its plugin still to reconnect).

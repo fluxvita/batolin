@@ -240,6 +240,12 @@ async function lockReleased(
   return true;
 }
 
+/** Client.lineChoice. */
+export interface LineChoice {
+  from: string | null;
+  lines: readonly string[] | null;
+}
+
 /** A connection to the local process, after hello. */
 export class Client {
   /** The caller as hello identified it. */
@@ -252,6 +258,11 @@ export class Client {
   readonly cloudNotices: readonly Record<string, unknown>[];
   /** One of the operator's reserved connections (4.14): one local.status, and local.stop. */
   readonly reserved: boolean;
+  /**
+   * How the caller's line was chosen (4.14 `line_from`; null from an older local process), and,
+   * when it is the default one because the session is not known, the lines with seats.
+   */
+  readonly lineChoice: LineChoice;
   private readonly conn: Connection;
 
   private constructor(
@@ -261,6 +272,7 @@ export class Client {
     version: number,
     cloudNotices: readonly Record<string, unknown>[],
     reserved: boolean,
+    lineChoice: LineChoice,
   ) {
     this.conn = conn;
     this.caller = caller;
@@ -268,6 +280,7 @@ export class Client {
     this.version = version;
     this.cloudNotices = cloudNotices;
     this.reserved = reserved;
+    this.lineChoice = lineChoice;
   }
 
   /**
@@ -347,6 +360,12 @@ export class Client {
       reply["v"],
       notices,
       reply["reserved"] === true,
+      {
+        from: typeof reply["line_from"] === "string" ? reply["line_from"] : null,
+        lines: Array.isArray(reply["lines"])
+          ? (reply["lines"] as unknown[]).filter((l): l is string => typeof l === "string")
+          : null,
+      },
     );
   }
 
