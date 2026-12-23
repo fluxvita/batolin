@@ -13,9 +13,11 @@ import { withoutSessionVariables } from "../../env.ts";
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { HOME_ENV, prepareHome } from "../../home.ts";
 import { processAlive } from "../../local/lock.ts";
+import { compareVersions } from "../../semver.ts";
+import { VERSION } from "../../version.ts";
 import { holderAuthorization, holderConfirmed, LOCK_FILE, recordedKey } from "../process.ts";
 import { nextStep, readAcceptRecord } from "./accept-record.ts";
-import { initNetwork } from "./accounts.ts";
+import { initNetwork, LAN_CHAIN } from "./accounts.ts";
 import type { AwakeState } from "./awake.ts";
 import { pemOf } from "./certificate.ts";
 import {
@@ -27,6 +29,7 @@ import {
   type Listen,
   readHub,
 } from "./hub-data.ts";
+import { hubSchema, reportedVersion } from "./hub-schema.ts";
 import { HUB_STATUS_PATH, HUB_USER_RESET_PATH, openLanStores } from "./start.ts";
 
 /** The hub's directory under the data directory (5.11: `hub/`, the owner's only). */
@@ -198,6 +201,8 @@ export interface MovedAway {
 export interface HubStatus {
   running: boolean;
   pid: number | null;
+  /** The batolin version its process runs; null when it is not running, or does not say (older). */
+  version: string | null;
   enabled: boolean;
   /** `<address>:<port>` listened on: 127.0.0.1, then the LAN address (none while it is gone). */
   listen: string[];
@@ -258,6 +263,7 @@ export async function hubStatus(dir: string): Promise<HubStatus | null> {
   return {
     running: pid !== null,
     pid,
+    version: live?.version ?? null,
     enabled: hubEnabled(dir),
     listen: listenOf(hub.file, port),
     port,
@@ -273,6 +279,89 @@ export async function hubStatus(dir: string): Promise<HubStatus | null> {
     handover: handoverOf(dir),
     log: join(dir, HUB_LOG),
   };
+}
+
+/** How long an update waits for the hub's process to exit (4.13; as the local process's). */
+export const RENEW_WAIT_MS = 25_000;
+
+/** Whether `version`, a hub's, is above this batolin's; one it does not say is older. */
+export function newerThanThis(version: string | null): boolean {
+  return version !== null && (compareVersions(version, VERSION) ?? 0) > 0;
+}
+
+/** Whether this batolin can open the hub's databases: none at a version above its own. */
+function opensStorage(dir: string): boolean {
+  const ours = hubSchema();
+  const of = (file: string, read: (db: DatabaseSync) => boolean): boolean => {
+    const db = new DatabaseSync(join(dir, file), { readOnly: true });
+    try {
+      return read(db);
+    } finally {
+      db.close();
+    }
+  };
+  const core = (db: DatabaseSync) =>
+    Number((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version);
+  try {
+    return (
+      of("control.db", (db) => {
+        const lan = db.prepare("SELECT value FROM meta WHERE key = ?").get(LAN_CHAIN.key) as
+          | { value: string }
+          | undefined;
+        return core(db) <= ours.core && Number(lan?.value ?? 0) <= ours.lan;
+      }) && of("relay.db", (db) => core(db) <= ours.relay)
+    );
+  } catch {
+    // Not to be read: not known to open.
+    return false;
+  }
+}
+
+/** What became of a hub looked at for its version (renewHub). */
+export type Renewed =
+  /** None runs here (an enabled one is started along with the local process), or it is current. */
+  | { state: "none" | "current" }
+  /**
+   * Of a newer version than this one, or its data at a storage version this one does not know (it
+   * would refuse to open it, and the network be left without a hub): left.
+   */
+  | { state: "newer"; version: string | null }
+  /** A hand-over from here, or a take-over to here, is under way: left until it is done. */
+  | { state: "busy"; version: string | null; what: "moving" | "accepting" }
+  | { state: "restarted"; version: string | null; pid: number }
+  /** Not stopped in time: it runs on as it was. */
+  | { state: "not_stopped"; version: string | null; pid: number }
+  /** Stopped, and none answers now. */
+  | { state: "not_started"; version: string | null; reason: string };
+
+/**
+ * Has this computer's hub run this version of batolin (5.11): one that runs another, an older one,
+ * or does not say which (older), is stopped, its process waited for, and started again as it was:
+ * the same address, certificate and epoch, so the devices come back to it by themselves. Its
+ * enabled mark is not touched. `env`: the environment the new one is started with.
+ */
+export async function renewHub(
+  home: string,
+  env: NodeJS.ProcessEnv = process.env,
+  waitMs = RENEW_WAIT_MS,
+): Promise<Renewed> {
+  const dir = hubDir(home);
+  const s = await hubStatus(dir);
+  if (s === null || !s.running) return { state: "none" };
+  const { version } = s;
+  if (version === VERSION) return { state: "current" };
+  if (newerThanThis(version) || !opensStorage(dir)) return { state: "newer", version };
+  if (s.moved_away?.state === "moving") return { state: "busy", version, what: "moving" };
+  if (s.handover !== null) return { state: "busy", version, what: "accepting" };
+  const stopped = await stopHubProcess(dir, waitMs);
+  if (stopped.state === "timeout") return { state: "not_stopped", version, pid: stopped.pid };
+  const started = await spawnHub(home, env);
+  if (started.ok) return { state: "restarted", version, pid: started.pid };
+  // Another may have started it meanwhile (a hook, along with the local process).
+  const now = await hubStatus(dir);
+  return now?.running === true && now.version === VERSION && now.pid !== null
+    ? { state: "restarted", version, pid: now.pid }
+    : { state: "not_started", version, reason: started.reason };
 }
 
 /** This hub's hand-over to another device, from control.db (read-only), or null. */
@@ -367,6 +456,7 @@ function askStatus(
   pending_joins: number | null;
   idle_sleep: AwakeState | null;
   epoch: number | null;
+  version: string | null;
 } | null> {
   return new Promise((resolve) => {
     const req = request(
@@ -398,6 +488,7 @@ function askStatus(
               pending_joins?: unknown;
               idle_sleep?: unknown;
               epoch?: unknown;
+              version?: unknown;
             };
             resolve(
               res.statusCode === 200 && typeof o.online_devices === "number"
@@ -409,6 +500,7 @@ function askStatus(
                         : null,
                     idle_sleep: awakeStateOf(o.idle_sleep),
                     epoch: typeof o.epoch === "number" ? o.epoch : null,
+                    version: reportedVersion(o.version),
                   }
                 : null,
             );

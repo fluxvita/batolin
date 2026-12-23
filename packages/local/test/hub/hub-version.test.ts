@@ -1,0 +1,305 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { PassThrough, Readable } from "node:stream";
+import { describe, it, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import { EXIT } from "../../src/cli/command.ts";
+import { main } from "../../src/cli/main.ts";
+import { HANDOVER_FILE, writeAcceptRecord } from "../../src/hub/lan/accept-record.ts";
+import {
+  type HubStatus,
+  hubDir,
+  hubEnabled,
+  hubStatus,
+  renewHub,
+  spawnHub,
+  stopHubProcess,
+} from "../../src/hub/lan/control.ts";
+import { VERSION } from "../../src/version.ts";
+import { assertNotRoot, writeFileSync } from "../helpers.ts";
+import { TEST_COMMANDS } from "../test-commands.ts";
+import { type Computer, computer, freePort, joinTo, until } from "./lan-network.ts";
+
+assertNotRoot();
+
+// A hub that runs another version than the command line (4.13 start, 5.11 hub status): an older
+// one restarted as it was, any other left. Real hub processes on loopback; the older ones are the
+// same hub made to say another version (other-version.mjs).
+
+const OTHER = fileURLToPath(new URL("./other-version.mjs", import.meta.url));
+
+/** `c`'s hub started, then run as `version` ("unsaid": it does not say). */
+async function hubOf(t: TestContext, version: string): Promise<{ c: Computer; port: number }> {
+  const c = await computer(t, "box");
+  const port = await freePort();
+  const listen = ["--listen", `127.0.0.1:${port}`, "--admin", "julian", "--same-user"];
+  const r = await c.cli(["hub", "start", ...listen, "--passphrase-file", c.passFile]);
+  assert.equal(r.code, EXIT.ok, r.stderr);
+  await runAs(c, version);
+  await c.request("device.connect");
+  assert.ok(await c.connected(30_000), c.cloudState());
+  return { c, port };
+}
+
+async function runAs(c: Computer, version: string): Promise<void> {
+  assert.equal((await stopHubProcess(hubDir(c.home))).state, "stopped");
+  const env = { ...process.env, NODE_OPTIONS: `--import ${OTHER}`, BL_TEST_VERSION: version };
+  const s = await spawnHub(c.home, env);
+  assert.ok(s.ok, JSON.stringify(s));
+  await c.noteHub();
+}
+
+const PATH = "/usr/bin:/bin";
+const env = { PATH };
+const status = async (c: Computer) => (await hubStatus(hubDir(c.home))) as HubStatus;
+/** What stays as it was over a restart. */
+const same = (s: HubStatus) => [s.port, s.fingerprint, s.network_id, s.epoch, s.enabled];
+
+/** batolin start --yes on `c`, with a home directory of its own; what it said. */
+async function start(t: TestContext, c: Computer, session = false) {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "bl-hubver-")));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const [stdout, stderr] = [new PassThrough(), new PassThrough()];
+  let text = "";
+  for (const s of [stdout, stderr]) {
+    s.on("data", (d: Buffer) => {
+      text += d.toString();
+    });
+  }
+  const io = {
+    env: { BATOLIN_HOME: c.home, HOME: home, PATH },
+    stdin: Readable.from([]),
+    stdout,
+    stderr,
+    inHostSession: async () => session,
+  };
+  const code = await main(["start", "--yes"], io, TEST_COMMANDS);
+  await c.noteHub();
+  return { code, text };
+}
+
+describe("a hub of another version (4.13, 5.11)", () => {
+  // Fails if batolin start leaves an older hub running, or changes its address, certificate,
+  // network, epoch or enabled mark; if another device does not come back by itself; if a message
+  // sent while the hub is away is lost or comes twice; or if a second start does or says anything
+  // of the hub.
+  for (const version of ["0.0.9", "unsaid"]) {
+    it(`older (${version}): start restarts it, the devices come back, no message lost`, {
+      timeout: 120_000,
+    }, async (t) => {
+      const { c, port } = await hubOf(t, version);
+      const d = await computer(t, "desk");
+      await joinTo(c, d, port, "desk");
+      mkdirSync(join(c.home, "lines", "team"), { recursive: true, mode: 0o700 });
+      writeFileSync(join(c.home, "lines", "team", "rules.json"), '{"version": 1}', { mode: 0o600 });
+      const pass = (x: Computer) => ["--passphrase-file", x.passFile];
+      assert.equal((await c.cli(["line", "share", "team", ...pass(c)])).code, EXIT.ok);
+      assert.equal((await d.cli(["device", "lines", "add", "team", ...pass(d)])).code, EXIT.ok);
+      const [ops, qa] = [await c.seat("team", "ops"), await d.seat("team", "qa")];
+      // Until it is taken, and never again then (until asks once more at its end).
+      const sent = async (body: string) => {
+        for (let n = 0; n < 200; n++) {
+          const r = await qa.send("ops", body).catch(() => ({}) as Record<string, unknown>);
+          if (r["id"] !== undefined) return;
+          await new Promise((r2) => setTimeout(r2, 100));
+        }
+        assert.fail(`${body}: never taken`);
+      };
+      await sent("before");
+      const before = await status(c);
+      assert.equal(before.version, version === "unsaid" ? null : version);
+      const going = start(t, c);
+      for (let i = 0; i < 10; i++) {
+        await sent(`meanwhile ${i}`);
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      const r = await going;
+      assert.match(r.text, new RegExp(`hub: from .* to ${VERSION.replaceAll(".", "\\.")} `));
+      const after = await status(c);
+      assert.equal(after.version, VERSION);
+      assert.notEqual(after.pid, before.pid);
+      assert.deepEqual(same(after), same(before));
+      assert.ok(await d.connected(60_000), d.cloudState());
+      await sent("after");
+      const want = ["before", ...Array.from({ length: 10 }, (_, i) => `meanwhile ${i}`), "after"];
+      let got: string[] = [];
+      await until(async () => {
+        got = await ops.queued();
+        return want.every((b) => got.includes(b));
+      }, 60_000).catch(() => {});
+      assert.deepEqual(
+        want.map((b) => got.filter((x) => x === b).length),
+        want.map(() => 1),
+      );
+      const again = await start(t, c);
+      assert.doesNotMatch(again.text, /^hub:|this computer's hub|hub_version/m);
+      assert.equal((await status(c)).pid, after.pid);
+    });
+  }
+
+  // Fails if a newer hub, or one whose data this version would refuse to open, is stopped: the
+  // network would be left without one.
+  it("newer, or its data newer: left as it is", { timeout: 60_000 }, async (t) => {
+    const { c } = await hubOf(t, "99.0.0");
+    const { pid } = await status(c);
+    assert.deepEqual(await renewHub(c.home, env), { state: "newer", version: "99.0.0" });
+    assert.equal((await status(c)).pid, pid);
+    const said = await start(t, c);
+    assert.match(said.text, /runs version 99\.0\.0 and its data is newer .*left as it is/);
+    assert.equal((await status(c)).pid, pid);
+    await runAs(c, "0.0.9");
+    const old = await status(c);
+    for (const [file, sql] of [
+      ["relay.db", "PRAGMA user_version = 999"],
+      ["control.db", "UPDATE meta SET value = '999' WHERE key = 'lan_schema'"],
+    ] as const) {
+      const db = new DatabaseSync(join(hubDir(c.home), file));
+      const was = (db.prepare("PRAGMA user_version").get() as { user_version: number })
+        .user_version;
+      const lan =
+        file === "control.db"
+          ? db.prepare("SELECT value FROM meta WHERE key = 'lan_schema'").get()
+          : null;
+      db.exec(sql);
+      assert.equal((await renewHub(c.home, env)).state, "newer", file);
+      db.exec(
+        lan === null
+          ? `PRAGMA user_version = ${was}`
+          : `UPDATE meta SET value = '${(lan as { value: string }).value}' WHERE key = 'lan_schema'`,
+      );
+      db.close();
+    }
+    assert.equal((await status(c)).pid, old.pid);
+  });
+
+  // Fails if a hub is restarted while it is handed over, or while one is taken over here (at any
+  // stage before it runs); or if one that only points the way, handed over, is not.
+  it("a hand-over under way: left; handed over, pointing the way: restarted", {
+    timeout: 60_000,
+  }, async (t) => {
+    const { c } = await hubOf(t, "0.0.9");
+    const { pid } = await status(c);
+    const state = (s: string) => {
+      const db = new DatabaseSync(join(hubDir(c.home), "control.db"));
+      db.exec("DELETE FROM lan_handovers");
+      const device = (db.prepare("SELECT id FROM devices LIMIT 1").get() as { id: string }).id;
+      const cols = (
+        db.prepare("PRAGMA table_info(lan_handovers)").all() as {
+          name: string;
+          type: string;
+          notnull: number;
+          dflt_value: unknown;
+        }[]
+      ).filter((x) => x.notnull === 1 && x.dflt_value === null);
+      const value = (x: { name: string; type: string }) =>
+        x.name === "state"
+          ? s
+          : x.name === "target_device"
+            ? device
+            : x.type === "INTEGER"
+              ? 1
+              : "x";
+      db.prepare(
+        `INSERT INTO lan_handovers (${cols.map((x) => x.name).join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`,
+      ).run(...cols.map(value));
+      db.close();
+    };
+    state("moving");
+    assert.deepEqual(await renewHub(c.home, env), {
+      state: "busy",
+      version: "0.0.9",
+      what: "moving",
+    });
+    assert.equal((await status(c)).pid, pid);
+    const db = new DatabaseSync(join(hubDir(c.home), "control.db"));
+    db.exec("DELETE FROM lan_handovers");
+    db.close();
+    for (const stage of ["initialized", "transferred", "committing", "committed"] as const) {
+      writeAcceptRecord(hubDir(c.home), {
+        v: 1,
+        proposal_id: "p",
+        stage,
+        address: "127.0.0.1",
+        fingerprint: "f",
+        port: 1,
+        old_certificate: "c",
+        old_epoch: 1,
+      });
+      assert.deepEqual(
+        await renewHub(c.home, env),
+        { state: "busy", version: "0.0.9", what: "accepting" },
+        stage,
+      );
+    }
+    assert.equal((await status(c)).pid, pid);
+    rmSync(join(hubDir(c.home), HANDOVER_FILE));
+    state("moved");
+    const r = await renewHub(c.home, env);
+    await c.noteHub();
+    assert.equal(r.state, "restarted");
+  });
+
+  // Fails if a hub that cannot be started again is not said to be stopped, with why and what to
+  // do, is taken off what is started along (its enabled mark), or start ends as if all were well;
+  // or if one that does not exit in time is killed, or a second one started beside it.
+  it("does not start again, or does not stop: said, still enabled", {
+    timeout: 90_000,
+  }, async (t) => {
+    const { c } = await hubOf(t, "0.0.9");
+    const broken = { PATH, NODE_OPTIONS: "--import data:text/javascript,process.exit(7)" };
+    const r = await renewHub(c.home, broken);
+    assert.equal(r.state, "not_started", JSON.stringify(r));
+    assert.equal((await status(c)).running, false);
+    assert.equal(hubEnabled(hubDir(c.home)), true);
+    await spawnHub(c.home, {
+      ...process.env,
+      NODE_OPTIONS: `--import ${OTHER}`,
+      BL_TEST_VERSION: "0.0.9",
+    });
+    await c.noteHub();
+    // Told to stop and not gone in time: not killed, and no second one beside it.
+    const { pid } = await status(c);
+    assert.deepEqual(await renewHub(c.home, env, 0), {
+      state: "not_stopped",
+      version: "0.0.9",
+      pid: pid as number,
+    });
+    assert.ok(await until(async () => !(await status(c)).running, 20_000));
+    assert.equal(hubEnabled(hubDir(c.home)), true);
+  });
+
+  // Fails if a session has the hub restarted (it is a person's), or hub status and doctor do not
+  // say an older hub's version and what to do, or say anything of a current one.
+  it("a session does not; hub status and doctor say it", { timeout: 60_000 }, async (t) => {
+    const { c } = await hubOf(t, "0.0.9");
+    const { pid } = await status(c);
+    await start(t, c, true);
+    assert.equal((await status(c)).pid, pid);
+    const shown = await c.cli(["hub", "status"]);
+    assert.match(
+      shown.stdout,
+      /running \(pid \d+\), version 0\.0\.9\n +it runs version 0\.0\.9, .*batolin start restarts it/,
+    );
+    const doctor = async () =>
+      (
+        JSON.parse((await c.cli(["doctor", "--json"])).stdout) as {
+          checks: { code: string; level: string; message: string }[];
+        }
+      ).checks.filter((x) => x.code === "hub_version");
+    assert.deepEqual(
+      (await doctor()).map((x) => x.level),
+      ["warning"],
+    );
+    assert.equal((await renewHub(c.home, env)).state, "restarted");
+    await c.noteHub();
+    assert.deepEqual(await doctor(), []);
+    assert.doesNotMatch((await c.cli(["hub", "status"])).stdout, /it runs/);
+    assert.ok(
+      existsSync(join(hubDir(c.home), "hub.log")) &&
+        readFileSync(join(hubDir(c.home), "hub.log")).length > 0,
+    );
+  });
+});

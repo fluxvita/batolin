@@ -39,6 +39,7 @@ import { listenProblemNow } from "../../local/hub-accept.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, pendingContent } from "../confirming.ts";
+import { otherVersion } from "../doctor-lan.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
@@ -167,7 +168,10 @@ async function connectHere(ctx: CommandContext): Promise<void> {
 /** What hub status says of the hub `s`, line by line. */
 export function hubStatusLines(s: HubStatus): string[] {
   return [
-    s.running ? `running (pid ${s.pid})` : `not running${s.enabled ? "" : " (stopped)"}`,
+    s.running
+      ? `running (pid ${s.pid}), version ${s.version === null ? "not known (an older batolin's)" : visible(s.version)}`
+      : `not running${s.enabled ? "" : " (stopped)"}`,
+    ...(otherVersion(s) === null ? [] : [`  ${otherVersion(s)}`]),
     ...movedAwayLines(s.moved_away),
     `listening on: ${s.listen.join(", ")}`,
     `certificate fingerprint: ${s.fingerprint}`,

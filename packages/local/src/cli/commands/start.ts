@@ -26,6 +26,8 @@ import { AbortedError, type Client, LocalUnavailable, RequestError } from "../..
 import { readOwnFile } from "../../files.ts";
 import { DISABLED_FILE, isDisabled, prepareHome, resolveHome } from "../../home.ts";
 import { CLI_ENTRY, hookEntryPath, writeHookEntry } from "../../hook-entry.ts";
+import { hubDir, type Renewed, renewHub } from "../../hub/lan/control.ts";
+import { HUB_FILE } from "../../hub/lan/hub-data.ts";
 import { AccountRefs, PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
 import {
@@ -516,6 +518,45 @@ export async function localProcess(
   return { client, replaced: true };
 }
 
+/** Says what became of this computer's hub (renewHub); false when it needs seeing to. */
+function hubRenewed(
+  r: Renewed,
+  say: (text: string) => void,
+  warn: (text: string) => void,
+): boolean {
+  const was = "version" in r && r.version !== null ? `version ${r.version}` : "an older version";
+  switch (r.state) {
+    case "none":
+    case "current":
+      return true;
+    case "restarted":
+      say(
+        `hub: from ${was} to ${VERSION} (pid ${r.pid}); the devices were cut for a few seconds and connect again by themselves`,
+      );
+      return true;
+    case "newer":
+      warn(
+        `this computer's hub runs ${was} and its data is newer than this batolin (${VERSION}) knows: left as it is; update batolin here`,
+      );
+      return true;
+    case "busy":
+      warn(
+        `this computer's hub runs ${was} and is left as it is: ${r.what === "moving" ? "it is being handed over" : "a hub is being taken over here"}. Run batolin start again once that is done (batolin hub status)`,
+      );
+      return true;
+    case "not_stopped":
+      warn(
+        `this computer's hub (pid ${r.pid}, ${was}) was told to stop and is still finishing: once it has, run batolin hub start`,
+      );
+      return false;
+    case "not_started":
+      warn(
+        `this computer's hub is stopped now: it did not start with ${VERSION}: ${r.reason}; try batolin hub start`,
+      );
+      return false;
+  }
+}
+
 /**
  * Stops the local process this command started (by its pid from local.status: a session may
  * not ask it to stop, 4.14), waiting a little for it to go. Best effort.
@@ -640,6 +681,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       const say = (text: string) => {
         if (!ctx.json) ctx.stdout.write(`${seen(text)}\n`);
       };
+      const warn = (text: string) => ctx.stderr.write(`batolin: ${seen(text)}\n`);
       let failed = false;
 
       // 1. The local process (connected to past the disabled mark, which goes once it is up:
@@ -682,6 +724,16 @@ export function startCommand(deps: StartDeps = {}): Command {
       say(
         `local process: pid ${status.pid}, version ${status.version}${replaced ? " (replaced)" : ""}`,
       );
+
+      // This computer's hub too, whether or not the local process was replaced now: an update of
+      // batolin changes neither until it is restarted. The hub is a person's (5.11).
+      const hub = session ? null : await renewHub(home, ctx.env);
+      if (hub !== null && !hubRenewed(hub, say, warn)) failed = true;
+      if (session && replaced && existsSync(join(hubDir(home), HUB_FILE))) {
+        warn(
+          "this computer's hub is a person's: if it runs, batolin start in your own terminal has it run this version too",
+        );
+      }
 
       // 2. The hosts (their executables, hosts.json), then the accounts.
       // Looked for now, recorded only once the person has chosen (below).
@@ -996,6 +1048,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       );
       const json = {
         local: { pid: status.pid, version: status.version, replaced },
+        ...(hub === null || hub.state === "none" ? {} : { hub }),
         hosts,
         accounts: [
           ...accounts,
