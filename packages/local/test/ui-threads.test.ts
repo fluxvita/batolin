@@ -2565,4 +2565,141 @@ describe("batolin ui: worktree telemetry, collab archive search & urgency smart 
     assert.ok(blank.text.includes("do not register recurring cron jobs"));
     assert.ok(blank.text.endsWith("临时算一下数据"));
   });
+
+  it("does not misclassify an ordinary router->seat dispatch as a second person_msg decision when the seat blocks on an approval", () => {
+    const states = new Map<string, Record<string, unknown>>([
+      ["router", { seat: "router", state: "working", instance: { pid: 100 } }],
+      [
+        "ui-ux",
+        {
+          seat: "ui-ux",
+          state: "blocked",
+          instance: { pid: 200 },
+          attention: { kind: "question", since: "2026-12-23T02:15:02.050Z" },
+          waiting_for: "[P1 !702 门禁全绿待提审] 请确认是否提审",
+          signals: {
+            question: {
+              kind: "question",
+              priority: "P1",
+              approval_id: "apr_cloud702_undraft_review",
+              title: "[P1 !702 门禁全绿待提审] 请确认是否提审",
+              text: "[P1 !702 门禁全绿待提审] 请确认是否提审",
+              options: [{ id: "approve", label: "通过并提审", recommended: true }],
+            },
+          },
+        },
+      ],
+    ]);
+
+    const messages = [
+      msg({
+        id: "ax_dsp_root_dsp_175",
+        ts: "2026-12-23T02:15:02.007Z",
+        subject: "seat.router",
+        from: source("github"),
+        origin: "external",
+        body: "[fluxvita/saveslot#1311 & #1379] 变基对齐契约",
+      }),
+      msg({
+        id: "ax_dsp_hand_dsp_175",
+        ts: "2026-12-23T02:15:02.007Z",
+        subject: "seat.ui-ux",
+        from: seat("router"),
+        origin: "session",
+        refs: ["ax_dsp_root_dsp_175"],
+        body: "[fluxvita/saveslot#1311 & #1379] 派给 11387a25：依次将 #1311 与 #1379 变基到最新 main",
+      }),
+      msg({
+        id: "ax_apr_q_apr_cloud702_undraft_review",
+        ts: "2026-12-23T02:15:02.050Z",
+        subject: "person.zyr",
+        from: seat("ui-ux"),
+        origin: "session",
+        kind: "question",
+        body: "[P1] !702 门禁全绿待提审",
+      }),
+    ];
+
+    const threads = buildThreads(messages, states);
+    assert.equal(
+      threads.get("ax_dsp_hand_dsp_175")?.status,
+      "quiet",
+      "ordinary dispatch must not be blamed as needs_you when seat has its own question thread",
+    );
+    assert.equal(threads.get("ax_apr_q_apr_cloud702_undraft_review")?.status, "needs_you");
+    assert.equal(threads.get("ax_apr_q_apr_cloud702_undraft_review")?.needsSource, "message");
+
+    const items = attentionItems(states, threads, "mac-mini");
+    assert.equal(
+      items.length,
+      1,
+      "must emit exactly 1 decision card, never a duplicate dispatch card",
+    );
+    assert.equal(items[0]?.kind, "question");
+    assert.equal(items[0]?.seat, "ui-ux");
+    assert.equal(items[0]?.threadId, "ax_apr_q_apr_cloud702_undraft_review");
+
+    // Even when a newer dispatch arrives AFTER the approval while ui-ux is still blocked,
+    // the approval thread stays covered and total decisions remain 1.
+    const threadsWithNewerDispatch = buildThreads(
+      [
+        ...messages,
+        msg({
+          id: "ax_dsp_hand_dsp_176",
+          ts: "2026-12-23T02:15:10.000Z",
+          subject: "seat.ui-ux",
+          from: seat("router"),
+          origin: "session",
+          body: "下一单排队任务",
+        }),
+      ],
+      states,
+    );
+    const itemsAfterNewerDispatch = attentionItems(states, threadsWithNewerDispatch, "mac-mini");
+    assert.equal(itemsAfterNewerDispatch.length, 1);
+    assert.equal(itemsAfterNewerDispatch[0]?.kind, "question");
+    assert.equal(itemsAfterNewerDispatch[0]?.threadId, "ax_apr_q_apr_cloud702_undraft_review");
+  });
+
+  it("never duplicates seat-level failed/permission blockers as person_msg, while preserving standalone person messages", () => {
+    const states = new Map<string, Record<string, unknown>>([
+      ["build", { seat: "build", state: "failed", instance: { pid: 10 }, waiting_for: "exit 1" }],
+      ["ops", { seat: "ops", state: "idle", instance: { pid: 20 } }],
+    ]);
+    const threads = buildThreads(
+      [
+        msg({
+          id: "build_dsp",
+          ts: "2026-12-23T03:00:00Z",
+          subject: "seat.build",
+          from: seat("router"),
+          origin: "session",
+          body: "Run release build",
+        }),
+        msg({
+          id: "ops_q",
+          ts: "2026-12-23T03:01:00Z",
+          subject: "person.zyr",
+          from: seat("ops"),
+          origin: "session",
+          kind: "question",
+          body: "要顺手清理旧镜像吗？",
+        }),
+      ],
+      states,
+    );
+    assert.equal(threads.get("build_dsp")?.status, "needs_you");
+    assert.equal(threads.get("build_dsp")?.needsSource, "seat");
+    assert.equal(threads.get("ops_q")?.status, "needs_you");
+    assert.equal(threads.get("ops_q")?.needsSource, "message");
+
+    const items = attentionItems(states, threads, "mac-mini");
+    assert.deepEqual(
+      items.map((i) => [i.kind, i.seat ?? i.threadId]),
+      [
+        ["failed", "build"],
+        ["person_msg", "ops_q"],
+      ],
+    );
+  });
 });
