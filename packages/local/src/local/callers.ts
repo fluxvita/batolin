@@ -225,7 +225,14 @@ export interface CallersOptions {
   /** What a session joined before is of no more use (Joins.dropSession). */
   dropJoins?: (host: string, sessionId: string) => void;
   /** The seat was taken from this instance's session, which counts as leaving it (4.2). */
-  takenFrom?: (instance: InstanceRecord, start?: RecordedStart | null) => void;
+  takenFrom?: (
+    seat: readonly [line: string, seat: string],
+    instance: InstanceRecord,
+    why: "left" | "rebound",
+    start?: RecordedStart | null,
+  ) => void;
+  /** Who waits for a seat unregistered just now takes it (Adapters.nextFor). */
+  nextFor?: (line: string, seat: string) => { session_name: string | null } | null;
   /** Joining a seat another session has, and leaving (4.13 "加入"): Adapters, of those names. */
   waitToJoin?: (
     session: RecordedSession,
@@ -1299,7 +1306,7 @@ export class Callers {
         `batolin started this session as seat ${seat}: it stays that seat`,
       );
     }
-    this.o.takenFrom?.(instance, session.hostStart);
+    this.o.takenFrom?.([line, seat], instance, "left", session.hostStart);
     this.o.leaveJoined?.(line, seat);
     // Its credentials go too: nothing of it is the seat any more.
     this.retireCredentials(this.requireIdentities().revokeSeatCredentials(line, seat));
@@ -1353,7 +1360,7 @@ export class Callers {
         // The cloud has released the name: it goes here too, whatever changed meanwhile (a
         // declaration added since names it again, and is registered on the next look). Only a
         // seat already gone is nothing more to do.
-        if (identities.seat(line, name) === null) return {};
+        if (identities.seat(line, name) === null) return { taken_by: null };
       }
       // Revoked first (its own transaction): should what follows fail, the seat is still there
       // to unregister again, and no one is using it meanwhile.
@@ -1366,7 +1373,7 @@ export class Callers {
       this.retireCredentials(revoked);
       // Every connection identified as the seat, by credential, pid or hint.
       this.retireSeat(line, name, "");
-      return {};
+      return { taken_by: this.o.nextFor?.(line, name) ?? null };
     });
   }
 
@@ -1773,7 +1780,9 @@ export class Callers {
     if (session.sessionId !== null) this.o.release?.(session.sessionId);
     if (assigned) this.o.assign?.(line, name, instance);
     this.became(line, name, instance.seq, "rebound");
-    if (current !== null && current.ended === null) this.o.takenFrom?.(current);
+    if (current !== null && current.ended === null) {
+      this.o.takenFrom?.([line, name], current, "rebound");
+    }
     if (!assigned && session.host !== null && session.sessionId !== null) {
       this.o.dropJoins?.(session.host, session.sessionId);
     }

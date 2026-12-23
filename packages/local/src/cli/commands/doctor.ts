@@ -812,7 +812,7 @@ export async function doctorReport(
   // nothing wrong.
   for (const r of joinsRefused(local)) {
     checks.push({
-      level: r.reason === "superseded" ? "info" : "warning",
+      level: ["superseded", "rebound", "left"].includes(r.reason) ? "info" : "warning",
       code: "join_refused",
       host: r.host,
       message: joinRefusedLine(r),

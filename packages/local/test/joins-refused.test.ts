@@ -18,6 +18,14 @@ test("what is said of a session that is not back in its seat", () => {
   );
   assert.match(joinRefusedLine(refused("superseded")), /another session took the seat/);
   assert.match(joinRefusedLine(refused("admin")), /management rights; .*batolin seat rebind dev/);
+  assert.match(
+    joinRefusedLine(refused("rebound")),
+    /given to another session \(seat rebind\); .*batolin join team:dev in it, or batolin seat rebind dev/,
+  );
+  assert.match(
+    joinRefusedLine(refused("left")),
+    /left the seat itself.*batolin join team:dev in it/,
+  );
   assert.match(joinRefusedLine(refused("line_missing")), /line team is not on this computer/);
   assert.match(joinRefusedLine(refused("not_allowed")), /do not allow it \(batolin rules show/);
   assert.match(joinRefusedLine(refused("name_taken")), /another computer on the line has/);

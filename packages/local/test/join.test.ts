@@ -437,3 +437,69 @@ it("joined again by its marker alone: no more one that left", async (t) => {
   await s.list(a);
   ok(await s.claim("a", 200, "dev"));
 });
+
+// Fails if a session still named for the seat it left, or that an operator gave to another, is not
+// said to be none and why; or is while it is named otherwise, is a seat, or is closed.
+it("still named for a seat it is not: why", async (t) => {
+  const s = await rig(t);
+  const [a, b] = [
+    { ...s.sessions.a, name: "team:dev" },
+    { ...s.sessions.b, name: "team:qa" },
+  ];
+  const why = async () => {
+    const r = ok(await s.from("terminal", "local.status")) as { joins_refused: Frame[] };
+    return r.joins_refused.map(
+      (x) => `${x["session_id"]} ${x["line"]}:${x["seat"]} ${x["reason"]}`,
+    );
+  };
+  await s.list(a, b, s.sessions.c);
+  ok(await s.claim("a", 200, "dev"));
+  ok(await s.claim("b", 400, "qa"));
+  assert.deepEqual(await why(), []);
+  ok(await s.from("a", "session.leave"));
+  const give = { seat: "qa", session_id: "c" };
+  ok(await s.from("terminal", "seat.rebind", give, { line: "team" }));
+  await s.list(a, b, s.sessions.c);
+  assert.deepEqual((await why()).sort(), ["a team:dev left", "b team:qa rebound"]);
+  await s.list({ ...a, name: "notes" }, s.sessions.c);
+  assert.deepEqual(await why(), []);
+  await s.list(a, b, s.sessions.c);
+  ok(await s.join("b", "ops:web"));
+  await s.list(a, b, s.sessions.c);
+  assert.deepEqual(await why(), [], "a was named otherwise since; b is a seat");
+});
+
+// Fails if one told that it takes the seat once that is free does not, because the name was
+// unregistered; takes more than the name; or the person is not told that it did.
+it("unregistered: who waits for it takes the name", async (t) => {
+  const s = await rig(t);
+  ok(await s.join("a", "team:dev"));
+  ok(await s.join("b", "team:dev"));
+  ok(await s.join("c", "team:dev"));
+  const queue = () =>
+    s.store.messaging
+      .queueOf("team", "dev", ["queued", "handed", "unconfirmed"])
+      .filter((d) => d.sender === "seat:ci");
+  const ci = await s.from("terminal", "seat.register", { name: "ci" }, { line: "team" });
+  const { credential } = ok(ci) as Frame;
+  ok(
+    await (await s.conn.open({ credential, pid: 800 })).request("msg.publish", {
+      subject: "seat.dev",
+      body: "x",
+    }),
+  );
+  assert.equal(queue().length, 1);
+  const gone = { seat: "dev" };
+  const r = await s.from("terminal", "seat.unregister", gone, { line: "team" });
+  assert.deepEqual(ok(r), { taken_by: { session_name: "b" } });
+  assert.equal(s.held("team:dev"), "b");
+  assert.deepEqual(s.records().sort(), ["b team:dev", "c team:dev"], "a's went");
+  assert.deepEqual(queue(), [], "it begins empty");
+  s.state.inside = null;
+  const cli = await s.cli(["seat", "unregister", "dev", "--line", "team"]);
+  assert.match(cli.stdout, /^unregistered seat dev; “c” was waiting for it, and is that seat now/);
+  const last = await s.from("terminal", "seat.unregister", gone, { line: "team" });
+  assert.deepEqual(ok(last), { taken_by: null });
+  await s.list(...Object.values(s.sessions));
+  assert.equal(s.held("team:dev"), null);
+});

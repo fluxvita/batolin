@@ -385,7 +385,9 @@ export class LocalProcess {
       isJoined: (line, seat) => this.adapters?.isJoined(line, seat) ?? false,
       leaveJoined: (line, seat) => this.adapters?.leaveJoined(line, seat),
       dropJoins: (host, sessionId) => store?.joins.dropSession(host, sessionId),
-      takenFrom: (instance, start) => this.adapters?.takenFrom(instance, start),
+      takenFrom: (seat, instance, why, start) =>
+        this.adapters?.takenFrom(seat, instance, why, start),
+      nextFor: (line, seat) => this.adapters?.nextFor(line, seat) ?? null,
       waitToJoin: (session, line, seat) =>
         this.adapters === null ? "unlisted" : this.adapters.waitToJoin(session, line, seat),
       stopWaiting: (session) => this.adapters?.stopWaiting(session) ?? null,
@@ -403,8 +405,13 @@ export class LocalProcess {
       // Inside the transaction that removes the seat's record (transaction, below).
       seatUnregistered: (line, name) => {
         if (store === null) return;
-        // No session that joined it comes back to it (4.2).
-        store.joins.dropSeat(line, name);
+        // No session that joined it comes back to it (4.2), but those that wait for it take it.
+        const waiting = this.adapters?.joined.waitingFor(line, name) ?? [];
+        store.joins.dropSeat(
+          line,
+          name,
+          waiting.map((w) => w.sessionId),
+        );
         const ts = new Date().toISOString();
         for (const d of store.messaging.forgetSeat(line, name)) {
           store.appendEvent({

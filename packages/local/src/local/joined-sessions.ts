@@ -52,7 +52,9 @@ export type JoinRefusal =
   | "name_taken"
   | "offline"
   | "admin"
-  | "superseded";
+  | "superseded"
+  | "rebound"
+  | "left";
 
 /** 4.14 local.status `joins_refused`. */
 export interface JoinRefused {
@@ -150,6 +152,15 @@ export class JoinedSessions {
     };
     for (const r of left) {
       if (r.supersededBy !== null && this.port.seatOf(r) === null) refuse(r, "superseded");
+    }
+    // Named for the seat still that it left, or an operator gave to another: no more taken by that.
+    for (const d of this.joins.departuresOf(host)) {
+      const s = open.find((o) => o.sessionId === d.sessionId && o.account === d.account);
+      const { line, seat, why } = d;
+      if (s === undefined || line === null || seat === null || why === null) continue;
+      if (s.name !== `${line}:${seat}` || this.port.seatOf(d) !== null) continue;
+      if (refused.length >= REFUSED_MAX) break;
+      refused.push({ host, session_id: d.sessionId, name: s.name, line, seat, reason: why });
     }
     for (const { line, seat, records: queue } of judgeJoins(left, view).waiting) {
       for (const r of queue) {

@@ -311,7 +311,12 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    * An operator gave the seat of this instance to another session, which for this one counts as
    * leaving it (4.2 "离开"): neither its record nor its name, until that is another, brings it back.
    */
-  takenFrom(instance: InstanceRecord, start: RecordedStart | null = instance.hostStart): void {
+  takenFrom(
+    [line, seat]: readonly [string, string],
+    instance: InstanceRecord,
+    why: "left" | "rebound",
+    start: RecordedStart | null = instance.hostStart,
+  ): void {
     const { host, sessionId, hostEnv } = instance;
     if (host === null || sessionId === null) return;
     const s = this.listed.get(host)?.find((x) => x.session_id === sessionId);
@@ -323,7 +328,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     this.o.store.joins.leave({
       ...{ host, account: this.accountOf(host, { host_env: env }), sessionId },
       ...{ name: s?.name ?? instance.claimedName, pid: instance.hostPid },
-      ...{ pidStart: startText(start), seen: this.now() },
+      ...{ pidStart: startText(start), seen: this.now(), line, seat, why },
     });
   }
 
@@ -384,10 +389,21 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     if (left === null) return null;
     this.o.store.joins.leave({
       ...{ host, account: this.accountOf(host, s), sessionId, name: s.name, pid: s.pid },
-      ...{ pidStart: startText(session.hostStart), seen: this.now() },
+      ...{ pidStart: startText(session.hostStart), seen: this.now(), ...left, why: "left" },
     });
     this.joined.again(host);
     return left;
+  }
+
+  /**
+   * The seat's name is free (unregistered): the first of the sessions that wait for it, having
+   * joined it, takes it, and is returned; null when none does now.
+   */
+  nextFor(line: string, seat: string): { session_name: string | null } | null {
+    for (const host of [...this.listed.keys()]) this.joined.again(host);
+    const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
+    if (instance === null || instance.ended !== null) return null;
+    return { session_name: this.sessionName(line, seat) };
   }
 
   /**
