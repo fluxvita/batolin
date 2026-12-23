@@ -449,6 +449,12 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       let refused: string | null = null;
       // Not answering and not gone: the process the data directory's lock names.
       let holder: number | null = null;
+      // On one of the few reserved connections (4.14) that has asked its one question by now, or
+      // was closed while the person read the list: a new one to stop it by.
+      if (client?.reserved === true) {
+        client.close();
+        client = null;
+      }
       if (client === null) {
         // Started since the first look, perhaps, or on its way out: only certain is certain.
         try {
@@ -467,7 +473,9 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       if (client !== null) {
         let live: LiveSeat[] = [];
         try {
-          live = await liveSeats(ctx, client);
+          if (client.reserved)
+            warn("the sessions you opened are not known: your connections are full");
+          else live = await liveSeats(ctx, client);
         } catch (err) {
           if (err instanceof AbortedError) throw err;
           warn(`the sessions you opened are not known: ${(err as Error).message}`);

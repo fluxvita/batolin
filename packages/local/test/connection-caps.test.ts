@@ -16,7 +16,7 @@ import {
   checkCap,
   countOpen,
 } from "../src/local/connection-caps.ts";
-import { Connections } from "../src/local/connections.ts";
+import { type ConnectionOptions, Connections } from "../src/local/connections.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { LocalLog } from "../src/log.ts";
 import {
@@ -30,6 +30,7 @@ import {
   testDeclaration,
   until,
 } from "./helpers.ts";
+import { TEST_COMMANDS } from "./test-commands.ts";
 
 assertNotRoot();
 
@@ -106,21 +107,33 @@ const soon = (f: () => boolean | Promise<boolean>, ms = 5_000) =>
   );
 
 /** An endpoint over the handlers given, and raw connections to it. */
-async function endpoint(t: TestContext, o: { held?: () => boolean } = {}) {
+async function endpoint(
+  t: TestContext,
+  o: { held?: () => boolean; reserved?: () => boolean } = {},
+  times: ConnectionOptions = {},
+) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-cap-")));
   let hellos = 0;
-  const net = new Connections(new LocalLog(join(dir, "log")), {
-    // A hello that names itself slow is never answered.
-    identify: (hello) => {
-      hellos++;
-      return hello.client.version === "slow"
-        ? new Promise(() => {})
-        : { kind: "operator", line: "default" };
+  const net = new Connections(
+    new LocalLog(join(dir, "log")),
+    {
+      // A hello that names itself slow is never answered.
+      identify: (hello) => {
+        hellos++;
+        return hello.client.version === "slow"
+          ? new Promise(() => {})
+          : { kind: "operator", line: "default" };
+      },
+      ...(o.held === undefined ? {} : { held: o.held }),
+      ...(o.reserved === undefined ? {} : { reserved: o.reserved }),
+      requests: new Map([
+        ["local.status", () => ({})],
+        ["local.stop", () => ({})],
+      ]),
+      streams: new Map(),
     },
-    ...(o.held === undefined ? {} : { held: o.held }),
-    requests: new Map(),
-    streams: new Map(),
-  });
+    times,
+  );
   await net.listen(join(dir, "s"));
   t.after(() => {
     net.close();
@@ -262,6 +275,43 @@ describe("the caps as the local process runs", () => {
     await s.to({ ...cli, credential });
   });
 
+  // Fails if commands in some session of a host, which one not known (claude -p, no adapter lists
+  // it), are bounded only together: one such process would take every session's room. Found by
+  // the process table, as they come.
+  it("in a session not known: 32 for one host process, another's own", async (t) => {
+    const sb = new Sandbox(t);
+    const uid = process.geteuid?.() ?? 0;
+    const at = "Wed Dec  2 15:46:09 2026";
+    const claude = (pid: number) => `${pid} 1 ${uid} ${at} claude claude -p hi`;
+    const under = (parent: number, pid: number) => `${pid} ${parent} ${uid} ${at} node node x`;
+    const table = [
+      ...[claude(500), claude(600)],
+      ...Array.from({ length: 40 }, (_, i) => under(500, 501 + i)),
+      under(600, 601),
+    ].join("\n");
+    const local = inProcessWithStore(t, sb, () => ({
+      snapshots: new ProcessSnapshots({ read: async () => table }),
+      envReader: async () => null,
+    }));
+    await local.start(identity(sb.home));
+    const conns: RawConn[] = [];
+    t.after(() => {
+      for (const c of conns) c.close();
+    });
+    const hello = async (pid: number) => {
+      const c = await sb.raw();
+      conns.push(c);
+      return c.helloReply({ pid });
+    };
+    for (let i = 0; i < CAPS.each; i++) {
+      const caller = (await hello(501 + i))["caller"] as { kind?: string } | undefined;
+      assert.equal(caller?.kind, "unclaimed");
+    }
+    const over = (await hello(501 + CAPS.each))["error"] as { code?: string } | undefined;
+    assert.equal(over?.code, "limit_reached");
+    assert.equal((await hello(601))["error"], undefined, "another process's own");
+  });
+
   // Fails if external adapters, each naming a host of its own, are not bounded, or one refused
   // keeps its host taken.
   it("adapters: 32 over all hosts", async (t) => {
@@ -290,6 +340,95 @@ describe("the caps as the local process runs", () => {
 });
 
 describe("the operator's reserved connections", () => {
+  // Fails if one that asks local.status again and again keeps its place (a script that looks
+  // every few seconds would, for good), or cannot stop the local process after its status.
+  it("one local.status, then only local.stop", async (t) => {
+    const e = await endpoint(t, { reserved: () => true });
+    const ask = (c: Awaited<ReturnType<typeof e.open>>, id: string, op: string) =>
+      c.socket.write(`${JSON.stringify({ id, op })}\n`);
+    const again = await e.open("fine");
+    ask(again, "1", "local.status");
+    assert.ok(await soon(() => again.got.includes('"id":"1"')));
+    ask(again, "2", "local.status");
+    assert.ok(await soon(() => again.closed), "ended");
+    assert.match(again.got, /"id":"2","ok":false,"error":\{[^}]*limit_reached/);
+    const stop = await e.open("fine");
+    ask(stop, "1", "local.status");
+    ask(stop, "2", "local.stop");
+    assert.ok(await soon(() => stop.got.includes('"id":"2","ok":true')), stop.got);
+    // Any other connection asks as often as it likes.
+    const any = await endpoint(t);
+    const free = await any.open("fine");
+    for (const id of ["1", "2", "3"]) ask(free, id, "local.status");
+    assert.ok(await soon(() => free.got.includes('"id":"3","ok":true')), free.got);
+  });
+
+  // Fails if one that keeps asking something, whatever it is, lives past its time.
+  it("kept a limited time, busy or not", async (t) => {
+    const e = await endpoint(
+      t,
+      { reserved: () => true },
+      { reservedIdleMs: 60_000, reservedLifeMs: 700 },
+    );
+    const c = await e.open("fine");
+    const from = Date.now();
+    let n = 0;
+    const timer = setInterval(() => {
+      if (!c.closed) c.socket.write(`${JSON.stringify({ id: `${n++}`, op: "local.stop" })}\n`);
+    }, 50);
+    t.after(() => clearInterval(timer));
+    assert.ok(await soon(() => c.closed));
+    assert.ok(Date.now() - from >= 500, "not at once");
+    assert.match(c.got, /limit_reached/);
+    const other = await endpoint(t, {}, { reservedLifeMs: 100 });
+    const kept = await other.open("fine");
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(kept.closed, false, "only a reserved one");
+  });
+
+  // Fails if uninstall cannot stop the local process with the operator's connections full: it
+  // asks more than a reserved connection takes.
+  it("all full: uninstall stops it", { timeout: 60_000 }, async (t) => {
+    const s = await full(t);
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "bl-caphome-")));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const r = await s.run(["uninstall", "--yes"], { HOME: home });
+    assert.equal(r.code, EXIT.ok, r.text);
+    assert.match(r.text, /the sessions you opened are not known: your connections are full/);
+    await s.local.stopped;
+  });
+
+  /** A local process whose operator's connections are all taken; `run`, a command of a person. */
+  async function full(t: TestContext) {
+    const sb = new Sandbox(t);
+    const local = inProcessWithStore(t, sb);
+    await local.start(identity(sb.home));
+    const conns: RawConn[] = [];
+    t.after(() => {
+      for (const c of conns) c.close();
+    });
+    for (let i = 0; i < CAPS.operator; i++) {
+      const c = await sb.raw();
+      conns.push(c);
+      await c.helloReply({});
+    }
+    const run = async (argv: string[], more: NodeJS.ProcessEnv = {}) => {
+      const env = { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin", ...more };
+      const [out, err] = [new PassThrough(), new PassThrough()];
+      let text = "";
+      for (const x of [out, err]) {
+        x.on("data", (d: Buffer) => {
+          text += d.toString();
+        });
+      }
+      const io = { env, stdin: Readable.from([]), stdout: out, stderr: err };
+      const ended = await main(argv, io, TEST_COMMANDS);
+      await new Promise((r) => setImmediate(r));
+      return { code: ended, text };
+    };
+    return { local, run };
+  }
+
   // Fails if, the operator's all taken, a person cannot see how the local process stands or stop
   // it; if a reserved connection may do anything else, is kept by one that asks nothing, or is
   // cut while it asks; if what is refused does not name the processes that hold the most; or if

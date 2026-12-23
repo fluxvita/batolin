@@ -250,7 +250,7 @@ export class Client {
   readonly version: number;
   /** The cloud's notices hello brought (an operator's, 4.14 `cloud_notices`), as they came. */
   readonly cloudNotices: readonly Record<string, unknown>[];
-  /** One of the operator's reserved connections (4.14): local.status and local.stop only. */
+  /** One of the operator's reserved connections (4.14): one local.status, and local.stop. */
   readonly reserved: boolean;
   private readonly conn: Connection;
 

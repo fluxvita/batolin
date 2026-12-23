@@ -24,7 +24,7 @@ import {
   CONNECTION_CAPS,
   limitReached,
   RESERVED_IDLE_MS,
-  RESERVED_OPS,
+  RESERVED_LIFE_MS,
 } from "./connection-caps.ts";
 
 // Connections of the local protocol (specification 4.14): framing, the hello handshake,
@@ -69,8 +69,11 @@ export interface Conn {
   retiring: boolean;
   /** The timer of a reserved connection with nothing asked (4.14); null: not one, or busy. */
   idleTimer: NodeJS.Timeout | null;
-  /** One of the operator's reserved ones: RESERVED_OPS only. */
+  /** One of the operator's reserved ones (4.14): one local.status, and local.stop. */
   reserved: boolean;
+  /** It asked its local.status. */
+  statusAsked: boolean;
+  lifeTimer: NodeJS.Timeout | null;
   /** A hello frame arrived (identification may still be under way, e.g. held for a launch). */
   helloSeen: boolean;
 }
@@ -310,6 +313,8 @@ export interface ConnectionOptions {
   helloTimeoutMs?: number;
   /** Default RESERVED_IDLE_MS. */
   reservedIdleMs?: number;
+  /** Default RESERVED_LIFE_MS. */
+  reservedLifeMs?: number;
 }
 
 /** What a connection holds, for diagnostics and tests. */
@@ -328,6 +333,7 @@ export class Connections {
   private readonly handlers: Handlers;
   private readonly helloTimeoutMs: number;
   private readonly reservedIdleMs: number;
+  private readonly reservedLifeMs: number;
   private readonly conns = new Set<Conn>();
   private server: Server | null = null;
   private nextConnId = 1;
@@ -337,6 +343,7 @@ export class Connections {
     this.handlers = handlers;
     this.helloTimeoutMs = options.helloTimeoutMs ?? HELLO_TIMEOUT_MS;
     this.reservedIdleMs = options.reservedIdleMs ?? RESERVED_IDLE_MS;
+    this.reservedLifeMs = options.reservedLifeMs ?? RESERVED_LIFE_MS;
   }
 
   stats(): ConnectionStats[] {
@@ -490,6 +497,8 @@ export class Connections {
       helloSeen: false,
       reserved: false,
       idleTimer: null,
+      statusAsked: false,
+      lifeTimer: null,
     };
     this.conns.add(conn);
     // Only for a connection that sends nothing: identifying a hello may take longer (a hello
@@ -529,6 +538,7 @@ export class Connections {
     socket.on("close", () => {
       clearTimeout(helloTimer);
       if (conn.idleTimer !== null) clearTimeout(conn.idleTimer);
+      if (conn.lifeTimer !== null) clearTimeout(conn.lifeTimer);
       decoder.stop();
       conn.closed = true;
       this.conns.delete(conn);
@@ -642,6 +652,14 @@ export class Connections {
         },
         extra?.written,
       );
+      if (conn.reserved) {
+        const over = `a reserved connection is kept ${this.reservedLifeMs} ms at most`;
+        conn.lifeTimer = setTimeout(() => {
+          // Stopping, on its word perhaps: shutdown ends it, its answer written.
+          if (!this.closing) this.fail(conn, null, new ProtocolError("limit_reached", over));
+        }, this.reservedLifeMs);
+        conn.lifeTimer.unref();
+      }
       this.reservedIdle(conn);
     } catch (err) {
       conn.backlog = null;
@@ -692,7 +710,9 @@ export class Connections {
 
   private async dispatch(conn: Conn, request: Request): Promise<void> {
     const { id, op } = request;
-    if (conn.reserved && !RESERVED_OPS.has(op)) {
+    const status = op === "local.status" && !conn.statusAsked;
+    if (status) conn.statusAsked = true;
+    if (conn.reserved && !status && op !== "local.stop") {
       const refusal = await this.handlers.reservedRefusal?.();
       this.fail(conn, id, refusal ?? limitReached("reserved", CONNECTION_CAPS.reserved));
       return;

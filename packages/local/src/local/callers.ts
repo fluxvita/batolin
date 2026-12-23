@@ -23,6 +23,7 @@ import {
   type ConnectionCounts,
   checkCap,
   countOpen,
+  type HostProcessRef,
   limitReached,
   type NameOf,
   operatorFull,
@@ -93,6 +94,8 @@ interface Location {
    * which one is not known. `session` then says nothing more.
    */
   someSessionOf?: string;
+  /** With someSessionOf: the process whose features told; its connections are counted by it. */
+  within?: HostProcessRef;
 }
 
 /** What identification found for a connection, beyond the Caller sent in the hello reply. */
@@ -104,6 +107,8 @@ interface Identity {
   session?: RecordedSession;
   /** The pid its hello gave: a rebind retires the connections inside the session it names. */
   pid?: number;
+  /** In some session of a host, which is not known: the host's process (Location.within). */
+  within?: HostProcessRef;
   /** One of the operator's reserved connections (4.14). */
   reserved?: boolean;
   /** That pid and its ancestors when the hello was identified (it may be reparented since). */
@@ -395,7 +400,11 @@ export class Callers {
       return { caller: { kind: "seat", ...where.seat } };
     }
     if (where.session !== null) {
-      return { caller: { kind: "unclaimed", line }, session: where.session };
+      return {
+        caller: { kind: "unclaimed", line },
+        session: where.session,
+        ...(where.within === undefined ? {} : { within: where.within }),
+      };
     }
     // 4.14 hello `line`: an operator without one is on the current line.
     return {
@@ -617,6 +626,7 @@ export class Callers {
   private async locate(hello: Hello, line: string): Promise<Location> {
     let verified = true;
     let someSessionOf: string | undefined;
+    let within: HostProcessRef | undefined;
     if (hello.pid !== undefined) {
       const walked = await this.walk(hello.pid);
       if (walked === "ps_failed") {
@@ -627,6 +637,7 @@ export class Callers {
         verified = false;
       } else if (typeof walked?.someSessionOf === "string") {
         someSessionOf = walked.someSessionOf;
+        within = walked.within;
       } else if (walked !== null) {
         return { verified, hint: this.hintSession(hello), ...walked };
       }
@@ -634,7 +645,8 @@ export class Callers {
     const hint = this.hintSession(hello);
     if (someSessionOf !== undefined && hint?.host !== someSessionOf) {
       // Never an operator. Its process is not recorded as the session's: it may run others.
-      return { verified, hint, session: EMPTY_SESSION, seat: null, someSessionOf };
+      const some = { someSessionOf, ...(within === undefined ? {} : { within }) };
+      return { verified, hint, session: EMPTY_SESSION, seat: null, ...some };
     }
     if (hint !== null) {
       const listed = this.o.hostSessions.bySessionId(hint.host as string, hint.sessionId as string);
@@ -701,7 +713,10 @@ export class Callers {
         const host =
           this.o.hostSessions.hostRunning?.(p, start) ??
           (entry === undefined ? null : hostByFeatures(entry, hosts));
-        if (host !== null) return { session: EMPTY_SESSION, seat: null, someSessionOf: host };
+        if (host !== null) {
+          const within = { host, pid: p, start };
+          return { session: EMPTY_SESSION, seat: null, someSessionOf: host, within };
+        }
       }
       return null;
     }

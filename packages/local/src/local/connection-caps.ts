@@ -9,6 +9,7 @@
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { UNSEEN } from "../cloud/join.ts";
+import type { RecordedStart } from "./process-start.ts";
 import type { RecordedSession } from "./store/identities.ts";
 
 /** Initial values. */
@@ -28,10 +29,13 @@ export const CONNECTION_CAPS = {
   waiting: 64,
 } as const;
 
-/** The requests a reserved connection may make. */
-export const RESERVED_OPS: ReadonlySet<string> = new Set(["local.status", "local.stop"]);
 /** A reserved connection with nothing asked for this long is closed. */
 export const RESERVED_IDLE_MS = 10_000;
+/**
+ * And this long after its hello, whatever it asks: with one local.status each (then only
+ * local.stop), a script that asks again and again does not keep the few there are.
+ */
+export const RESERVED_LIFE_MS = 30_000;
 /** How many of those that hold the most are named. */
 const TOP = 3;
 const COMMAND_MAX = 64;
@@ -73,8 +77,17 @@ export interface Counted {
   session?: RecordedSession;
   /** The process its hello gave. */
   pid?: number;
+  /** In some session of a host, which is not known (4.2): that host's process it was found by. */
+  within?: HostProcessRef;
   /** One of the operator's reserved ones. */
   reserved?: boolean;
+}
+
+/** A host's process, as one that has its pid later is told from it. */
+export interface HostProcessRef {
+  host: string;
+  pid: number;
+  start: RecordedStart | null;
 }
 
 /** A process's name by its pid, or null. */
@@ -84,12 +97,13 @@ export const limitReached = (what: string, max: number): ProtocolError =>
   new ProtocolError("limit_reached", `too many connections: ${what} (at most ${max})`);
 
 /** Whose connection a session's is, or null when it is not known which session's. */
-function whose({ caller, session }: Counted): string | null {
+function whose({ caller, session, within }: Counted): string | null {
   if (caller.kind === "seat" || caller.kind === "source") {
     return JSON.stringify([caller.kind, caller.line, caller.name]);
   }
   if (session?.sessionId != null) return JSON.stringify([session.host, session.sessionId]);
   if (session?.hostPid != null) return JSON.stringify([session.hostPid, session.hostStart]);
+  if (within !== undefined) return JSON.stringify([within.pid, within.start]);
   return null;
 }
 
@@ -137,7 +151,7 @@ function topSessions(open: Iterable<Counted>): TopSession[] {
     rows.set(key, {
       line: named ? caller.line : null,
       name: named ? caller.name : null,
-      host: session?.host ?? null,
+      host: session?.host ?? c.within?.host ?? null,
       session_id: session?.sessionId ?? null,
       open: 1,
     });
