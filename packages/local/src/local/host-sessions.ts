@@ -3,6 +3,8 @@
 // and which of those are claimed. The adapter interface implements it; until then no host
 // session is known (NO_HOST_SESSIONS), and sessions are recognised only by their session_hint.
 
+import type { ProcessStart } from "./process-start.ts";
+
 /** A host session process, as an adapter listed it. */
 export interface HostSession {
   /** The host kind (4.8 `kind`, e.g. `claude-code`). */
@@ -25,7 +27,7 @@ export interface HostSessions {
   /** Whether an adapter of this host kind has listed its sessions (since it came online). */
   hasList?(host: string): boolean;
   /** The host whose adapter reported this process as running its sessions (4.14), or null. */
-  hostRunning?(pid: number, start: string): string | null;
+  hostRunning?(pid: number, start: ProcessStart | null): string | null;
 }
 
 export const NO_HOST_SESSIONS: HostSessions = {

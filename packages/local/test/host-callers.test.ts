@@ -17,14 +17,17 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext, test } from "node:test";
 import { declaration as antigravity } from "../src/adapters/antigravity/declaration.ts";
 import type { AdapterDeclaration } from "../src/adapters/claude-code/types.ts";
 import { declaration as dsh } from "../src/adapters/dsh/declaration.ts";
+import { main } from "../src/cli/main.ts";
 import { inHostSession } from "../src/cli/session-env.ts";
 import { BUILTIN_HOSTS } from "../src/local/builtin-adapters.ts";
 import { BUILTIN_HOST_PROCESS, insideHost } from "../src/local/host-process.ts";
 import { localParts, type Registry } from "../src/local/process.ts";
+import { parseLstart } from "../src/local/process-start.ts";
 import {
   commandLine,
   isResident,
@@ -276,11 +279,49 @@ test("the process table is the system's ps, whatever the caller's environment", 
   writeFileSync(show, "#!/bin/sh\nenv\n", { mode: 0o755 });
   const given = await runPs([], { timeout: 5_000, maxBuffer: 100_000 }, [show]);
   assert.match(given, /^LC_ALL=C$/m);
+  // Start times in UTC, whatever this process's own time zone (process-start.ts).
+  assert.match(given, /^TZ=UTC0$/m);
   assert.doesNotMatch(given, /^COLUMNS=|fakeps/m);
   // None where it is looked for: no table, and the caller is then a session's (4.2).
   const o = { timeout: 1_000, maxBuffer: 1_000 };
-  await assert.rejects(runPs(["-A"], o, [join(dir, "none")]), /no ps/);
+  await assert.rejects(runPs(["-A"], o, [join(dir, "none")]), /ps was not found \(.*none\)/);
   await assert.rejects(runPs(["-A"], o, ["/usr/bin/false", "/bin/ps"]), /ps failed/);
+});
+
+// Fails if a command that cannot read the processes above it goes on as a person's (a session could
+// then make itself one by breaking ps), or a person refused for that is not told what is wrong.
+test("no process table: a session's command, and the refusal says why", async (t) => {
+  const sb = new Sandbox(t);
+  const run = async (read: () => Promise<string>, ...more: string[]) => {
+    const text = { out: "", err: "" };
+    const stdout = new PassThrough().on("data", (d) => (text.out += d));
+    const stderr = new PassThrough().on("data", (d) => (text.err += d));
+    const io = { env: { BATOLIN_HOME: sb.home }, stdin: Readable.from([]), stdout, stderr };
+    const processes = new ProcessSnapshots({ read });
+    const code = await main(["hub", "status", ...more], { ...io, processes });
+    await new Promise((r) => setImmediate(r));
+    return { code, ...text };
+  };
+  const gone = () =>
+    runPs(["-A"], { timeout: 1_000, maxBuffer: 1_000 }, [join(sb.home, "bin", "ps")]);
+  const refused = await run(gone);
+  assert.equal(refused.code, 1);
+  assert.match(refused.err, /not_allowed: /);
+  assert.match(refused.err, /ps was not found \(.*bin\/ps\); so this command counts as/);
+  const json = await run(gone, "--json");
+  assert.equal(JSON.parse(json.out).error.code, "not_allowed");
+  assert.match(json.err, /ps was not found/);
+  // The same command with this one under a person's shell, then under a session, says nothing of ps.
+  const above = (comm: string) => async () =>
+    [row(100, 1, comm, comm), row(process.pid, 100, "node", `${NODE} ${CLI} hub status`)].join(
+      "\n",
+    );
+  const person = await run(above("zsh"));
+  assert.equal(person.code, 0, person.err);
+  assert.doesNotMatch(person.err, /not_allowed|processes/);
+  const session = await run(above("claude"));
+  assert.match(session.err, /not_allowed: /);
+  assert.doesNotMatch(session.err, /cannot be read/);
 });
 
 // Fails if a session whose prompt names the daemon is read as the daemon, or the daemon is missed.
@@ -429,6 +470,32 @@ describe("the processes an adapter reports (4.14 session_processes)", () => {
     assert.equal((await s.hello({ pid: 300 })).what, "operator");
     await a.request("adapter.sessions", report([{ pid: 200 }]));
     assert.equal((await s.hello({ pid: 300 })).what, "operator");
+  });
+
+  // Fails if, its process ended and the id another's (one the name check passes), a report that
+  // still names the first is taken for the other, whose commands would become a session's; or a
+  // plugin's own new process, reported with its own start, is not taken.
+  it("a used id: judged by when the reported process started", async (t) => {
+    let start = T;
+    const s = await serve(t, () =>
+      [row(200, 1, "node", OTHER, start), row(300, 200, "node", `${NODE} ${CLI} status`)].join(
+        "\n",
+      ),
+    );
+    const a = await s.adapter(dsh());
+    const tell = (at: string) =>
+      a.request("adapter.sessions", report([{ pid: 200, started_at: parseLstart(at) }]));
+    await tell(T);
+    assert.equal((await s.hello({ pid: 300 })).what, "unclaimed");
+    start = LATER;
+    for (let i = 0; i < 3; i++) {
+      await tell(T);
+      assert.equal((await s.hello({ pid: 300 })).what, "operator", `report ${i}`);
+    }
+    await tell(LATER);
+    assert.equal((await s.hello({ pid: 300 })).what, "unclaimed");
+    const bad = await a.request("adapter.sessions", report([{ pid: 200, started_at: "now" }]));
+    assert.equal((bad["error"] as { code: string }).code, "bad_request");
   });
 
   // Fails if a process that ended keeps its place, so that once 64 have been known no new one is

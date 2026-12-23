@@ -357,3 +357,79 @@ describe("what goes with a seat or a line", () => {
     assert.equal(store.cloudLines.queued().length, 1, "again: nothing more");
   });
 });
+
+describe("a seat whose name is not registered there yet (5.0)", () => {
+  // Fails if its subscription is sent before its name (refused, not_owner, and lost), does not
+  // count here meanwhile, is not sent once the name is in, in the order made; or if another
+  // seat's changes wait behind it.
+  it("held back until it is; the others' go at once", async (t) => {
+    const store = open(t);
+    store.cloudLines.setJoined(["ops"]);
+    pulled(store, []);
+    const unregistered = new Set(["dev", "new"]);
+    const sent: string[] = [];
+    const subs = new CloudSubs({
+      lines: store.cloudLines,
+      deviceId: () => ME,
+      request: async (op, p) => {
+        sent.push(`${op} ${p["seat"]} ${p["subject"]}`);
+        return OK;
+      },
+      unregistered: (_line, seat) => unregistered.has(seat),
+      log: () => {},
+    });
+    // One there when the line was joined, one made since.
+    store.cloudLines.enqueue("ops", add("t.a.>"));
+    assert.equal(await subs.change("ops", add("t.b.>")), "queued");
+    // One with nothing queued yet.
+    assert.equal(await subs.change("ops", { ...add("t.d.>"), seat: "new" }), "queued");
+    await subs.flush();
+    assert.deepEqual(sent, []);
+    assert.deepEqual(subjects(subs.table("ops")), ["t.a.>", "t.b.>", "t.d.>"]);
+    assert.equal(await subs.change("ops", { ...add("t.c.>"), seat: "rev" }), "done");
+    assert.deepEqual(sent, ["sub.add rev t.c.>"]);
+    unregistered.clear();
+    await subs.flush();
+    assert.deepEqual(sent.slice(1), [
+      "sub.add dev t.a.>",
+      "sub.add dev t.b.>",
+      "sub.add new t.d.>",
+    ]);
+    assert.deepEqual(store.cloudLines.queued(), []);
+  });
+
+  // Fails if a Thread's subscriber here that the relay does not reach yet is not given: its name
+  // on its way (its own subscription or the rules'), or its name in and the subscription that
+  // came along not answered; or if one is given once answered, for a change queued while
+  // offline, for a removal, for another subject, or for a seat whose name nobody waits for.
+  it("unreached: what came along with the line, until answered", async (t) => {
+    const r = rig(t, () => OK);
+    pulled(r.store, [sub("t.rules.>", { seat: "ruled", static: true })]);
+    const pending = new Set(["dev", "ruled"]);
+    const held = new Set(["rev"]);
+    const at = (subject: string) =>
+      r.subs
+        .unreached(
+          "ops",
+          subject,
+          (seat) => pending.has(seat),
+          (seat) => held.has(seat),
+        )
+        .sort();
+    r.store.cloudLines.enqueue("ops", { ...add("t.off.>"), seat: "rev" });
+    assert.deepEqual(at("t.off.x"), [], "queued while offline");
+    r.store.cloudLines.enqueue("ops", add("t.a.>"));
+    r.store.cloudLines.enqueue("ops", { ...add("t.a.>"), seat: "old" });
+    r.store.cloudLines.enqueue("ops", { ...remove("t.b.>"), seat: "rev" });
+    r.subs.bring(["ops"]);
+    assert.deepEqual(at("t.a.x"), ["dev"], "not old: nobody waits for its name");
+    assert.deepEqual([at("t.b.x"), at("t.other.x")], [[], []]);
+    assert.deepEqual(at("t.rules.x"), ["ruled"]);
+    // Its name in, the subscription not answered.
+    pending.delete("dev");
+    held.add("dev");
+    assert.deepEqual(at("t.a.x"), ["dev"]);
+    await r.subs.flush();
+    assert.deepEqual(at("t.a.x"), [], "answered");
+  });
+});

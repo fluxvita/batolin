@@ -10,6 +10,7 @@ import { Confirmable } from "../cloud/confirmable.ts";
 import { DeclaredSeats } from "../cloud/declared.ts";
 import { DeclaredHolds } from "../cloud/declared-holds.ts";
 import { upstreamIn } from "../cloud/deployment.ts";
+import { ExistingSeats } from "../cloud/existing.ts";
 import { CloudInbox } from "../cloud/inbox.ts";
 import { LanInbox } from "../cloud/lan-inbox.ts";
 import { LeavingLines } from "../cloud/leaving.ts";
@@ -20,7 +21,7 @@ import { partiesFor, shared } from "../cloud/parties.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
 import { RemoteSeatNotices, remoteCurrent, remoteSeatNames } from "../cloud/remote-notices.ts";
 import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
-import { adoptLocalSubscriptions, CloudSubs } from "../cloud/subscriptions.ts";
+import { adoptLocalSubscriptions, CloudSubs, keepSubscriptions } from "../cloud/subscriptions.ts";
 import { CloudSync } from "../cloud/sync.ts";
 import { BUILTIN_SESSION_VARIABLES, clearSessionOnly, SESSION_VARIABLES } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
@@ -113,6 +114,8 @@ import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
 
 /** local.stop with instances: how long the instances batolin started get to stop (4.14). */
 export const STOP_INSTANCES_MS = 30_000;
+/** How long a seat whose name the hub refused is kept for its session to be told (5.0). */
+const LET_GO_MS = 10_000;
 
 /** The local process: owns the socket and the lock of one data directory. */
 /** The run log's events after which local.follow looks again (what they change it shows). */
@@ -406,9 +409,29 @@ export class LocalProcess {
             ...(extra.declaredSeats === undefined
               ? {}
               : {
-                  notRegistered: (line: string, seat: string) =>
-                    (extra.policy ?? DEFAULT_POLICY).isDeclared(line, seat) &&
-                    (extra.declaredSeats as DeclaredSeats).notRegistered(line, seat),
+                  notRegistered: (line: string, seat: string) => {
+                    if (cloudNames?.holds(line, "seat", seat) === true) return null;
+                    const ds = extra.declaredSeats as DeclaredSeats;
+                    const declared = (extra.policy ?? DEFAULT_POLICY).isDeclared(line, seat);
+                    // Tried already and refused: a declared one is not in a moment.
+                    const refused = declared && ds.lastError(line, seat) !== null;
+                    if (!refused && extra.existingSeats?.pending(line, seat) === true) {
+                      return "pending";
+                    }
+                    return declared && ds.notRegistered(line, seat) ? "declared" : null;
+                  },
+                  sourceState: (line: string, source: string) =>
+                    extra.existingSeats?.source(line, source) ?? null,
+                  unreached: (line: string, subject: string) =>
+                    extra.cloudSubs?.unreached(
+                      line,
+                      subject,
+                      // Until the first answer for the name (DeclaredSeats' for a declared one).
+                      (seat) =>
+                        extra.existingSeats?.unanswered(line, seat) === true &&
+                        (extra.declaredSeats as DeclaredSeats).lastError(line, seat) === null,
+                      (seat) => cloudNames?.holds(line, "seat", seat) === true,
+                    ) ?? [],
                 }),
             ...(extra.cloudSubs === undefined ? {} : { cloudSubs: extra.cloudSubs }),
             ...(wildcards === null ? {} : { wildcards }),
@@ -452,6 +475,35 @@ export class LocalProcess {
     }
     // What the relay sends down is delivered by Messages.
     if (extra.inbox !== undefined && messages !== null) extra.inbox.messages = messages;
+    // A seat here before its line was joined, its name refused there (5.0): let go here.
+    const existing = extra.existingSeats;
+    if (existing !== undefined && messages !== null && store !== null && cloudNames !== undefined) {
+      // Its holder there may be another: its instance is renewed now, not at the next pull.
+      existing.registered = (line) => this.endStaleHolders(line, cloudNames);
+      const retrying = (line: string, seat: string, code: string) => {
+        if (existing.pending(line, seat)) messages.registrationRetrying(line, seat, code);
+      };
+      existing.retrying = retrying;
+      if (extra.declaredSeats !== undefined) extra.declaredSeats.retrying = retrying;
+      existing.letGo = async (line, seat, why) => {
+        const told = messages.registrationRefused(line, seat, why.code, why.device);
+        // Handed to its session first, or a little later all the same (none may be there).
+        const until = Date.now() + LET_GO_MS;
+        while (store.messaging.delivery(told, seat)?.stage === "queued" && Date.now() < until) {
+          if (this.isStopped) return;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        await cloudNames.locks.run(line, seat, async () => {
+          // Stopping, the line left meanwhile, or the name got after all: it stays.
+          if (this.isStopped || !existing.pending(line, seat)) return;
+          const left = store.messaging.leftTo(line, seat);
+          this.status?.letGo(line, seat, left);
+          this.callers.retireName(line, seat);
+          messages.undelivered(line, seat, left.never);
+          this.log.write(`seat ${seat} let go on line ${line}: ${why.code}`);
+        });
+      };
+    }
     // A subscription change queued while offline and refused at the next connection (step 4).
     if (extra.cloudSubs !== undefined && messages !== null) {
       extra.cloudSubs.onRefused = (line, change, code) =>
@@ -459,6 +511,22 @@ export class LocalProcess {
       // The control plane's table changed here (answered, queued, dropped) or by a pull.
       extra.cloudSubs.onChanged = (line) => messages.subscriptionsChanged(line);
       store?.cloudLines.onLineChanged((line) => messages.subscriptionsChanged(line));
+      if (store !== null) {
+        const subs = extra.cloudSubs;
+        store.cloudLines.beforeLeft = (lines) => {
+          try {
+            const held = (l: string, seat: string) => cloudNames?.holds(l, "seat", seat) === true;
+            keepSubscriptions(store, subs, held, lines);
+          } catch (err) {
+            // Leaving is not held up by it.
+            log.write(`keeping the subscriptions of ${lines.join(", ")} failed: ${String(err)}`);
+          }
+        };
+        // Left: by the local rules from now on, the seats told at once of what they do not allow.
+        store.cloudLines.onLineChanged((line) => {
+          if (!store.cloudLines.isJoined(line)) messages.lineLeft(line);
+        });
+      }
       // A rule change on the cloud deleted dynamic subscriptions: the seats here told (5.10).
       const names = extra.cloudNames;
       if (names !== undefined) {
@@ -817,6 +885,8 @@ export class LocalProcess {
           leaving_problem: extra.leaving?.problem() ?? null,
           // Proposals waiting for this device's confirmation (4.13); null: not known.
           confirmable: extra.confirmable?.count() ?? null,
+          // The names from before a line was joined, not registered there yet (5.0): for doctor.
+          registering: extra.existingSeats?.registering() ?? [],
           // The joins waiting on a LAN hub, and the inbox's revision (4.14, 0034).
           joins_waiting: extra.lanInbox?.joinsWaiting() ?? null,
           inbox_rev: extra.lanInbox?.inboxRev() ?? null,
@@ -914,6 +984,7 @@ export class LocalProcess {
             this.status?.touch(caller.kind, caller.line, caller.name);
           return caller;
         },
+        explain: (conn, error) => this.callers.explain(conn, error),
         // 4.14: an operator's hello reply carries the cloud's notices not shown yet (5.10);
         // a session's does not, so that they are left for the person. A guardrail.
         helloExtra: (caller) =>
@@ -1129,7 +1200,8 @@ export class LocalProcess {
    * opened becomes an unclaimed one), and one batolin started is detached: stopped at its next
    * idle, at most STALE_STOP_MAX_MS later busy or not (as of !245; until then the cloud refuses
    * its reports and sends), its seat waiting to resume the session. The next one is made with the
-   * current holder. A name the cache does not show as this device's (not pulled yet, just
+   * current holder; one here before the line was joined gets it at once, the same session going
+   * on (5.0). A name the cache does not show as this device's (not pulled yet, just
    * joined) is left alone.
    */
   private endStaleHolders(line: string, cloudNames: Pick<CloudNames, "isJoined" | "holderOf">) {
@@ -1161,10 +1233,19 @@ export class LocalProcess {
           `instance ${instance.instance} ended: its holder ${instance.holder} is not the ` +
           `control plane's ${current}`,
       });
-      if (store.identities.launched(instance.seq)) {
+      const launched = store.identities.launched(instance.seq);
+      if (launched) {
         this.launcher?.detachStale(line, seat, instance.instance);
       }
       store.messaging.markUnconfirmed({ line, seat });
+      if (!launched && instance.host !== null && store.cloudLines.hereBefore(line, instance.seq)) {
+        // It was here when the line was joined, its name there before (5.0): the same session
+        // goes on as the seat, its adapter told of the new instance.
+        const next = store.identities.renewInstance(line, seat);
+        this.callers.instanceReplaced(line, seat, next.instance);
+        this.adapters?.renewed(line, seat, next);
+        continue;
+      }
       store.identities.endInstance(instance.seq);
       this.callers.instanceReplaced(line, seat, "");
     }
@@ -1481,6 +1562,8 @@ export interface Registry {
   cloudNames: CloudNames;
   /** Declared seats on lines on the cloud: not_registered until registered (5.0, step 3). */
   declaredSeats: DeclaredSeats;
+  /** The seats lines had here before they were joined, registered there too (5.0). */
+  existingSeats: ExistingSeats;
   /** Subscriptions on lines on the cloud, through the control plane (5.0, step 4). */
   cloudSubs: CloudSubs;
   /** Reports this device's seat states to the cloud (5.10 status.report); with the cloud link. */
@@ -1789,6 +1872,7 @@ export function localParts(
   | "cloud"
   | "cloudNames"
   | "declaredSeats"
+  | "existingSeats"
   | "cloudSubs"
   | "remote"
   | "statusReporter"
@@ -1851,6 +1935,7 @@ export function localParts(
   // after the pulls at each hello, the declared seats are registered and unregistered (step
   // 3), then the subscription changes queued while offline are sent (step 4).
   let declaredSeats: DeclaredSeats | null = null;
+  let existingSeats: ExistingSeats | null = null;
   let cloudSubs: CloudSubs | null = null;
   /** sync.ready refused this many times in a row. */
   let readyRefusals = 0;
@@ -1893,10 +1978,12 @@ export function localParts(
       step("adopting subscriptions", () =>
         adoptLocalSubscriptions(store, store.cloudLines.joined()),
       );
+      cloudSubs?.bringWaiting();
       // Step 3, then step 4: a failure of one does not hold up the next (5.10).
-      await stepAsync("step 3", () => declaredSeats?.afterHello());
-      // With the declared seats: the wildcard seats' prefixes (5.10 name.hold).
+      // The wildcard seats' prefixes first (5.10 name.hold), then the names.
       await stepAsync("step 3, the prefixes", () => declaredHolds.reconcile());
+      await stepAsync("step 3", () => declaredSeats?.afterHello());
+      await stepAsync("step 3, the seats here before", () => existingSeats?.afterHello());
       await stepAsync("step 4", () => cloudSubs?.flush());
     },
     // Step 5 (5.10 sync.ready): the relay starts sending down; the ready hooks follow.
@@ -1917,13 +2004,17 @@ export function localParts(
       return false;
     },
     afterJoin: async () => {
-      await stepAsync("step 3 for lines joined", () => declaredSeats?.reconcile());
       await stepAsync("step 3's prefixes for lines joined", () => declaredHolds.reconcile());
+      await stepAsync("step 3 for lines joined", () => declaredSeats?.reconcile());
+      await stepAsync("step 3 for the seats there", () => existingSeats?.reconcile());
       await stepAsync("step 4 for lines joined", () => cloudSubs?.flush());
     },
     // 5.0 "第一次参加一条 line": the line's own subscriptions here become requests to the
     // control plane (queued, sent at step 4); the local table keeps none for it.
-    joined: (lines) => adoptLocalSubscriptions(store, lines),
+    joined: (lines) => {
+      adoptLocalSubscriptions(store, lines);
+      cloudSubs?.bring(lines);
+    },
   });
   // The cloud's notices to this user's devices (5.10): kept once, acknowledged, recorded in the
   // run log (notice), shown to the operator (helloExtra). On the cloud link made just below.
@@ -2041,7 +2132,12 @@ export function localParts(
     ],
     // Declarations changed while connected: registered or unregistered then too.
     onConnectedLook: () => {
-      void declaredSeats?.reconcile();
+      void (async () => {
+        await stepAsync("the declared seats", () => declaredSeats?.reconcile());
+        await stepAsync("the seats here before", () => existingSeats?.reconcile());
+        // What waited for a name registered since (here, by a claim or seat.register).
+        await stepAsync("the subscriptions", () => cloudSubs?.flush());
+      })();
       void declaredHolds.reconcile().catch((err) => log(`cloud: the prefixes: ${String(err)}`));
     },
     // Where the relay's queue was made durable to (hello's queue).
@@ -2065,11 +2161,16 @@ export function localParts(
     request: (op, params) => cloud.request(op, params),
   });
 
+  const isDeclared = (line: string, seat: string) =>
+    stores.config.view().config?.seats.some((s) => s.line === line && s.name === seat) === true;
   const subs = new CloudSubs({
     upstream: () => cloud.upstream(),
     lines: store.cloudLines,
     deviceId: () => cloud.deviceId(),
     request: (op, params) => cloud.request(op, params),
+    unregistered: (line, seat) =>
+      !cloudNames.holds(line, "seat", seat) &&
+      (store.identities.seat(line, seat) !== null || isDeclared(line, seat)),
     log,
   });
   cloudSubs = subs;
@@ -2111,6 +2212,20 @@ export function localParts(
     log,
   });
   const ds = declaredSeats;
+  const existing = new ExistingSeats({
+    names: cloudNames,
+    joined: () => store.cloudLines.joined(),
+    seats: (line) => store.identities.seatsOf(line),
+    sources: (line) => store.identities.sourcesOf(line),
+    onLineChanged: (listener) => void store.cloudLines.onLineChanged(listener),
+    inUse: (line, seat) =>
+      store.identities.seat(line, seat)?.instance?.ended === null ||
+      store.messaging.unfinishedTo(line, seat).length > 0,
+    declared: isDeclared,
+    record: (event) => store.appendEvent(event),
+    log,
+  });
+  existingSeats = existing;
   launcher = openLauncher(paths, store, stores, log, port ?? adapters, {
     ...shared,
     notRegistered: (line, seat) => ds.notRegistered(line, seat),
@@ -2124,6 +2239,7 @@ export function localParts(
     cloud,
     cloudNames,
     declaredSeats: ds,
+    existingSeats: existing,
     cloudSubs: subs,
     statusReporter,
     accountLink,

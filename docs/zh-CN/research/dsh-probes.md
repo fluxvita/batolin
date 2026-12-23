@@ -281,3 +281,18 @@
 - **dsh web**（`dsh-client-ui-chat`）：`relay` 还要来源里有 `senderSessionId`（非空字符串）才换画法，写出「来自哪个会话」；没有时和不写 `form` 一样。batolin 的席位不是 dsh 的会话 ID，不填，所以 web 的画法不变。
 - **写盘的检查收这个形状**：用 `dsh-session-format-v3-to-v4` 的 `assertV4RowAdmission` 实际跑过，`user/message` 和 `agent/inbox/spliced` 两种行都收；只有 `kind` 写成 `plugin` 时拒绝（§4）。0.3.0-rc.4 的这个文件和 rc.2 逐字节相同。
 - **`transcript` 不进模型的上下文**：`dsh-llm-deepseek` 和 `dsh-llm-pi-ai` 拼请求时，用户消息只取 `content`，来源只在模型自己的消息上读。
+
+## 12. 只读的沙箱连不连得上 batolin（实测，2026-12-23）
+
+macOS，dsh 0.3.0-rc.2。没有起 dsh 会话：照 `@deepseek-ai/dsh-sandbox-local` 的 `seatbeltProfileArgs` 在没有可写目录时（`read-only`）拼出来的规则，手工交给 `sandbox-exec -p` 跑，一次。batolin 用临时数据目录另起一个。
+
+规则是 `(version 1) (allow default) (deny file-write*) (allow file-write* (literal "/dev/null"))`：只禁写文件，别的都放行。
+
+| 在这个沙箱里 | 结果 |
+|---|---|
+| 写一个文件 | `Operation not permitted` |
+| `batolin status` | 成功 |
+| 访问外网（`curl https://example.com`） | 200 |
+
+- 和它自己的说明一致：`dsh-sandbox` 的 README 写明策略只表达对文件的影响，不表达网络、进程、系统调用上的限制（0.2.2-rc.1 的也一样）。
+- 没有测：真的 dsh 会话里、`workspace-write`、Linux。Linux 的代码里没有看到断开网络的选项。
