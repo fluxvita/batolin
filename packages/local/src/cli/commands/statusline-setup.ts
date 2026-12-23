@@ -24,6 +24,7 @@ import {
 import { SettingsShapeError } from "../../adapters/claude-code/user-settings.ts";
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
+import { seen } from "../../seen.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseSessionDir, SetupRecorder, setupConnection } from "../setup-run.ts";
 import {
@@ -183,7 +184,7 @@ async function run(ctx: CommandContext, mode: Mode, values: Record<string, unkno
   const plans = distinct(dirs.map(realOrSame)).map((d) => planDir(d, mode, home, record));
 
   const out = (text: string) => {
-    if (!ctx.json) ctx.stdout.write(`${text}\n`);
+    if (!ctx.json) ctx.stdout.write(`${seen(text)}\n`);
   };
   for (const p of plans) {
     const what =
@@ -255,8 +256,8 @@ async function run(ctx: CommandContext, mode: Mode, values: Record<string, unkno
       results
         .map((r) =>
           [
-            `${r.settings}: ${r.result}: ${r.message}`,
-            ...(r.backup === null ? [] : [`  the file as it was: ${r.backup}`]),
+            seen(`${r.settings}: ${r.result}: ${r.message}`),
+            ...(r.backup === null ? [] : [seen(`  the file as it was: ${r.backup}`)]),
           ].join("\n"),
         )
         .join("\n"),

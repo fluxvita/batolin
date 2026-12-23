@@ -25,7 +25,6 @@ import { RequestError } from "../../client.ts";
 import { readCloudFile } from "../../cloud/cloud-file.ts";
 import { type Upstream, upstreamOf } from "../../cloud/deployment.ts";
 import type { Registering } from "../../cloud/existing.ts";
-import { UNSEEN } from "../../cloud/join.ts";
 import { existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
 import { isDisabled, resolveEndpoint, resolveHome } from "../../home.ts";
@@ -35,6 +34,7 @@ import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { validateConfig } from "../../protocol/config.ts";
+import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -319,7 +319,7 @@ const SHOWN_MAX = 200;
 
 /** Text from elsewhere, shown: no character that is not seen as it is, at most SHOWN_MAX. */
 export function shown(text: string): string {
-  const clean = text.replace(new RegExp(`[${UNSEEN}]`, "gu"), "?");
+  const clean = seen(text);
   return [...clean].length > SHOWN_MAX ? `${[...clean].slice(0, SHOWN_MAX).join("")}…` : clean;
 }
 
@@ -851,7 +851,7 @@ export async function doctorReport(
       ),
       // The rules files' are listed above, with where they are.
       ...all.filter((c) => c.code !== "rules").map(checkText),
-      ...notes.map((n) => `note: ${n}`),
+      ...notes.map((n) => `note: ${seen(n)}`),
       `${counts.error} error${counts.error === 1 ? "" : "s"}, ${counts.warning} warning${counts.warning === 1 ? "" : "s"}, ${counts.info} info`,
     ].join("\n");
   return { json, text, problems: hasErrors(all) };
