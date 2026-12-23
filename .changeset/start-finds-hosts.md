@@ -7,4 +7,6 @@
 - It runs each file named as the host with `--version`, and uses the first whose version batolin takes. It says which one and why (for example, the first dsh on `PATH` is 0.2 and batolin needs 0.3).
 - The one used is recorded in `~/.batolin/hosts.json`, and batolin runs that one from then on.
 - `--exe <host>=<path>` (`--dsh <path>` for dsh) names one to check instead.
+- `start` also lists the Claude Code and dsh accounts set in its own environment (`CLAUDE_CONFIG_DIR`, `DSH_HOME`) and those your running sessions use. It reads only those variables of the running sessions.
 - Once dsh is taken in, `start` lists its profiles and puts the plugin into those you choose. With `--yes`, it puts the plugin only into those named with `--dsh-profile <name>`.
+- The dsh that put the plugin into a profile is recorded. `account rm` and `uninstall` use it first to take the plugin out.
