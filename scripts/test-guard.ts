@@ -19,6 +19,8 @@
 //   its environment by another program (`sh -c 'unset NODE_OPTIONS; …'`) or a worker given an
 //   execArgv of its own;
 // - a host's program started by another program (`sh -c claude`);
+// - a copy of a directory (`cp`) into one with a link to another of the tests' own, in which there is
+//   a link that leads out: only the links in the first are looked at;
 // - a write by a detached child once the test file has ended: refused, but the file has passed;
 // - reading /proc/<pid>/environ synchronously, which the tests do to find what they left running
 //   (helpers.ts), and nothing of batolin's own does.
@@ -182,7 +184,8 @@ const WRITING: Record<string, readonly number[]> = {
 /** The same of those that make, remove, rename or change the entry itself. */
 const ENTRIES: Record<string, readonly number[]> = {
   lchown: [0],
-  link: [1],
+  // Its source too: writing to the new name writes to it.
+  link: [0, 1],
   lutimes: [0],
   mkdir: [0],
   mkdtemp: [0],

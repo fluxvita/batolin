@@ -81,6 +81,7 @@ test("a write outside the temporary directory: refused, and the run fails", (t) 
     "fs.rmSync(SETTINGS)",
     'fs.mkdirSync(MINE + "/link/skills")',
     'fs.symlinkSync("/x", MINE + "/link/s")',
+    'fs.linkSync(SETTINGS, MINE + "/same"); fs.writeFileSync(MINE + "/same", "x")',
     'await fs.promises.writeFile(SETTINGS, "x")',
     'await (await fs.promises.open(SETTINGS, "w")).close()',
     'await new Promise((ok, no) => fs.writeFile(SETTINGS, "x", (e) => (e ? no(e) : ok())))',
