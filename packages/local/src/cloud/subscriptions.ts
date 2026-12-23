@@ -14,6 +14,8 @@
 //   so it is for lines joined while connected, once pulled. A change the cloud refuses is
 //   taken off the queue and reported (onRefused: a `subscription` run log entry and a
 //   subscription_rejected notice to the seat); offline stops it until the next hello.
+// - A change of a seat here whose name is not registered there yet waits in the queue for it (a
+//   line joined with seats on it, 5.0), whatever the others' do.
 // - A static subscription (from the rules, as the control plane marks it) is not changed by a
 //   queued or answered change: it is the rules'.
 
@@ -36,6 +38,12 @@ export interface CloudSubsOptions {
   deviceId(): string | null;
   /** A request on the connection (CloudLink.request): rejects with offline when unanswered. */
   request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  /**
+   * Whether `seat` is a seat here whose name is not registered there yet (5.0): its changes stay
+   * queued until it is (sent before, the control plane refuses them, not_owner, and they are
+   * lost). Absent: none.
+   */
+  unregistered?(line: string, seat: string): boolean;
   log(line: string): void;
 }
 
@@ -79,8 +87,12 @@ export class CloudSubs {
 
   /** sub.add or sub.remove of a seat of this device on `line`, made or queued. */
   async change(line: string, change: SubChange): Promise<ChangeResult> {
-    // Behind what is queued for the line: after it, in order.
-    if (this.o.lines.queued(line).length > 0) {
+    // Behind what is queued for the seat: after it, in order (another seat's, waiting for its
+    // name, does not hold this one's back). Its own name not there yet: queued too.
+    if (
+      this.o.lines.queued(line).some((q) => q.seat === change.seat) ||
+      this.o.unregistered?.(line, change.seat) === true
+    ) {
       this.enqueue(line, change);
       return "queued";
     }
@@ -155,7 +167,9 @@ export class CloudSubs {
 
   private async flushOnce(): Promise<void> {
     for (;;) {
-      const next: QueuedSubChange | undefined = this.o.lines.queued()[0];
+      const next: QueuedSubChange | undefined = this.o.lines
+        .queued()
+        .find((q) => this.o.unregistered?.(q.line, q.seat) !== true);
       if (next === undefined) return;
       const reply = await this.send(next.line, next);
       if (reply === "offline") return;

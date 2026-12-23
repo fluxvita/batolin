@@ -521,6 +521,17 @@ export type Notice =
   | { kind: "not_sent"; seat: string; id: string; local: boolean; line?: string }
   /** Some recipients' queues in the relay were full: they did not get it (4.6, 4.10). */
   | { kind: "limited"; seat: string; id: string; seats: string[] }
+  /**
+   * The line was joined on the hub, which refused this seat's name (5.0): the seat is let go
+   * here. `device`: the user's own that has the name.
+   */
+  | {
+      kind: "registration_refused";
+      seat: string;
+      line: string;
+      code: string;
+      device: string | null;
+    }
   /** A session was taken for this seat (4.6, 4.13 as of !270): which seat it is now. */
   | { kind: "claimed"; seat: string; line: string }
   /**
@@ -545,6 +556,8 @@ const STATES = new Set([
   "failed",
   "unknown",
 ]);
+/** A device's name safe to write into a notice as it is. */
+const PLAIN_NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$/u;
 /** A launcher code or field name. */
 const WORD = /^[a-z][a-z_]*$/;
 /** An RFC 3339 UTC time to the millisecond, as the local process writes them. */
@@ -657,6 +670,20 @@ export function notice(
         subject: inbox,
         body: `message ${n.id} was not queued for ${names(n.seats)}: their queues are full\n`,
       };
+    case "registration_refused": {
+      if (!isName(n.line)) throw new Error(`not a line name: ${n.line}`);
+      if (!WORD.test(n.code)) throw new Error(`not a code: ${n.code}`);
+      // A device's name is free text: only a plain one goes in (4.6).
+      const by =
+        n.device !== null && PLAIN_NAME.test(n.device) ? `, by your device ${n.device}` : "";
+      return {
+        subject: inbox,
+        body:
+          `line ${n.line} is on ${upstream} now, which refused the name ${n.seat} (${n.code}${by}); ` +
+          `this session is no longer seat ${n.seat}. To take part under another name, rename the ` +
+          `session to ${n.line}:<name>, or run: batolin seat register ${n.line}:<name>\n`,
+      };
+    }
     case "claimed":
       if (!isName(n.line)) throw new Error(`not a line name: ${n.line}`);
       return {
