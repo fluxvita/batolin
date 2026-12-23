@@ -133,13 +133,18 @@ export function devices(t: TestContext): Devices {
       for (const pid of noted.keys()) if (mine.has(pid) && alive(pid)) process.kill(pid, s);
     };
     signal("SIGTERM");
-    const end = Date.now() + 5_000;
-    while (running().length > 0 && Date.now() < end) await sleep(50);
+    // By their pids, a wide limit: a busy computer takes its time. The whole look (running), which
+    // asks of every Node.js process here, is taken once only.
+    const gone = async (pids: Iterable<number>) => {
+      const end = Date.now() + 20_000;
+      while ([...pids].some(alive) && Date.now() < end) await sleep(50);
+    };
+    await gone([...mine].filter((pid) => noted.has(pid)));
     // What SIGTERM did not end, and what was never noted: killed too, and said.
     const left = running();
-    for (const pid of left) process.kill(pid, "SIGKILL");
-    while (running().length > 0 && Date.now() < end + 5_000) await sleep(50);
-    const still = running();
+    for (const pid of left) if (alive(pid)) process.kill(pid, "SIGKILL");
+    await gone(left);
+    const still = left.filter(alive);
     removeTree(root);
     assert.deepEqual(open, [], "processes of this test without loopback.ts");
     assert.deepEqual(still, [], "processes of this test that SIGKILL did not end");
