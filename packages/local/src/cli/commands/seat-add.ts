@@ -34,6 +34,7 @@ import { allSeen, seen } from "../../seen.ts";
 import { quoteWord } from "../../ui/shell.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { accountChecks } from "../doctor-accounts.ts";
+import { sandboxChecks } from "../doctor-sandbox.ts";
 import { seatKey, untrustedSeats } from "../doctor-trust.ts";
 import { isSession, SetupRecorder } from "../setup-run.ts";
 import { createDshProfile, findDsh, hasDshProfile } from "./dsh-account.ts";
@@ -62,29 +63,24 @@ function realOr(path: string): string {
   }
 }
 
-/** What doctor would say of the account of the seat just declared (not taken in), or null. */
-function accountNow(ctx: CommandContext, line: string, name: string): string | null {
+/**
+ * What doctor would say of the seat just declared, which is declared all the same: its account not
+ * taken in (4.8 "账号要先接入"), its directory not trusted yet (4.13 "还没被信任的目录"), its
+ * sandbox no protection for batolin (4.13).
+ */
+function saidOf(ctx: CommandContext, line: string, name: string): string[] {
   try {
-    const text = readOwnFile(join(resolveHome(ctx.env), "config.json"));
+    const home = resolveHome(ctx.env);
+    const text = readOwnFile(join(home, "config.json"));
     const config = text === null ? null : (validateConfig(text).config ?? null);
-    const found = accountChecks(config, ctx.env).find((c) => c.line === line && c.seat === name);
-    return found?.message ?? null;
+    const its = [...accountChecks(config, ctx.env), ...sandboxChecks(config, home)]
+      .filter((c) => c.line === line && c.seat === name)
+      .map((c) => c.message);
+    const u = untrustedSeats(config, ctx.env).get(seatKey(line, name));
+    return u === undefined ? its : [...its, `it cannot start yet: ${u.why}; ${u.fix}`];
   } catch {
     // Not readable: doctor says why.
-    return null;
-  }
-}
-
-/** Why the seat just declared cannot start yet for its directory's trust, and what to run; null. */
-function untrustedNow(ctx: CommandContext, line: string, name: string): string | null {
-  try {
-    const text = readOwnFile(join(resolveHome(ctx.env), "config.json"));
-    const config = text === null ? null : (validateConfig(text).config ?? null);
-    const u = untrustedSeats(config, ctx.env).get(seatKey(line, name));
-    return u === undefined ? null : `it cannot start yet: ${u.why}; ${u.fix}`;
-  } catch {
-    // Declared all the same: doctor says it too.
-    return null;
+    return [];
   }
 }
 
@@ -295,12 +291,7 @@ export const seatAdd: Command = {
       await recorder.failed([config], "config.json was not changed");
       throw e;
     }
-    // An account a person takes in (4.8 "账号要先接入"): declared all the same, and said.
-    const outside = accountNow(ctx, line, name);
-    if (outside !== null) say(`batolin: ${outside}`);
-    // What the person has to do before it can start (4.13 "还没被信任的目录").
-    const untrusted = untrustedNow(ctx, line, name);
-    if (untrusted !== null) say(`batolin: ${untrusted}`);
+    for (const text of saidOf(ctx, line, name)) say(`batolin: ${text}`);
     ctx.emit(
       {
         seat: `${line}:${name}`,

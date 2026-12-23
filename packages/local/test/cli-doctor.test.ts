@@ -71,6 +71,24 @@ const seat = (name: string, run: string, line = "default", kind = "claude-code")
   start: { argv: ["claude"], cwd: "/srv" },
 });
 
+describe("batolin doctor: the declared dsh seats", () => {
+  // Fails if doctor does not say what its own checks of them find (4.8, 4.13): the account not
+  // taken in, the sandbox that covers batolin.
+  it("the account, and the sandbox", async (t) => {
+    const s = await serve(t, []);
+    const start = { argv: ["dsh"], cwd: s.sb.home, options: { provider: "p", model: "m" } };
+    const seats = [{ line: "team", name: "dev", kind: "dsh", run: "manual", start }];
+    writeFileSync(join(s.sb.home, "config.json"), JSON.stringify({ version: 1, seats }), {
+      mode: 0o600,
+    });
+    const r = await cli(["doctor", "--json"], s.env);
+    const checks = JSON.parse(r.stdout).checks as { code: string; message: string }[];
+    const said = (code: string) => checks.filter((c) => c.code === code).map((c) => c.message);
+    assert.match(said("account_not_taken_in").join(), /seat dev on line team runs in/);
+    assert.match(said("sandbox_covers_batolin").join(), /^seat team:dev works in/);
+  });
+});
+
 describe("batolin doctor: the adapters", () => {
   // Fails if a person whose commands counted as a session's for want of a process table is not
   // told by doctor, on whichever line; or is told of what is long past.

@@ -603,6 +603,21 @@ describe("batolin start in a terminal: the checklist", () => {
     assert.deepEqual(allow(".claude"), ["Bash(batolin:*)"]);
   });
 
+  // Fails if --allow-batolin does not hold for an account added in the list.
+  it("--allow-batolin: an account added by its path too", async (t) => {
+    const s = await serve(t);
+    mkdirSync(join(s.home, "mine", "projects"), { recursive: true });
+    const term = terminal();
+    const run = startIn(s, term, ["--line", "p", "--allow-batolin"]);
+    await term.type("Add a path", KEY.up + KEY.enter);
+    await term.type("configuration directory", "~/mine\r");
+    await term.type("Add a path", KEY.enter);
+    const { json } = await run;
+    assert.ok(dirsOf(json).includes(join(s.home, "mine")));
+    const settings = readFileSync(join(s.home, "mine", "settings.json"), "utf8");
+    assert.deepEqual(JSON.parse(settings).permissions?.allow, ["Bash(batolin:*)"]);
+  });
+
   // Fails if a path added that does not exist is taken in, one that does not look like an account
   // is taken in without a yes, or Ctrl-C while adding a path does not go back to the list.
   it("Add a path: not there refused; asked again; Ctrl-C back to the list", async (t) => {
