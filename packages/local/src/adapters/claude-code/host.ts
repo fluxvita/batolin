@@ -3,6 +3,7 @@
 // Code commands start a full node process; letting dozens run at once (a scan per configuration
 // directory, several launches and stops) would slow every one of them.
 
+import { hostCommand } from "../host-command.ts";
 import { execNoInherit } from "./exec.ts";
 import { writeInbox } from "./inbox.ts";
 import type { HostCommand } from "./launch.ts";
@@ -44,6 +45,8 @@ export interface ExecHostOptions {
   /** `claude --version` is quick; a host that hangs on it must not hold up start or stop. */
   versionTimeoutMs?: number;
   concurrency?: number;
+  /** The claude batolin start found (BATOLIN_HOST_EXE), run for a bare `claude`; null: PATH. */
+  hostExe?: string | null;
 }
 
 /** Runs one command; resolves stdout followed by stderr. */
@@ -92,7 +95,12 @@ export function execHost(options: ExecHostOptions = {}): Host {
   const exe = options.exe ?? "claude";
   const timeoutMs = options.timeoutMs ?? 30_000;
   const limiter = new Limiter(options.concurrency ?? 4);
-  const run = (command: HostCommand) => limiter.run(() => execCommand(command, timeoutMs));
+  // A bare `claude` (listing, the version, a seat's start.argv[0]): the one batolin start found.
+  const resolve = (command: HostCommand): HostCommand => {
+    const r = hostCommand(command.exe, "claude", options.hostExe ?? null, command.env);
+    return { ...command, exe: r.exe, env: r.env };
+  };
+  const run = (command: HostCommand) => limiter.run(() => execCommand(resolve(command), timeoutMs));
   // Listing and the version do not depend on a directory; run them from the root.
   const plain = (args: string[], env: Record<string, string>): HostCommand => ({
     exe,
@@ -103,11 +111,12 @@ export function execHost(options: ExecHostOptions = {}): Host {
   return {
     run,
     list: async (env) => parseSessionList(await run(plain(["agents", "--json"], env))),
-    listRaw: (env) => limiter.run(() => execRaw(plain(["agents", "--json"], env), timeoutMs)),
+    listRaw: (env) =>
+      limiter.run(() => execRaw(resolve(plain(["agents", "--json"], env)), timeoutMs)),
     version: async (env) =>
       parseHostVersion(
         await limiter.run(() =>
-          execCommand(plain(["--version"], env), options.versionTimeoutMs ?? 5_000),
+          execCommand(resolve(plain(["--version"], env)), options.versionTimeoutMs ?? 5_000),
         ),
       ),
     writeInbox,

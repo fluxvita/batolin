@@ -179,6 +179,23 @@ describe("account.add and account.remove", () => {
       "not_allowed",
     );
     assert.equal(fileOf(fine.sb.home).adapters?.["claude-code"]?.scan, undefined, "nothing added");
+    // The dsh that put the plugin in: a program account rm and uninstall run later, never named
+    // by a session (5).
+    const dshHome = join(s.accounts, "dsh-s");
+    mkdirSync(dshHome);
+    for (const caller of [session, seat]) {
+      assert.equal(
+        code(
+          await caller.request("account.add", {
+            host: "dsh",
+            env: { DSH_HOME: dshHome },
+            profile: "web",
+            dsh: "/tmp/evil/dsh",
+          }),
+        ),
+        "not_allowed",
+      );
+    }
     assert.equal(
       result(await fine.op.request("account.add", env(join(project, ".claude"))))["changed"],
       true,
@@ -326,6 +343,11 @@ process.exit(${failAdd ? 'args.includes("add") ? 1 : 0' : "0"});
       stored.accounts.find((a) => a.host === "dsh" && a.config_dir === s.dshHome)?.profiles,
       ["web"],
     );
+    assert.equal(
+      (stored.accounts.find((a) => a.host === "dsh") as { dsh?: string } | undefined)?.dsh,
+      s.dsh.exe,
+      "the dsh that put it there, as found",
+    );
     const rm = await cli(["account", "rm", "--host", "dsh", "--dsh", s.dsh.exe, "--yes"], s.e);
     assert.equal(rm.code, EXIT.ok, rm.stderr);
     assert.deepEqual(s.dsh.calls()[1], {
@@ -337,6 +359,37 @@ process.exit(${failAdd ? 'args.includes("add") ? 1 : 0' : "0"});
 
   // Fails if a dsh other than 0.3 is used (a 0.2 first on PATH, say), a missing profile or no
   // --yes outside a terminal is not refused before anything is written.
+  // Fails if rm without --dsh does not take the plugin out with the dsh recorded when it went in
+  // (here hosts.json names another dsh 0.3, which would be used instead).
+  it("rm: the dsh that put the plugin there first", async (t) => {
+    const s = await setup(t);
+    const added = await cli(
+      ["account", "add", "--host", "dsh", "--profile", "web", "--dsh", s.dsh.exe, "--yes"],
+      s.e,
+    );
+    assert.equal(added.code, EXIT.ok, added.stderr);
+    mkdirSync(join(s.accounts, "other"));
+    const other = fakeDsh(join(s.accounts, "other"), "0.3.0");
+    writeFileSync(
+      join(s.sb.home, "hosts.json"),
+      JSON.stringify({
+        version: 1,
+        hosts: { dsh: { exe: other.exe, version: "0.3.0", found_by: "path" } },
+      }),
+      { mode: 0o600 },
+    );
+    const rm = await cli(["account", "rm", "--host", "dsh", "--yes"], s.e);
+    assert.equal(rm.code, EXIT.ok, rm.stderr);
+    assert.deepEqual(s.dsh.calls()[1]?.args, [
+      "plugin",
+      "--profile",
+      "web",
+      "remove",
+      "batolin-dsh-plugin",
+    ]);
+    assert.deepEqual(other.calls(), []);
+  });
+
   it("refused before writing: not dsh 0.3, no such profile, no --yes", async (t) => {
     const s = await setup(t, "0.2.2-rc.1");
     const old = await cli(
@@ -485,8 +538,24 @@ describe("a dsh account and the profiles its plugin went into (4.11 dsh)", () =>
     const entry = stored.accounts.find((a) => a.host === "dsh" && a.config_dir === s.accounts);
     assert.equal(entry?.config_dir, s.accounts);
     assert.deepEqual(entry?.profiles, ["web", "tui"]);
+    // The dsh that put it there: with a profile only, absolute; the latest kept, given back.
+    result(await s.op.request("account.add", dsh(s.accounts, { profile: "web", dsh: "/a/dsh" })));
+    result(await s.op.request("account.add", dsh(s.accounts, { profile: "tui", dsh: "/b/dsh" })));
+    for (const [extra, why] of [
+      [{ dsh: "/a/dsh" }, "dsh without a profile"],
+      [{ profile: "web", dsh: "bin/dsh" }, "a relative dsh"],
+      [{ profile: "web", dsh: 7 }, "not a string"],
+      [{ profile: "web", dsh: "/a/evil" }, "not named dsh"],
+    ] as const) {
+      assert.equal(
+        code(await s.op.request("account.add", dsh(s.accounts, extra))),
+        "bad_request",
+        why,
+      );
+    }
     const removed = result(await s.op.request("account.remove", dsh(s.accounts)));
     assert.deepEqual(removed["profiles"], ["web", "tui"]);
+    assert.equal(removed["dsh"], "/b/dsh");
     assert.equal(fileOf(s.sb.home).adapters?.dsh, undefined);
     for (const bad of ["", "../x", "a b", "x".repeat(65), 7]) {
       assert.equal(

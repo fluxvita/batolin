@@ -22,7 +22,7 @@ import { doctorReport } from "../src/cli/commands/doctor.ts";
 import { hookInstall, writeDirForTests } from "../src/cli/commands/hook-setup.ts";
 import { seatTarget } from "../src/cli/commands/seat-register.ts";
 import { onCloud, startCommand } from "../src/cli/commands/start.ts";
-import { COMMANDS, main } from "../src/cli/main.ts";
+import { main } from "../src/cli/main.ts";
 import { inHostSession } from "../src/cli/session-env.ts";
 import { NotRecorded, SetupRecorder } from "../src/cli/setup-run.ts";
 import { type Client, LocalUnavailable, RequestError } from "../src/client.ts";
@@ -30,6 +30,7 @@ import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { VERSION } from "../src/version.ts";
 import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
+import { NO_PROCESSES, TEST_COMMANDS } from "./test-commands.ts";
 
 assertNotRoot();
 
@@ -50,7 +51,7 @@ async function cli(argv: string[], env: NodeJS.ProcessEnv, inHostSession = false
     stderr,
     inHostSession: async () => inHostSession,
   };
-  const code = await main(argv, io, COMMANDS);
+  const code = await main(argv, io, TEST_COMMANDS);
   await new Promise((r) => setImmediate(r));
   return { code, stdout: out.join(""), stderr: err.join("") };
 }
@@ -379,7 +380,10 @@ describe("a session known by its process tree only (4.2, 4.13)", () => {
   it("start: refused before anything is started, the mark kept", async (t) => {
     const { sb, ctx, connects } = ctxOf(t, "operator");
     await assert.rejects(
-      startCommand().run(ctx, { values: { yes: true }, positionals: [] }) as Promise<unknown>,
+      startCommand(NO_PROCESSES).run(ctx, {
+        values: { yes: true },
+        positionals: [],
+      }) as Promise<unknown>,
       (e: unknown) => e instanceof RequestError && e.code === "not_allowed",
     );
     assert.equal(existsSync(join(sb.home, "disabled")), true);
