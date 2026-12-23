@@ -1428,9 +1428,13 @@ test("join and leave: through adapter.join and adapter.leave", async (t) => {
 test("a plugin of another version: its sessions may be open, while its dsh runs", async (t) => {
   let start = "Wed Dec 23 10:00:00 2026";
   let clock = 0;
+  let unreadable = false;
   const snapshots = new ProcessSnapshots({
     now: () => (clock += 5000),
-    read: async () => `4999999 1 ${process.geteuid?.()} ${start} dsh dsh --profile web`,
+    read: async () => {
+      if (unreadable) throw new Error("ps: no");
+      return `4999999 1 ${process.geteuid?.()} ${start} dsh dsh --profile web`;
+    },
   });
   let notSeats: object[] = [];
   const answers = (op: string) => {
@@ -1457,7 +1461,10 @@ test("a plugin of another version: its sessions may be open, while its dsh runs"
   const hello = { type: "hello", version: "9.0.0", dsh_home: p.dshHome, pid: 4999999 };
   other.write(`${JSON.stringify(hello)}\n`);
   other.resume();
+  unreadable = true;
   await closed;
+  assert.equal(await doubted(), true, "also while the processes cannot be read");
+  unreadable = false;
   assert.equal(await doubted(), true);
   notSeats = [{ session_id: S1, line: "team", seat: "dev", reason: "waiting" }];
   await p.adapter.scanOnce();

@@ -431,7 +431,7 @@ export class PluginChannel {
       }
       if (major(version) !== major(this.o.version)) {
         this.refuse(conn, `plugin ${version}, adapter ${this.o.version}: reinstall the plugin`);
-        void this.outOfReach(dshHome, m["pid"]);
+        this.outOfReach(dshHome, m["pid"]);
         return;
       }
       conn.hello = {
@@ -604,13 +604,11 @@ export class PluginChannel {
   /** The dsh processes whose plugin was refused for its version, with their DSH_HOME. */
   private readonly unheard = new Map<number, { dshHome: string; process: DshProcess | null }>();
 
-  private async outOfReach(dshHome: string, pid: unknown): Promise<void> {
+  private outOfReach(dshHome: string, pid: unknown): void {
     if (typeof pid !== "number" || this.unheard.size >= GONE_PIDS_MAX) return;
-    // From now on, also while it is checked.
+    // From now on, also until it is checked: a plugin refused does not connect again.
     this.unheard.set(pid, { dshHome, process: null });
-    const process = await dshProcess(pid, this.snapshots);
-    if (process === null) this.unheard.delete(pid);
-    else this.unheard.set(pid, { dshHome, process });
+    void this.lookUnheard();
   }
 
   /** Forgets those that have ended, by the process table: another may have the id by now. */
@@ -618,9 +616,14 @@ export class PluginChannel {
     if (this.unheard.size === 0) return;
     const table = await this.snapshots.current();
     if (table === null) return;
-    for (const [pid, { process }] of this.unheard) {
-      if (process === null) continue;
-      if (!sameStart(table.get(pid)?.start ?? null, process.started_at)) this.unheard.delete(pid);
+    for (const [pid, { dshHome, process }] of this.unheard) {
+      if (process === null) {
+        const its = await dshProcess(pid, this.snapshots);
+        if (its !== null) this.unheard.set(pid, { dshHome, process: its });
+        // Not a dsh's; when the table could not be read just now, looked at again.
+        else if ((await this.snapshots.current()) !== null) this.unheard.delete(pid);
+      } else if (!sameStart(table.get(pid)?.start ?? null, process.started_at))
+        this.unheard.delete(pid);
     }
   }
 
