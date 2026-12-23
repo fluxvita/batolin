@@ -36,8 +36,8 @@ export interface JoinVerdict {
   drop: { record: JoinRecord; why: "superseded" | "old" }[];
   /** Named as another seat since (also while closed): the record goes with the name (4.2). */
   renamed: { record: JoinRecord; line: string; seat: string }[];
-  /** For each seat, the sessions to be it, in the order they take it; `free`: it has no instance. */
-  waiting: { line: string; seat: string; free: boolean; records: JoinRecord[] }[];
+  /** For each seat, the sessions to be it, in the order they take it. */
+  waiting: { line: string; seat: string; records: JoinRecord[] }[];
 }
 
 const same = (a: SessionKey, b: SessionKey) =>
@@ -80,7 +80,7 @@ export function judgeJoins(records: readonly JoinRecord[], v: JoinView): JoinVer
       continue;
     }
     const k = `${line}\u0000${seat}`;
-    const at = seats.get(k) ?? { line, seat, free: v.holder(line, seat) === null, records: [] };
+    const at = seats.get(k) ?? { line, seat, records: [] };
     at.records.push(record);
     seats.set(k, at);
   }

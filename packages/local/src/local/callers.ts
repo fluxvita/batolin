@@ -34,7 +34,7 @@ import type { Conn, RequestContext } from "./connections.ts";
 import { BUILTIN_HOST_PROCESS, hostByFeatures, type KnownHost } from "./host-process.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
 import type { NamePolicy } from "./policy.ts";
-import { type ProcessStart, sameStart } from "./process-start.ts";
+import { type ProcessStart, type RecordedStart, sameStart } from "./process-start.ts";
 import {
   ancestors,
   type CommandTable,
@@ -214,6 +214,13 @@ export interface CallersOptions {
   release?: (sessionId: string) => void;
   /** A seat's new instance is a listed session its adapter serves (Adapters.assign). */
   assign?: (line: string, seat: string, instance: InstanceRecord) => void;
+  /** The seat's new instance joined it explicitly: kept by its session (Adapters.recordJoin). */
+  recordJoin?: (
+    line: string,
+    seat: string,
+    by: "session" | "operator",
+    pidStart: RecordedStart | null,
+  ) => boolean;
   /** Ends a reserved connection for a new one (Connections.giveWay). */
   giveWay?: (conn: Conn) => void;
   /** The name the host gives the session of the seat's live instance (Adapters.sessionName). */
@@ -1129,6 +1136,8 @@ export class Callers {
     // on: push and confirms its defaults, take when the hook reports (what the session sent is
     // not taken).
     const listed = caller.kind === "unclaimed" ? this.listedUnclaimed(session) : null;
+    // Which session it is, told by its process and not by its marker alone (4.2 "加入记录").
+    const { hostPid: byProcess, hostStart: byStart } = session;
     let caps = capabilities;
     if (listed !== null) {
       const defaults = this.o.declarations
@@ -1166,6 +1175,9 @@ export class Callers {
     if (listed !== null) this.o.assign?.(line, name, instance);
     if (follows && caller.kind === "unclaimed" && session.host !== null) {
       this.became(line, name, instance.seq, "registered");
+      if (listed !== null && byProcess !== null) {
+        this.o.recordJoin?.(line, name, "session", byStart);
+      }
     }
     // What it was registered with: what a seat with no host session starts over with (4.14).
     identities.setRegisteredCaps(line, name, capabilities);
@@ -1403,6 +1415,11 @@ export class Callers {
     if (session.sessionId !== null) this.o.release?.(session.sessionId);
     if (assigned) this.o.assign?.(line, name, instance);
     this.became(line, name, instance.seq, "rebound");
+    if (assigned) {
+      const start =
+        session.hostStart ?? (target === null ? null : (table?.get(target)?.start ?? null));
+      this.o.recordJoin?.(line, name, "operator", start);
+    }
     // Every connection identified as the seat (by credential, pid or hint) was its earlier
     // instance: caller_changed (4.14).
     this.retireSeat(line, name, instance.instance);

@@ -51,7 +51,7 @@ test("open again: back to its seat; closed: nothing", () => {
   const r = record("a");
   assert.deepEqual(judgeJoins([r], view()), none);
   assert.deepEqual(judgeJoins([r], view({ open: [open("a")] })).waiting, [
-    { line: "team", seat: "dev", free: true, records: [r] },
+    { line: "team", seat: "dev", records: [r] },
   ]);
   for (const seat of ["dev", "other"]) {
     const v = view({ open: [open("a")], seatOf: () => ({ line: "team", seat }) });
@@ -62,7 +62,7 @@ test("open again: back to its seat; closed: nothing", () => {
 });
 
 // Fails if those waiting for one seat do not take it in the order they were first seen open (at
-// once: in the list's), or the seat is said free while it has an instance.
+// once: in the list's), or those of two seats are taken for one queue.
 test("waiting for a seat: first come, first", () => {
   const [a, b, c] = [
     record("a", "dev", { since: NOW - 10 }),
@@ -73,7 +73,6 @@ test("waiting for a seat: first come, first", () => {
   const all = [open("d"), open("c"), open("a"), open("b")];
   const taken = judgeJoins([a, b, c, d], view({ open: all, holder: () => "x" }));
   assert.equal(taken.waiting.length, 1);
-  assert.equal(taken.waiting[0]?.free, false);
   assert.deepEqual(
     taken.waiting[0]?.records.map((r) => r.sessionId),
     ["b", "a", "d", "c"],

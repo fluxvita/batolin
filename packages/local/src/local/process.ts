@@ -381,6 +381,8 @@ export class LocalProcess {
       beforeNewInstance: (line, seat) => this.adapters?.beforeNewInstance(line, seat),
       detach: (line, seat, instance) => this.launcher?.detach(line, seat, instance),
       assign: (line, seat, instance) => this.adapters?.assign(line, seat, instance),
+      recordJoin: (line, seat, by, pidStart) =>
+        this.adapters?.recordJoin(line, seat, by, pidStart) ?? false,
       sessionName: (line, seat) => this.adapters?.sessionName(line, seat) ?? null,
       markUnconfirmed: (line, seat, since) =>
         store?.messaging.markUnconfirmed({ line, seat, since }),
@@ -390,6 +392,8 @@ export class LocalProcess {
       // Inside the transaction that removes the seat's record (transaction, below).
       seatUnregistered: (line, name) => {
         if (store === null) return;
+        // No session that joined it comes back to it (4.2).
+        store.joins.dropSeat(line, name);
         const ts = new Date().toISOString();
         for (const d of store.messaging.forgetSeat(line, name)) {
           store.appendEvent({
@@ -467,6 +471,7 @@ export class LocalProcess {
     // A session taken for a seat by its name is told which seat it now is (4.13 as of !270).
     if (this.adapters !== null && messages !== null) {
       this.adapters.onClaimed = (line, seat) => messages.claimedNotice(line, seat);
+      this.adapters.lineExists = (line) => line === "default" || this.lineExists(line);
     }
     // A session of a host that cannot hint at its start, registering itself (4.6, 4.14).
     if (messages !== null) {
@@ -535,7 +540,10 @@ export class LocalProcess {
         };
         // Left: by the local rules from now on, the seats told at once of what they do not allow.
         store.cloudLines.onLineChanged((line) => {
-          if (!store.cloudLines.isJoined(line)) messages.lineLeft(line);
+          if (store.cloudLines.isJoined(line)) return;
+          messages.lineLeft(line);
+          // The device left the line: nobody comes back to a seat there by itself (4.2).
+          store.joins.dropLine(line);
         });
       }
       // A rule change on the cloud deleted dynamic subscriptions: the seats here told (5.10).
