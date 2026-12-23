@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { bindable, freePort } from "../hub/ports.ts";
-import { type Answer, type Device, devices, PASS } from "./devices.ts";
+import { type Answer, type Device, devices, PASS, type Ran } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { cloud, seat, seats } from "./steps.ts";
+import { CHECK_CODE, cloud, seat, seats } from "./steps.ts";
 
 // batolin start --several (4.13 "几台电脑"), as a person takes two computers through it from
 // nothing, every part a process of its own (devices.ts), on a local network made up for it
@@ -26,6 +26,99 @@ const CONFIRM: Answer[] = [
   pass("Passphrase of this device's confirm key, to confirm it"),
 ];
 const CURRENT: Answer = { when: /Make team the current line .*\[Y\/n\] $/, type: "" };
+const LINES = /The lines this computer takes part in:\n> \[ \] team\n(.*\n){2}$/;
+
+const hub = (box: Device) =>
+  box.json<{ pid: number; listen: string[]; port: number }>(["hub", "status"]);
+
+/** box and laptop with nothing yet, on one network; and the step on both, up to laptop's lines. */
+async function two(t: TestContext) {
+  const all = devices(t);
+  const box = all.device("box");
+  const laptop = all.device("laptop");
+  const on = (await bindable("::1", 0)) ? "::1" : "127.0.0.2";
+  const env = { BL_E2E_LAN_ON: on, BL_E2E_LAN_PORT: String(await freePort("127.0.0.1", on)) };
+  for (const d of [box, laptop]) d.also("./one-lan.ts", env);
+  const step = (d: Device, answers: Answer[], onOutput?: (x: string) => Promise<void> | null) =>
+    d.cli(["start", "--several"], {
+      ms: 120_000,
+      answers,
+      ...(onOutput === undefined ? {} : { onOutput }),
+    });
+
+  /**
+   * Both taken through it: box waits while laptop joins, `choosing` once laptop is shown its
+   * lines, `after` answered from then on. What laptop said.
+   */
+  const through = async (choosing: () => Promise<void>, after: Answer[]) => {
+    let shown = "";
+    let other: Promise<Ran> | null = null;
+    const join = (address: string) =>
+      step(laptop, [
+        several(2),
+        { when: /The hub's address, as its computer shows it .*: $/, type: address },
+        pass("A passphrase for this device's confirm key"),
+        pass("A passphrase for this device's confirm key .*, again"),
+        {
+          when: /[\s\S]*account (\S+)\. Is it yours\? \[y\/N\] $/,
+          type: (m) => {
+            const code = CHECK_CODE.exec(m[0])?.[1];
+            assert.deepEqual([code, m[1]], [shown, "lan:julian"], "as box asked about");
+            return "y";
+          },
+        },
+        {
+          when: LINES,
+          type: async () => {
+            await choosing();
+            return " ";
+          },
+        },
+        ...after,
+      ]);
+    const first = await step(
+      box,
+      [
+        several(1),
+        { when: /Go on\? \[y\/N\] $/, type: "y" },
+        { when: /The administrator's account name: $/, type: "julian" },
+        pass("Passphrase for this device's confirm key"),
+        pass("Passphrase for this device's confirm key, again"),
+        { when: /The line your computers share .*\n> A new line…\n$/, type: "" },
+        { when: /The new line's name \[team\]: $/, type: "" },
+        ...CONFIRM,
+        CURRENT,
+        {
+          when: /does it show the check code (\S+)\? \[y\/N\] $/,
+          type: (m) => {
+            shown = m[1] as string;
+            return "y";
+          },
+        },
+        pass("Passphrase of this device's confirm key, to confirm it"),
+        {
+          when: /waiting for the next one/,
+          type: async () => {
+            await other;
+            return "";
+          },
+        },
+      ],
+      (x) => {
+        const at = /batolin device join --lan (\S+), then/.exec(x)?.[1];
+        if (at === undefined || !/waiting for the other computer to join/.test(x)) return null;
+        assert.equal(at, "192.168.77.1", "the address other computers reach it at");
+        other = join(at);
+        return other.then(() => {});
+      },
+    );
+    assert.equal(first.code, 0, first.all);
+    const { listen, port } = await hub(box);
+    assert.deepEqual(listen, [`127.0.0.1:${port}`, `192.168.77.1:${port}`]);
+    return (await other) as unknown as Ran;
+  };
+  return { all, box, laptop, step, through };
+}
 
 describe("start --several, two computers from nothing", { skip: NOT_AMONG_FEW }, () => {
   // Fails if the step does not take box through its hub, the line shared and the other computer
@@ -35,84 +128,11 @@ describe("start --several, two computers from nothing", { skip: NOT_AMONG_FEW },
   it("set up on both, a message each way; run again, nothing is done twice", {
     timeout: 240_000,
   }, async (t) => {
-    const all = devices(t);
-    const box = all.device("box");
-    const laptop = all.device("laptop");
-    const on = (await bindable("::1", 0)) ? "::1" : "127.0.0.2";
-    const env = {
-      BL_E2E_LAN_ON: on,
-      BL_E2E_LAN_PORT: String(await freePort("127.0.0.1", on)),
-    };
-    for (const d of [box, laptop]) d.also("./one-lan.ts", env);
-    const start = (d: Device, answers: Answer[], onOutput?: (x: string) => Promise<void> | null) =>
-      d.ok(["start", "--several"], {
-        ms: 120_000,
-        answers,
-        ...(onOutput === undefined ? {} : { onOutput }),
-      });
-
+    const { all, box, laptop, step, through } = await two(t);
     await all.step("both taken through it", async () => {
-      let shown = "";
-      const other = async (address: string) => {
-        const r = await start(laptop, [
-          several(2),
-          { when: /The hub's address, as its computer shows it .*: $/, type: address },
-          pass("A passphrase for this device's confirm key"),
-          pass("A passphrase for this device's confirm key .*, again"),
-          {
-            when: /check code \(.*\): +(\S+)\n[\s\S]*account (\S+)\. Is it yours\? \[y\/N\] $/,
-            type: (m) => {
-              assert.deepEqual([m[1], m[2]], [shown, "lan:julian"], "as box asked about");
-              return "y";
-            },
-          },
-          { when: /The lines this computer takes part in:\n> \[ \] team\n(.*\n){2}$/, type: " " },
-          ...CONFIRM,
-          CURRENT,
-        ]);
-        assert.match(r.stdout, /this device takes part in team \(confirmed\)/);
-      };
-      let done: Promise<void> | null = null;
-      const r = await start(
-        box,
-        [
-          several(1),
-          { when: /Go on\? \[y\/N\] $/, type: "y" },
-          { when: /The administrator's account name: $/, type: "julian" },
-          pass("Passphrase for this device's confirm key"),
-          pass("Passphrase for this device's confirm key, again"),
-          { when: /The line your computers share .*\n> A new line…\n$/, type: "" },
-          { when: /The new line's name \[team\]: $/, type: "" },
-          ...CONFIRM,
-          CURRENT,
-          {
-            when: /does it show the check code (\S+)\? \[y\/N\] $/,
-            type: (m) => {
-              shown = m[1] as string;
-              return "y";
-            },
-          },
-          pass("Passphrase of this device's confirm key, to confirm it"),
-          {
-            when: /waiting for the next one/,
-            type: async () => {
-              await done;
-              return "";
-            },
-          },
-        ],
-        (x) => {
-          const at = /batolin device join --lan (\S+), then/.exec(x)?.[1];
-          if (at === undefined || !/waiting for the other computer to join/.test(x)) return null;
-          assert.equal(at, "192.168.77.1", "the address other computers reach it at");
-          done = other(at);
-          return done;
-        },
-      );
-      assert.match(
-        r.stdout,
-        /the hub is running \(pid \d+\), listening on 127\.0\.0\.1:\d+, 192\.168\.77\.1:\d+/,
-      );
+      const said = await through(async () => {}, [...CONFIRM, CURRENT]);
+      assert.equal(said.code, 0, said.all);
+      assert.deepEqual((await cloud(laptop)).lines, ["team"]);
     });
 
     await all.step("a message each way, on the current line", async () => {
@@ -135,17 +155,19 @@ describe("start --several, two computers from nothing", { skip: NOT_AMONG_FEW },
     });
 
     await all.step("run again on both: gone on from where it was", async () => {
+      const { pid } = await hub(box);
       const before = [await cloud(box), await cloud(laptop)].map((c) => c.lines);
-      const again = await start(box, [
+      const again = await step(box, [
         {
           when: /The line your computers share .*\n> team {2}\(on the hub already\)\n.*\n$/,
           type: "",
         },
         { when: /waiting for the other computer to join \(Enter: stop waiting\)\n$/, type: "" },
       ]);
-      assert.match(again.stdout, /the hub is running on this computer/);
-      const other = await start(laptop, []);
-      assert.match(other.stdout, /this computer takes part in all your lines: team/);
+      assert.equal(again.code, 0, again.all);
+      assert.equal((await hub(box)).pid, pid, "the same hub, running all along");
+      const other = await step(laptop, []);
+      assert.equal(other.code, 0, other.all);
       assert.deepEqual(
         [await cloud(box), await cloud(laptop)].map((c) => c.lines),
         before,
