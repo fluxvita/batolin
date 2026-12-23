@@ -17,6 +17,7 @@ import { describe, it, type TestContext } from "node:test";
 import { type CommandContext, EXIT } from "../src/cli/command.ts";
 import { deviceJoinCommand, lanPendingText } from "../src/cli/commands/device-join.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
+import { AdvisedError } from "../src/client.ts";
 import { certificateFingerprint, readCloudFile, writeCloudFile } from "../src/cloud/cloud-file.ts";
 import type { LanJoinError } from "../src/cloud/lan-join.ts";
 import {
@@ -291,6 +292,46 @@ describe("batolin device join --lan: what stays and what goes (#187's review)", 
     );
     assert.match(elsewhere.stderr, /no longer synced/);
     assert.doesNotMatch(elsewhere.stderr, /hub stop|--force/);
+  });
+
+  // Fails if the steps to join elsewhere leave out the account where it must be said (--json, run
+  // off a terminal next), do not say that it is to be filled in, or ask for it in a terminal,
+  // where the command asks by itself; or if the one given is not kept.
+  it("joined elsewhere: the account in the steps", async (t) => {
+    const j = joiner(t);
+    writeCloudFile(j.sb.home, {
+      origin: "https://127.0.0.1:9",
+      device_id: deviceKey(j.sb.home).thumbprint,
+      device_name: "laptop",
+      ...LAN_PIN,
+      network_id: NETWORK,
+    });
+    const advice = async (json: boolean, account?: string) => {
+      const ctx = {
+        env: j.env,
+        stdin: Object.assign(Readable.from([]), { isTTY: true }),
+        stdout: Object.assign(new PassThrough(), { isTTY: true }),
+        stderr: new PassThrough(),
+        signal: new AbortController().signal,
+        json,
+        inHostSession: async () => false,
+      } as unknown as CommandContext;
+      const values = { lan: true, ...(account === undefined ? {} : { account }) };
+      const e = await Promise.resolve(
+        deviceJoinCommand().run(ctx, { values, positionals: ["127.0.0.1:8"] }),
+      ).catch((x: unknown) => x);
+      assert.ok(e instanceof AdvisedError, String(e));
+      return e.advice;
+    };
+    const join_ = (lines: readonly string[]) => lines.find((l) => l.includes("device join"));
+    const plain = await advice(false);
+    assert.equal(join_(plain), "  batolin device join --lan 127.0.0.1:8");
+    const json = await advice(true);
+    assert.equal(join_(json), "  batolin device join --lan 127.0.0.1:8 --account lan:<name>");
+    assert.ok(json.some((l) => l.startsWith("Fill in <name>")));
+    const given = await advice(true, "lan:maria");
+    assert.equal(join_(given), "  batolin device join --lan 127.0.0.1:8 --account lan:maria");
+    assert.ok(![...plain, ...given].some((l) => l.includes("<name>")));
   });
 
   // Fails if a key made here is left when the join is interrupted before approval, or one

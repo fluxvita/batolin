@@ -67,7 +67,10 @@ describe("a computer with a hub of its own, joining another's", () => {
     assert.match(message, /has a hub of its own/);
     assert.match(advice.join(" "), /no longer connect.*no longer synced.*batolin hub handover/);
     const steps = commandsIn(advice);
-    assert.deepEqual(steps.at(-1), ["device", "join", "--lan", address]);
+    assert.deepEqual(steps.at(-1), [
+      ...["device", "join", "--lan", address],
+      ...["--account", "lan:julian"],
+    ]);
     const alone = await b.cli(["device", "reset-key", "--passphrase-file", b.passFile]);
     assert.match(alone.stderr, /administrator's last device/, "why not reset-key alone");
     for (const argv of steps.slice(0, -1)) {
@@ -105,7 +108,8 @@ describe("a computer with a hub of its own, joining another's", () => {
     assert.equal(r.code, EXIT.ok, r.stderr);
     const was = cloudOf(c);
     const own = async () => {
-      for (const address of [`[::1]:${port}`, `127.0.0.1:${port}`]) {
+      const hosts = ["[::1]", "127.0.0.1", "127.0.0.2", "127.1.2.3", "localhost"];
+      for (const address of hosts.map((h) => `${h}:${port}`)) {
         const j = await c.cli(["device", "join", "--lan", address, "--account", "lan:julian"]);
         assert.equal(j.code, EXIT.ok, j.stderr);
         assert.match(j.stdout, /this computer is that hub.*nothing changed/);
@@ -124,6 +128,10 @@ describe("a computer with a hub of its own, joining another's", () => {
     ]);
     assert.equal(other.code, EXIT.error);
     assert.match(other.stderr, /has a hub of its own/);
+    const next = await c.cli([
+      ...["device", "join", "--lan", `127.0.0.1:${port + 1}`, "--account", "lan:x"],
+    ]);
+    assert.match(next.stderr, /has a hub of its own/, "another port here: not this hub");
     assert.equal(cloudOf(c), was);
   });
 });

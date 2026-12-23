@@ -115,9 +115,14 @@ export interface LanJoined {
 
 /**
  * cloud.json as it is for a join to `origin`: null when there is none; this hub's for this key,
- * joined already; else a LanJoinError (another hub or cloud, another key, an unusable file).
+ * joined already; else an error (another hub or cloud, another key, an unusable file), which says
+ * how to join it after all (`account`: --account, as given or to be filled in).
  */
-export function joinedAlready(home: string, origin: string): LanJoined | null {
+export function joinedAlready(
+  home: string,
+  origin: string,
+  account: string | null = null,
+): LanJoined | null {
   const address = cloudAddress(origin);
   const state = readCloudFile(home);
   if (state.kind === "unusable") {
@@ -133,14 +138,15 @@ export function joinedAlready(home: string, origin: string): LanJoined | null {
   if (had.mode === "lan" && same && had.device_id === mine) {
     return { file: had, already: true, here: own !== null };
   }
-  throw leaveFirst(home, had, `batolin device join --lan ${shownAddress(address.origin)}`);
+  const into = account === null ? "" : ` --account ${account}`;
+  throw leaveFirst(home, had, `batolin device join --lan ${shownAddress(address.origin)}${into}`);
 }
 
 /** Joins the LAN hub at `o.origin` and writes cloud.json; or finds it joined already. */
 export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
   const address = cloudAddress(o.origin);
   if (o.rejoin === undefined) {
-    const had = joinedAlready(o.home, o.origin);
+    const had = joinedAlready(o.home, o.origin, o.account);
     if (had !== null) return had;
   }
   const now = o.now ?? Date.now;

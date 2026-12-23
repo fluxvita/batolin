@@ -4,6 +4,7 @@
 // Its hub refuses to revoke its administrator's last device, so "reset the key first" leads
 // nowhere there: the hub is stopped, and the key replaced with --force.
 
+import { isIPv4 } from "node:net";
 import { join } from "node:path";
 import { AdvisedError } from "../client.ts";
 import { DEFAULT_PORT } from "../hub/lan/addresses.ts";
@@ -23,12 +24,19 @@ export function ownHub(home: string, file: CloudFile): Hub | null {
   }
 }
 
-/** Whether `origin` (https://host:port) is where `hub`, running here, listens. */
+/** This computer itself, by any of its loopback names. */
+const isLoopback = (host: string) =>
+  host === "localhost" || host === "::1" || (isIPv4(host) && host.startsWith("127."));
+
+/**
+ * Whether `origin` (https://host:port) is `hub`, here: the address it listens on, or any loopback
+ * one with its port (it listens on 127.0.0.1 only, but no other computer is meant by those).
+ */
 export function listensAt(hub: Hub, origin: string): boolean {
   const url = new URL(origin);
   const port = url.port === "" ? 443 : Number(url.port);
   const host = url.hostname.replace(/^\[|\]$/g, "");
-  return port === hub.file.port && (host === "127.0.0.1" || host === hub.file.listen.address);
+  return port === hub.file.port && (isLoopback(host) || host === hub.file.listen.address);
 }
 
 /** `origin` as a person gives it to device join --lan: the hub's own port left out. */
@@ -41,6 +49,9 @@ export function shownAddress(origin: string): string {
  * `command` joins what was asked for. Nothing has been changed.
  */
 export function leaveFirst(home: string, file: CloudFile, command: string): AdvisedError {
+  const fill = command.includes("<name>")
+    ? ["Fill in <name>: your account on the hub joined (its first is its administrator's)."]
+    : [];
   if (ownHub(home, file) === null) {
     return new AdvisedError(
       "not_allowed",
@@ -49,6 +60,7 @@ export function leaveFirst(home: string, file: CloudFile, command: string): Advi
         "To move it:",
         "  batolin device reset-key",
         `  ${command}`,
+        ...fill,
         "The first revokes it there (you confirm that): the names of its seats there are let go, and its lines are no longer synced; they stay on this computer.",
       ],
     );
@@ -61,6 +73,7 @@ export function leaveFirst(home: string, file: CloudFile, command: string): Advi
       "  batolin hub stop",
       "  batolin device reset-key --force",
       `  ${command}`,
+      ...fill,
       "The hub here then stays stopped: other devices on it can no longer connect to it, and the lines shared on it are no longer synced; they stay on this computer. --force, because a hub does not let its administrator's last device go.",
       "To keep that network, hand its hub to another of its devices first: batolin hub handover <device>",
     ],
