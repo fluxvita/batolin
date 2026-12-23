@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { checkHome, resolveHome, UnsafeHomeError } from "../../home.ts";
 import { VERSION } from "../../version.ts";
 import { connectAdapter } from "../claude-code/wire.ts";
+import { hostExeFrom } from "../host-command.ts";
 import { AntigravityAdapter } from "./adapter.ts";
 
 process.stderr.on("error", () => {});
@@ -41,6 +42,8 @@ try {
 /** The builtin adapter's one connection: inherited on fd 3 (4.13), used once. */
 let inherited = BUILTIN;
 const adapter = new AntigravityAdapter({
+  // The agy batolin start found (hosts.json), handed by the local process (4.14).
+  hostExe: hostExeFrom(process.env),
   connect: (hello) => {
     if (!BUILTIN) return connectAdapter(hello, { home });
     if (!inherited) return Promise.reject(new Error("the inherited connection was used already"));

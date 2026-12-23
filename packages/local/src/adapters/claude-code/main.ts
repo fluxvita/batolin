@@ -20,6 +20,7 @@ import { extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkHome, resolveHome, UnsafeHomeError } from "../../home.ts";
 import { VERSION } from "../../version.ts";
+import { hostExeFrom } from "../host-command.ts";
 import { ClaudeCodeAdapter } from "./adapter.ts";
 import { execHost } from "./host.ts";
 import { readLaterVersions } from "./later-table.ts";
@@ -89,7 +90,8 @@ const adapter = new ClaudeCodeAdapter({
       socket: new Socket({ fd: 3, readable: true, writable: true }),
     });
   },
-  host: execHost(),
+  // The claude batolin start found (hosts.json), handed by the local process (4.14).
+  host: execHost({ hostExe: hostExeFrom(process.env) }),
   writeSettings: settingsWriter(home),
   // What doctor --probe recorded (4.11), read again at each decision.
   laterVersions: () => readLaterVersions(home),

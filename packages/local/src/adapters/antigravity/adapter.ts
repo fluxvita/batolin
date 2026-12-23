@@ -30,6 +30,7 @@ import { parseSeatName } from "../claude-code/discover.ts";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
 import type { DeliverEvent, InstanceRef, LaunchEvent } from "../claude-code/types.ts";
+import { hostCommand } from "../host-command.ts";
 import { TranscriptStreams } from "../transcript.ts";
 import { type BatchOptions, type BatchResult, runBatch } from "./batch.ts";
 import { declaration } from "./declaration.ts";
@@ -46,6 +47,8 @@ import { parseUsage, runUsage } from "./usage.ts";
 
 export interface AntigravityOptions {
   connect: Connect;
+  /** The agy batolin start found (BATOLIN_HOST_EXE), run for a bare `agy`; null: on PATH. */
+  hostExe?: string | null;
   /** `~/.gemini`: where both programs keep their data directories. */
   geminiDir: string;
   /** Reads both indexes (discover.ts listConversations); replaced in tests. */
@@ -142,6 +145,7 @@ export class AntigravityAdapter {
 
   constructor(options: AntigravityOptions) {
     this.o = {
+      hostExe: null,
       list: listConversations,
       runBatch,
       env: process.env,
@@ -359,6 +363,12 @@ export class AntigravityAdapter {
    * when resuming. Reported started as soon as the host names the conversation (`init`), not
    * when the batch ends; failed when it never does.
    */
+  /** A batch's `agy` as such: the agy batolin start found (4.14); a path, as written. */
+  private withHost<T extends { exe: string; env: Record<string, string> }>(info: T): T {
+    const r = hostCommand(info.exe, "agy", this.o.hostExe, info.env);
+    return { ...info, exe: r.exe, env: r.env };
+  }
+
   private async launch(event: LaunchEvent): Promise<void> {
     const exe = event.start.argv[0];
     if (exe === undefined || exe === "") {
@@ -401,7 +411,7 @@ export class AntigravityAdapter {
     let named: string | null = null;
     let reported: Promise<unknown> = Promise.resolve();
     const result = await this.o.runBatch({
-      ...info,
+      ...this.withHost(info),
       conversation: event.resume,
       prompt: event.start.prompt === "" ? DEFAULT_START_PROMPT : event.start.prompt,
       timeoutMs: this.o.batchTimeoutMs,
@@ -491,7 +501,8 @@ export class AntigravityAdapter {
     this.usageRunning = true;
     this.lastUsageAt = now;
     try {
-      const out = await this.o.runUsage("agy", this.baseEnv());
+      const usage = hostCommand("agy", "agy", this.o.hostExe, this.baseEnv());
+      const out = await this.o.runUsage(usage.exe, usage.env);
       const quota =
         out === null
           ? ({ state: "unknown", reason: "agy usage did not run, or failed" } as const)
@@ -618,7 +629,7 @@ export class AntigravityAdapter {
     await this.reportWorking(id);
     let read = false;
     const result = await this.o.runBatch({
-      ...info,
+      ...this.withHost(info),
       conversation: id,
       prompt: event.text,
       timeoutMs: this.o.batchTimeoutMs,

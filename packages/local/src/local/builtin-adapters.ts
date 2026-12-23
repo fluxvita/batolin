@@ -18,10 +18,13 @@
 // - Its output goes to `<data directory>/adapter-<host>.log`, rotated past 1 MiB.
 
 import { type ChildProcess, spawn } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
 import type { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
+import { DSH_RANGE } from "../adapters/dsh/plugin-files.ts";
 import { LocalLog } from "../log.ts";
 import { onPath } from "../path-lookup.ts";
+import type { HostLookup } from "./host-exe.ts";
 
 /**
  * The hosts whose adapter comes with batolin (4.11). Antigravity's runs only once it is enabled
@@ -78,15 +81,37 @@ export function defaultAccountRefusal(declared: {
 }
 
 /**
- * The command each builtin host needs on PATH; none for Antigravity, whose adapter reads the
- * programs' data directories and lists nothing while there are none; none for dsh, whose batches
- * run the executable each seat's start.argv names.
+ * The command each builtin host needs (hosts.json's, else on PATH, 4.14 "什么时候拉"); none for
+ * Antigravity, whose adapter reads the programs' data directories and lists nothing while there
+ * are none.
  */
 const HOST_COMMANDS: Record<string, string | null> = {
   "claude-code": "claude",
   antigravity: null,
-  dsh: null,
+  dsh: "dsh",
 };
+
+/**
+ * How `batolin start` finds each builtin host's executable (4.13 step 2): its command's name, the
+ * versions its adapter takes, and its own installer's directories (4.14 `install_dirs`, known
+ * before any hello; a hello that says otherwise is refused).
+ */
+export const BUILTIN_HOST_LOOKUP: Record<string, HostLookup> = {
+  "claude-code": { command: "claude", range: null, installDirs: [] },
+  antigravity: { command: "agy", range: null, installDirs: [] },
+  dsh: { command: "dsh", range: DSH_RANGE, installDirs: ["~/.local/share/dsh/bin"] },
+};
+
+/** Why a hello's install_dirs is refused: it differs from the builtin one; null when not. */
+export function installDirsRefusal(declared: {
+  host: string;
+  install_dirs?: string[];
+}): string | null {
+  const builtin = BUILTIN_HOST_LOOKUP[declared.host]?.installDirs;
+  const said = declared.install_dirs ?? [];
+  if (builtin === undefined || JSON.stringify(said) === JSON.stringify(builtin)) return null;
+  return `adapter.install_dirs for ${declared.host} is ${JSON.stringify(builtin)}, not ${JSON.stringify(said)}`;
+}
 
 /** A builtin adapter's entry point next to this module (main.ts from source, else .js). */
 const entry = (host: string) =>
@@ -391,7 +416,9 @@ export class BuiltinAdapters {
     if (this.o.externalConnected(host)) return;
     if (!this.o.available(host)) {
       if (!s.unavailable) {
-        this.o.log(`adapter ${host}: ${HOST_COMMANDS[host] ?? host} is not on PATH; not started`);
+        this.o.log(
+          `adapter ${host}: ${HOST_COMMANDS[host] ?? host} is not on PATH, nor found by batolin start; not started`,
+        );
       }
       s.unavailable = true;
       this.changed();
@@ -455,11 +482,30 @@ export class BuiltinAdapters {
   }
 }
 
-/** Whether the command a builtin host needs is on `path`. */
-export function hostAvailable(host: string, path: string | undefined): boolean {
+/**
+ * Whether the command a builtin host needs is there: the one `batolin start` recorded
+ * (hosts.json, its file still there), else on `path`.
+ */
+export function hostAvailable(
+  host: string,
+  path: string | undefined,
+  recorded: string | null = null,
+): boolean {
   const command = HOST_COMMANDS[host];
   if (command === undefined) return false;
-  return command === null || onPath(command, path);
+  if (command === null) return true;
+  if (recorded !== null && isExecutable(recorded)) return true;
+  return onPath(command, path);
+}
+
+function isExecutable(file: string): boolean {
+  try {
+    if (!statSync(file).isFile()) return false;
+    accessSync(file, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -475,7 +521,7 @@ export function hostAvailable(host: string, path: string | undefined): boolean {
  */
 export function spawnBuiltin(
   host: string,
-  o: { home: string; logPath: string; env: NodeJS.ProcessEnv },
+  o: { home: string; logPath: string; env: NodeJS.ProcessEnv; hostExe?: string | null },
 ): BuiltinChild {
   if (!(BUILTIN_HOSTS as readonly string[]).includes(host)) {
     throw new Error(`no adapter comes with batolin for ${host}`);
@@ -484,7 +530,13 @@ export function spawnBuiltin(
   // fd 3: a pipe, which is a pair of unix sockets: the adapter's connection to this process.
   const child: ChildProcess = spawn(process.execPath, [entry(host), `--builtin=${process.pid}`], {
     stdio: ["ignore", "pipe", "pipe", "pipe"],
-    env: { ...o.env, BATOLIN_HOME: o.home },
+    // The host's executable batolin start found (hosts.json): the adapter runs it for the
+    // host's bare name (4.14 "什么时候拉"); none: the name, on PATH.
+    env: {
+      ...o.env,
+      BATOLIN_HOME: o.home,
+      ...(o.hostExe ? { BATOLIN_HOST_EXE: o.hostExe } : {}),
+    },
   });
   const connection = (child.stdio[3] as Socket | null | undefined) ?? null;
   const write = (chunk: Buffer) => log.writeRaw(chunk.toString("utf8"));

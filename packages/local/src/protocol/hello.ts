@@ -105,6 +105,11 @@ export interface AdapterDeclaration {
    * takes it in (adapters.<host>.env written). Absent means implicit; kept absent when left out.
    */
   default_account?: "implicit" | "explicit";
+  /**
+   * 4.14 `install_dirs`: where the host's own installer puts its executable (`~` for the home
+   * directory), looked at by `batolin start`. Kept absent when the declaration leaves it out.
+   */
+  install_dirs?: string[];
 }
 
 /** Whether instances of the host this declaration is for are known by their session id alone. */
@@ -344,6 +349,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     throw bad(`adapter.session_start_hint must be true or false, not ${echo(hint)}`);
   }
   const startOptions = optionalStrings(value, "start_options", "adapter.start_options");
+  const installDirs = optionalStrings(value, "install_dirs", "adapter.install_dirs");
   const transcript = value["transcript"];
   if (transcript !== undefined && typeof transcript !== "boolean") {
     throw bad(`adapter.transcript must be true or false, not ${echo(transcript)}`);
@@ -369,6 +375,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     ...(transcript === undefined ? {} : { transcript }),
     ...(startOptions === undefined ? {} : { start_options: startOptions }),
     ...(defaultAccount === undefined ? {} : { default_account: defaultAccount }),
+    ...(installDirs === undefined ? {} : { install_dirs: installDirs }),
   };
 }
 
