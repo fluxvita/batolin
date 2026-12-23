@@ -546,6 +546,24 @@ describe("the processes an adapter reports (4.14 session_processes)", () => {
     assert.deepEqual([person.from, person.lines], ["current", undefined]);
   });
 
+  // Fails if a session that its marker names, in a host process whose seats are on another line, is
+  // put on that line: it is known, whatever process it is in (its connections alone count by the
+  // process, 4.14). Or if it is told what is for one that is not known.
+  it("line: a session its marker names, in a process with seats: never theirs", async (t) => {
+    const s = await serve(t, under("node", OTHER));
+    const a = await s.adapter(dsh());
+    seats(s, { d1: "team", mine: "other" });
+    await a.request("adapter.sessions", report([{ pid: 200, sessions: ["d1", "plain"] }]));
+    // Without one: the line of the seats there. The same process, so the marker alone decides.
+    assert.equal((await chosen(s, { pid: 300 })).line, "team");
+    const named = await chosen(s, { pid: 300, session_hint: { host: "dsh", session_id: "plain" } });
+    assert.deepEqual(named.caller, { kind: "unclaimed", line: "default" });
+    assert.deepEqual([named.line, named.from, named.lines], ["default", "default", undefined]);
+    // One that is a seat is on its own.
+    const seat = await chosen(s, { pid: 300, session_hint: { host: "dsh", session_id: "mine" } });
+    assert.equal((seat.caller as { line: string }).line, "other");
+  });
+
   // Fails if a front end nobody declared makes its sessions operators though the plugin in it is
   // connected, or they become operators again in a gap: the adapter away, or back and not yet
   // told of the process (its plugin still to reconnect).

@@ -109,7 +109,7 @@ interface Location {
    * process above the caller could not be read, and may be a session's.
    */
   someSessionOf?: string | null;
-  /** With someSessionOf a host: the process whose features told; its connections count by it. */
+  /** With byFeatures: the process whose features told; its connections count by it (4.14). */
   within?: HostProcessRef;
   /** With someSessionOf null: that process. */
   unread?: number;
@@ -142,7 +142,10 @@ interface Identity extends CallerOrigin {
   credentialId?: string;
   /** The pid its hello gave: a rebind retires the connections inside the session it names. */
   pid?: number;
-  /** In some session of a host, which is not known: the host's process (Location.within). */
+  /**
+   * In some session of a host by a process's features only: that process (Location.within), also
+   * when a marker says which session, or seat, it is.
+   */
   within?: HostProcessRef;
   /** Its line was picked by the seats in that process (4.14 `line_from` process). */
   lineOfProcess?: boolean;
@@ -506,7 +509,10 @@ export class Callers {
       const caller: Caller = { kind: "unclaimed", line };
       return { caller, session: EMPTY_SESSION, unknownOrigin: "unread" };
     }
-    const some = where.byFeatures === undefined ? {} : { someSessionOf: where.byFeatures };
+    const some = {
+      ...(where.byFeatures === undefined ? {} : { someSessionOf: where.byFeatures }),
+      ...(where.within === undefined ? {} : { within: where.within }),
+    };
     if (where.seat !== null) {
       this.checkLine(hello, where.seat.line);
       return { caller: { kind: "seat", ...where.seat }, ...some };
@@ -514,16 +520,17 @@ export class Callers {
     if (where.session !== null) {
       // In some session, which is not known (4.14 `line`): with no line given, that of the seats
       // in the same host process, when they are on one. The caller is none of them all the same.
+      // Not one its marker names: that one has its own line, whatever process it is in.
       const { within } = where;
+      const unknown = typeof where.someSessionOf === "string";
       const picked =
-        within === undefined || hello.line !== undefined
+        within === undefined || !unknown || hello.line !== undefined
           ? null
           : (this.o.hostSessions.lineOfProcess?.(within.pid, within.start) ?? null);
       return {
         caller: { kind: "unclaimed", line: picked ?? line },
         session: where.session,
         ...(picked === null ? {} : { lineOfProcess: true }),
-        ...(within === undefined ? {} : { within }),
         ...some,
       };
     }
@@ -778,7 +785,10 @@ export class Callers {
       }
     }
     const hint = this.hintSession(hello);
-    const byFeatures = typeof someSessionOf === "string" ? { byFeatures: someSessionOf } : {};
+    const byFeatures =
+      typeof someSessionOf === "string"
+        ? { byFeatures: someSessionOf, ...(within === undefined ? {} : { within }) }
+        : {};
     if (someSessionOf !== undefined && hint?.host !== someSessionOf) {
       // Never an operator. Its process is not recorded as the session's: it may run others.
       return {
@@ -787,7 +797,6 @@ export class Callers {
         session: EMPTY_SESSION,
         seat: null,
         someSessionOf,
-        ...(within === undefined ? {} : { within }),
         ...(unread === undefined ? {} : { unread }),
         ...byFeatures,
       };
@@ -1595,7 +1604,9 @@ export class Callers {
           : identity.lineOfProcess === true
             ? "process"
             : "default";
-    return { from, unknownSession: kind === "unclaimed" && identity.within !== undefined };
+    // By its process alone; one that its marker names is known.
+    const unknown = identity.within !== undefined && identity.session?.sessionId == null;
+    return { from, unknownSession: kind === "unclaimed" && unknown };
   }
 
   /**
