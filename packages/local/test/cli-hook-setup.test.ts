@@ -24,6 +24,7 @@ import { describe, it, type TestContext } from "node:test";
 import { HOOK_EVENTS, MARKED_EVENTS } from "../src/adapters/claude-code/launch.ts";
 import { entryHookSettings } from "../src/adapters/claude-code/user-settings.ts";
 import { EXIT } from "../src/cli/command.ts";
+import { writeDirForTests } from "../src/cli/commands/hook-setup.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { CLI_ENTRY, hookEntryPath, readHookEntry } from "../src/hook-entry.ts";
 import { localParts } from "../src/local/process.ts";
@@ -887,6 +888,36 @@ describe("batolin hook install: batolin's commands allowed", () => {
     assert.deepEqual(allowedOf(add.stdout), ["failed"]);
     assert.deepEqual(JSON.parse(readFileSync(s.file, "utf8")), { hooks: s.wanted });
     assert.equal(readFileSync(recordIn(s.sb.home), "utf8"), "{broken");
+  });
+
+  // Fails if the entry is written before it is recorded (a run cut short would leave one nobody
+  // takes out), or a record stays although the settings could not be written; or, the record
+  // left by a run cut short, the next install does not forget it.
+  it("recorded before the settings; taken back when they are not written", async (t) => {
+    const s = await serve(t);
+    const dirs = () => JSON.parse(readFileSync(recordIn(s.sb.home), "utf8")).dirs as string[];
+    const install = ["hook", "install", "--allow-batolin", "--yes", "--json"];
+    let atWrite: string[] = [];
+    t.after(() => {
+      delete writeDirForTests.beforeWrite;
+    });
+    writeDirForTests.beforeWrite = () => {
+      atWrite = dirs();
+      writeFileSync(s.file, '{"model": "opus"}');
+    };
+    const failed = await run(install, s.env);
+    assert.deepEqual(atWrite, [s.dir]);
+    assert.deepEqual(allowedOf(failed.stdout), ["failed"]);
+    assert.deepEqual(dirs(), []);
+    writeDirForTests.beforeWrite = () => {
+      throw new Error("cut short");
+    };
+    await run(install, s.env);
+    assert.deepEqual(dirs(), [s.dir], "cut short: a record without an entry");
+    delete writeDirForTests.beforeWrite;
+    await run(["hook", "install", "--yes"], s.env);
+    assert.deepEqual(dirs(), []);
+    assert.equal(allowIn(s.file), undefined);
   });
 
   // Fails if, in a terminal, what it means is not said, Enter allows it, a yes does not, or a

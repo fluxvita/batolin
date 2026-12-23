@@ -115,7 +115,7 @@ export interface DirResult {
 
 /** What allowing batolin's commands means (4.13), for the person to read before choosing it. */
 export const ALLOW_MEANS =
-  "every session of the account can then run any batolin command without asking, also to send messages to other seats and wait for them; batolin's own rules and usage limits still apply";
+  "every session of the account can then run any batolin command without asking, also to send messages to other seats and wait for them, and so set other seats to work, and to declare new seats; batolin's own rules and usage limits still apply";
 
 /** not_allowed for a session that asks for it: it does not widen its own permissions (4.13). */
 export function refuseAllow(what: string): RequestError {
@@ -141,7 +141,7 @@ export interface DirPlan {
   write: { original: string | null; mode: number; text: string } | null;
   /** Whether `write` changes the hooks, and not only the permission. */
   hooks?: boolean;
-  /** Taking out: the directory, or the permission in its settings, is there no more. */
+  /** The directory (taking out), or the permission in its settings, is not there. */
   gone?: boolean;
   /** The skill's plan (4.13), carried out after the hooks. */
   skill: SkillPlan<string> | null;
@@ -393,6 +393,7 @@ function planDir(dir: string, mode: Mode, own: HookOwner, allow: boolean): DirPl
   }
   if (mode === "install") {
     if (allow) out.allowed = rule.text === null ? "unchanged" : "added";
+    else plan.gone = !hasAllowRule(original);
   } else if (rule.text !== null) out.allowed = "removed";
   else if (hasAllowRule(original)) out.allowed = "kept";
   else plan.gone = true;
@@ -745,41 +746,51 @@ async function runHooks(
       }
     }
   }
+  /** Records that batolin allowed its commands in this directory, or forgets it; or says why not. */
+  const remember = async (p: DirPlan, allowed: boolean): Promise<boolean> => {
+    await recorder.before([allowedFile]);
+    try {
+      recordAllowed(own.home, p.out.config_dir, allowed);
+      recorder.changed(allowedFile);
+      return true;
+    } catch (e) {
+      const why = (e as Error).message;
+      await recorder.failed([allowedFile], why);
+      ctx.stderr.write(
+        allowed
+          ? `batolin: warning: ${allowedFile} could not be written (${why})\n`
+          : `batolin: warning: ${allowedFile} still names ${p.out.config_dir} (${why})\n`,
+      );
+      return false;
+    }
+  };
   for (const p of plans) {
     if (p.write === null) continue;
     // Recorded first, the copy of the file as it was included; a session's change that cannot
     // be recorded is not made (4.13).
     const backup = p.write.original === null ? null : backupName(p.out.settings, new Date());
+    // The record of the permission goes first (allowed.json): an entry nobody recorded, left by a
+    // run cut short, would never be taken out; a record without one is only forgotten.
+    if (p.out.allowed === "added" && !(await remember(p, true))) {
+      p.write = null;
+      p.out.result = "failed";
+      p.out.message = "nothing written: the permission could not be recorded first";
+      p.out.allowed = "failed";
+      continue;
+    }
     await recorder.before(backup === null ? [p.out.settings] : [p.out.settings, backup]);
     writeDir(p, backup);
     if (p.out.result === "failed") {
+      if (p.out.allowed === "added") await remember(p, false);
       if (p.out.allowed !== null) p.out.allowed = "failed";
       await recorder.failed([p.out.settings], p.out.message);
     } else recorder.changed(p.out.settings);
   }
-  // Which directories batolin allowed its commands in (allowed.json), after their settings; one
-  // whose settings have no such rule any more, or are gone with it, is only forgotten.
+  // Forgotten once it is out of the settings; so is a record whose settings have no such entry
+  // (a run cut short, one the person took out, a directory gone).
   for (const p of plans) {
-    const add = mode === "install" && p.out.allowed === "added";
-    const drop =
-      mode === "uninstall" &&
-      "dirs" in recorded &&
-      recorded.dirs.has(p.out.config_dir) &&
-      (p.out.allowed === "removed" || p.gone === true);
-    if (!add && !drop) continue;
-    await recorder.before([allowedFile]);
-    try {
-      recordAllowed(own.home, p.out.config_dir, add);
-      recorder.changed(allowedFile);
-    } catch (e) {
-      const why = (e as Error).message;
-      await recorder.failed([allowedFile], why);
-      ctx.stderr.write(
-        add
-          ? `batolin: warning: ${ALLOW_RULE} is in ${p.out.settings}, but not recorded as batolin's (${why}): batolin will not take it out again\n`
-          : `batolin: warning: ${allowedFile} still names ${p.out.config_dir} (${why})\n`,
-      );
-    }
+    const there = "dirs" in recorded && recorded.dirs.has(p.out.config_dir);
+    if (there && (p.out.allowed === "removed" || p.gone === true)) await remember(p, false);
   }
   // The skills, each on its own after the hooks; recorded first like any change (4.13).
   for (const p of plans) {
