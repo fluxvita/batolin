@@ -197,11 +197,13 @@
 8. `turn.failed` 在额度用完、网络错误、登录过期时的 `error.message`，用来按 4.16 归类。
 9. 0.177.3 和 0.179.0 在 §8 这些点上有没有不同。
 10. 终端界面的会话交给常驻服务托管时，会话里执行的命令的父进程是不是 `codex app-server`（§8 读源码是）。
-11. **最要紧，先做**：真的 `codex exec` 会话里，模型执行的 `batolin` 命令按 §11 的设置能不能连上 batolin；0.179.0 和 Linux 上是不是一样。连不上，Codex 席位就只能收、不能回。
+11. **最要紧，先做**：真的 `codex exec` 会话里，模型执行的 `batolin` 命令按 §11 的设置能不能连上 batolin（`codex sandbox` 上 0.179.0 已和 0.177.3 一样）；Linux 上是不是一样。连不上，Codex 席位就只能收、不能回。
 
 ## 11. 沙箱和 batolin 的本机 socket（实测，2026-12-23）
 
-macOS，`codex-cli` 0.177.3。用 Codex 自带的 `codex sandbox` 在沙箱里执行一条命令，不登录、不耗额度；`CODEX_HOME`、batolin 的数据目录、工作目录都是临时的。每种各跑一次。没有测：`codex exec` 的会话里、0.179.0、Linux。
+macOS，`codex-cli` 0.177.3。用 Codex 自带的 `codex sandbox` 在沙箱里执行一条命令，不登录、不耗额度；`CODEX_HOME`、batolin 的数据目录、工作目录都是临时的。每种各跑一次。没有测：`codex exec` 的会话里、Linux。
+
+0.179.0（macOS）上另外跑过两种，各一次，结果和 0.177.3 一样：默认的沙箱里连不上 batolin；按下面的三个 `-c` 放行之后连得上。下表是 0.177.3 的。
 
 | 沙箱 | 连 unix socket | `batolin status` | 外网 |
 |---|---|---|---|
