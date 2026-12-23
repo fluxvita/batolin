@@ -1021,6 +1021,7 @@ export class LocalProcess {
             {
               home: this.paths.home,
               psFailure: () => this.snapshots.failure,
+              psProblem: () => this.snapshots.problem,
               readOnlyModes: (host) =>
                 readOnlyModes(
                   host,
