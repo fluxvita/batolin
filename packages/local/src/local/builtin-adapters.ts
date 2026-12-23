@@ -30,9 +30,10 @@ import type { HostLookup } from "./host-exe.ts";
 /**
  * The hosts whose adapter comes with batolin (4.11). Antigravity's runs only once it is enabled
  * (`adapters.antigravity.enabled`, 4.15: a host with one login); dsh's only once an account of
- * it is taken in, `adapters.dsh.env` or an entry of its `scan` (4.14; process.ts builtinActive).
+ * it is taken in, `adapters.dsh.env` or an entry of its `scan` (4.14; process.ts builtinActive);
+ * Codex's likewise.
  */
-export const BUILTIN_HOSTS = ["claude-code", "antigravity", "dsh"] as const;
+export const BUILTIN_HOSTS = ["claude-code", "antigravity", "dsh", "codex"] as const;
 
 /**
  * 4.14 `default_account` of the hosts batolin has a builtin adapter for, known before any hello
@@ -42,6 +43,7 @@ const BUILTIN_DEFAULT_ACCOUNT: Record<string, "implicit" | "explicit"> = {
   "claude-code": "implicit",
   antigravity: "implicit",
   dsh: "explicit",
+  codex: "explicit",
 };
 
 /**
@@ -90,6 +92,7 @@ const HOST_COMMANDS: Record<string, string | null> = {
   "claude-code": "claude",
   antigravity: null,
   dsh: "dsh",
+  codex: "codex",
 };
 
 /**

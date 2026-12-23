@@ -350,6 +350,10 @@ test("builtinActive: dsh only once an account of it is taken in", async () => {
   assert.equal(with_({ dsh: { claim: "launched" } })("dsh"), false, "other settings only");
   assert.equal(with_({ dsh: { env: {} } })("dsh"), true, "the default account taken in");
   assert.equal(with_({ dsh: { scan: [{ DSH_HOME: "/home/alice/.dsh-work" }] } })("dsh"), true);
+  // Codex the same: ~/.codex is a person's own until they take it in.
+  assert.equal(with_({ dsh: { env: {} } })("codex"), false);
+  assert.equal(with_({ codex: { claim: "launched" } })("codex"), false);
+  assert.equal(with_({ codex: { env: {} } })("codex"), true);
 });
 
 // Fails if a host with one login (Antigravity) counts as an account taken in while it is not

@@ -1,0 +1,279 @@
+// The Codex adapter's loop (adapters/codex/adapter.ts) against an in-memory link and a played
+// batch runner: what it declares, how a launch and a turn batch run, and what it reports.
+
+import assert from "node:assert/strict";
+import { type TestContext, test } from "node:test";
+import type { AdapterLink } from "../src/adapters/claude-code/link.ts";
+import type { LaunchEvent } from "../src/adapters/claude-code/types.ts";
+import {
+  CodexAdapter,
+  type CodexOptions,
+  DEFAULT_START_PROMPT,
+  runInfo,
+} from "../src/adapters/codex/adapter.ts";
+import type { BatchOptions, BatchResult } from "../src/adapters/codex/batch.ts";
+import { declaration } from "../src/adapters/codex/declaration.ts";
+import { until } from "./helpers.ts";
+
+const S1 = "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
+
+const ok = (o: Partial<BatchResult> = {}): BatchResult => ({
+  sessionId: S1,
+  read: true,
+  failure: null,
+  turn: "completed",
+  turnFailure: null,
+  timedOut: false,
+  exit: 0,
+  signal: null,
+  error: null,
+  ...o,
+});
+const refused = (o: Partial<BatchResult>) => ok({ sessionId: null, read: false, turn: null, ...o });
+
+async function rig(t: TestContext, over: Partial<CodexOptions> = {}) {
+  const sent: { op: string; params: Record<string, unknown> }[] = [];
+  const logs: string[] = [];
+  const batches: BatchOptions[] = [];
+  let closed: () => void = () => {};
+  const link: AdapterLink = {
+    request: async (op, params) => {
+      sent.push({ op, params });
+      return op === "adapter.started" ? { instance: "1.1" } : {};
+    },
+    attach: async (onEvent) => {
+      await onEvent({ event: "instances", instances: [], scan: [{}] });
+    },
+    closed: new Promise((resolve) => {
+      closed = resolve;
+    }),
+    close: () => closed(),
+  };
+  const adapter = new CodexAdapter({
+    connect: () => Promise.resolve(link),
+    version: "0.0.0",
+    pid: 1,
+    log: (l) => logs.push(l),
+    scanIntervalMs: 3_600_000,
+    ...over,
+    runBatch: async (o) => {
+      batches.push(o);
+      if (over.runBatch) return over.runBatch(o);
+      o.onRead?.(S1);
+      return ok();
+    },
+  });
+  const running = adapter.run();
+  await until(() => sent.some((s) => s.op === "adapter.sessions"));
+  sent.length = 0;
+  t.after(async () => {
+    adapter.stop();
+    await running;
+  });
+  const ops = (op: string) => sent.filter((s) => s.op === op).map((s) => s.params);
+  const states = () =>
+    ops("seat.report").map((p) => (p["observed"] as { host_state: string }).host_state);
+  return { adapter, running, batches, logs, ops, states };
+}
+
+const launch = (start: Partial<LaunchEvent["start"]> = {}, resume: string | null = null) => ({
+  event: "launch" as const,
+  launch: "L1",
+  line: "default",
+  seat: "review",
+  resume,
+  first_launch: "L1",
+  start: {
+    argv: ["codex"],
+    cwd: "/work",
+    permission_mode: "workspace-write",
+    prompt: "begin",
+    env: { PATH: "/usr/bin", BATOLIN_SEAT: "review" },
+    ...start,
+  },
+});
+const ref = { line: "default", seat: "review", instance: "1.1", session_id: S1, pid: 0 };
+const deliver = (id: string, mode: "turn" | "now" = "turn") => ({
+  event: "deliver" as const,
+  ...ref,
+  mode,
+  ids: [id],
+  text: `batch ${id}`,
+});
+
+test("the declaration: explicit account, per batch, turn only, nothing unmeasured claimed", () => {
+  const d = declaration();
+  assert.equal(d.default_account, "explicit", "~/.codex only when a person takes it in");
+  assert.equal(d.instances, "per_batch");
+  assert.deepEqual(d.account_env, ["CODEX_HOME"]);
+  assert.deepEqual(d.default_capabilities, { push: ["turn"], take: [], confirms: false });
+  assert.deepEqual(d.session_env, ["CODEX_THREAD_ID"]);
+  assert.ok(d.session_env.every((v) => d.session_only_env.includes(v)));
+  assert.equal(d.open_command, null);
+  assert.equal(d.transcript, false);
+});
+
+test("a launch: start.prompt in a new session, reported started with the id Codex gave", async (t) => {
+  const r = await rig(t);
+  await r.adapter.onEvent(launch({ options: { model: "some-model" } }));
+  const b = r.batches[0];
+  assert.deepEqual(
+    [b?.exe, b?.resume, b?.prompt, b?.sandbox, b?.model, b?.env["BATOLIN_SEAT"]],
+    ["codex", null, "begin", "workspace-write", "some-model", "review"],
+  );
+  assert.deepEqual(r.ops("adapter.started"), [
+    {
+      launch: "L1",
+      session_id: S1,
+      pid: null,
+      capabilities: { push: ["turn"], confirms: false },
+    },
+  ]);
+  assert.equal(r.adapter.instances()[0]?.instance, "1.1");
+  await until(() => r.states().length === 2);
+  assert.deepEqual(r.states(), ["working", "idle"]);
+});
+
+test("a blank start.prompt, which exec refuses, is batolin's own", async (t) => {
+  const r = await rig(t);
+  await r.adapter.onEvent(launch({ prompt: " \n" }));
+  assert.equal(r.batches[0]?.prompt, DEFAULT_START_PROMPT);
+});
+
+test("a launch that began no turn fails with its class; one that cannot run runs nothing", async (t) => {
+  const r = await rig(t, {
+    runBatch: async () => refused({ failure: "bad_resume", error: "no rollout found" }),
+  });
+  await r.adapter.onEvent(launch({}, S1));
+  assert.deepEqual(r.ops("adapter.failed"), [
+    { launch: "L1", reason: "no rollout found", code: "bad_resume" },
+  ]);
+  assert.deepEqual(r.adapter.instances(), []);
+  await r.adapter.onEvent(launch({ permission_mode: "yolo" }));
+  await r.adapter.onEvent(launch({ argv: ["codex", "exec"] }));
+  await r.adapter.onEvent(launch({}, "my session"));
+  assert.deepEqual(
+    r.ops("adapter.failed").map((p) => p["code"]),
+    ["bad_resume", "bad_start", "bad_start", "bad_resume"],
+  );
+  assert.equal(r.batches.length, 1);
+});
+
+test("turn batches resume the session one at a time, in order; other modes are refused", async (t) => {
+  const release: (() => void)[] = [];
+  const r = await rig(t, {
+    runBatch: async (o) => {
+      o.onRead?.(S1);
+      if (o.resume !== null) await new Promise<void>((res) => release.push(res));
+      return ok();
+    },
+  });
+  await r.adapter.onEvent(launch());
+  await r.adapter.onEvent(deliver("m1"));
+  await r.adapter.onEvent(deliver("m2"));
+  await until(() => release.length === 1);
+  assert.deepEqual(
+    r.batches.slice(1).map((b) => [b.resume, b.prompt, b.sandbox]),
+    [[S1, "batch m1", "workspace-write"]],
+    "the second waits",
+  );
+  release[0]?.();
+  await until(() => release.length === 2);
+  assert.equal(r.batches[2]?.prompt, "batch m2");
+  release[1]?.();
+  assert.equal(r.ops("inbox.ack").length, 0);
+  await r.adapter.onEvent(deliver("m3", "now"));
+  assert.deepEqual(r.ops("inbox.ack")[0], {
+    line: "default",
+    seat: "review",
+    instance: "1.1",
+    ids: ["m3"],
+    stage: "failed",
+    reason: "mode_not_supported",
+  });
+});
+
+test("a batch Codex did not take is acked failed; one whose turn failed is not", async (t) => {
+  let next: BatchResult = ok();
+  const r = await rig(t, {
+    runBatch: async (o) => {
+      if (next.read) o.onRead?.(S1);
+      return next;
+    },
+  });
+  await r.adapter.onEvent(launch());
+  next = ok({ turn: "failed", turnFailure: "quota", error: "You've hit your usage limit." });
+  await r.adapter.onEvent(deliver("m1"));
+  await until(() => r.logs.some((l) => l.includes("turn failed, quota")));
+  assert.equal(r.ops("inbox.ack").length, 0, "taken: it must not be sent again");
+  next = refused({ failure: "not_started", error: "Codex is not logged in" });
+  await r.adapter.onEvent(deliver("m2"));
+  await until(() => r.ops("inbox.ack").length === 1);
+  assert.deepEqual(r.ops("inbox.ack")[0]?.["reason"], "not_started");
+});
+
+// Fails if a scan claims to have listed an account in full, which would end what it leaves out.
+test("a scan lists the sessions under their account, and no account in full", async (t) => {
+  const r = await rig(t);
+  await r.adapter.onEvent(launch({ env: { CODEX_HOME: "/home/alice/.codex-work" } }));
+  await r.adapter.scanOnce();
+  assert.deepEqual(r.ops("adapter.sessions").at(-1), {
+    sessions: [
+      {
+        session_id: S1,
+        pid: null,
+        name: null,
+        status: null,
+        state: null,
+        host_env: { CODEX_HOME: "/home/alice/.codex-work" },
+      },
+    ],
+    listed: [],
+  });
+});
+
+test("after a reconnect a session goes on as it was launched", async (t) => {
+  const r = await rig(t);
+  const { event: _, ...launched } = launch();
+  await r.adapter.onEvent({ event: "instances", instances: [{ ...ref, launch: launched }] });
+  await r.adapter.onEvent(deliver("m1"));
+  assert.deepEqual([r.batches[0]?.resume, r.batches[0]?.cwd], [S1, "/work"]);
+});
+
+test("stop ends the instance's batch; stopping the adapter waits for its batches", async (t) => {
+  let ended = 0;
+  const r = await rig(t, {
+    runBatch: (o) =>
+      new Promise((res) => {
+        o.onRead?.(S1);
+        o.signal?.addEventListener("abort", () =>
+          setTimeout(() => {
+            ended += 1;
+            res(ok({ turn: null, exit: 1 }));
+          }, 30),
+        );
+      }),
+  });
+  void r.adapter.onEvent(launch());
+  await until(() => r.adapter.instances().length === 1);
+  await r.adapter.onEvent({ event: "stop", ...ref });
+  assert.equal(r.ops("adapter.exited").length, 1);
+  await until(() => ended === 1);
+  void r.adapter.onEvent(launch());
+  await until(() => r.batches.length === 2);
+  r.adapter.stop();
+  await r.running;
+  assert.equal(ended, 2);
+});
+
+test("runInfo: the recorded codex for the bare name only; a path as written", () => {
+  const { start } = launch();
+  const bare = runInfo(start, "/opt/codex/bin/codex");
+  assert.ok(typeof bare === "object");
+  assert.equal(bare.exe, "/opt/codex/bin/codex");
+  assert.equal(bare.env["PATH"], "/opt/codex/bin:/usr/bin");
+  const path = runInfo({ ...start, argv: ["/x/codex", "--oss"] }, "/opt/codex/bin/codex");
+  assert.ok(typeof path === "object");
+  assert.deepEqual([path.exe, path.extraArgs], ["/x/codex", ["--oss"]]);
+  assert.equal(runInfo({ ...start, argv: [] }), "start.argv is empty");
+});

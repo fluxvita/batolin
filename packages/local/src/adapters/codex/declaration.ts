@@ -1,0 +1,77 @@
+// The Codex adapter's declaration (4.14; research/codex-probes §8, §9). Read from the source of
+// Codex 0.179.0, not measured: "item N" here and in this directory is an item of
+// research/codex-probes §10, which a measurement has yet to settle.
+
+import type { AdapterDeclaration } from "../claude-code/types.ts";
+
+export const HOST = "codex";
+
+/** The account variable: credentials, sessions and the daemon's socket are under it (~/.codex). */
+export const ACCOUNT_ENV = ["CODEX_HOME"] as const;
+
+/** Codex's sandbox modes (`codex exec --sandbox`); a seat's permission_mode is one of them. */
+export const SANDBOX_MODES = ["read-only", "workspace-write", "danger-full-access"] as const;
+
+/** The mode with no sandbox at all (4.11 `skip_permission_modes`). */
+export const SKIP_PERMISSION_MODES = ["danger-full-access"] as const;
+
+/** The session marker in the commands a session runs (4.2 `session_hint`). */
+export const SESSION_ENV = ["CODEX_THREAD_ID"] as const;
+
+/** Every variable that belongs to one Codex session (4.11 `session_only_env`). */
+export const SESSION_ONLY_ENV = [
+  "CODEX_THREAD_ID",
+  "CODEX_SESSION_ID",
+  "CODEX_TOOL_CALL_ID",
+  "CODEX_PERMISSION_PROFILE",
+  "CODEX_SANDBOX",
+  "CODEX_SANDBOX_NETWORK_DISABLED",
+] as const;
+
+/**
+ * How a Codex process is recognized (4.2): the native `codex`, or `node` running the npm entry
+ * point (an older Node stays as its parent). The app server serves many sessions and is not one;
+ * it hands its environment on to them (4.11 `resident_args`).
+ */
+export const HOST_PROCESS = {
+  exe: ["codex", "node"],
+  exclude_args: ["app-server"],
+  resident_args: ["app-server"],
+  include_args: ["@openai/codex/bin/codex.js"],
+} as const;
+
+/** What a seat's start.options may name (4.15). */
+export const START_OPTIONS = ["model"] as const;
+
+/**
+ * The declaration (4.14): one account per CODEX_HOME, ~/.codex only when a person takes it in; an
+ * instance is a session, run one `codex exec` per batch, woken for a turn only.
+ *
+ * Left out until measured: `open_command` (`codex resume {session_id}`) and `attach_command`,
+ * since a session open in the TUI while a batch resumes it may be written by both (items 2, 6);
+ * `host_tags`, the tags the model sees around a message (§7 item 4); `confirms` (item 5).
+ */
+export function declaration(): AdapterDeclaration {
+  return {
+    host: HOST,
+    host_process: {
+      exe: [...HOST_PROCESS.exe],
+      exclude_args: [...HOST_PROCESS.exclude_args],
+      resident_args: [...HOST_PROCESS.resident_args],
+      include_args: [...HOST_PROCESS.include_args],
+    },
+    session_env: [...SESSION_ENV],
+    session_only_env: [...SESSION_ONLY_ENV],
+    default_capabilities: { push: ["turn"], take: [], confirms: false },
+    account_env: [...ACCOUNT_ENV],
+    permission_modes: [...SANDBOX_MODES],
+    skip_permission_modes: [...SKIP_PERMISSION_MODES],
+    open_command: null,
+    host_tags: [],
+    instances: "per_batch",
+    start_options: [...START_OPTIONS],
+    default_account: "explicit",
+    // The session's record (the rollout) is not followed yet.
+    transcript: false,
+  };
+}
