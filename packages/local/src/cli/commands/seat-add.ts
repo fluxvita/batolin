@@ -22,6 +22,7 @@ import {
   isProfileName,
 } from "../../local/seat-defaults.ts";
 import {
+  asTakenIn,
   builtinSeatFacts,
   type SeatHostFacts,
   sessionSeatProblem,
@@ -123,12 +124,14 @@ export const seatAdd: Command = {
     const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
       current_line?: string | null;
       adapters?: ({ host: string } & SeatHostFacts)[];
-      configured_accounts?: { host: string; config_dir: string | null }[] | null;
+      configured_accounts?:
+        | { host: string; config_dir: string | null; env?: Record<string, string> }[]
+        | null;
       wildcard_seats?: { line: string; prefix: string }[];
     };
     const line = named ?? status.current_line ?? "default";
     const mode = values["permission-mode"];
-    const params = {
+    const params: Record<string, unknown> & { account?: string } = {
       line,
       name,
       host,
@@ -162,6 +165,13 @@ export const seatAdd: Command = {
           code: "not_allowed",
           message: `${why}: run batolin seat add in your own terminal`,
         });
+      }
+      // As the local process does for a session it knows for one.
+      const variable = facts?.account_env[0];
+      if (account !== undefined && variable !== undefined) {
+        const written = asTakenIn(host, account, variable, status.configured_accounts ?? []);
+        if (written === undefined) delete params.account;
+        else params.account = written;
       }
     }
     const request = async (more: { check?: true } = {}) => {

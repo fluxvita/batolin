@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
@@ -298,20 +299,39 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
     assert.deepEqual(seat?.start["env"], { A: "b" });
   });
 
-  // Fails if a session's account is not written as the host's one account variable, is compared
-  // other than by its real path, or may be one not taken in (however much it looks like one).
+  // Fails if a session's account is not written as the host's one account variable, as the
+  // account taken in is written (the launcher compares them as they are; a link the session
+  // named could be pointed elsewhere afterwards), or may be one not taken in (however much it
+  // looks like one).
   it("the account: one taken in", async (t) => {
     const dirs = realpathSync(new Sandbox(t).home);
     const account = join(dirs, "account");
     const other = join(dirs, "other");
     for (const d of [account, other]) mkdirSync(join(d, "projects"), { recursive: true });
     symlinkSync(account, join(dirs, "link"));
-    const adapters = { "claude-code": { scan: [{ CLAUDE_CONFIG_DIR: account }] } };
-    for (const given of [account, join(dirs, "link")]) {
-      const ok = await add(t, "unclaimed", { ...PLAIN, account: given }, { adapters });
-      const [seat] = (ok.seats ?? []) as { start: Record<string, unknown> }[];
-      assert.deepEqual(seat?.start["env"], { CLAUDE_CONFIG_DIR: given });
+    const taken = (written: string) => ({
+      "claude-code": { scan: [{ CLAUDE_CONFIG_DIR: written }] },
+    });
+    const adapters = taken(account);
+    const spellings = [account, `${account}/`, join(dirs, "link")];
+    for (const written of spellings) {
+      for (const given of spellings) {
+        const o = { adapters: taken(written) };
+        const ok = await add(t, "unclaimed", { ...PLAIN, account: given }, o);
+        const [seat] = (ok.seats ?? []) as { start: Record<string, unknown> }[];
+        assert.deepEqual(
+          seat?.start["env"],
+          { CLAUDE_CONFIG_DIR: written },
+          `${given}: ${ok.code}`,
+        );
+      }
     }
+    // The default account, named: it is written nowhere, so no variable.
+    const own = join(homedir(), ".claude");
+    mkdirSync(own, { recursive: true });
+    const byName = await add(t, "unclaimed", { ...PLAIN, account: own }, { adapters });
+    const [seat] = (byName.seats ?? []) as { start: Record<string, unknown> }[];
+    assert.deepEqual([byName.code, seat?.start["env"]], [null, undefined]);
     for (const given of [other, join(dirs, "nowhere")]) {
       const r = await add(t, "unclaimed", { ...PLAIN, account: given }, { adapters });
       assert.deepEqual([r.code, r.seats], ["not_allowed", undefined], given);
@@ -579,9 +599,16 @@ describe("batolin seat add as a session", () => {
     const bad = await run(false, "team:old", "dsh", dsh(taken));
     assert.equal(bad.code, EXIT.usage, bad.stderr);
     untouched("a person's");
-    const ok = await run(true, "team:dev", "dsh", dsh(taken, "--permission-mode", "read-only"));
+    // Named by a link: written as the account taken in is.
+    const link = join(home, "dsh-link");
+    symlinkSync(taken, link);
+    const ok = await run(true, "team:dev", "dsh", dsh(link, "--permission-mode", "read-only"));
     assert.equal(ok.code, EXIT.ok, ok.stderr);
     assert.ok(existsSync(join(taken, "profiles", "batolin")), "its profile made");
+    const added = (seatsOf(home) as { name: unknown; start: { env?: unknown } }[]).find(
+      (x) => x.name === "dev",
+    );
+    assert.deepEqual(added?.start.env, { DSH_HOME: taken });
   });
 });
 

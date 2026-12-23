@@ -40,7 +40,12 @@ import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { AdoptionRecord } from "./rules-store.ts";
 import { defaultArgv, defaultPrompt } from "./seat-defaults.ts";
-import { builtinSeatFacts, type SeatHostFacts, sessionSeatProblem } from "./seat-session.ts";
+import {
+  asTakenIn,
+  builtinSeatFacts,
+  type SeatHostFacts,
+  sessionSeatProblem,
+} from "./seat-session.ts";
 
 const FILE = "config.json";
 const BACKUP = "config.json.bak";
@@ -78,7 +83,7 @@ export interface AccountsOptions {
    */
   seatFacts?: (host: string) => SeatHostFacts | undefined;
   /** The accounts taken in (local.status's configured_accounts, 4.14), for a session's seat. */
-  configured?: () => readonly { host: string; config_dir: string | null }[] | null;
+  configured?: () => readonly { host: string; config_dir: string | null; env: Env }[] | null;
   /**
    * The host-dependent checks of 4.15 on a configuration about to be written, for `host`
    * (checkAgainstAdapter, once its adapter declared itself): the first problem, or null.
@@ -432,11 +437,12 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     const refuse = (why: string) =>
       new ProtocolError("not_allowed", `${why}: run batolin seat add in your own terminal`);
     const facts = o.seatFacts?.(host) ?? builtinSeatFacts(host);
+    const taken = session ? (o.configured?.() ?? []) : [];
     if (session) {
       const config = o.config.view().config;
       const why = sessionSeatProblem(f, {
         facts,
-        accounts: o.configured?.() ?? [],
+        accounts: taken,
         defaultDir: accountDir(host, {}),
         wildcards: config?.wildcards ?? [],
       });
@@ -447,7 +453,8 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     if (account !== undefined) {
       const variable = facts?.account_env[0];
       if (variable === undefined) throw bad(`${host} has no account to name`);
-      accountEnv[variable] = account;
+      const written = session ? asTakenIn(host, account, variable, taken) : account;
+      if (written !== undefined) accountEnv[variable] = written;
     }
     const argv = f["argv"] ?? defaultArgv(host, undefined, session);
     if (argv === null) throw bad(`${host} has no default command: argv must be given`);
