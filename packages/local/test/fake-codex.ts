@@ -99,7 +99,8 @@ const usageOf = { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1, rea
 process.on("SIGTERM", () => { if (!s.stubborn) process.exit(1); });
 emit({ type: "thread.started", thread_id: thread });
 emit({ type: "turn.started" });
-if (s.hang) setInterval(() => {}, 1000);
+// Never outlives a test run that was cut short: no test waits this long.
+if (s.hang) setTimeout(() => process.exit(3), 60000);
 else {
   if (s.leavesChild) {
     const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: ["ignore", "inherit", "inherit"], detached: true });
