@@ -100,6 +100,11 @@ export interface MessagesOptions {
    */
   notRegistered?: (line: string, seat: string) => "declared" | "pending" | null;
   /**
+   * A source here whose name is not registered on the hub its line is on (5.0): "pending" while
+   * it may come in a moment, "refused" until the line's rules bind it to this device; else null.
+   */
+  sourceState?: (line: string, source: string) => "pending" | "refused" | null;
+  /**
    * The seats here that subscribe to `subject` and that the relay does not reach by it yet, a
    * line just joined (5.0, CloudSubs.unreached): published now, they would miss it, unsaid.
    */
@@ -296,6 +301,7 @@ export class Messages {
 
     const line = caller.line;
     if (caller.kind === "seat") this.registered(line, caller.name);
+    else this.sourceRegistered(line, caller.name);
     // 4.15 "发布的判断顺序", 6.2: on a line on the cloud shared with collaborators, a recipient
     // name not in the cache is not seen, answered as not there (not_allowed, before the rules,
     // never unknown_name). A name this device holds, or declares, is not this step's.
@@ -880,6 +886,15 @@ export class Messages {
   }
 
   /**
+   * `line` is only here from now on (left, 5.0), its subscriptions back in the local table: judged
+   * by its own rules, seen before or not.
+   */
+  lineLeft(line: string): void {
+    this.synced.delete(line);
+    this.sync(line);
+  }
+
+  /**
    * Dynamic subscriptions a pull of a line on the cloud no longer has (5.10 line.rules: the rules
    * changed, and the control plane deleted those they no longer allow): each seat of this device
    * (`heldHere`) whose subscription the line's new rules do not allow gets a
@@ -1021,6 +1036,24 @@ export class Messages {
     throw new ProtocolError(
       "not_registered",
       `seat ${seat} is declared on line ${line}, which is on ${up}, and not registered there yet`,
+    );
+  }
+
+  /** Throws not_registered for a source whose name is not on the hub yet (5.0). */
+  private sourceRegistered(line: string, source: string): void {
+    const state = this.o.sourceState?.(line, source) ?? null;
+    if (state === null) return;
+    const up = this.o.upstream?.() ?? "the cloud";
+    if (state === "refused") {
+      throw new ProtocolError(
+        "not_registered",
+        `${up} refused source ${source} on line ${line}: its rules must bind it to this device in devices`,
+      );
+    }
+    throw new ProtocolError(
+      "not_registered",
+      `source ${source} is being registered on line ${line}, which is on ${up} now: try again in a moment`,
+      { pending: true },
     );
   }
 
