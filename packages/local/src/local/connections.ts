@@ -25,6 +25,7 @@ import {
   limitReached,
   RESERVED_LIFE_MS,
 } from "./connection-caps.ts";
+import { type GateSeat, gate, shownEvent, shownResult } from "./seat-gate.ts";
 
 // Connections of the local protocol (specification 4.14): framing, the hello handshake,
 // dispatching requests by `op`, request ids, and streams. What each request does is up to the
@@ -75,6 +76,8 @@ export interface Conn {
   lifeTimer: NodeJS.Timeout | null;
   /** A hello frame arrived (identification may still be under way, e.g. held for a launch). */
   helloSeen: boolean;
+  /** The launch whose own endpoint it came in on (4.14); null: batolin's endpoint. */
+  readonly launch: string | null;
 }
 
 export interface RequestContext {
@@ -446,6 +449,14 @@ export class Connections {
     return this.accept(socket);
   }
 
+  /**
+   * Serves a connection on the endpoint of a sandboxed seat's launch (4.14): whatever it says of
+   * itself it is that seat's, and it is asked and told what seat-gate.ts lets through.
+   */
+  acceptSeat(socket: Socket, launch: string): void {
+    this.accept(socket, launch);
+  }
+
   /** The connections whose hello is not answered yet, but for those held for a launch. */
   private unanswered(): Conn[] {
     return [...this.conns].filter(
@@ -475,7 +486,7 @@ export class Connections {
     this.fail(over, null, limitReached("not answered yet", CONNECTION_CAPS.waiting));
   }
 
-  private accept(socket: Socket): Conn | null {
+  private accept(socket: Socket, launch: string | null = null): Conn | null {
     if (this.closing) {
       socket.on("error", () => {});
       socket.end(encodeFrame(errorReply(null, STOPPING)));
@@ -498,6 +509,7 @@ export class Connections {
       status: null,
       stop: null,
       lifeTimer: null,
+      launch,
     };
     this.conns.add(conn);
     // Only for a connection that sends nothing: identifying a hello may take longer (a hello
@@ -716,13 +728,19 @@ export class Connections {
     let stream: Stream | null = null;
     try {
       let result: unknown;
+      const seat = gated(conn, caller);
+      if (seat !== null) ctx.request = { ...request, frame: gate(op, request.frame, seat) };
       if (op === "hello") {
         throw new ProtocolError("bad_request", "hello is only the first frame");
       } else if (op === "stream.close") {
-        result = this.closeStream(conn, request);
+        result = this.closeStream(conn, request, seat !== null);
       } else if (this.handlers.streams.has(op)) {
         const handler = this.handlers.streams.get(op) as StreamHandler;
-        stream = new Stream(id, conn, handler.policy, (c, f, w) => this.send(c, f, w));
+        stream = new Stream(id, conn, handler.policy, (c, f, w) => {
+          const event = seat === null ? f : shownEvent(f, seat);
+          if (event === null) w?.(false);
+          else this.send(c, event, w);
+        });
         conn.streams.set(id, stream);
         result = await handler.open(ctx, stream);
       } else if (this.handlers.requests.has(op)) {
@@ -731,10 +749,11 @@ export class Connections {
       } else {
         throw new ProtocolError("unknown_op", `unknown request ${JSON.stringify(op)}`);
       }
+      const shown = (r: unknown) => (seat === null ? r : shownResult(op, r, seat)) ?? {};
       if (result instanceof Written) {
-        this.send(conn, okReply(id, result.result ?? {}), once(result.written));
+        this.send(conn, okReply(id, shown(result.result)), once(result.written));
       } else {
-        this.send(conn, okReply(id, result ?? {}));
+        this.send(conn, okReply(id, shown(result)));
       }
       // Flushes events emitted while opening (an `end` included, if it ended at once).
       stream?.opened();
@@ -752,11 +771,12 @@ export class Connections {
     }
   }
 
-  private closeStream(conn: Conn, request: Request): Record<string, never> {
+  private closeStream(conn: Conn, request: Request, gated: boolean): Record<string, never> {
     const target = request.frame["stream"];
     const stream = typeof target === "string" ? conn.streams.get(target) : undefined;
     if (stream === undefined) {
-      throw new ProtocolError("bad_request", "stream must name an open stream of this connection");
+      const why = "stream must name an open stream of this connection";
+      throw new ProtocolError(gated ? "not_allowed" : "bad_request", why);
     }
     stream.close();
     return {};
@@ -767,6 +787,14 @@ export class Connections {
     this.log.write(`internal error on ${op}: ${(err as Error).stack ?? err}`);
     return new ProtocolError("internal", "internal error");
   }
+}
+
+/** The seat a connection on a seat's own endpoint is; null for one on batolin's endpoint. */
+function gated(conn: Conn, caller: Caller): GateSeat | null {
+  if (conn.launch === null) return null;
+  // Identified as nothing else (callers.ts); were it, nothing would be taken.
+  if (caller.kind !== "seat") throw new ProtocolError("not_allowed", "not this endpoint's seat");
+  return { line: caller.line, name: caller.name };
 }
 
 /** `fn`, but only its first call counts. */

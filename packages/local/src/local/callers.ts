@@ -341,8 +341,11 @@ export class Callers {
     let identity: Identity;
     for (let attempt = 1; ; attempt++) {
       const revision = this.o.identities?.revision ?? 0;
-      identity = await this.resolve(hello, conn);
-      if (hello.pid !== undefined && identity.caller.kind !== "adapter") {
+      identity =
+        conn.launch === null
+          ? await this.resolve(hello, conn)
+          : await this.byEndpoint(hello, conn, conn.launch);
+      if (hello.pid !== undefined && identity.caller.kind !== "adapter" && conn.launch === null) {
         const t = await this.o.snapshots.current();
         if (t !== null) identity.chain = ancestors(t, hello.pid);
       }
@@ -370,7 +373,7 @@ export class Callers {
       throw new ProtocolError("bad_credential", BAD_CREDENTIAL);
     }
     // The last thing that can refuse it: before a seat's next instance is started for it.
-    if (hello.pid !== undefined) identity.pid = hello.pid;
+    if (hello.pid !== undefined && conn.launch === null) identity.pid = hello.pid;
     const open = this.identities;
     if (identity.caller.kind === "operator" && open.size >= CONNECTION_CAPS.operator) {
       // Names for a refusal: read before the count, nothing is awaited after it.
@@ -593,6 +596,42 @@ export class Callers {
         kind: "operator",
         line: hello.line ?? this.o.currentLine?.() ?? DEFAULT_LINE,
       },
+    };
+  }
+
+  /**
+   * A connection on the endpoint of a sandboxed seat's launch (4.14, decision 0044): the instance
+   * that launch started, whatever pid or marker it gives; its hello waits while the launch is
+   * under way. One that says to be something else is refused.
+   */
+  private async byEndpoint(hello: Hello, conn: Conn, launch: string): Promise<Identity> {
+    const refuse = (why: string) =>
+      new ProtocolError("not_allowed", `this is a sandboxed seat's own endpoint: ${why}`);
+    if (hello.client.kind === "adapter" || hello.adapter !== undefined) {
+      throw refuse("no adapter connects here");
+    }
+    const identities = this.requireIdentities();
+    if (identities.launch(launch)?.state === "pending") await this.hold(launch, conn);
+    const l = identities.launch(launch);
+    const instance = l === null ? null : (identities.seat(l.line, l.seat)?.instance ?? null);
+    if (
+      l === null ||
+      l.state !== "started" ||
+      instance === null ||
+      instance.seq !== l.instanceSeq ||
+      instance.ended !== null
+    ) {
+      throw refuse("its session is not there any more");
+    }
+    if (hello.line !== undefined && hello.line !== l.line) throw refuse(`it is on line ${l.line}`);
+    if (hello.credential !== undefined) {
+      const holder = identities.verifyCredential(hello.credential);
+      if (holder?.kind !== "seat" || holder.line !== l.line || holder.name !== l.seat) {
+        throw refuse("the credential is not its seat's");
+      }
+    }
+    return {
+      caller: { kind: "seat", line: l.line, name: l.seat, instance: instance.instance },
     };
   }
 

@@ -108,6 +108,7 @@ import {
 import { rulesDraftHandlers } from "./rules-draft.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
 import { seatControlHandlers } from "./seat-control.ts";
+import { SeatEndpoints } from "./seat-endpoints.ts";
 import { setupHandlers } from "./setup.ts";
 import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
@@ -145,6 +146,8 @@ export class LocalProcess {
   private readonly net: Connections;
   /** The local store; null for in-process test instances that do not open one. */
   readonly store: Store | null;
+  /** The endpoints of sandboxed seats (4.14, decision 0044). */
+  readonly seatEndpoints: SeatEndpoints;
   /** local.stop with instances under way: what it answered (asked again, the same). */
   private stoppingInstances: { line: string; seat: string; instance: string }[] | null = null;
 
@@ -1299,6 +1302,11 @@ export class LocalProcess {
       extra.helloTimeoutMs === undefined ? {} : { helloTimeoutMs: extra.helloTimeoutMs },
     );
     this.net = net;
+    this.seatEndpoints = new SeatEndpoints({
+      home: paths.home,
+      accept: (socket, launch) => net.acceptSeat(socket, launch),
+      log: (line) => log.write(line),
+    });
   }
 
   /**
@@ -1443,6 +1451,7 @@ export class LocalProcess {
       this.net.close();
       throw err;
     }
+    this.seatEndpoints.clean();
     this.startedAt = new Date().toISOString();
     this.log.write(`local process ${VERSION} started (pid ${process.pid})`);
     this.pointHookEntry();
@@ -1629,6 +1638,7 @@ export class LocalProcess {
     // name) and the lock is released.
     this.store?.close();
     this.unlinkOwnSocket();
+    this.seatEndpoints.stopAll();
     this.net.close();
     releaseLock(this.paths);
     this.log.write("local process stopped");
