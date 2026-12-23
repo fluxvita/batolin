@@ -17,6 +17,7 @@ import { RequestError } from "../../client.ts";
 import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
 import { readOnlyModes } from "../../local/config-guard.ts";
+import { currentHosts } from "../../local/host-exe.ts";
 import {
   DEFAULT_DSH_PROFILE,
   defaultArgv,
@@ -73,7 +74,14 @@ function saidOf(ctx: CommandContext, line: string, name: string): string[] {
     const home = resolveHome(ctx.env);
     const text = readOwnFile(join(home, "config.json"));
     const config = text === null ? null : (validateConfig(text).config ?? null);
-    const its = [...accountChecks(config, ctx.env), ...sandboxChecks(config, home)]
+    const its = [
+      ...accountChecks(config, ctx.env),
+      ...sandboxChecks(config, {
+        dataDir: home,
+        env: ctx.env,
+        dsh: currentHosts(home)["dsh"]?.exe ?? null,
+      }),
+    ]
       .filter((c) => c.line === line && c.seat === name)
       .map((c) => c.message);
     const u = untrustedSeats(config, ctx.env).get(seatKey(line, name));
