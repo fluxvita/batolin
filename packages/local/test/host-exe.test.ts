@@ -173,7 +173,8 @@ describe("running --version", () => {
     const pid = Number(readFileSync(childPid, "utf8"));
     await new Promise((r) => setTimeout(r, 200));
     assert.throws(() => process.kill(pid, 0), /ESRCH/, "its child is gone too");
-    const odd = fake(join(home, "a b;$(touch x)", "dsh"), "0.3.0-rc.4");
+    // Shell characters with no effect if a shell did read them (it would only fail to run it).
+    const odd = fake(join(home, "a b;$(exit 7)'", "dsh"), "0.3.0-rc.4");
     assert.equal(await runVersion(odd, { PATH: "/usr/bin:/bin" }), "0.3.0-rc.4");
   });
 });
