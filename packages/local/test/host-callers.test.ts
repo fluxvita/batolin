@@ -27,6 +27,7 @@ import { inHostSession } from "../src/cli/session-env.ts";
 import { BUILTIN_HOSTS } from "../src/local/builtin-adapters.ts";
 import { BUILTIN_HOST_PROCESS, insideHost } from "../src/local/host-process.ts";
 import { localParts, type Registry } from "../src/local/process.ts";
+import { parseLstart } from "../src/local/process-start.ts";
 import {
   commandLine,
   isResident,
@@ -278,6 +279,8 @@ test("the process table is the system's ps, whatever the caller's environment", 
   writeFileSync(show, "#!/bin/sh\nenv\n", { mode: 0o755 });
   const given = await runPs([], { timeout: 5_000, maxBuffer: 100_000 }, [show]);
   assert.match(given, /^LC_ALL=C$/m);
+  // Start times in UTC, whatever this process's own time zone (process-start.ts).
+  assert.match(given, /^TZ=UTC0$/m);
   assert.doesNotMatch(given, /^COLUMNS=|fakeps/m);
   // None where it is looked for: no table, and the caller is then a session's (4.2).
   const o = { timeout: 1_000, maxBuffer: 1_000 };
@@ -467,6 +470,32 @@ describe("the processes an adapter reports (4.14 session_processes)", () => {
     assert.equal((await s.hello({ pid: 300 })).what, "operator");
     await a.request("adapter.sessions", report([{ pid: 200 }]));
     assert.equal((await s.hello({ pid: 300 })).what, "operator");
+  });
+
+  // Fails if, its process ended and the id another's (one the name check passes), a report that
+  // still names the first is taken for the other, whose commands would become a session's; or a
+  // plugin's own new process, reported with its own start, is not taken.
+  it("a used id: judged by when the reported process started", async (t) => {
+    let start = T;
+    const s = await serve(t, () =>
+      [row(200, 1, "node", OTHER, start), row(300, 200, "node", `${NODE} ${CLI} status`)].join(
+        "\n",
+      ),
+    );
+    const a = await s.adapter(dsh());
+    const tell = (at: string) =>
+      a.request("adapter.sessions", report([{ pid: 200, started_at: parseLstart(at) }]));
+    await tell(T);
+    assert.equal((await s.hello({ pid: 300 })).what, "unclaimed");
+    start = LATER;
+    for (let i = 0; i < 3; i++) {
+      await tell(T);
+      assert.equal((await s.hello({ pid: 300 })).what, "operator", `report ${i}`);
+    }
+    await tell(LATER);
+    assert.equal((await s.hello({ pid: 300 })).what, "unclaimed");
+    const bad = await a.request("adapter.sessions", report([{ pid: 200, started_at: "now" }]));
+    assert.equal((bad["error"] as { code: string }).code, "bad_request");
   });
 
   // Fails if a process that ended keeps its place, so that once 64 have been known no new one is

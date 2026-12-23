@@ -40,7 +40,15 @@
 //   check given in-process (LOOPBACK_TOO, the default here) takes.
 
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -50,7 +58,7 @@ import { deviceApproveCommand } from "../../src/cli/commands/device-approve.ts";
 import { COMMANDS, main } from "../../src/cli/main.ts";
 import type { Client } from "../../src/client.ts";
 import { type CloudFile, readCloudFile } from "../../src/cloud/cloud-file.ts";
-import { hubDir, runningHub } from "../../src/hub/lan/control.ts";
+import { HUB_LOG, hubDir, runningHub } from "../../src/hub/lan/control.ts";
 import type { AddressCheck } from "../../src/hub/lan/moved.ts";
 import { processAlive } from "../../src/local/lock.ts";
 import { localParts } from "../../src/local/process.ts";
@@ -155,12 +163,65 @@ function tempDir(t: TestContext, prefix: string): string {
   return dir;
 }
 
+/** What the computers of a test tell when it fails, each by its name. */
+const scenes = new WeakMap<TestContext, Map<string, () => Promise<string>>>();
+/** How long each may take: a local process that hangs must not hide the test's own failure. */
+const SCENE_MS = 5_000;
+
+/**
+ * Has `scene` printed if the test fails, before anything of it is stopped (the first `after` of
+ * the test prints every computer's): a failure that comes once in many runs is all there is to
+ * learn from.
+ */
+function onFailure(t: TestContext, name: string, scene: () => Promise<string>): void {
+  let of = scenes.get(t);
+  if (of === undefined) {
+    of = new Map();
+    scenes.set(t, of);
+    const all = of;
+    t.after(async () => {
+      // In Node since 21.7, not in the types here yet.
+      if ((t as unknown as { passed: boolean }).passed) return;
+      for (const [n, f] of all) {
+        const late = new Promise<string>((r) =>
+          setTimeout(r, SCENE_MS, "(no answer in time)").unref(),
+        );
+        const text = await Promise.race([f().catch((e) => `(not known: ${String(e)})`), late]);
+        for (const line of text.split("\n")) t.diagnostic(`${n}: ${line}`);
+      }
+    });
+  }
+  of.set(name, scene);
+}
+
 /** A computer: its data directory, its local process started. */
 export async function computer(
   t: TestContext,
   name: string,
   o: { addressCheck?: AddressCheck } = {},
 ): Promise<Computer> {
+  // Its local process's log, and what its commands came to.
+  const logged: string[] = [];
+  const note = (line: string) => void logged.push(`${new Date().toISOString()} ${line}`);
+  onFailure(t, name, async () => {
+    const cloud = ((await self.request("local.status")) as { cloud: unknown }).cloud;
+    const out = [`cloud ${JSON.stringify(cloud)}`];
+    for (const { line } of (await self.request("line.list")) as { line: string }[]) {
+      const on = await connect(sb.home, { client: { kind: "cli", version: "0.0.0-test" }, line });
+      clients.push(on);
+      const ask = async (op: string, params = {}) => JSON.stringify(await on.request(op, params));
+      out.push(`line ${line}: ${await ask("status.get")}`);
+      const { events } = (await on.request("log.query", { limit: 100 })) as { events: unknown[] };
+      for (const e of events) out.push(`line ${line}: event ${JSON.stringify(e)}`);
+    }
+    const hubLog = join(hubDir(sb.home), HUB_LOG);
+    const hub = existsSync(hubLog) ? readFileSync(hubLog, "utf8").trimEnd().split("\n") : [];
+    return [
+      ...out,
+      ...logged.slice(-200).map((l) => `log ${l}`),
+      ...hub.slice(-100).map((l) => `hub.log ${l}`),
+    ].join("\n");
+  });
   // The hubs this computer starts (hub start, hub accept), their pids noted as soon as they run
   // and stopped after the test by them: nothing read from the data directory then, which may be
   // gone already.
@@ -188,7 +249,7 @@ export async function computer(
       ...localParts(
         sb.paths,
         store,
-        () => {},
+        note,
         undefined,
         undefined,
         o.addressCheck ?? LOOPBACK_TOO,
@@ -252,7 +313,9 @@ export async function computer(
       );
       // A hub this command started (hub start, hub accept): its pid noted now.
       await noteHub();
-      return { code, stdout: out.join(""), stderr: err.join("") };
+      const ran = { code, stdout: out.join(""), stderr: err.join("") };
+      note(`ran ${JSON.stringify([argv, ran])}`);
+      return ran;
     },
     operator,
     noteHub,

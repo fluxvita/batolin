@@ -59,7 +59,6 @@ async function sessions(t: TestContext, c: Computer, seats: string[]) {
     const client = await connect(c.home, {
       client: { kind: "hook", version: "0.0.0-test" },
       line: "team",
-      pid: null,
       sessionHint: { host: "testhost", session_id: `s-${s}` },
     });
     t.after(() => client.close());
@@ -73,16 +72,17 @@ async function sessions(t: TestContext, c: Computer, seats: string[]) {
 }
 
 /** What sending came to: "ok", or the error's code (with pending, when it says so). */
-const send = (from: Client, subject: string, body: string) =>
-  from.request("msg.publish", { subject, body }).then(
+const send = (from: Client, subject: string, body: string, more: object = {}) =>
+  from.request("msg.publish", { subject, body, ...more }).then(
     () => "ok",
     (e: RequestError) => `${e.code}${e.details["pending"] === true ? ", pending" : ""}`,
   );
 
-/** Shares team on `c`, as a person does. */
-async function share(c: Computer): Promise<void> {
+/** Shares team on `c`, as a person does; what it said. */
+async function share(c: Computer): Promise<{ stdout: string; stderr: string }> {
   const r = await c.cli(["line", "share", "team", "--passphrase-file", c.passFile]);
   assert.equal(r.code, EXIT.ok, r.stderr);
+  return r;
 }
 
 /** `b` joins the hub at `port`, approved on `a`. */
@@ -148,7 +148,13 @@ describe("a line shared while seats run on it", () => {
     assert.equal(await send(rev.client, "seat.dev", "back"), "ok");
     const subs = async () => JSON.stringify(await rev.client.request("sub.list"));
     assert.ok(await soon(async () => (await subs()).includes("t.demo.news")), await subs());
-    assert.equal(await send(dev.client, "t.demo.news", "news"), "ok");
+    // Listed while its answer is still on its way: until then publishing to it is refused.
+    const last = { came: "" };
+    const taken = async () => {
+      last.came = await send(dev.client, "t.demo.news", "news");
+      return last.came === "ok";
+    };
+    assert.ok(await soon(taken), last.came);
     const queued = () => c.queuedFor("team", "rev");
     assert.ok(await soon(async () => (await queued()).includes("news")), (await queued()).join());
     const got = await queued();
@@ -175,6 +181,9 @@ describe("a line shared while seats run on it", () => {
     assert.ok(await soon(async () => (await send(dev.client, "seat.rev", "on our own")) === "ok"));
     assert.deepEqual([dev.closed(), rev.closed()], [false, false]);
     assert.ok((await queued()).includes("before"), "its queue too");
+    assert.ok((await subs()).includes("t.demo.news"), await subs());
+    assert.equal(await send(dev.client, "t.demo.news", "news here"), "ok");
+    assert.ok(await soon(async () => (await queued()).includes("news here")), "still subscribed");
   });
 
   // Fails if, seats publishing to Threads without a stop while the line is shared, one message
@@ -263,6 +272,9 @@ describe("a line shared while seats run on it", () => {
     const waiting = Promise.all([waitFor(id), waitFor(handed)]);
     const add = await d.cli(["device", "lines", "add", "team", "--passphrase-file", d.passFile]);
     assert.equal(add.code, EXIT.ok, add.stderr);
+    assert.match(add.stderr, /^its seats here go on the hub too: dev, rev$/m);
+    assert.match(add.stdout, /^registered on the hub: 1 \(dev\)$/m);
+    assert.match(add.stdout, /^not registered on the hub: seat rev: name_taken$/m);
     // The notice, while the seat is still there.
     let notice = "";
     await soon(async () => {
@@ -282,5 +294,58 @@ describe("a line shared while seats run on it", () => {
     assert.ok(await soon(async () => (await send(dev.client, "seat.rev", "to box")) === "ok"));
     assert.ok(await soon(async () => (await c.queuedFor("team", "rev")).includes("to box")));
     assert.equal(dev.closed(), false);
+  });
+
+  // Fails if a source registered here before the line was shared is lost to it: one the rules bind
+  // to no device can send nothing there, its credential kept, local.status saying why; once the
+  // rules bind it to this device it sends again, with no registering it again by hand.
+  it("a source: refused until the rules bind it to this device, then it sends", {
+    timeout: 120_000,
+  }, async (t) => {
+    const { c } = await box(t);
+    const file = join(c.home, "lines", "team", "rules.json");
+    const rules = { version: 2, sources: { ci: { publish: ["t.ci.>"] } } };
+    writeFileSync(file, JSON.stringify(rules), { mode: 0o600 });
+    const op = await connect(c.home, {
+      client: { kind: "cli", version: "0.0.0-test" },
+      line: "team",
+    });
+    t.after(() => op.close());
+    const made = (await op.request("source.register", { name: "ci" })) as { credential: string };
+    const ci = await connect(c.home, {
+      client: { kind: "test", version: "0.0.0-test" },
+      line: "team",
+      credential: made.credential,
+    });
+    t.after(() => ci.close());
+    assert.equal(await send(ci, "t.ci.build", "before", { dedup_key: "before" }), "ok");
+    const s = await sessions(t, c, ["dev"]);
+    assert.ok(s["dev"]);
+    // Said before it is submitted, and what came of each after.
+    const said = await share(c);
+    assert.match(said.stderr, /^its seats here go on the hub too: dev$/m);
+    assert.match(said.stderr, /^its sources here go on the hub too: ci$/m);
+    assert.match(said.stderr, /^not registered by the rules of team as they are, .*: ci \(/m);
+    assert.match(said.stdout, /^registered on the hub: 1 \(dev\)$/m);
+    assert.match(said.stdout, /^not registered on the hub: source ci: not_allowed$/m);
+    type Status = { cloud: { device_id: string; registering: { name: string }[] } };
+    const cloud = async () => ((await c.request("local.status")) as Status).cloud;
+    const why = async () => JSON.stringify((await cloud()).registering);
+    assert.ok(await soon(async () => (await why()).includes("not_allowed")), await why());
+    assert.equal(
+      await send(ci, "t.ci.build", "refused", { dedup_key: "refused" }),
+      "not_registered",
+    );
+    const devices = [{ device: (await cloud()).device_id, match: ["ci"] }];
+    writeFileSync(file, JSON.stringify({ ...rules, devices }), { mode: 0o600 });
+    const pushed = await c.cli(["rules", "push", "team", "--passphrase-file", c.passFile]);
+    assert.equal(pushed.code, EXIT.ok, pushed.stderr);
+    assert.ok(
+      await soon(
+        async () => (await send(ci, "t.ci.build", "after", { dedup_key: "after" })) === "ok",
+      ),
+      await why(),
+    );
+    assert.deepEqual((await cloud()).registering, []);
   });
 });

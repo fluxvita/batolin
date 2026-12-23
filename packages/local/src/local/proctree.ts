@@ -1,4 +1,5 @@
 import { statSync } from "node:fs";
+import { type ProcessStart, parseLstart } from "./process-start.ts";
 import { runPs } from "./ps.ts";
 
 // The process table, to walk from a caller's pid up to its host session (4.2). One snapshot
@@ -13,8 +14,8 @@ const PS_MAX_BUFFER = 8 * 1024 * 1024;
 export interface ProcessEntry {
   ppid: number;
   uid: number;
-  /** When the process started, as ps prints it (whitespace normalised); compared, not parsed. */
-  start: string;
+  /** When the process started; null if ps did not say. */
+  start: ProcessStart | null;
   /** Its executable's name (ps `ucomm`: no directory; cut to the platform's length). */
   exe: string;
   /** Its command line as ps prints it (whitespace normalised); empty if none was printed. */
@@ -45,7 +46,7 @@ export function parseProcessTable(output: string): ProcessTable {
     table.set(pid, {
       ppid,
       uid,
-      start: parts.slice(3, 3 + LSTART_WORDS).join(" "),
+      start: parseLstart(parts.slice(3, 3 + LSTART_WORDS).join(" ")),
       exe: parts[3 + LSTART_WORDS] ?? "",
       args: parts.slice(4 + LSTART_WORDS).join(" "),
     });
@@ -265,9 +266,14 @@ export class ProcessSnapshots {
 
   private rooted(table: ProcessTable): ProcessTable {
     const { root } = processTableForTests;
-    const entry = root === undefined || this.read !== readPs ? undefined : table.get(root);
-    if (entry === undefined) return table;
-    return new Map([...table, [root as number, { ...entry, ppid: 1 }]]);
+    if (root === undefined) return table;
+    const entry = table.get(root);
+    // A table a test made up need not name the test itself: a person's process, then.
+    if (entry === undefined && this.read === readPs) return table;
+    const own = entry ?? { uid: process.geteuid?.() ?? -1, start: null, exe: "node", args: "node" };
+    return this.read === readPs || entry === undefined
+      ? new Map([...table, [root, { ...own, ppid: 1 }]])
+      : table;
   }
 
   /** The process table, or null if ps failed or timed out (the caller then fails closed). */
@@ -299,21 +305,8 @@ export class ProcessSnapshots {
 }
 
 /**
- * Whether two start times (as ps prints them) are the same process start. Compared as times
- * with a tolerance of one second when both parse (Linux derives lstart from the boot time and
- * can round differently between reads); otherwise as text.
- */
-export function sameStart(a: string | null, b: string | null): boolean {
-  if (a === null || b === null) return false;
-  const ta = Date.parse(a);
-  const tb = Date.parse(b);
-  if (Number.isNaN(ta) || Number.isNaN(tb)) return a === b;
-  return Math.abs(ta - tb) <= 1000;
-}
-
-/**
  * For a test run, which may itself be inside a host's session: the process with this pid is taken
- * to have no parent in a table read from ps. Set in-process only: nothing a command is given
+ * to have no parent in a table read from ps, and to be in one a test made up. Set in-process only: nothing a command is given
  * (no option, no variable) can set it.
  */
 export const processTableForTests: { root?: number } = {};

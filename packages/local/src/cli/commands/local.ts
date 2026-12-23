@@ -2,14 +2,8 @@
 
 import { AbortedError, LocalUnavailable, RequestError } from "../../client.ts";
 import type { LocalStatus } from "../../local/admin.ts";
-import { exited } from "../../local/stop.ts";
+import { exited, LOCAL_STOP_WAIT_MS } from "../../local/stop.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
-
-/**
- * How long `local stop` waits for the local process to exit: its own steps take up to about 20 s
- * (the requests in flight, the builtin adapters, the connections).
- */
-const STOP_WAIT_MS = 25_000;
 
 function noArguments(positionals: string[], usage: string): void {
   if (positionals.length > 0)
@@ -43,7 +37,7 @@ export const localStatus: Command = {
 };
 
 /** Replaced by tests. */
-export const localStopHooks = { waitMs: STOP_WAIT_MS };
+export const localStopHooks = { waitMs: LOCAL_STOP_WAIT_MS };
 
 /**
  * Whether the local process `pid` has exited within `ms`; one running in this very process (an

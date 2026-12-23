@@ -46,7 +46,7 @@ Installing starts nothing; `btl start` does the rest, and running it again comes
 3. The first time only, it asks for the current line, the line that your commands act on when you name none (Enter for `default`; a session's commands without a line act on `default`, so an agent names the line, for example `btl status <line>`); it does not depend on the directory you run it in. It writes that line's default rules file (`~/.batolin/lines/<line>/rules.json`). Later runs just show the current line; `btl line use <line>` changes it.
 4. It checks everything (`btl doctor`), lists errors and warnings, counts the notes (`btl doctor` shows them), and says what to do next.
 
-If Antigravity's data directory (`~/.gemini/antigravity` or `~/.gemini/antigravity-cli`) exists, the list also has one item `Antigravity (one login: the app and agy)`, not selected unless you took it in before; section 7 says what selecting it does.
+If Antigravity's data directory (`~/.gemini/antigravity` or `~/.gemini/antigravity-cli`) exists, the list also has one item `Antigravity (one login: the app and agy)`, not selected unless you took it in before; section 7 says what selecting it does. Until you have opened Antigravity once (there is no `~/.gemini/config` yet), it is listed with that reason and cannot be selected.
 
 Not in a terminal (for example when a Claude Code session runs it for you), it asks nothing: `btl start --yes` takes in what it would select (the default account, those taken in before, and the accounts running Claude Code sessions use), `--account <config directory>` (repeated) names the accounts, `--line <line>` the line. Off a terminal it never takes Antigravity in; `btl account add --host antigravity --yes` does (section 7).
 
@@ -65,6 +65,8 @@ Later: `btl account add <config directory>` and `btl account rm <config director
 ```
 
 or, for a seat batolin starts, in its `start.argv`: `["claude", "--allowedTools", "Bash(batolin:*)"]`.
+
+**Sandboxes.** If a host runs its commands in a sandbox, do not put batolin's socket (`~/.batolin/batolin.sock`) on that sandbox's allow list, and do not allow all Unix sockets for its sake: a sandboxed program that reaches it can have batolin write files and start sessions outside the sandbox. dsh's sandbox limits writing files, not the network: on macOS a command in a read-only dsh session reaches batolin all the same, so do not count on it being closed off.
 
 **Background sessions and `PATH`.** Claude Code runs background sessions in a background service, and every background session gets the environment of the command that first started that service, not the environment of the command you start it with. If `batolin` is not on that `PATH`, the hint a session gets at its start names the command by its full path instead (with npm, Node.js followed by batolin's script). To have `batolin` there, stop your background sessions (the service exits once none is left) and start the next one from a terminal where `batolin` is on your `PATH`. For the same reason, give a seat's credential (`BATOLIN_CREDENTIAL`) only to the process that needs it, and never `export` it in a shell you run `claude` from: if that shell happens to start the service, every later background session carries the credential and is taken for that seat. batolin gives a seat it starts its credential through that session's own settings, not through the command's environment, so its own seats never cause this.
 
@@ -107,7 +109,7 @@ A message arrives wrapped twice: batolin's own batch (its first line says the me
 
 ## 6. A seat started by a message
 
-**Who:** trusting the directory is yours; declaring the seat is a change to `~/.batolin/config.json` your agent can make when you ask (it reads `batolin guide rules` first), and you check what it wrote.
+**Who:** trusting the directory is yours; declaring the seat is a command your agent can run when you ask (`btl seat add`), and you check what it wrote. From a session it may not give the seat a command of its own or a permission mode that skips the asking: those are yours, in your own terminal.
 
 First trust its working directory, with the account the seat will use (section 3):
 
@@ -115,7 +117,13 @@ First trust its working directory, with the account the seat will use (section 3
 cd /home/alice/projects/app && claude    # accept the trust prompt, then exit
 ```
 
-Then declare it in `~/.batolin/config.json`, next to `adapters`:
+Then declare it:
+
+```sh
+btl seat add tester --host claude-code --cwd /home/alice/projects/app
+```
+
+It shows what it will write and asks once (off a terminal, give `--yes`), backs `config.json` up, and batolin takes the seat up at once. Without `--cwd` it is the current directory; `--run always` or `manual` changes when it starts; `--prompt` and `--account <config directory>` set the rest; a command of your own goes after `--`. `btl seat add` writes this into `~/.batolin/config.json`, which you can also write by hand:
 
 ```json
 {
@@ -134,7 +142,7 @@ Then declare it in `~/.batolin/config.json`, next to `adapters`:
 }
 ```
 
-Run `batolin status` to have it taken up at once. In `orch`, ask:
+Written by hand, run `batolin status` to have it taken up at once. In `orch`, ask:
 
 > Ask the tester seat to run the unit tests and report the result, and wait for it.
 
@@ -206,7 +214,7 @@ dsh --version      # should print 0.3.something
 
 If another dsh comes first on your `PATH` (an older one for a terminal app, say), keep it, and name the 0.3 one with `--dsh <path>` in the `btl account` commands below. Set up your model provider's key in dsh once, as dsh asks (in `dsh web`, say). batolin never reads dsh's keys or its configuration.
 
-**A profile for batolin's seats.** The seats batolin starts run in a dsh profile of their own, so your everyday profiles stay as they are. Make one from dsh's `sdk` template, once:
+**A profile for batolin's seats.** The seats batolin starts run in a dsh profile of their own, so your everyday profiles stay as they are. `btl start` offers to make it once dsh is taken in (unselected; off a terminal, `--dsh-seat-profile`), and `btl seat add` offers to when a dsh seat's profile is not there. By hand, from dsh's `sdk` template, once:
 
 ```sh
 dsh --profile batolin --from-default-profile sdk < /dev/null
@@ -224,7 +232,13 @@ This takes in the dsh account at `~/.dsh` and, with dsh's own `dsh plugin` comma
 
 `~/.dsh` is your everyday dsh, so it counts as an account only when you take it in yourself. `btl start` lists dsh, not selected, and taking in another `DSH_HOME` does not take `~/.dsh` in with it.
 
-**A seat started by a message**, as in section 6, with `"kind": "dsh"`, the profile in `argv` and the model in `options`:
+**A seat started by a message**, as in section 6, with the provider and model dsh is to use:
+
+```sh
+btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provider> --model <model>
+```
+
+It runs in the profile `batolin` unless `--profile` names another; `--account <DSH_HOME>` names another dsh home. It writes `"kind": "dsh"`, the profile in `argv` and the model in `options`:
 
 ```json
 {
