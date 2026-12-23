@@ -9,29 +9,39 @@ import type { RunEvent } from "../src/local/store/store.ts";
 // and what each failure comes to. The end-to-end behaviour: hub/share-live-seats.test.ts.
 
 /** `seats`: by name, whether it is in use. `answers`: what registering a name throws, if so. */
-function rig(seats: Record<string, boolean>, answers: Record<string, ProtocolError> = {}) {
+function rig(
+  seats: Record<string, boolean>,
+  answers: Record<string, ProtocolError> = {},
+  sources: string[] = [],
+) {
   const held = new Set<string>();
   const asked: string[] = [];
   const events: RunEvent[] = [];
   const gone: [string, Refusal][] = [];
   const retried: [string, string][] = [];
   let joined = true;
+  let changed: (line: string) => void = () => {};
   let now = 1_000_000;
   const existing = new ExistingSeats({
     names: {
       isJoined: () => joined,
-      holds: (_line, _kind, name) => held.has(name),
-      register: async (_line, _kind, name) => {
-        asked.push(name);
-        const e = answers[name];
+      holds: (_line, kind, name) => held.has(kind === "seat" ? name : `source ${name}`),
+      register: async (_line, kind, name) => {
+        const as = kind === "seat" ? name : `source ${name}`;
+        asked.push(as);
+        const e = answers[as];
         if (e !== undefined) throw e;
-        held.add(name);
+        held.add(as);
         return 1;
       },
       locks: new NameLocks(),
     },
     joined: () => (joined ? ["team"] : []),
     seats: () => Object.keys(seats),
+    sources: () => sources,
+    onLineChanged: (l) => {
+      changed = l;
+    },
     inUse: (_line, seat) => seats[seat] === true,
     declared: (_line, seat) => seat === "declared",
     record: (e) => events.push(e),
@@ -52,6 +62,7 @@ function rig(seats: Record<string, boolean>, answers: Record<string, ProtocolErr
     events,
     gone,
     answers,
+    changed: (line: string) => changed(line),
     leave: () => {
       joined = false;
     },
@@ -133,5 +144,42 @@ describe("the seats a line had before it was joined", () => {
     await f.existing.afterHello();
     assert.equal(f.asked.length, 3, "a new hello: at once");
     assert.deepEqual(f.retried, [["a", "internal"]], "told once");
+  });
+
+  // Fails if a source is not registered, one the rules do not bind yet is let go or asked for
+  // again at every look, or not once the rules change; if a seat by the same name is taken for
+  // it; or if what is waiting is not listed with why, and when it is tried again.
+  it("sources: registered; refused: kept, and tried again when the rules change", async () => {
+    const r = rig({ ci: true }, { "source ci": refusal("not_allowed") }, ["ci", "cron"]);
+    assert.equal(r.existing.source("team", "cron"), "pending", "not asked yet");
+    assert.deepEqual(r.existing.registering()[0], {
+      line: "team",
+      kind: "seat",
+      name: "ci",
+      last_error: null,
+      next_at: null,
+    });
+    await r.existing.reconcile();
+    assert.deepEqual(r.asked, ["ci", "source ci", "source cron"]);
+    assert.equal(r.existing.source("team", "cron"), null);
+    assert.equal(r.existing.source("team", "ci"), "refused");
+    assert.deepEqual([r.gone, r.retried], [[], []], "no seat's notice, nothing let go");
+    assert.deepEqual(
+      r.events.map((e) => [e.seat, e.reason]),
+      [["ci", "not_allowed"]],
+    );
+    const at = new Date(1_000_000 + EXISTING_RETRY_FIRST_MS).toISOString();
+    assert.deepEqual(r.existing.registering(), [
+      { line: "team", kind: "source", name: "ci", last_error: "not_allowed", next_at: at },
+    ]);
+    await r.existing.reconcile();
+    assert.equal(r.asked.length, 3, "not again so soon");
+    delete r.answers["source ci"];
+    r.changed("team");
+    await r.existing.reconcile();
+    assert.equal(r.existing.source("team", "ci"), null);
+    assert.deepEqual(r.existing.registering(), []);
+    r.leave();
+    assert.equal(r.existing.source("team", "new"), null, "a line only here");
   });
 });
