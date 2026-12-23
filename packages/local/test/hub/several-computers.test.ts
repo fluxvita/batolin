@@ -12,9 +12,10 @@ import {
   severalComputers,
 } from "../../src/cli/commands/several.ts";
 import { type Client, RequestError } from "../../src/client.ts";
-import { writeCloudFile } from "../../src/cloud/cloud-file.ts";
-import { deviceKey } from "../../src/device-key.ts";
-import { Sandbox, writeFileSync } from "../helpers.ts";
+import { prepareHome } from "../../src/home.ts";
+import { hubDir } from "../../src/hub/lan/control.ts";
+import { initHub } from "../../src/hub/lan/hub-data.ts";
+import { Sandbox } from "../helpers.ts";
 import { type Computer, computer, freePort, PASS } from "./lan-network.ts";
 
 // batolin start's several-computers step (4.13, decision 0041). With scripted answers: what is
@@ -47,15 +48,34 @@ function answers(script: [RegExp, unknown][]) {
 
 type Ask = (op: string, params: Record<string, unknown>) => unknown;
 
+/** What local.status says this computer is registered to. */
+type Cloud = {
+  state: string;
+  mode?: string;
+  origin?: string;
+  device_id?: string;
+  lines?: string[];
+};
+const NONE: Cloud = { state: "none" };
+const MEMBER: Cloud = {
+  state: "connected",
+  mode: "lan",
+  origin: "https://192.0.2.7:7443",
+  device_id: "me",
+  lines: [],
+};
+
 /** The step on a data directory of its own, its commands recorded, not run. */
-function rig(t: TestContext, script: [RegExp, unknown][], ask: Ask = () => ({})) {
+function rig(t: TestContext, script: [RegExp, unknown][], o: { cloud?: Cloud; ask?: Ask } = {}) {
   const sb = new Sandbox(t);
   const said: string[] = [];
   const ran: string[] = [];
   const a = answers(script);
+  const now = { cloud: o.cloud ?? NONE };
   const client = {
     request: async (op: string, params: Record<string, unknown> = {}) => {
-      const r = ask(op === "cloud.control" ? String(params["operation"]) : op, params);
+      if (op === "local.status") return { cloud: now.cloud };
+      const r = o.ask?.(op === "cloud.control" ? String(params["operation"]) : op, params) ?? {};
       if (r instanceof Error) throw r;
       return r;
     },
@@ -65,12 +85,6 @@ function rig(t: TestContext, script: [RegExp, unknown][], ask: Ask = () => ({}))
     connect: async () => client,
     emit: () => {},
   } as unknown as CommandContext;
-  const joined = () =>
-    writeCloudFile(sb.home, {
-      origin: "https://cloud.example.test",
-      device_id: deviceKey(sb.home).thumbprint,
-      device_name: "desk",
-    });
   const go = (run: SeveralDeps["run"] = async () => 0, more: SeveralDeps = {}) =>
     severalComputers(
       ctx,
@@ -85,20 +99,8 @@ function rig(t: TestContext, script: [RegExp, unknown][], ask: Ask = () => ({}))
         },
       },
     );
-  return { sb, said, ran, go, joined, ...a };
-}
-
-/** A LAN member's cloud.json, as far as this step looks at it. */
-function member(t: TestContext, script: [RegExp, unknown][], ask: Ask) {
-  const r = rig(t, script, (op, params) => {
-    if (op === "local.status") return { cloud: { device_id: "me", lines: here } };
-    return ask(op, params);
-  });
-  let here: string[] = [];
-  const set = (lines: string[]) => {
-    here = lines;
-  };
-  return { ...r, here: set };
+  const part = () => partOf(client, sb.home, ctx.signal);
+  return { sb, said, ran, go, now, part, ...a };
 }
 
 describe("start's several-computers step", () => {
@@ -106,7 +108,7 @@ describe("start's several-computers step", () => {
   // giving the question up (Ctrl-C) is taken for it.
   it("not now: kept, nothing run; given up: asked again", async (t) => {
     const r = rig(t, [[/Several computers/, "Not now"]]);
-    assert.equal(partOf(r.sb.home), null);
+    assert.equal(await r.part(), null);
     assert.equal(answeredLater(r.sb.home), false);
     assert.deepEqual(await r.go(), { failed: false });
     assert.equal(answeredLater(r.sb.home), true);
@@ -120,12 +122,32 @@ describe("start's several-computers step", () => {
 
   // Fails if a device on a public cloud is taken through a LAN hub's steps.
   it("a public cloud's device: said, nothing done", async (t) => {
-    const r = rig(t, []);
-    r.joined();
-    assert.equal(partOf(r.sb.home), "cloud");
+    const cloud = { state: "connected", mode: "cloud", origin: "https://cloud.example.test" };
+    const r = rig(t, [], { cloud });
+    assert.equal(await r.part(), "cloud");
     assert.deepEqual(await r.go(), { failed: false });
     assert.deepEqual([r.asked, r.ran], [[], []]);
     assert.match(r.said.join("\n"), /public cloud/);
+  });
+
+  // Fails if a computer with hub files that is registered to another hub (it gave its own up and
+  // joined that) is taken for its old hub's computer, which would start that hub again; or if one
+  // registered to its own is not taken for it.
+  it("hub files here: its hub's computer only while registered to it", async (t) => {
+    const r = rig(t, [], { cloud: MEMBER });
+    const dir = prepareHome(hubDir(r.sb.home), undefined, { socket: false }).path;
+    const { file } = initHub(dir, {
+      networkId: Buffer.alloc(16, 9).toString("base64url"),
+      port: 7443,
+      listen: { address: null, explicit: true, interface: null, network: null, gateway: null },
+    });
+    assert.equal(await r.part(), "member");
+    r.now.cloud = { ...MEMBER, origin: `https://127.0.0.1:${file.port}` };
+    assert.equal(await r.part(), "hub");
+    r.now.cloud = { ...MEMBER, origin: "https://127.0.0.1:7999" };
+    assert.equal(await r.part(), "member", "another port: not this hub");
+    r.now.cloud = NONE;
+    assert.equal(await r.part(), null, "given up, registered nowhere");
   });
 
   // Fails if the hubs nearby are not offered with typing an address, an address typed is not the
@@ -162,8 +184,9 @@ describe("start's several-computers step", () => {
 });
 
 describe("the lines a member takes part in", () => {
-  /** A cloud.json that is there and not a public cloud's: all the step looks at. */
-  const lan = (r: { sb: Sandbox }) => writeFileSync(join(r.sb.home, "cloud.json"), "{}");
+  /** A member of a LAN hub, taking part in the lines `here`. */
+  const member = (t: TestContext, script: [RegExp, unknown][], ask: Ask, here: string[] = []) =>
+    rig(t, script, { ask, cloud: { ...MEMBER, lines: here } });
   const confirms: SeveralDeps["run"] = async (c) => {
     c.emit({ state: "confirmed" }, () => "");
     return 0;
@@ -175,9 +198,7 @@ describe("the lines a member takes part in", () => {
   it("chosen among the account's, none at first; one: made the current line", async (t) => {
     const available = [{ line: "team" }, { line: "lab" }, { line: "old" }];
     const ask: Ask = (op) => (op === "line.available" ? available : {});
-    const two = member(t, [[/takes part in/, ["team", "lab"]]], ask);
-    lan(two);
-    two.here(["old"]);
+    const two = member(t, [[/takes part in/, ["team", "lab"]]], ask, ["old"]);
     assert.deepEqual(await two.go(confirms), { failed: false });
     assert.deepEqual(two.ran, ["device lines add team lab"]);
     for (const [answer, more] of [
@@ -192,13 +213,10 @@ describe("the lines a member takes part in", () => {
         ],
         ask,
       );
-      lan(one);
       await one.go(confirms);
       assert.deepEqual(one.ran, ["device lines add lab", ...more]);
     }
-    const all = member(t, [], ask);
-    lan(all);
-    all.here(["team", "lab", "old"]);
+    const all = member(t, [], ask, ["team", "lab", "old"]);
     assert.deepEqual(await all.go(confirms), { failed: false });
     assert.deepEqual([all.asked, all.ran], [[], []]);
   });
@@ -218,19 +236,16 @@ describe("the lines a member takes part in", () => {
         ],
         (op) => (op === "line.available" ? answer : {}),
       );
-      lan(r);
       assert.deepEqual(await r.go(confirms), { failed: false });
       assert.deepEqual(r.ran, ["device lines add team"]);
       const none = member(t, [[/as the other/, ""]], (op) =>
         op === "line.available" ? answer : {},
       );
-      lan(none);
       assert.deepEqual(await none.go(confirms), { failed: false });
       assert.deepEqual(none.ran, []);
     }
     const off = new RequestError({ code: "offline", message: "the hub cannot be reached now" });
     const r = member(t, [], (op) => (op === "line.available" ? off : {}));
-    lan(r);
     assert.deepEqual(await r.go(confirms), { failed: true });
     assert.deepEqual(r.asked, []);
   });

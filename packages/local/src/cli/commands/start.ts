@@ -1048,7 +1048,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       let lineNow = line;
       let hint = false;
       if (interactive && !yes && !ctx.json) {
-        const before = partOf(home) !== null || answeredLater(home);
+        const before = (await partOf(client, home, ctx.signal)) !== null || answeredLater(home);
         const wrong = check.code !== EXIT.ok && check.code !== EXIT.problems;
         if (several || (!before && !wrong && check.code !== EXIT.problems)) {
           const r = await severalComputers(ctx, { home, line, say }, deps.several);

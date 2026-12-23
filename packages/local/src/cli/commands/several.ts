@@ -7,8 +7,7 @@
 
 import { join } from "node:path";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
-import { AbortedError, RequestError } from "../../client.ts";
-import { readCloudFile } from "../../cloud/cloud-file.ts";
+import { AbortedError, type Client, RequestError } from "../../client.ts";
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { hubDir, hubStatus, runningHub } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
@@ -60,12 +59,24 @@ export function answeredLater(home: string): boolean {
   }
 }
 
-/** This computer's part: its hub runs (or ran) here, a member of one, a public cloud's, none. */
-export function partOf(home: string): "hub" | "member" | "cloud" | null {
-  if (readHub(hubDir(home)) !== null) return "hub";
-  const cloud = readCloudFile(home);
-  if (cloud.kind === "absent") return null;
-  return cloud.kind === "present" && cloud.file.mode !== "lan" ? "cloud" : "member";
+/** This computer's part: a hub's own computer, a member of one, a public cloud's, none. */
+export type Part = "hub" | "member" | "cloud" | null;
+
+/**
+ * This computer's part, from what its local process says it is registered to: the one place this
+ * step learns it. With hub files here, it is that hub's computer only while registered to it, at
+ * 127.0.0.1 and its port: one that gave its hub up and joined another's is a member there.
+ */
+export async function partOf(client: Client, home: string, signal: AbortSignal): Promise<Part> {
+  const { cloud } = (await client.request("local.status", {}, { signal })) as {
+    cloud?: { state?: unknown; mode?: unknown; origin?: unknown } | null;
+  };
+  if (cloud == null || cloud.state === "none") return null;
+  if (cloud.mode === "cloud") return "cloud";
+  if (typeof cloud.origin !== "string") return "member";
+  const at = new URL(cloud.origin);
+  const own = at.hostname === "127.0.0.1" ? readHub(hubDir(home)) : null;
+  return own !== null && Number(at.port) === own.file.port ? "hub" : "member";
 }
 
 /** The person gave the step up (Ctrl-C, nothing typed, a command declined): no failure. */
@@ -144,7 +155,7 @@ class Step {
   }
 
   async go(): Promise<void> {
-    let part = partOf(this.o.home);
+    let part = await this.part();
     if (part === "cloud") {
       this.o.say(
         "this computer is registered with a public cloud: this step is for a hub on the local network only, nothing done",
@@ -195,6 +206,10 @@ class Step {
       });
     }
     return (last ?? {}) as Record<string, unknown>;
+  }
+
+  private async part(): Promise<Part> {
+    return partOf(await this.ctx.connect(), this.o.home, this.ctx.signal);
   }
 
   private async typed(prompt: string): Promise<string> {
@@ -323,10 +338,10 @@ class Step {
   // ---- another computer ----
 
   private async asMember(): Promise<void> {
-    if (readCloudFile(this.o.home).kind === "absent") {
+    if ((await this.part()) === null) {
       this.single = "batolin device join --lan";
       await this.run(deviceJoin, { lan: true }, [await this.hubAddress()]);
-      if (readCloudFile(this.o.home).kind === "absent") throw new GaveUp("not joined");
+      if ((await this.part()) === null) throw new GaveUp("not joined");
       this.done.push("this computer has joined the hub");
     } else this.o.say("this computer has joined a hub");
 
