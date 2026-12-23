@@ -1079,7 +1079,12 @@ describe("the local process restarted mid-commit (review of #191)", () => {
         LISTEN,
         PORT,
       ),
-      /went/,
+      // Said too: what to do then, with whether it was sent still told.
+      (e: unknown) =>
+        e instanceof ProtocolError &&
+        e.code === "offline" &&
+        e.extra["sent"] === true &&
+        /went\. Run batolin hub accept again on this computer/.test(e.message),
     );
     assert.equal(readAcceptRecord(s.dir)?.stage, "committing", "kept: no answer is no failure");
     assert.ok(existsSync(join(s.dir, "control.db")));

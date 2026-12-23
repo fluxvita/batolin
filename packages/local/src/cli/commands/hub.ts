@@ -112,21 +112,38 @@ export const hubStatusCommand: Command = {
   },
 };
 
+/** How long hub start waits for this machine's local process to be connected to the hub. */
+const CONNECT_WAIT_MS = 5_000;
+
 /**
- * The hub just started here: this machine's own local process, if it runs and is not connected,
- * connects to it now (device.connect), instead of after its back-off (up to a minute on a LAN).
- * Nothing is said if it cannot be asked: it connects on its own later.
+ * The hub runs here: this machine's own local process, started if it is not running, connects to
+ * it now (device.connect) instead of after its back-off (up to a minute on a LAN), and is waited
+ * for a little: the next command (device approve, line share) goes through it. What is in the
+ * way is said on standard error; the hub runs all the same.
  */
 async function connectHere(ctx: CommandContext): Promise<void> {
   try {
-    const client = await ctx.connect({ autospawn: false });
-    const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
-      cloud?: { state?: unknown } | null;
+    const client = await ctx.connect();
+    const state = async () => {
+      const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
+        cloud?: { state?: unknown } | null;
+      };
+      return status.cloud?.state;
     };
-    if (status.cloud != null && status.cloud.state !== "connected") {
-      await client.request("device.connect", {}, { signal: ctx.signal });
+    if ((await state()) === "connected") return;
+    await client.request("device.connect", {}, { signal: ctx.signal });
+    const deadline = Date.now() + CONNECT_WAIT_MS;
+    while (Date.now() < deadline) {
+      if ((await state()) === "connected") return;
+      await new Promise((r) => setTimeout(r, 50));
     }
-  } catch {}
+    ctx.stderr.write(
+      "batolin: this computer has not connected to its hub yet; batolin status shows when it has\n",
+    );
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    ctx.stderr.write(`batolin: this computer is not connected to its hub: ${visible(why)}\n`);
+  }
 }
 
 /** What hub status says of the hub `s`, line by line. */
@@ -392,6 +409,7 @@ export const hubStart: Command = {
       if (pid !== null) {
         const allow = values["allow-idle-sleep"] === true;
         const changed = setAllowIdleSleep(dir, allow);
+        await connectHere(ctx);
         ctx.emit({ state: "running", pid, allow_idle_sleep: allow }, () =>
           [
             `the hub is running already (pid ${pid})`,
