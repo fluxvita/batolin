@@ -2,6 +2,7 @@
 // cloud `rules pull <line>` and `rules push <line>` (4.13; 4.14 rules.*).
 
 import type { Problem } from "@fluxvita/batolin-protocol/rules.ts";
+import { seen } from "../../checks.ts";
 import { RequestError } from "../../client.ts";
 import { upstreamForEnv } from "../../cloud/deployment.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -32,7 +33,7 @@ export function formatProblems(r: CheckResult): string {
   const lines = r.problems.map((p) => {
     const at = p.line !== undefined ? `:${p.line}:${p.column ?? 1}` : "";
     const path = p.path === "" ? "" : `${p.path}: `;
-    return `${p.file}${at}: ${p.severity}: ${path}${p.message}`;
+    return seen(`${p.file}${at}: ${p.severity}: ${path}${p.message}`);
   });
   const errors = r.problems.filter((p) => p.severity === "error").length;
   const warnings = r.problems.length - errors;

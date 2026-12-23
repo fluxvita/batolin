@@ -4,6 +4,21 @@
 // do); `code` names the check, a fixed English word; the other fields depend on the check. Only
 // errors change an exit code. rules.check's severity (error or warning) is taken as the level.
 
+import { UNSEEN } from "./cloud/join.ts";
+
+/**
+ * Text that may come from elsewhere (a directory's name, which a session can choose, 4.13 `seat
+ * add`; what a host answered), as it may go to a terminal on a line of ours: a character that is
+ * not seen as it is (an escape sequence's start, a line break, a direction mark) as "?", so it
+ * can neither forge a line nor change the terminal.
+ */
+export function seen(text: string): string {
+  return text.replace(new RegExp(`[${UNSEEN}]`, "gu"), "?");
+}
+
+/** Whether `text` has none of them: a command holding it can be given to copy. */
+export const allSeen = (text: string) => seen(text) === text;
+
 /** How much a finding matters (4.13). */
 export type CheckLevel = "error" | "warning" | "info";
 
@@ -60,5 +75,5 @@ export function hasErrors(checks: readonly Check[]): boolean {
  */
 export function checkText(c: Check): string {
   const file = c["file"];
-  return `${c.level}: ${typeof file === "string" ? `${file}: ` : ""}${c.message}`;
+  return seen(`${c.level}: ${typeof file === "string" ? `${file}: ` : ""}${c.message}`);
 }

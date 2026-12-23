@@ -21,7 +21,7 @@ import { lstatSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
-import { type Check, checkText, countLevels } from "../../checks.ts";
+import { type Check, checkText, countLevels, seen } from "../../checks.ts";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import { readOwnFile } from "../../files.ts";
 import { DISABLED_FILE, isDisabled, prepareHome, resolveHome } from "../../home.ts";
@@ -604,7 +604,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       }
       const lines = new Lines(ctx);
       const say = (text: string) => {
-        if (!ctx.json) ctx.stdout.write(`${text}\n`);
+        if (!ctx.json) ctx.stdout.write(`${seen(text)}\n`);
       };
       let failed = false;
 
@@ -1101,7 +1101,7 @@ async function askEach(
   for (const a of accounts) {
     if (a.found_by === "default") continue;
     term.output.write(
-      `Take in ${a.config_dir} (${FOUND_BY[a.found_by]})? ${a.selected ? "[Y/n]" : "[y/N]"} `,
+      `Take in ${visible(a.config_dir)} (${FOUND_BY[a.found_by]})? ${a.selected ? "[Y/n]" : "[y/N]"} `,
     );
     const answer = await lines.next();
     if (answer === null) return "aborted";

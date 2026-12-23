@@ -3,6 +3,7 @@
 // status.follow, seat.wait, the state object). A source's state object has only line, seat,
 // state, since and usage, and is shown so.
 
+import { allSeen, seen } from "../../checks.ts";
 import type { Client, OpenStream } from "../../client.ts";
 import { AbortedError, RequestError } from "../../client.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
@@ -60,8 +61,8 @@ export const WAIT_DEFAULT_MS = 10 * 60_000;
 function launcherText(view: unknown): string | null {
   if (typeof view !== "object" || view === null) return null;
   const { code, ...params } = view as Record<string, unknown>;
-  const rest = Object.entries(params).map(([k, v]) => `${k} ${String(v)}`);
-  return rest.length === 0 ? String(code) : `${String(code)} (${rest.join(", ")})`;
+  const rest = Object.entries(params).map(([k, v]) => `${k} ${seen(String(v))}`);
+  return rest.length === 0 ? seen(String(code)) : `${seen(String(code))} (${rest.join(", ")})`;
 }
 
 /** What a seat's row notes: waiting for a person, the launcher's account, unconfirmed ones. */
@@ -91,7 +92,7 @@ function usageCell(o: StateObject): string {
 /** Unclaimed sessions of the same name (4.2), by name; `-` when none. */
 function sameCell(o: StateObject): string {
   const same = Array.isArray(o["same_name"]) ? (o["same_name"] as { name: string }[]) : [];
-  return same.length === 0 ? "-" : same.map((s) => s.name).join(", ");
+  return same.length === 0 ? "-" : same.map((s) => seen(s.name)).join(", ");
 }
 
 /** A row of the table `status` prints (exported for tests). */
@@ -308,8 +309,8 @@ export function showSeat(o: StateObject): string {
     `state: ${shown(o.state)} (since ${since})`,
     ...(where.length === 0 ? [] : [`where: ${where.join("; ")}`]),
     `instance: ${shown(String(o["instance"] ?? "-"))}`,
-    `host: ${String(o["host"] ?? "-")}`,
-    `session: ${String(o["session_id"] ?? "-")}`,
+    `host: ${seen(String(o["host"] ?? "-"))}`,
+    `session: ${seen(String(o["session_id"] ?? "-"))}`,
     `last active: ${String(o["last_active"] ?? "-")}`,
     `capabilities: ${
       caps === null
@@ -322,7 +323,7 @@ export function showSeat(o: StateObject): string {
     `unconfirmed: ${String(o["unconfirmed"] ?? 0)}`,
     `usage: ${list(usageText(o["usage"]))}`,
     `waiting for: ${shown(String(o["waiting_for"] ?? "-"))}`,
-    `same-name sessions: ${list(sameName.map((s) => `${s.name} (session ${s.session_id}${s.pid === null ? "" : `, pid ${s.pid}`})`))}`,
+    `same-name sessions: ${list(sameName.map((s) => `${seen(s.name)} (session ${seen(s.session_id)}${s.pid === null ? "" : `, pid ${s.pid}`})`))}`,
     `session name: ${typeof o["name_mismatch"] === "string" ? `${shown(o["name_mismatch"])} (not this seat's)` : "-"}`,
     `launcher: ${launcherText(o["launcher"]) ?? "-"}`,
     `open: ${open === null ? "-" : openText(open)}`,
@@ -340,7 +341,10 @@ function usageText(usage: unknown): string[] {
 
 /** The command and the environment to run it in (4.14 `open`), for a person to copy. */
 function openText(open: { argv: string[]; env: Record<string, string> }): string {
-  return shellLine(open.argv, open.env);
+  const line = shellLine(open.argv, open.env);
+  return allSeen(line)
+    ? line
+    : `${seen(line)} (not to be copied: it has characters that are not seen as they are; open the session yourself)`;
 }
 
 export const seatShow: Command = {

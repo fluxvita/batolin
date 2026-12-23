@@ -23,6 +23,7 @@
 import { existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
+import { seen } from "../../checks.ts";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import { type CloudFile, readCloudFile } from "../../cloud/cloud-file.ts";
 import { lookForIt, upstreamForEnv } from "../../cloud/deployment.ts";
@@ -250,9 +251,9 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       }
       const home = prepareHome(resolveHome(ctx.env)).path;
       const say = (text: string) => {
-        if (!ctx.json) ctx.stdout.write(`${text}\n`);
+        if (!ctx.json) ctx.stdout.write(`${seen(text)}\n`);
       };
-      const warn = (text: string) => ctx.stderr.write(`batolin: warning: ${text}\n`);
+      const warn = (text: string) => ctx.stderr.write(`batolin: warning: ${seen(text)}\n`);
       let client = await running(ctx);
       if (client !== null && client.caller.kind !== "operator") {
         throw new RequestError({

@@ -6,6 +6,7 @@
 
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { seen } from "../../checks.ts";
 import { type Client, RequestError } from "../../client.ts";
 import { existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
@@ -353,10 +354,10 @@ export const accountLs: Command = {
       table(
         ["CONFIG DIR", "", "LABEL", "HOOK", "SESSIONS", "QUOTA"],
         accounts.map((a) => [
-          a.config_dir || "-",
+          seen(a.config_dir) || "-",
           a.default ? "default" : "",
-          // Checked by the local process (no unseen characters), as accounts.json is read.
-          a.label ?? "-",
+          // One not given is the directory's own name.
+          seen(a.label ?? "-"),
           a.hook,
           a.sessions,
           quotaText(a.quota),
@@ -428,8 +429,8 @@ export const accountAdd: Command = {
     if (!ctx.json) {
       ctx.stdout.write(
         r.changed
-          ? `batolin looks for sessions in ${dir} now${r.backup === null ? "" : ` (config.json as it was: ${r.backup})`}\n`
-          : `${dir} is an account batolin looks in already\n`,
+          ? `batolin looks for sessions in ${seen(dir)} now${r.backup === null ? "" : ` (config.json as it was: ${r.backup})`}\n`
+          : `${seen(dir)} is an account batolin looks in already\n`,
       );
     }
     // The other half of taking it in: its hook (as hook install --config-dir).
@@ -443,7 +444,7 @@ export const accountAdd: Command = {
     });
     if (hook !== EXIT.ok) {
       ctx.stderr.write(
-        `batolin: the account is in scan, its hook is not installed: fix that, then run batolin account add ${dir} again\n`,
+        `batolin: the account is in scan, its hook is not installed: fix that, then run batolin account add ${seen(dir)} again\n`,
       );
     }
     return hook ?? EXIT.ok;
@@ -495,8 +496,8 @@ export const accountRm: Command = {
     if (!ctx.json) {
       ctx.stdout.write(
         r.changed
-          ? `batolin no longer looks for sessions in ${dir}${r.backup === null ? "" : ` (config.json as it was: ${r.backup})`}\n`
-          : `${dir} is not an account batolin looks in\n`,
+          ? `batolin no longer looks for sessions in ${seen(dir)}${r.backup === null ? "" : ` (config.json as it was: ${r.backup})`}\n`
+          : `${seen(dir)} is not an account batolin looks in\n`,
       );
     }
     // The other half of taking it out: its hook (as hook uninstall --config-dir); no use left.
@@ -512,7 +513,7 @@ export const accountRm: Command = {
     });
     if (hook !== EXIT.ok) {
       ctx.stderr.write(
-        `batolin: the account is out of scan, its hook is still there: fix that, then run batolin account rm ${dir} again\n`,
+        `batolin: the account is out of scan, its hook is still there: fix that, then run batolin account rm ${seen(dir)} again\n`,
       );
     }
     return hook ?? EXIT.ok;
