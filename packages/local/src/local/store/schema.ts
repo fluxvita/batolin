@@ -414,9 +414,9 @@ const CLOUD_LINES_HOLDS = `
   ALTER TABLE cloud_lines ADD COLUMN holds TEXT NOT NULL DEFAULT '[]';
 `;
 
-// The last instance there was on this device when a line was joined (5.0 "参加时已经在的席位"): one no
-// newer was here before, and gets a successor when joining changes its name's holder. 0 for a
-// line joined before this was recorded: none is taken to have been here.
+// The last instance there was on this device when a line was joined (5.0): one no newer was here
+// before, and gets a successor when joining changes its name's holder. 0 for a line joined before
+// this was recorded: none is taken to have been here.
 const CLOUD_LINES_INSTANCES_BEFORE = `
   ALTER TABLE cloud_lines ADD COLUMN instances_before INTEGER NOT NULL DEFAULT 0;
 `;

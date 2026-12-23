@@ -79,10 +79,11 @@ const send = (from: Client, subject: string, body: string, more: object = {}) =>
     (e: RequestError) => `${e.code}${e.details["pending"] === true ? ", pending" : ""}`,
   );
 
-/** Shares team on `c`, as a person does. */
-async function share(c: Computer): Promise<void> {
+/** Shares team on `c`, as a person does; what it said. */
+async function share(c: Computer): Promise<{ stdout: string; stderr: string }> {
   const r = await c.cli(["line", "share", "team", "--passphrase-file", c.passFile]);
   assert.equal(r.code, EXIT.ok, r.stderr);
+  return r;
 }
 
 /** `b` joins the hub at `port`, approved on `a`. */
@@ -266,6 +267,9 @@ describe("a line shared while seats run on it", () => {
     const waiting = Promise.all([waitFor(id), waitFor(handed)]);
     const add = await d.cli(["device", "lines", "add", "team", "--passphrase-file", d.passFile]);
     assert.equal(add.code, EXIT.ok, add.stderr);
+    assert.match(add.stderr, /^its seats here go on the hub too: dev, rev$/m);
+    assert.match(add.stdout, /^registered on the hub: 1 \(dev\)$/m);
+    assert.match(add.stdout, /^not registered on the hub: seat rev: name_taken$/m);
     // The notice, while the seat is still there.
     let notice = "";
     await soon(async () => {
@@ -310,7 +314,15 @@ describe("a line shared while seats run on it", () => {
     });
     t.after(() => ci.close());
     assert.equal(await send(ci, "t.ci.build", "before", { dedup_key: "before" }), "ok");
-    await share(c);
+    const s = await sessions(t, c, ["dev"]);
+    assert.ok(s["dev"]);
+    // Said before it is submitted, and what came of each after.
+    const said = await share(c);
+    assert.match(said.stderr, /^its seats here go on the hub too: dev$/m);
+    assert.match(said.stderr, /^its sources here go on the hub too: ci$/m);
+    assert.match(said.stderr, /^not registered by the rules of team as they are, .*: ci \(/m);
+    assert.match(said.stdout, /^registered on the hub: 1 \(dev\)$/m);
+    assert.match(said.stdout, /^not registered on the hub: source ci: not_allowed$/m);
     type Status = { cloud: { device_id: string; registering: { name: string }[] } };
     const cloud = async () => ((await c.request("local.status")) as Status).cloud;
     const why = async () => JSON.stringify((await cloud()).registering);
