@@ -36,6 +36,7 @@ import { processAlive } from "../../local/lock.ts";
 import type { ProcessSnapshots } from "../../local/proctree.ts";
 import { exited, lockingProcess } from "../../local/stop.ts";
 import { Store } from "../../local/store/store.ts";
+import { seen } from "../../seen.ts";
 import {
   applyPlugin,
   type PluginPlan,
@@ -277,9 +278,9 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       }
       const home = prepareHome(resolveHome(ctx.env)).path;
       const say = (text: string) => {
-        if (!ctx.json) ctx.stdout.write(`${text}\n`);
+        if (!ctx.json) ctx.stdout.write(`${seen(text)}\n`);
       };
-      const warn = (text: string) => ctx.stderr.write(`batolin: warning: ${text}\n`);
+      const warn = (text: string) => ctx.stderr.write(`batolin: warning: ${seen(text)}\n`);
       let client = await running(ctx);
       if (client !== null && client.caller.kind !== "operator") {
         throw new RequestError({

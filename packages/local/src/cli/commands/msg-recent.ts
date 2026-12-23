@@ -2,6 +2,7 @@
 // the latest messages on a subject, newest first. A caller that may see envelopes only (4.14)
 // gets no bodies, and none are printed.
 
+import { seenText } from "../../seen.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 import { count, type From, fromText, onLine, str } from "../text.ts";
 
@@ -39,7 +40,8 @@ export const msgRecent: Command = {
               .map((m) => {
                 const head = `${m.id}  ${m.ts}  ${fromText(m.from)}  ${m.subject}`;
                 if (m.body === undefined) return head;
-                const body = m.body.endsWith("\n") ? m.body.slice(0, -1) : m.body;
+                // Any session's words: cleaned first, so each line is seen to be under its message.
+                const body = seenText(m.body).replace(/\n$/, "");
                 return `${head}\n${body.replace(/^/gm, "  ")}`;
               })
               .join("\n"),
