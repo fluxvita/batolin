@@ -359,7 +359,7 @@ describe("the local process looks again (4.14 什么时候拉)", () => {
   // the run log, naming what was missing.
   it("once at a time; recorded; not again for a while after finding none", async (t) => {
     const data = dir(t);
-    writeHost(data, "dsh", { exe: "/gone/dsh", version: "0.3.0", found_by: "given" });
+    writeHost(data, "dsh", { exe: "/gone/dsh", version: "0.3.0", found_by: "path" });
     let now = 1_000_000;
     let finds: { exe: string; version: string; found_by: "fnm" } | null = null;
     let searches = 0;
@@ -394,5 +394,41 @@ describe("the local process looks again (4.14 什么时候拉)", () => {
     const { type, caller, message } = events[0] as Record<string, string>;
     assert.deepEqual([type, caller], ["setup", "batolin"]);
     assert.match(message ?? "", /\/gone\/dsh is gone; \/new\/dsh was found/);
+  });
+
+  // Fails if one a person chose is replaced the moment its file is not there (it may be being
+  // upgraded), one that came back counts the time it was gone before, or one that stays gone is
+  // never replaced.
+  it("one a person chose: only once it stays gone", async (t) => {
+    const data = dir(t);
+    const mine = join(data, "dsh");
+    writeHost(data, "dsh", { exe: mine, version: "0.3.0", found_by: "given" });
+    let now = 1_000_000;
+    let searches = 0;
+    const r = new HostRefinder({
+      home: data,
+      env: {},
+      log: () => {},
+      record: () => {},
+      found: () => {},
+      now: () => now,
+      search: async () => {
+        searches++;
+        return null;
+      },
+    });
+    assert.equal(r.looking("dsh"), true, "not started with another meanwhile");
+    now += 90_000;
+    r.looking("dsh");
+    writeFileSync(mine, "");
+    assert.equal(r.looking("dsh"), false);
+    rmSync(mine);
+    r.looking("dsh");
+    now += 90_000;
+    r.looking("dsh");
+    assert.equal(searches, 0);
+    now += 60_000;
+    r.looking("dsh");
+    assert.equal(searches, 1);
   });
 });

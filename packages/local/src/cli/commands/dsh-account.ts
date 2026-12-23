@@ -29,6 +29,9 @@ import { confirm } from "./hook-setup.ts";
 /** How long one `dsh` command may take before it is ended. */
 const DSH_TIMEOUT_MS = 120_000;
 
+/** After the time limit's SIGTERM, how long before its process group is killed. */
+const KILL_AFTER_MS = 2_000;
+
 /** The data directory a dsh account is: the one given, else ~/.dsh; as its real path. */
 function dshHomeOf(ctx: CommandContext, positionals: string[]): string {
   if (positionals.length > 1) throw new UsageError("takes at most one DSH_HOME directory");
@@ -49,12 +52,13 @@ function isDir(path: string): boolean {
   }
 }
 
-/** Runs `dsh` with the account's DSH_HOME; never through a shell. */
-function runDsh(
+/** Runs `dsh` with the account's DSH_HOME; never through a shell, its standard input empty. */
+export function runDsh(
   ctx: CommandContext,
   exe: string,
   dshHome: string,
   args: string[],
+  timeoutMs: number = DSH_TIMEOUT_MS,
 ): Promise<{ code: number | null; output: string }> {
   return new Promise((done) => {
     let output = "";
@@ -64,9 +68,11 @@ function runDsh(
       const path = exe.startsWith("/")
         ? `${dirname(exe)}${delimiter}${ctx.env["PATH"] ?? ""}`
         : (ctx.env["PATH"] ?? "");
+      // A process group of its own: ended whole at the time limit, what it started with it.
       child = spawn(exe, args, {
         env: { ...ctx.env, PATH: path, DSH_HOME: dshHome },
         stdio: ["ignore", "pipe", "pipe"],
+        detached: true,
       });
     } catch (error) {
       done({ code: null, output: (error as Error).message });
@@ -77,7 +83,20 @@ function runDsh(
     };
     child.stdout?.on("data", keep);
     child.stderr?.on("data", keep);
-    const timer = setTimeout(() => child.kill("SIGTERM"), DSH_TIMEOUT_MS);
+    const group = (signal: NodeJS.Signals) => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, signal);
+      } catch {
+        // Gone already.
+      }
+    };
+    let kill: NodeJS.Timeout | undefined;
+    // At the limit: the group asked to end, then made to after KILL_AFTER_MS.
+    const timer = setTimeout(() => {
+      group("SIGTERM");
+      kill = setTimeout(() => group("SIGKILL"), KILL_AFTER_MS);
+      kill.unref();
+    }, timeoutMs);
     timer.unref();
     child.on("error", (e) => {
       clearTimeout(timer);
@@ -85,9 +104,49 @@ function runDsh(
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      if (kill !== undefined) {
+        clearTimeout(kill);
+        group("SIGKILL");
+      }
       done({ code, output });
     });
   });
+}
+
+/** How long making a profile may take (4.13 "dsh 的专用 profile": 60 s, initial value). */
+export const PROFILE_TIMEOUT_MS = 60_000;
+
+/** Whether `<dshHome>/profiles/<profile>` is there. */
+export function hasDshProfile(dshHome: string, profile: string): boolean {
+  return isDir(join(dshHome, "profiles", profile));
+}
+
+/**
+ * Makes dsh profile `profile` from dsh's `sdk` template (`dsh --profile <profile>
+ * --from-default-profile sdk`, which makes it and exits): null, or what went wrong. Never for a
+ * profile that is there (it would be replaced by the template, a person's changes lost): the
+ * caller checks first (4.13).
+ */
+export async function createDshProfile(
+  ctx: CommandContext,
+  exe: string,
+  dshHome: string,
+  profile: string,
+): Promise<string | null> {
+  if (hasDshProfile(dshHome, profile)) return `profile ${profile} is there already: left as it is`;
+  const r = await runDsh(
+    ctx,
+    exe,
+    dshHome,
+    ["--profile", profile, "--from-default-profile", "sdk"],
+    PROFILE_TIMEOUT_MS,
+  );
+  if (r.code !== 0) {
+    return `dsh did not make profile ${profile} (exit ${r.code ?? "none"}): ${r.output.trim().split("\n")[0] ?? ""}`;
+  }
+  return hasDshProfile(dshHome, profile)
+    ? null
+    : `dsh ran, but ${profile} is not in ${dshHome}/profiles`;
 }
 
 /** Whether `exe` is dsh 0.3, and what it says its version is. */

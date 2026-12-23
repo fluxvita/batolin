@@ -425,7 +425,8 @@ export function goneHost(home: string, host: string): string | null {
 
 /**
  * Looks in the fixed places again for a host whose recorded file is gone, those the environment
- * names last, and records what is found; null when nothing is (the record is left, so doctor can say what it names).
+ * names last, and records what is found; null when nothing is (the record is left, so doctor can
+ * say what it names).
  */
 export async function searchAgain(
   home: string,

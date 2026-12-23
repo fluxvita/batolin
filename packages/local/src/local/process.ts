@@ -1,5 +1,6 @@
 import { type BigIntStats, chmodSync, lstatSync, readdirSync, renameSync } from "node:fs";
 import type { Socket } from "node:net";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
@@ -81,7 +82,7 @@ import {
   type StreamHandler,
 } from "./connections.ts";
 import { Delivery, wakeSource } from "./delivery.ts";
-import { currentHosts, goneHost, HOSTS_FILE, searchAgain } from "./host-exe.ts";
+import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { hubAcceptHandlers, ownMoved } from "./hub-accept.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
@@ -928,6 +929,7 @@ export class LocalProcess {
             session_start_hint: d?.session_start_hint ?? true,
             permission_modes: d?.permission_modes ?? [],
             skip_permission_modes: d?.skip_permission_modes ?? [],
+            session_permission_modes: d?.session_permission_modes ?? [],
             session_env: d?.session_env ?? [],
             session_only_env: d?.session_only_env ?? [],
             host_tags: d?.host_tags ?? [],
@@ -1100,6 +1102,21 @@ export class LocalProcess {
                 adoption: this.rules.adoption,
                 accountEnv: (host) => this.declarations.get(host)?.account_env,
                 accounts: (host) => this.declarations.get(host)?.accounts,
+                seatFacts: (host) => this.declarations.get(host),
+                configured: () =>
+                  configuredAccounts(extra.config?.view().config ?? null, null, (h) =>
+                    this.declarations.get(h),
+                  ),
+                hostCheck: (config, host) => {
+                  const d = this.declarations.get(host);
+                  if (d === undefined) return null;
+                  const p = checkAgainstAdapter(
+                    config,
+                    host,
+                    hostFacts(d, store?.sessionOnlyEnv() ?? []),
+                  );
+                  return p.length === 0 ? null : `${p[0]?.path}: ${p[0]?.message}`;
+                },
                 defaultAccount: (host) => this.declarations.get(host)?.default_account,
                 ...(this.accountRefs === null
                   ? {}
@@ -2468,6 +2485,8 @@ export class HostRefinder {
   };
   private readonly searching = new Set<string>();
   private readonly notBefore = new Map<string, number>();
+  /** When one a person chose was first seen gone. */
+  private readonly missing = new Map<string, number>();
 
   constructor(o: HostRefinder["o"]) {
     this.o = o;
@@ -2478,11 +2497,24 @@ export class HostRefinder {
     if (this.searching.has(host)) return true;
     const lookup = BUILTIN_HOST_LOOKUP[host];
     const gone = lookup === undefined ? null : goneHost(this.o.home, host);
-    if (lookup === undefined || gone === null) return false;
+    if (lookup === undefined || gone === null) {
+      this.missing.delete(host);
+      return false;
+    }
     const now = (this.o.now ?? Date.now)();
+    // One a person chose may be on its way back (being upgraded): given up only once it stays
+    // gone, as what is found then is no longer their choice.
+    if (readHosts(this.o.home)[host]?.found_by === "given") {
+      const since = this.missing.get(host) ?? now;
+      this.missing.set(host, since);
+      if (now - since < CHOSEN_GONE_MS) return true;
+    }
     if (now < (this.notBefore.get(host) ?? 0)) return false;
     this.searching.add(host);
-    void (this.o.search ?? searchAgain)(this.o.home, host, lookup, this.o.env)
+    // `~` by the system's record, not HOME: this process's environment may be a session's.
+    void (this.o.search ?? searchAgain)(this.o.home, host, lookup, this.o.env, {
+      home: userInfo().homedir,
+    })
       .then(
         (found) => {
           if (found === null) {
@@ -2513,6 +2545,9 @@ export class HostRefinder {
     return true;
   }
 }
+
+/** How long one a person chose has to stay gone before another is looked for. */
+const CHOSEN_GONE_MS = 2 * 60_000;
 
 /** How long after finding nothing a host is looked for again. */
 const REFIND_MS = 10 * 60_000;

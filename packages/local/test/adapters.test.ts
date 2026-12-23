@@ -153,6 +153,7 @@ describe("adapter.attach (4.14)", () => {
         session_start_hint: true,
         permission_modes: [],
         skip_permission_modes: [],
+        session_permission_modes: [],
         session_env: [],
         session_only_env: [],
         host_tags: [],
