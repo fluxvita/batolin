@@ -1230,7 +1230,8 @@ export class Callers {
   /**
    * A seat of a wildcard seat's name let go here (4.8: idle, its wildcard seat gone, or its name
    * no longer allowed): its record, credentials and what was queued go as seat.unregister's do,
-   * and every connection identified as it is retired. Called with no instance and nothing queued.
+   * and every connection identified as it is retired. A wildcard's has no instance and nothing
+   * queued by then; one whose name the hub refused (5.0) may have both.
    */
   retireName(line: string, name: string): void {
     const identities = this.o.identities;
