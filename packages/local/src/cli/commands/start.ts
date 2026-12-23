@@ -28,8 +28,10 @@ import { DISABLED_FILE, isDisabled, prepareHome, resolveHome } from "../../home.
 import { CLI_ENTRY, hookEntryPath, writeHookEntry } from "../../hook-entry.ts";
 import { AccountRefs, PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
-import { findHost, writeHost } from "../../local/host-exe.ts";
+import { findHost, type FoundBy as HostFoundBy, writeHost } from "../../local/host-exe.ts";
 import { rulesFileOf } from "../../local/line-files.ts";
+import { ProcessSnapshots, type ProcessTable } from "../../local/proctree.ts";
+import { type EnvReader, platformEnvReader } from "../../local/resident.ts";
 import { onPath } from "../../path-lookup.ts";
 import { validateConfig } from "../../protocol/config.ts";
 import { VERSION } from "../../version.ts";
@@ -40,6 +42,7 @@ import {
   type OptionValues,
   UsageError,
 } from "../command.ts";
+import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
 import { checklist, type Terminal, typeLine, visible } from "../picker.ts";
 import {
   isSession,
@@ -54,7 +57,7 @@ import { putPlugin } from "./dsh-account.ts";
 import { hookInstall } from "./hook-setup.ts";
 
 /** How an account was found (4.13 start --json `found_by`). */
-export type FoundBy = "default" | "scan" | "resident" | "home" | "given";
+export type FoundBy = "default" | "scan" | "resident" | "env" | "home" | "given";
 
 export interface Account {
   host: string;
@@ -73,6 +76,11 @@ export interface Account {
 export interface StartDeps {
   /** How long to wait for an old local process to go (ms). */
   stopWaitMs?: number;
+  /** The process table and an environment reader, for the running hosts' accounts (tests). */
+  processes?: () => Promise<ProcessTable | null>;
+  readEnv?: EnvReader;
+  /** Homebrew's and the system's bin directories to look in for the hosts (tests: none). */
+  systemDirs?: readonly { dir: string; found_by: HostFoundBy }[];
   /** Points the fixed hook entry (writeHookEntry; tests). */
   writeEntry?: (home: string, target: { node: string; main: string }) => { unsafe: string | null };
 }
@@ -95,6 +103,10 @@ export interface SingleHost {
   /** What taking it in did to config.json, and to its plugin; null when not selected. */
   scan: string | null;
   hook: string | null;
+  /** dsh: the account's directory (its DSH_HOME); null for a host with one login. */
+  config_dir?: string | null;
+  /** dsh: how it was found (the default ~/.dsh, the environment, a running dsh). */
+  found_by?: FoundBy;
 }
 
 /** The hosts with one login start lists (4.13): Antigravity, when found or enabled. */
@@ -102,6 +114,8 @@ export function singleHosts(
   home: string,
   homeDir: string,
   path: string | undefined = undefined,
+  dshHomes: readonly string[] = [],
+  dshExe: string | null = null,
 ): SingleHost[] {
   let enabled = false;
   try {
@@ -127,35 +141,65 @@ export function singleHosts(
             hook: null,
           },
         ];
-  return [...out, ...dshHost(home, homeDir, path)];
+  return [...out, ...dshHost(home, homeDir, path, dshHomes, dshExe)];
 }
 
 /**
- * dsh in step 2 (4.11 "dsh"): listed when ~/.dsh is there or dsh is on PATH, selected only when
- * taken in already (config.json has adapters.dsh): its adapter starts once it is taken in, so a
- * person chooses it. Taking it in here is the default account only; its plugin, for the sessions
- * a person opens, goes into a profile with account add --host dsh --profile.
+ * dsh in step 2 (4.11 "dsh", 4.13): its default account (~/.dsh) when it is there or a dsh was
+ * found, and each other DSH_HOME set in this environment or used by a running dsh; each selected
+ * only when taken in already (adapters.dsh: env for the default, scan for the others). Its
+ * default account is taken in only when a person says so (4.14 `default_account: explicit`), so
+ * none is selected otherwise, --yes neither.
  */
-function dshHost(home: string, homeDir: string, path: string | undefined): SingleHost[] {
-  let enabled = false;
+function dshHost(
+  home: string,
+  homeDir: string,
+  path: string | undefined,
+  others: readonly string[],
+  exe: string | null,
+): SingleHost[] {
+  let settings:
+    | { env: Record<string, string>; envGiven?: boolean; scan: Record<string, string>[] }
+    | undefined;
   try {
     const text = readOwnFile(join(home, "config.json"));
-    enabled = text !== null && validateConfig(text).config?.adapters.has("dsh") === true;
+    settings = text === null ? undefined : validateConfig(text).config?.adapters.get("dsh");
   } catch {
     // Not readable: not taken in, as far as start can tell.
   }
-  const found = (homeDir !== "" && isDir(join(homeDir, ".dsh"))) || onPath("dsh", path);
-  if (!found && !enabled) return [];
-  return [
-    {
+  const defaultHome = homeDir === "" ? "" : join(homeDir, ".dsh");
+  const taken = (dir: string) =>
+    settings !== undefined &&
+    (dir === defaultHome
+      ? settings.envGiven === true
+      : settings.scan.some(
+          (e) => e["DSH_HOME"] !== undefined && real(e["DSH_HOME"]) === real(dir),
+        ));
+  const out: SingleHost[] = [];
+  const seen = new Set<string>();
+  const item = (dir: string, found_by: FoundBy, label: string) => {
+    if (dir === "" || seen.has(real(dir))) return;
+    seen.add(real(dir));
+    const enabled = taken(dir);
+    out.push({
       host: "dsh",
-      label: "dsh (its default account, ~/.dsh)",
+      label,
       enabled,
       selected: enabled,
       scan: null,
       hook: null,
-    },
-  ];
+      config_dir: dir,
+      found_by,
+    });
+  };
+  const found = (defaultHome !== "" && isDir(defaultHome)) || exe !== null || onPath("dsh", path);
+  if (found || taken(defaultHome))
+    item(defaultHome, "default", "dsh (its default account, ~/.dsh)");
+  for (const dir of others) {
+    if (isDir(dir))
+      item(dir, dir === defaultHome ? "default" : "env", `dsh (the account at ${dir})`);
+  }
+  return out;
 }
 
 /** A path as compared: its real path, or as resolved when it is not there. */
@@ -232,6 +276,7 @@ export function candidates(
   status: StartStatus,
   given: readonly string[],
   homeDir: string,
+  found: readonly { dir: string; found_by: "env" | "resident"; selected: boolean }[] = [],
 ): { accounts: Account[]; add: (dir: string, found_by: FoundBy, selected: boolean) => void } {
   const dirOf = (env: Record<string, string>) =>
     env["CLAUDE_CONFIG_DIR"] ?? (homeDir === "" ? "" : join(homeDir, ".claude"));
@@ -266,6 +311,8 @@ export function candidates(
     for (const r of (status.resident_processes ?? []).filter((p) => p.host === HOST)) {
       if (r.host_env !== null) add(dirOf(r.host_env), "resident", true);
     }
+    // Set in start's own environment, or used by a running session (4.13 step 2).
+    for (const f of found) add(f.dir, f.found_by, f.selected);
     if (homeDir !== "") for (const d of homeAccounts(homeDir)) add(d, "home", false);
   }
   return { accounts, add };
@@ -584,13 +631,53 @@ export function startCommand(deps: StartDeps = {}): Command {
       );
 
       // 2. The hosts (their executables, hosts.json), then the accounts.
-      const hosts = await findHosts(ctx, home, exeGiven, say);
-      const { accounts, add } = candidates(status, given, homeDir);
+      const hosts = await findHosts(ctx, home, exeGiven, say, deps.systemDirs);
+      // Accounts beyond those taken in: the account variables of start's own environment and of
+      // this user's running host processes (only those variables kept, 4.13 step 2).
+      const runningHosts =
+        given.length > 0
+          ? []
+          : await runningAccounts(
+              await (deps.processes ?? (() => new ProcessSnapshots().current()))(),
+              process.getuid?.() ?? -1,
+              deps.readEnv ?? platformEnvReader(),
+            );
+      const claudeFound = [
+        ...[accountEnvOf(ctx.env, ["CLAUDE_CONFIG_DIR"])].flatMap((e) =>
+          e === null
+            ? []
+            : [
+                {
+                  dir: e["CLAUDE_CONFIG_DIR"] as string,
+                  found_by: "env" as const,
+                  selected: false,
+                },
+              ],
+        ),
+        ...runningHosts
+          .filter((r) => r.host === HOST)
+          .map((r) => ({
+            dir: r.env["CLAUDE_CONFIG_DIR"] as string,
+            found_by: "resident" as const,
+            selected: true,
+          })),
+      ];
+      const dshFound = [
+        ...[accountEnvOf(ctx.env, ["DSH_HOME"])].flatMap((e) =>
+          e === null ? [] : [e["DSH_HOME"] as string],
+        ),
+        ...runningHosts.filter((r) => r.host === "dsh").map((r) => r.env["DSH_HOME"] as string),
+      ];
+      const { accounts, add } = candidates(status, given, homeDir, claudeFound);
       // With --account: those given, and those taken in already (4.13), an enabled host with one
       // login among them (its plugin updated as without --account).
-      const singles = singleHosts(home, homeDir, ctx.env["PATH"]).filter(
-        (s) => given.length === 0 || s.enabled,
-      );
+      const singles = singleHosts(
+        home,
+        homeDir,
+        ctx.env["PATH"],
+        dshFound,
+        hosts["dsh"]?.exe ?? null,
+      ).filter((s) => given.length === 0 || s.enabled);
       // dsh chosen: its default account taken in (recorded first), as account add --host dsh.
       const takeInDsh = async (s: SingleHost) => {
         if (s.enabled) {
@@ -599,7 +686,7 @@ export function startCommand(deps: StartDeps = {}): Command {
           return;
         }
         const config = join(home, "config.json");
-        const dshHome = join(homeDir, ".dsh");
+        const dshHome = s.config_dir ?? join(homeDir, ".dsh");
         await recorder.before([config], [{ host: "dsh", config_dir: dshHome, action: "add" }]);
         try {
           const r = (await client.request(
@@ -711,7 +798,7 @@ export function startCommand(deps: StartDeps = {}): Command {
               recorder,
               lines,
               ask: interactive && !yes,
-              dshHome: join(homeDir, ".dsh"),
+              dshHome: s.config_dir ?? join(homeDir, ".dsh"),
               exe: hosts["dsh"]?.exe ?? null,
               version: hosts["dsh"]?.version ?? null,
               named: dshProfilesGiven,
@@ -827,8 +914,8 @@ export function startCommand(deps: StartDeps = {}): Command {
           // A host with one login: named by host, no configuration directory (4.13).
           ...singles.map((s) => ({
             host: s.host,
-            config_dir: null,
-            found_by: s.enabled ? "scan" : "home",
+            config_dir: s.config_dir ?? null,
+            found_by: s.enabled ? "scan" : (s.found_by ?? "home"),
             selected: s.selected,
             scan: s.scan,
             hook: s.hook,
@@ -878,6 +965,7 @@ const FOUND_BY: Record<FoundBy, string> = {
   default: "the default account, always in",
   scan: "taken in before",
   resident: "a running session uses it",
+  env: "set in this environment",
   home: "found under your home directory",
   given: "added by you",
 };
@@ -1050,6 +1138,7 @@ async function findHosts(
   home: string,
   given: Record<string, string>,
   say: (text: string) => void,
+  systemDirs?: readonly { dir: string; found_by: HostFoundBy }[],
 ): Promise<
   Record<
     string,
@@ -1063,11 +1152,10 @@ async function findHosts(
 > {
   const out: Awaited<ReturnType<typeof findHosts>> = {};
   for (const [host, lookup] of Object.entries(BUILTIN_HOST_LOOKUP)) {
-    const r = await findHost(
-      lookup,
-      ctx.env,
-      given[host] === undefined ? {} : { given: given[host] },
-    );
+    const r = await findHost(lookup, ctx.env, {
+      ...(given[host] === undefined ? {} : { given: given[host] }),
+      ...(systemDirs === undefined ? {} : { systemDirs }),
+    });
     out[host] = {
       exe: r.host?.exe ?? null,
       version: r.host?.version ?? null,

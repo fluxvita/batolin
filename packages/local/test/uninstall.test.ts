@@ -13,7 +13,7 @@ import {
   type UninstallResult,
   uninstallCommand,
 } from "../src/cli/commands/uninstall.ts";
-import { COMMANDS, main } from "../src/cli/main.ts";
+import { main } from "../src/cli/main.ts";
 import { AbortedError, LocalUnavailable, RequestError } from "../src/client.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { dataDirId } from "../src/data-id.ts";
@@ -21,6 +21,7 @@ import { deviceKey } from "../src/device-key.ts";
 import { localParts } from "../src/local/process.ts";
 import { Store } from "../src/local/store/store.ts";
 import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
+import { TEST_COMMANDS } from "./test-commands.ts";
 
 assertNotRoot();
 
@@ -52,7 +53,7 @@ async function cli(argv: string[], env: NodeJS.ProcessEnv) {
   const stderr = new PassThrough();
   stdout.on("data", (d: Buffer) => out.push(d.toString()));
   stderr.on("data", (d: Buffer) => err.push(d.toString()));
-  const code = await main(argv, { env, stdin: Readable.from([]), stdout, stderr }, COMMANDS);
+  const code = await main(argv, { env, stdin: Readable.from([]), stdout, stderr }, TEST_COMMANDS);
   await new Promise((r) => setImmediate(r));
   return { code, stdout: out.join(""), stderr: err.join("") };
 }

@@ -22,7 +22,7 @@ import {
   localProcess,
   startCommand,
 } from "../src/cli/commands/start.ts";
-import { COMMANDS, main } from "../src/cli/main.ts";
+import { main } from "../src/cli/main.ts";
 import { LocalUnavailable, RequestError } from "../src/client.ts";
 import { CLI_ENTRY, readHookEntry } from "../src/hook-entry.ts";
 import { localParts } from "../src/local/process.ts";
@@ -35,6 +35,7 @@ import {
   until,
   writeFileSync,
 } from "./helpers.ts";
+import { NO_PROCESSES, TEST_COMMANDS } from "./test-commands.ts";
 
 assertNotRoot();
 
@@ -77,7 +78,7 @@ async function cli(argv: string[], env: NodeJS.ProcessEnv) {
   const stderr = new PassThrough();
   stdout.on("data", (d: Buffer) => out.push(d.toString()));
   stderr.on("data", (d: Buffer) => err.push(d.toString()));
-  const code = await main(argv, { env, stdin: Readable.from([]), stdout, stderr }, COMMANDS);
+  const code = await main(argv, { env, stdin: Readable.from([]), stdout, stderr }, TEST_COMMANDS);
   await new Promise((r) => setImmediate(r));
   return { code, stdout: out.join(""), stderr: err.join("") };
 }
@@ -210,7 +211,10 @@ describe("batolin start: a session known only once connected", () => {
       },
     } as unknown as CommandContext;
     await assert.rejects(
-      startCommand().run(ctx, { values: { yes: true }, positionals: [] }) as Promise<unknown>,
+      startCommand(NO_PROCESSES).run(ctx, {
+        values: { yes: true },
+        positionals: [],
+      }) as Promise<unknown>,
       (e: unknown) => e instanceof RequestError && e.code === "not_allowed",
     );
     assert.equal(existsSync(join(sb.home, "disabled")), true, "the mark stays");
@@ -310,7 +314,10 @@ describe("batolin start: a local process of another version", () => {
       },
     } as unknown as CommandContext;
     await assert.rejects(
-      startCommand().run(ctx, { values: { yes: true }, positionals: [] }) as Promise<number>,
+      startCommand(NO_PROCESSES).run(ctx, {
+        values: { yes: true },
+        positionals: [],
+      }) as Promise<number>,
       LocalUnavailable,
     );
     assert.ok(existsSync(join(sb.home, "disabled")));
@@ -887,5 +894,85 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
     );
     assert.equal(missing.code, EXIT.usage, missing.stderr);
     assert.match(missing.stderr, /has no profile nope/);
+  });
+});
+
+describe("start: accounts from the environment and running sessions (4.13 step 2)", () => {
+  // Fails if an account a running claude uses (its CLAUDE_CONFIG_DIR) is not listed, selected; one
+  // set in start's own environment is not listed, unselected; a running dsh's DSH_HOME is not
+  // listed as a dsh account, unselected; another user's process counts; or any other variable of
+  // theirs (a key, here) reaches start's output.
+  it("env and running processes; only the account variables", async (t) => {
+    const s = await serve(t);
+    const fromProcess = join(s.home, "accounts", "running");
+    const fromEnv = join(s.home, "accounts", "env");
+    const dshHome = join(s.home, "dsh-work");
+    for (const d of [fromProcess, fromEnv]) mkdirSync(join(d, "projects"), { recursive: true });
+    mkdirSync(join(dshHome, "profiles"), { recursive: true });
+    const uid = process.getuid?.() ?? 0;
+    const row = (exe: string, args: string, owner = uid) => ({
+      ppid: 1,
+      uid: owner,
+      start: "x",
+      exe,
+      args,
+    });
+    const table = new Map([
+      [101, row("claude", "claude --resume")],
+      [102, row("node", "node /x/node_modules/@deepseek-ai/dsh/lib/bin.js --profile web")],
+      [103, row("claude", "claude", uid + 1)],
+    ]);
+    const envs: Record<number, Record<string, string>> = {
+      101: { CLAUDE_CONFIG_DIR: fromProcess, SECRET_KEY: "sk-do-not-show" },
+      102: { DSH_HOME: dshHome, SECRET_KEY: "sk-do-not-show" },
+      103: { CLAUDE_CONFIG_DIR: join(s.home, "someone-else") },
+    };
+    const commands = TEST_COMMANDS.map((c) =>
+      c.name === "start"
+        ? startCommand({
+            ...NO_PROCESSES,
+            processes: async () => table,
+            readEnv: async (pid) =>
+              envs[pid] === undefined ? null : { env: envs[pid], certain: true },
+          })
+        : c,
+    );
+    const out: string[] = [];
+    const stdout = new PassThrough();
+    stdout.on("data", (d: Buffer) => out.push(d.toString()));
+    const code = await main(
+      ["start", "--yes", "--line", "proj", "--json"],
+      {
+        env: { ...s.env, CLAUDE_CONFIG_DIR: fromEnv },
+        stdin: Readable.from([]),
+        stdout,
+        stderr: new PassThrough(),
+      },
+      commands,
+    );
+    assert.ok(code === EXIT.ok || code === EXIT.problems);
+    const text = out.join("");
+    assert.doesNotMatch(text, /sk-do-not-show/);
+    assert.doesNotMatch(text, /someone-else/);
+    const accounts = JSON.parse(text).accounts as {
+      host: string;
+      config_dir: string | null;
+      found_by: string;
+      selected: boolean;
+    }[];
+    const at = (dir: string) =>
+      accounts.find((a) => a.config_dir === realpathSync(dir) || a.config_dir === dir);
+    assert.deepEqual(
+      { found_by: at(fromProcess)?.found_by, selected: at(fromProcess)?.selected },
+      { found_by: "resident", selected: true },
+    );
+    assert.deepEqual(
+      { found_by: at(fromEnv)?.found_by, selected: at(fromEnv)?.selected },
+      { found_by: "env", selected: false },
+    );
+    assert.deepEqual(
+      { host: at(dshHome)?.host, found_by: at(dshHome)?.found_by, selected: at(dshHome)?.selected },
+      { host: "dsh", found_by: "env", selected: false },
+    );
   });
 });
