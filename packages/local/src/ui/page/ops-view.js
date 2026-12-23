@@ -87,6 +87,7 @@ export function createOpsViewController(deps) {
   let rulesBaseHash = null;
   /** @type {string | null} */
   let editingLine = null;
+  let editSeq = 0;
   /**
    * Last `#439`/`#441` widening result shown to the operator for confirmation.
    * @type {{ line: string, text: string, baseHash: string | null, widens: string[], lines: string[], widensSha256: string } | null}
@@ -221,9 +222,10 @@ export function createOpsViewController(deps) {
   async function startRulesEdit() {
     const line = page.line;
     if (line === null) return;
+    const myEdit = ++editSeq;
     pendingWidening = null;
     const r = await deps.ask("rules.read", { line }, line);
-    if (page.line !== line) return;
+    if (editSeq !== myEdit || page.line !== line) return;
     if (!r.ok) {
       setRulesVerdict(false, r.error.code, r.error.message ?? "");
       return;
@@ -243,6 +245,7 @@ export function createOpsViewController(deps) {
   }
 
   function cancelRulesEdit() {
+    editSeq++;
     editingLine = null;
     rulesBaseHash = null;
     page.rulesEditing = false;
@@ -256,10 +259,11 @@ export function createOpsViewController(deps) {
       document.getElementById("rules-editor-input")
     );
     if (!page.rulesEditing || ed === null) {
+      const myEdit = editSeq;
       const line = page.line;
       if (line === null) return;
       const r = await deps.ask("rules.check", {}, line);
-      if (page.line !== line) return;
+      if (editSeq !== myEdit || page.line !== line) return;
       if (!r.ok) {
         setRulesVerdict(false, r.error.code, r.error.message ?? "");
         return;
@@ -282,6 +286,7 @@ export function createOpsViewController(deps) {
       return;
     }
 
+    const myEdit = editSeq;
     const line = editingLine;
     const baseHash = rulesBaseHash;
     if (line === null) return;
@@ -293,6 +298,7 @@ export function createOpsViewController(deps) {
       return;
     }
     const r = await deps.ask("rules.check", { line, text: body, base_hash: baseHash }, line);
+    if (editSeq !== myEdit) return;
     if (!r.ok) {
       const msg =
         r.error.code === "file_changed"
@@ -334,6 +340,7 @@ export function createOpsViewController(deps) {
   }
 
   async function saveEditedRules() {
+    const myEdit = editSeq;
     const line = editingLine;
     const baseHash = rulesBaseHash;
     if (!page.rulesEditing || line === null) return;
@@ -352,6 +359,7 @@ export function createOpsViewController(deps) {
 
     // Spec §4.13 (#439/#441): ask the ui process what the unsaved text widens against base_hash.
     const chk = await deps.ask("rules.check", { line, text, base_hash: baseHash }, line);
+    if (editSeq !== myEdit) return;
     if (!chk.ok) {
       const msg =
         chk.error.code === "file_changed"
@@ -415,6 +423,7 @@ export function createOpsViewController(deps) {
     }
     const r = await deps.ask("rules.write", writeParams, line);
     if (!r.ok) {
+      if (editSeq !== myEdit) return;
       if (r.error.code === "widens_unseen") {
         const errWidens = Array.isArray(r.error.widens) ? r.error.widens : [];
         const errSha = typeof r.error.widens_sha256 === "string" ? r.error.widens_sha256 : null;
@@ -447,12 +456,15 @@ export function createOpsViewController(deps) {
       return;
     }
     const res = /** @type {{ hash?: unknown }} */ (r.result);
-    if (editingLine === line) {
-      rulesBaseHash = typeof res?.hash === "string" ? res.hash : null;
-      editingLine = null;
-      pendingWidening = null;
-      page.rulesEditing = false;
+    if (editSeq !== myEdit) {
+      deps.showReceipt(`Saved rules for ${line} (${judged.takes_effect ? "live" : "draft"}).`);
+      return;
     }
+    editSeq++;
+    rulesBaseHash = typeof res?.hash === "string" ? res.hash : null;
+    editingLine = null;
+    pendingWidening = null;
+    page.rulesEditing = false;
     if (page.line === line) {
       setRulesVerdict(true, judged.takes_effect ? "Saved (live)" : "Saved draft");
       await loadRules();
@@ -475,6 +487,7 @@ export function createOpsViewController(deps) {
     const v = rulesView(/** @type {never} */ (r.result));
     page.rulesSourceHeading = v.heading;
     page.rulesRawJson = v.json;
+    editSeq++;
     editingLine = null;
     rulesBaseHash = null;
     pendingWidening = null;

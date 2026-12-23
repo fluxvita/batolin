@@ -1948,6 +1948,116 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
+  it("discards stale rules.check responses when a new edit session starts on another line", async () => {
+    const dom = installFakeDom([
+      "rules",
+      "rules-verdict",
+      "rules-edit-btn",
+      "rules-save-btn",
+      "rules-cancel-btn",
+    ]);
+    try {
+      const writes: Record<string, unknown>[] = [];
+      let releaseLineACheck!: () => void;
+      const lineACheckGate = new Promise<void>((r) => {
+        releaseLineACheck = r;
+      });
+      const textA = '{"version":3,"grants":[{"user":"lan:a"}]}';
+      const textB = '{"version":3,"grants":[{"user":"lan:b"}]}';
+      const page = {
+        line: "line-a",
+        rules: { version: 3, grants: [] },
+        rulesRev: 1,
+        rulesEditing: false,
+        rulesEditText: "",
+        rulesSourceHeading: "",
+        rulesRawJson: '{"version":3}',
+        rawAccountsList: [],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const ctrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>, line?: string | null) => {
+          if (op === "rules.read") {
+            return {
+              ok: true as const,
+              result: {
+                path: `lines/${line}/rules.json`,
+                text: line === "line-a" ? textA : textB,
+                hash: line === "line-a" ? "a".repeat(64) : "b".repeat(64),
+              },
+            };
+          }
+          if (op === "rules.check") {
+            if (line === "line-a") {
+              await lineACheckGate;
+              return {
+                ok: true as const,
+                result: {
+                  ok: true,
+                  problems: [],
+                  widens: ["grants: a widened"],
+                  lines: [],
+                  takes_effect: true,
+                  widens_sha256: "WIDENS_A",
+                },
+              };
+            }
+            return {
+              ok: true as const,
+              result: {
+                ok: true,
+                problems: [],
+                widens: [],
+                lines: [],
+                takes_effect: true,
+                widens_sha256: null,
+              },
+            };
+          }
+          if (op === "rules.write") {
+            writes.push({ ...(params ?? {}), line });
+            return { ok: true as const, result: { hash: "c".repeat(64) } };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        showError: () => {},
+        showReceipt: () => {},
+        draw: () => {},
+      });
+
+      await ctrl.startRulesEdit();
+      const edA = dom.doc.getElementById("rules-editor-input");
+      assert.ok(edA !== null);
+      edA.value = textA;
+      const saveAP = ctrl.saveEditedRules();
+
+      // Switch to line-b and open a new edit session before line-a's rules.check resolves.
+      page.line = "line-b";
+      await ctrl.startRulesEdit();
+      const edB = dom.doc.getElementById("rules-editor-input");
+      assert.ok(edB !== null);
+      const userDraftB = '{"version":3,"grants":[{"user":"lan:b-edited"}]}';
+      edB.value = userDraftB;
+      page.rulesEditText = userDraftB;
+
+      // Resolve stale line-a widening check: must NOT overwrite line-b's editor, verdict, or pendingWidening.
+      releaseLineACheck();
+      await saveAP;
+
+      assert.equal(page.rulesEditText, userDraftB);
+      assert.equal(dom.doc.getElementById("rules-editor-input")?.value, userDraftB);
+      assert.equal(dom.findAll(dom.el("rules"), (n) => n.className === "prop-widens").length, 0);
+      assert.equal(dom.el("rules-verdict").hidden, true);
+      assert.equal(writes.length, 0);
+    } finally {
+      dom.restore();
+    }
+  });
+
   it("binds notification seat actions to the originating line", () => {
     const opened: { seat: string; opts: unknown }[] = [];
     const openAction = makeAlertSeatOpener(
