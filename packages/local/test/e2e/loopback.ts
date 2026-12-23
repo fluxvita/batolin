@@ -14,7 +14,7 @@ import os from "node:os";
 // This test is where the process tree begins, as in the other tests (BL_TEST_ROOT_PID): it may
 // itself run inside a host's session, and what it runs is a person's all the same.
 import "../root-tree.ts";
-import { E2E_CONFINED } from "./root.ts";
+import { E2E_ALSO_ENV, E2E_CONFINED } from "./root.ts";
 
 os.networkInterfaces = () => ({
   lo: [
@@ -34,3 +34,7 @@ dgram.createSocket = () => {
 syncBuiltinESMExports();
 // Last: only once all of the above holds. entry.ts refuses to run without it.
 (globalThis as Record<symbol, unknown>)[E2E_CONFINED] = true;
+
+// A device made another in some way (Device.also), confined by now.
+const also = process.env[E2E_ALSO_ENV];
+if (also !== undefined && also !== "") await import(also);

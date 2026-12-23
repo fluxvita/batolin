@@ -87,6 +87,8 @@ async function confirm(ctx: CommandContext): Promise<boolean> {
     ctx.stdin.on("data", onData);
     ctx.stdin.on("end", done);
     ctx.signal.addEventListener("abort", onAbort);
+    // One question before may have paused it, and listening alone does not start it again.
+    ctx.stdin.resume();
   });
   return /^\s*y(es)?\s*$/i.test(line.split("\n")[0] ?? "");
 }

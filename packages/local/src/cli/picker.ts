@@ -80,6 +80,8 @@ async function rawKeys<T>(
   term.signal.addEventListener("abort", onAbort, { once: true });
   try {
     if (term.signal.aborted) return "interrupted";
+    // Ended at an earlier question (Ctrl-D there): its end is not told again.
+    if (input.readableEnded || input.destroyed) return "eof";
     input.resume();
     start();
     return await result;
