@@ -20,17 +20,24 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
-import { describe, it, type TestContext } from "node:test";
+import { describe, it, type TestContext, test } from "node:test";
 import { HOOK_EVENTS, MARKED_EVENTS } from "../src/adapters/claude-code/launch.ts";
 import { entryHookSettings } from "../src/adapters/claude-code/user-settings.ts";
 import { EXIT } from "../src/cli/command.ts";
-import { writeDirForTests } from "../src/cli/commands/hook-setup.ts";
+import { confirm, writeDirForTests } from "../src/cli/commands/hook-setup.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { CLI_ENTRY, hookEntryPath, readHookEntry } from "../src/hook-entry.ts";
 import { localParts } from "../src/local/process.ts";
 import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
 
 assertNotRoot();
+
+/** `p`, or a failure saying `what`: a question never answered waits for ever. */
+const within = <T>(p: Promise<T>, what: string): Promise<T> =>
+  Promise.race([
+    p,
+    new Promise<never>((_, no) => setTimeout(() => no(new Error(what)), 5_000).unref()),
+  ]);
 
 /** A batolin entry on PATH, as `pnpm cli:install` puts one (a stand-in: hooks are not run). */
 function entry(dir: string): string {
@@ -785,6 +792,20 @@ describe("the fixed entry the local process writes (4.13)", () => {
     const text = readFileSync(hookEntryPath(s.sb.home), "utf8");
     assert.ok(text.includes(`BATOLIN_HOME='${s.sb.home}'`));
   });
+});
+
+// Fails if a second question on the same input is never answered: the first pauses it.
+test("confirm: asked twice", async () => {
+  const stdin = new PassThrough();
+  const stderr = new PassThrough();
+  const ctx = { stdin, stderr, signal: new AbortController().signal } as never;
+  const answers: boolean[] = [];
+  for (const typed of ["y\n", "n\n"]) {
+    const asked = confirm(ctx, "Go on?");
+    setImmediate(() => stdin.write(typed));
+    answers.push(await within(asked, "never answered"));
+  }
+  assert.deepEqual(answers, [true, false]);
 });
 
 describe("batolin hook install: the skill alone asked for", () => {

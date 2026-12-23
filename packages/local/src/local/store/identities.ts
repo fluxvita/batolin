@@ -70,6 +70,17 @@ export interface InstanceRecord extends RecordedSession {
    * recorded), and then it never follows a rename.
    */
   claimedName: string | null;
+  /**
+   * How it became its seat, when it was not by its session's name, and that name then (null: the
+   * host had given none); it follows a rename to another seat's name (4.2). Null: neither.
+   */
+  became: Became | null;
+}
+
+/** By an operator's seat rebind, or registered by the session itself (4.2). */
+export interface Became {
+  by: "rebound" | "registered";
+  name: string | null;
 }
 
 /**
@@ -77,7 +88,7 @@ export interface InstanceRecord extends RecordedSession {
  * host_start as it is written: an older batolin's (WallStart) is never written again otherwise.
  */
 const KEPT_BY_RENEWAL =
-  "host_start, host_env, host_id, reported_caps, skips_confirmation, host_error_at, host_error, claimed_name";
+  "host_start, host_env, host_id, reported_caps, skips_confirmation, host_error_at, host_error, claimed_name, became, became_name";
 
 export interface SeatRecord {
   line: string;
@@ -339,6 +350,10 @@ export class Identities {
           : { at: Number(r["host_error_at"]), error: String(r["host_error"]) },
       created: r["created"] as string,
       claimedName: (r["claimed_name"] as string | null | undefined) ?? null,
+      became:
+        r["became"] === "rebound" || r["became"] === "registered"
+          ? { by: r["became"], name: (r["became_name"] as string | null | undefined) ?? null }
+          : null,
     };
   }
 
@@ -366,6 +381,13 @@ export class Identities {
   /** The session name the instance was claimed by (4.2), or null. */
   setClaimedName(seq: number, name: string | null): void {
     this.db.prepare("UPDATE instances SET claimed_name = ? WHERE seq = ?").run(name, seq);
+  }
+
+  /** How the instance became its seat (4.2), or null: by its session's name from now on. */
+  setBecame(seq: number, became: Became | null): void {
+    this.db
+      .prepare("UPDATE instances SET became = ?, became_name = ? WHERE seq = ?")
+      .run(became?.by ?? null, became?.name ?? null, seq);
   }
 
   /** What the instance's adapter reports it can push and confirm (4.14), part by part. */

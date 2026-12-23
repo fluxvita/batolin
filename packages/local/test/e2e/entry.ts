@@ -16,7 +16,14 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
-import { E2E_CONFINED, E2E_MARKER, E2E_PREFIX, E2E_ROOT_ENV, E2E_TERMINAL_ENV } from "./root.ts";
+import {
+  E2E_CONFINED,
+  E2E_MARKER,
+  E2E_PREFIX,
+  E2E_ROOT_ENV,
+  E2E_SRC_ENV,
+  E2E_TERMINAL_ENV,
+} from "./root.ts";
 
 function refuse(why: string): never {
   process.stderr.write(`e2e entry: refusing to run: ${why}\n`);
@@ -55,8 +62,14 @@ if ((globalThis as Record<symbol, unknown>)[E2E_CONFINED] !== true) {
   refuse("loopback.ts is not loaded: the real network would be within reach");
 }
 
-const { processTreeForTests } = await import("../../src/cli/session-env.ts");
-const { main } = await import("../../src/cli/main.ts");
+// This checkout's batolin, or a release's (release.ts): the modules used here are in both.
+const src = process.env[E2E_SRC_ENV] || new URL("../../src/", import.meta.url).href;
+const { processTreeForTests } = (await import(
+  new URL("cli/session-env.ts", src).href
+)) as typeof import("../../src/cli/session-env.ts");
+const { main } = (await import(
+  new URL("cli/main.ts", src).href
+)) as typeof import("../../src/cli/main.ts");
 processTreeForTests.inHostSession = async () => false;
 
 if (process.env[E2E_TERMINAL_ENV] === "1") {

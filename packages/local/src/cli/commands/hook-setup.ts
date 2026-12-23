@@ -310,7 +310,7 @@ export async function confirm(
     ctx.stdin.on("data", onData);
     ctx.stdin.on("end", onEnd);
     ctx.signal.addEventListener("abort", onAbort);
-    // Paused by the question before this one, if there was one: listening alone does not resume.
+    // One question before may have paused it, and listening alone does not start it again.
     ctx.stdin.resume();
   });
   if (line === null) return false;

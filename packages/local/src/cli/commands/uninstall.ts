@@ -63,6 +63,7 @@ import { geminiConfigDir } from "./antigravity-setup.ts";
 import { revoked } from "./device-reset-key.ts";
 import { findDsh, removeCommand, removePlugin } from "./dsh-account.ts";
 import { hookUninstall, uninstallDirs } from "./hook-setup.ts";
+import { askAgain, stopBy } from "./local.ts";
 import { homeAccounts } from "./start.ts";
 
 /** What the command uses that tests replace. */
@@ -455,6 +456,12 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       let refused: string | null = null;
       // Not answering and not gone: the process the data directory's lock names.
       let holder: number | null = null;
+      // On one of the few reserved connections (4.14) that has asked its one question by now, or
+      // was closed while the person read the list: a new one to stop it by.
+      if (client?.reserved === true) {
+        client.close();
+        client = null;
+      }
       if (client === null) {
         // Started since the first look, perhaps, or on its way out: only certain is certain.
         try {
@@ -473,7 +480,9 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       if (client !== null) {
         let live: LiveSeat[] = [];
         try {
-          live = await liveSeats(ctx, client);
+          if (client.reserved)
+            warn("the sessions you opened are not known: your connections are full");
+          else live = await liveSeats(ctx, client);
         } catch (err) {
           if (err instanceof AbortedError) throw err;
           warn(`the sessions you opened are not known: ${(err as Error).message}`);
@@ -482,13 +491,19 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
         let asked = false;
         let pid: number | null = null;
         try {
-          const status = await client.request("local.status", {}, { signal: ctx.signal });
-          pid = (status as { pid?: number } | null)?.pid ?? null;
-          const r = (await client.request(
-            "local.stop",
-            { instances: true },
-            { signal: ctx.signal },
-          )) as { stopping?: { line: string; seat: string; instance: string }[] };
+          let next: Client | null = client;
+          const { result: stopped } = await askAgain(
+            async () => {
+              const c = next ?? (await ctx.connect({ autospawn: false, ignoreDisabled: true }));
+              next = null;
+              return c;
+            },
+            (c) =>
+              stopBy(c, { instances: true }, ctx.signal, (p) => {
+                pid = p;
+              }),
+          );
+          const r = stopped as { stopping?: { line: string; seat: string; instance: string }[] };
           asked = true;
           result.stop.stopping = r.stopping ?? [];
         } catch (err) {
