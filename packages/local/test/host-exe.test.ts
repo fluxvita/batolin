@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -19,16 +20,22 @@ import { describe, it, type TestContext } from "node:test";
 import {
   candidateDirs,
   compare,
+  currentHosts,
   findHost,
+  goneHost,
   readHosts,
   runVersion,
   satisfies,
+  searchAgain,
+  stablePath,
   versionOf,
   writeHost,
 } from "../src/local/host-exe.ts";
+import { HostRefinder } from "../src/local/process.ts";
 
 function dir(t: TestContext): string {
-  const d = mkdtempSync(join(tmpdir(), "bl-hexe-"));
+  // Its real path: what is recorded names directories so (stablePath).
+  const d = realpathSync(mkdtempSync(join(tmpdir(), "bl-hexe-")));
   t.after(() => rmSync(d, { recursive: true, force: true }));
   return d;
 }
@@ -215,5 +222,213 @@ describe("hosts.json", () => {
     assert.deepEqual(readHosts(home), {}, "named otherwise than the host's command: not taken");
     chmodSync(join(home, "hosts.json"), 0o644);
     assert.deepEqual(readHosts(home), {}, "readable by others: not read");
+  });
+});
+
+/**
+ * A home with fnm's layout: a Node.js installation whose bin has `dsh` as npm puts it (a link to
+ * the package's script), fnm's `aliases/default`, and one shell's directory leading to it.
+ */
+function fnm(t: TestContext) {
+  const home = dir(t);
+  const install = (v: string, dsh: string) => {
+    const root = join(home, ".local/share/fnm/node-versions", v, "installation");
+    fake(join(root, "lib/node_modules/dsh/bin.js"), dsh);
+    mkdirSync(join(root, "bin"), { recursive: true });
+    symlinkSync("../lib/node_modules/dsh/bin.js", join(root, "bin/dsh"));
+    return root;
+  };
+  const root = install("v26.13.1", "0.3.0");
+  mkdirSync(join(home, ".local/share/fnm/aliases"));
+  symlinkSync(root, join(home, ".local/share/fnm/aliases/default"));
+  const shells = join(home, ".local/state/fnm_multishells");
+  mkdirSync(shells, { recursive: true });
+  symlinkSync(join(home, ".local/share/fnm/aliases/default"), join(shells, "100_1"));
+  return { home, install, root, shell: join(shells, "100_1"), exe: join(root, "bin/dsh") };
+}
+
+describe("a path that stays (4.13 可执行文件)", () => {
+  // Fails if a directory of one shell is recorded, the npm link itself is followed (its real file
+  // has no node next to it), or it is run from the directory that goes.
+  it("fnm: the installation's directory, the link in it not followed", async (t) => {
+    const f = fnm(t);
+    const ran: string[] = [];
+    const run: typeof runVersion = (exe, e) => {
+      ran.push(exe);
+      return runVersion(exe, e);
+    };
+    const o = { home: f.home, systemDirs: [], run };
+    const r = await findHost(DSH, { PATH: join(f.shell, "bin") }, o);
+    assert.deepEqual(r.host, { exe: f.exe, version: "0.3.0", found_by: "path" });
+    assert.deepEqual(ran, [f.exe]);
+    const given = await findHost(DSH, { PATH: "" }, { ...o, given: join(f.shell, "bin/dsh") });
+    assert.equal(given.host?.exe, f.exe, "--exe too: that directory goes, whoever names it");
+  });
+
+  // Fails if a link a person keeps to lead to the version of the day (`current`) is pinned to
+  // today's, when it is given or each time it is read.
+  it("given by a person: as given", async (t) => {
+    const home = dir(t);
+    fake(join(home, "v1/dsh"), "0.3.0");
+    symlinkSync("v1", join(home, "current"));
+    const mine = join(home, "current/dsh");
+    const r = await findHost(DSH, { PATH: "" }, { home, systemDirs: [], given: mine });
+    assert.deepEqual(r.host, { exe: mine, version: "0.3.0", found_by: "given" });
+    const data = dir(t);
+    writeHost(data, "dsh", { exe: mine, version: "0.3.0", found_by: "given" });
+    assert.equal(currentHosts(data)["dsh"]?.exe, mine);
+    assert.equal(readHosts(data)["dsh"]?.exe, mine);
+  });
+
+  // Fails if the local process, which a session's command may have started with that session's
+  // environment, takes a program from its PATH (or a Node directory it names) before the places
+  // everyone has; or does not look there at all.
+  it("looked for again: what the environment names comes last", async (t) => {
+    const f = fnm(t);
+    const data = dir(t);
+    const theirs = fake(join(f.home, "session-bin/dsh"), "0.3.9");
+    fake(join(f.home, "session-nvm/versions/node/v99/bin/dsh"), "0.3.9");
+    const env = { PATH: join(f.home, "session-bin"), NVM_DIR: join(f.home, "session-nvm") };
+    writeHost(data, "dsh", { exe: "/gone/dsh", version: "0.3.0", found_by: "path" });
+    const o = { home: f.home, systemDirs: [] };
+    assert.equal((await searchAgain(data, "dsh", DSH, env, o))?.exe, f.exe);
+    assert.equal((await findHost(DSH, env, o)).host?.exe, theirs, "a person's start: PATH first");
+    rmSync(join(f.home, ".local/share/fnm"), { recursive: true });
+    assert.equal((await searchAgain(data, "dsh", DSH, env, o))?.exe, theirs);
+  });
+
+  // Fails if a shim is followed to the program all of them lead to (Volta's goes by the name it is
+  // run as), or Homebrew's link to the version of today.
+  it("Volta's shim and Homebrew's link: as they are", (t) => {
+    const home = dir(t);
+    fake(join(home, ".volta/bin/volta-shim"), "0.0.0");
+    symlinkSync("volta-shim", join(home, ".volta/bin/dsh"));
+    assert.equal(stablePath(join(home, ".volta/bin/dsh")), join(home, ".volta/bin/dsh"));
+    fake(join(home, "brew/Cellar/dsh/0.3.0/bin/dsh"), "0.3.0");
+    mkdirSync(join(home, "brew/bin"));
+    symlinkSync("../Cellar/dsh/0.3.0/bin/dsh", join(home, "brew/bin/dsh"));
+    assert.equal(stablePath(join(home, "brew/bin/dsh")), join(home, "brew/bin/dsh"));
+  });
+
+  // Fails if a path an older batolin recorded under a shell's directory is not written back under
+  // the installation's, what else is recorded changes, or one in order is written again.
+  it("recorded under a shell's directory: brought up to date when read", (t) => {
+    const f = fnm(t);
+    const data = dir(t);
+    const old = join(f.shell, "bin/dsh");
+    writeHost(data, "claude-code", { exe: "/x/claude", version: "2.1.0", found_by: "given" });
+    writeHost(data, "dsh", { exe: old, version: "0.3.0", found_by: "path" });
+    const now = { exe: f.exe, version: "0.3.0", found_by: "path" as const };
+    assert.deepEqual(currentHosts(data), { dsh: now }, "one that is gone is left out");
+    assert.deepEqual(readHosts(data)["dsh"], now);
+    assert.equal(readHosts(data)["claude-code"]?.exe, "/x/claude", "and kept in the record");
+    const text = readFileSync(join(data, "hosts.json"), "utf8");
+    currentHosts(data);
+    assert.equal(readFileSync(join(data, "hosts.json"), "utf8"), text);
+  });
+
+  // Fails if, that directory gone, dsh is not found again with a PATH that has none (the local
+  // process's), or is not under another Node.js once its own version was removed; or a record
+  // is dropped when nothing is found, so doctor could not say what it named.
+  it("gone: found again under the Node installs", async (t) => {
+    const f = fnm(t);
+    const data = dir(t);
+    const env = { PATH: "/nonexistent" };
+    const o = { home: f.home, systemDirs: [] };
+    const old = join(f.shell, "bin/dsh");
+    writeHost(data, "dsh", { exe: old, version: "0.3.0", found_by: "path" });
+    rmSync(f.shell);
+    assert.equal(goneHost(data, "dsh"), old);
+    const found = { exe: f.exe, version: "0.3.0", found_by: "fnm" as const };
+    assert.deepEqual(await searchAgain(data, "dsh", DSH, env, o), found);
+    assert.deepEqual(readHosts(data)["dsh"], found);
+    assert.equal(goneHost(data, "dsh"), null);
+    const other = f.install("v24.1.0", "0.3.1");
+    rmSync(join(f.home, ".local/share/fnm/node-versions/v26.13.1"), { recursive: true });
+    const next = await searchAgain(data, "dsh", DSH, env, o);
+    assert.equal(next?.exe, join(other, "bin/dsh"));
+    rmSync(join(f.home, ".local/share/fnm/node-versions"), { recursive: true });
+    assert.equal(await searchAgain(data, "dsh", DSH, env, o), null);
+    assert.equal(goneHost(data, "dsh"), join(other, "bin/dsh"));
+  });
+});
+
+describe("the local process looks again (4.14 什么时候拉)", () => {
+  // Fails if a host whose recorded file is gone is not looked for, is looked for twice at once or
+  // at every check after finding nothing, or its adapter is not told; or what was found is not in
+  // the run log, naming what was missing.
+  it("once at a time; recorded; not again for a while after finding none", async (t) => {
+    const data = dir(t);
+    writeHost(data, "dsh", { exe: "/gone/dsh", version: "0.3.0", found_by: "path" });
+    let now = 1_000_000;
+    let finds: { exe: string; version: string; found_by: "fnm" } | null = null;
+    let searches = 0;
+    let told = 0;
+    const events: Record<string, unknown>[] = [];
+    const r = new HostRefinder({
+      home: data,
+      env: {},
+      log: () => {},
+      record: (e) => events.push(e as never),
+      found: () => told++,
+      now: () => now,
+      search: async () => {
+        searches++;
+        return finds;
+      },
+    });
+    const settled = () => new Promise((res) => setTimeout(res, 5));
+    assert.deepEqual(
+      [r.looking("dsh"), r.looking("dsh"), r.looking("claude-code")],
+      [true, true, false],
+    );
+    await settled();
+    assert.deepEqual([searches, told, events.length], [1, 1, 0]);
+    assert.equal(r.looking("dsh"), false, "not at once again");
+    now += 11 * 60_000;
+    finds = { exe: "/new/dsh", version: "0.3.1", found_by: "fnm" };
+    assert.equal(r.looking("dsh"), true);
+    await settled();
+    assert.deepEqual([searches, told], [2, 2]);
+    assert.equal(events.length, 1);
+    const { type, caller, message } = events[0] as Record<string, string>;
+    assert.deepEqual([type, caller], ["setup", "batolin"]);
+    assert.match(message ?? "", /\/gone\/dsh is gone; \/new\/dsh was found/);
+  });
+
+  // Fails if one a person chose is replaced the moment its file is not there (it may be being
+  // upgraded), one that came back counts the time it was gone before, or one that stays gone is
+  // never replaced.
+  it("one a person chose: only once it stays gone", async (t) => {
+    const data = dir(t);
+    const mine = join(data, "dsh");
+    writeHost(data, "dsh", { exe: mine, version: "0.3.0", found_by: "given" });
+    let now = 1_000_000;
+    let searches = 0;
+    const r = new HostRefinder({
+      home: data,
+      env: {},
+      log: () => {},
+      record: () => {},
+      found: () => {},
+      now: () => now,
+      search: async () => {
+        searches++;
+        return null;
+      },
+    });
+    assert.equal(r.looking("dsh"), true, "not started with another meanwhile");
+    now += 90_000;
+    r.looking("dsh");
+    writeFileSync(mine, "");
+    assert.equal(r.looking("dsh"), false);
+    rmSync(mine);
+    r.looking("dsh");
+    now += 90_000;
+    r.looking("dsh");
+    assert.equal(searches, 0);
+    now += 60_000;
+    r.looking("dsh");
+    assert.equal(searches, 1);
   });
 });
