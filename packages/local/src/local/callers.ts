@@ -236,7 +236,7 @@ export interface CallersOptions {
   hasLeft?: (session: RecordedSession) => boolean;
   /** Who waits for a seat of `host` takes one that is free now (JoinedSessions.again). */
   judgeJoined?: (host: string) => void;
-  /** The lines of this device (4.15 "列出的 line"), for one that is not there. */
+  /** The lines a session may be on without making one: this device's, default, the current one. */
   knownLines?: () => string[];
   /** The seat's new instance joined it explicitly: kept by its session (Adapters.recordJoin). */
   recordJoin?: (
@@ -1080,7 +1080,7 @@ export class Callers {
       throw new ProtocolError("bad_request", "new_line must be true or false");
     }
     const lines = this.o.knownLines?.();
-    if (create === true || lines === undefined || line === "default" || lines.includes(line)) {
+    if (create === true || lines === undefined || lines.includes(line)) {
       return;
     }
     throw new ProtocolError("unknown_name", `there is no line ${line} on this device`, {

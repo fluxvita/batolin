@@ -283,7 +283,7 @@ describe("a line shared while seats run on it", () => {
       return notice !== "";
     });
     assert.match(notice, /name_taken/);
-    assert.match(notice, /batolin seat register team:<name>/);
+    assert.match(notice, /batolin join team:<name>/);
     assert.ok(await soon(() => rev.closed(), 20_000), "its session let go");
     assert.deepEqual(await waiting, ["delivery_failed", "delivery_unconfirmed"]);
     const told = async () => (await d.queuedFor("team", "dev")).join("");

@@ -391,7 +391,17 @@ export class LocalProcess {
       stopWaiting: (session) => this.adapters?.stopWaiting(session) ?? null,
       hasLeft: (session) => this.adapters?.hasLeft(session) ?? false,
       judgeJoined: (host) => this.adapters?.joined.again(host),
-      ...(store === null ? {} : { knownLines: () => this.status?.listedLines() ?? [] }),
+      // The current line too: a person chose it, though nothing may be on it yet (4.13).
+      ...(store === null
+        ? {}
+        : {
+            knownLines: () => [
+              ...new Set([
+                ...(this.status?.listedLines() ?? []),
+                ...["default", store.currentLine() ?? "default"],
+              ]),
+            ],
+          }),
       recordJoin: (line, seat, by, pidStart) =>
         this.adapters?.recordJoin(line, seat, by, pidStart) ?? false,
       sessionName: (line, seat) => this.adapters?.sessionName(line, seat) ?? null,

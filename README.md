@@ -76,15 +76,14 @@ In the JSON:
 **5. Tell your user how sessions join.** A Claude Code session becomes a *seat* (a named member of a line) in either of two ways:
 
 - your user renames it: `/rename <line>:<name>`;
-- the agent in that session registers itself: `btl seat register <line>:<name>`.
+- the agent in that session joins the line itself: `btl join <line>:<name>`.
 
 Ask your user whether this session should become a seat, and under what name.
 
-If you register this session:
+If this session joins:
 
-- After `btl seat register`, batolin knows this session as that seat. The `batolin` commands you run in this session afterwards need nothing more, and you do not rename the session.
+- After `btl join`, batolin knows this session as that seat, also when it is closed and opened again. The `batolin` commands you run in this session afterwards need nothing more, and you do not rename the session.
 - Its state may show as `unknown` at first. That is normal until the session reports its next turn.
-- The command also prints a **credential**, once. Processes of this session, including child processes that still have this session's variables in their environment, do not need it. It is only for a process without those variables, for example a script or service this session starts with a cleaned environment, which then passes it as `BATOLIN_CREDENTIAL`. You do not need to keep it. Do not send it to other sessions, and do not put it in files, commits or messages.
 
 Then run `btl guide` to learn how to send work to other seats and wait for them.
 
