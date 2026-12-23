@@ -14,6 +14,7 @@ import type { RunEvent } from "../local/store/store.ts";
 import type { Config, DeclaredSeat } from "../protocol/config.ts";
 import { instanceEnv } from "../protocol/config.ts";
 import {
+  type AccountNotTakenIn,
   type Action,
   type Current,
   HOUR_MS,
@@ -229,6 +230,15 @@ export interface LauncherOptions {
    * (4.15); default never. Its seats are not started and show as failed until fixed.
    */
   hostSettingsInvalid?: (kind: string, config: Config) => boolean;
+  /**
+   * Why what runs with `env` may not: its account has to be taken in first and is not (4.8);
+   * null when it may (the default).
+   */
+  notTakenIn?: (
+    kind: string,
+    env: Readonly<Record<string, string>>,
+    config: Config,
+  ) => AccountNotTakenIn | null;
   now?: () => number;
   random?: () => number;
   timers?: Timers;
@@ -267,6 +277,8 @@ export function describeReason(r: Reason): string {
       return `required path missing: ${r.path}`;
     case "host_untrusted":
       return `the host has not been trusted in ${r.cwd}: open it there once and accept the trust prompt, then seat clear`;
+    case "account_not_taken_in":
+      return `the ${r.kind} account it runs in is not taken in`;
     case "no_adapter":
       return `no ${r.kind} adapter online`;
     case "host_settings_invalid":
@@ -283,6 +295,8 @@ export function describeReason(r: Reason): string {
 export class Launcher implements AdapterListener {
   /** The launches stopAll marked as stopped by batolin (unmarkUnstopped takes it back). */
   private readonly markedByStopAll = new Set<string>();
+  /** The launches asked to stop because their account is not taken in, until they exit. */
+  private readonly stoppedForAccount = new Set<string>();
   /**
    * Seats a person asked to start with seat start, not started yet only because their adapter
    * is offline: that start, once it goes out, is no wake (4.10). Kept only while the seat waits
@@ -603,7 +617,13 @@ export class Launcher implements AdapterListener {
     // Gone without the launcher stopping it: abnormal (4.8), even if a person stopped it with
     // the host's own command.
     const abnormal = !l.stoppedByUs;
-    this.o.records.updateSeat(l.line, l.seat, { lastExit: { at: now, abnormal } });
+    // Stopped for its account (4.8): no exit of the seat's own, after which run always with
+    // restart transient would not start it again; it goes on once the account is taken in.
+    const forAccount =
+      this.stoppedForAccount.delete(l.launch) || (!abnormal && this.launchedOutside(l) !== null);
+    this.o.records.updateSeat(l.line, l.seat, {
+      lastExit: forAccount ? null : { at: now, abnormal },
+    });
     this.o.record({
       ts: new Date(now).toISOString(),
       type: "exited",
@@ -723,6 +743,12 @@ export class Launcher implements AdapterListener {
         }
         return invalid;
       },
+      notTakenIn: (line, name) => {
+        const d = declared.get(seatKey(line, name));
+        return d === undefined || d.start === null
+          ? null
+          : this.outside(d.kind, line, name, d.start, config);
+      },
       exists: this.o.exists,
       hostReady: (kind) => this.o.adapters.online(kind),
     });
@@ -750,6 +776,28 @@ export class Launcher implements AdapterListener {
     this.schedule(now, nextAt, config.launcher.recheck_seconds * 1000);
   }
 
+  /** The account an instance of this start runs in, when it has to be taken in and is not (4.8). */
+  private outside(
+    kind: string,
+    line: string,
+    seat: string,
+    start: Parameters<typeof instanceEnv>[0],
+    config: Config | null,
+  ): AccountNotTakenIn | null {
+    if (config === null || this.o.notTakenIn === undefined) return null;
+    const socket = this.o.socket;
+    const env = instanceEnv(start, this.o.env, { line, seat, socket }, this.o.sessionOnlyEnv?.());
+    return this.o.notTakenIn(kind, env, config);
+  }
+
+  /** The same of one running, by what it was launched with. */
+  private launchedOutside(l: LaunchRow): AccountNotTakenIn | null {
+    const spec = l.result === "started" ? parseRunSpec(l.runSpec) : null;
+    if (spec === null) return null;
+    const { config } = this.o.config.view();
+    return this.outside(l.kind, l.line, l.seat, { ...spec, requires: [] }, config);
+  }
+
   private currentOf(line: string, seat: string, l: LaunchRow | null): Current | null {
     if (l !== null) {
       return {
@@ -759,6 +807,7 @@ export class Launcher implements AdapterListener {
         start: l.start,
         idle: l.result === "started" && this.o.idle.isIdle(line, seat),
         ...(this.o.perBatch?.(l.kind) === true ? { perBatch: true } : {}),
+        notTakenIn: this.launchedOutside(l),
       };
     }
     const other = this.o.claimed.current(line, seat);
@@ -819,7 +868,10 @@ export class Launcher implements AdapterListener {
         return;
       case "stop": {
         const l = active.get(key);
-        if (l !== undefined) this.requestStop(l);
+        if (l === undefined) return;
+        // Kept too, as the account may be taken in again before the exit is reported.
+        if (a.reason.code === "account_not_taken_in") this.stoppedForAccount.add(l.launch);
+        this.requestStop(l);
         return;
       }
       case "launch": {

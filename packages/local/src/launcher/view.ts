@@ -2,7 +2,7 @@
 // `launcher`): why it is not running, why it failed, or why it is held back. The planner's Reason
 // in the wire form: times as RFC 3339 strings, durations in milliseconds.
 
-import type { Reason } from "./plan.ts";
+import type { AccountNotTakenIn, Reason } from "./plan.ts";
 
 export type LauncherView =
   | { code: "not_registered"; last_error: string | null; device: string | null }
@@ -10,6 +10,7 @@ export type LauncherView =
   | { code: "too_many_restarts"; restarts: number; window_ms: number }
   | { code: "requires_missing"; path: string }
   | { code: "host_untrusted"; cwd: string }
+  | ({ code: "account_not_taken_in"; kind: string } & AccountNotTakenIn)
   | { code: "no_adapter"; kind: string }
   | { code: "host_settings_invalid"; kind: string }
   | { code: "limit_instances"; max: number }
@@ -56,6 +57,7 @@ export function launcherView(reason: Reason | null): LauncherView | null {
     case "too_many_restarts":
     case "requires_missing":
     case "host_untrusted":
+    case "account_not_taken_in":
     case "no_adapter":
     case "host_settings_invalid":
     case "limit_instances":
@@ -68,10 +70,17 @@ export function launcherView(reason: Reason | null): LauncherView | null {
 }
 
 /**
- * Fields never in a notice (4.6, 4.14): free text from the local configuration, and the adapter's
- * account of a failed start (for the operator only).
+ * Fields never in a notice (4.6, 4.14): free text from the local configuration, account
+ * directories, and the adapter's account of a failed start (for the operator only).
  */
-const FREE_TEXT = new Set(["path", "cwd", "message"]);
+const FREE_TEXT = new Set(["path", "cwd", "message", "wanted", "accounts"]);
+
+/** The launcher's account for a caller that is no operator: without account directories (4.14). */
+export function launcherForOthers(view: LauncherView | null): LauncherView | null {
+  if (view?.code !== "account_not_taken_in") return view;
+  const { wanted: _w, accounts: _a, ...rest } = view;
+  return rest as LauncherView;
+}
 
 /**
  * The fields a `$sys.seat` notice may carry (4.6, 4.14): the code and its numbers, times and host

@@ -37,6 +37,7 @@ import { validateConfig } from "../../protocol/config.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { accountChecks } from "../doctor-accounts.ts";
 import {
   duplicateHubChecks,
   hubMachineChecks,
@@ -680,8 +681,9 @@ export async function doctorReport(
     let enabled = false;
     try {
       const text = readOwnFile(join(own.home, "config.json"));
-      enabled =
-        text !== null && validateConfig(text).config?.adapters.get("antigravity")?.enabled === true;
+      const config = text === null ? null : validateConfig(text).config;
+      enabled = config?.adapters.get("antigravity")?.enabled === true;
+      checks.push(...accountChecks(config ?? null, ctx.env));
     } catch {
       // Not readable: the rules checks say why.
     }

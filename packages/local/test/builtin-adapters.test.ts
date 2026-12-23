@@ -307,6 +307,27 @@ test("active false: not started, not listed, not managed; turned off, stopped", 
   assert.equal(r.children.length, 2, "not started again");
 });
 
+// Fails if an adapter whose host is to have none any more is stopped while instances still end
+// through it (4.8: a batch that runs would be cut short), is kept once they have, or one that
+// does not run is started for them.
+test("finishing: kept until its instances ended, then stopped; never started for them", () => {
+  let on = true;
+  let instances = true;
+  const r = rig({ hosts: ["dsh"], active: () => on, finishing: () => instances });
+  r.b.start();
+  on = false;
+  r.b.reconcile();
+  assert.deepEqual(r.children[0]?.signals, []);
+  instances = false;
+  r.b.reconcile();
+  assert.deepEqual(r.children[0]?.signals, ["SIGTERM"]);
+  r.children[0]?.exit(0);
+  instances = true;
+  r.b.reconcile();
+  r.advance(BUILTIN_BACKOFF.maxMs);
+  assert.equal(r.children.length, 1);
+});
+
 // Fails if the Antigravity adapter is started for a person who never turned it on: it reads the
 // program's conversation lists, so its default is off (4.15 `adapters.<host>.enabled`), also with
 // no configuration adopted; or if another host's builtin adapter is held to that switch.

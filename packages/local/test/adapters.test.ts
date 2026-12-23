@@ -262,17 +262,12 @@ describe("dsh's scan list (4.11 dsh)", () => {
     });
     const a = await s.adapter(DSH);
     assert.deepEqual((await a.event("instances"))["scan"], [{ DSH_HOME: "/work" }]);
-    // A seat of batolin's started under an environment not taken in: its instance's environment
-    // is not scanned either.
-    const launch = await a.event("launch");
-    ok(
-      await a.conn.request("adapter.started", {
-        launch: launch["launch"],
-        session_id: "s9",
-        pid: null,
-        capabilities: { push: ["turn"], confirms: false },
-      }),
-    );
+    // A seat of batolin's under an environment not taken in is not started (4.8), and its
+    // environment is not scanned either.
+    const rev = ok(await (await s.open()).request("status.get", { seat: "rev" })) as unknown as {
+      launcher: { code: string };
+    }[];
+    assert.equal(rev[0]?.launcher.code, "account_not_taken_in");
     const claim = (session: string, home: string) =>
       a.conn.request("adapter.claim", {
         line: "default",

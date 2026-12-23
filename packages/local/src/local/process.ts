@@ -107,6 +107,7 @@ import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
 import { Status, type StatusObject, type StatusOptions } from "./status.ts";
 import { Store } from "./store/store.ts";
+import { notTakenIn } from "./taken-in.ts";
 import { Transcripts } from "./transcripts.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
 import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
@@ -706,6 +707,7 @@ export class LocalProcess {
       // the sessions of an account taken out of the configuration (`account rm <配置目录>`).
       this.adapters?.endTurnedOff();
       this.adapters?.endRemovedAccounts();
+      this.adapters?.endOutsideAccounts();
       // The configuration may have changed: the adapters' scan sets with it (4.14).
       this.adapters?.rescan();
     });
@@ -1692,6 +1694,7 @@ export function openLauncher(
         checkAgainstAdapter(config, kind, hostFacts(d, store.sessionOnlyEnv())).length > 0
       );
     },
+    notTakenIn: (kind, env, config) => notTakenIn(config, kind, shared.declarations.get(kind), env),
     records: store.launcher,
     credentials: store.identities,
     adapters,
@@ -2227,6 +2230,7 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
   let local: LocalProcess | null = null;
   const builtin = builtinAdapters(paths.home, parts.config, log, {
     externalConnected: (host) => (local === null ? false : local.externalAdapter(host)),
+    finishing: (host) => explicitDefault(host) && parts.adapters.hasLaunched(host),
     adopt: (host, connection) => local?.adoptBuiltin(host, connection),
   });
   // Each plan follows the local configuration being adopted and the periodic check (4.8): the
@@ -2317,7 +2321,7 @@ function builtinAdapters(
   home: string,
   config: ConfigStore,
   log: LocalLog,
-  late: Pick<BuiltinOptions, "externalConnected" | "adopt">,
+  late: Pick<BuiltinOptions, "externalConnected" | "adopt" | "finishing">,
 ): BuiltinAdapters {
   return new BuiltinAdapters({
     hosts: BUILTIN_HOSTS,

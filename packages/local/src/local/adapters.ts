@@ -31,6 +31,7 @@ import { ancestors, namedAsHost, type ProcessSnapshots, sameStart } from "./proc
 import { IDLE_SETTLE_MS, type States } from "./states.ts";
 import type { Identities, InstanceRecord } from "./store/identities.ts";
 import type { Store } from "./store/store.ts";
+import { accountOnly, canonical, notTakenIn, takenIn } from "./taken-in.ts";
 
 /** An instance's account environment (4.14 "账号环境"). */
 export type HostEnv = Record<string, string>;
@@ -386,6 +387,31 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     }
   }
 
+  /**
+   * batolin's own instances in an account not taken in (4.8), of a host that runs one process per
+   * batch, while no adapter of it is there: nothing of them runs, and no adapter may ever come
+   * (none starts for a host with no account), so they end here. With an adapter there, the
+   * launcher stops them through it, once idle.
+   */
+  endOutsideAccounts(): void {
+    for (const d of this.o.declarations.all()) {
+      if (this.attached.has(d.host) || !this.perBatch(d.host)) continue;
+      if (!explicitDefault(d.host, d)) continue;
+      const { identities } = this.o.store;
+      for (const { line, seat, instance } of identities.liveInstancesOf(d.host)) {
+        if (!identities.launched(instance.seq) || !this.outsideAccounts(instance)) continue;
+        this.o.log?.(`${line}:${seat}: its account is not taken in; its instance ends`);
+        this.exit(line, seat, instance);
+      }
+    }
+  }
+
+  /** Whether an instance batolin started of this host is live. */
+  hasLaunched(host: string): boolean {
+    const { identities } = this.o.store;
+    return identities.liveInstancesOf(host).some((i) => identities.launched(i.instance.seq));
+  }
+
   /** The configuration or the instances changed: a new scan set goes to each adapter. */
   rescan(): void {
     for (const [host, a] of this.attached) {
@@ -426,10 +452,9 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     // 4.14 default_account explicit: the default account only once taken in (env written), and
     // only the accounts taken in, never a seat's environment.
     const explicit = explicitDefault(host, this.o.declarations.get(host));
-    const withDefault = !explicit || settings?.envGiven === true;
-    const envs: HostEnv[] = withDefault ? [accountOnly(settings?.env ?? {}, account)] : [];
+    if (explicit) return config === null ? [] : takenIn(config, host, account);
+    const envs: HostEnv[] = [accountOnly(settings?.env ?? {}, account)];
     for (const env of settings?.scan ?? []) envs.push(accountOnly(env, account));
-    if (explicit) return envs;
     for (const d of config?.seats ?? []) {
       if (d.kind !== host || d.start === null) continue;
       const env: Record<string, string> = {};
@@ -476,6 +501,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     if (instance === null || instance.ended !== null || instance.host === null) {
       return Promise.resolve(false);
     }
+    // In an account not taken in (4.8): it is being ended, its messages stay queued till then.
+    if (this.outsideAccounts(instance)) return Promise.resolve(false);
     const a = this.attached.get(instance.host);
     if (a === undefined) return Promise.resolve(false);
     return new Promise((resolve) => {
@@ -491,6 +518,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         resolve,
       );
     });
+  }
+
+  /** Whether an instance runs in an account its host needs taken in, and that is not (4.8). */
+  private outsideAccounts(instance: InstanceRecord): boolean {
+    const { host, hostEnv } = instance;
+    if (host === null || hostEnv === null) return false;
+    return notTakenIn(this.o.config(), host, this.o.declarations.get(host), hostEnv) !== null;
   }
 
   // ---- the callers' HostSessions ----
@@ -1389,22 +1423,6 @@ function adapterHost(caller: Caller): string {
     throw new ProtocolError("not_allowed", "only an adapter can use this request");
   }
   return caller.host;
-}
-
-/** Only the account variables (4.14 "账号环境"); one that is absent is empty (the default). */
-function accountOnly(env: Readonly<Record<string, string>>, account: readonly string[]): HostEnv {
-  const out: HostEnv = {};
-  for (const k of account) out[k] = Object.hasOwn(env, k) ? (env[k] as string) : "";
-  return out;
-}
-
-/** An environment as a key: its variables sorted. */
-function canonical(env: HostEnv): string {
-  return JSON.stringify(
-    Object.keys(env)
-      .sort()
-      .map((k) => [k, env[k]]),
-  );
 }
 
 function parseSessions(value: unknown, perBatchHost: boolean): ListedSession[] {
