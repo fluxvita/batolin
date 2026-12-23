@@ -159,7 +159,55 @@ describe("process table", () => {
 });
 
 describe("identifying callers (4.2, 4.14)", () => {
-  // Fails if a caller with no pid, no hint and no credential is not the operator of its line.
+  // Fails if a program that says nothing of where it comes from is a person: a session whose
+  // host's sandbox lets it reach this socket could then do outside it what only a person may.
+  it("no pid, no hint, no credential: a session, and told why it is refused", async (t) => {
+    const { sb, local } = await serve(t);
+    const none = { pid: undefined };
+    const s = await hello(sb, none);
+    t.after(() => s.conn.close());
+    assert.deepEqual(s.reply["caller"], { kind: "unclaimed", line: "default" });
+    const refused = await call(s.conn, "rules.forget", { line: "default" });
+    const error = refused["error"] as { code: string; message: string };
+    assert.equal(error.code, "not_allowed");
+    assert.match(error.message, /is for operators; this connection's hello gave no pid/);
+    assert.equal(errorCode(await call(s.conn, "seat.register", { name: "x" })), "bad_request");
+    // One that gave its pid and is a session all the same is told nothing of pids.
+    const h = { session_hint: { host: "claude-code", session_id: "s9" } };
+    const inSession = await hello(sb, h);
+    t.after(() => inSession.conn.close());
+    const other = await call(inSession.conn, "rules.forget", { line: "default" });
+    assert.doesNotMatch((other["error"] as { message: string }).message, /pid/);
+    // A credential says who it is by itself.
+    const op = await hello(sb);
+    t.after(() => op.conn.close());
+    const reg = await call(op.conn, "seat.register", { name: "d" });
+    const { credential } = reg["result"] as { credential: string };
+    assert.equal(((await callerOf(sb, { ...none, credential })) as { kind: string }).kind, "seat");
+    // A session's marker does not: anyone can write one down. With a pid that checks out it does.
+    local.store?.identities.newInstance("default", "e", "operator", DEFAULT_SEAT_CAPABILITIES, {
+      host: "claude-code",
+      sessionId: "s7",
+      hostPid: null,
+      hostStart: null,
+    });
+    const mark = { session_hint: { host: "claude-code", session_id: "s7" } };
+    assert.equal(((await callerOf(sb, mark)) as { name?: string }).name, "e");
+    for (const pid of [undefined, 2 ** 30]) {
+      const c = await hello(sb, { ...mark, pid });
+      t.after(() => c.conn.close());
+      assert.deepEqual(c.reply["caller"], { kind: "unclaimed", line: "default" }, `pid ${pid}`);
+      assert.equal(errorCode(await call(c.conn, "seat.register", { name: "x" })), "bad_request");
+      const told = (await call(c.conn, "rules.forget", { line: "default" }))["error"];
+      assert.match(
+        JSON.stringify(told),
+        pid === undefined ? /gave no pid/ : /could not be checked/,
+      );
+    }
+  });
+
+  // Fails if a caller with a pid under no host, no hint and no credential is not the operator of
+  // its line.
   it("an operator: nothing points at a host session", async (t) => {
     const { sb } = await serve(t);
     assert.deepEqual(await callerOf(sb), { kind: "operator", line: "default" });
@@ -713,14 +761,23 @@ describe("identification edge cases", () => {
 
   // Fails if a ps failure degrades silently: each of the three cases must leave a run log entry.
   it("records each check that degraded because ps failed", async (t) => {
+    let clock = 0;
+    let broken = false;
     const { sb, local } = await serve(t, {
-      snapshots: new ProcessSnapshots({ read: () => Promise.reject(new Error("ps")) }),
+      snapshots: new ProcessSnapshots({
+        now: () => (clock += 5_000),
+        read: async () => {
+          if (broken) throw new Error("ps");
+          return "1 0 0 x";
+        },
+      }),
     });
     const op = await hello(sb);
     t.after(() => op.conn.close());
     const cred = (
       (await call(op.conn, "seat.register", { name: "d" }))["result"] as Record<string, string>
     )["credential"];
+    broken = true;
     const before = local.store?.events().filter((e) => e.type === "degraded").length ?? 0;
     assert.equal(
       (await hello(sb, { pid: 7, credential: cred })).reply["ok"],
@@ -730,8 +787,8 @@ describe("identification edge cases", () => {
     assert.equal(
       (await hello(sb, { pid: 7, client: { kind: "adapter" }, adapter: testDeclaration("x") }))
         .reply["ok"],
-      true,
-      "the adapter still gets in",
+      false,
+      "an adapter does not: whose it is cannot be told",
     );
     assert.deepEqual(await callerOf(sb, { pid: 7 }), { kind: "unclaimed", line: "default" });
     assert.equal(
