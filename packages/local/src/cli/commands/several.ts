@@ -13,6 +13,7 @@ import { hubDir, hubStatus, runningHub } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import { cloudLines } from "../cloud-lines.ts";
 import { type Command, type CommandContext, EXIT, type OptionValues } from "../command.ts";
+import { viaHub } from "../hub-connection.ts";
 import { checklist, chooseOne, enterWithin, type Terminal, typeLine, visible } from "../picker.ts";
 import { deviceApprove } from "./device-approve.ts";
 import { deviceJoin, nearbyHubs } from "./device-join.ts";
@@ -231,7 +232,7 @@ class Step {
 
   private async control(operation: string): Promise<unknown> {
     const client = await this.ctx.connect();
-    return client.request("cloud.control", { operation, params: {} }, { signal: this.ctx.signal });
+    return viaHub(this.ctx, client, "cloud.control", { operation, params: {} });
   }
 
   private async useLine(line: string): Promise<void> {
@@ -317,7 +318,11 @@ class Step {
     this.o.say("waiting for the other computer to join (Enter: stop waiting)");
     let deadline = Date.now() + this.d.joinsWaitMs;
     while (!this.ctx.signal.aborted && Date.now() < deadline) {
-      const joins = await this.control("join.list");
+      const joins = await this.control("join.list").catch((err: unknown) => {
+        // The connection went, and is not back yet: only read, so asked again.
+        if (err instanceof RequestError && err.code === "offline") return null;
+        throw err;
+      });
       if (Array.isArray(joins) && joins.length > 0) {
         try {
           const r = await this.run(deviceApprove, {}, []);

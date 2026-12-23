@@ -25,7 +25,9 @@ export interface Membership {
 export interface HubContents {
   /** Devices registered and not revoked, this one included. */
   devices: number;
-  /** When one other than this device was last connected (Unix ms), or null. */
+  /** How many of them are others than this device. */
+  others: number;
+  /** When one of the others last began a connection (Unix ms), or null: it may have stayed on. */
   others_seen: number | null;
   /** Whether this device's key is registered there and not revoked. */
   member: boolean;
@@ -47,7 +49,7 @@ export type Standing =
       why: "network" | "epoch";
       network_id: string;
       last_run: number | null;
-      contents: HubContents | null;
+      contents: HubContents;
       joined: Membership;
     };
 
@@ -75,11 +77,12 @@ export function hubContents(home: string): HubContents | null {
     });
     const row = db
       .prepare(
-        `SELECT count(*) AS devices, max(CASE WHEN id <> ?1 THEN last_seen END) AS others_seen,
+        `SELECT count(*) AS devices, count(CASE WHEN id <> ?1 THEN 1 END) AS others,
+                max(CASE WHEN id <> ?1 THEN last_seen END) AS others_seen,
                 coalesce(max(id = ?1), 0) AS member
          FROM devices WHERE revoked_at IS NULL`,
       )
-      .get(me) as { devices: number; others_seen: number | null; member: number };
+      .get(me) as Omit<HubContents, "member" | "handed_over"> & { member: number };
     const moved = db
       .prepare("SELECT 1 FROM lan_handovers WHERE state IN ('moving', 'moved') LIMIT 1")
       .get();
@@ -108,8 +111,10 @@ export function hubStanding(home: string): Standing {
   const contents = hubContents(home);
   const [other] = here === undefined ? joined : [here];
   if (other === undefined) return { state: "ours", member: contents?.member ?? null };
-  // Handed over: it runs on until its hub.moved's exp, to tell the devices still to come.
-  if (contents?.handed_over === true) return { state: "ours", member: false };
+  // Handed over: it runs on until its hub.moved's exp, to tell the devices still to come. Its
+  // storage not read (locked for a moment): not known to be left, so not kept from running.
+  if (contents === null) return { state: "ours", member: null };
+  if (contents.handed_over) return { state: "ours", member: false };
   return {
     state: "left",
     why: here === undefined ? "network" : "epoch",
@@ -120,13 +125,16 @@ export function hubStanding(home: string): Standing {
   };
 }
 
-/** When the hub last wrote to its log (Unix ms); null when it has none. */
-function lastRun(dir: string): number | null {
-  try {
-    return statSync(join(dir, HUB_LOG)).mtimeMs;
-  } catch {
-    return null;
-  }
+/** When the hub last ran, by what it last wrote (Unix ms); null when it has written nothing. */
+export function lastRun(dir: string): number | null {
+  const at = [HUB_LOG, "control.db", "relay.db"].flatMap((name) => {
+    try {
+      return [statSync(join(dir, name)).mtimeMs];
+    } catch {
+      return [];
+    }
+  });
+  return at.length === 0 ? null : Math.max(...at);
 }
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -138,11 +146,11 @@ export const devicesIn = (c: HubContents) => `${c.devices} device${c.devices ===
 export function leftHub(s: Extract<Standing, { state: "left" }>): string {
   const known = [
     ...(s.last_run === null ? [] : [`last run ${day(s.last_run)}`]),
-    ...(s.contents === null ? [] : [`${devicesIn(s.contents)} registered in it`]),
+    `${devicesIn(s.contents)} registered in it`,
   ];
   const what =
     s.why === "network"
       ? `the hub in this data directory is of another network (${s.network_id})`
       : `the hub in this data directory is an earlier one of this network (${s.network_id}), whose hub has moved since`;
-  return `${what}${known.length === 0 ? "" : `, ${known.join(", ")}`}; this device belongs to the hub at ${s.joined.origin}`;
+  return `${what}, ${known.join(", ")}; this device belongs to the hub at ${s.joined.origin}`;
 }

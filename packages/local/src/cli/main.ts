@@ -79,7 +79,7 @@ import { statuslineInstall, statuslineUninstall } from "./commands/statusline-se
 import { subAdd, subLs, subRm } from "./commands/sub.ts";
 import { ui } from "./commands/ui.ts";
 import { uninstall } from "./commands/uninstall.ts";
-import { noticesText, worthTelling } from "./notices.ts";
+import { noticesText, thisDevice, worthTelling } from "./notices.ts";
 import { visible } from "./picker.ts";
 import { LeftPending } from "./proposal-wait.ts";
 import { inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
@@ -296,12 +296,9 @@ export async function main(
       });
       clients.push(client);
       // 4.14: the cloud's notices, shown prominently on standard error (also with --json).
-      const told = await worthTelling(client.cloudNotices, resolveHome(io.env), async () => {
-        const s = (await client.request("local.status", {}, { signal })) as {
-          cloud?: { device_id?: string | null };
-        };
-        return s.cloud?.device_id ?? null;
-      });
+      const told = await worthTelling(client.cloudNotices, resolveHome(io.env), () =>
+        thisDevice(client, signal),
+      );
       if (told.length > 0) io.stderr.write(noticesText(told, upstreamForEnv(io.env)));
       return client;
     },

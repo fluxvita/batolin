@@ -28,6 +28,7 @@ import {
   enableHub,
   hubDir,
   hubStatus,
+  lockPid,
   runningHub,
   spawnHub,
   stopHub,
@@ -55,9 +56,21 @@ const DAY = 24 * 3600_000;
 function hubHome(t: TestContext, cloud?: Partial<CloudFile> | "none") {
   const top = realpathSync(mkdtempSync(join(tmpdir(), "bl-left-")));
   chmodSync(top, 0o700);
-  t.after(() => rmSync(top, { recursive: true, force: true }));
   const home = prepareHome(join(top, "home"), undefined, { socket: false }).path;
   const dir = hubDir(home);
+  // The local process a command starts here runs no adapter (helpers.ts).
+  writeFileSync(join(home, "config.json"), JSON.stringify(SANDBOX_CONFIG), { mode: 0o600 });
+  // The processes first, told by their locks in it; then the directory.
+  t.after(async () => {
+    const local = existsSync(join(home, "local.pid"))
+      ? Number.parseInt(readFileSync(join(home, "local.pid"), "utf8"), 10)
+      : null;
+    // Not this process, which runs one of its own in a test here.
+    const pids = [lockPid(dir), local].filter((p) => p !== null && p !== process.pid) as number[];
+    for (const pid of pids) if (processAlive(pid)) process.kill(pid, "SIGKILL");
+    await until(() => !pids.some(processAlive), 10_000);
+    rmSync(top, { recursive: true, force: true });
+  });
   prepareHome(dir, undefined, { socket: false });
   const listen = { address: null, explicit: false, interface: null, network: null, gateway: null };
   const hub = initHub(dir, { networkId: NET, port: 0, listen });
@@ -83,10 +96,6 @@ function hubHome(t: TestContext, cloud?: Partial<CloudFile> | "none") {
       ...cloud,
     });
   }
-  t.after(async () => {
-    const pid = await runningHub(dir);
-    if (pid !== null) process.kill(pid, "SIGKILL");
-  });
   return { home, dir };
 }
 
@@ -132,8 +141,8 @@ async function cli(t: TestContext, home: string, argv: string[], typed?: (string
       text += d.toString();
     });
   }
-  const was = { ...hubRemoveHooks };
-  t.after(() => Object.assign(hubRemoveHooks, was));
+  const { interactive, ask } = hubRemoveHooks;
+  t.after(() => Object.assign(hubRemoveHooks, { interactive, ask }));
   hubRemoveHooks.interactive = () => typed !== undefined;
   hubRemoveHooks.ask = async (_ctx, q) => {
     text += q;
@@ -170,6 +179,12 @@ describe("a hub left from before is not run (5.11)", () => {
       of({ epoch: 2 }, (d) => handedOver(d, "moved")),
       false,
     );
+    const locked = hubHome(t, { epoch: 2 });
+    handedOver(locked.dir, "moved");
+    const db = new DatabaseSync(join(locked.dir, "control.db"));
+    db.exec("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE");
+    assert.deepEqual(hubStanding(locked.home), { state: "ours", member: null }, "not known");
+    db.close();
     assert.equal(of("none"), true);
     const reset = (d: string) => rmSync(join(d, "..", DEVICE_KEY_FILE));
     assert.equal(of("none", reset), false, "its key replaced since");
@@ -197,13 +212,16 @@ describe("a hub left from before is not run (5.11)", () => {
     assert.deepEqual(await renewHub(h.home), { state: "none" });
     const codes = (await hubMachineChecks(h.home, [])).map((c) => [c.level, c.code]);
     assert.deepEqual(codes, [["warning", "hub_left"]]);
-    writeFileSync(join(h.home, "config.json"), JSON.stringify(SANDBOX_CONFIG), { mode: 0o600 });
     const local = await runLocalProcess(h.home);
     t.after(() => local?.stop());
     const log = () => readFileSync(join(h.home, "local.log"), "utf8");
     await until(() => /hub: (enabled|started)/.test(log()), 20_000);
     assert.match(log(), /hub: enabled but not started: .*another network/);
     assert.equal(await runningHub(h.dir), null);
+    // Running all the same, started by an older batolin say: said too.
+    assert.ok((await spawnHub(h.home)).ok);
+    const on = (await hubMachineChecks(h.home, [])).filter((c) => c.code === "hub_left");
+    assert.match(on[0]?.message ?? "", /is running: .*hub stop, then batolin hub remove/);
   });
 
   // Fails if this device's registration is written for a hub that does not know it, or is not for
@@ -214,7 +232,6 @@ describe("a hub left from before is not run (5.11)", () => {
       // As after device reset-key: another key than the one registered there.
       if (!known) rmSync(join(h.home, DEVICE_KEY_FILE));
       const r = await cli(t, h.home, ["hub", "start"]);
-      t.after(() => cli(t, h.home, ["local", "stop"]));
       assert.equal(r.code, EXIT.ok, r.text);
       assert.notEqual(await runningHub(h.dir), null);
       assert.equal(readCloudFile(h.home).kind, known ? "present" : "absent");
@@ -276,7 +293,11 @@ describe("hub remove (5.11)", () => {
   // aside, or is still taken for a hub.
   it("not used: asked, or --yes; put aside whole", async (t) => {
     const h = hubHome(t, ELSEWHERE);
-    another(h.dir, 8 * DAY);
+    another(h.dir, DAY);
+    hubRemoveHooks.now = () => Date.now() + 8 * DAY;
+    t.after(() => {
+      hubRemoveHooks.now = Date.now;
+    });
     const mute = await cli(t, h.home, ["hub", "remove"]);
     assert.equal(mute.code, EXIT.usage, mute.text);
     const no = await cli(t, h.home, ["hub", "remove"], [""]);
@@ -298,12 +319,13 @@ describe("hub remove (5.11)", () => {
 
   // Fails if one still used goes by --yes, or by anything but its network's id typed.
   for (const [what, cloud, ago] of [
-    ["this device's own", {}, 8 * DAY],
+    ["this device's own", {}, null],
     ["others were here lately", ELSEWHERE, DAY],
+    ["others connected long ago, and it ran since", ELSEWHERE, 9 * DAY],
   ] as const) {
     it(`used, ${what}: its network's id typed`, async (t) => {
       const h = hubHome(t, cloud);
-      another(h.dir, ago);
+      if (ago !== null) another(h.dir, ago);
       const mute = await cli(t, h.home, ["hub", "remove", "--yes"]);
       assert.equal(mute.code, EXIT.error);
       assert.match(mute.text, /hub handover/);

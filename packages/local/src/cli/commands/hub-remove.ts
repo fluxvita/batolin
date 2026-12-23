@@ -7,18 +7,24 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AdvisedError, RequestError } from "../../client.ts";
 import { nextStep, readAcceptRecord } from "../../hub/lan/accept-record.ts";
-import { HUB_DIR, type HubStatus, hubStatus, stopHub } from "../../hub/lan/control.ts";
+import { HUB_DIR, type HubStatus, hubDir, hubStatus, stopHub } from "../../hub/lan/control.ts";
 import { handedOverRecord, readHandedOver } from "../../hub/lan/handed-over.ts";
 import { leaveRecord } from "../../hub/lan/start.ts";
 import { holderAnswers, LOCK_FILE } from "../../hub/process.ts";
-import { devicesIn, type HubContents, hubContents, memberships } from "../../local/hub-standing.ts";
+import {
+  devicesIn,
+  type HubContents,
+  hubContents,
+  lastRun,
+  memberships,
+} from "../../local/hub-standing.ts";
 import { acquirePidLock, releasePidLock } from "../../local/lock.ts";
 import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { visible } from "../picker.ts";
 import { interactive, operatorHubDir, readLine } from "./hub.ts";
 
-/** Another device connected within this long is one that still uses the hub (initial value). */
+/** Others registered, and the hub run within this long: they still use it (initial value). */
 const IN_USE_MS = 7 * 24 * 3600_000;
 /** How much of the network's id is typed for a hub still in use. */
 const TYPED = 8;
@@ -104,14 +110,16 @@ async function agreed(
   contents: HubContents,
   yes: boolean,
 ): Promise<boolean> {
-  const seen = contents.others_seen;
-  const others = seen !== null && hubRemoveHooks.now() - seen < IN_USE_MS;
+  // One that has stayed connected since long ago was last seen when it began: the hub's own last
+  // run counts for it.
+  const last = Math.max(contents.others_seen ?? 0, lastRun(hubDir(home)) ?? 0);
+  const others = contents.others > 0 && hubRemoveHooks.now() - last < IN_USE_MS;
   const used = joinedTo(home, s) || others;
   const lines = [
     `the hub of network ${s.network_id} (administrator ${s.admin ?? "none"}), with ${devicesIn(contents)} registered in it, is removed from this machine`,
     ...(used
       ? [
-          `It is in use: ${[...(joinedTo(home, s) ? ["this device belongs to it"] : []), ...(others ? ["other devices were connected in the last 7 days"] : [])].join(", and ")}. Every device in it is left without a hub, and what they share stops.`,
+          `It is in use: ${[...(joinedTo(home, s) ? ["this device belongs to it"] : []), ...(others ? ["it ran in the last 7 days, with other devices registered in it"] : [])].join(", and ")}. Every device in it is left without a hub, and what they share stops.`,
           "To keep the network, hand the hub over first: batolin hub handover <device>",
         ]
       : []),

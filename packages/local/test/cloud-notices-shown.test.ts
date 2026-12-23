@@ -6,7 +6,7 @@ import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { PROTOCOL_VERSION } from "@fluxvita/batolin-protocol/limits.ts";
 import { main } from "../src/cli/main.ts";
-import { noticesText, worthTelling } from "../src/cli/notices.ts";
+import { noticesText, thisDevice, worthTelling } from "../src/cli/notices.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import type { CloudHandler, CloudLink, Link, LinkParams } from "../src/cloud/cloud-link.ts";
 import { helloNotices, parseNotice } from "../src/cloud/notices.ts";
@@ -294,6 +294,23 @@ describe("the confirm key this device has just registered itself (5.11)", () => 
     assert.deepEqual(await told([own]), [own], "its key not to be read");
     rmSync(join(sb.home, CONFIRM_KEY_FILE));
     assert.deepEqual(await told([own]), [own], "no key here");
+  });
+
+  // Fails if a reserved connection's one local.status is used up for it (the command's own would be
+  // refused then), or an ordinary one is not asked.
+  it("which device this is: not asked on a reserved connection", async () => {
+    const asked: string[] = [];
+    const client = (reserved: boolean) => ({
+      reserved,
+      request: async (op: string) => {
+        asked.push(op);
+        return { cloud: { device_id: DEVICE } };
+      },
+    });
+    const { signal } = new AbortController();
+    assert.equal(await thisDevice(client(true), signal), null);
+    assert.deepEqual(asked, []);
+    assert.equal(await thisDevice(client(false), signal), DEVICE);
   });
 
   // Fails if the hub's word on the key is lost between its connection and an operator's hello.

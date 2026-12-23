@@ -146,12 +146,12 @@ export async function hubMachineChecks(
       host,
       message: `the LAN hub's process (pid ${s.not_answering.pid}) is there and does not answer: busy, or stuck. If it stays so: batolin hub stop, then batolin hub start (its log: ${s.log})`,
     });
-  } else if (s.enabled && !s.running && standing.state === "left") {
+  } else if ((s.enabled || s.running) && standing.state === "left") {
     out.push({
       level: "warning",
       code: "hub_left",
       host,
-      message: `the LAN hub is enabled and not started: ${leftHub(standing)}. If it is not wanted: batolin hub remove`,
+      message: `the LAN hub here is ${s.running ? "running" : "enabled, and not started"}: ${leftHub(standing)}. If it is not wanted: ${s.running ? "batolin hub stop, then " : ""}batolin hub remove`,
     });
   } else if (s.enabled && !s.running) {
     out.push({
