@@ -4,10 +4,11 @@
 // held off, its LAN address lost). The levels are 5.11's; where it names none, as noted below.
 
 import type { Check } from "../checks.ts";
-import { answered, type HubStatus, hubDir, hubStatus, newerThanThis } from "../hub/lan/control.ts";
+import { answered, type HubStatus, hubDir, hubStatus } from "../hub/lan/control.ts";
 import { readHub } from "../hub/lan/hub-data.ts";
 import { discover, type Found } from "../hub/lan/mdns/service.ts";
 import { VERSION } from "../version.ts";
+import { newerThanThis } from "./hub-renew.ts";
 import { visible } from "./picker.ts";
 
 type Finding = Check & { host: string };

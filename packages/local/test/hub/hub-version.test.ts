@@ -7,6 +7,7 @@ import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { EXIT } from "../../src/cli/command.ts";
+import { renewHub } from "../../src/cli/hub-renew.ts";
 import { main } from "../../src/cli/main.ts";
 import { HANDOVER_FILE, writeAcceptRecord } from "../../src/hub/lan/accept-record.ts";
 import {
@@ -14,7 +15,6 @@ import {
   hubDir,
   hubEnabled,
   hubStatus,
-  renewHub,
   spawnHub,
   stopHubProcess,
 } from "../../src/hub/lan/control.ts";

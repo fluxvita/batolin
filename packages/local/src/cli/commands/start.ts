@@ -26,7 +26,7 @@ import { AbortedError, type Client, LocalUnavailable, RequestError } from "../..
 import { readOwnFile } from "../../files.ts";
 import { DISABLED_FILE, isDisabled, prepareHome, resolveHome } from "../../home.ts";
 import { CLI_ENTRY, hookEntryPath, writeHookEntry } from "../../hook-entry.ts";
-import { hubDir, type Renewed, renewHub } from "../../hub/lan/control.ts";
+import { hubDir } from "../../hub/lan/control.ts";
 import { HUB_FILE } from "../../hub/lan/hub-data.ts";
 import { AccountRefs, PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
@@ -55,6 +55,7 @@ import {
   UsageError,
 } from "../command.ts";
 import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
+import { type Renewed, renewHub } from "../hub-renew.ts";
 import { checklist, type Terminal, typeLine, visible } from "../picker.ts";
 import {
   isSession,
