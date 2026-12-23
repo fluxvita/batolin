@@ -13,7 +13,7 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { PLUGIN_PACKAGE, pluginFiles } from "../../adapters/dsh/plugin-files.ts";
 import type { Client } from "../../client.ts";
 import { resolveHome } from "../../home.ts";
@@ -22,7 +22,7 @@ import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
 import { findHost, readHosts } from "../../local/host-exe.ts";
 import { VERSION } from "../../version.ts";
 import { type CommandContext, EXIT, UsageError } from "../command.ts";
-import { isSession, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
+import { isSession, refuseExe, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
 import { confirm } from "./hook-setup.ts";
 
 /** How long one `dsh` command may take before it is ended. */
@@ -141,7 +141,9 @@ export async function findDsh(
     return v.ok ? { exe: given } : { problem: `${given} is not dsh 0.3 (${v.version})` };
   }
   const tried: string[] = [];
-  const known = [recorded, readHosts(resolveHome(ctx.env))["dsh"]?.exe ?? null];
+  // Only a file named dsh (8.3): another name recorded is taken as none.
+  const named = recorded !== null && basename(recorded) === "dsh" ? recorded : null;
+  const known = [named, readHosts(resolveHome(ctx.env))["dsh"]?.exe ?? null];
   for (const exe of known) {
     if (exe === null || tried.includes(exe)) continue;
     tried.push(exe);
@@ -152,6 +154,9 @@ export async function findDsh(
   if (found !== null && !tried.includes(found.exe)) return { exe: found.exe };
   return { problem: "no dsh 0.3 found" };
 }
+
+const givenDsh = (values: Record<string, unknown>) =>
+  typeof values["dsh"] === "string" && values["dsh"] !== "";
 
 async function dshOf(
   ctx: CommandContext,
@@ -222,10 +227,12 @@ export async function dshAccountAdd(
   if (profileDir !== null && !isDir(profileDir)) {
     throw new UsageError(`${dshHome} has no profile ${profile}: start dsh with it once first`);
   }
-  const exe = profile === null ? null : await dshOf(ctx, values, dshHome);
   const client = await ctx.connect();
   const session = await isSession(ctx, client);
+  // Before anything is run: --dsh names a program, never a session's to name (8.3).
+  if (session && givenDsh(values)) throw refuseExe("account add");
   if (session) refuseSessionDir(dshHome, "account add", "dsh");
+  const exe = profile === null ? null : await dshOf(ctx, values, dshHome);
   const config = join(resolveHome(ctx.env), "config.json");
   const out = (line: string) => {
     if (!ctx.json) ctx.stdout.write(`${line}\n`);
@@ -317,6 +324,7 @@ export async function dshAccountRm(
   const dshHome = dshHomeOf(ctx, positionals);
   const client = await ctx.connect();
   const session = await isSession(ctx, client);
+  if (session && givenDsh(values)) throw refuseExe("account rm");
   const config = join(resolveHome(ctx.env), "config.json");
   const out = (line: string) => {
     if (!ctx.json) ctx.stdout.write(`${line}\n`);

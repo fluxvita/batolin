@@ -10,7 +10,7 @@ import {
   symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import type { CommandContext } from "../src/cli/command.ts";
@@ -978,5 +978,113 @@ describe("start: accounts from the environment and running sessions (4.13 step 2
       { host: at(dshHome)?.host, found_by: at(dshHome)?.found_by, selected: at(dshHome)?.selected },
       { host: "dsh", found_by: "env", selected: false },
     );
+  });
+});
+
+describe("start: what a session may not redirect (8.3)", () => {
+  /** A fake dsh 0.3 that leaves a mark when run at all. */
+  function markingDsh(dir: string): { exe: string; ran: () => boolean } {
+    const bin = join(dir, "mark-bin");
+    mkdirSync(bin, { recursive: true });
+    const mark = join(dir, "dsh-ran");
+    const exe = join(bin, "dsh");
+    writeFileSync(exe, `#!/bin/sh\ntouch ${JSON.stringify(mark)}\necho 0.3.0-rc.4\n`, {
+      mode: 0o755,
+    });
+    return { exe, ran: () => existsSync(mark) };
+  }
+
+  // Fails if a session's --exe or --dsh (start, account add, account rm) is not refused with
+  // not_allowed, or the program it names is run (even for --version) before the refusal.
+  it("--exe and --dsh: not_allowed for a session, nothing run", async (t) => {
+    const s = await serve(t);
+    const d = markingDsh(s.home);
+    mkdirSync(join(s.home, ".dsh", "profiles", "web"), { recursive: true });
+    const session = { ...s.env, CLAUDE_CODE_SESSION_ID: "x" };
+    for (const argv of [
+      ["start", "--yes", "--exe", `dsh=${d.exe}`],
+      ["start", "--yes", "--dsh", d.exe],
+      ["account", "add", "--host", "dsh", "--profile", "web", "--dsh", d.exe, "--yes"],
+      ["account", "rm", "--host", "dsh", "--dsh", d.exe, "--yes"],
+    ]) {
+      const r = await cli(argv, session);
+      assert.equal(r.code, EXIT.error, `${argv.join(" ")}: ${r.stderr}`);
+      assert.match(r.stderr, /not_allowed: .*a session does not name the program/, argv.join(" "));
+    }
+    assert.equal(d.ran(), false, "nothing run");
+    assert.equal(existsSync(join(s.sb.home, "hosts.json")), false);
+  });
+
+  // Fails if hosts.json is written before the person has chosen: giving up the list must leave
+  // it unwritten (and with --yes it is written, found on PATH).
+  it("hosts.json: written once chosen, not when given up", async (t) => {
+    const s = await serve(t);
+    const d = markingDsh(s.home);
+    const env = { ...s.env, PATH: `${dirname(d.exe)}:${s.env["PATH"] ?? ""}` };
+    const term = terminal();
+    const run = startIn({ ...s, env }, term, [], undefined, false);
+    await term.type("Add a path", KEY.up + KEY.enter);
+    await term.type("configuration directory", "");
+    term.stdin.end();
+    assert.equal((await run).code, EXIT.ok);
+    assert.match(term.out(), /nothing done: you gave up/);
+    assert.equal(existsSync(join(s.sb.home, "hosts.json")), false, "not written: given up");
+    const r = await cli(["start", "--yes", "--line", "proj"], env);
+    assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
+    const hosts = JSON.parse(readFileSync(join(s.sb.home, "hosts.json"), "utf8")).hosts;
+    assert.equal(hosts.dsh.exe, d.exe);
+  });
+
+  // Fails if an account found in a process's environment read uncertainly (ps) is chosen by
+  // default, or, for a session, one in a version-controlled working tree is listed at all.
+  it("found in processes: uncertain unchosen; a session's work tree left out", async (t) => {
+    const s = await serve(t);
+    const plain = join(s.home, "accounts", "plain");
+    const repo = join(s.home, "repo");
+    const inTree = join(repo, ".claude");
+    for (const d of [join(plain, "projects"), join(inTree, "projects"), join(repo, ".git")])
+      mkdirSync(d, { recursive: true });
+    const uid = process.getuid?.() ?? 0;
+    const row = (args: string) => ({ ppid: 1, uid, start: "x", exe: "claude", args });
+    const table = new Map([
+      [201, row("claude --resume a")],
+      [202, row("claude --resume b")],
+    ]);
+    const envs: Record<number, Record<string, string>> = {
+      201: { CLAUDE_CONFIG_DIR: plain },
+      202: { CLAUDE_CONFIG_DIR: inTree },
+    };
+    const run = async (env: NodeJS.ProcessEnv) => {
+      const commands = TEST_COMMANDS.map((c) =>
+        c.name === "start"
+          ? startCommand({
+              ...NO_PROCESSES,
+              processes: async () => table,
+              readEnv: async (pid) =>
+                envs[pid] === undefined ? null : { env: envs[pid], certain: false },
+            })
+          : c,
+      );
+      const out: string[] = [];
+      const stdout = new PassThrough();
+      stdout.on("data", (b: Buffer) => out.push(b.toString()));
+      await main(
+        ["start", "--yes", "--line", "proj", "--json"],
+        { env, stdin: Readable.from([]), stdout, stderr: new PassThrough() },
+        commands,
+      );
+      return JSON.parse(out.join("")).accounts as {
+        config_dir: string | null;
+        selected: boolean;
+      }[];
+    };
+    const at = (list: { config_dir: string | null; selected: boolean }[], dir: string) =>
+      list.find((a) => a.config_dir === dir);
+    const person = await run(s.env);
+    assert.equal(at(person, plain)?.selected, false, "uncertain: listed, not chosen");
+    assert.equal(at(person, inTree)?.selected, false);
+    const bySession = await run({ ...s.env, CLAUDE_CODE_SESSION_ID: "x" });
+    assert.equal(at(bySession, inTree), undefined, "a session: a work tree's left out");
+    assert.equal(at(bySession, plain)?.selected, false);
   });
 });

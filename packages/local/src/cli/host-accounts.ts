@@ -5,6 +5,7 @@
 // process's environment is read whole (`ps eww`, resident.ts), and everything else is dropped at
 // once, never kept or shown.
 
+import { isAbsolute } from "node:path";
 import { HOST_PROCESS as CLAUDE_PROCESS } from "../adapters/claude-code/declaration.ts";
 import { HOST_PROCESS as DSH_PROCESS } from "../adapters/dsh/declaration.ts";
 import { hasArgs, looksLikeHostProcess, type ProcessTable } from "../local/proctree.ts";
@@ -27,7 +28,7 @@ export const ACCOUNT_SOURCES: readonly AccountSource[] = [
   { host: "dsh", hostProcess: DSH_PROCESS, accountEnv: ["DSH_HOME"] },
 ];
 
-/** A host's account variables set (non-empty) in `env`; null when none is. */
+/** A host's account variables set in `env` to an absolute path; null when none is. */
 export function accountEnvOf(
   env: Readonly<Record<string, string | undefined>>,
   names: readonly string[],
@@ -35,7 +36,7 @@ export function accountEnvOf(
   const out: Record<string, string> = {};
   for (const n of names) {
     const v = env[n];
-    if (typeof v === "string" && v !== "") out[n] = v;
+    if (typeof v === "string" && isAbsolute(v)) out[n] = v;
   }
   return Object.keys(out).length === 0 ? null : out;
 }
@@ -50,9 +51,9 @@ export async function runningAccounts(
   uid: number,
   readEnv: EnvReader,
   sources: readonly AccountSource[] = ACCOUNT_SOURCES,
-): Promise<{ host: string; env: Record<string, string> }[]> {
+): Promise<{ host: string; env: Record<string, string>; certain: boolean }[]> {
   if (table === null || uid < 0) return [];
-  const out: { host: string; env: Record<string, string> }[] = [];
+  const out: { host: string; env: Record<string, string>; certain: boolean }[] = [];
   const seen = new Set<string>();
   for (const [pid, p] of table) {
     if (p.uid !== uid) continue;
@@ -67,7 +68,8 @@ export async function runningAccounts(
       const key = `${s.host}\u0000${JSON.stringify(env)}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ host: s.host, env });
+      // certain: read whole (/proc); ps's reading is a best effort (resident.ts parsePsEnv).
+      out.push({ host: s.host, env, certain: read.certain });
     }
   }
   return out;

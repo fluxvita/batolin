@@ -27,7 +27,7 @@ import {
   writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { ACCOUNT_ENV as CLAUDE_CODE_ACCOUNT_ENV } from "../adapters/claude-code/declaration.ts";
@@ -495,8 +495,8 @@ function dshParamOf(ctx: RequestContext, profile: string | null): string | null 
   if (ctx.caller.kind !== "operator") {
     throw new ProtocolError("not_allowed", "dsh is given by an operator only");
   }
-  if (typeof dsh !== "string" || !isAbsolute(dsh) || dsh.length > 4096) {
-    throw bad("dsh must be an absolute path");
+  if (typeof dsh !== "string" || !isAbsolute(dsh) || dsh.length > 4096 || basename(dsh) !== "dsh") {
+    throw bad("dsh must be an absolute path to a file named dsh");
   }
   return dsh;
 }

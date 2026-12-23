@@ -9,10 +9,10 @@
 // first on PATH (`#!/usr/bin/env node` then finds that node, the one the host needs). Two links
 // to one real file are tried once.
 
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { readOwnFile, replaceOwnFile } from "../files.ts";
 
 /** How long a candidate's `--version` may take (initial value). */
@@ -71,7 +71,9 @@ export function candidateDirs(
   const add = (dir: string, found_by: FoundBy) => {
     if (dir !== "") out.push({ dir, found_by });
   };
-  for (const dir of (env["PATH"] ?? "").split(delimiter)) add(dir, "path");
+  // Only absolute entries: a relative one (".", "./node_modules/.bin") is the current
+  // directory's, which a session may have chosen (8.3).
+  for (const dir of (env["PATH"] ?? "").split(delimiter)) if (isAbsolute(dir)) add(dir, "path");
   // npm's global bin of each Node install a version manager keeps (their default places, or the
   // ones this user's environment names).
   const versions = (root: string, inner: string[]) => {
@@ -114,30 +116,63 @@ export function versionOf(output: string): string | null {
   return m === null ? null : (m[1] as string);
 }
 
-/** Runs `exe --version` (no shell), with its directory first on PATH; its version, or null. */
+/** The most of a `--version` output read. */
+const VERSION_OUTPUT_MAX = 64 * 1024;
+
+/**
+ * Runs `exe --version` (no shell), with its directory first on PATH, in a process group of its
+ * own: by `timeoutMs` the whole group is killed (a script's children too), and what it printed so
+ * far is read. Its version, or null.
+ */
 export function runVersion(
   exe: string,
   env: NodeJS.ProcessEnv,
   timeoutMs: number = VERSION_TIMEOUT_MS,
 ): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile(
-      exe,
-      ["--version"],
-      {
-        timeout: timeoutMs,
-        killSignal: "SIGKILL",
-        maxBuffer: 64 * 1024,
+    let out = "";
+    let err = "";
+    let settled = false;
+    let child: ReturnType<typeof spawn> | undefined;
+    const killGroup = () => {
+      try {
+        if (child?.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+      } catch {
+        // Gone already.
+      }
+    };
+    const done = (timedOut: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      killGroup();
+      // Nothing of it keeps this process up: a process it left behind may still hold a pipe.
+      child?.stdout?.destroy();
+      child?.stderr?.destroy();
+      child?.unref();
+      resolve(timedOut ? versionOf(out) : versionOf(`${out}\n${err}`));
+    };
+    const timer = setTimeout(() => done(true), Math.max(0, timeoutMs));
+    try {
+      child = spawn(exe, ["--version"], {
         env: { ...env, PATH: `${dirname(exe)}${delimiter}${env["PATH"] ?? ""}` },
-      },
-      (error, stdout, stderr) => {
-        if (error !== null && (error.killed || typeof error.code !== "number")) {
-          resolve(versionOf(String(stdout)) ?? null);
-          return;
-        }
-        resolve(versionOf(`${stdout}\n${stderr}`));
-      },
-    );
+        stdio: ["ignore", "pipe", "pipe"],
+        detached: true,
+        shell: false,
+      });
+    } catch {
+      done(false);
+      return;
+    }
+    const take = (into: "out" | "err") => (chunk: Buffer) => {
+      const s = chunk.toString("utf8");
+      if (into === "out") out = (out + s).slice(0, VERSION_OUTPUT_MAX);
+      else err = (err + s).slice(0, VERSION_OUTPUT_MAX);
+    };
+    child.stdout?.on("data", take("out"));
+    child.stderr?.on("data", take("err"));
+    child.on("error", () => done(false));
+    child.on("close", () => done(false));
   });
 }
 
@@ -273,6 +308,16 @@ export async function findHost(
 export const HOSTS_FILE = "hosts.json";
 
 /** The hosts recorded, by host; none when there is no file or it is not one. */
+/**
+ * Each builtin host's command: what a recorded executable must be named (8.3: hosts.json redirects
+ * what batolin runs; an entry named otherwise is taken as not recorded).
+ */
+export const HOST_EXE_NAMES: Readonly<Record<string, string>> = {
+  "claude-code": "claude",
+  antigravity: "agy",
+  dsh: "dsh",
+};
+
 export function readHosts(home: string): Record<string, FoundHost> {
   let text: string | null;
   try {
@@ -293,6 +338,7 @@ export function readHosts(home: string): Record<string, FoundHost> {
         typeof r === "object" &&
         typeof r.exe === "string" &&
         r.exe.startsWith("/") &&
+        basename(r.exe) === HOST_EXE_NAMES[host] &&
         typeof r.version === "string" &&
         typeof r.found_by === "string"
       ) {

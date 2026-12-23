@@ -183,6 +183,7 @@ test("dsh: recorded with a profile, the latest kept; relative refused", async (t
   assert.equal(refs.addProfile("dsh", "/h/.dsh", "web", "/a/bin/dsh"), true);
   assert.equal(refs.addProfile("dsh", "/h/.dsh", "web", "/b/bin/dsh"), true);
   assert.equal(refs.addProfile("dsh", "/h/.dsh", "tui", "bin/dsh"), false);
+  assert.equal(refs.addProfile("dsh", "/h/.dsh", "tui", "/a/bin/evil"), false, "named dsh only");
   assert.equal(refs.dshOf("dsh", "/h/.dsh"), "/b/bin/dsh");
   assert.deepEqual(refs.profilesOf("dsh", "/h/.dsh"), ["web"]);
   writeFileSync(

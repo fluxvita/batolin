@@ -545,6 +545,7 @@ describe("a dsh account and the profiles its plugin went into (4.11 dsh)", () =>
       [{ dsh: "/a/dsh" }, "dsh without a profile"],
       [{ profile: "web", dsh: "bin/dsh" }, "a relative dsh"],
       [{ profile: "web", dsh: 7 }, "not a string"],
+      [{ profile: "web", dsh: "/a/evil" }, "not named dsh"],
     ] as const) {
       assert.equal(
         code(await s.op.request("account.add", dsh(s.accounts, extra))),

@@ -20,6 +20,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import type { Socket } from "node:net";
+import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DSH_RANGE } from "../adapters/dsh/plugin-files.ts";
 import { LocalLog } from "../log.ts";
@@ -494,7 +495,7 @@ export function hostAvailable(
   const command = HOST_COMMANDS[host];
   if (command === undefined) return false;
   if (command === null) return true;
-  if (recorded !== null && isExecutable(recorded)) return true;
+  if (recorded !== null && basename(recorded) === command && isExecutable(recorded)) return true;
   return onPath(command, path);
 }
 

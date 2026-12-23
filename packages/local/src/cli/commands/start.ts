@@ -28,13 +28,19 @@ import { DISABLED_FILE, isDisabled, prepareHome, resolveHome } from "../../home.
 import { CLI_ENTRY, hookEntryPath, writeHookEntry } from "../../hook-entry.ts";
 import { AccountRefs, PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
-import { findHost, type FoundBy as HostFoundBy, writeHost } from "../../local/host-exe.ts";
+import {
+  findHost,
+  HOSTS_FILE,
+  type FoundBy as HostFoundBy,
+  writeHost,
+} from "../../local/host-exe.ts";
 import { rulesFileOf } from "../../local/line-files.ts";
 import { ProcessSnapshots, type ProcessTable } from "../../local/proctree.ts";
 import { type EnvReader, platformEnvReader } from "../../local/resident.ts";
 import { onPath } from "../../path-lookup.ts";
 import { validateConfig } from "../../protocol/config.ts";
 import { VERSION } from "../../version.ts";
+import { workTreeOf } from "../../work-tree.ts";
 import {
   type Command,
   type CommandContext,
@@ -48,6 +54,7 @@ import {
   isSession,
   looksLikeAccount,
   NotRecorded,
+  refuseExe,
   refuseSessionDir,
   SetupRecorder,
 } from "../setup-run.ts";
@@ -580,6 +587,11 @@ export function startCommand(deps: StartDeps = {}): Command {
         values["dsh"] as string | undefined,
         homeDir,
       );
+      // What batolin runs from then on (hosts.json): never named by a session (8.3).
+      const checkExe = () => {
+        if (Object.keys(exeGiven).length > 0) throw refuseExe("batolin start");
+      };
+      if (preSession) checkExe();
       const lineGiven = ctx.line;
       if (lineGiven !== undefined && !isName(lineGiven)) {
         throw new UsageError("--line takes a line name: [a-z0-9_-]+, at most 64 bytes");
@@ -598,6 +610,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       if (session && !preSession) {
         sessionChecks();
         checkGiven();
+        checkExe();
       }
       const interactive = tty && !session;
       const recorder = new SetupRecorder(ctx, client, session, "start");
@@ -631,7 +644,8 @@ export function startCommand(deps: StartDeps = {}): Command {
       );
 
       // 2. The hosts (their executables, hosts.json), then the accounts.
-      const hosts = await findHosts(ctx, home, exeGiven, say, deps.systemDirs);
+      // Looked for now, recorded only once the person has chosen (below).
+      const hosts = await findHosts(ctx, exeGiven, say, deps.systemDirs);
       // Accounts beyond those taken in: the account variables of start's own environment and of
       // this user's running host processes (only those variables kept, 4.13 step 2).
       const runningHosts =
@@ -659,15 +673,17 @@ export function startCommand(deps: StartDeps = {}): Command {
           .map((r) => ({
             dir: r.env["CLAUDE_CONFIG_DIR"] as string,
             found_by: "resident" as const,
-            selected: true,
+            // Chosen by default only when read for certain, and not for a session: a process
+            // named claude proves nothing (4.2), and ps's reading is a best effort.
+            selected: r.certain && !session,
           })),
-      ];
+      ].filter((f) => !session || workTreeOf(f.dir) === null);
       const dshFound = [
         ...[accountEnvOf(ctx.env, ["DSH_HOME"])].flatMap((e) =>
           e === null ? [] : [e["DSH_HOME"] as string],
         ),
         ...runningHosts.filter((r) => r.host === "dsh").map((r) => r.env["DSH_HOME"] as string),
-      ];
+      ].filter((d) => !session || workTreeOf(d) === null);
       const { accounts, add } = candidates(status, given, homeDir, claudeFound);
       // With --account: those given, and those taken in already (4.13), an enabled host with one
       // login among them (its plugin updated as without --account).
@@ -718,6 +734,19 @@ export function startCommand(deps: StartDeps = {}): Command {
           say("nothing done: you gave up");
           return EXIT.ok;
         }
+      }
+      // The executables found, recorded first (4.13: a change that cannot be recorded is not made).
+      const exes = Object.entries(hosts).flatMap(([host, h]) =>
+        h.exe === null || h.version === null || h.found_by === null
+          ? []
+          : [{ host, exe: h.exe, version: h.version, found_by: h.found_by as HostFoundBy }],
+      );
+      if (exes.length > 0) {
+        await recorder.before([join(home, HOSTS_FILE)]);
+        for (const f of exes) {
+          writeHost(home, f.host, { exe: f.exe, version: f.version, found_by: f.found_by });
+        }
+        recorder.changed("the hosts' executables recorded");
       }
       for (const a of accounts.filter((x) => x.selected)) {
         if (!isDir(a.config_dir)) {
@@ -1135,7 +1164,6 @@ export function parseExeGiven(
  */
 async function findHosts(
   ctx: CommandContext,
-  home: string,
   given: Record<string, string>,
   say: (text: string) => void,
   systemDirs?: readonly { dir: string; found_by: HostFoundBy }[],
@@ -1164,7 +1192,6 @@ async function findHosts(
     };
     const wants = lookup.range === null ? "" : ` (batolin needs ${lookup.range})`;
     if (r.host !== null) {
-      writeHost(home, host, r.host);
       const passed = r.tried.filter((x) => x.path !== r.host?.exe);
       const why =
         passed.length === 0

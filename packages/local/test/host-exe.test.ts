@@ -4,7 +4,15 @@
 // replaced by temporary ones.
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
@@ -95,6 +103,12 @@ describe("findHost", () => {
     ]);
     assert.deepEqual(ran, [onPath, fnm]);
     const dirs = candidateDirs(env, DSH.installDirs, home, []).map((d) => d.found_by);
+    // PATH's relative entries are the current directory's: never looked in (8.3).
+    const rel = candidateDirs({ PATH: `.:node_modules/.bin:${join(home, "p1")}` }, [], home, []);
+    assert.deepEqual(
+      rel.filter((d) => d.found_by === "path").map((d) => d.dir),
+      [join(home, "p1")],
+    );
     assert.deepEqual(dirs.slice(0, 4), ["path", "path", "path", "fnm"]);
     assert.equal(dirs.at(-1), "install-dir");
   });
@@ -141,6 +155,29 @@ describe("findHost", () => {
   });
 });
 
+describe("running --version", () => {
+  // Fails if a timed-out candidate's own children outlive it (only it killed, not its group), or
+  // the path is given to a shell (a directory named with ; and $( ) would then not run as is).
+  it("the whole group killed on timeout; no shell", async (t) => {
+    const home = dir(t);
+    const childPid = join(home, "child.pid");
+    const hang = join(home, "p", "dsh");
+    mkdirSync(join(home, "p"), { recursive: true });
+    writeFileSync(
+      hang,
+      `#!/bin/sh\n/bin/sleep 30 &\necho $! > ${JSON.stringify(childPid)}\nwait\n`,
+    );
+    chmodSync(hang, 0o755);
+    // Long enough for the script to have started its child, however busy the machine.
+    assert.equal(await runVersion(hang, { PATH: "/usr/bin:/bin" }, 2000), null);
+    const pid = Number(readFileSync(childPid, "utf8"));
+    await new Promise((r) => setTimeout(r, 200));
+    assert.throws(() => process.kill(pid, 0), /ESRCH/, "its child is gone too");
+    const odd = fake(join(home, "a b;$(touch x)", "dsh"), "0.3.0-rc.4");
+    assert.equal(await runVersion(odd, { PATH: "/usr/bin:/bin" }), "0.3.0-rc.4");
+  });
+});
+
 describe("hosts.json", () => {
   // Fails if a host recorded is not read back, another host's entry is lost on writing one, an
   // entry with a relative path is taken, or a file that is not this user's own is read.
@@ -163,6 +200,18 @@ describe("hosts.json", () => {
       { mode: 0o600 },
     );
     assert.deepEqual(readHosts(home), {}, "a relative path is not taken");
+    writeFileSync(
+      join(home, "hosts.json"),
+      JSON.stringify({
+        version: 1,
+        hosts: {
+          dsh: { exe: "/x/bin/evil", version: "0.3.0", found_by: "path" },
+          "claude-code": { exe: "/y/dsh", version: "2.1.12", found_by: "path" },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    assert.deepEqual(readHosts(home), {}, "named otherwise than the host's command: not taken");
     chmodSync(join(home, "hosts.json"), 0o644);
     assert.deepEqual(readHosts(home), {}, "readable by others: not read");
   });

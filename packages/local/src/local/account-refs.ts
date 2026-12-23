@@ -141,7 +141,7 @@ export class AccountRefs {
     dsh: string | null = null,
   ): boolean {
     if (!PROFILE_NAME.test(profile)) return false;
-    if (dsh !== null && !isAbsolute(dsh)) return false;
+    if (dsh !== null && (!isAbsolute(dsh) || basename(dsh) !== "dsh")) return false;
     const entries = this.load();
     const e = entries.find((x) => keyOf(x.host, x.config_dir) === keyOf(host, configDir));
     if (e === undefined) return false;
@@ -220,7 +220,8 @@ function parse(text: string, log: (line: string) => void): Entry[] {
       (e["profiles"] === undefined ||
         (Array.isArray(e["profiles"]) &&
           e["profiles"].every((x) => typeof x === "string" && PROFILE_NAME.test(x)))) &&
-      (e["dsh"] === undefined || (typeof e["dsh"] === "string" && isAbsolute(e["dsh"])))
+      (e["dsh"] === undefined ||
+        (typeof e["dsh"] === "string" && isAbsolute(e["dsh"]) && basename(e["dsh"]) === "dsh"))
     );
   });
 }

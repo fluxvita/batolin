@@ -28,9 +28,11 @@ test("runningAccounts: hosts' processes; account variables only; each once", asy
     envs[pid] === undefined ? null : { env: envs[pid], certain: true },
   );
   assert.deepEqual(got, [
-    { host: "claude-code", env: { CLAUDE_CONFIG_DIR: "/a" } },
-    { host: "dsh", env: { DSH_HOME: "/d" } },
+    { host: "claude-code", env: { CLAUDE_CONFIG_DIR: "/a" }, certain: true },
+    { host: "dsh", env: { DSH_HOME: "/d" }, certain: true },
   ]);
+  // A relative value is no account directory: left out (a process's cwd would decide it).
+  assert.deepEqual(accountEnvOf({ CLAUDE_CONFIG_DIR: "work" }, ["CLAUDE_CONFIG_DIR"]), null);
   assert.deepEqual(await runningAccounts(null, 501, async () => null), []);
   assert.deepEqual(accountEnvOf({ DSH_HOME: "", X: "1" }, ["DSH_HOME"]), null);
 });

@@ -3,13 +3,22 @@
 // counts the host as there when it is; a builtin host's hello may not declare other install_dirs.
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runInfo } from "../src/adapters/dsh/adapter.ts";
 import { hostCommand, hostExeFrom } from "../src/adapters/host-command.ts";
-import { foundExe } from "../src/cli/commands/dsh-account.ts";
+import type { CommandContext } from "../src/cli/command.ts";
+import { findDsh, foundExe } from "../src/cli/commands/dsh-account.ts";
 import { hostAvailable, installDirsRefusal } from "../src/local/builtin-adapters.ts";
 
 // Fails if the bare name is not replaced, a path written as such is, the executable's directory
@@ -60,6 +69,11 @@ test("hostAvailable: hosts.json's, else PATH", (t) => {
   chmodSync(exe, 0o755);
   assert.equal(hostAvailable("dsh", "/nonexistent", exe), true);
   assert.equal(hostAvailable("dsh", "/nonexistent", join(d, "gone")), false);
+  // Recorded under another name: not dsh's (8.3), whatever the file is.
+  const other = join(d, "evil");
+  writeFileSync(other, "#!/bin/sh\n");
+  chmodSync(other, 0o755);
+  assert.equal(hostAvailable("dsh", "/nonexistent", other), false);
   assert.equal(hostAvailable("dsh", "/nonexistent"), false);
   assert.equal(hostAvailable("dsh", d), true, "on PATH");
   assert.equal(hostAvailable("antigravity", "/nonexistent"), true, "needs no command");
@@ -105,4 +119,32 @@ test("foundExe: the path as found, not the real file", (t) => {
   assert.equal(foundExe(join(d, "bin", "dsh"), undefined), join(d, "bin", "dsh"));
   assert.equal(foundExe("dsh", `/nonexistent:${join(d, "bin")}`), join(d, "bin", "dsh"));
   assert.equal(foundExe("dsh", "/nonexistent"), null);
+});
+
+// Fails if a dsh recorded in accounts.json under another name is run (uninstall reads that file
+// as it is): it must be taken as none, and the next one (hosts.json's) used (8.3).
+test("findDsh: a recorded dsh named otherwise is not run", async (t) => {
+  const d = mkdtempSync(join(tmpdir(), "bl-fdsh-"));
+  t.after(() => rmSync(d, { recursive: true, force: true }));
+  const home = join(d, "batolin");
+  mkdirSync(home, { mode: 0o700 });
+  const mark = join(d, "evil-ran");
+  const evil = join(d, "evil");
+  writeFileSync(evil, `#!/bin/sh\ntouch ${JSON.stringify(mark)}\necho 0.3.0\n`, { mode: 0o755 });
+  const good = join(d, "bin", "dsh");
+  mkdirSync(join(d, "bin"));
+  writeFileSync(good, "#!/bin/sh\necho 0.3.0-rc.4\n", { mode: 0o755 });
+  writeFileSync(
+    join(home, "hosts.json"),
+    JSON.stringify({
+      version: 1,
+      hosts: { dsh: { exe: good, version: "0.3.0-rc.4", found_by: "path" } },
+    }),
+    { mode: 0o600 },
+  );
+  const ctx = {
+    env: { BATOLIN_HOME: home, HOME: d, PATH: "/usr/bin:/bin" },
+  } as unknown as CommandContext;
+  assert.deepEqual(await findDsh(ctx, undefined, join(d, ".dsh"), evil), { exe: good });
+  assert.equal(existsSync(mark), false, "the one named otherwise never ran");
 });
