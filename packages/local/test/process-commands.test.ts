@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { describe, it, type TestContext } from "node:test";
 import { dshProcess } from "../src/adapters/dsh/plugin-channel.ts";
+import { lookupChecks } from "../src/cli/commands/doctor.ts";
 import { inHostSession } from "../src/cli/session-env.ts";
 import { localParts, type Registry } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
@@ -187,7 +188,19 @@ describe("command lines read apart from the process table (4.2)", () => {
     const { credential } = s.store.identities.issueCredential("seat", "default", "dev");
     assert.equal((await s.hello({ pid: 300, credential })).what, "seat");
     const session_hint = { host: "claude-code", session_id: "s7" };
-    assert.equal((await s.hello({ pid: 300, session_hint })).what, "unclaimed");
+    const { conn, what } = await s.hello({ pid: 300, session_hint });
+    assert.equal(what, "unclaimed");
+    // Told from a session known to be one, in the refusal and in the run log (#478 needs it).
+    const refused = await conn.request("rules.forget", { line: "default" });
+    assert.match(JSON.stringify(refused["error"]), /a process above this one could not be read/);
+    const events = s.store.events().filter((e) => e.reason === "process_lookup_failed");
+    assert.equal(events.length, 2);
+    assert.match(events[1]?.message ?? "", /process 250, above the caller/);
+    // doctor says it, once, with the last reason.
+    const checks = lookupChecks(events);
+    assert.equal(checks.length, 1);
+    assert.match(checks[0]?.message ?? "", /of 2 caller\(s\).*process 250/);
+    assert.deepEqual(lookupChecks([]), []);
   });
 
   // Fails if a command a listed session runs itself (a hook) costs a second ps. With a shell in

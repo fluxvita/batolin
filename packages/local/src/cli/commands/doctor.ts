@@ -21,7 +21,7 @@
 
 import { join } from "node:path";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
-import { RequestError } from "../../client.ts";
+import { type Client, RequestError } from "../../client.ts";
 import { readCloudFile } from "../../cloud/cloud-file.ts";
 import { type Upstream, upstreamOf } from "../../cloud/deployment.ts";
 import type { Registering } from "../../cloud/existing.ts";
@@ -32,6 +32,7 @@ import { hookEntryProblems } from "../../hook-entry.ts";
 import { hubDir } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
+import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { validateConfig } from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
@@ -438,6 +439,27 @@ export function seatChecks(
   return found;
 }
 
+/** How far back doctor looks for callers whose processes could not be read. */
+const LOOKUP_WINDOW_MS = 60 * 60 * 1000;
+
+/**
+ * Callers whose processes could not be read (4.14 `process_lookup_failed`): they counted as
+ * sessions, a person's own commands too. One warning, with the last one's reason.
+ */
+export function lookupChecks(events: readonly RunEvent[]): Finding[] {
+  const last = [...events].sort((a, b) => (a.ts < b.ts ? -1 : 1)).at(-1);
+  if (last === undefined) return [];
+  const why = last.message ?? "ps failed";
+  return [
+    {
+      level: "warning",
+      code: "process_lookup_failed",
+      host: "local",
+      message: `in the last hour the processes of ${events.length} caller(s) could not be read, last at ${last.ts}: ${why}; without a credential such a caller counts as an agent session's, your own commands too, until they can be read again`,
+    },
+  ];
+}
+
 /**
  * An online adapter whose default capabilities lack `turn` (4.11: Claude Code on a version not
  * in the table of versions `later` was probed on): info, worded by what it means for the person
@@ -720,8 +742,20 @@ export async function doctorReport(
   // lines on the cloud the declared seats that could not be registered (4.13).
   const cloud = (local as { cloud?: CloudStatus }).cloud;
   const lines = (await client.request("line.list")) as { line: string; seats?: number }[];
-  for (const { line } of lines.filter((l) => (l.seats ?? 1) > 0)) {
+  // Callers whose processes could not be read lately (4.2, 4.14): recorded on the line each
+  // named, or on the default one, asked last if it has no seats.
+  const since = new Date(Date.now() - LOOKUP_WINDOW_MS).toISOString();
+  const failed: RunEvent[] = [];
+  const failedOn = async (on: Client) => {
+    const log = (await on.request("log.query", { from: since, limit: 1000 })) as {
+      events: RunEvent[];
+    };
+    failed.push(...log.events.filter((e) => e.reason === "process_lookup_failed"));
+  };
+  const seated = lines.filter((l) => (l.seats ?? 1) > 0);
+  for (const { line } of seated) {
     const there = await ctx.connect({ line });
+    await failedOn(there);
     const objects = (await there.request("status.get")) as SeatObject[];
     checks.push(
       ...seatChecks(objects, upstreamOf(cloud?.mode), (host, dir) =>
@@ -768,6 +802,11 @@ export async function doctorReport(
       message: `the local process runs version ${local.version}, this command line is ${VERSION}: run batolin local stop, and the next command starts it with the installed version`,
     });
   }
+
+  if (!seated.some((l) => l.line === "default")) {
+    await failedOn(await ctx.connect({ line: "default" }));
+  }
+  checks.push(...lookupChecks(failed));
 
   // The current line (4.13 "当前 line") no longer exists (retired, 4.15), or never did: the
   // setting stays, and commands without a line look at a line with nothing on it.

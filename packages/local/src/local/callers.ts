@@ -88,6 +88,8 @@ interface Location {
    * process above the caller could not be read, and may be a session's.
    */
   someSessionOf?: string | null;
+  /** With someSessionOf null: that process. */
+  unread?: number;
 }
 
 /** What identification found for a connection, beyond the Caller sent in the hello reply. */
@@ -106,8 +108,13 @@ interface Identity {
    * once nothing can refuse it any more.
    */
   startOver?: boolean;
-  /** An unclaimed session for want of a pid that can be checked: none given, or not a good one. */
-  noPid?: "none" | "bad";
+  /**
+   * Set for an unclaimed session that is one only because nothing tells where it comes from
+   * (4.13 "不知道从哪里来的"): it gave no pid, or one that does not check out; or the process
+   * table, or a process above it, could not be read. Not set for a session known to be one. The
+   * requests that change the configuration are to be refused to these whatever else holds (#478).
+   */
+  unknownOrigin?: "no_pid" | "bad_pid" | "no_table" | "unread";
 }
 
 /** How many times a hello is identified again when identities changed meanwhile. */
@@ -286,14 +293,14 @@ export class Callers {
 
   /** What a refusal is answered with: a caller refused for giving no pid is told to give it. */
   explain(conn: Conn, error: ProtocolError): ProtocolError {
-    const noPid = this.identities.get(conn)?.noPid;
-    if (error.code !== "not_allowed" || noPid === undefined) return error;
-    const why = noPid === "none" ? "gave no pid" : "gave a pid that could not be checked";
-    return new ProtocolError(
-      error.code,
-      `${error.message}; this connection's hello ${why}, so it counts as a session: a program of your own gives its process id as pid in hello`,
-      error.extra,
-    );
+    const origin = this.identities.get(conn)?.unknownOrigin;
+    // The whole table not read: the command line says so itself (cli/main.ts).
+    if (error.code !== "not_allowed" || origin === undefined || origin === "no_table") return error;
+    const why =
+      origin === "unread"
+        ? "a process above this one could not be read, so it counts as a session: try again"
+        : `this connection's hello ${origin === "no_pid" ? "gave no pid" : "gave a pid that could not be checked"}, so it counts as a session: a program of your own gives its process id as pid in hello`;
+    return new ProtocolError(error.code, `${error.message}; ${why}`, error.extra);
   }
 
   /** Forgets a closed connection. */
@@ -369,8 +376,8 @@ export class Callers {
       // Nothing that holds says where it comes from (4.2): the smaller rights, and no session of
       // its own; a marker is anyone's to write. A host's sandbox may let a session reach this
       // socket and little else: leaving the pid out must not make it a person, nor a seat.
-      const noPid = hello.pid === undefined ? "none" : "bad";
-      return { caller: { kind: "unclaimed", line }, session: EMPTY_SESSION, noPid };
+      const unknownOrigin = hello.pid === undefined ? "no_pid" : "bad_pid";
+      return { caller: { kind: "unclaimed", line }, session: EMPTY_SESSION, unknownOrigin };
     }
     if (where.pid === "no_table") {
       // An unclaimed session, never an operator (4.2), whatever the hint says (it is recorded as
@@ -378,7 +385,12 @@ export class Callers {
       return {
         caller: { kind: "unclaimed", line },
         session: where.hint ?? EMPTY_SESSION,
+        unknownOrigin: "no_table",
       };
+    }
+    if (where.unread !== undefined) {
+      const caller: Caller = { kind: "unclaimed", line };
+      return { caller, session: EMPTY_SESSION, unknownOrigin: "unread" };
     }
     if (where.seat !== null) {
       this.checkLine(hello, where.seat.line);
@@ -609,6 +621,7 @@ export class Callers {
   private async locate(hello: Hello, line: string): Promise<Location> {
     let checked: Location["pid"] = hello.pid === undefined ? "unchecked" : "checked";
     let someSessionOf: string | null | undefined;
+    let unread: number | undefined;
     if (hello.pid !== undefined) {
       const walked = await this.walk(hello.pid);
       if (walked === "ps_failed") {
@@ -625,6 +638,11 @@ export class Callers {
         checked = "unchecked";
       } else if (walked !== null && walked.someSessionOf !== undefined) {
         someSessionOf = walked.someSessionOf;
+        unread = walked.unread;
+        if (unread !== undefined) {
+          const message = `the command line of process ${unread}, above the caller, could not be read`;
+          this.record({ type: FALLBACK_EVENT, line, reason: "process_lookup_failed", message });
+        }
       } else if (walked !== null) {
         return { pid: checked, hint: this.hintSession(hello), ...walked };
       }
@@ -632,7 +650,14 @@ export class Callers {
     const hint = this.hintSession(hello);
     if (someSessionOf !== undefined && hint?.host !== someSessionOf) {
       // Never an operator. Its process is not recorded as the session's: it may run others.
-      return { pid: checked, hint, session: EMPTY_SESSION, seat: null, someSessionOf };
+      return {
+        pid: checked,
+        hint,
+        session: EMPTY_SESSION,
+        seat: null,
+        someSessionOf,
+        ...(unread === undefined ? {} : { unread }),
+      };
     }
     if (hint !== null) {
       const listed = this.o.hostSessions.bySessionId(hint.host as string, hint.sessionId as string);
@@ -712,7 +737,7 @@ export class Callers {
             commands = null;
             continue again;
           }
-          return { session: EMPTY_SESSION, seat: null, someSessionOf: null };
+          return { session: EMPTY_SESSION, seat: null, someSessionOf: null, unread: p };
         }
         const host = hostByFeatures(entry, hosts);
         if (host !== null) return { session: EMPTY_SESSION, seat: null, someSessionOf: host };
