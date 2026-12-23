@@ -13,12 +13,13 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { PLUGIN_PACKAGE, pluginFiles } from "../../adapters/dsh/plugin-files.ts";
 import type { Client } from "../../client.ts";
 import { resolveHome } from "../../home.ts";
 import { PROFILE_NAME } from "../../local/account-refs.ts";
-import { readHosts } from "../../local/host-exe.ts";
+import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
+import { findHost, readHosts } from "../../local/host-exe.ts";
 import { VERSION } from "../../version.ts";
 import { type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
@@ -123,17 +124,58 @@ export async function removePlugin(
 export const removeCommand = (dshHome: string, profile: string) =>
   `DSH_HOME=${dshHome} dsh plugin --profile ${profile} remove ${PLUGIN_PACKAGE}`;
 
-/** The dsh to run, checked to be 0.3 (the plugin's engines). */
-async function dshOf(ctx: CommandContext, values: Record<string, unknown>, dshHome: string) {
-  // --dsh, else the dsh batolin start found (hosts.json), else `dsh` on PATH (4.13 step 2).
-  const exe =
-    typeof values["dsh"] === "string" && values["dsh"] !== ""
-      ? values["dsh"]
-      : (readHosts(resolveHome(ctx.env))["dsh"]?.exe ?? "dsh");
-  const v = await dshVersion(ctx, exe, dshHome);
-  if (!v.ok)
-    throw new UsageError(`${exe} is not dsh 0.3 (${v.version}): name it with --dsh <path>`);
-  return exe;
+/**
+ * The dsh to run, checked to be 0.3 (the plugin's engines), 4.13 step 2: --dsh alone when given;
+ * else the one recorded for the account (the one that put the plugin there), then the one
+ * batolin start found (hosts.json), then the fixed places looked in again. Either its path, or
+ * why none is usable.
+ */
+export async function findDsh(
+  ctx: CommandContext,
+  given: unknown,
+  dshHome: string,
+  recorded: string | null = null,
+): Promise<{ exe: string } | { problem: string }> {
+  if (typeof given === "string" && given !== "") {
+    const v = await dshVersion(ctx, given, dshHome);
+    return v.ok ? { exe: given } : { problem: `${given} is not dsh 0.3 (${v.version})` };
+  }
+  const tried: string[] = [];
+  const known = [recorded, readHosts(resolveHome(ctx.env))["dsh"]?.exe ?? null];
+  for (const exe of known) {
+    if (exe === null || tried.includes(exe)) continue;
+    tried.push(exe);
+    if ((await dshVersion(ctx, exe, dshHome)).ok) return { exe };
+  }
+  const lookup = BUILTIN_HOST_LOOKUP["dsh"];
+  const found = lookup === undefined ? null : (await findHost(lookup, ctx.env)).host;
+  if (found !== null && !tried.includes(found.exe)) return { exe: found.exe };
+  return { problem: "no dsh 0.3 found" };
+}
+
+async function dshOf(
+  ctx: CommandContext,
+  values: Record<string, unknown>,
+  dshHome: string,
+  recorded: string | null = null,
+) {
+  const r = await findDsh(ctx, values["dsh"], dshHome, recorded);
+  if ("problem" in r) throw new UsageError(`${r.problem}: name it with --dsh <path>`);
+  return r.exe;
+}
+
+/** An executable's real path (a bare name looked up on PATH), or null when not found. */
+export function realExe(exe: string, path: string | undefined): string | null {
+  const dirs = exe.includes("/") ? [""] : (path ?? "").split(delimiter).filter((d) => d !== "");
+  for (const d of dirs) {
+    try {
+      const real = realpathSync(d === "" ? resolve(exe) : join(d, exe));
+      if (statSync(real).isFile()) return real;
+    } catch {
+      // Not there: the next.
+    }
+  }
+  return null;
 }
 
 function profileOf(values: Record<string, unknown>): string | null {
@@ -252,9 +294,11 @@ export async function putPlugin(
     await recorder.failed([packageJson], r.output.slice(0, 1024));
     return r.output.trim().slice(0, 400) || `dsh exited ${r.code}`;
   }
+  // The real path of the dsh that put it there, for account rm and uninstall (4.13 step 2).
+  const dsh = realExe(exe, ctx.env["PATH"]);
   await client.request(
     "account.add",
-    { host: "dsh", env: { DSH_HOME: dshHome }, profile },
+    { host: "dsh", env: { DSH_HOME: dshHome }, profile, ...(dsh === null ? {} : { dsh }) },
     { signal: ctx.signal },
   );
   return null;
@@ -284,11 +328,12 @@ export async function dshAccountRm(
     "account.remove",
     { host: "dsh", env: { DSH_HOME: dshHome } },
     { signal: ctx.signal },
-  )) as { changed: boolean; profiles?: string[] };
+  )) as { changed: boolean; profiles?: string[]; dsh?: unknown };
   out(removed.changed ? `batolin no longer takes in ${dshHome}` : `${dshHome} was not taken in`);
   const profiles = (removed.profiles ?? []).filter((p) => PROFILE_NAME.test(p));
   if (profiles.length === 0 || !isDir(dshHome)) return EXIT.ok;
-  const exe = await dshOf(ctx, values, dshHome);
+  const recorded = typeof removed.dsh === "string" && isAbsolute(removed.dsh) ? removed.dsh : null;
+  const exe = await dshOf(ctx, values, dshHome, recorded);
   let failed = false;
   for (const profile of profiles) {
     const pkg = join(dshHome, "profiles", profile, "package.json");

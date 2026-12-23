@@ -168,3 +168,27 @@ test("profiles: absent reads as none; recorded once; a bad list drops the entry"
   );
   assert.deepEqual(new AccountRefs(dir).profilesOf("dsh", "/h/.dsh"), [], "dropped, not trusted");
 });
+
+// Fails if the dsh that put the plugin there is not recorded with the profile, a later one does
+// not replace it, a relative path is taken, or an entry with a relative dsh is trusted (4.13).
+test("dsh: recorded with a profile, the latest kept; relative refused", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bl-refs-d-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const old = { host: "dsh", config_dir: "/h/.dsh", account_ref: "a".repeat(22), label: "default" };
+  writeFileSync(join(dir, "accounts.json"), JSON.stringify({ version: 1, accounts: [old] }), {
+    mode: 0o600,
+  });
+  const refs = new AccountRefs(dir);
+  assert.equal(refs.dshOf("dsh", "/h/.dsh"), null);
+  assert.equal(refs.addProfile("dsh", "/h/.dsh", "web", "/a/bin/dsh"), true);
+  assert.equal(refs.addProfile("dsh", "/h/.dsh", "web", "/b/bin/dsh"), true);
+  assert.equal(refs.addProfile("dsh", "/h/.dsh", "tui", "bin/dsh"), false);
+  assert.equal(refs.dshOf("dsh", "/h/.dsh"), "/b/bin/dsh");
+  assert.deepEqual(refs.profilesOf("dsh", "/h/.dsh"), ["web"]);
+  writeFileSync(
+    join(dir, "accounts.json"),
+    JSON.stringify({ version: 1, accounts: [{ ...old, profiles: ["web"], dsh: "dsh" }] }),
+    { mode: 0o600 },
+  );
+  assert.deepEqual(new AccountRefs(dir).profilesOf("dsh", "/h/.dsh"), [], "dropped, not trusted");
+});

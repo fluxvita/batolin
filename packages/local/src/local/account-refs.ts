@@ -10,7 +10,7 @@
 
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { UNSEEN } from "../cloud/join.ts";
 import { readOwnFile, replaceOwnFile } from "../files.ts";
 
@@ -35,6 +35,8 @@ interface Entry {
   label: string;
   /** dsh: the profiles batolin's plugin was installed into (4.11 "dsh"), to take it out again. */
   profiles?: string[];
+  /** dsh: the real path of the dsh the plugin was last installed with (4.13 step 2). */
+  dsh?: string;
 }
 
 /** A dsh profile's name as batolin takes it: a directory name under DSH_HOME/profiles. */
@@ -128,16 +130,33 @@ export class AccountRefs {
     return true;
   }
 
-  /** Records that the plugin went into `profile` (account add --profile); false when not there. */
-  addProfile(host: string, configDir: string | null, profile: string): boolean {
+  /**
+   * Records that the plugin went into `profile` (account add --profile), with the dsh that put it
+   * there when given (the latest replaces an earlier one); false when the account is not there.
+   */
+  addProfile(
+    host: string,
+    configDir: string | null,
+    profile: string,
+    dsh: string | null = null,
+  ): boolean {
     if (!PROFILE_NAME.test(profile)) return false;
+    if (dsh !== null && !isAbsolute(dsh)) return false;
     const entries = this.load();
     const e = entries.find((x) => keyOf(x.host, x.config_dir) === keyOf(host, configDir));
     if (e === undefined) return false;
-    if (e.profiles?.includes(profile)) return true;
-    e.profiles = [...(e.profiles ?? []), profile];
+    const has = e.profiles?.includes(profile) === true;
+    if (has && (dsh === null || e.dsh === dsh)) return true;
+    if (!has) e.profiles = [...(e.profiles ?? []), profile];
+    if (dsh !== null) e.dsh = dsh;
     this.save(entries);
     return true;
+  }
+
+  /** The dsh recorded for an account (read before it is taken out), or null. */
+  dshOf(host: string, configDir: string | null): string | null {
+    const e = this.load().find((x) => keyOf(x.host, x.config_dir) === keyOf(host, configDir));
+    return e?.dsh ?? null;
   }
 
   /** The profiles recorded for an account (read before it is taken out: sync drops it then). */
@@ -200,7 +219,8 @@ function parse(text: string, log: (line: string) => void): Entry[] {
       labelProblem(e["label"]) === null &&
       (e["profiles"] === undefined ||
         (Array.isArray(e["profiles"]) &&
-          e["profiles"].every((x) => typeof x === "string" && PROFILE_NAME.test(x))))
+          e["profiles"].every((x) => typeof x === "string" && PROFILE_NAME.test(x)))) &&
+      (e["dsh"] === undefined || (typeof e["dsh"] === "string" && isAbsolute(e["dsh"])))
     );
   });
 }

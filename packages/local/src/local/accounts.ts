@@ -78,7 +78,13 @@ export interface AccountsOptions {
   refs?: {
     sync(): void;
     setLabel(host: string, configDir: string | null, label: string): boolean;
-    addProfile(host: string, configDir: string | null, profile: string): boolean;
+    addProfile(
+      host: string,
+      configDir: string | null,
+      profile: string,
+      dsh?: string | null,
+    ): boolean;
+    dshOf(host: string, configDir: string | null): string | null;
     profilesOf(host: string, configDir: string | null): string[];
   };
 }
@@ -328,13 +334,14 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
         const { host, env } = params(ctx);
         const label = labelOf(ctx);
         const profile = profileOf(ctx);
+        const dsh = dshParamOf(ctx, profile);
         const result = addAccount(ctx, host, env);
         // Its identifier made (or kept), then the display name it was given, if any.
         o.refs?.sync();
         if (label !== null)
           o.refs?.setLabel(host, single(host) ? null : accountDir(host, env), label);
         // dsh: the profile its plugin goes into, recorded to take it out again (4.11 "dsh").
-        if (profile !== null) o.refs?.addProfile(host, accountDir(host, env), profile);
+        if (profile !== null) o.refs?.addProfile(host, accountDir(host, env), profile, dsh);
         return result;
       },
     ],
@@ -347,10 +354,13 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
         // out of (4.11 "dsh"). Another host's reply is as it was.
         const profiles =
           host === "dsh" ? (o.refs?.profilesOf(host, accountDir(host, env)) ?? []) : null;
+        // And the dsh that put it there, to take it out with first (4.13 step 2).
+        const dsh = host === "dsh" ? (o.refs?.dshOf(host, accountDir(host, env)) ?? null) : null;
         const result = removeAccount(ctx);
         // Taken out: its identifier goes with it, and taking it in again gives a new one.
         o.refs?.sync();
-        return profiles === null ? result : { ...result, profiles };
+        if (profiles === null) return result;
+        return dsh === null ? { ...result, profiles } : { ...result, profiles, dsh };
       },
     ],
   ];
@@ -473,6 +483,20 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
 }
 
 /** account.add's display name (4.13 `--label`), or null when it gives none. */
+/**
+ * account.add's `dsh` (with `profile` only, 4.13 step 2): the absolute path of the dsh that put
+ * the plugin there, or null.
+ */
+function dshParamOf(ctx: RequestContext, profile: string | null): string | null {
+  const dsh = ctx.request.frame["dsh"];
+  if (dsh === undefined || dsh === null) return null;
+  if (profile === null) throw bad("dsh is given with profile only");
+  if (typeof dsh !== "string" || !isAbsolute(dsh) || dsh.length > 4096) {
+    throw bad("dsh must be an absolute path");
+  }
+  return dsh;
+}
+
 /** account.add's `profile` (dsh only, 4.11): a dsh profile's name, or null. */
 function profileOf(ctx: RequestContext): string | null {
   const profile = ctx.request.frame["profile"];

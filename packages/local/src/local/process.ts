@@ -1041,8 +1041,9 @@ export class LocalProcess {
                         },
                         setLabel: (host, dir, label) =>
                           (this.accountRefs as AccountRefs).setLabel(host, dir, label),
-                        addProfile: (host, dir, profile) =>
-                          (this.accountRefs as AccountRefs).addProfile(host, dir, profile),
+                        addProfile: (host, dir, profile, dsh) =>
+                          (this.accountRefs as AccountRefs).addProfile(host, dir, profile, dsh),
+                        dshOf: (host, dir) => (this.accountRefs as AccountRefs).dshOf(host, dir),
                         profilesOf: (host, dir) =>
                           (this.accountRefs as AccountRefs).profilesOf(host, dir),
                       },
