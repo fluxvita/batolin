@@ -115,6 +115,30 @@ describe("batolin seat rebind", () => {
     assert.ok(w.store.identities.seat("default", "bto")?.instance);
   });
 
+  // Fails if a person in a terminal is not asked whether to make it, or anything but yes does.
+  it("a seat never registered, in a terminal: asked once", async (t) => {
+    const { w, env } = await rebindWorld(t);
+    for (const [typed, made] of [
+      ["", false],
+      ["n", false],
+      ["y", true],
+    ] as const) {
+      const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
+      const output = Object.assign(new PassThrough(), { isTTY: true, columns: 80 });
+      let shown = "";
+      output.on("data", (d: Buffer) => {
+        shown += d.toString();
+        if (/Make it\? \[y\/N\] $/.test(shown)) setImmediate(() => input.write(`${typed}\r`));
+      });
+      const argv = ["seat", "rebind", "bto", String(SESSION_PID)];
+      const io = { env, stdin: input, stdout: output, stderr: new PassThrough() };
+      const code = await main(argv, io);
+      assert.match(shown, /There is no seat bto\. Make it\?/);
+      assert.equal(code === EXIT.ok, made, typed);
+      assert.equal(w.store.identities.seat("default", "bto") !== null, made, typed);
+    }
+  });
+
   // Fails if a number is not sent as a process id, or the rebind's result is not shown.
   it("rebinds a seat to a host session by its process id", async (t) => {
     const { w, env } = await rebindWorld(t);

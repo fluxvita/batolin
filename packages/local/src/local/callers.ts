@@ -1167,9 +1167,27 @@ export class Callers {
     // was done. The seat is its own instance's then, whatever came meanwhile (read again below).
     const cloud = this.o.cloudNames;
     if (existing === null && create && cloud?.isJoined(line)) {
+      let made = false;
       await this.locks().run(line, name, async () => {
-        if (!cloud.holds(line, "seat", name)) await cloud.register(line, "seat", name);
+        if (cloud.holds(line, "seat", name)) return;
+        await cloud.register(line, "seat", name);
+        made = true;
       });
+      // Judged again: its adapter may have claimed the session for another seat meanwhile (a
+      // session is one seat at a time, 4.2), or it may be gone.
+      const why = this.notToRebind(line, name, session, assigned);
+      if (why !== null) {
+        if (made) {
+          // The name given back, unless a seat has it by now. Not reached: it stays this
+          // device's, and registering it again comes to the same.
+          await this.locks()
+            .run(line, name, async () => {
+              if (identities.seat(line, name) === null) await cloud.unregister(line, "seat", name);
+            })
+            .catch(() => {});
+        }
+        throw why;
+      }
     }
     // From here on nothing is awaited: what was checked still holds. The seat is read again,
     // after the awaits (an adapter's started may have given it an instance meanwhile).
@@ -1221,6 +1239,31 @@ export class Callers {
     }
     this.record({ type: "claimed", line, seat: name, reason: "rebind" });
     return {};
+  }
+
+  /** Why `session` cannot be given to the seat any more, or null. */
+  private notToRebind(
+    line: string,
+    name: string,
+    session: RecordedSession,
+    listed: boolean,
+  ): ProtocolError | null {
+    const { sessionId, hostPid } = session;
+    const now =
+      sessionId === null ? null : (this.o.hostSessions.bySessionAnyHost?.(sessionId) ?? null);
+    if (listed && sessionId !== null && now === null) {
+      return new ProtocolError("not_found", `session ${sessionId} is gone`);
+    }
+    const identities = this.requireIdentities();
+    const held =
+      now?.claimed ??
+      (sessionId === null ? null : identities.liveInstanceOfSession(sessionId)) ??
+      (hostPid === null ? null : (this.o.hostSessions.byPid(hostPid)?.claimed ?? null));
+    if (held === null || (held.line === line && held.seat === name)) return null;
+    return new ProtocolError(
+      "taken",
+      `session ${sessionId ?? `in process ${hostPid}`} is ${held.seat}'s instance on ${held.line}`,
+    );
   }
 
   /** Records how the instance became its seat, with its session's name now (4.2). */
