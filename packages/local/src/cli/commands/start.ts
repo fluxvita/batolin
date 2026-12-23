@@ -17,7 +17,7 @@
 //
 // Not in a terminal it asks nothing: --yes, --account, --line instead. Operators only.
 
-import { existsSync, lstatSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
@@ -38,6 +38,7 @@ import { rulesFileOf } from "../../local/line-files.ts";
 import { processAlive } from "../../local/lock.ts";
 import { ProcessSnapshots, type ProcessTable } from "../../local/proctree.ts";
 import { type EnvReader, platformEnvReader } from "../../local/resident.ts";
+import { DEFAULT_DSH_PROFILE } from "../../local/seat-defaults.ts";
 import { LOCAL_STOP_WAIT_MS } from "../../local/stop.ts";
 import { onPath } from "../../path-lookup.ts";
 import { validateConfig } from "../../protocol/config.ts";
@@ -63,7 +64,7 @@ import {
 } from "../setup-run.ts";
 import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.ts";
 import { doctor } from "./doctor.ts";
-import { putPlugin } from "./dsh-account.ts";
+import { createDshProfile, hasDshProfile, putPlugin } from "./dsh-account.ts";
 import { hookInstall } from "./hook-setup.ts";
 
 /** How an account was found (4.13 start --json `found_by`). */
@@ -110,13 +111,39 @@ export interface SingleHost {
   /** adapters.<host>.enabled in config.json as it is now. */
   enabled: boolean;
   selected: boolean;
+  /** Why it cannot be chosen now, and what to do; listed all the same (decision record 0041). */
+  blocked?: string;
   /** What taking it in did to config.json, and to its plugin; null when not selected. */
   scan: string | null;
   hook: string | null;
   /** dsh: the account's directory (its DSH_HOME); null for a host with one login. */
   config_dir?: string | null;
+  /** dsh: what became of the profile batolin's seats run in (0041); null when not offered. */
+  seat_profile?: "made" | "skipped" | "failed" | null;
   /** dsh: how it was found (the default ~/.dsh, the environment, a running dsh). */
   found_by?: FoundBy;
+}
+
+/** Whether `path` is a directory, or a link to one. */
+function leadsToDir(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Why Antigravity cannot be chosen: its configuration directory is not there, or is no directory. */
+function noConfigDir(config: string): string {
+  let there = true;
+  try {
+    lstatSync(config);
+  } catch {
+    there = false;
+  }
+  return there
+    ? `cannot be taken in: ${config} is not a directory (a file, or a link that leads nowhere): put that right, then run batolin start again`
+    : "cannot be taken in yet, as it has no ~/.gemini/config: open Antigravity (the app or agy) once, then run batolin start again";
 }
 
 /** The hosts with one login start lists (4.13): Antigravity, when found or enabled. */
@@ -138,6 +165,7 @@ export function singleHosts(
   const found =
     homeDir !== "" &&
     ["antigravity", "antigravity-cli"].some((d) => isDir(join(homeDir, ".gemini", d)));
+  const config = join(homeDir, ".gemini", "config");
   const out: SingleHost[] =
     !found && !enabled
       ? []
@@ -147,6 +175,9 @@ export function singleHosts(
             label: "Antigravity (one login: the app and agy)",
             enabled,
             selected: enabled,
+            // Its plugin goes in there, and only Antigravity makes it. A link that leads to a
+            // directory is refused when it is chosen, with why (pluginBlocker).
+            ...(enabled || leadsToDir(config) ? {} : { blocked: noConfigDir(config) }),
             scan: null,
             hook: null,
           },
@@ -531,13 +562,14 @@ export function startCommand(deps: StartDeps = {}): Command {
     name: "start",
     summary: "get started: the local process, your accounts, the current line, a check",
     usage:
-      "batolin start [--yes] [--account <config directory>]... [--exe <host>=<path>]... [--dsh <path>] [--dsh-profile <name>]... [--line <line>]",
+      "batolin start [--yes] [--account <config directory>]... [--exe <host>=<path>]... [--dsh <path>] [--dsh-profile <name>]... [--dsh-seat-profile] [--line <line>]",
     options: {
       yes: { type: "boolean" },
       account: { type: "string", multiple: true },
       exe: { type: "string", multiple: true },
       dsh: { type: "string" },
       "dsh-profile": { type: "string", multiple: true },
+      "dsh-seat-profile": { type: "boolean" },
     },
     async run(ctx, { values, positionals }) {
       if (positionals.length > 0) throw new UsageError("takes no arguments");
@@ -849,6 +881,16 @@ export function startCommand(deps: StartDeps = {}): Command {
               say,
             });
             if (dshPlugin.failed) failed = true;
+            s.seat_profile = await dshSeatProfile(ctx, {
+              recorder,
+              lines,
+              ask: interactive && !yes,
+              chosen: values["dsh-seat-profile"] === true,
+              dshHome: s.config_dir ?? join(homeDir, ".dsh"),
+              exe: dshPlugin.dsh?.path ?? null,
+              say,
+            });
+            if (s.seat_profile === "failed") failed = true;
           }
           continue;
         }
@@ -975,7 +1017,11 @@ export function startCommand(deps: StartDeps = {}): Command {
             skill: s.selected ? "skipped" : null,
             // dsh: the dsh used, and its profiles with the plugin (4.13 step 2).
             ...(s.host === "dsh" && dshPlugin !== null
-              ? { dsh: dshPlugin.dsh, profiles: dshPlugin.profiles }
+              ? {
+                  dsh: dshPlugin.dsh,
+                  profiles: dshPlugin.profiles,
+                  seat_profile: s.seat_profile ?? null,
+                }
               : {}),
           })),
         ],
@@ -1049,9 +1095,9 @@ async function pickAccounts(
     }));
     // A host with one login: its own group of one item, named by host (4.13).
     const singleItems = singles.map((s) => ({
-      label: s.label,
+      label: s.blocked === undefined ? s.label : `${s.label}: ${s.blocked}`,
       selected: s.selected,
-      locked: false,
+      locked: s.blocked !== undefined,
     }));
     const r = await checklist(
       term,
@@ -1109,6 +1155,10 @@ async function askEach(
   singles: SingleHost[] = [],
 ): Promise<"done" | "aborted"> {
   for (const s of singles) {
+    if (s.blocked !== undefined) {
+      term.output.write(`${s.label}: ${s.blocked}\n`);
+      continue;
+    }
     term.output.write(`Take in ${s.label}? ${s.selected ? "[Y/n]" : "[y/N]"} `);
     const answer = await lines.next();
     if (answer === null) return "aborted";
@@ -1344,6 +1394,54 @@ async function dshProfiles(
     }
   }
   return { dsh: { path: o.exe, version: o.version }, profiles, failed };
+}
+
+/**
+ * 4.13 step 2 "dsh 的专用 profile" (decision 0041): for a dsh account taken in whose
+ * `profiles/batolin` is not there, that profile made from dsh's `sdk` template for the seats
+ * batolin starts, if chosen: asked in a terminal (no by default), else only with
+ * --dsh-seat-profile. One there is never offered nor made again (dsh would replace it, a
+ * person's changes lost). Null: not offered.
+ */
+async function dshSeatProfile(
+  ctx: CommandContext,
+  o: {
+    recorder: SetupRecorder;
+    lines: Lines;
+    ask: boolean;
+    chosen: boolean;
+    dshHome: string;
+    exe: string | null;
+    say: (text: string) => void;
+  },
+): Promise<"made" | "skipped" | "failed" | null> {
+  const name = DEFAULT_DSH_PROFILE;
+  if (hasDshProfile(o.dshHome, name)) return null;
+  if (o.exe === null) {
+    if (!o.chosen) return null;
+    o.say(`dsh: no usable dsh found, so profile ${name} is not made`);
+    return "failed";
+  }
+  let chosen = o.chosen;
+  if (!chosen && o.ask) {
+    ctx.stdout.write(
+      `Make the dsh profile ${name} in ${o.dshHome}, for the seats batolin starts? [y/N] `,
+    );
+    const answer = (await o.lines.next())?.toLowerCase() ?? "";
+    chosen = answer === "y" || answer === "yes";
+  }
+  if (!chosen) return "skipped";
+  const dir = join(o.dshHome, "profiles", name);
+  await o.recorder.before([dir], [{ host: "dsh", config_dir: o.dshHome, action: "add" }]);
+  const problem = await createDshProfile(ctx, o.exe, o.dshHome, name);
+  if (problem !== null) {
+    await o.recorder.failed([dir], problem);
+    o.say(`dsh: profile ${name} is not made: ${problem}`);
+    return "failed";
+  }
+  o.recorder.changed(`dsh profile ${name} made`);
+  o.say(`dsh: profile ${name} is made, for the seats batolin starts (batolin seat add --host dsh)`);
+  return "made";
 }
 
 /** A directory's real path, or itself when it is not there. */
