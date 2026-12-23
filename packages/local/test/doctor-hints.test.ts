@@ -199,3 +199,25 @@ test("seatChecks: a seat named source is warned about; a source so named is not"
   assert.match(String(found[0]?.message), /give it another name/);
   assert.deepEqual(seatChecks([seat({ seat: "source", state: "unknown", since: null })]), []);
 });
+
+// Fails if a seat that gets nothing new is not named with since when, or the way out does not fit
+// who started it: a session a person opened is not batolin's to stop.
+test("seatChecks: a seat at the limit of unfinished batches", () => {
+  const full = {
+    instance: "1.1",
+    host: "claude-code",
+    capabilities: { take: ["passive"] },
+    batches_full: { batches: 8, since: "2026-12-23T10:00:00.000Z" },
+  };
+  const said = (over: object) =>
+    seatChecks([seat({ ...full, ...over })]).map((f) => `${f.level} ${f.code} ${f.message}`)[0] ??
+    "";
+  const ours = said({ open: { argv: [], env: {} } });
+  assert.match(ours, /^warning batches_full seat orch on line default was handed 8 batches/);
+  assert.match(ours, /since 2026-12-23T10:00:00\.000Z new messages wait/);
+  assert.match(ours, /seat stop orch --line default, then batolin seat start orch --line default/);
+  const theirs = said({ open: null });
+  assert.match(theirs, /close the session and open it again/);
+  assert.doesNotMatch(theirs, /seat stop/);
+  assert.equal(said({ open: {}, batches_full: null }), "");
+});

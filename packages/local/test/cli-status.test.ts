@@ -398,6 +398,7 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
     waiting_for: null,
     same_name: [],
     name_mismatch: null,
+    batches_full: null,
     launcher: null,
     open: null,
     device_name: "laptop",

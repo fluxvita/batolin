@@ -20,6 +20,7 @@ import type { LauncherView } from "../launcher/view.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import { accountDir } from "./accounts.ts";
 import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";
+import type { BatchesFull } from "./delivery.ts";
 import { resolveMessageId } from "./message-ids.ts";
 import type { RulesState } from "./rules-store.ts";
 import type { SeatSignals } from "./signals.ts";
@@ -87,6 +88,8 @@ export interface SeatStatus {
   same_name: { session_id: string; pid: number | null; name: string | null }[];
   /** Its instance's session name when it does not match the seat (4.2, 4.14), or null. */
   name_mismatch: string | null;
+  /** Its batches not finished, once at the limit and nothing more is pushed (4.14), or null. */
+  batches_full: BatchesFull | null;
   launcher: LauncherView | null;
   /** How to open it the host's own way (4.14 `open`): only an instance batolin started. */
   open: { argv: string[]; env: Record<string, string> } | null;
@@ -181,6 +184,8 @@ export interface StatusOptions {
   ) => { account_ref: string; label: string } | null;
   /** The session name of its instance when it does not match the seat (Adapters.nameMismatch). */
   nameMismatch?: (line: string, seat: string) => string | null;
+  /** Its unfinished batches when at the limit (Delivery.batchesFull). */
+  batchesFull?: (line: string, seat: string) => BatchesFull | null;
   /** The `open_command` its adapter declared for a host kind (4.14), or null. */
   openCommand?: (host: string) => readonly string[] | null;
   /** The `attach_command` its adapter declared for a host kind (4.14), or null. */
@@ -322,6 +327,7 @@ function unknownObject(line: string, seat: string, kind: "seat" | "source"): unk
     waiting_for: null,
     same_name: null,
     name_mismatch: null,
+    batches_full: null,
     launcher: null,
     open: null,
   };
@@ -622,6 +628,7 @@ export class Status {
       waiting_for: state === "blocked" ? (view?.waitingFor ?? null) : null,
       same_name: this.o.sameName?.(line, seat) ?? [],
       name_mismatch: this.o.nameMismatch?.(line, seat) ?? null,
+      batches_full: this.o.batchesFull?.(line, seat) ?? null,
       launcher,
       open: instance === null ? null : this.openOf(instance),
     };
