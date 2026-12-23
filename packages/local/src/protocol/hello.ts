@@ -68,6 +68,18 @@ export interface AdapterDeclaration {
   default_capabilities: Capabilities;
   permission_modes: string[];
   skip_permission_modes: string[];
+  /**
+   * 4.14 `read_only_permission_modes`, optional, each in `permission_modes`: a seat batolin
+   * started in one of them does not change batolin's configuration (4.13). Absent means none;
+   * kept absent when the declaration leaves it out.
+   */
+  read_only_permission_modes?: string[];
+  /**
+   * 4.14 `session_permission_modes`, optional: the modes a session may declare a seat with (4.13
+   * "声明一个席位"): each asks as much as the default, or more. Absent means none: a session then
+   * leaves the mode out. Kept absent when the declaration leaves it out.
+   */
+  session_permission_modes?: string[];
   host_tags: string[];
   account_env: string[];
   /**
@@ -377,6 +389,30 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   }
   within("session_env", "session_only_env");
   within("skip_permission_modes", "permission_modes");
+  const readOnly = optionalStrings(
+    value,
+    "read_only_permission_modes",
+    "adapter.read_only_permission_modes",
+  );
+  const unknown = readOnly?.find((mode) => !lists.permission_modes.includes(mode));
+  if (unknown !== undefined) {
+    throw bad(
+      `adapter.read_only_permission_modes has ${echo(unknown)}, which adapter.permission_modes does not list`,
+    );
+  }
+  const sessionModes = optionalStrings(
+    value,
+    "session_permission_modes",
+    "adapter.session_permission_modes",
+  );
+  for (const mode of sessionModes ?? []) {
+    const wrong = !lists.permission_modes.includes(mode)
+      ? "which adapter.permission_modes does not list"
+      : lists.skip_permission_modes.includes(mode)
+        ? "which adapter.skip_permission_modes lists: it skips the asking"
+        : null;
+    if (wrong !== null) throw bad(`adapter.session_permission_modes has ${echo(mode)}, ${wrong}`);
+  }
   const accounts = oneOf(value["accounts"], "accounts", ["config_dir", "single"] as const);
   const instances = oneOf(value["instances"], "instances", ["resident", "per_batch"] as const);
   const defaultAccount = oneOf(value["default_account"], "default_account", [
@@ -410,6 +446,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
       "adapter.default_capabilities",
     ),
     ...lists,
+    ...(readOnly === undefined ? {} : { read_only_permission_modes: readOnly }),
     open_command: openCommand(value["open_command"], Object.hasOwn(value, "open_command")),
     ...attachField(value),
     ...(accounts === undefined ? {} : { accounts }),
@@ -417,6 +454,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     ...(hint === undefined ? {} : { session_start_hint: hint }),
     ...(transcript === undefined ? {} : { transcript }),
     ...(startOptions === undefined ? {} : { start_options: startOptions }),
+    ...(sessionModes === undefined ? {} : { session_permission_modes: sessionModes }),
     ...(defaultAccount === undefined ? {} : { default_account: defaultAccount }),
     ...(installDirs === undefined ? {} : { install_dirs: installDirs }),
   };

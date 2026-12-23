@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -137,6 +138,8 @@ test("the declaration: per_batch, DSH_HOME, start_options, node running dsh, no 
   assert.equal("attach_command" in d, false);
   assert.deepEqual(d.session_env, []);
   assert.deepEqual(d.skip_permission_modes, ["danger-full-access"]);
+  assert.deepEqual(d.read_only_permission_modes, ["read-only"]);
+  assert.deepEqual(d.session_permission_modes, ["read-only"]);
   assert.deepEqual(d.default_capabilities.push, ["turn"]);
 });
 
@@ -992,6 +995,19 @@ test("the processes plugins connect from: checked, each once, gone with the conn
     [{ pid: process.pid, started_at: own }],
     "with no session yet",
   );
+  // The sessions in it (4.14): all of them, or, past what is told, none: a list cut short would
+  // leave out a seat, and a command there be shown another line.
+  const has = async (n: number) => {
+    const sessions = Array.from({ length: n }, () => ({ session_id: `session-${randomUUID()}` }));
+    one.write(`${JSON.stringify({ type: "sessions", sessions })}\n`);
+    const told = () =>
+      (last()?.["session_processes"] as { sessions?: string[] }[] | undefined)?.[0]?.sessions;
+    await until(() => (told()?.length ?? 0) === (n > 64 ? 0 : n));
+    return told();
+  };
+  assert.equal((await has(64))?.length, 64);
+  assert.equal(await has(65), undefined);
+  await has(0);
   const two = await plugin(process.pid);
   // A shell, a process that has ended, another user's, and what is no process id.
   const shell = spawn("/bin/sh", ["-c", "read x"], { stdio: ["pipe", "ignore", "ignore"] });

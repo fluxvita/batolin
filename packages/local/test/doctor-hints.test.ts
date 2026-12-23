@@ -159,6 +159,15 @@ test("turnChecks: turn not available on the host's version", () => {
   assert.deepEqual(turnChecks([adapter(null)]), []);
 });
 
+// Fails if a session's name that is no seat's (4.2: a session rebound or registered may have any)
+// is a warning: nothing is wrong with it.
+test("a session named otherwise, no seat's name: nothing", () => {
+  for (const name of ["my notes", "Fix: the build", "default:", ":dev", "a:b:c"]) {
+    const o = seat({ instance: "1.1", host: "claude-code", open: {}, name_mismatch: name });
+    assert.deepEqual(seatChecks([o]), [], name);
+  }
+});
+
 // Fails if a seat whose session is named otherwise (4.2 name_mismatch) is not a warning naming
 // the session's name and what moves it (seat rebind, seat unregister), or one that matches is.
 test("seatChecks: a session named otherwise than its seat", () => {
@@ -189,4 +198,27 @@ test("seatChecks: a seat named source is warned about; a source so named is not"
   );
   assert.match(String(found[0]?.message), /give it another name/);
   assert.deepEqual(seatChecks([seat({ seat: "source", state: "unknown", since: null })]), []);
+});
+
+// Fails if a seat that gets nothing new is not named with since when, or the way out does not fit
+// who started it: a session a person opened is not batolin's to stop.
+test("seatChecks: a seat at the limit of unfinished batches", () => {
+  const full = {
+    instance: "1.1",
+    host: "claude-code",
+    capabilities: { take: ["passive"] },
+  };
+  const at = { batches: 8, since: "2026-12-23T10:00:00.000Z" };
+  const said = (over: object) =>
+    seatChecks([seat({ ...full, ...over })]).map((f) => `${f.level} ${f.code} ${f.message}`)[0] ??
+    "";
+  // A dsh seat batolin started has no `open`.
+  const ours = said({ host: "dsh", open: null, batches_full: { ...at, launched: true } });
+  assert.match(ours, /^warning batches_full seat orch on line default was handed 8 batches/);
+  assert.match(ours, /since 2026-12-23T10:00:00\.000Z new messages wait/);
+  assert.match(ours, /seat stop orch --line default, then batolin seat start orch --line default/);
+  const theirs = said({ open: null, batches_full: { ...at, launched: false } });
+  assert.match(theirs, /close the session and open it again/);
+  assert.doesNotMatch(theirs, /seat stop/);
+  assert.equal(said({ open: {}, batches_full: null }), "");
 });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { connectAdapter } from "../src/adapters/claude-code/wire.ts";
 import { DshAdapter } from "../src/adapters/dsh/adapter.ts";
@@ -13,6 +13,7 @@ import {
   identity,
   inProcessWithStore,
   Sandbox,
+  TEST_HOME,
   until,
   writeFileSync,
 } from "./helpers.ts";
@@ -260,4 +261,50 @@ test("the last account taken out with no adapter there: ended all the same", asy
       .join("\n"),
     /running|waiting/,
   );
+});
+
+// Fails if a seat that names no account is not started although the host's own default directory
+// is taken in, by its name or by a link to it (what doctor says to run would answer that it is
+// there already); it, or a later batch of it, runs under another name than the entry's, and is
+// not the account the adapter lists; or a plain default entry is not used as it is.
+test("the default account taken in by its directory's name: started under that name", async (t) => {
+  const own = join(TEST_HOME, ".dsh");
+  mkdirSync(own, { recursive: true });
+  const link = join(mkdtempSync(join(tmpdir(), "bl-link-")), "dsh");
+  symlinkSync(own, link);
+  t.after(() => rmSync(dirname(link), { recursive: true, force: true }));
+  for (const [dsh, as] of [
+    [{ scan: [{ DSH_HOME: "/work" }, { DSH_HOME: own }] }, own],
+    [{ scan: [{ DSH_HOME: link }, { DSH_HOME: own }] }, link],
+    [{ env: { DSH_HOME: own }, scan: [{ DSH_HOME: link }] }, own],
+    [{ env: {}, scan: [{ DSH_HOME: own }] }, undefined],
+  ] as const) {
+    const r = await rig(t, dsh);
+    await r.start();
+    await until(() => r.batches.length === 1 && r.live());
+    await r.send("next");
+    await until(() => r.batches.some((b) => b.prompt.includes("next")));
+    assert.deepEqual(
+      r.batches.map((b) => b.env["DSH_HOME"]),
+      r.batches.map(() => as),
+    );
+    assert.equal(r.live(), true);
+  }
+});
+
+// Fails if an instance that runs in the default account ends because the entry now names its
+// directory (the same account), or one of another account counts for it.
+test("running in the default account, then taken in by name: it goes on", async (t) => {
+  const own = join(TEST_HOME, ".dsh");
+  mkdirSync(own, { recursive: true });
+  const r = await rig(t, { env: {} });
+  await r.start();
+  await until(() => r.batches.length === 1 && r.live());
+  r.configure({ scan: [{ DSH_HOME: own }] });
+  await r.adopt();
+  await settle();
+  assert.equal(r.live(), true);
+  r.configure({ scan: [{ DSH_HOME: "/work" }] });
+  await r.adopt();
+  await until(() => !r.live());
 });

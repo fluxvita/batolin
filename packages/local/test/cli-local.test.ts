@@ -92,6 +92,9 @@ describe("batolin local status", () => {
     // A random identifier (accounts.json, 4.13).
     const ref = s.configured_accounts[0]?.account_ref;
     assert.match(ref ?? "", /^[A-Za-z0-9_-]{22}$/);
+    // This process's name as the system gives it (node, or its thread's on some).
+    const { command } = s.connections.operator.top[0];
+    assert.ok(typeof command === "string" && command !== "" && !command.includes("/"), command);
     assert.deepEqual(
       { ...s, started_at: undefined },
       {
@@ -136,6 +139,14 @@ describe("batolin local status", () => {
         // No wildcard seat in the configuration (4.8).
         wildcard_seats: [],
         remote_wildcard_seats: [],
+        declared_elsewhere: [],
+        // This connection, an operator's (4.14).
+        connections: {
+          operator: { open: 1, max: 256, top: [{ pid: process.pid, command, open: 1 }] },
+          sessions: { open: 0, max: 256, top: [] },
+          adapters: { open: 0, max: 32, top: [] },
+          waiting: { open: 0, max: 64, top: [] },
+        },
         // No cloud.json: not joined to a cloud.
         cloud: {
           state: "none",

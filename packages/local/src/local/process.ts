@@ -1,5 +1,6 @@
 import { type BigIntStats, chmodSync, lstatSync, readdirSync, renameSync } from "node:fs";
 import type { Socket } from "node:net";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
@@ -57,6 +58,7 @@ import {
 } from "./admin.ts";
 import {
   BUILTIN_BACKOFF,
+  BUILTIN_HOST_LOOKUP,
   BUILTIN_HOSTS,
   BUILTIN_STOP_GRACE_MS,
   BuiltinAdapters,
@@ -72,6 +74,7 @@ import { Callers } from "./callers.ts";
 import { Cleanup, DAY_MS, type Retention } from "./cleanup.ts";
 import { cloudLeaveHandlers } from "./cloud-leave.ts";
 import { proposalHandlers } from "./cloud-proposals.ts";
+import { guardConfig, readOnlyModes } from "./config-guard.ts";
 import { ConfigStore, type DeclaredPart } from "./config-store.ts";
 import {
   type ConnectionStats,
@@ -80,7 +83,7 @@ import {
   type StreamHandler,
 } from "./connections.ts";
 import { Delivery, wakeSource } from "./delivery.ts";
-import { readHosts } from "./host-exe.ts";
+import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { hubAcceptHandlers, ownMoved } from "./hub-accept.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
@@ -107,8 +110,9 @@ import { setupHandlers } from "./setup.ts";
 import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
 import { Status, type StatusObject, type StatusOptions } from "./status.ts";
-import { Store } from "./store/store.ts";
-import { notTakenIn } from "./taken-in.ts";
+import { instanceSeqOf } from "./store/identities.ts";
+import { type RunEvent, Store } from "./store/store.ts";
+import { notTakenIn, spelledDefault } from "./taken-in.ts";
 import { Transcripts } from "./transcripts.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
 import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
@@ -118,7 +122,9 @@ export const STOP_INSTANCES_MS = 30_000;
 /** How long a seat whose name the hub refused is kept for its session to be told (5.0). */
 const LET_GO_MS = 10_000;
 
-/** The local process: owns the socket and the lock of one data directory. */
+/** The most lines with seats a hello reply names (4.14 `lines`, initial value). */
+const HELLO_LINES_MAX = 5;
+
 /** The run log's events after which local.follow looks again (what they change it shows). */
 const FOLLOW_EVENTS: ReadonlySet<string> = new Set([
   "files",
@@ -129,6 +135,7 @@ const FOLLOW_EVENTS: ReadonlySet<string> = new Set([
   "line",
 ]);
 
+/** The local process: owns the socket and the lock of one data directory. */
 export class LocalProcess {
   private readonly paths: Paths;
   private readonly log: LocalLog;
@@ -368,10 +375,12 @@ export class LocalProcess {
       ...(extra.launchTimeoutMs === undefined ? {} : { launchTimeoutMs: extra.launchTimeoutMs }),
       record: (event) => store?.appendEvent(event),
       retire: (conn) => net?.retire(conn),
+      giveWay: (conn) => net?.giveWay(conn),
       declarations: this.declarations,
       beforeNewInstance: (line, seat) => this.adapters?.beforeNewInstance(line, seat),
       detach: (line, seat, instance) => this.launcher?.detach(line, seat, instance),
       assign: (line, seat, instance) => this.adapters?.assign(line, seat, instance),
+      sessionName: (line, seat) => this.adapters?.sessionName(line, seat) ?? null,
       markUnconfirmed: (line, seat, since) =>
         store?.messaging.markUnconfirmed({ line, seat, since }),
       release: (sessionId) => this.launcher?.release(sessionId),
@@ -581,6 +590,7 @@ export class LocalProcess {
             states,
             live: (seat) => this.callers.live(seat),
             ...(extra.usage === undefined ? {} : { usage: extra.usage }),
+            batchesFull: (line, seat) => delivery?.batchesFull(line, seat) ?? null,
             connected: (kind, line, name) => this.callers.connected(kind, line, name),
             launcher: (line, seat) => this.launcher?.view(line, seat) ?? null,
             declared: (line) =>
@@ -848,6 +858,10 @@ export class LocalProcess {
           ...new Set((extra.config?.view().config?.seats ?? []).map((s) => s.kind)),
         ].sort(),
         configured_accounts: configured,
+        connections: {
+          ...(await this.callers.counts(caller.kind === "operator")),
+          waiting: this.net.waiting(caller.kind === "operator"),
+        },
         remote_accounts: (await extra.accountLink?.remote()) ?? [],
         accounts: accountStatuses(
           configured,
@@ -906,6 +920,15 @@ export class LocalProcess {
                 .map((h) => ({ line, prefix: h.prefix })),
             );
         })(),
+        // Declared here, their names another device's (5.0): the state objects are that
+        // device's (4.14), so this is where it is told that they do not start here.
+        declared_elsewhere: (extra.config?.view().config?.seats ?? [])
+          .filter((s) => extra.remote?.seats.isRemote(s.line, s.name) === true)
+          .map((s) => {
+            const l = this.launcher?.view(s.line, s.name) ?? null;
+            const device = l?.code === "not_registered" ? l.device : null;
+            return { line: s.line, seat: s.name, device_name: device };
+          }),
         // The wildcard seats of the configuration in effect (4.8).
         wildcard_seats:
           this.wildcards?.status(
@@ -929,6 +952,7 @@ export class LocalProcess {
             session_start_hint: d?.session_start_hint ?? true,
             permission_modes: d?.permission_modes ?? [],
             skip_permission_modes: d?.skip_permission_modes ?? [],
+            session_permission_modes: d?.session_permission_modes ?? [],
             session_env: d?.session_env ?? [],
             session_only_env: d?.session_only_env ?? [],
             host_tags: d?.host_tags ?? [],
@@ -987,12 +1011,48 @@ export class LocalProcess {
           return caller;
         },
         explain: (conn, error) => this.callers.explain(conn, error),
+        // 4.13: who may not change batolin's configuration.
+        guard: ({ conn, caller, request }) =>
+          guardConfig(
+            {
+              home: this.paths.home,
+              psFailure: () => this.snapshots.failure,
+              readOnlyModes: (host) =>
+                readOnlyModes(
+                  host,
+                  this.adapters?.online(host) === true,
+                  this.declarations.get(host),
+                ),
+              launches: store?.launcher ?? null,
+              instance: (name) => {
+                const seq = instanceSeqOf(name);
+                return Number.isInteger(seq) ? (store?.identities.instance(seq) ?? null) : null;
+              },
+            },
+            request.op,
+            caller,
+            this.callers.origin(conn),
+          ),
         // 4.14: an operator's hello reply carries the cloud's notices not shown yet (5.10);
         // a session's does not, so that they are left for the person. A guardrail.
-        helloExtra: (caller) =>
-          caller.kind !== "operator" || store === null
-            ? null
-            : helloNotices(store.cloudNotices, this.cloud?.deviceId() ?? null),
+        helloExtra: (caller, conn) => {
+          const extra =
+            caller.kind !== "operator" || store === null
+              ? null
+              : helloNotices(store.cloudNotices, this.cloud?.deviceId() ?? null);
+          // 4.14 `line`, `line_from`; `lines` when it is the default one for want of knowing the
+          // session: where there are seats, so an empty line is not taken for nobody there.
+          const choice = this.callers.lineChoice(conn);
+          if (choice === null || !("line" in caller)) return extra;
+          const fields = {
+            line: caller.line,
+            line_from: choice.from,
+            ...(choice.from === "default" && choice.unknownSession
+              ? { lines: this.status?.linesWithSeats(HELLO_LINES_MAX) ?? [] }
+              : {}),
+          };
+          return { ...extra, fields: { ...extra?.fields, ...fields } };
+        },
         closed: (conn) => {
           // An adapter going away: its seats' reported states are void (4.14).
           if (conn.caller?.kind === "adapter") {
@@ -1006,6 +1066,9 @@ export class LocalProcess {
           if (c?.kind === "seat" || c?.kind === "source")
             this.status?.touch(c.kind, c.line, c.name);
         },
+        held: (conn) => this.callers.isHeld(conn),
+        reserved: (conn) => this.callers.isReserved(conn),
+        reservedRefusal: () => this.callers.reservedRefusal(),
         retiring: (conn) => {
           this.delivery?.connRetiring(conn);
           this.status?.connRetiring(conn);
@@ -1101,6 +1164,21 @@ export class LocalProcess {
                 adoption: this.rules.adoption,
                 accountEnv: (host) => this.declarations.get(host)?.account_env,
                 accounts: (host) => this.declarations.get(host)?.accounts,
+                seatFacts: (host) => this.declarations.get(host),
+                configured: () =>
+                  configuredAccounts(extra.config?.view().config ?? null, null, (h) =>
+                    this.declarations.get(h),
+                  ),
+                hostCheck: (config, host) => {
+                  const d = this.declarations.get(host);
+                  if (d === undefined) return null;
+                  const p = checkAgainstAdapter(
+                    config,
+                    host,
+                    hostFacts(d, store?.sessionOnlyEnv() ?? []),
+                  );
+                  return p.length === 0 ? null : `${p[0]?.path}: ${p[0]?.message}`;
+                },
                 defaultAccount: (host) => this.declarations.get(host)?.default_account,
                 ...(this.accountRefs === null
                   ? {}
@@ -1262,6 +1340,21 @@ export class LocalProcess {
   /** Whether an adapter other than the builtin one is connected for `host` (4.13). */
   externalAdapter(host: string): boolean {
     return this.callers.externalAdapter(host);
+  }
+
+  /**
+   * Whether stopping the adapter of `host` would cut something short (4.14 "什么时候拉"): a launch
+   * with no result, whose session nobody would claim; the batch at hand of a per_batch host,
+   * which its adapter runs itself.
+   */
+  adapterBusy(host: string): boolean {
+    const store = this.store;
+    if (store === null) return false;
+    if (store.launcher.active().some((l) => l.kind === host && l.result === "pending")) return true;
+    if (!perBatch(this.declarations.get(host))) return false;
+    return store.identities
+      .liveInstancesOf(host)
+      .some(({ line, seat }) => this.states?.isIdle(line, seat) !== true);
   }
 
   /** What each connection holds (diagnostics, tests). */
@@ -1443,7 +1536,7 @@ export class LocalProcess {
     });
     if (hosts.length === 0) return [];
     return residentReport({
-      table: await this.snapshots.current(),
+      table: await this.snapshots.full(),
       hosts,
       uid: process.geteuid?.() ?? -1,
       read: this.envReader,
@@ -1778,6 +1871,8 @@ export function openLauncher(
       );
     },
     notTakenIn: (kind, env, config) => notTakenIn(config, kind, shared.declarations.get(kind), env),
+    accountName: (kind, env, config) =>
+      spelledDefault(config, kind, shared.declarations.get(kind), env),
     records: store.launcher,
     credentials: store.identities,
     adapters,
@@ -1798,6 +1893,7 @@ export function openLauncher(
     socket: paths.socket,
     env: process.env,
     sessionOnlyEnv: () => store.sessionOnlyEnv(),
+    accountEnv: (host) => shared.declarations.get(host)?.account_env ?? [],
     log,
     // A seat's instance batolin did not start (claimed, registered): not ours (4.8).
     claimed: {
@@ -2184,6 +2280,7 @@ export function localParts(
     seats: new RemoteSeats({
       lines: store.cloudLines,
       deviceId: () => cloud.deviceId(),
+      holds: (line, seat) => cloudNames.holds(line, "seat", seat),
       channel: cloud,
     }),
     follows: remoteFollows,
@@ -2348,6 +2445,15 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     externalConnected: (host) => (local === null ? false : local.externalAdapter(host)),
     finishing: (host) => explicitDefault(host) && parts.adapters.hasLaunched(host),
     adopt: (host, connection) => local?.adoptBuiltin(host, connection),
+    busy: (host) => local?.adapterBusy(host) === true,
+    refind: (host) => refinder.looking(host),
+  });
+  const refinder = new HostRefinder({
+    home: paths.home,
+    env: process.env,
+    log: (line) => log.write(line),
+    record: (event) => store.appendEvent(event),
+    found: () => builtin.reconcile(),
   });
   // Each plan follows the local configuration being adopted and the periodic check (4.8): the
   // builtin adapters are compared then too (4.13).
@@ -2430,6 +2536,91 @@ export function builtinActive(config: () => Config | null): (host: string) => bo
 }
 
 /**
+ * Looks for a host's executable again when the one recorded is gone (4.13 "记下的路径会过时"):
+ * once at a time for each host, and after finding nothing not again for a while, as it runs what
+ * it finds to see its version.
+ */
+export class HostRefinder {
+  private readonly o: {
+    home: string;
+    env: NodeJS.ProcessEnv;
+    log: (line: string) => void;
+    record: (event: RunEvent) => void;
+    /** One was found and recorded: its adapter can be started. */
+    found: () => void;
+    search?: typeof searchAgain;
+    now?: () => number;
+  };
+  private readonly searching = new Set<string>();
+  private readonly notBefore = new Map<string, number>();
+  /** When one a person chose was first seen gone. */
+  private readonly missing = new Map<string, number>();
+
+  constructor(o: HostRefinder["o"]) {
+    this.o = o;
+  }
+
+  /** Whether `host`'s recorded executable is gone and is looked for now (started here). */
+  looking(host: string): boolean {
+    if (this.searching.has(host)) return true;
+    const lookup = BUILTIN_HOST_LOOKUP[host];
+    const gone = lookup === undefined ? null : goneHost(this.o.home, host);
+    if (lookup === undefined || gone === null) {
+      this.missing.delete(host);
+      return false;
+    }
+    const now = (this.o.now ?? Date.now)();
+    // One a person chose may be on its way back (being upgraded): given up only once it stays
+    // gone, as what is found then is no longer their choice.
+    if (readHosts(this.o.home)[host]?.found_by === "given") {
+      const since = this.missing.get(host) ?? now;
+      this.missing.set(host, since);
+      if (now - since < CHOSEN_GONE_MS) return true;
+    }
+    if (now < (this.notBefore.get(host) ?? 0)) return false;
+    this.searching.add(host);
+    // `~` by the system's record, not HOME: this process's environment may be a session's.
+    void (this.o.search ?? searchAgain)(this.o.home, host, lookup, this.o.env, {
+      home: userInfo().homedir,
+    })
+      .then(
+        (found) => {
+          if (found === null) {
+            this.notBefore.set(host, now + REFIND_MS);
+            this.o.log(`${host}: ${gone} is gone, and no other was found (batolin start)`);
+            return;
+          }
+          this.o.log(`${host}: ${gone} is gone; ${found.exe} (${found.version}) is used now`);
+          this.o.record({
+            ts: new Date(now).toISOString(),
+            type: "setup",
+            caller: "batolin",
+            command: "local",
+            files: [join(this.o.home, HOSTS_FILE)],
+            outcome: "intended",
+            message: `${host}: ${gone} is gone; ${found.exe} was found`,
+          });
+        },
+        (err) => {
+          this.notBefore.set(host, now + REFIND_MS);
+          this.o.log(`${host}: looking for it again failed: ${String(err)}`);
+        },
+      )
+      .finally(() => {
+        this.searching.delete(host);
+        this.o.found();
+      });
+    return true;
+  }
+}
+
+/** How long one a person chose has to stay gone before another is looked for. */
+const CHOSEN_GONE_MS = 2 * 60_000;
+
+/** How long after finding nothing a host is looked for again. */
+const REFIND_MS = 10 * 60_000;
+
+/**
  * The adapters that come with batolin, by `adapters.<host>.builtin` of the local configuration
  * (4.15, default true; read each time), their output in the data directory.
  */
@@ -2437,23 +2628,34 @@ function builtinAdapters(
   home: string,
   config: ConfigStore,
   log: LocalLog,
-  late: Pick<BuiltinOptions, "externalConnected" | "adopt" | "finishing">,
+  late: Pick<BuiltinOptions, "externalConnected" | "adopt" | "busy" | "finishing"> & {
+    /** Whether the host's recorded executable is gone and is being looked for now. */
+    refind: (host: string) => boolean;
+  },
 ): BuiltinAdapters {
   return new BuiltinAdapters({
     hosts: BUILTIN_HOSTS,
     // The adopted configuration; none ever adopted: the default, true (4.13).
     enabled: (host) => config.view().config?.adapters.get(host)?.builtin ?? true,
     active: builtinActive(() => config.view().config),
-    // The executable batolin start found (hosts.json), read each time; else PATH (4.14).
-    available: (host) =>
-      hostAvailable(host, process.env["PATH"], readHosts(home)[host]?.exe ?? null),
-    ...late,
+    // The executable batolin start found (hosts.json), read each time; else PATH (4.14). One
+    // recorded and gone is looked for again first; its adapter starts once that has ended.
+    available: (host) => {
+      if (late.refind(host)) return false;
+      return hostAvailable(host, process.env["PATH"], currentHosts(home)[host]?.exe ?? null);
+    },
+    exe: (host) => currentHosts(home)[host]?.exe ?? null,
+    refind: (host) => void late.refind(host),
+    externalConnected: late.externalConnected,
+    adopt: late.adopt,
+    ...(late.busy === undefined ? {} : { busy: late.busy }),
+    ...(late.finishing === undefined ? {} : { finishing: late.finishing }),
     start: (host) =>
       spawnBuiltin(host, {
         home,
         logPath: join(home, builtinLogName(host)),
         env: process.env,
-        hostExe: readHosts(home)[host]?.exe ?? null,
+        hostExe: currentHosts(home)[host]?.exe ?? null,
       }),
     backoff: BUILTIN_BACKOFF,
     stopGraceMs: BUILTIN_STOP_GRACE_MS,

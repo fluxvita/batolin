@@ -276,7 +276,7 @@ function context(t: TestContext, answers: Record<string, unknown>) {
       lines.push(o.line);
       return {
         request: async (op: string) => {
-          const a = answers[op];
+          const a = answers[op] ?? (op === "log.query" ? { events: [], next: null } : undefined);
           return typeof a === "function" ? (a as (line?: string) => unknown)(o.line) : a;
         },
       } as unknown as Client;
@@ -301,6 +301,35 @@ const BASE = {
 };
 
 describe("batolin doctor: the cloud", () => {
+  // Fails if a seat declared here whose name another device holds gets no word: its state object
+  // is that device's, with no launcher, and its line may have no seat of this device.
+  it("declared here, the name another device's: a warning", async (t) => {
+    const c = context(t, {
+      "local.status": {
+        ...BASE,
+        cloud: status("connected"),
+        declared_elsewhere: [
+          { line: "ops", seat: "w-1", device_name: "laptop" },
+          { line: "ops", seat: "w-2", device_name: null },
+        ],
+      },
+      "rules.check": { ok: true, problems: [] },
+      "line.list": [{ line: "ops", seats: 0 }],
+      "status.get": () => [],
+    });
+    await doctor.run(c.ctx, { values: {}, positionals: [] });
+    const warns = (
+      (c.out[0]?.["checks"] ?? []) as { code: string; level: string; message: string }[]
+    ).filter((w) => w.code === "not_registered");
+    assert.deepEqual(
+      warns.map((w) => [w.level, w.message.split(":")[0]]),
+      [
+        ["warning", "seat w-1 on line ops is declared here, but your device laptop holds the name"],
+        ["warning", "seat w-2 on line ops is declared here, but another device holds the name"],
+      ],
+    );
+  });
+
   // Fails if a declared seat not registered on the cloud is not a warning with its last_error
   // (each line's state objects, asked as that line), one with no last_error or registered is,
   // a cloud error does not exit 5, or a warning does.
@@ -529,6 +558,40 @@ describe("batolin doctor: the onboarding hints", () => {
       .map((w) => w.code)
       .filter((k) => k !== "hook_entry");
     assert.deepEqual(kinds.sort(), ["host_untrusted", "no_hook", "turn_unavailable"]);
+  });
+});
+
+describe("batolin doctor: a declared seat's directory not trusted yet (4.13)", () => {
+  // Fails if doctor does not read config.json's seats and the account's own file, or says it
+  // only once the seat has failed.
+  it("a warning before it fails", async (t) => {
+    const c = context(t, {
+      "local.status": BASE,
+      "rules.check": { ok: true, problems: [] },
+      "line.list": [{ line: "default", seats: 1 }],
+      "status.get": [{ line: "default", seat: "dev", launcher: null }],
+    });
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "bl-doctrust-")));
+    t.after(() => removeTree(home));
+    c.ctx.env["HOME"] = home;
+    writeFileSync(
+      join(home, ".claude.json"),
+      JSON.stringify({ projects: { [home]: { hasTrustDialogAccepted: false } } }),
+    );
+    const start = { argv: ["claude"], cwd: home };
+    const seat = { line: "default", name: "dev", kind: "claude-code", run: "on_message", start };
+    writeFileSync(join(c.sb.home, "config.json"), JSON.stringify({ version: 1, seats: [seat] }), {
+      mode: 0o600,
+    });
+    assert.equal(await doctor.run(c.ctx, { values: {}, positionals: [] }), EXIT.ok);
+    const found = ((c.out[0]?.["checks"] ?? []) as { code: string; message: string }[]).filter(
+      (k) => k.code === "host_untrusted",
+    );
+    assert.equal(found.length, 1);
+    assert.match(
+      found[0]?.message ?? "",
+      /^seat dev on line default cannot start yet: .*; run cd /,
+    );
   });
 });
 

@@ -11,16 +11,19 @@
 // not take this plugin.
 
 import { spawn } from "node:child_process";
-import { mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { PLUGIN_PACKAGE, pluginFiles } from "../../adapters/dsh/plugin-files.ts";
 import type { Client } from "../../client.ts";
+import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
 import { PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
-import { findHost, readHosts } from "../../local/host-exe.ts";
-import { seen } from "../../seen.ts";
+import { currentHosts, findHost, givenPath, stablePath } from "../../local/host-exe.ts";
+import { allSeen, seen } from "../../seen.ts";
+import { compareVersions } from "../../semver.ts";
+import { quoteWord } from "../../ui/shell.ts";
 import { VERSION } from "../../version.ts";
 import { type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseExe, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
@@ -28,6 +31,9 @@ import { confirm } from "./hook-setup.ts";
 
 /** How long one `dsh` command may take before it is ended. */
 const DSH_TIMEOUT_MS = 120_000;
+
+/** After the time limit's SIGTERM, how long before its process group is killed. */
+const KILL_AFTER_MS = 2_000;
 
 /** The data directory a dsh account is: the one given, else ~/.dsh; as its real path. */
 function dshHomeOf(ctx: CommandContext, positionals: string[]): string {
@@ -49,12 +55,13 @@ function isDir(path: string): boolean {
   }
 }
 
-/** Runs `dsh` with the account's DSH_HOME; never through a shell. */
-function runDsh(
+/** Runs `dsh` with the account's DSH_HOME; never through a shell, its standard input empty. */
+export function runDsh(
   ctx: CommandContext,
   exe: string,
   dshHome: string,
   args: string[],
+  timeoutMs: number = DSH_TIMEOUT_MS,
 ): Promise<{ code: number | null; output: string }> {
   return new Promise((done) => {
     let output = "";
@@ -64,9 +71,11 @@ function runDsh(
       const path = exe.startsWith("/")
         ? `${dirname(exe)}${delimiter}${ctx.env["PATH"] ?? ""}`
         : (ctx.env["PATH"] ?? "");
+      // A process group of its own: ended whole at the time limit, what it started with it.
       child = spawn(exe, args, {
         env: { ...ctx.env, PATH: path, DSH_HOME: dshHome },
         stdio: ["ignore", "pipe", "pipe"],
+        detached: true,
       });
     } catch (error) {
       done({ code: null, output: (error as Error).message });
@@ -77,7 +86,20 @@ function runDsh(
     };
     child.stdout?.on("data", keep);
     child.stderr?.on("data", keep);
-    const timer = setTimeout(() => child.kill("SIGTERM"), DSH_TIMEOUT_MS);
+    const group = (signal: NodeJS.Signals) => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, signal);
+      } catch {
+        // Gone already.
+      }
+    };
+    let kill: NodeJS.Timeout | undefined;
+    // At the limit: the group asked to end, then made to after KILL_AFTER_MS.
+    const timer = setTimeout(() => {
+      group("SIGTERM");
+      kill = setTimeout(() => group("SIGKILL"), KILL_AFTER_MS);
+      kill.unref();
+    }, timeoutMs);
     timer.unref();
     child.on("error", (e) => {
       clearTimeout(timer);
@@ -85,9 +107,49 @@ function runDsh(
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      if (kill !== undefined) {
+        clearTimeout(kill);
+        group("SIGKILL");
+      }
       done({ code, output });
     });
   });
+}
+
+/** How long making a profile may take (4.13 "dsh 的专用 profile": 60 s, initial value). */
+export const PROFILE_TIMEOUT_MS = 60_000;
+
+/** Whether `<dshHome>/profiles/<profile>` is there. */
+export function hasDshProfile(dshHome: string, profile: string): boolean {
+  return isDir(join(dshHome, "profiles", profile));
+}
+
+/**
+ * Makes dsh profile `profile` from dsh's `sdk` template (`dsh --profile <profile>
+ * --from-default-profile sdk`, which makes it and exits): null, or what went wrong. Never for a
+ * profile that is there (it would be replaced by the template, a person's changes lost): the
+ * caller checks first (4.13).
+ */
+export async function createDshProfile(
+  ctx: CommandContext,
+  exe: string,
+  dshHome: string,
+  profile: string,
+): Promise<string | null> {
+  if (hasDshProfile(dshHome, profile)) return `profile ${profile} is there already: left as it is`;
+  const r = await runDsh(
+    ctx,
+    exe,
+    dshHome,
+    ["--profile", profile, "--from-default-profile", "sdk"],
+    PROFILE_TIMEOUT_MS,
+  );
+  if (r.code !== 0) {
+    return `dsh did not make profile ${profile} (exit ${r.code ?? "none"}): ${r.output.trim().split("\n")[0] ?? ""}`;
+  }
+  return hasDshProfile(dshHome, profile)
+    ? null
+    : `dsh ran, but ${profile} is not in ${dshHome}/profiles`;
 }
 
 /** Whether `exe` is dsh 0.3, and what it says its version is. */
@@ -104,6 +166,13 @@ export async function dshVersion(
   };
 }
 
+/** What dsh said of its failure, on one line: it goes into a line of ours. */
+const saidBy = (r: { code: number | null; output: string }) =>
+  r.output
+    .trim()
+    .replace(/\s*\n\s*/g, " ")
+    .slice(0, 400) || `dsh exited ${r.code}`;
+
 /** Takes batolin's plugin out of a profile with dsh's own command; null, or what went wrong. */
 export async function removePlugin(
   ctx: CommandContext,
@@ -118,7 +187,7 @@ export async function removePlugin(
     "remove",
     PLUGIN_PACKAGE,
   ]);
-  return r.code === 0 ? null : r.output.trim().slice(0, 400) || `dsh exited ${r.code}`;
+  return r.code === 0 ? null : saidBy(r);
 }
 
 /** The command a person runs to take the plugin out by hand. */
@@ -139,12 +208,14 @@ export async function findDsh(
 ): Promise<{ exe: string } | { problem: string }> {
   if (typeof given === "string" && given !== "") {
     const v = await dshVersion(ctx, given, dshHome);
-    return v.ok ? { exe: given } : { problem: `${given} is not dsh 0.3 (${v.version})` };
+    return v.ok
+      ? { exe: givenPath(resolve(given)) }
+      : { problem: `${given} is not dsh 0.3 (${v.version})` };
   }
   const tried: string[] = [];
   // Only a file named dsh (8.3): another name recorded is taken as none.
-  const named = recorded !== null && basename(recorded) === "dsh" ? recorded : null;
-  const known = [named, readHosts(resolveHome(ctx.env))["dsh"]?.exe ?? null];
+  const named = recorded !== null && basename(recorded) === "dsh" ? givenPath(recorded) : null;
+  const known = [named, currentHosts(resolveHome(ctx.env))["dsh"]?.exe ?? null];
   for (const exe of known) {
     if (exe === null || tried.includes(exe)) continue;
     tried.push(exe);
@@ -171,16 +242,16 @@ async function dshOf(
 }
 
 /**
- * An executable's absolute path as found (a bare name looked up on PATH), not resolved to the
- * real file: run with its own directory first on PATH, as hosts.json's (4.13 step 2). Null when
- * not found.
+ * An executable's absolute path, as hosts.json's (4.13 step 2): one given as a path as given, a
+ * bare name as found on PATH with its directory resolved; the file itself is never followed, as
+ * it is run with that directory first on PATH. Null when not found.
  */
 export function foundExe(exe: string, path: string | undefined): string | null {
   const dirs = exe.includes("/") ? [""] : (path ?? "").split(delimiter).filter((d) => d !== "");
   for (const d of dirs) {
     const p = d === "" ? resolve(exe) : resolve(d, exe);
     try {
-      if (statSync(p).isFile()) return p;
+      if (statSync(p).isFile()) return d === "" ? givenPath(p) : stablePath(p);
     } catch {
       // Not there: the next.
     }
@@ -276,6 +347,64 @@ export async function dshAccountAdd(
 }
 
 /**
+ * The version of batolin's plugin in a profile, from the plugin's own package.json there: null
+ * when it is not there, undefined when that cannot be read.
+ */
+export function pluginVersion(dshHome: string, profile: string): string | null | undefined {
+  const file = join(dshHome, "profiles", profile, "node_modules", PLUGIN_PACKAGE, "package.json");
+  try {
+    const { version } = JSON.parse(readFileSync(file, "utf8")) as { version?: unknown };
+    return typeof version === "string" ? version : undefined;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : undefined;
+  }
+}
+
+/** Whether that version is of an older batolin than this one (one not a version is not). */
+export function isOlder(version: string | null | undefined): version is string {
+  const order = compareVersions(version, VERSION);
+  return order !== null && order < 0;
+}
+
+/**
+ * The profiles whose plugin is being updated (`<data dir>/dsh-plugin-updating.json`), written
+ * before and cleared once the plugin is seen there: dsh's package manager may take the old one out
+ * and fail before the new one is in, which would else look like one a person took out.
+ */
+const UPDATING = "dsh-plugin-updating.json";
+
+function updatingOf(home: string): [string, string][] {
+  try {
+    const doc = JSON.parse(readOwnFile(join(home, UPDATING)) ?? "[]") as unknown;
+    if (!Array.isArray(doc)) return [];
+    return doc.filter(
+      (e): e is [string, string] =>
+        Array.isArray(e) && e.length === 2 && e.every((x) => typeof x === "string"),
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** Whether an update of the plugin in this profile was begun and not seen done. */
+export function isUpdating(home: string, dshHome: string, profile: string): boolean {
+  return updatingOf(home).some(([h, p]) => h === dshHome && p === profile);
+}
+
+export function setUpdating(home: string, dshHome: string, profile: string, on: boolean): void {
+  if (isUpdating(home, dshHome, profile) === on) return;
+  const others = updatingOf(home).filter(([h, p]) => h !== dshHome || p !== profile);
+  const all = on ? [...others, [dshHome, profile]] : others;
+  replaceOwnFile(home, UPDATING, `${JSON.stringify(all)}\n`);
+}
+
+/** How to put the plugin back into a profile; none for a directory whose name is not all seen. */
+export const putBack = (dshHome: string, profile: string) =>
+  allSeen(dshHome)
+    ? `; to put it back: batolin account add --host dsh ${quoteWord(dshHome)} --profile ${profile}`
+    : "";
+
+/**
  * Puts batolin's plugin into a profile of a dsh account taken in (4.11 "dsh"): its files as this
  * batolin writes them, dsh's own `plugin add`, then the profile recorded (accounts.json
  * `profiles`), so account rm and uninstall take it out again. The failure's text, or null.
@@ -291,8 +420,10 @@ export async function putPlugin(
 ): Promise<string | null> {
   const pluginDir = join(resolveHome(ctx.env), "dsh-plugin");
   mkdirSync(pluginDir, { recursive: true, mode: 0o700 });
+  // Each a new file, never written in place: a profile's copies are hard links to these (pnpm's
+  // way with a directory), and would change with them, unasked and before dsh is run.
   for (const [name, text] of Object.entries(pluginFiles(VERSION))) {
-    writeFileSync(join(pluginDir, name), text, { mode: 0o600 });
+    replaceOwnFile(pluginDir, name, text);
   }
   const r = await runDsh(ctx, exe, dshHome, [
     "plugin",
@@ -304,7 +435,7 @@ export async function putPlugin(
   if (r.code !== 0) {
     const packageJson = join(dshHome, "profiles", profile, "package.json");
     await recorder.failed([packageJson], r.output.slice(0, 1024));
-    return r.output.trim().slice(0, 400) || `dsh exited ${r.code}`;
+    return saidBy(r);
   }
   // The dsh that put it there, as found, for account rm and uninstall (4.13 step 2). Not sent
   // by a session: it is a program those run later, and a session may not name it (5).

@@ -124,12 +124,24 @@ interface Candidate {
  */
 export const MAX_PENDING_BATCHES = 8;
 
+/** A seat at that limit: how many, and since when nothing more is pushed (4.14 `batches_full`). */
+export interface BatchesFull {
+  batches: number;
+  since: string;
+  /** Whether batolin started the instance, and so can stop it and start it again. */
+  launched: boolean;
+}
+
 export class Delivery {
   /**
-   * The batches pushed to each instance (by its seq), as their message ids, while any of them
-   * may still be handed and not finished: the 4.14 limit on what the host has been given.
+   * The batches pushed to each seat's instance (its seq), as their message ids, while any of them
+   * may still be handed and not finished: the 4.14 limit on what the host has been given. `last`
+   * is when the latest was pushed.
    */
-  private readonly pushedTo = new Map<number, string[][]>();
+  private readonly pushedTo = new Map<
+    string,
+    { instance: number; batches: string[][]; last: number }
+  >();
   private readonly o: DeliveryOptions;
   private readonly now: () => number;
   private readonly usage: UsageLimits;
@@ -344,6 +356,12 @@ export class Delivery {
   pushFor(line: string, seat: string): void {
     if (this.o.port === undefined || this.stopped) return;
     const k = `${line}\u0000${seat}`;
+    // Unregistered: nothing kept of it.
+    if (this.o.store.identities.seat(line, seat) === null) {
+      this.pushedTo.delete(k);
+      this.woken.delete(k);
+      return;
+    }
     if (this.pushing.has(k)) {
       this.pushAgain.add(k);
       return;
@@ -384,7 +402,7 @@ export class Delivery {
       const idle = state === "idle" && !this.woken.has(k);
       // 4.14: no more batches while MAX_PENDING_BATCHES are handed and not finished; the next
       // goes once one of them is (a turn seen, an ack).
-      if (this.pendingBatches(seat, instance.seq) >= MAX_PENDING_BATCHES) return;
+      if (this.pendingBatches(line, seat, instance.seq) >= MAX_PENDING_BATCHES) return;
       const next = this.nextPush(line, seat, instance.capabilities, idle);
       if (next === undefined) return;
       for (const h of next.handed) this.reserved.add(key(h.messageId, h.seat));
@@ -403,9 +421,10 @@ export class Delivery {
       const replaced = this.o.store.identities.seat(line, seat)?.instance?.seq !== instance.seq;
       this.handOver(line, next.handed, instance.capabilities.confirms, null, busy, replaced);
       if (replaced) return;
-      const pushed = this.pushedTo.get(instance.seq) ?? [];
-      pushed.push(next.handed.map((h) => h.messageId));
-      this.pushedTo.set(instance.seq, pushed);
+      const last = this.pushedTo.get(k);
+      const batches = last?.instance === instance.seq ? last.batches : [];
+      batches.push(next.handed.map((h) => h.messageId));
+      this.pushedTo.set(k, { instance: instance.seq, batches, last: this.now() });
       // On the clock reports' seq is cut to (States'), to be compared with it.
       if (idle) this.woken.set(k, (this.o.turnClock ?? this.now)());
       // Every push counts as a wake (4.10), idle or busy, now or turn.
@@ -415,18 +434,37 @@ export class Delivery {
   }
 
   /**
+   * The seat's batches handed and not finished when they are at the limit, so that nothing more is
+   * pushed to it, and since when (the latest push: the one that filled it); null below the limit
+   * (4.14 state object, `batches_full`).
+   */
+  batchesFull(line: string, seat: string): BatchesFull | null {
+    const instance = this.o.store.identities.seat(line, seat)?.instance;
+    if (!instance || instance.ended !== null) return null;
+    const batches = this.pendingBatches(line, seat, instance.seq);
+    const last = this.pushedTo.get(`${line}\u0000${seat}`)?.last;
+    if (batches < MAX_PENDING_BATCHES || last === undefined) return null;
+    const launched = this.o.store.identities.launched(instance.seq);
+    return { batches, since: new Date(last).toISOString(), launched };
+  }
+
+  /**
    * How many batches pushed to the instance are still handed and not finished: a batch counts
    * while any of its deliveries is (awaiting an ack, or its turn). Those that ended, went back
    * to the queue or became unconfirmed are no longer in the host's queue, and are forgotten;
    * so are an earlier instance's batches.
    */
-  private pendingBatches(seat: string, instanceSeq: number): number {
-    for (const seq of this.pushedTo.keys()) if (seq !== instanceSeq) this.pushedTo.delete(seq);
-    const batches = this.pushedTo.get(instanceSeq);
-    if (batches === undefined) return 0;
-    const pending = batches.filter((ids) => this.o.store.messaging.unfinishedOf(seat, ids) > 0);
-    this.pushedTo.set(instanceSeq, pending);
-    return pending.length;
+  private pendingBatches(line: string, seat: string, instance: number): number {
+    const k = `${line}\u0000${seat}`;
+    const pushed = this.pushedTo.get(k);
+    if (pushed === undefined) return 0;
+    const batches =
+      pushed.instance === instance
+        ? pushed.batches.filter((ids) => this.o.store.messaging.unfinishedOf(seat, ids) > 0)
+        : [];
+    if (batches.length === 0) this.pushedTo.delete(k);
+    else this.pushedTo.set(k, { ...pushed, batches });
+    return batches.length;
   }
 
   /**

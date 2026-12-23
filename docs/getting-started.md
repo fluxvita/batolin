@@ -45,8 +45,9 @@ Installing starts nothing; `btl start` does the rest, and running it again comes
 2. It lists your Claude accounts: the default one (`~/.claude`), those you took in before, the accounts your running Claude Code sessions use, and directories under your home directory that look like accounts (listed, not selected). Move with the arrow keys, toggle with Space, and press Enter; the last item adds the path of an account it did not find. Ctrl-C or Ctrl-D cancels without changing anything. Each account taken in is written into batolin's configuration (`~/.batolin/config.json`, `adapters.claude-code.scan`) and gets batolin's hook in its `settings.json` (backed up first). The hook tells a session at its start how to use batolin, and lets messages wait for the start of its next turn instead of interrupting it. Each account also gets a batolin skill (`skills/batolin/SKILL.md` in its configuration directory): Claude Code reads it when a task is about handing work to other sessions, and it points the session to `batolin guide`.
 3. The first time only, it asks for the current line, the line that your commands act on when you name none (Enter for `default`; a session's commands without a line act on `default`, so an agent names the line, for example `btl status <line>`); it does not depend on the directory you run it in. It writes that line's default rules file (`~/.batolin/lines/<line>/rules.json`). Later runs just show the current line; `btl line use <line>` changes it.
 4. It checks everything (`btl doctor`), lists errors and warnings, counts the notes (`btl doctor` shows them), and says what to do next.
+5. In your own terminal, once and only if the check found no errors, it asks whether you use several computers together. Enter is "Not now"; section 8 is about the other answers, and `btl start --several` comes back to them any time.
 
-If Antigravity's data directory (`~/.gemini/antigravity` or `~/.gemini/antigravity-cli`) exists, the list also has one item `Antigravity (one login: the app and agy)`, not selected unless you took it in before; section 7 says what selecting it does.
+If Antigravity's data directory (`~/.gemini/antigravity` or `~/.gemini/antigravity-cli`) exists, the list also has one item `Antigravity (one login: the app and agy)`, not selected unless you took it in before; section 7 says what selecting it does. Until you have opened Antigravity once (there is no `~/.gemini/config` yet), it is listed with that reason and cannot be selected.
 
 Not in a terminal (for example when a Claude Code session runs it for you), it asks nothing: `btl start --yes` takes in what it would select (the default account, those taken in before, and the accounts running Claude Code sessions use), `--account <config directory>` (repeated) names the accounts, `--line <line>` the line. Off a terminal it never takes Antigravity in; `btl account add --host antigravity --yes` does (section 7).
 
@@ -58,7 +59,7 @@ Later: `btl account add <config directory>` and `btl account rm <config director
 
 **Trust.** Claude Code refuses to start a session in a directory nobody has accepted yet, and remembers this per project (a git repository counts as its own project, even inside one you trusted) and per configuration directory. In each directory your sessions will work in, run `claude` once with each account you will use there, and accept the trust prompt.
 
-**Permissions.** A background session has nobody to approve a command, so allow batolin's commands beforehand, either in that account's `settings.json`:
+**Permissions.** A background session has nobody to approve a command, so allow batolin's commands beforehand. `btl start` offers it for each account it takes in ("also allow batolin's commands", off by default; `--allow-batolin` when not in a terminal): every session of that account can then run any batolin command without asking, including to send messages to other seats (which can set them to work) and to declare new seats. It writes this into that account's `settings.json`, which you can also do yourself, and `btl uninstall` takes out what it wrote:
 
 ```json
 { "permissions": { "allow": ["Bash(batolin:*)"] } }
@@ -109,7 +110,7 @@ A message arrives wrapped twice: batolin's own batch (its first line says the me
 
 ## 6. A seat started by a message
 
-**Who:** trusting the directory is yours; declaring the seat is a change to `~/.batolin/config.json` your agent can make when you ask (it reads `batolin guide rules` first), and you check what it wrote.
+**Who:** trusting the directory is yours; declaring the seat is a command your agent can run when you ask (`btl seat add`), and you check what it wrote. From a session it may not give the seat a command of its own or a permission mode that skips the asking: those are yours, in your own terminal.
 
 First trust its working directory, with the account the seat will use (section 3):
 
@@ -117,7 +118,13 @@ First trust its working directory, with the account the seat will use (section 3
 cd /home/alice/projects/app && claude    # accept the trust prompt, then exit
 ```
 
-Then declare it in `~/.batolin/config.json`, next to `adapters`:
+Then declare it:
+
+```sh
+btl seat add tester --host claude-code --cwd /home/alice/projects/app
+```
+
+It shows what it will write and asks once (off a terminal, give `--yes`), backs `config.json` up, and batolin takes the seat up at once. Without `--cwd` it is the current directory; `--run always` or `manual` changes when it starts; `--prompt` and `--account <config directory>` set the rest; a command of your own goes after `--`. `btl seat add` writes this into `~/.batolin/config.json`, which you can also write by hand:
 
 ```json
 {
@@ -136,7 +143,7 @@ Then declare it in `~/.batolin/config.json`, next to `adapters`:
 }
 ```
 
-Run `batolin status` to have it taken up at once. In `orch`, ask:
+Written by hand, run `batolin status` to have it taken up at once. In `orch`, ask:
 
 > Ask the tester seat to run the unit tests and report the result, and wait for it.
 
@@ -208,7 +215,7 @@ dsh --version      # should print 0.3.something
 
 If another dsh comes first on your `PATH` (an older one for a terminal app, say), keep it, and name the 0.3 one with `--dsh <path>` in the `btl account` commands below. Set up your model provider's key in dsh once, as dsh asks (in `dsh web`, say). batolin never reads dsh's keys or its configuration.
 
-**A profile for batolin's seats.** The seats batolin starts run in a dsh profile of their own, so your everyday profiles stay as they are. Make one from dsh's `sdk` template, once:
+**A profile for batolin's seats.** The seats batolin starts run in a dsh profile of their own, so your everyday profiles stay as they are. `btl start` offers to make it once dsh is taken in (unselected; off a terminal, `--dsh-seat-profile`), and `btl seat add` offers to when a dsh seat's profile is not there. By hand, from dsh's `sdk` template, once:
 
 ```sh
 dsh --profile batolin --from-default-profile sdk < /dev/null
@@ -226,7 +233,13 @@ This takes in the dsh account at `~/.dsh` and, with dsh's own `dsh plugin` comma
 
 `~/.dsh` is your everyday dsh, so it counts as an account only when you take it in yourself. `btl start` lists dsh, not selected, and taking in another `DSH_HOME` does not take `~/.dsh` in with it.
 
-**A seat started by a message**, as in section 6, with `"kind": "dsh"`, the profile in `argv` and the model in `options`:
+**A seat started by a message**, as in section 6, with the provider and model dsh is to use:
+
+```sh
+btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provider> --model <model>
+```
+
+It runs in the profile `batolin` unless `--profile` names another; `--account <DSH_HOME>` names another dsh home. It writes `"kind": "dsh"`, the profile in `argv` and the model in `options`:
 
 ```json
 {
@@ -270,6 +283,12 @@ Words used here:
 - A **check code** is shown on two screens when a device joins. If you compare them, you know the device approved is the one in front of you.
 
 The examples use two computers, `box` (the hub) and `laptop`, on a network where `box` has the address `192.168.1.20`.
+
+**The guided way.** `btl start` asks about several computers at its end, and `btl start --several` goes straight there. It runs the commands of 8.1 to 8.4 for you in order:
+- On `box`, choose "Start a hub on this computer". It starts the hub, shares a line you choose or a new one (`team`), and then waits for the other computer, whose approval it asks you for.
+- On `laptop`, choose "Join a hub that is there already". It lists the hubs it finds nearby, or takes an address you type, waits for the approval, and lets you choose the lines to take part in.
+
+Every question, passphrase and check code stays as in the sections below. If you stop halfway, what is done stays, and `btl start --several` goes on from there.
 
 ### 8.1 Start the hub (on box)
 
@@ -376,7 +395,7 @@ Then it shows the proposal and asks `Confirm it now with this device's confirm k
 team is on the hub, and this device takes part in it (confirmed); lines/team/rules.json is now the draft of its rules
 ```
 
-On the laptop, take part in it (confirmed the same way, with the laptop's passphrase):
+On the laptop, take part in it (confirmed the same way, with the laptop's passphrase; several lines may be given at once):
 
 ```sh
 btl device lines add team
@@ -613,11 +632,11 @@ Please set up batolin on this computer for me. Follow "For agents: installing ba
 **The hub computer** (Part 2):
 
 ```text
-Please prepare this computer to be the batolin hub for my computers. The shared line is <line> (a name other than default). First set batolin up as on one computer: follow "For agents: installing batolin for your user" in batolin's README (https://github.com/fluxvita/batolin#for-agents-installing-batolin-for-your-user), with the line <line>; Antigravity on this computer: <yes/no> (if yes, run btl account add --host antigravity --yes, and if it says to open Antigravity first, tell me); dsh on this computer: <no, or the profile I open dsh's web with> (if a profile is given, run btl account add --host dsh --profile <that profile> --yes, and if it says dsh is not 0.3 or the profile is missing, tell me). Then stop and hand the hub steps to me, one at a time, in this order, waiting for me after each: (1) in my own terminal, run btl hub start, choose the administrator's account name and a passphrase, and keep the "other devices join with" line it prints. It will warn that this user has Claude accounts taken in and ask "Go on? [y/N]": for a hub only I use, I answer y; for a hub others rely on, section 8.1 of batolin's getting-started guide says to run it as a separate operating system user instead. (2) Run btl line share <line> and confirm it with my passphrase. (3) When another computer joins, run btl device approve here and approve only if the check code matches the one on that computer. You must not run hub start, line share, device approve, confirm, or anything that asks for a passphrase yourself, and you must never look for a way around a command batolin refuses. Section 8 of batolin's getting-started guide describes these steps.
+Please prepare this computer to be the batolin hub for my computers. The shared line is <line> (a name other than default). First set batolin up as on one computer: follow "For agents: installing batolin for your user" in batolin's README (https://github.com/fluxvita/batolin#for-agents-installing-batolin-for-your-user), with the line <line>; Antigravity on this computer: <yes/no> (if yes, run btl account add --host antigravity --yes, and if it says to open Antigravity first, tell me); dsh on this computer: <no, or the profile I open dsh's web with> (if a profile is given, run btl account add --host dsh --profile <that profile> --yes, and if it says dsh is not 0.3 or the profile is missing, tell me). Then stop and hand the rest to me: in my own terminal, I run btl start --several and choose "Start a hub on this computer". Tell me beforehand what it will ask: the administrator's account name and a passphrase (I choose both); "Go on? [y/N]", because this user has Claude accounts taken in (for a hub only I use, I answer y; for a hub others rely on, section 8.1 of batolin's getting-started guide says to run it as a separate operating system user instead); the line to share (<line>); and my passphrase to confirm it. It then waits for my other computers, and I approve one only if the check code matches the one on that computer. If I stop halfway, I run btl start --several again and it goes on. You must not run start --several, hub start, line share, device approve, confirm, or anything that asks for a passphrase yourself, and you must never look for a way around a command batolin refuses. Section 8 of batolin's getting-started guide describes these steps.
 ```
 
 **A computer joining the hub** (Part 2):
 
 ```text
-Please prepare this computer to join my batolin hub. The shared line is <line> (a name other than default). First set batolin up as on one computer: follow "For agents: installing batolin for your user" in batolin's README (https://github.com/fluxvita/batolin#for-agents-installing-batolin-for-your-user), with the line <line>; Antigravity on this computer: <yes/no> (if yes, run btl account add --host antigravity --yes, and if it says to open Antigravity first, tell me); dsh on this computer: <no, or the profile I open dsh's web with> (if a profile is given, run btl account add --host dsh --profile <that profile> --yes, and if it says dsh is not 0.3 or the profile is missing, tell me). Then stop and hand the joining steps to me, one at a time, waiting for me after each: (1) in my own terminal, run the command the hub printed, btl device join --lan <hub address>, choose a passphrase for this computer, and compare the check code with the one btl device approve shows on the hub computer. After it is approved, it asks "This device was approved into the account lan:<name>. Is it yours? [y/N]": I answer y. (2) Once the hub computer has shared the line, run btl device lines add <line> and confirm it with this computer's passphrase. After that you may give this session a name on the line: batolin seat register <line>:<seat>, and check it with btl status <line>. You must not run device join, device lines add, confirm, or anything that asks for a passphrase yourself, and you must never look for a way around a command batolin refuses. Section 8 of batolin's getting-started guide describes these steps.
+Please prepare this computer to join my batolin hub. The shared line is <line> (a name other than default). First set batolin up as on one computer: follow "For agents: installing batolin for your user" in batolin's README (https://github.com/fluxvita/batolin#for-agents-installing-batolin-for-your-user), with the line <line>; Antigravity on this computer: <yes/no> (if yes, run btl account add --host antigravity --yes, and if it says to open Antigravity first, tell me); dsh on this computer: <no, or the profile I open dsh's web with> (if a profile is given, run btl account add --host dsh --profile <that profile> --yes, and if it says dsh is not 0.3 or the profile is missing, tell me). Then stop and hand the rest to me: in my own terminal, once the hub computer is waiting for others to join, I run btl start --several and choose "Join a hub that is there already". Tell me beforehand what it will ask: which hub (one it finds nearby, or the address the hub computer shows); a passphrase for this computer; the check code, which I compare with the one on the hub computer, where the join is approved; "This device was approved into the account lan:<name>. Is it yours? [y/N]", to which I answer y; and the lines to take part in (<line>). If I stop halfway, I run btl start --several again and it goes on. After that you may give this session a name on the line: batolin seat register <line>:<seat>, and check it with btl status <line>. You must not run start --several, device join, device lines add, confirm, or anything that asks for a passphrase yourself, and you must never look for a way around a command batolin refuses. Section 8 of batolin's getting-started guide describes these steps.
 ```

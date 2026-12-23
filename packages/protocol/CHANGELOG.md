@@ -1,5 +1,21 @@
 # @fluxvita/batolin-protocol
 
+## 0.2.1
+
+### Patch Changes
+
+- ae5c8dc: A LAN hub is handed over only between batolin versions that keep the hub's data at the same version (decision 0040). Each device says its version in its hello, and the hub says its own in the reply. A hand-over is refused before anything freezes:
+  - when it is proposed;
+  - on the target before its second confirmation (`batolin hub accept`, or `hub.accept` in the page);
+  - when the hub takes that confirmation, which is refused with the proposal left pending.
+  
+  The answer is `schema_mismatch`, naming the device whose batolin to upgrade first, with both sides' versions. It used to freeze the hub for 10 minutes and fail without saying why. Two devices whose batolin keeps the hub's data at different versions must both be upgraded first: from now on, a release (a patch release included) that adds a step to the hub's storage cannot take a hand-over from, or give one to, a release without it.
+- 523e575: The local protocol has `rules.read` and `rules.write`, for editing a line's rules file from `batolin ui` (operators only). `rules.read` gives the file's text, its SHA-256 and whether it is valid. `rules.write` checks the text first and writes nothing when it has errors; it writes only over the file that was read (its `base_hash`), and answers the new error code `file_changed` when an editor changed it meanwhile; it writes to a temporary file, renames it, and the rules take effect at once. On a line on the cloud it writes the draft.
+
+## 0.2.1-rc.4
+
+No changes in this release.
+
 ## 0.2.1-rc.3
 
 No changes in this release.

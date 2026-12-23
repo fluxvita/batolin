@@ -4,16 +4,27 @@
 // recorded in `<data dir>/hosts.json`, which the local process reads to start the host's adapter
 // and hands it as BATOLIN_HOST_EXE.
 //
-// A path is kept as found, not resolved: npm puts a link to the host's script in its bin
-// directory, next to the node of that installation, and the script is run with that directory
-// first on PATH (`#!/usr/bin/env node` then finds that node, the one the host needs). Two links
-// to one real file are tried once.
+// A path is kept as its directory's real path and the file's name (stablePath). The directory is
+// resolved: a version manager may put one on PATH that goes with the shell (fnm's
+// fnm_multishells/<n>, a link to the installation). The file is not: npm puts a link to the
+// host's script in its bin directory, next to the node of that installation, and the script is
+// run with that directory first on PATH (`#!/usr/bin/env node` then finds that node, the one the
+// host needs); Volta's is a link to its shim, which goes by the name it is run as. Two links to
+// one real file are tried once.
+//
+// One a person gave (--exe, --dsh) is kept as given (givenPath): a link of theirs on the way
+// (`…/current/dsh`) is there to lead elsewhere one day. Only fnm's directory of a shell is
+// resolved in it.
+//
+// A path recorded goes out of date (an older batolin kept fnm's directory of one shell; that
+// Node.js was removed): currentHosts and searchAgain bring it up to date when it is read.
 
 import { spawn } from "node:child_process";
 import { readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { readOwnFile, replaceOwnFile } from "../files.ts";
+import { realDirPath } from "../hook-entry.ts";
 
 /** How long a candidate's `--version` may take (initial value). */
 export const VERSION_TIMEOUT_MS = 5_000;
@@ -40,7 +51,30 @@ export interface HostLookup {
   installDirs: readonly string[];
 }
 
-/** A host as found: the path as found, its version, where. */
+/** `file` in its directory's real path, its own name kept; as given when that cannot be told. */
+export function stablePath(file: string): string {
+  try {
+    return realDirPath(file);
+  } catch {
+    return file;
+  }
+}
+
+/** A path a person gave: as given, unless it is in fnm's directory of one shell, which goes. */
+export function givenPath(file: string): string {
+  return file.split("/").includes("fnm_multishells") ? stablePath(file) : file;
+}
+
+/** Whether there is a file at `path` (following links). */
+export function fileThere(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** A host as found: its stablePath (given: its givenPath), its version, where. */
 export interface FoundHost {
   exe: string;
   version: string;
@@ -273,19 +307,30 @@ export async function findHost(
     home?: string;
     run?: typeof runVersion;
     systemDirs?: readonly { dir: string; found_by: FoundBy }[];
+    /**
+     * The places everyone has first, those the environment names (PATH, FNM_DIR, …) after: for
+     * the local process, whose environment may be that of a session that started it.
+     */
+    environmentLast?: boolean;
   } = {},
 ): Promise<HostSearch> {
   const run = o.run ?? runVersion;
   const places =
     o.given !== undefined
       ? [{ file: o.given, found_by: "given" as FoundBy }]
-      : candidateDirs(env, lookup.installDirs, o.home, o.systemDirs).map((p) => ({
+      : [
+          ...(o.environmentLast === true
+            ? candidateDirs({}, lookup.installDirs, o.home, o.systemDirs)
+            : []),
+          ...candidateDirs(env, lookup.installDirs, o.home, o.systemDirs),
+        ].map((p) => ({
           file: join(p.dir, lookup.command),
           found_by: p.found_by,
         }));
   const seen = new Set<string>();
   const tried: HostSearch["tried"] = [];
-  for (const { file, found_by } of places) {
+  for (const { file: found, found_by } of places) {
+    const file = found_by === "given" ? givenPath(found) : stablePath(found);
     let real: string;
     try {
       if (!statSync(file).isFile()) continue;
@@ -349,6 +394,52 @@ export function readHosts(home: string): Record<string, FoundHost> {
   } catch {
     return {};
   }
+}
+
+/**
+ * The hosts recorded, as they are to be run now: one whose file is there under a directory that
+ * is a link is written back under the real one; one whose file is gone is left out (searchAgain
+ * looks for it). A file that cannot be written back is still given right.
+ */
+export function currentHosts(home: string): Record<string, FoundHost> {
+  const out: Record<string, FoundHost> = {};
+  for (const [host, h] of Object.entries(readHosts(home))) {
+    if (!fileThere(h.exe)) continue;
+    const exe = h.found_by === "given" ? givenPath(h.exe) : stablePath(h.exe);
+    out[host] = { ...h, exe };
+    if (exe === h.exe) continue;
+    try {
+      writeHost(home, host, { ...h, exe });
+    } catch {
+      // Tried again the next time it is read.
+    }
+  }
+  return out;
+}
+
+/** The path recorded for `host` whose file is gone, or null (none recorded, or it is there). */
+export function goneHost(home: string, host: string): string | null {
+  const h = readHosts(home)[host];
+  return h === undefined || fileThere(h.exe) ? null : h.exe;
+}
+
+/**
+ * Looks in the fixed places again for a host whose recorded file is gone, those the environment
+ * names last, and records what is found; null when nothing is (the record is left, so doctor can
+ * say what it names).
+ */
+export async function searchAgain(
+  home: string,
+  host: string,
+  lookup: HostLookup,
+  env: NodeJS.ProcessEnv,
+  o: Omit<Parameters<typeof findHost>[2] & object, "given"> = {},
+): Promise<FoundHost | null> {
+  const { host: found } = await findHost(lookup, env, { ...o, environmentLast: true });
+  // Recorded meanwhile by someone else (batolin start): that one stands.
+  if (found === null || goneHost(home, host) === null) return currentHosts(home)[host] ?? null;
+  writeHost(home, host, found);
+  return found;
 }
 
 /** Records `found` for `host` in hosts.json (the others kept); null drops it. */

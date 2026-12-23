@@ -27,6 +27,8 @@ export interface PickItem {
 /** A titled group of a checklist (one per host). */
 export interface PickGroup {
   title: string;
+  /** A line under the title: what an entry of the group means. */
+  note?: string;
   items: PickItem[];
 }
 
@@ -80,6 +82,8 @@ async function rawKeys<T>(
   term.signal.addEventListener("abort", onAbort, { once: true });
   try {
     if (term.signal.aborted) return "interrupted";
+    // Ended at an earlier question (Ctrl-D there): its end is not told again.
+    if (input.readableEnded || input.destroyed) return "eof";
     input.resume();
     start();
     return await result;
@@ -160,6 +164,7 @@ export async function checklist(
     for (const g of groups) {
       if (g.items.length === 0) continue;
       lines.push(visible(g.title));
+      if (g.note !== undefined) lines.push(`  ${visible(g.note)}`);
       for (const it of g.items) {
         const box = it.selected ? "[x]" : "[ ]";
         lines.push(`${i === at ? ">" : " "} ${box} ${visible(it.label)}`);
@@ -263,6 +268,18 @@ export async function typeLine(
     () => term.output.write(visible(prompt)),
   );
   return typeof r === "string" ? r : r.line;
+}
+
+/** Waits up to `ms`; whether Enter (or Ctrl-C, Ctrl-D, the input's end, a signal) came first. */
+export async function enterWithin(term: Terminal, ms: number): Promise<boolean> {
+  const time = AbortSignal.timeout(ms);
+  const r = await rawKeys<true>(
+    { ...term, signal: AbortSignal.any([term.signal, time]) },
+    (_text, key) =>
+      quits(key) || key.name === "return" || key.name === "enter" ? true : undefined,
+    () => {},
+  );
+  return !(r === "interrupted" && time.aborted && !term.signal.aborted);
 }
 
 /**

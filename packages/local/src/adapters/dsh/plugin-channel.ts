@@ -145,10 +145,13 @@ export async function dshProcess(
 ): Promise<DshProcess | null> {
   if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1) return null;
   // The shared snapshot may be older than the process.
-  const p = (await snapshots.current())?.get(pid) ?? (await snapshots.fresh())?.get(pid);
-  if (p === undefined || p.uid !== euid || !namedAsHost(p.exe, p.args, HOST_PROCESS.exe)) {
-    return null;
-  }
+  let table = await snapshots.current();
+  if (table?.get(pid) === undefined) table = await snapshots.fresh();
+  const p = table?.get(pid);
+  if (table === null || p === undefined || p.uid !== euid) return null;
+  // Without its command line, by the executable alone.
+  const args = (await snapshots.commandsOf(table, [pid])).get(pid)?.args ?? "";
+  if (!namedAsHost(p.exe, args, HOST_PROCESS.exe)) return null;
   return { pid, started_at: p.start };
 }
 
@@ -244,6 +247,14 @@ export class PluginChannel {
     const now = [...this.conns].flatMap((c) => c.hello?.process ?? []);
     const byPid = new Map([...this.gone.values(), ...now].map((p) => [p.pid, p]));
     return [...byPid.values()].sort((a, b) => a.pid - b.pid);
+  }
+
+  /** The sessions in process `pid` now, as the plugins in it report them; each once. */
+  sessionsIn(pid: number): string[] {
+    const ids = [...this.conns]
+      .filter((c) => c.hello?.process?.pid === pid)
+      .flatMap((c) => c.sessions.map((s) => s.sessionId));
+    return [...new Set(ids)];
   }
 
   /** The local process has these: it keeps each until the process ends. */

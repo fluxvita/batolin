@@ -62,6 +62,7 @@ export interface AdapterDeclaration {
   permission_modes: string[];
   /** Those of permission_modes that skip confirmation (4.11). */
   skip_permission_modes: string[];
+  read_only_permission_modes?: string[];
   /**
    * How to open a session the host's own way (4.14 `open_command`): an argv template with one
    * placeholder, `{session_id}` or `{host_id}`, exactly once, filled in literally by the local
@@ -86,6 +87,8 @@ export interface AdapterDeclaration {
   session_start_hint?: boolean;
   /** 4.14 `transcript`: whether the adapter reads its sessions' records. */
   transcript?: boolean;
+  /** 4.14 `session_permission_modes`: the modes a session may declare a seat with. */
+  session_permission_modes?: string[];
   /** 4.14 `start_options`: the keys this host takes in a seat's `start.options` (4.15). */
   start_options?: string[];
   /** 4.14 `default_account`: explicit when the default account counts only once taken in. */

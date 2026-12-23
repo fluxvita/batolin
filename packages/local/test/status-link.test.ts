@@ -62,6 +62,7 @@ function seat(line: string, s: string, extra: Partial<SeatStatus> = {}): SeatSta
     waiting_for: null,
     same_name: [],
     name_mismatch: null,
+    batches_full: null,
     launcher: null,
     open: null,
     ...extra,
@@ -445,6 +446,7 @@ describe("seats on other devices", () => {
       waiting_for: "approval",
       same_name: [],
       name_mismatch: null,
+      batches_full: null,
       launcher: null,
       open: null,
       device_name: "laptop",
@@ -552,6 +554,14 @@ describe("seats on other devices", () => {
       },
     });
     assert.equal(remote.isRemote("ops", "w-2"), true);
+    // Registered here just now, the names not pulled again yet: this device's.
+    const just = new RemoteSeats({
+      lines: LINES,
+      deviceId: () => ME,
+      holds: (line, seat) => line === "ops" && seat === "w-2",
+      channel: { request: async () => ({}) },
+    });
+    assert.equal(just.isRemote("ops", "w-2"), false);
     answers.push({
       ok: true,
       result: {

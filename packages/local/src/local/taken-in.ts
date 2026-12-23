@@ -47,6 +47,49 @@ export function takenIn(config: Config, host: string, account: readonly string[]
   return envs;
 }
 
+/**
+ * The entry that takes the host's own default directory in by naming it (`{"DSH_HOME":
+ * "/home/alice/.dsh"}`), for what runs in the default account without naming it; the first of
+ * several, `env` before `scan`. Null when the default is taken in as such (`{}`), or not at all,
+ * or `env` names an account. What starts there is given the entry's variables, so the account goes
+ * under one name: every comparison is of what is written (4.8 "账号要先接入").
+ */
+export function spelledDefault(
+  config: Config | null,
+  host: string,
+  declared: Declared | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+): HostEnv | null {
+  const account = explicitVariables(host, declared);
+  if (config === null || account === null) return null;
+  const unnamed = (e: HostEnv) => Object.values(e).every((v) => v === "");
+  if (!unnamed(accountOnly(env, account))) return null;
+  const envs = takenIn(config, host, account);
+  const own = accountDir(host, {});
+  if (own === null || envs.some(unnamed)) return null;
+  return envs.find((e) => accountDir(host, e) === own) ?? null;
+}
+
+/**
+ * The entry of the same directory as what `env` names, for one not taken in as it is written there
+ * (a link to it, a slash more, or the default one named): taking that in once more changes
+ * nothing, it has to be written as the entry is. Its variable, "" for the default one; else null.
+ */
+export function sameTakenIn(
+  config: Config | null,
+  host: string,
+  declared: Declared | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+): string | null {
+  const account = explicitVariables(host, declared);
+  const variable = account?.[0];
+  if (config === null || account === null || variable === undefined) return null;
+  const dir = accountDir(host, accountOnly(env, account));
+  if (dir === null) return null;
+  const same = takenIn(config, host, account).find((e) => accountDir(host, e) === dir);
+  return same?.[variable] ?? null;
+}
+
 /** The account a seat would run in, not taken in (4.14 launcher `account_not_taken_in`). */
 export interface NotTakenIn {
   /** The variable that selects it, e.g. DSH_HOME. */
@@ -74,6 +117,8 @@ export function notTakenIn(
   const want = accountOnly(env, account);
   const envs = takenIn(config, host, account);
   if (envs.some((e) => canonical(e) === canonical(want))) return null;
+  // The default one, taken in by its directory's name.
+  if (spelledDefault(config, host, declared, env) !== null) return null;
   return {
     variable,
     wanted: want[variable] || null,

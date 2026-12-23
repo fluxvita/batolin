@@ -7,6 +7,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext, test } from "node:test";
+import { declaration as claudeCode } from "../src/adapters/claude-code/declaration.ts";
 import {
   type AdapterPort,
   type InstanceRef,
@@ -257,6 +258,24 @@ test("first start: the launch event, a fresh credential, usage charged, started 
   ]);
   w.clock.advance(120_000);
   assert.equal(w.adapters.launches.length, 1, "running: nothing more is launched");
+});
+
+// Fails if an account variable with an empty value reaches the host (4.11: it is one not
+// written), at a launch or for a running instance's later batches; or if another host's
+// variable, or another variable's empty value, is dropped.
+test("an empty account variable is not handed to the host", (t) => {
+  const start = { ...seat("dev").start, env: { ACCOUNT: "", OTHER: "" }, env_pass: ["PASSED"] };
+  const w = world(t, { version: 1, seats: [seat("dev", { start })] });
+  const l = w.launcher({
+    env: { HOME: "/home/test", PASSED: "" },
+    accountEnv: (host) => (host === "claude-code" ? ["ACCOUNT", "PASSED"] : ["OTHER"]),
+  });
+  const seen = (env: Record<string, string> | undefined) =>
+    ["ACCOUNT", "PASSED", "OTHER"].map((k) => env?.[k]);
+  assert.deepEqual(seen(w.adapters.last().start.env), [undefined, undefined, ""]);
+  const { instance } = startLast(w, l) as { instance: string };
+  const later = l.perBatchLaunch("default", "dev", instance);
+  assert.deepEqual(seen(later?.start.env), [undefined, undefined, ""]);
 });
 
 // Fails if a crash is not abnormal, the restart ignores the backoff, does not resume, or is
@@ -1005,6 +1024,21 @@ test("the local process's launcher issues credentials from the store's identitie
     local.store?.identities.verifyCredential(env["BATOLIN_CREDENTIAL"] ?? "")?.name,
     "dev",
   );
+});
+
+// Fails if the local process does not tell its launcher which variables a host's account is.
+test("the local process's launcher: what the host's adapter declared is its account", async (t) => {
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
+  const start = { ...seat("dev").start, env: { CLAUDE_CONFIG_DIR: "" } };
+  writeConfig(sb.home, { version: 1, seats: [seat("dev", { start })] });
+  const adapters = new FakeAdapters();
+  const local = inProcessWithStore(t, sb, (store) => {
+    store.recordAdapterDeclaration(claudeCode(null));
+    return localParts(sb.paths, store, () => {}, adapters);
+  });
+  await local.start(identity(sb.home));
+  assert.equal("CLAUDE_CONFIG_DIR" in adapters.last().start.env, false);
 });
 
 // Fails if seat stop stops an instance batolin did not start (a claimed one, 4.8).

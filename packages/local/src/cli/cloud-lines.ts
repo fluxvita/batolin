@@ -5,6 +5,7 @@
 import { type Client, RequestError } from "../client.ts";
 import { type CommandContext, UsageError } from "./command.ts";
 import { askInTerminal, confirmHere, inTerminal } from "./confirming.ts";
+import { viaHub } from "./hub-connection.ts";
 import {
   confirmWhere,
   LeftPending,
@@ -98,11 +99,10 @@ export async function proposeAndWait(
   deps: WaitDeps,
 ): Promise<string> {
   const timeoutS = timeoutOf(o.values);
-  const submitted = (await client.request(
-    "cloud.propose",
-    { kind: o.kind, params: o.params },
-    { signal: ctx.signal },
-  )) as Submitted;
+  const submitted = (await viaHub(ctx, client, "cloud.propose", {
+    kind: o.kind,
+    params: o.params,
+  })) as Submitted;
   if (!showable(submitted)) {
     throw new RequestError({
       code: "internal",
