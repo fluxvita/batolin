@@ -452,10 +452,13 @@ export class RawConn {
     return this.next((f) => f["id"] === id && "ok" in f);
   }
 
-  /** Sends hello (with `fields` added) and returns the reply, whatever it is. */
+  /**
+   * Sends hello (with `fields` added) and returns the reply, whatever it is. With this test's pid,
+   * as every client sends its own: an operator's. `pid: undefined` sends none.
+   */
   async helloReply(fields: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
     this.write(
-      `${JSON.stringify({ op: "hello", v: PROTOCOL_VERSION, client: { kind: "test" }, ...fields })}\n`,
+      `${JSON.stringify({ op: "hello", v: PROTOCOL_VERSION, client: { kind: "test" }, pid: process.pid, ...fields })}\n`,
     );
     return this.next((f) => f["id"] === null);
   }
@@ -575,6 +578,20 @@ function pidsWhere(script: string, match: (home: string) => boolean): number[] {
       (e) => e.startsWith(prefix) && match(e.slice(prefix.length)),
     ),
   );
+}
+
+/**
+ * PIDs of this user's Node.js processes started with `name`=`value` in their environment: a value
+ * only the test's own processes have (its temporary directory).
+ */
+export function pidsWithEnv(name: string, value: string): number[] {
+  const entry = `${name}=${value}`;
+  return ps(["-A", "-ww", "-o", "pid=,command="])
+    .split("\n")
+    .filter((l) => l.includes(process.execPath))
+    .map((l) => Number.parseInt(l.trim(), 10))
+    .filter((pid) => Number.isInteger(pid) && pid > 0 && pid !== process.pid)
+    .filter((pid) => (environmentOrNull(pid) ?? []).includes(entry));
 }
 
 /** The environment a process was started with, as `NAME=value` entries. */

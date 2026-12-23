@@ -11,6 +11,7 @@ import { prepareHome, resolveHome } from "../../home.ts";
 import { LINES_DIR } from "../../local/line-files.ts";
 import { RULES_TEXT_MAX_BYTES, RulesTooLarge, readRulesFile } from "../../rules-text.ts";
 import { cloudLines, proposeAndWait, pulledHere, timeoutOf } from "../cloud-lines.ts";
+import { cameAlong, cameAlongText, comingAlong, willComeAlong } from "../coming-along.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 import type { WaitDeps } from "../proposal-wait.ts";
 import { operator } from "./account.ts";
@@ -70,7 +71,8 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
       timeoutOf(values);
       // Operators only: refused in a session from its environment first (4.13).
       const client = await operator(ctx, "batolin line share");
-      if ((await cloudLines(ctx, client)).lines.includes(line)) {
+      const { device, lines } = await cloudLines(ctx, client);
+      if (lines.includes(line)) {
         throw new RequestError({
           code: "bad_request",
           message: `line ${line} is on ${upstreamForEnv(ctx.env)} already: its rules change with rules push`,
@@ -113,6 +115,10 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
         }
         throw err;
       }
+      const at = upstreamForEnv(ctx.env);
+      const along = await comingAlong(ctx, line);
+      const rules = validateRules(text, line, `lines/${line}/rules.json`).rules;
+      for (const l of willComeAlong(along, line, at, rules, device)) ctx.stderr.write(`${l}\n`);
       const id = await proposeAndWait(
         ctx,
         client,
@@ -131,10 +137,14 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
       // its rules are pulled: the local process has then made the rules file the draft, based on
       // these rules (5.0), so a change can be pushed at once.
       const joined = await pulledHere(ctx, client, line, deps);
-      ctx.emit({ state: "confirmed", proposal_id: id, joined }, () =>
-        joined
-          ? `${line} is on ${upstreamForEnv(ctx.env)}, and this device takes part in it (confirmed); lines/${line}/rules.json is now the draft of its rules`
-          : `${line} is on ${upstreamForEnv(ctx.env)} (confirmed); this device takes part in it once its local process hears of it`,
+      const came = joined ? await cameAlong(ctx, along, line, deps) : null;
+      ctx.emit({ state: "confirmed", proposal_id: id, joined, ...came }, () =>
+        came !== null
+          ? [
+              `${line} is on ${at}, and this device takes part in it (confirmed); lines/${line}/rules.json is now the draft of its rules`,
+              ...cameAlongText(came, at),
+            ].join("\n")
+          : `${line} is on ${at} (confirmed); this device takes part in it once its local process hears of it`,
       );
       return EXIT.ok;
     },

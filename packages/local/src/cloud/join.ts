@@ -14,6 +14,7 @@ import { type DeviceKey, deviceKey, readDeviceKey } from "../device-key.ts";
 import type { CloudAddress } from "./address.ts";
 import { type CloudFile, readCloudFile, writeCloudFile } from "./cloud-file.ts";
 import { publicJwk } from "./jws.ts";
+import { leaveFirst } from "./own-hub.ts";
 import { type OAuthReply, TokenClient, tokenFrom } from "./token-client.ts";
 
 export const DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
@@ -118,12 +119,7 @@ export async function joinCloud(o: JoinOptions): Promise<Joined> {
     if (had.origin === o.address.origin && had.device_id === mine) {
       return { file: had, already: true };
     }
-    throw new RequestError({
-      code: "not_allowed",
-      message:
-        `this device is registered to ${had.origin} as ${had.device_id}; a device joins one ` +
-        "cloud or LAN hub (batolin device reset-key first)",
-    });
+    throw leaveFirst(o.home, had, `batolin device join ${o.address.origin}`);
   }
   const key = deviceKey(o.home);
   const client = new TokenClient({

@@ -414,6 +414,13 @@ const CLOUD_LINES_HOLDS = `
   ALTER TABLE cloud_lines ADD COLUMN holds TEXT NOT NULL DEFAULT '[]';
 `;
 
+// The last instance there was on this device when a line was joined (5.0): one no newer was here
+// before, and gets a successor when joining changes its name's holder. 0 for a line joined before
+// this was recorded: none is taken to have been here.
+const CLOUD_LINES_INSTANCES_BEFORE = `
+  ALTER TABLE cloud_lines ADD COLUMN instances_before INTEGER NOT NULL DEFAULT 0;
+`;
+
 // What a launch started with, for the later batches of a per_batch host's instance (4.8, 4.14
 // \`instances\`): JSON {argv, cwd, permission_mode, prompt, env, env_pass}, env as config.json
 // writes it and env_pass by name only: no credential, no value taken from the environment.
@@ -706,6 +713,7 @@ export const MIGRATIONS: readonly string[] = [
   CLOUD_LINES_HOLDS,
   LAUNCH_RUN_SPEC,
   LAUNCHER_START_FAILED,
+  CLOUD_LINES_INSTANCES_BEFORE,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

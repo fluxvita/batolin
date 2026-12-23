@@ -46,7 +46,7 @@ Installing starts nothing; `btl start` does the rest, and running it again comes
 3. The first time only, it asks for the current line, the line that your commands act on when you name none (Enter for `default`; a session's commands without a line act on `default`, so an agent names the line, for example `btl status <line>`); it does not depend on the directory you run it in. It writes that line's default rules file (`~/.batolin/lines/<line>/rules.json`). Later runs just show the current line; `btl line use <line>` changes it.
 4. It checks everything (`btl doctor`), lists errors and warnings, counts the notes (`btl doctor` shows them), and says what to do next.
 
-If Antigravity's data directory (`~/.gemini/antigravity` or `~/.gemini/antigravity-cli`) exists, the list also has one item `Antigravity (one login: the app and agy)`, not selected unless you took it in before; section 7 says what selecting it does.
+If Antigravity's data directory (`~/.gemini/antigravity` or `~/.gemini/antigravity-cli`) exists, the list also has one item `Antigravity (one login: the app and agy)`, not selected unless you took it in before; section 7 says what selecting it does. Until you have opened Antigravity once (there is no `~/.gemini/config` yet), it is listed with that reason and cannot be selected.
 
 Not in a terminal (for example when a Claude Code session runs it for you), it asks nothing: `btl start --yes` takes in what it would select (the default account, those taken in before, and the accounts running Claude Code sessions use), `--account <config directory>` (repeated) names the accounts, `--line <line>` the line. Off a terminal it never takes Antigravity in; `btl account add --host antigravity --yes` does (section 7).
 
@@ -65,6 +65,8 @@ Later: `btl account add <config directory>` and `btl account rm <config director
 ```
 
 or, for a seat batolin starts, in its `start.argv`: `["claude", "--allowedTools", "Bash(batolin:*)"]`.
+
+**Sandboxes.** If a host runs its commands in a sandbox, do not put batolin's socket (`~/.batolin/batolin.sock`) on that sandbox's allow list, and do not allow all Unix sockets for its sake: a sandboxed program that reaches it can have batolin write files and start sessions outside the sandbox. dsh's sandbox limits writing files, not the network: on macOS a command in a read-only dsh session reaches batolin all the same, so do not count on it being closed off.
 
 **Background sessions and `PATH`.** Claude Code runs background sessions in a background service, and every background session gets the environment of the command that first started that service, not the environment of the command you start it with. If `batolin` is not on that `PATH`, the hint a session gets at its start names the command by its full path instead (with npm, Node.js followed by batolin's script). To have `batolin` there, stop your background sessions (the service exits once none is left) and start the next one from a terminal where `batolin` is on your `PATH`. For the same reason, give a seat's credential (`BATOLIN_CREDENTIAL`) only to the process that needs it, and never `export` it in a shell you run `claude` from: if that shell happens to start the service, every later background session carries the credential and is taken for that seat. batolin gives a seat it starts its credential through that session's own settings, not through the command's environment, so its own seats never cause this.
 

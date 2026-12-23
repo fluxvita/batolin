@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -178,6 +179,28 @@ describe("batolin start", () => {
   });
 });
 
+describe("batolin start run by a session on a new computer", () => {
+  // Fails if an Agent installing batolin for its person is stopped or told of a failure because
+  // the line's rules file is not a session's to have written, or the file is written after all;
+  // or the first seat on the line does not bring it.
+  it("goes through; the rules file comes with the line's first seat", async (t) => {
+    const s = await serve(t);
+    const env = { ...s.env, CLAUDE_CODE_SESSION_ID: "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c" };
+    const r = await cli(["start", "--yes", "--line", "proj"], env);
+    assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, `${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /current line: proj \(its rules file is written with its first seat\)/);
+    assert.doesNotMatch(r.stdout + r.stderr, /not_allowed|could not be written/);
+    const file = join(s.sb.home, "lines", "proj", "rules.json");
+    assert.equal(existsSync(file), false);
+    assert.ok(readFileSync(join(s.home, ".claude", "settings.json"), "utf8").includes("hook"));
+    const status = JSON.parse((await cli(["local", "status", "--json"], s.env)).stdout);
+    assert.equal(status.current_line, "proj");
+    const reg = await cli(["seat", "register", "proj:dev"], env);
+    assert.equal(reg.code, EXIT.ok, reg.stderr);
+    assert.equal(existsSync(file), true);
+  });
+});
+
 describe("batolin start: a session known only once connected", () => {
   // Fails if a session the local process recognises (its environment has no session variables,
   // and no local process ran before start started one) may take the disabled mark away: the
@@ -315,6 +338,33 @@ describe("batolin start: a local process of another version", () => {
       localProcess(stuck.ctx, stuck.sb.home, { stopWaitMs: 300 }, () => {}),
       /did not stop/,
     );
+  });
+
+  // Fails if start gives an old version less time to go than its own steps may take (about 20 s)
+  // or than local stop does (4.13: 25 s), or has no limit.
+  it("the old one given 25 s to stop", async (t) => {
+    const old = ctxWith(t, ["0.0.1"], "0.0.1");
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    let ended = "";
+    const run = localProcess(old.ctx, old.sb.home, {}, () => {}).then(
+      () => {
+        ended = "replaced";
+      },
+      (e: Error) => {
+        ended = e.message;
+      },
+    );
+    const pass = async (ms: number) => {
+      for (let i = 0; i < ms; i += 100) {
+        for (let k = 0; k < 5; k++) await new Promise((r) => setImmediate(r));
+        t.mock.timers.tick(100);
+      }
+    };
+    await pass(24_000);
+    assert.equal(ended, "", "still waited for");
+    await pass(3_000);
+    assert.match(ended, /did not stop/);
+    await run;
   });
 
   // Fails if the disabled mark is taken away before the local process is up: one that cannot
@@ -723,11 +773,53 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
     assert.equal(antigravityOf(JSON.parse(r.stdout)), undefined);
   });
 
+  // Fails if, found but never opened (no ~/.gemini/config), it is not listed, can be chosen, or
+  // why and what to do are not said; as a list and as questions (decision record 0041).
+  it("no ~/.gemini/config yet: listed, not to be chosen", async (t) => {
+    for (const raw of [true, false]) {
+      const s = await serve(t);
+      mkdirSync(join(s.home, ".gemini", "antigravity"), { recursive: true });
+      const term = terminal({ raw });
+      const run = startIn(s, term, ["--line", "p"]);
+      if (raw) {
+        // Up from the first account: "Add a path", then Antigravity.
+        await term.type("Add a path", KEY.up + KEY.up + KEY.space + KEY.enter);
+      } else await term.type("Take in /", "n\n");
+      const { json } = await run;
+      assert.match(term.out(), /Antigravity .*cannot be taken in yet.*open Antigravity .* once/);
+      assert.deepEqual(
+        [antigravityOf(json)?.["selected"], antigravityOf(json)?.["scan"]],
+        [false, null],
+      );
+      assert.equal(existsSync(join(s.home, ".gemini", "config")), false);
+    }
+  });
+
+  // Fails if a ~/.gemini/config that is a file, or a link that leads nowhere, is said to be
+  // missing: opening Antigravity would not help.
+  it("~/.gemini/config is no directory: said so", async (t) => {
+    for (const link of [true, false]) {
+      const s = await serve(t);
+      const config = join(s.home, ".gemini", "config");
+      mkdirSync(join(s.home, ".gemini", "antigravity"), { recursive: true });
+      if (link) symlinkSync(join(s.home, "gone"), config);
+      else writeFileSync(config, "");
+      const term = terminal();
+      const run = startIn(s, term, []);
+      await term.type("Add a path", KEY.ctrlC);
+      await run;
+      assert.match(term.out(), /cannot be taken in: .*config is not a directory/);
+      assert.doesNotMatch(term.out(), /open Antigravity/);
+    }
+  });
+
   // Fails if answering yes for it turns it on although its plugin cannot be put there
-  // (Antigravity never opened: no ~/.gemini/config): on, with nothing to bring messages in.
+  // (~/.gemini/config is a link): on, with nothing to bring messages in.
   it("chosen, but its plugin cannot be put there: not turned on", async (t) => {
     const s = await serve(t);
     mkdirSync(join(s.home, ".gemini", "antigravity-cli"), { recursive: true });
+    mkdirSync(join(s.home, "dotfiles"));
+    symlinkSync(join(s.home, "dotfiles"), join(s.home, ".gemini", "config"));
     const term = terminal({ raw: false });
     const run = startIn(s, term, []);
     await term.type("Take in Antigravity", "y\n");
@@ -739,7 +831,7 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
     assert.equal(ag?.["hook"], "skipped");
     const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
     assert.notEqual(config.adapters?.antigravity?.enabled, true);
-    assert.equal(existsSync(join(s.home, ".gemini", "config")), false);
+    assert.deepEqual(readdirSync(join(s.home, "dotfiles")), []);
   });
 
   // Fails if answering yes for it does not turn it on and put batolin's plugin there, as
@@ -937,7 +1029,7 @@ describe("start: accounts from the environment and running sessions (4.13 step 2
     const row = (exe: string, args: string, owner = uid) => ({
       ppid: 1,
       uid: owner,
-      start: "x",
+      start: null,
       exe,
       args,
     });
@@ -1065,7 +1157,7 @@ describe("start: what a session may not redirect (8.3)", () => {
     for (const d of [join(plain, "projects"), join(inTree, "projects"), join(repo, ".git")])
       mkdirSync(d, { recursive: true });
     const uid = process.getuid?.() ?? 0;
-    const row = (args: string) => ({ ppid: 1, uid, start: "x", exe: "claude", args });
+    const row = (args: string) => ({ ppid: 1, uid, start: null, exe: "claude", args });
     const table = new Map([
       [201, row("claude --resume a")],
       [202, row("claude --resume b")],
