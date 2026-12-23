@@ -6,6 +6,9 @@
 // On a release branch it also checks the changesets waiting there (changesetProblems): a release
 // branch takes fixes only (RELEASING.md), so a patch, save a minor for its line's first release.
 // The branch is RELEASE_BRANCH, as release-due.ts reads it, or the one checked out.
+//
+// On every branch: a changeset may ask for a minor only once the next release is a new minor
+// version, which its page in docs/releases says (minorProblems).
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -477,6 +480,42 @@ export function changesetProblems(root: string, branch: string): string[] {
   return problems;
 }
 
+/**
+ * The waiting changesets that ask for more than a patch while the next release is a patch: one of
+ * them alone would make 0.3.0 of what was to be 0.2.2 (RELEASING.md, "Versions"). That the next
+ * release is a new minor version is said by its page, docs/releases/0.<minor + 1>.0.md, or a
+ * prerelease's. Whatever the branch: a pull request is told before it is merged.
+ */
+export function minorProblems(root: string): string[] {
+  const version = (
+    JSON.parse(readFileSync(join(root, "packages/local/package.json"), "utf8")) as {
+      version: string;
+    }
+  ).version;
+  const current = /^0\.(\d+)\./.exec(version);
+  if (current === null) return [];
+  const next = `0.${Number(current[1]) + 1}.0`;
+  const pages = join(root, "docs/releases");
+  const announced =
+    existsSync(pages) &&
+    readdirSync(pages).some((f) => f === `${next}.md` || f.startsWith(`${next}-rc.`));
+  const allowed = announced ? ["patch", "minor"] : ["patch"];
+  const problems: string[] = [];
+  for (const name of readdirSync(join(root, ".changeset")).sort()) {
+    if (!name.endsWith(".md") || name === "README.md") continue;
+    const bumps = changesetBumps(readFileSync(join(root, ".changeset", name), "utf8"));
+    for (const [pkg, bump] of Object.entries(bumps ?? {})) {
+      if (allowed.includes(bump)) continue;
+      problems.push(
+        bump === "minor"
+          ? `.changeset/${name}: ${pkg} minor, but the next release is a patch of ${version}: write patch, or, if the next release is ${next}, add docs/releases/${next}.md first`
+          : `.changeset/${name}: ${pkg} ${bump}: before 1.0 a changeset is a patch or a minor`,
+      );
+    }
+  }
+  return problems;
+}
+
 /** The branch to check the changesets for: RELEASE_BRANCH, or the one checked out ("" if none). */
 export function branchOf(root: string): string {
   const given = process.env["RELEASE_BRANCH"];
@@ -487,7 +526,11 @@ export function branchOf(root: string): string {
 
 if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.argv[1]) {
   const root = fileURLToPath(new URL("..", import.meta.url));
-  const problems = [...releaseProblems(root), ...changesetProblems(root, branchOf(root))];
+  const problems = [
+    ...releaseProblems(root),
+    ...minorProblems(root),
+    ...changesetProblems(root, branchOf(root)),
+  ];
   for (const p of problems) process.stdout.write(`${p}\n`);
   process.exitCode = problems.length === 0 ? 0 : 1;
 }

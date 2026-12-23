@@ -19,7 +19,7 @@ Each package ships its build (`dist`; the build's tsconfig makes no source maps)
 - Before 1.0 the version is 0.x.
 - Every change a user can notice comes with a changeset (`pnpm changeset`) in the same pull request. The changelogs (`packages/*/CHANGELOG.md`) are written by `changeset version` from them, never by hand.
 - `pnpm release:version` runs `changeset version` and makes `VERSION` (`packages/local/src/version.ts`) follow, and for a release (not a prerelease) the links to the getting-started guide in `README.md` and `README.zh-CN.md`. They point at the guide of the released version, by its tag: the guide on `main` already tells of what the next version will have.
-- A changeset's bump is what the next release from `main` will be. While that release is a patch of the line a release branch is on (0.2.1 after 0.2.0, say), every changeset on `main` is a patch: a minor there would make 0.3.0. A minor goes in only once the next release is a new minor version.
+- A changeset's bump is what the next release from `main` will be. While that release is a patch of the line a release branch is on (0.2.1 after 0.2.0, say), every changeset on `main` is a patch: a minor there would make 0.3.0. A minor goes in only once the next release is a new minor version, which its page says: `docs/releases/0.<minor>.0.md` (or a prerelease's), a draft at first, goes into `main` before the first such changeset or with it. Without it `pnpm check` refuses a minor, on every branch (`scripts/release-check.ts`).
 - A release's git tags are on the commit that was published, a commit of the release branch: one per package (`@fluxvita/batolin@<version>`, `@fluxvita/batolin-protocol@<version>`), and `v<version>` for the whole release.
 
 ## Branches
