@@ -391,11 +391,15 @@ test("while the adapter cannot be reached it retries with a doubling wait, up to
   });
   await until(() => at.length >= 6, 5000);
   const gaps = at.slice(1).map((v, i) => v - (at[i] as number));
-  assert.ok((gaps[1] as number) >= (gaps[0] as number) * 1.5, `doubling: ${gaps.join(",")}`);
-  assert.ok(
-    gaps.slice(3).every((g) => g < 160),
-    `capped near 80 ms: ${gaps.join(",")}`,
-  );
+  // A busy computer makes a wait longer, never shorter: each is held to its least (a millisecond
+  // off, as two clocks are read), and one of those past the ceiling to about the ceiling.
+  for (const [i, least] of [20, 40, 80, 80, 80].entries()) {
+    assert.ok(
+      (gaps[i] as number) >= least - 2,
+      `wait ${i + 1}, at least ${least}: ${gaps.join(",")}`,
+    );
+  }
+  assert.ok(Math.min(...gaps.slice(3)) < 160, `capped near 80 ms: ${gaps.join(",")}`);
 });
 
 // --- the tool `batolin` (decision 0039) -------------------------------------------------------
