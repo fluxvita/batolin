@@ -13,6 +13,7 @@ import {
 } from "../src/adapters/codex/adapter.ts";
 import type { BatchOptions, BatchResult } from "../src/adapters/codex/batch.ts";
 import { declaration } from "../src/adapters/codex/declaration.ts";
+import { hasArgs, looksLikeHostProcess } from "../src/local/proctree.ts";
 import { until } from "./helpers.ts";
 
 const S1 = "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
@@ -111,6 +112,19 @@ test("the declaration: explicit account, per batch, turn only, nothing unmeasure
   assert.ok(d.session_env.every((v) => d.session_only_env.includes(v)));
   assert.equal(d.open_command, null);
   assert.equal(d.transcript, false);
+});
+
+// Fails if a running session is not known for one (its commands would then be a person's, 4.2):
+// the native program's command line says nothing of npm's entry point.
+test("a Codex process is recognized; its app server is not one", () => {
+  const { host_process: h } = declaration();
+  const is = (exe: string, args: string) =>
+    looksLikeHostProcess(exe, args, h) &&
+    (h.include_args === undefined || hasArgs(args, h.include_args));
+  assert.ok(is("codex", "/opt/codex/bin/codex exec --json -C /work/app-server -"));
+  assert.ok(is("codex", "codex"));
+  assert.ok(!is("codex", "/home/a/.codex/current/bin/codex app-server --listen unix://"));
+  assert.ok(!is("node", "node server.js"));
 });
 
 test("a launch: start.prompt in a new session, reported started with the id Codex gave", async (t) => {
