@@ -818,9 +818,11 @@ describe("batolin seat add as a session", () => {
     const plain = await run(false, "team:plain", "dsh", dsh(other));
     assert.equal(plain.code, EXIT.ok, plain.stderr);
     assert.doesNotMatch(plain.stderr, /is written as|its account/);
-    // None named: which directory that is, and that it is not taken in here.
+    // None named: which directory that is, and, once declared, that it is not taken in; each on a
+    // line of its own.
     const none = await run(false, "team:none", "dsh", model);
-    assert.match(none.stderr, /has not taken that account in/);
+    assert.equal(none.stderr.match(/not taken in/g)?.length, 1, none.stderr);
+    assert.doesNotMatch(none.stderr, /\?/);
     assert.ok(
       none.stderr.includes(`its account: ${join(home, ".dsh")} (the host's own`),
       none.stderr,

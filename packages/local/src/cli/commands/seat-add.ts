@@ -26,7 +26,6 @@ import {
 import {
   asTakenIn,
   builtinSeatFacts,
-  ownTakenIn,
   type SeatHostFacts,
   sessionSeatProblem,
 } from "../../local/seat-session.ts";
@@ -214,9 +213,6 @@ export const seatAdd: Command = {
     if (account === undefined) {
       if (own !== null) {
         accountAs = `its account: ${own} (the host's own; --account names another)`;
-        if (facts !== undefined && !ownTakenIn(host, facts, accounts, own)) {
-          accountAs += "\nbatolin has not taken that account in: batolin account add does";
-        }
       }
     } else if (variable !== undefined) {
       const { written } = asTakenIn(host, account, variable, accounts, own);

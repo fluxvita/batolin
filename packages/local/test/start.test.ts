@@ -1012,7 +1012,7 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
       `to="${profiles}/$3/node_modules/batolin-dsh-plugin"`,
       `does=$(cat ${JSON.stringify(says)} 2>/dev/null)`,
       '[ "$does" = idle ] && exit 0',
-      '[ "$does" = fail ] && echo "no network" && exit 1',
+      '[ "$does" = fail ] && printf "no network\\n  try again\\n" && exit 1',
       'rm -rf "$to"',
       '[ "$does" = lose ] && echo "no space left" && exit 1',
       'mkdir -p "$to"',
@@ -1069,7 +1069,7 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
     };
     assert.equal((await cli(put, s.env)).code, EXIT.ok);
     for (const [does, text] of [
-      ["fail", /plugin in web is still that of 0\.1\.0: no network/],
+      ["fail", /plugin in web is still that of 0\.1\.0: no network try again$/m],
       ["idle", /plugin in web is still that of 0\.1\.0: dsh reported no error/],
       [
         "lose",
