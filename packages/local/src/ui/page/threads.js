@@ -36,8 +36,8 @@ export const STALE_QUIET_MIN = 24 * 60;
  * @typedef {"needs_you" | "active" | "quiet" | "done"} ThreadStatus
  * @typedef {{ id: string, title: string, opener: string, openerKind: string,
  *   messages: Envelope[], participants: string[], assignees: string[], status: ThreadStatus,
- *   needsReason: string | null, explicitDone: boolean, closedManually: boolean,
- *   updated: string, parent: string | null, children: string[] }} Thread
+ *   needsReason: string | null, needsSource?: "seat" | "message" | null, explicitDone: boolean,
+ *   closedManually: boolean, updated: string, parent: string | null, children: string[] }} Thread
  * @typedef {{ totalDevices: number, visibleDevices: number, remoteDevices: string[],
  *   localDevice: string, partial: boolean }} DeviceCoverage
  */
@@ -129,6 +129,7 @@ export function buildThreads(messages, states, opts = {}) {
         assignees: [],
         status: "quiet",
         needsReason: null,
+        needsSource: null,
         explicitDone: false,
         closedManually: closedIds.has(root.id),
         updated: root.ts,
@@ -162,25 +163,56 @@ export function buildThreads(messages, states, opts = {}) {
     t.explicitDone = doneByKind || t.closedManually;
   }
 
-  // Map each abnormal seat to the single latest non-done thread it participates in so we do not
-  // falsely blame older quiet threads when a seat blocks on a newer job.
+  // Map each seat to the single latest non-done assigned thread (used for `active` / seat-blocker
+  // attribution), and record seats that already have an open message-level question/person thread
+  // so an unrelated dispatch thread is never falsely blamed for a seat's blocked approval.
   /** @type {Map<string, string>} */
   const latestOpenBySeat = new Map();
+  /** @type {Set<string>} */
+  const seatsWithMessageNeeds = new Set();
   const byUpdated = [...threads.values()].sort((a, b) => cmpStr(a.updated, b.updated));
   for (const t of byUpdated) {
     if (t.explicitDone) continue;
     for (const seat of t.assignees) latestOpenBySeat.set(seat, t.id);
+    if (messageNeedsReason(t) !== null) {
+      const last = t.messages[t.messages.length - 1];
+      if (last !== undefined && last.from?.kind === "seat") {
+        seatsWithMessageNeeds.add(senderName(last));
+      }
+      for (const seat of t.assignees) seatsWithMessageNeeds.add(seat);
+    }
   }
 
   // Compute statuses bottom-up (3 passes cover nested spawns without parent auto-close).
   for (let pass = 0; pass < 3; pass++) {
     for (const t of threads.values()) {
-      const next = classifyThread(t, states, threads, latestOpenBySeat);
+      const next = classifyThread(t, states, threads, latestOpenBySeat, seatsWithMessageNeeds);
       t.status = next.status;
       t.needsReason = next.reason;
+      t.needsSource = next.source;
     }
   }
   return threads;
+}
+
+/**
+ * Returns a non-null reason if the thread's latest message itself asks/waits on the human
+ * (trusted `kind=question|review`, or an unanswered non-progress direct message to `person.*`).
+ * @param {Thread} t
+ * @returns {string | null}
+ */
+function messageNeedsReason(t) {
+  const last = t.messages[t.messages.length - 1];
+  if (last === undefined) return null;
+  const lastTo = recipient(last.subject);
+  const kind = effectiveKind(last);
+  if (kind === "question" || kind === "review") {
+    return kind === "question" ? "显式提问" : "等待审阅";
+  }
+  if (lastTo?.kind === "person" && last.from?.kind !== "person" && kind !== "progress") {
+    return "待你回复";
+  }
+  return null;
 }
 
 /**
@@ -188,56 +220,54 @@ export function buildThreads(messages, states, opts = {}) {
  * @param {Map<string, Record<string, unknown>>} states
  * @param {Map<string, Thread>} threads
  * @param {Map<string, string>} latestOpenBySeat
- * @returns {{ status: ThreadStatus, reason: string | null }}
+ * @param {ReadonlySet<string>} seatsWithMessageNeeds
+ * @returns {{ status: ThreadStatus, reason: string | null, source: "seat" | "message" | null }}
  */
-function classifyThread(t, states, threads, latestOpenBySeat) {
+function classifyThread(t, states, threads, latestOpenBySeat, seatsWithMessageNeeds) {
   // 1. Explicit done (valid kind=done or manual close) wins unconditionally.
-  if (t.explicitDone) return { status: "done", reason: null };
+  if (t.explicitDone) return { status: "done", reason: null, source: null };
 
-  // 2. Hard seat blockers on this thread (blocked permission/question, failed, start_failed).
+  // 2. Latest message explicitly asks/requests review, or is an unlabeled direct message to person
+  //    (explicit `kind=progress` updates to person are informational, NEVER a hard blocker).
+  const msgReason = messageNeedsReason(t);
+  if (msgReason !== null) {
+    return { status: "needs_you", reason: msgReason, source: "message" };
+  }
+
+  // 3. Hard seat blockers on this thread (blocked permission/question, failed, start_failed).
+  //    Skip attributing a blocked seat to an unrelated dispatch thread when that seat already has
+  //    its own open message-level question/person thread.
   for (const seat of t.assignees) {
     const o = states.get(seat);
     if (o === undefined || !isAbnormalState(o["state"])) continue;
     if (latestOpenBySeat.get(seat) !== t.id) continue;
+    if (o["state"] === "blocked" && seatsWithMessageNeeds.has(seat)) continue;
     const attention = /** @type {{ kind?: unknown } | undefined} */ (o["attention"]);
     if (o["state"] === "blocked") {
       return {
         status: "needs_you",
         reason: attention?.kind === "question" ? `${seat} 提问` : `${seat} 等批准`,
+        source: "seat",
       };
     }
-    return { status: "needs_you", reason: `${seat} 失败` };
-  }
-
-  // 3. Latest message explicitly asks/requests review, or is an unlabeled direct message to person
-  //    (explicit `kind=progress` updates to person are informational, NEVER a hard blocker).
-  const last = t.messages[t.messages.length - 1];
-  if (last !== undefined) {
-    const lastTo = recipient(last.subject);
-    const kind = effectiveKind(last);
-    if (kind === "question" || kind === "review") {
-      return { status: "needs_you", reason: kind === "question" ? "显式提问" : "等待审阅" };
-    }
-    if (lastTo?.kind === "person" && last.from?.kind !== "person" && kind !== "progress") {
-      return { status: "needs_you", reason: "待你回复" };
-    }
+    return { status: "needs_you", reason: `${seat} 失败`, source: "seat" };
   }
 
   // 4. Active: any assignee seat is working/running (on its latest open thread) or a child is active/needs_you.
   for (const seat of t.assignees) {
     const o = states.get(seat);
     if (o !== undefined && isWorkingState(o["state"]) && latestOpenBySeat.get(seat) === t.id) {
-      return { status: "active", reason: null };
+      return { status: "active", reason: null, source: null };
     }
   }
   const childMoving = t.children.some((cid) => {
     const c = threads.get(cid);
     return c !== undefined && (c.status === "active" || c.status === "needs_you");
   });
-  if (childMoving) return { status: "active", reason: null };
+  if (childMoving) return { status: "active", reason: null, source: null };
 
   // 5. Quiet: neither blocked, nor working, nor explicitly done. Parents never auto-close.
-  return { status: "quiet", reason: null };
+  return { status: "quiet", reason: null, source: null };
 }
 
 /** Whether a thread is quiet and older than 24h (auto-folded into "earlier"). @param {Thread} t @param {number} now */
@@ -629,14 +659,52 @@ export function attentionItems(states, threads, localDevice, priorityOverrides =
   /** @type {Set<string>} */
   const coveredThreads = new Set();
 
-  // Helper: find the latest open thread referencing a seat.
-  /** @param {string} seat */
-  const threadForSeat = (seat) => {
+  // Helper: find the open thread most directly tied to a seat's current attention item.
+  /**
+   * @param {string} seat
+   * @param {Record<string, unknown>} o
+   * @param {ReturnType<typeof seatQuestion>} sq
+   * @param {boolean} preferMessageNeeds
+   */
+  const threadForSeat = (seat, o, sq, preferMessageNeeds) => {
     const open = [...threads.values()]
       .filter(
         (t) => t.status !== "done" && (t.assignees.includes(seat) || t.participants.includes(seat)),
       )
       .sort((a, b) => cmpStr(b.updated, a.updated));
+    if (open.length === 0) return undefined;
+    const rawSigQ = /** @type {Record<string, unknown> | undefined} */ (
+      /** @type {Record<string, unknown> | undefined} */ (o["signals"])?.["question"]
+    );
+    const refIds = [
+      sq?.toolUseId,
+      typeof rawSigQ?.["approval_id"] === "string" && rawSigQ["approval_id"] !== ""
+        ? rawSigQ["approval_id"]
+        : null,
+    ].filter((x) => typeof x === "string" && x !== "");
+    if (refIds.length > 0) {
+      const matched = open.find((t) =>
+        refIds.some(
+          (id) =>
+            t.id === id ||
+            (t.needsSource === "message" && t.id.endsWith(`_${id}`)) ||
+            t.messages.some(
+              (m) => m.id === id || (t.needsSource === "message" && m.id.endsWith(`_${id}`)),
+            ),
+        ),
+      );
+      if (matched !== undefined) return matched;
+    }
+    if (preferMessageNeeds) {
+      const msgNeedsFromSeat = open.find((t) => {
+        if (t.needsSource !== "message") return false;
+        const last = t.messages[t.messages.length - 1];
+        return last !== undefined && last.from?.kind === "seat" && senderName(last) === seat;
+      });
+      if (msgNeedsFromSeat !== undefined) return msgNeedsFromSeat;
+      const msgNeedsAny = open.find((t) => t.needsSource === "message");
+      if (msgNeedsAny !== undefined) return msgNeedsAny;
+    }
     return open[0];
   };
 
@@ -652,9 +720,12 @@ export function attentionItems(states, threads, localDevice, priorityOverrides =
     if (st === "blocked" || sq !== null) {
       const att = /** @type {{ kind?: unknown, since?: unknown } | undefined} */ (o["attention"]);
       const isQ = sq !== null ? sq.kind === "question" : att?.kind === "question";
-      const th = threadForSeat(seat);
-      if (th !== undefined) coveredThreads.add(th.id);
       const isIdeAsk = sq?.tool === "ask_question";
+      const isThreadQuestion = isQ && !isIdeAsk;
+      const th = threadForSeat(seat, o, sq, isThreadQuestion);
+      if (th !== undefined && (th.needsSource !== "message" || isThreadQuestion)) {
+        coveredThreads.add(th.id);
+      }
       const toolPrefix = sq?.tool && !isIdeAsk ? `[${sq.tool}] ` : "";
       const rawDetail =
         sq?.text ??
@@ -738,9 +809,16 @@ export function attentionItems(states, threads, localDevice, priorityOverrides =
     }
   }
 
-  // Unread / unanswered threads waiting on person (not already represented by a blocked seat).
+  // Unread / unanswered message-level threads waiting on person (never re-emit seat-blocker-only
+  // dispatches as fake `person_msg` decisions — seat states already emit their own card above).
   const needsThreads = [...threads.values()]
-    .filter((t) => t.status === "needs_you" && !coveredThreads.has(t.id))
+    .filter(
+      (t) =>
+        t.status === "needs_you" &&
+        (t.needsSource === "message" ||
+          (t.needsSource === undefined && messageNeedsReason(t) !== null)) &&
+        !coveredThreads.has(t.id),
+    )
     .sort((a, b) => b.updated.localeCompare(a.updated));
   for (const th of needsThreads) {
     const last = th.messages[th.messages.length - 1];

@@ -2084,4 +2084,141 @@ describe("batolin ui: worktree telemetry, collab archive search & urgency smart 
     assert.equal(ctx.rev, 3);
     assert.equal(ctx.pointers.length, 3);
   });
+
+  it("does not misclassify an ordinary router->seat dispatch as a second person_msg decision when the seat blocks on an approval", () => {
+    const states = new Map<string, Record<string, unknown>>([
+      ["router", { seat: "router", state: "working", instance: { pid: 100 } }],
+      [
+        "ui-ux",
+        {
+          seat: "ui-ux",
+          state: "blocked",
+          instance: { pid: 200 },
+          attention: { kind: "question", since: "2026-12-23T02:15:02.050Z" },
+          waiting_for: "[P1 !702] Ready to open review?",
+          signals: {
+            question: {
+              kind: "question",
+              priority: "P1",
+              approval_id: "apr_702_review",
+              title: "[P1 !702] Ready to open review?",
+              text: "[P1 !702] Ready to open review?",
+              options: [{ id: "approve", label: "Approve and open review", recommended: true }],
+            },
+          },
+        },
+      ],
+    ]);
+
+    const messages = [
+      msg({
+        id: "dsp_root_175",
+        ts: "2026-12-23T02:15:02.007Z",
+        subject: "seat.router",
+        from: source("github"),
+        origin: "external",
+        body: "[acme/app#1311] Rebase branch onto main",
+      }),
+      msg({
+        id: "dsp_hand_175",
+        ts: "2026-12-23T02:15:02.007Z",
+        subject: "seat.ui-ux",
+        from: seat("router"),
+        origin: "session",
+        refs: ["dsp_root_175"],
+        body: "[acme/app#1311] Rebase onto latest main and verify contract tests",
+      }),
+      msg({
+        id: "q_apr_702_review",
+        ts: "2026-12-23T02:15:02.050Z",
+        subject: "person.alice",
+        from: seat("ui-ux"),
+        origin: "session",
+        kind: "question",
+        body: "[P1] !702 CI green, ready to open review?",
+      }),
+    ];
+
+    const threads = buildThreads(messages, states);
+    assert.equal(
+      threads.get("dsp_hand_175")?.status,
+      "quiet",
+      "ordinary dispatch must not be blamed as needs_you when seat has its own question thread",
+    );
+    assert.equal(threads.get("q_apr_702_review")?.status, "needs_you");
+    assert.equal(threads.get("q_apr_702_review")?.needsSource, "message");
+
+    const items = attentionItems(states, threads, "mac-mini");
+    assert.equal(
+      items.length,
+      1,
+      "must emit exactly 1 decision card, never a duplicate dispatch card",
+    );
+    assert.equal(items[0]?.kind, "question");
+    assert.equal(items[0]?.seat, "ui-ux");
+    assert.equal(items[0]?.threadId, "q_apr_702_review");
+
+    // Even when a newer dispatch arrives AFTER the approval while ui-ux is still blocked,
+    // the approval thread stays covered and total decisions remain 1.
+    const threadsWithNewerDispatch = buildThreads(
+      [
+        ...messages,
+        msg({
+          id: "dsp_hand_176",
+          ts: "2026-12-23T02:15:10.000Z",
+          subject: "seat.ui-ux",
+          from: seat("router"),
+          origin: "session",
+          body: "Next queued task",
+        }),
+      ],
+      states,
+    );
+    const itemsAfterNewerDispatch = attentionItems(states, threadsWithNewerDispatch, "mac-mini");
+    assert.equal(itemsAfterNewerDispatch.length, 1);
+    assert.equal(itemsAfterNewerDispatch[0]?.kind, "question");
+    assert.equal(itemsAfterNewerDispatch[0]?.threadId, "q_apr_702_review");
+  });
+
+  it("never duplicates seat-level failed/permission blockers as person_msg, while preserving standalone person messages", () => {
+    const states = new Map<string, Record<string, unknown>>([
+      ["build", { seat: "build", state: "failed", instance: { pid: 10 }, waiting_for: "exit 1" }],
+      ["ops", { seat: "ops", state: "idle", instance: { pid: 20 } }],
+    ]);
+    const threads = buildThreads(
+      [
+        msg({
+          id: "build_dsp",
+          ts: "2026-12-23T03:00:00Z",
+          subject: "seat.build",
+          from: seat("router"),
+          origin: "session",
+          body: "Run release build",
+        }),
+        msg({
+          id: "ops_q",
+          ts: "2026-12-23T03:01:00Z",
+          subject: "person.alice",
+          from: seat("ops"),
+          origin: "session",
+          kind: "question",
+          body: "Should we prune old container images too?",
+        }),
+      ],
+      states,
+    );
+    assert.equal(threads.get("build_dsp")?.status, "needs_you");
+    assert.equal(threads.get("build_dsp")?.needsSource, "seat");
+    assert.equal(threads.get("ops_q")?.status, "needs_you");
+    assert.equal(threads.get("ops_q")?.needsSource, "message");
+
+    const items = attentionItems(states, threads, "mac-mini");
+    assert.deepEqual(
+      items.map((i) => [i.kind, i.seat ?? i.threadId]),
+      [
+        ["failed", "build"],
+        ["person_msg", "ops_q"],
+      ],
+    );
+  });
 });
