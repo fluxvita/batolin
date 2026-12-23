@@ -48,16 +48,21 @@ export function parsePsEnv(output: string, args: string): Record<string, string>
   const rest =
     command !== "" && line.startsWith(`${command} `) ? line.slice(command.length + 1) : line;
   const env: Record<string, string> = {};
+  // A name read twice cannot be told from one inside another variable's value ("X=a NAME=b"):
+  // neither reading is taken.
+  const twice = new Set<string>();
   let current: string | null = null;
   for (const word of rest.split(" ")) {
     if (STARTS_VARIABLE.test(word)) {
       const eq = word.indexOf("=");
       current = word.slice(0, eq);
+      if (Object.hasOwn(env, current)) twice.add(current);
       env[current] = word.slice(eq + 1);
     } else if (current !== null) {
       env[current] = `${env[current]} ${word}`;
     }
   }
+  for (const name of twice) delete env[name];
   return env;
 }
 

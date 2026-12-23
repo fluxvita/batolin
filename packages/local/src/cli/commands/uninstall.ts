@@ -21,7 +21,7 @@
 // Operators only, also while no local process is running.
 
 import { existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import { type CloudFile, readCloudFile } from "../../cloud/cloud-file.ts";
@@ -56,7 +56,7 @@ import {
 import { sessionVarsInEnv } from "../session-env.ts";
 import { geminiConfigDir } from "./antigravity-setup.ts";
 import { revoked } from "./device-reset-key.ts";
-import { dshVersion, removeCommand, removePlugin } from "./dsh-account.ts";
+import { findDsh, removeCommand, removePlugin } from "./dsh-account.ts";
 import { hookUninstall, uninstallDirs } from "./hook-setup.ts";
 import { homeAccounts } from "./start.ts";
 
@@ -367,13 +367,13 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       }
       if (dshPlugins.length > 0) {
         result.hooks.dsh = [];
-        const exe =
-          typeof values["dsh"] === "string" && values["dsh"] !== "" ? values["dsh"] : "dsh";
         for (const d of dshPlugins) {
-          const v = await dshVersion(ctx, exe, d.dshHome);
-          const message = v.ok
-            ? await removePlugin(ctx, exe, d.dshHome, d.profile)
-            : `${exe} is not dsh 0.3 (${v.version}): run ${removeCommand(d.dshHome, d.profile)}, or uninstall again with --dsh <path>`;
+          // --dsh, else the dsh recorded for the account, hosts.json's, the fixed places (4.13).
+          const found = await findDsh(ctx, values["dsh"], d.dshHome, d.dsh);
+          const message =
+            "exe" in found
+              ? await removePlugin(ctx, found.exe, d.dshHome, d.profile)
+              : `${found.problem}: run ${removeCommand(d.dshHome, d.profile)}, or uninstall again with --dsh <path>`;
           result.hooks.dsh.push({
             dsh_home: d.dshHome,
             profile: d.profile,
@@ -679,7 +679,7 @@ export function notStopped(home: string, since: string): string[] {
 
 /** The dsh accounts' plugin profiles accounts.json records; what cannot be read is said. */
 function recordedDshProfiles(home: string, warn: (text: string) => void) {
-  const out: { dshHome: string; profile: string }[] = [];
+  const out: { dshHome: string; profile: string; dsh: string | null }[] = [];
   let text: string | null;
   try {
     text = readOwnFile(join(home, ACCOUNTS_FILE));
@@ -691,12 +691,13 @@ function recordedDshProfiles(home: string, warn: (text: string) => void) {
   try {
     const doc = JSON.parse(text) as { accounts?: unknown };
     for (const a of Array.isArray(doc.accounts) ? doc.accounts : []) {
-      const e = a as { host?: unknown; config_dir?: unknown; profiles?: unknown };
+      const e = a as { host?: unknown; config_dir?: unknown; profiles?: unknown; dsh?: unknown };
+      const dsh = typeof e.dsh === "string" && isAbsolute(e.dsh) ? e.dsh : null;
       if (e.host !== "dsh" || typeof e.config_dir !== "string" || !Array.isArray(e.profiles))
         continue;
       for (const p of e.profiles) {
         if (typeof p === "string" && PROFILE_NAME.test(p))
-          out.push({ dshHome: e.config_dir, profile: p });
+          out.push({ dshHome: e.config_dir, profile: p, dsh });
       }
     }
   } catch {

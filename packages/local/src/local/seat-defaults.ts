@@ -38,16 +38,16 @@ export function isProfileName(v: string): boolean {
 }
 
 /**
- * Whether `argv` is the host's default for a session (dsh's with any profile name): what a session
- * may write (4.13: never an argv of its own).
+ * Whether `argv` is what a session's seat of `host` may start with (4.14): the host's default for
+ * a session, dsh's with any profile named (whether it is there is the caller's to check).
  */
-export function isDefaultArgv(host: string, argv: readonly string[]): boolean {
-  if (host === "dsh") {
-    const [cmd, flag, profile] = argv;
-    return (
-      argv.length === 3 && cmd === "dsh" && flag === "--profile" && isProfileName(profile ?? "")
-    );
-  }
-  const want = defaultArgv(host, DEFAULT_DSH_PROFILE, true);
+export function isSessionArgv(host: string, argv: unknown): argv is string[] {
+  if (!Array.isArray(argv)) return false;
+  const profile: unknown = argv[2];
+  const want = defaultArgv(
+    host,
+    typeof profile === "string" && isProfileName(profile) ? profile : DEFAULT_DSH_PROFILE,
+    true,
+  );
   return want !== null && want.length === argv.length && want.every((a, i) => a === argv[i]);
 }

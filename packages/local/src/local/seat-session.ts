@@ -1,83 +1,92 @@
-// What a session may declare with seat.add (4.13 "声明一个席位", 4.14 seat.add; decision 0041, as
-// its security review settled it). A session may not declare a seat with more than it has itself:
-// it may set the name, line, host, working directory, when it runs (on_message or manual, never
-// always), the prompt (at most PROMPT_MAX_BYTES), the host's account variable (one directory, as
-// account add checks it), and dsh's provider and model. Nothing else: no other start.env, no
-// env_pass or requires, no other options, no command of its own (the session's default, which
-// for Claude Code allows nothing more), no permission mode that skips the asking, no restart.
-// Guardrails within one operating system user (8.1): a session can edit config.json directly.
+// What a session may give seat.add (4.13 "声明一个席位", 4.14 `seat.add`; decision 0041): it
+// declares a seat no stronger than itself. An allowlist: the name, line, host, working directory,
+// `run` (on_message or manual), the prompt (at most PROMPT_MAX_BYTES), the account, a permission
+// mode the host declares and that does not skip the asking, dsh's provider and model, and the
+// host's own start.argv for a session. Anything else is refused, whatever it holds: env and
+// env_pass (they reach the seat's process), replace (a seat a person declared), other options.
+// Guardrails within one operating system user (8.1): a session can edit config.json itself.
 
 import { declaration as antigravity } from "../adapters/antigravity/declaration.ts";
 import { declaration as claudeCode } from "../adapters/claude-code/declaration.ts";
 import { declaration as dsh } from "../adapters/dsh/declaration.ts";
-import { isDefaultArgv } from "./seat-defaults.ts";
+import { isSessionArgv } from "./seat-defaults.ts";
 
 /** The longest prompt a session's seat may have (bytes, UTF-8; guardrail). */
 export const PROMPT_MAX_BYTES = 8 * 1024;
 
-/** What a seat's limits are judged by: the host adapter's declaration, or batolin's own. */
+/** What a seat is judged by: its host adapter's declaration (4.14 `hello`). */
 export interface SeatHostFacts {
   account_env: readonly string[];
+  permission_modes: readonly string[];
   skip_permission_modes: readonly string[];
 }
 
 /** batolin's own adapters' declarations, for a host whose adapter has not said hello yet. */
 export function builtinSeatFacts(host: string): SeatHostFacts | undefined {
-  const d =
-    host === "claude-code"
-      ? claudeCode(null)
-      : host === "antigravity"
-        ? antigravity()
-        : host === "dsh"
-          ? dsh()
-          : undefined;
-  return d === undefined
-    ? undefined
-    : { account_env: d.account_env, skip_permission_modes: d.skip_permission_modes };
+  switch (host) {
+    case "claude-code":
+      return claudeCode(null);
+    case "antigravity":
+      return antigravity();
+    case "dsh":
+      return dsh();
+    default:
+      return undefined;
+  }
 }
 
-/** The start.options a session may set, by host (dsh's provider and model; none elsewhere). */
-const SESSION_OPTIONS: Record<string, readonly string[]> = { dsh: ["provider", "model"] };
+/** The start.options a session may set, by host. */
+const SESSION_OPTIONS: Readonly<Record<string, readonly string[]>> = {
+  dsh: ["provider", "model"],
+};
 
-const SEAT_KEYS = ["line", "name", "kind", "run", "start"];
-const START_KEYS = ["argv", "cwd", "prompt", "env", "options", "permission_mode"];
+/** The parameters of seat.add a session may give (4.14). */
+const SESSION_PARAMS: ReadonlySet<string> = new Set([
+  "line",
+  "name",
+  "host",
+  "cwd",
+  "run",
+  "prompt",
+  "account",
+  "permission_mode",
+  "options",
+  "argv",
+]);
 
-/** Why a session may not declare `seat` (a config.json seats entry) for a host of `facts`; null. */
+/** Why a session may not declare the seat `params` (seat.add's) describe; null when it may. */
 export function sessionSeatProblem(
-  seat: Record<string, unknown>,
+  params: Readonly<Record<string, unknown>>,
   facts: SeatHostFacts,
 ): string | null {
-  const kind = seat["kind"] as string;
-  const extra = Object.keys(seat).find((k) => !SEAT_KEYS.includes(k));
-  if (extra !== undefined) return `a session may not set the seat's ${extra}`;
-  if (seat["run"] === "always") return "a session may not declare a seat that always runs";
-  const start = (seat["start"] ?? {}) as Record<string, unknown>;
-  const extraStart = Object.keys(start).find((k) => !START_KEYS.includes(k));
-  if (extraStart !== undefined) return `a session may not set start.${extraStart}`;
-  const argv = start["argv"];
-  if (
-    !Array.isArray(argv) ||
-    !argv.every((a) => typeof a === "string") ||
-    !isDefaultArgv(kind, argv)
-  ) {
-    return "a session may not give a seat's command (its argv)";
+  const host = params["host"] as string;
+  const other = Object.keys(params).find((k) => !SESSION_PARAMS.has(k));
+  if (other !== undefined) return `a session may not give ${other}`;
+  const { run, prompt, permission_mode: mode, options, argv } = params;
+  if (run !== undefined && run !== "on_message" && run !== "manual") {
+    return "a session's seat runs on_message or manual";
   }
-  const mode = start["permission_mode"];
-  if (typeof mode === "string" && facts.skip_permission_modes.includes(mode)) {
-    return `a session may not declare a seat whose permission mode skips the asking (${mode})`;
-  }
-  const prompt = start["prompt"];
   if (typeof prompt === "string" && Buffer.byteLength(prompt, "utf8") > PROMPT_MAX_BYTES) {
-    return `a session's seat prompt is at most ${PROMPT_MAX_BYTES} bytes`;
+    return `a session's seat has a prompt of at most ${PROMPT_MAX_BYTES} bytes`;
   }
-  const env = (start["env"] ?? {}) as Record<string, unknown>;
-  const keys = Object.keys(env);
-  if (keys.length > 1 || keys.some((k) => !facts.account_env.includes(k))) {
-    return `a session may set only the account (${facts.account_env.join(", ") || "none"}) in start.env`;
+  if (mode !== undefined) {
+    if (typeof mode !== "string" || !facts.permission_modes.includes(mode)) {
+      return `${host} declares no permission mode ${JSON.stringify(mode)}`;
+    }
+    if (facts.skip_permission_modes.includes(mode)) {
+      return `a session may not declare a seat that skips the asking (${mode})`;
+    }
   }
-  const options = (start["options"] ?? {}) as Record<string, unknown>;
-  const allowed = SESSION_OPTIONS[kind] ?? [];
-  const other = Object.keys(options).find((k) => !allowed.includes(k));
-  if (other !== undefined) return `a session may not set start.options.${other}`;
+  if (options !== undefined) {
+    if (typeof options !== "object" || options === null || Array.isArray(options)) {
+      return "options must be an object";
+    }
+    const allowed = SESSION_OPTIONS[host] ?? [];
+    const extra = Object.keys(options).find((k) => !allowed.includes(k));
+    if (extra !== undefined) return `a session may not set the option ${extra}`;
+  }
+  if (argv !== undefined && !isSessionArgv(host, argv)) {
+    return "a session may not give a seat's command (argv)";
+  }
   return null;
 }

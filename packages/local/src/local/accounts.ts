@@ -27,7 +27,7 @@ import {
   writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { ACCOUNT_ENV as CLAUDE_CODE_ACCOUNT_ENV } from "../adapters/claude-code/declaration.ts";
@@ -39,13 +39,14 @@ import { explicitDefault, singleLogin } from "./builtin-adapters.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { AdoptionRecord } from "./rules-store.ts";
+import { defaultArgv, defaultPrompt } from "./seat-defaults.ts";
 import { builtinSeatFacts, type SeatHostFacts, sessionSeatProblem } from "./seat-session.ts";
 
 const FILE = "config.json";
 const BACKUP = "config.json.bak";
 
 /** The account variables of the adapters that come with batolin, before any has declared itself. */
-export const BUILTIN_ACCOUNT_ENV: Record<string, readonly string[]> = {
+const BUILTIN_ACCOUNT_ENV: Record<string, readonly string[]> = {
   "claude-code": CLAUDE_CODE_ACCOUNT_ENV,
   antigravity: [],
   dsh: ["DSH_HOME"],
@@ -72,8 +73,8 @@ export interface AccountsOptions {
   /** Called between reading config.json and checking it again before writing (tests). */
   beforeWrite?: () => void;
   /**
-   * What an adapter of `host` declared that seat.add judges a session's seat by (its account
-   * variables, its skipping permission modes), if one did (4.14).
+   * What an adapter of `host` declared that seat.add goes by (its account variables, its
+   * permission modes and those that skip the asking), if one did (4.14).
    */
   seatFacts?: (host: string) => SeatHostFacts | undefined;
   /**
@@ -89,12 +90,43 @@ export interface AccountsOptions {
   refs?: {
     sync(): void;
     setLabel(host: string, configDir: string | null, label: string): boolean;
-    addProfile(host: string, configDir: string | null, profile: string): boolean;
+    addProfile(
+      host: string,
+      configDir: string | null,
+      profile: string,
+      dsh?: string | null,
+    ): boolean;
+    dshOf(host: string, configDir: string | null): string | null;
     profilesOf(host: string, configDir: string | null): string[];
   };
 }
 
 type Env = Record<string, string>;
+
+/** seat.add's parameters (4.14). */
+const SEAT_ADD_PARAMS: ReadonlySet<string> = new Set([
+  "line",
+  "name",
+  "host",
+  "cwd",
+  "run",
+  "prompt",
+  "account",
+  "permission_mode",
+  "options",
+  "argv",
+  "env",
+  "env_pass",
+  "replace",
+]);
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
 
 /** What a change returns to take the host's whole entry out of config.json (dsh only). */
 const DROP = Symbol("drop");
@@ -366,74 +398,81 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     );
 
   /**
-   * seat.add (4.13 "声明一个席位", decision 0041): `seat`, a declared seat as config.json's `seats`
-   * has it, written there by the same way as account.add (checked whole, against its host's
-   * adapter too, backed up, adopted at once). A seat of that line and name declared already:
-   * bad_request unless `replace`. Not an operator: a permission mode that skips the asking, or a
-   * start.argv but the host's default, not_allowed (they decide what the seat's process may do
-   * unasked; a guardrail, 8.1).
+   * seat.add (4.13 "声明一个席位", 4.14; decision 0041): the seat its parameters describe, added to
+   * config.json's `seats` the same way as account.add writes it (checked whole, against its host's
+   * adapter too, backed up, adopted at once). Declared already: bad_request unless `replace`. A
+   * caller but an operator: only what sessionSeatProblem allows, its account a directory
+   * account.add would take from it, its dsh profile one that is there; else not_allowed.
    */
   const seatAdd = (ctx: RequestContext) => {
     setupCallerOnly(ctx.caller, "seat.add");
-    const f = ctx.request.frame;
-    const seat = f["seat"];
-    if (typeof seat !== "object" || seat === null || Array.isArray(seat)) {
-      throw bad("seat must be a declared seat, as config.json's seats has one");
+    const { id: _id, op: _op, ...f } = ctx.request.frame as Record<string, unknown>;
+    const unknown = Object.keys(f).find((k) => !SEAT_ADD_PARAMS.has(k));
+    if (unknown !== undefined) throw bad(`seat.add takes no ${unknown}`);
+    const { name, host, account } = f;
+    const line = f["line"] ?? "default";
+    if (typeof name !== "string" || typeof host !== "string" || typeof line !== "string") {
+      throw bad("name, host and line must be names");
     }
-    const s = seat as Record<string, unknown>;
-    const { name, kind } = s;
-    if (typeof name !== "string" || typeof kind !== "string") {
-      throw bad("seat.name and seat.kind must be names");
+    if (account !== undefined && (typeof account !== "string" || !isAbsolute(account))) {
+      throw bad("account must be an absolute path");
     }
-    const line = typeof s["line"] === "string" ? s["line"] : "default";
-    const start = (s["start"] ?? {}) as Record<string, unknown>;
-    // A session declares nothing with more than it has itself (seat-session.ts; 0041's review).
-    if (ctx.caller.kind !== "operator") {
-      if (f["replace"] === true) {
-        throw new ProtocolError(
-          "not_allowed",
-          "a session may not write over a declared seat (--replace): run batolin seat add in your own terminal",
-        );
-      }
-      const facts = o.seatFacts?.(kind) ?? builtinSeatFacts(kind);
-      if (facts === undefined) {
-        throw new ProtocolError(
-          "not_allowed",
-          `no ${kind} adapter has said what it allows yet: declare this seat in your own terminal`,
-        );
-      }
-      const why = sessionSeatProblem(s, facts);
-      if (why !== null) {
-        throw new ProtocolError("not_allowed", `${why}: run batolin seat add in your own terminal`);
-      }
-      checkSessionDir(ctx.caller, (start["env"] ?? {}) as Env);
+    const session = ctx.caller.kind !== "operator";
+    const refuse = (why: string) =>
+      new ProtocolError("not_allowed", `${why}: run batolin seat add in your own terminal`);
+    const facts = o.seatFacts?.(host) ?? builtinSeatFacts(host);
+    if (session) {
+      if (facts === undefined) throw refuse(`no ${host} adapter has said what it allows`);
+      const why = sessionSeatProblem(f, facts);
+      if (why !== null) throw refuse(why);
     }
-    let replaced = false;
-    const r = editDoc(
+    // The account: the host's account variable in start.env, and nothing else (4.15).
+    const accountEnv: Env = {};
+    if (account !== undefined) {
+      const variable = facts?.account_env[0];
+      if (variable === undefined) throw bad(`${host} has no account to name`);
+      accountEnv[variable] = account;
+      checkSessionDir(ctx.caller, accountEnv);
+    }
+    const argv = f["argv"] ?? defaultArgv(host, undefined, session);
+    if (argv === null) throw bad(`${host} has no default command: argv must be given`);
+    if (session && host === "dsh") {
+      const dir = join(accountDir(host, accountEnv) ?? "", "profiles", (argv as string[])[2] ?? "");
+      if (!isDirectory(dir)) throw refuse(`there is no dsh profile at ${dir}`);
+    }
+    const env = { ...((f["env"] ?? {}) as Env), ...accountEnv };
+    const given = (k: string) => (f[k] === undefined ? {} : { [k]: f[k] });
+    const seat = {
+      line,
+      name,
+      kind: host,
+      run: f["run"] ?? "on_message",
+      start: {
+        argv,
+        cwd: f["cwd"],
+        ...given("permission_mode"),
+        prompt: f["prompt"] ?? defaultPrompt(name),
+        ...(Object.keys(env).length === 0 ? {} : { env }),
+        ...given("env_pass"),
+        ...given("options"),
+      },
+    };
+    const same = (e: unknown) => {
+      const s = (e ?? {}) as Record<string, unknown>;
+      return s["name"] === name && (s["line"] ?? "default") === line;
+    };
+    return editDoc(
       () => (doc) => {
-        const seats = Array.isArray(doc["seats"]) ? [...(doc["seats"] as unknown[])] : [];
-        const at = seats.findIndex((e) => {
-          const o2 = e as Record<string, unknown> | null;
-          return (
-            o2 !== null &&
-            typeof o2 === "object" &&
-            o2["name"] === name &&
-            (typeof o2["line"] === "string" ? o2["line"] : "default") === line
-          );
-        });
-        if (at >= 0) {
-          if (f["replace"] !== true) {
-            throw bad(`${line}:${name} is declared already: --replace to write over it`);
-          }
-          seats[at] = s;
-          replaced = true;
-        } else seats.push(s);
+        const seats = [...((doc["seats"] ?? []) as unknown[])];
+        const at = seats.findIndex(same);
+        if (at < 0) seats.push(seat);
+        else if (f["replace"] === true) seats[at] = seat;
+        else throw bad(`${line}:${name} is declared already (--replace writes over it)`);
         doc["seats"] = seats;
       },
-      () => ({ version: 1, seats: [s] }),
-      (config) => o.hostCheck?.(config, kind) ?? null,
+      () => ({ version: 1, seats: [seat] }),
+      (config) => o.hostCheck?.(config, host) ?? null,
     );
-    return { ...r, replaced };
   };
 
   return [
@@ -445,13 +484,14 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
         const { host, env } = params(ctx);
         const label = labelOf(ctx);
         const profile = profileOf(ctx);
+        const dsh = dshParamOf(ctx, profile);
         const result = addAccount(ctx, host, env);
         // Its identifier made (or kept), then the display name it was given, if any.
         o.refs?.sync();
         if (label !== null)
           o.refs?.setLabel(host, single(host) ? null : accountDir(host, env), label);
         // dsh: the profile its plugin goes into, recorded to take it out again (4.11 "dsh").
-        if (profile !== null) o.refs?.addProfile(host, accountDir(host, env), profile);
+        if (profile !== null) o.refs?.addProfile(host, accountDir(host, env), profile, dsh);
         return result;
       },
     ],
@@ -464,10 +504,13 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
         // out of (4.11 "dsh"). Another host's reply is as it was.
         const profiles =
           host === "dsh" ? (o.refs?.profilesOf(host, accountDir(host, env)) ?? []) : null;
+        // And the dsh that put it there, to take it out with first (4.13 step 2).
+        const dsh = host === "dsh" ? (o.refs?.dshOf(host, accountDir(host, env)) ?? null) : null;
         const result = removeAccount(ctx);
         // Taken out: its identifier goes with it, and taking it in again gives a new one.
         o.refs?.sync();
-        return profiles === null ? result : { ...result, profiles };
+        if (profiles === null) return result;
+        return dsh === null ? { ...result, profiles } : { ...result, profiles, dsh };
       },
     ],
   ];
@@ -590,6 +633,24 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
 }
 
 /** account.add's display name (4.13 `--label`), or null when it gives none. */
+/**
+ * account.add's `dsh` (with `profile` only, 4.13 step 2): the absolute path of the dsh that put
+ * the plugin there, or null.
+ */
+function dshParamOf(ctx: RequestContext, profile: string | null): string | null {
+  const dsh = ctx.request.frame["dsh"];
+  if (dsh === undefined || dsh === null) return null;
+  if (profile === null) throw bad("dsh is given with profile only");
+  // A program account rm and uninstall run later: an operator's only (a guardrail, 5).
+  if (ctx.caller.kind !== "operator") {
+    throw new ProtocolError("not_allowed", "dsh is given by an operator only");
+  }
+  if (typeof dsh !== "string" || !isAbsolute(dsh) || dsh.length > 4096 || basename(dsh) !== "dsh") {
+    throw bad("dsh must be an absolute path to a file named dsh");
+  }
+  return dsh;
+}
+
 /** account.add's `profile` (dsh only, 4.11): a dsh profile's name, or null. */
 function profileOf(ctx: RequestContext): string | null {
   const profile = ctx.request.frame["profile"];

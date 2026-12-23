@@ -783,6 +783,29 @@ test("quota: read after a batch, reported; not twice in a row; the adapter's bas
   await r.done();
 });
 
+// Fails if the agy batolin start found (BATOLIN_HOST_EXE) is not what runs, for `agy usage` and
+// for a batch, in place of the bare name, with its directory first on PATH (4.14).
+test("the agy found: run for usage and for batches", async () => {
+  const p = played();
+  const u = usage();
+  const r = await rig((op) => (op === "adapter.claim" ? { instance: "1.1" } : null), Date.now, {
+    runBatch: p.runBatch,
+    runUsage: u.runUsage,
+    hostExe: "/x/node/bin/agy",
+    env: { HOME: "/home/a", PATH: "/usr/bin" },
+  });
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  await r.adapter.onEvent(turn("m1"));
+  await tick();
+  p.release();
+  await tick();
+  assert.equal(u.calls[0]?.exe, "/x/node/bin/agy");
+  assert.equal(u.calls[0]?.env["PATH"], "/x/node/bin:/usr/bin");
+  assert.equal(p.calls[0]?.exe, "/x/node/bin/agy");
+  await r.done();
+});
+
 // Fails if the timer reads the quota while the account is not in use (agy usage is a large
 // program, maybe not free), or does not while a claimed conversation's turn runs.
 test("quota: the timer reads only while the account is in use", async () => {

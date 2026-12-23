@@ -86,6 +86,8 @@ export interface AdapterDeclaration {
   start_options?: string[];
   /** 4.14 `default_account`: explicit when the default account counts only once taken in. */
   default_account?: "implicit" | "explicit";
+  /** 4.14 `install_dirs`: the host's own installer's directories, for batolin start. */
+  install_dirs?: string[];
 }
 
 /** An instance as named in adapter events: always line, seat and instance together. */

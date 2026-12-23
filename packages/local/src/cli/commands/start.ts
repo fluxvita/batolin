@@ -26,11 +26,22 @@ import { AbortedError, type Client, LocalUnavailable, RequestError } from "../..
 import { readOwnFile } from "../../files.ts";
 import { DISABLED_FILE, isDisabled, prepareHome, resolveHome } from "../../home.ts";
 import { CLI_ENTRY, hookEntryPath, writeHookEntry } from "../../hook-entry.ts";
+import { AccountRefs, PROFILE_NAME } from "../../local/account-refs.ts";
+import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
+import {
+  findHost,
+  HOSTS_FILE,
+  type FoundBy as HostFoundBy,
+  writeHost,
+} from "../../local/host-exe.ts";
 import { rulesFileOf } from "../../local/line-files.ts";
+import { ProcessSnapshots, type ProcessTable } from "../../local/proctree.ts";
+import { type EnvReader, platformEnvReader } from "../../local/resident.ts";
 import { DEFAULT_DSH_PROFILE } from "../../local/seat-defaults.ts";
 import { onPath } from "../../path-lookup.ts";
 import { validateConfig } from "../../protocol/config.ts";
 import { VERSION } from "../../version.ts";
+import { workTreeOf } from "../../work-tree.ts";
 import {
   type Command,
   type CommandContext,
@@ -38,21 +49,23 @@ import {
   type OptionValues,
   UsageError,
 } from "../command.ts";
+import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
 import { checklist, type Terminal, typeLine, visible } from "../picker.ts";
 import {
   isSession,
   looksLikeAccount,
   NotRecorded,
+  refuseExe,
   refuseSessionDir,
   SetupRecorder,
 } from "../setup-run.ts";
 import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.ts";
 import { doctor } from "./doctor.ts";
-import { createDshProfile, hasDshProfile } from "./dsh-account.ts";
+import { createDshProfile, hasDshProfile, putPlugin } from "./dsh-account.ts";
 import { hookInstall } from "./hook-setup.ts";
 
 /** How an account was found (4.13 start --json `found_by`). */
-export type FoundBy = "default" | "scan" | "resident" | "home" | "given";
+export type FoundBy = "default" | "scan" | "resident" | "env" | "home" | "given";
 
 export interface Account {
   host: string;
@@ -71,6 +84,11 @@ export interface Account {
 export interface StartDeps {
   /** How long to wait for an old local process to go (ms). */
   stopWaitMs?: number;
+  /** The process table and an environment reader, for the running hosts' accounts (tests). */
+  processes?: () => Promise<ProcessTable | null>;
+  readEnv?: EnvReader;
+  /** Homebrew's and the system's bin directories to look in for the hosts (tests: none). */
+  systemDirs?: readonly { dir: string; found_by: HostFoundBy }[];
   /** Points the fixed hook entry (writeHookEntry; tests). */
   writeEntry?: (home: string, target: { node: string; main: string }) => { unsafe: string | null };
 }
@@ -93,20 +111,21 @@ export interface SingleHost {
   /** What taking it in did to config.json, and to its plugin; null when not selected. */
   scan: string | null;
   hook: string | null;
-  /** Asked one by one (no raw mode), in place of "Take in <label>?". */
-  question?: string;
+  /** dsh: the account's directory (its DSH_HOME); null for a host with one login. */
+  config_dir?: string | null;
+  /** dsh: what became of the profile batolin's seats run in (0041); null when not offered. */
+  seat_profile?: "made" | "skipped" | "failed" | null;
+  /** dsh: how it was found (the default ~/.dsh, the environment, a running dsh). */
+  found_by?: FoundBy;
 }
-
-/** The item of step 2 that makes the dsh profile batolin's seats run in (4.13, decision 0041). */
-export const DSH_SEAT_PROFILE = "dsh-seat-profile";
 
 /** The hosts with one login start lists (4.13): Antigravity, when found or enabled. */
 export function singleHosts(
   home: string,
   homeDir: string,
   path: string | undefined = undefined,
-  /** --dsh-seat-profile: the profile item selected (off a terminal, the only way to it). */
-  dshSeatProfile = false,
+  dshHomes: readonly string[] = [],
+  dshExe: string | null = null,
 ): SingleHost[] {
   let enabled = false;
   try {
@@ -132,63 +151,65 @@ export function singleHosts(
             hook: null,
           },
         ];
-  const dsh = dshHost(home, homeDir, path);
-  return [...out, ...dsh, ...seatProfileItem(dsh.length > 0, homeDir, path, dshSeatProfile)];
+  return [...out, ...dshHost(home, homeDir, path, dshHomes, dshExe)];
 }
 
 /**
- * 4.13 step 2 "dsh 的专用 profile" (decision 0041): with dsh found and its default account's
- * `profiles/batolin` not there, one item more, not selected unless --dsh-seat-profile: making that
- * profile from dsh's sdk template. One there is never listed (dsh would replace it).
+ * dsh in step 2 (4.11 "dsh", 4.13): its default account (~/.dsh) when it is there or a dsh was
+ * found, and each other DSH_HOME set in this environment or used by a running dsh; each selected
+ * only when taken in already (adapters.dsh: env for the default, scan for the others). Its
+ * default account is taken in only when a person says so (4.14 `default_account: explicit`), so
+ * none is selected otherwise, --yes neither.
  */
-function seatProfileItem(
-  dshListed: boolean,
+function dshHost(
+  home: string,
   homeDir: string,
   path: string | undefined,
-  selected: boolean,
+  others: readonly string[],
+  exe: string | null,
 ): SingleHost[] {
-  if (!dshListed || homeDir === "" || !onPath("dsh", path)) return [];
-  const dshHome = join(homeDir, ".dsh");
-  if (hasDshProfile(dshHome, DEFAULT_DSH_PROFILE)) return [];
-  return [
-    {
-      host: DSH_SEAT_PROFILE,
-      label: `a dsh profile "${DEFAULT_DSH_PROFILE}" for batolin's dsh seats (in ~/.dsh)`,
-      enabled: false,
-      selected,
-      scan: null,
-      hook: null,
-      question: `Make the dsh profile "${DEFAULT_DSH_PROFILE}" for batolin's dsh seats (dsh --profile ${DEFAULT_DSH_PROFILE} --from-default-profile sdk)?`,
-    },
-  ];
-}
-
-/**
- * dsh in step 2 (4.11 "dsh"): listed when ~/.dsh is there or dsh is on PATH, selected only when
- * taken in already (config.json has adapters.dsh): its adapter starts once it is taken in, so a
- * person chooses it. Taking it in here is the default account only; its plugin, for the sessions
- * a person opens, goes into a profile with account add --host dsh --profile.
- */
-function dshHost(home: string, homeDir: string, path: string | undefined): SingleHost[] {
-  let enabled = false;
+  let settings:
+    | { env: Record<string, string>; envGiven?: boolean; scan: Record<string, string>[] }
+    | undefined;
   try {
     const text = readOwnFile(join(home, "config.json"));
-    enabled = text !== null && validateConfig(text).config?.adapters.has("dsh") === true;
+    settings = text === null ? undefined : validateConfig(text).config?.adapters.get("dsh");
   } catch {
     // Not readable: not taken in, as far as start can tell.
   }
-  const found = (homeDir !== "" && isDir(join(homeDir, ".dsh"))) || onPath("dsh", path);
-  if (!found && !enabled) return [];
-  return [
-    {
+  const defaultHome = homeDir === "" ? "" : join(homeDir, ".dsh");
+  const taken = (dir: string) =>
+    settings !== undefined &&
+    (dir === defaultHome
+      ? settings.envGiven === true
+      : settings.scan.some(
+          (e) => e["DSH_HOME"] !== undefined && real(e["DSH_HOME"]) === real(dir),
+        ));
+  const out: SingleHost[] = [];
+  const seen = new Set<string>();
+  const item = (dir: string, found_by: FoundBy, label: string) => {
+    if (dir === "" || seen.has(real(dir))) return;
+    seen.add(real(dir));
+    const enabled = taken(dir);
+    out.push({
       host: "dsh",
-      label: "dsh (its default account, ~/.dsh)",
+      label,
       enabled,
       selected: enabled,
       scan: null,
       hook: null,
-    },
-  ];
+      config_dir: dir,
+      found_by,
+    });
+  };
+  const found = (defaultHome !== "" && isDir(defaultHome)) || exe !== null || onPath("dsh", path);
+  if (found || taken(defaultHome))
+    item(defaultHome, "default", "dsh (its default account, ~/.dsh)");
+  for (const dir of others) {
+    if (isDir(dir))
+      item(dir, dir === defaultHome ? "default" : "env", `dsh (the account at ${dir})`);
+  }
+  return out;
 }
 
 /** A path as compared: its real path, or as resolved when it is not there. */
@@ -265,6 +286,7 @@ export function candidates(
   status: StartStatus,
   given: readonly string[],
   homeDir: string,
+  found: readonly { dir: string; found_by: "env" | "resident"; selected: boolean }[] = [],
 ): { accounts: Account[]; add: (dir: string, found_by: FoundBy, selected: boolean) => void } {
   const dirOf = (env: Record<string, string>) =>
     env["CLAUDE_CONFIG_DIR"] ?? (homeDir === "" ? "" : join(homeDir, ".claude"));
@@ -299,6 +321,8 @@ export function candidates(
     for (const r of (status.resident_processes ?? []).filter((p) => p.host === HOST)) {
       if (r.host_env !== null) add(dirOf(r.host_env), "resident", true);
     }
+    // Set in start's own environment, or used by a running session (4.13 step 2).
+    for (const f of found) add(f.dir, f.found_by, f.selected);
     if (homeDir !== "") for (const d of homeAccounts(homeDir)) add(d, "home", false);
   }
   return { accounts, add };
@@ -495,10 +519,13 @@ export function startCommand(deps: StartDeps = {}): Command {
     name: "start",
     summary: "get started: the local process, your accounts, the current line, a check",
     usage:
-      "batolin start [--yes] [--account <config directory>]... [--dsh-seat-profile] [--line <line>]",
+      "batolin start [--yes] [--account <config directory>]... [--exe <host>=<path>]... [--dsh <path>] [--dsh-profile <name>]... [--dsh-seat-profile] [--line <line>]",
     options: {
       yes: { type: "boolean" },
       account: { type: "string", multiple: true },
+      exe: { type: "string", multiple: true },
+      dsh: { type: "string" },
+      "dsh-profile": { type: "string", multiple: true },
       "dsh-seat-profile": { type: "boolean" },
     },
     async run(ctx, { values, positionals }) {
@@ -551,6 +578,24 @@ export function startCommand(deps: StartDeps = {}): Command {
       };
       if (preSession) checkGiven();
       // --line is a global option (it also names the connection's line): taken from there.
+      // --dsh-profile <name>: the dsh profiles to put batolin's plugin into (4.13 step 2).
+      const dshProfilesGiven = ((values["dsh-profile"] as string[] | undefined) ?? []).map((n) => {
+        if (!PROFILE_NAME.test(n))
+          throw new UsageError(`--dsh-profile takes a dsh profile's name: ${n}`);
+        return n;
+      });
+      let dshPlugin: DshPluginStep | null = null;
+      // --exe <host>=<path> (and --dsh <path>, the same for dsh): checked alone (4.13 step 2).
+      const exeGiven = parseExeGiven(
+        (values["exe"] as string[] | undefined) ?? [],
+        values["dsh"] as string | undefined,
+        homeDir,
+      );
+      // What batolin runs from then on (hosts.json): never named by a session (8.3).
+      const checkExe = () => {
+        if (Object.keys(exeGiven).length > 0) throw refuseExe("batolin start");
+      };
+      if (preSession) checkExe();
       const lineGiven = ctx.line;
       if (lineGiven !== undefined && !isName(lineGiven)) {
         throw new UsageError("--line takes a line name: [a-z0-9_-]+, at most 64 bytes");
@@ -569,6 +614,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       if (session && !preSession) {
         sessionChecks();
         checkGiven();
+        checkExe();
       }
       const interactive = tty && !session;
       const recorder = new SetupRecorder(ctx, client, session, "start");
@@ -601,18 +647,57 @@ export function startCommand(deps: StartDeps = {}): Command {
         `local process: pid ${status.pid}, version ${status.version}${replaced ? " (replaced)" : ""}`,
       );
 
-      // 2. The accounts.
-      const { accounts, add } = candidates(status, given, homeDir);
+      // 2. The hosts (their executables, hosts.json), then the accounts.
+      // Looked for now, recorded only once the person has chosen (below).
+      const hosts = await findHosts(ctx, exeGiven, say, deps.systemDirs);
+      // Accounts beyond those taken in: the account variables of start's own environment and of
+      // this user's running host processes (only those variables kept, 4.13 step 2).
+      const runningHosts =
+        given.length > 0
+          ? []
+          : await runningAccounts(
+              await (deps.processes ?? (() => new ProcessSnapshots().current()))(),
+              process.getuid?.() ?? -1,
+              deps.readEnv ?? platformEnvReader(),
+            );
+      const claudeFound = [
+        ...[accountEnvOf(ctx.env, ["CLAUDE_CONFIG_DIR"])].flatMap((e) =>
+          e === null
+            ? []
+            : [
+                {
+                  dir: e["CLAUDE_CONFIG_DIR"] as string,
+                  found_by: "env" as const,
+                  selected: false,
+                },
+              ],
+        ),
+        ...runningHosts
+          .filter((r) => r.host === HOST)
+          .map((r) => ({
+            dir: r.env["CLAUDE_CONFIG_DIR"] as string,
+            found_by: "resident" as const,
+            // Chosen by default only when read for certain, and not for a session: a process
+            // named claude proves nothing (4.2), and ps's reading is a best effort.
+            selected: r.certain && !session,
+          })),
+      ].filter((f) => !session || workTreeOf(f.dir) === null);
+      const dshFound = [
+        ...[accountEnvOf(ctx.env, ["DSH_HOME"])].flatMap((e) =>
+          e === null ? [] : [e["DSH_HOME"] as string],
+        ),
+        ...runningHosts.filter((r) => r.host === "dsh").map((r) => r.env["DSH_HOME"] as string),
+      ].filter((d) => !session || workTreeOf(d) === null);
+      const { accounts, add } = candidates(status, given, homeDir, claudeFound);
       // With --account: those given, and those taken in already (4.13), an enabled host with one
       // login among them (its plugin updated as without --account).
       const singles = singleHosts(
         home,
         homeDir,
         ctx.env["PATH"],
-        values["dsh-seat-profile"] === true,
-      ).filter(
-        (s) => given.length === 0 || s.enabled || (s.host === DSH_SEAT_PROFILE && s.selected),
-      );
+        dshFound,
+        hosts["dsh"]?.exe ?? null,
+      ).filter((s) => given.length === 0 || s.enabled);
       // dsh chosen: its default account taken in (recorded first), as account add --host dsh.
       const takeInDsh = async (s: SingleHost) => {
         if (s.enabled) {
@@ -621,7 +706,7 @@ export function startCommand(deps: StartDeps = {}): Command {
           return;
         }
         const config = join(home, "config.json");
-        const dshHome = join(homeDir, ".dsh");
+        const dshHome = s.config_dir ?? join(homeDir, ".dsh");
         await recorder.before([config], [{ host: "dsh", config_dir: dshHome, action: "add" }]);
         try {
           const r = (await client.request(
@@ -641,31 +726,6 @@ export function startCommand(deps: StartDeps = {}): Command {
           say(`dsh: not taken in: ${(err as Error).message}`);
         }
       };
-      // The dsh profile for batolin's seats (0041): only once dsh is taken in; recorded first.
-      const makeSeatProfile = async (s: SingleHost) => {
-        const dsh = singles.find((x) => x.host === "dsh");
-        if (dsh === undefined || !(dsh.enabled || dsh.scan === "added")) {
-          s.scan = "skipped";
-          say(`dsh profile ${DEFAULT_DSH_PROFILE}: not made: dsh is not taken in`);
-          return;
-        }
-        const dshHome = join(homeDir, ".dsh");
-        const dir = join(dshHome, "profiles", DEFAULT_DSH_PROFILE);
-        await recorder.before([dir]);
-        const problem = await createDshProfile(ctx, "dsh", dshHome, DEFAULT_DSH_PROFILE);
-        if (problem === null) {
-          s.scan = "made";
-          recorder.changed(`dsh profile ${DEFAULT_DSH_PROFILE} made`);
-          say(
-            `dsh profile ${DEFAULT_DSH_PROFILE}: made, for batolin's dsh seats (batolin seat add --host dsh)`,
-          );
-        } else {
-          s.scan = "failed";
-          failed = true;
-          await recorder.failed([dir], problem);
-          say(`dsh profile ${DEFAULT_DSH_PROFILE}: not made: ${problem}`);
-        }
-      };
       const term: Terminal = {
         input: ctx.stdin as Terminal["input"],
         output: ctx.stdout,
@@ -678,6 +738,19 @@ export function startCommand(deps: StartDeps = {}): Command {
           say("nothing done: you gave up");
           return EXIT.ok;
         }
+      }
+      // The executables found, recorded first (4.13: a change that cannot be recorded is not made).
+      const exes = Object.entries(hosts).flatMap(([host, h]) =>
+        h.exe === null || h.version === null || h.found_by === null
+          ? []
+          : [{ host, exe: h.exe, version: h.version, found_by: h.found_by as HostFoundBy }],
+      );
+      if (exes.length > 0) {
+        await recorder.before([join(home, HOSTS_FILE)]);
+        for (const f of exes) {
+          writeHost(home, f.host, { exe: f.exe, version: f.version, found_by: f.found_by });
+        }
+        recorder.changed("the hosts' executables recorded");
       }
       for (const a of accounts.filter((x) => x.selected)) {
         if (!isDir(a.config_dir)) {
@@ -752,10 +825,30 @@ export function startCommand(deps: StartDeps = {}): Command {
       for (const s of singles.filter((x) => x.selected)) {
         if (s.host === "dsh") {
           await takeInDsh(s);
-          continue;
-        }
-        if (s.host === DSH_SEAT_PROFILE) {
-          await makeSeatProfile(s);
+          if (s.scan !== "failed") {
+            dshPlugin = await dshProfiles(ctx, {
+              client,
+              recorder,
+              lines,
+              ask: interactive && !yes,
+              dshHome: s.config_dir ?? join(homeDir, ".dsh"),
+              exe: hosts["dsh"]?.exe ?? null,
+              version: hosts["dsh"]?.version ?? null,
+              named: dshProfilesGiven,
+              say,
+            });
+            if (dshPlugin.failed) failed = true;
+            s.seat_profile = await dshSeatProfile(ctx, {
+              recorder,
+              lines,
+              ask: interactive && !yes,
+              chosen: values["dsh-seat-profile"] === true,
+              dshHome: s.config_dir ?? join(homeDir, ".dsh"),
+              exe: dshPlugin.dsh?.path ?? null,
+              say,
+            });
+            if (s.seat_profile === "failed") failed = true;
+          }
           continue;
         }
         // Not turned on when its plugin cannot be put there (as account add --host).
@@ -858,24 +951,29 @@ export function startCommand(deps: StartDeps = {}): Command {
       );
       const json = {
         local: { pid: status.pid, version: status.version, replaced },
+        hosts,
         accounts: [
           ...accounts,
           // A host with one login: named by host, no configuration directory (4.13).
-          ...singles
-            .filter((s) => s.host !== DSH_SEAT_PROFILE)
-            .map((s) => ({
-              host: s.host,
-              config_dir: null,
-              found_by: s.enabled ? "scan" : "home",
-              selected: s.selected,
-              scan: s.scan,
-              hook: s.hook,
-              skill: s.selected ? "skipped" : null,
-            })),
+          ...singles.map((s) => ({
+            host: s.host,
+            config_dir: s.config_dir ?? null,
+            found_by: s.enabled ? "scan" : (s.found_by ?? "home"),
+            selected: s.selected,
+            scan: s.scan,
+            hook: s.hook,
+            skill: s.selected ? "skipped" : null,
+            // dsh: the dsh used, and its profiles with the plugin (4.13 step 2).
+            ...(s.host === "dsh" && dshPlugin !== null
+              ? {
+                  dsh: dshPlugin.dsh,
+                  profiles: dshPlugin.profiles,
+                  seat_profile: s.seat_profile ?? null,
+                }
+              : {}),
+          })),
         ],
         line,
-        // 0041: null when the item was not listed.
-        dsh_seat_profile: singles.find((s) => s.host === DSH_SEAT_PROFILE)?.scan ?? null,
         doctor: check.result,
       };
       if (ctx.json) ctx.emit(json, () => "");
@@ -914,6 +1012,7 @@ const FOUND_BY: Record<FoundBy, string> = {
   default: "the default account, always in",
   scan: "taken in before",
   resident: "a running session uses it",
+  env: "set in this environment",
   home: "found under your home directory",
   given: "added by you",
 };
@@ -1004,7 +1103,7 @@ async function askEach(
   singles: SingleHost[] = [],
 ): Promise<"done" | "aborted"> {
   for (const s of singles) {
-    term.output.write(`${s.question ?? `Take in ${s.label}?`} ${s.selected ? "[Y/n]" : "[y/N]"} `);
+    term.output.write(`Take in ${s.label}? ${s.selected ? "[Y/n]" : "[y/N]"} `);
     const answer = await lines.next();
     if (answer === null) return "aborted";
     const v = answer.toLowerCase();
@@ -1043,5 +1142,252 @@ async function askLine(term: Terminal, lines: Lines): Promise<string | null> {
     if (answer === "") return "default";
     if (isName(answer)) return answer;
     term.output.write("a line name is [a-z0-9_-]+, at most 64 bytes\n");
+  }
+}
+
+/** --exe <host>=<path>, and --dsh <path>: by host, each an absolute path (usage error if not). */
+export function parseExeGiven(
+  exe: readonly string[],
+  dsh: string | undefined,
+  homeDir: string,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  const put = (host: string, path: string) => {
+    if (!(host in BUILTIN_HOST_LOOKUP)) {
+      throw new UsageError(
+        `--exe: no host ${host} (${Object.keys(BUILTIN_HOST_LOOKUP).join(", ")})`,
+      );
+    }
+    const full = expandHome(path, homeDir);
+    if (!full.startsWith("/"))
+      throw new UsageError(`--exe ${host}: give an absolute path, not ${path}`);
+    if (out[host] !== undefined && out[host] !== full) {
+      throw new UsageError(`--exe ${host} is given twice`);
+    }
+    out[host] = full;
+  };
+  for (const e of exe) {
+    const i = e.indexOf("=");
+    if (i <= 0 || i === e.length - 1) throw new UsageError("--exe is <host>=<path>");
+    put(e.slice(0, i), e.slice(i + 1));
+  }
+  if (dsh !== undefined) put("dsh", dsh);
+  return out;
+}
+
+/**
+ * Step 2's hosts (4.13): each builtin host's executable, looked for in the fixed places (or the
+ * one given, checked alone), recorded in hosts.json when one is taken; one line each, what was
+ * used and why, or what was tried.
+ */
+async function findHosts(
+  ctx: CommandContext,
+  given: Record<string, string>,
+  say: (text: string) => void,
+  systemDirs?: readonly { dir: string; found_by: HostFoundBy }[],
+): Promise<
+  Record<
+    string,
+    {
+      exe: string | null;
+      version: string | null;
+      found_by: string | null;
+      tried: { path: string; version: string | null }[];
+    }
+  >
+> {
+  const out: Awaited<ReturnType<typeof findHosts>> = {};
+  for (const [host, lookup] of Object.entries(BUILTIN_HOST_LOOKUP)) {
+    const r = await findHost(lookup, ctx.env, {
+      ...(given[host] === undefined ? {} : { given: given[host] }),
+      ...(systemDirs === undefined ? {} : { systemDirs }),
+    });
+    out[host] = {
+      exe: r.host?.exe ?? null,
+      version: r.host?.version ?? null,
+      found_by: r.host?.found_by ?? null,
+      tried: r.tried,
+    };
+    const wants = lookup.range === null ? "" : ` (batolin needs ${lookup.range})`;
+    if (r.host !== null) {
+      const passed = r.tried.filter((x) => x.path !== r.host?.exe);
+      const why =
+        passed.length === 0
+          ? ""
+          : `; passed over: ${passed.map((x) => `${x.path} (${x.version ?? "no version"})`).join(", ")}${wants}`;
+      say(`${lookup.command}: ${r.host.exe} (${r.host.version}, ${r.host.found_by})${why}`);
+    } else if (r.tried.length > 0) {
+      say(
+        `${lookup.command}: none usable${wants}: tried ${r.tried.map((x) => `${x.path} (${x.version ?? "no version"})`).join(", ")}${INSTALL[host] ?? ""}`,
+      );
+    } else if (given[host] !== undefined) {
+      say(`${lookup.command}: ${given[host]} is not there`);
+    }
+  }
+  return out;
+}
+
+/** How to install a host batolin did not find (4.13 step 2). */
+const INSTALL: Record<string, string> = {
+  dsh: "; install it: npm install --global @deepseek-ai/dsh",
+};
+
+/** Step 2's dsh plugin (4.13): the dsh used, each profile and what became of the plugin in it. */
+export interface DshPluginStep {
+  dsh: { path: string; version: string } | null;
+  profiles: { name: string; plugin: "installed" | "added" | "skipped" | "failed" }[];
+  failed: boolean;
+}
+
+/**
+ * The profiles of a dsh account taken in, and batolin's plugin put into those chosen (4.13 step 2,
+ * 4.11 "dsh"): asked one by one in a terminal (not chosen unless said), else only those named
+ * with --dsh-profile. With no usable dsh, none listed, none put in; failed if some were named.
+ */
+async function dshProfiles(
+  ctx: CommandContext,
+  o: {
+    client: Client;
+    recorder: SetupRecorder;
+    lines: Lines;
+    ask: boolean;
+    dshHome: string;
+    exe: string | null;
+    version: string | null;
+    named: readonly string[];
+    say: (text: string) => void;
+  },
+): Promise<DshPluginStep> {
+  const profilesDir = join(o.dshHome, "profiles");
+  let names: string[] = [];
+  try {
+    names = readdirSync(profilesDir)
+      .filter((n) => PROFILE_NAME.test(n))
+      .filter((n) => {
+        try {
+          return lstatSync(join(profilesDir, n)).isDirectory();
+        } catch {
+          return false;
+        }
+      })
+      .sort();
+  } catch {
+    // No profiles yet.
+  }
+  for (const n of o.named) {
+    if (!names.includes(n))
+      throw new UsageError(`${o.dshHome} has no profile ${n}: start dsh with it once first`);
+  }
+  if (o.exe === null || o.version === null) {
+    if (o.named.length > 0) {
+      o.say(
+        "dsh: no usable dsh found, so batolin's plugin is in no profile; install it: npm install --global @deepseek-ai/dsh",
+      );
+      return {
+        dsh: null,
+        profiles: o.named.map((name) => ({ name, plugin: "failed" })),
+        failed: true,
+      };
+    }
+    if (names.length > 0)
+      o.say(
+        "dsh: no usable dsh found; its profiles are not listed (npm install --global @deepseek-ai/dsh)",
+      );
+    return { dsh: null, profiles: [], failed: false };
+  }
+  const installed = new Set(
+    new AccountRefs(resolveHome(ctx.env)).profilesOf("dsh", realOrSelf(o.dshHome)),
+  );
+  const profiles: DshPluginStep["profiles"] = [];
+  let failed = false;
+  for (const name of names) {
+    if (installed.has(name)) {
+      profiles.push({ name, plugin: "installed" });
+      continue;
+    }
+    let chosen = o.named.includes(name);
+    if (!chosen && o.ask) {
+      ctx.stdout.write(
+        `Put batolin's plugin into the dsh profile ${name} (for the sessions you open there)? [y/N] `,
+      );
+      const answer = (await o.lines.next())?.toLowerCase() ?? "";
+      chosen = answer === "y" || answer === "yes";
+    }
+    if (!chosen) {
+      profiles.push({ name, plugin: "skipped" });
+      continue;
+    }
+    await o.recorder.before(
+      [join(profilesDir, name, "package.json")],
+      [{ host: "dsh", config_dir: o.dshHome, action: "add" }],
+    );
+    const failure = await putPlugin(ctx, o.client, o.recorder, o.exe, o.dshHome, name);
+    if (failure === null) {
+      o.recorder.changed(`batolin's dsh plugin put into ${name}`);
+      o.say(`dsh: batolin's plugin is in ${name}: restart dsh with that profile to load it`);
+      profiles.push({ name, plugin: "added" });
+    } else {
+      failed = true;
+      o.say(`dsh: batolin's plugin is not in ${name}: ${failure}`);
+      profiles.push({ name, plugin: "failed" });
+    }
+  }
+  return { dsh: { path: o.exe, version: o.version }, profiles, failed };
+}
+
+/**
+ * 4.13 step 2 "dsh 的专用 profile" (decision 0041): for a dsh account taken in whose
+ * `profiles/batolin` is not there, that profile made from dsh's `sdk` template for the seats
+ * batolin starts, if chosen: asked in a terminal (no by default), else only with
+ * --dsh-seat-profile. One there is never offered nor made again (dsh would replace it, a
+ * person's changes lost). Null: not offered.
+ */
+async function dshSeatProfile(
+  ctx: CommandContext,
+  o: {
+    recorder: SetupRecorder;
+    lines: Lines;
+    ask: boolean;
+    chosen: boolean;
+    dshHome: string;
+    exe: string | null;
+    say: (text: string) => void;
+  },
+): Promise<"made" | "skipped" | "failed" | null> {
+  const name = DEFAULT_DSH_PROFILE;
+  if (hasDshProfile(o.dshHome, name)) return null;
+  if (o.exe === null) {
+    if (!o.chosen) return null;
+    o.say(`dsh: no usable dsh found, so profile ${name} is not made`);
+    return "failed";
+  }
+  let chosen = o.chosen;
+  if (!chosen && o.ask) {
+    ctx.stdout.write(
+      `Make the dsh profile ${name} in ${o.dshHome}, for the seats batolin starts? [y/N] `,
+    );
+    const answer = (await o.lines.next())?.toLowerCase() ?? "";
+    chosen = answer === "y" || answer === "yes";
+  }
+  if (!chosen) return "skipped";
+  const dir = join(o.dshHome, "profiles", name);
+  await o.recorder.before([dir], [{ host: "dsh", config_dir: o.dshHome, action: "add" }]);
+  const problem = await createDshProfile(ctx, o.exe, o.dshHome, name);
+  if (problem !== null) {
+    await o.recorder.failed([dir], problem);
+    o.say(`dsh: profile ${name} is not made: ${problem}`);
+    return "failed";
+  }
+  o.recorder.changed(`dsh profile ${name} made`);
+  o.say(`dsh: profile ${name} is made, for the seats batolin starts (batolin seat add --host dsh)`);
+  return "made";
+}
+
+/** A directory's real path, or itself when it is not there. */
+function realOrSelf(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
   }
 }

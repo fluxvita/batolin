@@ -58,6 +58,8 @@ export function declaration(): AdapterDeclaration {
     start_options: [...START_OPTIONS],
     // 4.11 "dsh": ~/.dsh is taken in only when a person says so (#385).
     default_account: "explicit",
+    // dsh's own installer puts it here (4.14; batolin start looks, 4.13 step 2).
+    install_dirs: ["~/.local/share/dsh/bin"],
     // The session's own record, read-only (4.11 "dsh", decision 0036).
     transcript: true,
   };

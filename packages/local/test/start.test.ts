@@ -10,7 +10,7 @@ import {
   symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import type { CommandContext } from "../src/cli/command.ts";
@@ -22,7 +22,7 @@ import {
   localProcess,
   startCommand,
 } from "../src/cli/commands/start.ts";
-import { COMMANDS, main } from "../src/cli/main.ts";
+import { main } from "../src/cli/main.ts";
 import { LocalUnavailable, RequestError } from "../src/client.ts";
 import { CLI_ENTRY, readHookEntry } from "../src/hook-entry.ts";
 import { localParts } from "../src/local/process.ts";
@@ -35,6 +35,7 @@ import {
   until,
   writeFileSync,
 } from "./helpers.ts";
+import { NO_PROCESSES, TEST_COMMANDS } from "./test-commands.ts";
 
 assertNotRoot();
 
@@ -77,7 +78,7 @@ async function cli(argv: string[], env: NodeJS.ProcessEnv) {
   const stderr = new PassThrough();
   stdout.on("data", (d: Buffer) => out.push(d.toString()));
   stderr.on("data", (d: Buffer) => err.push(d.toString()));
-  const code = await main(argv, { env, stdin: Readable.from([]), stdout, stderr }, COMMANDS);
+  const code = await main(argv, { env, stdin: Readable.from([]), stdout, stderr }, TEST_COMMANDS);
   await new Promise((r) => setImmediate(r));
   return { code, stdout: out.join(""), stderr: err.join("") };
 }
@@ -101,13 +102,14 @@ describe("batolin start", () => {
     const r = await cli(["start", "--yes", "--line", "proj", "--json"], s.env);
     assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
     const json = JSON.parse(r.stdout);
-    assert.deepEqual(Object.keys(json).sort(), [
-      "accounts",
-      "doctor",
-      "dsh_seat_profile",
-      "line",
-      "local",
-    ]);
+    assert.deepEqual(Object.keys(json).sort(), ["accounts", "doctor", "hosts", "line", "local"]);
+    // Each builtin host looked for (4.13 step 2): what was found depends on this machine, the
+    // shape does not.
+    assert.deepEqual(Object.keys(json.hosts).sort(), ["antigravity", "claude-code", "dsh"]);
+    for (const h of Object.values(json.hosts) as { exe: unknown; tried: unknown }[]) {
+      assert.ok(h.exe === null || typeof h.exe === "string");
+      assert.ok(Array.isArray(h.tried));
+    }
     const byDir = new Map(json.accounts.map((a: { config_dir: string }) => [a.config_dir, a]));
     assert.deepEqual(byDir.get(join(s.home, ".claude")), {
       host: "claude-code",
@@ -209,7 +211,10 @@ describe("batolin start: a session known only once connected", () => {
       },
     } as unknown as CommandContext;
     await assert.rejects(
-      startCommand().run(ctx, { values: { yes: true }, positionals: [] }) as Promise<unknown>,
+      startCommand(NO_PROCESSES).run(ctx, {
+        values: { yes: true },
+        positionals: [],
+      }) as Promise<unknown>,
       (e: unknown) => e instanceof RequestError && e.code === "not_allowed",
     );
     assert.equal(existsSync(join(sb.home, "disabled")), true, "the mark stays");
@@ -309,7 +314,10 @@ describe("batolin start: a local process of another version", () => {
       },
     } as unknown as CommandContext;
     await assert.rejects(
-      startCommand().run(ctx, { values: { yes: true }, positionals: [] }) as Promise<number>,
+      startCommand(NO_PROCESSES).run(ctx, {
+        values: { yes: true },
+        positionals: [],
+      }) as Promise<number>,
       LocalUnavailable,
     );
     assert.ok(existsSync(join(sb.home, "disabled")));
@@ -443,13 +451,17 @@ async function startIn(
   signal?: AbortSignal,
   asJson = true,
 ) {
-  const code = await main(["start", ...(asJson ? ["--json"] : []), ...argv], {
-    env: s.env,
-    stdin: term.stdin,
-    stdout: term.stdout,
-    stderr: new PassThrough(),
-    ...(signal === undefined ? {} : { signal }),
-  });
+  const code = await main(
+    ["start", ...(asJson ? ["--json"] : []), ...argv],
+    {
+      env: s.env,
+      stdin: term.stdin,
+      stdout: term.stdout,
+      stderr: new PassThrough(),
+      ...(signal === undefined ? {} : { signal }),
+    },
+    TEST_COMMANDS,
+  );
   await new Promise((r) => setImmediate(r));
   // The JSON is last; a prompt answered without a raw terminal leaves no newline before it.
   const out = term.out();
@@ -653,78 +665,6 @@ describe("batolin start: dsh (4.11 dsh)", () => {
   });
 });
 
-describe("batolin start: the dsh profile for batolin's seats (4.13, decision 0041)", () => {
-  /** A fake dsh on PATH that makes the profile it is asked for, its calls kept. */
-  function fakeDsh(home: string) {
-    const bin = join(home, "fake-bin");
-    mkdirSync(bin, { recursive: true });
-    const calls = join(home, "dsh-calls");
-    writeFileSync(
-      join(bin, "dsh"),
-      `#!${process.execPath}
-const { appendFileSync, mkdirSync } = require("node:fs");
-const a = process.argv.slice(2);
-appendFileSync(${JSON.stringify(calls)}, a.join(" ") + "\\n");
-if (a[0] === "--profile" && a[2] === "--from-default-profile") {
-  mkdirSync(process.env.DSH_HOME + "/profiles/" + a[1], { recursive: true });
-}
-`,
-      { mode: 0o755 },
-    );
-    const called = () => (existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : []);
-    return { path: `${bin}:/usr/bin:/bin`, called };
-  }
-  /** dsh taken in already (adapters.dsh.env written, as account add writes it). */
-  function takenIn(sb: Sandbox) {
-    writeFileSync(
-      join(sb.home, "config.json"),
-      JSON.stringify({ version: 1, adapters: { dsh: { env: {} } } }),
-      { mode: 0o600 },
-    );
-  }
-
-  // Fails if the profile is made without --dsh-seat-profile off a terminal (it is not chosen
-  // there otherwise), or not made with it by dsh's own command, once; or a profile there is
-  // listed or made again (dsh would replace it with its template).
-  it("off a terminal: made with --dsh-seat-profile only, once", async (t) => {
-    const s = await serve(t);
-    takenIn(s.sb);
-    mkdirSync(join(s.home, ".dsh", "profiles"), { recursive: true });
-    const dsh = fakeDsh(s.home);
-    const env = { ...s.env, PATH: dsh.path };
-    const without = await cli(["start", "--yes", "--json"], env);
-    assert.equal(JSON.parse(without.stdout)["dsh_seat_profile"], null);
-    assert.equal(existsSync(join(s.home, ".dsh", "profiles", "batolin")), false);
-    const made = await cli(["start", "--yes", "--json", "--dsh-seat-profile"], env);
-    assert.equal(JSON.parse(made.stdout)["dsh_seat_profile"], "made", made.stderr);
-    assert.ok(existsSync(join(s.home, ".dsh", "profiles", "batolin")));
-    assert.deepEqual(
-      dsh.called().filter((c) => c.includes("--from-default-profile")),
-      ["--profile batolin --from-default-profile sdk"],
-    );
-    const again = await cli(["start", "--yes", "--json", "--dsh-seat-profile"], env);
-    assert.equal(JSON.parse(again.stdout)["dsh_seat_profile"], null, "there: not listed");
-    assert.equal(dsh.called().filter((c) => c.includes("--from-default-profile")).length, 1);
-  });
-
-  // Fails if, in a terminal, the item is not asked for, or is chosen unless answered yes.
-  it("in a terminal: asked, no by default", async (t) => {
-    const s = await serve(t);
-    takenIn(s.sb);
-    mkdirSync(join(s.home, ".dsh", "profiles"), { recursive: true });
-    const dsh = fakeDsh(s.home);
-    const term = terminal({ raw: false });
-    const run = startIn({ ...s, env: { ...s.env, PATH: dsh.path } }, term, []);
-    await term.type("Take in dsh", "\n");
-    await term.type("Make the dsh profile", "\n");
-    await term.type("Take in", "n\n");
-    await term.type("The current line", "\n");
-    const { json } = await run;
-    assert.equal(json?.["dsh_seat_profile"], null);
-    assert.equal(existsSync(join(s.home, ".dsh", "profiles", "batolin")), false);
-  });
-});
-
 describe("batolin start: Antigravity, a host with one login (4.13)", () => {
   const antigravityOf = (json: Record<string, unknown> | null) =>
     ((json?.["accounts"] ?? []) as Record<string, unknown>[]).find(
@@ -831,5 +771,354 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
       [true, "updated"],
       withAccount.stdout,
     );
+  });
+});
+
+describe("start: the hosts' executables (4.13 step 2)", () => {
+  // Fails if --exe or --dsh is not parsed into one absolute path per known host, or an unknown
+  // host, a relative path or a host given twice is taken.
+  it("parseExeGiven", async () => {
+    const { parseExeGiven } = await import("../src/cli/commands/start.ts");
+    assert.deepEqual(parseExeGiven(["claude-code=/a/claude"], "~/b/dsh", "/home/u"), {
+      "claude-code": "/a/claude",
+      dsh: "/home/u/b/dsh",
+    });
+    for (const [exe, dsh] of [
+      [["nope=/x"], undefined],
+      [["dsh=relative"], undefined],
+      [["dsh"], undefined],
+      [["dsh=/a"], "/b"],
+    ] as [string[], string | undefined][]) {
+      assert.throws(() => parseExeGiven(exe, dsh, "/home/u"), /--exe/, JSON.stringify(exe));
+    }
+  });
+
+  // Fails if a dsh given with --exe is not checked by its --version and recorded in hosts.json,
+  // what start says of it is not in --json, or one of a version the plugin does not take is
+  // recorded.
+  it("--exe dsh=<path>: checked, recorded; a 0.2 refused", async (t) => {
+    const s = await serve(t);
+    const bin = join(s.home, "elsewhere-bin");
+    mkdirSync(bin, { recursive: true });
+    const good = join(bin, "dsh");
+    writeFileSync(good, '#!/bin/sh\necho "0.3.0-rc.4"\n', { mode: 0o755 });
+    const r = await cli(
+      ["start", "--yes", "--line", "proj", "--exe", `dsh=${good}`, "--json"],
+      s.env,
+    );
+    assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
+    const json = JSON.parse(r.stdout);
+    assert.deepEqual(
+      {
+        exe: json.hosts.dsh.exe,
+        version: json.hosts.dsh.version,
+        found_by: json.hosts.dsh.found_by,
+      },
+      { exe: good, version: "0.3.0-rc.4", found_by: "given" },
+    );
+    const hosts = JSON.parse(readFileSync(join(s.sb.home, "hosts.json"), "utf8"));
+    assert.deepEqual(hosts.hosts.dsh, { exe: good, version: "0.3.0-rc.4", found_by: "given" });
+    mkdirSync(join(bin, "old"), { recursive: true });
+    writeFileSync(join(bin, "old", "dsh"), '#!/bin/sh\necho "0.2.2-rc.1"\n', { mode: 0o755 });
+    const r2 = await cli(
+      ["start", "--yes", "--exe", `dsh=${join(bin, "old", "dsh")}`, "--json"],
+      s.env,
+    );
+    const j2 = JSON.parse(r2.stdout);
+    assert.equal(j2.hosts.dsh.exe, null);
+    assert.deepEqual(j2.hosts.dsh.tried, [
+      { path: join(bin, "old", "dsh"), version: "0.2.2-rc.1" },
+    ]);
+    const kept = JSON.parse(readFileSync(join(s.sb.home, "hosts.json"), "utf8"));
+    assert.equal(
+      kept.hosts.dsh.exe,
+      good,
+      "the one recorded before is not replaced by a refused one",
+    );
+  });
+});
+
+describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
+  // Fails if the profile batolin's seats run in is made without being chosen (--yes alone), not
+  // made with --dsh-seat-profile, or made again once there (dsh would replace it).
+  it("--dsh-seat-profile: made only when given, from the sdk template, once", async (t) => {
+    const s = await serve(t);
+    const profile = join(s.home, ".dsh", "profiles", "batolin");
+    mkdirSync(join(s.home, ".dsh", "profiles"), { recursive: true });
+    const log = join(s.home, "dsh-calls.log");
+    const fakeDsh = join(s.home, "dsh-bin", "dsh");
+    mkdirSync(join(s.home, "dsh-bin"));
+    writeFileSync(
+      fakeDsh,
+      `#!/bin/sh\necho "$*" >> ${JSON.stringify(log)}\n[ "$1" = "--version" ] && echo 0.3.0-rc.4\n[ "$3" = "--from-default-profile" ] && mkdir -p "$DSH_HOME/profiles/$2"\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    assert.equal((await cli(["account", "add", "--host", "dsh", "--yes"], s.env)).code, EXIT.ok);
+    const start = async (...more: string[]) => {
+      const argv = ["start", "--yes", "--line", "proj", "--exe", `dsh=${fakeDsh}`, "--json"];
+      const r = await cli([...argv, ...more], s.env);
+      assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
+      const accounts = JSON.parse(r.stdout).accounts as { host: string; seat_profile?: unknown }[];
+      return accounts.find((a) => a.host === "dsh")?.seat_profile;
+    };
+    const makes = () =>
+      readFileSync(log, "utf8")
+        .split("\n")
+        .filter((l) => l.includes("--from-default-profile"));
+    assert.equal(await start(), "skipped");
+    assert.equal(existsSync(profile), false);
+    assert.equal(await start("--dsh-seat-profile"), "made");
+    assert.equal(existsSync(profile), true);
+    assert.equal(await start("--dsh-seat-profile"), null);
+    assert.deepEqual(makes(), ["--profile batolin --from-default-profile sdk"]);
+  });
+
+  // Fails if, with --yes, a profile not named with --dsh-profile gets the plugin, the named one
+  // does not (dsh's own `plugin add`, then recorded in accounts.json), a profile with it already
+  // is not shown so, or a named profile that does not exist is not a usage error.
+  it("--dsh-profile: only those named; recorded; a missing one refused", async (t) => {
+    const s = await serve(t);
+    const dshHome = join(s.home, ".dsh");
+    for (const p of ["web", "dsh-tui"])
+      mkdirSync(join(dshHome, "profiles", p), { recursive: true });
+    const bin = join(s.home, "dsh-bin");
+    mkdirSync(bin, { recursive: true });
+    const log = join(s.home, "dsh-calls.log");
+    const fakeDsh = join(bin, "dsh");
+    writeFileSync(
+      fakeDsh,
+      `#!/bin/sh\necho "$*" >> ${JSON.stringify(log)}\n[ "$1" = "--version" ] && echo 0.3.0-rc.4\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    const add = await cli(["account", "add", "--host", "dsh", "--yes"], s.env);
+    assert.equal(add.code, EXIT.ok, add.stderr);
+    const r = await cli(
+      [
+        "start",
+        "--yes",
+        "--line",
+        "proj",
+        "--exe",
+        `dsh=${fakeDsh}`,
+        "--dsh-profile",
+        "web",
+        "--json",
+      ],
+      s.env,
+    );
+    assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
+    const dsh = (
+      JSON.parse(r.stdout).accounts as { host: string; profiles?: unknown; dsh?: unknown }[]
+    ).find((a) => a.host === "dsh");
+    assert.deepEqual(dsh?.dsh, { path: fakeDsh, version: "0.3.0-rc.4" });
+    assert.deepEqual(dsh?.profiles, [
+      { name: "dsh-tui", plugin: "skipped" },
+      { name: "web", plugin: "added" },
+    ]);
+    const calls = readFileSync(log, "utf8");
+    assert.match(calls, /plugin --profile web add file:/);
+    assert.doesNotMatch(calls, /--profile dsh-tui/);
+    const again = await cli(["start", "--yes", "--exe", `dsh=${fakeDsh}`, "--json"], s.env);
+    const shown = (
+      JSON.parse(again.stdout).accounts as { host: string; profiles?: unknown }[]
+    ).find((a) => a.host === "dsh");
+    assert.deepEqual(shown?.profiles, [
+      { name: "dsh-tui", plugin: "skipped" },
+      { name: "web", plugin: "installed" },
+    ]);
+    const missing = await cli(
+      ["start", "--yes", "--exe", `dsh=${fakeDsh}`, "--dsh-profile", "nope"],
+      s.env,
+    );
+    assert.equal(missing.code, EXIT.usage, missing.stderr);
+    assert.match(missing.stderr, /has no profile nope/);
+  });
+});
+
+describe("start: accounts from the environment and running sessions (4.13 step 2)", () => {
+  // Fails if an account a running claude uses (its CLAUDE_CONFIG_DIR) is not listed, selected; one
+  // set in start's own environment is not listed, unselected; a running dsh's DSH_HOME is not
+  // listed as a dsh account, unselected; another user's process counts; or any other variable of
+  // theirs (a key, here) reaches start's output.
+  it("env and running processes; only the account variables", async (t) => {
+    const s = await serve(t);
+    const fromProcess = join(s.home, "accounts", "running");
+    const fromEnv = join(s.home, "accounts", "env");
+    const dshHome = join(s.home, "dsh-work");
+    for (const d of [fromProcess, fromEnv]) mkdirSync(join(d, "projects"), { recursive: true });
+    mkdirSync(join(dshHome, "profiles"), { recursive: true });
+    const uid = process.getuid?.() ?? 0;
+    const row = (exe: string, args: string, owner = uid) => ({
+      ppid: 1,
+      uid: owner,
+      start: "x",
+      exe,
+      args,
+    });
+    const table = new Map([
+      [101, row("claude", "claude --resume")],
+      [102, row("node", "node /x/node_modules/@deepseek-ai/dsh/lib/bin.js --profile web")],
+      [103, row("claude", "claude", uid + 1)],
+    ]);
+    const envs: Record<number, Record<string, string>> = {
+      101: { CLAUDE_CONFIG_DIR: fromProcess, SECRET_KEY: "sk-do-not-show" },
+      102: { DSH_HOME: dshHome, SECRET_KEY: "sk-do-not-show" },
+      103: { CLAUDE_CONFIG_DIR: join(s.home, "someone-else") },
+    };
+    const commands = TEST_COMMANDS.map((c) =>
+      c.name === "start"
+        ? startCommand({
+            ...NO_PROCESSES,
+            processes: async () => table,
+            readEnv: async (pid) =>
+              envs[pid] === undefined ? null : { env: envs[pid], certain: true },
+          })
+        : c,
+    );
+    const out: string[] = [];
+    const stdout = new PassThrough();
+    stdout.on("data", (d: Buffer) => out.push(d.toString()));
+    const code = await main(
+      ["start", "--yes", "--line", "proj", "--json"],
+      {
+        env: { ...s.env, CLAUDE_CONFIG_DIR: fromEnv },
+        stdin: Readable.from([]),
+        stdout,
+        stderr: new PassThrough(),
+      },
+      commands,
+    );
+    assert.ok(code === EXIT.ok || code === EXIT.problems);
+    const text = out.join("");
+    assert.doesNotMatch(text, /sk-do-not-show/);
+    assert.doesNotMatch(text, /someone-else/);
+    const accounts = JSON.parse(text).accounts as {
+      host: string;
+      config_dir: string | null;
+      found_by: string;
+      selected: boolean;
+    }[];
+    const at = (dir: string) =>
+      accounts.find((a) => a.config_dir === realpathSync(dir) || a.config_dir === dir);
+    assert.deepEqual(
+      { found_by: at(fromProcess)?.found_by, selected: at(fromProcess)?.selected },
+      { found_by: "resident", selected: true },
+    );
+    assert.deepEqual(
+      { found_by: at(fromEnv)?.found_by, selected: at(fromEnv)?.selected },
+      { found_by: "env", selected: false },
+    );
+    assert.deepEqual(
+      { host: at(dshHome)?.host, found_by: at(dshHome)?.found_by, selected: at(dshHome)?.selected },
+      { host: "dsh", found_by: "env", selected: false },
+    );
+  });
+});
+
+describe("start: what a session may not redirect (8.3)", () => {
+  /** A fake dsh 0.3 that leaves a mark when run at all. */
+  function markingDsh(dir: string): { exe: string; ran: () => boolean } {
+    const bin = join(dir, "mark-bin");
+    mkdirSync(bin, { recursive: true });
+    const mark = join(dir, "dsh-ran");
+    const exe = join(bin, "dsh");
+    writeFileSync(exe, `#!/bin/sh\ntouch ${JSON.stringify(mark)}\necho 0.3.0-rc.4\n`, {
+      mode: 0o755,
+    });
+    return { exe, ran: () => existsSync(mark) };
+  }
+
+  // Fails if a session's --exe or --dsh (start, account add, account rm) is not refused with
+  // not_allowed, or the program it names is run (even for --version) before the refusal.
+  it("--exe and --dsh: not_allowed for a session, nothing run", async (t) => {
+    const s = await serve(t);
+    const d = markingDsh(s.home);
+    mkdirSync(join(s.home, ".dsh", "profiles", "web"), { recursive: true });
+    const session = { ...s.env, CLAUDE_CODE_SESSION_ID: "x" };
+    for (const argv of [
+      ["start", "--yes", "--exe", `dsh=${d.exe}`],
+      ["start", "--yes", "--dsh", d.exe],
+      ["account", "add", "--host", "dsh", "--profile", "web", "--dsh", d.exe, "--yes"],
+      ["account", "rm", "--host", "dsh", "--dsh", d.exe, "--yes"],
+    ]) {
+      const r = await cli(argv, session);
+      assert.equal(r.code, EXIT.error, `${argv.join(" ")}: ${r.stderr}`);
+      assert.match(r.stderr, /not_allowed: .*a session does not name the program/, argv.join(" "));
+    }
+    assert.equal(d.ran(), false, "nothing run");
+    assert.equal(existsSync(join(s.sb.home, "hosts.json")), false);
+  });
+
+  // Fails if hosts.json is written before the person has chosen: giving up the list must leave
+  // it unwritten (and with --yes it is written, found on PATH).
+  it("hosts.json: written once chosen, not when given up", async (t) => {
+    const s = await serve(t);
+    const d = markingDsh(s.home);
+    const env = { ...s.env, PATH: `${dirname(d.exe)}:${s.env["PATH"] ?? ""}` };
+    const term = terminal();
+    const run = startIn({ ...s, env }, term, [], undefined, false);
+    await term.type("Add a path", KEY.up + KEY.enter);
+    await term.type("configuration directory", "");
+    term.stdin.end();
+    assert.equal((await run).code, EXIT.ok);
+    assert.match(term.out(), /nothing done: you gave up/);
+    assert.equal(existsSync(join(s.sb.home, "hosts.json")), false, "not written: given up");
+    const r = await cli(["start", "--yes", "--line", "proj"], env);
+    assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
+    const hosts = JSON.parse(readFileSync(join(s.sb.home, "hosts.json"), "utf8")).hosts;
+    assert.equal(hosts.dsh.exe, d.exe);
+  });
+
+  // Fails if an account found in a process's environment read uncertainly (ps) is chosen by
+  // default, or, for a session, one in a version-controlled working tree is listed at all.
+  it("found in processes: uncertain unchosen; a session's work tree left out", async (t) => {
+    const s = await serve(t);
+    const plain = join(s.home, "accounts", "plain");
+    const repo = join(s.home, "repo");
+    const inTree = join(repo, ".claude");
+    for (const d of [join(plain, "projects"), join(inTree, "projects"), join(repo, ".git")])
+      mkdirSync(d, { recursive: true });
+    const uid = process.getuid?.() ?? 0;
+    const row = (args: string) => ({ ppid: 1, uid, start: "x", exe: "claude", args });
+    const table = new Map([
+      [201, row("claude --resume a")],
+      [202, row("claude --resume b")],
+    ]);
+    const envs: Record<number, Record<string, string>> = {
+      201: { CLAUDE_CONFIG_DIR: plain },
+      202: { CLAUDE_CONFIG_DIR: inTree },
+    };
+    const run = async (env: NodeJS.ProcessEnv) => {
+      const commands = TEST_COMMANDS.map((c) =>
+        c.name === "start"
+          ? startCommand({
+              ...NO_PROCESSES,
+              processes: async () => table,
+              readEnv: async (pid) =>
+                envs[pid] === undefined ? null : { env: envs[pid], certain: false },
+            })
+          : c,
+      );
+      const out: string[] = [];
+      const stdout = new PassThrough();
+      stdout.on("data", (b: Buffer) => out.push(b.toString()));
+      await main(
+        ["start", "--yes", "--line", "proj", "--json"],
+        { env, stdin: Readable.from([]), stdout, stderr: new PassThrough() },
+        commands,
+      );
+      return JSON.parse(out.join("")).accounts as {
+        config_dir: string | null;
+        selected: boolean;
+      }[];
+    };
+    const at = (list: { config_dir: string | null; selected: boolean }[], dir: string) =>
+      list.find((a) => a.config_dir === dir);
+    const person = await run(s.env);
+    assert.equal(at(person, plain)?.selected, false, "uncertain: listed, not chosen");
+    assert.equal(at(person, inTree)?.selected, false);
+    const bySession = await run({ ...s.env, CLAUDE_CODE_SESSION_ID: "x" });
+    assert.equal(at(bySession, inTree), undefined, "a session: a work tree's left out");
+    assert.equal(at(bySession, plain)?.selected, false);
   });
 });

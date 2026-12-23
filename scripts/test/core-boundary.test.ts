@@ -26,6 +26,8 @@ const SHARED = [
   "local/lock.ts",
   "env.ts",
   "log.ts",
+  // The package's version, a constant (a LAN hub says it in hello's reply, decision 0040).
+  "version.ts",
 ];
 
 function files(dir: string): string[] {
