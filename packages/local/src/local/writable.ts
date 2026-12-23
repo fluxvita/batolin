@@ -107,6 +107,9 @@ export const NO_BATOLIN = "batolin itself is not found on what is left";
  * relative ones; any other's is as it was. When batolin is not found on what is left, the
  * directory of its fixed entry (`entryDir`) comes last, unless the session can write there too.
  *
+ * The host's own program is run where it is, also when the session can write there: that is not
+ * for PATH to settle.
+ *
  * `left`: the entries left out, as recorded; empty for none. `hostExe`: the host's executable
  * batolin start found, whose directory comes first when the seat runs the host by its bare name
  * (adapters/host-command.ts).
@@ -128,7 +131,9 @@ export function seatEnv(
   const beside = o.hostExe !== null && start.argv[0] === host ? [dirname(o.hostExe)] : [];
   const finds = (path: string) => onPath("batolin", [...beside, path].join(delimiter));
   let { path } = kept;
-  if (!finds(path) && !throughWritable(o.entryDir, roots)) path += `${delimiter}${o.entryDir}`;
+  // One with a colon in it would be two entries, the second a relative one.
+  const usable = !o.entryDir.includes(delimiter) && !throughWritable(o.entryDir, roots);
+  if (!finds(path) && usable) path += `${delimiter}${o.entryDir}`;
   const entries = kept.dropped.map((e) => (e === "" ? "(an empty entry)" : e)).join(", ");
   return {
     env: { ...env, PATH: path },

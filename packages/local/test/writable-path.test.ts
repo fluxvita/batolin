@@ -157,6 +157,11 @@ describe("PATH of a seat whose sandbox writes", () => {
     assert.deepEqual(got([inWork, "/nowhere"]), [`/nowhere:${entry}`, inWork]);
     const mute = `${inWork}; ${NO_BATOLIN}`;
     assert.deepEqual(got([inWork, "/nowhere"], at("work/data")), ["/nowhere", mute]);
+    // A colon in its path would split it.
+    mkdirSync(at("odd:data"));
+    writeFileSync(at("odd:data/batolin"), "");
+    chmodSync(at("odd:data/batolin"), 0o755);
+    assert.deepEqual(got([inWork, "/nowhere"], at("odd:data")), ["/nowhere", mute]);
     // No entry made there yet.
     assert.equal(got([inWork, "/nowhere"], at("data"))[1], mute);
     // Its host's directory comes first, for the bare name only.
