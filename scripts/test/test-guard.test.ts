@@ -94,6 +94,44 @@ test("a write outside the temporary directory: refused, and the run fails", (t) 
   }
 });
 
+// Fails if a path is judged by its words and not by where the system takes it: a link to what is
+// not there yet, `..` after a link, a link inside a directory copied into; or if a link of the
+// tests' own that leads out cannot be taken away.
+test("a path is where it leads", (t) => {
+  const p = place(t);
+  symlinkSync(join(p.theirs, ".claude-accounts", "new.json"), join(p.mine, "dangling"));
+  symlinkSync("dangling", join(p.mine, "again"));
+  mkdirSync(join(p.theirs, ".claude-accounts", "deep"));
+  symlinkSync(join(p.theirs, ".claude-accounts", "deep"), join(p.mine, "deep"));
+  mkdirSync(join(p.mine, "from", "sub"), { recursive: true });
+  writeFileSync(join(p.mine, "from", "sub", "f"), "x");
+  mkdirSync(join(p.mine, "to"));
+  symlinkSync(join(p.theirs, ".claude-accounts"), join(p.mine, "to", "sub"));
+  for (const write of [
+    'fs.writeFileSync(MINE + "/dangling", "x")',
+    'fs.writeFileSync(MINE + "/again", "x")',
+    'process.chdir(MINE); fs.writeFileSync("dangling", "x")',
+    'fs.writeFileSync(MINE + "/deep/../new.json", "x")',
+    'fs.mkdirSync(MINE + "/deep/../new")',
+    'fs.cpSync(MINE + "/from", MINE + "/to", { recursive: true })',
+    'await fs.promises.cp(MINE + "/from", MINE + "/to", { recursive: true })',
+    'fs.writeFileSync(Uint8Array.from(Buffer.from(SETTINGS)), "x")',
+  ]) {
+    const r = p.run(`try { ${write} } catch (e) { process.stdout.write(String(e.code)); }`);
+    assert.deepEqual([r.stdout, r.status], ["ETESTGUARD", 1], `${write}\n${r.stderr}`);
+    assert.deepEqual(readdirSync(join(p.theirs, ".claude-accounts")).sort(), [
+      "deep",
+      "settings.json",
+    ]);
+  }
+  const ok = p.run(
+    'fs.unlinkSync(MINE + "/dangling"); fs.rmSync(MINE + "/again"); fs.rmSync(MINE + "/to", { recursive: true });',
+  );
+  assert.equal(ok.status, 0, ok.stderr);
+  rmSync(join(p.theirs, ".claude-accounts", "deep"), { recursive: true });
+  p.untouched();
+});
+
 // Fails if a write by a child is not refused, one given an environment of its own among them, or
 // one by a child's child; or does not fail the run.
 test("the same for the processes a test starts", (t) => {
@@ -105,6 +143,10 @@ test("the same for the processes a test starts", (t) => {
     `spawnSync(${node}, ["-e", ${body}, SETTINGS], { env: {} })`,
     `spawnSync("/bin/sh", ["-c", 'exec "$0" -e "$1" "$2"', ${node}, ${body}, SETTINGS], { env: {} })`,
     `await new Promise((ok) => execFile(${node}, ["-e", ${body}, SETTINGS], { env: {} }, ok))`,
+    // The option taken out of, or replaced in, this process's own environment.
+    `delete process.env.NODE_OPTIONS; spawnSync(${node}, ["-e", ${body}, SETTINGS])`,
+    `process.env.NODE_OPTIONS = "--no-warnings"; await new Promise((ok) => execFile(${node}, ["-e", ${body}, SETTINGS], ok))`,
+    `const { promisify } = await import("node:util"); await promisify(execFile)(${node}, ["-e", ${body}, SETTINGS], { env: {} })`,
   ]) {
     const r = p.run(child);
     p.untouched();
@@ -135,6 +177,15 @@ test("a host's program: only a stand-in of the tests' own", (t) => {
   ] as const) {
     const r = start(file, path);
     assert.deepEqual([r.stdout, r.status], ["ETESTGUARD", 1], r.stderr);
+  }
+  // Promisified, and by a link of the tests' own to it.
+  symlinkSync(join(theirs, "claude"), join(p.mine, "claude"));
+  for (const how of [
+    `(await import("node:util")).promisify(execFile)("claude", [], { env: { PATH: ${JSON.stringify(theirs)} } })`,
+    'execFile(MINE + "/claude", () => {})',
+  ]) {
+    const r = p.run(`try { await ${how}; } catch (e) { process.stdout.write(String(e.code)); }`);
+    assert.deepEqual([r.stdout, r.status], ["ETESTGUARD", 1], `${how}\n${r.stderr}`);
   }
   const ok = start("claude", `${mine}:/usr/bin:/bin`);
   assert.deepEqual([ok.stdout, ok.status], ["ran\n", 0], ok.stderr);
@@ -176,4 +227,39 @@ test("another process's environment: only of those the tests started", async (t)
   `);
   assert.deepEqual(JSON.parse(r.stdout || "null"), ["mine", null, null], r.stderr);
   assert.equal(r.status, 0, r.stderr);
+});
+
+// Fails if promisify(execFile) no longer gives what it gave.
+test("promisify(execFile): both outputs, and the error's", (t) => {
+  const p = place(t);
+  const r = p.run(`
+    const { promisify } = await import("node:util");
+    const ran = promisify(execFile)("/bin/sh", ["-c", "echo out; echo err >&2"]);
+    const pid = typeof ran.child.pid;
+    const bad = await promisify(execFile)("/bin/sh", ["-c", "echo half; exit 3"]).catch((e) => [e.code, e.stdout]);
+    process.stdout.write(JSON.stringify([pid, await ran, bad]));
+  `);
+  assert.deepEqual(JSON.parse(r.stdout || "null"), [
+    "number",
+    { stdout: "out\n", stderr: "err\n" },
+    [3, "half\n"],
+  ]);
+});
+
+// Fails if a test file run without the guard goes on, nothing said.
+test("without the guard: the tests' helpers refuse", () => {
+  const helpers = new URL("../../packages/local/test/helpers.ts", import.meta.url).href;
+  const r = spawnSync(
+    "/bin/sh",
+    [
+      "-c",
+      'unset NODE_OPTIONS; exec "$0" "$@"',
+      process.execPath,
+      "-e",
+      `import(${JSON.stringify(helpers)})`,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /the tests' guard is not loaded: run them with pnpm test/);
 });
