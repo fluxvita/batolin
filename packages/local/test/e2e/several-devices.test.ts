@@ -69,6 +69,14 @@ describe("two devices on a LAN hub, every part a process of its own", () => {
       for (const d of [box, laptop]) await d.ok(["line", "ls"]);
     });
 
+    await all.step("no LAN address to be had: the real network is out of reach", async () => {
+      // Without loopback.ts this would set up a hub on the computer's own LAN address: not one
+      // answer is given to it, so that it stops at its first question even then.
+      const r = await box.cli(["hub", "start", "--same-user"]);
+      assert.equal(r.code, 1, r.all);
+      assert.match(r.stderr, /no private IPv4 address/);
+    });
+
     await all.step("hub start on box, on 127.0.0.1 only", async () => {
       await box.ok(
         // --allow-idle-sleep: the tests' hub does not hold this computer awake.

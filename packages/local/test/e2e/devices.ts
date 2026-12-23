@@ -3,11 +3,9 @@
 // started by the command that needs it (local/main.ts, detached, as on a person's computer), the
 // hub by `hub start`. For what runs in the test's own process, see ../hub/lan-network.ts.
 //
-// - Never the real network: the hub is given 127.0.0.1 and a port (../hub/ports.ts), so it
-//   advertises nothing (5.11), and a device whose hub is at 127.0.0.1 never looks for it by mDNS
-//   (cloud-link.ts seek). Two commands multicast whatever they are given, and must not be used
-//   here: `doctor` on a device that joined a LAN hub (it looks for a second hub advertising the
-//   network), and `device join --lan` without an address. `cli` refuses both.
+// - Never the real network: every process has the loopback interface alone and no UDP
+//   (loopback.ts), so none finds a LAN address to listen on or multicasts. The hub is given
+//   127.0.0.1 and a port (../hub/ports.ts).
 // - Never the user's hosts: the environment is made from nothing, and the adapters that come with
 //   batolin are off.
 // - Everything started is stopped after the test, passed, failed or timed out: the pids are noted
@@ -28,6 +26,9 @@ import { alive, pidsWithEnv, removeTree } from "../helpers.ts";
 import { E2E_MARKER, E2E_PREFIX, E2E_ROOT_ENV, E2E_TERMINAL_ENV } from "./root.ts";
 
 export const ENTRY = fileURLToPath(new URL("./entry.ts", import.meta.url));
+
+/** Preloads loopback.ts into every process, by its URL (no spaces, where NODE_OPTIONS splits). */
+const NODE_OPTIONS = `--import=${new URL("./loopback.ts", import.meta.url).href}`;
 
 /** The most one command may take before it is killed and the test fails. */
 const COMMAND_MS = 60_000;
@@ -126,6 +127,8 @@ export function devices(t: TestContext): Devices {
     for (const c of commands) c.kill("SIGKILL");
     note();
     const mine = new Set(running());
+    const confined = new Set(pidsWithEnv("NODE_OPTIONS", NODE_OPTIONS));
+    const open = [...mine].filter((pid) => !confined.has(pid)).map((pid) => noted.get(pid) ?? pid);
     const signal = (s: NodeJS.Signals) => {
       for (const pid of noted.keys()) if (mine.has(pid) && alive(pid)) process.kill(pid, s);
     };
@@ -138,6 +141,7 @@ export function devices(t: TestContext): Devices {
     while (running().length > 0 && Date.now() < end + 5_000) await sleep(50);
     const still = running();
     removeTree(root);
+    assert.deepEqual(open, [], "processes of this test without loopback.ts");
     assert.deepEqual(still, [], "processes of this test that SIGKILL did not end");
     assert.deepEqual(
       left.map((pid) => `${pid} (${noted.get(pid) ?? "never noted"})`),
@@ -148,10 +152,6 @@ export function devices(t: TestContext): Devices {
 
   const run = async (name: string, home: string, argv: string[], o: RunOptions): Promise<Ran> => {
     assert.ok(!t.signal.aborted, "the test is over: nothing more is started");
-    assert.ok(
-      argv[0] !== "doctor" && !(argv.at(-1) === "--lan"),
-      `${argv.join(" ")} multicasts on the real network: not in these tests`,
-    );
     const child = spawn(process.execPath, [ENTRY, ...argv], {
       cwd: root,
       env: {
@@ -160,6 +160,7 @@ export function devices(t: TestContext): Devices {
         HOME: join(root, name, "h"),
         BATOLIN_HOME: home,
         [E2E_ROOT_ENV]: root,
+        NODE_OPTIONS,
         // Each command loads all of batolin from source: compiled once for this test's processes.
         NODE_COMPILE_CACHE: join(root, "cache"),
         ...(o.answers === undefined ? {} : { [E2E_TERMINAL_ENV]: "1" }),
