@@ -20,6 +20,7 @@
 // `checks`, each {level, code, message, …}. Only errors change the exit code (5).
 
 import { join } from "node:path";
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
 import { type Client, RequestError } from "../../client.ts";
 import { readCloudFile } from "../../cloud/cloud-file.ts";
@@ -32,6 +33,7 @@ import { hookEntryProblems } from "../../hook-entry.ts";
 import { hubDir } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
+import { goneHost } from "../../local/host-exe.ts";
 import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { validateConfig } from "../../protocol/config.ts";
@@ -195,15 +197,20 @@ interface BuiltinAdapterStatus {
 export function builtinChecks(
   builtins: readonly BuiltinAdapterStatus[],
   declaredHosts: readonly string[],
+  /** The host's executable recorded in hosts.json, when its file is gone. */
+  gone: (host: string) => string | null = () => null,
 ): Finding[] {
   const found: Finding[] = [];
   for (const b of builtins) {
     if (b.state !== "backoff" && b.state !== "unavailable") continue;
     const level = declaredHosts.includes(b.host) ? "error" : "warning";
+    const lost = b.state === "unavailable" ? gone(b.host) : null;
     const why =
-      b.state === "unavailable"
-        ? "its host's command is not on PATH"
-        : `it exited (${b.last_exit ?? "?"}) and is started again at ${b.next_start_at ?? "?"}`;
+      lost !== null
+        ? `${lost}, which batolin recorded for its host, is not there any more, and no other was found: batolin start looks for it again`
+        : b.state === "unavailable"
+          ? "its host's command is not on PATH"
+          : `it exited (${b.last_exit ?? "?"}) and is started again at ${b.next_start_at ?? "?"}`;
     found.push({
       level,
       code: "builtin_adapter",
@@ -346,6 +353,12 @@ interface SeatObject {
   account?: string | null;
 }
 
+/** Whether a session's name is a seat's, `<line>:<seat>` (4.2). */
+function namesSeat(name: string): boolean {
+  const at = name.indexOf(":");
+  return at >= 0 && isName(name.slice(0, at)) && isName(name.slice(at + 1));
+}
+
 /**
  * The seat checks of 4.11 (as !260 gives them), all warnings: a session a person opened that
  * was taken for a seat (an instance with a host session and no `open`) whose hook has never
@@ -402,14 +415,14 @@ export function seatChecks(
         message: `${where} is a session you opened without ${what} (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; ${fix}`,
       });
     }
-    // 4.2: renamed, and still this seat: the new name could not be taken (yet), or this kind
-    // of instance does not follow renames.
-    if (typeof o.name_mismatch === "string") {
+    // 4.2: named as another seat, and still this one. Any other name is no mistake (a session
+    // rebound or registered may have any).
+    if (typeof o.name_mismatch === "string" && namesSeat(o.name_mismatch)) {
       found.push({
         level: "warning",
         code: "name_mismatch",
         host: o.host ?? o.line,
-        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: the new name cannot be taken now (another instance has it, or the rules or ${upstream} do not allow it), or is not a valid <line>:<seat>, or this instance does not follow renames (batolin started it, it became the seat by seat register or seat rebind, or it was claimed before an upgrade to a batolin that follows renames); to move it, use batolin seat rebind or batolin seat unregister`,
+        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or ${upstream} do not allow it, it has management rights, it is under a wildcard seat, or it is declared and this session registered itself), or this session does not follow renames (batolin started it, it was declared by BATOLIN_SEAT, or it became the seat under an older batolin); to move it, use batolin seat rebind or batolin seat unregister`,
       });
     }
     // 4.14 start_failed: its launch failed and the launcher does not try again by itself.
@@ -861,7 +874,7 @@ export async function doctorReport(
       await isSession(ctx, null),
     )),
     ...(await twice),
-    ...builtinChecks(builtins, local.declared_hosts ?? []),
+    ...builtinChecks(builtins, local.declared_hosts ?? [], (host) => goneHost(home, host)),
     ...(device.kind === "unusable"
       ? [
           {
