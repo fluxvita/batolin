@@ -3,8 +3,11 @@
 // an operator. A guardrail: a session on this device can suppress it. Said as the deployment is:
 // a LAN hub has no pages, passkeys or device code flow.
 
+import { readCloudFile } from "../cloud/cloud-file.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import { UNSEEN } from "../cloud/join.ts";
+import { readConfirmKey } from "../confirm-key.ts";
+import { thumbprint } from "../hub/jws.ts";
 
 /** What each notice says. */
 const SAYS: Record<string, (device: string, how: string, by: string) => string> = {
@@ -43,6 +46,33 @@ function when(at: unknown): string {
   if (typeof at !== "number" || !Number.isSafeInteger(at)) return "?";
   const d = new Date(at * 1000);
   return Number.isNaN(d.getTime()) ? "?" : d.toISOString();
+}
+
+/**
+ * `notices` without the confirm key this device has just registered itself (5.11): warning a
+ * person of what they did here a moment ago would only alarm them. All three must hold: it is
+ * this device's, its first, and the very key in this data directory; anything else is told. A
+ * guardrail: a program of the same user could put another confirm-key.json there.
+ */
+export function worthTelling(
+  notices: readonly Record<string, unknown>[],
+  home: string,
+): readonly Record<string, unknown>[] {
+  const first = (n: Record<string, unknown>) =>
+    n["action"] === "confirm_key.added" && n["first"] === true;
+  if (!notices.some(first)) return notices;
+  let device: string | null = null;
+  let key: string | null = null;
+  try {
+    const cloud = readCloudFile(home);
+    if (cloud.kind === "present") device = cloud.file.device_id;
+    const file = readConfirmKey(home);
+    if (file !== null) key = thumbprint(file.public_jwk);
+  } catch {
+    // Not there, or not to be read: every notice told.
+  }
+  if (device === null || key === null) return notices;
+  return notices.filter((n) => !(first(n) && n["device_id"] === device && n["key"] === key));
 }
 
 /** The notices as the lines written to standard error. */

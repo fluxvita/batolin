@@ -6,12 +6,14 @@ import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { PROTOCOL_VERSION } from "@fluxvita/batolin-protocol/limits.ts";
 import { main } from "../src/cli/main.ts";
-import { noticesText } from "../src/cli/notices.ts";
+import { noticesText, worthTelling } from "../src/cli/notices.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import type { CloudHandler, CloudLink, Link, LinkParams } from "../src/cloud/cloud-link.ts";
 import { helloNotices, parseNotice } from "../src/cloud/notices.ts";
+import { CONFIRM_KEY_FILE, createConfirmKey } from "../src/confirm-key.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { HOME_ENV } from "../src/home.ts";
+import { thumbprint } from "../src/hub/jws.ts";
 import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import { Connections, type Handlers } from "../src/local/connections.ts";
 import { localParts } from "../src/local/process.ts";
@@ -248,5 +250,59 @@ describe("helloExtra and the wiring", () => {
         .map((e) => e.action),
       ["passkey.reset"],
     );
+  });
+});
+
+describe("the confirm key this device has just registered itself (5.11)", () => {
+  // Fails if it is told of on this device (it would only alarm the person who made it), or if
+  // any other is not: another device's, a reset's, a key that is not the one here, one an older
+  // hub says less of, or one when this device's own files cannot tell.
+  it("not told of here; every other is", (t) => {
+    const sb = new Sandbox(t);
+    const mine = "M".repeat(43);
+    const jwk = createConfirmKey(sb.home, "correct horse battery staple");
+    writeCloudFile(sb.home, { origin: ORIGIN, device_id: mine, device_name: "box" });
+    const own = {
+      action: "confirm_key.added",
+      at: 10,
+      device: "box",
+      reason: null,
+      device_id: mine,
+      key: thumbprint(jwk),
+      first: true,
+    };
+    const others = [
+      { ...own, device_id: "O".repeat(43) },
+      { ...own, first: false },
+      { ...own, key: "K".repeat(43) },
+      { ...own, action: "confirm_key.revoked" },
+      { action: own.action, at: 10, device: "box", reason: null },
+    ];
+    assert.deepEqual(worthTelling([own], sb.home), []);
+    assert.deepEqual(worthTelling([own, ...others], sb.home), others);
+    writeFileSync(join(sb.home, CONFIRM_KEY_FILE), "{}", { mode: 0o600 });
+    assert.deepEqual(worthTelling([own], sb.home), [own], "its key not to be read");
+    rmSync(join(sb.home, CONFIRM_KEY_FILE));
+    assert.deepEqual(worthTelling([own], sb.home), [own], "no key here");
+  });
+
+  // Fails if the hub's word on the key is lost between its connection and an operator's hello.
+  it("which key it is reaches the command line", (t) => {
+    const sb = new Sandbox(t);
+    const store = Store.open(sb.paths.store, { fullfsync: false });
+    t.after(() => store.close());
+    const key = { device_id: DEVICE, key: "K".repeat(43), first: true };
+    const notice = n(1, "confirm_key.added", { device_name: "box", by: null, ...key });
+    store.cloudNotices.keep(DEVICE, notice);
+    store.cloudNotices.keep(DEVICE, n(2, "passkey.added"));
+    const given = helloNotices(store.cloudNotices, DEVICE)?.fields.cloud_notices;
+    assert.deepEqual(given?.[0], {
+      action: "confirm_key.added",
+      at: 1_765_000_001,
+      device: "box",
+      reason: null,
+      ...key,
+    });
+    assert.deepEqual(Object.keys(given?.[1] ?? {}), ["action", "at", "device", "reason"]);
   });
 });
