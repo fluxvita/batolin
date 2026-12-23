@@ -5,10 +5,10 @@
 // on macOS `ps eww` appends it to the command line with spaces, so the reading is a best effort
 // and marked uncertain. Values are never kept: only names leave this module (4.15).
 
-import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { BASE_VARIABLES, VARIABLE_NAME } from "../env.ts";
 import { type HostProcess, isResident, type ProcessTable } from "./proctree.ts";
+import { runPs } from "./ps.ts";
 
 /** A process's environment as read: the variables, and whether the reading is exact. */
 export interface ReadEnv {
@@ -92,16 +92,13 @@ export function platformEnvReader(platform: NodeJS.Platform = process.platform):
   }
   if (platform === "darwin") {
     return (pid, args) =>
-      new Promise((resolve) => {
-        execFile(
-          "ps",
-          ["eww", "-o", "command=", "-p", String(pid)],
-          { env: { PATH: "/bin:/usr/bin", LC_ALL: "C" }, timeout: 2000, maxBuffer: 1024 * 1024 },
-          (error, stdout) => {
-            resolve(error ? null : psReading(stdout, args));
-          },
-        );
-      });
+      runPs(["eww", "-o", "command=", "-p", String(pid)], {
+        timeout: 2000,
+        maxBuffer: 1024 * 1024,
+      }).then(
+        (out) => psReading(out, args),
+        () => null,
+      );
   }
   return async () => null;
 }

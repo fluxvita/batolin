@@ -122,7 +122,7 @@ test("the declaration: per_batch, DSH_HOME, start_options, node running dsh, no 
   assert.deepEqual(d.account_env, ["DSH_HOME"]);
   assert.deepEqual(d.start_options, ["provider", "model", "approvals", "approval_timeout_seconds"]);
   assert.equal(d.default_account, "explicit", "~/.dsh only when taken in (4.14)");
-  assert.ok(d.host_process.scripts?.["node"]?.includes("bin/dsh"), "as npm's link is shown");
+  assert.ok(d.host_process.scripts?.["node"]?.includes("dsh"), "as npm's links are shown");
   assert.deepEqual(d.host_process.exe, ["dsh", "node", "bun", "deno"]);
   assert.equal(d.open_command, null);
   assert.equal("attach_command" in d, false);

@@ -8,11 +8,15 @@ export const HOST = "dsh";
 /** The account variable: credentials, sessions and storage all live under it (`~/.dsh` unset). */
 export const ACCOUNT_ENV = ["DSH_HOME"] as const;
 
-/** The scripts that are dsh. ps shows the link npm put in its bin directory, not its target. */
+/**
+ * The scripts that are dsh. ps shows the link that was run, not its target: `bin/dsh` of a global
+ * install, `node_modules/.bin/dsh` of a project's or npx's. So by the name alone; somebody else's
+ * script of that very name is taken for dsh.
+ */
 const SCRIPTS = [
-  "bin/dsh",
+  "dsh",
   "@deepseek-ai/dsh/lib/bin.js",
-  "bin/dsh-tui",
+  "dsh-tui",
   "@deepseek-harness-tui/dsh-tui/bin/dsh-tui.js",
   "@deepseek-harness-tui/dsh-tui/lib/bundle/dsh-adapter/host-entry.js",
 ] as const;

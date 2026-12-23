@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -30,6 +31,7 @@ import {
   ProcessSnapshots,
   parseProcessTable,
 } from "../src/local/proctree.ts";
+import { runPs } from "../src/local/ps.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { identity, inProcessWithStore, Sandbox, testDeclaration } from "./helpers.ts";
 
@@ -66,6 +68,11 @@ const SESSIONS: [string, string, string, string][] = [
   ],
   ["dsh run by bun", "dsh", "bun", `/opt/homebrew/bin/bun ${NPM}/bin/dsh web`],
   ["dsh run by deno", "dsh", "deno", `deno run -A --unstable ${NPM}/bin/dsh web`],
+  ["dsh by npx", "dsh", "node", `${NODE} /Users/alice/.npm/_npx/1a2b/node_modules/.bin/dsh web`],
+  ["dsh of a project", "dsh", "node", "node /Users/alice/app/node_modules/.bin/dsh web"],
+  ["dsh from its directory", "dsh", "node", "node ./dsh web"],
+  ["dsh by its bare name", "dsh", "node", "node dsh web"],
+  ["dsh from npm by deno", "dsh", "deno", "deno run -A npm:@deepseek-ai/dsh web"],
   ["dsh itself", "dsh", "dsh", "dsh --profile web"],
   ["dsh-tui's own process", "dsh", "node", `${NODE} ${TUI}`],
   ["dsh-tui's command", "dsh", "node", `${NODE} ${NPM}/bin/dsh-tui`],
@@ -93,6 +100,9 @@ const PEOPLE: [string, string, string][] = [
     "/Applications/Code.app/Contents/MacOS/Code Helper --type=ptyHost",
   ],
   ["an npm script", "node", "npm run deploy"],
+  // npm shows a line of its own making; the command it runs is a process below it.
+  ["an npm script that runs dsh", "node", `npm run web -- ${NODE} ${NPM}/bin/dsh`],
+  ["npx's own process", "node", "npm exec dsh web"],
   ["npm by its file", "node", `${NODE} ${NPM}/lib/node_modules/npm/bin/npm-cli.js run deploy`],
   ["npx naming dsh", "node", `${NODE} ${NPM}/bin/npx @deepseek-ai/dsh/lib/bin.js`],
   [
@@ -104,7 +114,7 @@ const PEOPLE: [string, string, string][] = [
   ["a program given dsh's path", "node", `node /Users/alice/app/run.js ${NPM}/bin/dsh`],
   ["a script whose name ends alike", "node", "node /Users/alice/app/cabin/dsh.js"],
   ["another bin/…dsh", "node", "node /Users/alice/app/bin/notdsh"],
-  ["a directory whose name ends in bin", "node", "node /Users/alice/cabin/dsh"],
+  ["a script whose name only ends in dsh", "node", "node /Users/alice/app/mydsh"],
   ["an editor on dsh's file", "vim", `vim ${NPM}/lib/node_modules/@deepseek-ai/dsh/lib/bin.js`],
   ["Claude Code's daemon", "claude", "claude daemon run --origin transient"],
   [
@@ -234,6 +244,38 @@ describe("the script an interpreter runs, from one line of ps (4.14 scripts)", (
     assert.equal(script("node /gone/bin/dsh web"), "/gone/bin/dsh", "not a file any more");
     assert.equal(script("node --version"), null);
   });
+});
+
+// Fails if a `ps` a session put first on PATH is run, or the caller's environment changes what ps
+// prints: either makes the session's own command line see no host above it.
+test("the process table is the system's ps, whatever the caller's environment", async (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-fakeps-")));
+  const ran = join(dir, "ran");
+  writeFileSync(join(dir, "ps"), `#!/bin/sh\ntouch '${ran}'\n`, { mode: 0o755 });
+  const before = { PATH: process.env["PATH"], COLUMNS: process.env["COLUMNS"] };
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    for (const [k, v] of Object.entries(before)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  process.env["PATH"] = `${dir}:${before.PATH}`;
+  process.env["COLUMNS"] = "20";
+  const table = await new ProcessSnapshots().fresh();
+  assert.equal(existsSync(ran), false, "the one on PATH was not run");
+  const me = table?.get(process.pid);
+  assert.ok(me && me.args.length > 40, `cut short: ${me?.args}`);
+  // Only Linux's ps cuts lines by COLUMNS: what it is given is looked at as well.
+  const show = join(dir, "show");
+  writeFileSync(show, "#!/bin/sh\nenv\n", { mode: 0o755 });
+  const given = await runPs([], { timeout: 5_000, maxBuffer: 100_000 }, [show]);
+  assert.match(given, /^LC_ALL=C$/m);
+  assert.doesNotMatch(given, /^COLUMNS=|fakeps/m);
+  // None where it is looked for: no table, and the caller is then a session's (4.2).
+  const o = { timeout: 1_000, maxBuffer: 1_000 };
+  await assert.rejects(runPs(["-A"], o, [join(dir, "none")]), /no ps/);
+  await assert.rejects(runPs(["-A"], o, ["/usr/bin/false", "/bin/ps"]), /ps failed/);
 });
 
 // Fails if a session whose prompt names the daemon is read as the daemon, or the daemon is missed.

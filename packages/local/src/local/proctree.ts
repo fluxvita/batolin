@@ -1,5 +1,5 @@
-import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
+import { runPs } from "./ps.ts";
 
 // The process table, to walk from a caller's pid up to its host session (4.2). One snapshot
 // (`ps -A -o pid=,ppid=,uid=,lstart=`) serves every hello within SNAPSHOT_TTL_MS, so a burst of
@@ -92,7 +92,7 @@ interface CommandLine {
  * first word after the executable that is not an option.
  *
  * ps gives one line, so a path with a space (macOS: `~/Library/Application Support/fnm`) is cut
- * into words. The executable is followed to the word that ends in its name; an absolute script
+ * into words. An executable's path is followed to the word that ends in its name; an absolute script
  * path that is no file as cut goes on to the first length that is one.
  */
 export function commandLine(
@@ -102,9 +102,12 @@ export function commandLine(
   file: (path: string) => boolean = isFile,
 ): CommandLine {
   const words = args.split(" ").filter((w) => w !== "");
-  const ends = (w: string) => w === name || w.endsWith(`/${name}`);
-  const exe = words.slice(0, PATH_WORDS_MAX).findIndex(ends);
-  let at = exe < 0 ? 1 : exe + 1;
+  // Only a path is followed. A process may show a line of its own, as npm does: `npm run x -- node
+  // …/bin/dsh` is a person's.
+  const exe = words[0]?.startsWith("/")
+    ? words.slice(0, PATH_WORDS_MAX).findIndex((w) => w.endsWith(`/${name}`))
+    : 0;
+  let at = Math.max(exe, 0) + 1;
   if (!interpreter) return { script: null, rest: words.slice(at) };
   const options = () => {
     while (words[at]?.startsWith("-")) at++;
@@ -307,19 +310,8 @@ export function sameStart(a: string | null, b: string | null): boolean {
 export const processTableForTests: { root?: number } = {};
 
 function readPs(): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(
-      "ps",
-      ["-A", "-o", "pid=,ppid=,uid=,lstart=,ucomm=,args="],
-      {
-        encoding: "utf8",
-        timeout: PS_TIMEOUT_MS,
-        maxBuffer: PS_MAX_BUFFER,
-        // A fixed format for lstart ("Wed Dec  2 15:46:09 2026"), so it parses as a time.
-        env: { ...process.env, LC_ALL: "C" },
-      },
-      // The error is not passed on with its output.
-      (err, stdout) => (err === null ? resolve(stdout) : reject(new Error("ps failed"))),
-    );
+  return runPs(["-A", "-o", "pid=,ppid=,uid=,lstart=,ucomm=,args="], {
+    timeout: PS_TIMEOUT_MS,
+    maxBuffer: PS_MAX_BUFFER,
   });
 }
