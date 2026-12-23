@@ -260,6 +260,9 @@ export class ProcessSnapshots {
     this.read = options.read ?? readPs;
   }
 
+  /** Why the last reading gave no table, for a person; null when it gave one. */
+  problem: string | null = null;
+
   private rooted(table: ProcessTable): ProcessTable {
     const { root } = processTableForTests;
     const entry = root === undefined || this.read !== readPs ? undefined : table.get(root);
@@ -281,8 +284,14 @@ export class ProcessSnapshots {
    */
   fresh(): Promise<ProcessTable | null> {
     const table = this.read().then(
-      (out) => this.rooted(parseProcessTable(out)),
-      () => null,
+      (out) => {
+        this.problem = null;
+        return this.rooted(parseProcessTable(out));
+      },
+      (error: Error) => {
+        this.problem = error.message;
+        return null;
+      },
     );
     this.cached = { at: this.now(), table };
     return table;
