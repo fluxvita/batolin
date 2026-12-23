@@ -109,6 +109,26 @@ describe("whether a sandbox could write batolin's own", () => {
     assert.equal(from({ env: { TMPDIR: p.at("home/.batolin/probe") } }), null);
   });
 
+  // Fails if a seat that can write the whole home directory is started, batolin's own all being
+  // elsewhere: the person's, or the one it is given; or one that works in a project there is not.
+  it("the home directory", (t) => {
+    const p = place(t);
+    for (const d of ["me/project", "other"]) mkdirSync(p.at(d), { recursive: true });
+    const guarded = { ...p.guarded, env: { ...p.guarded.env, HOME: p.at("me") } };
+    const from = (cwd: string, env: Record<string, string> = {}) =>
+      sandboxCovers(
+        "x",
+        FACTS,
+        { argv: ["x"], cwd: p.at(cwd), permission_mode: null, env },
+        guarded,
+      );
+    assert.equal(from("me/project"), null);
+    assert.equal(from("other"), null);
+    assert.match(from("me") ?? "", /could write your home directory, .*\/me$/);
+    assert.match(from("other", { HOME: p.at("other") }) ?? "", /home directory, .*\/other$/);
+    assert.match(from("me", { HOME: p.at("other") }) ?? "", /home directory, .*\/me$/);
+  });
+
   // Fails if a seat runs its host from where it can write, however the host is named: by a path,
   // as recorded, or on PATH; or one elsewhere is refused.
   it("the host's own program", (t) => {

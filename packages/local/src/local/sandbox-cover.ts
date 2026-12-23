@@ -112,6 +112,16 @@ function hostProgram(
   return null;
 }
 
+/**
+ * The home directory, when it can write all of that: hosts' settings and hooks are there, and what
+ * a shell runs when it starts. Working somewhere in it is no matter.
+ */
+function homeDir(start: SeatStart, o: Guarded, writable: readonly string[]) {
+  const homes = [o.env["HOME"] || homedir(), ...(start.env?.["HOME"] ? [start.env["HOME"]] : [])];
+  const path = homes.find((h) => throughWritable(h, writable));
+  return path === undefined ? undefined : { what: "your home directory", path };
+}
+
 /** The host's program such a seat runs, or the Node.js beside it, when it can write that. */
 function ofHost(host: string, start: SeatStart, o: Guarded, writable: readonly string[]) {
   const program = hostProgram(host, start, o, writable);
@@ -167,7 +177,7 @@ function names(dir: string): string[] {
 /**
  * Why a seat of `host`, which has these facts, is not started as `start` says; null when it may
  * be. Its working directory holds one of batolin's or is in it, or a temporary directory holds
- * one; or the host's program, the Node.js beside it, or its account directory is where it can
+ * one; it can write the whole home directory; or the host's program, the Node.js beside it, or its account directory is where it can
  * write.
  */
 export function sandboxCovers(
@@ -183,6 +193,7 @@ export function sandboxCovers(
     o.own.find(
       ({ path }) => throughWritable(path, writable) || throughWritable(start.cwd, [path]),
     ) ??
+    homeDir(start, o, writable) ??
     ofHost(host, start, o, writable) ??
     inAccount(host, start, o, writable);
   if (hit === undefined) return null;
