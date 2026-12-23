@@ -157,6 +157,11 @@ test("runStatusLine: no identity, nothing sent; no command of theirs, nothing sh
   assert.equal(plans.length, 0);
 });
 
+// Fails if the limit is raised: it is how long a person's status line may be held up (4.11).
+test("the time limit: two seconds at most", () => {
+  assert.ok(STATUSLINE_BUDGET_MS <= 2_000, `${STATUSLINE_BUDGET_MS} ms`);
+});
+
 // Fails if a local process that does not answer holds up the person's status line past the
 // time limit.
 test("runStatusLine: a report that hangs does not hold the output up", async () => {
