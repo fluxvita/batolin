@@ -39,12 +39,13 @@
 //   loopback address other than 127.0.0.1 (newHubPlace: ::1, or 127.0.0.2), which the address
 //   check given in-process (LOOPBACK_TOO, the default here) takes.
 
+import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import type { TestContext } from "node:test";
-import type { CommandContext } from "../../src/cli/command.ts";
+import { type CommandContext, EXIT } from "../../src/cli/command.ts";
 import { deviceApproveCommand } from "../../src/cli/commands/device-approve.ts";
 import { COMMANDS, main } from "../../src/cli/main.ts";
 import type { Client } from "../../src/client.ts";
@@ -346,4 +347,61 @@ export async function stopByPid(pid: number, dir: string): Promise<void> {
   const end = Date.now() + 5_000;
   while (processAlive(pid) && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
   if (processAlive(pid)) process.kill(pid, "SIGKILL");
+}
+
+/** `b` joins the hub at `port` as `name` of lan:julian, approved on `a` (device approve). */
+export async function joinTo(a: Computer, b: Computer, port: number, name: string): Promise<void> {
+  const approvals: Promise<Record<string, unknown>>[] = [];
+  const joined = await b.cli(
+    [
+      "device",
+      "join",
+      "--lan",
+      `127.0.0.1:${port}`,
+      "--account",
+      "lan:julian",
+      "--name",
+      name,
+      "--passphrase-file",
+      b.passFile,
+      "--timeout",
+      "30",
+      "--json",
+    ],
+    {
+      onLine: (line) => {
+        const f = JSON.parse(line) as Record<string, unknown>;
+        if (f["state"] === "pending") approvals.push(a.approve(f["user_code"] as string));
+      },
+    },
+  );
+  assert.equal(joined.code, EXIT.ok, joined.stderr + joined.stdout);
+  assert.deepEqual(
+    (await Promise.all(approvals)).map((r) => r["state"]),
+    ["confirmed"],
+  );
+  assert.ok(await b.connected(), `${name}: ${b.cloudState()}`);
+}
+
+/**
+ * Waits until `c` has team's rules (line.list's rules state no longer pending): until then,
+ * everything on the line is refused there (5.0), reading a seat's queue too.
+ */
+export async function rulesHere(c: Computer): Promise<void> {
+  const ok = await until(async () => {
+    const listed = (await c.request("line.list")) as { line: string; rules: { state: string } }[];
+    return listed.some((l) => l.line === "team" && l.rules.state !== "pending");
+  }, 60_000);
+  assert.ok(ok, `${c.name} has team's rules`);
+}
+
+/** Waits until `seat`'s queue on `c` holds `body`; its queue then. */
+export async function arrives(c: Computer, seat: string, body: string): Promise<string[]> {
+  let queued: string[] = [];
+  const ok = await until(async () => {
+    queued = await c.queuedFor("team", seat);
+    return queued.includes(body);
+  }, 30_000);
+  assert.ok(ok, `${c.name}'s ${seat} has "${body}" (it has ${JSON.stringify(queued)})`);
+  return queued;
 }
