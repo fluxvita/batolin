@@ -1099,7 +1099,26 @@ flowchart LR
 - **席位专用的端点**（决定记录 0044）：给宿主沙箱里的席位用，适配器在 `hello` 里声明哪几个权限模式要它（`seat_socket_modes`，每一项都要在 `permission_modes` 里，不写是空数组；自带的宿主里只有 Codex 有，是 `read-only` 和 `workspace-write`）。启动这样的实例时，本机进程为**这一个实例**在 `<数据目录>/s/` 下开一个 unix socket，路径写在 `launch` 事件的 `seat_socket` 里（没开时为 `null`，另带 `reply_blocked` 说明原因），实例环境里的 `BATOLIN_SOCKET` 也是它。
   - 发 `launch` 时还没有实例（`adapter.started` 之后才有，见「启动」）：端点先属于这一次启动，`started` 之后属于它建立的那个实例。在那之前连进来的 `hello`（第一批里的命令可能很早就执行 `batolin`）先不回复，和带这次启动的凭据的 `hello` 一样挂起、同一个上限（上面「调用方」）。启动失败、超时或者被取代的，关掉并删掉端点，等着的回 `not_allowed` 并断开。
   - 从它进来的连接，认定的调用方就是这个席位的这个实例，不看进程号、会话标记、凭据，也不沿进程关系查；绝不会是操作者、适配器或别的席位。`hello` 里说的和它相反（`client.kind` 为 `adapter`，`line` 不是它的，带着不属于它的凭据）的，回 `not_allowed` 并断开；进程号和标记不算，直接忽略。
-  - 只收这些请求，别的一律回 `not_allowed`，以后新增的默认也不收：`msg.publish`、`msg.get`、`msg.recent`、`inbox.take`、`inbox.ack`、`sub.add`、`sub.remove`、`sub.list`、`cap.set`、`seat.report`、`status.get`、`status.follow`、`seat.wait`、`queue.list`、`rules.show`、`rules.explain`。清单连参数一起列：每个请求只收现在规定的参数，以后给它们新加的参数默认也不收，要在这里写明才行，带了回 `not_allowed`（平常的端点上，不认识的参数是忽略）。消息看得到什么，照 4.15「调用方是会话时看得到什么」，不多给。另外收窄：
+  - 只收下面这些请求和参数，别的请求、别的参数一律回 `not_allowed`（平常的端点上，不认识的参数是忽略）。以后新增的请求和参数默认都不收，要加进这张表才行：
+
+    | 请求 | 收的参数 |
+    |---|---|
+    | `msg.publish` | `subject`、`body`、`deliver`、`reply_to`、`refs`；有了 `notify`（决定记录 0046）之后也收。**`urgent` 不收**（4.6）：沙箱里的会话不给打断别人的能力 |
+    | `msg.get` | `message_id`、`as`、`mark_read` |
+    | `msg.recent` | `subject`、`limit`、`before` |
+    | `inbox.take` | `at`、`max_bytes`、`wait_ms` |
+    | `inbox.ack` | `ids`、`stage`、`reason` |
+    | `sub.add` | `subject`、`fallback` |
+    | `sub.remove` | `subject` |
+    | `sub.list`、`queue.list`、`rules.explain` | `seat` |
+    | `cap.set` | `subject`、`deliver` |
+    | `seat.report` | `seq`、`state`、`waiting_for`、`capabilities` |
+    | `status.get` | `seat` |
+    | `status.follow` | `seats` |
+    | `seat.wait` | `seat`、`until`、`timeout_ms`、`after` |
+    | `rules.show` | `line` |
+
+  - 消息看得到什么，照 4.15「调用方是会话时看得到什么」，不多给。另外收窄：
     - `sub.add` 不收 `$sys.` 开头的主题：别的席位的状态用 `status.*` 看，那里只给下面几项。以前已有的订阅（跟着席位名走，4.1）和规则里的静态订阅照常送来。`seat.report` 只收 `seq`、`state`、`waiting_for`、`capabilities`，不收 `session_id`、`observed`：它是哪个会话、宿主那边是什么状态，由适配器说了算。都回 `not_allowed`。
     - `queue.list`、`sub.list`、`rules.explain` 只收它自己的，点名别的席位回 `not_allowed`，`sub.list` 不写 `seat` 时按它自己；`rules.show` 只给它自己的 line。
     - `status.get`、`status.follow`、`seat.wait` 可以问别的席位（发消息之前要知道谁在），但别的席位和来源的状态对象只有这几项：`line`、`seat`、`state`、`since`、`device_name`、`reply_blocked`；别的键一概不带，包括以后新加的（平常的端点上，会话还看得到例如 `open`、`same_name`、`launcher` 里的命令、目录和进程号）。它自己的照常。这是少给，不是保密：只读的沙箱里，会话本来就读得到数据目录里的文件。
