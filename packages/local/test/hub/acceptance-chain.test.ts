@@ -7,7 +7,16 @@ import { hubDir } from "../../src/hub/lan/control.ts";
 import type { MdnsTransport } from "../../src/hub/lan/mdns/service.ts";
 import { startLanHub } from "../../src/hub/lan/start.ts";
 import { connect, testDeclaration } from "../helpers.ts";
-import { type Computer, computer, freePort, newHubPlace, until } from "./lan-network.ts";
+import {
+  arrives,
+  type Computer,
+  computer,
+  freePort,
+  joinTo,
+  newHubPlace,
+  rulesHere,
+  until,
+} from "./lan-network.ts";
 import { LOOPBACK_TOO } from "./lan-rig.ts";
 
 // #188's acceptance: one account, three computers of a LAN network on one machine, used as a
@@ -26,71 +35,12 @@ import { LOOPBACK_TOO } from "./lan-rig.ts";
 //   handover-e2e does); hub handover and hub accept run as a person runs them, the new hub as
 //   hub accept starts it (its real process, on ::1 or 127.0.0.2); messages after the move; desk,
 //   off through it, following the hand-over and getting its message once.
-// Its helpers are there to reuse: joinTo (device join --lan approved on another computer),
-// rulesHere (a line's rules pulled), arrives (a body queued for a seat), freePort, and network
-// (the start both chains share). The computers are lan-network.ts's; its header says how to use
-// them.
+// The computers and the helpers (joinTo, rulesHere, arrives, freePort) are lan-network.ts's; its
+// header says how to use them. network is the start both chains share.
 //
 // The devices' cloud links never look for their hub on the network either (a stand-in for mDNS,
 // lan-network.ts). A hand-over to a real LAN address, a hub process checking it as it runs, is
 // left to acceptance on real machines.
-
-/** `b` joins the hub at `port` as `name` of lan:julian, approved on `a` (device approve). */
-async function joinTo(a: Computer, b: Computer, port: number, name: string): Promise<void> {
-  const approvals: Promise<Record<string, unknown>>[] = [];
-  const joined = await b.cli(
-    [
-      "device",
-      "join",
-      "--lan",
-      `127.0.0.1:${port}`,
-      "--account",
-      "lan:julian",
-      "--name",
-      name,
-      "--passphrase-file",
-      b.passFile,
-      "--timeout",
-      "30",
-      "--json",
-    ],
-    {
-      onLine: (line) => {
-        const f = JSON.parse(line) as Record<string, unknown>;
-        if (f["state"] === "pending") approvals.push(a.approve(f["user_code"] as string));
-      },
-    },
-  );
-  assert.equal(joined.code, EXIT.ok, joined.stderr + joined.stdout);
-  assert.deepEqual(
-    (await Promise.all(approvals)).map((r) => r["state"]),
-    ["confirmed"],
-  );
-  assert.ok(await b.connected(), `${name}: ${b.cloudState()}`);
-}
-
-/**
- * Waits until `c` has team's rules (line.list's rules state no longer pending): until then,
- * everything on the line is refused there (5.0), reading a seat's queue too.
- */
-async function rulesHere(c: Computer): Promise<void> {
-  const ok = await until(async () => {
-    const listed = (await c.request("line.list")) as { line: string; rules: { state: string } }[];
-    return listed.some((l) => l.line === "team" && l.rules.state !== "pending");
-  }, 60_000);
-  assert.ok(ok, `${c.name} has team's rules`);
-}
-
-/** Waits until `seat`'s queue on `c` holds `body`; its queue then. */
-async function arrives(c: Computer, seat: string, body: string): Promise<string[]> {
-  let queued: string[] = [];
-  const ok = await until(async () => {
-    queued = await c.queuedFor("team", seat);
-    return queued.includes(body);
-  }, 30_000);
-  assert.ok(ok, `${c.name}'s ${seat} has "${body}" (it has ${JSON.stringify(queued)})`);
-  return queued;
-}
 
 /**
  * The network both chains start from: box's hub (hub start; with `inProcess`, stopped and run
