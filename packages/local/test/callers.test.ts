@@ -801,8 +801,8 @@ describe("identification edge cases", () => {
     assert.equal(
       (await hello(sb, { pid: 7, client: { kind: "adapter" }, adapter: testDeclaration("x") }))
         .reply["ok"],
-      true,
-      "the adapter still gets in",
+      false,
+      "an adapter does not: whose it is cannot be told",
     );
     assert.deepEqual(await callerOf(sb, { pid: 7 }), { kind: "unclaimed", line: "default" });
     assert.equal(

@@ -7,6 +7,7 @@ import { BuiltinAdapters, type BuiltinChild } from "../src/local/builtin-adapter
 import type { HostSession, HostSessions } from "../src/local/host-sessions.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
+import { runPs } from "../src/local/ps.ts";
 import {
   identity,
   inProcessWithStore,
@@ -71,6 +72,7 @@ async function serve(
   t: TestContext,
   config: Record<string, unknown>,
   requests: [string, () => unknown][] = [],
+  snapshots = new ProcessSnapshots({ read: async () => TABLE }),
 ) {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
@@ -107,7 +109,7 @@ async function serve(
     return {
       ...parts,
       builtin,
-      snapshots: new ProcessSnapshots({ read: async () => TABLE }),
+      snapshots,
       hostSessions: HOSTS,
       requests,
     };
@@ -201,6 +203,27 @@ test("an adapter from the endpoint without a pid that checks out: not_allowed", 
   assert.equal(code(none), "not_allowed", JSON.stringify(none));
   assert.match(JSON.stringify(none), /gives its own process id as pid in hello/);
   assert.equal((await s.hello(await s.endpoint(), 5151))["ok"], true, "one that does");
+});
+
+// Fails if a session gets in as an adapter by making the process table unreadable: a few processes
+// with long command lines take ps's output past its limit. The builtin one still gets in.
+test("a process table too large to read: no adapter from the endpoint", async (t) => {
+  const paths = [process.execPath];
+  const large = () =>
+    runPs(
+      ["-e", 'process.stdout.write("x".repeat(100000))'],
+      { timeout: 10_000, maxBuffer: 1_000 },
+      paths,
+    );
+  await assert.rejects(large(), /ps failed/, "as a table past the limit fails");
+  const snapshots = new ProcessSnapshots({ read: large });
+  const off = { version: 1, adapters: { "claude-code": { builtin: false } } };
+  const s = await serve(t, off, [], snapshots);
+  const posing = await s.hello(await s.endpoint(), 9999);
+  assert.equal(code(posing), "not_allowed", JSON.stringify(posing));
+  assert.match(JSON.stringify(posing), /processes cannot be read/);
+  const on = await serve(t, { version: 1 }, [], snapshots);
+  assert.equal((await on.hello(on.inherited(0), CHILD_PID))["ok"], true, "the inherited one");
 });
 
 // Fails if builtin false still starts the adapter, or refuses an external one, or local.status

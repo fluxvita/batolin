@@ -327,11 +327,18 @@ export class Callers {
             "a command inside a host session cannot connect as an adapter",
           );
         }
-        // Saying nothing of where it comes from is no way around that (4.2).
-        if (where.pid === "unchecked") {
+        // Saying nothing of where it comes from is no way around that (4.2); nor is a process
+        // table that cannot be read, which a session can bring about (ps's output past its limit).
+        if (where.pid !== "checked") {
+          const why =
+            where.pid === "no_table"
+              ? "and this computer's processes cannot be read to check it"
+              : hello.pid === undefined
+                ? "which gave none"
+                : "and the one given could not be checked";
           throw new ProtocolError(
             "not_allowed",
-            `an adapter gives its own process id as pid in hello, ${hello.pid === undefined ? "which gave none" : "and the one given could not be checked"}`,
+            `an adapter gives its own process id as pid in hello, ${why}`,
           );
         }
         // While builtin is true for the host, another adapter is refused, also while the
