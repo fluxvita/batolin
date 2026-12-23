@@ -175,4 +175,27 @@ describe("start --several, two computers from nothing", { skip: NOT_AMONG_FEW },
     });
     all.done();
   });
+
+  // Fails if laptop, its hub gone half way, does not keep what is done; or if the same command,
+  // run as soon as the hub is back, does not go on from there: refused for a connection not back
+  // yet, or asking again for what is done.
+  it("the hub gone half way: laptop goes on with the same command, as soon as it is back", {
+    timeout: 240_000,
+  }, async (t) => {
+    const { all, box, laptop, step, through } = await two(t);
+    await all.step("the hub stops while laptop chooses its lines", async () => {
+      const r = await through(async () => {
+        await box.ok(["hub", "stop"]);
+      }, []);
+      assert.equal(r.code, 1, r.all);
+      assert.deepEqual((await cloud(laptop)).lines, [], "joined, in no line yet");
+    });
+    await all.step("the hub back, the same command at once", async () => {
+      await box.ok(["hub", "start"]);
+      const r = await step(laptop, [{ when: LINES, type: " " }, ...CONFIRM, CURRENT]);
+      assert.equal(r.code, 0, r.all);
+      assert.deepEqual((await cloud(laptop)).lines, ["team"]);
+    });
+    all.done();
+  });
 });
