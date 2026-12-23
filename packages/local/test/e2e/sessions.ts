@@ -37,7 +37,9 @@ export async function sessions(
   });
   t.after(() => adapter.close());
   await adapter.stream("adapter.attach", {}, () => {});
-  const open = seats.map((s, i) => ({ session_id: `s-${s}`, pid: 4242 + i, seat: s }));
+  // Pids above any a system gives (Linux: 2^22 at most): a caller is known as a session by its
+  // process too, so a command here that happened to be given one of these would be refused as one.
+  const open = seats.map((s, i) => ({ session_id: `s-${s}`, pid: 2 ** 22 + 1 + i, seat: s }));
   await adapter.request("adapter.sessions", {
     listed: [{}],
     sessions: open.map(({ seat, ...s }) => ({
