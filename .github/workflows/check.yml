@@ -89,7 +89,20 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Not root (the permission tests refuse to run as root)
         run: test "$(id -u)" != 0
+      # The released batolin the end-to-end tests run beside this one (packages/local/test/e2e/
+      # release.ts): the checkout is shallow, without tags. Without credentials: a public repository.
+      # Tried again a few times; BATOLIN_E2E_TAGS fails those tests, not skips them, without it.
+      - name: The tag of the earlier release
+        run: |
+          for n in 1 2 3 4 5; do
+            git fetch --depth=1 https://github.com/fluxvita/batolin.git tag v0.2.0 && exit 0
+            sleep $((n * 5))
+          done
+          echo "::error::the tag v0.2.0 could not be fetched"
+          exit 1
       - run: pnpm test
+        env:
+          BATOLIN_E2E_TAGS: "1"
 
   dco:
     if: github.event_name == 'pull_request'

@@ -193,6 +193,12 @@ export interface BuiltinOptions {
   enabled: (host: string) => boolean;
   /** Whether the host's command is on PATH. */
   available: (host: string) => boolean;
+  /** The executable `host`'s adapter is started with now; one that changed starts it again. */
+  exe?: (host: string) => string | null;
+  /** Looks for `host`'s executable again if the one recorded is gone; reconcile follows. */
+  refind?: (host: string) => void;
+  /** Whether the adapter of `host` is in the middle of work a stop would cut short. */
+  busy?: (host: string) => boolean;
   /** Whether an adapter other than the builtin one is connected for `host`. */
   externalConnected: (host: string) => boolean;
   start: (host: string) => BuiltinChild;
@@ -219,6 +225,8 @@ interface Slot {
   nextAt: number | null;
   lastExit: number | string | null;
   unavailable: boolean;
+  /** The executable the running child was started with. */
+  exe: string | null;
   /** Resolves when the running child has exited. */
   exited: Promise<void> | null;
 }
@@ -273,11 +281,29 @@ export class BuiltinAdapters {
         continue;
       }
       this.toldDisabled.delete(host);
-      if (s.child !== null || s.timer !== null) continue;
+      if (s.child !== null || s.timer !== null) {
+        this.exeChanged(host, s);
+        continue;
+      }
       this.run(host);
     }
     // builtin true or false, hosts enabled or not: disabled and waiting_external follow it.
     this.changed();
+  }
+
+  /**
+   * The host's executable is another by now (hosts.json brought up to date): the running adapter
+   * would go on with the old one, so it is started again, once no batch of it would be cut short.
+   * None now is no reason to stop it: one gone is looked for again, and what is found starts it
+   * again here.
+   */
+  private exeChanged(host: string, s: Slot): void {
+    if (s.child === null || s.stopping) return;
+    const exe = this.o.exe?.(host) ?? null;
+    if (exe === null) this.o.refind?.(host);
+    if (exe === null || exe === s.exe || this.o.busy?.(host) === true) return;
+    this.o.log(`adapter ${host}: its host's executable is ${exe} now; started again with it`);
+    void this.stopChild(host);
   }
 
   /** The adapter started here said hello (`running`), or its connection is gone. */
@@ -400,6 +426,7 @@ export class BuiltinAdapters {
         nextAt: null,
         lastExit: null,
         unavailable: false,
+        exe: null,
         exited: null,
       };
       this.slots.set(host, s);
@@ -426,6 +453,7 @@ export class BuiltinAdapters {
       return;
     }
     s.unavailable = false;
+    s.exe = this.o.exe?.(host) ?? null;
     let child: BuiltinChild;
     try {
       child = this.o.start(host);
@@ -469,8 +497,9 @@ export class BuiltinAdapters {
       return;
     }
     if (stopped) {
-      // Stopped because builtin became false, which is true again by now: started at once.
-      this.o.log(`adapter ${host}: exited (${how}); builtin is true again, starting it`);
+      // Stopped because builtin became false, which is true again by now, or for its host's
+      // executable: started at once.
+      this.o.log(`adapter ${host}: exited (${how}); starting it again`);
       this.run(host);
       return;
     }

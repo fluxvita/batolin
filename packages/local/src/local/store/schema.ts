@@ -421,6 +421,15 @@ const CLOUD_LINES_INSTANCES_BEFORE = `
   ALTER TABLE cloud_lines ADD COLUMN instances_before INTEGER NOT NULL DEFAULT 0;
 `;
 
+// How an instance came to its seat, when not by its session's name (4.2): `rebound` (seat rebind)
+// or `registered` (the session itself, by the command); and the session's name then, null until
+// the host gives one. Renamed to another seat's name since, it follows. Both null for any other,
+// and for one from before this was recorded: it does not follow.
+const INSTANCE_BECAME = `
+  ALTER TABLE instances ADD COLUMN became TEXT;
+  ALTER TABLE instances ADD COLUMN became_name TEXT;
+`;
+
 // What a launch started with, for the later batches of a per_batch host's instance (4.8, 4.14
 // \`instances\`): JSON {argv, cwd, permission_mode, prompt, env, env_pass}, env as config.json
 // writes it and env_pass by name only: no credential, no value taken from the environment.
@@ -714,6 +723,7 @@ export const MIGRATIONS: readonly string[] = [
   LAUNCH_RUN_SPEC,
   LAUNCHER_START_FAILED,
   CLOUD_LINES_INSTANCES_BEFORE,
+  INSTANCE_BECAME,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

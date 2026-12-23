@@ -159,6 +159,15 @@ test("turnChecks: turn not available on the host's version", () => {
   assert.deepEqual(turnChecks([adapter(null)]), []);
 });
 
+// Fails if a session's name that is no seat's (4.2: a session rebound or registered may have any)
+// is a warning: nothing is wrong with it.
+test("a session named otherwise, no seat's name: nothing", () => {
+  for (const name of ["my notes", "Fix: the build", "default:", ":dev", "a:b:c"]) {
+    const o = seat({ instance: "1.1", host: "claude-code", open: {}, name_mismatch: name });
+    assert.deepEqual(seatChecks([o]), [], name);
+  }
+});
+
 // Fails if a seat whose session is named otherwise (4.2 name_mismatch) is not a warning naming
 // the session's name and what moves it (seat rebind, seat unregister), or one that matches is.
 test("seatChecks: a session named otherwise than its seat", () => {
