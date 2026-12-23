@@ -69,7 +69,16 @@ import {
 } from "../setup-run.ts";
 import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.ts";
 import { doctor } from "./doctor.ts";
-import { createDshProfile, hasDshProfile, olderPlugin, putPlugin } from "./dsh-account.ts";
+import {
+  createDshProfile,
+  hasDshProfile,
+  isOlder,
+  isUpdating,
+  pluginVersion,
+  putCommand,
+  putPlugin,
+  setUpdating,
+} from "./dsh-account.ts";
 import { hookInstall } from "./hook-setup.ts";
 import { connectedWithin } from "./hub.ts";
 
@@ -1492,15 +1501,17 @@ async function dshProfiles(
       );
     return { dsh: null, profiles: [], failed: false };
   }
-  const installed = new Set(
-    new AccountRefs(resolveHome(ctx.env)).profilesOf("dsh", realOrSelf(o.dshHome)),
-  );
+  const home = resolveHome(ctx.env);
+  const installed = new Set(new AccountRefs(home).profilesOf("dsh", realOrSelf(o.dshHome)));
   const profiles: DshPluginStep["profiles"] = [];
   let failed = false;
   for (const name of names) {
     const has = installed.has(name);
-    const old = has ? olderPlugin(o.dshHome, name) : null;
-    if (has && old === null) {
+    const before = has ? pluginVersion(o.dshHome, name) : null;
+    // Not there though an update was begun: that one goes on. Not there otherwise: taken out.
+    const lost = has && before === null && isUpdating(home, o.dshHome, name);
+    if (has && !lost && !isOlder(before)) {
+      if (before !== null) setUpdating(home, o.dshHome, name, false);
       profiles.push({ name, plugin: "installed" });
       continue;
     }
@@ -1520,20 +1531,32 @@ async function dshProfiles(
       [join(profilesDir, name, "package.json")],
       [{ host: "dsh", config_dir: o.dshHome, action: "add" }],
     );
+    if (has) setUpdating(home, o.dshHome, name, true);
     const failure = await putPlugin(ctx, o.client, o.recorder, o.exe, o.dshHome, name);
-    if (failure === null) {
+    // An update is what is there afterwards, not what dsh says of it.
+    const after = has ? pluginVersion(o.dshHome, name) : VERSION;
+    if (has && after !== null) setUpdating(home, o.dshHome, name, false);
+    if (failure === null && after === VERSION) {
       o.recorder.changed(`batolin's dsh plugin put into ${name}`);
       const what =
-        old === null ? `is in ${name}` : `in ${name} is updated from ${old} to ${VERSION}`;
+        !has || before === null
+          ? `is in ${name}`
+          : `in ${name} is updated from ${before} to ${VERSION}`;
       o.say(`dsh: batolin's plugin ${what}: restart dsh with that profile to load it`);
-      profiles.push({ name, plugin: old === null ? "added" : "updated" });
+      profiles.push({ name, plugin: has ? "updated" : "added" });
     } else {
       failed = true;
-      o.say(
-        old === null
-          ? `dsh: batolin's plugin is not in ${name}: ${failure}`
-          : `dsh: batolin's plugin in ${name} is still that of ${old}: ${failure}`,
-      );
+      const why = failure ?? "dsh reported no error";
+      const what = !has
+        ? `is not in ${name}: ${why}`
+        : after === null
+          ? `is no longer in ${name}: ${why}; to put it back: ${putCommand(o.dshHome, name)}`
+          : after === undefined
+            ? `in ${name} cannot be read after its update: ${why}`
+            : after === VERSION
+              ? `in ${name} is that of ${VERSION} now, but dsh failed: ${why}`
+              : `in ${name} is still that of ${after}: ${why}`;
+      o.say(`dsh: batolin's plugin ${what}`);
       profiles.push({ name, plugin: "failed" });
     }
   }
