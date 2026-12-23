@@ -199,6 +199,10 @@ describe("batolin seat add", () => {
     assert.equal(seatsOf(sb.home), undefined, "nothing written");
     const made = await add(["--provider", "deepseek", "--model", "deepseek-chat"]);
     assert.equal(made.code, EXIT.ok, made.stdout + made.stderr);
+    // 4.8 "账号要先接入": declared, and both ways out said, as nobody took ~/.dsh in.
+    assert.match(made.stderr, /seat coder on line team runs in dsh's default account/);
+    assert.match(made.stderr, /which is not taken in, so it is not started \(none is\)/);
+    assert.match(made.stderr, /run batolin account add --host dsh, or name an account/);
     const [seat] = seatsOf(sb.home) as { start: Record<string, unknown> }[];
     assert.deepEqual(seat?.start["argv"], ["dsh", "--profile", "batolin"]);
     assert.deepEqual(seat?.start["options"], { provider: "deepseek", model: "deepseek-chat" });
@@ -208,7 +212,11 @@ describe("batolin seat add", () => {
         .split("\n")
         .filter((l) => l.includes("--from-default-profile"));
     assert.deepEqual(makes(), ["--profile batolin --from-default-profile sdk"]);
+    const config = join(sb.home, "config.json");
+    const taken = { ...JSON.parse(readFileSync(config, "utf8")), adapters: { dsh: { env: {} } } };
+    writeFileSync(config, JSON.stringify(taken), { mode: 0o600 });
     const again = await add(["--provider", "deepseek", "--model", "deepseek-chat", "--replace"]);
+    assert.doesNotMatch(again.stderr, /not taken in/);
     assert.equal(again.code, EXIT.ok, again.stdout + again.stderr);
     assert.doesNotMatch(again.stderr, /was not made/);
     assert.equal(makes().length, 1, "not made again");
@@ -810,9 +818,11 @@ describe("batolin seat add as a session", () => {
     const plain = await run(false, "team:plain", "dsh", dsh(other));
     assert.equal(plain.code, EXIT.ok, plain.stderr);
     assert.doesNotMatch(plain.stderr, /is written as|its account/);
-    // None named: which directory that is, and that it is not taken in here.
+    // None named: which directory that is, and, once declared, that it is not taken in; each on a
+    // line of its own.
     const none = await run(false, "team:none", "dsh", model);
-    assert.match(none.stderr, /has not taken that account in/);
+    assert.equal(none.stderr.match(/not taken in/g)?.length, 1, none.stderr);
+    assert.doesNotMatch(none.stderr, /\?/);
     assert.ok(
       none.stderr.includes(`its account: ${join(home, ".dsh")} (the host's own`),
       none.stderr,

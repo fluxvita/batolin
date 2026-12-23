@@ -31,13 +31,18 @@ import {
 import { join, resolve } from "node:path";
 import { HOST } from "../../adapters/claude-code/declaration.ts";
 import {
+  ALLOW_RULE,
   entryHookSettings,
   type HookOwner,
   type HookPlan,
+  hasAllowRule,
+  planAllowAdd,
+  planAllowRemove,
   planHookInstall,
   planHookUninstall,
   SettingsShapeError,
 } from "../../adapters/claude-code/user-settings.ts";
+import { RequestError } from "../../client.ts";
 import { dataDirId, existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
@@ -45,6 +50,7 @@ import { hookEntryPath, isHookEntryFile, readHookEntry } from "../../hook-entry.
 import { validateConfig } from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
+import { ALLOWED_FILE, readAllowed, recordAllowed } from "../allowed-record.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseSessionDir, SetupRecorder, setupConnection } from "../setup-run.ts";
 import { applySkill, planSkillInstall, planSkillRemove, type SkillPlan } from "../skill.ts";
@@ -100,6 +106,33 @@ export interface DirResult {
    * skipped or failed; uninstall removed, unchanged, kept or failed.
    */
   skill: string;
+  /**
+   * `Bash(batolin:*)` in its permissions.allow (4.13 "放行 batolin 的命令"): install added or
+   * unchanged (there already); uninstall removed or kept (there, and not known to be batolin's);
+   * failed; null when it was not asked for, or there is none.
+   */
+  allowed: "added" | "unchanged" | "removed" | "kept" | "failed" | null;
+}
+
+/** What allowing batolin's commands means (4.13), for the person to read before choosing it. */
+export const ALLOW_MEANS =
+  "every session of the account can then run any batolin command without asking, also to send messages to other seats and wait for them, and so set other seats to work, and to declare new seats; batolin's own rules and usage limits still apply";
+
+/** not_allowed for a session that asks for it: it does not widen its own permissions (4.13). */
+export function refuseAllow(what: string): RequestError {
+  return new RequestError({
+    code: "not_allowed",
+    message: `${what} --allow-batolin is for operators: a session does not widen its own permissions; the person runs it in a terminal`,
+  });
+}
+
+/** Whether the settings of `dir` allow batolin's commands now. */
+export function allowsBatolin(dir: string): boolean {
+  try {
+    return hasAllowRule(readFileSync(join(dir, "settings.json"), "utf8"));
+  } catch {
+    return false;
+  }
 }
 
 /** One directory's plan: its result so far, and what to write when it is to be written. */
@@ -107,6 +140,10 @@ export interface DirPlan {
   out: DirResult;
   changes: string[];
   write: { original: string | null; mode: number; text: string } | null;
+  /** Whether `write` changes the hooks, and not only the permission. */
+  hooks?: boolean;
+  /** The directory (taking out), or the permission in its settings, is not there. */
+  gone?: boolean;
   /** The skill's plan (4.13), carried out after the hooks. */
   skill: SkillPlan<string> | null;
   /** What to do by hand when the file turned into a link meanwhile (the hooks' by default). */
@@ -244,11 +281,15 @@ function backUp(file: string, name: string): string {
 }
 
 /**
- * Asks on the terminal, yes by default: true for an empty line, y or yes. Anything else, Ctrl-C,
- * or the end of input before a line ends is a no.
+ * Asks on the terminal: true for y or yes, and for an empty line when `byDefault`. Anything
+ * else, Ctrl-C, or the end of input before a line ends is a no.
  */
-export async function confirm(ctx: CommandContext, question: string): Promise<boolean> {
-  ctx.stderr.write(`${question} [Y/n] `);
+export async function confirm(
+  ctx: CommandContext,
+  question: string,
+  byDefault = true,
+): Promise<boolean> {
+  ctx.stderr.write(`${question} ${byDefault ? "[Y/n]" : "[y/N]"} `);
   const line = await new Promise<string | null>((done) => {
     let text = "";
     const finish = (answer: string | null) => {
@@ -272,13 +313,17 @@ export async function confirm(ctx: CommandContext, question: string): Promise<bo
     // One question before may have paused it, and listening alone does not start it again.
     ctx.stdin.resume();
   });
-  return line !== null && /^\s*(y(es)?)?\s*$/i.test(line);
+  if (line === null) return false;
+  return line.trim() === "" ? byDefault : /^\s*y(es)?\s*$/i.test(line);
 }
 
 type Mode = "install" | "uninstall";
 
-/** What one directory gets, read now; nothing is written here. */
-function planDir(dir: string, mode: Mode, own: HookOwner): DirPlan {
+/**
+ * What one directory gets, read now; nothing is written here. `allow`: installing, whether
+ * batolin's commands are to be allowed; taking out, whether batolin recorded that it did.
+ */
+function planDir(dir: string, mode: Mode, own: HookOwner, allow: boolean): DirPlan {
   const file = join(dir, "settings.json");
   const out: DirResult = {
     config_dir: dir,
@@ -287,8 +332,9 @@ function planDir(dir: string, mode: Mode, own: HookOwner): DirPlan {
     message: "",
     backup: null,
     skill: mode === "install" ? "skipped" : "unchanged",
+    allowed: null,
   };
-  const plan: DirPlan = { out, changes: [], write: null, skill: null };
+  const plan: DirPlan = { out, changes: [], write: null, hooks: false, skill: null };
   const end = (result: DirResult["result"], message: string): DirPlan => {
     out.result = result;
     out.message = message;
@@ -298,6 +344,7 @@ function planDir(dir: string, mode: Mode, own: HookOwner): DirPlan {
     if (!statSync(dir).isDirectory()) return end("failed", `${dir} is not a directory`);
   } catch {
     // Taking out: no directory, no hooks in it (4.13 hook uninstall's unchanged, "本来就没有").
+    plan.gone = true;
     return mode === "install"
       ? end(
           "skipped",
@@ -326,9 +373,14 @@ function planDir(dir: string, mode: Mode, own: HookOwner): DirPlan {
     }
   }
   let planned: HookPlan;
+  let rule: HookPlan = { text: null, changes: [] };
   try {
     planned =
       mode === "install" ? planHookInstall(original, own) : planHookUninstall(original, own);
+    if (allow) {
+      const base = planned.text ?? original;
+      rule = mode === "install" ? planAllowAdd(base) : planAllowRemove(base);
+    }
   } catch (e) {
     if (e instanceof SettingsShapeError) {
       return end(
@@ -340,7 +392,16 @@ function planDir(dir: string, mode: Mode, own: HookOwner): DirPlan {
     }
     throw e;
   }
-  plan.changes = planned.changes;
+  if (mode === "install") {
+    if (allow) out.allowed = rule.text === null ? "unchanged" : "added";
+    else plan.gone = !hasAllowRule(original);
+  } else if (rule.text !== null) out.allowed = "removed";
+  else if (hasAllowRule(original)) out.allowed = "kept";
+  else plan.gone = true;
+  plan.changes = [...planned.changes, ...rule.changes];
+  const text = rule.text ?? planned.text;
+  if (text !== null) plan.write = { original, mode: fileMode, text };
+  plan.hooks = planned.text !== null;
   if (planned.text === null) {
     return end(
       "unchanged",
@@ -349,7 +410,6 @@ function planDir(dir: string, mode: Mode, own: HookOwner): DirPlan {
         : "there are no hooks of this data directory",
     );
   }
-  plan.write = { original, mode: fileMode, text: planned.text };
   if (mode === "uninstall") return end("removed", "batolin's hooks taken out");
   const replacing = planned.changes.some((c) => c.startsWith("replace "));
   return end(
@@ -441,6 +501,19 @@ function skillLine(r: DirResult): string | null {
   return `  batolin's skill: ${r.skill}`;
 }
 
+/** The permission's line in a directory's text result, or null when there is nothing to say. */
+function allowLine(r: DirResult): string | null {
+  const said = {
+    added: "allowed without asking",
+    unchanged: "allowed already",
+    removed: "no longer allowed without asking",
+    kept: null,
+    failed: "not changed",
+  };
+  const text = r.allowed === null ? null : said[r.allowed];
+  return text === null ? null : `  batolin's commands: ${text}`;
+}
+
 /** Whether `dir` is a directory (following links: an account directory may be one). */
 export function isDirectory(dir: string): boolean {
   try {
@@ -490,9 +563,14 @@ async function runHooks(
   // started, since every change is recorded first; nothing is done when it cannot be reached.
   // Told before anything is started when this environment is a session's.
   const needsYes = () => new UsageError(`${name} needs --yes when a session runs it`);
-  if ((await isSession(ctx, null)) && values["yes"] !== true) throw needsYes();
+  const allowGiven = values["allow-batolin"] === true;
+  const checkSession = () => {
+    if (allowGiven) throw refuseAllow(name);
+    if (values["yes"] !== true) throw needsYes();
+  };
+  if (await isSession(ctx, null)) checkSession();
   const { client, session } = await setupConnection(ctx);
-  if (session && values["yes"] !== true) throw needsYes();
+  if (session) checkSession();
   const recorder = new SetupRecorder(ctx, client, session, setupCommandOf(values, name));
   const own = hookOwner(ctx);
   if (mode === "install") {
@@ -542,7 +620,49 @@ async function runHooks(
 
   // Each directory by its real path: what is checked is what is written to (a link switched
   // meanwhile changes neither), and writeDir checks again just before it replaces the file.
-  const plans = distinct(dirs.map(realOrSame)).map((d) => planDir(d, mode, own));
+  const recorded = readAllowed(own.home);
+  const allowedFile = join(own.home, ALLOWED_FILE);
+  const interactive = (ctx.stdin as { isTTY?: boolean }).isTTY === true;
+  const plans: DirPlan[] = [];
+  for (const d of distinct(dirs.map(realOrSame))) {
+    if (mode === "uninstall") {
+      plans.push(planDir(d, mode, own, "dirs" in recorded && recorded.dirs.has(d)));
+      continue;
+    }
+    let allow = allowGiven;
+    // Offered by hook install itself, in a terminal; start has it in its list, account add not.
+    const offered =
+      !allow &&
+      interactive &&
+      !session &&
+      !ctx.json &&
+      values["yes"] !== true &&
+      values["setup-command"] === undefined &&
+      isDirectory(d) &&
+      !allowsBatolin(d);
+    if (offered) {
+      ctx.stderr.write(`Allow batolin's commands in ${seen(d)} too? ${ALLOW_MEANS}.\n`);
+      allow = await confirm(ctx, "Allow them?", false);
+    }
+    // Not added when it could not be recorded: nothing would take it out again.
+    if (allow && "why" in recorded && !allowsBatolin(d)) {
+      const plan = planDir(d, mode, own, false);
+      plan.out.allowed = "failed";
+      plans.push(plan);
+      ctx.stderr.write(
+        `batolin: warning: batolin's commands are not allowed in ${seen(d)}: ${allowedFile} cannot be read (${recorded.why}), so it could not be recorded: fix it, or delete it if it records nothing you need\n`,
+      );
+      continue;
+    }
+    plans.push(planDir(d, mode, own, allow));
+  }
+  if (mode === "uninstall" && "why" in recorded) {
+    for (const p of plans.filter((x) => x.out.allowed === "kept")) {
+      ctx.stderr.write(
+        `batolin: warning: ${ALLOW_RULE} stays in permissions.allow of ${seen(p.out.settings)}: ${allowedFile} cannot be read (${recorded.why}), so whether batolin put it there is not known: take it out yourself if you do not want it\n`,
+      );
+    }
+  }
   // batolin's skill in each directory there (4.13 "会话怎么知道 batolin"), by this data
   // directory's identifier: made when installing, only read when taking out.
   let dataId: string | null = null;
@@ -595,16 +715,19 @@ async function runHooks(
   }
 
   if (toWrite.length > 0 && values["yes"] !== true) {
-    const interactive = (ctx.stdin as { isTTY?: boolean }).isTTY === true;
     if (!interactive) throw new UsageError(`${name} needs --yes when not run in a terminal`);
     // What is asked names both: the hooks in the settings files, and batolin's skill.
-    const hooks = toWrite.filter((p) => p.write !== null).length;
+    const hooks = toWrite.filter((p) => p.hooks === true).length;
+    const rules = toWrite.filter((p) => ["added", "removed"].includes(p.out.allowed ?? "")).length;
     const skills = toWrite.filter((p) => p.skill?.change != null).length;
     const what = [
       ...(hooks === 0 ? [] : [hooks === 1 ? "the hooks (1 file)" : `the hooks (${hooks} files)`]),
       ...(skills === 0
         ? []
         : [skills === 1 ? "batolin's skill (1 file)" : `batolin's skill (${skills} files)`]),
+      ...(rules === 0
+        ? []
+        : [`the permission for batolin's commands (${rules} file${rules === 1 ? "" : "s"})`]),
     ].join(" and ");
     const question = mode === "install" ? `Write ${what}?` : `Take out ${what}?`;
     if (!(await confirm(ctx, question))) {
@@ -615,6 +738,7 @@ async function runHooks(
           p.write = null;
           p.out.result = "declined";
           p.out.message = "nothing written: you said no";
+          if (p.out.allowed !== "unchanged") p.out.allowed = null;
         }
         if (p.skill !== null && p.skill.change !== null) {
           p.skill.change = null;
@@ -623,15 +747,51 @@ async function runHooks(
       }
     }
   }
+  /** Records that batolin allowed its commands in this directory, or forgets it; or says why not. */
+  const remember = async (p: DirPlan, allowed: boolean): Promise<boolean> => {
+    await recorder.before([allowedFile]);
+    try {
+      recordAllowed(own.home, p.out.config_dir, allowed);
+      recorder.changed(allowedFile);
+      return true;
+    } catch (e) {
+      const why = (e as Error).message;
+      await recorder.failed([allowedFile], why);
+      ctx.stderr.write(
+        allowed
+          ? `batolin: warning: ${allowedFile} could not be written (${why})\n`
+          : `batolin: warning: ${allowedFile} still names ${seen(p.out.config_dir)} (${why})\n`,
+      );
+      return false;
+    }
+  };
   for (const p of plans) {
     if (p.write === null) continue;
     // Recorded first, the copy of the file as it was included; a session's change that cannot
     // be recorded is not made (4.13).
     const backup = p.write.original === null ? null : backupName(p.out.settings, new Date());
+    // The record of the permission goes first (allowed.json): an entry nobody recorded, left by a
+    // run cut short, would never be taken out; a record without one is only forgotten.
+    if (p.out.allowed === "added" && !(await remember(p, true))) {
+      p.write = null;
+      p.out.result = "failed";
+      p.out.message = "nothing written: the permission could not be recorded first";
+      p.out.allowed = "failed";
+      continue;
+    }
     await recorder.before(backup === null ? [p.out.settings] : [p.out.settings, backup]);
     writeDir(p, backup);
-    if (p.out.result === "failed") await recorder.failed([p.out.settings], p.out.message);
-    else recorder.changed(p.out.settings);
+    if (p.out.result === "failed") {
+      if (p.out.allowed === "added") await remember(p, false);
+      if (p.out.allowed !== null) p.out.allowed = "failed";
+      await recorder.failed([p.out.settings], p.out.message);
+    } else recorder.changed(p.out.settings);
+  }
+  // Forgotten once it is out of the settings; so is a record whose settings have no such entry
+  // (a run cut short, one the person took out, a directory gone).
+  for (const p of plans) {
+    const there = "dirs" in recorded && recorded.dirs.has(p.out.config_dir);
+    if (there && (p.out.allowed === "removed" || p.gone === true)) await remember(p, false);
   }
   // The skills, each on its own after the hooks; recorded first like any change (4.13).
   for (const p of plans) {
@@ -654,19 +814,24 @@ async function runHooks(
   const results = plans.map((p) => p.out);
   ctx.emit(results, () =>
     results
-      .filter((r) => planned.has(r) || skillLine(r) !== null)
+      .filter((r) => planned.has(r) || skillLine(r) !== null || allowLine(r) !== null)
       .map((r) =>
         [
           seen(`${r.settings}: ${r.result}: ${r.message}`),
           ...(r.backup === null ? [] : [seen(`  the file as it was: ${r.backup}`)]),
           ...(skillLine(r) === null ? [] : [skillLine(r) as string]),
+          ...(allowLine(r) === null ? [] : [allowLine(r) as string]),
         ].join("\n"),
       )
       .join("\n"),
   );
   // A skill occupied or skipped is said and left for doctor; one that failed fails, as a hook.
   return results.some(
-    (r) => r.result === "failed" || r.result === "skipped" || r.skill === "failed",
+    (r) =>
+      r.result === "failed" ||
+      r.result === "skipped" ||
+      r.skill === "failed" ||
+      r.allowed === "failed",
   )
     ? EXIT.error
     : EXIT.ok;
@@ -675,8 +840,12 @@ async function runHooks(
 export const hookInstall: Command = {
   name: "hook install",
   summary: "add batolin's hooks to your Claude Code settings, for sessions you open yourself",
-  usage: "batolin hook install [--config-dir <directory>]... [--yes]",
-  options: { "config-dir": { type: "string", multiple: true }, yes: { type: "boolean" } },
+  usage: "batolin hook install [--config-dir <directory>]... [--allow-batolin] [--yes]",
+  options: {
+    "config-dir": { type: "string", multiple: true },
+    "allow-batolin": { type: "boolean" },
+    yes: { type: "boolean" },
+  },
   async run(ctx, { values, positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
     return runHooks(ctx, "install", values);

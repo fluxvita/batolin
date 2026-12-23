@@ -166,6 +166,13 @@ export async function dshVersion(
   };
 }
 
+/** What dsh said of its failure, on one line: it goes into a line of ours. */
+const saidBy = (r: { code: number | null; output: string }) =>
+  r.output
+    .trim()
+    .replace(/\s*\n\s*/g, " ")
+    .slice(0, 400) || `dsh exited ${r.code}`;
+
 /** Takes batolin's plugin out of a profile with dsh's own command; null, or what went wrong. */
 export async function removePlugin(
   ctx: CommandContext,
@@ -180,7 +187,7 @@ export async function removePlugin(
     "remove",
     PLUGIN_PACKAGE,
   ]);
-  return r.code === 0 ? null : r.output.trim().slice(0, 400) || `dsh exited ${r.code}`;
+  return r.code === 0 ? null : saidBy(r);
 }
 
 /** The command a person runs to take the plugin out by hand. */
@@ -428,7 +435,7 @@ export async function putPlugin(
   if (r.code !== 0) {
     const packageJson = join(dshHome, "profiles", profile, "package.json");
     await recorder.failed([packageJson], r.output.slice(0, 1024));
-    return r.output.trim().slice(0, 400) || `dsh exited ${r.code}`;
+    return saidBy(r);
   }
   // The dsh that put it there, as found, for account rm and uninstall (4.13 step 2). Not sent
   // by a session: it is a program those run later, and a session may not name it (5).
