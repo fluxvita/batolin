@@ -11,6 +11,9 @@
 import dgram from "node:dgram";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
+// This test is where the process tree begins, as in the other tests (BL_TEST_ROOT_PID): it may
+// itself run inside a host's session, and what it runs is a person's all the same.
+import "../root-tree.ts";
 import { E2E_CONFINED } from "./root.ts";
 
 os.networkInterfaces = () => ({

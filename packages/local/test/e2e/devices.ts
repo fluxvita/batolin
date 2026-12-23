@@ -175,6 +175,7 @@ export function devices(t: TestContext): Devices {
         BATOLIN_HOME: home,
         [E2E_ROOT_ENV]: root,
         NODE_OPTIONS,
+        BL_TEST_ROOT_PID: String(process.pid),
         // Each command loads all of batolin from source: compiled once for this test's processes.
         NODE_COMPILE_CACHE: join(root, "cache"),
         ...(o.answers === undefined ? {} : { [E2E_TERMINAL_ENV]: "1" }),
