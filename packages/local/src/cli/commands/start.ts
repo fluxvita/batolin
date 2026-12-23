@@ -17,7 +17,7 @@
 //
 // Not in a terminal it asks nothing: --yes, --account, --line instead. Operators only.
 
-import { existsSync, lstatSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
@@ -119,6 +119,28 @@ export interface SingleHost {
   found_by?: FoundBy;
 }
 
+/** Whether `path` is a directory, or a link to one. */
+function leadsToDir(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Why Antigravity cannot be chosen: its configuration directory is not there, or is no directory. */
+function noConfigDir(config: string): string {
+  let there = true;
+  try {
+    lstatSync(config);
+  } catch {
+    there = false;
+  }
+  return there
+    ? `cannot be taken in: ${config} is not a directory (a file, or a link that leads nowhere): put that right, then run batolin start again`
+    : "cannot be taken in yet, as it has no ~/.gemini/config: open Antigravity (the app or agy) once, then run batolin start again";
+}
+
 /** The hosts with one login start lists (4.13): Antigravity, when found or enabled. */
 export function singleHosts(
   home: string,
@@ -138,6 +160,7 @@ export function singleHosts(
   const found =
     homeDir !== "" &&
     ["antigravity", "antigravity-cli"].some((d) => isDir(join(homeDir, ".gemini", d)));
+  const config = join(homeDir, ".gemini", "config");
   const out: SingleHost[] =
     !found && !enabled
       ? []
@@ -147,13 +170,9 @@ export function singleHosts(
             label: "Antigravity (one login: the app and agy)",
             enabled,
             selected: enabled,
-            // Its plugin goes in there, and only Antigravity makes it.
-            ...(enabled || existsSync(join(homeDir, ".gemini", "config"))
-              ? {}
-              : {
-                  blocked:
-                    "cannot be taken in yet, as it has no ~/.gemini/config: open Antigravity (the app or agy) once, then run btl start again",
-                }),
+            // Its plugin goes in there, and only Antigravity makes it. A link that leads to a
+            // directory is refused when it is chosen, with why (pluginBlocker).
+            ...(enabled || leadsToDir(config) ? {} : { blocked: noConfigDir(config) }),
             scan: null,
             hook: null,
           },

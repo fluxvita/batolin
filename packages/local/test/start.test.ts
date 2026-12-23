@@ -746,6 +746,24 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
     }
   });
 
+  // Fails if a ~/.gemini/config that is a file, or a link that leads nowhere, is said to be
+  // missing: opening Antigravity would not help.
+  it("~/.gemini/config is no directory: said so", async (t) => {
+    for (const link of [true, false]) {
+      const s = await serve(t);
+      const config = join(s.home, ".gemini", "config");
+      mkdirSync(join(s.home, ".gemini", "antigravity"), { recursive: true });
+      if (link) symlinkSync(join(s.home, "gone"), config);
+      else writeFileSync(config, "");
+      const term = terminal();
+      const run = startIn(s, term, []);
+      await term.type("Add a path", KEY.ctrlC);
+      await run;
+      assert.match(term.out(), /cannot be taken in: .*config is not a directory/);
+      assert.doesNotMatch(term.out(), /open Antigravity/);
+    }
+  });
+
   // Fails if answering yes for it turns it on although its plugin cannot be put there
   // (~/.gemini/config is a link): on, with nothing to bring messages in.
   it("chosen, but its plugin cannot be put there: not turned on", async (t) => {
