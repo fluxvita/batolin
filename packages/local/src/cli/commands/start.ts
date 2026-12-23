@@ -69,7 +69,16 @@ import {
 } from "../setup-run.ts";
 import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.ts";
 import { doctor } from "./doctor.ts";
-import { createDshProfile, hasDshProfile, putPlugin } from "./dsh-account.ts";
+import {
+  createDshProfile,
+  hasDshProfile,
+  isOlder,
+  isUpdating,
+  pluginVersion,
+  putBack,
+  putPlugin,
+  setUpdating,
+} from "./dsh-account.ts";
 import { ALLOW_MEANS, allowsBatolin, hookInstall, refuseAllow } from "./hook-setup.ts";
 import { connectedWithin } from "./hub.ts";
 
@@ -99,6 +108,8 @@ export interface StartDeps {
   /** The process table and an environment reader, for the running hosts' accounts (tests). */
   processes?: () => Promise<CommandTable | null>;
   readEnv?: EnvReader;
+  /** Reads the process table once, for whether there is a ps at all (tests). */
+  snapshots?: () => ProcessSnapshots;
   /** Homebrew's and the system's bin directories to look in for the hosts (tests: none). */
   systemDirs?: readonly { dir: string; found_by: HostFoundBy }[];
   /** Points the fixed hook entry (writeHookEntry; tests). */
@@ -672,6 +683,15 @@ export function startCommand(deps: StartDeps = {}): Command {
     },
     async run(ctx, { values, positionals }) {
       if (positionals.length > 0) throw new UsageError("takes no arguments");
+      // Without ps every command would count as a session's (4.2, 4.13): said before anything.
+      const ps = (deps.snapshots ?? (() => new ProcessSnapshots()))();
+      if ((await ps.fresh()) === null && ps.failure === "missing") {
+        throw new RequestError({
+          code: "not_allowed",
+          message:
+            "batolin needs ps, which is not on this computer: install it (on Debian and Ubuntu the package procps), then run batolin start again; nothing was changed",
+        });
+      }
       // Sessions too (4.13 "接入命令"), as if not in a terminal. Told before anything is started
       // when this environment is a session's; again once connected, by the connection.
       const yes = values["yes"] === true;
@@ -1482,7 +1502,7 @@ const INSTALL: Record<string, string> = {
 /** Step 2's dsh plugin (4.13): the dsh used, each profile and what became of the plugin in it. */
 export interface DshPluginStep {
   dsh: { path: string; version: string } | null;
-  profiles: { name: string; plugin: "installed" | "added" | "skipped" | "failed" }[];
+  profiles: { name: string; plugin: "installed" | "added" | "updated" | "skipped" | "failed" }[];
   failed: boolean;
 }
 
@@ -1490,6 +1510,8 @@ export interface DshPluginStep {
  * The profiles of a dsh account taken in, and batolin's plugin put into those chosen (4.13 step 2,
  * 4.11 "dsh"): asked one by one in a terminal (not chosen unless said), else only those named
  * with --dsh-profile. With no usable dsh, none listed, none put in; failed if some were named.
+ * One that has the plugin of an older batolin gets this one's, asked or not: it was chosen once,
+ * and nothing else brings it up to date after an upgrade.
  */
 async function dshProfiles(
   ctx: CommandContext,
@@ -1542,17 +1564,22 @@ async function dshProfiles(
       );
     return { dsh: null, profiles: [], failed: false };
   }
-  const installed = new Set(
-    new AccountRefs(resolveHome(ctx.env)).profilesOf("dsh", realOrSelf(o.dshHome)),
-  );
+  const home = resolveHome(ctx.env);
+  const installed = new Set(new AccountRefs(home).profilesOf("dsh", realOrSelf(o.dshHome)));
   const profiles: DshPluginStep["profiles"] = [];
   let failed = false;
   for (const name of names) {
-    if (installed.has(name)) {
+    const has = installed.has(name);
+    const before = has ? pluginVersion(o.dshHome, name) : null;
+    // Not there, or half there, though an update was begun: that one goes on. Else not there: a
+    // person took it out.
+    const lost = has && typeof before !== "string" && isUpdating(home, o.dshHome, name);
+    if (has && !lost && !isOlder(before)) {
+      if (typeof before === "string") setUpdating(home, o.dshHome, name, false);
       profiles.push({ name, plugin: "installed" });
       continue;
     }
-    let chosen = o.named.includes(name);
+    let chosen = has || o.named.includes(name);
     if (!chosen && o.ask) {
       chosen = await askYes(
         ctx,
@@ -1568,14 +1595,32 @@ async function dshProfiles(
       [join(profilesDir, name, "package.json")],
       [{ host: "dsh", config_dir: o.dshHome, action: "add" }],
     );
+    if (has) setUpdating(home, o.dshHome, name, true);
     const failure = await putPlugin(ctx, o.client, o.recorder, o.exe, o.dshHome, name);
-    if (failure === null) {
+    // An update is what is there afterwards, not what dsh says of it.
+    const after = has ? pluginVersion(o.dshHome, name) : VERSION;
+    if (has && typeof after === "string") setUpdating(home, o.dshHome, name, false);
+    if (failure === null && after === VERSION) {
       o.recorder.changed(`batolin's dsh plugin put into ${name}`);
-      o.say(`dsh: batolin's plugin is in ${name}: restart dsh with that profile to load it`);
-      profiles.push({ name, plugin: "added" });
+      const what =
+        !has || typeof before !== "string"
+          ? `is in ${name}`
+          : `in ${name} is updated from ${before} to ${VERSION}`;
+      o.say(`dsh: batolin's plugin ${what}: restart dsh with that profile to load it`);
+      profiles.push({ name, plugin: has ? "updated" : "added" });
     } else {
       failed = true;
-      o.say(`dsh: batolin's plugin is not in ${name}: ${failure}`);
+      const why = failure ?? "dsh reported no error";
+      const what = !has
+        ? `is not in ${name}: ${why}`
+        : after === null
+          ? `is no longer in ${name}: ${why}${putBack(o.dshHome, name)}`
+          : after === undefined
+            ? `in ${name} cannot be read after its update: ${why}${putBack(o.dshHome, name)}`
+            : after === VERSION
+              ? `in ${name} is that of ${VERSION} now, but dsh failed: ${why}`
+              : `in ${name} is still that of ${after}: ${why}`;
+      o.say(`dsh: batolin's plugin ${what}`);
       profiles.push({ name, plugin: "failed" });
     }
   }

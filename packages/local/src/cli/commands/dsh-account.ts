@@ -11,16 +11,19 @@
 // not take this plugin.
 
 import { spawn } from "node:child_process";
-import { mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { PLUGIN_PACKAGE, pluginFiles } from "../../adapters/dsh/plugin-files.ts";
 import type { Client } from "../../client.ts";
+import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
 import { PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
 import { currentHosts, findHost, givenPath, stablePath } from "../../local/host-exe.ts";
-import { seen } from "../../seen.ts";
+import { allSeen, seen } from "../../seen.ts";
+import { compareVersions } from "../../semver.ts";
+import { quoteWord } from "../../ui/shell.ts";
 import { VERSION } from "../../version.ts";
 import { type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseExe, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
@@ -337,6 +340,64 @@ export async function dshAccountAdd(
 }
 
 /**
+ * The version of batolin's plugin in a profile, from the plugin's own package.json there: null
+ * when it is not there, undefined when that cannot be read.
+ */
+export function pluginVersion(dshHome: string, profile: string): string | null | undefined {
+  const file = join(dshHome, "profiles", profile, "node_modules", PLUGIN_PACKAGE, "package.json");
+  try {
+    const { version } = JSON.parse(readFileSync(file, "utf8")) as { version?: unknown };
+    return typeof version === "string" ? version : undefined;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : undefined;
+  }
+}
+
+/** Whether that version is of an older batolin than this one (one not a version is not). */
+export function isOlder(version: string | null | undefined): version is string {
+  const order = compareVersions(version, VERSION);
+  return order !== null && order < 0;
+}
+
+/**
+ * The profiles whose plugin is being updated (`<data dir>/dsh-plugin-updating.json`), written
+ * before and cleared once the plugin is seen there: dsh's package manager may take the old one out
+ * and fail before the new one is in, which would else look like one a person took out.
+ */
+const UPDATING = "dsh-plugin-updating.json";
+
+function updatingOf(home: string): [string, string][] {
+  try {
+    const doc = JSON.parse(readOwnFile(join(home, UPDATING)) ?? "[]") as unknown;
+    if (!Array.isArray(doc)) return [];
+    return doc.filter(
+      (e): e is [string, string] =>
+        Array.isArray(e) && e.length === 2 && e.every((x) => typeof x === "string"),
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** Whether an update of the plugin in this profile was begun and not seen done. */
+export function isUpdating(home: string, dshHome: string, profile: string): boolean {
+  return updatingOf(home).some(([h, p]) => h === dshHome && p === profile);
+}
+
+export function setUpdating(home: string, dshHome: string, profile: string, on: boolean): void {
+  if (isUpdating(home, dshHome, profile) === on) return;
+  const others = updatingOf(home).filter(([h, p]) => h !== dshHome || p !== profile);
+  const all = on ? [...others, [dshHome, profile]] : others;
+  replaceOwnFile(home, UPDATING, `${JSON.stringify(all)}\n`);
+}
+
+/** How to put the plugin back into a profile; none for a directory whose name is not all seen. */
+export const putBack = (dshHome: string, profile: string) =>
+  allSeen(dshHome)
+    ? `; to put it back: batolin account add --host dsh ${quoteWord(dshHome)} --profile ${profile}`
+    : "";
+
+/**
  * Puts batolin's plugin into a profile of a dsh account taken in (4.11 "dsh"): its files as this
  * batolin writes them, dsh's own `plugin add`, then the profile recorded (accounts.json
  * `profiles`), so account rm and uninstall take it out again. The failure's text, or null.
@@ -352,8 +413,10 @@ export async function putPlugin(
 ): Promise<string | null> {
   const pluginDir = join(resolveHome(ctx.env), "dsh-plugin");
   mkdirSync(pluginDir, { recursive: true, mode: 0o700 });
+  // Each a new file, never written in place: a profile's copies are hard links to these (pnpm's
+  // way with a directory), and would change with them, unasked and before dsh is run.
   for (const [name, text] of Object.entries(pluginFiles(VERSION))) {
-    writeFileSync(join(pluginDir, name), text, { mode: 0o600 });
+    replaceOwnFile(pluginDir, name, text);
   }
   const r = await runDsh(ctx, exe, dshHome, [
     "plugin",

@@ -16,6 +16,7 @@ import { join, resolve } from "node:path";
 import { RequestError } from "../../client.ts";
 import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
+import { readOnlyModes } from "../../local/config-guard.ts";
 import {
   DEFAULT_DSH_PROFILE,
   defaultArgv,
@@ -25,6 +26,7 @@ import {
 import {
   asTakenIn,
   builtinSeatFacts,
+  ownTakenIn,
   type SeatHostFacts,
   sessionSeatProblem,
 } from "../../local/seat-session.ts";
@@ -168,17 +170,21 @@ export const seatAdd: Command = {
 
     // The account the seat runs in: the one named, else the default (4.11 "dsh").
     const dshHome = account ?? join(ctx.env["HOME"] || homedir(), ".dsh");
+    // local.status does not say default_account: a host of batolin's own keeps its own.
+    const online = status.adapters?.find((a) => a.host === host);
+    const facts =
+      online === undefined ? builtinSeatFacts(host) : { ...builtinSeatFacts(host), ...online };
+    const accounts = status.configured_accounts ?? [];
+    // The host's own directory, which none named means, whatever adapters.<host>.env says.
+    const ownDir = OWN_DIR[host];
+    const own = ownDir === undefined ? null : realOr(join(ctx.env["HOME"] || homedir(), ownDir));
     // Everything that may refuse it, before anything is asked, recorded or made. Held here to a
     // session's limits too: the local process may not see that this is a session's command.
     if (session) {
-      // local.status does not say default_account: a host of batolin's own keeps its own.
-      const online = status.adapters?.find((a) => a.host === host);
-      const facts =
-        online === undefined ? builtinSeatFacts(host) : { ...builtinSeatFacts(host), ...online };
       const why = sessionSeatProblem(params, {
         facts,
-        accounts: status.configured_accounts ?? [],
-        defaultDir: host === "dsh" ? realOr(dshHome) : null,
+        accounts,
+        defaultDir: own,
         wildcards: status.wildcard_seats ?? [],
       });
       if (why !== null) {
@@ -188,17 +194,17 @@ export const seatAdd: Command = {
         });
       }
     }
-    // The local process writes the account as the one taken in that it is (seat.add): shown. None
-    // named is the host's own directory, whatever adapters.<host>.env says.
-    const variable = (status.adapters?.find((a) => a.host === host) ?? builtinSeatFacts(host))
-      ?.account_env[0];
-    const ownDir = OWN_DIR[host];
-    const own = ownDir === undefined ? null : realOr(join(ctx.env["HOME"] || homedir(), ownDir));
+    // The local process writes the account as the one taken in that it is (seat.add): shown.
+    const variable = facts?.account_env[0];
     let accountAs: string | null = null;
     if (account === undefined) {
-      if (own !== null) accountAs = `its account: ${own} (the host's own; --account names another)`;
+      if (own !== null) {
+        accountAs = `its account: ${own} (the host's own; --account names another)`;
+        if (facts !== undefined && !ownTakenIn(host, facts, accounts, own)) {
+          accountAs += "\nbatolin has not taken that account in: batolin account add does";
+        }
+      }
     } else if (variable !== undefined) {
-      const accounts = status.configured_accounts ?? [];
       const { written } = asTakenIn(host, account, variable, accounts, own);
       if (written === null) {
         accountAs = `its account: ${own} (the host's own, which is what none written means)`;
@@ -232,6 +238,13 @@ export const seatAdd: Command = {
     const makeProfile = host === "dsh" && argv[0] === "dsh" && !hasDshProfile(dshHome, profile);
     if (accountAs !== null) {
       say(accountAs);
+    }
+    // Where a person can still choose (4.13): one process per batch, so a command's session is
+    // not told for certain.
+    if (host === "dsh" && readOnlyModes(host, false, undefined).includes(String(mode))) {
+      ctx.stderr.write(
+        `read-only: for as long as this seat has an instance, an idle one too, no ${host} session, your own included, can change batolin's configuration; you can in a terminal of your own\n`,
+      );
     }
     if (makeProfile) {
       say(

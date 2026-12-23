@@ -69,6 +69,12 @@ export interface AdapterDeclaration {
   permission_modes: string[];
   skip_permission_modes: string[];
   /**
+   * 4.14 `read_only_permission_modes`, optional, each in `permission_modes`: a seat batolin
+   * started in one of them does not change batolin's configuration (4.13). Absent means none;
+   * kept absent when the declaration leaves it out.
+   */
+  read_only_permission_modes?: string[];
+  /**
    * 4.14 `session_permission_modes`, optional: the modes a session may declare a seat with (4.13
    * "声明一个席位"): each asks as much as the default, or more. Absent means none: a session then
    * leaves the mode out. Kept absent when the declaration leaves it out.
@@ -383,6 +389,17 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   }
   within("session_env", "session_only_env");
   within("skip_permission_modes", "permission_modes");
+  const readOnly = optionalStrings(
+    value,
+    "read_only_permission_modes",
+    "adapter.read_only_permission_modes",
+  );
+  const unknown = readOnly?.find((mode) => !lists.permission_modes.includes(mode));
+  if (unknown !== undefined) {
+    throw bad(
+      `adapter.read_only_permission_modes has ${echo(unknown)}, which adapter.permission_modes does not list`,
+    );
+  }
   const sessionModes = optionalStrings(
     value,
     "session_permission_modes",
@@ -429,6 +446,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
       "adapter.default_capabilities",
     ),
     ...lists,
+    ...(readOnly === undefined ? {} : { read_only_permission_modes: readOnly }),
     open_command: openCommand(value["open_command"], Object.hasOwn(value, "open_command")),
     ...attachField(value),
     ...(accounts === undefined ? {} : { accounts }),

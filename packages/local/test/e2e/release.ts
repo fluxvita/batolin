@@ -21,6 +21,16 @@ export function hasTag(tag: string): boolean {
   }
 }
 
+/** Set where the tags must be there (CI): without one its tests fail instead of being skipped. */
+const REQUIRED = process.env["BATOLIN_E2E_TAGS"] === "1";
+
+/** A test's `skip` when it needs `tag`: false when it is to run, else why not and what to do. */
+export function withoutTag(tag: string): false | string {
+  return hasTag(tag) || REQUIRED
+    ? false
+    : `NOT RUN: no tag ${tag} in this clone: git fetch --depth=1 origin tag ${tag}`;
+}
+
 /** The sources of `tag` put under `root`: the URL of its packages/local/src/ (Device.runs). */
 export function released(root: string, tag: string): string {
   const dir = join(root, tag);

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -1027,6 +1028,128 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
     assert.equal(existsSync(profile), true);
     assert.equal(await start("--dsh-seat-profile"), null);
     assert.deepEqual(makes(), ["--profile batolin --from-default-profile sdk"]);
+  });
+
+  // Fails if, after an upgrade, a profile keeps the older batolin's plugin (also with --yes, as it
+  // was chosen once), the person is not told to restart dsh; one never chosen gets it so; or one
+  // that is current, newer, or was taken out by hand is touched. Or if a second profile's plugin
+  // changes with the first's (its files are links to batolin's) and is taken for current.
+  it("a profile with an older batolin's plugin: brought up to date", async (t) => {
+    const s = await serve(t);
+    const profiles = join(s.home, ".dsh", "profiles");
+    for (const p of ["web", "tui"]) mkdirSync(join(profiles, p), { recursive: true });
+    const says = join(s.home, "dsh-does");
+    const calls = join(s.home, "dsh-calls.log");
+    const dsh = join(s.home, "dsh");
+    // As dsh (its pnpm): `plugin --profile <p> add file:<dir>` links the package's files into the
+    // profile, in place of those there. "lose": those taken out, then it fails; "half": one of
+    // them cut short, then it fails; "idle": nothing
+    // done and no error; "fail": nothing done.
+    const script = [
+      "#!/bin/sh",
+      '[ "$1" = "--version" ] && echo 0.3.0 && exit 0',
+      `echo "$*" >> ${JSON.stringify(calls)}`,
+      `to="${profiles}/$3/node_modules/batolin-dsh-plugin"`,
+      `does=$(cat ${JSON.stringify(says)} 2>/dev/null)`,
+      '[ "$does" = idle ] && exit 0',
+      '[ "$does" = fail ] && echo "no network" && exit 1',
+      'rm -rf "$to"',
+      '[ "$does" = lose ] && echo "no space left" && exit 1',
+      'mkdir -p "$to"',
+      `[ "$does" = half ] && echo '{"na' > "$to/package.json" && echo "killed" && exit 1`,
+      'ln "${5#file:}"/* "$to"/',
+      "",
+    ].join("\n");
+    writeFileSync(dsh, script, { mode: 0o755 });
+    const put = ["account", "add", "--host", "dsh", "--profile", "web", "--dsh", dsh, "--yes"];
+    const added = await cli(put, s.env);
+    assert.equal(added.code, EXIT.ok, added.stderr);
+    const file = join(profiles, "web", "node_modules", "batolin-dsh-plugin", "package.json");
+    const version = (v?: string) => {
+      const doc = JSON.parse(readFileSync(file, "utf8")) as { version: string };
+      if (v !== undefined) {
+        rmSync(file);
+        writeFileSync(file, JSON.stringify({ ...doc, version: v }));
+      }
+      return doc.version;
+    };
+    const start = async () => {
+      writeFileSync(calls, "");
+      const r = await cli(["start", "--yes", "--exe", `dsh=${dsh}`, "--json"], s.env);
+      const mine = (JSON.parse(r.stdout).accounts as { host: string; profiles?: unknown }[]).find(
+        (a) => a.host === "dsh",
+      );
+      return { profiles: mine?.profiles, ran: readFileSync(calls, "utf8") };
+    };
+    const is = (web: string) => [
+      { name: "tui", plugin: "skipped" },
+      { name: "web", plugin: web },
+    ];
+    for (const same of [VERSION, "99.0.0"]) {
+      version(same);
+      assert.deepEqual(await start(), { profiles: is("installed"), ran: "" }, same);
+    }
+    version("0.1.0");
+    const updated = await start();
+    assert.deepEqual(updated.profiles, is("updated"));
+    assert.match(updated.ran, /^plugin --profile web add file:\S+\n$/);
+    assert.equal(version(), VERSION);
+    version("0.1.0");
+    const said = (await cli(["start", "--yes", "--exe", `dsh=${dsh}`], s.env)).stdout;
+    assert.match(
+      said,
+      /plugin in web is updated from 0\.1\.0 to \S+: restart dsh with that profile/,
+    );
+    rmSync(join(profiles, "web", "node_modules"), { recursive: true });
+    assert.deepEqual(await start(), { profiles: is("installed"), ran: "" }, "taken out by hand");
+    // What dsh did, as found there afterwards and not as it says.
+    const told = async (does: string) => {
+      writeFileSync(says, does);
+      return await cli(["start", "--yes", "--exe", `dsh=${dsh}`], s.env);
+    };
+    assert.equal((await cli(put, s.env)).code, EXIT.ok);
+    for (const [does, text] of [
+      ["fail", /plugin in web is still that of 0\.1\.0: no network/],
+      ["idle", /plugin in web is still that of 0\.1\.0: dsh reported no error/],
+      [
+        "lose",
+        /plugin is no longer in web: no space left; to put it back: batolin account add --host dsh \S+\/\.dsh --profile web/,
+      ],
+    ] as const) {
+      if (does !== "lose") version("0.1.0");
+      const r = await told(does);
+      assert.match(r.stdout, text);
+      assert.notEqual(r.code, EXIT.ok, does);
+    }
+    assert.throws(() => version(), "gone");
+    for (let i = 0; i < 2; i++) {
+      const r = await told("half");
+      assert.match(r.stdout, /plugin in web cannot be read after its update: killed; to put it/);
+      assert.notEqual(r.code, EXIT.ok, "said each time");
+    }
+    writeFileSync(says, "");
+    assert.deepEqual((await start()).profiles, is("updated"), "the update begun goes on");
+    assert.equal(version(), VERSION);
+    rmSync(join(profiles, "web", "node_modules"), { recursive: true });
+    assert.deepEqual(await start(), { profiles: is("installed"), ran: "" }, "only that once");
+    // Two profiles with one batolin's files, linked: each is brought up to date.
+    for (const p of ["web", "tui"]) {
+      const at = put.map((a) => (a === "web" ? p : a));
+      assert.equal((await cli(at, s.env)).code, EXIT.ok);
+    }
+    const shared = join(s.env["BATOLIN_HOME"] as string, "dsh-plugin", "package.json");
+    const doc = JSON.parse(readFileSync(shared, "utf8")) as object;
+    writeFileSync(shared, JSON.stringify({ ...doc, version: "0.1.0" }));
+    for (const p of ["web", "tui"]) {
+      const its = join(profiles, p, "node_modules", "batolin-dsh-plugin", "package.json");
+      rmSync(its);
+      linkSync(shared, its);
+    }
+    assert.equal(version(), "0.1.0", "linked");
+    assert.deepEqual((await start()).profiles, [
+      { name: "tui", plugin: "updated" },
+      { name: "web", plugin: "updated" },
+    ]);
   });
 
   // Fails if, with --yes, a profile not named with --dsh-profile gets the plugin, the named one
