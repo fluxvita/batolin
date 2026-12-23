@@ -13,6 +13,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { UNSEEN } from "../cloud/join.ts";
 import { readOwnFile, replaceOwnFile } from "../files.ts";
+import { fileThere, givenPath } from "./host-exe.ts";
 
 export const ACCOUNTS_FILE = "accounts.json";
 
@@ -35,7 +36,7 @@ interface Entry {
   label: string;
   /** dsh: the profiles batolin's plugin was installed into (4.11 "dsh"), to take it out again. */
   profiles?: string[];
-  /** dsh: the real path of the dsh the plugin was last installed with (4.13 step 2). */
+  /** dsh: the dsh the plugin was last installed with (4.13 step 2). */
   dsh?: string;
 }
 
@@ -142,6 +143,8 @@ export class AccountRefs {
   ): boolean {
     if (!PROFILE_NAME.test(profile)) return false;
     if (dsh !== null && (!isAbsolute(dsh) || basename(dsh) !== "dsh")) return false;
+    // Never under fnm's directory of one shell, which goes (host-exe.ts).
+    if (dsh !== null) dsh = givenPath(dsh);
     const entries = this.load();
     const e = entries.find((x) => keyOf(x.host, x.config_dir) === keyOf(host, configDir));
     if (e === undefined) return false;
@@ -155,7 +158,16 @@ export class AccountRefs {
 
   /** The dsh recorded for an account (read before it is taken out), or null. */
   dshOf(host: string, configDir: string | null): string | null {
-    const e = this.load().find((x) => keyOf(x.host, x.config_dir) === keyOf(host, configDir));
+    const entries = this.load();
+    const e = entries.find((x) => keyOf(x.host, x.config_dir) === keyOf(host, configDir));
+    // One an older batolin kept under fnm's directory of a shell: given right, and written so.
+    if (e?.dsh !== undefined && fileThere(e.dsh)) {
+      const now = givenPath(e.dsh);
+      if (now !== e.dsh) {
+        e.dsh = now;
+        this.save(entries);
+      }
+    }
     return e?.dsh ?? null;
   }
 

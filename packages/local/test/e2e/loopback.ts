@@ -12,9 +12,6 @@ import dgram from "node:dgram";
 import { existsSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
-// This test is where the process tree begins, as in the other tests (BL_TEST_ROOT_PID): it may
-// itself run inside a host's session, and what it runs is a person's all the same.
-import "../root-tree.ts";
 import { E2E_ALSO_ENV, E2E_CONFINED, E2E_SRC_ENV } from "./root.ts";
 
 os.networkInterfaces = () => ({
@@ -33,6 +30,15 @@ dgram.createSocket = () => {
   throw new Error("no UDP in these tests (test/e2e/loopback.ts)");
 };
 syncBuiltinESMExports();
+// A device made another in some way (Device.also), before anything of batolin's own is loaded: what
+// is loaded already is not made another (next-version.ts).
+const also = process.env[E2E_ALSO_ENV];
+if (also !== undefined && also !== "") await import(also);
+
+// This test is where the process tree begins, as in the other tests (BL_TEST_ROOT_PID): it may
+// itself run inside a host's session, and what it runs is a person's all the same.
+await import("../root-tree.ts");
+
 // Nor do the user's own hosts: batolin start looks for their programs in the system's places too
 // (Homebrew's, say) and runs what it finds for its version. Here only the device's PATH is left.
 // And a release run from its sources (release.ts) has modules of its own: its process tree begins
@@ -53,7 +59,3 @@ for (const src of [new URL("../../src/", import.meta.url).href, release]) {
 }
 // Last: only once all of the above holds. entry.ts refuses to run without it.
 (globalThis as Record<symbol, unknown>)[E2E_CONFINED] = true;
-
-// A device made another in some way (Device.also), confined by now.
-const also = process.env[E2E_ALSO_ENV];
-if (also !== undefined && also !== "") await import(also);
