@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -251,6 +252,51 @@ test("a session someone has open waits and is tried again; a batch at a time per
   release();
   for (let i = 0; i < 100 && calls < 4; i++) await new Promise((x) => setTimeout(x, 2));
   assert.equal(calls, 4);
+});
+
+// Fails if a batch that waited for an instance is started after the adapter came back and the
+// instance is no longer there (4.8: ended meanwhile, what it was handed unconfirmed), or one of
+// an instance still there is not.
+test("back after a gap: what waited for an instance that ended is not sent", async (t) => {
+  for (const ended of [true, false]) {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((res) => {
+      release = res;
+    });
+    const prompts: string[] = [];
+    const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
+      runBatch: async (o) => {
+        prompts.push(o.prompt);
+        o.onRead?.();
+        if (o.prompt === "running") await gate;
+        return ok();
+      },
+    });
+    await r.adapter.onEvent({ event: "launch", ...launch() });
+    const ref = { line: "default", seat: "review", instance: "1.1", session_id: S1, pid: 0 };
+    void r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["1"], text: "running" });
+    void r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["2"], text: "waiting" });
+    const instances = ended ? [] : [{ ...ref, launch: launch() }];
+    await r.adapter.onEvent({ event: "instances", instances });
+    release();
+    await new Promise((x) => setTimeout(x, 30));
+    await r.adapter.scanOnce();
+    await new Promise((x) => setTimeout(x, 30));
+    assert.deepEqual(prompts, ["begin", "running", ...(ended ? [] : ["waiting"])]);
+  }
+});
+
+// Fails if the data directory of an account taken out is still read or listed because an
+// instance of batolin's there has yet to end (4.8).
+test("an account taken out while an instance ends: read and listed no more", async (t) => {
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
+  mkdirSync(join(r.dshHome, "sessions", "-w-", S1), { recursive: true });
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  await r.adapter.scanOnce();
+  assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params["listed"], [{}]);
+  await r.adapter.onEvent({ event: "scan", scan: [] });
+  await r.adapter.scanOnce();
+  assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params, { sessions: [], listed: [] });
 });
 
 test("the scan lists sessions still on disk, and a working then idle state", async (t) => {
@@ -949,6 +995,19 @@ test("the processes plugins connect from: checked, each once, gone with the conn
     [{ pid: process.pid, started_at: own }],
     "with no session yet",
   );
+  // The sessions in it (4.14): all of them, or, past what is told, none: a list cut short would
+  // leave out a seat, and a command there be shown another line.
+  const has = async (n: number) => {
+    const sessions = Array.from({ length: n }, () => ({ session_id: `session-${randomUUID()}` }));
+    one.write(`${JSON.stringify({ type: "sessions", sessions })}\n`);
+    const told = () =>
+      (last()?.["session_processes"] as { sessions?: string[] }[] | undefined)?.[0]?.sessions;
+    await until(() => (told()?.length ?? 0) === (n > 64 ? 0 : n));
+    return told();
+  };
+  assert.equal((await has(64))?.length, 64);
+  assert.equal(await has(65), undefined);
+  await has(0);
   const two = await plugin(process.pid);
   // A shell, a process that has ended, another user's, and what is no process id.
   const shell = spawn("/bin/sh", ["-c", "read x"], { stdio: ["pipe", "ignore", "ignore"] });

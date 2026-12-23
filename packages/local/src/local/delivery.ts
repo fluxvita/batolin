@@ -124,12 +124,24 @@ interface Candidate {
  */
 export const MAX_PENDING_BATCHES = 8;
 
+/** A seat at that limit: how many, and since when nothing more is pushed (4.14 `batches_full`). */
+export interface BatchesFull {
+  batches: number;
+  since: string;
+  /** Whether batolin started the instance, and so can stop it and start it again. */
+  launched: boolean;
+}
+
 export class Delivery {
   /**
    * The batches pushed to each seat's instance (its seq), as their message ids, while any of them
-   * may still be handed and not finished: the 4.14 limit on what the host has been given.
+   * may still be handed and not finished: the 4.14 limit on what the host has been given. `last`
+   * is when the latest was pushed.
    */
-  private readonly pushedTo = new Map<string, { instance: number; batches: string[][] }>();
+  private readonly pushedTo = new Map<
+    string,
+    { instance: number; batches: string[][]; last: number }
+  >();
   private readonly o: DeliveryOptions;
   private readonly now: () => number;
   private readonly usage: UsageLimits;
@@ -412,13 +424,28 @@ export class Delivery {
       const last = this.pushedTo.get(k);
       const batches = last?.instance === instance.seq ? last.batches : [];
       batches.push(next.handed.map((h) => h.messageId));
-      this.pushedTo.set(k, { instance: instance.seq, batches });
+      this.pushedTo.set(k, { instance: instance.seq, batches, last: this.now() });
       // On the clock reports' seq is cut to (States'), to be compared with it.
       if (idle) this.woken.set(k, (this.o.turnClock ?? this.now)());
       // Every push counts as a wake (4.10), idle or busy, now or turn.
       this.usage.wake(line, seat, next.senders);
       this.o.pushed?.(line, seat);
     }
+  }
+
+  /**
+   * The seat's batches handed and not finished when they are at the limit, so that nothing more is
+   * pushed to it, and since when (the latest push: the one that filled it); null below the limit
+   * (4.14 state object, `batches_full`).
+   */
+  batchesFull(line: string, seat: string): BatchesFull | null {
+    const instance = this.o.store.identities.seat(line, seat)?.instance;
+    if (!instance || instance.ended !== null) return null;
+    const batches = this.pendingBatches(line, seat, instance.seq);
+    const last = this.pushedTo.get(`${line}\u0000${seat}`)?.last;
+    if (batches < MAX_PENDING_BATCHES || last === undefined) return null;
+    const launched = this.o.store.identities.launched(instance.seq);
+    return { batches, since: new Date(last).toISOString(), launched };
   }
 
   /**
@@ -436,7 +463,7 @@ export class Delivery {
         ? pushed.batches.filter((ids) => this.o.store.messaging.unfinishedOf(seat, ids) > 0)
         : [];
     if (batches.length === 0) this.pushedTo.delete(k);
-    else this.pushedTo.set(k, { instance, batches });
+    else this.pushedTo.set(k, { ...pushed, batches });
     return batches.length;
   }
 

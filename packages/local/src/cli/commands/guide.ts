@@ -16,6 +16,8 @@ See the seats and their states
   batolin status                      the seats on your line, other devices' too: state,
                                       instance, undelivered, and which device a seat is on
   batolin seat show <seat>            one seat in full
+  In dsh, a command cannot tell which session it runs in: use the batolin tool, or name the
+  line (batolin status <line>).
   States include idle (waiting for work), working, blocked (waiting for a person) and unknown.
 
 Hand work to another seat

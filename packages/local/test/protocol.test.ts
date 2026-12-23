@@ -101,6 +101,8 @@ describe("hello (4.14, version and handshake)", () => {
       ok: true,
       v: 1,
       caller: { kind: "operator", line: "default" },
+      line: "default",
+      line_from: "current",
       limits: { frame: 4 * 1024 * 1024, body: 256 * 1024, batch: 1024 * 1024 },
     });
     const other = await sb.raw();

@@ -26,7 +26,6 @@ import {
 import {
   asTakenIn,
   builtinSeatFacts,
-  ownTakenIn,
   type SeatHostFacts,
   sessionSeatProblem,
 } from "../../local/seat-session.ts";
@@ -34,6 +33,7 @@ import { validateConfig } from "../../protocol/config.ts";
 import { allSeen, seen } from "../../seen.ts";
 import { quoteWord } from "../../ui/shell.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { accountChecks } from "../doctor-accounts.ts";
 import { seatKey, untrustedSeats } from "../doctor-trust.ts";
 import { isSession, SetupRecorder } from "../setup-run.ts";
 import { createDshProfile, findDsh, hasDshProfile } from "./dsh-account.ts";
@@ -59,6 +59,19 @@ function realOr(path: string): string {
     return realpathSync(path);
   } catch {
     return path;
+  }
+}
+
+/** What doctor would say of the account of the seat just declared (not taken in), or null. */
+function accountNow(ctx: CommandContext, line: string, name: string): string | null {
+  try {
+    const text = readOwnFile(join(resolveHome(ctx.env), "config.json"));
+    const config = text === null ? null : (validateConfig(text).config ?? null);
+    const found = accountChecks(config, ctx.env).find((c) => c.line === line && c.seat === name);
+    return found?.message ?? null;
+  } catch {
+    // Not readable: doctor says why.
+    return null;
   }
 }
 
@@ -200,9 +213,6 @@ export const seatAdd: Command = {
     if (account === undefined) {
       if (own !== null) {
         accountAs = `its account: ${own} (the host's own; --account names another)`;
-        if (facts !== undefined && !ownTakenIn(host, facts, accounts, own)) {
-          accountAs += "\nbatolin has not taken that account in: batolin account add does";
-        }
       }
     } else if (variable !== undefined) {
       const { written } = asTakenIn(host, account, variable, accounts, own);
@@ -285,6 +295,9 @@ export const seatAdd: Command = {
       await recorder.failed([config], "config.json was not changed");
       throw e;
     }
+    // An account a person takes in (4.8 "账号要先接入"): declared all the same, and said.
+    const outside = accountNow(ctx, line, name);
+    if (outside !== null) say(`batolin: ${outside}`);
     // What the person has to do before it can start (4.13 "还没被信任的目录").
     const untrusted = untrustedNow(ctx, line, name);
     if (untrusted !== null) say(`batolin: ${untrusted}`);

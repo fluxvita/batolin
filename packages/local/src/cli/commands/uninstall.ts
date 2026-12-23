@@ -37,6 +37,7 @@ import type { ProcessSnapshots } from "../../local/proctree.ts";
 import { exited, lockingProcess } from "../../local/stop.ts";
 import { Store } from "../../local/store/store.ts";
 import { seen } from "../../seen.ts";
+import { readAllowed } from "../allowed-record.ts";
 import {
   applyPlugin,
   type PluginPlan,
@@ -312,6 +313,10 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       }
       const homeDir = ctx.env["HOME"] ?? "";
       if (homeDir !== "") all.push(...homeAccounts(homeDir));
+      // Those batolin allowed its commands in (allowed.json): hook install --config-dir may have
+      // written into one that none of the above names. Read here, before --purge deletes it.
+      const allowed = readAllowed(home);
+      if ("dirs" in allowed) all.push(...allowed.dirs);
       const dirs = distinctReal(all);
       // batolin's plugin in Antigravity's configuration, this data directory's only (4.13): taken
       // out with the hooks, whether Antigravity is enabled or not.

@@ -83,6 +83,7 @@ import { noticesText, thisDevice, worthTelling } from "./notices.ts";
 import { visible } from "./picker.ts";
 import { LeftPending } from "./proposal-wait.ts";
 import { inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
+import { unknownSession } from "./text.ts";
 
 export { sessionHint };
 
@@ -300,6 +301,11 @@ export async function main(
         thisDevice(client, signal),
       );
       if (told.length > 0) io.stderr.write(noticesText(told, upstreamForEnv(io.env)));
+      // With --json, whose output keeps its shape, beside it (4.13); in the text by onLine.
+      if (globals.json) {
+        const unknown = unknownSession(client);
+        if (unknown !== null) io.stderr.write(`batolin: ${unknown.replaceAll("\n", " ")}\n`);
+      }
       return client;
     },
     emit(result, text) {
