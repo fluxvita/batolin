@@ -441,15 +441,28 @@ export function seatChecks(
 
 /** How far back doctor looks for callers whose processes could not be read. */
 const LOOKUP_WINDOW_MS = 60 * 60 * 1000;
+/** So many failures and no more, all over by now, are a busy moment, not a warning. */
+const LOOKUP_FEW = 2;
 
 /**
  * Callers whose processes could not be read (4.14 `process_lookup_failed`): they counted as
- * sessions, a person's own commands too. One warning, with the last one's reason.
+ * sessions, a person's own commands too. One finding, with the last one's reason: a warning, or
+ * info when there were few and none since `started`, when this doctor began to connect itself.
  */
-export function lookupChecks(events: readonly RunEvent[]): Finding[] {
+export function lookupChecks(events: readonly RunEvent[], started: string): Finding[] {
   const last = [...events].sort((a, b) => (a.ts < b.ts ? -1 : 1)).at(-1);
   if (last === undefined) return [];
   const why = last.message ?? "ps failed";
+  if (events.length <= LOOKUP_FEW && last.ts < started) {
+    return [
+      {
+        level: "info",
+        code: "process_lookup_failed",
+        host: "local",
+        message: `the processes of ${events.length} caller(s) could not be read, last at ${last.ts}: ${why}; they counted as an agent session's then, and it has recovered: they can be read now`,
+      },
+    ];
+  }
   return [
     {
       level: "warning",
@@ -609,6 +622,7 @@ export async function doctorReport(
   // reason. It starts the local process if needed: whether it can start is part of the check.
   // doctor runs with the disabled mark too, and may start the local process (4.13 uninstall);
   // not for a session: it could then install the hooks back (4.13 "接入命令").
+  const started = new Date().toISOString();
   const home = resolveHome(ctx.env);
   const sessionWhileDisabled = isDisabled(home) && (await isSession(ctx, null));
   const client = await ctx.connect(
@@ -806,7 +820,7 @@ export async function doctorReport(
   if (!seated.some((l) => l.line === "default")) {
     await failedOn(await ctx.connect({ line: "default" }));
   }
-  checks.push(...lookupChecks(failed));
+  checks.push(...lookupChecks(failed, started));
 
   // The current line (4.13 "当前 line") no longer exists (retired, 4.15), or never did: the
   // setting stays, and commands without a line look at a line with nothing on it.
