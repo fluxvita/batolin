@@ -600,7 +600,7 @@ test("a session id in two Claude Code projects is ambiguous, not the first one f
 });
 
 // Fails if a line longer than a read is dropped without a word, is said more than once, or its
-// end is taken for a line; or if the lines after it are lost.
+// end is taken for a line; or if the lines after it are lost, at once or at a later read.
 test("lines: a line longer than a read is skipped, said once, and the next is read", async (t) => {
   const path = join(tempDir(t), "long.jsonl");
   const entry = (text: string) => `${JSON.stringify({ text })}\n`;
@@ -621,12 +621,16 @@ test("lines: a line longer than a read is skipped, said once, and the next is re
   await f.start();
   appendFileSync(path, `${"y".repeat(9 * 1024 * 1024)}\n${entry("b")}`);
   await until(() => got.some((e) => e.text === "b"), 10_000);
+  // The skipping is over with that line: what a later read begins with is a line like any other.
+  appendFileSync(path, entry("c"));
+  await until(() => got.some((e) => e.text === "c"));
   assert.deepEqual(
     got.map((e) => [e.kind, e.text]),
     [
       ["user", "a"],
       ["unknown", "[a line of the record was skipped: it is longer than 4194304 bytes]"],
       ["user", "b"],
+      ["user", "c"],
     ],
   );
 });
