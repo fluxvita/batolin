@@ -81,13 +81,13 @@ export const MAX_HELD_PER_LAUNCH = 4;
 export const DEFAULT_LAUNCH_TIMEOUT_MS = CONFIG_DEFAULTS.launcher.launch_timeout_seconds * 1000;
 export const MAX_HELD = 64;
 
-/** Where the caller's process sits: in a host session (claimed or not), or in none. */
 /**
  * Why nothing tells where a caller comes from (4.2): it gave no pid; one that does not check out;
  * the process table could not be read; or a process above it could not.
  */
 export type UnknownOrigin = "no_pid" | "bad_pid" | "no_table" | "unread";
 
+/** Where the caller's process sits: in a host session (claimed or not), or in none. */
 interface Location {
   /**
    * Whether the pid was checked. `unchecked`: none given, gone, or not this user's. `no_table`:
