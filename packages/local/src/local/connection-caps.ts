@@ -35,6 +35,8 @@ export const CONNECTION_CAPS = {
  * one: a script that asks again and again does not keep the few there are.
  */
 export const RESERVED_LIFE_MS = 30_000;
+/** One that has asked nothing this long after its hello gives way too. */
+export const RESERVED_QUIET_MS = 3_000;
 /** How many of those that hold the most are named. */
 const TOP = 3;
 const COMMAND_MAX = 64;

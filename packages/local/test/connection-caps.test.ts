@@ -471,6 +471,49 @@ describe("the operator's reserved connections", () => {
     assert.equal(stop.code, EXIT.ok, stop.text);
   });
 
+  // Fails if programs that connect, say nothing, and connect again once cut keep a person out: one
+  // that has asked nothing for 3 s gives way; or if one gives way sooner (a command about to ask).
+  it("programs that ask nothing and connect again: a person's status and stop work", {
+    timeout: 60_000,
+  }, async (t) => {
+    const s = await full(t);
+    const script = `
+      const { connect } = require("node:net");
+      const again = () => {
+        const c = connect(process.argv[1]);
+        c.on("error", () => {});
+        c.on("close", () => setImmediate(again));
+        c.on("connect", () =>
+          c.write(JSON.stringify({ op: "hello", v: 1, client: { kind: "cli", version: "x" } }) + "\\n"));
+        c.on("data", (d) => {
+          if (d.includes('"reserved":true')) process.stdout.write(".");
+        });
+      };
+      again();`;
+    let kept = 0;
+    for (let i = 0; i < CAPS.reserved; i++) {
+      const argv = ["-e", script, s.socket];
+      const child = spawn(process.execPath, argv, { stdio: ["ignore", "pipe", "ignore"] });
+      t.after(() => void child.kill("SIGKILL"));
+      child.stdout.on("data", (d: Buffer) => {
+        kept += d.length;
+      });
+    }
+    assert.ok(await soon(() => kept === CAPS.reserved, 20_000), `${kept} kept`);
+    const early = await s.run(["local", "status"]);
+    assert.equal(early.code, EXIT.error, "none gives way at once");
+    assert.equal(kept, CAPS.reserved);
+    await new Promise((r) => setTimeout(r, 3_100));
+    const statuses: (number | null)[] = [];
+    for (let i = 0; i < 4; i++) {
+      statuses.push((await s.run(["local", "status"])).code);
+      await new Promise((r) => setTimeout(r, 3_100));
+    }
+    assert.deepEqual(statuses, [EXIT.ok, EXIT.ok, EXIT.ok, EXIT.ok]);
+    const stop = await s.run(["local", "stop"]);
+    assert.equal(stop.code, EXIT.ok, stop.text);
+  });
+
   // Fails if uninstall cannot stop the local process with the operator's connections full: it
   // asks more than a reserved connection takes.
   it("all full: uninstall stops it", { timeout: 60_000 }, async (t) => {
