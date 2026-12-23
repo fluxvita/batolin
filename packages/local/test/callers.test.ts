@@ -8,12 +8,7 @@ import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import type { HostSession, HostSessions } from "../src/local/host-sessions.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "../src/local/policy.ts";
 import { fileParts, openFileStores, type Registry } from "../src/local/process.ts";
-import {
-  ancestors,
-  ProcessSnapshots,
-  parseProcessTable,
-  sameStart,
-} from "../src/local/proctree.ts";
+import { ancestors, ProcessSnapshots, parseProcessTable } from "../src/local/proctree.ts";
 import {
   connect,
   identity,
@@ -125,7 +120,7 @@ describe("process table", () => {
     assert.deepEqual(t.get(263), {
       ppid: 1,
       uid: 501,
-      start: "Wed 2 Dec 11:03:10 2026",
+      start: Date.UTC(2026, 11, 2, 11, 3, 10),
       exe: "",
       args: "",
     });
@@ -138,15 +133,6 @@ describe("process table", () => {
     assert.deepEqual(ancestors(t, 10), [10, 5]);
     assert.deepEqual(ancestors(t, 20), [20, 21]);
     assert.deepEqual(ancestors(t, 99), []);
-  });
-
-  // Fails if start times are compared as text (Linux can print a second apart for the same
-  // process) or a different process within the second is not told apart from one later.
-  it("compares start times with a one-second tolerance", () => {
-    assert.equal(sameStart("Wed Dec  2 10:00:00 2026", "Wed Dec 2 10:00:01 2026"), true);
-    assert.equal(sameStart("Wed Dec  2 10:00:00 2026", "Wed Dec 2 10:00:02 2026"), false);
-    assert.equal(sameStart("not a time", "not a time"), true);
-    assert.equal(sameStart("x", null), false);
   });
 
   // Fails if each hello runs ps again within the shared second, or a failure is not null.

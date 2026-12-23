@@ -38,9 +38,15 @@ export const SESSION_ENV = ["ANTIGRAVITY_CONVERSATION_ID"] as const;
 
 /**
  * How a conversation's own process is recognized (4.2, 4.11): `agy`, while a batch runs. The
- * app's language server serves all of its conversations and is not one.
+ * app's language server serves all of its conversations: no conversation's own process, but a
+ * command under it is one's (taken to be its child; not measured).
  */
-export const HOST_PROCESS = { exe: ["agy"], exclude_args: [], resident_args: [] } as const;
+export const HOST_PROCESS = {
+  exe: ["agy", "language_server"],
+  exclude_args: ["--standalone"],
+  resident_args: [],
+  multi_session_args: ["--standalone"],
+} as const;
 
 /**
  * The declaration (4.14). One login for the app and the CLI (`accounts: single`, no account
@@ -55,6 +61,7 @@ export function declaration(): AdapterDeclaration {
       exe: [...HOST_PROCESS.exe],
       exclude_args: [...HOST_PROCESS.exclude_args],
       resident_args: [...HOST_PROCESS.resident_args],
+      multi_session_args: [...HOST_PROCESS.multi_session_args],
     },
     session_env: [...SESSION_ENV],
     session_only_env: [...SESSION_ONLY_ENV],

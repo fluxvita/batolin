@@ -657,6 +657,19 @@ describe("waits, idle limits, acks across lines, and batching cost", () => {
     assert.equal(w.store.messaging.delivery(id, "dev")?.attempts, 1);
   });
 
+  // Fails if a seat can mark its own delivery unconfirmed (an adapter's alone, 4.14).
+  it("ack: unconfirmed is not a seat's", async (t) => {
+    const w = await world(t);
+    const dev = await w.seat("dev", { push: [], take: ["turn"], confirms: true });
+    const orch = await w.seat("orch");
+    const m = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "x" }));
+    await take(dev, { at: "turn_start" });
+    await until(() => stageOf(w.store, m["id"], "dev") === "handed", 3000);
+    const ack = { ids: [m["id"]], stage: "unconfirmed", reason: "gone" };
+    assert.equal(code(await dev.request("inbox.ack", ack)), "bad_request");
+    assert.equal(stageOf(w.store, m["id"], "dev"), "handed");
+  });
+
   // Fails if a seat of another line can acknowledge a delivery of this line's seat with the
   // same name.
   it("ack: a delivery of another line is unknown", async (t) => {

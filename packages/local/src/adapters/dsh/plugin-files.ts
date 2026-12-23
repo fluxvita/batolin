@@ -112,9 +112,24 @@ function summaryOf(args, r) {
   return args.action === "reply" ? \`Replied (id \${r.id}).\` : \`Sent to \${args.to} (id \${r.id}).\`;
 }
 
-/** The one way this plugin makes a message: always with SOURCE. */
-export function batolinMessage(text) {
-  return createUserMessage({ content: [{ type: "text", text }], source: { kind: SOURCE } });
+/**
+ * The one way this plugin makes a message: always with SOURCE. The model gets text alone; shown
+ * (4.14) goes in the source, where dsh-tui reads what to show the person (without it, an empty
+ * row). Only this shape: a source dsh refuses ends the turn and stays in the way of the next.
+ */
+export function batolinMessage(text, shown) {
+  const source = { kind: SOURCE };
+  if (typeof shown?.text === "string" && shown.text !== "") {
+    source.form = "relay";
+    source.transcript = {
+      plugin: name,
+      action: "receive",
+      sender: typeof shown.sender === "string" ? shown.sender : "",
+      sessionId: typeof shown.session === "string" ? shown.session : "",
+      text: shown.text,
+    };
+  }
+  return createUserMessage({ content: [{ type: "text", text }], source });
 }
 
 function profileOf(argv) {
@@ -171,7 +186,7 @@ export function apply(ctx, config = {}) {
       send({ type: "delivered", delivery_id: m.delivery_id, ok, ...(error ? { error } : {}) });
     if (s === undefined) return answer(false, "no_session");
     try {
-      const message = batolinMessage(String(m.text));
+      const message = batolinMessage(String(m.text), m.shown);
       // now: after the current step, within the turn; turn (or idle): a new turn, woken.
       if (m.mode === "now" && s.agent.status === "running") s.agent.steer(message);
       else s.agent.followup(message);

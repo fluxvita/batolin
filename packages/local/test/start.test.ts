@@ -28,6 +28,7 @@ import { CLI_ENTRY, readHookEntry } from "../src/hook-entry.ts";
 import { localParts } from "../src/local/process.ts";
 import { VERSION } from "../src/version.ts";
 import {
+  alive,
   assertNotRoot,
   identity,
   inProcessWithStore,
@@ -234,7 +235,7 @@ const until5s = () => new Promise<boolean>((r) => setTimeout(() => r(false), 500
 describe("batolin start: a local process of another version", () => {
   /** A ctx whose connections answer local.status with the versions given, in turn. */
   /** `probe`: the version a connection that starts nothing finds (null: none running). */
-  function ctxWith(t: TestContext, versions: string[], probe: string | null = null) {
+  function ctxWith(t: TestContext, versions: string[], probe: string | null = null, pid?: number) {
     const sb = new Sandbox(t);
     const asked: string[] = [];
     let n = 0;
@@ -242,7 +243,7 @@ describe("batolin start: a local process of another version", () => {
       caller: { kind: "operator", line: "default" },
       request: async (op: string) => {
         asked.push(op);
-        return op === "local.status" ? { version } : {};
+        return op === "local.status" ? { version, pid } : {};
       },
       close: () => {},
     });
@@ -295,6 +296,52 @@ describe("batolin start: a local process of another version", () => {
       (x) => said.push(x),
     );
     assert.ok(said.some((x) => /hook entry was not pointed at this batolin \(\/tmp\/x/.test(x)));
+  });
+
+  // Fails if the new version is started while the old one's process is still there, its socket
+  // gone but the store perhaps not closed; or if one that does not exit is waited for for ever.
+  it("the old one's process waited for, not only its socket", async (t) => {
+    const lingering = (ms: number) => {
+      const child = spawn(process.execPath, ["-e", `setTimeout(() => {}, ${ms})`]);
+      t.after(() => child.kill("SIGKILL"));
+      return child.pid as number;
+    };
+    const pid = lingering(500);
+    const ok = ctxWith(t, ["0.0.1", VERSION], null, pid);
+    await localProcess(ok.ctx, ok.sb.home, { stopWaitMs: 20_000 }, () => {});
+    assert.equal(alive(pid), false);
+    const stuck = ctxWith(t, ["0.0.1", VERSION], null, lingering(60_000));
+    await assert.rejects(
+      localProcess(stuck.ctx, stuck.sb.home, { stopWaitMs: 300 }, () => {}),
+      /did not stop/,
+    );
+  });
+
+  // Fails if start gives an old version less time to go than its own steps may take (about 20 s)
+  // or than local stop does (4.13: 25 s), or has no limit.
+  it("the old one given 25 s to stop", async (t) => {
+    const old = ctxWith(t, ["0.0.1"], "0.0.1");
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    let ended = "";
+    const run = localProcess(old.ctx, old.sb.home, {}, () => {}).then(
+      () => {
+        ended = "replaced";
+      },
+      (e: Error) => {
+        ended = e.message;
+      },
+    );
+    const pass = async (ms: number) => {
+      for (let i = 0; i < ms; i += 100) {
+        for (let k = 0; k < 5; k++) await new Promise((r) => setImmediate(r));
+        t.mock.timers.tick(100);
+      }
+    };
+    await pass(24_000);
+    assert.equal(ended, "", "still waited for");
+    await pass(3_000);
+    assert.match(ended, /did not stop/);
+    await run;
   });
 
   // Fails if the disabled mark is taken away before the local process is up: one that cannot
@@ -917,7 +964,7 @@ describe("start: accounts from the environment and running sessions (4.13 step 2
     const row = (exe: string, args: string, owner = uid) => ({
       ppid: 1,
       uid: owner,
-      start: "x",
+      start: null,
       exe,
       args,
     });
@@ -1045,7 +1092,7 @@ describe("start: what a session may not redirect (8.3)", () => {
     for (const d of [join(plain, "projects"), join(inTree, "projects"), join(repo, ".git")])
       mkdirSync(d, { recursive: true });
     const uid = process.getuid?.() ?? 0;
-    const row = (args: string) => ({ ppid: 1, uid, start: "x", exe: "claude", args });
+    const row = (args: string) => ({ ppid: 1, uid, start: null, exe: "claude", args });
     const table = new Map([
       [201, row("claude --resume a")],
       [202, row("claude --resume b")],

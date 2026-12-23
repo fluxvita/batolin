@@ -29,9 +29,12 @@ import { lookForIt, upstreamForEnv } from "../../cloud/deployment.ts";
 import { abortableSleep } from "../../cloud/join.ts";
 import { existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
-import { DISABLED_FILE, prepareHome, resolveHome } from "../../home.ts";
+import { DISABLED_FILE, pathsFor, prepareHome, resolveHome } from "../../home.ts";
 import { hubDir, stopHubProcess } from "../../hub/lan/control.ts";
 import { ACCOUNTS_FILE, PROFILE_NAME } from "../../local/account-refs.ts";
+import { processAlive } from "../../local/lock.ts";
+import type { ProcessSnapshots } from "../../local/proctree.ts";
+import { exited, lockingProcess } from "../../local/stop.ts";
 import { Store } from "../../local/store/store.ts";
 import {
   applyPlugin,
@@ -64,6 +67,8 @@ import { homeAccounts } from "./start.ts";
 export interface UninstallDeps extends WaitDeps {
   /** How long to wait for the local process to go after local.stop (ms). */
   stopWaitMs?: number;
+  /** The process table, to tell a local process from another program with its pid. */
+  snapshots?: ProcessSnapshots;
   /** How long to wait for the cloud to be connected before revoking (ms); REACH_MS. */
   reachMs?: number;
 }
@@ -112,6 +117,29 @@ async function running(ctx: CommandContext): Promise<Client | null> {
   }
 }
 
+/**
+ * With no local process answering: null once it is certain that none runs, else why it is not.
+ * Not answering is not enough (a connection lost, one that is stopping): what holds the data
+ * directory's lock has it open, and is waited for up to `ms` to exit.
+ */
+async function notGone(
+  ctx: CommandContext,
+  home: string,
+  refused: string | null,
+  deps: UninstallDeps,
+): Promise<{ why: string; holder: number | null } | null> {
+  let holder: number | null;
+  try {
+    holder = await lockingProcess(home, deps.snapshots);
+  } catch (err) {
+    return { why: (err as Error).message, holder: null };
+  }
+  if (holder === null) return refused === null ? null : { why: refused, holder };
+  if (await exited(holder, deps.stopWaitMs ?? 40_000, ctx.signal)) return null;
+  if (ctx.signal.aborted) throw new AbortedError("batolin uninstall", ctx.signal.reason);
+  return { why: refused ?? "it does not answer", holder };
+}
+
 /** A seat of this device with a live instance in a host session (from status.get). */
 export interface LiveSeat {
   line: string;
@@ -156,10 +184,14 @@ export function claimedLeft(
   return live.filter((l) => !stopped.has(`${l.line}:${l.seat}`));
 }
 
-/** Whether the local process is still there (one that is stopping answers with an error). */
-async function stillRunning(ctx: CommandContext): Promise<boolean> {
+/**
+ * Whether the local process is still there: its process (it has files of the data directory to
+ * finish with after its socket is gone), or one that answers (one stopping, with an error).
+ */
+async function stillRunning(ctx: CommandContext, pid: number | null): Promise<boolean> {
+  if (pid !== null && pid !== process.pid && processAlive(pid)) return true;
   try {
-    (await ctx.connect({ autospawn: false, ignoreDisabled: true })).close();
+    (await ctx.connect({ autospawn: false, ignoreDisabled: true, stoppingWaitMs: 0 })).close();
     return true;
   } catch (err) {
     return !(err instanceof LocalUnavailable);
@@ -414,7 +446,24 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       // 3. Stopping: the mark first, then the local process (with the instances it started).
       // A step that fails is said and the next ones still done (4.13).
       writeFileSync(join(home, DISABLED_FILE), "");
-      client = client ?? (await running(ctx).catch(() => null));
+      let refused: string | null = null;
+      // Not answering and not gone: the process the data directory's lock names.
+      let holder: number | null = null;
+      if (client === null) {
+        // Started since the first look, perhaps, or on its way out: only certain is certain.
+        try {
+          client = await running(ctx);
+        } catch (err) {
+          if (err instanceof AbortedError) throw err;
+          refused = (err as Error).message;
+        }
+        const left = client === null ? await notGone(ctx, home, refused, deps) : null;
+        if (left !== null) {
+          say(`the local process could not be asked to stop: ${left.why}`);
+          holder = left.holder;
+          result.stop.ok = false;
+        }
+      }
       if (client !== null) {
         let live: LiveSeat[] = [];
         try {
@@ -425,7 +474,10 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
         }
         const since = new Date().toISOString();
         let asked = false;
+        let pid: number | null = null;
         try {
+          const status = await client.request("local.status", {}, { signal: ctx.signal });
+          pid = (status as { pid?: number } | null)?.pid ?? null;
           const r = (await client.request(
             "local.stop",
             { instances: true },
@@ -448,7 +500,7 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
         }
         client.close();
         const deadline = Date.now() + (deps.stopWaitMs ?? 40_000);
-        while (await stillRunning(ctx)) {
+        while (await stillRunning(ctx, pid)) {
           if (!asked || Date.now() > deadline) {
             say("the local process has not stopped");
             result.stop.ok = false;
@@ -474,7 +526,10 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       say(
         result.stop.ok
           ? "batolin is stopped and disabled: batolin start enables it again"
-          : "batolin is disabled, but its local process is still running: batolin local stop, then this again",
+          : holder === null
+            ? "batolin is disabled, but its local process is still running: batolin local stop, then this again"
+            : // local stop would say that none runs: it does not answer.
+              `batolin is disabled, but process ${holder} still holds the data directory (its lock, ${pathsFor(home).pid}, names it) and does not answer. Once it has exited, run this again. If it is not this data directory's batolin (ps -p ${holder} -o command= shows what it is), delete that lock file, then run this again`,
       );
 
       // 4. The data directory: not deleted under a local process still running.

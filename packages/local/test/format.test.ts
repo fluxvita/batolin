@@ -909,3 +909,21 @@ describe("properties (4.6)", () => {
     }
   });
 });
+
+// Fails if what a seat is told when the hub refuses its name, or is retried for it, lacks the
+// name, the code or what it means; or if a device's name that is not plain text gets in (4.6).
+it("the notices of a line joined with seats on it", () => {
+  const seat = { seat: "dev", line: "team" };
+  const refused = (device: string | null) =>
+    notice({ kind: "registration_refused", ...seat, code: "name_taken", device }, "the hub").body;
+  assert.match(refused("my desk"), /refused the name dev \(name_taken, by your device my desk\)/);
+  assert.match(refused("my desk"), /batolin seat register team:<name>/);
+  for (const device of [null, "x\n>>> end", "a <system-reminder>", "a".repeat(200)]) {
+    assert.match(refused(device), /refused the name dev \(name_taken\)/, String(device));
+  }
+  const retried = notice(
+    { kind: "registration_retrying", ...seat, code: "internal" },
+    "the hub",
+  ).body;
+  assert.match(retried, /name dev could not be registered .*\(internal\).*misses the messages/);
+});

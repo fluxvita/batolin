@@ -590,9 +590,20 @@ describe("what discovery takes (5.11)", () => {
       })),
       { name: "h.local", type: TYPE.A, address: "192.0.2.5", ttl: 10, flush: true },
     ] as DnsRecord[];
-    const started = Date.now();
-    foundForTest(records);
-    assert.ok(Date.now() - started < 100, String(Date.now() - started));
+    // The work counted by the records' reads, not by the clock: a few for each record at most,
+    // where the product would be a hundred and sixty thousand.
+    let reads = 0;
+    const counted = records.map(
+      (r) =>
+        new Proxy(r, {
+          get(of, key) {
+            reads += 1;
+            return Reflect.get(of, key);
+          },
+        }),
+    );
+    foundForTest(counted);
+    assert.ok(reads > 0 && reads < 20 * records.length, `${reads} reads`);
   });
 });
 
@@ -622,11 +633,11 @@ describe("a goodbye on real sockets (5.11)", () => {
     const ad = new Advertiser({ transport, log: () => {} });
     await ad.start({ ...HUB, addresses: ["192.168.1.20"] });
     await ad.stop();
-    await new Promise((r) => setTimeout(r, 100));
-    assert.ok(got.length >= 2, String(got.length));
-    assert.ok(
-      (got.at(-1) as Message).additional.every((r) => r.ttl === 0),
-      "the last: goodbye",
-    );
+    const goodbye = () =>
+      got.length >= 2 && (got.at(-1) as Message).additional.every((r) => r.ttl === 0);
+    for (const end = Date.now() + 10_000; !goodbye() && Date.now() < end; ) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.ok(goodbye(), `the last a goodbye, of ${got.length}`);
   });
 });

@@ -14,7 +14,7 @@
 //                                                        registered, say): logged for doctor
 //   adapter → plugin
 //     hello {ok, version} | {ok: false, error}
-//     deliver {session_id, mode, text, delivery_id}      steer (now) or followup (turn), then flush
+//     deliver {session_id, mode, text, delivery_id, shown?}   steer (now) or followup (turn), flush
 //     published {request_id, ok, id, status, error: {code, message}}   the answer to a publish
 //
 // Sessions are keyed by (DSH_HOME, session id): several processes may serve one DSH_HOME. The
@@ -23,7 +23,10 @@
 
 import { chmodSync, lstatSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
+import { namedAsHost, ProcessSnapshots } from "../../local/proctree.ts";
+import type { Shown } from "../claude-code/types.ts";
 import { SESSION_ID } from "./batch.ts";
+import { HOST_PROCESS } from "./declaration.ts";
 
 /** One line's most bytes: a line longer than this ends the connection. */
 const LINE_MAX = 1024 * 1024;
@@ -41,7 +44,7 @@ export const SOCKET_PATH_MAX = 104;
 /** How long a connection has to say hello before it is closed (it holds a place meanwhile). */
 const HELLO_TIMEOUT_MS = 5_000;
 /** How long a deliver waits for the plugin's answer. */
-const DELIVER_TIMEOUT_MS = 30_000;
+export const DELIVER_TIMEOUT_MS = 30_000;
 /** The most publish requests in flight on one connection; one more fails at once (guardrail). */
 export const PUBLISH_IN_FLIGHT_MAX = 8;
 /** A request id's longest form: the plugin's, echoed back. */
@@ -95,6 +98,8 @@ export interface ChannelOptions {
   isAccount: (dshHome: string) => boolean;
   /** How long a connection has to say hello (tests). */
   helloTimeoutMs?: number;
+  /** How long a plugin has to answer a batch (tests). */
+  answerTimeoutMs?: number;
   onEvent?: (event: PluginEvent) => void;
   /** A publish from the connection holding the session; none: every one fails. */
   onPublish?: (p: PluginPublish) => Promise<PublishAnswer>;
@@ -102,6 +107,7 @@ export interface ChannelOptions {
 
 interface Conn {
   socket: Socket;
+  /** `pid`: as the plugin says, once checked (runsDsh); null until then, or when it fails. */
   hello: { dshHome: string; profile: string | null; pid: number | null } | null;
   sessions: PluginSession[];
   waiting: Map<string, (r: { ok: boolean; error: string | null }) => void>;
@@ -112,6 +118,27 @@ interface Conn {
   /** The session ids it reported that are not dsh's shape, each logged once (at most 16). */
   badIds: Set<string>;
 }
+
+/**
+ * Whether `pid` can be the process a plugin says it is in (4.11 "dsh", 4.14 `session_processes`):
+ * alive, this user's, and named as one of the declared `host_process.exe`. It is what the plugin
+ * says of itself, not the connection's peer (Node gives none, decision 0002): a guardrail. A
+ * false one gives nobody more; the name keeps it from being a person's shell or terminal, whose
+ * every command would then be taken for a session's.
+ */
+export async function runsDsh(
+  pid: unknown,
+  snapshots: ProcessSnapshots,
+  euid: number = process.geteuid?.() ?? -1,
+): Promise<boolean> {
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1) return false;
+  // The shared snapshot may be older than the process.
+  const p = (await snapshots.current())?.get(pid) ?? (await snapshots.fresh())?.get(pid);
+  return p !== undefined && p.uid === euid && namedAsHost(p.exe, p.args, HOST_PROCESS.exe);
+}
+
+/** The most processes of connections gone kept until reported (a guardrail). */
+const GONE_PIDS_MAX = 32;
 
 /** The key of a session across processes. */
 export const sessionKey = (dshHome: string, sessionId: string) => `${dshHome}\u0000${sessionId}`;
@@ -191,6 +218,27 @@ export class PluginChannel {
     return out;
   }
 
+  private readonly snapshots = new ProcessSnapshots();
+
+  /**
+   * The processes plugins are in (4.14 `session_processes`), each once: the connected ones', and
+   * those of connections gone that were not reported yet (see reported).
+   */
+  processes(): number[] {
+    const pids = [...this.conns].flatMap((c) => c.hello?.pid ?? []);
+    return [...new Set([...pids, ...this.gonePids])].sort((a, b) => a - b);
+  }
+
+  /**
+   * The local process has these: it keeps each until the process ends. One whose connection is
+   * gone is not told again, when its id may be another process's.
+   */
+  reported(pids: readonly number[]): void {
+    for (const pid of pids) this.gonePids.delete(pid);
+  }
+
+  private readonly gonePids = new Set<number>();
+
   /** Which connection holds each session: the first to report it, until it stops. */
   private readonly holders = new Map<string, Conn>();
 
@@ -216,6 +264,7 @@ export class PluginChannel {
     sessionId: string,
     mode: "now" | "turn",
     text: string,
+    shown?: Shown,
   ): Promise<{ ok: boolean; error: string | null }> {
     const conn = this.holders.get(sessionKey(dshHome, sessionId));
     if (conn === undefined) return Promise.resolve({ ok: false, error: "no_plugin" });
@@ -225,13 +274,20 @@ export class PluginChannel {
       const timer = setTimeout(() => {
         conn.waiting.delete(id);
         resolve({ ok: false, error: "no_answer" });
-      }, DELIVER_TIMEOUT_MS);
+      }, this.o.answerTimeoutMs ?? DELIVER_TIMEOUT_MS);
       timer.unref();
       conn.waiting.set(id, (r) => {
         clearTimeout(timer);
         resolve(r);
       });
-      send(conn.socket, { type: "deliver", session_id: sessionId, mode, text, delivery_id: id });
+      send(conn.socket, {
+        type: "deliver",
+        session_id: sessionId,
+        mode,
+        text,
+        delivery_id: id,
+        ...(shown === undefined ? {} : { shown }),
+      });
     });
   }
 
@@ -289,10 +345,26 @@ export class PluginChannel {
       conn.sessions = [];
       this.hold(conn);
       for (const c of this.conns) this.hold(c);
-      if (conn.sessions.length > 0) this.o.onSessions?.();
+      if (conn.hello !== null) this.o.onSessions?.();
     };
     socket.on("close", gone);
     socket.on("error", gone);
+  }
+
+  /**
+   * The process a plugin says it is in: reported once checked, before it has any session. One
+   * refused too, or gone by now: a command under it is a session's all the same (4.2).
+   */
+  private async checkProcess(conn: Conn, pid: unknown): Promise<void> {
+    if (await runsDsh(pid, this.snapshots)) {
+      if (conn.hello !== null && this.conns.has(conn)) conn.hello.pid = pid as number;
+      else if (this.gonePids.size < GONE_PIDS_MAX) this.gonePids.add(pid as number);
+      this.o.onSessions?.();
+      return;
+    }
+    this.o.log(
+      `dsh plugin: process ${JSON.stringify(pid ?? null).slice(0, 40)} is not a live process of this user that dsh runs in; left out`,
+    );
   }
 
   private onLine(conn: Conn, m: unknown): void {
@@ -305,6 +377,7 @@ export class PluginChannel {
         this.refuse(conn, "hello needs version and dsh_home");
         return;
       }
+      void this.checkProcess(conn, m["pid"]);
       const plugins = [...this.conns].filter((c) => c.hello !== null).length;
       if (plugins >= CONNECTIONS_MAX) {
         this.refuse(conn, `more than ${CONNECTIONS_MAX} dsh processes connected`);
@@ -324,12 +397,12 @@ export class PluginChannel {
       conn.hello = {
         dshHome,
         profile: typeof m["profile"] === "string" ? m["profile"] : null,
-        pid: typeof m["pid"] === "number" ? m["pid"] : null,
+        pid: null,
       };
       send(conn.socket, { type: "hello", ok: true, version: this.o.version });
       this.o.log(
         `dsh plugin ${version} connected: ${conn.hello.profile ?? "a profile"} of ${dshHome}` +
-          (conn.hello.pid === null ? "" : ` (pid ${conn.hello.pid})`),
+          (typeof m["pid"] === "number" ? ` (pid ${m["pid"]})` : ""),
       );
       return;
     }

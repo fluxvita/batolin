@@ -1,0 +1,603 @@
+// A command inside a host's session is never an operator (4.2), told by the processes above it.
+// Command lines are written as ps showed them for the real programs (the names of people and
+// projects made up): npm's link, not the file it leads to; paths with spaces. The other half is
+// as important: a person in their own terminal stays an operator.
+
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { describe, it, type TestContext, test } from "node:test";
+import { declaration as antigravity } from "../src/adapters/antigravity/declaration.ts";
+import type { AdapterDeclaration } from "../src/adapters/claude-code/types.ts";
+import { declaration as dsh } from "../src/adapters/dsh/declaration.ts";
+import { main } from "../src/cli/main.ts";
+import { inHostSession } from "../src/cli/session-env.ts";
+import { BUILTIN_HOSTS } from "../src/local/builtin-adapters.ts";
+import { BUILTIN_HOST_PROCESS, insideHost } from "../src/local/host-process.ts";
+import { localParts, type Registry } from "../src/local/process.ts";
+import {
+  commandLine,
+  isResident,
+  ProcessSnapshots,
+  parseProcessTable,
+} from "../src/local/proctree.ts";
+import { runPs } from "../src/local/ps.ts";
+import type { Store } from "../src/local/store/store.ts";
+import { identity, inProcessWithStore, Sandbox, testDeclaration } from "./helpers.ts";
+
+const EUID = process.geteuid?.() ?? 0;
+const T = "Wed Dec 23 10:00:00 2026";
+const LATER = "Wed Dec 23 11:00:00 2026";
+const NODE = "/Users/alice/.local/share/fnm/node-versions/v26.13.1/installation/bin/node";
+const NPM = "/Users/alice/.local/share/fnm/node-versions/v26.13.1/installation";
+const CLI = `${NPM}/bin/batolin`;
+const TUI =
+  "/Users/alice/.dsh/profiles/dsh-tui/node_modules/@deepseek-harness-tui/dsh-tui/lib/bundle/dsh-adapter/host-entry.js";
+
+const row = (pid: number, ppid: number, comm: string, args: string, start = T, uid = EUID) =>
+  `${pid} ${ppid} ${uid} ${start} ${comm} ${args}`;
+
+/** batolin (300) run by a shell (250) run by `comm args` (200), under a login shell. */
+const under = (comm: string, args: string, own = `${NODE} ${CLI} status`) =>
+  [
+    row(100, 1, "zsh", "-zsh"),
+    row(200, 100, comm, args),
+    row(250, 200, "zsh", "/bin/zsh -c batolin status"),
+    row(300, 250, "node", own),
+  ].join("\n");
+
+/** Process shapes under which a command is a session's: what, whose, ucomm, args. */
+const SESSIONS: [string, string, string, string][] = [
+  ["dsh web by npm's link", "dsh", "node", `${NODE} ${NPM}/bin/dsh web`],
+  ["dsh by its file", "dsh", "node", `${NODE} ${NPM}/lib/node_modules/@deepseek-ai/dsh/lib/bin.js`],
+  [
+    "node with options first",
+    "dsh",
+    "node",
+    `node --no-warnings --max-old-space-size=4096 ${NPM}/bin/dsh`,
+  ],
+  ["dsh run by bun", "dsh", "bun", `/opt/homebrew/bin/bun ${NPM}/bin/dsh web`],
+  ["dsh run by deno", "dsh", "deno", `deno run -A --unstable ${NPM}/bin/dsh web`],
+  ["dsh by npx", "dsh", "node", `${NODE} /Users/alice/.npm/_npx/1a2b/node_modules/.bin/dsh web`],
+  ["dsh of a project", "dsh", "node", "node /Users/alice/app/node_modules/.bin/dsh web"],
+  ["dsh from its directory", "dsh", "node", "node ./dsh web"],
+  ["dsh by its bare name", "dsh", "node", "node dsh web"],
+  ["dsh from npm by deno", "dsh", "deno", "deno run -A npm:@deepseek-ai/dsh web"],
+  ["dsh itself", "dsh", "dsh", "dsh --profile web"],
+  ["dsh-tui's own process", "dsh", "node", `${NODE} ${TUI}`],
+  ["dsh-tui's command", "dsh", "node", `${NODE} ${NPM}/bin/dsh-tui`],
+  ["agy", "antigravity", "agy", "/Users/alice/.local/bin/agy --conversation 26075eb0"],
+  [
+    "Antigravity's app",
+    "antigravity",
+    "language_server",
+    "/Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --subclient_type hub",
+  ],
+  ["a claude no adapter lists", "claude-code", "claude", "claude -p"],
+  // The words of a host's background process, anywhere but in their place, are a prompt's.
+  ["a claude told of the daemon", "claude-code", "claude", "claude -p why does daemon run fail"],
+  ["a claude with an option first", "claude-code", "claude", "claude --debug daemon run"],
+  ["a claude told of bg-pty-host", "claude-code", "claude", "claude --resume x bg-pty-host"],
+  ["agy told of --standalone", "antigravity", "agy", "agy -p what does --standalone do"],
+];
+
+/** Shapes under which it is a person's: they must go on using batolin. */
+const PEOPLE: [string, string, string][] = [
+  ["a terminal", "login", "login -pf alice"],
+  [
+    "an editor's terminal",
+    "Code Helper",
+    "/Applications/Code.app/Contents/MacOS/Code Helper --type=ptyHost",
+  ],
+  ["an npm script", "node", "npm run deploy"],
+  // npm shows a line of its own making; the command it runs is a process below it.
+  ["an npm script that runs dsh", "node", `npm run web -- ${NODE} ${NPM}/bin/dsh`],
+  ["npx's own process", "node", "npm exec dsh web"],
+  ["npm by its file", "node", `${NODE} ${NPM}/lib/node_modules/npm/bin/npm-cli.js run deploy`],
+  ["npx naming dsh", "node", `${NODE} ${NPM}/bin/npx @deepseek-ai/dsh/lib/bin.js`],
+  [
+    "pnpm naming dsh's path",
+    "node",
+    `node ${NPM}/bin/pnpm exec batolin start --exe dsh=${NPM}/bin/dsh`,
+  ],
+  ["a node program", "node", `${NODE} /Users/alice/app/server.js`],
+  ["a program given dsh's path", "node", `node /Users/alice/app/run.js ${NPM}/bin/dsh`],
+  ["a script whose name ends alike", "node", "node /Users/alice/app/cabin/dsh.js"],
+  ["another bin/…dsh", "node", "node /Users/alice/app/bin/notdsh"],
+  ["a script whose name only ends in dsh", "node", "node /Users/alice/app/mydsh"],
+  ["an editor on dsh's file", "vim", `vim ${NPM}/lib/node_modules/@deepseek-ai/dsh/lib/bin.js`],
+  ["Claude Code's daemon", "claude", "claude daemon run --origin transient"],
+  [
+    "its daemon in a path with a space",
+    "claude",
+    "/Users/alice/my tools/claude daemon run --origin x",
+  ],
+  ["its terminal's host", "claude", "claude bg-pty-host /tmp/x.sock"],
+  ["node alone", "node", "node"],
+  ["a bun program", "bun", "bun run dev"],
+  ["a deno program", "deno", "deno run -A /Users/alice/app/main.ts"],
+];
+
+async function serve(
+  t: TestContext,
+  text: string | (() => string),
+  extra: Partial<Registry> = {},
+  log: (line: string) => void = () => {},
+) {
+  const sb = new Sandbox(t);
+  let clock = 0;
+  const snapshots = new ProcessSnapshots({
+    now: () => (clock += 5_000),
+    read: async () => (typeof text === "string" ? text : text()),
+  });
+  const local = inProcessWithStore(t, sb, (store) => ({
+    ...localParts(sb.paths, store, log),
+    snapshots,
+    ...extra,
+  }));
+  await local.start(identity(sb.home));
+  const hello = async (fields: Record<string, unknown>) => {
+    const conn = await sb.raw();
+    t.after(() => conn.close());
+    const reply = await conn.helloReply(fields);
+    const caller = (reply["caller"] ?? reply["error"]) as Record<string, unknown>;
+    return { conn, caller, what: caller["kind"] ?? caller["code"] };
+  };
+  const adapter = async (d: AdapterDeclaration) => {
+    const conn = await sb.raw();
+    t.after(() => conn.close());
+    const r = await conn.helloReply({ client: { kind: "adapter", version: "0" }, adapter: d });
+    assert.equal(r["ok"], true, JSON.stringify(r));
+    return conn;
+  };
+  return { sb, local, store: local.store as Store, hello, adapter, snapshots };
+}
+
+describe("who runs a command, by the processes above it (4.2)", () => {
+  // Fails if a host is left out of the one list both the local process and the command line use.
+  it("every host that comes with batolin is known", () => {
+    assert.deepEqual(BUILTIN_HOST_PROCESS.map((h) => h.host).sort(), [...BUILTIN_HOSTS].sort());
+  });
+
+  // Fails if a declaration names an interpreter without saying which scripts: every program run by
+  // it would be that host, and people in it sessions.
+  it("no interpreter counts by its name alone", () => {
+    const interpreters = [
+      "node",
+      "nodejs",
+      "bun",
+      "deno",
+      "python",
+      "python3",
+      "ruby",
+      "sh",
+      "bash",
+    ];
+    for (const { host, hostProcess: h } of BUILTIN_HOST_PROCESS) {
+      const bare = h.exe.filter(
+        (x) => interpreters.includes(x) && (h.scripts?.[x] ?? []).length === 0,
+      );
+      assert.deepEqual(bare, [], host);
+    }
+  });
+
+  // Fails if a session of any of these hosts could do what only a person may. No adapter is
+  // connected: the hosts that come with batolin are known all the same.
+  for (const [what, , comm, args] of SESSIONS) {
+    it(`a session: ${what}`, async (t) => {
+      const s = await serve(t, under(comm, args));
+      assert.equal((await s.hello({ pid: 300 })).what, "unclaimed");
+      assert.equal(await inHostSession(300, s.snapshots), true, "the command line on its own");
+    });
+  }
+
+  // Fails if a person is taken for a session, and can no longer do what only they may.
+  for (const [what, comm, args] of PEOPLE) {
+    it(`a person: ${what}`, async (t) => {
+      const s = await serve(t, under(comm, args));
+      assert.equal((await s.hello({ pid: 300 })).what, "operator");
+      assert.equal(await inHostSession(300, s.snapshots), false);
+    });
+  }
+
+  // Fails if batolin's own command line, run by node and naming a host, makes a person a session.
+  it("a person's own command naming dsh", async (t) => {
+    for (const own of [
+      `${NODE} ${CLI} start --exe dsh=${NPM}/lib/node_modules/@deepseek-ai/dsh/lib/bin.js`,
+      `${NODE} ${CLI} account add --host dsh --dsh ${NPM}/bin/dsh`,
+      `${NODE} ${NPM}/bin/dsh`,
+    ]) {
+      const s = await serve(t, under("login", "login -pf alice", own));
+      assert.equal((await s.hello({ pid: 300 })).what, "operator", own);
+    }
+  });
+
+  // Fails if an adapter's own declaration, an external host's, is not asked.
+  it("a host only an external adapter declares", async (t) => {
+    const s = await serve(t, under("other", "other --chat"));
+    assert.equal((await s.hello({ pid: 300 })).what, "operator");
+    const d = testDeclaration("other");
+    await s.adapter({ ...d, host_process: { ...d.host_process, exe: ["other"] } });
+    assert.equal((await s.hello({ pid: 300 })).what, "unclaimed");
+  });
+});
+
+describe("the script an interpreter runs, from one line of ps (4.14 scripts)", () => {
+  // Fails if a path with a space (fnm's default place on macOS) is cut at it, so that the dsh of
+  // everyone who has such a path is not recognized.
+  it("paths with spaces", () => {
+    const base = "/Users/alice/Library/Application Support/fnm/v26/installation";
+    const files = new Set([`${base}/bin/dsh`, "/Users/alice/my app/run.js"]);
+    const script = (args: string) => commandLine("node", args, true, (p) => files.has(p)).script;
+    assert.equal(script(`${base}/bin/node ${base}/bin/dsh web`), `${base}/bin/dsh`);
+    assert.equal(script(`node --no-warnings ${base}/bin/dsh`), `${base}/bin/dsh`);
+    // The first length that is a file: what follows it is an argument.
+    assert.equal(
+      script(`node /Users/alice/my app/run.js ${base}/bin/dsh`),
+      "/Users/alice/my app/run.js",
+    );
+    assert.equal(script("node /gone/bin/dsh web"), "/gone/bin/dsh", "not a file any more");
+    assert.equal(script("node --version"), null);
+  });
+});
+
+// Fails if a `ps` a session put first on PATH is run, or the caller's environment changes what ps
+// prints: either makes the session's own command line see no host above it.
+test("the process table is the system's ps, whatever the caller's environment", async (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-fakeps-")));
+  const ran = join(dir, "ran");
+  writeFileSync(join(dir, "ps"), `#!/bin/sh\ntouch '${ran}'\n`, { mode: 0o755 });
+  const before = { PATH: process.env["PATH"], COLUMNS: process.env["COLUMNS"] };
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    for (const [k, v] of Object.entries(before)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  process.env["PATH"] = `${dir}:${before.PATH}`;
+  process.env["COLUMNS"] = "20";
+  const table = await new ProcessSnapshots().fresh();
+  assert.equal(existsSync(ran), false, "the one on PATH was not run");
+  const me = table?.get(process.pid);
+  assert.ok(me && me.args.length > 40, `cut short: ${me?.args}`);
+  // Only Linux's ps cuts lines by COLUMNS: what it is given is looked at as well.
+  const show = join(dir, "show");
+  writeFileSync(show, "#!/bin/sh\nenv\n", { mode: 0o755 });
+  const given = await runPs([], { timeout: 5_000, maxBuffer: 100_000 }, [show]);
+  assert.match(given, /^LC_ALL=C$/m);
+  // Start times in UTC, whatever this process's own time zone (process-start.ts).
+  assert.match(given, /^TZ=UTC0$/m);
+  assert.doesNotMatch(given, /^COLUMNS=|fakeps/m);
+  // None where it is looked for: no table, and the caller is then a session's (4.2).
+  const o = { timeout: 1_000, maxBuffer: 1_000 };
+  await assert.rejects(runPs(["-A"], o, [join(dir, "none")]), /ps was not found \(.*none\)/);
+  await assert.rejects(runPs(["-A"], o, ["/usr/bin/false", "/bin/ps"]), /ps failed/);
+});
+
+// Fails if a command that cannot read the processes above it goes on as a person's (a session could
+// then make itself one by breaking ps), or a person refused for that is not told what is wrong.
+test("no process table: a session's command, and the refusal says why", async (t) => {
+  const sb = new Sandbox(t);
+  const run = async (read: () => Promise<string>, ...more: string[]) => {
+    const text = { out: "", err: "" };
+    const stdout = new PassThrough().on("data", (d) => (text.out += d));
+    const stderr = new PassThrough().on("data", (d) => (text.err += d));
+    const io = { env: { BATOLIN_HOME: sb.home }, stdin: Readable.from([]), stdout, stderr };
+    const processes = new ProcessSnapshots({ read });
+    const code = await main(["hub", "status", ...more], { ...io, processes });
+    await new Promise((r) => setImmediate(r));
+    return { code, ...text };
+  };
+  const gone = () =>
+    runPs(["-A"], { timeout: 1_000, maxBuffer: 1_000 }, [join(sb.home, "bin", "ps")]);
+  const refused = await run(gone);
+  assert.equal(refused.code, 1);
+  assert.match(refused.err, /not_allowed: /);
+  assert.match(refused.err, /ps was not found \(.*bin\/ps\); so this command counts as/);
+  const json = await run(gone, "--json");
+  assert.equal(JSON.parse(json.out).error.code, "not_allowed");
+  assert.match(json.err, /ps was not found/);
+  // The same command with this one under a person's shell, then under a session, says nothing of ps.
+  const above = (comm: string) => async () =>
+    [row(100, 1, comm, comm), row(process.pid, 100, "node", `${NODE} ${CLI} hub status`)].join(
+      "\n",
+    );
+  const person = await run(above("zsh"));
+  assert.equal(person.code, 0, person.err);
+  assert.doesNotMatch(person.err, /not_allowed|processes/);
+  const session = await run(above("claude"));
+  assert.match(session.err, /not_allowed: /);
+  assert.doesNotMatch(session.err, /cannot be read/);
+});
+
+// Fails if a session whose prompt names the daemon is read as the daemon, or the daemon is missed.
+test("a resident process by the words in their place (4.11 resident_args)", () => {
+  const h = { exe: ["claude"], exclude_args: ["daemon run"], resident_args: ["daemon run"] };
+  assert.ok(isResident("claude", "claude daemon run --origin transient", h));
+  assert.ok(isResident("claude", "/Users/alice/my tools/claude daemon run", h));
+  assert.ok(!isResident("claude", "claude -p daemon run", h));
+  assert.ok(!isResident("claude", "claude daemon running", h));
+  // A mark of nothing but spaces matches nothing: every session would be passed over by it.
+  assert.ok(!isResident("claude", "claude", { ...h, resident_args: [" "] }));
+  const s = { ...h, exe: ["node"], scripts: { node: ["bin/x"] } };
+  assert.ok(isResident("node", "node --no-warnings /opt/bin/x daemon run", s));
+  assert.ok(!isResident("node", "node daemon run /opt/bin/x", s));
+});
+
+describe("a session of which only the host is known (4.2)", () => {
+  const AGY = "agy --conversation 26075eb0";
+  const C1 = "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
+  const hint = (host: string, session_id: string) => ({ session_hint: { host, session_id } });
+
+  /** A seat whose instance is a session of `host`, with no process on record; its credential. */
+  function seat(store: Store, host: string, sessionId: string) {
+    const ids = store.identities;
+    ids.newInstance(
+      "default",
+      "be",
+      "operator",
+      { push: ["turn"], take: [], confirms: false },
+      { host, sessionId, hostPid: null, hostStart: null },
+    );
+    return ids.issueCredential("seat", "default", "be").credential;
+  }
+
+  // Fails if the commands of a seat batolin started are refused: its batch runs in a process on
+  // no record, dsh's with no session marker at all.
+  it("a seat's credential holds in its own host's process", async (t) => {
+    for (const [host, comm, args, marker] of [
+      ["dsh", "node", `${NODE} ${NPM}/bin/dsh --profile batolin`, {}],
+      ["antigravity", "agy", AGY, hint("antigravity", C1)],
+    ] as const) {
+      const s = await serve(t, under(comm, args));
+      const credential = seat(s.store, host, C1);
+      const { caller } = await s.hello({ pid: 300, credential, ...marker });
+      assert.deepEqual([caller["kind"], caller["name"]], ["seat", "be"], host);
+    }
+  });
+
+  // Fails if a credential carried into another host's session, or beside another session's
+  // marker, still makes the caller that seat.
+  it("a seat's credential is refused in another host's session", async (t) => {
+    const s = await serve(t, under("claude", "claude -p"));
+    const credential = seat(s.store, "dsh", C1);
+    assert.equal((await s.hello({ pid: 300, credential })).what, "bad_credential");
+    const a = await serve(t, under("agy", AGY));
+    const own = seat(a.store, "antigravity", C1);
+    const other = hint("antigravity", "7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3");
+    assert.equal((await a.hello({ pid: 300, credential: own, ...other })).what, "bad_credential");
+    const d = await serve(t, under("node", `${NODE} ${NPM}/bin/dsh web`));
+    const dshs = seat(d.store, "dsh", C1);
+    const claudes = hint("claude-code", C1);
+    assert.equal(
+      (await d.hello({ pid: 300, credential: dshs, ...claudes })).what,
+      "bad_credential",
+    );
+  });
+
+  // Fails if a session that is a seat becomes an unclaimed one now that its process is known, or
+  // another host's marker, inherited from further out, is believed.
+  it("its host's marker names the session; another host's does not", async (t) => {
+    const s = await serve(t, under("agy", AGY));
+    seat(s.store, "antigravity", C1);
+    assert.equal((await s.hello({ pid: 300, ...hint("antigravity", C1) })).what, "seat");
+    const d = await serve(t, under("node", `${NODE} ${NPM}/bin/dsh web`));
+    seat(d.store, "claude-code", C1);
+    assert.equal((await d.hello({ pid: 300, ...hint("claude-code", C1) })).what, "unclaimed");
+  });
+
+  // Fails if a session that cannot be told from the others of its process registers a seat: every
+  // other session in that process would then be it.
+  it("it registers no seat", async (t) => {
+    const s = await serve(t, under("node", `${NODE} ${NPM}/bin/dsh web`));
+    const one = await s.hello({ pid: 300 });
+    const r = await one.conn.request("seat.register", { name: "one" });
+    assert.equal((r["error"] as { code: string }).code, "bad_request");
+    assert.equal(s.store.identities.seat("default", "one"), null);
+  });
+
+  // Fails if a session started inside a seat's session, on no list, counts as that seat.
+  it("the nearest decides: a dsh inside a listed claude", async (t) => {
+    const text = [
+      row(200, 1, "claude", "claude"),
+      row(250, 200, "node", `${NODE} ${NPM}/bin/dsh web`),
+      row(300, 250, "node", `${NODE} ${CLI} status`),
+      row(301, 200, "node", `${NODE} ${CLI} status`),
+    ].join("\n");
+    const listed = {
+      host: "claude-code",
+      sessionId: C1,
+      pid: 200,
+      claimed: { line: "default", seat: "fe", instance: "1.1" },
+    };
+    const s = await serve(t, text, {
+      hostSessions: { byPid: (p) => (p === 200 ? listed : null), bySessionId: () => null },
+    });
+    assert.equal((await s.hello({ pid: 301 })).what, "seat");
+    assert.equal((await s.hello({ pid: 300 })).what, "unclaimed");
+  });
+});
+
+describe("the processes an adapter reports (4.14 session_processes)", () => {
+  const OTHER = `${NODE} /Users/alice/.dsh/profiles/mine/front-end.js`;
+  const report = (pids: unknown) => ({ sessions: [], listed: [], session_processes: pids });
+
+  // Fails if a front end nobody declared makes its sessions operators though the plugin in it is
+  // connected, or they become operators again in a gap: the adapter away, or back and not yet
+  // told of the process (its plugin still to reconnect).
+  it("a command under one is a session's, also in every gap of the reports", async (t) => {
+    const s = await serve(t, under("node", OTHER));
+    assert.equal((await s.hello({ pid: 300 })).what, "operator");
+    const a = await s.adapter(dsh());
+    assert.equal((await a.request("adapter.sessions", report([{ pid: 200 }])))["ok"], true);
+    assert.equal((await s.hello({ pid: 300 })).what, "unclaimed");
+    a.close();
+    assert.equal((await s.hello({ pid: 300 })).what, "unclaimed");
+    const again = await s.adapter(dsh());
+    await again.request("adapter.sessions", report([]));
+    assert.equal((await s.hello({ pid: 300 })).what, "unclaimed", "not in this report");
+    await again.request("adapter.sessions", { sessions: [], listed: [] });
+    assert.equal((await s.hello({ pid: 300 })).what, "unclaimed", "no field at all");
+  });
+
+  // Fails if a pid used again by another process keeps making its commands a session's, also
+  // when the adapter has not noticed and reports it still.
+  it("not once the pid is another process", async (t) => {
+    let start = T;
+    const s = await serve(t, () =>
+      [row(200, 1, "node", OTHER, start), row(300, 200, "node", `${NODE} ${CLI} status`)].join(
+        "\n",
+      ),
+    );
+    const a = await s.adapter(dsh());
+    await a.request("adapter.sessions", report([{ pid: 200 }]));
+    assert.equal((await s.hello({ pid: 300 })).what, "unclaimed");
+    start = LATER;
+    assert.equal((await s.hello({ pid: 300 })).what, "operator");
+    await a.request("adapter.sessions", report([{ pid: 200 }]));
+    assert.equal((await s.hello({ pid: 300 })).what, "operator");
+  });
+
+  // Fails if a process that ended keeps its place, so that once 64 have been known no new one is
+  // taken; if more than 64 are known; or if leaving one out is not said, or said at each report.
+  it("at most 64 known, those that ended first out of the way", async (t) => {
+    const ids = Array.from({ length: 64 }, (_, i) => 1000 + i);
+    let alive = ids;
+    const logs: string[] = [];
+    const s = await serve(
+      t,
+      () =>
+        [
+          ...[...alive, 2000].flatMap((p) => [
+            row(p, 1, "node", OTHER),
+            row(p + 5000, p, "node", `${NODE} ${CLI} status`),
+          ]),
+        ].join("\n"),
+      {},
+      (l) => logs.push(l),
+    );
+    const a = await s.adapter(dsh());
+    const tell = (pids: number[]) =>
+      a.request("adapter.sessions", report(pids.map((pid) => ({ pid }))));
+    await tell(ids);
+    for (let i = 0; i < 3; i++) await tell([2000]);
+    assert.equal((await s.hello({ pid: 7000 })).what, "operator", "full: not taken");
+    const full = () => logs.filter((l) => l.includes("1 more left out")).length;
+    assert.equal(full(), 1, "said once");
+    alive = ids.slice(1);
+    await tell([2000]);
+    assert.equal((await s.hello({ pid: 7000 })).what, "unclaimed", "one ended: taken");
+    assert.equal((await s.hello({ pid: 6063 })).what, "unclaimed", "the others stay");
+  });
+
+  // Fails if one of two reports sent together is lost.
+  it("two reports at once: both count", async (t) => {
+    const rows = [200, 210].flatMap((p) => [
+      row(p, 1, "node", OTHER),
+      row(p + 100, p, "node", `${NODE} ${CLI} status`),
+    ]);
+    const s = await serve(t, rows.join("\n"));
+    const a = await s.adapter(dsh());
+    await Promise.all([200, 210].map((pid) => a.request("adapter.sessions", report([{ pid }]))));
+    for (const pid of [300, 310]) assert.equal((await s.hello({ pid })).what, "unclaimed");
+  });
+
+  // Fails if a report can make a person's terminal, or everything under batolin, a session.
+  it("only this user's processes named as the host's, never batolin's own", async (t) => {
+    const own = process.pid;
+    const text = [
+      row(200, 1, "zsh", "-zsh"),
+      row(210, 1, "node", OTHER, T, EUID + 1),
+      row(own, 1, "node", OTHER),
+      ...[200, 210, own].map((p, i) => row(300 + i, p, "node", `${NODE} ${CLI} status`)),
+    ].join("\n");
+    const s = await serve(t, text);
+    const a = await s.adapter(dsh());
+    await a.request("adapter.sessions", report([200, 210, own, 999].map((pid) => ({ pid }))));
+    for (const pid of [300, 301, 302]) assert.equal((await s.hello({ pid })).what, "operator");
+    for (const bad of ["x", [1.5], [{ pid: "200" }], new Array(65).fill({ pid: 200 })]) {
+      const r = await a.request("adapter.sessions", report(bad));
+      assert.equal((r["error"] as { code: string }).code, "bad_request", JSON.stringify(bad));
+    }
+  });
+});
+
+// Fails if the real ps, on this platform, shows a dsh installed by npm in a way the list does not
+// know: a fake dsh, run by node through a link, runs a command and the table is read as it is.
+test("a real process: dsh through npm's link", async (t) => {
+  for (const place of ["plain", "with a space"]) {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "bl-dshreal-")));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const lib = join(root, place, "lib", "node_modules", "@deepseek-ai", "dsh", "lib");
+    const bin = join(root, place, "bin");
+    for (const d of [lib, bin]) mkdirSync(d, { recursive: true });
+    writeFileSync(
+      join(lib, "bin.js"),
+      `#!/usr/bin/env node
+const { spawn } = require("node:child_process");
+const c = spawn("/bin/sh", ["-c", "echo $$; read x"], { stdio: ["inherit", "inherit", "inherit"] });
+c.on("exit", () => process.exit(0));
+`,
+    );
+    chmodSync(join(lib, "bin.js"), 0o755);
+    symlinkSync(join(lib, "bin.js"), join(bin, "dsh"));
+    const child = spawn(join(bin, "dsh"), ["web"], {
+      env: { ...process.env, PATH: `${join(process.execPath, "..")}:${process.env["PATH"]}` },
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    const pid = await new Promise<number>((ok, fail) => {
+      child.stdout.once("data", (d: Buffer) => ok(Number(d.toString().trim())));
+      child.once("error", fail);
+    });
+    const table = await new ProcessSnapshots().fresh();
+    child.stdin.end("\n");
+    assert.ok(table);
+    // Only the part under the fake: this test may itself run inside a host's session.
+    const rows = new Map(
+      [...table].filter(([p]) => p === pid || p === child.pid).map(([p, e]) => [p, e]),
+    );
+    assert.equal(insideHost(rows, pid), true, `${place}: ${table.get(child.pid ?? 0)?.args}`);
+  }
+});
+
+test("a declaration's scripts and multi_session_args pass, and are checked", async (t) => {
+  const s = await serve(t, under("login", "login"));
+  for (const d of [dsh(), antigravity()]) {
+    const a = await s.adapter(d);
+    assert.deepEqual(
+      s.local.declarations.get(d.host)?.host_process,
+      d.host_process,
+      "kept as declared",
+    );
+    a.close();
+  }
+  const base = testDeclaration("x");
+  for (const over of [
+    { scripts: { python: ["x"] } },
+    { scripts: ["bin/dsh"] },
+    { scripts: { node: "bin/dsh" } },
+    { multi_session_args: ["--standalone"] },
+  ]) {
+    const conn = await s.sb.raw();
+    const r = await conn.helloReply({
+      client: { kind: "adapter", version: "0" },
+      adapter: { ...base, host_process: { ...base.host_process, exe: ["node"], ...over } },
+    });
+    assert.equal((r["error"] as { code: string })?.code, "bad_request", JSON.stringify(over));
+    conn.close();
+  }
+  assert.ok(parseProcessTable(under("x", "y")).size === 4);
+});

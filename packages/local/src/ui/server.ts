@@ -39,6 +39,15 @@ export const MAX_UNAUTHENTICATED = 8;
 export const FAILURE_HINT = 5;
 /** The largest request body taken (bytes). */
 export const MAX_BODY_BYTES = 64 * 1024;
+/**
+ * The largest body of LARGE_OPS (bytes): a rules file's text (256 KiB, 4.14) with room for JSON's
+ * escapes. Read only for a request with a session's credential.
+ */
+export const MAX_LARGE_BODY_BYTES = 1024 * 1024;
+/** How long a refused request's body is still thrown away before the connection is cut. */
+const UNREAD_MS = 500;
+/** The requests that carry a rules file's text. */
+export const LARGE_OPS: ReadonlySet<string> = new Set(["rules.check", "rules.write"]);
 /** The streams one WebSocket may follow at once (guardrail). */
 export const MAX_FOLLOWS = 16;
 /** The WebSockets one session may have open at once (initial value, guardrail; 4.13). */
@@ -322,8 +331,22 @@ export class UiServer {
 
   private send(res: ServerResponse, status: number, type: string, body: string | Buffer): void {
     const bytes = typeof body === "string" ? Buffer.from(body, "utf8") : body;
-    res.writeHead(status, this.headers(type, { "Content-Length": bytes.length }));
-    res.end(bytes);
+    const length = { "Content-Length": bytes.length };
+    if (status < 400 || !bodyToCome(res.req)) {
+      res.writeHead(status, this.headers(type, length));
+      res.end(bytes);
+      return;
+    }
+    // Refused before its body was all here: the rest is not taken. Answered whole now, but cut
+    // only a little later: closed with data unread, the answer would be lost to the page.
+    res.writeHead(status, this.headers(type, { ...length, Connection: "close" }));
+    res.write(bytes);
+    const cut = () => {
+      clearTimeout(timer);
+      res.end();
+    };
+    const timer = setTimeout(cut, UNREAD_MS);
+    res.req.once("end", cut).once("close", cut).resume();
   }
 
   private json(res: ServerResponse, status: number, value: unknown): void {
@@ -367,7 +390,10 @@ export class UiServer {
       return this.send(res, 404, "text/plain; charset=utf-8", "not found\n");
     }
     if (!this.originOk(req)) return this.refuse(res, 403, "origin");
-    const body = await readBody(req);
+    // The credential before the body: only a session's request may send a large one.
+    const session = name === "api" ? this.sessionOf(req.headers.authorization) : null;
+    if (name === "api" && session === null) return this.refuse(res, 403, "session");
+    const body = await readBody(req, session === null ? MAX_BODY_BYTES : MAX_LARGE_BODY_BYTES);
     if (body === null) return this.refuse(res, 413, "too_large");
     let value: unknown;
     try {
@@ -376,9 +402,10 @@ export class UiServer {
       return this.refuse(res, 400, "bad_request");
     }
     if (!isObject(value)) return this.refuse(res, 400, "bad_request");
-    if (name === "session") return this.exchange(res, value);
-    const session = this.sessionOf(req.headers.authorization);
-    if (session === null) return this.refuse(res, 403, "session");
+    if (session === null) return this.exchange(res, value);
+    if (Buffer.byteLength(body) > MAX_BODY_BYTES && !LARGE_OPS.has(String(value["op"]))) {
+      return this.refuse(res, 413, "too_large");
+    }
     return this.api(res, value, session);
   }
 
@@ -690,17 +717,29 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** An error as the page gets it: the local process's code and message, nothing else. */
-function errorOf(err: unknown): { code: string; message: string } {
-  const e = err as { code?: unknown; message?: unknown };
+/**
+ * An error as the page gets it: the local process's code and message, nothing else; and for this
+ * process's own widens_unseen, what is to be shown and its hash (4.13).
+ */
+function errorOf(err: unknown): { code: string; message: string; [field: string]: unknown } {
+  const e = err as { code?: unknown; message?: unknown; details?: Record<string, unknown> };
   return {
     code: typeof e?.code === "string" ? e.code : "error",
     message: typeof e?.message === "string" ? e.message : String(err),
+    ...(e?.code === "widens_unseen"
+      ? { widens: e.details?.["widens"], widens_sha256: e.details?.["widens_sha256"] }
+      : {}),
   };
 }
 
-/** The body as UTF-8, or null past MAX_BODY_BYTES. */
-function readBody(req: IncomingMessage): Promise<string | null> {
+/** Whether some of `req`'s body has not come yet. */
+function bodyToCome(req: IncomingMessage): boolean {
+  const none = (req.headers["content-length"] ?? "0") === "0";
+  return !req.complete && !(none && req.headers["transfer-encoding"] === undefined);
+}
+
+/** The body as UTF-8, or null past `max` bytes. */
+function readBody(req: IncomingMessage, max: number): Promise<string | null> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -708,7 +747,7 @@ function readBody(req: IncomingMessage): Promise<string | null> {
     req.on("data", (c: Buffer) => {
       if (over) return;
       size += c.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > max) {
         over = true;
         resolve(null);
         return;

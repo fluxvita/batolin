@@ -27,6 +27,8 @@ import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { Batch, DeliveryPort } from "./delivery.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
 import type { NamePolicy } from "./policy.ts";
+import { type ProcessStart, sameStart } from "./process-start.ts";
+import { ancestors, namedAsHost, type ProcessSnapshots } from "./proctree.ts";
 import { IDLE_SETTLE_MS, type States } from "./states.ts";
 import type { Identities, InstanceRecord } from "./store/identities.ts";
 import type { Store } from "./store/store.ts";
@@ -150,6 +152,17 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   private readonly scanAtLastList = new Map<string, string>();
   /** instance seq → how many full lists in a row it was missing from. */
   private readonly missing = new Map<number, number>();
+  /**
+   * host kind → the processes its adapter reported as running its sessions (4.14
+   * `session_processes`), each with its start time. Kept when the adapter goes: a gap in its
+   * connection must not make a session an operator.
+   */
+  private readonly running = new Map<string, Map<number, ProcessStart | null>>();
+  /** The reports of them, taken one after another. */
+  private taking: Promise<void> = Promise.resolve();
+  /** The hosts told of in the log for having too many of them; until one is taken again. */
+  private readonly runningFull = new Set<string>();
+  private snapshots: ProcessSnapshots | null = null;
   /** launch id → the account environment of what it starts (taken from its `start.env`). */
   private readonly launchEnv = new Map<string, { host: string; env: HostEnv }>();
   /** host\0session → when its adapter's lists first showed it idle (none: not idle). */
@@ -160,6 +173,11 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   constructor(options: AdaptersOptions) {
     this.o = options;
     this.now = options.now ?? Date.now;
+  }
+
+  /** The process table the callers are identified with: the reported processes are checked in it. */
+  useSnapshots(snapshots: ProcessSnapshots): void {
+    this.snapshots = snapshots;
   }
 
   /** Set by stop(): a late connection-close callback must not write once the store is closed. */
@@ -466,7 +484,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     return new Promise((resolve) => {
       a.stream.emitWritten(
         "deliver",
-        { ...this.ref(line, seat, instance), mode: batch.mode, ids: batch.ids, text: batch.text },
+        {
+          ...this.ref(line, seat, instance),
+          mode: batch.mode,
+          ids: batch.ids,
+          text: batch.text,
+          ...(batch.shown === undefined ? {} : { shown: batch.shown }),
+        },
         resolve,
       );
     });
@@ -723,7 +747,71 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    * adapter.sessions (4.14): the full list of the host's sessions in every scanned
    * environment. An instance of this host missing from MISSING_LISTS lists in a row has exited.
    */
-  private sessions(ctx: RequestContext): unknown {
+  /** 4.14 adapter.sessions; answered once the processes reported with it are checked. */
+  private async sessions(ctx: RequestContext): Promise<unknown> {
+    const processes = parseProcesses(ctx.request.frame["session_processes"]);
+    const result = this.takeSessions(ctx);
+    await this.takeProcesses(adapterHost(ctx.caller), processes);
+    return result;
+  }
+
+  /**
+   * The processes that run sessions of `host`, as reported now (4.14 `session_processes`): each
+   * alive, this user's and named as the host's; never this process or one it runs under. They
+   * are added to those known. One known counts until its process ends, reported again or not: in
+   * a gap (the plugin reconnecting, the adapter just started) a session must not become an
+   * operator. One by one: a table read earlier must not drop what a later one added.
+   */
+  private takeProcesses(host: string, pids: readonly number[]): Promise<void> {
+    const taken = this.taking.then(() => this.addProcesses(host, pids));
+    this.taking = taken.catch(() => {});
+    return taken;
+  }
+
+  private async addProcesses(host: string, pids: readonly number[]): Promise<void> {
+    const { snapshots } = this;
+    const known = this.running.get(host) ?? new Map<number, ProcessStart | null>();
+    if (snapshots === null || (pids.length === 0 && known.size === 0)) return;
+    let table = await snapshots.current();
+    if (table === null || pids.some((p) => !table?.has(p))) table = await snapshots.fresh();
+    if (table === null) return;
+    const ended = new Set<number>();
+    for (const [pid, start] of known) {
+      if (sameStart(table.get(pid)?.start ?? null, start)) continue;
+      known.delete(pid);
+      ended.add(pid);
+    }
+    const exe = this.o.declarations.get(host)?.host_process.exe ?? [];
+    const own = new Set(ancestors(table, process.pid));
+    let left = 0;
+    for (const pid of new Set(pids)) {
+      // Its id is another process's by now, and the adapter may not know yet.
+      if (known.has(pid) || ended.has(pid)) continue;
+      const e = table.get(pid);
+      if (e === undefined || e.uid !== (process.geteuid?.() ?? -1) || own.has(pid)) continue;
+      if (!namedAsHost(e.exe, e.args, exe)) continue;
+      if (known.size >= SESSION_PROCESSES_MAX) left += 1;
+      else known.set(pid, e.start);
+    }
+    this.running.set(host, known);
+    if (left === 0) this.runningFull.delete(host);
+    else if (!this.runningFull.has(host)) {
+      this.runningFull.add(host);
+      this.o.log?.(
+        `${host}: ${SESSION_PROCESSES_MAX} processes running its sessions are known; ${left} more left out`,
+      );
+    }
+  }
+
+  /** HostSessions: the host whose sessions this process runs, as its adapter reported. */
+  hostRunning(pid: number, start: ProcessStart | null): string | null {
+    for (const [host, m] of this.running) {
+      if (sameStart(m.get(pid) ?? null, start)) return host;
+    }
+    return null;
+  }
+
+  private takeSessions(ctx: RequestContext): unknown {
     const host = adapterHost(ctx.caller);
     const all = parseSessions(ctx.request.frame["sessions"], this.perBatch(host));
     // Only batolin's own instances are seen (claim: launched): a person's sessions are not
@@ -1359,6 +1447,25 @@ function parseSessions(value: unknown, perBatchHost: boolean): ListedSession[] {
 }
 
 /** adapter.sessions `listed` (4.14): required, the environments listed this time. */
+/** The most `session_processes` one report may hold, and a host may have known (4.14, initial). */
+const SESSION_PROCESSES_MAX = 64;
+
+/** `session_processes` (4.14): `[{pid}]`, optional. */
+function parseProcesses(value: unknown): number[] {
+  if (value === undefined) return [];
+  const field = "session_processes";
+  if (!Array.isArray(value) || value.length > SESSION_PROCESSES_MAX) {
+    throw bad(`${field} must be an array of at most ${SESSION_PROCESSES_MAX}`);
+  }
+  return value.map((v: unknown) => {
+    const pid = typeof v === "object" && v !== null ? (v as { pid?: unknown }).pid : undefined;
+    if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 1) {
+      throw bad(`${field} must hold {pid}, a process id`);
+    }
+    return pid;
+  });
+}
+
 function parseListed(value: unknown): HostEnv[] {
   if (!Array.isArray(value)) throw bad("listed must be an array of host_env objects");
   return value.map((v) => parseHostEnv(v));

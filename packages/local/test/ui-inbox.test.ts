@@ -214,6 +214,25 @@ describe("the decision inbox (4.13)", () => {
     assert.deepEqual(page.widens, []);
   });
 
+  // Fails if the page is not told whether a hand-over's target is this device (hub.accept is the
+  // way then, 5.11), or is told anything for another kind.
+  it("proposal.show: target_here, for a hand-over of the hub only", async (t) => {
+    let content = contentOf();
+    const { inbox, device } = rig(t, { content: () => content });
+    const here = async () => {
+      const shown = await inbox.request("proposal.show", { proposal_id: ID });
+      return (shown as Record<string, unknown>)["target_here"];
+    };
+    assert.equal(await here(), null);
+    content = contentOf({ kind: "hub.handover", params: { device, device_name: "box" } });
+    assert.equal(await here(), true);
+    content = contentOf({ kind: "hub.handover", params: { device: "Z".repeat(43) } });
+    assert.equal(await here(), false);
+    // A device.revoke names a device too: not a hand-over.
+    content = contentOf({ params: { device, device_name: "box" } });
+    assert.equal(await here(), null);
+  });
+
   // Fails if a line.rules proposal's changes that may give more than before are not given apart
   // (widens), or are repeated among the other lines.
   it("proposal.show: the widening changes apart", async (t) => {
