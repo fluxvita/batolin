@@ -8,6 +8,9 @@
 // - and should one still be left unwritten when it ends, the process ends with code 1, so the
 //   runner fails the file instead of counting less.
 
+// Nothing of the person's own written, no account of theirs found.
+import "./test-guard.ts";
+
 type Handle = { setBlocking?: (blocking: boolean) => unknown };
 
 const handle = (process.stdout as unknown as { _handle?: Handle })._handle;
