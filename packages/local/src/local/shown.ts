@@ -16,6 +16,8 @@ import {
 
 /** The most of `shown.text`, in UTF-8 bytes (a guardrail, an initial value). */
 export const SHOWN_MAX_BYTES = 16 * 1024;
+/** The most senders `shown.sender` names (a guardrail, an initial value). */
+export const SHOWN_MAX_SENDERS = 8;
 /** Kept free of it for the line that says it was cut. */
 const CUT_LINE_BYTES = 80;
 
@@ -43,7 +45,9 @@ export function shownOf(
     const indented = body.replace(/^/gm, "  ");
     return `From ${from(m)}${re === null ? "" : ` · ${re}`}\n${indented}`;
   });
-  return { sender: senders.join(", "), session, text: cut(parts) };
+  const more = senders.length - SHOWN_MAX_SENDERS;
+  const named = senders.slice(0, SHOWN_MAX_SENDERS).join(", ");
+  return { sender: more > 0 ? `${named} and ${more} more` : named, session, text: cut(parts) };
 }
 
 function replyOf(m: FormatMessage, options: Pick<FormatOptions, "short" | "own">): string | null {

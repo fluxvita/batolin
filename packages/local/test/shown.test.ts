@@ -43,6 +43,17 @@ test("sender and session", () => {
   assert.deepEqual([many.sender, many.session], ["b, a", null]);
 });
 
+// Fails if a batch of many senders names them all (400 seats came to 24 KB), or does not say how
+// many it leaves out; or if eight, the most named, are cut.
+test("at most eight senders are named, and how many more there are", () => {
+  const of = (n: number) =>
+    show(...Array.from({ length: n }, (_, i) => msg({ from: seat(`s${i}`) }))).sender;
+  const eight = "s0, s1, s2, s3, s4, s5, s6, s7";
+  assert.equal(of(8), eight);
+  assert.equal(of(9), `${eight} and 1 more`);
+  assert.equal(of(400), `${eight} and 392 more`);
+});
+
 // Fails if, of several, one is not under its own sender, or a body that says "From x" reads as
 // another message (its lines are not all indented).
 test("several: each under its sender, its body indented", () => {
