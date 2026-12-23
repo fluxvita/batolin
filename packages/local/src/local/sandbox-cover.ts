@@ -2,9 +2,9 @@
 // batolin's program, the Node.js that runs it, or the host's program the seat runs. The sandbox a
 // person chose would then say nothing: those run outside it, and do what these files say. For every host with a sandbox; a mode without one promises nothing here.
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ACCOUNT_ENV, MODE_VARIABLE as DSH_MODE_VARIABLE } from "../adapters/dsh/declaration.ts";
 import { currentHosts } from "./host-exe.ts";
@@ -130,16 +130,30 @@ function ofHost(host: string, start: SeatStart, o: Guarded, writable: readonly s
  */
 function inAccount(host: string, start: SeatStart, o: Guarded, writable: readonly string[]) {
   const passed = (start.env_pass ?? []).flatMap((k) => (o.env[k] ? [[k, o.env[k]]] : []));
-  const dir = o.accountDir?.(host, { ...Object.fromEntries(passed), ...start.env }) ?? null;
-  if (dir === null) return undefined;
+  const named = o.accountDir?.(host, { ...Object.fromEntries(passed), ...start.env }) ?? null;
+  if (named === null) return undefined;
+  // A relative one is from where the host runs.
+  const dir = resolve(start.cwd, named);
   const what = "its account directory";
-  const inIt =
-    throughWritable(start.cwd, [dir]) && !throughWritable(start.cwd, [join(dir, "worktrees")]);
+  const inIt = throughWritable(start.cwd, [dir]) && !inWorktree(start.cwd, dir);
   if (inIt || throughWritable(dir, writable)) return { what, path: dir };
   const linked = names(dir).find((name) => throughWritable(join(dir, name), writable));
   return linked === undefined
     ? undefined
     : { what: `what ${what} has by a link`, path: join(dir, linked) };
+}
+
+/**
+ * Whether `cwd` is really in the account directory's own `worktrees/`: not by the way it is written
+ * or a link there, which leads on to the rest of the account directory.
+ */
+function inWorktree(cwd: string, dir: string): boolean {
+  try {
+    const within = relative(join(realpathSync.native(dir), "worktrees"), realpathSync.native(cwd));
+    return within !== "" && within.split(sep)[0] !== ".." && !isAbsolute(within);
+  } catch {
+    return false;
+  }
 }
 
 function names(dir: string): string[] {

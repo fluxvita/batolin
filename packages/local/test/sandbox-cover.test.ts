@@ -202,6 +202,15 @@ describe("whether a sandbox could write batolin's own", () => {
     assert.equal(from("acc/worktrees/b", named("acc")), null);
     symlinkSync(p.at("acc/worktrees/b/x"), p.at("acc/config"));
     assert.match(from("acc/worktrees/b", named("acc")) ?? "", /has by a link, .*acc\/config$/);
+    // Written as if in there, or a link in a worktree, which its session can make: neither is.
+    mkdirSync(p.at("home/.dsh/profiles/web"));
+    symlinkSync(p.at("home/.dsh/profiles/web"), p.at("home/.dsh/worktrees/a/sub"));
+    const written = `${p.at("home/.dsh/worktrees")}/../profiles/web`;
+    assert.match(from("home/work", { cwd: written }) ?? "", why);
+    assert.match(from("home/.dsh/worktrees/a/sub") ?? "", why);
+    assert.match(from("home/.dsh/worktrees") ?? "", why, "all of them");
+    // A relative one is from its working directory.
+    assert.match(from("home/work", { env: { DSH_HOME: "acc" } }) ?? "", why);
     // Handed on from the local process's environment.
     const passed = { ...guarded, env: { ...guarded.env, DSH_HOME: p.at("home/work/acc") } };
     const start = { argv: ["dsh"], cwd: p.at("home/work"), permission_mode: null };
