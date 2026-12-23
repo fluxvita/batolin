@@ -4,6 +4,7 @@
 
 import { lstatSync, readlinkSync, statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
+import { onPath } from "../path-lookup.ts";
 
 /** Links followed at most, as the system does. */
 const LINKS_MAX = 40;
@@ -117,4 +118,26 @@ export function seatEnv(
     (entry) => isAbsolute(entry) && !throughWritable(entry, roots),
   );
   return dropped.length === 0 ? { env, dropped } : { env: { ...env, PATH: path }, dropped };
+}
+
+/** Said after the entries left out when the seat no longer finds batolin: it cannot answer. */
+export const NO_BATOLIN = "batolin itself is not found on what is left";
+
+/**
+ * What is recorded of the entries left out of a seat's PATH (`env` is what it gets); empty for
+ * none. `hostExe`: the host's executable batolin start found, whose directory comes first on PATH
+ * when the seat runs the host by its bare name (adapters/host-command.ts).
+ */
+export function shortenedText(
+  host: string,
+  start: { argv: readonly string[] },
+  env: Readonly<Record<string, string>>,
+  dropped: readonly string[],
+  hostExe: string | null,
+): string {
+  if (dropped.length === 0) return "";
+  const beside = hostExe !== null && start.argv[0] === host ? [dirname(hostExe)] : [];
+  const found = onPath("batolin", [...beside, env["PATH"] ?? ""].join(delimiter));
+  const entries = dropped.map((e) => (e === "" ? "(an empty entry)" : e)).join(", ");
+  return found ? entries : `${entries}; ${NO_BATOLIN}`;
 }

@@ -100,22 +100,33 @@ describe("batolin doctor: the adapters", () => {
     assert.match((await said())[0], /^warning: .*of 3 caller\(s\)/);
   });
 
-  // Fails if what was left out of a dsh seat's PATH is not said, or is for one that is no longer
-  // in a sandbox that writes.
+  // Fails if what was left out of a dsh seat's PATH is not said, a wildcard seat's too, or is for
+  // one that is no longer in a sandbox that writes, or from before this local process.
   it("what a seat was started without on its PATH", async (t) => {
     const open = seat("open", "manual", "ops", "dsh");
     const { local, env } = await serve(t, [
-      seat("bot", "manual", "ops", "dsh"),
+      ...["bot", "old"].map((name) => seat(name, "manual", "ops", "dsh")),
       { ...open, start: { ...open.start, permission_mode: "danger-full-access" } },
+      { ...seat("", "on_message", "ops", "dsh"), name: { prefix: "wk-" } },
     ]);
-    for (const name of ["bot", "open"]) {
-      const at = { ts: "2026-12-01T00:00:00.000Z", type: "degraded", line: "ops", seat: name };
-      local.store?.appendEvent({ ...at, reason: "path_shortened", message: "/srv/bin" });
+    const store = local.store as NonNullable<typeof local.store>;
+    store.identities.newInstance(
+      "ops",
+      "wk-1",
+      "operator",
+      { push: [], take: [], confirms: false },
+      { host: "dsh", sessionId: "s", hostPid: null, hostStart: null },
+    );
+    for (const name of ["bot", "open", "old", "wk-1"]) {
+      const ts = name === "old" ? "2026-12-01T00:00:00.000Z" : new Date().toISOString();
+      const at = { ts, type: "degraded", line: "ops", seat: name };
+      store.appendEvent({ ...at, reason: "path_shortened", message: "/srv/bin" });
     }
     const { checks } = JSON.parse((await cli(["doctor", "--json"], env)).stdout);
-    const said = checks.filter((c: { code: string }) => c.code === "path_shortened");
-    assert.equal(said.length, 1);
-    assert.match(said[0].message, /^seat bot on line ops .*: \/srv\/bin;/);
+    const said = checks
+      .filter((c: { code: string }) => c.code === "path_shortened")
+      .map((c: { message: string }) => c.message.split(" is started")[0]);
+    assert.deepEqual(said.sort(), ["seat bot on line ops", "seat wk-1 on line ops"]);
   });
 
   // Fails if a host of declared seats with no adapter online is not named in a warning, whatever

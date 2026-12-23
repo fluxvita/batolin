@@ -1,13 +1,22 @@
 // PATH of a seat whose sandbox writes: nothing its session can write (4.11; local/writable.ts).
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { shortenedChecks } from "../src/cli/commands/doctor.ts";
 import { builtinEnv } from "../src/local/builtin-adapters.ts";
-import { absolutePath, seatEnv } from "../src/local/writable.ts";
+import { absolutePath, NO_BATOLIN, seatEnv, shortenedText } from "../src/local/writable.ts";
+import { writeFileSync } from "./helpers.ts";
 
 function place(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "bl-path-")));
@@ -115,9 +124,39 @@ describe("PATH of a seat whose sandbox writes", () => {
       ...{ ts, type: "degraded", line: "ops", seat: "bot" },
       ...{ reason: "path_shortened", message },
     });
-    const found = shortenedChecks([e("2026-12-02", "/w/new"), e("2026-12-01", "/w/old")]);
+    const all = [e("2026-12-02", "/w/new"), e("2026-12-01", "/w/old")];
+    const found = shortenedChecks(all, "2026-12-01");
     assert.equal(found.length, 1);
     assert.equal(found[0]?.level, "info");
     assert.match(found[0]?.message ?? "", /^seat bot on line ops .*: \/w\/new; .*pnpm exec/);
+    // Nothing left out since, or only before this local process: nothing said.
+    assert.deepEqual(shortenedChecks([...all, e("2026-12-03", "")], "2026-12-01"), []);
+    assert.deepEqual(shortenedChecks(all, "2026-12-03"), []);
+  });
+
+  // Fails if a seat that no longer finds batolin, and so cannot answer, is not warned of; or one
+  // is that finds it, beside its host too.
+  it("batolin itself not found on what is left: a warning", (t) => {
+    const { at, seat } = place(t);
+    for (const f of ["work/bin/batolin", "tools/bin/batolin"]) {
+      writeFileSync(at(f), "");
+      chmodSync(at(f), 0o755);
+    }
+    const said = (entries: string[], argv0 = "dsh", exe: string | null = null) => {
+      const { env, dropped } = seat(entries);
+      return shortenedText("dsh", { argv: [argv0] }, env, dropped, exe);
+    };
+    const [inWork, tools] = [at("work/bin"), at("tools/bin")];
+    assert.equal(said([tools]), "");
+    assert.equal(said(["", inWork, tools]), `(an empty entry), ${inWork}`);
+    const mute = said([inWork, "/nowhere"]);
+    assert.equal(mute, `${inWork}; ${NO_BATOLIN}`);
+    // Its host's directory comes first, for the bare name only.
+    assert.equal(said([inWork], "dsh", join(tools, "dsh")), inWork);
+    assert.equal(said([inWork], "/x/dsh", join(tools, "dsh")), mute);
+    const event = { ts: "2026-12-02", type: "degraded", line: "ops", seat: "bot" };
+    const [f] = shortenedChecks([{ ...event, reason: "path_shortened", message: mute }], "");
+    assert.equal(f?.level, "warning");
+    assert.match(f?.message ?? "", /cannot answer them: give it a working directory/);
   });
 });

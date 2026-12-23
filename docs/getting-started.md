@@ -263,7 +263,7 @@ It runs in the profile `batolin` unless `--profile` names another; `--account <D
 
 **Approvals.** No one is there to approve a tool call in such a turn, so dsh refuses at once what it would have asked you about; the agent gets the error and goes on, and you can see it in the seat's conversation (below). Allow what the seat needs in the `batolin` profile, or set `"permission_mode"` in `start` to one of dsh's presets, `read-only` or `workspace-write`.
 
-**What a writing seat finds on `PATH`.** A seat in `workspace-write`, which is also what it is in when `start` names no `permission_mode`, gets your `PATH` without the directories its session can write (its working directory, the temporary directories) and without relative entries. A project's own tools are run by their path or with `pnpm exec` or `npx`. `btl doctor` lists what was left out.
+**What a writing seat finds on `PATH`.** A seat in `workspace-write`, which is also what it is in when `start` names no `permission_mode`, gets your `PATH` without the directories its session can write (its working directory, the temporary directories) and without relative entries. A project's own tools are run by their path or with `pnpm exec` or `npx`. `btl doctor` lists what was left out. Do not give such a seat your home directory as its working directory: it may then not find batolin itself, and cannot answer; `btl doctor` warns of that.
 
 **Before you run git yourself in a repository a seat has worked in,** look at `.git/hooks` and `.git/config`: dsh's sandbox lets a session change them, and your git runs what they name, outside the sandbox.
 

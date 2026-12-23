@@ -21,7 +21,7 @@ import {
 import { BACKOFF } from "../src/launcher/plan.ts";
 import { localParts, openFileStores } from "../src/local/process.ts";
 import { type RunEvent, Store } from "../src/local/store/store.ts";
-import { seatEnv } from "../src/local/writable.ts";
+import { NO_BATOLIN, seatEnv, shortenedText } from "../src/local/writable.ts";
 import { identity, inProcessWithStore, removeTree, Sandbox, writeFileSync } from "./helpers.ts";
 
 const T0 = Date.parse("2026-12-02T10:00:00.000Z");
@@ -292,7 +292,11 @@ test("a sandbox that writes: PATH without what the session can write, recorded o
   const w = world(t, dsh());
   w.adapters.up.add("dsh");
   const PATH = ":bin:/tmp/x:/usr/bin";
-  const l = w.launcher({ env: { HOME: "/home/test", PATH }, seatEnv });
+  const l = w.launcher({
+    env: { HOME: "/home/test", PATH },
+    seatEnv,
+    shortenedText: (...a) => shortenedText(...a, null),
+  });
   const said = () => w.events().filter((e) => e.reason === "path_shortened");
   assert.equal(w.adapters.last().start.env["PATH"], "/usr/bin");
   const { instance } = startLast(w, l) as { instance: string };
@@ -300,7 +304,7 @@ test("a sandbox that writes: PATH without what the session can write, recorded o
   const { ts, ...event } = said()[0] as RunEvent;
   assert.deepEqual(event, {
     ...{ type: "degraded", line: "default", seat: "dev" },
-    ...{ reason: "path_shortened", message: "(an empty entry), bin, /tmp/x" },
+    ...{ reason: "path_shortened", message: `(an empty entry), bin, /tmp/x; ${NO_BATOLIN}` },
   });
   const again = (sid: string) => {
     l.exited({ line: "default", seat: "dev", instance: last });
@@ -314,6 +318,11 @@ test("a sandbox that writes: PATH without what the session can write, recorded o
   again("s-1");
   assert.equal(w.adapters.last().start.env["PATH"], "/bin");
   assert.equal(said().length, 2);
+  writeConfig(w.dir, dsh({ PATH: "/bin" }));
+  again("s-1");
+  assert.deepEqual([said().length, said().at(-1)?.message], [3, ""], "nothing any more: once");
+  again("s-1");
+  assert.equal(said().length, 3);
 });
 
 // Fails if a crash is not abnormal, the restart ignores the backoff, does not resume, or is

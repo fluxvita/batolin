@@ -36,8 +36,13 @@ import type { LocalStatus } from "../../local/admin.ts";
 import { goneHost } from "../../local/host-exe.ts";
 import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
-import { sandboxWrites } from "../../local/writable.ts";
-import { type Config, type DeclaredSeat, validateConfig } from "../../protocol/config.ts";
+import { NO_BATOLIN, sandboxWrites } from "../../local/writable.ts";
+import {
+  type Config,
+  type DeclaredSeat,
+  type Start,
+  validateConfig,
+} from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
@@ -536,20 +541,33 @@ export function lookupChecks(events: readonly RunEvent[], started: string): Find
 }
 
 /**
- * Seats last started without some entries of PATH, as their session can write there (4.11): said
- * with what to do in the session, for a command of the project's that is not found.
+ * Seats last started without some entries of PATH, as their session can write there (4.11), by
+ * what was recorded since `since`, when the local process that starts them began. Said with what
+ * to do in the session; a warning when it does not find batolin, and so cannot answer.
  */
-export function shortenedChecks(events: readonly RunEvent[]): Finding[] {
+export function shortenedChecks(events: readonly RunEvent[], since: string): Finding[] {
   const last = new Map<string, RunEvent>();
   for (const e of [...events].sort((a, b) => (a.ts < b.ts ? -1 : 1))) {
-    if (e.reason === "path_shortened") last.set(seatKey(e.line ?? "", e.seat ?? ""), e);
+    if (e.reason === "path_shortened" && e.ts >= since) {
+      last.set(seatKey(e.line ?? "", e.seat ?? ""), e);
+    }
   }
-  return [...last.values()].map((e) => ({
-    level: "info",
-    code: "path_shortened",
-    host: e.line ?? "default",
-    message: `seat ${e.seat} on line ${e.line} is started, since ${e.ts}, without these entries of PATH, which its session could write or which depend on the directory it is in: ${shown(e.message ?? "-")}; in the session, run a command from there by its full path, or a project's own with pnpm exec or npx`,
-  }));
+  return [...last.values()].flatMap((e) => {
+    const left = e.message ?? "";
+    if (left === "") return [];
+    const mute = left.endsWith(NO_BATOLIN);
+    const what = `seat ${e.seat} on line ${e.line} is started, since ${e.ts}, without these entries of PATH, which its session could write or which depend on the directory it is in: ${shown(left)}`;
+    return [
+      {
+        level: mute ? ("warning" as const) : ("info" as const),
+        code: "path_shortened",
+        host: e.line ?? "default",
+        message: mute
+          ? `${what}; it gets messages and cannot answer them: give it a working directory that does not hold batolin (not your home directory), or install batolin elsewhere`
+          : `${what}; in the session, run a command from there by its full path, or a project's own with pnpm exec or npx`,
+      },
+    ];
+  });
 }
 
 /**
@@ -893,6 +911,20 @@ export async function doctorReport(
     const there = await ctx.connect({ line });
     await failedOn(there);
     const objects = (await there.request("status.get")) as SeatObject[];
+    // What was left out of the PATH of its seats whose sandbox writes (4.11), each from its own
+    // last events.
+    for (const { seat } of objects) {
+      const mine = (d: { line: string; start: Start | null; kind: string }) =>
+        d.line === line && d.start !== null && sandboxWrites(d.kind, d.start.permission_mode);
+      const declared =
+        config?.seats.some((d) => d.name === seat && mine(d)) ||
+        config?.wildcards.some((d) => seat.startsWith(d.prefix) && mine(d));
+      if (!declared) continue;
+      const log = (await there.request("log.query", { seat, limit: 1000 })) as {
+        events: RunEvent[];
+      };
+      checks.push(...shortenedChecks(log.events, String(local.started_at)));
+    }
     checks.push(
       ...seatChecks(
         objects,
@@ -973,17 +1005,6 @@ export async function doctorReport(
     await failedOn(await ctx.connect({ line: "default" }));
   }
   checks.push(...lookupChecks(failed, started));
-
-  // The seats of a sandbox that writes: what was left out of their PATH (4.11), each from its own
-  // last events.
-  for (const d of config?.seats ?? []) {
-    if (d.start === null || !sandboxWrites(d.kind, d.start.permission_mode)) continue;
-    const on = await ctx.connect({ line: d.line });
-    const log = (await on.request("log.query", { seat: d.name, limit: 1000 })) as {
-      events: RunEvent[];
-    };
-    checks.push(...shortenedChecks(log.events));
-  }
 
   // The current line (4.13 "当前 line") no longer exists (retired, 4.15), or never did: the
   // setting stays, and commands without a line look at a line with nothing on it.

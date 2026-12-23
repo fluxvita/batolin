@@ -226,6 +226,13 @@ export interface LauncherOptions {
     start: { cwd: string; permission_mode: string | null },
     env: Record<string, string>,
   ) => { env: Record<string, string>; dropped: string[] };
+  /** What is recorded of the entries left out of PATH; empty for none. */
+  shortenedText?: (
+    host: string,
+    start: { argv: string[] },
+    env: Record<string, string>,
+    dropped: readonly string[],
+  ) => string;
   idle?: IdleSource;
   wake?: WakeSource;
   usage?: Usage;
@@ -1079,8 +1086,9 @@ export class Launcher implements AdapterListener {
         this.o.accountEnv?.(d.kind) ?? [],
       ),
     );
-    const left = dropped.map((e) => (e === "" ? "(an empty entry)" : e)).join(", ");
-    if (left !== "" && this.shortened.get(seatKey(d.line, d.name)) !== left) {
+    const left = this.o.shortenedText?.(d.kind, start, env, dropped) ?? "";
+    // Also once when nothing is left out any more: with an empty message.
+    if ((this.shortened.get(seatKey(d.line, d.name)) ?? "") !== left) {
       this.o.record({
         ts: new Date(now).toISOString(),
         type: "degraded",
