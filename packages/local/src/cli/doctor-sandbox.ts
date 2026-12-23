@@ -45,7 +45,9 @@ export function sandboxChecks(
     if (kind !== "dsh" || start === null) return [];
     // Not written, dsh's own default is workspace-write.
     const mode = start.permission_mode ?? (start.env["DSH_PERMISSION_MODE"] || "workspace-write");
-    if (mode !== "workspace-write") return [];
+    // Another one, by the environment only: 0.3.0 does not look there, and takes it for the default.
+    const byEnv = start.permission_mode == null && mode !== "workspace-write";
+    if (mode !== "workspace-write" && !byEnv) return [];
     const cwd = real(start.cwd);
     const covered = own.find(({ path }) => path === cwd || inside(path, cwd) || inside(cwd, path));
     if (covered === undefined) return [];
@@ -58,7 +60,9 @@ export function sandboxChecks(
         host: kind,
         line,
         seat: name,
-        message: `seat ${line}:${name} works in ${start.cwd}, which ${how} ${what} (${path}): its sandbox does not keep it from changing batolin. From 0.3.0 on batolin will not start such a seat. Give it another start.cwd, for example the project's own directory instead of your home directory.`,
+        message: byEnv
+          ? `seat ${line}:${name} gives its mode only as DSH_PERMISSION_MODE. From 0.3.0 on batolin looks at start.permission_mode alone and will not start this seat, as it works in ${start.cwd}, which ${how} ${what} (${path}). Write the mode as start.permission_mode, or give it another start.cwd.`
+          : `seat ${line}:${name} works in ${start.cwd}, which ${how} ${what} (${path}): its sandbox does not keep it from changing batolin. From 0.3.0 on batolin will not start such a seat. Give it another start.cwd, for example the project's own directory instead of your home directory.`,
       },
     ];
   });

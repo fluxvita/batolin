@@ -9,7 +9,8 @@ import "./helpers.ts";
 
 // Fails if a dsh seat that may write batolin's data directory or program is not named (its home
 // directory, a link to it, a directory inside; the mode not written, or in its environment), or one
-// that may not is: a project beside them, a mode whose sandbox writes nothing, another host.
+// that may not is: a project beside them, a mode whose sandbox writes nothing, another host; or if
+// such a mode, given by the environment alone, is not said to be passed over from 0.3.0 on.
 test("a dsh seat whose sandbox covers batolin's own files", (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-cover-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -50,12 +51,18 @@ test("a dsh seat whose sandbox covers batolin's own files", (t) => {
   assert.notEqual(said(home, "workspace-write"), "");
   assert.notEqual(said(home, undefined, { DSH_PERMISSION_MODE: "workspace-write" }), "");
   assert.notEqual(said(home, "workspace-write", { DSH_PERMISSION_MODE: "read-only" }), "");
+  for (const mode of ["read-only", "danger-full-access"])
+    assert.equal(
+      said(home, undefined, { DSH_PERMISSION_MODE: mode }),
+      `seat team:dev gives its mode only as DSH_PERMISSION_MODE. From 0.3.0 on batolin looks at start.permission_mode alone and will not start this seat, as it works in ${home}, which contains batolin's data directory (${data}). Write the mode as start.permission_mode, or give it another start.cwd.`,
+    );
   for (const none of [
     said(join(home, "project")),
     said(join(home, ".batolin-notes")),
     said(home, "read-only"),
     said(home, "danger-full-access"),
-    said(home, undefined, { DSH_PERMISSION_MODE: "read-only" }),
+    said(join(home, "project"), undefined, { DSH_PERMISSION_MODE: "read-only" }),
+    said(home, "read-only", { DSH_PERMISSION_MODE: "danger-full-access" }),
     said(home, undefined, {}, "claude-code"),
     sandboxChecks(null, data).join(""),
   ])
