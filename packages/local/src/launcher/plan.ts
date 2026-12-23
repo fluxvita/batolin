@@ -84,6 +84,8 @@ export interface Current {
    * batches nothing of it runs, so it does not count towards max_instances while idle (4.8).
    */
   perBatch?: boolean;
+  /** Ours, and in an account not taken in (4.8): ended once idle, whatever the seat's run. */
+  notTakenIn?: AccountNotTakenIn | null;
 }
 
 /** What has happened to the seat's instances, as the driver records it. */
@@ -184,6 +186,8 @@ export interface PlanInput {
    * declared (4.15): none of its seats is started, and they show as failed until fixed.
    */
   hostSettingsInvalid: (kind: string) => boolean;
+  /** The account a declared seat would start in, when it has to be taken in first (4.8). */
+  notTakenIn?: (line: string, seat: string) => AccountNotTakenIn | null;
   /** Whether a path in `start.requires` exists (4.8). */
   exists: (path: string) => boolean;
   /**
@@ -228,6 +232,11 @@ export type Reason =
    * (4.8, 4.14 `adapter.failed` `code`): failed, not retried with the backoff.
    */
   | { code: "host_untrusted"; cwd: string }
+  /**
+   * Its account is one a person has to take in first, and has not (4.8): shown as failed, looked
+   * at again whenever the configuration changes; not counted towards its backoff.
+   */
+  | ({ code: "account_not_taken_in"; kind: string } & AccountNotTakenIn)
   /** No adapter of the seat's host kind is online (4.14); not counted towards its backoff. */
   | { code: "no_adapter"; kind: string }
   | { code: "limit_instances"; max: number }
@@ -253,6 +262,16 @@ export type Reason =
    * message can wake it.
    */
   | ({ code: "start_failed"; retry: "on_message" | "none" } & StartFailure);
+
+/** The account a seat would run in (4.14 launcher `account_not_taken_in`). */
+export interface AccountNotTakenIn {
+  /** The variable that selects it, e.g. DSH_HOME. */
+  variable: string;
+  /** The directory it names, null for the host's default one; for operators only. */
+  wanted: string | null;
+  /** The directories of the accounts taken in; for operators only. */
+  accounts: readonly string[];
+}
 
 /** A launch that failed (4.14 launcher `start_failed`). */
 export interface StartFailure {
@@ -442,6 +461,21 @@ export function plan(input: PlanInput): Plan {
       });
       continue;
     }
+    // Its account is not one taken in (4.8, 4.13): ended as one no longer declared, once idle.
+    const outside = cur.ours && cur.phase === "running" ? (cur.notTakenIn ?? null) : null;
+    if (outside !== null) {
+      // With no adapter there no batch runs (per_batch), whatever its state is not known to be.
+      if (cur.idle || (cur.perBatch === true && !input.hostReady(seat.spec.kind))) {
+        actions.push({
+          kind: "stop",
+          line: seat.line,
+          seat: seat.name,
+          instance: cur.instance,
+          reason: { code: "account_not_taken_in", kind: seat.spec.kind, ...outside },
+        });
+      } else report(seat, { code: "stop_when_idle" });
+      continue;
+    }
     // Run became manual: it runs on, and is not started again once it ends (4.8).
     if (seat.spec.run === "manual") continue;
     if (
@@ -508,6 +542,11 @@ export function plan(input: PlanInput): Plan {
     }
     if (seat.control.paused) {
       report(seat, { code: "paused" });
+      continue;
+    }
+    const outside = input.notTakenIn?.(seat.line, seat.name) ?? null;
+    if (outside !== null) {
+      report(seat, { code: "account_not_taken_in", kind: seat.spec.kind, ...outside });
       continue;
     }
     // Only while it is that session the seat would go on in.

@@ -23,7 +23,7 @@ import {
 } from "../src/adapters/dsh/adapter.ts";
 import type { BatchOptions, BatchResult } from "../src/adapters/dsh/batch.ts";
 import { declaration } from "../src/adapters/dsh/declaration.ts";
-import { runsDsh } from "../src/adapters/dsh/plugin-channel.ts";
+import { dshProcess } from "../src/adapters/dsh/plugin-channel.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 
 const S1 = "session-0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
@@ -249,6 +249,51 @@ test("a session someone has open waits and is tried again; a batch at a time per
   release();
   for (let i = 0; i < 100 && calls < 4; i++) await new Promise((x) => setTimeout(x, 2));
   assert.equal(calls, 4);
+});
+
+// Fails if a batch that waited for an instance is started after the adapter came back and the
+// instance is no longer there (4.8: ended meanwhile, what it was handed unconfirmed), or one of
+// an instance still there is not.
+test("back after a gap: what waited for an instance that ended is not sent", async (t) => {
+  for (const ended of [true, false]) {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((res) => {
+      release = res;
+    });
+    const prompts: string[] = [];
+    const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
+      runBatch: async (o) => {
+        prompts.push(o.prompt);
+        o.onRead?.();
+        if (o.prompt === "running") await gate;
+        return ok();
+      },
+    });
+    await r.adapter.onEvent({ event: "launch", ...launch() });
+    const ref = { line: "default", seat: "review", instance: "1.1", session_id: S1, pid: 0 };
+    void r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["1"], text: "running" });
+    void r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["2"], text: "waiting" });
+    const instances = ended ? [] : [{ ...ref, launch: launch() }];
+    await r.adapter.onEvent({ event: "instances", instances });
+    release();
+    await new Promise((x) => setTimeout(x, 30));
+    await r.adapter.scanOnce();
+    await new Promise((x) => setTimeout(x, 30));
+    assert.deepEqual(prompts, ["begin", "running", ...(ended ? [] : ["waiting"])]);
+  }
+});
+
+// Fails if the data directory of an account taken out is still read or listed because an
+// instance of batolin's there has yet to end (4.8).
+test("an account taken out while an instance ends: read and listed no more", async (t) => {
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
+  mkdirSync(join(r.dshHome, "sessions", "-w-", S1), { recursive: true });
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  await r.adapter.scanOnce();
+  assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params["listed"], [{}]);
+  await r.adapter.onEvent({ event: "scan", scan: [] });
+  await r.adapter.scanOnce();
+  assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params, { sessions: [], listed: [] });
 });
 
 test("the scan lists sessions still on disk, and a working then idle state", async (t) => {
@@ -905,6 +950,13 @@ test("the environment reported is the configured entry for the session's DSH_HOM
   assert.deepEqual(listed.listed, [{ DSH_HOME: r.dshHome }]);
 });
 
+/** When this process started, as a process table read now has it. */
+const ownStart = async () => {
+  const start = (await new ProcessSnapshots().fresh())?.get(process.pid)?.start ?? null;
+  assert.ok(start !== null);
+  return start;
+};
+
 // Fails if the process an accepted plugin is in is not reported (a command under it would be the
 // operator's, 4.2) before it has any session, twice for two plugins of one process, still after
 // the connection goes, or when it is not a live process of this user that dsh can run in (a
@@ -916,6 +968,7 @@ test("the processes plugins connect from: checked, each once, gone with the conn
   const logs: string[] = [];
   const r = await rig(t, () => ({}), { pluginSocket: sock, log: (l) => logs.push(l) });
   const last = () => r.ops("adapter.sessions").at(-1)?.params;
+  const own = await ownStart();
   const plugin = async (pid: unknown) => {
     const socket = connect(sock);
     t.after(() => socket.destroy());
@@ -930,10 +983,15 @@ test("the processes plugins connect from: checked, each once, gone with the conn
     for (let i = 0; i < 1000 && !pred(); i++) await new Promise((x) => setTimeout(x, 2));
   };
   const same = (pids: number[]) =>
-    JSON.stringify(last()?.["session_processes"]) === JSON.stringify(pids.map((pid) => ({ pid })));
+    JSON.stringify(last()?.["session_processes"]) ===
+    JSON.stringify(pids.map((pid) => ({ pid, started_at: own })));
   const one = await plugin(process.pid);
   await until(() => same([process.pid]));
-  assert.deepEqual(last()?.["session_processes"], [{ pid: process.pid }], "with no session yet");
+  assert.deepEqual(
+    last()?.["session_processes"],
+    [{ pid: process.pid, started_at: own }],
+    "with no session yet",
+  );
   const two = await plugin(process.pid);
   // A shell, a process that has ended, another user's, and what is no process id.
   const shell = spawn("/bin/sh", ["-c", "read x"], { stdio: ["pipe", "ignore", "ignore"] });
@@ -944,9 +1002,9 @@ test("the processes plugins connect from: checked, each once, gone with the conn
   await until(() => logs.filter((l) => l.includes("left out")).length === bad.length);
   await r.adapter.scanOnce();
   await r.adapter.scanOnce();
-  assert.deepEqual(last()?.["session_processes"], [{ pid: process.pid }]);
+  assert.deepEqual(last()?.["session_processes"], [{ pid: process.pid, started_at: own }]);
   assert.equal(logs.filter((l) => l.includes("left out")).length, bad.length);
-  assert.equal(await runsDsh(process.pid, new ProcessSnapshots(), 12_345), false, "another user's");
+  assert.equal(await dshProcess(process.pid, new ProcessSnapshots(), 12_345), null, "not ours");
   one.destroy();
   two.destroy();
   await until(() => last() !== undefined && !("session_processes" in (last() as object)));
@@ -970,6 +1028,7 @@ test("a refused plugin's process is reported too, until the local process has it
     },
     { pluginSocket: sock },
   );
+  const own = await ownStart();
   const reports = () =>
     r.ops("adapter.sessions").flatMap((s) => (s.params["session_processes"] as object[]) ?? []);
   for (const hello of [
@@ -990,7 +1049,7 @@ test("a refused plugin's process is reported too, until the local process has it
     r.sent.length = 0;
     refusing = false;
     await r.adapter.scanOnce();
-    assert.deepEqual(reports(), [{ pid: process.pid }], "not taken: told again");
+    assert.deepEqual(reports(), [{ pid: process.pid, started_at: own }], "not taken: told again");
     await r.adapter.scanOnce();
     assert.equal(reports().length, 1, "taken: not told again");
   }

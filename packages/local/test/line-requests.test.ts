@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
+  existsSync,
   chmodSync as fsChmod,
   writeFileSync as fsWrite,
   mkdirSync,
@@ -167,9 +168,10 @@ describe("line.init", () => {
       "says where its rules are",
     );
     assert.equal(code(await op.request("line.init", { line: "Bad Name" })), "bad_request");
-    // start's step 3 from a session (4.13 "接入命令"): a seat or a session may write a default.
+    // A session does not have the file written for it (4.13): none is there after.
     const bot = await w.seat("bot");
-    assert.equal(ok(await bot.request("line.init", { line: "qa" }))["created"], true);
+    assert.equal(code(await bot.request("line.init", { line: "qa" })), "not_allowed");
+    assert.equal(existsSync(join(w.sb.home, rulesFileOf("qa"))), false);
   });
 });
 
@@ -314,9 +316,8 @@ describe("after review", () => {
     );
   });
 
-  // Fails if a source or an adapter may run line.init (sessions may: 4.13 "接入命令"), or a
-  // source may read rules.show.
-  it("line.init is not a source's or an adapter's; rules.show not a source's", async (t) => {
+  // Fails if anyone but the operator may run line.init, or a source may read rules.show.
+  it("line.init is the operator's; rules.show not a source's", async (t) => {
     const w = await world(t);
     const handlers = new Map(
       lineRequestHandlers({
@@ -335,8 +336,10 @@ describe("after review", () => {
     for (const caller of [
       { kind: "source", line: "default", name: "gh" },
       { kind: "adapter", host: "claude-code" },
+      { kind: "unclaimed", line: "default" },
+      { kind: "seat", line: "default", name: "dev", instance: "1.1" },
     ]) {
-      assert.throws(call("line.init", caller), /for seats, sessions and operators/);
+      assert.throws(call("line.init", caller), /line\.init is for operators/);
     }
     assert.throws(
       call("rules.show", { kind: "source", line: "default", name: "gh" }),

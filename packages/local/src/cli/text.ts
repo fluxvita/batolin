@@ -3,6 +3,7 @@
 // simply not printed; the CLI filters nothing itself.
 
 import type { Client } from "../client.ts";
+import { seen } from "../seen.ts";
 import { UsageError } from "./command.ts";
 import { visible } from "./picker.ts";
 
@@ -45,7 +46,9 @@ export function eventText(e: Record<string, unknown>): string {
   if (e["type"] === "setup") parts.push(...setupParts(e));
   if (e["reason"] !== undefined && e["reason"] !== null)
     parts.push(`reason=${String(e["reason"])}`);
-  return parts.join("  ");
+  // The whole line: a reason, a file or a name may be a session's or come from outside, and JSON
+  // leaves some of what a terminal acts on (U+009B, direction marks) as it is.
+  return seen(parts.join("  "));
 }
 
 /**

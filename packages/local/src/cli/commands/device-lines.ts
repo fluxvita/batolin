@@ -7,6 +7,7 @@ import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { RequestError } from "../../client.ts";
 import { upstreamForEnv } from "../../cloud/deployment.ts";
 import { cloudLines, proposeAndWait, pulledHere, timeoutOf } from "../cloud-lines.ts";
+import { cameAlong, cameAlongText, comingAlong, willComeAlong } from "../coming-along.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 import type { WaitDeps } from "../proposal-wait.ts";
 import { operator } from "./account.ts";
@@ -51,6 +52,10 @@ export function deviceLinesChangeCommand(change: "add", deps: WaitDeps = {}): Co
       }
       // The whole list, with this line added (5.10 device.lines).
       const wanted = [...lines, line].sort();
+      const at = upstreamForEnv(ctx.env);
+      const along = await comingAlong(ctx, line);
+      // The line's rules are the hub's, not known here yet: not said which sources they refuse.
+      for (const l of willComeAlong(along, line, at)) ctx.stderr.write(`${l}\n`);
       let id: string;
       try {
         id = await proposeAndWait(
@@ -83,9 +88,12 @@ export function deviceLinesChangeCommand(change: "add", deps: WaitDeps = {}): Co
       }
       // Added: once its rules are pulled here (what is in effect on it then is the cloud's).
       const seen = await pulledHere(ctx, client, line, deps);
-      ctx.emit(
-        { state: "confirmed", proposal_id: id, lines: wanted, seen },
-        () => `this device takes part in ${line} (confirmed)`,
+      const came = seen ? await cameAlong(ctx, along, line, deps) : null;
+      ctx.emit({ state: "confirmed", proposal_id: id, lines: wanted, seen, ...came }, () =>
+        [
+          `this device takes part in ${line} (confirmed)`,
+          ...(came === null ? [] : cameAlongText(came, at)),
+        ].join("\n"),
       );
       return EXIT.ok;
     },

@@ -100,6 +100,8 @@ export interface ChannelOptions {
   helloTimeoutMs?: number;
   /** How long a plugin has to answer a batch (tests). */
   answerTimeoutMs?: number;
+  /** The process table (tests). */
+  snapshots?: ProcessSnapshots;
   onEvent?: (event: PluginEvent) => void;
   /** A publish from the connection holding the session; none: every one fails. */
   onPublish?: (p: PluginPublish) => Promise<PublishAnswer>;
@@ -107,8 +109,12 @@ export interface ChannelOptions {
 
 interface Conn {
   socket: Socket;
-  /** `pid`: as the plugin says, once checked (runsDsh); null until then, or when it fails. */
-  hello: { dshHome: string; profile: string | null; pid: number | null } | null;
+  /**
+   * `process`: the one the plugin says it is in, checked and read once, when it connected
+   * (dshProcess); null until then, or when it fails. Read again at each report, its start would
+   * be that of whatever has the id by then.
+   */
+  hello: { dshHome: string; profile: string | null; process: DshProcess | null } | null;
   sessions: PluginSession[];
   waiting: Map<string, (r: { ok: boolean; error: string | null }) => void>;
   /** Its publish requests in flight. */
@@ -119,22 +125,31 @@ interface Conn {
   badIds: Set<string>;
 }
 
+/** A process that runs dsh: its id, and when it started (4.14 `started_at`), if ps said a time. */
+export interface DshProcess {
+  pid: number;
+  started_at: number | null;
+}
+
 /**
- * Whether `pid` can be the process a plugin says it is in (4.11 "dsh", 4.14 `session_processes`):
- * alive, this user's, and named as one of the declared `host_process.exe`. It is what the plugin
- * says of itself, not the connection's peer (Node gives none, decision 0002): a guardrail. A
- * false one gives nobody more; the name keeps it from being a person's shell or terminal, whose
- * every command would then be taken for a session's.
+ * The process a plugin says it is in (4.11 "dsh", 4.14 `session_processes`), or null when `pid`
+ * cannot be that: not alive, not this user's, or not named as one of the declared
+ * `host_process.exe`. It is what the plugin says of itself, not the connection's peer (Node gives
+ * none, decision 0002): a guardrail. A false one gives nobody more; the name keeps it from being
+ * a person's shell or terminal, whose every command would then be taken for a session's.
  */
-export async function runsDsh(
+export async function dshProcess(
   pid: unknown,
   snapshots: ProcessSnapshots,
   euid: number = process.geteuid?.() ?? -1,
-): Promise<boolean> {
-  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1) return false;
+): Promise<DshProcess | null> {
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1) return null;
   // The shared snapshot may be older than the process.
   const p = (await snapshots.current())?.get(pid) ?? (await snapshots.fresh())?.get(pid);
-  return p !== undefined && p.uid === euid && namedAsHost(p.exe, p.args, HOST_PROCESS.exe);
+  if (p === undefined || p.uid !== euid || !namedAsHost(p.exe, p.args, HOST_PROCESS.exe)) {
+    return null;
+  }
+  return { pid, started_at: p.start };
 }
 
 /** The most processes of connections gone kept until reported (a guardrail). */
@@ -152,8 +167,11 @@ export class PluginChannel {
 
   private readonly o: ChannelOptions;
 
+  private readonly snapshots: ProcessSnapshots;
+
   constructor(o: ChannelOptions) {
     this.o = o;
+    this.snapshots = o.snapshots ?? new ProcessSnapshots();
   }
 
   async listen(): Promise<void> {
@@ -218,26 +236,23 @@ export class PluginChannel {
     return out;
   }
 
-  private readonly snapshots = new ProcessSnapshots();
-
   /**
    * The processes plugins are in (4.14 `session_processes`), each once: the connected ones', and
    * those of connections gone that were not reported yet (see reported).
    */
-  processes(): number[] {
-    const pids = [...this.conns].flatMap((c) => c.hello?.pid ?? []);
-    return [...new Set([...pids, ...this.gonePids])].sort((a, b) => a - b);
+  processes(): DshProcess[] {
+    const now = [...this.conns].flatMap((c) => c.hello?.process ?? []);
+    const byPid = new Map([...this.gone.values(), ...now].map((p) => [p.pid, p]));
+    return [...byPid.values()].sort((a, b) => a.pid - b.pid);
   }
 
-  /**
-   * The local process has these: it keeps each until the process ends. One whose connection is
-   * gone is not told again, when its id may be another process's.
-   */
-  reported(pids: readonly number[]): void {
-    for (const pid of pids) this.gonePids.delete(pid);
+  /** The local process has these: it keeps each until the process ends. */
+  reported(processes: readonly DshProcess[]): void {
+    for (const p of processes) if (this.gone.get(p.pid) === p) this.gone.delete(p.pid);
   }
 
-  private readonly gonePids = new Set<number>();
+  /** The processes of connections gone, by id, until reported. */
+  private readonly gone = new Map<number, DshProcess>();
 
   /** Which connection holds each session: the first to report it, until it stops. */
   private readonly holders = new Map<string, Conn>();
@@ -356,9 +371,10 @@ export class PluginChannel {
    * refused too, or gone by now: a command under it is a session's all the same (4.2).
    */
   private async checkProcess(conn: Conn, pid: unknown): Promise<void> {
-    if (await runsDsh(pid, this.snapshots)) {
-      if (conn.hello !== null && this.conns.has(conn)) conn.hello.pid = pid as number;
-      else if (this.gonePids.size < GONE_PIDS_MAX) this.gonePids.add(pid as number);
+    const process = await dshProcess(pid, this.snapshots);
+    if (process !== null) {
+      if (conn.hello !== null && this.conns.has(conn)) conn.hello.process = process;
+      else if (this.gone.size < GONE_PIDS_MAX) this.gone.set(process.pid, process);
       this.o.onSessions?.();
       return;
     }
@@ -397,7 +413,7 @@ export class PluginChannel {
       conn.hello = {
         dshHome,
         profile: typeof m["profile"] === "string" ? m["profile"] : null,
-        pid: null,
+        process: null,
       };
       send(conn.socket, { type: "hello", ok: true, version: this.o.version });
       this.o.log(

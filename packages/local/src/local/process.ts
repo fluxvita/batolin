@@ -21,7 +21,7 @@ import { partiesFor, shared } from "../cloud/parties.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
 import { RemoteSeatNotices, remoteCurrent, remoteSeatNames } from "../cloud/remote-notices.ts";
 import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
-import { adoptLocalSubscriptions, CloudSubs } from "../cloud/subscriptions.ts";
+import { adoptLocalSubscriptions, CloudSubs, keepSubscriptions } from "../cloud/subscriptions.ts";
 import { CloudSync } from "../cloud/sync.ts";
 import { BUILTIN_SESSION_VARIABLES, clearSessionOnly, SESSION_VARIABLES } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
@@ -108,6 +108,7 @@ import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
 import { Status, type StatusObject, type StatusOptions } from "./status.ts";
 import { Store } from "./store/store.ts";
+import { notTakenIn } from "./taken-in.ts";
 import { Transcripts } from "./transcripts.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
 import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
@@ -420,6 +421,8 @@ export class LocalProcess {
                     }
                     return declared && ds.notRegistered(line, seat) ? "declared" : null;
                   },
+                  sourceState: (line: string, source: string) =>
+                    extra.existingSeats?.source(line, source) ?? null,
                   unreached: (line: string, subject: string) =>
                     extra.cloudSubs?.unreached(
                       line,
@@ -476,6 +479,8 @@ export class LocalProcess {
     // A seat here before its line was joined, its name refused there (5.0): let go here.
     const existing = extra.existingSeats;
     if (existing !== undefined && messages !== null && store !== null && cloudNames !== undefined) {
+      // Its holder there may be another: its instance is renewed now, not at the next pull.
+      existing.registered = (line) => this.endStaleHolders(line, cloudNames);
       const retrying = (line: string, seat: string, code: string) => {
         if (existing.pending(line, seat)) messages.registrationRetrying(line, seat, code);
       };
@@ -507,6 +512,22 @@ export class LocalProcess {
       // The control plane's table changed here (answered, queued, dropped) or by a pull.
       extra.cloudSubs.onChanged = (line) => messages.subscriptionsChanged(line);
       store?.cloudLines.onLineChanged((line) => messages.subscriptionsChanged(line));
+      if (store !== null) {
+        const subs = extra.cloudSubs;
+        store.cloudLines.beforeLeft = (lines) => {
+          try {
+            const held = (l: string, seat: string) => cloudNames?.holds(l, "seat", seat) === true;
+            keepSubscriptions(store, subs, held, lines);
+          } catch (err) {
+            // Leaving is not held up by it.
+            log.write(`keeping the subscriptions of ${lines.join(", ")} failed: ${String(err)}`);
+          }
+        };
+        // Left: by the local rules from now on, the seats told at once of what they do not allow.
+        store.cloudLines.onLineChanged((line) => {
+          if (!store.cloudLines.isJoined(line)) messages.lineLeft(line);
+        });
+      }
       // A rule change on the cloud deleted dynamic subscriptions: the seats here told (5.10).
       const names = extra.cloudNames;
       if (names !== undefined) {
@@ -754,6 +775,7 @@ export class LocalProcess {
       // the sessions of an account taken out of the configuration (`account rm <配置目录>`).
       this.adapters?.endTurnedOff();
       this.adapters?.endRemovedAccounts();
+      this.adapters?.endOutsideAccounts();
       // The configuration may have changed: the adapters' scan sets with it (4.14).
       this.adapters?.rescan();
     });
@@ -865,6 +887,8 @@ export class LocalProcess {
           leaving_problem: extra.leaving?.problem() ?? null,
           // Proposals waiting for this device's confirmation (4.13); null: not known.
           confirmable: extra.confirmable?.count() ?? null,
+          // The names from before a line was joined, not registered there yet (5.0): for doctor.
+          registering: extra.existingSeats?.registering() ?? [],
           // The joins waiting on a LAN hub, and the inbox's revision (4.14, 0034).
           joins_waiting: extra.lanInbox?.joinsWaiting() ?? null,
           inbox_rev: extra.lanInbox?.inboxRev() ?? null,
@@ -962,6 +986,7 @@ export class LocalProcess {
             this.status?.touch(caller.kind, caller.line, caller.name);
           return caller;
         },
+        explain: (conn, error) => this.callers.explain(conn, error),
         // 4.14: an operator's hello reply carries the cloud's notices not shown yet (5.10);
         // a session's does not, so that they are left for the person. A guardrail.
         helloExtra: (caller) =>
@@ -1177,7 +1202,8 @@ export class LocalProcess {
    * opened becomes an unclaimed one), and one batolin started is detached: stopped at its next
    * idle, at most STALE_STOP_MAX_MS later busy or not (as of !245; until then the cloud refuses
    * its reports and sends), its seat waiting to resume the session. The next one is made with the
-   * current holder. A name the cache does not show as this device's (not pulled yet, just
+   * current holder; one here before the line was joined gets it at once, the same session going
+   * on (5.0). A name the cache does not show as this device's (not pulled yet, just
    * joined) is left alone.
    */
   private endStaleHolders(line: string, cloudNames: Pick<CloudNames, "isJoined" | "holderOf">) {
@@ -1209,10 +1235,19 @@ export class LocalProcess {
           `instance ${instance.instance} ended: its holder ${instance.holder} is not the ` +
           `control plane's ${current}`,
       });
-      if (store.identities.launched(instance.seq)) {
+      const launched = store.identities.launched(instance.seq);
+      if (launched) {
         this.launcher?.detachStale(line, seat, instance.instance);
       }
       store.messaging.markUnconfirmed({ line, seat });
+      if (!launched && instance.host !== null && store.cloudLines.hereBefore(line, instance.seq)) {
+        // It was here when the line was joined, its name there before (5.0): the same session
+        // goes on as the seat, its adapter told of the new instance.
+        const next = store.identities.renewInstance(line, seat);
+        this.callers.instanceReplaced(line, seat, next.instance);
+        this.adapters?.renewed(line, seat, next);
+        continue;
+      }
       store.identities.endInstance(instance.seq);
       this.callers.instanceReplaced(line, seat, "");
     }
@@ -1742,6 +1777,7 @@ export function openLauncher(
         checkAgainstAdapter(config, kind, hostFacts(d, store.sessionOnlyEnv())).length > 0
       );
     },
+    notTakenIn: (kind, env, config) => notTakenIn(config, kind, shared.declarations.get(kind), env),
     records: store.launcher,
     credentials: store.identities,
     adapters,
@@ -2183,6 +2219,8 @@ export function localParts(
     names: cloudNames,
     joined: () => store.cloudLines.joined(),
     seats: (line) => store.identities.seatsOf(line),
+    sources: (line) => store.identities.sourcesOf(line),
+    onLineChanged: (listener) => void store.cloudLines.onLineChanged(listener),
     inUse: (line, seat) =>
       store.identities.seat(line, seat)?.instance?.ended === null ||
       store.messaging.unfinishedTo(line, seat).length > 0,
@@ -2308,6 +2346,7 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
   let local: LocalProcess | null = null;
   const builtin = builtinAdapters(paths.home, parts.config, log, {
     externalConnected: (host) => (local === null ? false : local.externalAdapter(host)),
+    finishing: (host) => explicitDefault(host) && parts.adapters.hasLaunched(host),
     adopt: (host, connection) => local?.adoptBuiltin(host, connection),
   });
   // Each plan follows the local configuration being adopted and the periodic check (4.8): the
@@ -2398,7 +2437,7 @@ function builtinAdapters(
   home: string,
   config: ConfigStore,
   log: LocalLog,
-  late: Pick<BuiltinOptions, "externalConnected" | "adopt">,
+  late: Pick<BuiltinOptions, "externalConnected" | "adopt" | "finishing">,
 ): BuiltinAdapters {
   return new BuiltinAdapters({
     hosts: BUILTIN_HOSTS,

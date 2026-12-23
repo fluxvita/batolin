@@ -767,6 +767,31 @@ test("the session closed, or seat start: tried at once", (t) => {
   assert.equal(w.adapters.last().resume, "s-1");
 });
 
+// Fails if a seat waiting for its session whose account is taken out says it waits for the
+// session (closing it would not help), tries it, or does not go on in it once both are right.
+test("waiting for its session, its account taken out: the account is what is said", (t) => {
+  const w = world(t, ONE);
+  let out = false;
+  const missing = { variable: "CLAUDE_CONFIG_DIR", wanted: null, accounts: [] };
+  const l = w.launcher({ notTakenIn: () => (out ? missing : null) });
+  startLast(w, l);
+  l.exited({ line: "default", seat: "dev", instance: "1.1" });
+  w.clock.advance(BACKOFF.initialMs);
+  open(w, l);
+  assert.equal(l.reason("default", "dev")?.code, "waiting_for_session");
+  out = true;
+  l.poke();
+  assert.equal(l.reason("default", "dev")?.code, "account_not_taken_in");
+  const sent = w.adapters.launches.length;
+  l.sessionClosed("claude-code", "s-1");
+  assert.equal(w.adapters.launches.length, sent);
+  assert.equal(l.reason("default", "dev")?.code, "account_not_taken_in");
+  out = false;
+  l.poke();
+  assert.equal(w.adapters.launches.length, sent + 1);
+  assert.equal(w.adapters.last().resume, "s-1");
+});
+
 // Fails if a new session asked for by name still waits for the old one, or resumes it.
 test("startAfresh: a new session, the old one given up", (t) => {
   const w = world(t, ONE);

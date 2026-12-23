@@ -4,6 +4,8 @@
 // do); `code` names the check, a fixed English word; the other fields depend on the check. Only
 // errors change an exit code. rules.check's severity (error or warning) is taken as the level.
 
+import { seen } from "./seen.ts";
+
 /** How much a finding matters (4.13). */
 export type CheckLevel = "error" | "warning" | "info";
 
@@ -60,5 +62,5 @@ export function hasErrors(checks: readonly Check[]): boolean {
  */
 export function checkText(c: Check): string {
   const file = c["file"];
-  return `${c.level}: ${typeof file === "string" ? `${file}: ` : ""}${c.message}`;
+  return seen(`${c.level}: ${typeof file === "string" ? `${file}: ` : ""}${c.message}`);
 }

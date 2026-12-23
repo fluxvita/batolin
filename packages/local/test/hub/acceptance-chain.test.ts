@@ -149,11 +149,10 @@ describe("#188's acceptance: one account, three computers (5.11)", () => {
     assert.match(claimed.instance, /^\d+\./, "claimed, the hub's holder in its instance");
     assert.equal((await sendWhenKnown(dev, "rev", "to the session"))["relayed"], true);
     await arrives(laptop, "rev", "to the session");
-    // The session's own connection (its marker; no process walk here): the seat rev.
+    // The session's own connection (its marker, and a pid that checks out): the seat rev.
     const rev = await connect(laptop.home, {
       client: { kind: "hook", version: "0.0.0-test" },
       line: "team",
-      pid: null,
       sessionHint: { host: "testhost", session_id: "s-rev" },
     });
     t.after(() => rev.close());

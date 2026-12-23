@@ -16,7 +16,7 @@
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
-import type { LauncherView } from "../launcher/view.ts";
+import { type LauncherView, launcherForOthers } from "../launcher/view.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import { accountDir } from "./accounts.ts";
 import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";
@@ -63,6 +63,7 @@ const FAILED_CODES: ReadonlySet<string> = new Set([
   "too_many_restarts",
   "requires_missing",
   "host_settings_invalid",
+  "account_not_taken_in",
   "host_untrusted",
 ]);
 
@@ -884,7 +885,7 @@ export class Status {
           account_label: _l,
           ...rest
         } = o as SeatStatus;
-        return { ...rest, ...accountPart(o) };
+        return { ...rest, launcher: launcherForOthers(rest.launcher), ...accountPart(o) };
       };
     }
     return (o) => {

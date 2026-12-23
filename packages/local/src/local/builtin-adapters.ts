@@ -189,6 +189,12 @@ export interface BuiltinOptions {
    * it: an external adapter is not expected instead. Antigravity's: `adapters.antigravity.enabled`.
    */
   active?: (host: string) => boolean;
+  /**
+   * Whether a host that is to have none any more still has instances to end through the one
+   * running (4.8: its last account taken out; a batch that runs is finished first): it is
+   * stopped once this says no. Default never.
+   */
+  finishing?: (host: string) => boolean;
   /** `adapters.<host>.builtin` of the adopted local configuration (default true). */
   enabled: (host: string) => boolean;
   /** Whether the host's command is on PATH. */
@@ -255,7 +261,9 @@ export class BuiltinAdapters {
           idle.timer = null;
           idle.nextAt = null;
         }
-        if (idle?.child && !idle.stopping) void this.stopChild(host);
+        if (idle?.child && !idle.stopping && this.o.finishing?.(host) !== true) {
+          void this.stopChild(host);
+        }
         continue;
       }
       const s = this.slot(host);

@@ -17,7 +17,7 @@
 //
 // Not in a terminal it asks nothing: --yes, --account, --line instead. Operators only.
 
-import { lstatSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
@@ -38,8 +38,10 @@ import { rulesFileOf } from "../../local/line-files.ts";
 import { processAlive } from "../../local/lock.ts";
 import { ProcessSnapshots, type ProcessTable } from "../../local/proctree.ts";
 import { type EnvReader, platformEnvReader } from "../../local/resident.ts";
+import { LOCAL_STOP_WAIT_MS } from "../../local/stop.ts";
 import { onPath } from "../../path-lookup.ts";
 import { validateConfig } from "../../protocol/config.ts";
+import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { workTreeOf } from "../../work-tree.ts";
 import {
@@ -445,7 +447,7 @@ export async function localProcess(
   }
   await client.request("local.stop", {}, { signal: ctx.signal });
   client.close();
-  const deadline = Date.now() + (deps.stopWaitMs ?? 15_000);
+  const deadline = Date.now() + (deps.stopWaitMs ?? LOCAL_STOP_WAIT_MS);
   for (;;) {
     let probe: Client | null = null;
     try {
@@ -604,7 +606,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       }
       const lines = new Lines(ctx);
       const say = (text: string) => {
-        if (!ctx.json) ctx.stdout.write(`${text}\n`);
+        if (!ctx.json) ctx.stdout.write(`${seen(text)}\n`);
       };
       let failed = false;
 
@@ -900,31 +902,40 @@ export function startCommand(deps: StartDeps = {}): Command {
       if (lineGiven !== undefined || current === null) {
         let rulesFile: string | null = null;
         const path = join(home, rulesFileOf(line));
-        await recorder.before([path]);
-        try {
-          const init = (await client.request("line.init", { line }, { signal: ctx.signal })) as {
-            path: string;
-            reason?: string | null;
-          };
-          // adopted_missing: an adopted file gone, nothing written (rules forget goes back to
-          // the default); its path is not shown as if it were there.
-          if (init.reason === "adopted_missing") {
-            say(
-              `the rules file of ${line} was adopted and is gone: nothing written (batolin rules forget ${line} goes back to the default)`,
-            );
-          } else rulesFile = init.path;
-        } catch (err) {
-          // On the cloud its rules are the control plane's: nothing to write here. Only then;
-          // any other refusal is a failure (4.13), told by the line's rules source.
-          if (!(err instanceof RequestError && (await onCloud(ctx, client, line, err)))) {
-            failed = true;
-            await recorder.failed([path], "the rules file was not written");
-            say(`the rules file of ${line} could not be written: ${(err as Error).message}`);
+        // A session leaves the file to the line's first seat, which gets the same one written.
+        if (!session) {
+          await recorder.before([path]);
+          try {
+            const init = (await client.request("line.init", { line }, { signal: ctx.signal })) as {
+              path: string;
+              reason?: string | null;
+            };
+            // adopted_missing: an adopted file gone, nothing written (rules forget goes back to
+            // the default); its path is not shown as if it were there.
+            if (init.reason === "adopted_missing") {
+              say(
+                `the rules file of ${line} was adopted and is gone: nothing written (batolin rules forget ${line} goes back to the default)`,
+              );
+            } else rulesFile = init.path;
+          } catch (err) {
+            // On the cloud its rules are the control plane's: nothing to write here. Only then;
+            // any other refusal is a failure (4.13), told by the line's rules source.
+            if (!(err instanceof RequestError && (await onCloud(ctx, client, line, err)))) {
+              failed = true;
+              await recorder.failed([path], "the rules file was not written");
+              say(`the rules file of ${line} could not be written: ${(err as Error).message}`);
+            }
           }
         }
         await recorder.before([]);
         await client.request("line.use", { line }, { signal: ctx.signal });
-        say(`current line: ${line}${rulesFile === null ? "" : ` (rules: ${rulesFile})`}`);
+        const rules =
+          session && !existsSync(path)
+            ? " (its rules file is written with its first seat)"
+            : rulesFile === null
+              ? ""
+              : ` (rules: ${rulesFile})`;
+        say(`current line: ${line}${rules}`);
       } else {
         say(`current line: ${line} (batolin line use <line> changes it)`);
       }
@@ -1101,7 +1112,7 @@ async function askEach(
   for (const a of accounts) {
     if (a.found_by === "default") continue;
     term.output.write(
-      `Take in ${a.config_dir} (${FOUND_BY[a.found_by]})? ${a.selected ? "[Y/n]" : "[y/N]"} `,
+      `Take in ${visible(a.config_dir)} (${FOUND_BY[a.found_by]})? ${a.selected ? "[Y/n]" : "[y/N]"} `,
     );
     const answer = await lines.next();
     if (answer === null) return "aborted";
