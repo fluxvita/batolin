@@ -117,6 +117,7 @@ import { notTakenIn, spelledDefault } from "./taken-in.ts";
 import { Transcripts } from "./transcripts.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
 import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
+import { seatEnv } from "./writable.ts";
 
 /** local.stop with instances: how long the instances batolin started get to stop (4.14). */
 export const STOP_INSTANCES_MS = 30_000;
@@ -1895,6 +1896,7 @@ export function openLauncher(
     env: process.env,
     sessionOnlyEnv: () => store.sessionOnlyEnv(),
     accountEnv: (host) => shared.declarations.get(host)?.account_env ?? [],
+    seatEnv,
     log,
     // A seat's instance batolin did not start (claimed, registered): not ours (4.8).
     claimed: {

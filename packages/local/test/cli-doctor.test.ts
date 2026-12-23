@@ -100,6 +100,24 @@ describe("batolin doctor: the adapters", () => {
     assert.match((await said())[0], /^warning: .*of 3 caller\(s\)/);
   });
 
+  // Fails if what was left out of a dsh seat's PATH is not said, or is for one that is no longer
+  // in a sandbox that writes.
+  it("what a seat was started without on its PATH", async (t) => {
+    const open = seat("open", "manual", "ops", "dsh");
+    const { local, env } = await serve(t, [
+      seat("bot", "manual", "ops", "dsh"),
+      { ...open, start: { ...open.start, permission_mode: "danger-full-access" } },
+    ]);
+    for (const name of ["bot", "open"]) {
+      const at = { ts: "2026-12-01T00:00:00.000Z", type: "degraded", line: "ops", seat: name };
+      local.store?.appendEvent({ ...at, reason: "path_shortened", message: "/srv/bin" });
+    }
+    const { checks } = JSON.parse((await cli(["doctor", "--json"], env)).stdout);
+    const said = checks.filter((c: { code: string }) => c.code === "path_shortened");
+    assert.equal(said.length, 1);
+    assert.match(said[0].message, /^seat bot on line ops .*: \/srv\/bin;/);
+  });
+
   // Fails if a host of declared seats with no adapter online is not named in a warning, whatever
   // the seats' run (manual too) and line, a warning changes the exit code, or "none online" is
   // not said.

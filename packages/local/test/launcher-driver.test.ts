@@ -21,6 +21,7 @@ import {
 import { BACKOFF } from "../src/launcher/plan.ts";
 import { localParts, openFileStores } from "../src/local/process.ts";
 import { type RunEvent, Store } from "../src/local/store/store.ts";
+import { seatEnv } from "../src/local/writable.ts";
 import { identity, inProcessWithStore, removeTree, Sandbox, writeFileSync } from "./helpers.ts";
 
 const T0 = Date.parse("2026-12-02T10:00:00.000Z");
@@ -276,6 +277,43 @@ test("an empty account variable is not handed to the host", (t) => {
   const { instance } = startLast(w, l) as { instance: string };
   const later = l.perBatchLaunch("default", "dev", instance);
   assert.deepEqual(seen(later?.start.env), [undefined, undefined, ""]);
+});
+
+// Fails if what a seat's session can write stays on its PATH, at a launch or for a later batch,
+// start.env's own PATH is let through, or what was left out is not recorded, or is each time.
+test("a sandbox that writes: PATH without what the session can write, recorded once", (t) => {
+  const start = { argv: ["dsh"], cwd: "/srv/app", prompt: "p" };
+  const dsh = (env?: object) => ({
+    version: 1,
+    seats: [
+      seat("dev", { kind: "dsh", start: { ...start, ...(env === undefined ? {} : { env }) } }),
+    ],
+  });
+  const w = world(t, dsh());
+  w.adapters.up.add("dsh");
+  const PATH = ":bin:/tmp/x:/usr/bin";
+  const l = w.launcher({ env: { HOME: "/home/test", PATH }, seatEnv });
+  const said = () => w.events().filter((e) => e.reason === "path_shortened");
+  assert.equal(w.adapters.last().start.env["PATH"], "/usr/bin");
+  const { instance } = startLast(w, l) as { instance: string };
+  assert.equal(l.perBatchLaunch("default", "dev", instance)?.start.env["PATH"], "/usr/bin");
+  const { ts, ...event } = said()[0] as RunEvent;
+  assert.deepEqual(event, {
+    ...{ type: "degraded", line: "default", seat: "dev" },
+    ...{ reason: "path_shortened", message: "(an empty entry), bin, /tmp/x" },
+  });
+  const again = (sid: string) => {
+    l.exited({ line: "default", seat: "dev", instance: last });
+    w.clock.advance(120_000);
+    last = (startLast(w, l, sid) as { instance: string }).instance;
+  };
+  let last = instance;
+  again("s-1");
+  assert.equal(said().length, 1, "the same: once");
+  writeConfig(w.dir, dsh({ PATH: "/tmp/y:/bin" }));
+  again("s-1");
+  assert.equal(w.adapters.last().start.env["PATH"], "/bin");
+  assert.equal(said().length, 2);
 });
 
 // Fails if a crash is not abnormal, the restart ignores the backoff, does not resume, or is

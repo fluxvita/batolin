@@ -36,6 +36,7 @@ import type { LocalStatus } from "../../local/admin.ts";
 import { goneHost } from "../../local/host-exe.ts";
 import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
+import { sandboxWrites } from "../../local/writable.ts";
 import { type Config, type DeclaredSeat, validateConfig } from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
@@ -535,6 +536,23 @@ export function lookupChecks(events: readonly RunEvent[], started: string): Find
 }
 
 /**
+ * Seats last started without some entries of PATH, as their session can write there (4.11): said
+ * with what to do in the session, for a command of the project's that is not found.
+ */
+export function shortenedChecks(events: readonly RunEvent[]): Finding[] {
+  const last = new Map<string, RunEvent>();
+  for (const e of [...events].sort((a, b) => (a.ts < b.ts ? -1 : 1))) {
+    if (e.reason === "path_shortened") last.set(seatKey(e.line ?? "", e.seat ?? ""), e);
+  }
+  return [...last.values()].map((e) => ({
+    level: "info",
+    code: "path_shortened",
+    host: e.line ?? "default",
+    message: `seat ${e.seat} on line ${e.line} is started, since ${e.ts}, without these entries of PATH, which its session could write or which depend on the directory it is in: ${shown(e.message ?? "-")}; in the session, run a command from there by its full path, or a project's own with pnpm exec or npx`,
+  }));
+}
+
+/**
  * An online adapter whose default capabilities lack `turn` (4.11: Claude Code on a version not
  * in the table of versions `later` was probed on): info, worded by what it means for the person
  * first, with the probe to run if they want it.
@@ -955,6 +973,17 @@ export async function doctorReport(
     await failedOn(await ctx.connect({ line: "default" }));
   }
   checks.push(...lookupChecks(failed, started));
+
+  // The seats of a sandbox that writes: what was left out of their PATH (4.11), each from its own
+  // last events.
+  for (const d of config?.seats ?? []) {
+    if (d.start === null || !sandboxWrites(d.kind, d.start.permission_mode)) continue;
+    const on = await ctx.connect({ line: d.line });
+    const log = (await on.request("log.query", { seat: d.name, limit: 1000 })) as {
+      events: RunEvent[];
+    };
+    checks.push(...shortenedChecks(log.events));
+  }
 
   // The current line (4.13 "当前 line") no longer exists (retired, 4.15), or never did: the
   // setting stays, and commands without a line look at a line with nothing on it.

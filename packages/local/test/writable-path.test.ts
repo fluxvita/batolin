@@ -1,0 +1,123 @@
+// PATH of a seat whose sandbox writes: nothing its session can write (4.11; local/writable.ts).
+
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it, type TestContext } from "node:test";
+import { shortenedChecks } from "../src/cli/commands/doctor.ts";
+import { builtinEnv } from "../src/local/builtin-adapters.ts";
+import { absolutePath, seatEnv } from "../src/local/writable.ts";
+
+function place(t: TestContext) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "bl-path-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const at = (...p: string[]) => join(root, ...p);
+  for (const d of ["work/bin", "tools/bin", "scratch"]) mkdirSync(at(d), { recursive: true });
+  // TMPDIR elsewhere, so that the places of this test are not all in a temporary directory.
+  const seat = (entries: string[], more: Record<string, string> = {}, mode: string | null = null) =>
+    seatEnv(
+      "dsh",
+      { cwd: at("work"), permission_mode: mode },
+      { TMPDIR: at("scratch"), PATH: entries.join(":"), ...more },
+    );
+  return { at, seat };
+}
+
+describe("PATH of a seat whose sandbox writes", () => {
+  // Fails if an entry in the working directory or a temporary one stays, one that depends on where
+  // it is looked up from does, one not made yet does, or another, or the order, is touched.
+  it("without what its session can write, and what is not absolute", (t) => {
+    const { at, seat } = place(t);
+    const bad = [
+      ...["", "bin", "./node_modules/.bin", "."],
+      ...[at("work"), at("work/bin"), at("work/not/yet"), `${at("tools")}/../work/bin`],
+      ...["/tmp", "/tmp/not-yet-there", at("scratch/x")],
+    ];
+    const good = [at("tools/bin"), "/usr/bin", at("work-tools"), at("nowhere"), "/bin"];
+    const mixed = [...bad.slice(0, 5), ...good.slice(0, 2), ...bad.slice(5), ...good.slice(2)];
+    const { env, dropped } = seat(mixed);
+    assert.deepEqual(env["PATH"]?.split(":"), good);
+    assert.deepEqual(dropped, bad);
+    for (const k of ["TMP", "TEMP"]) {
+      // One the session may make itself; another that is not there either is no part of it.
+      const kept = `${at("nowhere")}:/bin`;
+      assert.equal(seat([at("other"), kept], { [k]: at("other") }).env["PATH"], kept);
+    }
+  });
+
+  // Fails if a link into the working directory, one that lies in it (the session can turn it), or
+  // the same directory in other capitals stays.
+  it("by the directories themselves, links on the way too", (t) => {
+    const { at, seat } = place(t);
+    symlinkSync(at("work/bin"), at("into"));
+    symlinkSync("../tools/bin", at("work/out"));
+    symlinkSync(at("work/out"), at("through"));
+    symlinkSync(at("tools"), at("fine"));
+    // Up from where the link leads, not from where it lies.
+    symlinkSync(at("work/bin"), at("tools/deep"));
+    const bad = [at("into"), at("work/out"), at("through"), `${at("tools/deep")}/../bin`];
+    // Links one after another, the last of which leads there.
+    symlinkSync(at("into"), at("first"));
+    symlinkSync(at("first"), at("zeroth"));
+    bad.push(at("zeroth"));
+    if (existsSync(at("WORK"))) bad.push(at("WORK/bin"));
+    const good = [at("fine/bin"), "/bin"];
+    assert.deepEqual(seat([...bad, ...good]), {
+      env: { TMPDIR: at("scratch"), PATH: good.join(":") },
+      dropped: bad,
+    });
+  });
+
+  // Fails if a loop of links hangs it, or nothing left makes PATH empty.
+  it("nothing left: the system's own", (t) => {
+    const { at, seat } = place(t);
+    symlinkSync(at("b"), at("work/a"));
+    symlinkSync(at("work/a"), at("b"));
+    assert.equal(seat([at("b"), ""]).env["PATH"], "/usr/bin:/bin");
+    assert.equal(seat([""]).env["PATH"], "/usr/bin:/bin");
+  });
+
+  // Fails if a seat that writes nothing, has no sandbox or is another host's loses its tools.
+  it("others: as it was", (t) => {
+    const { at, seat } = place(t);
+    const entries = ["", "bin", at("work/bin"), "/bin"];
+    for (const mode of ["read-only", "danger-full-access"]) {
+      assert.equal(seat(entries, {}, mode).env["PATH"], entries.join(":"));
+    }
+    assert.equal(seat(entries, {}, "workspace-write").env["PATH"], "/bin");
+    const claude = seatEnv(
+      "claude-code",
+      { cwd: at("work"), permission_mode: null },
+      { PATH: entries.join(":") },
+    );
+    assert.deepEqual(claude, { env: { PATH: entries.join(":") }, dropped: [] });
+    const start = { cwd: at("work"), permission_mode: null };
+    assert.deepEqual(seatEnv("dsh", start, { A: "1" }), { env: { A: "1" }, dropped: [] });
+  });
+
+  // Fails if an adapter still looks a host up from the directory batolin was first run in.
+  it("an adapter's: absolute entries only", () => {
+    assert.equal(absolutePath(":bin:/opt/x:./y:/bin:"), "/opt/x:/bin");
+    assert.equal(absolutePath(""), "/usr/bin:/bin");
+    const env = { PATH: "bin:/bin", A: "1" };
+    const base = { A: "1", BATOLIN_HOME: "/data" };
+    assert.deepEqual(builtinEnv({ home: "/data", env }), { ...base, PATH: "/bin" });
+    assert.deepEqual(builtinEnv({ home: "/data", env: { A: "1" }, hostExe: "/x/dsh" }), {
+      ...base,
+      BATOLIN_HOST_EXE: "/x/dsh",
+    });
+  });
+
+  // Fails if doctor says an older start's, or not what to do about it.
+  it("doctor: the last start's, with the way out", () => {
+    const e = (ts: string, message: string) => ({
+      ...{ ts, type: "degraded", line: "ops", seat: "bot" },
+      ...{ reason: "path_shortened", message },
+    });
+    const found = shortenedChecks([e("2026-12-02", "/w/new"), e("2026-12-01", "/w/old")]);
+    assert.equal(found.length, 1);
+    assert.equal(found[0]?.level, "info");
+    assert.match(found[0]?.message ?? "", /^seat bot on line ops .*: \/w\/new; .*pnpm exec/);
+  });
+});

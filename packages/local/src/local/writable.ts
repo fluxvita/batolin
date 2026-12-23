@@ -1,0 +1,120 @@
+// The directories a session with a sandbox can write (its working directory and the temporary
+// ones), and which paths lead through them. What starts such a session looks its programs up by
+// PATH, so a seat's PATH does not name one of these (4.11).
+
+import { lstatSync, readlinkSync, statSync } from "node:fs";
+import { delimiter, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
+
+/** Links followed at most, as the system does. */
+const LINKS_MAX = 40;
+
+/** What a directory or file is, whatever path leads to it; null when nothing is there. */
+function identity(path: string): string | null {
+  try {
+    const { dev, ino } = statSync(path, { bigint: true });
+    return `${dev}:${ino}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Every place the system passes on the way to `path`: each directory it names, and, where one is a
+ * link, each on the way to where that leads.
+ */
+function passed(path: string): string[] {
+  const out: string[] = [];
+  // As written: what .. leads to depends on the links before it.
+  const words = (p: string) => p.split(sep).filter((w) => w !== "" && w !== ".");
+  const from = isAbsolute(path) ? path : resolve(path);
+  const todo = words(from);
+  let at = parse(from).root;
+  for (let links = 0; todo.length > 0; ) {
+    const word = todo.shift() as string;
+    if (word === "..") {
+      at = dirname(at);
+      continue;
+    }
+    const next = join(at, word);
+    out.push(next);
+    let target: string | null = null;
+    try {
+      if (lstatSync(next).isSymbolicLink()) target = readlinkSync(next);
+    } catch {
+      // Not there (yet): the rest is as it is written.
+    }
+    if (target === null || ++links > LINKS_MAX) {
+      at = next;
+      continue;
+    }
+    if (isAbsolute(target)) at = parse(target).root;
+    todo.unshift(...words(target));
+  }
+  return out;
+}
+
+/**
+ * Whether what `path` leads to can be changed by who can write in `roots`: it is in one of them, or
+ * the way to it leads through one. The directories themselves are compared, so that another
+ * spelling of one (capitals on macOS, a link) is the same.
+ */
+export function throughWritable(path: string, roots: readonly string[]): boolean {
+  // One not made yet (a temporary directory the session may make) by its path.
+  const which = (p: string) => identity(p) ?? p;
+  const writable = new Set(roots.map((r) => which(passed(r).at(-1) ?? r)));
+  return passed(path).some((p) => writable.has(which(p)));
+}
+
+/** What a seat is started with, as far as it matters here. */
+export interface SeatStart {
+  cwd: string;
+  permission_mode: string | null;
+}
+
+/**
+ * Whether a host's permission mode is a sandbox that writes: dsh's `workspace-write`, which is
+ * also its own when none is named. Not a mode without a sandbox, which keeps nothing from a
+ * session anyway, nor one that writes nothing.
+ */
+export function sandboxWrites(host: string, mode: string | null): boolean {
+  return host === "dsh" && (mode === null || mode === "workspace-write");
+}
+
+/** Used when no entry is left: an empty PATH is the working directory to some. */
+const SYSTEM_PATH = ["/usr/bin", "/bin"].join(delimiter);
+
+/** PATH without the entries `keep` refuses; `dropped`: those, as written. */
+function filtered(path: string, keep: (entry: string) => boolean) {
+  const kept: string[] = [];
+  const dropped: string[] = [];
+  for (const entry of path.split(delimiter)) (keep(entry) ? kept : dropped).push(entry);
+  return { path: kept.length === 0 ? SYSTEM_PATH : kept.join(delimiter), dropped };
+}
+
+/** PATH without the entries that depend on where it is looked up from: empty and relative ones. */
+export function absolutePath(path: string): string {
+  return filtered(path, isAbsolute).path;
+}
+
+/**
+ * The environment a seat is started with. When its sandbox writes, without the PATH entries that
+ * lead to where it does (its working directory, the temporary directories) and without empty and
+ * relative ones; any other's is as it was. `dropped`: the entries left out, as written.
+ */
+export function seatEnv(
+  host: string,
+  start: SeatStart,
+  env: Record<string, string>,
+): { env: Record<string, string>; dropped: string[] } {
+  const written = env["PATH"];
+  if (written === undefined || !sandboxWrites(host, start.permission_mode)) {
+    return { env, dropped: [] };
+  }
+  const temp = ["TMPDIR", "TMP", "TEMP"].flatMap((k) => (env[k] ? [env[k]] : []));
+  const roots = [start.cwd, "/tmp", ...temp];
+  const { path, dropped } = filtered(
+    written,
+    (entry) => isAbsolute(entry) && !throughWritable(entry, roots),
+  );
+  return dropped.length === 0 ? { env, dropped } : { env: { ...env, PATH: path }, dropped };
+}
