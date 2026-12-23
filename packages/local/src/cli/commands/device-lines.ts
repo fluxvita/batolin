@@ -50,6 +50,7 @@ export function deviceLinesChangeCommand(change: "add", deps: WaitDeps = {}): Co
       if (wrong !== undefined) throw new UsageError(`${JSON.stringify(wrong)} is not a line name`);
       // Several in one proposal: confirmed once.
       const line = positionals.join(", ");
+      const several = new Set(positionals).size > 1;
       timeoutOf(values);
       const client = await operator(ctx, `batolin device lines ${change}`);
       const { device, lines } = await cloudLines(ctx, client);

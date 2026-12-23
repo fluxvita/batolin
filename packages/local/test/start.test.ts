@@ -1298,7 +1298,7 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
   // Fails if a question after the list is never answered: the list pauses the terminal's input as
   // it ends, and an input paused does not go on because someone listens to it. Each question start
   // asks after the list, in one run: the dsh profiles (yes, then no), the one for batolin's
-  // seats, and the current line.
+  // seats, the current line, and several computers (not now).
   it("the list, then every question after it", async (t) => {
     const s = await withDsh(t, ["headless", "web"]);
     const term = onTerminal(t, ["start", "--exe", `dsh=${s.dsh}`], s.env);
@@ -1307,6 +1307,7 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     await term.type("into the dsh profile web", "n\r");
     await term.type("Make the dsh profile batolin", "y\r");
     await term.type("The current line", "proj\r");
+    await term.type("Several computers used together?", "\r");
     const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
     assert.ok(code === EXIT.ok || code === EXIT.problems, `${code}\n${term.out()}`);
     assert.match(s.calls(), /plugin --profile headless add file:/);

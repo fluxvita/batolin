@@ -7,7 +7,7 @@
 
 import { join } from "node:path";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
-import { AbortedError, type Client, RequestError } from "../../client.ts";
+import { AbortedError, AdvisedError, type Client, RequestError } from "../../client.ts";
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { hubDir, hubStatus, runningHub } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
@@ -130,6 +130,8 @@ export async function severalComputers(
         ? `stopped here${err instanceof GaveUp && err.message !== "" ? `: ${err.message}` : ""}`
         : `stopped here: ${err instanceof Error ? err.message : String(err)}`,
     );
+    // What to do first, a step a line (main.ts does so for the command itself).
+    if (err instanceof AdvisedError) for (const step of err.advice) o.say(step);
     if (step.done.length > 0) o.say(`done, and kept: ${step.done.join("; ")}`);
     o.say(`to go on: ${SEVERAL}${step.single === null ? "" : ` (only this: ${step.single})`}`);
     return { failed: !quiet };

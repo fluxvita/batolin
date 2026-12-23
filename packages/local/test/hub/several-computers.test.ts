@@ -11,7 +11,7 @@ import {
   type SeveralDeps,
   severalComputers,
 } from "../../src/cli/commands/several.ts";
-import { type Client, RequestError } from "../../src/client.ts";
+import { AdvisedError, type Client, RequestError } from "../../src/client.ts";
 import { prepareHome } from "../../src/home.ts";
 import { hubDir } from "../../src/hub/lan/control.ts";
 import { initHub } from "../../src/hub/lan/hub-data.ts";
@@ -183,6 +183,25 @@ describe("start's several-computers step", () => {
   });
 });
 
+describe("a command of the step refused with what to do first", () => {
+  // Fails if the steps out of one's own hub (or any refusal's) are left out, or run together on one
+  // line, when the refused command was run by batolin start --several.
+  it("each step a line", async (t) => {
+    const r = rig(t, [
+      [/Several/, "Join"],
+      [/hub to join|address/, "192.0.2.7:7443"],
+    ]);
+    const steps = ["batolin device reset-key", "batolin device join --lan 192.0.2.7:7443"];
+    const went = await r.go(async () => {
+      throw new AdvisedError("not_allowed", "this device is its own hub's", steps);
+    });
+    assert.deepEqual(went, { failed: true });
+    const at = r.said.indexOf("stopped here: this device is its own hub's");
+    assert.ok(at >= 0, r.said.join("\n"));
+    assert.deepEqual(r.said.slice(at + 1, at + 3), steps);
+  });
+});
+
 describe("the lines a member takes part in", () => {
   /** A member of a LAN hub, taking part in the lines `here`. */
   const member = (t: TestContext, script: [RegExp, unknown][], ask: Ask, here: string[] = []) =>
@@ -302,6 +321,10 @@ describe("two computers, start to end", () => {
     const box = await computer(t, "box");
     const desk = await computer(t, "desk");
     let met = false;
+    // Failed before they met: the one waiting ends too, or this process never would.
+    t.after(() => {
+      met = true;
+    });
     const pause = async () => {
       await new Promise((r) => setTimeout(r, 100));
       return met;
