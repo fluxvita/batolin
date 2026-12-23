@@ -16,7 +16,7 @@ import {
   until,
   writeFileSync,
 } from "./helpers.ts";
-import { ok } from "./world.ts";
+import { code, ok } from "./world.ts";
 
 assertNotRoot();
 
@@ -45,7 +45,7 @@ async function rig(t: TestContext) {
   await local.start(identity(sb.home));
   const store = local.store as Store;
   /** An adapter up and its first list in; the way to stop it. */
-  const start = async () => {
+  const start = async (answerMs = 30_000) => {
     const adapter = new DshAdapter({
       connect: (hello) => connectAdapter(hello, { home: sb.home }),
       version: "0.0.0",
@@ -53,6 +53,7 @@ async function rig(t: TestContext) {
       log: () => {},
       env: { DSH_HOME: dshHome, HOME: "/nonexistent" },
       pluginSocket: sock,
+      pluginAnswerMs: answerMs,
       scanIntervalMs: 20,
     });
     const running = adapter.run();
@@ -126,7 +127,14 @@ async function rig(t: TestContext) {
   const push = () =>
     store.identities.seat("default", "review")?.instance?.capabilities.push ?? null;
   const failures = (id: string) => store.messaging.delivery(id, "review")?.attempts;
-  return { start, open, send, stage, push, failures };
+  /** What a sender waiting for the seat to be done with `id` is told. */
+  const waited = async (id: string) => {
+    const w = { seat: "review", until: ["idle"], after: id, timeout_ms: 5000 };
+    return code(await orch.request("seat.wait", w));
+  };
+  const instance = () => store.identities.seat("default", "review")?.instance?.instance;
+  const log = () => store.events();
+  return { start, open, send, stage, push, failures, waited, instance, log };
 }
 
 const times = (texts: string[], body: string) =>
@@ -182,23 +190,55 @@ test("dsh closed while the adapter was down: back to the queue, not given up", a
 });
 
 // Fails if a batch given to the plugin that went without an answer (it may be in the session) is
-// sent a second time, or is not unconfirmed once the adapter is gone (4.14); or if the next
-// message does not go.
-test("dsh closed before it answered: unconfirmed, not sent twice; the next one goes", async (t) => {
+// sent a second time, its sender is left waiting, or it keeps its place among the batches not
+// finished: after 8 of them (MAX_PENDING_BATCHES) nothing more would go to the seat.
+test("dsh closed before it answered, 9 times: unconfirmed at once; the next still goes", async (t) => {
   const r = await rig(t);
-  const stop = await r.start();
-  const first = r.open(false);
-  await until(() => r.push()?.length === 2);
-  const one = await r.send("one");
-  await until(() => first.texts.length === 1);
-  first.close();
-  await until(() => r.push()?.length === 0);
-  const two = await r.send("two");
-  const second = r.open();
-  await until(() => r.stage(two) === "confirmed");
+  await r.start();
+  for (let i = 1; i <= 9; i++) {
+    const dsh = r.open(false);
+    await until(() => r.push()?.length === 2);
+    const id = await r.send(`lost ${i}`);
+    const told = r.waited(id);
+    await until(() => dsh.texts.length === 1);
+    assert.equal(times(dsh.texts, `lost ${i}`), 1);
+    dsh.close();
+    assert.equal(await told, "delivery_unconfirmed");
+    await until(() => r.push()?.length === 0);
+    assert.deepEqual([r.stage(id), r.failures(id)], ["unconfirmed", 0]);
+  }
+  // Written to the run log, with the instance it was given to and the adapter's class.
+  const logged = r.log().filter((e) => e.type === "unconfirmed");
+  assert.equal(logged.length, 9);
+  const { ts: _ts, message_id: _id, ...entry } = logged[0] as unknown as Record<string, unknown>;
+  assert.deepEqual(entry, {
+    type: "unconfirmed",
+    line: "default",
+    seat: "review",
+    subject: "seat.review",
+    reason: "plugin_gone",
+    instance: r.instance(),
+  });
+  const last = await r.send("the tenth");
+  const dsh = r.open();
+  await until(() => r.stage(last) === "confirmed");
   await settle();
-  assert.deepEqual([times(second.texts, "one"), times(second.texts, "two")], [0, 1]);
-  assert.deepEqual([r.stage(one), r.failures(one)], ["handed", 0]);
-  await stop();
-  assert.equal(r.stage(one), "unconfirmed");
+  assert.equal(times(dsh.texts, "the tenth"), 1);
+  assert.doesNotMatch(dsh.texts.join("\n"), /lost/);
+});
+
+// Fails if the same happens of a plugin that is there and never answers.
+test("a plugin that never answers, 9 times: unconfirmed; the next still goes", async (t) => {
+  const r = await rig(t);
+  await r.start(20);
+  const mute = r.open(false);
+  await until(() => r.push()?.length === 2);
+  for (let i = 1; i <= 9; i++) {
+    const id = await r.send(`lost ${i}`);
+    assert.equal(await r.waited(id), "delivery_unconfirmed");
+    assert.deepEqual([r.stage(id), r.failures(id)], ["unconfirmed", 0]);
+  }
+  await r.send("the tenth");
+  await until(() => times(mute.texts, "the tenth") === 1);
+  assert.equal(times(mute.texts, "lost 1"), 1, "each once");
 });

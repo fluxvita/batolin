@@ -465,14 +465,18 @@ export class DshAdapter {
     this.pump(id);
   }
 
-  private async ack(event: DeliverEvent, reason: string): Promise<void> {
-    this.o.log(`deliver ${event.line}:${event.seat} ${event.instance}: failed (${reason})`);
+  private async ack(
+    event: DeliverEvent,
+    reason: string,
+    stage: "failed" | "unconfirmed" = "failed",
+  ): Promise<void> {
+    this.o.log(`deliver ${event.line}:${event.seat} ${event.instance}: ${stage} (${reason})`);
     await this.tryRequest("inbox.ack", {
       line: event.line,
       seat: event.seat,
       instance: event.instance,
       ids: event.ids,
-      stage: "failed",
+      stage,
       reason,
     });
   }
@@ -944,13 +948,10 @@ export class DshAdapter {
         this.reachable.delete(id);
         await this.reportState(id, false);
       }
-      if (reason === "plugin_gone" || reason === "no_answer") {
-        // Written to the plugin, and no answer: it may be in the session. Not a definite failure
-        // (4.14), so no ack: unconfirmed later, never sent again by itself.
-        this.o.log(`deliver ${event.line}:${event.seat} ${event.instance}: uncertain (${reason})`);
-        return;
-      }
-      await this.ack(event, reason);
+      // Written to the plugin, and no answer: it may be in the session. Not failed, which is for
+      // what certainly is not (4.14), and would be sent again.
+      const uncertain = reason === "plugin_gone" || reason === "no_answer";
+      await this.ack(event, reason, uncertain ? "unconfirmed" : "failed");
       return;
     }
     await this.tryRequest("inbox.ack", {

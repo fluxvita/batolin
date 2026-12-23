@@ -694,9 +694,9 @@ test("a batch with the plugin away: no push reported first, then failed", async 
   );
 });
 
-// Fails if a batch the plugin was given and never answered is acked at all (4.14: failed is for
-// one that certainly did not enter the session, and is sent again).
-test("a batch the plugin never answers: no ack", async (t) => {
+// Fails if a batch the plugin was given and never answered is acked as anything but unconfirmed
+// (4.14: failed is for one that certainly did not enter the session, and is sent again).
+test("a batch the plugin never answers: unconfirmed", async (t) => {
   const p = await pluginRig(t, () => ({}), { pluginAnswerMs: 30 });
   const ref = { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0 };
   const instances = [{ ...ref, host_env: {} }];
@@ -706,7 +706,43 @@ test("a batch the plugin never answers: no ack", async (t) => {
   p.setAnswer(() => ({ type: "nothing" }));
   await p.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "one" });
   assert.equal(p.got.filter((m) => m["type"] === "deliver").length, 1);
-  assert.deepEqual(p.ops("inbox.ack"), []);
+  assert.deepEqual(p.ops("inbox.ack")[0]?.params, {
+    line: "default",
+    seat: "review",
+    instance: "2.1",
+    ids: ["m1"],
+    stage: "unconfirmed",
+    reason: "no_answer",
+  });
+});
+
+// Fails if a batch goes to a session its plugin has, before the local process has judged the
+// session's title in a list (it may be another seat's by now): it must go back to the queue.
+test("the plugin back, its list not answered yet: nothing is sent", async (t) => {
+  let gate: Promise<void> | null = null;
+  const p = await pluginRig(t, (op) =>
+    op === "adapter.sessions" && gate !== null ? gate.then(() => ({})) : {},
+  );
+  p.drop();
+  const ref = { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0 };
+  const instances = [{ ...ref, host_env: {} }];
+  await p.adapter.onEvent({ event: "instances", instances, scan: [{}] });
+  await p.adapter.scanOnce();
+  let open: () => void = () => {};
+  gate = new Promise((res) => {
+    open = res;
+  });
+  const { texts } = await again(t, p, [{ session_id: S2, title: "default:review" }]);
+  // The list with it is out, and waits for its answer.
+  await eventually(() =>
+    JSON.stringify(p.ops("adapter.sessions").at(-1)?.params).includes("default:review"),
+  );
+  await p.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "one" });
+  assert.deepEqual(texts, []);
+  assert.equal(p.ops("inbox.ack")[0]?.params["stage"], "failed");
+  assert.deepEqual(pushes(p), [""]);
+  gate = null;
+  open();
 });
 
 // Fails if a session is reported to take pushes at the end of a scan that began before its plugin
