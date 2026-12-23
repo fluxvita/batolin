@@ -110,6 +110,17 @@ describe("command lines read apart from the process table (4.2)", () => {
     ]);
   });
 
+  // Fails if command lines are read only of processes whose executable is named as a host's: run
+  // through a link, ps names the file it leads to; run by node with a title of its own, node.
+  it("a session's whose executable has another name", async (t) => {
+    for (const comm of ["2.1.356", "node"]) {
+      assert.deepEqual(await both(t, () => psOf(under(comm, "claude --resume"))), [
+        "unclaimed",
+        "session",
+      ]);
+    }
+  });
+
   // Fails if lines too long together make all of them unread, or one too long by itself is taken
   // for a person's.
   it("too long together: each by itself; one too long alone counts as a session's", async (t) => {
