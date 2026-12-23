@@ -27,7 +27,8 @@ import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { Batch, DeliveryPort } from "./delivery.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
 import type { NamePolicy } from "./policy.ts";
-import { ancestors, namedAsHost, type ProcessSnapshots, sameStart } from "./proctree.ts";
+import { type ProcessStart, sameStart } from "./process-start.ts";
+import { ancestors, namedAsHost, type ProcessSnapshots } from "./proctree.ts";
 import { IDLE_SETTLE_MS, type States } from "./states.ts";
 import type { Identities, InstanceRecord } from "./store/identities.ts";
 import type { Store } from "./store/store.ts";
@@ -156,7 +157,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    * `session_processes`), each with its start time. Kept when the adapter goes: a gap in its
    * connection must not make a session an operator.
    */
-  private readonly running = new Map<string, Map<number, string>>();
+  private readonly running = new Map<string, Map<number, ProcessStart | null>>();
   /** The reports of them, taken one after another. */
   private taking: Promise<void> = Promise.resolve();
   /** The hosts told of in the log for having too many of them; until one is taken again. */
@@ -769,7 +770,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
 
   private async addProcesses(host: string, pids: readonly number[]): Promise<void> {
     const { snapshots } = this;
-    const known = this.running.get(host) ?? new Map<number, string>();
+    const known = this.running.get(host) ?? new Map<number, ProcessStart | null>();
     if (snapshots === null || (pids.length === 0 && known.size === 0)) return;
     let table = await snapshots.current();
     if (table === null || pids.some((p) => !table?.has(p))) table = await snapshots.fresh();
@@ -803,7 +804,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   }
 
   /** HostSessions: the host whose sessions this process runs, as its adapter reported. */
-  hostRunning(pid: number, start: string): string | null {
+  hostRunning(pid: number, start: ProcessStart | null): string | null {
     for (const [host, m] of this.running) {
       if (sameStart(m.get(pid) ?? null, start)) return host;
     }

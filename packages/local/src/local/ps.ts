@@ -1,6 +1,6 @@
 // Runs the system's own `ps` (4.2). By its absolute path, never PATH's, and with none of the
-// caller's environment but the time zone: a session's command line could otherwise put a `ps` of
-// its own first, or have the command lines cut short (COLUMNS), and pass for a person's.
+// caller's environment: a session's command line could otherwise put a `ps` of its own first, or
+// have the command lines cut short (COLUMNS), and pass for a person's.
 
 import { execFile } from "node:child_process";
 
@@ -17,9 +17,9 @@ export async function runPs(
   o: { timeout: number; maxBuffer: number },
   paths: readonly string[] = PS_PATHS,
 ): Promise<string> {
-  const tz = process.env["TZ"];
-  // LC_ALL: a fixed format for lstart ("Wed Dec  2 15:46:09 2026"), so it parses as a time.
-  const env = { PATH: "/bin:/usr/bin", LC_ALL: "C", ...(tz === undefined ? {} : { TZ: tz }) };
+  // LC_ALL: a fixed format for lstart ("Wed Dec  2 15:46:09 2026"). TZ: that time in UTC, the
+  // same for a process whatever time zone this computer is in by now (process-start.ts).
+  const env = { PATH: "/bin:/usr/bin", LC_ALL: "C", TZ: "UTC0" };
   for (const path of paths) {
     const out = await new Promise<string | null>((resolve, reject) => {
       execFile(path, [...args], { ...o, encoding: "utf8", env }, (error, stdout) => {
@@ -31,5 +31,5 @@ export async function runPs(
     });
     if (out !== null) return out;
   }
-  throw new Error("no ps");
+  throw new Error(`ps was not found (${paths.join(", ")})`);
 }
