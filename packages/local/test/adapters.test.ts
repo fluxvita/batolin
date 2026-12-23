@@ -3979,3 +3979,205 @@ describe("adapter.publish (4.14, decision 0039)", () => {
     assert.equal(await refused(a.conn, { line: "default", seat: "orch", instance: orch }), same);
   });
 });
+
+describe("a session that joined a seat (4.2, 0045)", () => {
+  const HOST_ENV = { [ACCOUNT]: "" };
+  type Served = Awaited<ReturnType<typeof serve>>;
+  const session = (id: string, name: string | null = "notes", pid = 4500) => ({
+    ...{ session_id: id, pid, name, status: "idle", state: null, host_env: HOST_ENV },
+  });
+  /** A local process with its adapter, and what a test does with them. */
+  async function rig(t: TestContext, config: Record<string, unknown> = { version: 1 }) {
+    const s = await serve(t, config);
+    const a = await s.adapter();
+    await a.event("instances");
+    const op = await s.open();
+    const list = async (...sessions: ReturnType<typeof session>[]) =>
+      ok(await a.conn.request("adapter.sessions", { listed: LISTED, sessions }));
+    /** Two lists without what is not given: what is not there has exited. */
+    const only = async (...sessions: ReturnType<typeof session>[]) => {
+      await list(...sessions);
+      await list(...sessions);
+    };
+    const give = (id: string, seat: string, more: object = {}) =>
+      op.request("seat.rebind", { seat, session_id: id, create: true, ...more });
+    const claim = (id: string, seat: string, pid = 4500) =>
+      a.conn.request("adapter.claim", {
+        ...{ line: "default", seat, session_id: id, pid, host_env: HOST_ENV },
+        capabilities: { push: ["now", "turn"], confirms: false },
+      });
+    return { ...s, a, op, list, only, give, claim, held: (seat: string) => held(s, seat) };
+  }
+  /** default:boss has management rights (4.9), which no rules file can give yet. */
+  const boss = (s: Served) => {
+    const { o } = s.local.adapters as unknown as { o: { policy: object } };
+    Object.defineProperty(o.policy, "hasAdmin", { value: (_l: string, n: string) => n === "boss" });
+    return s;
+  };
+  /** The session that is the seat now, or null. */
+  const held = (s: Served, seat: string) => {
+    const i = s.store.identities.seat("default", seat)?.instance ?? null;
+    return i === null || i.ended !== null ? null : i.sessionId;
+  };
+  const joined = (s: Served) =>
+    s.store.joins.ofHost("claude-code").map((r) => `${r.sessionId} ${r.line}:${r.seat}`);
+
+  // Fails if a session given a seat is not that seat again once closed and opened again (another
+  // process, any name), as a new instance its adapter serves and is told of, with the seat's queue;
+  // is again while closed; or leaves the seat with a name that is no seat's.
+  it("closed and opened again: the seat again", async (t) => {
+    const s = await rig(t);
+    await s.list(session("a"));
+    ok(await s.give("a", "dev"));
+    const first = s.store.identities.seat("default", "dev")?.instance?.instance;
+    await s.only();
+    assert.equal(s.held("dev"), null, "closed");
+    await s.only();
+    assert.equal(s.held("dev"), null);
+    const claimed = () => s.store.events().filter((e) => e.type === "claimed").length;
+    const before = claimed();
+    await s.list(session("a", "other notes", 4600));
+    assert.equal(s.held("dev"), "a");
+    const now = s.store.identities.seat("default", "dev")?.instance;
+    assert.notEqual(now?.instance, first);
+    assert.equal(now?.hostPid, 4600);
+    assert.deepEqual(now?.capabilities.push, DECLARATION.default_capabilities.push);
+    assert.equal(claimed(), before + 1);
+    const told = await s.a.conn.next(
+      (f) => f["event"] === "assigned" && f["instance"] === now?.instance,
+    );
+    assert.deepEqual([told["seat"], told["session_id"]], ["dev", "a"]);
+    await s.list(session("a", "yet another", 4600));
+    assert.equal(s.held("dev"), "a");
+  });
+
+  // Fails if one waiting for a seat does not take it when its holder goes, first come, first; is
+  // not among the same-name sessions meanwhile; if the holder, gone by its adapter's word, is taken
+  // for open by a list read before; or if one that joined and one of the seat's name do not take
+  // turns by when they came.
+  it("waiting for the seat: first come, first", async (t) => {
+    const s = await rig(t);
+    const [a, b, c] = [session("a"), session("b", "b", 4501), session("c", "c", 4502)];
+    await s.list(a, b, c);
+    for (const id of ["b", "a"]) {
+      ok(await s.give(id, "dev"));
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    await s.list(a, b, c);
+    ok(await s.give("c", "dev"));
+    await s.list(a, b, c);
+    assert.equal(s.held("dev"), "c");
+    assert.deepEqual(
+      s.local.adapters?.sameName("default", "dev").map((x) => x.session_id),
+      ["b", "a"],
+    );
+    const gone = async (id: string) => {
+      const instance = s.store.identities.seat("default", "dev")?.instance;
+      assert.equal(instance?.sessionId, id);
+      ok(
+        await s.a.conn.request("adapter.exited", {
+          ...{ line: "default", seat: "dev", instance: instance?.instance },
+        }),
+      );
+    };
+    await gone("c");
+    assert.equal(s.held("dev"), "b", "at once, and not c, still in the last list");
+    // One of the seat's name comes now: after a, which waits already.
+    assert.equal(code(await s.claim("n", "dev", 4503)), "taken");
+    await gone("b");
+    assert.equal(s.held("dev"), "a");
+    assert.equal(code(await s.claim("n", "dev", 4503)), "taken");
+    // One that joined comes after it: the name has waited longer.
+    await new Promise((r) => setTimeout(r, 5));
+    const n = session("n", "default:dev", 4503);
+    s.store.joins.put({
+      ...{ host: "claude-code", account: '[["CLAUDE_CONFIG_DIR",""]]', sessionId: "late" },
+      ...{ line: "default", seat: "dev", by: "operator", name: null, pid: null, pidStart: null },
+      ...{ since: null, seen: Date.now() },
+    });
+    const late = session("late", "late", 4504);
+    await s.list(a, n, late);
+    await gone("a");
+    assert.equal(s.held("dev"), null, "left to the one of that name");
+    ok(await s.claim("n", "dev", 4503));
+    assert.equal(s.held("dev"), "n");
+    await s.only(late);
+    assert.equal(s.held("dev"), "late");
+  });
+
+  // Fails if a closed session comes back to a seat another has taken since; or its record goes by
+  // a list that did not cover its account.
+  it("another session took the seat: the closed one's record is void", async (t) => {
+    const s = await rig(t);
+    const b = session("b", "b", 4501);
+    await s.list(session("a"), b);
+    ok(await s.give("a", "dev"));
+    await s.only(b);
+    ok(await s.give("b", "dev"));
+    ok(
+      await s.a.conn.request("adapter.sessions", { listed: [{ [ACCOUNT]: "/me" }], sessions: [] }),
+    );
+    assert.deepEqual(joined(s).sort(), ["a default:dev", "b default:dev"]);
+    await s.list(b);
+    assert.deepEqual(joined(s), ["b default:dev"]);
+    await s.only();
+    await s.list(session("a"));
+    assert.equal(s.held("dev"), null);
+  });
+
+  // Fails if a session renamed to another seat while it was closed does not go there, or to one it
+  // may not be goes nowhere; if its name comes before what it joined; or renamed while open, its
+  // record stays with the seat it left.
+  it("names: another seat's moves the record; the record before the name", async (t) => {
+    const s = await rig(t);
+    boss(s);
+    await s.list(session("a"));
+    ok(await s.give("a", "dev"));
+    assert.equal(code(await s.claim("a", "qa")), "session_held");
+    await s.only();
+    assert.equal(
+      code(await s.claim("a", "qa")),
+      "session_held",
+      "closed: by its record all the same",
+    );
+    await s.list(session("a", "default:qa"));
+    assert.deepEqual([s.held("qa"), s.held("dev"), joined(s)], ["a", null, ["a default:qa"]]);
+    await s.list(session("a", "default:rev"));
+    assert.deepEqual([s.held("rev"), s.held("qa"), joined(s)], ["a", null, ["a default:rev"]]);
+    await s.only();
+    await s.list(session("a", "default:boss"));
+    assert.deepEqual([s.held("boss"), s.held("rev")], [null, "a"]);
+  });
+
+  // Fails if a seat with management rights is had again by opening an old session (a session can,
+  // in its own commands), or what keeps one from its seat is not said.
+  it("a seat with management rights: only an operator gives it again", async (t) => {
+    const s = await rig(t);
+    boss(s);
+    await s.list(session("a"));
+    ok(await s.give("a", "boss"));
+    assert.equal(s.held("boss"), "a");
+    await s.only();
+    await s.list(session("a"));
+    assert.equal(s.held("boss"), null);
+    const [refused] = s.local.adapters?.joined.refused() ?? [];
+    assert.deepEqual([refused?.session_id, refused?.seat], ["a", "boss"]);
+    assert.match(refused?.reason ?? "", /management rights/);
+    assert.deepEqual(joined(s), ["a default:boss"], "kept, for when it may again");
+  });
+
+  // Fails if a session comes back to a seat unregistered since; or a session of the seat's name
+  // that joined nothing is kept as one that did.
+  it("unregistered: nobody comes back; claimed by name: no record", async (t) => {
+    const s = await rig(t);
+    await s.list(session("a"));
+    ok(await s.give("a", "dev"));
+    ok(await s.claim("n", "named", 4501));
+    assert.deepEqual(joined(s), ["a default:dev"]);
+    await s.only();
+    ok(await s.op.request("seat.unregister", { seat: "dev" }));
+    assert.deepEqual(joined(s), []);
+    await s.list(session("a"));
+    assert.equal(s.store.identities.seat("default", "dev"), null);
+  });
+});

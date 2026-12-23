@@ -1255,7 +1255,9 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     if (already !== null) return already;
     // 4.2: what it joined comes before its name; a new name of another seat is followed from the
     // session list, the record with it.
-    const its = this.joinOf(host, sessionId);
+    const its = this.o.store.joins.get({
+      ...{ host, account: this.accountOf(host, { host_env: hostEnv }), sessionId },
+    });
     if (its !== null && (its.line !== line || its.seat !== seat)) {
       throw new ProtocolError(
         "session_held",
@@ -1307,10 +1309,9 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       }
       const instance = this.newClaimed(host, line, seat, { sessionId, pid, hostEnv, caps });
       // It joined this seat, and is found by its name before its record: as one that joined.
-      const joined = this.joinOf(host, sessionId);
-      if (joined !== null) {
+      if (its !== null) {
         identities.setClaimedName(instance.seq, null);
-        identities.setBecame(instance.seq, { by: BECAME[joined.by], name: `${line}:${seat}` });
+        identities.setBecame(instance.seq, { by: BECAME[its.by], name: `${line}:${seat}` });
       }
       return { instance: instance.instance };
     };
