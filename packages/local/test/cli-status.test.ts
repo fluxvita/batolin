@@ -529,6 +529,42 @@ describe("batolin status: this device's wildcard seats first (4.8)", () => {
   });
 });
 
+describe("batolin status: sessions not back in the seat they joined (4.2)", () => {
+  // Fails if they are not said after the seats, with who has the seat now; or --json asks for it.
+  it("last, in the text only", async () => {
+    const since = "2026-12-24T00:00:00.000Z";
+    const seat = { line: "team", seat: "dev", state: "idle", since, session_name: "other" };
+    const refused = {
+      ...{ host: "claude-code", session_id: "s1", name: "notes", line: "team", seat: "dev" },
+      reason: "superseded",
+    };
+    for (const json of [false, true]) {
+      const out: unknown[] = [];
+      const client = {
+        caller: { kind: "operator", line: "team" },
+        request: async (op: string) => {
+          if (op === "status.get") return [seat];
+          if (op === "local.status" && !json) return { joins_refused: [refused] };
+          throw new Error(op);
+        },
+        close: () => {},
+      };
+      const ctx = {
+        json,
+        signal: new AbortController().signal,
+        connect: async () => client,
+        emit: (result: unknown, text: () => string) => out.push(json ? result : text()),
+      } as never;
+      assert.equal(await status.run(ctx, { values: {} as never, positionals: [] }), EXIT.ok);
+      if (json) assert.deepEqual(out, [[seat]]);
+      else {
+        const last = String(out[0]).split("\n").at(-1);
+        assert.match(last ?? "", /“notes” is team:dev no more: “other” took the seat/);
+      }
+    }
+  });
+});
+
 describe("batolin status: proposals waiting for this device (4.13 #258)", () => {
   /** status run against a stand-in local process: status.get none, local.status `cloud`. */
   const run = async (cloud: unknown, json: boolean) => {

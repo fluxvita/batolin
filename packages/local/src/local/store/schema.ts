@@ -430,6 +430,54 @@ const INSTANCE_BECAME = `
   ALTER TABLE instances ADD COLUMN became_name TEXT;
 `;
 
+// Sessions that joined a seat explicitly (4.2, 0045), by session id: a session opened again is that
+// seat again. `account` is its account environment as the host's adapter lists it (canonical JSON).
+// `since` orders those that wait for the same seat: when it was first seen open since it was last
+// closed; null while it is closed. `superseded_by`: the seat went to that session since ('' when
+// not known), and this one does not come back to it; kept until it has been opened once, to be told.
+// And those that left: not taken by their name again.
+const JOINS = `
+  CREATE TABLE joins (
+    host       TEXT NOT NULL,
+    account    TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    line       TEXT NOT NULL,
+    seat       TEXT NOT NULL,
+    joined_by  TEXT NOT NULL CHECK (joined_by IN ('session', 'operator')),
+    name       TEXT,
+    pid        INTEGER,
+    pid_start  TEXT,
+    since      INTEGER,
+    seen       INTEGER NOT NULL,
+    superseded_by TEXT,
+    PRIMARY KEY (host, account, session_id)
+  ) STRICT;
+  CREATE INDEX joins_by_seat ON joins (line, seat);
+  CREATE TABLE departures (
+    host       TEXT NOT NULL,
+    account    TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    name       TEXT,
+    pid        INTEGER,
+    pid_start  TEXT,
+    seen       INTEGER NOT NULL,
+    PRIMARY KEY (host, account, session_id)
+  ) STRICT;
+`;
+
+// The processes whose session left its seat (4.2 "离开"): the seat that their environment says
+// (BATOLIN_SEAT) is theirs no more, whatever they join since; another process's is.
+const LEFT_PROCESSES = `
+  CREATE TABLE left_processes (
+    host       TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    pid        INTEGER,
+    pid_start  TEXT,
+    seen       INTEGER NOT NULL,
+    PRIMARY KEY (host, session_id)
+  ) STRICT;
+`;
+
 // A confirm_key.added notice's key (5.11): JSON {device_id, key, first}, null when the hub did not
 // say (an older one), and for every other notice.
 const CLOUD_NOTICE_KEY = `
@@ -731,6 +779,8 @@ export const MIGRATIONS: readonly string[] = [
   CLOUD_LINES_INSTANCES_BEFORE,
   INSTANCE_BECAME,
   CLOUD_NOTICE_KEY,
+  JOINS,
+  LEFT_PROCESSES,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

@@ -518,6 +518,40 @@ test("Stop prints nothing", async () => {
   );
 });
 
+// Fails if a session opened again is not told that its seat went to another while it was closed; if
+// any other start asks the local process for it, or waits for one that does not answer; or words
+// that are no names get into the prompt.
+test("SessionStart: opened again, its seat another session's now", async () => {
+  const start = async (source: string, exchange: HookDeps["exchange"]) => {
+    const out = await runHook(
+      deps({
+        ...{ event: "SessionStart", env: { CLAUDE_CODE_SESSION_ID: SESSION }, exchange },
+        input: { ...SESSION_START, source },
+      }),
+    );
+    return JSON.parse(out).hookSpecificOutput.additionalContext as string;
+  };
+  let asked = 0;
+  const saying = (superseded: unknown) => async () => {
+    asked++;
+    return Object.assign([], { caller: { kind: "unclaimed", line: "default" }, superseded });
+  };
+  const seat = { line: "team", seat: "dev" };
+  const told = await start("resume", saying(seat));
+  assert.match(told, /^batolin: this session was seat dev on line team; another session took/);
+  assert.match(told, /batolin guide/);
+  for (const source of ["startup", "compact", "clear"])
+    assert.doesNotMatch(await start(source, saying(seat)), /another session took/, source);
+  assert.equal(asked, 1);
+  const generic = await start("startup", saying(null));
+  for (const none of [null, undefined, "x", { line: "team" }, { line: "a b", seat: "dev" }])
+    assert.equal(await start("resume", saying(none)), generic, JSON.stringify(none));
+  const failing = async () => {
+    throw new Error("no local process");
+  };
+  assert.equal(await start("resume", failing), generic);
+});
+
 /** What a SessionStart hook prints as the session's context, or null for nothing. */
 async function sessionStart(
   env: Record<string, string>,
@@ -598,10 +632,7 @@ test("SessionStart without a declaration: the generic hint, without connecting",
   for (const env of [{ CLAUDE_CODE_SESSION_ID: SESSION }, {}]) {
     const hint = await sessionContext({ env, exchange });
     assert.equal(hint, `${genericHint()}\n`, JSON.stringify(env));
-    assert.match(
-      hint,
-      /<line>:<seat>.*batolin status.*batolin seat register <name>.*batolin guide/,
-    );
+    assert.match(hint, /<line>:<seat>.*batolin status.*batolin join <line>:<name>.*batolin guide/);
   }
   assert.equal(connected, false);
   for (const event of ["UserPromptSubmit", "Stop", "StopFailure"]) {

@@ -263,6 +263,8 @@ export class Client {
    * when it is the default one because the session is not known, the lines with seats.
    */
   readonly lineChoice: LineChoice;
+  /** The seat this session joined, which went to another while it was closed (4.2); as it came. */
+  readonly superseded: unknown;
   private readonly conn: Connection;
 
   private constructor(
@@ -273,6 +275,7 @@ export class Client {
     cloudNotices: readonly Record<string, unknown>[],
     reserved: boolean,
     lineChoice: LineChoice,
+    superseded: unknown,
   ) {
     this.conn = conn;
     this.caller = caller;
@@ -281,6 +284,7 @@ export class Client {
     this.cloudNotices = cloudNotices;
     this.reserved = reserved;
     this.lineChoice = lineChoice;
+    this.superseded = superseded;
   }
 
   /**
@@ -366,6 +370,7 @@ export class Client {
           ? (reply["lines"] as unknown[]).filter((l): l is string => typeof l === "string")
           : null,
       },
+      reply["superseded"] ?? null,
     );
   }
 

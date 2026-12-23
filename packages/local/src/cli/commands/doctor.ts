@@ -59,6 +59,7 @@ import { sandboxChecks } from "../doctor-sandbox.ts";
 import { seatKey, type UntrustedSeat, untrustedSeats } from "../doctor-trust.ts";
 import { wildcardChecks } from "../doctor-wildcard.ts";
 import { hookChecks } from "../hook-check.ts";
+import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
 import { waitingForSession } from "../text.ts";
@@ -866,6 +867,17 @@ export async function doctorReport(
 
   // turn not available on the host's version (4.11).
   checks.push(...turnChecks(adapters));
+
+  // Sessions that joined a seat and are not that seat (4.2): one whose seat went to another is
+  // nothing wrong.
+  for (const r of joinsRefused(local)) {
+    checks.push({
+      level: r.reason === "superseded" ? "info" : "warning",
+      code: "join_refused",
+      host: r.host,
+      message: joinRefusedLine(r),
+    });
+  }
 
   // The hooks in the person's Claude Code settings (4.13): in each directory hook install
   // writes by default, there and runnable. Directories that are not there are not reported.

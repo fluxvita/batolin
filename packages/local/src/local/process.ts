@@ -87,6 +87,7 @@ import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./ho
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { hubAcceptHandlers, ownMoved } from "./hub-accept.ts";
 import { hubStanding, leftHub } from "./hub-standing.ts";
+import { REFUSED_MAX } from "./joined-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
 import { LineEvents, type LineEventsOptions } from "./line-events.ts";
 import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
@@ -382,6 +383,28 @@ export class LocalProcess {
       beforeNewInstance: (line, seat) => this.adapters?.beforeNewInstance(line, seat),
       detach: (line, seat, instance) => this.launcher?.detach(line, seat, instance),
       assign: (line, seat, instance) => this.adapters?.assign(line, seat, instance),
+      isJoined: (line, seat) => this.adapters?.isJoined(line, seat) ?? false,
+      leaveJoined: (line, seat) => this.adapters?.leaveJoined(line, seat),
+      dropJoins: (host, sessionId) => store?.joins.dropSession(host, sessionId),
+      takenFrom: (instance, start) => this.adapters?.takenFrom(instance, start),
+      waitToJoin: (session, line, seat) =>
+        this.adapters === null ? "unlisted" : this.adapters.waitToJoin(session, line, seat),
+      stopWaiting: (session) => this.adapters?.stopWaiting(session) ?? null,
+      hasLeft: (session) => this.adapters?.hasLeft(session) ?? false,
+      judgeJoined: (host) => this.adapters?.joined.again(host),
+      // The current line too: a person chose it, though nothing may be on it yet (4.13).
+      ...(store === null
+        ? {}
+        : {
+            knownLines: () => [
+              ...new Set([
+                ...(this.status?.listedLines() ?? []),
+                ...["default", store.currentLine() ?? "default"],
+              ]),
+            ],
+          }),
+      recordJoin: (line, seat, by, pidStart) =>
+        this.adapters?.recordJoin(line, seat, by, pidStart) ?? false,
       sessionName: (line, seat) => this.adapters?.sessionName(line, seat) ?? null,
       markUnconfirmed: (line, seat, since) =>
         store?.messaging.markUnconfirmed({ line, seat, since }),
@@ -391,6 +414,8 @@ export class LocalProcess {
       // Inside the transaction that removes the seat's record (transaction, below).
       seatUnregistered: (line, name) => {
         if (store === null) return;
+        // No session that joined it comes back to it (4.2).
+        store.joins.dropSeat(line, name);
         const ts = new Date().toISOString();
         for (const d of store.messaging.forgetSeat(line, name)) {
           store.appendEvent({
@@ -468,6 +493,7 @@ export class LocalProcess {
     // A session taken for a seat by its name is told which seat it now is (4.13 as of !270).
     if (this.adapters !== null && messages !== null) {
       this.adapters.onClaimed = (line, seat) => messages.claimedNotice(line, seat);
+      this.adapters.lineExists = (line) => line === "default" || this.lineExists(line);
     }
     // A session of a host that cannot hint at its start, registering itself (4.6, 4.14).
     if (messages !== null) {
@@ -536,7 +562,10 @@ export class LocalProcess {
         };
         // Left: by the local rules from now on, the seats told at once of what they do not allow.
         store.cloudLines.onLineChanged((line) => {
-          if (!store.cloudLines.isJoined(line)) messages.lineLeft(line);
+          if (store.cloudLines.isJoined(line)) return;
+          messages.lineLeft(line);
+          // The device left the line: nobody comes back to a seat there by itself (4.2).
+          store.joins.dropLine(line);
         });
       }
       // A rule change on the cloud deleted dynamic subscriptions: the seats here told (5.10).
@@ -879,6 +908,9 @@ export class LocalProcess {
         resident_processes: resident ? await this.residentProcesses() : [],
         // The accounts paused (4.16): none until pausing is built (the field is there, empty).
         paused_accounts: [],
+        ...(caller.kind === "operator"
+          ? { joins_refused: this.adapters?.joined.refused().slice(0, REFUSED_MAX) ?? [] }
+          : {}),
         cloud: {
           ...(this.cloud?.status() ?? {
             state: "none",
@@ -1054,7 +1086,16 @@ export class LocalProcess {
               ? { lines: this.status?.linesWithSeats(HELLO_LINES_MAX) ?? [] }
               : {}),
           };
-          return { ...extra, fields: { ...extra?.fields, ...fields } };
+          // 4.2: a session whose seat went to another while it was closed is told so at its start.
+          const id = caller.kind === "unclaimed" ? this.callers.sessionIdOf(conn) : null;
+          const superseded = id === null ? null : (store?.joins.supersededSeat(id) ?? null);
+          return {
+            ...extra,
+            fields: {
+              ...{ ...extra?.fields, ...fields },
+              ...(superseded === null ? {} : { superseded }),
+            },
+          };
         },
         closed: (conn) => {
           // An adapter going away: its seats' reported states are void (4.14).

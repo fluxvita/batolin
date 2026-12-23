@@ -586,6 +586,17 @@ export class Identities {
     );
   }
 
+  /** Whether batolin started this session, for whatever seat it was or is. */
+  startedSession(host: string, sessionId: string): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT 1 FROM launches l JOIN instances i ON i.seq = l.instance_seq
+           WHERE i.host = ? AND i.session_id = ? AND l.state = 'started' LIMIT 1`,
+      )
+      .get(host, sessionId);
+    return row !== undefined;
+  }
+
   /** Records a session id an instance reports for itself (a harness, for resuming), if it has none. */
   reportSessionId(seq: number, sessionId: string): void {
     this.db
