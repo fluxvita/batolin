@@ -82,6 +82,7 @@ test("a write outside the temporary directory: refused, and the run fails", (t) 
     'fs.mkdirSync(MINE + "/link/skills")',
     'fs.symlinkSync("/x", MINE + "/link/s")',
     'fs.linkSync(SETTINGS, MINE + "/same"); fs.writeFileSync(MINE + "/same", "x")',
+    'fs.symlinkSync(SETTINGS, MINE + "/to"); fs.linkSync(MINE + "/to", MINE + "/same"); fs.writeFileSync(MINE + "/same", "x")',
     'await fs.promises.writeFile(SETTINGS, "x")',
     'await (await fs.promises.open(SETTINGS, "w")).close()',
     'await new Promise((ok, no) => fs.writeFile(SETTINGS, "x", (e) => (e ? no(e) : ok())))',
@@ -93,6 +94,10 @@ test("a write outside the temporary directory: refused, and the run fails", (t) 
     assert.match(r.stderr, /test-guard: refused .*:\n\d+ \w+ .*theirs/);
     p.untouched();
   }
+  // Nor of this Node.js: what is done to the new name is done to it.
+  const node = p.run('fs.linkSync(process.execPath, MINE + "/node")');
+  assert.match(node.stderr, /test-guard: refused .*:\n\d+ link /);
+  assert.ok(!existsSync(join(p.mine, "node")));
 });
 
 // Fails if a path is judged by its words and not by where the system takes it: a link to what is
@@ -196,7 +201,7 @@ test("a host's program: only a stand-in of the tests' own", (t) => {
 test("reading, and writing in the temporary directory: as ever", (t) => {
   const p = place(t);
   const r = p.run(
-    `fs.readFileSync(SETTINGS); fs.closeSync(fs.openSync(SETTINGS, "r")); fs.writeFileSync(MINE + "/b", "x"); fs.linkSync(process.execPath, MINE + "/node");
+    `fs.readFileSync(SETTINGS); fs.closeSync(fs.openSync(SETTINGS, "r")); fs.writeFileSync(MINE + "/b", "x");
      fs.renameSync(MINE + "/b", MINE + "/c"); process.stdout.write("ok");`,
   );
   assert.deepEqual([r.stdout, r.status], ["ok", 0], r.stderr);
