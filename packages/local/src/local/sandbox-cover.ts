@@ -1,11 +1,12 @@
-// A seat whose sandbox could write batolin's own is not started (4.8): its working directory holds
-// the data directory, batolin's program or the Node.js that runs it, or is in one of them. The
-// sandbox a person chose would then say nothing: the local process runs outside it, and does what
-// those files say. For every host with a sandbox; a mode without one promises nothing here.
+// A seat whose sandbox could write batolin's own is not started (4.8): the data directory,
+// batolin's program, the Node.js that runs it, or the host's program the seat runs. The sandbox a
+// person chose would then say nothing: those run outside it, and do what these files say. For every host with a sandbox; a mode without one promises nothing here.
 
-import { realpathSync, statSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { currentHosts } from "./host-exe.ts";
+import { throughWritable } from "./writable.ts";
 
 /** The reason of such a seat's `start_failed` (4.14). */
 export const SANDBOX_COVERS = "sandbox_covers_batolin";
@@ -25,38 +26,24 @@ export interface Own {
   path: string;
 }
 
-/** What a directory or file is, whatever path leads to it; null when nothing is there. */
-function identity(path: string): string | null {
-  try {
-    const { dev, ino } = statSync(path, { bigint: true });
-    return `${dev}:${ino}`;
-  } catch {
-    return null;
-  }
+/** What a seat is started with, as far as it matters here. */
+export interface SeatStart {
+  argv: readonly string[];
+  cwd: string;
+  permission_mode: string | null;
+  env?: Readonly<Record<string, string>>;
+  env_pass?: readonly string[];
 }
 
-/** `path` with its links followed, as far as it is there. */
-function realPath(path: string): string {
-  const p = resolve(path);
-  try {
-    return realpathSync.native(p);
-  } catch {
-    return dirname(p) === p ? p : join(realPath(dirname(p)), basename(p));
-  }
-}
-
-/**
- * Whether `path` is `dir` or below it. The directories themselves are compared, going up: two
- * spellings of one path (macOS takes `/users/Alice` for `/Users/alice`), a link or a mount are
- * the same one.
- */
-function within(path: string, dir: string): boolean {
-  const wanted = identity(dir);
-  if (wanted === null) return false;
-  for (let at = realPath(path); ; at = dirname(at)) {
-    if (identity(at) === wanted) return true;
-    if (dirname(at) === at) return false;
-  }
+/** What is not to be written by a seat, and what tells where its host's program is. */
+export interface Guarded {
+  own: readonly Own[];
+  /** The local process's environment (4.11: TMPDIR and PATH come from it, env_pass too). */
+  env: Readonly<Record<string, string | undefined>>;
+  /** The host's executable batolin start found (hosts.json). */
+  hostExe: (host: string) => string | null;
+  /** /tmp but in a test. */
+  tmp?: string;
 }
 
 /** Where the package at `url` (a file of it) is: the nearest directory above named for it. */
@@ -78,21 +65,66 @@ export function ownPaths(home: string): Own[] {
   ];
 }
 
+/** What a seat's sandbox may not write (4.8), on this computer. */
+export const guardedBy = (home: string, env: NodeJS.ProcessEnv = process.env): Guarded => ({
+  own: ownPaths(home),
+  env,
+  hostExe: (host) => currentHosts(home)[host]?.exe ?? null,
+});
+
+/** The temporary directories an instance of this start has, which such a sandbox writes too. */
+function tempDirs(start: SeatStart, { env, tmp = "/tmp" }: Guarded): string[] {
+  const of = (k: string) =>
+    start.env?.[k] ??
+    (k === "TMPDIR" || (start.env_pass ?? []).includes(k) ? env[k] : undefined) ??
+    "";
+  return [tmp, ...["TMPDIR", "TMP", "TEMP"].map(of).filter((d) => d !== "")];
+}
+
+/** The host's program such a seat runs, as its adapter finds it; null when it is not found. */
+function hostProgram(
+  host: string,
+  start: SeatStart,
+  o: Guarded,
+  writable: readonly string[],
+): string | null {
+  const [argv0 = host] = start.argv;
+  if (argv0.includes("/")) return resolve(start.cwd, argv0);
+  const recorded = argv0 === host ? o.hostExe(host) : null;
+  if (recorded !== null) return recorded;
+  // Its PATH holds nothing its session can write (4.11, writable.ts).
+  const path = start.env?.["PATH"] ?? o.env["PATH"] ?? "";
+  for (const dir of path.split(delimiter)) {
+    if (!isAbsolute(dir) || throughWritable(dir, writable)) continue;
+    if (existsSync(join(dir, argv0))) return join(dir, argv0);
+  }
+  return null;
+}
+
 /**
- * Why a seat of a host with these facts, started in `cwd` with `mode`, is not started; null when it
- * may be. Both ways: the working directory holds one of batolin's, or is in it.
+ * Why a seat of `host`, which has these facts, is not started as `start` says; null when it may
+ * be. Its working directory holds one of batolin's or is in it, or a temporary directory holds
+ * one; or the host's program, with the Node.js beside it, is where it can write.
  */
 export function sandboxCovers(
+  host: string,
   facts: SandboxFacts | undefined,
-  mode: string | null,
-  cwd: string,
-  own: readonly Own[],
+  start: SeatStart,
+  o: Guarded,
 ): string | null {
-  const runsIn = mode ?? facts?.default_permission_mode ?? null;
+  const runsIn = start.permission_mode ?? facts?.default_permission_mode ?? null;
   if (runsIn === null || !(facts?.sandbox_write_modes ?? []).includes(runsIn)) return null;
-  const hit = own.find(({ path }) => within(path, cwd) || within(cwd, path));
+  const writable = [start.cwd, ...tempDirs(start, o)];
+  const program = hostProgram(host, start, o, writable);
+  const hit =
+    o.own.find(
+      ({ path }) => throughWritable(path, writable) || throughWritable(start.cwd, [path]),
+    ) ??
+    (program !== null && throughWritable(program, writable)
+      ? { what: `the ${host} it runs`, path: program }
+      : undefined);
   return hit === undefined
     ? null
     : // The remedy first: a state object keeps 256 characters of it.
-      `give it another working directory, or a mode without a sandbox: from ${cwd} its sandbox (${runsIn}) could write ${hit.what}, ${hit.path}`;
+      `give it another working directory, or a mode without a sandbox: from ${start.cwd} its sandbox (${runsIn}) could write ${hit.what}, ${hit.path}`;
 }

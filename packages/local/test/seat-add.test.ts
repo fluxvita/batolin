@@ -191,8 +191,13 @@ describe("batolin seat add", () => {
     const { env, calls } = fakeDsh(sb.home);
     const dshHome = join(sb.home, ".dsh");
     mkdirSync(join(dshHome, "profiles"), { recursive: true });
+    // Without a sandbox: a test's data directory is in a temporary one (4.8).
+    const open = ["--permission-mode", "danger-full-access"];
     const add = (more: string[]) =>
-      cli(["seat", "add", "team:coder", "--host", "dsh", "--cwd", sb.home, "--yes", ...more], env);
+      cli(
+        ["seat", "add", "team:coder", "--host", "dsh", "--cwd", sb.home, "--yes", ...open, ...more],
+        env,
+      );
     const none = await add([]);
     assert.equal(none.code, EXIT.usage);
     assert.match(none.stderr, /needs --provider/);
@@ -784,7 +789,11 @@ describe("batolin seat add as a session", () => {
     writeFileSync(join(home, "config.json"), config, { mode: 0o600 });
     const run = (session: boolean, target: string, host: string, more: string[]) =>
       cli(
-        ["seat", "add", target, "--host", host, "--cwd", home, "--yes", ...more],
+        [
+          ...["seat", "add", target, "--host", host, "--cwd", home, "--yes", ...more],
+          // A person's without a sandbox: a test's data directory is in a temporary one (4.8).
+          ...(session || host !== "dsh" ? [] : ["--permission-mode", "danger-full-access"]),
+        ],
         env,
         "",
         session,

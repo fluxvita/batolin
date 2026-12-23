@@ -11,7 +11,7 @@
 import { UNSEEN } from "../cloud/join.ts";
 import type { LauncherRecords, LaunchRow } from "../local/store/launcher.ts";
 import type { RunEvent } from "../local/store/store.ts";
-import type { Config, DeclaredSeat } from "../protocol/config.ts";
+import type { Config, DeclaredSeat, Start } from "../protocol/config.ts";
 import { instanceEnv } from "../protocol/config.ts";
 import {
   type AccountNotTakenIn,
@@ -254,7 +254,10 @@ export interface LauncherOptions {
    * Why a seat of `kind` started like this may not be (4.8 "沙箱改得了 batolin 自己的，不启动"), for a
    * person; null when it may (the default).
    */
-  covers?: (kind: string, start: { cwd: string; permission_mode: string | null }) => string | null;
+  covers?: (
+    kind: string,
+    start: Pick<Start, "argv" | "cwd" | "permission_mode" | "env" | "env_pass">,
+  ) => string | null;
   now?: () => number;
   random?: () => number;
   timers?: Timers;

@@ -35,8 +35,8 @@ import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import { goneHost } from "../../local/host-exe.ts";
 import {
-  type Own,
-  ownPaths,
+  type Guarded,
+  guardedBy,
   SANDBOX_COVERS,
   type SandboxFacts,
   sandboxCovers,
@@ -518,15 +518,14 @@ export function modeInArgvChecks(
  */
 export function coveringChecks(
   config: Pick<Config, "seats" | "wildcards">,
-  own: readonly Own[],
+  guarded: Guarded,
   factsOf: (host: string) => SandboxFacts | undefined = builtinSeatFacts,
 ): Finding[] {
   return [
     ...config.seats.map((s) => ({ ...s, named: s.name })),
     ...config.wildcards.map((w) => ({ ...w, named: `${w.prefix}…` })),
   ].flatMap(({ line, named, kind, start }) => {
-    const why =
-      start === null ? null : sandboxCovers(factsOf(kind), start.permission_mode, start.cwd, own);
+    const why = start === null ? null : sandboxCovers(kind, factsOf(kind), start, guarded);
     return why === null
       ? []
       : [
@@ -1002,7 +1001,7 @@ export async function doctorReport(
       checks.flatMap((c) => (c.code === SANDBOX_COVERS ? [`${c["line"]}:${c["seat"]}`] : [])),
     );
     checks.push(
-      ...coveringChecks(config, ownPaths(own.home)).filter(
+      ...coveringChecks(config, guardedBy(own.home, ctx.env)).filter(
         (c) => !said.has(`${c["line"]}:${c["seat"]}`),
       ),
     );

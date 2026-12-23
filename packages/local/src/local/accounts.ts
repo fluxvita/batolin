@@ -39,7 +39,7 @@ import { explicitDefault, singleLogin } from "./builtin-adapters.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { AdoptionRecord } from "./rules-store.ts";
-import { type Own, sandboxCovers } from "./sandbox-cover.ts";
+import { type Guarded, sandboxCovers } from "./sandbox-cover.ts";
 import { defaultArgv, defaultPrompt } from "./seat-defaults.ts";
 import {
   asTakenIn,
@@ -91,7 +91,7 @@ export interface AccountsOptions {
    */
   hostCheck?: (config: Config, host: string) => string | null;
   /** batolin's own, which a seat's sandbox may not reach (4.8); none by default. */
-  own?: readonly Own[];
+  guarded?: Guarded;
   /**
    * The accounts' identifiers and display names (accounts.json, 4.13): brought in step with the
    * configuration once it changed (an account taken out loses its identifier), and a display name
@@ -451,13 +451,6 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       });
       if (why !== null) throw refuse(why);
     }
-    // One that would never start is not written, a person's neither (4.8).
-    const { cwd, permission_mode: mode } = f;
-    const covers =
-      typeof cwd === "string"
-        ? sandboxCovers(facts, typeof mode === "string" ? mode : null, cwd, o.own ?? [])
-        : null;
-    if (covers !== null) throw bad(covers);
     // The account: the host's account variable in start.env, and nothing else (4.15).
     const accountEnv: Env = {};
     if (account !== undefined) {
@@ -494,6 +487,18 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
         ...given("options"),
       },
     };
+    // One that would never start is not written, a person's neither (4.8). What is not valid is
+    // the configuration's to say.
+    if (typeof seat.start.cwd === "string" && Array.isArray(argv) && o.guarded !== undefined) {
+      const mode = f["permission_mode"];
+      const start = {
+        ...{ argv, cwd: seat.start.cwd, env },
+        permission_mode: typeof mode === "string" ? mode : null,
+        env_pass: Array.isArray(f["env_pass"]) ? (f["env_pass"] as string[]) : [],
+      };
+      const covers = sandboxCovers(host, facts, start, o.guarded);
+      if (covers !== null) throw bad(covers);
+    }
     const same = (e: unknown) => {
       const s = (e ?? {}) as Record<string, unknown>;
       return s["name"] === name && (s["line"] ?? "default") === line;

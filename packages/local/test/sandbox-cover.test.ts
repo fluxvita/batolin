@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { declaration } from "../src/adapters/dsh/declaration.ts";
 import { coveringChecks } from "../src/cli/commands/doctor.ts";
 import { ownPaths, sandboxCovers } from "../src/local/sandbox-cover.ts";
 import { builtinSeatFacts } from "../src/local/seat-session.ts";
@@ -18,7 +19,7 @@ function place(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "bl-cover-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const at = (...p: string[]) => join(root, ...p);
-  for (const d of ["home/.batolin/probe", "home/work", "opt/node", "opt/batolin/src"]) {
+  for (const d of ["tmp", "home/.batolin/probe", "home/work", "opt/node", "opt/batolin/src"]) {
     mkdirSync(at(d), { recursive: true });
   }
   writeFileSync(at("opt/node/node"), "");
@@ -27,9 +28,15 @@ function place(t: TestContext) {
     { what: "batolin's program", path: at("opt/batolin") },
     { what: "the Node.js that runs batolin", path: at("opt/node/node") },
   ];
-  const covers = (cwd: string, mode: string | null = "write", facts: object = FACTS) =>
-    sandboxCovers(facts, mode, cwd, own);
-  return { at, own, covers };
+  const guarded = {
+    own,
+    env: { TMPDIR: at("tmp"), PATH: "/nowhere" },
+    hostExe: () => null,
+    tmp: at("tmp"),
+  };
+  const covers = (cwd: string, permission_mode: string | null = "write", facts: object = FACTS) =>
+    sandboxCovers("x", facts, { argv: ["x"], cwd, permission_mode }, guarded);
+  return { at, own, guarded, covers };
 }
 
 describe("whether a sandbox could write batolin's own", () => {
@@ -81,6 +88,61 @@ describe("whether a sandbox could write batolin's own", () => {
     assert.equal(p.covers(p.at("home"), "write", {}), null);
   });
 
+  // Fails if one of batolin's in a temporary directory passes, which such a sandbox writes
+  // wherever the seat works; or a temporary directory below one of batolin's is taken for that.
+  it("the temporary directories of the instance", (t) => {
+    const p = place(t);
+    const from = (start: object, env: Record<string, string> = {}) =>
+      sandboxCovers(
+        "x",
+        FACTS,
+        { argv: ["x"], cwd: p.at("home/work"), permission_mode: null, ...start },
+        { ...p.guarded, env: { ...p.guarded.env, ...env } },
+      );
+    assert.equal(from({}), null);
+    assert.match(from({}, { TMPDIR: p.at("home") }) ?? "", /data directory/);
+    assert.equal(from({ env: { TMPDIR: p.at("tmp") } }, { TMPDIR: p.at("home") }), null);
+    assert.match(from({ env: { TMP: p.at("opt/batolin") } }) ?? "", /program/);
+    // Of the local process's own only what the seat is handed.
+    assert.equal(from({}, { TEMP: p.at("home") }), null);
+    assert.match(from({ env_pass: ["TEMP"] }, { TEMP: p.at("home") }) ?? "", /data directory/);
+    assert.equal(from({ env: { TMPDIR: p.at("home/.batolin/probe") } }), null);
+  });
+
+  // Fails if a seat runs its host from where it can write, however the host is named: by a path,
+  // as recorded, or on PATH; or one elsewhere is refused.
+  it("the host's own program", (t) => {
+    const p = place(t);
+    for (const d of ["home/work/bin", "tools"]) {
+      mkdirSync(p.at(d), { recursive: true });
+      writeFileSync(p.at(d, "x"), "");
+    }
+    symlinkSync(p.at("home/work/bin/x"), p.at("tools/linked"));
+    const from = (argv0: string, recorded: string | null = null, PATH = "/nowhere") =>
+      sandboxCovers(
+        "x",
+        FACTS,
+        { argv: [argv0], cwd: p.at("home/work"), permission_mode: null },
+        { ...p.guarded, env: { PATH }, hostExe: () => recorded },
+      );
+    const inWork = p.at("home/work/bin/x");
+    for (const why of [
+      from(inWork),
+      from("./bin/x"),
+      from(p.at("tools/linked")),
+      from("x", inWork),
+      from("linked", null, p.at("tools")),
+    ]) {
+      assert.match(why ?? "", /could write the x it runs, /);
+    }
+    assert.equal(from(p.at("tools/x")), null);
+    assert.equal(from("x", p.at("tools/x")), null);
+    // Its PATH does not hold the one it can write.
+    assert.equal(from("x", null, `${p.at("home/work/bin")}:${p.at("tools")}`), null);
+    assert.equal(from("other", inWork), null, "not what is recorded");
+    assert.equal(from("x"), null, "not found: the host's adapter says so");
+  });
+
   // Fails if what this process runs is not among batolin's own.
   it("batolin's own: the data directory, this program with what it needs, this Node.js", () => {
     const own = ownPaths("/data").map((o) => o.path.replace(/\/$/, ""));
@@ -96,7 +158,12 @@ describe("batolin's own hosts", () => {
   it("dsh in its workspace-write, named or not; Claude Code has no sandbox of its own", (t) => {
     const p = place(t);
     const judge = (host: string, mode: string | null) =>
-      sandboxCovers(builtinSeatFacts(host), mode, p.at("home"), p.own) !== null;
+      sandboxCovers(
+        host,
+        builtinSeatFacts(host),
+        { argv: [host], cwd: p.at("home"), permission_mode: mode },
+        p.guarded,
+      ) !== null;
     assert.deepEqual(
       ["workspace-write", null, "read-only", "danger-full-access"].map((m) => judge("dsh", m)),
       [true, true, false, false],
@@ -132,6 +199,48 @@ describe("batolin's own hosts", () => {
     assert.deepEqual([d?.sandbox_write_modes, d?.default_permission_mode], [["write"], "write"]);
   });
 
+  // Fails if the local process does not judge the seats it starts by this.
+  it("the local process: such a seat's state says why, another's does not", async (t) => {
+    const sb = new Sandbox(t);
+    const { inProcessWithStore, identity } = await import("./helpers.ts");
+    const { localParts } = await import("../src/local/process.ts");
+    const seat = (name: string, permission_mode: string) => ({
+      ...{ line: "default", name, kind: "dsh", run: "always" },
+      start: { argv: ["dsh"], cwd: sb.home, prompt: "p", permission_mode },
+    });
+    writeFileSync(
+      join(sb.home, "config.json"),
+      JSON.stringify({
+        version: 1,
+        // Its account taken in, which is looked at first.
+        adapters: { dsh: { env: {} } },
+        seats: [seat("bad", "workspace-write"), seat("reads", "read-only")],
+      }),
+      { mode: 0o600 },
+    );
+    const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+    await local.start(identity(sb.home));
+    const adapter = await sb.raw();
+    t.after(() => adapter.close());
+    const said = await adapter.helloReply({
+      client: { kind: "adapter", version: "0" },
+      adapter: declaration(),
+    });
+    assert.equal(said["ok"], true, JSON.stringify(said));
+    const conn = await sb.raw();
+    t.after(() => conn.close());
+    await conn.helloReply({});
+    const reply = await conn.request("status.get", {});
+    const states = reply["result"] as {
+      seat: string;
+      launcher: { reason?: string; message?: string } | null;
+    }[];
+    const of = (name: string) => states.find((x) => x.seat === name)?.launcher;
+    assert.equal(of("bad")?.reason, "sandbox_covers_batolin", JSON.stringify(reply));
+    assert.match(of("bad")?.message ?? "", /^give it another working directory/);
+    assert.notEqual(of("reads")?.reason, "sandbox_covers_batolin");
+  });
+
   // Fails if doctor leaves out a declared seat, or a wildcard one, before either is tried.
   it("doctor: declared seats and wildcard ones", (t) => {
     const p = place(t);
@@ -160,7 +269,7 @@ describe("batolin's own hosts", () => {
       }),
     );
     assert.ok(config, JSON.stringify(problems));
-    const found = coveringChecks(config, p.own);
+    const found = coveringChecks(config, p.guarded);
     assert.deepEqual(
       found.map((c) => [c.level, c.code, c["seat"]]),
       [

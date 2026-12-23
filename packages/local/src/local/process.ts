@@ -106,7 +106,7 @@ import {
 } from "./resident.ts";
 import { rulesDraftHandlers } from "./rules-draft.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
-import { ownPaths, sandboxCovers } from "./sandbox-cover.ts";
+import { guardedBy, sandboxCovers } from "./sandbox-cover.ts";
 import { seatControlHandlers } from "./seat-control.ts";
 import { setupHandlers } from "./setup.ts";
 import { Signals } from "./signals.ts";
@@ -1171,7 +1171,7 @@ export class LocalProcess {
                   configuredAccounts(extra.config?.view().config ?? null, null, (h) =>
                     this.declarations.get(h),
                   ),
-                own: ownPaths(this.paths.home),
+                guarded: guardedBy(this.paths.home),
                 hostCheck: (config, host) => {
                   const d = this.declarations.get(host);
                   if (d === undefined) return null;
@@ -1856,7 +1856,7 @@ export function openLauncher(
     usage: NO_USAGE_LIMITS,
   },
 ): Launcher {
-  const own = ownPaths(paths.home);
+  const guarded = guardedBy(paths.home);
   return new Launcher({
     disabled: () => isDisabled(paths.home),
     config: stores.config,
@@ -1875,8 +1875,7 @@ export function openLauncher(
       );
     },
     notTakenIn: (kind, env, config) => notTakenIn(config, kind, shared.declarations.get(kind), env),
-    covers: (kind, start) =>
-      sandboxCovers(shared.declarations.get(kind), start.permission_mode, start.cwd, own),
+    covers: (kind, start) => sandboxCovers(kind, shared.declarations.get(kind), start, guarded),
     accountName: (kind, env, config) =>
       spelledDefault(config, kind, shared.declarations.get(kind), env),
     records: store.launcher,
