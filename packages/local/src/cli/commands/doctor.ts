@@ -21,8 +21,9 @@
 
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
-import { RequestError } from "../../client.ts";
+import { type Client, RequestError } from "../../client.ts";
 import { readCloudFile } from "../../cloud/cloud-file.ts";
 import { type Upstream, upstreamOf } from "../../cloud/deployment.ts";
 import type { Registering } from "../../cloud/existing.ts";
@@ -33,18 +34,21 @@ import { hookEntryProblems } from "../../hook-entry.ts";
 import { hubDir } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
+import { goneHost } from "../../local/host-exe.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { type Config, validateConfig } from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { connectionChecks, refusedCheck, reservedCheck } from "../doctor-connections.ts";
 import {
   duplicateHubChecks,
   hubMachineChecks,
   type LanCloud,
   lanCloudChecks,
 } from "../doctor-lan.ts";
+import { seatKey, type UntrustedSeat, untrustedSeats } from "../doctor-trust.ts";
 import { wildcardChecks } from "../doctor-wildcard.ts";
 import { hookChecks } from "../hook-check.ts";
 import { isSession } from "../setup-run.ts";
@@ -195,15 +199,20 @@ interface BuiltinAdapterStatus {
 export function builtinChecks(
   builtins: readonly BuiltinAdapterStatus[],
   declaredHosts: readonly string[],
+  /** The host's executable recorded in hosts.json, when its file is gone. */
+  gone: (host: string) => string | null = () => null,
 ): Finding[] {
   const found: Finding[] = [];
   for (const b of builtins) {
     if (b.state !== "backoff" && b.state !== "unavailable") continue;
     const level = declaredHosts.includes(b.host) ? "error" : "warning";
+    const lost = b.state === "unavailable" ? gone(b.host) : null;
     const why =
-      b.state === "unavailable"
-        ? "its host's command is not on PATH"
-        : `it exited (${b.last_exit ?? "?"}) and is started again at ${b.next_start_at ?? "?"}`;
+      lost !== null
+        ? `${lost}, which batolin recorded for its host, is not there any more, and no other was found: batolin start looks for it again`
+        : b.state === "unavailable"
+          ? "its host's command is not on PATH"
+          : `it exited (${b.last_exit ?? "?"}) and is started again at ${b.next_start_at ?? "?"}`;
     found.push({
       level,
       code: "builtin_adapter",
@@ -346,6 +355,12 @@ interface SeatObject {
   account?: string | null;
 }
 
+/** Whether a session's name is a seat's, `<line>:<seat>` (4.2). */
+function namesSeat(name: string): boolean {
+  const at = name.indexOf(":");
+  return at >= 0 && isName(name.slice(0, at)) && isName(name.slice(at + 1));
+}
+
 /**
  * The seat checks of 4.11 (as !260 gives them), all warnings: a session a person opened that
  * was taken for a seat (an instance with a host session and no `open`) whose hook has never
@@ -360,6 +375,8 @@ export function seatChecks(
    * (Antigravity, whose one login has no directory of its own here).
    */
   hookInstalled: (host: string, configDir: string | null) => boolean = () => false,
+  /** The seats in a directory not trusted yet (doctor-trust.ts); those said here are taken out. */
+  untrusted: Map<string, UntrustedSeat> = new Map(),
 ): Finding[] {
   const found: Finding[] = [];
   for (const o of objects) {
@@ -402,14 +419,14 @@ export function seatChecks(
         message: `${where} is a session you opened without ${what} (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; ${fix}`,
       });
     }
-    // 4.2: renamed, and still this seat: the new name could not be taken (yet), or this kind
-    // of instance does not follow renames.
-    if (typeof o.name_mismatch === "string") {
+    // 4.2: named as another seat, and still this one. Any other name is no mistake (a session
+    // rebound or registered may have any).
+    if (typeof o.name_mismatch === "string" && namesSeat(o.name_mismatch)) {
       found.push({
         level: "warning",
         code: "name_mismatch",
         host: o.host ?? o.line,
-        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: the new name cannot be taken now (another instance has it, or the rules or ${upstream} do not allow it), or is not a valid <line>:<seat>, or this instance does not follow renames (batolin started it, it became the seat by seat register or seat rebind, or it was claimed before an upgrade to a batolin that follows renames); to move it, use batolin seat rebind or batolin seat unregister`,
+        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or ${upstream} do not allow it, it has management rights, it is under a wildcard seat, or it is declared and this session registered itself), or this session does not follow renames (batolin started it, it was declared by BATOLIN_SEAT, or it became the seat under an older batolin); to move it, use batolin seat rebind or batolin seat unregister`,
       });
     }
     // 4.14 start_failed: its launch failed and the launcher does not try again by itself.
@@ -428,11 +445,15 @@ export function seatChecks(
     }
     if (o.launcher?.code === "host_untrusted") {
       const dir = typeof o.launcher.cwd === "string" ? shown(o.launcher.cwd) : "its directory";
+      const u = untrusted.get(seatKey(o.line, o.seat));
+      untrusted.delete(seatKey(o.line, o.seat));
+      const why = u?.why ?? `the host has not been trusted in ${dir}`;
+      const fix = u?.fix ?? "open the host there once and accept the trust prompt";
       found.push({
         level: "warning",
         code: "host_untrusted",
         host: o.line,
-        message: `${where} failed: the host has not been trusted in ${dir}; open the host there once and accept the trust prompt, then run batolin seat clear ${o.seat} --line ${o.line}`,
+        message: `${where} failed: ${why}; ${fix}, then run batolin seat clear ${o.seat} --line ${o.line}`,
       });
     }
   }
@@ -507,7 +528,8 @@ function envText(env: Record<string, string>): string {
 export interface DoctorJson {
   command_line: { version: string };
   local: unknown;
-  rules: CheckResult;
+  /** Null when the local process could not be asked (its connections at their cap). */
+  rules: CheckResult | null;
   checks: Check[];
   device_key: ReturnType<typeof deviceKeyJson>;
 }
@@ -627,16 +649,40 @@ export async function doctorReport(
   // not for a session: it could then install the hooks back (4.13 "接入命令").
   const home = resolveHome(ctx.env);
   const sessionWhileDisabled = isDisabled(home) && (await isSession(ctx, null));
-  const client = await ctx.connect(
-    sessionWhileDisabled ? { autospawn: false, ignoreDisabled: true } : { ignoreDisabled: true },
-  );
+  let client: Client;
+  try {
+    client = await ctx.connect(
+      sessionWhileDisabled ? { autospawn: false, ignoreDisabled: true } : { ignoreDisabled: true },
+    );
+  } catch (err) {
+    // Refused at a cap (4.14): running, and that is the finding.
+    if (!(err instanceof RequestError && err.code === "limit_reached")) throw err;
+    const check = refusedCheck(err);
+    const json: DoctorJson = {
+      command_line: { version: VERSION },
+      local: null,
+      rules: null,
+      checks: [check],
+      device_key: deviceKeyJson(deviceKeyIn(ctx.env)),
+    };
+    return { json, text: () => checkText(check), problems: true };
+  }
   // A local process older than this command line may lack the newer fields: doctor still
   // reports what it has.
   const local = (await client.request("local.status")) as Omit<
     LocalStatus,
-    "declared_hosts" | "session_only_env" | "resident_processes" | "builtin_adapters"
+    | "declared_hosts"
+    | "session_only_env"
+    | "resident_processes"
+    | "builtin_adapters"
+    | "connections"
   > &
-    Partial<Pick<LocalStatus, "declared_hosts" | "session_only_env" | "resident_processes">> & {
+    Partial<
+      Pick<
+        LocalStatus,
+        "declared_hosts" | "session_only_env" | "resident_processes" | "connections"
+      >
+    > & {
       adapters?: OnlineAdapter[];
       builtin_adapters?: BuiltinAdapterStatus[];
     };
@@ -649,6 +695,18 @@ export async function doctorReport(
     return readHub(hubDir(home))?.file.network_id ?? null;
   })();
   const twice = lanNetwork === null ? Promise.resolve([]) : duplicateHubChecks(lanNetwork);
+  if (client.reserved) {
+    // The operator's are full (4.14): it may ask nothing but this.
+    const check = reservedCheck(local.connections);
+    const json: DoctorJson = {
+      command_line: { version: VERSION },
+      local,
+      rules: null,
+      checks: [check],
+      device_key: deviceKeyJson(deviceKeyIn(ctx.env)),
+    };
+    return { json, text: () => checkText(check), problems: true };
+  }
   const rules = (await client.request("rules.check")) as CheckResult;
   const adapters = local.adapters ?? [];
   const checks: Finding[] = [];
@@ -733,13 +791,14 @@ export async function doctorReport(
   // batolin's Antigravity plugin (4.13): read only, as the skill; whether Antigravity is enabled
   // from config.json as it is now.
   let pluginCurrent = false;
+  let config: Config | null = null;
   {
     let enabled = false;
     try {
       const text = readOwnFile(join(own.home, "config.json"));
-      const config = text === null ? null : validateConfig(text).config;
+      config = text === null ? null : (validateConfig(text).config ?? null);
       enabled = config?.adapters.get("antigravity")?.enabled === true;
-      if (config) checks.push(...codexRepoChecks(config));
+      if (config !== null) checks.push(...codexRepoChecks(config));
     } catch {
       // Not readable: the rules checks say why.
     }
@@ -759,14 +818,21 @@ export async function doctorReport(
   // lines on the cloud the declared seats that could not be registered (4.13).
   const cloud = (local as { cloud?: CloudStatus }).cloud;
   const lines = (await client.request("line.list")) as { line: string; seats?: number }[];
+  // Declared seats in a directory nobody trusted yet (4.13), before they fail for it: one that
+  // has failed is said once, by seatChecks.
+  const untrusted = untrustedSeats(config, ctx.env);
   for (const { line } of lines.filter((l) => (l.seats ?? 1) > 0)) {
     const there = await ctx.connect({ line });
     const objects = (await there.request("status.get")) as SeatObject[];
     checks.push(
-      ...seatChecks(objects, upstreamOf(cloud?.mode), (host, dir) =>
-        host === "antigravity"
-          ? pluginCurrent
-          : dir !== null && hookState(ctx, dir) === "installed",
+      ...seatChecks(
+        objects,
+        upstreamOf(cloud?.mode),
+        (host, dir) =>
+          host === "antigravity"
+            ? pluginCurrent
+            : dir !== null && hookState(ctx, dir) === "installed",
+        untrusted,
       ),
     );
     if (cloud === undefined || cloud.state === "none") continue;
@@ -780,6 +846,15 @@ export async function doctorReport(
         message: `seat ${o.seat} on line ${line} is declared but not registered on ${upstreamOf(cloud.mode)}: ${shown(l.last_error)}`,
       });
     }
+  }
+
+  for (const u of untrusted.values()) {
+    checks.push({
+      level: "warning",
+      code: "host_untrusted",
+      host: u.line,
+      message: `seat ${u.seat} on line ${u.line} cannot start yet: ${u.why}; ${u.fix}`,
+    });
   }
 
   // Remote seats whose $sys.seat changes do not come, past the cloud follows' cap (5.10):
@@ -847,7 +922,7 @@ export async function doctorReport(
       await isSession(ctx, null),
     )),
     ...(await twice),
-    ...builtinChecks(builtins, local.declared_hosts ?? []),
+    ...builtinChecks(builtins, local.declared_hosts ?? [], (host) => goneHost(home, host)),
     ...(device.kind === "unusable"
       ? [
           {
@@ -858,6 +933,7 @@ export async function doctorReport(
         ]
       : []),
     ...rulesChecks(rules),
+    ...connectionChecks(local.connections),
     ...checks,
   ];
   const counts = countLevels(all);

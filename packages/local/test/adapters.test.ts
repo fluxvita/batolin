@@ -105,6 +105,14 @@ async function serve(
   return { sb, local, store, open, adapter, device };
 }
 
+/** dsh's, as its own adapter declares it. */
+const DSH = testDeclaration("dsh", {
+  account_env: ["DSH_HOME"],
+  default_account: "explicit",
+  install_dirs: ["~/.local/share/dsh/bin"],
+  instances: "per_batch",
+});
+
 const DEV = {
   line: "default",
   name: "dev",
@@ -145,6 +153,7 @@ describe("adapter.attach (4.14)", () => {
         session_start_hint: true,
         permission_modes: [],
         skip_permission_modes: [],
+        session_permission_modes: [],
         session_env: [],
         session_only_env: [],
         host_tags: [],
@@ -163,12 +172,6 @@ describe("adapter.attach (4.14)", () => {
 });
 
 describe("dsh's scan list (4.11 dsh)", () => {
-  const DSH = testDeclaration("dsh", {
-    account_env: ["DSH_HOME"],
-    default_account: "explicit",
-    install_dirs: ["~/.local/share/dsh/bin"],
-    instances: "per_batch",
-  });
   // Fails if dsh's default account (~/.dsh) is in its adapter's scan list without being taken in
   // itself (adapters.dsh.env written), or is left out once it is.
   it("the default only when adapters.dsh.env is written", async (t) => {
@@ -1216,6 +1219,35 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
       }),
     );
     assert.equal(s.store.messaging.delivery(id, "dev")?.stage, "unconfirmed");
+  });
+
+  // Fails if the adapter would be started again (its host's executable changed) while a launch it
+  // was sent has no result, whose session nobody would claim, or while a per_batch host's
+  // instance is at work, whose batch it runs; or never again because an instance is just there.
+  it("adapterBusy: a launch out; a per_batch host's instance at work", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    assert.equal(s.local.adapterBusy("claude-code"), true);
+    assert.equal(s.local.adapterBusy("dsh"), false);
+    const caps = { push: ["turn"], confirms: false };
+    const started = { launch: launch["launch"], session_id: "s1", pid: 4242, capabilities: caps };
+    ok(await a.conn.request("adapter.started", started));
+    assert.equal(s.local.adapterBusy("claude-code"), false, "its sessions run on without it");
+    await s.adapter(DSH);
+    s.store.identities.newInstance(
+      "default",
+      "rev",
+      "session",
+      { push: ["turn"], take: [], confirms: false },
+      { host: "dsh", sessionId: "d1", hostPid: null, hostStart: null },
+    );
+    assert.equal(s.local.adapterBusy("dsh"), true, "not known to be idle");
+    const isIdle = s.local.states?.isIdle.bind(s.local.states);
+    assert.ok(s.local.states && isIdle);
+    s.local.states.isIdle = () => true;
+    assert.equal(s.local.adapterBusy("dsh"), false);
   });
 
   // Fails if adapter.failed's code (4.14 as of !265) does not reach the launcher (host_untrusted
@@ -2824,6 +2856,138 @@ describe("a session renamed after it was claimed (4.2, 4.14)", () => {
     await list(a, session("default:busy"));
     assert.equal(live(s, "rev"), null);
     assert.equal(live(s, "busy")?.sessionId, "s-r", "followed once the seat was free");
+  });
+
+  /** The session s-r registers itself as `seat`, as `via` says. */
+  const register = async (s: Awaited<ReturnType<typeof serve>>, seat: string, via?: string) => {
+    const conn = await s.open({
+      client: { kind: "hook", version: "0.0.0-test" },
+      session_hint: { host: "claude-code", session_id: "s-r" },
+    });
+    return conn.request("seat.register", { name: seat, ...(via === undefined ? {} : { via }) });
+  };
+  const rebind = async (s: Awaited<ReturnType<typeof serve>>, seat: string, more: object = {}) => {
+    const op = await s.open();
+    const r = await op.request("seat.rebind", { seat, session_id: "s-r", ...more });
+    op.close();
+    return r;
+  };
+  /** The one live seat of the session s-r. */
+  const seatNow = (s: Awaited<ReturnType<typeof serve>>) =>
+    s.store.identities
+      .liveInstancesOf("claude-code")
+      .filter((x) => x.instance.sessionId === "s-r")
+      .map((x) => x.seat)
+      .join();
+
+  // Fails if a session rebound to a seat does not follow a rename to another seat's name; if a
+  // name it had all along, one that is no seat's, or none, moves it or takes its seat away; or
+  // if, once named as its seat, it is not as one claimed by that name (no colon: it leaves).
+  it("rebound: its name as it was moves nothing; another seat's name, it follows", async (t) => {
+    const s = await serve(t, { version: 1, seats: [{ ...DEV, name: "decl", run: "manual" }] });
+    const a = await s.adapter();
+    await a.event("instances");
+    await list(a, session("default:other"));
+    ok(await claim(a, "first", "s-x", 4700));
+    ok(
+      await a.conn.request("adapter.exited", {
+        line: "default",
+        seat: "first",
+        instance: live(s, "first")?.instance,
+      }),
+    );
+    ok(await rebind(s, "first"));
+    for (const name of ["default:other", null, "my notes", "Not:A Seat", "default:other"]) {
+      await list(a, session(name));
+      assert.equal(seatNow(s), "first", String(name));
+    }
+    // A declared seat too: an operator gave the session its seat.
+    await list(a, session("default:decl"));
+    assert.equal(seatNow(s), "decl");
+    await list(a, session("plain"));
+    assert.equal(seatNow(s), "", "followed once: as claimed by its name, it leaves");
+    // Named as its seat: the same instance, claimed by that name from then on.
+    await list(a, session("x"));
+    ok(await rebind(s, "first"));
+    const before = live(s, "first")?.instance;
+    await list(a, session("default:first"));
+    assert.equal(live(s, "first")?.instance, before);
+    await list(a, session("plain"));
+    assert.equal(seatNow(s), "");
+  });
+
+  // Fails if a session with no name yet when it was rebound is moved by the first it is given.
+  it("rebound before the host gave a name: the first one is what it is renamed from", async (t) => {
+    const s = await serve(t, { version: 1 });
+    const a = await s.adapter();
+    await a.event("instances");
+    await list(a, session(null));
+    ok(await rebind(s, "one", { create: true }));
+    await list(a, session("default:two"));
+    assert.equal(seatNow(s), "one");
+    await list(a, session("default:three"));
+    assert.equal(seatNow(s), "three");
+  });
+
+  // Fails if a session that registered itself does not follow to another name it could register;
+  // if by one rename, or two, it gets what it could not (a declared seat, an operator's); or
+  // if one that did not say it was the command that registered it (a
+  // hook, an older batolin) follows.
+  it("registered by itself: only to what it could register, however often", async (t) => {
+    const s = await serve(t, { version: 1, seats: [{ ...DEV, name: "decl", run: "manual" }] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const op = await s.open();
+    ok(await op.request("seat.register", { name: "ops" }));
+    const { instance } = s.store.identities.seat("default", "ops") ?? {};
+    s.store.identities.endInstance(instance?.seq as number);
+    await list(a, session("notes"));
+    ok(await register(s, "one", "command"));
+    // Named as its own seat first: no way around either.
+    for (const name of ["default:decl", "default:ops", "plain", "default:one", "default:decl"]) {
+      await list(a, session(name));
+      assert.equal(seatNow(s), "one", name);
+    }
+    await list(a, session("default:two"));
+    assert.equal(seatNow(s), "two");
+    for (const name of ["default:decl", "default:ops", "plain", "default:two"]) {
+      await list(a, session(name));
+      assert.equal(seatNow(s), "two", `after one rename: ${name}`);
+    }
+    await list(a, session("default:decl"));
+    assert.equal(seatNow(s), "two", "named as its seat, then again");
+  });
+
+  it("registered by a hook, or not said how: it does not follow", async (t) => {
+    for (const via of ["env", undefined]) {
+      const s = await serve(t, { version: 1 });
+      const a = await s.adapter();
+      await a.event("instances");
+      await list(a, session("notes"));
+      ok(await register(s, "one", via));
+      await list(a, session("default:two"));
+      assert.equal(seatNow(s), "one", String(via));
+      assert.equal(await mismatch(s, "one"), "default:two");
+    }
+    const s = await serve(t, { version: 1 });
+    const a = await s.adapter();
+    await list(a, session("notes"));
+    assert.equal(code(await register(s, "one", "else")), "bad_request");
+  });
+
+  // Fails if a seat never registered is made by a rebind that did not say so, or is not when it
+  // did; or if one the rules do not allow, or a reserved one, is.
+  it("rebind to a seat never registered: only with create", async (t) => {
+    const s = await serve(t, { version: 1 });
+    const a = await s.adapter();
+    await a.event("instances");
+    await list(a, session("x"));
+    assert.equal(code(await rebind(s, "new")), "not_found");
+    assert.equal(s.store.identities.seat("default", "new"), null);
+    assert.equal(code(await rebind(s, "system", { create: true })), "bad_request");
+    assert.equal(code(await rebind(s, "new", { create: "yes" })), "bad_request");
+    ok(await rebind(s, "new", { create: true }));
+    assert.equal(seatNow(s), "new");
   });
 
   // Fails if a rename to a name without a colon does not leave the seat (the instance exits and

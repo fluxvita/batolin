@@ -96,6 +96,9 @@ describe("local.status (4.14)", () => {
     // A random identifier (accounts.json, 4.13).
     const ref = (r["configured_accounts"] as { account_ref: string }[])[0]?.account_ref;
     assert.match(ref ?? "", /^[A-Za-z0-9_-]{22}$/);
+    // This process's name as the system gives it.
+    const command = (r["connections"] as { operator: { top: { command: string }[] } }).operator
+      .top[0]?.command;
     assert.deepEqual(
       { ...r, started_at: undefined },
       {
@@ -140,6 +143,13 @@ describe("local.status (4.14)", () => {
         // No wildcard seat in the configuration (4.8).
         wildcard_seats: [],
         remote_wildcard_seats: [],
+        // This connection, an operator's (4.14).
+        connections: {
+          operator: { open: 1, max: 256, top: [{ pid: process.pid, command, open: 1 }] },
+          sessions: { open: 0, max: 256, top: [] },
+          adapters: { open: 0, max: 32, top: [] },
+          waiting: { open: 0, max: 64, top: [] },
+        },
         cloud: {
           state: "none",
           origin: null,
