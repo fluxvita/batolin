@@ -130,17 +130,19 @@ export function sessionSeatProblem(
 }
 
 /**
- * How the account taken in that `account` names is written (its scan entry's variable), once
- * sessionSeatProblem has let it pass; undefined for the default account, written nowhere. A
- * session's seat gets it so, not as the session named it: the launcher compares the two as they
- * are, and a link the session named could point elsewhere later.
+ * How `account`, named for a seat, is written (a person's and a session's alike): as the account
+ * taken in that it is, by real path, is written itself (its scan entry's `variable`), the
+ * launcher comparing the two as they are; null for the default account, written nowhere. One not
+ * taken in as it is named: a person may declare a seat of it (a session may not,
+ * sessionSeatProblem), and the launcher says so then.
  */
 export function asTakenIn(
   host: string,
   account: string,
   variable: string,
   accounts: readonly { host: string; config_dir: string | null; env?: Record<string, string> }[],
-): string | undefined {
+): string | null {
   const dir = real(account);
-  return accounts.find((a) => a.host === host && a.config_dir === dir)?.env?.[variable];
+  const taken = accounts.find((a) => a.host === host && dir !== null && a.config_dir === dir);
+  return taken === undefined ? account : (taken.env?.[variable] ?? null);
 }

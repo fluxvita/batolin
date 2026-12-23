@@ -316,14 +316,13 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
     const spellings = [account, `${account}/`, join(dirs, "link")];
     for (const written of spellings) {
       for (const given of spellings) {
-        const o = { adapters: taken(written) };
-        const ok = await add(t, "unclaimed", { ...PLAIN, account: given }, o);
-        const [seat] = (ok.seats ?? []) as { start: Record<string, unknown> }[];
-        assert.deepEqual(
-          seat?.start["env"],
-          { CLAUDE_CONFIG_DIR: written },
-          `${given}: ${ok.code}`,
-        );
+        for (const kind of ["unclaimed", "operator"] as const) {
+          const o = { adapters: taken(written) };
+          const ok = await add(t, kind, { ...PLAIN, account: given }, o);
+          const [seat] = (ok.seats ?? []) as { start: Record<string, unknown> }[];
+          const what = `${kind}, ${given}: ${ok.code}`;
+          assert.deepEqual(seat?.start["env"], { CLAUDE_CONFIG_DIR: written }, what);
+        }
       }
     }
     // The default account, named: it is written nowhere, so no variable.
@@ -342,6 +341,8 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
     assert.equal(wrong.code, "not_allowed");
     const person = await add(t, "operator", { ...PLAIN, account: other }, { adapters });
     assert.equal(person.code, null, "a person: any");
+    const [any] = person.seats as { start: Record<string, unknown> }[];
+    assert.deepEqual(any?.start["env"], { CLAUDE_CONFIG_DIR: other }, "as given");
   });
 
   // Fails if a session's seat without an account is taken on a host whose default account counts
@@ -609,6 +610,22 @@ describe("batolin seat add as a session", () => {
       (x) => x.name === "dev",
     );
     assert.deepEqual(added?.start.env, { DSH_HOME: taken });
+    // A person's likewise, and shown before anything is asked; one not taken in: as given.
+    const mine = await run(false, "team:mine", "dsh", dsh(link));
+    assert.equal(mine.code, EXIT.ok, mine.stderr);
+    assert.ok(
+      mine.stderr.includes(`its account ${link}, taken in already, is written as: ${taken}`),
+    );
+    const plain = await run(false, "team:plain", "dsh", dsh(other));
+    assert.equal(plain.code, EXIT.ok, plain.stderr);
+    assert.doesNotMatch(plain.stderr, /is written as/);
+    const envs = Object.fromEntries(
+      (seatsOf(home) as { name: unknown; start: { env?: unknown } }[]).map((x) => [
+        String(x.name),
+        x.start.env,
+      ]),
+    );
+    assert.deepEqual([envs["mine"], envs["plain"]], [{ DSH_HOME: taken }, { DSH_HOME: other }]);
   });
 });
 

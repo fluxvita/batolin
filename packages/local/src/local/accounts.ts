@@ -437,7 +437,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     const refuse = (why: string) =>
       new ProtocolError("not_allowed", `${why}: run batolin seat add in your own terminal`);
     const facts = o.seatFacts?.(host) ?? builtinSeatFacts(host);
-    const taken = session ? (o.configured?.() ?? []) : [];
+    const taken = o.configured?.() ?? [];
     if (session) {
       const config = o.config.view().config;
       const why = sessionSeatProblem(f, {
@@ -453,8 +453,8 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     if (account !== undefined) {
       const variable = facts?.account_env[0];
       if (variable === undefined) throw bad(`${host} has no account to name`);
-      const written = session ? asTakenIn(host, account, variable, taken) : account;
-      if (written !== undefined) accountEnv[variable] = written;
+      const written = asTakenIn(host, account, variable, taken);
+      if (written !== null) accountEnv[variable] = written;
     }
     const argv = f["argv"] ?? defaultArgv(host, undefined, session);
     if (argv === null) throw bad(`${host} has no default command: argv must be given`);

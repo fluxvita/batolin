@@ -131,7 +131,7 @@ export const seatAdd: Command = {
     };
     const line = named ?? status.current_line ?? "default";
     const mode = values["permission-mode"];
-    const params: Record<string, unknown> & { account?: string } = {
+    const params = {
       line,
       name,
       host,
@@ -166,13 +166,14 @@ export const seatAdd: Command = {
           message: `${why}: run batolin seat add in your own terminal`,
         });
       }
-      // As the local process does for a session it knows for one.
-      const variable = facts?.account_env[0];
-      if (account !== undefined && variable !== undefined) {
-        const written = asTakenIn(host, account, variable, status.configured_accounts ?? []);
-        if (written === undefined) delete params.account;
-        else params.account = written;
-      }
+    }
+    // The local process writes the account as the one taken in that it is (seat.add): shown.
+    const variable = (status.adapters?.find((a) => a.host === host) ?? builtinSeatFacts(host))
+      ?.account_env[0];
+    let accountAs: string | null = null;
+    if (account !== undefined && variable !== undefined) {
+      const written = asTakenIn(host, account, variable, status.configured_accounts ?? []);
+      if (written !== account) accountAs = written ?? "the default account";
     }
     const request = async (more: { check?: true } = {}) => {
       try {
@@ -196,6 +197,9 @@ export const seatAdd: Command = {
     );
     const profileDir = join(dshHome, "profiles", profile);
     const makeProfile = host === "dsh" && argv[0] === "dsh" && !hasDshProfile(dshHome, profile);
+    if (accountAs !== null) {
+      ctx.stderr.write(`its account ${account}, taken in already, is written as: ${accountAs}\n`);
+    }
     if (makeProfile) {
       ctx.stderr.write(
         `and make dsh profile ${profile} in ${dshHome} (dsh --profile ${profile} --from-default-profile sdk)\n`,
