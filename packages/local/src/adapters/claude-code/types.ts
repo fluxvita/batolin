@@ -82,6 +82,8 @@ export interface AdapterDeclaration {
   session_start_hint?: boolean;
   /** 4.14 `transcript`: whether the adapter reads its sessions' records. */
   transcript?: boolean;
+  /** 4.14 `session_permission_modes`: the modes a session may declare a seat with. */
+  session_permission_modes?: string[];
   /** 4.14 `start_options`: the keys this host takes in a seat's `start.options` (4.15). */
   start_options?: string[];
   /** 4.14 `default_account`: explicit when the default account counts only once taken in. */

@@ -31,6 +31,9 @@ export const START_OPTIONS = [
 /** The presets that skip asking (4.11 `skip_permission_modes`). */
 export const SKIP_PERMISSION_MODES = ["danger-full-access"] as const;
 
+/** The presets a session may declare a seat with (4.13): only the strictest. */
+export const SESSION_PERMISSION_MODES = ["read-only"] as const;
+
 /**
  * The declaration (4.14): one account per `DSH_HOME`; an instance is a session, run one batch per
  * process of the seat's profile (`per_batch`), woken for a turn only; no command enters a
@@ -52,6 +55,7 @@ export function declaration(): AdapterDeclaration {
     account_env: [...ACCOUNT_ENV],
     permission_modes: [...PERMISSION_PRESETS],
     skip_permission_modes: [...SKIP_PERMISSION_MODES],
+    session_permission_modes: [...SESSION_PERMISSION_MODES],
     open_command: null,
     host_tags: [],
     instances: "per_batch",

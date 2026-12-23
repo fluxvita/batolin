@@ -77,6 +77,8 @@ export interface AccountsOptions {
    * permission modes and those that skip the asking), if one did (4.14).
    */
   seatFacts?: (host: string) => SeatHostFacts | undefined;
+  /** The accounts taken in (local.status's configured_accounts, 4.14), for a session's seat. */
+  configured?: () => readonly { host: string; config_dir: string | null }[] | null;
   /**
    * The host-dependent checks of 4.15 on a configuration about to be written, for `host`
    * (checkAgainstAdapter, once its adapter declared itself): the first problem, or null.
@@ -118,6 +120,7 @@ const SEAT_ADD_PARAMS: ReadonlySet<string> = new Set([
   "env",
   "env_pass",
   "replace",
+  "check",
 ]);
 
 function isDirectory(path: string): boolean {
@@ -319,12 +322,14 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
    * write it): given the file as read and checked now, the change to its parsed document (null
    * for none); the result checked whole, written only if the file is still as read, the old one
    * backed up, adopted at once. `onMissing`: the document of a new file (null: none written).
-   * Refused (bad_request) when the file is not adopted as it is, or would not be valid.
+   * Refused (bad_request) when the file is not adopted as it is, or would not be valid. `dry`:
+   * all of that but the writing.
    */
   const editDoc = (
     change: (read: Config) => ((doc: Record<string, unknown>) => void) | null,
     onMissing: () => Record<string, unknown> | null,
     check: (config: Config) => string | null = () => null,
+    dry = false,
   ): { changed: boolean; backup: string | null } => {
     if (!present() && !o.adoption.wasAdopted(FILE)) {
       const doc = onMissing();
@@ -336,6 +341,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       }
       const why = check(fresh.config);
       if (why !== null) throw bad(why);
+      if (dry) return { changed: false, backup: null };
       createNew(o.home, FILE, text);
       o.config.view();
       return { changed: true, backup: null };
@@ -365,6 +371,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     }
     const why = check(checked.config);
     if (why !== null) throw bad(why);
+    if (dry) return { changed: false, backup: null };
     o.beforeWrite?.();
     // Changed by someone else since it was read: not written over.
     if (readOwnFile(join(o.home, FILE)) !== before)
@@ -401,14 +408,18 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
    * seat.add (4.13 "声明一个席位", 4.14; decision 0041): the seat its parameters describe, added to
    * config.json's `seats` the same way as account.add writes it (checked whole, against its host's
    * adapter too, backed up, adopted at once). Declared already: bad_request unless `replace`. A
-   * caller but an operator: only what sessionSeatProblem allows, its account a directory
-   * account.add would take from it, its dsh profile one that is there; else not_allowed.
+   * caller but an operator: only what sessionSeatProblem allows, its dsh profile one that is
+   * there; else not_allowed. `check: true`: every check but that of the profile (which the
+   * command line makes next), and nothing written.
    */
   const seatAdd = (ctx: RequestContext) => {
     setupCallerOnly(ctx.caller, "seat.add");
-    const { id: _id, op: _op, ...f } = ctx.request.frame as Record<string, unknown>;
-    const unknown = Object.keys(f).find((k) => !SEAT_ADD_PARAMS.has(k));
+    const { id: _id, op: _op, ...fields } = ctx.request.frame as Record<string, unknown>;
+    const unknown = Object.keys(fields).find((k) => !SEAT_ADD_PARAMS.has(k));
     if (unknown !== undefined) throw bad(`seat.add takes no ${unknown}`);
+    const { check, ...f } = fields;
+    if (check !== undefined && typeof check !== "boolean") throw bad("check must be true or false");
+    const dry = check === true;
     const { name, host, account } = f;
     const line = f["line"] ?? "default";
     if (typeof name !== "string" || typeof host !== "string" || typeof line !== "string") {
@@ -422,8 +433,12 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       new ProtocolError("not_allowed", `${why}: run batolin seat add in your own terminal`);
     const facts = o.seatFacts?.(host) ?? builtinSeatFacts(host);
     if (session) {
-      if (facts === undefined) throw refuse(`no ${host} adapter has said what it allows`);
-      const why = sessionSeatProblem(f, facts);
+      const config = o.config.view().config;
+      const why = sessionSeatProblem(f, {
+        facts,
+        accounts: o.configured?.() ?? [],
+        wildcards: config?.wildcards ?? [],
+      });
       if (why !== null) throw refuse(why);
     }
     // The account: the host's account variable in start.env, and nothing else (4.15).
@@ -432,11 +447,10 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       const variable = facts?.account_env[0];
       if (variable === undefined) throw bad(`${host} has no account to name`);
       accountEnv[variable] = account;
-      checkSessionDir(ctx.caller, accountEnv);
     }
     const argv = f["argv"] ?? defaultArgv(host, undefined, session);
     if (argv === null) throw bad(`${host} has no default command: argv must be given`);
-    if (session && host === "dsh") {
+    if (session && host === "dsh" && !dry) {
       const dir = join(accountDir(host, accountEnv) ?? "", "profiles", (argv as string[])[2] ?? "");
       if (!isDirectory(dir)) throw refuse(`there is no dsh profile at ${dir}`);
     }
@@ -472,6 +486,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       },
       () => ({ version: 1, seats: [seat] }),
       (config) => o.hostCheck?.(config, host) ?? null,
+      dry,
     );
   };
 

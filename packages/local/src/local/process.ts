@@ -856,6 +856,7 @@ export class LocalProcess {
             session_start_hint: d?.session_start_hint ?? true,
             permission_modes: d?.permission_modes ?? [],
             skip_permission_modes: d?.skip_permission_modes ?? [],
+            session_permission_modes: d?.session_permission_modes ?? [],
             session_env: d?.session_env ?? [],
             session_only_env: d?.session_only_env ?? [],
             host_tags: d?.host_tags ?? [],
@@ -1028,6 +1029,10 @@ export class LocalProcess {
                 accountEnv: (host) => this.declarations.get(host)?.account_env,
                 accounts: (host) => this.declarations.get(host)?.accounts,
                 seatFacts: (host) => this.declarations.get(host),
+                configured: () =>
+                  configuredAccounts(extra.config?.view().config ?? null, null, (h) =>
+                    this.declarations.get(h),
+                  ),
                 hostCheck: (config, host) => {
                   const d = this.declarations.get(host);
                   if (d === undefined) return null;

@@ -1,14 +1,21 @@
 // What a session may give seat.add (4.13 "声明一个席位", 4.14 `seat.add`; decision 0041): it
-// declares a seat no stronger than itself. An allowlist: the name, line, host, working directory,
-// `run` (on_message or manual), the prompt (at most PROMPT_MAX_BYTES), the account, a permission
-// mode the host declares and that does not skip the asking, dsh's provider and model, and the
+// declares a seat no stronger than itself. An allowlist: the name (not one a wildcard seat already
+// covers: its own declaration would come before the person's), line, host, working directory,
+// `run` (on_message or manual), the prompt (at most PROMPT_MAX_BYTES), an account already taken in,
+// a permission mode the host's adapter declares for sessions, dsh's provider and model, and the
 // host's own start.argv for a session. Anything else is refused, whatever it holds: env and
 // env_pass (they reach the seat's process), replace (a seat a person declared), other options.
+//
+// The one check, run on the final parameters by both sides before anything is written: the local
+// process for a connection it takes for a session's, and the command line, which can tell from
+// its process tree when the local process cannot (a session that cleared its variables).
 // Guardrails within one operating system user (8.1): a session can edit config.json itself.
 
+import { realpathSync } from "node:fs";
 import { declaration as antigravity } from "../adapters/antigravity/declaration.ts";
 import { declaration as claudeCode } from "../adapters/claude-code/declaration.ts";
 import { declaration as dsh } from "../adapters/dsh/declaration.ts";
+import { type WildcardSeat, wildcardMatches } from "../protocol/config.ts";
 import { isSessionArgv } from "./seat-defaults.ts";
 
 /** The longest prompt a session's seat may have (bytes, UTF-8; guardrail). */
@@ -17,8 +24,17 @@ export const PROMPT_MAX_BYTES = 8 * 1024;
 /** What a seat is judged by: its host adapter's declaration (4.14 `hello`). */
 export interface SeatHostFacts {
   account_env: readonly string[];
-  permission_modes: readonly string[];
-  skip_permission_modes: readonly string[];
+  session_permission_modes?: readonly string[];
+}
+
+/** What is set up here that a session's seat is judged by, besides its own parameters. */
+export interface SeatScope {
+  /** Its host adapter's declaration; undefined: none known, and nothing is taken. */
+  facts: SeatHostFacts | undefined;
+  /** The accounts taken in (4.14 `configured_accounts`): of each host, its real directory. */
+  accounts: readonly { host: string; config_dir: string | null }[];
+  /** The wildcard seats declared (4.8). */
+  wildcards: readonly Pick<WildcardSeat, "line" | "prefix">[];
 }
 
 /** batolin's own adapters' declarations, for a host whose adapter has not said hello yet. */
@@ -54,14 +70,37 @@ const SESSION_PARAMS: ReadonlySet<string> = new Set([
   "argv",
 ]);
 
+/** `path`'s real path, or null when it is not there. */
+function real(path: string): string | null {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
+}
+
 /** Why a session may not declare the seat `params` (seat.add's) describe; null when it may. */
 export function sessionSeatProblem(
   params: Readonly<Record<string, unknown>>,
-  facts: SeatHostFacts,
+  { facts, accounts, wildcards }: SeatScope,
 ): string | null {
   const host = params["host"] as string;
+  if (facts === undefined) return `no ${host} adapter has said what it allows`;
   const other = Object.keys(params).find((k) => !SESSION_PARAMS.has(k));
   if (other !== undefined) return `a session may not give ${other}`;
+  const line = params["line"] ?? "default";
+  const name = params["name"] as string;
+  const over = wildcards.find((w) => w.line === line && wildcardMatches(w, name));
+  if (over !== undefined) {
+    return `${line}:${name} is a seat of the declared ${over.prefix}* already, which a session may not declare otherwise`;
+  }
+  const account = params["account"];
+  if (account !== undefined) {
+    const dir = real(account as string);
+    if (dir === null || !accounts.some((a) => a.host === host && a.config_dir === dir)) {
+      return `${account} is not a ${host} account batolin has taken in`;
+    }
+  }
   const { run, prompt, permission_mode: mode, options, argv } = params;
   if (run !== undefined && run !== "on_message" && run !== "manual") {
     return "a session's seat runs on_message or manual";
@@ -69,13 +108,8 @@ export function sessionSeatProblem(
   if (typeof prompt === "string" && Buffer.byteLength(prompt, "utf8") > PROMPT_MAX_BYTES) {
     return `a session's seat has a prompt of at most ${PROMPT_MAX_BYTES} bytes`;
   }
-  if (mode !== undefined) {
-    if (typeof mode !== "string" || !facts.permission_modes.includes(mode)) {
-      return `${host} declares no permission mode ${JSON.stringify(mode)}`;
-    }
-    if (facts.skip_permission_modes.includes(mode)) {
-      return `a session may not declare a seat that skips the asking (${mode})`;
-    }
+  if (mode !== undefined && !(facts.session_permission_modes ?? []).includes(mode as string)) {
+    return `a session may not declare a ${host} seat with the permission mode ${JSON.stringify(mode)}`;
   }
   if (options !== undefined) {
     if (typeof options !== "object" || options === null || Array.isArray(options)) {

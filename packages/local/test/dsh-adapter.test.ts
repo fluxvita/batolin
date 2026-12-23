@@ -128,6 +128,7 @@ test("the declaration: per_batch, DSH_HOME, start_options, node running dsh, no 
   assert.equal("attach_command" in d, false);
   assert.deepEqual(d.session_env, []);
   assert.deepEqual(d.skip_permission_modes, ["danger-full-access"]);
+  assert.deepEqual(d.session_permission_modes, ["read-only"]);
   assert.deepEqual(d.default_capabilities.push, ["turn"]);
 });
 

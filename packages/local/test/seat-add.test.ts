@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
@@ -7,6 +7,7 @@ import { EXIT } from "../src/cli/command.ts";
 import { runDsh } from "../src/cli/commands/dsh-account.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { accountHandlers } from "../src/local/accounts.ts";
+import { configuredAccounts } from "../src/local/admin.ts";
 import type { RequestContext } from "../src/local/connections.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
@@ -27,7 +28,7 @@ async function serve(t: TestContext) {
   return sb;
 }
 
-async function cli(argv: string[], env: NodeJS.ProcessEnv, stdin = "") {
+async function cli(argv: string[], env: NodeJS.ProcessEnv, stdin = "", session = false) {
   const out: string[] = [];
   const err: string[] = [];
   const stdout = new PassThrough();
@@ -36,11 +37,32 @@ async function cli(argv: string[], env: NodeJS.ProcessEnv, stdin = "") {
   stderr.on("data", (d: Buffer) => err.push(d.toString()));
   const code = await main(
     argv,
-    { env, stdin: Readable.from([stdin]), stdout, stderr, inHostSession: async () => false },
+    { env, stdin: Readable.from([stdin]), stdout, stderr, inHostSession: async () => session },
     COMMANDS,
   );
   await new Promise((r) => setImmediate(r));
   return { code, stdout: out.join(""), stderr: err.join("") };
+}
+
+/** A dsh in `home` that makes the profiles asked for; its calls written to the file `calls`. */
+function fakeDsh(home: string) {
+  const bin = join(home, "bin");
+  mkdirSync(bin);
+  const calls = join(home, "dsh-calls");
+  writeFileSync(
+    join(bin, "dsh"),
+    `#!${process.execPath}
+const { appendFileSync, mkdirSync } = require("node:fs");
+const a = process.argv.slice(2);
+appendFileSync(${JSON.stringify(calls)}, a.join(" ") + "\\n");
+if (a[0] === "--version") console.log("0.3.0-rc.4");
+if (a[0] === "--profile" && a[2] === "--from-default-profile") {
+  mkdirSync(process.env.DSH_HOME + "/profiles/" + a[1], { recursive: true });
+}
+`,
+    { mode: 0o755 },
+  );
+  return { env: { BATOLIN_HOME: home, HOME: home, PATH: `${bin}:/usr/bin:/bin` }, calls };
 }
 
 const seatsOf = (home: string) =>
@@ -108,25 +130,9 @@ describe("batolin seat add", () => {
   // made with dsh's own command (--yes), or one there is made again.
   it("dsh: provider and model required; its profile made once", async (t) => {
     const sb = await serve(t);
-    const bin = join(sb.home, "bin");
-    mkdirSync(bin);
-    const calls = join(sb.home, "dsh-calls");
-    writeFileSync(
-      join(bin, "dsh"),
-      `#!${process.execPath}
-const { appendFileSync, mkdirSync } = require("node:fs");
-const a = process.argv.slice(2);
-appendFileSync(${JSON.stringify(calls)}, a.join(" ") + "\\n");
-if (a[0] === "--version") console.log("0.3.0-rc.4");
-if (a[0] === "--profile" && a[2] === "--from-default-profile") {
-  mkdirSync(process.env.DSH_HOME + "/profiles/" + a[1], { recursive: true });
-}
-`,
-      { mode: 0o755 },
-    );
+    const { env, calls } = fakeDsh(sb.home);
     const dshHome = join(sb.home, ".dsh");
     mkdirSync(join(dshHome, "profiles"), { recursive: true });
-    const env = { BATOLIN_HOME: sb.home, HOME: sb.home, PATH: `${bin}:/usr/bin:/bin` };
     const add = (more: string[]) =>
       cli(["seat", "add", "team:coder", "--host", "dsh", "--cwd", sb.home, "--yes", ...more], env);
     const none = await add([]);
@@ -168,15 +174,23 @@ const PLAIN = { line: "team", name: "dev", host: "claude-code", cwd: "/tmp/w" };
 
 describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
   type Facts = NonNullable<Parameters<typeof accountHandlers>[0]["seatFacts"]>;
-  /** seat.add with `params` from a caller of `kind`: its code (null: done), and the seats then. */
-  async function add(
-    t: TestContext,
-    kind: "operator" | "unclaimed" | "seat",
-    params: Record<string, unknown>,
-    o: { before?: unknown[]; facts?: Facts; hostCheck?: () => string | null } = {},
-  ) {
+  interface Setup {
+    before?: unknown[];
+    adapters?: Record<string, unknown>;
+    facts?: Facts;
+    hostCheck?: () => string | null;
+  }
+  type Kind = "operator" | "unclaimed" | "seat";
+  /**
+   * A local process set up as `o` says, and seat.add on it with `params` from a caller of
+   * `kind`: its code (null: done), and the seats then.
+   */
+  async function rig(t: TestContext, o: Setup = {}) {
     const sb = new Sandbox(t, { config: true });
-    const seats = o.before === undefined ? {} : { seats: o.before };
+    const seats = {
+      ...(o.before === undefined ? {} : { seats: o.before }),
+      ...(o.adapters === undefined ? {} : { adapters: o.adapters }),
+    };
     writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, ...seats }), {
       mode: 0o600,
     });
@@ -193,23 +207,29 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
         config: p.config,
         adoption: (p.rules as NonNullable<typeof p.rules>).adoption,
         accountEnv: () => undefined,
+        configured: () => configuredAccounts(p.config.view().config),
         ...(o.facts === undefined ? {} : { seatFacts: o.facts }),
         ...(o.hostCheck === undefined ? {} : { hostCheck: o.hostCheck }),
       }),
     ).get("seat.add") as (ctx: RequestContext) => { changed: boolean; backup: string | null };
-    const ctx = { caller: { kind }, request: { frame: { id: "1", op: "seat.add", ...params } } };
-    try {
-      const r = handler(ctx as unknown as RequestContext);
-      return { code: null, r, seats: seatsOf(sb.home), home: sb.home };
-    } catch (e) {
-      return {
-        code: (e as { code?: string }).code,
-        r: null,
-        seats: seatsOf(sb.home),
-        home: sb.home,
-      };
-    }
+    return (kind: Kind, params: Record<string, unknown>) => {
+      const ctx = { caller: { kind }, request: { frame: { id: "1", op: "seat.add", ...params } } };
+      try {
+        const r = handler(ctx as unknown as RequestContext);
+        return { code: null, r, seats: seatsOf(sb.home), home: sb.home };
+      } catch (e) {
+        return {
+          code: (e as { code?: string }).code,
+          r: null,
+          seats: seatsOf(sb.home),
+          home: sb.home,
+        };
+      }
+    };
   }
+  /** seat.add on a local process of its own. */
+  const add = async (t: TestContext, kind: Kind, params: Record<string, unknown>, o: Setup = {}) =>
+    (await rig(t, o))(kind, params);
 
   // Fails if a session (one claimed as a seat too) may give any one of what is not its to give,
   // everything else as it may: each alone, so that nothing but its own check refuses it. env
@@ -223,15 +243,19 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
       replace: { replace: true },
       "run always": { run: "always" },
       "a skipping mode": { permission_mode: "bypassPermissions" },
+      "a mode asking less: auto": { permission_mode: "auto" },
+      "a mode asking less: acceptEdits": { permission_mode: "acceptEdits" },
+      "a mode asking less: dontAsk": { permission_mode: "dontAsk" },
       "an unknown mode": { permission_mode: "yolo" },
       "its own argv": { argv: ["sh", "-c", "anything"] },
       "--allowedTools": { argv: ["claude", "--allowedTools", "Bash(batolin:*)"] },
       "an option": { options: { provider: "p" } },
       "a prompt over 8 KiB": { prompt: "é".repeat(4 * 1024 + 1) },
     };
+    const on = await rig(t);
     for (const [what, more] of Object.entries(refused)) {
       for (const kind of ["unclaimed", "seat"] as const) {
-        const r = await add(t, kind, { ...PLAIN, ...more });
+        const r = on(kind, { ...PLAIN, ...more });
         assert.deepEqual([r.code, r.seats], ["not_allowed", undefined], `${what}, ${kind}`);
       }
     }
@@ -269,41 +293,91 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
     assert.deepEqual(seat?.start["env"], { A: "b" });
   });
 
-  // Fails if a session's account is anything but the host's one account variable, or a directory
-  // account.add would not take from it (not there, or in a version-controlled working tree).
-  it("the account: a directory outside any working tree", async (t) => {
-    const dirs = new Sandbox(t).home;
+  // Fails if a session's account is not written as the host's one account variable, is compared
+  // other than by its real path, or may be one not taken in (however much it looks like one).
+  it("the account: one taken in", async (t) => {
+    const dirs = realpathSync(new Sandbox(t).home);
     const account = join(dirs, "account");
+    const other = join(dirs, "other");
+    for (const d of [account, other]) mkdirSync(join(d, "projects"), { recursive: true });
+    symlinkSync(account, join(dirs, "link"));
+    const adapters = { "claude-code": { scan: [{ CLAUDE_CONFIG_DIR: account }] } };
+    for (const given of [account, join(dirs, "link")]) {
+      const ok = await add(t, "unclaimed", { ...PLAIN, account: given }, { adapters });
+      const [seat] = (ok.seats ?? []) as { start: Record<string, unknown> }[];
+      assert.deepEqual(seat?.start["env"], { CLAUDE_CONFIG_DIR: given });
+    }
+    for (const given of [other, join(dirs, "nowhere")]) {
+      const r = await add(t, "unclaimed", { ...PLAIN, account: given }, { adapters });
+      assert.deepEqual([r.code, r.seats], ["not_allowed", undefined], given);
+    }
+    // Another host's account is not this one's.
+    const dsh = { dsh: { scan: [{ DSH_HOME: other }] } };
+    const wrong = await add(t, "unclaimed", { ...PLAIN, account: other }, { adapters: dsh });
+    assert.equal(wrong.code, "not_allowed");
+    const person = await add(t, "operator", { ...PLAIN, account: other }, { adapters });
+    assert.equal(person.code, null, "a person: any");
+  });
+
+  // Fails if a session may declare a name a person's wildcard seat covers (its own declaration
+  // would come first), or not one beside it, or on another line.
+  it("a name a wildcard seat covers: a person's only", async (t) => {
+    const start = { argv: ["claude"], cwd: "/tmp/w", prompt: "p" };
+    const name = { prefix: "dev" };
+    const wild = { line: "team", name, kind: "claude-code", run: "on_message", start };
+    const o = { before: [wild] };
+    const covered = await add(t, "unclaimed", { ...PLAIN, name: "dev1" }, o);
+    assert.deepEqual([covered.code, covered.seats], ["not_allowed", [wild]]);
+    assert.equal((await add(t, "unclaimed", PLAIN, o)).code, null, "beside it");
+    const elsewhere = { ...PLAIN, name: "dev1", line: "other" };
+    assert.equal((await add(t, "unclaimed", elsewhere, o)).code, null, "another line");
+    assert.equal((await add(t, "operator", { ...PLAIN, name: "dev1" }, o)).code, null);
+  });
+
+  // Fails if seat.add with `check` writes anything, or does not refuse what it would refuse
+  // without; or if it wants the dsh profile there (it is made after the check).
+  it("check: every refusal, nothing written", async (t) => {
+    const ok = await add(t, "operator", { ...PLAIN, check: true });
+    assert.deepEqual([ok.code, ok.seats], [null, undefined]);
+    assert.deepEqual(ok.r, { changed: false, backup: null });
+    assert.equal(existsSync(join(ok.home, "config.json.bak")), false);
+    const start = { argv: ["claude"], cwd: "/tmp/w", prompt: "old" };
+    const before = [{ line: "team", name: "dev", kind: "claude-code", run: "manual", start }];
+    const twice = await add(t, "operator", { ...PLAIN, check: true }, { before });
+    assert.deepEqual([twice.code, twice.seats], ["bad_request", before]);
+    const session = await add(t, "unclaimed", { ...PLAIN, run: "always", check: true });
+    assert.equal(session.code, "not_allowed");
+    const account = join(realpathSync(new Sandbox(t).home), "dsh");
     mkdirSync(account);
-    const ok = await add(t, "unclaimed", { ...PLAIN, account });
-    const [seat] = ok.seats as { start: Record<string, unknown> }[];
-    assert.deepEqual(seat?.start["env"], { CLAUDE_CONFIG_DIR: account });
-    const missing = await add(t, "unclaimed", { ...PLAIN, account: join(dirs, "nowhere") });
-    assert.deepEqual([missing.code, missing.seats], ["not_allowed", undefined]);
-    const inTree = join(dirs, "repo", ".claude");
-    mkdirSync(inTree, { recursive: true });
-    mkdirSync(join(dirs, "repo", ".git"));
-    const tracked = await add(t, "unclaimed", { ...PLAIN, account: inTree });
-    assert.deepEqual([tracked.code, tracked.seats], ["not_allowed", undefined]);
+    const adapters = { dsh: { scan: [{ DSH_HOME: account }] } };
+    const options = { provider: "p", model: "m" };
+    const dsh = { ...PLAIN, host: "dsh", account, options };
+    assert.equal((await add(t, "unclaimed", { ...dsh, check: true }, { adapters })).code, null);
+    assert.equal((await add(t, "unclaimed", dsh, { adapters })).code, "not_allowed");
   });
 
   // Fails if a session's dsh seat may name a profile that is not there or not a name, start dsh
   // with anything more, or set an option besides its provider and model.
   it("dsh: a profile that is there; provider and model only", async (t) => {
-    const account = join(new Sandbox(t).home, "dsh");
+    const account = join(realpathSync(new Sandbox(t).home), "dsh");
+    const adapters = { dsh: { scan: [{ DSH_HOME: account }] } };
     mkdirSync(join(account, "profiles", "batolin"), { recursive: true });
     mkdirSync(join(account, "outside"));
     const options = { provider: "p", model: "m" };
     const params = { ...PLAIN, host: "dsh", account, options };
-    assert.equal((await add(t, "unclaimed", params)).code, null);
+    assert.equal((await add(t, "unclaimed", params, { adapters })).code, null);
+    const strict = { ...params, permission_mode: "read-only" };
+    assert.equal((await add(t, "unclaimed", strict, { adapters })).code, null);
+    const on = await rig(t, { adapters });
     for (const more of [
       { argv: ["dsh", "--profile", "nope"] },
       { argv: ["dsh", "--profile", "../outside"] },
       { argv: ["dsh", "--profile", "batolin", "--yolo"] },
       { options: { ...options, approvals: "ask" } },
+      { permission_mode: "workspace-write" },
       { permission_mode: "danger-full-access" },
     ]) {
-      const r = await add(t, "unclaimed", { ...params, ...more });
+      const r = on("unclaimed", { ...params, ...more });
       assert.deepEqual([r.code, r.seats], ["not_allowed", undefined], JSON.stringify(more));
     }
   });
@@ -312,14 +386,15 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
   // external host that has declared nothing is taken from a session.
   it("judged by the adapter's declaration; an external host without one refused", async (t) => {
     const params = { ...PLAIN, permission_mode: "wild" };
-    const declares = (skip: string[]) => () => ({
+    const declares = (modes?: string[]) => () => ({
       account_env: ["CLAUDE_CONFIG_DIR"],
-      permission_modes: ["wild"],
-      skip_permission_modes: skip,
+      ...(modes === undefined ? {} : { session_permission_modes: modes }),
     });
-    assert.equal((await add(t, "unclaimed", params, { facts: declares([]) })).code, null);
-    const skips = await add(t, "unclaimed", params, { facts: declares(["wild"]) });
-    assert.equal(skips.code, "not_allowed");
+    assert.equal((await add(t, "unclaimed", params, { facts: declares(["wild"]) })).code, null);
+    for (const facts of [declares([]), declares()]) {
+      assert.equal((await add(t, "unclaimed", params, { facts })).code, "not_allowed");
+      assert.equal((await add(t, "unclaimed", PLAIN, { facts })).code, null, "none given");
+    }
     const external = await add(t, "unclaimed", { ...PLAIN, host: "other", argv: ["other"] });
     assert.equal(external.code, "not_allowed");
     const operator = await add(t, "operator", { ...PLAIN, host: "other", argv: ["other"] });
@@ -424,6 +499,68 @@ describe("batolin seat add as a session", () => {
     assert.equal(code, EXIT.ok);
     const [written] = seatsOf(sb.home) as { start: { argv: string[] } }[];
     assert.deepEqual(written?.start.argv, ["claude"]);
+  });
+
+  // Fails if what a session may not declare is written, or a dsh profile, a backup or a record is
+  // left behind, when only the command line can tell that it is a session's (its variables
+  // cleared: the local process takes the connection for an operator's); or if a person's seat
+  // that is refused leaves a profile.
+  it("its variables cleared: held to the same, nothing left behind", async (t) => {
+    const sb = await serve(t);
+    const home = realpathSync(sb.home);
+    const { env, calls } = fakeDsh(home);
+    const taken = join(home, "dsh-taken");
+    const other = join(home, "dsh-other");
+    for (const d of [taken, other]) mkdirSync(join(d, "profiles"), { recursive: true });
+    const start = { argv: ["claude"], cwd: "/tmp", prompt: "p" };
+    const config = JSON.stringify({
+      version: 1,
+      adapters: { dsh: { scan: [{ DSH_HOME: taken }] } },
+      seats: [
+        { line: "team", name: { prefix: "wk" }, kind: "claude-code", run: "on_message", start },
+        { line: "team", name: "old", kind: "claude-code", run: "manual", start },
+      ],
+    });
+    writeFileSync(join(home, "config.json"), config, { mode: 0o600 });
+    const run = (session: boolean, target: string, host: string, more: string[]) =>
+      cli(
+        ["seat", "add", target, "--host", host, "--cwd", home, "--yes", ...more],
+        env,
+        "",
+        session,
+      );
+    const model = ["--provider", "p", "--model", "m"];
+    const dsh = (account: string, ...more: string[]) => ["--account", account, ...model, ...more];
+    const refused: [string, string, string[]][] = [
+      ["team:dev", "claude-code", ["--permission-mode", "bypassPermissions"]],
+      ["team:dev", "claude-code", ["--permission-mode", "BypassPermissions"]],
+      ["team:dev", "claude-code", ["--permission-mode", "acceptEdits"]],
+      ["team:dev", "claude-code", ["--prompt", "x".repeat(9_000)]],
+      ["team:dev", "claude-code", ["--account", home]],
+      ["team:wk1", "claude-code", []],
+      ["team:dev", "dsh", dsh(taken, "--permission-mode", "danger-full-access")],
+      ["team:dev", "dsh", dsh(taken, "--permission-mode", "workspace-write")],
+      ["team:dev", "dsh", dsh(other)],
+      ["team:wk1", "dsh", dsh(taken)],
+    ];
+    const untouched = (what: string) => {
+      assert.equal(readFileSync(join(home, "config.json"), "utf8"), config, what);
+      assert.equal(existsSync(join(home, "config.json.bak")), false, what);
+      assert.equal(existsSync(calls), false, `${what}: dsh run`);
+    };
+    for (const [target, host, more] of refused) {
+      const what = [target, host, ...more].join(" ").slice(0, 80);
+      const r = await run(true, target, host, more);
+      assert.match(r.stderr, /in your own terminal/, what);
+      untouched(what);
+    }
+    // A person's, refused by the local process: declared already.
+    const bad = await run(false, "team:old", "dsh", dsh(taken));
+    assert.equal(bad.code, EXIT.usage, bad.stderr);
+    untouched("a person's");
+    const ok = await run(true, "team:dev", "dsh", dsh(taken, "--permission-mode", "read-only"));
+    assert.equal(ok.code, EXIT.ok, ok.stderr);
+    assert.ok(existsSync(join(taken, "profiles", "batolin")), "its profile made");
   });
 });
 

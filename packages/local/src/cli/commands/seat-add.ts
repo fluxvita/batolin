@@ -6,9 +6,9 @@
 // prompt one naming the seat. dsh needs --provider and --model (asked in a terminal): batolin does
 // not read dsh's configuration to guess (0038). Its profile not there: made once asked (or with
 // --yes off a terminal), as start's step does; not made, the seat is declared all the same.
-// Sessions may run it (4.13 "接入命令", with --yes), for a seat no stronger than themselves: the
-// local process holds them to that (seat-session.ts); what is plainly theirs not to give is
-// refused here too, before anything is asked or made.
+// Sessions may run it (4.13 "接入命令", with --yes), for a seat no stronger than themselves: held to
+// that by the one check (seat-session.ts) here and in the local process. Then the local process
+// checks the seat as it would write it (seat.add's `check`), so that one refused leaves nothing.
 
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -20,8 +20,13 @@ import {
   defaultPrompt,
   isProfileName,
 } from "../../local/seat-defaults.ts";
+import {
+  builtinSeatFacts,
+  type SeatHostFacts,
+  sessionSeatProblem,
+} from "../../local/seat-session.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
-import { isSession, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
+import { isSession, SetupRecorder } from "../setup-run.ts";
 import { createDshProfile, findDsh, hasDshProfile } from "./dsh-account.ts";
 import { confirm } from "./hook-setup.ts";
 import { interactive, readLine } from "./hub.ts";
@@ -74,30 +79,7 @@ export const seatAdd: Command = {
     const client = await ctx.connect();
     const session = await isSession(ctx, client);
     const yes = values["yes"] === true;
-    if (session) {
-      if (!yes) throw new UsageError("seat add needs --yes when a session runs it");
-      const refused =
-        given.length > 0
-          ? "a command of its own (after --)"
-          : run === "always"
-            ? "--run always"
-            : values["replace"] === true
-              ? "--replace"
-              : null;
-      if (refused !== null) {
-        throw new RequestError({
-          code: "not_allowed",
-          message: `a session may not declare a seat with ${refused}: run batolin seat add in your own terminal`,
-        });
-      }
-      if (values["account"] !== undefined) {
-        refuseSessionDir(
-          resolve(values["account"] as string),
-          "seat add",
-          host === "dsh" ? "dsh" : "claude-code",
-        );
-      }
-    }
+    if (session && !yes) throw new UsageError("seat add needs --yes when a session runs it");
     const argv = given.length > 0 ? given : defaultArgv(host, profile, session);
     if (argv === null) {
       throw new UsageError(`${host} has no default command: give it after --`);
@@ -130,6 +112,9 @@ export const seatAdd: Command = {
 
     const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
       current_line?: string | null;
+      adapters?: ({ host: string } & SeatHostFacts)[];
+      configured_accounts?: { host: string; config_dir: string | null }[] | null;
+      wildcard_seats?: { line: string; prefix: string }[];
     };
     const line = named ?? status.current_line ?? "default";
     const mode = values["permission-mode"];
@@ -146,6 +131,36 @@ export const seatAdd: Command = {
       ...(host === "dsh" ? { options } : {}),
       ...(values["replace"] === true ? { replace: true } : {}),
     };
+
+    // Everything that may refuse it, before anything is asked, recorded or made. Held here to a
+    // session's limits too: the local process may not see that this is a session's command.
+    if (session) {
+      const why = sessionSeatProblem(params, {
+        facts: status.adapters?.find((a) => a.host === host) ?? builtinSeatFacts(host),
+        accounts: status.configured_accounts ?? [],
+        wildcards: status.wildcard_seats ?? [],
+      });
+      if (why !== null) {
+        throw new RequestError({
+          code: "not_allowed",
+          message: `${why}: run batolin seat add in your own terminal`,
+        });
+      }
+    }
+    const request = async (more: { check?: true } = {}) => {
+      try {
+        return (await client.request(
+          "seat.add",
+          { ...params, ...more },
+          { signal: ctx.signal },
+        )) as { changed: boolean; backup: string | null };
+      } catch (e) {
+        // Not valid, or declared already: a usage error (4.13), nothing written.
+        if (e instanceof RequestError && e.code === "bad_request") throw new UsageError(e.message);
+        throw e;
+      }
+    };
+    await request({ check: true });
 
     // What changes, then asked once (off a terminal, --yes).
     const config = join(resolveHome(ctx.env), "config.json");
@@ -187,11 +202,9 @@ export const seatAdd: Command = {
     }
     let r: { changed: boolean; backup: string | null };
     try {
-      r = (await client.request("seat.add", params, { signal: ctx.signal })) as typeof r;
+      r = await request();
     } catch (e) {
       await recorder.failed([config], "config.json was not changed");
-      // Not valid, or declared already: a usage error (4.13), nothing written.
-      if (e instanceof RequestError && e.code === "bad_request") throw new UsageError(e.message);
       throw e;
     }
     ctx.emit(
