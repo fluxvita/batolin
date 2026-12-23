@@ -491,6 +491,10 @@ function dshParamOf(ctx: RequestContext, profile: string | null): string | null 
   const dsh = ctx.request.frame["dsh"];
   if (dsh === undefined || dsh === null) return null;
   if (profile === null) throw bad("dsh is given with profile only");
+  // A program account rm and uninstall run later: an operator's only (a guardrail, 5).
+  if (ctx.caller.kind !== "operator") {
+    throw new ProtocolError("not_allowed", "dsh is given by an operator only");
+  }
   if (typeof dsh !== "string" || !isAbsolute(dsh) || dsh.length > 4096) {
     throw bad("dsh must be an absolute path");
   }

@@ -164,13 +164,17 @@ async function dshOf(
   return r.exe;
 }
 
-/** An executable's real path (a bare name looked up on PATH), or null when not found. */
-export function realExe(exe: string, path: string | undefined): string | null {
+/**
+ * An executable's absolute path as found (a bare name looked up on PATH), not resolved to the
+ * real file: run with its own directory first on PATH, as hosts.json's (4.13 step 2). Null when
+ * not found.
+ */
+export function foundExe(exe: string, path: string | undefined): string | null {
   const dirs = exe.includes("/") ? [""] : (path ?? "").split(delimiter).filter((d) => d !== "");
   for (const d of dirs) {
+    const p = d === "" ? resolve(exe) : resolve(d, exe);
     try {
-      const real = realpathSync(d === "" ? resolve(exe) : join(d, exe));
-      if (statSync(real).isFile()) return real;
+      if (statSync(p).isFile()) return p;
     } catch {
       // Not there: the next.
     }
@@ -294,8 +298,9 @@ export async function putPlugin(
     await recorder.failed([packageJson], r.output.slice(0, 1024));
     return r.output.trim().slice(0, 400) || `dsh exited ${r.code}`;
   }
-  // The real path of the dsh that put it there, for account rm and uninstall (4.13 step 2).
-  const dsh = realExe(exe, ctx.env["PATH"]);
+  // The dsh that put it there, as found, for account rm and uninstall (4.13 step 2). Not sent
+  // by a session: it is a program those run later, and a session may not name it (5).
+  const dsh = recorder.session ? null : foundExe(exe, ctx.env["PATH"]);
   await client.request(
     "account.add",
     { host: "dsh", env: { DSH_HOME: dshHome }, profile, ...(dsh === null ? {} : { dsh }) },

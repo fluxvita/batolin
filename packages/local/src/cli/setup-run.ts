@@ -119,7 +119,8 @@ export class SetupRecorder {
 
   private readonly ctx: CommandContext;
   private readonly client: Client | null;
-  private readonly session: boolean;
+  /** Whether a session runs the command (4.13): what it may send is narrower. */
+  readonly session: boolean;
   readonly command: string;
 
   constructor(ctx: CommandContext, client: Client | null, session: boolean, command: string) {

@@ -179,6 +179,23 @@ describe("account.add and account.remove", () => {
       "not_allowed",
     );
     assert.equal(fileOf(fine.sb.home).adapters?.["claude-code"]?.scan, undefined, "nothing added");
+    // The dsh that put the plugin in: a program account rm and uninstall run later, never named
+    // by a session (5).
+    const dshHome = join(s.accounts, "dsh-s");
+    mkdirSync(dshHome);
+    for (const caller of [session, seat]) {
+      assert.equal(
+        code(
+          await caller.request("account.add", {
+            host: "dsh",
+            env: { DSH_HOME: dshHome },
+            profile: "web",
+            dsh: "/tmp/evil/dsh",
+          }),
+        ),
+        "not_allowed",
+      );
+    }
     assert.equal(
       result(await fine.op.request("account.add", env(join(project, ".claude"))))["changed"],
       true,
@@ -328,8 +345,8 @@ process.exit(${failAdd ? 'args.includes("add") ? 1 : 0' : "0"});
     );
     assert.equal(
       (stored.accounts.find((a) => a.host === "dsh") as { dsh?: string } | undefined)?.dsh,
-      realpathSync(s.dsh.exe),
-      "the dsh that put it there, its real path",
+      s.dsh.exe,
+      "the dsh that put it there, as found",
     );
     const rm = await cli(["account", "rm", "--host", "dsh", "--dsh", s.dsh.exe, "--yes"], s.e);
     assert.equal(rm.code, EXIT.ok, rm.stderr);
