@@ -39,7 +39,7 @@ import { listenProblemNow } from "../../local/hub-accept.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, pendingContent } from "../confirming.ts";
-import { connectedWithin, viaHub } from "../hub-connection.ts";
+import { askWith, connectedWithin, oldHubWithin, viaHub, waitText } from "../hub-connection.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
@@ -115,8 +115,6 @@ export const hubStatusCommand: Command = {
 
 /** How long hub start waits for this machine's local process to be connected to the hub. */
 const CONNECT_WAIT_MS = 5_000;
-/** How long hub accept, going on with a hand-over, waits for the connection to the old hub. */
-export const RESUME_WAIT_MS = 15_000;
 
 /**
  * The hub runs here: this machine's own local process, started if it is not running, connects to
@@ -125,7 +123,10 @@ export const RESUME_WAIT_MS = 15_000;
  */
 async function connectHere(ctx: CommandContext): Promise<void> {
   try {
-    if (await connectedWithin(ctx, await ctx.connect(), CONNECT_WAIT_MS, { stopped: true })) return;
+    if (
+      await connectedWithin(askWith(ctx, await ctx.connect()), CONNECT_WAIT_MS, { stopped: true })
+    )
+      return;
     ctx.stderr.write(
       "batolin: this computer has not connected to its hub yet; batolin status shows when it has\n",
     );
@@ -649,10 +650,7 @@ function idleSleep(allow: boolean, live: AwakeState | null): string {
 }
 
 /** Test-only: how hub accept finds the new hub's address and port free (listenProblemNow). */
-export const hubAcceptHooks = { probe: listenProblemNow, resumeWaitMs: RESUME_WAIT_MS };
-
-/** Whether a hand-over at `stage` (5.11) still asks the old hub for something. */
-const needsOldHub = (stage: string) => stage !== "committed" && stage !== "started";
+export const hubAcceptHooks = { probe: listenProblemNow };
 
 export const hubAccept: Command = {
   name: "hub accept",
@@ -725,24 +723,12 @@ export const hubAccept: Command = {
       { signal: ctx.signal },
     )) as { under_way: { proposal_id: string; stage: string } | null };
     let id = given ?? under?.proposal_id;
-    if (under !== null && needsOldHub(under.stage)) {
-      // Run again right after the connection went, as its error says to: the local process
-      // connects again only after its back-off. Not there in time: hub.accept says offline. No
-      // more need of the old hub once its hub.moved came meanwhile (it may be gone for good).
-      await connectedWithin(ctx, client, hubAcceptHooks.resumeWaitMs, {
-        waiting: () =>
-          ctx.stderr.write(
-            `batolin: a hand-over is under way here (${visible(under.stage)}): waiting for the connection to the old hub, up to ${Math.ceil(hubAcceptHooks.resumeWaitMs / 1000)} s\n`,
-          ),
-        enough: async () => {
-          const now = (await client.request(
-            "hub.accept",
-            { check: true, proposal_id: under.proposal_id },
-            { signal: ctx.signal },
-          )) as { under_way: { stage: string } | null };
-          return now.under_way === null || !needsOldHub(now.under_way.stage);
-        },
-      });
+    if (under !== null) {
+      await oldHubWithin(askWith(ctx, client), under, () =>
+        ctx.stderr.write(
+          `batolin: a hand-over is under way here (${visible(under.stage)}): waiting for the connection to the old hub, ${waitText()}\n`,
+        ),
+      );
     }
     if (under === null) {
       id ??= await handoverToMe(control, me);

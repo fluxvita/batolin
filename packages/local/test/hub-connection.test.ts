@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import type { CommandContext } from "../src/cli/command.ts";
-import { hubWaitHooks, viaHub } from "../src/cli/hub-connection.ts";
+import { HUB_LOOK_MS, HUB_WAIT_MS, hubWaitHooks, viaHub } from "../src/cli/hub-connection.ts";
 import { type Client, RequestError } from "../src/client.ts";
 
 // A command's request to the hub while the connection is down (4.13): waited for and sent once
@@ -16,11 +16,9 @@ async function ask(
   t: TestContext,
   o: { replies: unknown[]; states: string[]; connect?: Error; waitMs?: number },
 ) {
-  const was = hubWaitHooks.waitMs;
   hubWaitHooks.waitMs = o.waitMs ?? 60_000;
-  t.after(() => {
-    hubWaitHooks.waitMs = was;
-  });
+  hubWaitHooks.lookMs = 20;
+  t.after(() => Object.assign(hubWaitHooks, { waitMs: HUB_WAIT_MS, lookMs: HUB_LOOK_MS }));
   const asked: string[] = [];
   const next = <T>(list: T[]) => (list.length > 1 ? list.shift() : list[0]) as T;
   const client = {
@@ -105,5 +103,12 @@ describe("a request to the hub while the connection is down", () => {
     const states = ["offline", "connected"];
     const r = await ask(t, { replies: [offline(false), { fine: 1 }], states, connect });
     assert.deepEqual([r.result, r.sent], [{ fine: 1 }, 2]);
+  });
+
+  // Fails if the connection is looked at more often than every half second: each look is a whole
+  // local.status, for up to 15 s, by every command waiting.
+  it("looked at every half second", () => {
+    assert.deepEqual([HUB_WAIT_MS, HUB_LOOK_MS], [15_000, 500]);
+    assert.deepEqual(hubWaitHooks, { waitMs: HUB_WAIT_MS, lookMs: HUB_LOOK_MS });
   });
 });
