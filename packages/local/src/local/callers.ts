@@ -23,11 +23,11 @@ import {
   type ConnectionCounts,
   checkCap,
   countOpen,
+  givesWay,
   type HostProcessRef,
   limitReached,
   type NameOf,
   operatorFull,
-  RESERVED_QUIET_MS,
   topProcesses,
 } from "./connection-caps.ts";
 import type { Conn, RequestContext } from "./connections.ts";
@@ -110,9 +110,8 @@ interface Identity {
   pid?: number;
   /** In some session of a host, which is not known: the host's process (Location.within). */
   within?: HostProcessRef;
-  /** One of the operator's reserved connections (4.14), and since when. */
+  /** One of the operator's reserved connections (4.14). */
   reserved?: boolean;
-  reservedAt?: number;
   /** Its session is only what its hello says: not counted as that one's (4.14). */
   unproven?: boolean;
   /** That pid and its ancestors when the hello was identified (it may be reparented since). */
@@ -301,26 +300,15 @@ export class Callers {
     if (identity.caller.kind === "operator" && open.size >= CONNECTION_CAPS.operator) {
       // Names for a refusal: read before the count, nothing is awaited after it.
       const names = await this.processNames();
-      const keep = () => {
-        identity.reserved = true;
-        identity.reservedAt = this.now();
-      };
       try {
-        if (checkCap(open.values(), identity, names) === "reserved") keep();
+        if (checkCap(open.values(), identity, names) === "reserved") identity.reserved = true;
       } catch (err) {
-        // The reserved ones taken too: the oldest that has its status, or has asked nothing for a
-        // while (batolin's own commands ask at once), gives way (4.14).
-        const quiet = this.now() - RESERVED_QUIET_MS;
-        const had = [...open].find(
-          ([c, i]) =>
-            i.reservedAt !== undefined &&
-            c.stop !== "asked" &&
-            (c.status === "answered" || (c.status === null && i.reservedAt <= quiet)),
-        )?.[0];
+        // The reserved ones taken too: one of them gives way, if any may (4.14).
+        const had = givesWay([...open.keys()].filter((c) => this.isReserved(c)));
         if (had === undefined) throw err;
         open.delete(had);
         this.o.giveWay?.(had);
-        keep();
+        identity.reserved = true;
       }
     } else checkCap(open.values(), identity);
     this.startOver(identity);

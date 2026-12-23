@@ -8,14 +8,17 @@ import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { type CommandContext, EXIT } from "../src/cli/command.ts";
 import { doctorReport } from "../src/cli/commands/doctor.ts";
+import { askAgain } from "../src/cli/commands/local.ts";
 import { connectionChecks } from "../src/cli/doctor-connections.ts";
 import { main } from "../src/cli/main.ts";
-import { type Client, RequestError } from "../src/client.ts";
+import { type Client, LocalUnavailable, RequestError } from "../src/client.ts";
 import {
+  type Asked,
   CONNECTION_CAPS as CAPS,
   type Counted,
   checkCap,
   countOpen,
+  givesWay,
 } from "../src/local/connection-caps.ts";
 import {
   type ConnectionOptions,
@@ -76,6 +79,21 @@ describe("the caps by class", () => {
     assert.equal(refused([...mine, ...theirs.slice(1)], seat("new")), null);
     assert.match(refused(theirs, seat("new")) ?? "", /all sessions' together/);
     assert.match(refused(theirs, unclaimed(null)) ?? "", /all sessions' together/);
+  });
+
+  // Fails if one being answered, or stopping the local process, is cut for a new one; or if
+  // another than the oldest of the rest is.
+  it("which reserved one gives way", () => {
+    const c = (status: Asked["status"], stop: Asked["stop"] = null) => ({ status, stop });
+    const [quiet, had, asking, stopping] = [
+      c(null),
+      c("answered"),
+      c("asked"),
+      c("answered", "asked"),
+    ];
+    assert.equal(givesWay([asking, stopping, had, quiet]), had);
+    assert.equal(givesWay([asking, quiet, had]), quiet);
+    assert.equal(givesWay([asking, stopping, c(null, "asked")]), undefined);
   });
 
   // Fails if one seat, one unclaimed session, or one host process whose session is not known (it
@@ -366,6 +384,48 @@ describe("the caps as the local process runs", () => {
   });
 });
 
+describe("a command cut on a reserved connection", () => {
+  const cut = new LocalUnavailable("connection to the local process lost");
+  /** Connections that are cut `times` times, then answer. */
+  function cuts(times: number, reserved: boolean) {
+    let made = 0;
+    const connect = async () => {
+      made++;
+      return { reserved } as Client;
+    };
+    const ask = async () => {
+      if (made <= times) throw cut;
+      return "answered";
+    };
+    return { run: () => askAgain(connect, ask), made: () => made };
+  }
+
+  // Fails if it does not come again by itself, comes without end, or one that lost another
+  // connection (the local process gone) or was refused comes again at all.
+  it("comes again, five times at most; no other does", async () => {
+    const four = cuts(4, true);
+    assert.equal(await four.run().catch(String), "answered");
+    assert.equal(four.made(), 5);
+    const more = cuts(9, true);
+    await assert.rejects(more.run(), (e) => e === cut);
+    assert.equal(more.made(), 5);
+    const other = cuts(1, false);
+    await assert.rejects(other.run(), (e) => e === cut);
+    assert.equal(other.made(), 1);
+    let asked = 0;
+    const no = new RequestError({ code: "not_allowed", message: "no" });
+    const refused = askAgain(
+      async () => ({ reserved: true }) as Client,
+      async () => {
+        asked++;
+        throw no;
+      },
+    );
+    await assert.rejects(refused, (e) => e === no);
+    assert.equal(asked, 1);
+  });
+});
+
 describe("the operator's reserved connections", () => {
   // Fails if one that asks local.status again and again keeps its place (a script that looks
   // every few seconds would, for good), or cannot stop the local process after its status.
@@ -471,13 +531,15 @@ describe("the operator's reserved connections", () => {
     assert.equal(stop.code, EXIT.ok, stop.text);
   });
 
-  // Fails if programs that connect, say nothing, and connect again once cut keep a person out: one
-  // that has asked nothing for 3 s gives way; or if one gives way sooner (a command about to ask).
-  it("programs that ask nothing and connect again: a person's status and stop work", {
-    timeout: 60_000,
-  }, async (t) => {
-    const s = await full(t);
-    const script = `
+  // Fails if programs that connect, say nothing, and connect again once cut keep a person out,
+  // however many: the oldest that has asked nothing gives way, and a command cut before its answer
+  // comes again by itself.
+  for (const many of [4, 8, 20]) {
+    it(`${many} programs that ask nothing and connect again: a person's status and stop work`, {
+      timeout: 60_000,
+    }, async (t) => {
+      const s = await full(t);
+      const script = `
       const { connect } = require("node:net");
       const again = () => {
         const c = connect(process.argv[1]);
@@ -490,29 +552,25 @@ describe("the operator's reserved connections", () => {
         });
       };
       again();`;
-    let kept = 0;
-    for (let i = 0; i < CAPS.reserved; i++) {
-      const argv = ["-e", script, s.socket];
-      const child = spawn(process.execPath, argv, { stdio: ["ignore", "pipe", "ignore"] });
-      t.after(() => void child.kill("SIGKILL"));
-      child.stdout.on("data", (d: Buffer) => {
-        kept += d.length;
-      });
-    }
-    assert.ok(await soon(() => kept === CAPS.reserved, 20_000), `${kept} kept`);
-    const early = await s.run(["local", "status"]);
-    assert.equal(early.code, EXIT.error, "none gives way at once");
-    assert.equal(kept, CAPS.reserved);
-    await new Promise((r) => setTimeout(r, 3_100));
-    const statuses: (number | null)[] = [];
-    for (let i = 0; i < 4; i++) {
-      statuses.push((await s.run(["local", "status"])).code);
-      await new Promise((r) => setTimeout(r, 3_100));
-    }
-    assert.deepEqual(statuses, [EXIT.ok, EXIT.ok, EXIT.ok, EXIT.ok]);
-    const stop = await s.run(["local", "stop"]);
-    assert.equal(stop.code, EXIT.ok, stop.text);
-  });
+      let kept = 0;
+      for (let i = 0; i < many; i++) {
+        const argv = ["-e", script, s.socket];
+        const child = spawn(process.execPath, argv, { stdio: ["ignore", "pipe", "ignore"] });
+        t.after(() => void child.kill("SIGKILL"));
+        child.stdout.on("data", (d: Buffer) => {
+          kept += d.length;
+        });
+      }
+      assert.ok(await soon(() => kept >= (many > 4 ? 50 : 4), 20_000), `${kept} kept`);
+      const statuses: (number | null)[] = [];
+      for (let i = 0; i < 20; i++) statuses.push((await s.run(["local", "status"])).code);
+      const came = statuses.filter((c) => c === EXIT.ok).length;
+      t.diagnostic(`${many} programs: a person's local status ${came} of 20, beside ${kept}`);
+      assert.ok(came >= 18, statuses.join());
+      const stop = await s.run(["local", "stop"]);
+      assert.equal(stop.code, EXIT.ok, stop.text);
+    });
+  }
 
   // Fails if uninstall cannot stop the local process with the operator's connections full: it
   // asks more than a reserved connection takes.
@@ -602,20 +660,19 @@ describe("the operator's reserved connections", () => {
     assert.equal(other.code, "limit_reached");
     assert.match(other.message ?? "", said);
     assert.ok(await soon(() => one.c.closed), "ended by it");
-    // All of them taken, none answered yet: refused. Answered, the oldest gives way.
+    // All of them taken: the oldest gives way, whether it asked nothing or has its answer.
     const held: Awaited<ReturnType<typeof open>>[] = [];
     for (let i = 0; i < CAPS.reserved; i++) held.push(await open());
     assert.ok(held.every((h) => h.hello["reserved"] === true));
-    const none = code((await open()).hello);
-    assert.equal(none.code, "limit_reached");
-    assert.match(none.message ?? "", said);
-    for (const h of held.slice(1)) await h.c.request("local.status");
-    assert.equal((await open()).hello["reserved"], true);
-    assert.ok(await soon(() => held[1]?.c.closed === true), "the oldest answered");
-    assert.deepEqual(
-      held.map((h) => h.c.closed),
-      [false, true, false, false],
-    );
+    await held[1]?.c.request("local.status");
+    for (const n of [0, 1, 2]) {
+      assert.equal((await open()).hello["reserved"], true);
+      assert.ok(await soon(() => held[n]?.c.closed === true), `${n}`);
+      assert.deepEqual(
+        held.map((h) => h.c.closed),
+        [0, 1, 2, 3].map((i) => i <= n),
+      );
+    }
     const env = { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin" };
     const run = async (argv: string[]) => {
       const [out, err] = [new PassThrough(), new PassThrough()];

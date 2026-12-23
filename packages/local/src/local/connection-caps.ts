@@ -31,12 +31,10 @@ export const CONNECTION_CAPS = {
 
 /**
  * How long a reserved connection is kept after its hello, but for a local.stop under way. It
- * takes one local.status and one local.stop, and once it has its status it gives way to a new
- * one: a script that asks again and again does not keep the few there are.
+ * takes one local.status and one local.stop, and gives way to a new one but while it is being
+ * answered: a script that asks again and again, or nothing, does not keep the few there are.
  */
 export const RESERVED_LIFE_MS = 30_000;
-/** One that has asked nothing this long after its hello gives way too. */
-export const RESERVED_QUIET_MS = 3_000;
 /** How many of those that hold the most are named. */
 const TOP = 3;
 const COMMAND_MAX = 64;
@@ -204,6 +202,21 @@ export function checkCap(
     throw limitReached("all sessions' together", CONNECTION_CAPS.sessions);
   }
   return null;
+}
+
+/** What a reserved connection has asked (Conn). */
+export interface Asked {
+  status: "asked" | "answered" | null;
+  stop: "asked" | "done" | null;
+}
+
+/**
+ * The reserved connection that gives way to a new one (4.14), of `reserved`, oldest first: the
+ * oldest that has asked nothing yet or has its status. Never one being answered, or stopping the
+ * local process. batolin's own commands ask at once, and come again when cut (askAgain).
+ */
+export function givesWay<T extends Asked>(reserved: readonly T[]): T | undefined {
+  return reserved.find((c) => c.stop !== "asked" && c.status !== "asked");
 }
 
 /** The identified connections, by class; with `nameOf`, who holds the most too. */

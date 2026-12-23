@@ -61,7 +61,7 @@ import { geminiConfigDir } from "./antigravity-setup.ts";
 import { revoked } from "./device-reset-key.ts";
 import { findDsh, removeCommand, removePlugin } from "./dsh-account.ts";
 import { hookUninstall, uninstallDirs } from "./hook-setup.ts";
-import { stopBy } from "./local.ts";
+import { askAgain, stopBy } from "./local.ts";
 import { homeAccounts } from "./start.ts";
 
 /** What the command uses that tests replace. */
@@ -485,9 +485,18 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
         let asked = false;
         let pid: number | null = null;
         try {
-          const { result: stopped } = await stopBy(client, { instances: true }, ctx.signal, (p) => {
-            pid = p;
-          });
+          let next: Client | null = client;
+          const { result: stopped } = await askAgain(
+            async () => {
+              const c = next ?? (await ctx.connect({ autospawn: false, ignoreDisabled: true }));
+              next = null;
+              return c;
+            },
+            (c) =>
+              stopBy(c, { instances: true }, ctx.signal, (p) => {
+                pid = p;
+              }),
+          );
           const r = stopped as { stopping?: { line: string; seat: string; instance: string }[] };
           asked = true;
           result.stop.stopping = r.stopping ?? [];
