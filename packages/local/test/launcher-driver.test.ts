@@ -324,6 +324,31 @@ test("a sandbox that writes: PATH without what the session can write, recorded o
   assert.equal(said().length, 3);
 });
 
+// Fails if a seat that runs on past a restart of the local process (after an update, say) gets the
+// shorter PATH at its next batch and nothing is recorded, or is at every batch.
+test("a sandbox that writes: recorded for an instance that runs on, once", (t) => {
+  const start = { argv: ["dsh"], cwd: "/srv/app", prompt: "p" };
+  const w = world(t, { version: 1, seats: [seat("dev", { kind: "dsh", start })] });
+  w.adapters.up.add("dsh");
+  const env = { HOME: "/home/test", PATH: "/tmp/z:/bin" };
+  const before = w.launcher({ env });
+  const { instance } = startLast(w, before) as { instance: string };
+  assert.equal(w.adapters.last().start.env["PATH"], env.PATH, "as an older version did");
+  before.stop();
+  const l = w.launcher({
+    env,
+    seatEnv: (...a) => seatEnv(...a, { entryDir: "/tmp/data/bin", hostExe: null }),
+  });
+  for (let i = 0; i < 2; i++) {
+    assert.equal(l.perBatchLaunch("default", "dev", instance)?.start.env["PATH"], "/bin");
+  }
+  const said = w.events().filter((e) => e.reason === "path_shortened");
+  assert.deepEqual(
+    said.map((e) => [e.line, e.seat, e.message]),
+    [["default", "dev", `/tmp/z; ${NO_BATOLIN}`]],
+  );
+});
+
 // Fails if a crash is not abnormal, the restart ignores the backoff, does not resume, or is
 // not counted as a restart.
 test("a crash: abnormal exit, backoff, then a resume counted as a restart", (t) => {

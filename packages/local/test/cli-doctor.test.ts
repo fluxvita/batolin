@@ -122,10 +122,15 @@ describe("batolin doctor: the adapters", () => {
       const at = { ts, type: "degraded", line: "ops", seat: name };
       store.appendEvent({ ...at, reason: "path_shortened", message: "/srv/bin" });
     }
+    // Much has happened to one since.
+    for (let i = 0; i < 1100; i++) {
+      const ts = new Date().toISOString();
+      store.appendEvent({ ts, type: "mark", line: "ops", seat: "bot" });
+    }
     const { checks } = JSON.parse((await cli(["doctor", "--json"], env)).stdout);
     const said = checks
       .filter((c: { code: string }) => c.code === "path_shortened")
-      .map((c: { message: string }) => c.message.split(" is started")[0]);
+      .map((c: { message: string }) => c.message.split(" runs")[0]);
     assert.deepEqual(said.sort(), ["seat bot on line ops", "seat wk-1 on line ops"]);
   });
 

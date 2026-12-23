@@ -541,22 +541,20 @@ export function lookupChecks(events: readonly RunEvent[], started: string): Find
 }
 
 /**
- * Seats last started without some entries of PATH, as their session can write there (4.11), by
- * what was recorded since `since`, when the local process that starts them began. Said with what
+ * Seats run without some entries of PATH, as their session can write there (4.11), by what was
+ * recorded last. Said with what
  * to do in the session; a warning when it does not find batolin, and so cannot answer.
  */
-export function shortenedChecks(events: readonly RunEvent[], since: string): Finding[] {
+export function shortenedChecks(events: readonly RunEvent[]): Finding[] {
   const last = new Map<string, RunEvent>();
   for (const e of [...events].sort((a, b) => (a.ts < b.ts ? -1 : 1))) {
-    if (e.reason === "path_shortened" && e.ts >= since) {
-      last.set(seatKey(e.line ?? "", e.seat ?? ""), e);
-    }
+    if (e.reason === "path_shortened") last.set(seatKey(e.line ?? "", e.seat ?? ""), e);
   }
   return [...last.values()].flatMap((e) => {
     const left = e.message ?? "";
     if (left === "") return [];
     const mute = left.endsWith(NO_BATOLIN);
-    const what = `seat ${e.seat} on line ${e.line} is started, since ${e.ts}, without these entries of PATH, which its session could write or which depend on the directory it is in: ${shown(left)}`;
+    const what = `seat ${e.seat} on line ${e.line} runs, since ${e.ts}, without these entries of PATH, which its session could write or which depend on the directory it is in: ${shown(left)}`;
     return [
       {
         level: mute ? ("warning" as const) : ("info" as const),
@@ -568,6 +566,20 @@ export function shortenedChecks(events: readonly RunEvent[], since: string): Fin
       },
     ];
   });
+}
+
+/** A seat's last such record since `from`, however much it has done since: newest first. */
+async function lastShortened(on: Client, seat: string, from: string): Promise<RunEvent[]> {
+  for (let before: string | null | undefined; before !== null; ) {
+    const page = (await on.request("log.query", {
+      ...{ seat, from, limit: 1000 },
+      ...(before === undefined ? {} : { before }),
+    })) as { events: RunEvent[]; next: string | null };
+    const found = page.events.filter((e) => e.reason === "path_shortened");
+    if (found.length > 0) return found;
+    before = page.next ?? null;
+  }
+  return [];
 }
 
 /**
@@ -920,10 +932,7 @@ export async function doctorReport(
         config?.seats.some((d) => d.name === seat && mine(d)) ||
         config?.wildcards.some((d) => seat.startsWith(d.prefix) && mine(d));
       if (!declared) continue;
-      const log = (await there.request("log.query", { seat, limit: 1000 })) as {
-        events: RunEvent[];
-      };
-      checks.push(...shortenedChecks(log.events, String(local.started_at)));
+      checks.push(...shortenedChecks(await lastShortened(there, seat, String(local.started_at))));
     }
     checks.push(
       ...seatChecks(

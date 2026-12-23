@@ -323,7 +323,7 @@ export class Launcher implements AdapterListener {
    * for its adapter; see dropStaleAsks.
    */
   private readonly askedFor = new Set<string>();
-  /** What was left out of each seat's PATH at its last launch: the same is recorded once. */
+  /** What was left out of each seat's PATH the last time: the same is recorded once. */
   private readonly shortened = new Map<string, string>();
   private readonly o: Required<
     Pick<LauncherOptions, "env" | "idle" | "wake" | "usage" | "claimed" | "exists" | "now">
@@ -1018,7 +1018,7 @@ export class Launcher implements AdapterListener {
         prompt: spec.prompt,
         options: { ...spec.options },
         env: this.outsideWritable(
-          l.kind,
+          l,
           spec,
           instanceEnv(
             { ...spec, requires: [] },
@@ -1027,19 +1027,38 @@ export class Launcher implements AdapterListener {
             this.o.sessionOnlyEnv?.() ?? [],
             this.o.accountEnv?.(l.kind) ?? [],
           ),
-        ).env,
+        ),
       },
       resume: null,
       first_launch: l.firstLaunch ?? l.launch,
     };
   }
 
+  /**
+   * The environment made for a start or a later batch, PATH without what the session can write
+   * (4.11). What was left out is recorded when it is not what it was the last time: also for an
+   * instance that ran on past a restart of this process, and once, with an empty message, when it
+   * is nothing any more.
+   */
   private outsideWritable(
-    kind: string,
+    d: { kind: string; line: string; seat: string },
     start: { argv: readonly string[]; cwd: string; permission_mode: string | null },
-    env: Record<string, string>,
-  ): { env: Record<string, string>; left: string } {
-    return this.o.seatEnv?.(kind, start, env) ?? { env, left: "" };
+    made: Record<string, string>,
+  ): Record<string, string> {
+    const { env, left } = this.o.seatEnv?.(d.kind, start, made) ?? { env: made, left: "" };
+    const key = seatKey(d.line, d.seat);
+    if ((this.shortened.get(key) ?? "") !== left) {
+      this.o.record({
+        ts: new Date(this.o.now()).toISOString(),
+        type: "degraded",
+        line: d.line,
+        seat: d.seat,
+        reason: "path_shortened",
+        message: left,
+      });
+    }
+    this.shortened.set(key, left);
+    return env;
   }
 
   private launch(d: DeclaredSeat, a: Action & { kind: "launch" }, now: number): void {
@@ -1066,8 +1085,8 @@ export class Launcher implements AdapterListener {
       this.again = true;
       return;
     }
-    const { env, left } = this.outsideWritable(
-      d.kind,
+    const env = this.outsideWritable(
+      { kind: d.kind, line: d.line, seat: d.name },
       start,
       instanceEnv(
         start,
@@ -1082,18 +1101,6 @@ export class Launcher implements AdapterListener {
         this.o.accountEnv?.(d.kind) ?? [],
       ),
     );
-    // Also once when nothing is left out any more: with an empty message.
-    if ((this.shortened.get(seatKey(d.line, d.name)) ?? "") !== left) {
-      this.o.record({
-        ts: new Date(now).toISOString(),
-        type: "degraded",
-        line: d.line,
-        seat: d.name,
-        reason: "path_shortened",
-        message: left,
-      });
-    }
-    this.shortened.set(seatKey(d.line, d.name), left);
     // A resume names the session's first launch, under which the adapter keeps its settings; a
     // session recorded without one is named by this launch.
     const last = this.o.records.seat(d.line, d.name).lastSession;
