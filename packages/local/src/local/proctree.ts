@@ -289,6 +289,12 @@ export class ProcessSnapshots {
   }
 }
 
+/** A start time as ps prints it, in Unix milliseconds (4.14 `started_at`); null if not a time. */
+export function startedAt(start: string): number | null {
+  const ms = Date.parse(start);
+  return Number.isNaN(ms) ? null : ms;
+}
+
 /**
  * Whether two start times (as ps prints them) are the same process start. Compared as times
  * with a tolerance of one second when both parse (Linux derives lstart from the boot time and
@@ -296,11 +302,14 @@ export class ProcessSnapshots {
  */
 export function sameStart(a: string | null, b: string | null): boolean {
   if (a === null || b === null) return false;
-  const ta = Date.parse(a);
-  const tb = Date.parse(b);
-  if (Number.isNaN(ta) || Number.isNaN(tb)) return a === b;
-  return Math.abs(ta - tb) <= 1000;
+  const ta = startedAt(a);
+  const tb = startedAt(b);
+  if (ta === null || tb === null) return a === b;
+  return Math.abs(ta - tb) <= START_TOLERANCE_MS;
 }
+
+/** How far apart two readings of one process's start may be. */
+export const START_TOLERANCE_MS = 1000;
 
 /**
  * For a test run, which may itself be inside a host's session: the process with this pid is taken

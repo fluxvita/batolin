@@ -27,7 +27,14 @@ import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { Batch, DeliveryPort } from "./delivery.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
 import type { NamePolicy } from "./policy.ts";
-import { ancestors, namedAsHost, type ProcessSnapshots, sameStart } from "./proctree.ts";
+import {
+  ancestors,
+  namedAsHost,
+  type ProcessSnapshots,
+  START_TOLERANCE_MS,
+  sameStart,
+  startedAt,
+} from "./proctree.ts";
 import { IDLE_SETTLE_MS, type States } from "./states.ts";
 import type { Identities, InstanceRecord } from "./store/identities.ts";
 import type { Store } from "./store/store.ts";
@@ -761,18 +768,18 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    * a gap (the plugin reconnecting, the adapter just started) a session must not become an
    * operator. One by one: a table read earlier must not drop what a later one added.
    */
-  private takeProcesses(host: string, pids: readonly number[]): Promise<void> {
-    const taken = this.taking.then(() => this.addProcesses(host, pids));
+  private takeProcesses(host: string, reported: readonly ReportedProcess[]): Promise<void> {
+    const taken = this.taking.then(() => this.addProcesses(host, reported));
     this.taking = taken.catch(() => {});
     return taken;
   }
 
-  private async addProcesses(host: string, pids: readonly number[]): Promise<void> {
+  private async addProcesses(host: string, reported: readonly ReportedProcess[]): Promise<void> {
     const { snapshots } = this;
     const known = this.running.get(host) ?? new Map<number, string>();
-    if (snapshots === null || (pids.length === 0 && known.size === 0)) return;
+    if (snapshots === null || (reported.length === 0 && known.size === 0)) return;
     let table = await snapshots.current();
-    if (table === null || pids.some((p) => !table?.has(p))) table = await snapshots.fresh();
+    if (table === null || reported.some((p) => !table?.has(p.pid))) table = await snapshots.fresh();
     if (table === null) return;
     const ended = new Set<number>();
     for (const [pid, start] of known) {
@@ -783,10 +790,15 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const exe = this.o.declarations.get(host)?.host_process.exe ?? [];
     const own = new Set(ancestors(table, process.pid));
     let left = 0;
-    for (const pid of new Set(pids)) {
-      // Its id is another process's by now, and the adapter may not know yet.
-      if (known.has(pid) || ended.has(pid)) continue;
+    for (const { pid, started_at } of reported) {
+      if (known.has(pid)) continue;
       const e = table.get(pid);
+      const now = e === undefined ? null : startedAt(e.start);
+      if (started_at !== null && now !== null) {
+        // The id is another process's by now than the one the adapter saw.
+        if (Math.abs(now - started_at) > START_TOLERANCE_MS) continue;
+        // Not told when it started: one that has just ended is not taken for the next.
+      } else if (ended.has(pid)) continue;
       if (e === undefined || e.uid !== (process.geteuid?.() ?? -1) || own.has(pid)) continue;
       if (!namedAsHost(e.exe, e.args, exe)) continue;
       if (known.size >= SESSION_PROCESSES_MAX) left += 1;
@@ -1449,8 +1461,14 @@ function parseSessions(value: unknown, perBatchHost: boolean): ListedSession[] {
 /** The most `session_processes` one report may hold, and a host may have known (4.14, initial). */
 const SESSION_PROCESSES_MAX = 64;
 
-/** `session_processes` (4.14): `[{pid}]`, optional. */
-function parseProcesses(value: unknown): number[] {
+/** One of `session_processes` (4.14); `started_at` null from an adapter that does not say. */
+interface ReportedProcess {
+  pid: number;
+  started_at: number | null;
+}
+
+/** `session_processes` (4.14): `[{pid, started_at?}]`, optional. */
+function parseProcesses(value: unknown): ReportedProcess[] {
   if (value === undefined) return [];
   const field = "session_processes";
   if (!Array.isArray(value) || value.length > SESSION_PROCESSES_MAX) {
@@ -1461,7 +1479,11 @@ function parseProcesses(value: unknown): number[] {
     if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 1) {
       throw bad(`${field} must hold {pid}, a process id`);
     }
-    return pid;
+    const at = (v as { started_at?: unknown }).started_at;
+    if (at !== undefined && !Number.isSafeInteger(at)) {
+      throw bad(`${field}'s started_at must be a time in Unix milliseconds`);
+    }
+    return { pid, started_at: (at as number | undefined) ?? null };
   });
 }
 

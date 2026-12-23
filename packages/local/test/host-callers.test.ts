@@ -431,6 +431,32 @@ describe("the processes an adapter reports (4.14 session_processes)", () => {
     assert.equal((await s.hello({ pid: 300 })).what, "operator");
   });
 
+  // Fails if, its process ended and the id another's (one the name check passes), a report that
+  // still names the first is taken for the other, whose commands would become a session's; or a
+  // plugin's own new process, reported with its own start, is not taken.
+  it("a used id: judged by when the reported process started", async (t) => {
+    let start = T;
+    const s = await serve(t, () =>
+      [row(200, 1, "node", OTHER, start), row(300, 200, "node", `${NODE} ${CLI} status`)].join(
+        "\n",
+      ),
+    );
+    const a = await s.adapter(dsh());
+    const tell = (at: string) =>
+      a.request("adapter.sessions", report([{ pid: 200, started_at: Date.parse(at) }]));
+    await tell(T);
+    assert.equal((await s.hello({ pid: 300 })).what, "unclaimed");
+    start = LATER;
+    for (let i = 0; i < 3; i++) {
+      await tell(T);
+      assert.equal((await s.hello({ pid: 300 })).what, "operator", `report ${i}`);
+    }
+    await tell(LATER);
+    assert.equal((await s.hello({ pid: 300 })).what, "unclaimed");
+    const bad = await a.request("adapter.sessions", report([{ pid: 200, started_at: "now" }]));
+    assert.equal((bad["error"] as { code: string }).code, "bad_request");
+  });
+
   // Fails if a process that ended keeps its place, so that once 64 have been known no new one is
   // taken; if more than 64 are known; or if leaving one out is not said, or said at each report.
   it("at most 64 known, those that ended first out of the way", async (t) => {

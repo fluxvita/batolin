@@ -595,7 +595,13 @@ export class DshAdapter {
       // one is a session's, never the operator's). A local process without the field ignores it.
       const processes = this.channel?.processes() ?? [];
       await link.request("adapter.sessions", {
-        ...(processes.length === 0 ? {} : { session_processes: processes.map((pid) => ({ pid })) }),
+        ...(processes.length === 0
+          ? {}
+          : {
+              session_processes: processes.map((p) =>
+                p.started_at === null ? { pid: p.pid } : { pid: p.pid, started_at: p.started_at },
+              ),
+            }),
         sessions: [
           ...[...this.owned.values()]
             .filter((i) => !pluginIds.has(i.session_id))

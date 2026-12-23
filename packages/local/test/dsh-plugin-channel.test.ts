@@ -17,6 +17,7 @@ import {
   SESSIONS_MAX,
   sessionKey,
 } from "../src/adapters/dsh/plugin-channel.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
 
 const S1 = "session-0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
 const S2 = "session-7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3";
@@ -509,4 +510,33 @@ test("problem: logged once per text, at most 8 per connection", async (t) => {
   const said = logs.filter((l) => l.startsWith("dsh plugin (tui of /h)"));
   assert.equal(said.length, 8);
   assert.equal(said.filter((l) => l.endsWith("not registered: x")).length, 1);
+});
+
+// Fails if a plugin's process is reported with the start of whatever has its id at the time of
+// the report, not of the process there when it connected (4.14 started_at): the receiver could
+// not tell that the id is another process's by now.
+test("a process's start is read once, when its plugin connects", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bl-plg-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "dsh-plugin.sock");
+  let start = "Wed Dec 23 10:00:00 2026";
+  let clock = 0;
+  const row = () => `4242 1 ${process.geteuid?.()} ${start} node node /x/front-end.js`;
+  const snapshots = new ProcessSnapshots({ now: () => (clock += 5000), read: async () => row() });
+  const ch = new PluginChannel({
+    path,
+    version: "0.3.0",
+    log: () => {},
+    isAccount: () => true,
+    snapshots,
+  });
+  await ch.listen();
+  t.after(() => ch.close());
+  const p = await plugin(t, path);
+  p.send({ type: "hello", version: "0.3.0", dsh_home: "/h", profile: "web", pid: 4242 });
+  await until(() => ch.processes().length === 1);
+  const first = [{ pid: 4242, started_at: Date.parse(start) }];
+  assert.deepEqual(ch.processes(), first);
+  start = "Wed Dec 23 11:00:00 2026";
+  assert.deepEqual(ch.processes(), first);
 });
