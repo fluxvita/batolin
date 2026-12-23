@@ -24,7 +24,7 @@ import { describe, it, type TestContext, test } from "node:test";
 import { HOOK_EVENTS, MARKED_EVENTS } from "../src/adapters/claude-code/launch.ts";
 import { entryHookSettings } from "../src/adapters/claude-code/user-settings.ts";
 import { EXIT } from "../src/cli/command.ts";
-import { confirm } from "../src/cli/commands/hook-setup.ts";
+import { confirm, writeDirForTests } from "../src/cli/commands/hook-setup.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { CLI_ENTRY, hookEntryPath, readHookEntry } from "../src/hook-entry.ts";
 import { localParts } from "../src/local/process.ts";
@@ -47,7 +47,12 @@ function entry(dir: string): string {
   return path;
 }
 
-async function run(argv: string[], env: NodeJS.ProcessEnv, input?: { tty: boolean; text: string }) {
+/** `text` answers the question to write; `allow` the one before it, on batolin's commands. */
+async function run(
+  argv: string[],
+  env: NodeJS.ProcessEnv,
+  input?: { tty: boolean; text: string; allow?: string },
+) {
   const stdout = new PassThrough();
   const stderr = new PassThrough();
   const out: string[] = [];
@@ -58,7 +63,13 @@ async function run(argv: string[], env: NodeJS.ProcessEnv, input?: { tty: boolea
   if (input !== undefined) {
     const s = new PassThrough();
     (s as unknown as { isTTY: boolean }).isTTY = input.tty;
-    s.end(input.text);
+    if (!input.tty) s.end(input.text);
+    else {
+      stderr.on("data", (d: Buffer) => {
+        if (d.toString().includes("Allow them?")) s.write(input.allow ?? "\n");
+        else if (d.toString().includes("[Y/n]")) s.end(input.text);
+      });
+    }
     stdin = s;
   }
   // The tests' own process tree may be a host session's (they may run inside one): an operator's
@@ -165,6 +176,7 @@ describe("batolin hook install", () => {
         message: "created with batolin's hooks",
         backup: null,
         skill: "added",
+        allowed: null,
       },
     ]);
     assert.deepEqual(JSON.parse(readFileSync(s.file, "utf8")), { hooks: s.wanted });
@@ -523,6 +535,7 @@ describe("batolin hook install", () => {
     stdout.on("data", (d: Buffer) => out.push(d.toString()));
     stderr.on("data", (d: Buffer) => {
       err.push(d.toString());
+      if (d.toString().includes("Allow them?")) stdin.write("\n");
       // At the prompt: the host writes the file, then the person says yes.
       if (err.join("").includes("[Y/n]")) {
         writeFileSync(s.file, '{"model": "sonnet"}\n');
@@ -807,5 +820,155 @@ describe("batolin hook install: the skill alone asked for", () => {
     const [item] = items(no.stdout) as unknown as { result: string; skill: string }[];
     assert.deepEqual([item?.result, item?.skill], ["unchanged", "skipped"]);
     assert.equal(existsSync(join(s.dir, "skills", "batolin", "SKILL.md")), false);
+  });
+});
+
+/** The rule, and the settings' `permissions.allow` (undefined: none). */
+const RULE = "Bash(batolin:*)";
+const allowIn = (file: string) =>
+  JSON.parse(readFileSync(file, "utf8")).permissions?.allow as string[] | undefined;
+
+// 4.13 "放行 batolin 的命令", decision record 0041.
+describe("batolin hook install: batolin's commands allowed", () => {
+  const recordIn = (home: string) => join(home, "allowed.json");
+  const allowedOf = (stdout: string) =>
+    (items(stdout) as unknown as { allowed: string | null }[]).map((i) => i.allowed);
+
+  // Fails if it is allowed without being asked for, the rest of the settings changes, it is not
+  // recorded by the real path, is added twice, or is not taken out with the hooks (its record
+  // too), also from a directory that is not taken in; or an empty list is left behind.
+  it("--allow-batolin: added once, recorded, taken out with the hooks", async (t) => {
+    const s = await serve(t);
+    const other = join(s.home, "other");
+    mkdirSync(other);
+    const file = join(other, "settings.json");
+    const before = { model: "opus", permissions: { deny: ["Read(x)"] } };
+    writeFileSync(file, JSON.stringify(before));
+    const at = ["--config-dir", other, "--yes", "--json"];
+    assert.deepEqual(allowedOf((await run(["hook", "install", ...at], s.env)).stdout), [null]);
+    assert.equal(allowIn(file), undefined);
+    const add = await run(["hook", "install", "--allow-batolin", ...at], s.env);
+    assert.deepEqual(allowedOf(add.stdout), ["added"], add.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
+      model: "opus",
+      permissions: { deny: ["Read(x)"], allow: [RULE] },
+      hooks: s.wanted,
+    });
+    const record = JSON.parse(readFileSync(recordIn(s.sb.home), "utf8"));
+    assert.deepEqual(record, { version: 1, dirs: [other] });
+    assert.equal(statSync(recordIn(s.sb.home)).mode & 0o777, 0o600);
+    const again = await run(["hook", "install", "--allow-batolin", ...at], s.env);
+    assert.deepEqual(allowedOf(again.stdout), ["unchanged"]);
+    assert.deepEqual(allowIn(file), [RULE]);
+    const out = await run(["hook", "uninstall", ...at], s.env);
+    assert.deepEqual(allowedOf(out.stdout), ["removed"]);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { ...before, hooks: {} });
+    assert.deepEqual(JSON.parse(readFileSync(recordIn(s.sb.home), "utf8")).dirs, []);
+  });
+
+  // Fails if a rule the person put there is recorded as batolin's, or taken out.
+  it("there already: the person's, kept when the hooks go", async (t) => {
+    const s = await serve(t);
+    writeFileSync(s.file, JSON.stringify({ permissions: { allow: ["Read", RULE] } }));
+    const add = await run(["hook", "install", "--allow-batolin", "--yes", "--json"], s.env);
+    assert.deepEqual(allowedOf(add.stdout), ["unchanged"]);
+    assert.equal(existsSync(recordIn(s.sb.home)), false);
+    const out = await run(["hook", "uninstall", "--yes", "--json"], s.env);
+    assert.deepEqual(allowedOf(out.stdout), ["kept"]);
+    assert.deepEqual(allowIn(s.file), ["Read", RULE]);
+  });
+
+  // Fails if other rules go with batolin's, or a rule the person took out meanwhile leaves its
+  // record behind (one they add later would then be taken out as batolin's).
+  it("only the same rule; one gone already: its record too", async (t) => {
+    const s = await serve(t);
+    const install = ["hook", "install", "--allow-batolin", "--yes"];
+    writeFileSync(s.file, JSON.stringify({ permissions: { allow: ["Bash(batolin status:*)"] } }));
+    await run(install, s.env);
+    await run(["hook", "uninstall", "--yes"], s.env);
+    assert.deepEqual(allowIn(s.file), ["Bash(batolin status:*)"]);
+    await run(install, s.env);
+    writeFileSync(s.file, "{}");
+    await run(["hook", "uninstall", "--yes"], s.env);
+    assert.deepEqual(JSON.parse(readFileSync(recordIn(s.sb.home), "utf8")).dirs, []);
+  });
+
+  // Fails if a record that cannot be read has a rule taken out, is written over, lets a rule be
+  // added that nothing would take out, or stops the hooks; or the person is not told.
+  it("allowed.json broken: nothing taken out nor added, and said", async (t) => {
+    const s = await serve(t);
+    await run(["hook", "install", "--allow-batolin", "--yes"], s.env);
+    writeFileSync(recordIn(s.sb.home), "{broken", { mode: 0o600 });
+    const out = await run(["hook", "uninstall", "--yes", "--json"], s.env);
+    assert.deepEqual(allowedOf(out.stdout), ["kept"]);
+    assert.deepEqual(allowIn(s.file), [RULE]);
+    assert.match(out.stderr, /stays in permissions\.allow of .*allowed\.json cannot be read/);
+    writeFileSync(s.file, "{}");
+    const add = await run(["hook", "install", "--allow-batolin", "--yes", "--json"], s.env);
+    assert.equal(add.code, EXIT.error);
+    assert.deepEqual(allowedOf(add.stdout), ["failed"]);
+    assert.deepEqual(JSON.parse(readFileSync(s.file, "utf8")), { hooks: s.wanted });
+    assert.equal(readFileSync(recordIn(s.sb.home), "utf8"), "{broken");
+  });
+
+  // Fails if the entry is written before it is recorded (a run cut short would leave one nobody
+  // takes out), or a record stays although the settings could not be written; or, the record
+  // left by a run cut short, the next install does not forget it.
+  it("recorded before the settings; taken back when they are not written", async (t) => {
+    const s = await serve(t);
+    const dirs = () => JSON.parse(readFileSync(recordIn(s.sb.home), "utf8")).dirs as string[];
+    const install = ["hook", "install", "--allow-batolin", "--yes", "--json"];
+    let atWrite: string[] = [];
+    t.after(() => {
+      delete writeDirForTests.beforeWrite;
+    });
+    writeDirForTests.beforeWrite = () => {
+      atWrite = dirs();
+      writeFileSync(s.file, '{"model": "opus"}');
+    };
+    const failed = await run(install, s.env);
+    assert.deepEqual(atWrite, [s.dir]);
+    assert.deepEqual(allowedOf(failed.stdout), ["failed"]);
+    assert.deepEqual(dirs(), []);
+    writeDirForTests.beforeWrite = () => {
+      throw new Error("cut short");
+    };
+    await run(install, s.env);
+    assert.deepEqual(dirs(), [s.dir], "cut short: a record without an entry");
+    delete writeDirForTests.beforeWrite;
+    await run(["hook", "install", "--yes"], s.env);
+    assert.deepEqual(dirs(), []);
+    assert.equal(allowIn(s.file), undefined);
+  });
+
+  // Fails if, in a terminal, what it means is not said, Enter allows it, a yes does not, or a
+  // no to writing still records it; or it is asked where it is allowed already.
+  it("in a terminal: asked, no by default", async (t) => {
+    const s = await serve(t);
+    const no = await run(["hook", "install"], s.env, { tty: true, text: "y\n" });
+    assert.match(no.stderr, /can then run any batolin command without asking/);
+    assert.equal(allowIn(s.file), undefined);
+    const declined = { tty: true, allow: "y\n", text: "n\n" };
+    const gaveUp = await run(["hook", "install"], s.env, declined);
+    assert.match(gaveUp.stderr, /Write the permission for batolin's commands \(1 file\)\?/);
+    assert.equal(allowIn(s.file), undefined);
+    assert.equal(existsSync(recordIn(s.sb.home)), false);
+    await run(["hook", "install"], s.env, { tty: true, allow: "y\n", text: "\n" });
+    assert.deepEqual(allowIn(s.file), [RULE]);
+    const again = await run(["hook", "install"], s.env, { tty: true, text: "\n" });
+    assert.doesNotMatch(again.stderr, /Allow/);
+  });
+
+  // Fails if a session may allow itself batolin's commands, or anything is written when it asks.
+  it("a session: not_allowed, nothing written", async (t) => {
+    const s = await serve(t);
+    const env = { ...s.env, CLAUDE_CODE_SESSION_ID: "x" };
+    for (const yes of [[], ["--yes"]]) {
+      const r = await run(["hook", "install", "--allow-batolin", ...yes], env);
+      assert.equal(r.code, EXIT.error);
+      assert.match(r.stderr, /not_allowed: .*does not widen its own permissions/);
+    }
+    assert.deepEqual(readdirSync(s.dir), []);
+    assert.equal(existsSync(recordIn(s.sb.home)), false);
   });
 });
