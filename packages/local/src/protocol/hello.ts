@@ -68,6 +68,12 @@ export interface AdapterDeclaration {
   default_capabilities: Capabilities;
   permission_modes: string[];
   skip_permission_modes: string[];
+  /**
+   * 4.14 `read_only_permission_modes`, optional, each in `permission_modes`: a seat batolin
+   * started in one of them does not change batolin's configuration (4.13). Absent means none;
+   * kept absent when the declaration leaves it out.
+   */
+  read_only_permission_modes?: string[];
   host_tags: string[];
   account_env: string[];
   /**
@@ -377,6 +383,17 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   }
   within("session_env", "session_only_env");
   within("skip_permission_modes", "permission_modes");
+  const readOnly = optionalStrings(
+    value,
+    "read_only_permission_modes",
+    "adapter.read_only_permission_modes",
+  );
+  const unknown = readOnly?.find((mode) => !lists.permission_modes.includes(mode));
+  if (unknown !== undefined) {
+    throw bad(
+      `adapter.read_only_permission_modes has ${echo(unknown)}, which adapter.permission_modes does not list`,
+    );
+  }
   const accounts = oneOf(value["accounts"], "accounts", ["config_dir", "single"] as const);
   const instances = oneOf(value["instances"], "instances", ["resident", "per_batch"] as const);
   const defaultAccount = oneOf(value["default_account"], "default_account", [
@@ -410,6 +427,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
       "adapter.default_capabilities",
     ),
     ...lists,
+    ...(readOnly === undefined ? {} : { read_only_permission_modes: readOnly }),
     open_command: openCommand(value["open_command"], Object.hasOwn(value, "open_command")),
     ...attachField(value),
     ...(accounts === undefined ? {} : { accounts }),

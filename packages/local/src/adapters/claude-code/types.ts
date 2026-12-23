@@ -62,6 +62,7 @@ export interface AdapterDeclaration {
   permission_modes: string[];
   /** Those of permission_modes that skip confirmation (4.11). */
   skip_permission_modes: string[];
+  read_only_permission_modes?: string[];
   /**
    * How to open a session the host's own way (4.14 `open_command`): an argv template with one
    * placeholder, `{session_id}` or `{host_id}`, exactly once, filled in literally by the local

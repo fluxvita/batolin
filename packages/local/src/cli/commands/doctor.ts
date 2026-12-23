@@ -34,7 +34,7 @@ import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
-import { validateConfig } from "../../protocol/config.ts";
+import { type DeclaredSeat, validateConfig } from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
@@ -439,6 +439,29 @@ export function seatChecks(
   return found;
 }
 
+/**
+ * Seats whose start.argv gives Claude Code a permission mode that start.permission_mode does not
+ * say (4.13): batolin does not read a host's options, so it does not know a read-only one.
+ */
+export function modeInArgvChecks(
+  seats: readonly Pick<DeclaredSeat, "line" | "name" | "kind" | "start">[],
+): Finding[] {
+  return seats
+    .filter(
+      ({ kind, start }) =>
+        kind === "claude-code" &&
+        start !== null &&
+        start.permission_mode === null &&
+        start.argv.some((a) => a === "--permission-mode" || a.startsWith("--permission-mode=")),
+    )
+    .map(({ line, name }) => ({
+      level: "warning",
+      code: "permission_mode_in_argv",
+      host: "claude-code",
+      message: `the seat ${line}:${name} gives --permission-mode in start.argv, which batolin does not read: write it as start.permission_mode, or a read-only seat is not kept from changing batolin's configuration`,
+    }));
+}
+
 /** How far back doctor looks for callers whose processes could not be read. */
 const LOOKUP_WINDOW_MS = 60 * 60 * 1000;
 
@@ -721,8 +744,9 @@ export async function doctorReport(
     let enabled = false;
     try {
       const text = readOwnFile(join(own.home, "config.json"));
-      enabled =
-        text !== null && validateConfig(text).config?.adapters.get("antigravity")?.enabled === true;
+      const config = text === null ? null : validateConfig(text).config;
+      enabled = config?.adapters.get("antigravity")?.enabled === true;
+      checks.push(...modeInArgvChecks(config?.seats ?? []));
     } catch {
       // Not readable: the rules checks say why.
     }

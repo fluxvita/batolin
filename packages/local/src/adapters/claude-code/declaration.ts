@@ -73,6 +73,9 @@ export const PERMISSION_MODES = [
  */
 export const SKIP_PERMISSION_MODES = ["bypassPermissions"] as const;
 
+/** The permission modes that are read-only (4.13, 4.14 `read_only_permission_modes`). */
+export const READ_ONLY_PERMISSION_MODES = ["plan"] as const;
+
 /**
  * How to open a session the host's own way (4.14 `open_command`): `claude attach` with the short
  * id `claude agents` lists, which this adapter reports as `host_id`. attach opens a running
@@ -104,6 +107,7 @@ export function declaration(
     session_only_env: [...SESSION_ONLY_ENV],
     permission_modes: [...PERMISSION_MODES],
     skip_permission_modes: [...SKIP_PERMISSION_MODES],
+    read_only_permission_modes: [...READ_ONLY_PERMISSION_MODES],
     open_command: OPEN_COMMAND === null ? null : [...OPEN_COMMAND],
     // Entering a running session is attaching to it, by the same short id (4.14).
     attach_command: [...ATTACH_COMMAND],

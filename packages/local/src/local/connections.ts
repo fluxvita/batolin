@@ -105,6 +105,8 @@ export interface StreamHandler {
 export interface Handlers {
   /** Identifies the caller from a valid hello; throws (or rejects with) ProtocolError to refuse. */
   identify(hello: Hello, conn: Conn): Caller | Promise<Caller>;
+  /** Runs before a request's own handler; throws ProtocolError to refuse it. */
+  guard?(ctx: RequestContext): void;
   /** A refused request's error as this connection is told it. */
   explain?(conn: Conn, error: ProtocolError): ProtocolError;
   /** Runs when a connection has closed. */
@@ -638,6 +640,7 @@ export class Connections {
         conn.streams.set(id, stream);
         result = await handler.open(ctx, stream);
       } else if (this.handlers.requests.has(op)) {
+        this.handlers.guard?.(ctx);
         result = await (this.handlers.requests.get(op) as RequestHandler)(ctx);
       } else {
         throw new ProtocolError("unknown_op", `unknown request ${JSON.stringify(op)}`);

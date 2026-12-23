@@ -89,6 +89,8 @@ export interface StartDeps {
   /** The process table and an environment reader, for the running hosts' accounts (tests). */
   processes?: () => Promise<CommandTable | null>;
   readEnv?: EnvReader;
+  /** Reads the process table once, for whether there is a ps at all (tests). */
+  snapshots?: () => ProcessSnapshots;
   /** Homebrew's and the system's bin directories to look in for the hosts (tests: none). */
   systemDirs?: readonly { dir: string; found_by: HostFoundBy }[];
   /** Points the fixed hook entry (writeHookEntry; tests). */
@@ -534,6 +536,15 @@ export function startCommand(deps: StartDeps = {}): Command {
     },
     async run(ctx, { values, positionals }) {
       if (positionals.length > 0) throw new UsageError("takes no arguments");
+      // Without ps every command would count as a session's (4.2, 4.13): said before anything.
+      const ps = (deps.snapshots ?? (() => new ProcessSnapshots()))();
+      if ((await ps.fresh()) === null && ps.failure === "missing") {
+        throw new RequestError({
+          code: "not_allowed",
+          message:
+            "batolin needs ps, which is not on this computer: install it (on Debian and Ubuntu the package procps), then run batolin start again; nothing was changed",
+        });
+      }
       // Sessions too (4.13 "接入命令"), as if not in a terminal. Told before anything is started
       // when this environment is a session's; again once connected, by the connection.
       const yes = values["yes"] === true;
