@@ -95,6 +95,9 @@ export function joined(all: Devices, box: Device, laptop: Device, port: number):
           },
         ],
         onOutput: (text) => {
+          const now = /^Check code .*: (\S+)\n[\s\S]*?batolin device approve (\S+)\n/m.exec(text);
+          if (now !== null) return approve(now[2] as string, now[1] as string);
+          // As batolin up to 0.2.1 says it: some of these run one on this end.
           const m = /user code .*: +(\S+)\n +check code .*: +(\S+)\n/.exec(text);
           return m === null ? null : approve(m[1] as string, m[2] as string);
         },
