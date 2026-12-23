@@ -42,7 +42,7 @@ export const SOCKET_PATH_MAX = 104;
 /** How long a connection has to say hello before it is closed (it holds a place meanwhile). */
 const HELLO_TIMEOUT_MS = 5_000;
 /** How long a deliver waits for the plugin's answer. */
-const DELIVER_TIMEOUT_MS = 30_000;
+export const DELIVER_TIMEOUT_MS = 30_000;
 /** The most publish requests in flight on one connection; one more fails at once (guardrail). */
 export const PUBLISH_IN_FLIGHT_MAX = 8;
 /** A request id's longest form: the plugin's, echoed back. */
@@ -96,6 +96,8 @@ export interface ChannelOptions {
   isAccount: (dshHome: string) => boolean;
   /** How long a connection has to say hello (tests). */
   helloTimeoutMs?: number;
+  /** How long a plugin has to answer a batch (tests). */
+  answerTimeoutMs?: number;
   onEvent?: (event: PluginEvent) => void;
   /** A publish from the connection holding the session; none: every one fails. */
   onPublish?: (p: PluginPublish) => Promise<PublishAnswer>;
@@ -227,7 +229,7 @@ export class PluginChannel {
       const timer = setTimeout(() => {
         conn.waiting.delete(id);
         resolve({ ok: false, error: "no_answer" });
-      }, DELIVER_TIMEOUT_MS);
+      }, this.o.answerTimeoutMs ?? DELIVER_TIMEOUT_MS);
       timer.unref();
       conn.waiting.set(id, (r) => {
         clearTimeout(timer);
