@@ -1,7 +1,10 @@
 // Plain-text output for the command line.
 
-/** Left-aligned columns separated by two spaces; trailing spaces trimmed. */
-export function table(header: string[], rows: string[][]): string {
+import { seen } from "./seen.ts";
+
+/** Left-aligned columns separated by two spaces; trailing spaces trimmed. A row is one line. */
+export function table(header: string[], given: string[][]): string {
+  const rows = given.map((r) => r.map(seen));
   const widths = header.map((h, i) => Math.max(h.length, ...rows.map((r) => (r[i] ?? "").length)));
   const fmt = (r: string[]) =>
     r

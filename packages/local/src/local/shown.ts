@@ -4,7 +4,7 @@
 
 import { isCanonicalUlid } from "@fluxvita/batolin-protocol/names.ts";
 import type { Shown } from "../adapters/claude-code/types.ts";
-import { UNSEEN } from "../adapters/transcript.ts";
+import { seenText } from "../seen.ts";
 import {
   DEFAULT_TRUNCATE_BYTES,
   type FormatMessage,
@@ -64,13 +64,10 @@ function bodyOf(m: FormatMessage, options: Pick<FormatOptions, "truncateBytes" |
   const limit = options.truncateBytes ?? DEFAULT_TRUNCATE_BYTES;
   const size = bytes(m.body);
   const body = size > limit ? truncateUtf8(m.body, limit) : m.body;
-  const seen = body
-    .replace(/\r\n/g, "\n")
-    .replace(/\n$/, "")
-    .replace(UNSEEN, (c) => (c === "\n" || c === "\t" ? c : "?"));
-  if (size <= limit) return seen;
+  const text = seenText(body).replace(/\n$/, "");
+  if (size <= limit) return text;
   const id = options.short?.(m.id as string) ?? (m.id as string);
-  return `${seen}\n[truncated: ${bytes(body)} of ${size} bytes; batolin msg get ${id}]`;
+  return `${text}\n[truncated: ${bytes(body)} of ${size} bytes; batolin msg get ${id}]`;
 }
 
 /** The parts, an empty line apart, within SHOWN_MAX_BYTES; cut, the last line says so. */

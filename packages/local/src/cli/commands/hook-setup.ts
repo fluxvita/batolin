@@ -43,6 +43,7 @@ import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
 import { hookEntryPath, isHookEntryFile, readHookEntry } from "../../hook-entry.ts";
 import { validateConfig } from "../../protocol/config.ts";
+import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseSessionDir, SetupRecorder, setupConnection } from "../setup-run.ts";
@@ -563,7 +564,7 @@ async function runHooks(
   }
 
   const out = (text: string) => {
-    if (!ctx.json) ctx.stdout.write(`${text}\n`);
+    if (!ctx.json) ctx.stdout.write(`${seen(text)}\n`);
   };
   const toWrite = plans.filter((p) => p.write !== null || p.skill?.change != null);
   // The directories something was to be written in: only theirs get a result line after the
@@ -654,8 +655,8 @@ async function runHooks(
       .filter((r) => planned.has(r) || skillLine(r) !== null)
       .map((r) =>
         [
-          `${r.settings}: ${r.result}: ${r.message}`,
-          ...(r.backup === null ? [] : [`  the file as it was: ${r.backup}`]),
+          seen(`${r.settings}: ${r.result}: ${r.message}`),
+          ...(r.backup === null ? [] : [seen(`  the file as it was: ${r.backup}`)]),
           ...(skillLine(r) === null ? [] : [skillLine(r) as string]),
         ].join("\n"),
       )

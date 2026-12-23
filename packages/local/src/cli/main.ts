@@ -20,6 +20,7 @@ import { upstreamForEnv } from "../cloud/deployment.ts";
 import { UnsafeHomeError } from "../home.ts";
 import { ProcessSnapshots } from "../local/proctree.ts";
 import { LOCAL_STOP_WAIT_MS } from "../local/stop.ts";
+import { seenText } from "../seen.ts";
 import { VERSION } from "../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "./command.ts";
 import { accountAdd, accountLs, accountRm } from "./commands/account.ts";
@@ -297,8 +298,10 @@ export async function main(
       return client;
     },
     emit(result, text) {
+      // Every command's text, whatever it holds of others': nothing a terminal would act on.
+      // A command keeps what is on one line of its own to that line (seen).
       if (globals.json) io.stdout.write(`${JSON.stringify(result)}\n`);
-      else out(text());
+      else out(seenText(text()));
     },
     readStdin: () => readAll(io.stdin),
   };
@@ -377,7 +380,7 @@ async function explainRefusal(e: unknown, io: Io): Promise<void> {
 
 /** Maps an error to its message and exit code (4.13). */
 function report(e: unknown, command: Command, json: boolean, io: Io): number {
-  const err = (text: string) => io.stderr.write(`${text}\n`);
+  const err = (text: string) => io.stderr.write(`${seenText(text)}\n`);
   const asJson = (code: string, message: string, details: Record<string, unknown> = {}) =>
     io.stdout.write(`${JSON.stringify({ error: { code, message, ...details } })}\n`);
   if (e instanceof UsageError) {
