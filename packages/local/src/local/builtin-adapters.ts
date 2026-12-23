@@ -109,6 +109,7 @@ export const BUILTIN_HOST_LOOKUP: Record<string, HostLookup> = {
     command: "dsh",
     range: DSH_RANGE,
     installDirs: ["~/.local/share/dsh/bin"],
+    scratchEnv: "DSH_HOME",
   },
   codex: { command: "codex", range: null, installDirs: [], scratchEnv: "CODEX_HOME" },
 };

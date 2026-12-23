@@ -366,7 +366,7 @@ test("explicit hosts: the version is read with an account directory of its own",
   assert.deepEqual(
     explicit.map((h) => [h, BUILTIN_HOST_LOOKUP[h]?.scratchEnv]),
     [
-      ["dsh", undefined],
+      ["dsh", "DSH_HOME"],
       ["codex", "CODEX_HOME"],
     ],
   );

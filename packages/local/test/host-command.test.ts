@@ -145,6 +145,6 @@ test("findDsh: a recorded dsh named otherwise is not run", async (t) => {
   const ctx = {
     env: { BATOLIN_HOME: home, HOME: d, PATH: "/usr/bin:/bin" },
   } as unknown as CommandContext;
-  assert.deepEqual(await findDsh(ctx, undefined, join(d, ".dsh"), evil), { exe: good });
+  assert.deepEqual(await findDsh(ctx, undefined, evil), { exe: good });
   assert.equal(existsSync(mark), false, "the one named otherwise never ran");
 });

@@ -178,6 +178,20 @@ export function runVersion(
   });
 }
 
+/**
+ * Runs `fn` with an empty directory only this user can open, removed after: a host asked for its
+ * version alone may write into the account directory it is given.
+ */
+export async function withScratchDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), "batolin-version-"));
+  try {
+    return await fn(dir);
+  } finally {
+    // What was run is over; a file something it left behind still writes is tried again.
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
 /** Reads a version with `scratchEnv` naming an empty directory of its own, removed after. */
 async function versionIn(
   scratchEnv: string | undefined,
@@ -185,13 +199,7 @@ async function versionIn(
   read: (env: NodeJS.ProcessEnv) => Promise<string | null>,
 ): Promise<string | null> {
   if (scratchEnv === undefined) return read(env);
-  const dir = mkdtempSync(join(tmpdir(), "batolin-version-"));
-  try {
-    return await read({ ...env, [scratchEnv]: dir });
-  } finally {
-    // What was run has been killed; a file it was still writing is tried again.
-    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
-  }
+  return withScratchDir((dir) => read({ ...env, [scratchEnv]: dir }));
 }
 
 /** Whether `version` is within `range` (a semver range of `>=`, `<`, `^` and `||` terms). */
