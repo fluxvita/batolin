@@ -4105,6 +4105,22 @@ describe("a session that joined a seat (4.2, 0045)", () => {
     assert.equal(s.held("dev"), "late");
   });
 
+  // Fails if, the seat free between two lists, one of its name takes it before one that joined it and
+  // has waited longer.
+  it("free between two lists: still the one that waited", async (t) => {
+    const s = await rig(t);
+    const [a, b] = [session("a"), session("b", "b", 4501)];
+    await s.list(a, b);
+    ok(await s.give("a", "dev"));
+    ok(await s.give("b", "dev"));
+    await s.list(a, b);
+    s.store.identities.endInstance(
+      s.store.identities.seat("default", "dev")?.instance?.seq as number,
+    );
+    assert.equal(code(await s.claim("n", "dev", 4503)), "taken");
+    assert.equal(s.held("dev"), "a");
+  });
+
   // Fails if a closed session comes back to a seat another has taken since; or its record goes by
   // a list that did not cover its account.
   it("another session took the seat: the closed one's record is void", async (t) => {

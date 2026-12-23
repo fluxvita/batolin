@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext, test } from "node:test";
 import { declaration as antigravity } from "../src/adapters/antigravity/declaration.ts";
+import { declaration as claude } from "../src/adapters/claude-code/declaration.ts";
 import type { AdapterDeclaration } from "../src/adapters/claude-code/types.ts";
 import { declaration as dsh } from "../src/adapters/dsh/declaration.ts";
 import { main } from "../src/cli/main.ts";
@@ -495,6 +496,41 @@ describe("the processes an adapter reports (4.14 session_processes)", () => {
     await tell(["d1"]);
     await a.request("adapter.sessions", report([]));
     assert.equal((await chosen(s, { pid: 300 })).from, "default", "not in the last report");
+  });
+
+  // Fails if a session that registers itself is not kept as one that joined when its process tells
+  // which it is, or is when only its marker does (anyone can write one) or a hook registered it.
+  it("registered by the command: kept, when its process tells which session it is", async (t) => {
+    const text = [
+      row(200, 1, "claude", "claude --resume x"),
+      row(300, 200, "node", `${NODE} ${CLI} seat register dev`),
+    ].join("\n");
+    const s = await serve(t, text);
+    const a = await s.adapter(claude(null));
+    const env = { CLAUDE_CONFIG_DIR: "" };
+    const listed = { session_id: "c1", pid: 200, name: "notes", status: "idle", state: null };
+    const r = await a.request("adapter.sessions", {
+      ...{ listed: [env], sessions: [{ ...listed, host_env: env }] },
+    });
+    assert.equal(r["ok"], true, JSON.stringify(r));
+    /** Registers, then ends that instance; the records there are. */
+    const register = async (name: string, via: string, hello: Record<string, unknown>) => {
+      const { conn } = await s.hello(hello);
+      const got = await conn.request("seat.register", { name, via });
+      assert.equal(got["ok"], true, JSON.stringify(got));
+      const live = s.store.identities.seat("default", name)?.instance?.seq as number;
+      s.store.identities.endInstance(live);
+      return s.store.joins
+        .ofHost("claude-code")
+        .map((j) => [j.sessionId, j.seat, j.by, j.name, j.pid]);
+    };
+    const hint = { session_hint: { host: "claude-code", session_id: "c1" } };
+    assert.deepEqual(await register("hooked", "env", { pid: 300 }), []);
+    assert.deepEqual(await register("marked", "command", hint), []);
+    assert.deepEqual(await register("dev", "command", { pid: 300 }), [
+      ["c1", "dev", "session", "notes", 200],
+    ]);
+    assert.notEqual(s.store.joins.ofHost("claude-code")[0]?.pidStart, null);
   });
 
   // Fails if a session that is known (its marker), or a person, is told what is for one that is
