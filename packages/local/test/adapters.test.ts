@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
+import { seatChecks } from "../src/cli/commands/doctor.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import type { Link } from "../src/cloud/cloud-link.ts";
 import { deviceKey } from "../src/device-key.ts";
@@ -265,17 +266,12 @@ describe("dsh's scan list (4.11 dsh)", () => {
     });
     const a = await s.adapter(DSH);
     assert.deepEqual((await a.event("instances"))["scan"], [{ DSH_HOME: "/work" }]);
-    // A seat of batolin's started under an environment not taken in: its instance's environment
-    // is not scanned either.
-    const launch = await a.event("launch");
-    ok(
-      await a.conn.request("adapter.started", {
-        launch: launch["launch"],
-        session_id: "s9",
-        pid: null,
-        capabilities: { push: ["turn"], confirms: false },
-      }),
-    );
+    // A seat of batolin's under an environment not taken in is not started (4.8), and its
+    // environment is not scanned either.
+    const rev = ok(await (await s.open()).request("status.get", { seat: "rev" })) as unknown as {
+      launcher: { code: string };
+    }[];
+    assert.equal(rev[0]?.launcher.code, "account_not_taken_in");
     const claim = (session: string, home: string) =>
       a.conn.request("adapter.claim", {
         line: "default",
@@ -2507,11 +2503,33 @@ describe("the push path (4.14 deliver)", () => {
       ids.push(await s.send(`n${i}`, "now"));
       assert.equal((await s.delivers(1)).length, 1, `batch ${i}`);
     }
+    const filled = Date.now();
     const held = await s.send("held", "now");
     assert.deepEqual(await s.delivers(), [], "eight not finished: no ninth");
     assert.equal(delivery(s, held)?.stage, "queued");
+    // Said to who asks (4.14 `batches_full`), and by doctor; not of a seat below the limit.
+    const objects = async () =>
+      ok(await s.orch.request("status.get", {})) as unknown as Parameters<typeof seatChecks>[0];
+    const full = (await objects()).find((o) => o.seat === "dev");
+    assert.equal(full?.batches_full?.batches, MAX_PENDING_BATCHES);
+    assert.equal(full?.batches_full?.launched, true);
+    const since = Date.parse(full?.batches_full?.since ?? "");
+    assert.ok(since >= filled - 1000 && since <= Date.now(), "since the eighth");
+    const said = seatChecks([full as NonNullable<typeof full>]).find(
+      (f) => f.code === "batches_full",
+    );
+    assert.equal(said?.level, "warning");
+    assert.match(
+      said?.message ?? "",
+      /^seat dev on line default was handed 8 batches .* new messages wait/,
+    );
     // The turn ends: the eight are finished (pushed into a running turn, now; 4.14 "结束").
     ok(await s.report("idle", "idle"));
+    const after = (await objects()).find((o) => o.seat === "dev");
+    assert.equal(after?.batches_full, null);
+    assert.ok(
+      !seatChecks([after as NonNullable<typeof after>]).some((f) => f.code === "batches_full"),
+    );
     const [next] = await s.delivers(1);
     assert.deepEqual(next?.["ids"], [held]);
   });
@@ -2554,6 +2572,14 @@ describe("the push path (4.14 deliver)", () => {
     assert.equal(delivery(s, held)?.stage, "queued");
     ok(await s.report("idle", "idle"));
     assert.deepEqual((await s.delivers(1))[0]?.["ids"], [held]);
+    // One a person opened, full: told apart from one batolin started.
+    const toPal = (i: number) =>
+      s.orch.request("msg.publish", { subject: "seat.pal", body: `p${i}`, deliver: "now" });
+    for (let i = 1; i < MAX_PENDING_BATCHES; i++) {
+      ok(await toPal(i));
+      assert.equal((await s.delivers(1)).length, 1);
+    }
+    assert.equal(s.local.delivery?.batchesFull("default", "pal")?.launched, false);
     // Nothing is kept of a seat unregistered.
     const { pushedTo } = s.local.delivery as unknown as { pushedTo: Map<string, unknown> };
     assert.deepEqual([...pushedTo.keys()].sort(), ["default\u0000dev", "default\u0000pal"]);
