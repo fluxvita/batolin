@@ -13,10 +13,12 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { PLUGIN_PACKAGE, pluginFiles } from "../../adapters/dsh/plugin-files.ts";
+import type { Client } from "../../client.ts";
 import { resolveHome } from "../../home.ts";
 import { PROFILE_NAME } from "../../local/account-refs.ts";
+import { readHosts } from "../../local/host-exe.ts";
 import { VERSION } from "../../version.ts";
 import { type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
@@ -56,8 +58,12 @@ function runDsh(
     let output = "";
     let child: ReturnType<typeof spawn>;
     try {
+      // A path: its own directory first on PATH, so npm's script finds its install's node.
+      const path = exe.startsWith("/")
+        ? `${dirname(exe)}${delimiter}${ctx.env["PATH"] ?? ""}`
+        : (ctx.env["PATH"] ?? "");
       child = spawn(exe, args, {
-        env: { ...ctx.env, DSH_HOME: dshHome },
+        env: { ...ctx.env, PATH: path, DSH_HOME: dshHome },
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (error) {
@@ -119,7 +125,11 @@ export const removeCommand = (dshHome: string, profile: string) =>
 
 /** The dsh to run, checked to be 0.3 (the plugin's engines). */
 async function dshOf(ctx: CommandContext, values: Record<string, unknown>, dshHome: string) {
-  const exe = typeof values["dsh"] === "string" && values["dsh"] !== "" ? values["dsh"] : "dsh";
+  // --dsh, else the dsh batolin start found (hosts.json), else `dsh` on PATH (4.13 step 2).
+  const exe =
+    typeof values["dsh"] === "string" && values["dsh"] !== ""
+      ? values["dsh"]
+      : (readHosts(resolveHome(ctx.env))["dsh"]?.exe ?? "dsh");
   const v = await dshVersion(ctx, exe, dshHome);
   if (!v.ok)
     throw new UsageError(`${exe} is not dsh 0.3 (${v.version}): name it with --dsh <path>`);
@@ -171,7 +181,6 @@ export async function dshAccountAdd(
   const session = await isSession(ctx, client);
   if (session) refuseSessionDir(dshHome, "account add", "dsh");
   const config = join(resolveHome(ctx.env), "config.json");
-  const pluginDir = join(resolveHome(ctx.env), "dsh-plugin");
   const out = (line: string) => {
     if (!ctx.json) ctx.stdout.write(`${line}\n`);
   };
@@ -201,7 +210,32 @@ export async function dshAccountAdd(
   )) as { changed: boolean };
   out(added.changed ? `batolin takes in ${dshHome} now` : `${dshHome} is taken in already`);
   if (profile === null || exe === null) return EXIT.ok;
-  // The plugin's files, as this batolin's version writes them, then dsh's own install.
+  const failure = await putPlugin(ctx, client, recorder, exe, dshHome, profile);
+  if (failure !== null) {
+    ctx.stderr.write(
+      `batolin: the account is taken in, the plugin is not in ${profile}: ${failure}\n`,
+    );
+    return EXIT.error;
+  }
+  out(`batolin's dsh plugin is in ${profile}: restart dsh with that profile to load it`);
+  return EXIT.ok;
+}
+
+/**
+ * Puts batolin's plugin into a profile of a dsh account taken in (4.11 "dsh"): its files as this
+ * batolin writes them, dsh's own `plugin add`, then the profile recorded (accounts.json
+ * `profiles`), so account rm and uninstall take it out again. The failure's text, or null.
+ * Shared by account add --host dsh --profile and start (4.13 step 2).
+ */
+export async function putPlugin(
+  ctx: CommandContext,
+  client: Client,
+  recorder: SetupRecorder,
+  exe: string,
+  dshHome: string,
+  profile: string,
+): Promise<string | null> {
+  const pluginDir = join(resolveHome(ctx.env), "dsh-plugin");
   mkdirSync(pluginDir, { recursive: true, mode: 0o700 });
   for (const [name, text] of Object.entries(pluginFiles(VERSION))) {
     writeFileSync(join(pluginDir, name), text, { mode: 0o600 });
@@ -214,20 +248,16 @@ export async function dshAccountAdd(
     `file:${pluginDir}`,
   ]);
   if (r.code !== 0) {
-    await recorder.failed([join(profileDir as string, "package.json")], r.output.slice(0, 1024));
-    ctx.stderr.write(
-      `batolin: the account is taken in, the plugin is not in ${profile}: ${r.output.trim().slice(0, 400)}\n`,
-    );
-    return EXIT.error;
+    const packageJson = join(dshHome, "profiles", profile, "package.json");
+    await recorder.failed([packageJson], r.output.slice(0, 1024));
+    return r.output.trim().slice(0, 400) || `dsh exited ${r.code}`;
   }
-  // Recorded once it is in, so account rm and uninstall take it out of this profile.
   await client.request(
     "account.add",
     { host: "dsh", env: { DSH_HOME: dshHome }, profile },
     { signal: ctx.signal },
   );
-  out(`batolin's dsh plugin is in ${profile}: restart dsh with that profile to load it`);
-  return EXIT.ok;
+  return null;
 }
 
 export async function dshAccountRm(

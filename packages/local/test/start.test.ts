@@ -101,7 +101,14 @@ describe("batolin start", () => {
     const r = await cli(["start", "--yes", "--line", "proj", "--json"], s.env);
     assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
     const json = JSON.parse(r.stdout);
-    assert.deepEqual(Object.keys(json).sort(), ["accounts", "doctor", "line", "local"]);
+    assert.deepEqual(Object.keys(json).sort(), ["accounts", "doctor", "hosts", "line", "local"]);
+    // Each builtin host looked for (4.13 step 2): what was found depends on this machine, the
+    // shape does not.
+    assert.deepEqual(Object.keys(json.hosts).sort(), ["antigravity", "claude-code", "dsh"]);
+    for (const h of Object.values(json.hosts) as { exe: unknown; tried: unknown }[]) {
+      assert.ok(h.exe === null || typeof h.exe === "string");
+      assert.ok(Array.isArray(h.tried));
+    }
     const byDir = new Map(json.accounts.map((a: { config_dir: string }) => [a.config_dir, a]));
     assert.deepEqual(byDir.get(join(s.home, ".claude")), {
       host: "claude-code",
@@ -753,5 +760,132 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
       [true, "updated"],
       withAccount.stdout,
     );
+  });
+});
+
+describe("start: the hosts' executables (4.13 step 2)", () => {
+  // Fails if --exe or --dsh is not parsed into one absolute path per known host, or an unknown
+  // host, a relative path or a host given twice is taken.
+  it("parseExeGiven", async () => {
+    const { parseExeGiven } = await import("../src/cli/commands/start.ts");
+    assert.deepEqual(parseExeGiven(["claude-code=/a/claude"], "~/b/dsh", "/home/u"), {
+      "claude-code": "/a/claude",
+      dsh: "/home/u/b/dsh",
+    });
+    for (const [exe, dsh] of [
+      [["nope=/x"], undefined],
+      [["dsh=relative"], undefined],
+      [["dsh"], undefined],
+      [["dsh=/a"], "/b"],
+    ] as [string[], string | undefined][]) {
+      assert.throws(() => parseExeGiven(exe, dsh, "/home/u"), /--exe/, JSON.stringify(exe));
+    }
+  });
+
+  // Fails if a dsh given with --exe is not checked by its --version and recorded in hosts.json,
+  // what start says of it is not in --json, or one of a version the plugin does not take is
+  // recorded.
+  it("--exe dsh=<path>: checked, recorded; a 0.2 refused", async (t) => {
+    const s = await serve(t);
+    const bin = join(s.home, "elsewhere-bin");
+    mkdirSync(bin, { recursive: true });
+    const good = join(bin, "dsh");
+    writeFileSync(good, '#!/bin/sh\necho "0.3.0-rc.4"\n', { mode: 0o755 });
+    const r = await cli(
+      ["start", "--yes", "--line", "proj", "--exe", `dsh=${good}`, "--json"],
+      s.env,
+    );
+    assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
+    const json = JSON.parse(r.stdout);
+    assert.deepEqual(
+      {
+        exe: json.hosts.dsh.exe,
+        version: json.hosts.dsh.version,
+        found_by: json.hosts.dsh.found_by,
+      },
+      { exe: good, version: "0.3.0-rc.4", found_by: "given" },
+    );
+    const hosts = JSON.parse(readFileSync(join(s.sb.home, "hosts.json"), "utf8"));
+    assert.deepEqual(hosts.hosts.dsh, { exe: good, version: "0.3.0-rc.4", found_by: "given" });
+    mkdirSync(join(bin, "old"), { recursive: true });
+    writeFileSync(join(bin, "old", "dsh"), '#!/bin/sh\necho "0.2.2-rc.1"\n', { mode: 0o755 });
+    const r2 = await cli(
+      ["start", "--yes", "--exe", `dsh=${join(bin, "old", "dsh")}`, "--json"],
+      s.env,
+    );
+    const j2 = JSON.parse(r2.stdout);
+    assert.equal(j2.hosts.dsh.exe, null);
+    assert.deepEqual(j2.hosts.dsh.tried, [
+      { path: join(bin, "old", "dsh"), version: "0.2.2-rc.1" },
+    ]);
+    const kept = JSON.parse(readFileSync(join(s.sb.home, "hosts.json"), "utf8"));
+    assert.equal(
+      kept.hosts.dsh.exe,
+      good,
+      "the one recorded before is not replaced by a refused one",
+    );
+  });
+});
+
+describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
+  // Fails if, with --yes, a profile not named with --dsh-profile gets the plugin, the named one
+  // does not (dsh's own `plugin add`, then recorded in accounts.json), a profile with it already
+  // is not shown so, or a named profile that does not exist is not a usage error.
+  it("--dsh-profile: only those named; recorded; a missing one refused", async (t) => {
+    const s = await serve(t);
+    const dshHome = join(s.home, ".dsh");
+    for (const p of ["web", "dsh-tui"])
+      mkdirSync(join(dshHome, "profiles", p), { recursive: true });
+    const bin = join(s.home, "dsh-bin");
+    mkdirSync(bin, { recursive: true });
+    const log = join(s.home, "dsh-calls.log");
+    const fakeDsh = join(bin, "dsh");
+    writeFileSync(
+      fakeDsh,
+      `#!/bin/sh\necho "$*" >> ${JSON.stringify(log)}\n[ "$1" = "--version" ] && echo 0.3.0-rc.4\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    const add = await cli(["account", "add", "--host", "dsh", "--yes"], s.env);
+    assert.equal(add.code, EXIT.ok, add.stderr);
+    const r = await cli(
+      [
+        "start",
+        "--yes",
+        "--line",
+        "proj",
+        "--exe",
+        `dsh=${fakeDsh}`,
+        "--dsh-profile",
+        "web",
+        "--json",
+      ],
+      s.env,
+    );
+    assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
+    const dsh = (
+      JSON.parse(r.stdout).accounts as { host: string; profiles?: unknown; dsh?: unknown }[]
+    ).find((a) => a.host === "dsh");
+    assert.deepEqual(dsh?.dsh, { path: fakeDsh, version: "0.3.0-rc.4" });
+    assert.deepEqual(dsh?.profiles, [
+      { name: "dsh-tui", plugin: "skipped" },
+      { name: "web", plugin: "added" },
+    ]);
+    const calls = readFileSync(log, "utf8");
+    assert.match(calls, /plugin --profile web add file:/);
+    assert.doesNotMatch(calls, /--profile dsh-tui/);
+    const again = await cli(["start", "--yes", "--exe", `dsh=${fakeDsh}`, "--json"], s.env);
+    const shown = (
+      JSON.parse(again.stdout).accounts as { host: string; profiles?: unknown }[]
+    ).find((a) => a.host === "dsh");
+    assert.deepEqual(shown?.profiles, [
+      { name: "dsh-tui", plugin: "skipped" },
+      { name: "web", plugin: "installed" },
+    ]);
+    const missing = await cli(
+      ["start", "--yes", "--exe", `dsh=${fakeDsh}`, "--dsh-profile", "nope"],
+      s.env,
+    );
+    assert.equal(missing.code, EXIT.usage, missing.stderr);
+    assert.match(missing.stderr, /has no profile nope/);
   });
 });
