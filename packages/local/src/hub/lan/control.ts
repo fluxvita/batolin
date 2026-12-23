@@ -13,6 +13,7 @@ import { withoutSessionVariables } from "../../env.ts";
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { HOME_ENV, prepareHome } from "../../home.ts";
 import { processAlive } from "../../local/lock.ts";
+import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
 import { holderAuthorization, holderConfirmed, LOCK_FILE, recordedKey } from "../process.ts";
 import { nextStep, readAcceptRecord } from "./accept-record.ts";
 import { initNetwork } from "./accounts.ts";
@@ -27,6 +28,7 @@ import {
   type Listen,
   readHub,
 } from "./hub-data.ts";
+import { reportedVersion } from "./hub-schema.ts";
 import { HUB_STATUS_PATH, HUB_USER_RESET_PATH, openLanStores } from "./start.ts";
 
 /** The hub's directory under the data directory (5.11: `hub/`, the owner's only). */
@@ -73,6 +75,13 @@ export function disableHub(dir: string): void {
   }
 }
 
+/** The pid the hub's lock names, or null. */
+export function lockPid(dir: string): number | null {
+  const text = readOwnFile(join(dir, LOCK_FILE));
+  const pid = text === null ? Number.NaN : Number.parseInt(text.trim(), 10);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+}
+
 /**
  * The pid of the hub's process running for `dir`, or null: the lock's pid, taken only on a
  * confirmed answer (holderConfirmed: its health check at the recorded address gives 200 with
@@ -82,9 +91,8 @@ export function disableHub(dir: string): void {
  * another process's is never taken (the lock's own judging, holderAnswers, leans the other way).
  */
 export async function runningHub(dir: string): Promise<number | null> {
-  const text = readOwnFile(join(dir, LOCK_FILE));
-  const pid = text === null ? Number.NaN : Number.parseInt(text.trim(), 10);
-  if (!Number.isSafeInteger(pid) || pid <= 0 || !processAlive(pid)) return null;
+  const pid = lockPid(dir);
+  if (pid === null || !processAlive(pid)) return null;
   let der: Buffer;
   try {
     const hub = readHub(dir);
@@ -106,7 +114,7 @@ export async function spawnHub(
   home: string,
   env: NodeJS.ProcessEnv = process.env,
   waitMs = 10_000,
-): Promise<{ ok: true; pid: number } | { ok: false; reason: string }> {
+): Promise<{ ok: true; pid: number } | { ok: false; reason: string; pid?: number }> {
   const child = spawn(process.execPath, [HUB_MAIN], {
     detached: true,
     stdio: ["ignore", "ignore", "pipe"],
@@ -145,7 +153,9 @@ export async function spawnHub(
     await new Promise((r) => setTimeout(r, 50));
   }
   release();
-  return { ok: false, reason: `it did not answer within ${waitMs / 1000} s` };
+  // It runs, and may answer yet: its pid with the refusal.
+  const late = exited === null && child.pid !== undefined ? { pid: child.pid } : {};
+  return { ok: false, reason: `it did not answer within ${waitMs / 1000} s`, ...late };
 }
 
 export type StopResult =
@@ -198,6 +208,8 @@ export interface MovedAway {
 export interface HubStatus {
   running: boolean;
   pid: number | null;
+  /** The batolin version its process runs; null when it is not running, or does not say (older). */
+  version: string | null;
   enabled: boolean;
   /** `<address>:<port>` listened on: 127.0.0.1, then the LAN address (none while it is gone). */
   listen: string[];
@@ -258,6 +270,7 @@ export async function hubStatus(dir: string): Promise<HubStatus | null> {
   return {
     running: pid !== null,
     pid,
+    version: live?.version ?? null,
     enabled: hubEnabled(dir),
     listen: listenOf(hub.file, port),
     port,
@@ -275,11 +288,16 @@ export async function hubStatus(dir: string): Promise<HubStatus | null> {
   };
 }
 
+/** Whether the running hub said how it stands (its count of devices is always in the answer). */
+export function answered(s: HubStatus): boolean {
+  return s.online_devices !== null;
+}
+
 /** This hub's hand-over to another device, from control.db (read-only), or null. */
 function movedAwayOf(dir: string, epoch: number): MovedAway | null {
   const path = join(dir, "control.db");
   if (!existsSync(path)) return null;
-  const db = new DatabaseSync(path, { readOnly: true });
+  const db = new DatabaseSync(path, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
   try {
     const row = db
       .prepare(
@@ -341,7 +359,7 @@ function listenOf(file: HubFile, port: number): string[] {
 function adminOf(dir: string): string | null {
   const path = join(dir, "control.db");
   if (!existsSync(path)) return null;
-  const db = new DatabaseSync(path, { readOnly: true });
+  const db = new DatabaseSync(path, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
   try {
     const row = db
       .prepare(
@@ -367,6 +385,7 @@ function askStatus(
   pending_joins: number | null;
   idle_sleep: AwakeState | null;
   epoch: number | null;
+  version: string | null;
 } | null> {
   return new Promise((resolve) => {
     const req = request(
@@ -398,6 +417,7 @@ function askStatus(
               pending_joins?: unknown;
               idle_sleep?: unknown;
               epoch?: unknown;
+              version?: unknown;
             };
             resolve(
               res.statusCode === 200 && typeof o.online_devices === "number"
@@ -409,6 +429,7 @@ function askStatus(
                         : null,
                     idle_sleep: awakeStateOf(o.idle_sleep),
                     epoch: typeof o.epoch === "number" ? o.epoch : null,
+                    version: reportedVersion(o.version),
                   }
                 : null,
             );
