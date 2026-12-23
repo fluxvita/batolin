@@ -858,6 +858,8 @@ describe("start: the hosts' executables (4.13 step 2)", () => {
       [["dsh=relative"], undefined],
       [["dsh"], undefined],
       [["dsh=/a"], "/b"],
+      [["dsh=auto"], "/b"],
+      [[], "auto"],
     ] as [string[], string | undefined][]) {
       assert.throws(() => parseExeGiven(exe, dsh, "/home/u"), /--exe/, JSON.stringify(exe));
     }
@@ -1100,8 +1102,18 @@ describe("start: what a session may not redirect (8.3)", () => {
     const exe = () => readHosts(s.sb.home)["dsh"]?.exe;
     await cli(["start", "--yes", "--exe", `dsh=${mine}`], env);
     assert.equal(exe(), mine);
-    await cli(["start", "--yes"], env);
+    const kept = await cli(["start", "--yes"], env);
     assert.equal(exe(), mine);
+    assert.match(kept.stdout, /mine\/dsh \(0\.3\.1, the one you chose; --exe dsh=auto looks/);
+    // Given up on purpose: the fixed places again, and from then on.
+    await cli(["start", "--yes", "--exe", "dsh=auto"], env);
+    assert.equal(exe(), onPath);
+    await cli(["start", "--yes"], env);
+    assert.equal(exe(), onPath);
+    await cli(["start", "--yes", "--exe", `dsh=${mine}`], env);
+    await cli(["start", "--yes", "--exe", "dsh=auto"], { ...env, PATH: "/usr/bin:/bin" });
+    assert.equal(exe(), undefined, "none found: not left as the person's choice");
+    await cli(["start", "--yes", "--exe", `dsh=${mine}`], env);
     rmSync(mine);
     const r = await cli(["start", "--yes"], env);
     assert.equal(exe(), onPath);
