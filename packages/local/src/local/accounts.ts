@@ -45,6 +45,7 @@ import {
   asTakenIn,
   builtinSeatFacts,
   type SeatHostFacts,
+  sandboxFacts,
   sessionSeatProblem,
 } from "./seat-session.ts";
 
@@ -496,7 +497,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
         permission_mode: typeof mode === "string" ? mode : null,
         env_pass: Array.isArray(f["env_pass"]) ? (f["env_pass"] as string[]) : [],
       };
-      const covers = sandboxCovers(host, facts, start, o.guarded);
+      const covers = sandboxCovers(host, sandboxFacts(host, facts), start, o.guarded);
       if (covers !== null) throw bad(covers);
     }
     const same = (e: unknown) => {

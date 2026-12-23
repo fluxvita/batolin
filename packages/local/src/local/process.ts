@@ -108,7 +108,7 @@ import { rulesDraftHandlers } from "./rules-draft.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
 import { guardedBy, sandboxCovers } from "./sandbox-cover.ts";
 import { seatControlHandlers } from "./seat-control.ts";
-import { builtinSeatFacts } from "./seat-session.ts";
+import { sandboxFacts } from "./seat-session.ts";
 import { setupHandlers } from "./setup.ts";
 import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
@@ -1860,8 +1860,7 @@ export function openLauncher(
   },
 ): Launcher {
   const guarded = guardedBy(paths.home);
-  // A builtin adapter's before it has said hello too.
-  const factsOf = (host: string) => shared.declarations.get(host) ?? builtinSeatFacts(host);
+  const factsOf = (host: string) => sandboxFacts(host, shared.declarations.get(host));
   return new Launcher({
     disabled: () => isDisabled(paths.home),
     config: stores.config,

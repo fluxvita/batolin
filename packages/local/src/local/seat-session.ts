@@ -62,6 +62,23 @@ export function builtinSeatFacts(host: string): SeatHostFacts | undefined {
   }
 }
 
+/**
+ * How a host's seats are sandboxed (4.8, 4.11): what its adapter declared, and for one batolin has
+ * an adapter for, what batolin knows itself. A declaration that says less, an external adapter's or
+ * one kept from an older version, does not loosen it.
+ */
+export function sandboxFacts(host: string, declared: SandboxFacts | undefined): SandboxFacts {
+  const known = builtinSeatFacts(host);
+  const mode = known?.default_permission_mode ?? declared?.default_permission_mode;
+  return {
+    sandbox_write_modes: [
+      ...(known?.sandbox_write_modes ?? []),
+      ...(declared?.sandbox_write_modes ?? []),
+    ],
+    ...(mode === undefined ? {} : { default_permission_mode: mode }),
+  };
+}
+
 /** The start.options a session may set, by host. */
 const SESSION_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   dsh: ["provider", "model"],

@@ -2,10 +2,11 @@
 // batolin's program, the Node.js that runs it, or the host's program the seat runs. The sandbox a
 // person chose would then say nothing: those run outside it, and do what these files say. For every host with a sandbox; a mode without one promises nothing here.
 
-import { existsSync } from "node:fs";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { existsSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MODE_VARIABLE as DSH_MODE_VARIABLE } from "../adapters/dsh/declaration.ts";
+import { ACCOUNT_ENV, MODE_VARIABLE as DSH_MODE_VARIABLE } from "../adapters/dsh/declaration.ts";
 import { currentHosts } from "./host-exe.ts";
 import { type SandboxFacts, throughWritable, writingSandbox } from "./writable.ts";
 
@@ -38,6 +39,8 @@ export interface Guarded {
   env: Readonly<Record<string, string | undefined>>;
   /** The host's executable batolin start found (hosts.json). */
   hostExe: (host: string) => string | null;
+  /** The account directory a seat with this environment runs in (4.11); null: none known. */
+  accountDir?: (host: string, env: Readonly<Record<string, string>>) => string | null;
   /** /tmp but in a test. */
   tmp?: string;
 }
@@ -61,11 +64,23 @@ export function ownPaths(home: string): Own[] {
   ];
 }
 
+/** The variable that names a host's account directory, and its own below the home directory. */
+const ACCOUNT_DIRS: Readonly<Record<string, readonly [string, string]>> = {
+  dsh: [ACCOUNT_ENV[0], ".dsh"],
+};
+
 /** What a seat's sandbox may not write (4.8), on this computer. */
 export const guardedBy = (home: string, env: NodeJS.ProcessEnv = process.env): Guarded => ({
   own: ownPaths(home),
   env,
   hostExe: (host) => currentHosts(home)[host]?.exe ?? null,
+  // As written, not its real path: a link the session can turn counts.
+  accountDir: (host, seat) => {
+    const known = ACCOUNT_DIRS[host];
+    if (known === undefined) return null;
+    const [variable, name] = known;
+    return seat[variable] || join(seat["HOME"] || env["HOME"] || homedir(), name);
+  },
 });
 
 /** The temporary directories an instance of this start has, which such a sandbox writes too. */
@@ -97,10 +112,49 @@ function hostProgram(
   return null;
 }
 
+/** The host's program such a seat runs, or the Node.js beside it, when it can write that. */
+function ofHost(host: string, start: SeatStart, o: Guarded, writable: readonly string[]) {
+  const program = hostProgram(host, start, o, writable);
+  if (program === null) return undefined;
+  if (throughWritable(program, writable)) return { what: `the ${host} it runs`, path: program };
+  // First on its PATH, for a program that is a script (adapters/host-command.ts).
+  const node = join(dirname(program), "node");
+  return existsSync(node) && throughWritable(node, writable)
+    ? { what: `the Node.js beside the ${host} it runs`, path: node }
+    : undefined;
+}
+
+/**
+ * Its account directory, or what is in it by a link, when it can write that: the host loads its
+ * settings and plugins from there, outside the sandbox. Not a worktree the host keeps in there.
+ */
+function inAccount(host: string, start: SeatStart, o: Guarded, writable: readonly string[]) {
+  const passed = (start.env_pass ?? []).flatMap((k) => (o.env[k] ? [[k, o.env[k]]] : []));
+  const dir = o.accountDir?.(host, { ...Object.fromEntries(passed), ...start.env }) ?? null;
+  if (dir === null) return undefined;
+  const what = "its account directory";
+  const inIt =
+    throughWritable(start.cwd, [dir]) && !throughWritable(start.cwd, [join(dir, "worktrees")]);
+  if (inIt || throughWritable(dir, writable)) return { what, path: dir };
+  const linked = names(dir).find((name) => throughWritable(join(dir, name), writable));
+  return linked === undefined
+    ? undefined
+    : { what: `what ${what} has by a link`, path: join(dir, linked) };
+}
+
+function names(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Why a seat of `host`, which has these facts, is not started as `start` says; null when it may
  * be. Its working directory holds one of batolin's or is in it, or a temporary directory holds
- * one; or the host's program, with the Node.js beside it, is where it can write.
+ * one; or the host's program, the Node.js beside it, or its account directory is where it can
+ * write.
  */
 export function sandboxCovers(
   host: string,
@@ -111,14 +165,12 @@ export function sandboxCovers(
   const runsIn = writingSandbox(facts, start.permission_mode);
   if (runsIn === null) return null;
   const writable = [start.cwd, ...tempDirs(start, o)];
-  const program = hostProgram(host, start, o, writable);
   const hit =
     o.own.find(
       ({ path }) => throughWritable(path, writable) || throughWritable(start.cwd, [path]),
     ) ??
-    (program !== null && throughWritable(program, writable)
-      ? { what: `the ${host} it runs`, path: program }
-      : undefined);
+    ofHost(host, start, o, writable) ??
+    inAccount(host, start, o, writable);
   if (hit === undefined) return null;
   // The remedy first: a state object keeps 256 characters of it.
   const why = `give it another working directory, or a mode without a sandbox: from ${start.cwd} its sandbox (${runsIn}) could write ${hit.what}, ${hit.path}`;

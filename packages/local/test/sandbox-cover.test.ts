@@ -8,8 +8,8 @@ import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { declaration } from "../src/adapters/dsh/declaration.ts";
 import { coveringChecks } from "../src/cli/commands/doctor.ts";
-import { ownPaths, sandboxCovers } from "../src/local/sandbox-cover.ts";
-import { builtinSeatFacts } from "../src/local/seat-session.ts";
+import { guardedBy, ownPaths, sandboxCovers } from "../src/local/sandbox-cover.ts";
+import { builtinSeatFacts, sandboxFacts } from "../src/local/seat-session.ts";
 import { validateConfig } from "../src/protocol/config.ts";
 import { Sandbox, testDeclaration, writeFileSync } from "./helpers.ts";
 
@@ -143,6 +143,69 @@ describe("whether a sandbox could write batolin's own", () => {
     assert.equal(from("x"), null, "not found: the host's adapter says so");
   });
 
+  // Fails if the Node.js beside the host passes, a link into the working directory.
+  it("the Node.js beside the host's program", (t) => {
+    const p = place(t);
+    for (const d of ["home/work/bin", "tools", "plain"]) mkdirSync(p.at(d), { recursive: true });
+    for (const f of ["home/work/bin/node", "tools/x", "plain/x", "plain/node"]) {
+      writeFileSync(p.at(f), "");
+    }
+    symlinkSync(p.at("home/work/bin/node"), p.at("tools/node"));
+    const from = (argv0: string) =>
+      sandboxCovers(
+        "x",
+        FACTS,
+        { argv: [argv0], cwd: p.at("home/work"), permission_mode: null },
+        p.guarded,
+      );
+    assert.match(from(p.at("tools/x")) ?? "", /could write the Node\.js beside the x it runs, /);
+    assert.equal(from(p.at("plain/x")), null);
+  });
+
+  // Fails if a seat can write what its host loads outside the sandbox: its account directory, the
+  // one it names or the host's own, or a file of it kept in the working directory; or one with it
+  // elsewhere, or that works in a worktree the host keeps there, is refused.
+  it("its account directory", (t) => {
+    const p = place(t);
+    for (const d of ["home/.dsh/profiles", "home/.dsh/worktrees/a", "home/work/acc", "acc"]) {
+      mkdirSync(p.at(d), { recursive: true });
+    }
+    const guarded = {
+      ...guardedBy(p.at("home/.batolin"), { HOME: p.at("home"), PATH: "/nowhere" }),
+      ...{ own: p.own, hostExe: () => null, tmp: p.at("tmp") },
+    };
+    const from = (cwd: string, start: object = {}) =>
+      sandboxCovers(
+        "dsh",
+        builtinSeatFacts("dsh"),
+        { argv: ["dsh"], cwd: p.at(cwd), permission_mode: null, ...start },
+        guarded,
+      );
+    const named = (dir: string) => ({ env: { DSH_HOME: p.at(dir) } });
+    const why = /could write its account directory, /;
+    assert.equal(from("home/work"), null);
+    assert.equal(from("home/.dsh/worktrees/a"), null);
+    assert.equal(from("home/work", named("acc")), null);
+    assert.match(from("home/.dsh") ?? "", why);
+    assert.match(from("home/.dsh/profiles") ?? "", why);
+    assert.match(from("home/work", named("home/work/acc")) ?? "", why);
+    assert.match(from("acc", named("acc")) ?? "", why);
+    // By a link in the working directory, which the session can turn elsewhere.
+    symlinkSync(p.at("acc"), p.at("home/work/link"));
+    assert.match(from("home/work", named("home/work/link")) ?? "", why);
+    // What is in it by a link, also to what is not there yet.
+    symlinkSync(p.at("home/work/plugins"), p.at("acc/plugins"));
+    const linked = from("home/work", named("acc")) ?? "";
+    assert.match(linked, /could write what its account directory has by a link, .*acc\/plugins$/);
+    // Handed on from the local process's environment.
+    const passed = { ...guarded, env: { ...guarded.env, DSH_HOME: p.at("home/work/acc") } };
+    const start = { argv: ["dsh"], cwd: p.at("home/work"), permission_mode: null };
+    const judge = (more: object) =>
+      sandboxCovers("dsh", builtinSeatFacts("dsh"), { ...start, ...more }, passed);
+    assert.match(judge({ env_pass: ["DSH_HOME"] }) ?? "", why);
+    assert.equal(judge({}), null);
+  });
+
   // Fails if what this process runs is not among batolin's own.
   it("batolin's own: the data directory, this program with what it needs, this Node.js", () => {
     const own = ownPaths("/data").map((o) => o.path.replace(/\/$/, ""));
@@ -192,6 +255,21 @@ describe("batolin's own hosts", () => {
       assert.match(none, /could write/);
       assert.doesNotMatch(none, hint);
     }
+  });
+
+  // Fails if a declaration that says less than batolin knows of the host, an external adapter's or
+  // an older one, loosens the rule; or another host's is not taken as it is.
+  it("a declaration that says less does not loosen it", () => {
+    const strict = {
+      sandbox_write_modes: ["workspace-write"],
+      default_permission_mode: "workspace-write",
+    };
+    const loose = { sandbox_write_modes: [], default_permission_mode: "read-only" };
+    for (const declared of [undefined, {}, loose]) {
+      assert.deepEqual(sandboxFacts("dsh", declared), strict);
+    }
+    assert.deepEqual(sandboxFacts("x", FACTS), FACTS);
+    assert.deepEqual(sandboxFacts("x", undefined), { sandbox_write_modes: [] });
   });
 
   // Fails if the declaration's fields are dropped, or ones naming an unknown mode are taken.
