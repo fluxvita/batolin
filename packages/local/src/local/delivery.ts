@@ -128,6 +128,8 @@ export const MAX_PENDING_BATCHES = 8;
 export interface BatchesFull {
   batches: number;
   since: string;
+  /** Whether batolin started the instance, and so can stop it and start it again. */
+  launched: boolean;
 }
 
 export class Delivery {
@@ -442,7 +444,8 @@ export class Delivery {
     const batches = this.pendingBatches(line, seat, instance.seq);
     const last = this.pushedTo.get(`${line}\u0000${seat}`)?.last;
     if (batches < MAX_PENDING_BATCHES || last === undefined) return null;
-    return { batches, since: new Date(last).toISOString() };
+    const launched = this.o.store.identities.launched(instance.seq);
+    return { batches, since: new Date(last).toISOString(), launched };
   }
 
   /**

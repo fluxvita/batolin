@@ -2517,6 +2517,7 @@ describe("the push path (4.14 deliver)", () => {
       ok(await s.orch.request("status.get", {})) as unknown as Parameters<typeof seatChecks>[0];
     const full = (await objects()).find((o) => o.seat === "dev");
     assert.equal(full?.batches_full?.batches, MAX_PENDING_BATCHES);
+    assert.equal(full?.batches_full?.launched, true);
     const since = Date.parse(full?.batches_full?.since ?? "");
     assert.ok(since >= filled - 1000 && since <= Date.now(), "since the eighth");
     const said = seatChecks([full as NonNullable<typeof full>]).find(
@@ -2576,6 +2577,14 @@ describe("the push path (4.14 deliver)", () => {
     assert.equal(delivery(s, held)?.stage, "queued");
     ok(await s.report("idle", "idle"));
     assert.deepEqual((await s.delivers(1))[0]?.["ids"], [held]);
+    // One a person opened, full: told apart from one batolin started.
+    const toPal = (i: number) =>
+      s.orch.request("msg.publish", { subject: "seat.pal", body: `p${i}`, deliver: "now" });
+    for (let i = 1; i < MAX_PENDING_BATCHES; i++) {
+      ok(await toPal(i));
+      assert.equal((await s.delivers(1)).length, 1);
+    }
+    assert.equal(s.local.delivery?.batchesFull("default", "pal")?.launched, false);
     // Nothing is kept of a seat unregistered.
     const { pushedTo } = s.local.delivery as unknown as { pushedTo: Map<string, unknown> };
     assert.deepEqual([...pushedTo.keys()].sort(), ["default\u0000dev", "default\u0000pal"]);

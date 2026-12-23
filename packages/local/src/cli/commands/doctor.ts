@@ -351,7 +351,7 @@ interface SeatObject {
     message?: string;
   } | null;
   name_mismatch?: string | null;
-  batches_full?: { batches: number; since: string } | null;
+  batches_full?: { batches: number; since: string; launched: boolean } | null;
   /** The instance's account, its configuration directory (an operator's object, 4.14). */
   account?: string | null;
 }
@@ -432,12 +432,12 @@ export function seatChecks(
     }
     // 4.14 "送入": at the limit of batches handed and not finished, so nothing more is pushed.
     if (o.batches_full) {
-      const { batches, since } = o.batches_full;
+      const { batches, since, launched } = o.batches_full;
       const at = `${o.seat} --line ${o.line}`;
-      const again =
-        (o.open ?? null) === null
-          ? "close the session and open it again"
-          : `run batolin seat stop ${at}, then batolin seat start ${at}`;
+      // Not by `open`: a host without an open command (dsh) has none for those batolin starts.
+      const again = launched
+        ? `run batolin seat stop ${at}, then batolin seat start ${at}`
+        : "close the session and open it again";
       found.push({
         level: "warning",
         code: "batches_full",

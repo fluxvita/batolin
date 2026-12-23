@@ -207,16 +207,17 @@ test("seatChecks: a seat at the limit of unfinished batches", () => {
     instance: "1.1",
     host: "claude-code",
     capabilities: { take: ["passive"] },
-    batches_full: { batches: 8, since: "2026-12-23T10:00:00.000Z" },
   };
+  const at = { batches: 8, since: "2026-12-23T10:00:00.000Z" };
   const said = (over: object) =>
     seatChecks([seat({ ...full, ...over })]).map((f) => `${f.level} ${f.code} ${f.message}`)[0] ??
     "";
-  const ours = said({ open: { argv: [], env: {} } });
+  // A dsh seat batolin started has no `open`.
+  const ours = said({ host: "dsh", open: null, batches_full: { ...at, launched: true } });
   assert.match(ours, /^warning batches_full seat orch on line default was handed 8 batches/);
   assert.match(ours, /since 2026-12-23T10:00:00\.000Z new messages wait/);
   assert.match(ours, /seat stop orch --line default, then batolin seat start orch --line default/);
-  const theirs = said({ open: null });
+  const theirs = said({ open: null, batches_full: { ...at, launched: false } });
   assert.match(theirs, /close the session and open it again/);
   assert.doesNotMatch(theirs, /seat stop/);
   assert.equal(said({ open: {}, batches_full: null }), "");
