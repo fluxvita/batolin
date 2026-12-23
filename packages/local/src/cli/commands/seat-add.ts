@@ -11,6 +11,7 @@
 
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { RequestError } from "../../client.ts";
 import { resolveHome } from "../../home.ts";
 import { BUILTIN_ACCOUNT_ENV } from "../../local/accounts.ts";
 import {
@@ -20,7 +21,7 @@ import {
   isProfileName,
 } from "../../local/seat-defaults.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
-import { isSession, SetupRecorder } from "../setup-run.ts";
+import { isSession, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
 import { createDshProfile, hasDshProfile } from "./dsh-account.ts";
 import { confirm } from "./hook-setup.ts";
 import { interactive, readLine } from "./hub.ts";
@@ -69,7 +70,31 @@ export const seatAdd: Command = {
       throw new UsageError("--profile is for --host dsh");
     }
     if (!isProfileName(profile)) throw new UsageError(`--profile ${profile}: not a profile name`);
-    const argv = given.length > 0 ? given : defaultArgv(host, profile);
+    // Who runs it, first: a session's seat has a session's defaults and limits (seat-session.ts).
+    const client = await ctx.connect();
+    const session = await isSession(ctx, client);
+    const yes = values["yes"] === true;
+    if (session) {
+      if (!yes) throw new UsageError("seat add needs --yes when a session runs it");
+      const refused =
+        given.length > 0
+          ? "a command of its own (after --)"
+          : run === "always"
+            ? "--run always"
+            : values["replace"] === true
+              ? "--replace"
+              : null;
+      if (refused !== null) {
+        throw new RequestError({
+          code: "not_allowed",
+          message: `a session may not declare a seat with ${refused}: run batolin seat add in your own terminal`,
+        });
+      }
+      if (values["account"] !== undefined) {
+        refuseSessionDir(resolve(values["account"] as string), "seat add");
+      }
+    }
+    const argv = given.length > 0 ? given : defaultArgv(host, profile, session);
     if (argv === null) {
       throw new UsageError(`${host} has no default command: give it after --`);
     }
@@ -108,10 +133,6 @@ export const seatAdd: Command = {
       throw new UsageError("--provider and --model are for --host dsh");
     }
 
-    const client = await ctx.connect();
-    const session = await isSession(ctx, client);
-    const yes = values["yes"] === true;
-    if (session && !yes) throw new UsageError("seat add needs --yes when a session runs it");
     const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
       current_line?: string | null;
     };

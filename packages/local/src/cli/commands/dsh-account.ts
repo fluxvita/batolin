@@ -25,6 +25,9 @@ import { confirm } from "./hook-setup.ts";
 /** How long one `dsh` command may take before it is ended. */
 const DSH_TIMEOUT_MS = 120_000;
 
+/** After the time limit's SIGTERM, how long before its process group is killed. */
+const KILL_AFTER_MS = 2_000;
+
 /** The data directory a dsh account is: the one given, else ~/.dsh; as its real path. */
 function dshHomeOf(ctx: CommandContext, positionals: string[]): string {
   if (positionals.length > 1) throw new UsageError("takes at most one DSH_HOME directory");
@@ -46,7 +49,7 @@ function isDir(path: string): boolean {
 }
 
 /** Runs `dsh` with the account's DSH_HOME; never through a shell, its standard input empty. */
-function runDsh(
+export function runDsh(
   ctx: CommandContext,
   exe: string,
   dshHome: string,
@@ -57,9 +60,11 @@ function runDsh(
     let output = "";
     let child: ReturnType<typeof spawn>;
     try {
+      // A process group of its own: ended whole at the time limit, what it started with it.
       child = spawn(exe, args, {
         env: { ...ctx.env, DSH_HOME: dshHome },
         stdio: ["ignore", "pipe", "pipe"],
+        detached: true,
       });
     } catch (error) {
       done({ code: null, output: (error as Error).message });
@@ -70,7 +75,20 @@ function runDsh(
     };
     child.stdout?.on("data", keep);
     child.stderr?.on("data", keep);
-    const timer = setTimeout(() => child.kill("SIGTERM"), timeoutMs);
+    const group = (signal: NodeJS.Signals) => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, signal);
+      } catch {
+        // Gone already.
+      }
+    };
+    let kill: NodeJS.Timeout | undefined;
+    // At the limit: the group asked to end, then made to after KILL_AFTER_MS.
+    const timer = setTimeout(() => {
+      group("SIGTERM");
+      kill = setTimeout(() => group("SIGKILL"), KILL_AFTER_MS);
+      kill.unref();
+    }, timeoutMs);
     timer.unref();
     child.on("error", (e) => {
       clearTimeout(timer);
@@ -78,6 +96,10 @@ function runDsh(
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      if (kill !== undefined) {
+        clearTimeout(kill);
+        group("SIGKILL");
+      }
       done({ code, output });
     });
   });

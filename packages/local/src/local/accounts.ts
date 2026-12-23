@@ -39,7 +39,7 @@ import { explicitDefault, singleLogin } from "./builtin-adapters.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { AdoptionRecord } from "./rules-store.ts";
-import { isDefaultArgv } from "./seat-defaults.ts";
+import { builtinSeatFacts, type SeatHostFacts, sessionSeatProblem } from "./seat-session.ts";
 
 const FILE = "config.json";
 const BACKUP = "config.json.bak";
@@ -71,8 +71,11 @@ export interface AccountsOptions {
   defaultAccount?: (host: string) => "implicit" | "explicit" | undefined;
   /** Called between reading config.json and checking it again before writing (tests). */
   beforeWrite?: () => void;
-  /** The permission modes an adapter of `host` declared as skipping the asking (4.14). */
-  skipModes?: (host: string) => readonly string[] | undefined;
+  /**
+   * What an adapter of `host` declared that seat.add judges a session's seat by (its account
+   * variables, its skipping permission modes), if one did (4.14).
+   */
+  seatFacts?: (host: string) => SeatHostFacts | undefined;
   /**
    * The host-dependent checks of 4.15 on a configuration about to be written, for `host`
    * (checkAgainstAdapter, once its adapter declared itself): the first problem, or null.
@@ -384,25 +387,26 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     }
     const line = typeof s["line"] === "string" ? s["line"] : "default";
     const start = (s["start"] ?? {}) as Record<string, unknown>;
+    // A session declares nothing with more than it has itself (seat-session.ts; 0041's review).
     if (ctx.caller.kind !== "operator") {
-      const mode = start["permission_mode"];
-      if (typeof mode === "string" && (o.skipModes?.(kind) ?? []).includes(mode)) {
+      if (f["replace"] === true) {
         throw new ProtocolError(
           "not_allowed",
-          `a session may not declare a seat whose permission mode skips the asking (${mode}): run batolin seat add in your own terminal`,
+          "a session may not write over a declared seat (--replace): run batolin seat add in your own terminal",
         );
       }
-      const argv = start["argv"];
-      if (
-        !Array.isArray(argv) ||
-        !argv.every((a) => typeof a === "string") ||
-        !isDefaultArgv(kind, argv)
-      ) {
+      const facts = o.seatFacts?.(kind) ?? builtinSeatFacts(kind);
+      if (facts === undefined) {
         throw new ProtocolError(
           "not_allowed",
-          "a session may not give a seat's command (its argv): run batolin seat add in your own terminal",
+          `no ${kind} adapter has said what it allows yet: declare this seat in your own terminal`,
         );
       }
+      const why = sessionSeatProblem(s, facts);
+      if (why !== null) {
+        throw new ProtocolError("not_allowed", `${why}: run batolin seat add in your own terminal`);
+      }
+      checkSessionDir(ctx.caller, (start["env"] ?? {}) as Env);
     }
     let replaced = false;
     const r = editDoc(

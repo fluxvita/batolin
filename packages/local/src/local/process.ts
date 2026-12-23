@@ -1021,7 +1021,7 @@ export class LocalProcess {
                 adoption: this.rules.adoption,
                 accountEnv: (host) => this.declarations.get(host)?.account_env,
                 accounts: (host) => this.declarations.get(host)?.accounts,
-                skipModes: (host) => this.declarations.get(host)?.skip_permission_modes,
+                seatFacts: (host) => this.declarations.get(host),
                 hostCheck: (config, host) => {
                   const d = this.declarations.get(host);
                   if (d === undefined) return null;
