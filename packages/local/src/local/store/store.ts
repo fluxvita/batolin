@@ -92,9 +92,13 @@ export interface RunEvent {
   truncated?: true;
 }
 
-/** Who made a setup change (4.14 setup): the operator, a seat, or an unclaimed session. */
+/**
+ * Who made a setup change (4.14 setup): the operator, a seat, or an unclaimed session; the local
+ * process itself (`batolin`), which only brings what batolin recorded up to date.
+ */
 export type SetupCaller =
   | "operator"
+  | "batolin"
   | { seat: string; line: string }
   | { session_id: string | null };
 

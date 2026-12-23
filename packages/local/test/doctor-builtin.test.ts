@@ -35,5 +35,8 @@ test("builtinChecks: error with declared seats, warning without, nothing when fi
     );
   }
   assert.match(builtinChecks([entry("backoff")], [])[0]?.message ?? "", /exited \(1\)/);
+  // Its recorded executable gone: which, and what looks for it again.
+  const gone = builtinChecks([entry("unavailable")], [], () => "/old/bin/claude")[0]?.message;
+  assert.match(gone ?? "", /\/old\/bin\/claude, .*is not there any more.*batolin start looks/);
   assert.match(builtinChecks([entry("unavailable")], [])[0]?.message ?? "", /not on PATH/);
 });
