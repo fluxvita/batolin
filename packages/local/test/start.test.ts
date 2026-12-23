@@ -25,6 +25,7 @@ import {
 import { main } from "../src/cli/main.ts";
 import { LocalUnavailable, RequestError } from "../src/client.ts";
 import { CLI_ENTRY, readHookEntry } from "../src/hook-entry.ts";
+import { readHosts } from "../src/local/host-exe.ts";
 import { localParts } from "../src/local/process.ts";
 import { VERSION } from "../src/version.ts";
 import {
@@ -858,6 +859,8 @@ describe("start: the hosts' executables (4.13 step 2)", () => {
       [["dsh=relative"], undefined],
       [["dsh"], undefined],
       [["dsh=/a"], "/b"],
+      [["dsh=auto"], "/b"],
+      [[], "auto"],
     ] as [string[], string | undefined][]) {
       assert.throws(() => parseExeGiven(exe, dsh, "/home/u"), /--exe/, JSON.stringify(exe));
     }
@@ -1083,6 +1086,39 @@ describe("start: what a session may not redirect (8.3)", () => {
     }
     assert.equal(d.ran(), false, "nothing run");
     assert.equal(existsSync(join(s.sb.home, "hosts.json")), false);
+  });
+
+  // Fails if a dsh the person chose with --exe is given up for one found on PATH at the next
+  // start, or, once its file is gone, is not said to be and the fixed places looked in.
+  it("--exe: kept while it is there, then looked for again, and said", async (t) => {
+    const s = await serve(t);
+    const make = (dir: string, version: string) => {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "dsh"), `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+      return join(dir, "dsh");
+    };
+    const mine = make(join(s.home, "mine"), "0.3.1");
+    const onPath = make(join(s.home, "path-bin"), "0.3.0");
+    const env = { ...s.env, PATH: `${join(s.home, "path-bin")}:/usr/bin:/bin` };
+    const exe = () => readHosts(s.sb.home)["dsh"]?.exe;
+    await cli(["start", "--yes", "--exe", `dsh=${mine}`], env);
+    assert.equal(exe(), mine);
+    const kept = await cli(["start", "--yes"], env);
+    assert.equal(exe(), mine);
+    assert.match(kept.stdout, /mine\/dsh \(0\.3\.1, the one you chose; --exe dsh=auto looks/);
+    // Given up on purpose: the fixed places again, and from then on.
+    await cli(["start", "--yes", "--exe", "dsh=auto"], env);
+    assert.equal(exe(), onPath);
+    await cli(["start", "--yes"], env);
+    assert.equal(exe(), onPath);
+    await cli(["start", "--yes", "--exe", `dsh=${mine}`], env);
+    await cli(["start", "--yes", "--exe", "dsh=auto"], { ...env, PATH: "/usr/bin:/bin" });
+    assert.equal(exe(), undefined, "none found: not left as the person's choice");
+    await cli(["start", "--yes", "--exe", `dsh=${mine}`], env);
+    rmSync(mine);
+    const r = await cli(["start", "--yes"], env);
+    assert.equal(exe(), onPath);
+    assert.match(r.stdout, /mine\/dsh, used until now, is not there any more: looked for again/);
   });
 
   // Fails if hosts.json is written before the person has chosen: giving up the list must leave

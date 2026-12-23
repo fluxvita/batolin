@@ -307,6 +307,35 @@ test("active false: not started, not listed, not managed; turned off, stopped", 
   assert.equal(r.children.length, 2, "not started again");
 });
 
+// Fails if an adapter goes on with an executable that is another by now, is stopped in the middle
+// of its work for that, or is stopped although there is none to start it with instead; or one
+// gone while the adapter runs is not looked for.
+test("its host's executable changed: started again with it, not while busy", () => {
+  let exe: string | null = "/shell/dsh";
+  let busy = true;
+  let looked = 0;
+  const refind = () => void looked++;
+  const r = rig({ hosts: ["dsh"], exe: () => exe, busy: () => busy, refind });
+  r.b.start();
+  r.b.reconcile();
+  assert.deepEqual(r.children[0]?.signals, []);
+  assert.equal(looked, 0);
+  // Gone while it runs: looked for again, and not stopped for nothing.
+  exe = null;
+  r.b.reconcile();
+  assert.equal(looked, 1);
+  exe = "/install/dsh";
+  r.b.reconcile();
+  assert.deepEqual(r.children[0]?.signals, [], "busy");
+  busy = false;
+  r.b.reconcile();
+  assert.deepEqual(r.children[0]?.signals, ["SIGTERM"]);
+  r.children[0]?.exit(0);
+  assert.equal(r.children.length, 2);
+  r.b.reconcile();
+  assert.deepEqual(r.children[1]?.signals, []);
+});
+
 // Fails if the Antigravity adapter is started for a person who never turned it on: it reads the
 // program's conversation lists, so its default is off (4.15 `adapters.<host>.enabled`), also with
 // no configuration adopted; or if another host's builtin adapter is held to that switch.

@@ -29,9 +29,11 @@ import { CLI_ENTRY, hookEntryPath, writeHookEntry } from "../../hook-entry.ts";
 import { AccountRefs, PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
 import {
+  fileThere,
   findHost,
   HOSTS_FILE,
   type FoundBy as HostFoundBy,
+  readHosts,
   writeHost,
 } from "../../local/host-exe.ts";
 import { rulesFileOf } from "../../local/line-files.ts";
@@ -549,7 +551,7 @@ export function startCommand(deps: StartDeps = {}): Command {
     name: "start",
     summary: "get started: the local process, your accounts, the current line, a check",
     usage:
-      "batolin start [--yes] [--account <config directory>]... [--exe <host>=<path>]... [--dsh <path>] [--dsh-profile <name>]... [--line <line>]",
+      "batolin start [--yes] [--account <config directory>]... [--exe <host>=<path>|<host>=auto]... [--dsh <path>] [--dsh-profile <name>]... [--line <line>]",
     options: {
       yes: { type: "boolean" },
       account: { type: "string", multiple: true },
@@ -774,8 +776,13 @@ export function startCommand(deps: StartDeps = {}): Command {
           ? []
           : [{ host, exe: h.exe, version: h.version, found_by: h.found_by as HostFoundBy }],
       );
-      if (exes.length > 0) {
+      // Chosen no more, and no other found: not left recorded as the person's choice.
+      const forgotten = Object.keys(exeGiven).filter(
+        (host) => exeGiven[host] === AUTO && hosts[host]?.exe === null,
+      );
+      if (exes.length > 0 || forgotten.length > 0) {
         await recorder.before([join(home, HOSTS_FILE)]);
+        for (const host of forgotten) writeHost(home, host, null);
         for (const f of exes) {
           writeHost(home, f.host, { exe: f.exe, version: f.version, found_by: f.found_by });
         }
@@ -1169,7 +1176,13 @@ async function askLine(term: Terminal, lines: Lines): Promise<string | null> {
   }
 }
 
-/** --exe <host>=<path>, and --dsh <path>: by host, each an absolute path (usage error if not). */
+/** `--exe <host>=auto`: the one chosen before is forgotten, the fixed places looked in again. */
+const AUTO = "auto";
+
+/**
+ * --exe <host>=<path>, and --dsh <path>: by host, each an absolute path (usage error if not), or
+ * AUTO (--exe only).
+ */
 export function parseExeGiven(
   exe: readonly string[],
   dsh: string | undefined,
@@ -1182,8 +1195,8 @@ export function parseExeGiven(
         `--exe: no host ${host} (${Object.keys(BUILTIN_HOST_LOOKUP).join(", ")})`,
       );
     }
-    const full = expandHome(path, homeDir);
-    if (!full.startsWith("/"))
+    const full = path === AUTO ? AUTO : expandHome(path, homeDir);
+    if (full !== AUTO && !full.startsWith("/"))
       throw new UsageError(`--exe ${host}: give an absolute path, not ${path}`);
     if (out[host] !== undefined && out[host] !== full) {
       throw new UsageError(`--exe ${host} is given twice`);
@@ -1192,10 +1205,11 @@ export function parseExeGiven(
   };
   for (const e of exe) {
     const i = e.indexOf("=");
-    if (i <= 0 || i === e.length - 1) throw new UsageError("--exe is <host>=<path>");
+    if (i <= 0 || i === e.length - 1)
+      throw new UsageError("--exe is <host>=<path>, or <host>=auto");
     put(e.slice(0, i), e.slice(i + 1));
   }
-  if (dsh !== undefined) put("dsh", dsh);
+  if (dsh !== undefined) put("dsh", dsh === AUTO ? `./${dsh}` : dsh);
   return out;
 }
 
@@ -1221,11 +1235,27 @@ async function findHosts(
   >
 > {
   const out: Awaited<ReturnType<typeof findHosts>> = {};
+  const home = resolveHome(ctx.env);
+  const recorded = readHosts(home);
   for (const [host, lookup] of Object.entries(BUILTIN_HOST_LOOKUP)) {
-    const r = await findHost(lookup, ctx.env, {
-      ...(given[host] === undefined ? {} : { given: given[host] }),
-      ...(systemDirs === undefined ? {} : { systemDirs }),
+    const places = systemDirs === undefined ? {} : { systemDirs };
+    // One a person chose with --exe stays theirs while it is there and still fits.
+    const chosen =
+      recorded[host]?.found_by === "given" && given[host] !== AUTO ? recorded[host].exe : undefined;
+    const named = given[host] === AUTO ? undefined : given[host];
+    const alone = named ?? (chosen !== undefined && fileThere(chosen) ? chosen : undefined);
+    let r = await findHost(lookup, ctx.env, {
+      ...places,
+      ...(alone === undefined ? {} : { given: alone }),
     });
+    if (r.host === null && named === undefined && alone !== undefined) {
+      const more = await findHost(lookup, ctx.env, places);
+      r = { host: more.host, tried: [...r.tried, ...more.tried] };
+    }
+    const gone = recorded[host]?.exe;
+    if (gone !== undefined && !fileThere(gone)) {
+      say(`${lookup.command}: ${gone}, used until now, is not there any more: looked for again`);
+    }
     out[host] = {
       exe: r.host?.exe ?? null,
       version: r.host?.version ?? null,
@@ -1239,13 +1269,17 @@ async function findHosts(
         passed.length === 0
           ? ""
           : `; passed over: ${passed.map((x) => `${x.path} (${x.version ?? "no version"})`).join(", ")}${wants}`;
-      say(`${lookup.command}: ${r.host.exe} (${r.host.version}, ${r.host.found_by})${why}`);
+      const how =
+        r.host.found_by === "given"
+          ? `the one you chose; --exe ${host}=auto looks for one again`
+          : r.host.found_by;
+      say(`${lookup.command}: ${r.host.exe} (${r.host.version}, ${how})${why}`);
     } else if (r.tried.length > 0) {
       say(
         `${lookup.command}: none usable${wants}: tried ${r.tried.map((x) => `${x.path} (${x.version ?? "no version"})`).join(", ")}${INSTALL[host] ?? ""}`,
       );
-    } else if (given[host] !== undefined) {
-      say(`${lookup.command}: ${given[host]} is not there`);
+    } else if (named !== undefined) {
+      say(`${lookup.command}: ${named} is not there`);
     }
   }
   return out;
