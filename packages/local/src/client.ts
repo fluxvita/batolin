@@ -250,6 +250,8 @@ export class Client {
   readonly version: number;
   /** The cloud's notices hello brought (an operator's, 4.14 `cloud_notices`), as they came. */
   readonly cloudNotices: readonly Record<string, unknown>[];
+  /** One of the operator's reserved connections (4.14): one local.status, and local.stop. */
+  readonly reserved: boolean;
   private readonly conn: Connection;
 
   private constructor(
@@ -258,12 +260,14 @@ export class Client {
     limits: Limits,
     version: number,
     cloudNotices: readonly Record<string, unknown>[],
+    reserved: boolean,
   ) {
     this.conn = conn;
     this.caller = caller;
     this.limits = limits;
     this.version = version;
     this.cloudNotices = cloudNotices;
+    this.reserved = reserved;
   }
 
   /**
@@ -336,7 +340,14 @@ export class Client {
           (n): n is Record<string, unknown> => n !== null && typeof n === "object",
         )
       : [];
-    return new Client(conn, caller as Caller, limits, reply["v"], notices);
+    return new Client(
+      conn,
+      caller as Caller,
+      limits,
+      reply["v"],
+      notices,
+      reply["reserved"] === true,
+    );
   }
 
   /** Sends a request; resolves with its `result`. */
