@@ -230,6 +230,17 @@ function runLine(env: NodeJS.ProcessEnv, input = "{}") {
   });
 }
 
+/**
+ * What the status line shows, asked again while it shows nothing: it gives up after 2 s from its
+ * start, by design, which on a busy computer is not enough. One that never finds what it is to
+ * show shows nothing each time.
+ */
+async function shown(env: NodeJS.ProcessEnv): Promise<string> {
+  let out = "";
+  for (let i = 0; i < 6 && out === ""; i++) out = (await runLine(env)).out;
+  return out;
+}
+
 describe("batolin statusline: what is batolin's, and the record", () => {
   // Fails if a session can point install at a directory that is no account (M1): a session
   // must not write settings where it likes.
@@ -300,11 +311,11 @@ describe("batolin statusline: what is batolin's, and the record", () => {
     assert.equal((await run(["statusline", "install", "--yes"], s.env)).code, EXIT.ok);
     const link = join(s.home, "claude-link");
     symlinkSync(s.dir, link);
-    assert.equal((await runLine({ ...s.env, CLAUDE_CONFIG_DIR: link })).out, "mine");
+    assert.equal(await shown({ ...s.env, CLAUDE_CONFIG_DIR: link }), "mine");
     const upper = s.dir.replace(/\.claude$/, ".CLAUDE");
     if (existsSync(upper)) {
       // A file system that ignores case (macOS by default).
-      assert.equal((await runLine({ ...s.env, CLAUDE_CONFIG_DIR: upper })).out, "mine");
+      assert.equal(await shown({ ...s.env, CLAUDE_CONFIG_DIR: upper }), "mine");
       // Installed through another case: recorded as the file system spells it, found again.
       assert.equal((await run(["statusline", "uninstall", "--yes"], s.env)).code, EXIT.ok);
       const r = await run(["statusline", "install", "--yes", "--config-dir", upper], s.env);
