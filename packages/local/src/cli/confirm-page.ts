@@ -238,6 +238,19 @@ function changeLine(params: Record<string, unknown>): (c: RulesChange) => string
 }
 
 /**
+ * What changes from the rules text `previous` to `next`, as the page's lines: those that may give
+ * more than before (5.10), and the others. Both must be valid rules (4.15).
+ */
+export function rulesChangeLines(
+  previous: string,
+  next: string,
+): { widens: string[]; lines: string[] } {
+  const changes = rulesChanges(previous, next);
+  const show = changeLine({});
+  return { widens: changes.raising.map(show), lines: changes.other.map(show) };
+}
+
+/**
  * The page's lines for the changes that may give more than before (line.rules' raising, 5.10),
  * as confirmPage shows them; none for another kind, or rules that cannot be compared. batolin ui
  * lists them first, apart (4.13 proposal.show's `widens`).
