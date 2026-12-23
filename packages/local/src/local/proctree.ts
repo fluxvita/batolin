@@ -262,9 +262,14 @@ export class ProcessSnapshots {
 
   private rooted(table: ProcessTable): ProcessTable {
     const { root } = processTableForTests;
-    const entry = root === undefined || this.read !== readPs ? undefined : table.get(root);
-    if (entry === undefined) return table;
-    return new Map([...table, [root as number, { ...entry, ppid: 1 }]]);
+    if (root === undefined) return table;
+    const entry = table.get(root);
+    // A table a test made up need not name the test itself: a person's process, then.
+    if (entry === undefined && this.read === readPs) return table;
+    const own = entry ?? { uid: process.geteuid?.() ?? -1, start: "", exe: "node", args: "node" };
+    return this.read === readPs || entry === undefined
+      ? new Map([...table, [root, { ...own, ppid: 1 }]])
+      : table;
   }
 
   /** The process table, or null if ps failed or timed out (the caller then fails closed). */
@@ -304,7 +309,7 @@ export function sameStart(a: string | null, b: string | null): boolean {
 
 /**
  * For a test run, which may itself be inside a host's session: the process with this pid is taken
- * to have no parent in a table read from ps. Set in-process only: nothing a command is given
+ * to have no parent in a table read from ps, and to be in one a test made up. Set in-process only: nothing a command is given
  * (no option, no variable) can set it.
  */
 export const processTableForTests: { root?: number } = {};

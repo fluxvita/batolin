@@ -52,8 +52,8 @@ class FakeChild implements BuiltinChild {
   }
 }
 
-/** pid ppid uid lstart: 300 inside the host session process 200. */
-const TABLE = ["300 200", "200 100", "100 1"]
+/** pid ppid uid lstart: 300 inside the host session process 200; adapters outside any. */
+const TABLE = ["300 200", "200 100", "100 1", `${CHILD_PID} 1`, "5151 1"]
   .map((l) => `${l} ${EUID} Mon Dec  7 12:00:00 2026`)
   .join("\n");
 const SESSION = {
@@ -185,6 +185,22 @@ test("from the endpoint with the child's pid: not the builtin one; sessions chec
   assert.equal(code(inside), "not_allowed", JSON.stringify(inside));
   // The real one still gets in afterwards.
   assert.equal((await s.hello(s.inherited(0), CHILD_PID))["ok"], true);
+});
+
+// Fails if a program that says nothing true of where it comes from is let in as an adapter: a
+// session could be one that way, which no session may (4.2, 4.14).
+test("an adapter from the endpoint without a pid that checks out: not_allowed", async (t) => {
+  const s = await serve(t, { version: 1, adapters: { "claude-code": { builtin: false } } });
+  const gone = await s.hello(await s.endpoint(), 9999);
+  assert.equal(code(gone), "not_allowed", JSON.stringify(gone));
+  const none = await (await s.endpoint()).helloReply({
+    client: { kind: "adapter", version: "9.9" },
+    pid: undefined,
+    adapter: testDeclaration("claude-code"),
+  });
+  assert.equal(code(none), "not_allowed", JSON.stringify(none));
+  assert.match(JSON.stringify(none), /gives its own process id as pid in hello/);
+  assert.equal((await s.hello(await s.endpoint(), 5151))["ok"], true, "one that does");
 });
 
 // Fails if builtin false still starts the adapter, or refuses an external one, or local.status
