@@ -195,6 +195,7 @@ spawn("/bin/sh", ["-c", "echo $$; read x"], { stdio: ["pipe", "inherit", "inheri
     return { command, close };
   };
   return {
+    data: sb.home,
     start,
     open,
     send,
@@ -387,5 +388,6 @@ test("a seat batolin starts: PATH without its working directory", async (t) => {
   });
   await r.start();
   await until(() => existsSync(got));
-  assert.equal(readFileSync(got, "utf8"), "/usr/bin:/bin");
+  // batolin is not on what is left: its fixed entry, last.
+  assert.equal(readFileSync(got, "utf8"), `/usr/bin:/bin:${join(r.data, "bin")}`);
 });

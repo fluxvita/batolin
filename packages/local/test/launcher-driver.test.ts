@@ -21,7 +21,7 @@ import {
 import { BACKOFF } from "../src/launcher/plan.ts";
 import { localParts, openFileStores } from "../src/local/process.ts";
 import { type RunEvent, Store } from "../src/local/store/store.ts";
-import { NO_BATOLIN, seatEnv, shortenedText } from "../src/local/writable.ts";
+import { NO_BATOLIN, seatEnv } from "../src/local/writable.ts";
 import { identity, inProcessWithStore, removeTree, Sandbox, writeFileSync } from "./helpers.ts";
 
 const T0 = Date.parse("2026-12-02T10:00:00.000Z");
@@ -294,8 +294,7 @@ test("a sandbox that writes: PATH without what the session can write, recorded o
   const PATH = ":bin:/tmp/x:/usr/bin";
   const l = w.launcher({
     env: { HOME: "/home/test", PATH },
-    seatEnv,
-    shortenedText: (...a) => shortenedText(...a, null),
+    seatEnv: (...a) => seatEnv(...a, { entryDir: "/tmp/data/bin", hostExe: null }),
   });
   const said = () => w.events().filter((e) => e.reason === "path_shortened");
   assert.equal(w.adapters.last().start.env["PATH"], "/usr/bin");

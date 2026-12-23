@@ -68,6 +68,7 @@ export function throughWritable(path: string, roots: readonly string[]): boolean
 
 /** What a seat is started with, as far as it matters here. */
 export interface SeatStart {
+  argv: readonly string[];
   cwd: string;
   permission_mode: string | null;
 }
@@ -97,47 +98,40 @@ export function absolutePath(path: string): string {
   return filtered(path, isAbsolute).path;
 }
 
+/** Said after the entries left out when the seat no longer finds batolin: it cannot answer. */
+export const NO_BATOLIN = "batolin itself is not found on what is left";
+
 /**
  * The environment a seat is started with. When its sandbox writes, without the PATH entries that
  * lead to where it does (its working directory, the temporary directories) and without empty and
- * relative ones; any other's is as it was. `dropped`: the entries left out, as written.
+ * relative ones; any other's is as it was. When batolin is not found on what is left, the
+ * directory of its fixed entry (`entryDir`) comes last, unless the session can write there too.
+ *
+ * `left`: the entries left out, as recorded; empty for none. `hostExe`: the host's executable
+ * batolin start found, whose directory comes first when the seat runs the host by its bare name
+ * (adapters/host-command.ts).
  */
 export function seatEnv(
   host: string,
   start: SeatStart,
   env: Record<string, string>,
-): { env: Record<string, string>; dropped: string[] } {
+  o: { entryDir: string; hostExe: string | null },
+): { env: Record<string, string>; left: string } {
   const written = env["PATH"];
   if (written === undefined || !sandboxWrites(host, start.permission_mode)) {
-    return { env, dropped: [] };
+    return { env, left: "" };
   }
   const temp = ["TMPDIR", "TMP", "TEMP"].flatMap((k) => (env[k] ? [env[k]] : []));
   const roots = [start.cwd, "/tmp", ...temp];
-  const { path, dropped } = filtered(
-    written,
-    (entry) => isAbsolute(entry) && !throughWritable(entry, roots),
-  );
-  return dropped.length === 0 ? { env, dropped } : { env: { ...env, PATH: path }, dropped };
-}
-
-/** Said after the entries left out when the seat no longer finds batolin: it cannot answer. */
-export const NO_BATOLIN = "batolin itself is not found on what is left";
-
-/**
- * What is recorded of the entries left out of a seat's PATH (`env` is what it gets); empty for
- * none. `hostExe`: the host's executable batolin start found, whose directory comes first on PATH
- * when the seat runs the host by its bare name (adapters/host-command.ts).
- */
-export function shortenedText(
-  host: string,
-  start: { argv: readonly string[] },
-  env: Readonly<Record<string, string>>,
-  dropped: readonly string[],
-  hostExe: string | null,
-): string {
-  if (dropped.length === 0) return "";
-  const beside = hostExe !== null && start.argv[0] === host ? [dirname(hostExe)] : [];
-  const found = onPath("batolin", [...beside, env["PATH"] ?? ""].join(delimiter));
-  const entries = dropped.map((e) => (e === "" ? "(an empty entry)" : e)).join(", ");
-  return found ? entries : `${entries}; ${NO_BATOLIN}`;
+  const kept = filtered(written, (e) => isAbsolute(e) && !throughWritable(e, roots));
+  if (kept.dropped.length === 0) return { env, left: "" };
+  const beside = o.hostExe !== null && start.argv[0] === host ? [dirname(o.hostExe)] : [];
+  const finds = (path: string) => onPath("batolin", [...beside, path].join(delimiter));
+  let { path } = kept;
+  if (!finds(path) && !throughWritable(o.entryDir, roots)) path += `${delimiter}${o.entryDir}`;
+  const entries = kept.dropped.map((e) => (e === "" ? "(an empty entry)" : e)).join(", ");
+  return {
+    env: { ...env, PATH: path },
+    left: finds(path) ? entries : `${entries}; ${NO_BATOLIN}`,
+  };
 }

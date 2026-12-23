@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { shortenedChecks } from "../src/cli/commands/doctor.ts";
 import { builtinEnv } from "../src/local/builtin-adapters.ts";
-import { absolutePath, NO_BATOLIN, seatEnv, shortenedText } from "../src/local/writable.ts";
+import { absolutePath, NO_BATOLIN, seatEnv } from "../src/local/writable.ts";
 import { writeFileSync } from "./helpers.ts";
 
 function place(t: TestContext) {
@@ -27,11 +27,16 @@ function place(t: TestContext) {
   const seat = (entries: string[], more: Record<string, string> = {}, mode: string | null = null) =>
     seatEnv(
       "dsh",
-      { cwd: at("work"), permission_mode: mode },
+      { argv: ["/x/dsh"], cwd: at("work"), permission_mode: mode },
       { TMPDIR: at("scratch"), PATH: entries.join(":"), ...more },
+      { entryDir: at("work/data"), hostExe: null },
     );
   return { at, seat };
 }
+
+/** As recorded, for a seat that finds no batolin. */
+const listed = (entries: string[]) =>
+  `${entries.map((e) => (e === "" ? "(an empty entry)" : e)).join(", ")}; ${NO_BATOLIN}`;
 
 describe("PATH of a seat whose sandbox writes", () => {
   // Fails if an entry in the working directory or a temporary one stays, one that depends on where
@@ -45,9 +50,9 @@ describe("PATH of a seat whose sandbox writes", () => {
     ];
     const good = [at("tools/bin"), "/usr/bin", at("work-tools"), at("nowhere"), "/bin"];
     const mixed = [...bad.slice(0, 5), ...good.slice(0, 2), ...bad.slice(5), ...good.slice(2)];
-    const { env, dropped } = seat(mixed);
+    const { env, left } = seat(mixed);
     assert.deepEqual(env["PATH"]?.split(":"), good);
-    assert.deepEqual(dropped, bad);
+    assert.equal(left, listed(bad));
     for (const k of ["TMP", "TEMP"]) {
       // One the session may make itself; another that is not there either is no part of it.
       const kept = `${at("nowhere")}:/bin`;
@@ -74,7 +79,7 @@ describe("PATH of a seat whose sandbox writes", () => {
     const good = [at("fine/bin"), "/bin"];
     assert.deepEqual(seat([...bad, ...good]), {
       env: { TMPDIR: at("scratch"), PATH: good.join(":") },
-      dropped: bad,
+      left: listed(bad),
     });
   });
 
@@ -95,14 +100,11 @@ describe("PATH of a seat whose sandbox writes", () => {
       assert.equal(seat(entries, {}, mode).env["PATH"], entries.join(":"));
     }
     assert.equal(seat(entries, {}, "workspace-write").env["PATH"], "/bin");
-    const claude = seatEnv(
-      "claude-code",
-      { cwd: at("work"), permission_mode: null },
-      { PATH: entries.join(":") },
-    );
-    assert.deepEqual(claude, { env: { PATH: entries.join(":") }, dropped: [] });
-    const start = { cwd: at("work"), permission_mode: null };
-    assert.deepEqual(seatEnv("dsh", start, { A: "1" }), { env: { A: "1" }, dropped: [] });
+    const start = { argv: ["x"], cwd: at("work"), permission_mode: null };
+    const o = { entryDir: at("tools"), hostExe: null };
+    const path = { PATH: entries.join(":") };
+    assert.deepEqual(seatEnv("claude-code", start, path, o), { env: path, left: "" });
+    assert.deepEqual(seatEnv("dsh", start, { A: "1" }, o), { env: { A: "1" }, left: "" });
   });
 
   // Fails if an adapter still looks a host up from the directory batolin was first run in.
@@ -134,26 +136,34 @@ describe("PATH of a seat whose sandbox writes", () => {
     assert.deepEqual(shortenedChecks(all, "2026-12-03"), []);
   });
 
-  // Fails if a seat that no longer finds batolin, and so cannot answer, is not warned of; or one
-  // is that finds it, beside its host too.
-  it("batolin itself not found on what is left: a warning", (t) => {
-    const { at, seat } = place(t);
-    for (const f of ["work/bin/batolin", "tools/bin/batolin"]) {
-      writeFileSync(at(f), "");
-      chmodSync(at(f), 0o755);
+  // Fails if a seat that no longer finds batolin does not get its fixed entry, last; gets it where
+  // its session can write, or without need; or is not warned of when it cannot answer.
+  it("batolin itself not found on what is left: its fixed entry, or a warning", (t) => {
+    const { at } = place(t);
+    mkdirSync(at("data/bin"), { recursive: true });
+    mkdirSync(at("work/data"));
+    for (const f of ["work/bin", "tools/bin", "data/bin", "work/data"]) {
+      writeFileSync(at(f, "batolin"), "");
+      chmodSync(at(f, "batolin"), 0o755);
     }
-    const said = (entries: string[], argv0 = "dsh", exe: string | null = null) => {
-      const { env, dropped } = seat(entries);
-      return shortenedText("dsh", { argv: [argv0] }, env, dropped, exe);
+    const [inWork, tools, entry] = [at("work/bin"), at("tools/bin"), at("data/bin")];
+    const got = (entries: string[], entryDir = entry, argv0 = "dsh", hostExe?: string) => {
+      const start = { argv: [argv0], cwd: at("work"), permission_mode: null };
+      const env = { PATH: entries.join(":") };
+      const r = seatEnv("dsh", start, env, { entryDir, hostExe: hostExe ?? null });
+      return [r.env["PATH"], r.left];
     };
-    const [inWork, tools] = [at("work/bin"), at("tools/bin")];
-    assert.equal(said([tools]), "");
-    assert.equal(said(["", inWork, tools]), `(an empty entry), ${inWork}`);
-    const mute = said([inWork, "/nowhere"]);
-    assert.equal(mute, `${inWork}; ${NO_BATOLIN}`);
+    assert.deepEqual(got(["/nowhere"]), ["/nowhere", ""], "nothing left out: as it was");
+    assert.deepEqual(got([inWork, tools]), [tools, inWork]);
+    assert.deepEqual(got([inWork, "/nowhere"]), [`/nowhere:${entry}`, inWork]);
+    const mute = `${inWork}; ${NO_BATOLIN}`;
+    assert.deepEqual(got([inWork, "/nowhere"], at("work/data")), ["/nowhere", mute]);
+    // No entry made there yet.
+    assert.equal(got([inWork, "/nowhere"], at("data"))[1], mute);
     // Its host's directory comes first, for the bare name only.
-    assert.equal(said([inWork], "dsh", join(tools, "dsh")), inWork);
-    assert.equal(said([inWork], "/x/dsh", join(tools, "dsh")), mute);
+    const dsh = join(tools, "dsh");
+    assert.deepEqual(got([inWork, "/x"], entry, "dsh", dsh), ["/x", inWork]);
+    assert.deepEqual(got([inWork, "/x"], entry, "/x/dsh", dsh), [`/x:${entry}`, inWork]);
     const event = { ts: "2026-12-02", type: "degraded", line: "ops", seat: "bot" };
     const [f] = shortenedChecks([{ ...event, reason: "path_shortened", message: mute }], "");
     assert.equal(f?.level, "warning");

@@ -220,19 +220,15 @@ export interface LauncherOptions {
   sessionOnlyEnv?: () => readonly string[];
   /** A host's account variables (4.14 `account_env`): an empty one is not handed on (4.11). */
   accountEnv?: (host: string) => readonly string[];
-  /** The environment a seat's instance gets, PATH without what its session can write (4.11). */
+  /**
+   * The environment a seat's instance gets, PATH without what its session can write (4.11), and
+   * what is recorded of the entries left out; empty for none.
+   */
   seatEnv?: (
     host: string,
-    start: { cwd: string; permission_mode: string | null },
+    start: { argv: readonly string[]; cwd: string; permission_mode: string | null },
     env: Record<string, string>,
-  ) => { env: Record<string, string>; dropped: string[] };
-  /** What is recorded of the entries left out of PATH; empty for none. */
-  shortenedText?: (
-    host: string,
-    start: { argv: string[] },
-    env: Record<string, string>,
-    dropped: readonly string[],
-  ) => string;
+  ) => { env: Record<string, string>; left: string };
   idle?: IdleSource;
   wake?: WakeSource;
   usage?: Usage;
@@ -1040,10 +1036,10 @@ export class Launcher implements AdapterListener {
 
   private outsideWritable(
     kind: string,
-    start: { cwd: string; permission_mode: string | null },
+    start: { argv: readonly string[]; cwd: string; permission_mode: string | null },
     env: Record<string, string>,
-  ): { env: Record<string, string>; dropped: string[] } {
-    return this.o.seatEnv?.(kind, start, env) ?? { env, dropped: [] };
+  ): { env: Record<string, string>; left: string } {
+    return this.o.seatEnv?.(kind, start, env) ?? { env, left: "" };
   }
 
   private launch(d: DeclaredSeat, a: Action & { kind: "launch" }, now: number): void {
@@ -1070,7 +1066,7 @@ export class Launcher implements AdapterListener {
       this.again = true;
       return;
     }
-    const { env, dropped } = this.outsideWritable(
+    const { env, left } = this.outsideWritable(
       d.kind,
       start,
       instanceEnv(
@@ -1086,7 +1082,6 @@ export class Launcher implements AdapterListener {
         this.o.accountEnv?.(d.kind) ?? [],
       ),
     );
-    const left = this.o.shortenedText?.(d.kind, start, env, dropped) ?? "";
     // Also once when nothing is left out any more: with an empty message.
     if ((this.shortened.get(seatKey(d.line, d.name)) ?? "") !== left) {
       this.o.record({
