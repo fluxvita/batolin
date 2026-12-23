@@ -382,6 +382,10 @@ export class LocalProcess {
       beforeNewInstance: (line, seat) => this.adapters?.beforeNewInstance(line, seat),
       detach: (line, seat, instance) => this.launcher?.detach(line, seat, instance),
       assign: (line, seat, instance) => this.adapters?.assign(line, seat, instance),
+      isJoined: (line, seat) => this.adapters?.isJoined(line, seat) ?? false,
+      leaveJoined: (line, seat) => this.adapters?.leaveJoined(line, seat),
+      dropJoins: (host, sessionId) => store?.joins.dropSession(host, sessionId),
+      takenFrom: (instance) => this.adapters?.takenFrom(instance),
       recordJoin: (line, seat, by, pidStart) =>
         this.adapters?.recordJoin(line, seat, by, pidStart) ?? false,
       sessionName: (line, seat) => this.adapters?.sessionName(line, seat) ?? null,

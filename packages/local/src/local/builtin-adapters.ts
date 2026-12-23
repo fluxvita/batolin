@@ -55,6 +55,14 @@ export function explicitDefault(
   return (BUILTIN_DEFAULT_ACCOUNT[host] ?? declared?.default_account ?? "implicit") === "explicit";
 }
 
+/**
+ * Whether a session's `status` tells whether it is open (4.14 `open_by_status`, 4.2 "开着"): of dsh
+ * always, whatever its adapter's hello says or leaves out; of another host, as declared.
+ */
+export function openByStatus(host: string, declared?: { open_by_status?: boolean }): boolean {
+  return host === "dsh" || declared?.open_by_status === true;
+}
+
 /** batolin's own adapters for a host with one login, before any has declared itself (4.14). */
 export const BUILTIN_SINGLE: readonly string[] = ["antigravity"];
 

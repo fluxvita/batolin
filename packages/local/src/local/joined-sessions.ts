@@ -3,7 +3,7 @@
 // of no more use goes. What is judged is joins.ts's; how a session becomes a seat's instance is the
 // adapters' (JoinPort).
 
-import { type JoinView, judgeJoins, type OpenSession, oldDepartures } from "./joins.ts";
+import { type JoinView, judgeJoins, type OpenSession, oldDepartures, stillLeft } from "./joins.ts";
 import type { JoinRecord, Joins } from "./store/joins.ts";
 
 /** How often a session seen open is written down as seen (its record is kept for 90 days). */
@@ -16,8 +16,11 @@ export interface JoinPort extends Pick<JoinView, "seatOf" | "holder" | "elsewher
    * A seat with management rights never: an operator gives it again.
    */
   refusal: (line: string, seat: string, session: JoinRecord) => JoinRefusal | null;
-  /** Whether the seat has a live instance, or a launch out. */
-  busy: (line: string, seat: string) => boolean;
+  /**
+   * Whether the seat is not for a session that waits since `since`: it has a live instance or a
+   * launch out, or one of its name has waited longer.
+   */
+  busy: (line: string, seat: string, since: number) => boolean;
   /**
    * Whether the name can be taken at once: on a line on the cloud it is registered first, in the
    * background; `then` is called once it is.
@@ -109,9 +112,13 @@ export class JoinedSessions {
       ...{ seatOf: this.port.seatOf, holder: this.port.holder, elsewhere: this.port.elsewhere },
     };
     const records = this.joins.ofHost(host).map((r) => this.seen(r, open, complete, now));
-    for (const d of oldDepartures(this.joins.departuresOf(host), view)) {
-      this.joins.forgetDeparture(d);
+    const departures = this.joins.departuresOf(host);
+    for (const d of departures) {
+      // Named otherwise since: it may be taken by its name again (4.2 "离开").
+      const s = open.find((o) => o.sessionId === d.sessionId && o.account === d.account);
+      if (s !== undefined && !stillLeft(d, s.name)) this.joins.forgetDeparture(d);
     }
+    for (const d of oldDepartures(departures, view)) this.joins.forgetDeparture(d);
     const { superseded, drop, renamed } = judgeJoins(records, view);
     for (const { record, by } of superseded) {
       this.joins.put({ ...record, supersededBy: by });
@@ -151,7 +158,7 @@ export class JoinedSessions {
           refuse(r, reason);
           continue;
         }
-        if (!this.port.busy(line, seat)) {
+        if (!this.port.busy(line, seat, r.since ?? now)) {
           if (this.port.registered(line, seat, () => this.again(host))) {
             this.port.become(r);
             continue;

@@ -95,6 +95,11 @@ export class Joins {
     return this.db.prepare(`DELETE FROM joins WHERE ${WHERE}`).run(...key(k)).changes > 0;
   }
 
+  /** The session is a seat by something else now: whatever it joined before goes, by its id alone. */
+  dropSession(host: string, sessionId: string): void {
+    this.db.prepare("DELETE FROM joins WHERE host = ? AND session_id = ?").run(host, sessionId);
+  }
+
   /** The seat is no more (unregistered), or its line is left: nothing comes back to it. */
   dropSeat(line: string, seat: string): void {
     this.db.prepare("DELETE FROM joins WHERE line = ? AND seat = ?").run(line, seat);

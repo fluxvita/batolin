@@ -29,6 +29,8 @@ const HOST = "claude-code";
 const ACCOUNT = { CLAUDE_CONFIG_DIR: "" };
 const DECLARATION = testDeclaration(HOST, { account_env: ["CLAUDE_CONFIG_DIR"] });
 const LISTED = [ACCOUNT];
+/** The sessions' processes, made up: past what a computer gives (2^22), so none is a real one. */
+const PID = 5_000_000;
 /** How each came to its seat, and its name. */
 const SESSIONS = [
   ["named", "default:named"],
@@ -43,7 +45,7 @@ const ok = (r: Reply): Reply => {
   return r["result"] as Reply;
 };
 const session = (seat: string, name: string, i: number) => ({
-  ...{ session_id: `s-${seat}`, pid: 4500 + i, name, status: "idle", state: null },
+  ...{ session_id: `s-${seat}`, pid: PID + i, name, status: "idle", state: null },
   host_env: ACCOUNT,
 });
 const ALL = SESSIONS.map(([seat, name], i) => session(seat, name, i));
@@ -118,7 +120,7 @@ for (const tag of ["v0.2.1"]) {
     await lists(was.conn, ALL);
     ok(
       await was.conn.request("adapter.claim", {
-        ...{ line: "default", seat: "named", session_id: "s-named", pid: 4500, host_env: ACCOUNT },
+        ...{ line: "default", seat: "named", session_id: "s-named", pid: PID, host_env: ACCOUNT },
         capabilities: { push: ["now", "turn"], confirms: false },
       }),
     );
@@ -188,7 +190,7 @@ for (const tag of ["v0.2.1"]) {
     assert.deepEqual(store.identities.liveInstancesOf(HOST), []);
     ok(
       await now.conn.request("adapter.claim", {
-        ...{ line: "default", seat: "named", session_id: "s-named", pid: 4500, host_env: ACCOUNT },
+        ...{ line: "default", seat: "named", session_id: "s-named", pid: PID, host_env: ACCOUNT },
         capabilities: { push: ["now", "turn"], confirms: false },
       }),
     );

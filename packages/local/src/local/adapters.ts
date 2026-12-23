@@ -22,11 +22,12 @@ import type { AdapterListener, AdapterPort, InstanceRef, LaunchEvent } from "../
 import { type Config, wildcardMatches } from "../protocol/config.ts";
 import { type Capabilities, parseCapabilityParts, perBatch } from "../protocol/hello.ts";
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
-import { explicitDefault } from "./builtin-adapters.ts";
+import { explicitDefault, openByStatus } from "./builtin-adapters.ts";
 import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { Batch, DeliveryPort } from "./delivery.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
 import { JoinedSessions, type JoinPort } from "./joined-sessions.ts";
+import { stillLeft } from "./joins.ts";
 import type { NamePolicy } from "./policy.ts";
 import { type ProcessStart, type RecordedStart, sameStart, startText } from "./process-start.ts";
 import { ancestors, namedAsHost, type ProcessSnapshots } from "./proctree.ts";
@@ -59,7 +60,12 @@ export interface SameName {
 }
 
 /** A same-name session, with the host kind whose adapter listed it. */
-type NotedSameName = SameName & { host: string; since: number };
+type NotedSameName = SameName & {
+  host: string;
+  /** When it first asked for the seat (ms); how many lists came since it last did. */
+  since: number;
+  lists: number;
+};
 
 /** An online adapter, as local.status gives it (4.14). */
 export interface OnlineAdapter {
@@ -226,10 +232,10 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         }
       },
       // A launch of batolin's left without a result is the seat's to bind.
-      busy: (line, seat) =>
+      busy: (line, seat, since) =>
         this.busy(line, seat) ||
         identities.orphanedLaunch(line, seat) !== null ||
-        this.namedBefore(line, seat),
+        this.namedBefore(line, seat, since),
       registered: (line, seat, then) => {
         const cloud = this.cloudNames;
         if (cloud === null || !cloud.isJoined(line) || cloud.holds(line, "seat", seat)) return true;
@@ -241,11 +247,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     };
   }
 
-  /** Whether a session of that name, waiting for longer than any that joined, takes it first. */
-  private namedBefore(line: string, seat: string): boolean {
-    const first = this.joined.waitingFor(line, seat)[0];
+  /**
+   * Whether a session of the seat's name has waited since before `since`, and takes it first: its
+   * adapter claims it at each scan. One it has stopped claiming holds nobody back.
+   */
+  private namedBefore(line: string, seat: string, since: number): boolean {
     const named = this.sameNames.get(`${line}\u0000${seat}`) ?? [];
-    return first !== undefined && named.some((s) => s.since < first.since);
+    return named.some((s) => s.since < since && s.lists <= NAMED_WAITS_LISTS);
   }
 
   /** A session that joined the seat and is open again: the seat's new instance (4.2). */
@@ -283,9 +291,46 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     return r?.supersededBy === null ? r : null;
   }
 
+  /** Whether the seat's live instance is a session by its record, and not one batolin started. */
+  isJoined(line: string, seat: string): boolean {
+    const { identities } = this.o.store;
+    const instance = identities.seat(line, seat)?.instance ?? null;
+    if (instance === null || instance.ended !== null || identities.launched(instance.seq))
+      return false;
+    const { host, sessionId } = instance;
+    return host !== null && sessionId !== null && this.joinOf(host, sessionId) !== null;
+  }
+
+  /**
+   * An operator gave the seat of this instance to another session, which for this one counts as
+   * leaving it (4.2 "离开"): neither its record nor its name, until that is another, brings it back.
+   */
+  takenFrom(instance: InstanceRecord): void {
+    const { host, sessionId, hostEnv } = instance;
+    if (host === null || sessionId === null) return;
+    const s = this.listed.get(host)?.find((x) => x.session_id === sessionId);
+    const env = s?.host_env ?? hostEnv;
+    if (env === null) {
+      this.o.store.joins.dropSession(host, sessionId);
+      return;
+    }
+    this.o.store.joins.leave({
+      ...{ host, account: this.accountOf(host, { host_env: env }), sessionId },
+      ...{ name: s?.name ?? instance.claimedName, pid: instance.hostPid },
+      ...{ pidStart: startText(instance.hostStart), seen: this.now() },
+    });
+  }
+
+  /** A session by its record is another seat for this run (BATOLIN_SEAT, 4.2): it leaves this one. */
+  leaveJoined(line: string, seat: string): void {
+    const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
+    if (instance !== null && instance.ended === null) this.leave(line, seat, instance);
+  }
+
   /**
    * The seat's live instance joined it explicitly (4.2): kept, so that the session is this seat
-   * again when it is closed and opened again. Only a session its adapter lists; whether it is
+   * again when it is closed and opened again. Only a session its adapter lists, and that batolin
+   * did not start; whether it is
    * recorded. `pidStart` as the caller read it.
    */
   recordJoin(
@@ -298,6 +343,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     if (instance === null || instance.ended !== null) return false;
     const { host, sessionId } = instance;
     if (host === null || sessionId === null) return false;
+    // One batolin started comes and goes with its launcher (4.8).
+    if (this.o.store.identities.startedSession(host, sessionId)) return false;
     const s = this.listed.get(host)?.find((x) => x.session_id === sessionId);
     if (s === undefined) return false;
     const now = this.now();
@@ -972,7 +1019,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     );
     // In the order they take the seat, by its name or having joined it (4.2).
     return [
-      ...named.map(({ host: _, ...s }) => s),
+      ...named.map(({ host: _h, lists: _l, ...s }) => s),
       ...joined.map((j) => ({
         ...{ session_id: j.sessionId, pid: j.pid, name: j.name, since: j.since },
       })),
@@ -1169,17 +1216,25 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     // An instance detached from its seat is stopped once idle: the launcher looks again.
     this.launcher?.poke();
     // Same-name sessions are those the adapter keeps trying to claim; keep only listed ones.
+    // Of this host only; one named otherwise since waits no more.
     for (const [k, v] of this.sameNames) {
-      const still = v.filter((x) => list.some((s) => s.session_id === x.session_id));
+      const name = k.replace("\u0000", ":");
+      const still = v.filter(
+        (x) =>
+          x.host !== host ||
+          list.some((s) => s.session_id === x.session_id && (s.name === null || s.name === name)),
+      );
+      for (const x of still) if (x.host === host) x.lists++;
       if (still.length === 0) this.sameNames.delete(k);
       else this.sameNames.set(k, still);
     }
     this.followRenames(host, list);
     this.joined.listed(
       host,
-      // Open: with a process, where the host's sessions have one of their own (4.2).
+      // Open (4.2): one with a process of its own is listed while it runs; of the others, those with
+      // a status where the host's adapter says that this tells.
       list
-        .filter((s) => s.pid !== null || this.perBatch(host))
+        .filter((s) => !openByStatus(host, this.o.declarations.get(host)) || s.status !== null)
         .map((s) => ({
           ...{ host, account: this.accountOf(host, s), sessionId: s.session_id },
           ...{ name: s.name, pid: s.pid },
@@ -1270,6 +1325,16 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const record = this.o.store.joins.get({
       ...{ host, account: this.accountOf(host, { host_env: hostEnv }), sessionId },
     });
+    // It left its seat, or an operator gave that to another session: not by the same name again.
+    const key = { host, account: this.accountOf(host, { host_env: hostEnv }), sessionId };
+    const departure = this.o.store.joins.departure(key);
+    if (departure !== null) {
+      const name = this.listed.get(host)?.find((s) => s.session_id === sessionId)?.name;
+      if (stillLeft(departure, name ?? `${line}:${seat}`)) {
+        throw new ProtocolError("session_held", `session ${sessionId} left its seat`);
+      }
+      this.o.store.joins.forgetDeparture(key);
+    }
     // One superseded holds no more: neither back from its name, nor as joined once it has a seat.
     const its = record?.supersededBy === null ? record : null;
     if (its !== null && (its.line !== line || its.seat !== seat)) {
@@ -1306,7 +1371,14 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         const noted = this.sameNames.get(k) ?? [];
         const since = noted.find((x) => x.session_id === sessionId)?.since ?? this.now();
         const same = noted.filter((x) => x.session_id !== sessionId);
-        same.push({ session_id: sessionId, pid, name: listed?.name ?? null, host, since });
+        same.push({
+          session_id: sessionId,
+          pid,
+          name: listed?.name ?? null,
+          host,
+          since,
+          lists: 0,
+        });
         this.sameNames.set(k, same);
         throw new ProtocolError("taken", `${seat} has a live instance`);
       }
@@ -1871,6 +1943,9 @@ export type AdapterCloudNames = Pick<
   CloudNames,
   "isJoined" | "holds" | "named" | "register" | "locks"
 >;
+
+/** For so many lists one of a seat's name that is not claimed again still goes first. */
+const NAMED_WAITS_LISTS = 2;
 
 /** How an instance that joined came to its seat (4.2): it follows a rename as such. */
 const BECAME = { session: "registered", operator: "rebound" } as const;
