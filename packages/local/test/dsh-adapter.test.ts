@@ -24,7 +24,7 @@ import {
 import type { BatchOptions, BatchResult } from "../src/adapters/dsh/batch.ts";
 import { declaration } from "../src/adapters/dsh/declaration.ts";
 import { dshProcess } from "../src/adapters/dsh/plugin-channel.ts";
-import { ProcessSnapshots, startedAt } from "../src/local/proctree.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
 
 const S1 = "session-0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
 const S2 = "session-7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3";
@@ -907,9 +907,9 @@ test("the environment reported is the configured entry for the session's DSH_HOM
 
 /** When this process started, as a process table read now has it. */
 const ownStart = async () => {
-  const start = (await new ProcessSnapshots().fresh())?.get(process.pid)?.start ?? "";
-  assert.ok(startedAt(start) !== null, start);
-  return startedAt(start);
+  const start = (await new ProcessSnapshots().fresh())?.get(process.pid)?.start ?? null;
+  assert.ok(start !== null);
+  return start;
 };
 
 // Fails if the process an accepted plugin is in is not reported (a command under it would be the

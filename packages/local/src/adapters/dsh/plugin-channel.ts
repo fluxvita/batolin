@@ -23,7 +23,7 @@
 
 import { chmodSync, lstatSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
-import { namedAsHost, ProcessSnapshots, startedAt } from "../../local/proctree.ts";
+import { namedAsHost, ProcessSnapshots } from "../../local/proctree.ts";
 import type { Shown } from "../claude-code/types.ts";
 import { SESSION_ID } from "./batch.ts";
 import { HOST_PROCESS } from "./declaration.ts";
@@ -149,7 +149,7 @@ export async function dshProcess(
   if (p === undefined || p.uid !== euid || !namedAsHost(p.exe, p.args, HOST_PROCESS.exe)) {
     return null;
   }
-  return { pid, started_at: startedAt(p.start) };
+  return { pid, started_at: p.start };
 }
 
 /** The most processes of connections gone kept until reported (a guardrail). */

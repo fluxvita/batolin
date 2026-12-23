@@ -17,6 +17,7 @@ import {
   SESSIONS_MAX,
   sessionKey,
 } from "../src/adapters/dsh/plugin-channel.ts";
+import { parseLstart } from "../src/local/process-start.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 
 const S1 = "session-0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
@@ -535,7 +536,7 @@ test("a process's start is read once, when its plugin connects", async (t) => {
   const p = await plugin(t, path);
   p.send({ type: "hello", version: "0.3.0", dsh_home: "/h", profile: "web", pid: 4242 });
   await until(() => ch.processes().length === 1);
-  const first = [{ pid: 4242, started_at: Date.parse(start) }];
+  const first = [{ pid: 4242, started_at: parseLstart(start) }];
   assert.deepEqual(ch.processes(), first);
   start = "Wed Dec 23 11:00:00 2026";
   assert.deepEqual(ch.processes(), first);

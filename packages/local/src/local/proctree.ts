@@ -1,4 +1,5 @@
 import { statSync } from "node:fs";
+import { type ProcessStart, parseLstart } from "./process-start.ts";
 import { runPs } from "./ps.ts";
 
 // The process table, to walk from a caller's pid up to its host session (4.2). One snapshot
@@ -13,8 +14,8 @@ const PS_MAX_BUFFER = 8 * 1024 * 1024;
 export interface ProcessEntry {
   ppid: number;
   uid: number;
-  /** When the process started, as ps prints it (whitespace normalised); compared, not parsed. */
-  start: string;
+  /** When the process started; null if ps did not say. */
+  start: ProcessStart | null;
   /** Its executable's name (ps `ucomm`: no directory; cut to the platform's length). */
   exe: string;
   /** Its command line as ps prints it (whitespace normalised); empty if none was printed. */
@@ -45,7 +46,7 @@ export function parseProcessTable(output: string): ProcessTable {
     table.set(pid, {
       ppid,
       uid,
-      start: parts.slice(3, 3 + LSTART_WORDS).join(" "),
+      start: parseLstart(parts.slice(3, 3 + LSTART_WORDS).join(" ")),
       exe: parts[3 + LSTART_WORDS] ?? "",
       args: parts.slice(4 + LSTART_WORDS).join(" "),
     });
@@ -260,6 +261,9 @@ export class ProcessSnapshots {
     this.read = options.read ?? readPs;
   }
 
+  /** Why the last reading gave no table, for a person; null when it gave one. */
+  problem: string | null = null;
+
   private rooted(table: ProcessTable): ProcessTable {
     const { root } = processTableForTests;
     const entry = root === undefined || this.read !== readPs ? undefined : table.get(root);
@@ -281,35 +285,19 @@ export class ProcessSnapshots {
    */
   fresh(): Promise<ProcessTable | null> {
     const table = this.read().then(
-      (out) => this.rooted(parseProcessTable(out)),
-      () => null,
+      (out) => {
+        this.problem = null;
+        return this.rooted(parseProcessTable(out));
+      },
+      (error: Error) => {
+        this.problem = error.message;
+        return null;
+      },
     );
     this.cached = { at: this.now(), table };
     return table;
   }
 }
-
-/** A start time as ps prints it, in Unix milliseconds (4.14 `started_at`); null if not a time. */
-export function startedAt(start: string): number | null {
-  const ms = Date.parse(start);
-  return Number.isNaN(ms) ? null : ms;
-}
-
-/**
- * Whether two start times (as ps prints them) are the same process start. Compared as times
- * with a tolerance of one second when both parse (Linux derives lstart from the boot time and
- * can round differently between reads); otherwise as text.
- */
-export function sameStart(a: string | null, b: string | null): boolean {
-  if (a === null || b === null) return false;
-  const ta = startedAt(a);
-  const tb = startedAt(b);
-  if (ta === null || tb === null) return a === b;
-  return Math.abs(ta - tb) <= START_TOLERANCE_MS;
-}
-
-/** How far apart two readings of one process's start may be. */
-export const START_TOLERANCE_MS = 1000;
 
 /**
  * For a test run, which may itself be inside a host's session: the process with this pid is taken
