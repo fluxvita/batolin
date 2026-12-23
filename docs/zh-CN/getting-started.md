@@ -265,6 +265,10 @@ btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provide
 
 **审批。** 这样的一轮里没有人来批准工具调用，所以本来会问你的，dsh 当场拒绝；Agent 拿到错误接着做，你在席位的会话记录里看得到（见下）。在 `batolin` 这个 profile 里放开席位要用的权限，或者在 `start` 里把 `"permission_mode"` 设成 dsh 的预设之一：`read-only` 或 `workspace-write`。
 
+**可写的席位在 `PATH` 上找得到什么。** 在 `workspace-write` 里的席位（`start` 没写 `permission_mode` 时也是它），拿到的是你的 `PATH` 去掉会话写得到的目录（它的工作目录、临时目录）和相对路径的项。项目自己的工具写路径执行，或者用 `pnpm exec`、`npx`。去掉了哪些，`btl doctor` 会列出来。不要拿主目录当这种席位的工作目录：它可能连 batolin 都找不到，回不了消息；这时 `btl doctor` 会提醒。
+
+**席位干过活的仓库，你自己在里面跑 git 之前**，先看一眼 `.git/hooks` 和 `.git/config`：dsh 的沙箱允许会话改它们，而你的 git 会在沙箱外面执行它们指明的程序。
+
 **你在 dsh 的 web 里开的会话。** 把会话改名为 `<line>:<席位>`，例如 `default:dev`，batolin 就把它认领为那个席位。给它的消息：它在干活时，在当前这一步之后进入这一轮；它空闲时，开始新的一轮。有一个限制：dsh 的 web 在一个进程里跑它所有的会话，不告诉 batolin 一条命令来自哪个会话，所以这种会话里的 Agent 不能以席位的身份发消息。它收得到消息、看得到状态；要一个也能发消息的 dsh 席位，用 batolin 启动的。
 
 **看席位的会话**：`btl seat show coder --follow --transcript`（只读，只在这台电脑上，只给你本人）。没有命令能进入一个 dsh 会话；在 dsh 的 web 里打开它。
