@@ -962,6 +962,7 @@ export class LocalProcess {
             this.status?.touch(caller.kind, caller.line, caller.name);
           return caller;
         },
+        explain: (conn, error) => this.callers.explain(conn, error),
         // 4.14: an operator's hello reply carries the cloud's notices not shown yet (5.10);
         // a session's does not, so that they are left for the person. A guardrail.
         helloExtra: (caller) =>
