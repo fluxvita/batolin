@@ -46,6 +46,9 @@ describe("session.join (4.13, 4.14)", () => {
     assert.equal(code(await s.join("a", "taem:dev", { new_line: "yes" })), "bad_request");
     ok(await s.join("a", "taem:dev", { new_line: true }));
     assert.equal(s.held("taem:dev"), "a");
+    // One a person chose (batolin start --line, line use) is there, though nothing is on it yet.
+    s.store.setCurrentLine("mine");
+    ok(await s.join("a", "mine:dev"));
     // The same of seat register by its command; by a hook, or an older one's, it is made as before.
     const reg = (who: "b" | "c", via?: string) =>
       s.from(who, "seat.register", { name: "qa", ...(via ? { via } : {}) }, { line: "nwe" });

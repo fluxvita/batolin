@@ -265,6 +265,10 @@ btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provide
 
 **审批。** 这样的一轮里没有人来批准工具调用，所以本来会问你的，dsh 当场拒绝；Agent 拿到错误接着做，你在席位的会话记录里看得到（见下）。在 `batolin` 这个 profile 里放开席位要用的权限，或者在 `start` 里把 `"permission_mode"` 设成 dsh 的预设之一：`read-only` 或 `workspace-write`。
 
+**可写的席位在 `PATH` 上找得到什么。** 在 `workspace-write` 里的席位（`start` 没写 `permission_mode` 时也是它），拿到的是你的 `PATH` 去掉会话写得到的目录（它的工作目录、临时目录）和相对路径的项。项目自己的工具写路径执行，或者用 `pnpm exec`、`npx`。去掉了哪些，`btl doctor` 会列出来。不要拿主目录当这种席位的工作目录：它可能连 batolin 都找不到，回不了消息；这时 `btl doctor` 会提醒。
+
+**席位干过活的仓库，你自己在里面跑 git 之前**，先看一眼 `.git/hooks` 和 `.git/config`：dsh 的沙箱允许会话改它们，而你的 git 会在沙箱外面执行它们指明的程序。
+
 **你在 dsh 的 web 里开的会话。** 把会话改名为 `<line>:<席位>`，例如 `default:dev`，batolin 就把它认领为那个席位。给它的消息：它在干活时，在当前这一步之后进入这一轮；它空闲时，开始新的一轮。有一个限制：dsh 的 web 在一个进程里跑它所有的会话，不告诉 batolin 一条命令来自哪个会话，所以这种会话里的 Agent 不能以席位的身份发消息。它收得到消息、看得到状态；要一个也能发消息的 dsh 席位，用 batolin 启动的。
 
 **看席位的会话**：`btl seat show coder --follow --transcript`（只读，只在这台电脑上，只给你本人）。没有命令能进入一个 dsh 会话；在 dsh 的 web 里打开它。
@@ -324,10 +328,10 @@ btl device join --lan 192.168.1.20
 不带地址时，它在网络里找中枢，列出来让你选。它为这台设备的确认密钥问一个新口令，问两次；这台电脑已经有确认密钥时，改为问那把密钥的口令。不在终端里时，给 `--passphrase-file <路径>` 和 `--account lan:<名字>`（你预期它被批准进的账号）。然后：
 
 ```
-To approve this device, run on another device of yours: batolin device approve VQBC-WKMG
-  user code (type it on your other device):        VQBC-WKMG
-  check code (compare it there, do not type it):  V6PEC-1MKA2
-If it shows another check code, refuse there. Waiting for the approval…
+Check code (compare it there, do not type it): V6PEC-1MKA2
+Look at the hub's computer: if batolin start waits there, it asks about this device now. If nothing asks there, run on that computer, or on another device of yours:
+  batolin device approve VQBC-WKMG
+Approve it only if the check code shown there is this one. Waiting for the approval…
 ```
 
 批准要在 5 分钟内做；过了时间，再执行一次 `device join`。
@@ -385,13 +389,7 @@ batolin: !! if this was not you, look at your devices (batolin device list) and 
 btl line share team
 ```
 
-```
-To put team on the hub, confirm at:
-  batolin confirm IR-sdN7UieJnx0UWEX0W_g (on one of your devices)
-Waiting for the confirmation… (nothing changes until then)
-```
-
-接着它显示这份提案，问 `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`，再问 box 的口令：
+它显示这份提案，问 `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`，再问 box 的口令：
 
 ```
 team is on the hub, and this device takes part in it (confirmed); lines/team/rules.json is now the draft of its rules
@@ -429,13 +427,7 @@ this device takes part in team (confirmed)
 btl rules push team
 ```
 
-```
-To change the rules of team, confirm at:
-  batolin confirm FR-MvKb_caNMIPV6lObxYA (on one of your devices)
-Waiting for the confirmation… (the rules in effect stay until then)
-```
-
-接着它显示这份提案，问 `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`，再问你的口令：
+它显示这份提案，问 `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`，再问你的口令：
 
 ```
 Proposal FR-MvKb_caNMIPV6lObxYA: line.rules

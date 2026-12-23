@@ -90,6 +90,24 @@ describe("batolin doctor: sessions not back in the seat they joined (4.2)", () =
   });
 });
 
+describe("batolin doctor: the declared dsh seats", () => {
+  // Fails if doctor does not say what its own checks of them find (4.8, 4.13): the account not
+  // taken in, the sandbox that covers batolin.
+  it("the account, and the sandbox", async (t) => {
+    const s = await serve(t, []);
+    const start = { argv: ["dsh"], cwd: s.sb.home, options: { provider: "p", model: "m" } };
+    const seats = [{ line: "team", name: "dev", kind: "dsh", run: "manual", start }];
+    writeFileSync(join(s.sb.home, "config.json"), JSON.stringify({ version: 1, seats }), {
+      mode: 0o600,
+    });
+    const r = await cli(["doctor", "--json"], s.env);
+    const checks = JSON.parse(r.stdout).checks as { code: string; message: string }[];
+    const said = (code: string) => checks.filter((c) => c.code === code).map((c) => c.message);
+    assert.match(said("account_not_taken_in").join(), /seat dev on line team runs in/);
+    assert.match(said("sandbox_covers_batolin").join(), /^seat team:dev works in/);
+  });
+});
+
 describe("batolin doctor: the adapters", () => {
   // Fails if a person whose commands counted as a session's for want of a process table is not
   // told by doctor, on whichever line; or is told of what is long past.
@@ -117,6 +135,40 @@ describe("batolin doctor: the adapters", () => {
     assert.match(message, /^info: .*of 2 caller\(s\).*: ps did not finish within 2000 ms;/);
     failed(2, "ops", "ps failed");
     assert.match((await said())[0], /^warning: .*of 3 caller\(s\)/);
+  });
+
+  // Fails if what was left out of a dsh seat's PATH is not said, a wildcard seat's too, or is for
+  // one that is no longer in a sandbox that writes, or from before this local process.
+  it("what a seat was started without on its PATH", async (t) => {
+    const open = seat("open", "manual", "ops", "dsh");
+    const { local, env } = await serve(t, [
+      ...["bot", "old"].map((name) => seat(name, "manual", "ops", "dsh")),
+      { ...open, start: { ...open.start, permission_mode: "danger-full-access" } },
+      { ...seat("", "on_message", "ops", "dsh"), name: { prefix: "wk-" } },
+    ]);
+    const store = local.store as NonNullable<typeof local.store>;
+    store.identities.newInstance(
+      "ops",
+      "wk-1",
+      "operator",
+      { push: [], take: [], confirms: false },
+      { host: "dsh", sessionId: "s", hostPid: null, hostStart: null },
+    );
+    for (const name of ["bot", "open", "old", "wk-1"]) {
+      const ts = name === "old" ? "2026-12-01T00:00:00.000Z" : new Date().toISOString();
+      const at = { ts, type: "degraded", line: "ops", seat: name };
+      store.appendEvent({ ...at, reason: "path_shortened", message: "/srv/bin" });
+    }
+    // Much has happened to one since.
+    for (let i = 0; i < 1100; i++) {
+      const ts = new Date().toISOString();
+      store.appendEvent({ ts, type: "mark", line: "ops", seat: "bot" });
+    }
+    const { checks } = JSON.parse((await cli(["doctor", "--json"], env)).stdout);
+    const said = checks
+      .filter((c: { code: string }) => c.code === "path_shortened")
+      .map((c: { message: string }) => c.message.split(" runs")[0]);
+    assert.deepEqual(said.sort(), ["seat bot on line ops", "seat wk-1 on line ops"]);
   });
 
   // Fails if a host of declared seats with no adapter online is not named in a warning, whatever

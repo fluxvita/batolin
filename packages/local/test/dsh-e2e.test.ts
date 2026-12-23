@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +34,7 @@ assertNotRoot();
 
 const TUI = "d22d5137-3018-4e1f-a8de-8febb1874966";
 
-async function rig(t: TestContext) {
+async function rig(t: TestContext, seats: (dir: string) => object[] = () => []) {
   const sb = new Sandbox(t);
   const dir = mkdtempSync(join(tmpdir(), "bl-dshe-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -39,7 +47,7 @@ async function rig(t: TestContext) {
   });
   writeFileSync(
     join(sb.home, "config.json"),
-    JSON.stringify({ version: 1, adapters: { dsh: { env: {} } } }),
+    JSON.stringify({ version: 1, adapters: { dsh: { env: {} } }, seats: seats(dir) }),
     { mode: 0o600 },
   );
   const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
@@ -195,6 +203,7 @@ spawn("/bin/sh", ["-c", "echo $$; read x"], { stdio: ["pipe", "inherit", "inheri
     return { command, close };
   };
   return {
+    data: sb.home,
     start,
     open,
     send,
@@ -361,4 +370,35 @@ test("a front end whose plugin is refused: its commands are a session's all the 
   const f = await r.frontEnd("/not/taken/in");
   for (let i = 0; i < 50 && (await r.caller(f.command)) !== "unclaimed"; i++) await settle();
   assert.equal(await r.caller(f.command), "unclaimed");
+});
+
+// Fails if the local process starts a seat whose sandbox writes with what its session can write
+// on PATH: the program run here writes down the one it got (4.11).
+test("a seat batolin starts: PATH without its working directory", async (t) => {
+  let got = "";
+  const r = await rig(t, (dir) => {
+    got = join(dir, "got");
+    const exe = join(dir, "dsh-here");
+    writeFileSync(
+      exe,
+      `#!/bin/sh\nprintf %s "$PATH" > '${got}.new'; /bin/mv '${got}.new' '${got}'\n`,
+    );
+    chmodSync(exe, 0o755);
+    mkdirSync(join(dir, "work/bin"), { recursive: true });
+    const start = {
+      argv: [exe],
+      cwd: join(dir, "work"),
+      prompt: "p",
+      env: { TMPDIR: "/nonexistent", PATH: `:bin:${join(dir, "work/bin")}:/usr/bin:/bin` },
+      options: { provider: "p", model: "m" },
+    };
+    return [{ line: "default", name: "made", kind: "dsh", run: "always", start }];
+  });
+  await r.start();
+  await until(() => existsSync(got));
+  // batolin is not on what is left: its fixed entry, last; not in /tmp, where this test is on Linux.
+  const entry = `${r.data}/`.startsWith(`${realpathSync("/tmp")}/`)
+    ? ""
+    : `:${join(r.data, "bin")}`;
+  assert.equal(readFileSync(got, "utf8"), `/usr/bin:/bin${entry}`);
 });

@@ -355,6 +355,34 @@ describe("a device joining a LAN hub (5.11)", () => {
     assert.equal(refused.json["batolin_error"], "limit_reached");
   });
 
+  // Fails if a device that asks again (its first command ended) waits beside its old request: listed
+  // twice, its old one approvable, or taking the places of its address; or if the wait is not said.
+  it("asked again by the same device: the newer one stands", async (t) => {
+    const r = await rig(t);
+    const ch = await r.connect(r.members.admin);
+    const j = await joiner();
+    const first = await commitAndReveal(r, j, "desk");
+    const claimed = result(await ch.ask("join.claim", { user_code: first.reveal["user_code"] }));
+    for (let i = 0; i < 2; i++) await commitAndReveal(r, j, "desk");
+    const waiting = result(await ch.ask("join.list")) as unknown as { device_name: string }[];
+    assert.deepEqual(
+      waiting.map((w) => w.device_name),
+      ["desk"],
+    );
+    const old = result(await ch.ask("proposal.show", { proposal_id: claimed["proposal_id"] }));
+    assert.deepEqual([old["state"], old["reason"]], ["cancelled", "join_superseded"]);
+    const other = await joiner();
+    await commitAndReveal(r, other, "lap");
+    const third = await joiner();
+    const refused = await r.post("/lan/join/commit", commitForm(third), third.device);
+    assert.equal(refused.status, 429, "another device's do take places");
+    assert.match(String(refused.json["error_description"]), /expires in \d+ (minutes|seconds)/);
+    const left = result(await ch.ask("join.list")) as unknown as unknown[];
+    assert.equal(left.length, 2, "nobody else's voided");
+    // The address's two places are its own old one's and another's: it is not turned away.
+    await commitAndReveal(r, j, "desk");
+  });
+
   // Fails if a source's joins are counted by the exact address rather than as the rate counts
   // them (an IPv4-mapped address as the IPv4 one, an IPv6 one by its /64).
   it("pending joins: a source counted by its key", async (t) => {

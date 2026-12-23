@@ -436,8 +436,8 @@ export const hubStart: Command = {
     const dir = await operatorHubDir(ctx, "hub start");
     const home = prepareHome(resolveHome(ctx.env)).path;
     if (readHub(prepareHome(dir, undefined, { socket: false }).path) === null) {
-      const r = await firstStart(ctx, home, values);
-      if (r !== EXIT.ok) return r;
+      // Declined: nothing set up, so nothing to start.
+      if (!(await firstStart(ctx, home, values))) return EXIT.ok;
     } else {
       const standing = hubStanding(home);
       if (standing.state === "left") {
@@ -597,7 +597,7 @@ async function firstStart(
   ctx: CommandContext,
   home: string,
   values: Record<string, unknown>,
-): Promise<number> {
+): Promise<boolean> {
   // One cloud per device (5.10): a device already joined elsewhere does not become a hub.
   const cloud = readCloudFile(home);
   if (cloud.kind === "present") {
@@ -622,7 +622,7 @@ async function firstStart(
         "this device has a confirm key already (it joined a LAN hub before): batolin device reset-key first",
     });
   }
-  if (!(await sameUserConfirmed(ctx, values))) return EXIT.ok;
+  if (!(await sameUserConfirmed(ctx, values))) return false;
   const where = await chooseListen(ctx, values["listen"] as string | undefined);
   let admin = values["admin"] as string | undefined;
   if (admin === undefined) {
@@ -630,7 +630,7 @@ async function firstStart(
     admin = (await readLine(ctx, "The administrator's account name: ")) ?? undefined;
     if (admin === undefined) {
       ctx.stderr.write("batolin: nothing changed\n");
-      return EXIT.ok;
+      return false;
     }
   }
   if (!LAN_NAME.test(admin)) {
@@ -646,7 +646,7 @@ async function firstStart(
   });
   if (passphrase === null) {
     ctx.stderr.write("batolin: nothing changed\n");
-    return EXIT.ok;
+    return false;
   }
   const key = deviceKey(home);
   let confirmKey: unknown;
@@ -669,7 +669,7 @@ async function firstStart(
     removeConfirmKey(home);
     throw err;
   }
-  return EXIT.ok;
+  return true;
 }
 
 /** Removes a confirm key just made and registered nowhere (a first start that failed). */

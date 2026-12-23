@@ -118,6 +118,7 @@ import { notTakenIn, spelledDefault } from "./taken-in.ts";
 import { Transcripts } from "./transcripts.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
 import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
+import { seatEnv } from "./writable.ts";
 
 /** local.stop with instances: how long the instances batolin started get to stop (4.14). */
 export const STOP_INSTANCES_MS = 30_000;
@@ -399,7 +400,17 @@ export class LocalProcess {
       hasLeft: (session) => this.adapters?.hasLeft(session) ?? false,
       cleared: (host, sessionId, above) => this.adapters?.cleared(host, sessionId, above) ?? [],
       judgeJoined: (host) => this.adapters?.joined.freed(host),
-      ...(store === null ? {} : { knownLines: () => this.status?.listedLines() ?? [] }),
+      // The current line too: a person chose it, though nothing may be on it yet (4.13).
+      ...(store === null
+        ? {}
+        : {
+            knownLines: () => [
+              ...new Set([
+                ...(this.status?.listedLines() ?? []),
+                ...["default", store.currentLine() ?? "default"],
+              ]),
+            ],
+          }),
       recordJoin: (line, seat, by, pidStart) =>
         this.adapters?.recordJoin(line, seat, by, pidStart) ?? false,
       sessionName: (line, seat) => this.adapters?.sessionName(line, seat) ?? null,
@@ -1053,6 +1064,7 @@ export class LocalProcess {
             {
               home: this.paths.home,
               psFailure: () => this.snapshots.failure,
+              psProblem: () => this.snapshots.problem,
               readOnlyModes: (host) =>
                 readOnlyModes(
                   host,
@@ -1939,6 +1951,11 @@ export function openLauncher(
     env: process.env,
     sessionOnlyEnv: () => store.sessionOnlyEnv(),
     accountEnv: (host) => shared.declarations.get(host)?.account_env ?? [],
+    seatEnv: (host, start, env) =>
+      seatEnv(host, start, env, {
+        entryDir: join(paths.home, "bin"),
+        hostExe: currentHosts(paths.home)[host]?.exe ?? null,
+      }),
     log,
     // A seat's instance batolin did not start (claimed, registered): not ours (4.8).
     claimed: {

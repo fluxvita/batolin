@@ -3,12 +3,9 @@
 // may is the local process's to decide.
 
 import { type Command, EXIT, UsageError } from "../command.ts";
+import { confirm } from "./hook-setup.ts";
 
-function control(
-  name: "start" | "stop" | "clear",
-  summary: string,
-  done: (seat: string) => string,
-): Command {
+function control(name: "stop" | "clear", summary: string, done: (seat: string) => string): Command {
   return {
     name: `seat ${name}`,
     summary,
@@ -24,11 +21,43 @@ function control(
   };
 }
 
-export const seatStart = control(
-  "start",
-  "resume a declared seat's automatic starts (it starts now if it should run)",
-  (seat) => `resumed automatic starts of ${seat}; it starts now if it should run`,
-);
+const resumed = (seat: string) =>
+  `resumed automatic starts of ${seat}; it starts now if it should run`;
+
+/** `seat start`, with `--new-session` giving the seat's last conversation up (4.8, 4.13). */
+export const seatStart: Command = {
+  name: "seat start",
+  summary:
+    "resume a declared seat's automatic starts (it starts now if it should run); --new-session: in a new session, without the last one's conversation",
+  usage: "batolin seat start <seat> [--new-session [--yes]] [--line <line>]",
+  options: { "new-session": { type: "boolean" }, yes: { type: "boolean" } },
+  async run(ctx, { values, positionals }) {
+    if (positionals.length !== 1) throw new UsageError("give one seat");
+    const seat = positionals[0] as string;
+    const fresh = values["new-session"] === true;
+    if (!fresh && values["yes"] === true) throw new UsageError("--yes goes with --new-session");
+    if (fresh && values["yes"] !== true) {
+      if ((ctx.stdin as { isTTY?: boolean }).isTTY !== true) {
+        throw new UsageError("seat start --new-session needs --yes when not run in a terminal");
+      }
+      ctx.stderr.write(
+        `${seat} starts in a new session: what was said in its last one is not carried over (that session is left as it is).\n`,
+      );
+      if (!(await confirm(ctx, "Start a new session?"))) {
+        ctx.emit({}, () => "nothing done: you said no");
+        return EXIT.ok;
+      }
+    }
+    const client = await ctx.connect();
+    const r = await client.request(
+      "seat.start",
+      { seat, ...(fresh ? { new_session: true } : {}) },
+      { signal: ctx.signal },
+    );
+    ctx.emit(r, () => (fresh ? `${resumed(seat)}, in a new session` : resumed(seat)));
+    return EXIT.ok;
+  },
+};
 
 export const seatStop = control(
   "stop",

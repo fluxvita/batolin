@@ -13,6 +13,7 @@ import type { Conn, RequestContext } from "../src/local/connections.ts";
 import { MAX_PENDING_BATCHES } from "../src/local/delivery.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "../src/local/policy.ts";
 import { localParts } from "../src/local/process.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
 import type { Store } from "../src/local/store/store.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
 import {
@@ -42,12 +43,24 @@ const DECLARATION = testDeclaration("claude-code", {
   open_command: ["claude", "--resume", "{session_id}"],
 });
 
+/**
+ * This computer's processes with the test's own alone, at the top: every connection here is its. A
+ * busy computer may not give the real ones in time (ps.ts).
+ */
+const ALONE = () =>
+  new ProcessSnapshots({
+    read: async () =>
+      `${process.pid} 1 ${process.geteuid?.() ?? 0} Wed Dec 23 10:00:00 2026 node node\n`,
+  });
+
 /** A local process over `config` (config.json), as the local process wires it. */
 async function serve(
   t: TestContext,
   config: Record<string, unknown> = { version: 1 },
   /** Joined to a cloud (cloud.json, this device's key) whose connection answers ok. */
   cloud = false,
+  /** This computer's processes read with the real ps, not the one made up. */
+  realPs = false,
 ) {
   const sb = new Sandbox(t);
   const device = cloud ? deviceKey(sb.home).thumbprint : null;
@@ -77,9 +90,10 @@ async function serve(
       mode: 0o600,
     },
   );
-  const local = inProcessWithStore(t, sb, (store) =>
-    localParts(sb.paths, store, () => {}, undefined, cloud ? makeLink : undefined),
-  );
+  const local = inProcessWithStore(t, sb, (store) => ({
+    ...localParts(sb.paths, store, () => {}, undefined, cloud ? makeLink : undefined),
+    ...(realPs ? {} : { snapshots: ALONE() }),
+  }));
   await local.start(identity(sb.home));
   const store = local.store as Store;
   const conns: RawConn[] = [];
@@ -1153,7 +1167,7 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
   // Fails if the sessions an adapter lists do not identify callers: a hello from a listed
   // session's process is that session's seat.
   it("a hello from a listed, claimed session is its seat", async (t) => {
-    const s = await serve(t);
+    const s = await serve(t, undefined, false, true);
     const a = await s.adapter();
     await a.event("instances");
     ok(
@@ -1260,6 +1274,48 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
       ok(await a.conn.request("adapter.failed", { launch: launch["launch"], reason: "no", code }));
       assert.equal(s.store.launcher.seat("default", "dev").failed?.code ?? null, failed, code);
     }
+  });
+
+  // Fails if a seat waiting for its session (4.8) is started again while the host still lists it,
+  // or after one list without it (one bad listing starts nothing), or not after two; or one never
+  // listed is taken for closed: with it every list would start another try.
+  it("still_running: the session closed, seen in the lists: resumed at once", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const session = { session_id: "s1", pid: 4242, name: null, status: "idle", state: null };
+    const list = async (...sessions: object[]) =>
+      ok(await a.conn.request("adapter.sessions", { listed: LISTED, sessions }));
+    const first = await a.event("launch");
+    ok(
+      await a.conn.request("adapter.started", {
+        launch: first["launch"],
+        session_id: "s1",
+        pid: 4242,
+        capabilities: { push: ["turn"], confirms: false },
+      }),
+    );
+    await list(session);
+    await list();
+    await list();
+    const open = async () => {
+      const resume = await a.event("launch");
+      assert.equal(resume["resume"], "s1");
+      const failed = { launch: resume["launch"], reason: "it runs", code: "still_running" };
+      ok(await a.conn.request("adapter.failed", failed));
+      assert.equal(s.local.launcher?.view("default", "dev")?.code, "waiting_for_session");
+    };
+    const tries = () => s.store.launcher.active().length;
+    await open();
+    for (let i = 0; i < 4; i++) await list();
+    assert.equal(tries(), 0, "never listed: nothing told");
+    await list(session);
+    await list();
+    await list(session);
+    await list();
+    assert.equal(tries(), 0, "one list without it");
+    await list();
+    await open();
   });
 
   // Fails if a session taken for a seat by its name is not sent a claimed notice saying which

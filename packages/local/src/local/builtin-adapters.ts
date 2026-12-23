@@ -26,6 +26,7 @@ import { DSH_RANGE } from "../adapters/dsh/plugin-files.ts";
 import { LocalLog } from "../log.ts";
 import { onPath } from "../path-lookup.ts";
 import type { HostLookup } from "./host-exe.ts";
+import { absolutePath } from "./writable.ts";
 
 /**
  * The hosts whose adapter comes with batolin (4.11). Antigravity's runs only once it is enabled
@@ -555,6 +556,25 @@ function isExecutable(file: string): boolean {
 }
 
 /**
+ * A builtin adapter's environment: this process's, without the empty and relative entries of PATH
+ * (it runs in the directory the first command was given in, so one is a project's), and the
+ * host's executable batolin start found.
+ */
+export function builtinEnv(o: {
+  home: string;
+  env: NodeJS.ProcessEnv;
+  hostExe?: string | null;
+}): NodeJS.ProcessEnv {
+  const path = o.env["PATH"];
+  return {
+    ...o.env,
+    ...(path === undefined ? {} : { PATH: absolutePath(path) }),
+    BATOLIN_HOME: o.home,
+    ...(o.hostExe ? { BATOLIN_HOST_EXE: o.hostExe } : {}),
+  };
+}
+
+/**
  * Starts the adapter of `host` as a child of the local process: the same node, the entry point
  * of this installation by absolute path, the local process's environment (cleaned of the
  * session's variables when the local process was started, 4.11) plus BATOLIN_HOME, and
@@ -578,11 +598,7 @@ export function spawnBuiltin(
     stdio: ["ignore", "pipe", "pipe", "pipe"],
     // The host's executable batolin start found (hosts.json): the adapter runs it for the
     // host's bare name (4.14 "什么时候拉"); none: the name, on PATH.
-    env: {
-      ...o.env,
-      BATOLIN_HOME: o.home,
-      ...(o.hostExe ? { BATOLIN_HOST_EXE: o.hostExe } : {}),
-    },
+    env: builtinEnv(o),
   });
   const connection = (child.stdio[3] as Socket | null | undefined) ?? null;
   const write = (chunk: Buffer) => log.writeRaw(chunk.toString("utf8"));

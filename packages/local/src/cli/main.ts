@@ -385,6 +385,8 @@ function usageOf(e: Error): string {
  */
 async function explainRefusal(e: unknown, io: Io): Promise<void> {
   if (!(e instanceof RequestError) || e.code !== "not_allowed") return;
+  // The local process has said so, with how it was when this command connected.
+  if (/processes (?:cannot|could not) be read/.test(e.message)) return;
   const processes = io.processes ?? new ProcessSnapshots();
   if ((await processes.fresh()) !== null) return;
   io.stderr.write(
