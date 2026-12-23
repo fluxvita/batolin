@@ -57,6 +57,7 @@ import {
 } from "./admin.ts";
 import {
   BUILTIN_BACKOFF,
+  BUILTIN_HOST_LOOKUP,
   BUILTIN_HOSTS,
   BUILTIN_STOP_GRACE_MS,
   BuiltinAdapters,
@@ -80,7 +81,7 @@ import {
   type StreamHandler,
 } from "./connections.ts";
 import { Delivery, wakeSource } from "./delivery.ts";
-import { readHosts } from "./host-exe.ts";
+import { currentHosts, goneHost, HOSTS_FILE, searchAgain } from "./host-exe.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { hubAcceptHandlers, ownMoved } from "./hub-accept.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
@@ -107,7 +108,7 @@ import { setupHandlers } from "./setup.ts";
 import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
 import { Status, type StatusObject, type StatusOptions } from "./status.ts";
-import { Store } from "./store/store.ts";
+import { type RunEvent, Store } from "./store/store.ts";
 import { Transcripts } from "./transcripts.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
 import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
@@ -2344,6 +2345,21 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
   const builtin = builtinAdapters(paths.home, parts.config, log, {
     externalConnected: (host) => (local === null ? false : local.externalAdapter(host)),
     adopt: (host, connection) => local?.adoptBuiltin(host, connection),
+    // A per_batch host's adapter runs the batch at hand itself: not stopped in the middle of one.
+    busy: (host) =>
+      local !== null &&
+      perBatch(local.declarations.get(host)) &&
+      store.identities
+        .liveInstancesOf(host)
+        .some(({ line, seat }) => parts.states?.isIdle(line, seat) !== true),
+    refind: (host) => refinder.looking(host),
+  });
+  const refinder = new HostRefinder({
+    home: paths.home,
+    env: process.env,
+    log: (line) => log.write(line),
+    record: (event) => store.appendEvent(event),
+    found: () => builtin.reconcile(),
   });
   // Each plan follows the local configuration being adopted and the periodic check (4.8): the
   // builtin adapters are compared then too (4.13).
@@ -2426,6 +2442,73 @@ export function builtinActive(config: () => Config | null): (host: string) => bo
 }
 
 /**
+ * Looks for a host's executable again when the one recorded is gone (4.13 "记下的路径会过时"):
+ * once at a time for each host, and after finding nothing not again for a while, as it runs what
+ * it finds to see its version.
+ */
+export class HostRefinder {
+  private readonly o: {
+    home: string;
+    env: NodeJS.ProcessEnv;
+    log: (line: string) => void;
+    record: (event: RunEvent) => void;
+    /** One was found and recorded: its adapter can be started. */
+    found: () => void;
+    search?: typeof searchAgain;
+    now?: () => number;
+  };
+  private readonly searching = new Set<string>();
+  private readonly notBefore = new Map<string, number>();
+
+  constructor(o: HostRefinder["o"]) {
+    this.o = o;
+  }
+
+  /** Whether `host`'s recorded executable is gone and is looked for now (started here). */
+  looking(host: string): boolean {
+    if (this.searching.has(host)) return true;
+    const lookup = BUILTIN_HOST_LOOKUP[host];
+    const gone = lookup === undefined ? null : goneHost(this.o.home, host);
+    if (lookup === undefined || gone === null) return false;
+    const now = (this.o.now ?? Date.now)();
+    if (now < (this.notBefore.get(host) ?? 0)) return false;
+    this.searching.add(host);
+    void (this.o.search ?? searchAgain)(this.o.home, host, lookup, this.o.env)
+      .then(
+        (found) => {
+          if (found === null) {
+            this.notBefore.set(host, now + REFIND_MS);
+            this.o.log(`${host}: ${gone} is gone, and no other was found (batolin start)`);
+            return;
+          }
+          this.o.log(`${host}: ${gone} is gone; ${found.exe} (${found.version}) is used now`);
+          this.o.record({
+            ts: new Date(now).toISOString(),
+            type: "setup",
+            caller: "batolin",
+            command: "local",
+            files: [join(this.o.home, HOSTS_FILE)],
+            outcome: "intended",
+            message: `${host}: ${gone} is gone; ${found.exe} was found`,
+          });
+        },
+        (err) => {
+          this.notBefore.set(host, now + REFIND_MS);
+          this.o.log(`${host}: looking for it again failed: ${String(err)}`);
+        },
+      )
+      .finally(() => {
+        this.searching.delete(host);
+        this.o.found();
+      });
+    return true;
+  }
+}
+
+/** How long after finding nothing a host is looked for again. */
+const REFIND_MS = 10 * 60_000;
+
+/**
  * The adapters that come with batolin, by `adapters.<host>.builtin` of the local configuration
  * (4.15, default true; read each time), their output in the data directory.
  */
@@ -2433,23 +2516,32 @@ function builtinAdapters(
   home: string,
   config: ConfigStore,
   log: LocalLog,
-  late: Pick<BuiltinOptions, "externalConnected" | "adopt">,
+  late: Pick<BuiltinOptions, "externalConnected" | "adopt" | "busy"> & {
+    /** Whether the host's recorded executable is gone and is being looked for now. */
+    refind: (host: string) => boolean;
+  },
 ): BuiltinAdapters {
   return new BuiltinAdapters({
     hosts: BUILTIN_HOSTS,
     // The adopted configuration; none ever adopted: the default, true (4.13).
     enabled: (host) => config.view().config?.adapters.get(host)?.builtin ?? true,
     active: builtinActive(() => config.view().config),
-    // The executable batolin start found (hosts.json), read each time; else PATH (4.14).
-    available: (host) =>
-      hostAvailable(host, process.env["PATH"], readHosts(home)[host]?.exe ?? null),
-    ...late,
+    // The executable batolin start found (hosts.json), read each time; else PATH (4.14). One
+    // recorded and gone is looked for again first; its adapter starts once that has ended.
+    available: (host) => {
+      if (late.refind(host)) return false;
+      return hostAvailable(host, process.env["PATH"], currentHosts(home)[host]?.exe ?? null);
+    },
+    exe: (host) => currentHosts(home)[host]?.exe ?? null,
+    externalConnected: late.externalConnected,
+    adopt: late.adopt,
+    ...(late.busy === undefined ? {} : { busy: late.busy }),
     start: (host) =>
       spawnBuiltin(host, {
         home,
         logPath: join(home, builtinLogName(host)),
         env: process.env,
-        hostExe: readHosts(home)[host]?.exe ?? null,
+        hostExe: currentHosts(home)[host]?.exe ?? null,
       }),
     backoff: BUILTIN_BACKOFF,
     stopGraceMs: BUILTIN_STOP_GRACE_MS,

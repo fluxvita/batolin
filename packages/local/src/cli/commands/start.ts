@@ -29,9 +29,11 @@ import { CLI_ENTRY, hookEntryPath, writeHookEntry } from "../../hook-entry.ts";
 import { AccountRefs, PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
 import {
+  fileThere,
   findHost,
   HOSTS_FILE,
   type FoundBy as HostFoundBy,
+  readHosts,
   writeHost,
 } from "../../local/host-exe.ts";
 import { rulesFileOf } from "../../local/line-files.ts";
@@ -1196,11 +1198,25 @@ async function findHosts(
   >
 > {
   const out: Awaited<ReturnType<typeof findHosts>> = {};
+  const home = resolveHome(ctx.env);
+  const recorded = readHosts(home);
   for (const [host, lookup] of Object.entries(BUILTIN_HOST_LOOKUP)) {
-    const r = await findHost(lookup, ctx.env, {
-      ...(given[host] === undefined ? {} : { given: given[host] }),
-      ...(systemDirs === undefined ? {} : { systemDirs }),
+    const places = systemDirs === undefined ? {} : { systemDirs };
+    // One a person chose with --exe stays theirs while it is there and still fits.
+    const chosen = recorded[host]?.found_by === "given" ? recorded[host].exe : undefined;
+    const alone = given[host] ?? (chosen !== undefined && fileThere(chosen) ? chosen : undefined);
+    let r = await findHost(lookup, ctx.env, {
+      ...places,
+      ...(alone === undefined ? {} : { given: alone }),
     });
+    if (r.host === null && given[host] === undefined && alone !== undefined) {
+      const more = await findHost(lookup, ctx.env, places);
+      r = { host: more.host, tried: [...r.tried, ...more.tried] };
+    }
+    const gone = recorded[host]?.exe;
+    if (gone !== undefined && !fileThere(gone)) {
+      say(`${lookup.command}: ${gone}, used until now, is not there any more: looked for again`);
+    }
     out[host] = {
       exe: r.host?.exe ?? null,
       version: r.host?.version ?? null,

@@ -32,6 +32,7 @@ import { hookEntryProblems } from "../../hook-entry.ts";
 import { hubDir } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
+import { goneHost } from "../../local/host-exe.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { validateConfig } from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
@@ -194,15 +195,20 @@ interface BuiltinAdapterStatus {
 export function builtinChecks(
   builtins: readonly BuiltinAdapterStatus[],
   declaredHosts: readonly string[],
+  /** The host's executable recorded in hosts.json, when its file is gone. */
+  gone: (host: string) => string | null = () => null,
 ): Finding[] {
   const found: Finding[] = [];
   for (const b of builtins) {
     if (b.state !== "backoff" && b.state !== "unavailable") continue;
     const level = declaredHosts.includes(b.host) ? "error" : "warning";
+    const lost = b.state === "unavailable" ? gone(b.host) : null;
     const why =
-      b.state === "unavailable"
-        ? "its host's command is not on PATH"
-        : `it exited (${b.last_exit ?? "?"}) and is started again at ${b.next_start_at ?? "?"}`;
+      lost !== null
+        ? `${lost}, which batolin recorded for its host, is not there any more, and no other was found: batolin start looks for it again`
+        : b.state === "unavailable"
+          ? "its host's command is not on PATH"
+          : `it exited (${b.last_exit ?? "?"}) and is started again at ${b.next_start_at ?? "?"}`;
     found.push({
       level,
       code: "builtin_adapter",
@@ -808,7 +814,7 @@ export async function doctorReport(
       await isSession(ctx, null),
     )),
     ...(await twice),
-    ...builtinChecks(builtins, local.declared_hosts ?? []),
+    ...builtinChecks(builtins, local.declared_hosts ?? [], (host) => goneHost(home, host)),
     ...(device.kind === "unusable"
       ? [
           {

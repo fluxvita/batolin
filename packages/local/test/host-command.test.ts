@@ -8,6 +8,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -19,6 +21,7 @@ import { runInfo } from "../src/adapters/dsh/adapter.ts";
 import { hostCommand, hostExeFrom } from "../src/adapters/host-command.ts";
 import type { CommandContext } from "../src/cli/command.ts";
 import { findDsh, foundExe } from "../src/cli/commands/dsh-account.ts";
+import { AccountRefs } from "../src/local/account-refs.ts";
 import { hostAvailable, installDirsRefusal } from "../src/local/builtin-adapters.ts";
 
 // Fails if the bare name is not replaced, a path written as such is, the executable's directory
@@ -110,7 +113,7 @@ test("execHost: the claude found, for a bare `claude`", async (t) => {
 // the package: run from there, its directory first on PATH, it would find another node), or a bare
 // name is not looked up on PATH (4.13 step 2, as hosts.json's exe).
 test("foundExe: the path as found, not the real file", (t) => {
-  const d = mkdtempSync(join(tmpdir(), "bl-found-"));
+  const d = realpathSync(mkdtempSync(join(tmpdir(), "bl-found-")));
   t.after(() => rmSync(d, { recursive: true, force: true }));
   mkdirSync(join(d, "lib"));
   mkdirSync(join(d, "bin"));
@@ -121,10 +124,35 @@ test("foundExe: the path as found, not the real file", (t) => {
   assert.equal(foundExe("dsh", "/nonexistent"), null);
 });
 
+// Fails if a dsh recorded in accounts.json under a directory that goes with a shell (a link to the
+// installation) is kept so, when it is recorded or once it is read; or its link is followed.
+test("accounts.json's dsh: its directory's real path, also one recorded before", (t) => {
+  const d = realpathSync(mkdtempSync(join(tmpdir(), "bl-refs-")));
+  t.after(() => rmSync(d, { recursive: true, force: true }));
+  mkdirSync(join(d, "install", "bin"), { recursive: true });
+  writeFileSync(join(d, "install", "bin.js"), "#!/bin/sh\n", { mode: 0o755 });
+  symlinkSync("../bin.js", join(d, "install", "bin", "dsh"));
+  symlinkSync(join(d, "install"), join(d, "shell"));
+  const stable = join(d, "install", "bin", "dsh");
+  assert.equal(foundExe(join(d, "shell", "bin", "dsh"), undefined), stable);
+  const data = join(d, "data");
+  mkdirSync(data, { mode: 0o700 });
+  const account = { host: "dsh", config_dir: "/h", default: true };
+  const refs = new AccountRefs(data);
+  refs.sync([account]);
+  assert.ok(refs.addProfile("dsh", "/h", "web", join(d, "shell", "bin", "dsh")));
+  assert.equal(refs.dshOf("dsh", "/h"), stable);
+  const file = join(data, "accounts.json");
+  const old = readFileSync(file, "utf8").replace(stable, join(d, "shell", "bin", "dsh"));
+  writeFileSync(file, old, { mode: 0o600 });
+  assert.equal(new AccountRefs(data).dshOf("dsh", "/h"), stable);
+  assert.ok(readFileSync(file, "utf8").includes(stable), "written back");
+});
+
 // Fails if a dsh recorded in accounts.json under another name is run (uninstall reads that file
 // as it is): it must be taken as none, and the next one (hosts.json's) used (8.3).
 test("findDsh: a recorded dsh named otherwise is not run", async (t) => {
-  const d = mkdtempSync(join(tmpdir(), "bl-fdsh-"));
+  const d = realpathSync(mkdtempSync(join(tmpdir(), "bl-fdsh-")));
   t.after(() => rmSync(d, { recursive: true, force: true }));
   const home = join(d, "batolin");
   mkdirSync(home, { mode: 0o700 });
