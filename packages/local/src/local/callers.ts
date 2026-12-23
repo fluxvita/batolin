@@ -18,6 +18,13 @@ import {
   parseCapabilities,
   perBatch,
 } from "../protocol/hello.ts";
+import {
+  CONNECTION_CAPS,
+  type ConnectionCounts,
+  checkCap,
+  countOpen,
+  limitReached,
+} from "./connection-caps.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import { BUILTIN_HOST_PROCESS, hostByFeatures, type KnownHost } from "./host-process.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
@@ -271,10 +278,22 @@ export class Callers {
       this.record({ type: "rejected", line, reason: "bad_credential" });
       throw new ProtocolError("bad_credential", BAD_CREDENTIAL);
     }
+    // The last thing that can refuse it: before a seat's next instance is started for it.
+    checkCap(this.identities.values(), identity);
     this.startOver(identity);
     if (hello.pid !== undefined) identity.pid = hello.pid;
     this.identities.set(conn, identity);
     return identity.caller;
+  }
+
+  /** The identified connections by class (local.status `connections`). */
+  counts(): Omit<ConnectionCounts, "waiting"> {
+    return countOpen(this.identities.values());
+  }
+
+  /** Whether `conn`'s hello is held for a launch (within MAX_HELD). */
+  isHeld(conn: Conn): boolean {
+    return this.onClose.has(conn);
   }
 
   /** Forgets a closed connection. */
@@ -322,6 +341,10 @@ export class Callers {
       // Checked and taken in one step after the last await: two hellos cannot both pass.
       if (this.adapters.has(host)) {
         throw new ProtocolError("taken", `an adapter for ${host} is already connected`);
+      }
+      // An external adapter names its own host: one per host alone does not bound them.
+      if (!ours && this.adapters.size >= CONNECTION_CAPS.adapters) {
+        throw limitReached("adapters'", CONNECTION_CAPS.adapters);
       }
       this.adapters.set(host, conn);
       if (ours) {

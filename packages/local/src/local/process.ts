@@ -826,6 +826,7 @@ export class LocalProcess {
           ...new Set((extra.config?.view().config?.seats ?? []).map((s) => s.kind)),
         ].sort(),
         configured_accounts: configured,
+        connections: { ...this.callers.counts(), waiting: this.net.waiting() },
         remote_accounts: (await extra.accountLink?.remote()) ?? [],
         accounts: accountStatuses(
           configured,
@@ -981,6 +982,7 @@ export class LocalProcess {
           if (c?.kind === "seat" || c?.kind === "source")
             this.status?.touch(c.kind, c.line, c.name);
         },
+        held: (conn) => this.callers.isHeld(conn),
         retiring: (conn) => {
           this.delivery?.connRetiring(conn);
           this.status?.connRetiring(conn);

@@ -23,6 +23,7 @@ import { accountDir } from "./accounts.ts";
 import { hostFacts } from "./adapter-declarations.ts";
 import { type BuiltinState, explicitDefault, singleLogin } from "./builtin-adapters.ts";
 import type { ConfigStore } from "./config-store.ts";
+import type { ConnectionCounts } from "./connection-caps.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { ResidentProcess } from "./resident.ts";
 import type { RulesStore } from "./rules-store.ts";
@@ -56,6 +57,8 @@ export interface LocalStatus {
    * config.json is adopted (it is invalid).
    */
   configured_accounts: ConfiguredAccountStatus[] | null;
+  /** The connections open now by class, and the most each may have (4.14). */
+  connections: ConnectionCounts;
   /**
    * The accounts taken in, with their quotas (4.14 `accounts`, decision record 0033):
    * `config_dir` only for operators (null for anyone else).

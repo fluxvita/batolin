@@ -19,6 +19,7 @@ import {
 import type { LocalLog } from "../log.ts";
 import { type Hello, parseHello } from "../protocol/hello.ts";
 import { STOPPING } from "../stopping.ts";
+import { CONNECTION_CAPS, limitReached } from "./connection-caps.ts";
 
 // Connections of the local protocol (specification 4.14): framing, the hello handshake,
 // dispatching requests by `op`, request ids, and streams. What each request does is up to the
@@ -120,6 +121,8 @@ export interface Handlers {
     caller: Caller,
     conn: Conn,
   ): { fields: Record<string, unknown>; written?(ok: boolean): void } | null;
+  /** Whether the hello of `conn` is held for a launch: that has a limit of its own. */
+  held?(conn: Conn): boolean;
   requests: ReadonlyMap<string, RequestHandler>;
   streams: ReadonlyMap<string, StreamHandler>;
 }
@@ -419,7 +422,34 @@ export class Connections {
     return this.accept(socket);
   }
 
-  // TODO: no cap on the number of connections yet; needed before release.
+  /** The connections whose hello is not answered yet, but for those held for a launch. */
+  private unanswered(): Conn[] {
+    return [...this.conns].filter(
+      (c) =>
+        c.caller === null &&
+        !c.closed &&
+        !c.socket.writableEnded &&
+        this.handlers.held?.(c) !== true,
+    );
+  }
+
+  /** How many wait for their hello's answer (local.status `connections`). */
+  waiting(): { open: number; max: number } {
+    return { open: this.unanswered().length, max: CONNECTION_CAPS.waiting };
+  }
+
+  /**
+   * Room for `conn` among those not answered yet (4.14): the oldest that has not said hello goes
+   * instead, so that silent connections keep nobody out; all of them being answered, `conn` is
+   * refused.
+   */
+  private makeRoom(conn: Conn): void {
+    const waiting = this.unanswered();
+    if (waiting.length <= CONNECTION_CAPS.waiting) return;
+    const over = waiting.find((c) => !c.helloSeen && c !== conn) ?? conn;
+    this.fail(over, null, limitReached("not answered yet", CONNECTION_CAPS.waiting));
+  }
+
   private accept(socket: Socket): Conn | null {
     if (this.closing) {
       socket.on("error", () => {});
@@ -484,6 +514,7 @@ export class Connections {
       for (const stream of [...conn.streams.values()]) stream.close();
       this.handlers.closed?.(conn);
     });
+    this.makeRoom(conn);
     return conn;
   }
 
