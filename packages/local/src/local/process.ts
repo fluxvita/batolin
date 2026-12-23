@@ -393,7 +393,7 @@ export class LocalProcess {
       stopWaiting: (session) => this.adapters?.stopWaiting(session) ?? null,
       hasLeft: (session) => this.adapters?.hasLeft(session) ?? false,
       cleared: (host, sessionId, above) => this.adapters?.cleared(host, sessionId, above) ?? [],
-      judgeJoined: (host) => this.adapters?.joined.again(host),
+      judgeJoined: (host) => this.adapters?.joined.freed(host),
       ...(store === null ? {} : { knownLines: () => this.status?.listedLines() ?? [] }),
       recordJoin: (line, seat, by, pidStart) =>
         this.adapters?.recordJoin(line, seat, by, pidStart) ?? false,
