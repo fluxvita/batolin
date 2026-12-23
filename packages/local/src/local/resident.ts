@@ -8,7 +8,7 @@
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { BASE_VARIABLES, VARIABLE_NAME } from "../env.ts";
-import { hasArgs, namedAsHost, type ProcessTable } from "./proctree.ts";
+import { type HostProcess, isResident, type ProcessTable } from "./proctree.ts";
 
 /** A process's environment as read: the variables, and whether the reading is exact. */
 export interface ReadEnv {
@@ -106,22 +106,23 @@ export function platformEnvReader(platform: NodeJS.Platform = process.platform):
   return async () => null;
 }
 
+type ResidentHost = Omit<HostProcess, "exclude_args"> & { resident_args: readonly string[] };
+
 /**
  * The host's resident processes in `table` (4.11): this user's processes named as
- * `hostProcess.exe` says and whose command line contains one of `hostProcess.resident_args`,
- * recognised as 4.2 recognises host processes (proctree.ts namedAsHost, hasArgs). An unknown
+ * `hostProcess` says, with one of its `resident_args` right after the program or the script,
+ * recognised as 4.2 recognises host processes (proctree.ts isResident). An unknown
  * uid (-1) matches no process.
  */
 export function residentProcesses(
   table: ProcessTable,
-  hostProcess: { exe: readonly string[]; resident_args: readonly string[] },
+  hostProcess: ResidentHost,
   uid: number,
 ): { pid: number; args: string }[] {
   const out: { pid: number; args: string }[] = [];
   for (const [pid, p] of table) {
     if (p.uid !== uid) continue;
-    if (!namedAsHost(p.exe, p.args, hostProcess.exe)) continue;
-    if (!hasArgs(p.args, hostProcess.resident_args)) continue;
+    if (!isResident(p.exe, p.args, hostProcess)) continue;
     out.push({ pid, args: p.args });
   }
   return out.sort((a, b) => a.pid - b.pid);
@@ -167,7 +168,7 @@ export async function residentReport(o: {
   table: ProcessTable | null;
   hosts: {
     host: string;
-    hostProcess: { exe: readonly string[]; resident_args: readonly string[] };
+    hostProcess: ResidentHost;
     accountEnv: readonly string[];
   }[];
   uid: number;

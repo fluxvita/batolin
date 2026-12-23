@@ -24,7 +24,12 @@ import { inHostSession } from "../src/cli/session-env.ts";
 import { BUILTIN_HOSTS } from "../src/local/builtin-adapters.ts";
 import { BUILTIN_HOST_PROCESS, insideHost } from "../src/local/host-process.ts";
 import { localParts, type Registry } from "../src/local/process.ts";
-import { ProcessSnapshots, parseProcessTable, scriptOf } from "../src/local/proctree.ts";
+import {
+  commandLine,
+  isResident,
+  ProcessSnapshots,
+  parseProcessTable,
+} from "../src/local/proctree.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { identity, inProcessWithStore, Sandbox, testDeclaration } from "./helpers.ts";
 
@@ -72,6 +77,11 @@ const SESSIONS: [string, string, string, string][] = [
     "/Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --subclient_type hub",
   ],
   ["a claude no adapter lists", "claude-code", "claude", "claude -p"],
+  // The words of a host's background process, anywhere but in their place, are a prompt's.
+  ["a claude told of the daemon", "claude-code", "claude", "claude -p why does daemon run fail"],
+  ["a claude with an option first", "claude-code", "claude", "claude --debug daemon run"],
+  ["a claude told of bg-pty-host", "claude-code", "claude", "claude --resume x bg-pty-host"],
+  ["agy told of --standalone", "antigravity", "agy", "agy -p what does --standalone do"],
 ];
 
 /** Shapes under which it is a person's: they must go on using batolin. */
@@ -96,7 +106,13 @@ const PEOPLE: [string, string, string][] = [
   ["another bin/…dsh", "node", "node /Users/alice/app/bin/notdsh"],
   ["a directory whose name ends in bin", "node", "node /Users/alice/cabin/dsh"],
   ["an editor on dsh's file", "vim", `vim ${NPM}/lib/node_modules/@deepseek-ai/dsh/lib/bin.js`],
-  ["Claude Code's daemon", "claude", "claude daemon run"],
+  ["Claude Code's daemon", "claude", "claude daemon run --origin transient"],
+  [
+    "its daemon in a path with a space",
+    "claude",
+    "/Users/alice/my tools/claude daemon run --origin x",
+  ],
+  ["its terminal's host", "claude", "claude bg-pty-host /tmp/x.sock"],
   ["node alone", "node", "node"],
   ["a bun program", "bun", "bun run dev"],
   ["a deno program", "deno", "deno run -A /Users/alice/app/main.ts"],
@@ -207,7 +223,7 @@ describe("the script an interpreter runs, from one line of ps (4.14 scripts)", (
   it("paths with spaces", () => {
     const base = "/Users/alice/Library/Application Support/fnm/v26/installation";
     const files = new Set([`${base}/bin/dsh`, "/Users/alice/my app/run.js"]);
-    const script = (args: string) => scriptOf("node", args, (p) => files.has(p));
+    const script = (args: string) => commandLine("node", args, true, (p) => files.has(p)).script;
     assert.equal(script(`${base}/bin/node ${base}/bin/dsh web`), `${base}/bin/dsh`);
     assert.equal(script(`node --no-warnings ${base}/bin/dsh`), `${base}/bin/dsh`);
     // The first length that is a file: what follows it is an argument.
@@ -218,6 +234,20 @@ describe("the script an interpreter runs, from one line of ps (4.14 scripts)", (
     assert.equal(script("node /gone/bin/dsh web"), "/gone/bin/dsh", "not a file any more");
     assert.equal(script("node --version"), null);
   });
+});
+
+// Fails if a session whose prompt names the daemon is read as the daemon, or the daemon is missed.
+test("a resident process by the words in their place (4.11 resident_args)", () => {
+  const h = { exe: ["claude"], exclude_args: ["daemon run"], resident_args: ["daemon run"] };
+  assert.ok(isResident("claude", "claude daemon run --origin transient", h));
+  assert.ok(isResident("claude", "/Users/alice/my tools/claude daemon run", h));
+  assert.ok(!isResident("claude", "claude -p daemon run", h));
+  assert.ok(!isResident("claude", "claude daemon running", h));
+  // A mark of nothing but spaces matches nothing: every session would be passed over by it.
+  assert.ok(!isResident("claude", "claude", { ...h, resident_args: [" "] }));
+  const s = { ...h, exe: ["node"], scripts: { node: ["bin/x"] } };
+  assert.ok(isResident("node", "node --no-warnings /opt/bin/x daemon run", s));
+  assert.ok(!isResident("node", "node daemon run /opt/bin/x", s));
 });
 
 describe("a session of which only the host is known (4.2)", () => {

@@ -95,13 +95,15 @@ describe("the resident processes", () => {
       ),
       [101],
     );
-    // A host run by an interpreter: its command line's first word is not the host's name
-    // either, so it is not recognised; the name has to match.
+    // A host run by an interpreter: by the script, the words right after it.
+    const scripts = { node: ["claude/claude"] };
     assert.deepEqual(
-      residentProcesses(table, { exe: ["claude", "node"], resident_args: ["daemon run"] }, uid).map(
-        (p) => p.pid,
-      ),
-      [101, 105, 106],
+      residentProcesses(
+        table,
+        { exe: ["claude", "node"], scripts, resident_args: ["daemon run"] },
+        uid,
+      ).map((p) => p.pid),
+      [101, 105],
     );
   });
 });
@@ -109,16 +111,16 @@ describe("the resident processes", () => {
 describe("the resident processes, as 4.2 recognises host processes", () => {
   const uid = 501;
   // Fails if a host whose name ps cuts (15 characters and more) is not recognised as 4.2
-  // recognises it, a mark is matched otherwise than exclude_args is (whitespace normalised, as
-  // part of the command line), or an unknown uid (-1) matches anything.
+  // recognises it, a mark is matched otherwise than exclude_args is (whole words, right after the
+  // program), or an unknown uid (-1) matches anything.
   it("cut names, marks as in exclude_args, an unknown uid", () => {
     const table = parseProcessTable(
       [
         `301 1 ${uid} Wed Dec  2 11:03:10 2026 a-very-long-hos /opt/a-very-long-host-name serve --daemon=1`,
-        `302 1 ${uid} Wed Dec  2 11:03:10 2026 a-very-long-hos /opt/a-very-long-host-name run`,
+        `302 1 ${uid} Wed Dec  2 11:03:10 2026 a-very-long-hos /opt/a-very-long-host-name run serve`,
       ].join("\n"),
     );
-    const hp = { exe: ["a-very-long-host-name"], resident_args: ["--daemon"] };
+    const hp = { exe: ["a-very-long-host-name"], resident_args: ["serve"] };
     assert.deepEqual(
       residentProcesses(table, hp, uid).map((p) => p.pid),
       [301],

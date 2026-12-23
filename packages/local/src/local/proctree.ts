@@ -79,55 +79,99 @@ function isFile(path: string): boolean {
   }
 }
 
+/** A command line as ps prints it, taken apart: what is run, and the words after it. */
+interface CommandLine {
+  /** An interpreter's script; null for a program run by itself, or an interpreter alone. */
+  script: string | null;
+  /** The words right after the program, or after the script. */
+  rest: readonly string[];
+}
+
 /**
- * The script an interpreter runs, from its command line as ps prints it: the first word after
- * the executable that is not an option. Nothing after it is looked at: batolin's own command
- * line runs under `node` too, and may name a host's path among its arguments.
+ * Takes apart the command line of a process named `name`. The script an interpreter runs is the
+ * first word after the executable that is not an option.
  *
  * ps gives one line, so a path with a space (macOS: `~/Library/Application Support/fnm`) is cut
  * into words. The executable is followed to the word that ends in its name; an absolute script
  * path that is no file as cut goes on to the first length that is one.
  */
-export function scriptOf(
-  interpreter: string,
+export function commandLine(
+  name: string,
   args: string,
+  interpreter: boolean,
   file: (path: string) => boolean = isFile,
-): string | null {
+): CommandLine {
   const words = args.split(" ").filter((w) => w !== "");
-  const ends = (w: string) => w === interpreter || w.endsWith(`/${interpreter}`);
+  const ends = (w: string) => w === name || w.endsWith(`/${name}`);
   const exe = words.slice(0, PATH_WORDS_MAX).findIndex(ends);
   let at = exe < 0 ? 1 : exe + 1;
+  if (!interpreter) return { script: null, rest: words.slice(at) };
   const options = () => {
     while (words[at]?.startsWith("-")) at++;
   };
   options();
   // `deno run -A <script>`, `bun run <script>`: the script comes after the subcommand.
-  if (interpreter !== "node" && words[at] === "run") {
+  if (name !== "node" && words[at] === "run") {
     at++;
     options();
   }
   const first = words[at];
-  if (first === undefined) return null;
-  if (!first.startsWith("/") || file(first)) return first;
-  for (let n = 2; n <= PATH_WORDS_MAX && at + n <= words.length; n++) {
-    const path = words.slice(at, at + n).join(" ");
-    if (file(path)) return path;
+  if (first === undefined) return { script: null, rest: [] };
+  if (first.startsWith("/") && !file(first)) {
+    for (let n = 2; n <= PATH_WORDS_MAX && at + n <= words.length; n++) {
+      const path = words.slice(at, at + n).join(" ");
+      if (file(path)) return { script: path, rest: words.slice(at + n) };
+    }
   }
-  return first;
+  return { script: first, rest: words.slice(at + 1) };
+}
+
+/**
+ * What a process is to a host (4.14 `host_process`): null when it is not the host's; else the
+ * words after what it runs, by which the host's own background processes are told apart. Only
+ * its place counts: batolin's own command line may name a host's path among its arguments, and
+ * a session's prompt may hold any words.
+ */
+function hostWords(
+  exe: string,
+  args: string,
+  h: Omit<HostProcess, "exclude_args">,
+): readonly string[] | null {
+  for (const name of h.exe) {
+    if (!namedAsHost(exe, args, [name])) continue;
+    const scripts =
+      h.scripts !== undefined && Object.hasOwn(h.scripts, name) ? (h.scripts[name] ?? []) : null;
+    const line = commandLine(name, args, scripts !== null);
+    if (scripts !== null) {
+      const { script } = line;
+      if (script === null || !scripts.some((x) => script === x || script.endsWith(`/${x}`))) {
+        continue;
+      }
+    } else if (h.scripts === undefined) {
+      const include = h.include_args ?? [];
+      if (include.length > 0 && !hasArgs(args, include)) continue;
+    }
+    return line.rest;
+  }
+  return null;
+}
+
+/** Whether `words` begin with one of `marks`, each one word or more. */
+function beginWith(words: readonly string[], marks: readonly string[]): boolean {
+  return marks.some((m) => {
+    const mark = m.split(/\s+/).filter((w) => w !== "");
+    return mark.length > 0 && mark.every((w, i) => words[i] === w);
+  });
 }
 
 /**
  * Whether a process looks like a host session process by an adapter's declared `host_process`
- * (4.2's auxiliary recognition, 4.14 `adapter`): its name is one of `exe`, and its command line
- * contains none of `exclude_args` (the host's own resident processes), whitespace compared
- * normalised; an interpreter (`node`) only by the script it runs. Its name is either the executable's (`exe`, from ps `ucomm`: right for a native
- * binary in a directory with a space) or the first word of its command line without the
- * directory (right for a host run by an interpreter that renames itself: on macOS a node script
- * setting process.title keeps `node` as its ucomm, while Linux takes the new name). A guardrail:
- * what a process is named proves nothing.
+ * (4.2's auxiliary recognition, 4.14 `adapter`): it is the host's (hostWords), and not one of its
+ * own background processes (`exclude_args`, right after the program or the script).
  */
 export function looksLikeHostProcess(exe: string, args: string, hostProcess: HostProcess): boolean {
-  return !hasArgs(args, hostProcess.exclude_args) && runsHost(exe, args, hostProcess);
+  const words = hostWords(exe, args, hostProcess);
+  return words !== null && !beginWith(words, hostProcess.exclude_args);
 }
 
 /**
@@ -135,32 +179,30 @@ export function looksLikeHostProcess(exe: string, args: string, hostProcess: Hos
  * process, or is one of the host's others that runs sessions itself (`multi_session_args`).
  */
 export function runsSessions(exe: string, args: string, hostProcess: HostProcess): boolean {
-  if (!runsHost(exe, args, hostProcess)) return false;
+  const words = hostWords(exe, args, hostProcess);
+  if (words === null) return false;
   return (
-    !hasArgs(args, hostProcess.exclude_args) || hasArgs(args, hostProcess.multi_session_args ?? [])
+    !beginWith(words, hostProcess.exclude_args) ||
+    beginWith(words, hostProcess.multi_session_args ?? [])
   );
 }
 
-/** By its name and, for an interpreter, by the script it runs (4.14 `scripts`). */
-function runsHost(exe: string, args: string, h: HostProcess): boolean {
-  if (h.scripts === undefined) {
-    const include = h.include_args ?? [];
-    return namedAsHost(exe, args, h.exe) && (include.length === 0 || hasArgs(args, include));
-  }
-  const scripts = h.scripts;
-  return h.exe.some((name) => {
-    if (!namedAsHost(exe, args, [name])) return false;
-    if (!Object.hasOwn(scripts, name)) return true;
-    const script = scriptOf(name, args);
-    return (
-      script !== null && (scripts[name] ?? []).some((x) => script === x || script.endsWith(`/${x}`))
-    );
-  });
+/** Whether a process is one of the host's resident ones (4.11 `resident_args`). */
+export function isResident(
+  exe: string,
+  args: string,
+  hostProcess: Omit<HostProcess, "exclude_args"> & { resident_args: readonly string[] },
+): boolean {
+  const words = hostWords(exe, args, hostProcess);
+  return words !== null && beginWith(words, hostProcess.resident_args);
 }
 
 /**
- * Whether a process is named as one of `names` (see looksLikeHostProcess: ps `ucomm`, cut by
- * the platform, or the first word of its command line without the directory). Shared with the
+ * Whether a process is named as one of `names`: by the executable's name (`exe`, from ps `ucomm`,
+ * cut by the platform: right for a native binary in a directory with a space), or by the first
+ * word of its command line without the directory (right for a host run by an interpreter that
+ * renames itself: on macOS a node script setting process.title keeps `node` as its ucomm, while
+ * Linux takes the new name). A guardrail: what a process is named proves nothing. Shared with the
  * resident processes (4.11: the same process table as 4.2).
  */
 export function namedAsHost(exe: string, args: string, names: readonly string[]): boolean {

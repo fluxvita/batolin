@@ -865,7 +865,7 @@ export class Callers {
         // seat over: refused.
         throw new ProtocolError(
           "bad_request",
-          "this session cannot be recognised later: register from a session that sends its session marker (session_hint)",
+          "this session cannot be recognised later: register from a session that sends its session marker (session_hint); in dsh, title the session <line>:<seat> instead",
         );
       }
     }
