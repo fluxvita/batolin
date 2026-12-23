@@ -47,6 +47,10 @@ export interface AdapterDeclaration {
     resident_args: string[];
     /** 4.14 `include_args`: for a host run by a general interpreter (dsh under `node`). */
     include_args?: string[];
+    /** 4.14: the scripts by which an interpreter among `exe` is the host. */
+    scripts?: Record<string, string[]>;
+    /** 4.14: which excluded processes run sessions themselves; left out: none. */
+    multi_session_args?: string[];
   };
   session_env: string[];
   default_capabilities: Capabilities;

@@ -9,15 +9,30 @@ export const HOST = "dsh";
 export const ACCOUNT_ENV = ["DSH_HOME"] as const;
 
 /**
+ * The scripts that are dsh. ps shows the link that was run, not its target: `bin/dsh` of a global
+ * install, `node_modules/.bin/dsh` of a project's or npx's. So by the name alone; somebody else's
+ * script of that very name is taken for dsh.
+ */
+const SCRIPTS = [
+  "dsh",
+  "@deepseek-ai/dsh/lib/bin.js",
+  "dsh-tui",
+  "@deepseek-harness-tui/dsh-tui/bin/dsh-tui.js",
+  "@deepseek-harness-tui/dsh-tui/lib/bundle/dsh-adapter/host-entry.js",
+] as const;
+
+/**
  * How a dsh process is recognized (4.2): `dsh`, or `node` running dsh's entry point (dsh as npm
- * installs it). dsh's web serves every session open in it and sets no session variable, so a
+ * installs it), or the front end that runs dsh in its own process, dsh-tui. Another front end is
+ * known by its process, from batolin's plugin in it (4.14 `session_processes`). dsh's web serves every session open in it and sets no session variable, so a
  * command in one of them is known only as some dsh session (4.2, 4.11).
  */
 export const HOST_PROCESS = {
-  exe: ["dsh", "node"],
+  // An interpreter here must be in `scripts` too: by its name alone it would be any program.
+  exe: ["dsh", "node", "bun", "deno"],
   exclude_args: [],
   resident_args: [],
-  include_args: ["@deepseek-ai/dsh/lib/bin.js"],
+  scripts: { node: SCRIPTS, bun: SCRIPTS, deno: SCRIPTS },
 } as const;
 
 /** What a seat's start.options may name (4.15): the model route, and asking for approvals. */
@@ -43,7 +58,9 @@ export function declaration(): AdapterDeclaration {
       exe: [...HOST_PROCESS.exe],
       exclude_args: [...HOST_PROCESS.exclude_args],
       resident_args: [...HOST_PROCESS.resident_args],
-      include_args: [...HOST_PROCESS.include_args],
+      scripts: Object.fromEntries(
+        Object.entries(HOST_PROCESS.scripts).map(([name, list]) => [name, [...list]]),
+      ),
     },
     // dsh sets no session variable in the commands a session runs.
     session_env: [],
