@@ -267,6 +267,7 @@ export class UiInbox {
       proposal_id: id,
       kind: shown(content["kind"]),
       may_confirm: listed.find((p) => p.proposal_id === id)?.may_confirm === true,
+      target_here: this.targetHere(content),
       expires_at: content["exp"] ?? null,
       content_sha256: contentHash(content),
       page: {
@@ -275,6 +276,15 @@ export class UiInbox {
         lines: confirmPage(content).filter((l) => !apart.has(l)),
       },
     };
+  }
+
+  /**
+   * hub.handover: whether its target is this device, which confirms by hub.accept (another by
+   * proposal.confirm, 5.11); null for another kind (4.13 `target_here`).
+   */
+  private targetHere(content: Record<string, unknown>): boolean | null {
+    if (content["kind"] !== "hub.handover") return null;
+    return (content["params"] as { device?: unknown } | undefined)?.device === this.deviceId();
   }
 
   /**

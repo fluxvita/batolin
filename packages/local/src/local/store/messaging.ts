@@ -250,6 +250,42 @@ export class Messaging {
     return Number(r.n);
   }
 
+  /** The ids of the messages to `seat` not finished (4.14 "结束"), oldest first. */
+  unfinishedTo(line: string, seat: string): string[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT message_id FROM deliveries WHERE line = ? AND seat = ?
+             AND (stage IN ('queued', 'unconfirmed')
+               OR (stage = 'handed' AND NOT (awaits_ack = 0 AND turn_seen = 1)))
+           ORDER BY message_id`,
+        )
+        .all(line, seat) as { message_id: string }[]
+    ).map((r) => r.message_id);
+  }
+
+  /**
+   * What a seat let go leaves (5.0), the ids: `never` handed to it (queued, held, or given up as
+   * failed), and `maybe` in its session (handed and not finished, or unconfirmed).
+   */
+  leftTo(line: string, seat: string): { never: string[]; maybe: string[] } {
+    const of = (stages: string) =>
+      (
+        this.db
+          .prepare(
+            `SELECT message_id FROM deliveries WHERE line = ? AND seat = ? AND (${stages})
+             ORDER BY message_id`,
+          )
+          .all(line, seat) as { message_id: string }[]
+      ).map((r) => r.message_id);
+    return {
+      never: of("stage IN ('queued', 'failed')"),
+      maybe: of(
+        "stage = 'unconfirmed' OR (stage = 'handed' AND NOT (awaits_ack = 0 AND turn_seen = 1))",
+      ),
+    };
+  }
+
   /** Writes deliveries for an accepted message (inside Store.accept's transaction). */
   insertDeliveries(messageId: string, line: string, deliveries: readonly NewDelivery[]): void {
     const ts = this.ts();

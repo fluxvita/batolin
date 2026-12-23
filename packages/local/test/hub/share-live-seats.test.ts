@@ -1,0 +1,286 @@
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { describe, it, type TestContext } from "node:test";
+import { EXIT } from "../../src/cli/command.ts";
+import type { Client, RequestError } from "../../src/client.ts";
+import { connect, testDeclaration } from "../helpers.ts";
+import { type Computer, computer, freePort, until } from "./lan-network.ts";
+
+// A line in use is put on a LAN hub, or taken part in, while seats run on it (5.0 "第一次参加一条
+// line"): their names are registered there, their queues, subscriptions and connections stay. A
+// real hub process, on loopback only; the sessions are a stand-in adapter's.
+
+/** `c` with its hub started and `line` made, not shared. */
+async function box(t: TestContext): Promise<{ c: Computer; port: number }> {
+  const c = await computer(t, "box");
+  const port = await freePort();
+  const listen = ["--listen", `127.0.0.1:${port}`, "--admin", "julian", "--same-user"];
+  const r = await c.cli(["hub", "start", ...listen, "--passphrase-file", c.passFile]);
+  assert.equal(r.code, EXIT.ok, r.stderr);
+  assert.ok(await c.connected(30_000), c.cloudState());
+  mkdirSync(join(c.home, "lines", "team"), { recursive: true, mode: 0o700 });
+  writeFileSync(join(c.home, "lines", "team", "rules.json"), '{"version": 1}\n', { mode: 0o600 });
+  return { c, port };
+}
+
+/** Sessions of a host on `c`, each named team:<seat>, claimed, with its own connection. */
+async function sessions(t: TestContext, c: Computer, seats: string[]) {
+  const adapter = await connect(c.home, {
+    client: { kind: "adapter", version: "0.0.0-test" },
+    adapter: testDeclaration("testhost", {
+      default_capabilities: { push: [], take: [], confirms: false },
+    }),
+  });
+  t.after(() => adapter.close());
+  await adapter.stream("adapter.attach", {}, () => {});
+  await adapter.request("adapter.sessions", {
+    listed: [{}],
+    sessions: seats.map((s, i) => ({
+      session_id: `s-${s}`,
+      pid: 4242 + i,
+      name: `team:${s}`,
+      status: "idle",
+      state: null,
+      host_env: {},
+    })),
+  });
+  const out: Record<string, { client: Client; closed: () => boolean; instance: string }> = {};
+  for (const [i, s] of seats.entries()) {
+    const claimed = (await adapter.request("adapter.claim", {
+      line: "team",
+      seat: s,
+      session_id: `s-${s}`,
+      pid: 4242 + i,
+      host_env: {},
+      capabilities: { push: [], confirms: false },
+    })) as { instance: string };
+    const client = await connect(c.home, {
+      client: { kind: "hook", version: "0.0.0-test" },
+      line: "team",
+      pid: null,
+      sessionHint: { host: "testhost", session_id: `s-${s}` },
+    });
+    t.after(() => client.close());
+    let closed = false;
+    client.onClose(() => {
+      closed = true;
+    });
+    out[s] = { client, closed: () => closed, instance: claimed.instance };
+  }
+  return out;
+}
+
+/** What sending came to: "ok", or the error's code (with pending, when it says so). */
+const send = (from: Client, subject: string, body: string) =>
+  from.request("msg.publish", { subject, body }).then(
+    () => "ok",
+    (e: RequestError) => `${e.code}${e.details["pending"] === true ? ", pending" : ""}`,
+  );
+
+/** Shares team on `c`, as a person does. */
+async function share(c: Computer): Promise<void> {
+  const r = await c.cli(["line", "share", "team", "--passphrase-file", c.passFile]);
+  assert.equal(r.code, EXIT.ok, r.stderr);
+}
+
+/** `b` joins the hub at `port`, approved on `a`. */
+async function joinTo(b: Computer, a: Computer, port: number): Promise<void> {
+  const approvals: Promise<unknown>[] = [];
+  const argv = ["device", "join", "--lan", `127.0.0.1:${port}`, "--account", "lan:julian"];
+  const r = await b.cli(
+    [...argv, "--name", b.name, "--passphrase-file", b.passFile, "--timeout", "30", "--json"],
+    {
+      onLine: (line) => {
+        const f = JSON.parse(line) as Record<string, unknown>;
+        if (f["state"] === "pending") approvals.push(a.approve(f["user_code"] as string));
+      },
+    },
+  );
+  assert.equal(r.code, EXIT.ok, r.stderr);
+  await Promise.all(approvals);
+  assert.ok(await b.connected(30_000), b.cloudState());
+}
+
+/** The names on team held by `c`'s hub's devices, as `c` has pulled them. */
+const statesOf = async (c: Computer) =>
+  (await c.request("line.list")) as { line: string; joined: boolean; seats: number }[];
+
+/**
+ * Whether `f` comes true in time, so that what does not fails by assertion. Not asked again once
+ * it did (until asks once more at its end: `f` may send).
+ */
+const soon = async (f: () => boolean | Promise<boolean>, ms = 15_000): Promise<boolean> => {
+  let done = false;
+  await until(async () => {
+    done ||= await f();
+    return done;
+  }, ms);
+  return done;
+};
+
+describe("a line shared while seats run on it", () => {
+  // Fails if, the line on the hub, the seats that were on it cannot send to each other (nobody
+  // registered their names), a message waiting is lost, a subscription is refused and lost (sent
+  // before its name), or a session's connection or instance does not stay; if another device
+  // cannot reach them; or if leaving the line lets them go here too.
+  it("they go on, here and with another device; and after the line is left", {
+    timeout: 120_000,
+  }, async (t) => {
+    const { c, port } = await box(t);
+    const s = await sessions(t, c, ["dev", "rev"]);
+    const [dev, rev] = [s["dev"], s["rev"]] as [(typeof s)[string], (typeof s)[string]];
+    await rev.client.request("sub.add", { subject: "t.demo.news" });
+    assert.equal(await send(dev.client, "seat.rev", "before"), "ok");
+    await share(c);
+    // Until its name is in: not registered yet, never unknown.
+    const seen = new Set<string>();
+    const ok = await soon(async () => {
+      const r = await send(dev.client, "seat.rev", "after");
+      seen.add(r);
+      return r === "ok";
+    });
+    assert.ok(ok, [...seen].join(" | "));
+    seen.delete("ok");
+    seen.delete("not_registered, pending");
+    assert.deepEqual([...seen], []);
+    assert.equal(await send(rev.client, "seat.dev", "back"), "ok");
+    const subs = async () => JSON.stringify(await rev.client.request("sub.list"));
+    assert.ok(await soon(async () => (await subs()).includes("t.demo.news")), await subs());
+    assert.equal(await send(dev.client, "t.demo.news", "news"), "ok");
+    const queued = () => c.queuedFor("team", "rev");
+    assert.ok(await soon(async () => (await queued()).includes("news")), (await queued()).join());
+    const got = await queued();
+    for (const body of ["before", "after", "news"]) {
+      assert.equal(got.filter((b) => b === body).length, 1, `${body} once: ${got.join(" | ")}`);
+    }
+    assert.ok(!got.some((b) => /refused/.test(b)), got.join(" | "));
+    assert.deepEqual([dev.closed(), rev.closed()], [false, false], "their connections stayed");
+
+    const d = await computer(t, "desk");
+    await joinTo(d, c, port);
+    const add = await d.cli(["device", "lines", "add", "team", "--passphrase-file", d.passFile]);
+    assert.equal(add.code, EXIT.ok, add.stderr);
+    const qa = await d.seat("team", "qa");
+    assert.ok(await soon(async () => (await qa.send("rev", "from desk"))["id"] !== undefined));
+    assert.ok(await soon(async () => (await queued()).includes("from desk")));
+    assert.ok(await soon(async () => (await send(rev.client, "seat.qa", "to desk")) === "ok"));
+    assert.ok(await soon(async () => (await qa.queued()).includes("to desk")));
+
+    // Left: only the names there go; the seats stay on this device's own line of that name.
+    const left = await c.cli(["device", "lines", "remove", "team"]);
+    assert.equal(left.code, EXIT.ok, left.stderr);
+    assert.equal((await statesOf(c)).find((l) => l.line === "team")?.seats, 2);
+    assert.ok(await soon(async () => (await send(dev.client, "seat.rev", "on our own")) === "ok"));
+    assert.deepEqual([dev.closed(), rev.closed()], [false, false]);
+    assert.ok((await queued()).includes("before"), "its queue too");
+  });
+
+  // Fails if, seats publishing to Threads without a stop while the line is shared, one message
+  // answered ok does not reach a subscriber here (the relay had it before the subscription), or
+  // reaches it twice; or if publishing is refused for anything but the names on their way.
+  it("Threads published to all along: each one taken arrives, once", {
+    timeout: 120_000,
+  }, async (t) => {
+    const { c } = await box(t);
+    const subscribers = ["s1", "s2", "s3", "s4", "s5"];
+    const publishers = ["a1", "p1", "z1"];
+    const s = await sessions(t, c, [...publishers, ...subscribers]);
+    for (const name of subscribers) {
+      await (s[name] as (typeof s)[string]).client.request("sub.add", { subject: "t.load.>" });
+    }
+    let sharing = true;
+    const taken: string[] = [];
+    const answers = new Set<string>();
+    const publishing = publishers.map(async (p) => {
+      const { client } = s[p] as (typeof s)[string];
+      let after = 0;
+      for (let n = 0; after < 10; n++) {
+        const body = `${p}-${n}`;
+        const r = await send(client, "t.load.x", body);
+        answers.add(r);
+        if (r === "ok") taken.push(body);
+        if (!sharing && r === "ok") after++;
+        await new Promise((res) => setTimeout(res, 5));
+      }
+    });
+    await share(c);
+    sharing = false;
+    await Promise.all(publishing);
+    assert.deepEqual(
+      [...answers].filter((a) => a !== "ok" && a !== "not_registered, pending"),
+      [],
+    );
+    for (const name of subscribers) {
+      const got = async () => (await c.queuedFor("team", name)).filter((b) => /^[apz]1-/.test(b));
+      await soon(async () => (await got()).length >= taken.length);
+      const have = await got();
+      assert.deepEqual(
+        taken.filter((b) => have.filter((h) => h === b).length !== 1),
+        [],
+        `${name}: not once, of ${taken.length} taken`,
+      );
+    }
+  });
+
+  // Fails if a seat whose name another device has there stays (it could send nothing, without a
+  // word), or its session is not told why before it goes, or is not let go; if the senders of
+  // what it was never handed are not told, or a wait on such a message goes on; if one it was
+  // handed, which may be in its session, is said not to arrive; or if another seat of the line is
+  // held up by it.
+  it("a name another device has: told, let go, the senders told", {
+    timeout: 120_000,
+  }, async (t) => {
+    const { c, port } = await box(t);
+    await share(c);
+    await c.seat("team", "rev");
+    const d = await computer(t, "desk");
+    await joinTo(d, c, port);
+    mkdirSync(join(d.home, "lines", "team"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(d.home, "lines", "team", "rules.json"), '{"version": 1}\n', { mode: 0o600 });
+    const s = await sessions(t, d, ["dev", "rev"]);
+    const [dev, rev] = [s["dev"], s["rev"]] as [(typeof s)[string], (typeof s)[string]];
+    const { id } = (await dev.client.request("msg.publish", {
+      subject: "seat.rev",
+      body: "unfinished",
+    })) as { id: string };
+    const { id: handed } = (await dev.client.request("msg.publish", {
+      subject: "seat.rev",
+      body: "handed",
+    })) as { id: string };
+    // As an adapter hands one over that its session has not confirmed.
+    const db = new DatabaseSync(d.sb.paths.store);
+    db.prepare(
+      "UPDATE deliveries SET stage = 'handed', awaits_ack = 1 WHERE message_id = ? AND seat = 'rev'",
+    ).run(handed);
+    db.close();
+    const waitFor = (after: string) =>
+      dev.client.request("seat.wait", { seat: "rev", after, until: ["idle"] }).then(
+        () => "met",
+        (e: RequestError) => e.code,
+      );
+    const waiting = Promise.all([waitFor(id), waitFor(handed)]);
+    const add = await d.cli(["device", "lines", "add", "team", "--passphrase-file", d.passFile]);
+    assert.equal(add.code, EXIT.ok, add.stderr);
+    // The notice, while the seat is still there.
+    let notice = "";
+    await soon(async () => {
+      const q = await d.queuedFor("team", "rev").catch(() => [] as string[]);
+      notice = q.find((b) => /refused the name rev/.test(b)) ?? notice;
+      return notice !== "";
+    });
+    assert.match(notice, /name_taken/);
+    assert.match(notice, /batolin seat register team:<name>/);
+    assert.ok(await soon(() => rev.closed(), 20_000), "its session let go");
+    assert.deepEqual(await waiting, ["delivery_failed", "delivery_unconfirmed"]);
+    const told = async () => (await d.queuedFor("team", "dev")).join("");
+    assert.ok(await soon(async () => (await told()).includes(id)), await told());
+    assert.match(await told(), /refused for seat rev \(unregistered\)/);
+    assert.ok(!(await told()).includes(handed), "it may be in its session");
+    // The other one goes on, and rev is the other device's now.
+    assert.ok(await soon(async () => (await send(dev.client, "seat.rev", "to box")) === "ok"));
+    assert.ok(await soon(async () => (await c.queuedFor("team", "rev")).includes("to box")));
+    assert.equal(dev.closed(), false);
+  });
+});
