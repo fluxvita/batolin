@@ -118,14 +118,14 @@ export function seatEnv(
   host: string,
   start: SeatStart,
   env: Record<string, string>,
-  o: { entryDir: string; hostExe: string | null },
+  o: { entryDir: string; hostExe: string | null /** /tmp but in a test. */; tmp?: string },
 ): { env: Record<string, string>; left: string } {
   const written = env["PATH"];
   if (written === undefined || !sandboxWrites(host, start.permission_mode)) {
     return { env, left: "" };
   }
   const temp = ["TMPDIR", "TMP", "TEMP"].flatMap((k) => (env[k] ? [env[k]] : []));
-  const roots = [start.cwd, "/tmp", ...temp];
+  const roots = [start.cwd, o.tmp ?? "/tmp", ...temp];
   const kept = filtered(written, (e) => isAbsolute(e) && !throughWritable(e, roots));
   if (kept.dropped.length === 0) return { env, left: "" };
   const beside = o.hostExe !== null && start.argv[0] === host ? [dirname(o.hostExe)] : [];

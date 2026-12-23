@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -388,6 +396,9 @@ test("a seat batolin starts: PATH without its working directory", async (t) => {
   });
   await r.start();
   await until(() => existsSync(got));
-  // batolin is not on what is left: its fixed entry, last.
-  assert.equal(readFileSync(got, "utf8"), `/usr/bin:/bin:${join(r.data, "bin")}`);
+  // batolin is not on what is left: its fixed entry, last; not in /tmp, where this test is on Linux.
+  const entry = `${r.data}/`.startsWith(`${realpathSync("/tmp")}/`)
+    ? ""
+    : `:${join(r.data, "bin")}`;
+  assert.equal(readFileSync(got, "utf8"), `/usr/bin:/bin${entry}`);
 });

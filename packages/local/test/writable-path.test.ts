@@ -22,14 +22,15 @@ function place(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "bl-path-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const at = (...p: string[]) => join(root, ...p);
-  for (const d of ["work/bin", "tools/bin", "scratch"]) mkdirSync(at(d), { recursive: true });
-  // TMPDIR elsewhere, so that the places of this test are not all in a temporary directory.
+  for (const d of ["work/bin", "tools/bin", "scratch", "tmp"])
+    mkdirSync(at(d), { recursive: true });
+  // Temporary directories of its own: on Linux the places of this test are all in /tmp.
   const seat = (entries: string[], more: Record<string, string> = {}, mode: string | null = null) =>
     seatEnv(
       "dsh",
       { argv: ["/x/dsh"], cwd: at("work"), permission_mode: mode },
       { TMPDIR: at("scratch"), PATH: entries.join(":"), ...more },
-      { entryDir: at("work/data"), hostExe: null },
+      { entryDir: at("work/data"), hostExe: null, tmp: at("tmp") },
     );
   return { at, seat };
 }
@@ -46,7 +47,7 @@ describe("PATH of a seat whose sandbox writes", () => {
     const bad = [
       ...["", "bin", "./node_modules/.bin", "."],
       ...[at("work"), at("work/bin"), at("work/not/yet"), `${at("tools")}/../work/bin`],
-      ...["/tmp", "/tmp/not-yet-there", at("scratch/x")],
+      ...[at("tmp"), at("tmp/not-yet-there"), at("scratch/x")],
     ];
     const good = [at("tools/bin"), "/usr/bin", at("work-tools"), at("nowhere"), "/bin"];
     const mixed = [...bad.slice(0, 5), ...good.slice(0, 2), ...bad.slice(5), ...good.slice(2)];
@@ -101,7 +102,7 @@ describe("PATH of a seat whose sandbox writes", () => {
     }
     assert.equal(seat(entries, {}, "workspace-write").env["PATH"], "/bin");
     const start = { argv: ["x"], cwd: at("work"), permission_mode: null };
-    const o = { entryDir: at("tools"), hostExe: null };
+    const o = { entryDir: at("tools"), hostExe: null, tmp: at("tmp") };
     const path = { PATH: entries.join(":") };
     assert.deepEqual(seatEnv("claude-code", start, path, o), { env: path, left: "" });
     assert.deepEqual(seatEnv("dsh", start, { A: "1" }, o), { env: { A: "1" }, left: "" });
@@ -149,7 +150,7 @@ describe("PATH of a seat whose sandbox writes", () => {
     const got = (entries: string[], entryDir = entry, argv0 = "dsh", hostExe?: string) => {
       const start = { argv: [argv0], cwd: at("work"), permission_mode: null };
       const env = { PATH: entries.join(":") };
-      const r = seatEnv("dsh", start, env, { entryDir, hostExe: hostExe ?? null });
+      const r = seatEnv("dsh", start, env, { entryDir, hostExe: hostExe ?? null, tmp: at("tmp") });
       return [r.env["PATH"], r.left];
     };
     assert.deepEqual(got(["/nowhere"]), ["/nowhere", ""], "nothing left out: as it was");
