@@ -296,6 +296,36 @@ describe("the six requests that change batolin's configuration (4.13)", () => {
     all(await s.ask({ pid: 400 }), /^reached$/);
   });
 
+  // Fails if a dsh seat's first batch, which may run before its launch has a result, is not held to
+  // the seat's mode without its credential.
+  it("a read-only dsh seat being started: refused already", async (t) => {
+    const s = await serve(t, async () => TABLE);
+    const runSpec = {
+      argv: ["dsh"],
+      cwd: "/srv",
+      permission_mode: "read-only",
+      prompt: null,
+      env: {},
+      env_pass: [],
+      options: {},
+    };
+    s.store.launcher.addLaunch({
+      launch: "pending",
+      line: "default",
+      seat: "reader",
+      kind: "dsh",
+      mode: "fresh",
+      resumeSession: null,
+      start: "x",
+      requested: 1,
+      firstLaunch: "pending",
+      runSpec: JSON.stringify(runSpec),
+    });
+    all(await s.ask({ pid: 400 }), /^not_allowed: .*seat default:reader/);
+    s.store.launcher.settle("pending", "failed", 2);
+    all(await s.ask({ pid: 400 }), /^reached$/);
+  });
+
   // Fails if a built-in host's modes are not known while its adapter is away, or an adapter's own
   // word is not taken while it is there.
   it("which modes are read-only", () => {
