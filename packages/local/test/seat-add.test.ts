@@ -349,6 +349,19 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
       assert.deepEqual(await envOf(own), [null, undefined], kind);
       assert.deepEqual(await envOf(account), [null, env], kind);
     }
+    // Its own directory written out by `env` or a scan entry: as that has it (an account that must
+    // be taken in is compared as it is written).
+    for (const written of [own, `${own}/`]) {
+      const entry = { CLAUDE_CONFIG_DIR: written };
+      for (const settings of [{ env: entry }, { env, scan: [entry] }]) {
+        for (const kind of ["operator", "unclaimed"] as const) {
+          const o = { adapters: { "claude-code": settings } };
+          const r = await add(t, kind, { ...PLAIN, account: own }, o);
+          const [x] = (r.seats ?? []) as { start: Record<string, unknown> }[];
+          assert.deepEqual(x?.start["env"], entry, `${kind}, ${JSON.stringify(settings)}`);
+        }
+      }
+    }
     for (const given of [other, join(dirs, "nowhere")]) {
       const r = await add(t, "unclaimed", { ...PLAIN, account: given }, { adapters });
       assert.deepEqual([r.code, r.seats], ["not_allowed", undefined], given);
