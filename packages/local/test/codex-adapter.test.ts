@@ -111,7 +111,7 @@ test("the declaration: explicit account, per batch, turn only, nothing unmeasure
   assert.deepEqual(d.session_env, ["CODEX_THREAD_ID"]);
   assert.ok(d.session_env.every((v) => d.session_only_env.includes(v)));
   assert.equal(d.open_command, null);
-  assert.equal(d.transcript, false);
+  assert.equal(d.transcript, true);
 });
 
 // Fails if a running session is not known for one (its commands would then be a person's, 4.2):

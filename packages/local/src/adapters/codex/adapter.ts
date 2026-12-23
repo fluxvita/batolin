@@ -8,15 +8,19 @@
 // whose id Codex chooses, and sends start.prompt; a `deliver` (turn only) resumes it with the
 // batch's text, as the local process framed it. One batch at a time in a session.
 //
-// Not here yet: the sessions a person opens (through Codex's app server), the signals, and the
-// session's record. Approvals never reach the adapter: exec refuses them itself.
+// Not here yet: the sessions a person opens (through Codex's app server) and the signals.
+// Approvals never reach the adapter: exec refuses them itself.
 
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
 import type { DeliverEvent, InstanceRef, LaunchEvent, LaunchStart } from "../claude-code/types.ts";
 import { hostCommand } from "../host-command.ts";
+import { AmbiguousRecord, TranscriptStreams } from "../transcript.ts";
 import { type BatchOptions, type BatchResult, runBatch, SESSION_ID } from "./batch.ts";
 import { declaration, SANDBOX_MODES } from "./declaration.ts";
+import { type CodexRecord, codexParser, findRecord } from "./transcript.ts";
 
 export interface CodexOptions {
   connect: Connect;
@@ -37,6 +41,8 @@ export interface CodexOptions {
   runBatch?: (o: BatchOptions) => Promise<BatchResult>;
   /** The longest one batch may run before it is ended. */
   batchTimeoutMs?: number;
+  /** How often a followed record is looked at for new lines. */
+  transcriptPollMs?: number;
 }
 
 /** A launch's first prompt when the seat declares no start.prompt: exec refuses a blank one. */
@@ -81,6 +87,9 @@ export class CodexAdapter {
   /** The state last reported for each instance, and when. */
   private readonly reported = new Map<string, { busy: boolean; at: number }>();
 
+  /** The records being followed for the local process (4.14 `transcript.open`). */
+  private readonly transcripts: TranscriptStreams;
+
   constructor(options: CodexOptions) {
     this.o = {
       hostExe: null,
@@ -92,8 +101,16 @@ export class CodexAdapter {
       backoffMinMs: 1_000,
       backoffMaxMs: 30_000,
       now: Date.now,
+      transcriptPollMs: 500,
       ...options,
     };
+    this.transcripts = new TranscriptStreams({
+      request: async (op, params) => {
+        if (this.link === null) throw new Error("not connected");
+        return this.link.request(op, params);
+      },
+      pollMs: this.o.transcriptPollMs,
+    });
     this.stopSignal = new Promise<null>((resolve) => {
       this.signalStop = () => resolve(null);
     });
@@ -187,6 +204,8 @@ export class CodexAdapter {
       if (this.scanTimer !== null) clearInterval(this.scanTimer);
       this.scanTimer = null;
       this.link = null;
+      // What was followed for this connection's streams ends with it.
+      this.transcripts.stopAll();
       link.close();
     }
   }
@@ -214,6 +233,13 @@ export class CodexAdapter {
         return this.stopInstance(event);
       case "deliver":
         return this.deliver(event);
+      case "transcript.open":
+        return this.openTranscript(event).catch((e) =>
+          this.o.log(`transcript.open: ${(e as Error).message}`),
+        );
+      case "transcript.close":
+        this.transcripts.stop(event.tid);
+        return Promise.resolve();
       case "end":
         this.link?.close();
         return Promise.resolve();
@@ -440,6 +466,31 @@ export class CodexAdapter {
     } catch (error) {
       this.o.log(`scan: ${(error as Error).message}`);
     }
+  }
+
+  /**
+   * 4.14 `transcript.open`: follows the session's rollout, read-only, for an instance this adapter
+   * holds; any other, or one with no record yet, ends at once as `gone`.
+   */
+  private async openTranscript(e: {
+    tid: string;
+    instance: string;
+    session_id: string;
+    tail: number;
+  }): Promise<void> {
+    let record: CodexRecord | null = null;
+    const env = this.launched.get(e.session_id)?.env;
+    if (env !== undefined && this.owned.get(e.session_id)?.instance === e.instance) {
+      const home = env["CODEX_HOME"] || join(env["HOME"] || homedir(), ".codex");
+      try {
+        record = await findRecord(home, e.session_id);
+      } catch (error) {
+        if (!(error instanceof AmbiguousRecord)) throw error;
+        await this.transcripts.fail(e.tid, "unreadable");
+        return;
+      }
+    }
+    await this.transcripts.start(e.tid, e.tail, record?.path ?? null, codexParser, record?.framing);
   }
 
   /** A session's account environment: its launch's CODEX_HOME; {} for the default account. */

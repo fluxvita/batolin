@@ -74,7 +74,7 @@ export function declaration(): AdapterDeclaration {
     instances: "per_batch",
     start_options: [...START_OPTIONS],
     default_account: "explicit",
-    // The session's record (the rollout) is not followed yet.
-    transcript: false,
+    // The session's own record, the rollout, read-only (decision 0036).
+    transcript: true,
   };
 }
