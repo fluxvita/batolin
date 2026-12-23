@@ -105,6 +105,8 @@ export interface StreamHandler {
 export interface Handlers {
   /** Identifies the caller from a valid hello; throws (or rejects with) ProtocolError to refuse. */
   identify(hello: Hello, conn: Conn): Caller | Promise<Caller>;
+  /** A refused request's error as this connection is told it. */
+  explain?(conn: Conn, error: ProtocolError): ProtocolError;
   /** Runs when a connection has closed. */
   closed?(conn: Conn): void;
   /**
@@ -652,7 +654,8 @@ export class Connections {
     } catch (err) {
       stream?.close();
       conn.pending.delete(id);
-      this.send(conn, errorReply(id, this.asProtocolError(err, op).body()));
+      const error = this.asProtocolError(err, op);
+      this.send(conn, errorReply(id, (this.handlers.explain?.(conn, error) ?? error).body()));
       this.finishRetiring(conn);
     }
   }

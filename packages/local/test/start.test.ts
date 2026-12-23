@@ -178,6 +178,28 @@ describe("batolin start", () => {
   });
 });
 
+describe("batolin start run by a session on a new computer", () => {
+  // Fails if an Agent installing batolin for its person is stopped or told of a failure because
+  // the line's rules file is not a session's to have written, or the file is written after all;
+  // or the first seat on the line does not bring it.
+  it("goes through; the rules file comes with the line's first seat", async (t) => {
+    const s = await serve(t);
+    const env = { ...s.env, CLAUDE_CODE_SESSION_ID: "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c" };
+    const r = await cli(["start", "--yes", "--line", "proj"], env);
+    assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, `${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /current line: proj \(its rules file is written with its first seat\)/);
+    assert.doesNotMatch(r.stdout + r.stderr, /not_allowed|could not be written/);
+    const file = join(s.sb.home, "lines", "proj", "rules.json");
+    assert.equal(existsSync(file), false);
+    assert.ok(readFileSync(join(s.home, ".claude", "settings.json"), "utf8").includes("hook"));
+    const status = JSON.parse((await cli(["local", "status", "--json"], s.env)).stdout);
+    assert.equal(status.current_line, "proj");
+    const reg = await cli(["seat", "register", "proj:dev"], env);
+    assert.equal(reg.code, EXIT.ok, reg.stderr);
+    assert.equal(existsSync(file), true);
+  });
+});
+
 describe("batolin start: a session known only once connected", () => {
   // Fails if a session the local process recognises (its environment has no session variables,
   // and no local process ran before start started one) may take the disabled mark away: the
@@ -315,6 +337,33 @@ describe("batolin start: a local process of another version", () => {
       localProcess(stuck.ctx, stuck.sb.home, { stopWaitMs: 300 }, () => {}),
       /did not stop/,
     );
+  });
+
+  // Fails if start gives an old version less time to go than its own steps may take (about 20 s)
+  // or than local stop does (4.13: 25 s), or has no limit.
+  it("the old one given 25 s to stop", async (t) => {
+    const old = ctxWith(t, ["0.0.1"], "0.0.1");
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    let ended = "";
+    const run = localProcess(old.ctx, old.sb.home, {}, () => {}).then(
+      () => {
+        ended = "replaced";
+      },
+      (e: Error) => {
+        ended = e.message;
+      },
+    );
+    const pass = async (ms: number) => {
+      for (let i = 0; i < ms; i += 100) {
+        for (let k = 0; k < 5; k++) await new Promise((r) => setImmediate(r));
+        t.mock.timers.tick(100);
+      }
+    };
+    await pass(24_000);
+    assert.equal(ended, "", "still waited for");
+    await pass(3_000);
+    assert.match(ended, /did not stop/);
+    await run;
   });
 
   // Fails if the disabled mark is taken away before the local process is up: one that cannot

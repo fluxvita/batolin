@@ -354,7 +354,9 @@ async function joinLanCommand(
   // A rejoin (5.11 "移交中枢"): this device as it joined, with its confirm key; nothing made.
   const had = rejoin ? rejoining(home) : undefined;
   // Joined already, or to another hub: said before any passphrase is asked or key made.
-  const already = rejoin ? null : joinedAlready(home, origin);
+  // In --json the steps are likely run off a terminal, where the account must be said.
+  const into = account ?? (ctx.json ? "lan:<name>" : null);
+  const already = rejoin ? null : joinedAlready(home, origin, into);
   let joined: LanJoined;
   if (already !== null) {
     joined = already;
@@ -408,6 +410,15 @@ async function joinLanCommand(
     }
   }
   const { device_id: deviceId, device_name: deviceName } = joined.file;
+  if (joined.here === true) {
+    // The hub's own computer: the command was meant for another one. Nothing to wait for.
+    ctx.emit(
+      { state: "registered", hub_here: true, origin, device_id: deviceId, device_name: deviceName },
+      () =>
+        "this computer is that hub, and is registered to it already: nothing changed. Run this command on the computer that is to join it, then batolin device approve here",
+    );
+    return EXIT.ok;
+  }
   if (joined.already) {
     ctx.stderr.write(`batolin: this device has joined ${origin} already\n`);
   }

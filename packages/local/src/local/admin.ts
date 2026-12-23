@@ -14,6 +14,7 @@ import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { RemoteAccount } from "../cloud/account-link.ts";
 import type { CloudStatus, ConnectResult } from "../cloud/cloud-link.ts";
 import type { Upstream } from "../cloud/deployment.ts";
+import type { Registering } from "../cloud/existing.ts";
 import { isUnknownUser } from "../cloud/parties.ts";
 import { type Config, checkAgainstAdapter } from "../protocol/config.ts";
 import type { AdapterDeclaration } from "../protocol/hello.ts";
@@ -100,6 +101,8 @@ export interface LocalStatus {
      * 确认的提案"); null when not known (not asked yet, not connected, not a LAN hub).
      */
     confirmable: number | null;
+    /** The names here before a line was joined that are not registered there yet (5.0). */
+    registering: Registering[];
   };
   /** The wildcard seats of the configuration in effect (4.8, 4.14). */
   wildcard_seats: WildcardStatus[];
