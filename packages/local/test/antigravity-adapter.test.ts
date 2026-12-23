@@ -77,6 +77,8 @@ async function rig(
     scanIntervalMs: 3_600_000,
     now,
     log: (l) => logs.push(l),
+    // Never the real `agy usage`: it goes online, and may use quota.
+    runUsage: async () => null,
     ...over,
   });
   const running = adapter.run();
