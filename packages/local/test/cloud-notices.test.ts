@@ -357,6 +357,14 @@ describe("a LAN hub's notices (5.11)", () => {
       device_name: null,
       method: null,
     });
+    // Which key, when the hub says all of it; else as an older hub's, which does not.
+    const base = { event: "confirm_key.added", seq: 1, at: 10, device_name: "box", by: null };
+    const key = { device_id: "D".repeat(43), key: "K".repeat(43), first: true };
+    const parsed = (f: object) => (parseNotice({ ...base, ...f }) as { key?: unknown }).key;
+    assert.deepEqual(parsed(key), key);
+    for (const part of [{ first: "yes" }, { key: "short" }, { device_id: null }]) {
+      assert.equal(parsed({ ...key, ...part }), undefined, JSON.stringify(part));
+    }
     for (const bad of [
       { event: "confirm_key.added", seq: 1, at: 10, by: null },
       { event: "confirm_key.added", seq: 1, at: 10, device_name: "box" },
