@@ -13,7 +13,7 @@
 // Sessions a person opened are not this loop's: they are reached through batolin's dsh plugin.
 
 import { randomUUID } from "node:crypto";
-import { readdirSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseSeatName } from "../claude-code/discover.ts";
@@ -122,7 +122,7 @@ export class DshAdapter {
   private readonly launched = new Map<string, RunInfo>();
   /** The batch running in a session, by its id: one at a time. */
   private readonly batches = new Map<string, AbortController>();
-  /** Turn batches waiting for their session, by its id, in order. */
+  /** Batches waiting for their session (a batch of ours, or its plugin), by its id, in order. */
   private readonly pending = new Map<string, DeliverEvent[]>();
   /** The approval each session's batch waits on, by session id (its tool). */
   private readonly approvals = new Map<string, string>();
@@ -136,6 +136,8 @@ export class DshAdapter {
   private scanEnvs: Record<string, string>[] = [];
   /** The `DSH_HOME` the local process gave with an instance, by session; absent: the default. */
   private readonly instanceHomes = new Map<string, string>();
+  /** The instances' sessions seen on disk since this adapter started. */
+  private readonly onDisk = new Set<string>();
   /** The last refusal logged for a claim, by session id. */
   private readonly claimRefusals = new Map<string, string>();
   /** The state last reported for each instance, and when. */
@@ -427,27 +429,63 @@ export class DshAdapter {
 
   /**
    * A turn batch (4.11 "dsh"): queued for its session, sent in a batch of its own once no batch
-   * of ours runs in it. Only batolin-started sessions run batches here; anything else is acked
-   * failed at once.
+   * of ours runs in it. For a session a person opened: through its plugin, now, or kept while
+   * dsh is closed or the plugin is reconnecting (that is no failure), and sent once a scan has
+   * the session from it again. A session of no instance here is acked failed at once.
    */
   private async deliver(event: DeliverEvent): Promise<void> {
-    const held = this.held.get(event.session_id);
-    if (held !== undefined && !this.launched.has(event.session_id)) {
-      await this.deliverThroughPlugin(event, held);
+    const id = event.session_id;
+    if (!this.launched.has(id) && this.owned.has(id)) {
+      if (event.mode !== "now" && event.mode !== "turn") {
+        await this.ack(event, "mode_not_supported");
+      } else if (this.pending.has(id) || !this.pluginHas(id)) {
+        this.keep(event);
+        this.o.log(`deliver ${event.line}:${event.seat}: kept until its plugin has the session`);
+      } else {
+        await this.deliverThroughPlugin(event);
+      }
       return;
     }
     if (event.mode !== "turn") {
       await this.ack(event, "mode_not_supported");
       return;
     }
-    if (!this.launched.has(event.session_id)) {
+    if (!this.launched.has(id)) {
       await this.ack(event, "not_started_by_batolin");
       return;
     }
+    this.keep(event);
+    this.pump(id);
+  }
+
+  private keep(event: DeliverEvent): void {
     const queue = this.pending.get(event.session_id) ?? [];
     queue.push(event);
     this.pending.set(event.session_id, queue);
-    this.pump(event.session_id);
+  }
+
+  /** Whether a connected plugin has the session a person opened now. */
+  private pluginHas(id: string): boolean {
+    return this.channel?.sessions().has(sessionKey(this.homeOf(id), id)) === true;
+  }
+
+  /**
+   * Sends what was kept for sessions a person opened, in order. Only those this scan listed from
+   * their plugin (`listed`): the local process has judged their titles, and one renamed while
+   * dsh was closed is another instance's, or no seat's, by now.
+   */
+  private sendKept(listed: ReadonlySet<string>): void {
+    for (const id of [...this.pending.keys()]) {
+      if (this.launched.has(id)) continue;
+      const owner = this.owned.get(id);
+      if (owner !== undefined && !(listed.has(id) && this.pluginHas(id))) continue;
+      const queue = this.pending.get(id) ?? [];
+      this.pending.delete(id);
+      for (const event of queue) {
+        if (owner?.instance === event.instance) void this.deliverThroughPlugin(event);
+        else void this.ack(event, "instance_gone");
+      }
+    }
   }
 
   private async ack(event: DeliverEvent, reason: string): Promise<void> {
@@ -519,6 +557,7 @@ export class DshAdapter {
     this.launched.delete(ref.session_id);
     this.held.delete(ref.session_id);
     this.instanceHomes.delete(ref.session_id);
+    this.onDisk.delete(ref.session_id);
     this.reported.delete(ref.session_id);
     await this.tryRequest("adapter.exited", {
       line: ref.line,
@@ -551,7 +590,11 @@ export class DshAdapter {
       // own DSH_HOME, only that one: a data directory that is neither is never read (4.11 "dsh").
       const homes = new Map<string, Set<string> | null>();
       const read = (home: string) => {
-        if (!homes.has(home)) homes.set(home, sessionsOnDisk(home));
+        if (homes.has(home)) return;
+        const ids = [...this.owned.keys()].filter((id) => this.homeOf(id) === home);
+        const present = sessionsOnDisk(home, ids.length > 0);
+        homes.set(home, present);
+        for (const id of ids) if (present?.has(id)) this.onDisk.add(id);
       };
       for (const e of this.scanEnvs) read(e["DSH_HOME"] || this.dshHome());
       for (const i of this.owned.values()) {
@@ -574,7 +617,10 @@ export class DshAdapter {
             .filter((i) => {
               // Not read (a person's session of an account taken out): not listed.
               const present = homes.get(this.homeOf(i.session_id));
-              return present === null || present?.has(i.session_id) === true;
+              if (present === undefined) return false;
+              if (present === null || present.has(i.session_id)) return true;
+              // A person's, opened and perhaps not written yet: gone only after it was seen.
+              return !this.launched.has(i.session_id) && !this.onDisk.has(i.session_id);
             })
             .map((i) => ({
               session_id: i.session_id,
@@ -608,7 +654,8 @@ export class DshAdapter {
         }
       }
       for (const i of this.owned.values()) await this.reportState(i.session_id, false);
-      for (const id of [...this.pending.keys()]) this.pump(id);
+      for (const id of [...this.pending.keys()]) if (this.launched.has(id)) this.pump(id);
+      this.sendKept(pluginIds);
     } catch (error) {
       this.o.log(`scan: ${(error as Error).message}`);
     }
@@ -897,15 +944,11 @@ export class DshAdapter {
   }
 
   /** A batch for a session a person opened: through the plugin, confirmed once flushed. */
-  private async deliverThroughPlugin(event: DeliverEvent, held: Held): Promise<void> {
-    if (event.mode !== "now" && event.mode !== "turn") {
-      await this.ack(event, "mode_not_supported");
-      return;
-    }
+  private async deliverThroughPlugin(event: DeliverEvent): Promise<void> {
     const r = (await this.channel?.deliver(
-      held.dshHome,
+      this.homeOf(event.session_id),
       event.session_id,
-      event.mode,
+      event.mode as "now" | "turn",
       event.text,
     )) ?? {
       ok: false,
@@ -981,31 +1024,36 @@ function presetOf(mode: string | null): string | null {
 
 /**
  * The session ids under a data directory's `sessions/<workspace>/`, or null when it, or any of
- * its workspaces, cannot be read (a missing directory is no sessions): read in part, a session
- * not seen is not known to be gone.
+ * its workspaces, cannot be read: read in part, a session not seen is not known to be gone. No
+ * `sessions` directory is no sessions, unless some are `expected` there (an instance's): then the
+ * disk it is on is away, or it was moved. So is a workspace linked to a place not there now.
  */
-export function sessionsOnDisk(home: string): Set<string> | null {
+export function sessionsOnDisk(home: string, expected = false): Set<string> | null {
   const root = join(home, "sessions");
   let workspaces: string[];
   try {
     workspaces = readdirSync(root);
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? new Set() : null;
+    return isMissing(error) && !expected ? new Set() : null;
   }
   const out = new Set<string>();
   for (const w of workspaces) {
+    const path = join(root, w);
     let names: string[];
     try {
-      if (!statSync(join(root, w)).isDirectory()) continue;
-      names = readdirSync(join(root, w));
+      if (!statSync(path).isDirectory()) continue;
+      names = readdirSync(path);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      // Removed since it was listed: nothing in it. Still listed: a link to what is not there.
+      if (isMissing(error) && lstatSync(path, { throwIfNoEntry: false }) === undefined) continue;
       return null;
     }
     for (const n of names) if (SESSION_ID.test(n)) out.add(n);
   }
   return out;
 }
+
+const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 
 /** An approval as the question signal (4.11 "dsh"): its tool and call id; null when none waits. */
 function questionOf(pending: { tool: string; toolUseId: string | null } | null) {
