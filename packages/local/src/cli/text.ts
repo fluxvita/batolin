@@ -2,7 +2,7 @@
 // header. What the local process leaves out (a session caller sees envelopes only, 4.14) is
 // simply not printed; the CLI filters nothing itself.
 
-import type { Client } from "../client.ts";
+import type { Client, LineChoice } from "../client.ts";
 import { seen } from "../seen.ts";
 import { UsageError } from "./command.ts";
 
@@ -112,7 +112,36 @@ export function duration(value: unknown, name: string): number {
  * A command's text output on a line, its first line naming that line (4.13 "当前 line": an
  * operator without --line looks at the current line, which must not be taken for another).
  */
-export function onLine(client: Pick<Client, "caller">, text: string): string {
+export function onLine(
+  client: Pick<Client, "caller"> & { lineChoice?: LineChoice },
+  text: string,
+): string {
   const c = client.caller;
-  return "line" in c ? `line ${c.line}\n${text}` : text;
+  if (!("line" in c)) return text;
+  const why =
+    client.lineChoice?.from === "process"
+      ? " (that of the seats in the host process this runs in: which session this is cannot be told)"
+      : "";
+  const unknown = unknownSession(client);
+  return `line ${c.line}${why}\n${unknown === null ? "" : `${unknown}\n`}${text}`;
+}
+
+/**
+ * Said when a command names no line and its session cannot be told (in dsh, 4.13), so the default
+ * line is looked at: an empty one must not be taken for nobody there. Null otherwise.
+ */
+export function unknownSession(client: {
+  caller: Client["caller"];
+  lineChoice?: LineChoice;
+}): string | null {
+  const lines = client.lineChoice?.lines ?? null;
+  if (lines === null || !("line" in client.caller)) return null;
+  const others = lines.filter((l) => l !== (client.caller as { line: string }).line);
+  return [
+    `batolin cannot tell which session this command runs in, so it looks at line ${client.caller.line}.`,
+    others.length === 0
+      ? "No other line on this device has a seat."
+      : `Lines with seats on this device: ${others.join(", ")}. See one with: batolin status <line>`,
+    "In dsh, the batolin tool knows which seat its session is: use its status action.",
+  ].join("\n");
 }

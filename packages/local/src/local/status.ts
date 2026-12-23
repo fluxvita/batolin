@@ -760,6 +760,14 @@ export class Status {
     return [...new Set([...this.existingLines(), ...(this.o.joinedLines?.() ?? [])])].sort();
   }
 
+  /** The first `max` lines here with a seat, by name (4.14 hello `lines`). */
+  linesWithSeats(max: number): string[] {
+    return this.existingLines()
+      .filter((l) => this.seatNames(l).length > 0)
+      .sort()
+      .slice(0, max);
+  }
+
   /**
    * line.list (4.14): an operator sees every listed line, a seat or an unclaimed session its own.
    * `local`: the line exists here; `joined`: this device takes part in it on the control plane.

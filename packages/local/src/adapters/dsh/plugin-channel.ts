@@ -246,6 +246,14 @@ export class PluginChannel {
     return [...byPid.values()].sort((a, b) => a.pid - b.pid);
   }
 
+  /** The sessions in process `pid` now, as the plugins in it report them; each once. */
+  sessionsIn(pid: number): string[] {
+    const ids = [...this.conns]
+      .filter((c) => c.hello?.process?.pid === pid)
+      .flatMap((c) => c.sessions.map((s) => s.sessionId));
+    return [...new Set(ids)];
+  }
+
   /** The local process has these: it keeps each until the process ends. */
   reported(processes: readonly DshProcess[]): void {
     for (const p of processes) if (this.gone.get(p.pid) === p) this.gone.delete(p.pid);

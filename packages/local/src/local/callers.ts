@@ -81,6 +81,9 @@ export const MAX_HELD_PER_LAUNCH = 4;
 export const DEFAULT_LAUNCH_TIMEOUT_MS = CONFIG_DEFAULTS.launcher.launch_timeout_seconds * 1000;
 export const MAX_HELD = 64;
 
+/** How hello chose the line (4.14 `line_from`). */
+export type LineFrom = "given" | "current" | "process" | "default";
+
 /** Where the caller's process sits: in a host session (claimed or not), or in none. */
 interface Location {
   /**
@@ -114,6 +117,8 @@ interface Identity {
   pid?: number;
   /** In some session of a host, which is not known: the host's process (Location.within). */
   within?: HostProcessRef;
+  /** Its line was picked by the seats in that process (4.14 `line_from` process). */
+  lineOfProcess?: boolean;
   /** One of the operator's reserved connections (4.14). */
   reserved?: boolean;
   /** That pid and its ancestors when the hello was identified (it may be reparented since). */
@@ -457,10 +462,18 @@ export class Callers {
       return { caller: { kind: "seat", ...where.seat } };
     }
     if (where.session !== null) {
+      // In some session, which is not known (4.14 `line`): with no line given, that of the seats
+      // in the same host process, when they are on one. The caller is none of them all the same.
+      const { within } = where;
+      const picked =
+        within === undefined || hello.line !== undefined
+          ? null
+          : (this.o.hostSessions.lineOfProcess?.(within.pid, within.start) ?? null);
       return {
-        caller: { kind: "unclaimed", line },
+        caller: { kind: "unclaimed", line: picked ?? line },
         session: where.session,
-        ...(where.within === undefined ? {} : { within: where.within }),
+        ...(picked === null ? {} : { lineOfProcess: true }),
+        ...(within === undefined ? {} : { within }),
       };
     }
     // 4.14 hello `line`: an operator without one is on the current line.
@@ -1460,6 +1473,25 @@ export class Callers {
         this.o.retire(conn);
       }
     }
+  }
+
+  /**
+   * How the line of a connection that may choose one was chosen (4.14 hello `line_from`), and
+   * whether it is of a session that is not known which; null for a caller that has its own.
+   */
+  lineChoice(conn: Conn): { from: LineFrom; unknownSession: boolean } | null {
+    const identity = this.identities.get(conn);
+    const kind = identity?.caller.kind;
+    if (identity === undefined || (kind !== "operator" && kind !== "unclaimed")) return null;
+    const from: LineFrom =
+      conn.hello?.line !== undefined
+        ? "given"
+        : kind === "operator"
+          ? "current"
+          : identity.lineOfProcess === true
+            ? "process"
+            : "default";
+    return { from, unknownSession: kind === "unclaimed" && identity.within !== undefined };
   }
 
   /**

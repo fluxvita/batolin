@@ -120,6 +120,9 @@ export const STOP_INSTANCES_MS = 30_000;
 const LET_GO_MS = 10_000;
 
 /** The local process: owns the socket and the lock of one data directory. */
+/** The most lines with seats a hello reply names (4.14 `lines`, initial value). */
+const HELLO_LINES_MAX = 5;
+
 /** The run log's events after which local.follow looks again (what they change it shows). */
 const FOLLOW_EVENTS: ReadonlySet<string> = new Set([
   "files",
@@ -996,10 +999,24 @@ export class LocalProcess {
         explain: (conn, error) => this.callers.explain(conn, error),
         // 4.14: an operator's hello reply carries the cloud's notices not shown yet (5.10);
         // a session's does not, so that they are left for the person. A guardrail.
-        helloExtra: (caller) =>
-          caller.kind !== "operator" || store === null
-            ? null
-            : helloNotices(store.cloudNotices, this.cloud?.deviceId() ?? null),
+        helloExtra: (caller, conn) => {
+          const extra =
+            caller.kind !== "operator" || store === null
+              ? null
+              : helloNotices(store.cloudNotices, this.cloud?.deviceId() ?? null);
+          // 4.14 `line`, `line_from`; `lines` when it is the default one for want of knowing the
+          // session: where there are seats, so an empty line is not taken for nobody there.
+          const choice = this.callers.lineChoice(conn);
+          if (choice === null || !("line" in caller)) return extra;
+          const fields = {
+            line: caller.line,
+            line_from: choice.from,
+            ...(choice.from === "default" && choice.unknownSession
+              ? { lines: this.status?.linesWithSeats(HELLO_LINES_MAX) ?? [] }
+              : {}),
+          };
+          return { ...extra, fields: { ...extra?.fields, ...fields } };
+        },
         closed: (conn) => {
           // An adapter going away: its seats' reported states are void (4.14).
           if (conn.caller?.kind === "adapter") {
