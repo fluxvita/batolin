@@ -16,8 +16,8 @@
   --ink-2: #4b505c;
   --ink-3: #848996;
 
-  --obsidian: #111318;
-  --obsidian-hover: #1b1f27;
+  --ink-strong: #111318;
+  --ink-strong-hover: #1b1f27;
 
   /* Optical Light Accents (used strictly as refractive energy & telemetry signals, never plastic paint) */
   --gold: #e5a119;
@@ -65,7 +65,7 @@
   --r-lg: 10px;
   --ease: cubic-bezier(0.19, 1, 0.22, 1);
 
-  /* Optical Glass Slab Elevation: 1px specular top bevel + crisp contact rim + restrained studio lift */
+  /* Optical Glass Slab Elevation: 1px specular top bevel + crisp contact rim + subtle lift */
   --el-1:
     inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 0 0 1px rgba(17, 19, 24, 0.06),
     0 1px 2px rgba(17, 19, 24, 0.05), 0 6px 16px -8px rgba(17, 19, 24, 0.08);
@@ -246,7 +246,7 @@ textarea {
   transition: transform 0.24s var(--ease);
 }
 .top-plus-btn.is-on {
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.18),
@@ -769,7 +769,7 @@ textarea {
 .avp-skin.is-on {
   box-shadow:
     0 0 0 2px #ffffff,
-    0 0 0 3.4px var(--obsidian);
+    0 0 0 3.4px var(--ink-strong);
   transform: scale(1.06);
 }
 .avp-chips {
@@ -795,8 +795,8 @@ textarea {
   border-color: rgba(2, 132, 199, 0.26);
 }
 .avp-chip.is-on {
-  background: var(--obsidian);
-  border-color: var(--obsidian);
+  background: var(--ink-strong);
+  border-color: var(--ink-strong);
   color: #ffffff;
   font-weight: 600;
 }
@@ -856,7 +856,7 @@ textarea {
   background: var(--blue-soft);
 }
 
-/* Precision Detent Segmented Dial (Anodized Obsidian Slider) */
+/* Precision Detent Segmented Dial */
 .views {
   pointer-events: auto;
   position: relative;
@@ -878,7 +878,7 @@ textarea {
   left: 0;
   height: calc(100% - 6px);
   border-radius: var(--r);
-  background: var(--obsidian);
+  background: var(--ink-strong);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.18),
     0 2px 6px rgba(17, 19, 24, 0.18);
@@ -1130,7 +1130,7 @@ textarea {
     color 0.14s var(--ease);
 }
 .bg-act-btn:hover {
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
 }
 .bg-act-btn.is-stop:hover {
@@ -1193,7 +1193,7 @@ textarea {
   fill: #8b5cf6;
 }
 
-/* Squad MOC Context Editor (de-boxed warm studio styling) */
+/* Context Editor */
 .sq-moc-section {
   padding-top: 12px;
   border-top: 1px solid rgba(17, 19, 24, 0.065);
@@ -1413,7 +1413,7 @@ textarea {
   padding: 0 11px;
   border: 0;
   border-radius: 8px;
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
   font: 600 11.5px var(--sans);
   cursor: pointer;
@@ -1453,7 +1453,7 @@ textarea {
   background: rgba(255, 90, 48, 0.18);
 }
 .pal-rescue-btn.is-active {
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
   box-shadow: 0 4px 12px -4px rgba(255, 90, 48, 0.42);
 }
@@ -1466,7 +1466,7 @@ textarea {
   background: rgba(255, 90, 48, 0.18);
 }
 .btn-gold.is-rescue {
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
 }
 .btn-gold.is-rescue:hover {
@@ -1564,7 +1564,7 @@ textarea {
   box-shadow: inset 0 0 0 1px rgba(229, 161, 25, 0.3);
 }
 .hdr-btn.is-on {
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
   font-weight: 600;
   box-shadow:
@@ -1572,11 +1572,11 @@ textarea {
     0 3px 10px -3px rgba(17, 19, 24, 0.3);
 }
 .hdr-btn.is-active {
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
 }
 .hdr-btn.is-gold-soft {
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
   font-weight: 600;
   box-shadow:
@@ -1596,7 +1596,7 @@ textarea {
   opacity: 1;
 }
 .hdr-btn.is-gold-soft:hover {
-  background: var(--obsidian-hover);
+  background: var(--ink-strong-hover);
   color: #ffffff;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.24),
@@ -1643,7 +1643,7 @@ textarea {
 }
 
 /* =====================================================================
-   ANODIZED OBSIDIAN PRIMARY KEYS + CURSOR-TRACKED OPTICAL PRISM SHEEN
+   PRIMARY KEYS + CURSOR-TRACKED SHEEN
    ===================================================================== */
 .btn-gold {
   position: relative;
@@ -1654,7 +1654,7 @@ textarea {
   gap: 5px;
   border: 0;
   border-radius: var(--r);
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
   font-weight: 600;
   padding: 6px 14px;
@@ -1684,7 +1684,7 @@ textarea {
   opacity: 1;
 }
 .btn-gold:hover:not(:disabled) {
-  background: var(--obsidian-hover);
+  background: var(--ink-strong-hover);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.26),
     0 2px 6px rgba(17, 19, 24, 0.2),
@@ -2187,7 +2187,7 @@ body.has-depth-layer main {
 }
 .ctrl-btn.is-on {
   color: #fafaf8;
-  background: var(--obsidian);
+  background: var(--ink-strong);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.16),
     0 2px 6px rgba(17, 19, 24, 0.18);
@@ -2321,7 +2321,7 @@ body.has-depth-layer main {
   transform: translateY(-1px);
 }
 .canvas-tools .seg-slider {
-  background: var(--obsidian);
+  background: var(--ink-strong);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.16),
     0 2px 6px rgba(17, 19, 24, 0.18);
@@ -2348,7 +2348,7 @@ body.has-depth-layer main {
   padding: 0 9px;
   border: 0;
   border-radius: var(--r);
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
   font: 600 11px var(--sans);
   cursor: pointer;
@@ -2438,7 +2438,7 @@ body.has-depth-layer main {
   color: var(--ink);
 }
 .zh-btn.is-on {
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
 }
 .zh-pct {
@@ -2599,7 +2599,7 @@ body.has-depth-layer main {
   color: var(--gold-ink);
 }
 
-/* Hardware Enclosures — Borderless Sunlit Studio Mist (zero factory cages!) */
+/* Hardware Enclosures — Borderless Soft Surface */
 .t-encl-group {
   cursor: grab;
 }
@@ -2774,7 +2774,7 @@ body.has-depth-layer main {
 }
 .t-draft-wire {
   fill: none;
-  stroke: var(--obsidian);
+  stroke: var(--ink-strong);
   stroke-width: 1.9;
   stroke-dasharray: 6 4;
   pointer-events: none;
@@ -2961,7 +2961,7 @@ body.has-depth-layer main {
   cursor: pointer;
 }
 .t-sel-cta-bg {
-  fill: var(--obsidian);
+  fill: var(--ink-strong);
   filter: drop-shadow(0 6px 14px rgba(17, 19, 24, 0.22));
   transition: fill 0.15s var(--ease);
 }
@@ -3250,7 +3250,7 @@ body.has-depth-layer main {
   fill: var(--ink);
 }
 
-/* Human Operator Medallion (YOU) — Anodized Obsidian board Core */
+/* Human Operator Medallion (YOU) — Dark Ink Board Core */
 .t-operator {
   cursor: grab;
   transition: opacity 0.16s;
@@ -3377,7 +3377,7 @@ body.has-depth-layer main {
   contain: layout style;
 }
 .lens-switch .seg-slider {
-  background: var(--obsidian);
+  background: var(--ink-strong);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.16),
     0 2px 6px rgba(17, 19, 24, 0.18);
@@ -4165,137 +4165,7 @@ body.has-depth-layer main {
   opacity: 1;
 }
 
-/* ── L2 Squad / Folder Clusters inside Project Canvas (Borderless Sunlit Mist when expanded!) ── */
-.t-squad {
-  cursor: grab;
-}
-.t-squad.is-collapsed {
-  cursor: pointer;
-}
-.territory-viewport.is-select-mode .t-squad.is-ungrouped {
-  cursor: default;
-}
-.t-squad.is-grabbed {
-  cursor: grabbing;
-}
-.t-sq-stack-back {
-  fill: rgba(255, 255, 255, 0.58);
-  stroke: rgba(15, 23, 42, 0.05);
-  stroke-width: 1;
-}
-.t-sq-box {
-  fill: rgba(255, 255, 255, 0.36);
-  stroke: none;
-  stroke-width: 1;
-  filter: drop-shadow(0 10px 28px rgba(96, 78, 54, 0.035));
-  transition:
-    fill 0.2s var(--ease),
-    stroke 0.2s var(--ease),
-    filter 0.2s var(--ease);
-}
-.t-squad.is-collapsed .t-sq-box {
-  fill: rgba(255, 255, 255, 0.9);
-  stroke: rgba(17, 19, 24, 0.06);
-  filter: drop-shadow(0 8px 22px rgba(96, 78, 54, 0.065));
-}
-.t-squad.is-ungrouped .t-sq-box {
-  fill: rgba(255, 255, 255, 0.2);
-  stroke: none;
-  stroke-dasharray: none;
-  filter: none;
-}
-.t-squad.is-collapsed:hover .t-sq-box {
-  fill: #ffffff;
-  filter: drop-shadow(0 12px 28px rgba(14, 165, 233, 0.13));
-}
-.t-squad:not(.is-collapsed):hover .t-sq-box {
-  fill: rgba(255, 255, 255, 0.52);
-  stroke: rgba(17, 19, 24, 0.07);
-}
-.t-squad.is-ungrouped:not(.is-collapsed) .t-sq-box {
-  pointer-events: none;
-}
-.t-squad.has-alert.is-collapsed .t-sq-box {
-  stroke: rgba(229, 161, 25, 0.58);
-  stroke-width: 1.4;
-}
-.t-svg .t-squad.is-drop-target .t-sq-box {
-  fill: rgba(232, 247, 255, 0.88);
-  stroke: #0ea5e9;
-  stroke-width: 1.8;
-  stroke-dasharray: none;
-  filter: drop-shadow(0 12px 30px rgba(14, 165, 233, 0.22));
-}
-.t-sq-bar {
-  display: none;
-}
-.t-squad.is-collapsed .t-sq-bar {
-  display: block;
-  opacity: 0.72;
-}
-.t-sq-ic {
-  color: var(--ink-3);
-}
-.t-sq-name {
-  font: 600 12px var(--sans);
-  fill: var(--ink-2);
-}
-.t-sq-name.is-editable {
-  cursor: text;
-}
-.t-sq-name.is-editable:hover {
-  fill: var(--ink);
-  text-decoration: underline;
-  text-decoration-color: rgba(17, 19, 24, 0.28);
-  text-underline-offset: 3px;
-}
-.sq-inline-rename {
-  position: fixed;
-  z-index: 80;
-  height: 26px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 7px;
-  background: #ffffff;
-  box-shadow:
-    0 0 0 1.5px #0ea5e9,
-    0 8px 20px rgba(17, 19, 24, 0.14);
-  font: 600 12.5px var(--sans);
-  color: var(--ink);
-  outline: none;
-}
-.t-sq-meta {
-  font: 500 10px var(--mono);
-  fill: var(--ink-3);
-  opacity: 0.82;
-}
-.t-sq-meta.is-alert {
-  fill: var(--gold-ink);
-}
-.t-sq-hint {
-  font: 500 10.5px var(--sans);
-  fill: var(--ink-3);
-}
-.t-sq-toggle {
-  cursor: pointer;
-}
-.t-sq-btn {
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.15s var(--ease);
-}
-.t-squad:hover .t-sq-btn,
-.t-sq-btn:hover {
-  opacity: 1;
-}
-.t-sq-btn rect {
-  fill: rgba(255, 255, 255, 0.85);
-  stroke: rgba(15, 23, 42, 0.08);
-  stroke-width: 1;
-}
-.t-sq-btn.is-del:hover .t-sq-ic {
-  color: var(--bad);
-}
+/* ── Empty-Line Canvas Card ── */
 .t-empty-proj-box {
   fill: rgba(255, 255, 255, 0.82);
   stroke: rgba(14, 165, 233, 0.24);
@@ -4308,7 +4178,7 @@ body.has-depth-layer main {
   fill: var(--ink);
 }
 
-/* ── Project & Squad Modal (Linear × Warm Porcelain Studio Sheet) ── */
+/* ── Line Modal Sheet ── */
 .org-head-title-row {
   margin: 0;
   display: inline-flex;
@@ -4553,7 +4423,7 @@ body.has-depth-layer main {
     color 0.14s var(--ease);
 }
 .org-seat-chip.is-on .org-seat-chip-chk {
-  background: var(--obsidian);
+  background: var(--ink-strong);
   box-shadow: none;
   color: #ffffff;
 }
@@ -4852,7 +4722,7 @@ body.has-depth-layer main {
   color: var(--ink);
 }
 .tl-fbtn.is-on {
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
   box-shadow: none;
   font-weight: 600;
@@ -4941,7 +4811,7 @@ body.has-depth-layer main {
 .tl-row.is-hi {
   background: #ffffff;
   box-shadow:
-    0 0 0 1.25px var(--obsidian),
+    0 0 0 1.25px var(--ink-strong),
     var(--el-1);
 }
 .tl-row.st-needs_you {
@@ -5098,7 +4968,7 @@ body.has-depth-layer main {
   padding: 2px 7px;
   border: 0;
   border-radius: var(--r-xs);
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
   font: 700 10px var(--mono);
   transition:
@@ -5107,7 +4977,7 @@ body.has-depth-layer main {
     background 0.18s var(--ease);
 }
 .tl-release-btn:hover {
-  background: var(--obsidian-hover);
+  background: var(--ink-strong-hover);
   transform: translateY(-1px);
   box-shadow: 0 4px 12px -3px rgba(17, 19, 24, 0.36);
 }
@@ -5932,7 +5802,7 @@ body.has-depth-layer main {
   box-shadow: inset 0 0 0 1px var(--hair);
 }
 .drawer-tabs .seg-slider {
-  background: var(--obsidian);
+  background: var(--ink-strong);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.16),
     0 2px 6px rgba(17, 19, 24, 0.2);
@@ -6218,7 +6088,7 @@ body.has-depth-layer main {
   color: var(--ink);
 }
 .tx-filter.is-on {
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
 }
 .tx-notice {
@@ -6524,7 +6394,7 @@ body.has-depth-layer main {
 .prop-pass:focus {
   background: #ffffff;
   box-shadow:
-    inset 0 0 0 1.5px var(--obsidian),
+    inset 0 0 0 1.5px var(--ink-strong),
     0 0 0 3px rgba(17, 19, 24, 0.06);
 }
 .prop-foot {
@@ -6635,7 +6505,7 @@ body.has-depth-layer main {
 .spawn-name-row:focus-within {
   background: #ffffff;
   box-shadow:
-    inset 0 0 0 1.5px var(--obsidian),
+    inset 0 0 0 1.5px var(--ink-strong),
     0 0 0 3px rgba(17, 19, 24, 0.06);
 }
 .spawn-prefix-chip {
@@ -6679,7 +6549,7 @@ body.has-depth-layer main {
 .spawn-prompt-ta:focus {
   background: #ffffff;
   box-shadow:
-    inset 0 0 0 1.5px var(--obsidian),
+    inset 0 0 0 1.5px var(--ink-strong),
     0 0 0 3px rgba(17, 19, 24, 0.06);
 }
 .spawn-code-box {
@@ -6981,7 +6851,7 @@ button.prio-tag:hover {
 .dec-opt-card:hover .dec-opt-go,
 .dec-opt-card.is-picked .dec-opt-go {
   opacity: 1;
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
   transform: translateX(1px);
 }
@@ -7011,7 +6881,7 @@ button.prio-tag:hover {
 }
 .dec-opt-card.is-picked .dec-opt-key,
 .dec-opt-card:hover .dec-opt-key {
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
 }
 .dec-opt-body {
@@ -7162,7 +7032,7 @@ button.prio-tag:hover {
 }
 .dec-custom-input:focus {
   background: #ffffff;
-  box-shadow: inset 0 0 0 1.4px var(--obsidian);
+  box-shadow: inset 0 0 0 1.4px var(--ink-strong);
 }
 
 /* =====================================================================
@@ -7482,7 +7352,7 @@ button.prio-tag:hover {
   gap: 5px;
   border: 0;
   border-radius: 999px;
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
   font-weight: 600;
   padding: 5px 12px;
@@ -7509,7 +7379,7 @@ button.prio-tag:hover {
   opacity: 1;
 }
 .btn-ink:hover:not(:disabled) {
-  background: var(--obsidian-hover);
+  background: var(--ink-strong-hover);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.24),
     0 6px 16px -4px rgba(2, 132, 199, 0.32);
@@ -8320,7 +8190,7 @@ button.prio-tag:hover {
   fill: var(--ink-3);
 }
 
-/* Global Instant Porcelain-Obsidian Hover Tooltip */
+/* Global Instant Hover Tooltip */
 .ui-tooltip {
   position: fixed;
   z-index: 95;
@@ -8434,7 +8304,7 @@ button.prio-tag:hover {
   border-radius: var(--r-md);
   padding: 10px 12px;
   background: var(--bg-well);
-  box-shadow: inset 0 0 0 1.4px var(--obsidian);
+  box-shadow: inset 0 0 0 1.4px var(--ink-strong);
   color: var(--ink);
   font: 11.5px / 1.56 var(--mono);
   outline: none;
@@ -8666,12 +8536,12 @@ button.prio-tag:hover {
 }
 .screen-head input:focus {
   background: #ffffff;
-  box-shadow: inset 0 0 0 1.4px var(--obsidian);
+  box-shadow: inset 0 0 0 1.4px var(--ink-strong);
 }
 .screen-head button {
   border: 0;
   border-radius: var(--r);
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
   font-weight: 600;
   padding: 4px 11px;
@@ -8680,7 +8550,7 @@ button.prio-tag:hover {
     transform 0.14s var(--ease);
 }
 .screen-head button:hover {
-  background: var(--obsidian-hover);
+  background: var(--ink-strong-hover);
   transform: translateY(-1px);
 }
 .log {
@@ -9044,7 +8914,7 @@ body.is-entry-mode #timeline-dock {
   width: 42px;
   height: 42px;
   border-radius: 50%;
-  background: var(--obsidian);
+  background: var(--ink-strong);
   border: 0;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.2),
@@ -9124,7 +8994,7 @@ body.is-entry-mode #timeline-dock {
   color: var(--ink-3);
 }
 
-/* Optical Glass Drafting Slate (Micro-Radius 10px, Studio Specular Bevel) */
+/* Optical Glass Drafting Slate (Micro-Radius 10px) */
 .ed-card {
   position: relative;
   z-index: 6;
@@ -10429,7 +10299,7 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   background: linear-gradient(90deg, #38bdf8, #f5b82e);
 }
 
-/* L2 Expanded Flat-Floating Curtain Card (Micro-Radius 6px/8px/10px) */
+/* Expanded Flat-Floating Curtain Card (Micro-Radius 6px/8px/10px) */
 .ov-card-body {
   display: flex;
   flex-direction: column;
@@ -10496,7 +10366,7 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
     inset 0 0 0 1px rgba(17, 19, 24, 0.065);
 }
 .ov-tabs .seg-slider {
-  background-color: var(--obsidian);
+  background-color: var(--ink-strong);
   background-image: none;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.18),
@@ -10996,7 +10866,7 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
 .ov-foot-btn.is-primary {
   position: relative;
   overflow: hidden;
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
   font-weight: 600;
 }
@@ -11013,7 +10883,7 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   opacity: 1;
 }
 .ov-foot-btn.is-primary:hover {
-  background: var(--obsidian-hover);
+  background: var(--ink-strong-hover);
   color: #ffffff;
 }
 .ov-toast {
@@ -11041,7 +10911,7 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
 }
 
 /* =====================================================================
-   DAILY-DRIVER UPGRADES: 4s UNDO BUFFER, COLLAB SEARCH, WORKTREE TELEMETRY
+   DAILY-DRIVER UPGRADES: 4s UNDO BUFFER, COLLAB SEARCH
    ===================================================================== */
 .undo-toast {
   position: fixed;
@@ -11252,13 +11122,7 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   background: rgba(15, 23, 42, 0.1);
   color: var(--ink);
 }
-.t-wt-dirty-dot {
-  fill: #f59e0b;
-  stroke: #ffffff;
-  stroke-width: 1;
-}
-
-/* L2 Declarative Artifact Capsules (Drawer / Decision Sheet / Overlay -> L3 Preview Studio) */
+/* Declarative Artifact Capsules */
 .drawer-art-sec {
   margin-top: 10px;
   padding-top: 9px;
@@ -11652,7 +11516,7 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   transition: transform 0.18s var(--ease);
 }
 .np-toggle.is-on {
-  background: var(--obsidian);
+  background: var(--ink-strong);
 }
 .np-toggle.is-on::after {
   transform: translateX(14px);
@@ -11678,7 +11542,7 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
     color 0.14s;
 }
 .np-test-btn:hover {
-  background: var(--obsidian);
+  background: var(--ink-strong);
   color: #fafaf8;
 }
 
@@ -11820,7 +11684,7 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
 }
 .dec-q-dot.is-cur {
   width: 18px;
-  background: var(--obsidian);
+  background: var(--ink-strong);
 }
 .dec-q-right {
   display: inline-flex;
@@ -11990,40 +11854,6 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   stroke: rgba(229, 161, 25, 0.18);
   stroke-width: 1;
 }
-.t-unread-halo {
-  fill: rgba(16, 185, 129, 0.12);
-  animation: bat-unread-pulse 3.2s ease-in-out infinite;
-  transform-box: fill-box;
-  transform-origin: center;
-}
-.t-unread-dot {
-  fill: #10b981;
-  stroke: #ffffff;
-  stroke-width: 1.6;
-  opacity: 0.88;
-}
-.t-unread-ic {
-  color: #ffffff;
-  stroke: #ffffff;
-}
-.t-unread-badge.is-ask .t-unread-halo {
-  fill: rgba(229, 161, 25, 0.24);
-}
-.t-unread-badge.is-ask .t-unread-dot {
-  fill: #e5a119;
-}
-@keyframes bat-unread-pulse {
-  0%,
-  100% {
-    opacity: 0.35;
-    transform: scale(0.94);
-  }
-  50% {
-    opacity: 0.82;
-    transform: scale(1.14);
-  }
-}
-
 .ov-unread-pill {
   display: inline-flex;
   align-items: center;
@@ -12441,10 +12271,6 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   fill: var(--blue);
   filter: drop-shadow(0 5px 14px rgba(14, 165, 233, 0.3));
 }
-.t-sq-btn:hover rect {
-  fill: #ffffff;
-  stroke: rgba(14, 165, 233, 0.45);
-}
 .t-empty-btn.is-alt rect {
   fill: rgba(241, 245, 249, 0.95);
 }
@@ -12453,10 +12279,6 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
 }
 .t-vis-btn.is-on rect {
   fill: var(--blue);
-}
-.t-sq-btn.is-del:hover rect {
-  fill: #fef2f2;
-  stroke: rgba(239, 68, 68, 0.45);
 }
 .t-empty-btn.is-alt:hover rect {
   fill: var(--ink);
@@ -12527,13 +12349,13 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   filter: drop-shadow(0 0 14px rgba(32, 180, 101, 0.28));
 }
 .t-node.is-hub:hover .t-hub-core {
-  stroke: var(--obsidian);
+  stroke: var(--ink-strong);
   stroke-width: 1.6;
   filter: drop-shadow(0 6px 14px rgba(17, 19, 24, 0.09))
     drop-shadow(0 18px 36px rgba(2, 132, 199, 0.14));
 }
 .t-node.is-hub.is-selected .t-hub-core {
-  stroke: var(--obsidian);
+  stroke: var(--ink-strong);
   stroke-width: 1.8;
 }
 .t-node.is-hub.perm-actor .t-hub-core {
@@ -12603,7 +12425,7 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
 }
 .dec-opt-card.is-rec:hover:not(.is-armed) .dec-opt-go {
   background: var(--gold);
-  color: var(--obsidian);
+  color: var(--ink-strong);
 }
 .dec-opt-list:hover .dec-opt-card.is-picked:not(:hover):not(.is-armed) .dec-opt-go {
   opacity: 0.55;
@@ -12701,7 +12523,6 @@ body.is-panning.is-panning .t-draft-wire,
 body.is-panning.is-panning .cr-peek-body,
 body.is-panning.is-panning .cr-pupil-scan,
 body.is-panning.is-panning .cr-key-wiggle,
-body.is-panning.is-panning .t-unread-halo,
 body.is-panning.is-panning .t-ctx-health-dot,
 body.is-panning.is-panning .c-sat-pulse {
   animation-play-state: paused;

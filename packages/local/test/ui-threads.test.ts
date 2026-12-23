@@ -15,12 +15,9 @@ import {
   context,
   contextHealth,
   hostCapabilities,
-  isSeatUnreadCompletion,
   layout,
   normalizePriority,
   normalizeTranscript,
-  seatCompletion,
-  seatGroup,
   seatQuestion,
   seatTitle,
   territoryLayout,
@@ -52,7 +49,6 @@ import {
   dryRunDispatch,
   effectiveKind,
   evaluatePermissions,
-  extractWorktreeStatus,
   filterThreads,
   findMatchingWildcard,
   fleetTier,
@@ -62,7 +58,6 @@ import {
   nextPriority,
   nextWildcardSeatName,
   normalizeDecisionInbox,
-  normalizeSquadContext,
   normalizeWildcardPools,
   openGates,
   overdueAttentionItems,
@@ -401,7 +396,7 @@ describe("batolin ui: fleet density, coverage, attention, and dispatch guard", (
     const covMulti = deviceCoverage(
       [
         { seat: "a", instance: {} },
-        { seat: "b", device_name: "mac-studio", instance: {} },
+        { seat: "b", device_name: "dev-desktop", instance: {} },
         { seat: "c", device_name: "linux-box", instance: {} },
       ],
       "thinkpad",
@@ -456,7 +451,7 @@ describe("batolin ui: fleet density, coverage, attention, and dispatch guard", (
         "ios",
         {
           seat: "ios",
-          device_name: "mac-studio",
+          device_name: "dev-desktop",
           state: "blocked",
           attention: { kind: "question" },
           waiting_for: "bundle id?",
@@ -638,7 +633,7 @@ describe("batolin ui: die-face fleet tiles, offline link parser, and scope filte
       [
         ["GitHub", "fluxvita/batolin #307"],
         ["GitLab", "example/core !19"],
-        ["飞书", "文档 AbCdEf123456"],
+        ["Feishu", "Doc AbCdEf123456"],
       ],
     );
   });
@@ -711,7 +706,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
       ["pm", { seat: "pm", user: "alice", state: "idle", instance: {} }],
       [
         "api",
-        { seat: "api", user: "alice", device_name: "mac-studio", state: "working", instance: {} },
+        { seat: "api", user: "alice", device_name: "dev-desktop", state: "working", instance: {} },
       ],
       [
         "julian-core",
@@ -789,7 +784,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
   it("adapts 4D territoryLayout across federated blackbox/transparent, scale pool folding, solo, and mesh", () => {
     // 1. Federated team-line: blackbox hides foreign enclosures; transparent reveals them
     const teamObjs = [
-      { seat: "pm", user: "alice", device_name: "mac-studio", state: "idle", instance: {} },
+      { seat: "pm", user: "alice", device_name: "dev-desktop", state: "idle", instance: {} },
       { seat: "design", user: "alice", state: "idle", instance: {} },
       {
         seat: "julian-core",
@@ -1131,7 +1126,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
             "orch",
             {
               seat: "orch",
-              device_name: "mac-studio",
+              device_name: "dev-desktop",
               account: "~/.claude-work",
               state: "working",
               instance: {},
@@ -1158,7 +1153,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
             {
               seat: "pm",
               user: "alice",
-              device_name: "mac-studio",
+              device_name: "dev-desktop",
               account: "~/.claude-work",
               state: "idle",
               instance: {},
@@ -1189,8 +1184,8 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
       false,
       "§6.2 excludes collaborator account",
     );
-    const mac = res.devices.find((d) => d.label === "mac-studio");
-    assert.equal(mac?.lines.length, 2, "mac-studio shared across my-fleet and team-line");
+    const mac = res.devices.find((d) => d.label === "dev-desktop");
+    assert.equal(mac?.lines.length, 2, "dev-desktop shared across my-fleet and team-line");
 
     const cos = constellationLayout({
       width: 1100,
@@ -1274,7 +1269,7 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
 
     const items = attentionItems(new Map([["dsh-qa", dshSeat]]), new Map(), "alice-laptop");
     assert.equal(items.length, 1);
-    assert.equal(items[0]?.badge, "需批准 · Bash");
+    assert.equal(items[0]?.badge, "Approval · Bash");
     assert.ok(items[0]?.detail.includes("[Bash] pnpm test"));
   });
 
@@ -1355,19 +1350,19 @@ describe("batolin ui: priority P0/P1/P2, context health, multi-option decisions 
       pct: 47,
       ratio: 0.47,
       tier: "healthy",
-      label: "充裕",
+      label: "healthy",
     });
     assert.deepEqual(contextHealth({ signals: { context: { used: 0.71 } } }), {
       pct: 71,
       ratio: 0.71,
       tier: "warm",
-      label: "拥挤",
+      label: "warm",
     });
     assert.deepEqual(contextHealth({ signals: { context: { used: 0.86 } } }), {
       pct: 86,
       ratio: 0.86,
       tier: "critical",
-      label: "过载",
+      label: "critical",
     });
   });
 
@@ -1537,22 +1532,7 @@ describe("batolin ui: 0031 wildcard agent creation & auto-spawn on unspecified t
   });
 });
 
-describe("batolin ui: worktree telemetry, collab archive search & urgency smart sort", () => {
-  it("extracts git worktree branch and dirty count cleanly", () => {
-    assert.equal(extractWorktreeStatus(undefined), null);
-    assert.equal(extractWorktreeStatus({ seat: "a", signals: {} }), null);
-    const clean = extractWorktreeStatus({
-      seat: "ui-ux",
-      signals: { worktree: { branch: "main", dirty_count: 0, path: "/tmp/repo" } },
-    });
-    assert.deepEqual(clean, { branch: "main", dirtyCount: 0, dirty: false, path: "/tmp/repo" });
-    const dirty = extractWorktreeStatus({
-      seat: "artifact",
-      signals: { worktree: { branch: "feat/renderer", dirty_count: 4 } },
-    });
-    assert.deepEqual(dirty, { branch: "feat/renderer", dirtyCount: 4, dirty: true, path: null });
-  });
-
+describe("batolin ui: collab archive search & urgency smart sort", () => {
   it("filters collab threads by multi-token keyword and status across parent + child messages", () => {
     const states = new Map<string, Record<string, unknown>>([
       ["router", { seat: "router", state: "idle", instance: {} }],
@@ -1677,11 +1657,11 @@ describe("batolin ui: worktree telemetry, collab archive search & urgency smart 
       key: "seat:ui-ux:question:1",
       kind: "question" as const,
       priority: "P1" as const,
-      badge: "等你回答",
+      badge: "Needs answer",
       title: "ui-ux",
       detail: "440 处冲突",
       where: "mac",
-      actionLabel: "决策",
+      actionLabel: "Decide",
       actionType: "decide" as const,
     };
     const p0Item = {
@@ -1904,45 +1884,7 @@ describe("batolin ui: worktree telemetry, collab archive search & urgency smart 
       "social-growth",
       uuidObjs,
     );
-    assert.equal(uuidUnknown.targetTitle, "会话 deadbeef");
-  });
-
-  it("extracts seatCompletion and evaluates unread state", () => {
-    const devObj = {
-      seat: "dev",
-      session_name: "核心开发",
-      state: "idle",
-      instance: {},
-      signals: {
-        last_completion: {
-          id: "cid-1:step:42",
-          step: 42,
-          finished_at: "2026-12-21T03:50:00.000Z",
-          duration_ms: 48_000,
-          tool_steps: 5,
-          kind: "delivered",
-          substantive: true,
-          unread: true,
-          prompt_preview: "重构渲染管线",
-          title: "渲染管线已重构并跑绿 55 项单测",
-          summary: "渲染管线已重构并跑绿 55 项单测",
-          body: "## 结案\n- 全部通过",
-        },
-      },
-    };
-    const busyObj = {
-      ...devObj,
-      seat: "busy",
-      state: "working",
-    };
-
-    const c = seatCompletion(devObj);
-    assert.ok(c !== null);
-    assert.equal(c.id, "cid-1:step:42");
-    assert.equal(c.substantive, true);
-    assert.equal(isSeatUnreadCompletion(devObj, new Set()), true);
-    assert.equal(isSeatUnreadCompletion(devObj, new Set(["cid-1:step:42"])), false);
-    assert.equal(isSeatUnreadCompletion(busyObj, new Set()), false, "working seat is never unread");
+    assert.equal(uuidUnknown.targetTitle, "session deadbeef");
   });
 
   it("classifies native IDE ask_question signals without redundant tool prefix", () => {
@@ -1976,79 +1918,21 @@ describe("batolin ui: worktree telemetry, collab archive search & urgency smart 
     assert.equal(items.length, 1);
     assert.equal(items[0]?.kind, "question");
     assert.equal(items[0]?.priority, "P1");
-    assert.equal(items[0]?.badge, "IDE 提问");
-    assert.equal(items[0]?.actionLabel, "去 IDE 回答");
+    assert.equal(items[0]?.badge, "IDE question");
+    assert.equal(items[0]?.actionLabel, "Answer in IDE");
     assert.equal(items[0]?.actionType, "attach");
     assert.equal(items[0]?.detail.startsWith("[ask_question]"), false);
     assert.ok(items[0]?.detail.includes("共 3 题"));
   });
 
-  it("lays out L2 Squad Folders (expanded + collapsed anchor routing + ungrouped) and Star-Island ghost slot", () => {
+  it("lays out Star-Island constellation ghost slot", () => {
     const objs = [
       { seat: "router", state: "idle", instance: {} },
-      {
-        seat: "growth",
-        state: "working",
-        instance: {},
-        signals: {
-          group: { id: "sq-growth", name: "增长与传播", color: "gold", collapsed: false },
-        },
-      },
-      {
-        seat: "social",
-        state: "blocked",
-        instance: {},
-        signals: {
-          group: { id: "sq-growth", name: "增长与传播", color: "gold", collapsed: false },
-        },
-      },
-      {
-        seat: "ui-ux",
-        state: "idle",
-        instance: {},
-        signals: { group: { id: "sq-ui", name: "控制台 UI", color: "sky", collapsed: true } },
-      },
+      { seat: "growth", state: "working", instance: {} },
+      { seat: "social", state: "blocked", instance: {} },
+      { seat: "ui-ux", state: "idle", instance: {} },
       { seat: "qa", state: "idle", instance: {} },
     ];
-    assert.deepEqual(seatGroup(objs[1]), {
-      id: "sq-growth",
-      name: "增长与传播",
-      color: "gold",
-      collapsed: false,
-    });
-    const lay = territoryLayout({
-      objects: objs,
-      rules: {
-        version: 2,
-        star: { hub: "router" },
-        squads: [
-          { id: "sq-growth", name: "增长与传播", color: "gold" },
-          { id: "sq-ui", name: "控制台 UI", color: "sky", collapsed: true },
-        ],
-      },
-      localDevice: "mac",
-      me: "operator",
-      width: 1100,
-    });
-    assert.equal(lay.enclosures.length, 0, "squad folders replace single-device outer box");
-    assert.equal(lay.squads.length, 3, "2 explicit squads + trailing ungrouped bucket");
-    const gSq = lay.squads.find((s) => s.id === "sq-growth");
-    const uSq = lay.squads.find((s) => s.id === "sq-ui");
-    const unSq = lay.squads.find((s) => s.id === "__ungrouped__");
-    assert.ok(gSq && uSq && unSq);
-    assert.equal(gSq.collapsed, false);
-    assert.equal(gSq.workingCount, 1);
-    assert.equal(gSq.blockedCount, 1);
-    assert.equal(uSq.collapsed, true);
-    assert.equal(uSq.seats.length, 0, "collapsed squad hides child nodes");
-    assert.equal(
-      lay.anchors.get("ui-ux"),
-      uSq,
-      "collapsed member anchor routes to squad folder card",
-    );
-    assert.deepEqual(unSq.seatNames, ["qa"]);
-
-    // Star-Island Constellation layout with showAddGhost=true places floating + New Project slot
     const cos = constellationLayout({
       width: 1100,
       showAddGhost: true,
@@ -2057,7 +1941,6 @@ describe("batolin ui: worktree telemetry, collab archive search & urgency smart 
           line: "my-fleet",
           displayName: "My Fleet",
           color: "sky",
-          squads: [{ id: "sq-growth", name: "增长与传播", color: "gold" }],
           mode: "star",
           team: false,
           hubName: "router",
@@ -2075,22 +1958,6 @@ describe("batolin ui: worktree telemetry, collab archive search & urgency smart 
     assert.equal(cos.islands.length, 1);
     assert.ok(cos.addGhost !== null && cos.addGhost.r > 0);
     assert.ok(cos.addGhost.cx > (cos.islands[0]?.cx ?? 0));
-  });
-
-  it("normalizes squad context pointers cleanly", () => {
-    const ctx = normalizeSquadContext({
-      rev: 3,
-      brief: "主推 0.6.0 发布",
-      pointers: [
-        { access: "RO", label: "Squad MOC", ref: "/Vault/Ops/海外运营-MOC.md" },
-        { access: "RW", label: "Content Calendar", ref: "slot=ops-content-calendar" },
-        { access: "OUT", label: "Artifacts", ref: "./artifacts/ops-tmp/" },
-        { access: "RO", label: "Empty skipped", ref: "   " },
-      ],
-    });
-    assert.ok(ctx !== null);
-    assert.equal(ctx.rev, 3);
-    assert.equal(ctx.pointers.length, 3);
   });
 
   it("does not misclassify an ordinary router->seat dispatch as a second person_msg decision when the seat blocks on an approval", () => {

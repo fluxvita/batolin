@@ -54,14 +54,14 @@ function s(tag, attrs = {}, text) {
 
 /** Delivery stage labels from local run log records. */
 const DELIVERY_TEXT = {
-  accepted: "已受理",
-  queued: "排队中",
-  hold: "暂存",
-  handed: "已交出",
-  confirmed: "已确认",
-  unconfirmed: "未确认",
-  expired: "已过期",
-  failed: "投递失败",
+  accepted: "accepted",
+  queued: "queued",
+  hold: "hold",
+  handed: "handed",
+  confirmed: "confirmed",
+  unconfirmed: "unconfirmed",
+  expired: "expired",
+  failed: "failed",
 };
 
 /**
@@ -131,8 +131,8 @@ export function avatar(name, kind, label, opts) {
     );
     a.title = visible(
       label && label !== name
-        ? `${label} (@${name})${interactive ? " · 点击换装" : ""}`
-        : `${name}${interactive ? " · 点击换装" : ""}`,
+        ? `${label} (@${name})${interactive ? " · click to customize" : ""}`
+        : `${name}${interactive ? " · click to customize" : ""}`,
     );
     if (interactive) {
       a.addEventListener("click", (ev) => {
@@ -203,7 +203,7 @@ export function renderTasks(target, coverageBanner, v) {
   coverageBanner.hidden = !cov.partial;
   if (cov.partial) {
     coverageBanner.textContent = visible(
-      `${cov.visibleDevices}/${cov.totalDevices} 台设备可见（仅含本机经手）`,
+      `${cov.visibleDevices}/${cov.totalDevices} devices visible (local relay only)`,
     );
   }
 
@@ -213,9 +213,7 @@ export function renderTasks(target, coverageBanner, v) {
     .sort(threadOrder);
 
   if (allRoots.length === 0) {
-    target.replaceChildren(
-      t("li", "还没有消息线程。在右侧发第一条消息吧。", { className: "empty" }),
-    );
+    target.replaceChildren(t("li", "No threads yet.", { className: "empty" }));
     return;
   }
 
@@ -226,7 +224,7 @@ export function renderTasks(target, coverageBanner, v) {
 
   if (roots.length === 0) {
     target.replaceChildren(
-      t("li", query !== "" ? `没有匹配「${query}」的线程。` : "当前状态下暂无线程。", {
+      t("li", query !== "" ? `No threads matching "${query}".` : "No threads in this filter.", {
         className: "empty",
       }),
     );
@@ -246,7 +244,7 @@ export function renderTasks(target, coverageBanner, v) {
       entries.push({
         key: "group:stale",
         kind: "group",
-        label: `较早静默 (${staleQuiet.length})`,
+        label: `Older quiet (${staleQuiet.length})`,
         items: staleQuiet,
       });
     }
@@ -254,7 +252,7 @@ export function renderTasks(target, coverageBanner, v) {
       entries.push({
         key: "group:done",
         kind: "group",
-        label: `已结束 (${doneRoots.length})`,
+        label: `Done (${doneRoots.length})`,
         items: doneRoots,
       });
     }
@@ -374,7 +372,7 @@ export function renderRoster(target, v) {
     const act = seatActivity(o);
     const what =
       o["state"] === "blocked"
-        ? String(o["waiting_for"] ?? "等你处理")
+        ? String(o["waiting_for"] ?? "Needs your input")
         : act !== null
           ? act
           : stateWord(o);
@@ -386,7 +384,7 @@ export function renderRoster(target, v) {
       text,
       h("i", "presence"),
     );
-    if (hub) b.append(t("span", "总控", { className: "tag" }));
+    if (hub) b.append(t("span", "Hub", { className: "tag" }));
     // Jump to latest open thread involving this seat, or focus composer to message this seat directly!
     const latest = [...v.threads.values()]
       .filter(
@@ -395,9 +393,7 @@ export function renderRoster(target, v) {
       )
       .sort((a, b2) => (b2.updated < a.updated ? -1 : b2.updated > a.updated ? 1 : 0))[0];
     b.title =
-      latest !== undefined
-        ? `查看「${label}」最近线程并定位回复`
-        : `直接向「${label}」(@${name}) 发消息`;
+      latest !== undefined ? `Open latest thread for "${label}"` : `Send to "${label}" (@${name})`;
     b.addEventListener("click", () => {
       if (latest !== undefined) v.onSelect(latest.id);
       v.onFocusReply(name);
@@ -410,7 +406,7 @@ export function renderRoster(target, v) {
     if (topo.team) group.append(t("p", p.user ?? "", { className: "group-person" }));
     for (const d of p.devices) {
       const dev = h("div", "device");
-      dev.append(t("p", `${d.name}${d.local ? " · 本机" : ""}`, { className: "group-device" }));
+      dev.append(t("p", `${d.name}${d.local ? " · local" : ""}`, { className: "group-device" }));
       for (const o of d.seats) dev.append(member(o, false));
       if (d.seats.length > 0) group.append(dev);
     }
@@ -419,14 +415,12 @@ export function renderRoster(target, v) {
   for (const src of topo.sources) {
     const row = h("div", "member source");
     const text = h("span", "member-text");
-    text.append(t("b", String(src["seat"])), t("small", `来源 · ${String(src["state"])}`));
+    text.append(t("b", String(src["seat"])), t("small", `source · ${String(src["state"])}`));
     row.append(avatar(String(src["seat"]), "source"), text);
     nodes.push(row);
   }
   target.replaceChildren(
-    ...(nodes.length > 0
-      ? nodes
-      : [t("p", "暂无在线席位 · 发消息将自动新建", { className: "empty" })]),
+    ...(nodes.length > 0 ? nodes : [t("p", "No live seats yet.", { className: "empty" })]),
   );
 }
 
@@ -434,20 +428,20 @@ export function renderRoster(target, v) {
 function stateWord(o) {
   switch (o["state"]) {
     case "idle":
-      return "空闲";
+      return "idle";
     case "working":
     case "running":
-      return "工作中";
+      return "working";
     case "starting":
-      return "启动中";
+      return "starting";
     case "stopped":
-      return "未运行";
+      return "stopped";
     case "failed":
-      return "反复失败，已停";
+      return "failed";
     case "start_failed":
-      return "启动失败";
+      return "start failed";
     case "unknown":
-      return String(o["remote_reason"] ?? "状态未知");
+      return String(o["remote_reason"] ?? "unknown");
     default:
       return String(o["state"] ?? "");
   }
@@ -464,13 +458,13 @@ export function renderThread(target, v) {
   if (th === undefined) {
     const hub = hubOf(v);
     target.head.replaceChildren(
-      t("p", "新消息线程", { className: "eyebrow" }),
-      t("h2", hub === null ? "直接发给一个席位" : `发给总控 ${hub}`),
+      t("p", "New thread", { className: "eyebrow" }),
+      t("h2", hub === null ? "Message a seat" : `Message hub ${hub}`),
       t(
         "p",
         hub === null
-          ? "当前 line 没有配置总控，消息会直接发给你选中的席位。"
-          : "默认发给总控由它拆分调度；切换到非主控席位会提示防分脑并支持 passive 抄送。",
+          ? "This line has no hub configured; messages go directly to the selected seat."
+          : "Messages default to the hub for routing; choosing another seat warns before bypassing it and supports passive CC.",
         { className: "hint" },
       ),
     );
@@ -483,16 +477,16 @@ export function renderThread(target, v) {
   const crumbs = h("p", "eyebrow crumbs");
   if (th.parent !== null && v.threads.has(th.parent)) {
     const p = /** @type {Thread} */ (v.threads.get(th.parent));
-    const a = t("button", `↖ 拆自：${clip(p.title, 42)}`, { className: "link" });
+    const a = t("button", `↖ From: ${clip(p.title, 42)}`, { className: "link" });
     a.addEventListener("click", () => v.onSelect(p.id));
     crumbs.append(a);
   } else {
-    crumbs.append(t("span", "消息线程"));
+    crumbs.append(t("span", "Threads"));
   }
 
   const closeBtn = t(
     "button",
-    th.closedManually ? "重开" : th.status === "done" ? "已结束" : "结束",
+    th.closedManually ? "Reopen" : th.status === "done" ? "Done" : "Close",
     { className: "btn-line sm" },
   );
   if (th.status === "done" && !th.closedManually) closeBtn.disabled = true;
@@ -507,10 +501,10 @@ export function renderThread(target, v) {
   meta.append(
     chip(th.status),
     ...(th.needsReason !== null ? [t("span", th.needsReason, { className: "tag ask" })] : []),
-    t("span", `由 ${seatLabel(v, th.opener)} 发起`),
-    t("span", `${th.assignees.length} 个席位参与`),
-    ...(th.children.length > 0 ? [t("span", `拆出 ${th.children.length} 条子线程`)] : []),
-    t("span", `更新于 ${agoText(th.updated, v.now)}`, { className: "muted" }),
+    t("span", `Opened by ${seatLabel(v, th.opener)}`),
+    t("span", `${th.assignees.length} seats`),
+    ...(th.children.length > 0 ? [t("span", `${th.children.length} sub-threads`)] : []),
+    t("span", `Updated ${agoText(th.updated, v.now)}`, { className: "muted" }),
     faces,
   );
   head.append(headTop, t("h2", th.title), meta);
@@ -583,11 +577,11 @@ function spawnCard(k, v) {
   chipHost.append(chip(k.status));
   b.append(
     iconEl(document, "threads", { size: 12 }),
-    t("span", "refs 拆出", { className: "spawn-eyebrow" }),
+    t("span", "spawned ref", { className: "spawn-eyebrow" }),
     t("b", k.title),
     chipHost,
   );
-  b.title = "点击进入子线程";
+  b.title = "Open sub-thread";
   b.addEventListener("click", () => v.onSelect(k.id));
   li.append(b);
   return li;
@@ -605,15 +599,15 @@ function message(m, v) {
   const li = h("li", `msg${mine ? " mine" : ""}${needsReply ? " asks" : ""}`);
   const bubble = h("div", "bubble");
   const top = h("p", "msg-top");
-  top.append(t("b", mine ? `${fromLabel}（你）` : fromLabel));
+  top.append(t("b", mine ? `${fromLabel} (you)` : fromLabel));
   if (to !== null) {
-    const toLabel = to.name === v.me ? "你" : seatLabel(v, to.name);
+    const toLabel = to.name === v.me ? "you" : seatLabel(v, to.name);
     top.append(t("span", `→ ${toLabel}`, { className: "to" }));
   }
   if (kind !== null) {
     top.append(t("span", KIND_TEXT[kind], { className: `kind-pill k-${kind}` }));
   } else if (m.origin === "external" || m.from?.kind === "source") {
-    top.append(t("span", "外部来源", { className: "kind-pill k-external" }));
+    top.append(t("span", "external", { className: "kind-pill k-external" }));
   }
   const stage = v.deliveries.get(m.id) ?? m.delivery;
   const stageEl = t(
@@ -649,15 +643,18 @@ function decision(seat, o, v) {
     t(
       "span",
       isFailed
-        ? `${seat} 异常停止（${st}）`
+        ? `${seat} stopped with error (${st})`
         : isQuestion
-          ? `${seat} 正在等你回答`
-          : `${seat} 正在等你批准命令`,
+          ? `${seat} is waiting for your answer`
+          : `${seat} is waiting for approval`,
       { className: "eyebrow bad" },
     ),
     t(
       "p",
-      String(o["waiting_for"] ?? (isFailed ? "实例反复失败，需重启或清除状态" : "需要人处理")),
+      String(
+        o["waiting_for"] ??
+          (isFailed ? "Seat failed repeatedly; restart or clear state." : "Needs human attention."),
+      ),
       {
         className: "decision-what",
       },
@@ -671,7 +668,7 @@ function decision(seat, o, v) {
     sq.optionItems.forEach((opt, idx) => {
       const optBtn = h("button", `drawer-q-opt${opt.recommended ? " is-rec" : ""}`);
       /** @type {HTMLButtonElement} */ (optBtn).type = "button";
-      optBtn.title = `点击立即执行方案 ${idx + 1}（4s 内可 ⌘Z 撤销）${opt.desc ? `\n${opt.desc}` : ""}`;
+      optBtn.title = `Run option ${idx + 1} (⌘Z to undo within 4s)${opt.desc ? `\n${opt.desc}` : ""}`;
       const goWrap = h("span", "drawer-q-opt-go");
       goWrap.append(iconEl(document, "chevron-right", { size: 11 }));
       const bodyWrap = h("div", "drawer-q-opt-body");
@@ -695,43 +692,49 @@ function decision(seat, o, v) {
 
   const row = h("div", "decision-actions");
   if (hasOpts) {
-    row.append(t("span", "点击上方方案立即执行（4s 内可 ⌘Z 撤销）。", { className: "hint" }));
+    row.append(
+      t("span", "Click an option above to run it (⌘Z to undo within 4s).", { className: "hint" }),
+    );
     if (v.onOpenDecision !== undefined) {
-      const detBtn = t("button", "完整上下文", { className: "btn-line sm" });
+      const detBtn = t("button", "Full context", { className: "btn-line sm" });
       detBtn.addEventListener("click", () => v.onOpenDecision?.(seat, o));
       row.append(detBtn);
     }
   } else if (isQuestion) {
     row.append(
-      t("span", "该席位有待回答的问题：请点击「进入」在宿主终端中回复。", { className: "hint" }),
+      t("span", "This seat has an open question. Click Enter to reply in the host terminal.", {
+        className: "hint",
+      }),
     );
     if (v.onEnterSeat !== undefined) {
-      const enter = t("button", `进入 ${seat}`, { className: "btn-ink sm" });
+      const enter = t("button", `Enter ${seat}`, { className: "btn-ink sm" });
       enter.addEventListener("click", () => v.onEnterSeat?.(seat, enter));
       row.append(enter);
     }
   } else if (isFailed) {
     row.append(
-      t("span", `请在 ${where} 上检查宿主日志并重启，或清除故障状态。`, { className: "hint" }),
+      t("span", `Check host logs on ${where} and restart, or clear the error state.`, {
+        className: "hint",
+      }),
     );
   } else {
     row.append(
       t(
         "span",
-        `安全边界：批准必须在宿主完成（${where}），请点击「进入」打开宿主终端，界面不代批。`,
+        `Boundary: approvals happen in the host terminal (${where}); the UI never approves on your behalf.`,
         {
           className: "hint",
         },
       ),
     );
     if (v.onEnterSeat !== undefined) {
-      const enter = t("button", `进入 ${seat}`, { className: "btn-ink sm" });
+      const enter = t("button", `Enter ${seat}`, { className: "btn-ink sm" });
       enter.addEventListener("click", () => v.onEnterSeat?.(seat, enter));
       row.append(enter);
     }
   }
 
-  const done = t("button", isFailed ? "清除故障状态 (seat.clear)" : "清除状态 (seat.clear)", {
+  const done = t("button", isFailed ? "Clear failure (seat.clear)" : "Clear state (seat.clear)", {
     className: "btn-line sm",
   });
   done.addEventListener("click", () => v.onClear(seat));
@@ -761,7 +764,7 @@ function causalSplitStrip(root, v) {
   const tx = (/** @type {number} */ ms) => TREE + 14 + ((ms - t0) / (t1 - t0)) * (W - TREE - 28);
 
   const det = h("details", "causal-details");
-  det.append(t("summary", `拆分树 (${parts.length})`, { className: "causal-sum" }));
+  det.append(t("summary", `Sub-thread tree (${parts.length})`, { className: "causal-sum" }));
 
   const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, class: "tmap" });
   /** @type {Map<string, number>} */
@@ -830,10 +833,12 @@ export function renderRelations(target, v) {
   const open = [...v.threads.values()].filter((x) => x.status !== "done" && x.id !== v.selected);
   if (th === undefined) {
     target.map.replaceChildren(
-      t("p", "选中一条线程，查看它的因果拆分关系（refs）与同席位并发提示。", { className: "hint" }),
+      t("p", "Select a thread to view its causal refs and concurrent seat activity.", {
+        className: "hint",
+      }),
     );
     target.list.replaceChildren(...openList(open, v, null));
-    target.people.replaceChildren(t("li", "暂无参与者。", { className: "empty" }));
+    target.people.replaceChildren(t("li", "No participants yet.", { className: "empty" }));
     return;
   }
 
@@ -865,7 +870,7 @@ export function renderRelations(target, v) {
   const meX = cx - NW / 2;
   if (rel.parent !== null) {
     lines.append(s("path", { d: `M${cx} ${10 + NH} V${top}`, class: "rl" }));
-    lines.append(s("text", { x: cx + 7, y: 10 + NH + 21, class: "rlabel" }, "refs 拆出"));
+    lines.append(s("text", { x: cx + 7, y: 10 + NH + 21, class: "rlabel" }, "ref"));
     nodes.append(node(rel.parent, meX, 10, "parent"));
   }
   kids.forEach((k, i) => {
@@ -897,12 +902,12 @@ export function renderRelations(target, v) {
 
   const mapNodes = [svg];
   if (rel.parent === null && kids.length === 0) {
-    mapNodes.push(t("p", "独立线程，无 refs 上下级拆分。", { className: "hint" }));
+    mapNodes.push(t("p", "Standalone thread with no parent or child refs.", { className: "hint" }));
   }
   // Honest shared-seat badges (explicitly NOT drawn as causal arrows).
   if (rel.shared.length > 0) {
     const sharedBox = h("div", "shared-badges");
-    sharedBox.append(t("p", "同席位并发", { className: "eyebrow" }));
+    sharedBox.append(t("p", "Same-seat overlap", { className: "eyebrow" }));
     for (const sItem of rel.shared.slice(0, 4)) {
       const b = h("button", "shared-row");
       b.type = "button";
@@ -911,7 +916,7 @@ export function renderRelations(target, v) {
         t("span", seatNames, { className: "crew-tag" }),
         t("span", clip(sItem.thread.title, 22), { className: "shared-title" }),
       );
-      b.title = `与「${seatNames}」并行进行中：${sItem.thread.title}`;
+      b.title = `Active alongside ${seatNames}: ${sItem.thread.title}`;
       b.addEventListener("click", () => v.onSelect(sItem.thread.id));
       sharedBox.append(b);
     }
@@ -927,8 +932,8 @@ export function renderRelations(target, v) {
     const label = seatLabel(v, p);
     const text = h("span", "member-text");
     text.append(
-      t("b", p === v.me ? `${label}（你）` : label),
-      t("small", o === undefined ? "人 / 外部" : stateWord(o)),
+      t("b", p === v.me ? `${label} (you)` : label),
+      t("small", o === undefined ? "person / external" : stateWord(o)),
     );
     li.append(avatar(p, kindOf(v, p), label, seatAvOpts(v, p, 26, true)), text);
     return li;
@@ -938,7 +943,7 @@ export function renderRelations(target, v) {
 
 /** @param {Thread[]} open @param {View} v @param {Thread | null} th */
 function openList(open, v, th) {
-  if (open.length === 0) return [t("li", "没有其他未结束线程。", { className: "empty" })];
+  if (open.length === 0) return [t("li", "No other open threads.", { className: "empty" })];
   return open
     .sort(threadOrder)
     .slice(0, 8)
@@ -949,9 +954,9 @@ function openList(open, v, th) {
       const shared = th === null ? [] : x.assignees.filter((a) => th.assignees.includes(a));
       const note =
         th !== null && x.parent === th.id
-          ? "refs 子线程"
+          ? "child ref"
           : th !== null && th.parent === x.id
-            ? "refs 上级"
+            ? "parent ref"
             : shared.length > 0
               ? seatLabel(v, shared[0] ?? "")
               : x.assignees.length > 0

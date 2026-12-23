@@ -229,8 +229,8 @@ html, body {
 }
 .desktop[data-material="crystal"] .goo-fill { fill: rgba(246, 251, 255, .74); }
 
-/* Material: Obsidian Mercury (melts seamlessly out of MacBook Notch — zero border!) */
-.desktop[data-material="obsidian"] .drop-shell {
+/* Material: Dark Mercury (melts seamlessly out of MacBook Notch — zero border!) */
+.desktop[data-material="dark"] .drop-shell {
   background: linear-gradient(
     170deg,
     rgba(13, 15, 21, .95) 0%,
@@ -244,7 +244,7 @@ html, body {
     0 12px 30px -8px rgba(0, 0, 0, .44),
     0 18px 38px -12px rgba(14, 165, 233, .16);
 }
-.desktop[data-material="obsidian"] .goo-fill { fill: rgba(13, 15, 20, .95); }
+.desktop[data-material="dark"] .goo-fill { fill: rgba(13, 15, 20, .95); }
 
 /* Material: translucent light paper — soft paper elevation, zero border */
 .desktop[data-material="alabaster"] .drop-shell {
@@ -289,7 +289,7 @@ html, body {
   pointer-events: none;
   opacity: .72;
 }
-.desktop[data-material="obsidian"] .drop-shell::before {
+.desktop[data-material="dark"] .drop-shell::before {
   background: radial-gradient(
     110px circle at var(--mx, 50%) var(--my, 18%),
     rgba(255, 255, 255, .16) 0%,
@@ -533,9 +533,9 @@ html, body {
 .dc-prio.p1 { background: rgba(245, 184, 46, .24); color: #b45309; }
 .dc-prio.p2 { background: rgba(14, 165, 233, .14); color: #0369a1; }
 .dc-prio.ok { background: rgba(16, 185, 129, .16); color: #047857; }
-.desktop[data-material="obsidian"] .dc-prio.p0 { background: rgba(244, 63, 94, .24); color: #fda4af; }
-.desktop[data-material="obsidian"] .dc-prio.p1 { background: rgba(245, 184, 46, .22); color: #fcd34d; }
-.desktop[data-material="obsidian"] .dc-prio.ok { background: rgba(16, 185, 129, .22); color: #6ee7b7; }
+.desktop[data-material="dark"] .dc-prio.p0 { background: rgba(244, 63, 94, .24); color: #fda4af; }
+.desktop[data-material="dark"] .dc-prio.p1 { background: rgba(245, 184, 46, .22); color: #fcd34d; }
+.desktop[data-material="dark"] .dc-prio.ok { background: rgba(16, 185, 129, .22); color: #6ee7b7; }
 
 .dc-seat { font: 700 12px var(--mono); flex: none; }
 .dc-msg {
@@ -562,7 +562,7 @@ html, body {
 .dc-act.is-gold { background: linear-gradient(135deg, #f5c142, #e59d14); color: #111318; }
 .dc-act.is-red { background: #e11d48; color: #fff; }
 .dc-act.is-ok { background: #10b981; color: #fff; }
-.desktop[data-material="obsidian"] .dc-act:not(.is-gold):not(.is-red):not(.is-ok) {
+.desktop[data-material="dark"] .dc-act:not(.is-gold):not(.is-red):not(.is-ok) {
   background: rgba(255, 255, 255, .14);
   color: #fff;
 }
@@ -624,7 +624,7 @@ html, body {
   gap: 8px;
   animation: sheetPop .24s cubic-bezier(.22, 1.2, .36, 1);
 }
-.desktop[data-material="obsidian"] .mock-sheet {
+.desktop[data-material="dark"] .mock-sheet {
   background: rgba(18, 22, 30, .94);
   color: #f1f5f9;
   box-shadow: 0 20px 50px -10px rgba(0, 0, 0, .55);
@@ -653,7 +653,7 @@ html, body {
   cursor: pointer;
   transition: background .15s, transform .14s;
 }
-.desktop[data-material="obsidian"] .ms-opt { background: rgba(255, 255, 255, .07); }
+.desktop[data-material="dark"] .ms-opt { background: rgba(255, 255, 255, .07); }
 .ms-opt:hover { background: rgba(245, 184, 46, .20); transform: translateY(-1px); }
 .ms-go { font: 600 10.5px var(--mono); opacity: .68; }
 
@@ -928,7 +928,7 @@ html, body {
     <div class="lab-row">
       <span class="lab-lbl">水滴材质</span>
       <button class="t-btn" data-mat="crystal" type="button">清透水滴玻璃</button>
-      <button class="t-btn" data-mat="obsidian" type="button">曜石水银滴（融刘海）</button>
+      <button class="t-btn" data-mat="dark" type="button">曜石水银滴（融刘海）</button>
       <button class="t-btn is-on" data-mat="alabaster" type="button">雾白瓷滴</button>
       <span class="lab-lbl" style="margin-left:8px;min-width:36px">速度</span>
       <button class="t-btn is-on" data-spd="1" type="button">1.0×</button>
@@ -1057,7 +1057,7 @@ html, body {
   }
 
   function applyPaletteForGlyph(glyph) {
-    const isDarkMat = desktop.dataset.material === "obsidian";
+    const isDarkMat = desktop.dataset.material === "dark";
     const strokeMap = {
       question: {
         dot: "#f5b82e",

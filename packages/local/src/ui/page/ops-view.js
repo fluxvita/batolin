@@ -117,7 +117,7 @@ export function createOpsViewController(deps) {
   /** @param {string} id */
   async function showMessage(id) {
     const target = el("message");
-    target.replaceChildren(t("p", "加载消息中…", { className: "hint" }));
+    target.replaceChildren(t("p", "Loading message…", { className: "hint" }));
     const r = await deps.ask("msg.get", { message_id: id }, page.line);
     if (!r.ok) return deps.showError(target, r);
     const m = /** @type {Record<string, unknown>} */ (r.result);
@@ -126,7 +126,7 @@ export function createOpsViewController(deps) {
     const close = document.createElement("button");
     close.type = "button";
     close.className = "ic-btn sm";
-    close.title = "关闭";
+    close.title = "Close";
     close.append(iconEl(document, "close", { size: 12 }));
     close.addEventListener("click", closeMessageInspector);
     head.append(t("strong", `${String(m["subject"] ?? "")} (${id.slice(0, 10)})`), close);
@@ -177,15 +177,19 @@ export function createOpsViewController(deps) {
         const wBox = document.createElement("div");
         wBox.className = "prop-widens";
         wBox.append(
-          t("div", "以下改动可能放宽权限且会立即生效，请确认后再次点击保存写入：", {
-            className: "prop-widens-head",
-          }),
+          t(
+            "div",
+            "These changes may widen access and take effect immediately. Review and click Save again to write:",
+            {
+              className: "prop-widens-head",
+            },
+          ),
         );
         const ul = document.createElement("ul");
         for (const l of pendingWidening.widens) ul.append(t("li", l));
         wBox.append(ul);
         if (pendingWidening.lines.length > 0) {
-          wBox.append(t("div", "其余改动：", { className: "drawer-subhead" }));
+          wBox.append(t("div", "Other changes:", { className: "drawer-subhead" }));
           const otherUl = document.createElement("ul");
           for (const l of pendingWidening.lines) otherUl.append(t("li", l));
           wBox.append(otherUl);
@@ -251,12 +255,12 @@ export function createOpsViewController(deps) {
       if (res?.ok === false || errs.length > 0) {
         setRulesVerdict(
           false,
-          `${errs.length} 项错误`,
+          `${errs.length} errors`,
           errs.map((e) => e.message ?? "").join("; "),
         );
         return;
       }
-      setRulesVerdict(true, problems.length > 0 ? `OK (${problems.length} 警告)` : "OK");
+      setRulesVerdict(true, problems.length > 0 ? `OK (${problems.length} warnings)` : "OK");
       return;
     }
 
@@ -264,7 +268,7 @@ export function createOpsViewController(deps) {
     try {
       JSON.parse(body);
     } catch (err) {
-      setRulesVerdict(false, "JSON 语法错误", err instanceof Error ? err.message : String(err));
+      setRulesVerdict(false, "Invalid JSON", err instanceof Error ? err.message : String(err));
       return;
     }
     const r = await deps.ask(
@@ -275,7 +279,7 @@ export function createOpsViewController(deps) {
     if (!r.ok) {
       const msg =
         r.error.code === "file_changed"
-          ? "文件已在外部修改（file_changed），请取消后重新进入编辑。"
+          ? "File changed on disk (file_changed); cancel and re-open edit mode."
           : (r.error.message ?? r.error.code);
       setRulesVerdict(false, r.error.code, msg);
       return;
@@ -284,31 +288,31 @@ export function createOpsViewController(deps) {
     if (judged === null) {
       setRulesVerdict(
         false,
-        "不支持规则放宽检查",
-        "当前界面进程未返回 rules.check 的 widens/lines/takes_effect/widens_sha256（需要 #439/#441）。",
+        "Widening check unavailable",
+        "This UI process did not return widens/lines/takes_effect/widens_sha256 from rules.check (requires #439/#441).",
       );
       return;
     }
     const errs = judged.problems.filter((p) => p.severity === "error");
     if (!judged.ok || errs.length > 0) {
-      setRulesVerdict(false, `${errs.length} 项错误`, errs.map((e) => e.message ?? "").join("; "));
+      setRulesVerdict(false, `${errs.length} errors`, errs.map((e) => e.message ?? "").join("; "));
       return;
     }
     const widens = judged.widens ?? [];
     if (judged.takes_effect && widens.length > 0) {
-      setRulesVerdict(false, `OK · 放宽 ${widens.length} 项（立即生效）`, widens.join("\n"));
+      setRulesVerdict(false, `OK · widens ${widens.length} (live)`, widens.join("\n"));
       return;
     }
     if (!judged.takes_effect) {
       setRulesVerdict(
         true,
-        widens.length > 0 ? `草稿（放宽 ${widens.length} 项，需确认后生效）` : "草稿 OK",
+        widens.length > 0 ? `Draft (widens ${widens.length}; confirm to apply)` : "Draft OK",
       );
       return;
     }
     setRulesVerdict(
       true,
-      judged.problems.length > 0 ? `OK (${judged.problems.length} 警告)` : "OK",
+      judged.problems.length > 0 ? `OK (${judged.problems.length} warnings)` : "OK",
     );
   }
 
@@ -322,7 +326,7 @@ export function createOpsViewController(deps) {
     try {
       JSON.parse(text);
     } catch (err) {
-      setRulesVerdict(false, "JSON 语法错误", err instanceof Error ? err.message : String(err));
+      setRulesVerdict(false, "Invalid JSON", err instanceof Error ? err.message : String(err));
       triggerShake(ed);
       return;
     }
@@ -336,7 +340,7 @@ export function createOpsViewController(deps) {
     if (!chk.ok) {
       const msg =
         chk.error.code === "file_changed"
-          ? "文件已在外部修改（file_changed），请取消后重新进入编辑。"
+          ? "File changed on disk (file_changed); cancel and re-open edit mode."
           : (chk.error.message ?? chk.error.code);
       if (chk.error.code === "file_changed") pendingWidening = null;
       setRulesVerdict(false, chk.error.code, msg);
@@ -347,15 +351,15 @@ export function createOpsViewController(deps) {
     const judged = parseRulesCheckJudged(chk.result);
     if (judged === null) {
       const msg =
-        "当前界面进程未返回 rules.check 的 widens/lines/takes_effect/widens_sha256（需要 #439/#441），未写入。";
-      setRulesVerdict(false, "不支持规则放宽检查", msg);
+        "This UI process did not return widens/lines/takes_effect/widens_sha256 from rules.check (requires #439/#441); nothing was written.";
+      setRulesVerdict(false, "Widening check unavailable", msg);
       deps.showReceipt(msg, true);
       triggerShake(ed);
       return;
     }
     const errs = judged.problems.filter((p) => p.severity === "error");
     if (!judged.ok || errs.length > 0) {
-      setRulesVerdict(false, `${errs.length} 项错误`, errs.map((e) => e.message ?? "").join("; "));
+      setRulesVerdict(false, `${errs.length} errors`, errs.map((e) => e.message ?? "").join("; "));
       triggerShake(ed);
       return;
     }
@@ -381,7 +385,7 @@ export function createOpsViewController(deps) {
             widensSha256: widensSha,
           };
         }
-        setRulesVerdict(false, `放宽 ${widens.length} 项，请复核后再次保存`, widens.join("\n"));
+        setRulesVerdict(false, `Widens ${widens.length}; review and save again`, widens.join("\n"));
         renderRulesPanel();
         return;
       }
@@ -408,7 +412,7 @@ export function createOpsViewController(deps) {
           };
           renderRulesPanel();
         }
-        const msg = "存在尚未复核的放宽改动（widens_unseen），请确认后再次保存。";
+        const msg = "Unreviewed widening changes (widens_unseen); confirm and save again.";
         setRulesVerdict(false, "widens_unseen", msg);
         deps.showReceipt(msg, true);
         triggerShake(ed);
@@ -417,7 +421,7 @@ export function createOpsViewController(deps) {
       if (r.error.code === "file_changed") pendingWidening = null;
       const msg =
         r.error.code === "file_changed"
-          ? "文件已在外部修改（file_changed），请取消后重新进入编辑。"
+          ? "File changed on disk (file_changed); cancel and re-open edit mode."
           : (r.error.message ?? r.error.code);
       setRulesVerdict(false, r.error.code, msg);
       deps.showReceipt(msg, true);
@@ -428,7 +432,7 @@ export function createOpsViewController(deps) {
     if (typeof res?.hash === "string") rulesBaseHash = res.hash;
     pendingWidening = null;
     page.rulesEditing = false;
-    setRulesVerdict(true, judged.takes_effect ? "已写入" : "已保存草稿");
+    setRulesVerdict(true, judged.takes_effect ? "Saved (live)" : "Saved draft");
     await loadRules();
   }
 
@@ -503,14 +507,14 @@ export function createOpsViewController(deps) {
         if (acc.default === true) {
           const starTag = document.createElement("span");
           starTag.className = "acct-tag is-gold";
-          starTag.title = "默认账号";
+          starTag.title = "Default account";
           starTag.append(iconEl(document, "star-solid", { size: 9 }));
           right.append(starTag);
         }
         if (!hookOk) {
           const warnTag = document.createElement("span");
           warnTag.className = "acct-tag is-warn";
-          warnTag.title = hookStr || "未安装 hook";
+          warnTag.title = hookStr || "Hook not installed";
           warnTag.append(iconEl(document, "alert", { size: 9 }));
           right.append(warnTag);
         }
@@ -519,8 +523,8 @@ export function createOpsViewController(deps) {
         const rmBtn = document.createElement("button");
         rmBtn.type = "button";
         rmBtn.className = "ic-btn sm acct-rm-btn";
-        rmBtn.title = `移除账号 (account.remove)`;
-        rmBtn.setAttribute("aria-label", `移除 ${host} ${dir}`);
+        rmBtn.title = `Remove account (account.remove)`;
+        rmBtn.setAttribute("aria-label", `Remove ${host} ${dir}`);
         rmBtn.append(iconEl(document, "trash", { size: 11 }));
         rmBtn.addEventListener("click", async () => {
           rmBtn.disabled = true;
@@ -528,11 +532,11 @@ export function createOpsViewController(deps) {
             const payload = accountEnvPayload(host, dir, adapters);
             const res = await deps.ask("account.remove", payload);
             if (res.ok) {
-              deps.showReceipt(`已移除账号 ${host}${dir ? ` (${dir})` : ""}`);
+              deps.showReceipt(`Removed account ${host}${dir ? ` (${dir})` : ""}`);
               await loadAccounts();
             } else {
               deps.showReceipt(
-                `移除账号失败（${res.error.code}${res.error.message ? `：${res.error.message}` : ""}）`,
+                `Remove account failed (${res.error.code}${res.error.message ? `: ${res.error.message}` : ""})`,
                 true,
               );
               triggerShake(row);
@@ -549,7 +553,7 @@ export function createOpsViewController(deps) {
       nodes.push(g);
     }
     target.replaceChildren(
-      ...(nodes.length > 0 ? nodes : [t("p", "无账号", { className: "hint" })]),
+      ...(nodes.length > 0 ? nodes : [t("p", "No accounts", { className: "hint" })]),
     );
   }
 
@@ -574,19 +578,19 @@ export function createOpsViewController(deps) {
     const r = await deps.ask("account.add", payload);
     if (!r.ok) {
       deps.showReceipt(
-        `接管账号失败（${r.error.code}${r.error.message ? `：${r.error.message}` : ""}）`,
+        `Add account failed (${r.error.code}${r.error.message ? `: ${r.error.message}` : ""})`,
         true,
       );
       return false;
     }
-    deps.showReceipt(`已添加账号 ${host}${dir ? ` (${dir})` : ""}`);
+    deps.showReceipt(`Added account ${host}${dir ? ` (${dir})` : ""}`);
     await loadAccounts();
     return true;
   }
 
   async function loadDoctor() {
     const target = el("doctor");
-    target.replaceChildren(t("p", "检查中…", { className: "hint" }));
+    target.replaceChildren(t("p", "Checking…", { className: "hint" }));
     const r = await deps.ask("doctor");
     if (!r.ok) return deps.showError(target, r);
     const groups = doctorGroups(/** @type {never} */ (r.result));

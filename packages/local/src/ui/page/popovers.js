@@ -118,12 +118,12 @@ export function createPopoversController(deps) {
     head.className = "av-pop-head";
     head.append(
       createAvatarMedallion(document, cur, { size: 28 }),
-      t("span", `@${seat} 外观`, { className: "av-pop-title" }),
+      t("span", `@${seat} avatar`, { className: "av-pop-title" }),
     );
     const resetBtn = document.createElement("button");
     resetBtn.type = "button";
     resetBtn.className = "btn-subtle sm";
-    resetBtn.textContent = "重置";
+    resetBtn.textContent = "Reset";
     resetBtn.addEventListener("click", () => {
       resetSeatAvatarOverride(line, seat);
       renderAvatarPopoverBody();
@@ -276,13 +276,13 @@ export function createPopoversController(deps) {
     pop.hidden = false;
     const head = document.createElement("div");
     head.className = "rv-pop-head";
-    head.append(t("strong", "会话操作与暂缓记录"));
+    head.append(t("strong", "Session activity & snoozed"));
     const snoozed = activeSnoozeEntries(page.snoozedUntil);
     if (snoozed.length > 0) {
       const restoreBtn = document.createElement("button");
       restoreBtn.type = "button";
       restoreBtn.className = "btn-subtle sm";
-      restoreBtn.textContent = `恢复暂缓 (${snoozed.length})`;
+      restoreBtn.textContent = `Restore snoozed (${snoozed.length})`;
       restoreBtn.addEventListener("click", () => {
         unsnoozeAllBlockers();
         renderHistoryPopover();
@@ -292,10 +292,10 @@ export function createPopoversController(deps) {
     const body = document.createElement("div");
     body.className = "rv-pop-list";
     if (page.decisionHistory.length === 0) {
-      body.append(t("div", "本次会话暂无操作记录", { className: "rv-empty" }));
+      body.append(t("div", "No actions in this session yet", { className: "rv-empty" }));
     } else {
       /** @type {Record<import("./notify.js").HistoryKind, string>} */
-      const labels = { gov: "治理", seat: "席位", snooze: "暂缓" };
+      const labels = { gov: "Gov", seat: "Seat", snooze: "Snooze" };
       for (const h of page.decisionHistory.slice(0, 20)) {
         const row = document.createElement("div");
         row.className = "hist-row";
@@ -320,7 +320,7 @@ export function createPopoversController(deps) {
     const prefs = page.notifyPrefs;
     const head = document.createElement("div");
     head.className = "rv-pop-head";
-    head.append(t("strong", "通知与提醒设置"));
+    head.append(t("strong", "Notifications"));
 
     const mkToggle = (
       /** @type {string} */ label,
@@ -340,14 +340,14 @@ export function createPopoversController(deps) {
     const body = document.createElement("div");
     body.className = "np-body";
     body.append(
-      mkToggle("提示音（Web Audio）", prefs.sound, (v) => deps.saveNotifyPrefs({ sound: v })),
-      mkToggle("后台桌面弹窗（仅非前台时）", prefs.desktop, (v) => {
+      mkToggle("Sound chime (Web Audio)", prefs.sound, (v) => deps.saveNotifyPrefs({ sound: v })),
+      mkToggle("Desktop notifications (background only)", prefs.desktop, (v) => {
         if (v && typeof Notification !== "undefined" && Notification.permission === "default") {
           void Notification.requestPermission();
         }
         deps.saveNotifyPrefs({ desktop: v });
       }),
-      mkToggle("超时二次提醒（SLA）", prefs.sla, (v) => deps.saveNotifyPrefs({ sla: v })),
+      mkToggle("Overdue reminder (SLA)", prefs.sla, (v) => deps.saveNotifyPrefs({ sla: v })),
     );
     const testRow = document.createElement("div");
     testRow.className = "np-tests";
@@ -360,22 +360,22 @@ export function createPopoversController(deps) {
       return b;
     };
     testRow.append(
-      mkTest("测试提问 ?", () => {
+      mkTest("Test question ?", () => {
         deps.playNotificationChime(false);
         deps.showLiveNudge({
           tone: "question",
           priority: "P1",
           seat: "seat",
-          title: "提醒样式测试：等待人工处理",
+          title: "Preview: waiting for input",
         });
       }),
-      mkTest("测试预警 !", () => {
+      mkTest("Test alert !", () => {
         deps.playNotificationChime(true);
         deps.showLiveNudge({
           tone: "alert",
           priority: "P0",
           seat: "seat",
-          title: "提醒样式测试：紧急阻断",
+          title: "Preview: urgent blocker",
           sticky: true,
         });
       }),
@@ -391,11 +391,11 @@ export function createPopoversController(deps) {
       kind: "snooze",
       line,
       seat,
-      summary: `暂缓 15m：${detail.slice(0, 48)}`,
+      summary: `Snoozed 15m: ${detail.slice(0, 48)}`,
       blockerKey: key,
     });
     syncHistoryDot();
-    deps.showReceipt(`已暂缓 @${seat} 提醒 15 分钟`);
+    deps.showReceipt(`Snoozed @${seat} for 15 minutes`);
     el("triage-dock").removeAttribute("data-sig");
     deps.draw();
     if (deps.isOverlaySurface) deps.renderOverlay(true);

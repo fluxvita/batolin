@@ -6,7 +6,7 @@
 //   - Borderless transparent `NSPanel` pinned top-center below menu bar/notch:
 //       * L0 Hidden (resident in Menu Bar only)
 //       * L1 Dynamic Nudge Pill (`nonactivatingPanel`: never steals typing focus!)
-//       * L2 Command & Triage Floating Card (smoothly morphs frame from top-center + key focus!)
+//       * Command & Triage Floating Card (smoothly morphs frame from top-center + key focus!)
 //   - Reuses Batolin's exact WebApp UI in `?surface=overlay` mode via `WKWebView` + `WKUserScript`
 //     (zero changes to UiServer auth, CSP, or backend whitelists).
 
@@ -262,7 +262,7 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     img.lockFocus()
     defer { img.unlockFocus() }
 
-    let obsidian = NSColor(calibratedRed: 0.067, green: 0.075, blue: 0.094, alpha: 0.88)
+    let darkInk = NSColor(calibratedRed: 0.067, green: 0.075, blue: 0.094, alpha: 0.88)
     let cerulean = NSColor(calibratedRed: 0.008, green: 0.518, blue: 0.780, alpha: 1.0)
     let gold = NSColor(calibratedRed: 0.898, green: 0.631, blue: 0.098, alpha: 1.0)
     let crimson = NSColor(calibratedRed: 0.882, green: 0.114, blue: 0.282, alpha: 1.0)
@@ -285,7 +285,7 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
       cerulean.setStroke()
       ring.stroke()
     } else {
-      let coreColor = muted ? mutedSlate : obsidian
+      let coreColor = muted ? mutedSlate : darkInk
       coreColor.setFill()
       NSBezierPath(ovalIn: NSRect(x: 5.5, y: 5.5, width: 6.0, height: 6.0)).fill()
     }

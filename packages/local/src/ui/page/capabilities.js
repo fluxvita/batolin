@@ -4,7 +4,7 @@
 
 /** Honest message shown wherever sending a message to a seat is not supported by the 0034 API. */
 export const SENDING_UNAVAILABLE_MESSAGE =
-  "暂不支持从网页向席位发消息（需要「人作为发件方」协议支持）；请点击「进入」在宿主终端处理。";
+  "Sending messages from the web UI is not supported yet (requires person-sender protocol). Click Enter to continue in the host terminal.";
 
 /**
  * @typedef {{

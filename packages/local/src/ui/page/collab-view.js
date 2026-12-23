@@ -67,10 +67,10 @@ export function createCollabViewController(deps) {
       done: allRoots.filter((r) => r.status === "done").length,
     };
     const pillDefs = /** @type {const} */ ([
-      { id: "all", label: "全部" },
-      { id: "needs_you", label: "待处理" },
-      { id: "active", label: "进行中" },
-      { id: "done", label: "已完成" },
+      { id: "all", label: "All" },
+      { id: "needs_you", label: "Needs you" },
+      { id: "active", label: "Active" },
+      { id: "done", label: "Done" },
     ]);
     pillsHost.replaceChildren(
       ...pillDefs.map((def) => {
@@ -91,7 +91,7 @@ export function createCollabViewController(deps) {
     const covBanner = el("tasks-coverage");
     covBanner.hidden = !cov.partial;
     if (cov.partial) {
-      covBanner.textContent = `仅显示经本机 (${cov.localDevice}) 的消息记录；远端设备：${cov.remoteDevices.join(", ")}`;
+      covBanner.textContent = `Showing messages seen by this device (${cov.localDevice}) only; remote devices: ${cov.remoteDevices.join(", ")}`;
     }
 
     if (

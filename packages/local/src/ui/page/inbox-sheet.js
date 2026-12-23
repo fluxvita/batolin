@@ -235,7 +235,9 @@ export function createInboxSheetController(deps) {
     const addrs = /** @type {HubAddressCandidate[]} */ (pState?.hubAddresses ?? []);
     if (addrs.length > 0) {
       host.className = "prop-lines";
-      host.append(t("span", "接手中枢监听地址 (hub.addresses)", { className: "drawer-subhead" }));
+      host.append(
+        t("span", "Hub listen addresses (hub.addresses)", { className: "drawer-subhead" }),
+      );
       const listenSelect = document.createElement("select");
       listenSelect.id = "prop-hub-listen";
       listenSelect.className = "prop-pass";
@@ -249,13 +251,13 @@ export function createInboxSheetController(deps) {
     } else if (pState?.hubAddressesError !== null && pState?.hubAddressesError !== undefined) {
       host.className = "";
       host.append(
-        t("p", `无法列出本机监听地址（${pState.hubAddressesError.code}）。`, {
+        t("p", `Unable to list local listen addresses (${pState.hubAddressesError.code}).`, {
           className: "hint",
         }),
       );
     } else {
       host.className = "";
-      host.append(t("p", "正在获取本机监听地址 (hub.addresses)…", { className: "hint" }));
+      host.append(t("p", "Loading local listen addresses (hub.addresses)…", { className: "hint" }));
     }
   }
 
@@ -375,12 +377,12 @@ export function createInboxSheetController(deps) {
     const headInfo = document.createElement("div");
     headInfo.append(
       t("p", `${d.priority} · @${d.seat} (${d.line})`, { className: "eyebrow" }),
-      t("h2", d.title || "席位提问详情", { className: "prop-title" }),
+      t("h2", d.title || "Seat question", { className: "prop-title" }),
     );
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "ic-btn";
-    closeBtn.title = "关闭 (Esc)";
+    closeBtn.title = "Close (Esc)";
     closeBtn.append(iconEl(document, "close", { size: 14 }));
     closeBtn.addEventListener("click", closeProposalSheet);
     head.append(headInfo, closeBtn);
@@ -396,10 +398,10 @@ export function createInboxSheetController(deps) {
     if (d.question.optionItems.length > 0) {
       const lBox = document.createElement("div");
       lBox.className = "prop-lines";
-      lBox.append(t("span", "候选项（只读参考）", { className: "drawer-subhead" }));
+      lBox.append(t("span", "Options (read-only)", { className: "drawer-subhead" }));
       const ul = document.createElement("ul");
       for (const opt of d.question.optionItems) {
-        const label = opt.recommended ? `${opt.label}（推荐）` : opt.label;
+        const label = opt.recommended ? `${opt.label} (recommended)` : opt.label;
         ul.append(t("li", opt.desc ? `${label} — ${opt.desc}` : label));
       }
       lBox.append(ul);
@@ -413,7 +415,7 @@ export function createInboxSheetController(deps) {
     const snoozeBtn = document.createElement("button");
     snoozeBtn.type = "button";
     snoozeBtn.className = "btn-subtle sm";
-    snoozeBtn.textContent = "暂缓 15m";
+    snoozeBtn.textContent = "Snooze 15m";
     snoozeBtn.addEventListener("click", () => {
       deps.snoozeBlocker(d.overlayKey ?? d.key, d.seat, d.line, d.title);
       closeProposalSheet();
@@ -421,7 +423,7 @@ export function createInboxSheetController(deps) {
     const inspBtn = document.createElement("button");
     inspBtn.type = "button";
     inspBtn.className = "btn-subtle sm";
-    inspBtn.textContent = "查看席位详情";
+    inspBtn.textContent = "View seat details";
     inspBtn.addEventListener("click", () => {
       const seat = d.seat;
       const line = d.line;
@@ -431,7 +433,7 @@ export function createInboxSheetController(deps) {
     const enterBtn = document.createElement("button");
     enterBtn.type = "button";
     enterBtn.className = "btn-gold sm";
-    enterBtn.append(iconEl(document, "terminal", { size: 12 }), t("span", "进入终端回答"));
+    enterBtn.append(iconEl(document, "terminal", { size: 12 }), t("span", "Open terminal"));
     enterBtn.addEventListener("click", () => {
       void deps.enterSeatAction(d.seat, d.line, enterBtn);
     });
@@ -463,22 +465,23 @@ export function createInboxSheetController(deps) {
       t(
         "p",
         pState !== null
-          ? `提案确认 · ${detail?.kind ?? pState.proposal_id}`
-          : `设备加入请求 · #${j?.index ?? 0}`,
+          ? `Proposal · ${detail?.kind ?? pState.proposal_id}`
+          : `Join request · #${j?.index ?? 0}`,
         { className: "eyebrow" },
       ),
       t(
         "h2",
         pState !== null
-          ? (detail?.page.title ?? (pState.loading ? "正在读取确认页…" : "无法读取提案详情"))
-          : `${j?.rejoin ? "重连设备" : "新设备加入"}：${j?.device_name ?? ""}`,
+          ? (detail?.page.title ??
+              (pState.loading ? "Loading proposal…" : "Unable to load proposal"))
+          : `${j?.rejoin ? "Device rejoin" : "New device"}: ${j?.device_name ?? ""}`,
         { className: "prop-title" },
       ),
     );
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "ic-btn";
-    closeBtn.title = "关闭 (Esc)";
+    closeBtn.title = "Close (Esc)";
     closeBtn.append(iconEl(document, "close", { size: 14 }));
     closeBtn.addEventListener("click", closeProposalSheet);
     head.append(headInfo, closeBtn);
@@ -490,20 +493,24 @@ export function createInboxSheetController(deps) {
         sheet.append(notice);
       }
       if (pState.loading) {
-        sheet.append(t("p", "正在通过 proposal.show 拉取提案内容与哈希…", { className: "hint" }));
+        sheet.append(
+          t("p", "Fetching proposal details and hash via proposal.show…", { className: "hint" }),
+        );
         if (deps.isOverlaySurface) requestAnimationFrame(() => deps.renderOverlay(true));
         return;
       }
       if (pState.error !== null || detail === null) {
         const errCode = pState.error?.code ?? "error";
         const errMsg = pState.error?.message ? `: ${pState.error.message}` : "";
-        sheet.append(t("p", `读取提案失败（${errCode}${errMsg}）。`, { className: "prop-err" }));
+        sheet.append(
+          t("p", `Failed to load proposal (${errCode}${errMsg}).`, { className: "prop-err" }),
+        );
         const foot = document.createElement("div");
         foot.className = "prop-foot";
         const retryBtn = document.createElement("button");
         retryBtn.type = "button";
         retryBtn.className = "btn-gold sm";
-        retryBtn.textContent = "重新读取";
+        retryBtn.textContent = "Retry";
         retryBtn.addEventListener("click", () => {
           void openProposalSheet(pState.proposal_id, { fromJoin: pState.fromJoin });
         });
@@ -517,9 +524,13 @@ export function createInboxSheetController(deps) {
         const verifyNotice = document.createElement("div");
         verifyNotice.className = "prop-verify";
         verifyNotice.append(
-          t("span", "请将下方确认页中的核对码与新设备屏幕逐字比对一致，确认无误后再签名。", {
-            className: "hint",
-          }),
+          t(
+            "span",
+            "Match the verification code below character-for-character with the new device before signing.",
+            {
+              className: "hint",
+            },
+          ),
         );
         sheet.append(verifyNotice);
       }
@@ -531,7 +542,10 @@ export function createInboxSheetController(deps) {
         wHead.className = "prop-widens-head";
         wHead.append(
           iconEl(document, "alert", { size: 12 }),
-          t("span", `可能放宽权限的改动 (${detail.page.widens.length}) — 请逐条核对`),
+          t(
+            "span",
+            `Changes that may widen access (${detail.page.widens.length}) — review carefully`,
+          ),
         );
         const ul = document.createElement("ul");
         for (const line of detail.page.widens) ul.append(t("li", line));
@@ -542,7 +556,7 @@ export function createInboxSheetController(deps) {
       if (detail.page.lines.length > 0) {
         const lBox = document.createElement("div");
         lBox.className = "prop-lines";
-        lBox.append(t("span", "确认页详情", { className: "drawer-subhead" }));
+        lBox.append(t("span", "Proposal details", { className: "drawer-subhead" }));
         const ul = document.createElement("ul");
         for (const line of detail.page.lines) ul.append(t("li", line));
         lBox.append(ul);
@@ -557,7 +571,7 @@ export function createInboxSheetController(deps) {
         iconEl(document, "lock", { size: 11 }),
         t(
           "span",
-          `content_sha256: ${detail.content_sha256.slice(0, 18)}…${expLabel ? ` · 过期 ${expLabel}` : ""}`,
+          `content_sha256: ${detail.content_sha256.slice(0, 18)}…${expLabel ? ` · exp ${expLabel}` : ""}`,
         ),
       );
       sheet.append(hashRow);
@@ -577,7 +591,7 @@ export function createInboxSheetController(deps) {
         form.append(
           t(
             "p",
-            "当前界面进程未在 ui.info.presence 中宣告支持 passphrase，无法从网页提交签名确认或拒绝。",
+            "This UI process does not advertise passphrase presence in ui.info.presence, so signed confirm/reject is unavailable here.",
             { className: "hint" },
           ),
         );
@@ -604,7 +618,7 @@ export function createInboxSheetController(deps) {
           sameUserCheck,
           t(
             "span",
-            "已知晓同用户数据目录边界（§8.1）：中枢数据位于当前操作系统用户目录下，该用户的会话可直接修改它；如本机接入了宿主账号，勾选 same_user 后方可接手。",
+            "I acknowledge the same-user data directory boundary (§8.1): hub data lives in the current OS user's directory, and sessions running as that user can modify it directly. Check same_user to accept if host accounts are present on this machine.",
           ),
         );
         form.append(suLabel);
@@ -614,7 +628,7 @@ export function createInboxSheetController(deps) {
         form.append(
           t(
             "p",
-            "当前界面进程未在 proposal.show 中返回 target_here（需要支持 #439/#441 的版本），无法从网页区分管理员首次确认与目标设备接手；仍可拒绝/撤回，或改用命令行执行 batolin confirm / batolin hub accept。",
+            "This UI process did not return target_here in proposal.show (requires #439/#441), so this page cannot tell admin confirmation from target-device acceptance. You can still reject/withdraw, or run batolin confirm / batolin hub accept in a terminal.",
             { className: "prop-err" },
           ),
         );
@@ -624,7 +638,7 @@ export function createInboxSheetController(deps) {
         form.append(
           t(
             "p",
-            "当前设备不是该提案此刻的确认人（may_confirm: false），只能撤回/拒绝，不能确认。",
+            "This device cannot confirm this proposal right now (may_confirm: false). You can only reject or withdraw it.",
             { className: "hint" },
           ),
         );
@@ -635,7 +649,7 @@ export function createInboxSheetController(deps) {
       pass.type = "password";
       pass.autocomplete = "off";
       pass.className = "prop-pass";
-      pass.placeholder = "输入本机确认口令（仅用于本次签名，请求结束立即清空）";
+      pass.placeholder = "Enter local passphrase (used once, cleared immediately)";
       form.append(pass);
 
       const foot = document.createElement("div");
@@ -643,7 +657,7 @@ export function createInboxSheetController(deps) {
       const rejectBtn = document.createElement("button");
       rejectBtn.type = "button";
       rejectBtn.className = "btn-subtle danger sm";
-      rejectBtn.textContent = detail.may_confirm ? "拒绝提案" : "撤回提案";
+      rejectBtn.textContent = detail.may_confirm ? "Reject proposal" : "Withdraw proposal";
       /** @type {HTMLButtonElement | null} */
       let confirmBtn = null;
       if (detail.may_confirm && !isHandoverUnknown) {
@@ -656,10 +670,10 @@ export function createInboxSheetController(deps) {
           t(
             "span",
             isHandoverAccept
-              ? "确认并接手中枢 (hub.accept)"
+              ? "Confirm & accept hub (hub.accept)"
               : isHandoverFirstConfirm
-                ? "确认移交提案 (proposal.confirm)"
-                : "核对无误并签名确认",
+                ? "Confirm handover (proposal.confirm)"
+                : "Confirm & sign",
           ),
         );
       }
@@ -668,7 +682,7 @@ export function createInboxSheetController(deps) {
       const submitDecision = async (action) => {
         const secret = pass.value;
         if (!secret) {
-          errP.textContent = "请输入本机确认口令以提供人在场证明。";
+          errP.textContent = "Enter your local passphrase to prove presence.";
           errP.hidden = false;
           pass.focus();
           return;
@@ -678,7 +692,7 @@ export function createInboxSheetController(deps) {
         errP.hidden = true;
         if (action === "confirm" && isHandoverUnknown) {
           errP.textContent =
-            "缺少 target_here，无法确定应调用 proposal.confirm 还是 hub.accept（请升级或使用命令行）。";
+            "Missing target_here; cannot choose proposal.confirm vs hub.accept (upgrade or use the CLI).";
           errP.hidden = false;
           pass.value = "";
           return;
@@ -707,12 +721,12 @@ export function createInboxSheetController(deps) {
               await openProposalSheet(detail.proposal_id, {
                 fromJoin: pState.fromJoin,
                 banner:
-                  "提案内容已变化（content_changed），未执行签名，已重新拉取最新确认页，请再次核对。",
+                  "Proposal content changed (content_changed). Nothing was signed; the latest version was reloaded for review.",
               });
               return;
             }
             const msg = r.error.message ? `：${r.error.message}` : "";
-            errP.textContent = `操作失败（${r.error.code}${msg}）`;
+            errP.textContent = `Action failed (${r.error.code}${msg})`;
             errP.hidden = false;
             return;
           }
@@ -732,7 +746,7 @@ export function createInboxSheetController(deps) {
               const who = [cb?.["account"], cb?.["device_name"]]
                 .filter((x) => typeof x === "string" && x !== "")
                 .join(" / ");
-              errP.textContent = `提案尚未完成，等待下一位确认方（confirm_by${who ? `：${who}` : ""}）。`;
+              errP.textContent = `Proposal still pending next confirmer (confirm_by${who ? `: ${who}` : ""}).`;
               errP.hidden = false;
               await deps.refreshInbox();
               deps.draw();
@@ -744,7 +758,7 @@ export function createInboxSheetController(deps) {
                 typeof rawRes?.["reason"] === "string" && rawRes["reason"] !== ""
                   ? `：${rawRes["reason"]}`
                   : "";
-              errP.textContent = `操作未生效（state: ${st || "unknown"}${reason}）。`;
+              errP.textContent = `Action did not take effect (state: ${st || "unknown"}${reason}).`;
               errP.hidden = false;
               return;
             }
@@ -753,7 +767,7 @@ export function createInboxSheetController(deps) {
               typeof rawRes?.["reason"] === "string" && rawRes["reason"] !== ""
                 ? `：${rawRes["reason"]}`
                 : "";
-            errP.textContent = `中枢接手未生效（state: ${rawRes["state"]}${reason}）。`;
+            errP.textContent = `Hub accept did not take effect (state: ${rawRes["state"]}${reason}).`;
             errP.hidden = false;
             return;
           }
@@ -764,16 +778,16 @@ export function createInboxSheetController(deps) {
             summary:
               action === "confirm"
                 ? usingHubAccept
-                  ? "已确认并接手中枢"
-                  : "已签名确认提案"
-                : "已拒绝/撤回提案",
+                  ? "Confirmed and accepted hub"
+                  : "Confirmed proposal"
+                : "Rejected/withdrew proposal",
           });
           deps.showReceipt(
             action === "confirm"
               ? usingHubAccept
-                ? "已确认并完成中枢接手"
-                : "提案已确认"
-              : "提案已拒绝",
+                ? "Confirmed and accepted hub"
+                : "Proposal confirmed"
+              : "Proposal rejected",
           );
           closeProposalSheet();
           await deps.refreshInbox();
@@ -805,7 +819,7 @@ export function createInboxSheetController(deps) {
       infoNote.append(
         t(
           "span",
-          "点击「认领并查看核对码」将调用 join.claim 生成提案，随后通过 proposal.show 显示中枢给出的核对码以供与新设备比对。",
+          "Click Claim & view code to call join.claim and open proposal.show with the verification code from the hub.",
           { className: "hint" },
         ),
       );
@@ -828,12 +842,12 @@ export function createInboxSheetController(deps) {
       const rejectBtn = document.createElement("button");
       rejectBtn.type = "button";
       rejectBtn.className = "btn-subtle danger sm";
-      rejectBtn.textContent = "拒绝加入";
+      rejectBtn.textContent = "Reject join";
       const claimBtn = document.createElement("button");
       claimBtn.type = "button";
       claimBtn.className = "btn-gold sm";
       claimBtn.dataset["joinClaim"] = "1";
-      claimBtn.append(iconEl(document, "shield", { size: 12 }), t("span", "认领并查看核对码"));
+      claimBtn.append(iconEl(document, "shield", { size: 12 }), t("span", "Claim & view code"));
 
       rejectBtn.addEventListener("click", async () => {
         rejectBtn.disabled = true;
@@ -842,7 +856,7 @@ export function createInboxSheetController(deps) {
         try {
           const r = await rejectPendingJoin(deps.ask, j.index);
           if (!r.ok) {
-            errP.textContent = `拒绝失败（${r.error.code}${r.error.message ? `：${r.error.message}` : ""}）`;
+            errP.textContent = `Reject failed (${r.error.code}${r.error.message ? `: ${r.error.message}` : ""})`;
             errP.hidden = false;
             return;
           }
@@ -850,9 +864,9 @@ export function createInboxSheetController(deps) {
             kind: "gov",
             line: "join",
             seat: j.device_name,
-            summary: `已拒绝加入请求 #${j.index}`,
+            summary: `Rejected join request #${j.index}`,
           });
-          deps.showReceipt(`已拒绝 ${j.device_name} 的加入请求`);
+          deps.showReceipt(`Rejected join request from ${j.device_name}`);
           closeProposalSheet();
           await deps.refreshInbox();
           deps.draw();
@@ -870,7 +884,7 @@ export function createInboxSheetController(deps) {
         try {
           const res = await claimPendingJoin(deps.ask, j.index);
           if (!res.ok) {
-            errP.textContent = `认领失败（${res.error.code}${res.error.message ? `：${res.error.message}` : ""}）`;
+            errP.textContent = `Claim failed (${res.error.code}${res.error.message ? `: ${res.error.message}` : ""})`;
             errP.hidden = false;
             return;
           }

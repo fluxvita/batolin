@@ -342,7 +342,7 @@ const fleet = line(
       },
     }),
     seat("orch", {
-      device_name: "mac-studio",
+      device_name: "alice-desktop",
       account: "~/.claude-work",
       signals: {
         context: { used: 0.41 },
@@ -365,7 +365,7 @@ const fleet = line(
       },
     }),
     seat("ios", {
-      device_name: "mac-studio",
+      device_name: "alice-desktop",
       account: "~/.claude-work",
       signals: {
         context: { used: 0.71 },
@@ -395,14 +395,14 @@ const fleet = line(
             {
               id: "manual_sign",
               label: "暂缓上传，由我本机手动核对证书后处理",
-              desc: "保留当前构建产物在 mac-studio，不触碰 TestFlight 状态。",
+              desc: "保留当前构建产物在 alice-desktop，不触碰 TestFlight 状态。",
             },
           ],
         },
       },
     }),
     seat("api", {
-      device_name: "mac-studio",
+      device_name: "alice-desktop",
       host: "codex",
       account: "~/.codex",
       state: "blocked",
@@ -411,7 +411,6 @@ const fleet = line(
       signals: {
         context: { used: 0.44 },
         quota: { level: "ok", used: 0.46 },
-        worktree: { branch: "feat/relay-rate-limit", dirty_count: 2 },
         question: {
           kind: "question",
           priority: "P1",
@@ -450,7 +449,6 @@ const fleet = line(
       signals: {
         context: { used: 0.83 },
         quota: { level: "ok", used: 0.46 },
-        worktree: { branch: "release/0.2.0", dirty_count: 3 },
         activity: { last_tool: "bash", steps_this_turn: 7 },
         steps: {
           done: 4,
@@ -473,7 +471,6 @@ const fleet = line(
       signals: {
         context: { used: 0.22 },
         quota: { level: "ok", used: 0.34 },
-        worktree: { branch: "perf/wait-latency", dirty_count: 0 },
         background: {
           state: "known",
           count: 2,
@@ -582,7 +579,7 @@ const scale = line(
     ),
     ...Array.from({ length: 7 }, (_, i) =>
       seat(`qa-${i + 1}`, {
-        device_name: "mac-studio",
+        device_name: "alice-desktop",
         host: "antigravity",
         account: "antigravity",
         state: i < 3 ? "working" : "idle",
@@ -617,11 +614,11 @@ const team = line(
     seat("spec", { user: ME, account: "~/.claude" }),
     seat("pm", {
       user: ME,
-      device_name: "mac-studio",
+      device_name: "alice-desktop",
       account: "~/.claude-work",
       signals: { context: { used: 0.78 }, quota: { level: "near", used: 0.81 } },
     }),
-    seat("api", { user: ME, device_name: "mac-studio", host: "codex", account: "~/.codex" }),
+    seat("api", { user: ME, device_name: "alice-desktop", host: "codex", account: "~/.codex" }),
     // §6.2 Privacy boundary: foreign collaborators expose NO device_name or account by default.
     // `transparent_preview` simulates opt-in visibility when toggled in the UI.
     seat("sam-core", {
@@ -711,11 +708,11 @@ const demoProposals: DemoProposal[] = [
       title: "更新 team-line 跨人规则：允许 sam-* 升级为 turn 投递",
       widens: [
         "放宽 open 规则：from sam-* -> to pm 从 passive 提升为 turn",
-        "允许通配席位声明：qa-*（限 mac-studio）",
+        "允许通配席位声明：qa-*（限 alice-desktop）",
       ],
       lines: [
         "line: team-line (rules version 3 -> 4)",
-        "提交设备: mac-studio (alice)",
+        "提交设备: alice-desktop (alice)",
         "未改变 deny 规则与跨用户默认黑盒隔离 (§6.2)",
       ],
     },
@@ -732,7 +729,7 @@ const demoProposals: DemoProposal[] = [
       widens: [`中枢数据目录将迁移到 ${LOCAL} 并从此设备接管控制面`],
       lines: [
         `目标设备: ${LOCAL}`,
-        "原中枢设备: mac-studio",
+        "原中枢设备: alice-desktop",
         "需通过 hub.accept 选择监听地址并二次确认",
       ],
     },
@@ -1106,7 +1103,7 @@ function seedFleet() {
     l,
     P,
     "seat.orch",
-    "把局域网中枢从 mac-studio 移到 linux-box\n不停机，各设备不用重新配对。",
+    "把局域网中枢从 alice-desktop 移到 linux-box\n不停机，各设备不用重新配对。",
     { ago: 95 },
   );
   send(

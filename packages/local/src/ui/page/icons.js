@@ -490,7 +490,7 @@ export function appendSvgIcon(doc, parent, name, x, y, size = 12, className = "s
 
 /**
  * Shared D2 45-degree lineless flat comet-flame shapes (zero border, coral + lemon + trailing sparks).
- * Used across Canvas seat shoulders, L2 Squad rescue pills, Seat Drawer, and Overlay badges.
+ * Used across Canvas seat shoulders, rescue pills, Seat Drawer, and Overlay badges.
  * @param {Document} doc
  * @param {Element} host
  */

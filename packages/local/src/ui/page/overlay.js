@@ -13,8 +13,6 @@ import {
   isSeat,
   normalizeTranscript,
   seatBackground,
-  seatCompletion,
-  seatGroup,
   seatTitle,
   stateClass,
 } from "./graph.js";
@@ -36,7 +34,6 @@ import {
 import {
   attentionItems,
   deriveDecisionPriority,
-  extractWorktreeStatus,
   priorityRank,
   shouldNudgeInQuietMode,
 } from "./threads.js";
@@ -374,10 +371,10 @@ export function createOverlayController(deps) {
       blockers.push({
         key,
         line: p.kind,
-        seat: "治理提案",
+        seat: "Proposal",
         kind: "proposal",
         priority,
-        detail: `${p.may_confirm ? "" : "[只能撤回] "}${p.title}`,
+        detail: `${p.may_confirm ? "" : "[withdraw only] "}${p.title}`,
         bad: p.kind === "hub.handover",
         proposal: p,
       });
@@ -391,7 +388,7 @@ export function createOverlayController(deps) {
         seat: j.device_name,
         kind: "join",
         priority: deriveDecisionPriority({ kind: "join" }, page.priorityOverrides.get(key) ?? null),
-        detail: `${j.rejoin ? "重连申请" : "新设备加入"} · 请求 #${j.index}`,
+        detail: `${j.rejoin ? "Rejoin" : "Join"} · request #${j.index}`,
         bad: false,
         join: j,
       });
@@ -930,7 +927,7 @@ export function createOverlayController(deps) {
       rm.type = "button";
       rm.className = "ov-att-rm";
       rm.textContent = "×";
-      rm.title = "移除附件";
+      rm.title = "Remove attachment";
       rm.addEventListener("click", (e) => {
         e.stopPropagation();
         onRemove(att.id);
@@ -941,7 +938,7 @@ export function createOverlayController(deps) {
     requestAnimationFrame(() => syncGeometryFromState());
   }
 
-  /** Renders `#ov-attach-tray` inside L2 composer (thumbnails for images, chips for files/paths). */
+  /** Renders `#ov-attach-tray` inside expanded composer (thumbnails for images, chips for files/paths). */
   function renderAttachTray() {
     const tray = document.getElementById("ov-attach-tray");
     if (tray === null) return;
@@ -996,7 +993,7 @@ export function createOverlayController(deps) {
     }
     state.inspAttachmentsBySeat.set(seatKey, cur);
     renderInspectorAttachTray(seatKey);
-    showToast(`已附加 ${list.length} 项到当前会话输入框`);
+    showToast(`Attached ${list.length} items to the composer`);
   }
 
   /** @param {FileList | File[]} files */
@@ -1016,7 +1013,7 @@ export function createOverlayController(deps) {
     syncQuickSendButton();
     const inp = /** @type {HTMLInputElement | null} */ (document.getElementById("ov-search"));
     inp?.focus();
-    showToast(`已附加 ${list.length} 项到悬浮指令台，回车直接派发`);
+    showToast(`Attached ${list.length} items to the overlay`);
   }
 
   /** Handles native macOS Drop-to-Dispatch payloads from `BatolinOverlay.swift`.
@@ -1055,9 +1052,7 @@ export function createOverlayController(deps) {
       }
       inspInp?.focus();
       showToast(
-        files.length > 0
-          ? `已接住 ${files.length} 个拖入文件到当前会话`
-          : "已接住拖入内容到当前会话",
+        files.length > 0 ? `Captured ${files.length} dropped files` : "Captured dropped content",
       );
       return;
     }
@@ -1086,9 +1081,7 @@ export function createOverlayController(deps) {
     syncQuickSendButton();
     inp?.focus();
     showToast(
-      files.length > 0
-        ? `已接住 ${files.length} 个拖入文件，按 ↵ 立即派发`
-        : "已接住拖入内容，按 ↵ 立即派发",
+      files.length > 0 ? `Captured ${files.length} dropped files` : "Captured dropped content",
     );
   }
 
@@ -1200,7 +1193,7 @@ export function createOverlayController(deps) {
       state.tucked = true;
       absorbToHidden();
     });
-    // HTML5 Drag-and-Drop directly onto bead / pill / drop-zone / L2 card
+    // HTML5 Drag-and-Drop directly onto bead / pill / drop-zone / expanded card
     vessel.addEventListener("dragover", (e) => {
       e.preventDefault();
       vessel.classList.add("is-drag-over");
@@ -1241,7 +1234,7 @@ export function createOverlayController(deps) {
     const signalBar = document.createElement("div");
     signalBar.id = "ov-signal-bar";
     signalBar.className = "ov-signal-bar";
-    signalBar.title = "悬停预览 · 左键直达待决 · 右键暂收至菜单栏";
+    signalBar.title = "Hover preview · click for inbox · right-click to tuck away";
     const morphBadge = document.createElement("div");
     morphBadge.className = "ov-morph-badge";
     morphBadge.append(createMorphSvg());
@@ -1296,7 +1289,9 @@ export function createOverlayController(deps) {
     dropZone.hidden = true;
     dropZone.append(
       iconEl(document, "paperclip", { size: 14 }),
-      t("span", "松手暂存文件信息（网页暂不支持直接向席位发送）", { className: "ov-drop-label" }),
+      t("span", "Drop to stage file info (web sending not supported yet)", {
+        className: "ov-drop-label",
+      }),
     );
 
     // 3. Expanded Card Body
@@ -1323,7 +1318,7 @@ export function createOverlayController(deps) {
     searchInput.id = "ov-search";
     searchInput.type = "text";
     searchInput.className = "ov-search-input";
-    searchInput.placeholder = "筛选席位、Line 或待决项…";
+    searchInput.placeholder = "Filter seats, lines, or items…";
     searchInput.autocomplete = "off";
     const quickSendBtn = document.createElement("button");
     quickSendBtn.id = "ov-quick-send";
@@ -1392,9 +1387,9 @@ export function createOverlayController(deps) {
     tabs.append(tabSlider);
     /** @type {{ id: "needs" | "active" | "all", icon: string, label: string }[]} */
     const tabDefs = [
-      { id: "needs", icon: "bell", label: "待决" },
-      { id: "active", icon: "bolt", label: "活跃" },
-      { id: "all", icon: "orbit", label: "全线" },
+      { id: "needs", icon: "bell", label: "Needs" },
+      { id: "active", icon: "bolt", label: "Active" },
+      { id: "all", icon: "orbit", label: "All" },
     ];
     for (const def of tabDefs) {
       const b = document.createElement("button");
@@ -1437,20 +1432,20 @@ export function createOverlayController(deps) {
     quietBtn.id = "ov-quiet-btn";
     quietBtn.type = "button";
     quietBtn.className = `ov-foot-btn${page.quietMode ? " is-quiet-on" : ""}`;
-    quietBtn.title = "分级静默模式（压制 P1/P2 弹窗，保留 P0 紧急提醒）";
-    quietBtn.setAttribute("aria-label", "分级静默模式");
+    quietBtn.title = "Quiet mode (suppress P1/P2 popups, keep P0)";
+    quietBtn.setAttribute("aria-label", "Quiet mode");
     quietBtn.setAttribute("aria-pressed", String(page.quietMode));
     quietBtn.append(iconEl(document, "sleep", { size: 12 }));
     quietBtn.addEventListener("click", () => {
       deps.setQuietMode(!page.quietMode);
-      showToast(page.quietMode ? "分级静默已开（仅 P0 弹窗）" : "已恢复全部提醒");
+      showToast(page.quietMode ? "Quiet mode on (P0 only)" : "All alerts restored");
     });
     const histBtn = document.createElement("button");
     histBtn.id = "ov-history-btn";
     histBtn.type = "button";
     histBtn.className = "ov-foot-btn";
-    histBtn.title = "本次会话决策与操作记录";
-    histBtn.setAttribute("aria-label", "决策记录");
+    histBtn.title = "Session activity history";
+    histBtn.setAttribute("aria-label", "History");
     histBtn.append(iconEl(document, "clock", { size: 12 }));
     histBtn.addEventListener("click", () => {
       state.showHistory = !state.showHistory;
@@ -1465,7 +1460,7 @@ export function createOverlayController(deps) {
     snoozeRestoreBtn.hidden = true;
     snoozeRestoreBtn.addEventListener("click", () => {
       deps.unsnoozeAllBlockers();
-      showToast("已恢复全部暂缓待决");
+      showToast("Restored all snoozed items");
     });
     const summaryTxt = t("span", "", { className: "hint mono" });
     summaryTxt.id = "ov-summary";
@@ -1475,7 +1470,7 @@ export function createOverlayController(deps) {
     openFullBtn.id = "ov-open-full";
     openFullBtn.type = "button";
     openFullBtn.className = "ov-foot-btn is-primary";
-    openFullBtn.title = "打开完整 Batolin 画布";
+    openFullBtn.title = "Open full batolin board";
     openFullBtn.append(
       iconEl(document, "canvas", { size: 12 }),
       iconEl(document, "external-arrow", { size: 11 }),
@@ -1625,7 +1620,7 @@ export function createOverlayController(deps) {
     ensureDom();
     const ovSearch = /** @type {HTMLInputElement | null} */ (document.getElementById("ov-search"));
     if (ovSearch !== null) {
-      ovSearch.placeholder = "筛选席位、Line 或待决项…";
+      ovSearch.placeholder = "Filter seats, lines, or items…";
     }
 
     const { blockers, seats, lineCount, snaps } = collectData();
@@ -1645,7 +1640,7 @@ export function createOverlayController(deps) {
             line: s.line,
             seat: dSeat,
             seatTitle: seatTitle(s.objects.get(dSeat), dSeat),
-            title: th.title || "阶段任务已结案",
+            title: th.title || "Task done",
             kind: "delivered",
           });
         }
@@ -1830,7 +1825,7 @@ export function createOverlayController(deps) {
           const viewBtn = document.createElement("button");
           viewBtn.type = "button";
           viewBtn.className = "ov-pill-act is-ok";
-          viewBtn.textContent = isAsk ? "去回复" : "查看结果";
+          viewBtn.textContent = isAsk ? "Reply" : "View";
           viewBtn.addEventListener("click", (e) => {
             e.stopPropagation();
             const targetLine = done.line ?? page.line ?? page.current ?? page.lineOrder[0] ?? "";
@@ -1845,13 +1840,13 @@ export function createOverlayController(deps) {
           laterBtn.type = "button";
           laterBtn.className = "ov-pill-later";
           laterBtn.textContent = "×";
-          laterBtn.title = "收起";
+          laterBtn.title = "Dismiss";
           laterBtn.addEventListener("click", (e) => {
             e.stopPropagation();
             absorbToHidden();
           });
           pillContent.append(
-            t("span", isAsk ? "等你回复" : "完成", {
+            t("span", isAsk ? "Waiting" : "Done", {
               className: `ov-pill-prio ${isAsk ? "is-p1" : "is-ok"}`,
             }),
             t("span", done.seatTitle ?? `@${done.seat}`, {
@@ -1873,17 +1868,17 @@ export function createOverlayController(deps) {
           const isIdeAskTop = topB.question?.tool === "ask_question";
           act.textContent = isGovTop
             ? topB.kind === "proposal"
-              ? "核对"
-              : "认领"
+              ? "Review"
+              : "Claim"
             : topOpts > 0
               ? blockers.length > 1
-                ? `连拍 (${blockers.length})`
-                : `决策 (${topOpts})`
+                ? `Triage (${blockers.length})`
+                : `Decide (${topOpts})`
               : isIdeAskTop
-                ? "看提问"
+                ? "View"
                 : isQ
-                  ? "回复"
-                  : "处理";
+                  ? "Reply"
+                  : "Open";
           act.addEventListener("click", (e) => {
             e.stopPropagation();
             if (isGovTop || (topOpts > 0 && topB.question !== undefined) || isQ) {
@@ -1896,7 +1891,7 @@ export function createOverlayController(deps) {
           laterBtn.type = "button";
           laterBtn.className = "ov-pill-later";
           laterBtn.textContent = "×";
-          laterBtn.title = "收束回信号微珠（右键暂收至菜单栏）";
+          laterBtn.title = "Collapse to indicator (right-click to tuck away)";
           laterBtn.addEventListener("click", (e) => {
             e.stopPropagation();
             state.pillSticky = false;
@@ -1921,7 +1916,7 @@ export function createOverlayController(deps) {
         } else {
           pillContent.append(
             t("span", "batolin", { className: "ov-pill-seat" }),
-            t("span", `${lineCount} 条线运行平稳 · ${workingSeats.length} 席活跃`, {
+            t("span", `${lineCount} lines steady · ${workingSeats.length} working`, {
               className: "ov-pill-msg",
             }),
           );
@@ -1970,7 +1965,7 @@ export function createOverlayController(deps) {
       const snoozeBtn = el("ov-snooze-restore");
       snoozeBtn.hidden = snoozed.length === 0;
       if (snoozed.length > 0) {
-        snoozeBtn.textContent = `暂缓 ${snoozed.length} · 恢复`;
+        snoozeBtn.textContent = `Snoozed ${snoozed.length} · restore`;
       }
 
       /** @type {Record<"needs" | "active" | "all", number>} */
@@ -2012,7 +2007,6 @@ export function createOverlayController(deps) {
         inspTarget !== null
           ? (blockers.find((b) => b.line === inspTarget.line && b.seat === inspTarget.seat) ?? null)
           : null;
-      const inspComp = inspTarget !== null ? seatCompletion(inspTarget.obj) : null;
       const inspSigObj =
         inspTarget !== null
           ? /** @type {Record<string, unknown> | undefined} */ (inspTarget.obj["signals"])
@@ -2036,9 +2030,6 @@ export function createOverlayController(deps) {
               title: inspTarget.title ?? "",
               state: inspTarget.state,
               ctx: inspTarget.ctx ?? "",
-              compId: inspComp?.id ?? "",
-              compKind: inspComp?.kind ?? "",
-              compLen: inspComp?.body.length ?? 0,
               txLen: inspTx.length,
               txLast: inspLastTx
                 ? `${inspLastTx.at}|${inspLastTx.kind}|${inspLastTx.tool ?? ""}|${inspLastTx.text.length}`
@@ -2079,7 +2070,6 @@ export function createOverlayController(deps) {
 
         if (inspTarget !== null) {
           const s = inspTarget;
-          const comp = seatCompletion(s.obj);
           const sigObj = /** @type {Record<string, unknown> | undefined} */ (s.obj["signals"]);
           const abortObj =
             sigObj?.["abort"] !== null && typeof sigObj?.["abort"] === "object"
@@ -2092,7 +2082,6 @@ export function createOverlayController(deps) {
                 )
               : null;
           const txItems = normalizeTranscript(sigObj?.["transcript"]).slice(-14);
-          const wt = extractWorktreeStatus(s.obj);
           const sHealth = s.ctx !== null ? contextHealth(s.ctx) : null;
           const matchingBlocker = blockers.find((b) => b.line === s.line && b.seat === s.seat);
 
@@ -2106,8 +2095,8 @@ export function createOverlayController(deps) {
           const backBtn = document.createElement("button");
           backBtn.type = "button";
           backBtn.className = "ov-foot-btn";
-          backBtn.title = "返回席位列表 (Esc)";
-          backBtn.append(iconEl(document, "chevron-left", { size: 12 }), t("span", "返回"));
+          backBtn.title = "Back to seat list (Esc)";
+          backBtn.append(iconEl(document, "chevron-left", { size: 12 }), t("span", "Back"));
           backBtn.addEventListener("click", () => {
             state.inspectedSeat = null;
             render(true);
@@ -2131,8 +2120,8 @@ export function createOverlayController(deps) {
             const enterBtn = document.createElement("button");
             enterBtn.type = "button";
             enterBtn.className = "ov-foot-btn";
-            enterBtn.title = "通过 seat.enter 进入宿主终端";
-            enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "进入"));
+            enterBtn.title = "Enter host terminal (seat.enter)";
+            enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Enter"));
             enterBtn.addEventListener("click", () => {
               void deps.enterSeatAction(s.seat, s.line, enterBtn);
             });
@@ -2142,7 +2131,7 @@ export function createOverlayController(deps) {
             const stopBtn = document.createElement("button");
             stopBtn.type = "button";
             stopBtn.className = "ov-foot-btn";
-            stopBtn.title = "暂停席位 (seat.stop)";
+            stopBtn.title = "Stop seat (seat.stop)";
             stopBtn.append(iconEl(document, "stop", { size: 11 }));
             stopBtn.addEventListener("click", () => {
               void deps.lifecycleSeatAction("seat.stop", s.seat, s.line, stopBtn);
@@ -2152,7 +2141,7 @@ export function createOverlayController(deps) {
             const clrBtn = document.createElement("button");
             clrBtn.type = "button";
             clrBtn.className = "ov-foot-btn";
-            clrBtn.title = "清除故障并重试 (seat.clear)";
+            clrBtn.title = "Clear failure (seat.clear)";
             clrBtn.append(iconEl(document, "refresh", { size: 11 }));
             clrBtn.addEventListener("click", () => {
               void deps.lifecycleSeatAction("seat.clear", s.seat, s.line, clrBtn);
@@ -2168,12 +2157,12 @@ export function createOverlayController(deps) {
             const clearBtn = document.createElement("button");
             clearBtn.type = "button";
             clearBtn.className = "ov-pill-act is-red";
-            clearBtn.textContent = "清除并重试";
+            clearBtn.textContent = "Clear & retry";
             clearBtn.addEventListener("click", () => {
               void deps.lifecycleSeatAction("seat.clear", s.seat, s.line, clearBtn);
             });
             abortBar.append(
-              t("span", `⚠ 席位异常中断：${abortObj.summary ?? "任务执行中途停止"}`),
+              t("span", `⚠ Seat stopped with error: ${abortObj.summary ?? "execution aborted"}`),
               clearBtn,
             );
             wrap.append(abortBar);
@@ -2185,7 +2174,7 @@ export function createOverlayController(deps) {
             const openBtn = document.createElement("button");
             openBtn.type = "button";
             openBtn.className = "btn-gold sm";
-            openBtn.textContent = "进入处理";
+            openBtn.textContent = "Open";
             openBtn.addEventListener("click", () => {
               void deps.enterSeatAction(s.seat, s.line, openBtn);
             });
@@ -2205,14 +2194,7 @@ export function createOverlayController(deps) {
 
           const leftCol = document.createElement("div");
           leftCol.className = "ov-insp-col";
-          leftCol.append(t("span", "当前进度与状态", { className: "ov-insp-sec-lbl" }));
-          if (wt !== null) {
-            leftCol.append(
-              t("span", `git: ${wt.branch}${wt.dirty ? ` (${wt.dirtyCount} 改动)` : " (干净)"}`, {
-                className: "badge-muted mono",
-              }),
-            );
-          }
+          leftCol.append(t("span", "Progress & state", { className: "ov-insp-sec-lbl" }));
           if (stepsObj?.items && stepsObj.items.length > 0) {
             for (const item of stepsObj.items) {
               const sRow = document.createElement("div");
@@ -2227,62 +2209,14 @@ export function createOverlayController(deps) {
             }
           } else {
             leftCol.append(
-              t("span", "暂无结构化步骤，请查看右侧只读会话记录", { className: "hint" }),
+              t("span", "No structured steps; see the read-only transcript.", {
+                className: "hint",
+              }),
             );
           }
 
           const rightCol = document.createElement("div");
           rightCol.className = "ov-insp-col";
-          const showResultCard = comp !== null && s.state !== "working" && s.state !== "failed";
-          if (showResultCard && comp !== null) {
-            const resCard = document.createElement("div");
-            resCard.className = `ov-insp-result${comp.kind === "needs_input" ? " is-needs-input" : ""}`;
-            const rHead = document.createElement("div");
-            rHead.className = "dr-head";
-            const rLeft = document.createElement("div");
-            rLeft.className = "dr-head-left";
-            const rBadge = document.createElement("span");
-            rBadge.className = "dr-badge";
-            rBadge.append(
-              iconEl(document, comp.kind === "needs_input" ? "question" : "check", { size: 11 }),
-              t("span", comp.kind === "needs_input" ? "本轮结束 · 等待输入" : "本轮已完成"),
-            );
-            /** @type {string[]} */
-            const rBits = [];
-            const rRel = formatRelativeShort(comp.finishedAt);
-            if (rRel) rBits.push(rRel);
-            const rDur = formatDurationShort(comp.durationMs);
-            if (rDur) rBits.push(`耗时 ${rDur}`);
-            if (comp.toolSteps > 0) rBits.push(`${comp.toolSteps} 步`);
-            rLeft.append(
-              rBadge,
-              ...(rBits.length > 0 ? [t("span", rBits.join(" · "), { className: "dr-meta" })] : []),
-            );
-            const cpBtn = document.createElement("button");
-            cpBtn.type = "button";
-            cpBtn.className = "ov-foot-btn";
-            cpBtn.append(iconEl(document, "copy", { size: 10 }), t("span", "复制"));
-            cpBtn.addEventListener("click", () => deps.copyText(comp.body, cpBtn));
-            rHead.append(rLeft, cpBtn);
-            resCard.append(rHead);
-            if (comp.promptPreview !== "") {
-              resCard.append(t("div", `问：${comp.promptPreview}`, { className: "dr-prompt" }));
-            }
-            const inspMdKey = `insp|${inspKey}|${comp.id || comp.finishedAt || "result"}`;
-            resCard.append(
-              renderPlainText(document, comp.body, {
-                collapsible: true,
-                expanded: state.expandedMdKeys.has(inspMdKey),
-                onToggleExpand: (next) => {
-                  if (next) state.expandedMdKeys.add(inspMdKey);
-                  else state.expandedMdKeys.delete(inspMdKey);
-                },
-                collapseChars: 1200,
-                collapseLines: 18,
-              }),
-            );
-            rightCol.append(resCard);
-          }
 
           const renderTxItemsInto = (/** @type {HTMLElement} */ host) => {
             for (const item of txItems) {
@@ -2292,11 +2226,11 @@ export function createOverlayController(deps) {
               card.className = `ov-insp-tx-item${item.kind === "user" ? " is-user" : isAb ? " is-abort" : isTool ? " is-tool" : ""}`;
               const roleLabel =
                 item.kind === "user"
-                  ? "你"
+                  ? "you"
                   : item.kind === "assistant"
                     ? (s.title ?? `@${s.seat}`)
                     : isAb
-                      ? "系统异常"
+                      ? "system error"
                       : item.tool || item.kind.toUpperCase();
               card.append(t("span", roleLabel, { className: "ov-insp-tx-meta" }));
               if (item.kind === "assistant") {
@@ -2313,38 +2247,21 @@ export function createOverlayController(deps) {
             }
           };
 
-          if (showResultCard) {
-            if (txItems.length > 0) {
-              const fold = document.createElement("details");
-              fold.className = "ov-insp-tx-fold";
-              fold.open = state.inspTxFoldOpen.has(inspKey);
-              fold.addEventListener("toggle", () => {
-                if (fold.open) state.inspTxFoldOpen.add(inspKey);
-                else state.inspTxFoldOpen.delete(inspKey);
-              });
-              const sum = document.createElement("summary");
-              sum.textContent = `过程与历史记录 (${txItems.length} 条) ▸`;
-              fold.append(sum);
-              renderTxItemsInto(fold);
-              rightCol.append(fold);
-            }
-          } else {
+          rightCol.append(
+            t("span", `Read-only transcript (${txItems.length})`, { className: "ov-insp-sec-lbl" }),
+          );
+          if (txItems.length === 0) {
             rightCol.append(
-              t("span", `近期只读会话 (${txItems.length})`, { className: "ov-insp-sec-lbl" }),
+              t("span", "No local transcript entries for this seat.", {
+                className: "hint",
+              }),
             );
-            if (txItems.length === 0) {
-              rightCol.append(
-                t("span", "该席位暂无本地会话记录帧。", {
-                  className: "hint",
-                }),
-              );
-            } else {
-              renderTxItemsInto(rightCol);
-              if (!sameInsp) {
-                requestAnimationFrame(() => {
-                  rightCol.scrollTop = rightCol.scrollHeight;
-                });
-              }
+          } else {
+            renderTxItemsInto(rightCol);
+            if (!sameInsp) {
+              requestAnimationFrame(() => {
+                rightCol.scrollTop = rightCol.scrollHeight;
+              });
             }
           }
 
@@ -2370,12 +2287,12 @@ export function createOverlayController(deps) {
         } else if (state.showHistory) {
           /** @type {Record<import("./notify.js").HistoryKind, string>} */
           const labels = {
-            gov: "治理",
-            seat: "席位",
-            snooze: "暂缓",
+            gov: "Gov",
+            seat: "Seat",
+            snooze: "Snooze",
           };
           if (page.decisionHistory.length === 0) {
-            listEl.append(t("div", "本次会话暂无操作记录", { className: "ov-empty" }));
+            listEl.append(t("div", "No actions in this session yet", { className: "ov-empty" }));
           } else {
             for (const h of page.decisionHistory.slice(0, 12)) {
               const row = document.createElement("div");
@@ -2399,7 +2316,7 @@ export function createOverlayController(deps) {
           );
           if (filtered.length === 0) {
             listEl.append(
-              t("div", q ? "没有匹配的待决项" : "全部畅通，当前无阻塞席位", {
+              t("div", q ? "No matching items" : "All clear — no blocked seats", {
                 className: "ov-empty",
               }),
             );
@@ -2426,8 +2343,8 @@ export function createOverlayController(deps) {
               const snoozeBtnRow = document.createElement("button");
               snoozeBtnRow.type = "button";
               snoozeBtnRow.className = "ov-foot-btn";
-              snoozeBtnRow.title = "暂缓 15 分钟";
-              snoozeBtnRow.setAttribute("aria-label", "暂缓 15 分钟");
+              snoozeBtnRow.title = "Snooze 15m";
+              snoozeBtnRow.setAttribute("aria-label", "Snooze 15m");
               snoozeBtnRow.append(iconEl(document, "clock", { size: 11 }));
               snoozeBtnRow.addEventListener("click", (ev) => {
                 ev.stopPropagation();
@@ -2446,7 +2363,7 @@ export function createOverlayController(deps) {
                 gBtn.type = "button";
                 gBtn.className = "btn-gold sm";
                 gBtn.dataset["ovPrimary"] = "1";
-                gBtn.title = b.kind === "proposal" ? "核对并确认提案" : "认领新设备加入";
+                gBtn.title = b.kind === "proposal" ? "Review proposal" : "Claim device join";
                 gBtn.append(
                   iconEl(document, b.kind === "proposal" ? "key" : "shield", { size: 12 }),
                 );
@@ -2473,7 +2390,7 @@ export function createOverlayController(deps) {
                 dBtn.type = "button";
                 dBtn.className = "btn-gold sm";
                 dBtn.dataset["ovPrimary"] = "1";
-                dBtn.title = `查看问题与 ${optCount} 个候选项`;
+                dBtn.title = `View question (${optCount} options)`;
                 dBtn.append(iconEl(document, "layers", { size: 12 }), t("span", String(optCount)));
                 dBtn.addEventListener("click", (ev) => {
                   ev.stopPropagation();
@@ -2492,7 +2409,7 @@ export function createOverlayController(deps) {
                 rBtn.dataset["ovPrimary"] = "1";
                 rBtn.dataset["ovReplyBtn"] = "1";
                 rBtn.title = visible(
-                  state.replyKey === b.key ? "收起详情" : `查看 @${b.seat} 提问详情`,
+                  state.replyKey === b.key ? "Hide details" : `View @${b.seat} question`,
                 );
                 rBtn.append(
                   iconEl(document, state.replyKey === b.key ? "close" : "question", { size: 12 }),
@@ -2507,8 +2424,8 @@ export function createOverlayController(deps) {
                 inspBtn.type = "button";
                 inspBtn.className = "btn-gold sm";
                 inspBtn.dataset["ovPrimary"] = "1";
-                inspBtn.title = visible(`查看「${b.seatTitle ?? `@${b.seat}`}」详情`);
-                inspBtn.append(iconEl(document, "transcript", { size: 12 }), t("span", "查看详情"));
+                inspBtn.title = visible(`Inspect ${b.seatTitle ?? `@${b.seat}`}`);
+                inspBtn.append(iconEl(document, "transcript", { size: 12 }), t("span", "Details"));
                 runPrimary = () => {
                   state.inspectedSeat = { line: b.line, seat: b.seat };
                   render(true);
@@ -2526,14 +2443,16 @@ export function createOverlayController(deps) {
                 eBtn.dataset["ovPrimary"] = "1";
                 eBtn.title =
                   b.canAttach === false
-                    ? "仅支持查看只读会话记录"
-                    : `通过 seat.enter 进入 @${b.seat}`;
+                    ? "Read-only transcript only"
+                    : `Enter @${b.seat} (seat.enter)`;
                 eBtn.append(
                   iconEl(document, b.canAttach === false ? "transcript" : "terminal", { size: 12 }),
                 );
                 runPrimary = () => {
                   if (b.canAttach === false) {
-                    showToast(`${b.seat} 不支持终端接入，请打开看板查看只读会话记录`);
+                    showToast(
+                      `${b.seat} does not support terminal attach; open the board to inspect its transcript.`,
+                    );
                     return;
                   }
                   void deps.enterSeatAction(b.seat, b.line, eBtn);
@@ -2584,7 +2503,7 @@ export function createOverlayController(deps) {
                 const dHead = document.createElement("div");
                 dHead.className = "ov-inline-detail-head";
                 dHead.append(
-                  t("span", `${b.seatTitle ?? `@${b.seat}`} · 提问详情`, {
+                  t("span", `${b.seatTitle ?? `@${b.seat}`} · Question`, {
                     className: "ov-inline-detail-lbl",
                   }),
                 );
@@ -2592,7 +2511,7 @@ export function createOverlayController(deps) {
                   const openSeatBtn = document.createElement("button");
                   openSeatBtn.type = "button";
                   openSeatBtn.className = "ov-foot-btn";
-                  openSeatBtn.textContent = "查看完整会话";
+                  openSeatBtn.textContent = "Full transcript";
                   openSeatBtn.addEventListener("click", (ev) => {
                     ev.stopPropagation();
                     state.replyKey = null;
@@ -2626,10 +2545,7 @@ export function createOverlayController(deps) {
                   const enterBtn = document.createElement("button");
                   enterBtn.type = "button";
                   enterBtn.className = "btn-gold sm";
-                  enterBtn.append(
-                    iconEl(document, "terminal", { size: 11 }),
-                    t("span", "进入处理"),
-                  );
+                  enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Open"));
                   enterBtn.addEventListener("click", (ev) => {
                     ev.stopPropagation();
                     void deps.enterSeatAction(b.seat, b.line, enterBtn);
@@ -2653,23 +2569,10 @@ export function createOverlayController(deps) {
               s.device.toLowerCase().includes(q),
           );
           if (filtered.length === 0) {
-            listEl.append(t("div", "没有匹配的席位", { className: "ov-empty" }));
+            listEl.append(t("div", "No matching seats", { className: "ov-empty" }));
           } else {
             const shown = filtered;
             state.kbIdx = Math.min(state.kbIdx, shown.length - 1);
-            const hasGroupedSeats = shown.some((s) => seatGroup(s.obj) !== null);
-            const sqDotHex = (/** @type {string} */ c) =>
-              c === "gold"
-                ? "#f5b82e"
-                : c === "emerald"
-                  ? "#10b981"
-                  : c === "violet"
-                    ? "#8b5cf6"
-                    : c === "coral"
-                      ? "#f97316"
-                      : c === "slate"
-                        ? "#94a3b8"
-                        : "#0ea5e9";
             const renderSeatListItem = (
               /** @type {(typeof shown)[number]} */ s,
               /** @type {number} */ idx,
@@ -2691,7 +2594,7 @@ export function createOverlayController(deps) {
                 const stopBtn = document.createElement("button");
                 stopBtn.type = "button";
                 stopBtn.className = "ov-foot-btn";
-                stopBtn.title = visible(`暂停 ${s.title ?? `@${s.seat}`} (seat.stop)`);
+                stopBtn.title = visible(`Stop ${s.title ?? `@${s.seat}`} (seat.stop)`);
                 stopBtn.append(iconEl(document, "stop", { size: 11 }));
                 stopBtn.addEventListener("click", (ev) => {
                   ev.stopPropagation();
@@ -2702,7 +2605,7 @@ export function createOverlayController(deps) {
                 const recBtn = document.createElement("button");
                 recBtn.type = "button";
                 recBtn.className = "ov-foot-btn";
-                recBtn.title = visible(`清除并重试 ${s.title ?? `@${s.seat}`} (seat.clear)`);
+                recBtn.title = visible(`Clear ${s.title ?? `@${s.seat}`} (seat.clear)`);
                 recBtn.append(iconEl(document, "refresh", { size: 11 }));
                 recBtn.addEventListener("click", (ev) => {
                   ev.stopPropagation();
@@ -2714,7 +2617,7 @@ export function createOverlayController(deps) {
                 const enterBtn = document.createElement("button");
                 enterBtn.type = "button";
                 enterBtn.className = "ov-foot-btn";
-                enterBtn.title = visible(`进入 @${s.seat} (seat.enter)`);
+                enterBtn.title = visible(`Enter @${s.seat} (seat.enter)`);
                 enterBtn.append(iconEl(document, "terminal", { size: 11 }));
                 enterBtn.addEventListener("click", (ev) => {
                   ev.stopPropagation();
@@ -2727,7 +2630,7 @@ export function createOverlayController(deps) {
               dispBtn.type = "button";
               dispBtn.className = "ov-foot-btn is-primary";
               dispBtn.dataset["ovPrimary"] = "1";
-              dispBtn.title = visible(`查看「${s.title ?? `@${s.seat}`}」状态与只读会话`);
+              dispBtn.title = visible(`Inspect ${s.title ?? `@${s.seat}`}`);
               dispBtn.append(iconEl(document, "transcript", { size: 11 }));
               dispBtn.addEventListener("click", (ev) => {
                 ev.stopPropagation();
@@ -2770,10 +2673,10 @@ export function createOverlayController(deps) {
                       (() => {
                         const bp = document.createElement("span");
                         bp.className = `ov-bg-pill${sBg.count === 0 && sBg.pausedCount > 0 ? " is-paused" : ""}`;
-                        bp.title = visible(`后台任务：${sBg.summary}`);
+                        bp.title = visible(`Background: ${sBg.summary}`);
                         bp.append(
                           iconEl(document, "cloud", { size: 10 }),
-                          t("span", sBg.count > 0 ? String(sBg.count) : "暂停"),
+                          t("span", sBg.count > 0 ? String(sBg.count) : "paused"),
                         );
                         return bp;
                       })(),
@@ -2792,62 +2695,9 @@ export function createOverlayController(deps) {
               listEl.append(row);
             };
 
-            if (hasGroupedSeats && !q) {
-              /** @type {Map<string, { name: string, color: string, items: { s: (typeof shown)[number], idx: number }[] }>} */
-              const bySq = new Map();
-              /** @type {{ s: (typeof shown)[number], idx: number }[]} */
-              const ungrouped = [];
-              shown.forEach((s, idx) => {
-                const g = seatGroup(s.obj);
-                if (g !== null) {
-                  const key = `${s.line}:${g.id}`;
-                  let bucket = bySq.get(key);
-                  if (bucket === undefined) {
-                    bucket = {
-                      name: lineCount > 1 ? `${s.line} · ${g.name}` : g.name,
-                      color: g.color,
-                      items: [],
-                    };
-                    bySq.set(key, bucket);
-                  }
-                  bucket.items.push({ s, idx });
-                } else {
-                  ungrouped.push({ s, idx });
-                }
-              });
-              for (const bucket of bySq.values()) {
-                const sh = document.createElement("div");
-                sh.className = "ov-sq-head";
-                const sd = document.createElement("span");
-                sd.className = "ov-sq-dot";
-                sd.style.background = sqDotHex(bucket.color);
-                sh.append(
-                  sd,
-                  t("span", bucket.name),
-                  t("span", String(bucket.items.length), { className: "ov-sq-cnt" }),
-                );
-                listEl.append(sh);
-                for (const item of bucket.items) renderSeatListItem(item.s, item.idx);
-              }
-              if (ungrouped.length > 0) {
-                const uh = document.createElement("div");
-                uh.className = "ov-sq-head";
-                const ud = document.createElement("span");
-                ud.className = "ov-sq-dot";
-                ud.style.background = "#94a3b8";
-                uh.append(
-                  ud,
-                  t("span", "未分组 / 总控"),
-                  t("span", String(ungrouped.length), { className: "ov-sq-cnt" }),
-                );
-                listEl.append(uh);
-                for (const item of ungrouped) renderSeatListItem(item.s, item.idx);
-              }
-            } else {
-              shown.forEach((s, idx) => {
-                renderSeatListItem(s, idx);
-              });
-            }
+            shown.forEach((s, idx) => {
+              renderSeatListItem(s, idx);
+            });
           }
         }
       }

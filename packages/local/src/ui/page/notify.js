@@ -320,7 +320,7 @@ export function showLiveNudgeBar({ isOverlay, state, cfg }) {
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "ic-btn sm";
-  closeBtn.title = "稍后";
+  closeBtn.title = "Later";
   closeBtn.append(iconEl(document, "close", { size: 11 }));
   closeBtn.addEventListener("click", hideNow);
   acts.append(closeBtn);

@@ -48,9 +48,12 @@ const EXPECTED_PAGE_SCRIPTS = [
   "app.js",
   "avatars.js",
   "boot.js",
+  "canvas-camera.js",
+  "canvas-shared.js",
   "capabilities.js",
   "collab-view.js",
   "collab.js",
+  "constellation.js",
   "dom.js",
   "graph.js",
   "icons.js",
@@ -61,10 +64,13 @@ const EXPECTED_PAGE_SCRIPTS = [
   "ops-view.js",
   "overlay.js",
   "overview.js",
+  "perm-inspector.js",
   "popovers.js",
   "seat-drawer.js",
   "text.js",
   "threads.js",
+  "timeline-rail.js",
+  "triage-dock.js",
 ];
 
 describe("visible", () => {
@@ -491,7 +497,7 @@ describe("0034 UI page API helpers", () => {
         argv: ["claude", "--resume", "sess_1"],
         env: { CLAUDE_CONFIG_DIR: "~/.claude-work" },
         shell: "CLAUDE_CONFIG_DIR=~/.claude-work claude --resume sess_1",
-        device_name: "mac-studio",
+        device_name: "dev-desktop",
       },
     });
     assert.deepEqual(enter, {
@@ -501,7 +507,7 @@ describe("0034 UI page API helpers", () => {
         argv: ["claude", "--resume", "sess_1"],
         env: { CLAUDE_CONFIG_DIR: "~/.claude-work" },
         shell: "CLAUDE_CONFIG_DIR=~/.claude-work claude --resume sess_1",
-        device_name: "mac-studio",
+        device_name: "dev-desktop",
       },
     });
     assert.equal(parseSeatEnterResult({ where: "local", opened: false }), null);
@@ -816,10 +822,10 @@ describe("renderPlainText (pure DOM, CSP safe)", () => {
     const toggle = root.children[1];
     assert.ok(content !== undefined && toggle !== undefined);
     assert.equal(content.classList.contains("is-clamped"), true);
-    assert.equal(toggle.textContent, "展开全文");
+    assert.equal(toggle.textContent, "Show more");
     toggle.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
     assert.equal(content.classList.contains("is-clamped"), false);
-    assert.equal(toggle.textContent, "收起");
+    assert.equal(toggle.textContent, "Collapse");
 
     const events: boolean[] = [];
     const expandedRoot = renderPlainText(
@@ -836,10 +842,10 @@ describe("renderPlainText (pure DOM, CSP safe)", () => {
     const expToggle = expandedRoot.children[1];
     assert.ok(expContent !== undefined && expToggle !== undefined);
     assert.equal(expContent.classList.contains("is-clamped"), false);
-    assert.equal(expToggle.textContent, "收起");
+    assert.equal(expToggle.textContent, "Collapse");
     expToggle.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
     assert.equal(expContent.classList.contains("is-clamped"), true);
-    assert.equal(expToggle.textContent, "展开全文");
+    assert.equal(expToggle.textContent, "Show more");
     assert.deepEqual(events, [false]);
   });
 });
@@ -1282,8 +1288,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         .findAll(dom.el("proposal-sheet"), (n) => n.tag === "span")
         .map((n) => n.textContent)
         .join(" ");
-      assert.ok(sheetText.includes("当前操作系统用户目录"));
-      assert.ok(sheetText.includes("可直接修改"));
+      assert.ok(sheetText.includes("current OS user's directory"));
+      assert.ok(sheetText.includes("can modify it directly"));
     } finally {
       dom.restore();
     }
@@ -1402,7 +1408,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const passWithdraw = dom.doc.getElementById("prop-passphrase");
       const rejectBtn = dom
         .findAll(sheet, (n) => n.tag === "button")
-        .find((n) => n.textContent === "拒绝提案");
+        .find((n) => n.textContent === "Reject proposal");
       assert.ok(passWithdraw !== null && rejectBtn !== undefined);
       passWithdraw.value = "withdraw-secret";
       await rejectBtn.dispatch("click");
@@ -1765,7 +1771,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       });
       const inspectBtn = dom
         .findAll(dom.el("proposal-sheet"), (n) => n.tag === "button")
-        .find((n) => n.textContent === "查看席位详情");
+        .find((n) => n.textContent === "View seat details");
       assert.ok(inspectBtn !== undefined);
       await inspectBtn.dispatch("click");
       await flush();

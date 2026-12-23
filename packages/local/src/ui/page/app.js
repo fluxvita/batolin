@@ -9,14 +9,7 @@
 import { call, PROBLEM_TEXT, startSession } from "./boot.js";
 import { hasVersionChanged, parseUiInfo, SENDING_UNAVAILABLE_MESSAGE } from "./capabilities.js";
 import { createCollabViewController } from "./collab-view.js";
-import {
-  isSeat,
-  normalizeTranscript,
-  seatBackground,
-  seatCompletion,
-  seatTitle,
-  stateClass,
-} from "./graph.js";
+import { isSeat, normalizeTranscript, seatBackground, seatTitle, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
 import {
@@ -443,9 +436,9 @@ function copyText(text, btn = null) {
   void navigator.clipboard?.writeText(text).catch(() => {});
   if (btn !== null) {
     const prev = btn.textContent;
-    btn.textContent = "已复制";
+    btn.textContent = "Copied";
     window.setTimeout(() => {
-      if (btn.textContent === "已复制") btn.textContent = prev;
+      if (btn.textContent === "Copied") btn.textContent = prev;
     }, 1100);
   }
 }
@@ -1054,7 +1047,7 @@ function onPush(m) {
     const msg = typeof err?.message === "string" && err.message !== "" ? `：${err.message}` : "";
     page.boardEndReason = code;
     say(`stopped (${code})`, "off");
-    showReceipt(`看板实时订阅已结束（${code}${msg}），不再自动更新。`, true);
+    showReceipt(`Board follow ended (${code}${msg}); live updates stopped.`, true);
     draw();
     return;
   }
@@ -1173,7 +1166,7 @@ function applyLocalStatus(raw) {
   draw();
 }
 
-const STATE_TEXT = { connected: "live", disconnected: "重连", disabled: "停用" };
+const STATE_TEXT = { connected: "live", disconnected: "reconnecting", disabled: "off" };
 
 /** @param {string} state */
 async function onState(state) {
@@ -1197,7 +1190,7 @@ async function onState(state) {
     ) {
       page.versionRefreshNotified = true;
       showReceipt(
-        `界面进程版本已更新（${page.initialUiVersion} -> ${page.capabilities.version}），请刷新页面。`,
+        `UI process updated (${page.initialUiVersion} -> ${page.capabilities.version}); please reload this page.`,
         true,
       );
     }
@@ -1258,9 +1251,9 @@ function connect(delay) {
     if (isOverlaySurface && page.wsFailCount >= 2) {
       postNativeOverlay({ type: "reconnect", reason: "ws_closed" });
     } else if (!isOverlaySurface && page.wsFailCount >= 2) {
-      showReceipt("与本机界面进程连接已断开，正在重试连接…", true);
+      showReceipt("Disconnected from local UI process; reconnecting…", true);
     }
-    say("重连", "off");
+    say("reconnecting", "off");
     setTimeout(() => connect(Math.min(delay * 2, 30_000)), delay);
   });
 }
@@ -1278,7 +1271,7 @@ function renderEntryDesk() {
   const working = allObjs.filter((o) => stateClass(o["state"]) === "working").length;
   pres.replaceChildren(
     t("h2", `line: ${page.line ?? "—"}`),
-    t("p", `${allObjs.length} 个席位 · ${working} 个运行中`, { className: "hint" }),
+    t("p", `${allObjs.length} seats · ${working} working`, { className: "hint" }),
   );
   el("entry-note").replaceChildren(t("span", SENDING_UNAVAILABLE_MESSAGE, { className: "hint" }));
 
@@ -1286,9 +1279,13 @@ function renderEntryDesk() {
   zeroBar.hidden = allObjs.length > 0;
   if (allObjs.length === 0) {
     zeroBar.replaceChildren(
-      t("span", "当前 line 还没有活跃席位：在终端执行 `batolin start` 或声明席位后将自动出现。", {
-        className: "hint",
-      }),
+      t(
+        "span",
+        "No active seats on this line yet. Run `batolin start` in a terminal or declare a seat and it will appear here.",
+        {
+          className: "hint",
+        },
+      ),
     );
   }
 
@@ -1321,7 +1318,7 @@ function renderEntryDesk() {
       const enterBtn = document.createElement("button");
       enterBtn.type = "button";
       enterBtn.className = "btn-gold sm";
-      enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "进入"));
+      enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Enter"));
       enterBtn.addEventListener("click", () => {
         void drawerCtrl.enterSeatAction(sName, page.line ?? "", enterBtn);
       });
@@ -1365,7 +1362,7 @@ function renderPaletteResults() {
     }
   }
   if (matches.length === 0) {
-    host.replaceChildren(t("p", "没有匹配的席位", { className: "hint" }));
+    host.replaceChildren(t("p", "No matching seats", { className: "hint" }));
     return;
   }
   host.replaceChildren(
@@ -1389,7 +1386,7 @@ function renderPaletteResults() {
       const enterBtn = document.createElement("button");
       enterBtn.type = "button";
       enterBtn.className = "btn-gold sm";
-      enterBtn.textContent = "进入";
+      enterBtn.textContent = "Enter";
       enterBtn.addEventListener("click", () => {
         void drawerCtrl.enterSeatAction(m.seat, m.line, enterBtn);
       });
@@ -1475,18 +1472,6 @@ function renderAll() {
   }
   /** @type {{ key: string, seat: string, title: string, finishedMs: number }[]} */
   const completions = [];
-  for (const [seatName, obj] of page.status.objects.entries()) {
-    if (!isSeat(obj) || stateClass(obj["state"]) === "working") continue;
-    const comp = seatCompletion(obj);
-    if (comp?.substantive) {
-      completions.push({
-        key: `comp:${activeLine}:${seatName}:${comp.id}`,
-        seat: seatName,
-        title: comp.title,
-        finishedMs: Date.parse(comp.finishedAt || ""),
-      });
-    }
-  }
   const nudgeEval = evaluateLiveNudges({
     seeded: page.seenNudgesSeeded,
     backfillDone: page.backfillDone,
@@ -1514,7 +1499,7 @@ function renderAll() {
         seat: it.seat ?? "",
         title: it.badge,
         sub: it.detail || it.title,
-        actionLabel: it.seat ? "查看席位" : undefined,
+        actionLabel: it.seat ? "Open seat" : undefined,
         onAction: it.seat
           ? () => {
               if (it.seat) drawerCtrl.openSeatDrawer(it.seat);
@@ -1543,10 +1528,10 @@ function renderAll() {
         state: page.liveNudgeState,
         cfg: {
           tone: "done",
-          priority: "完成",
+          priority: "Done",
           seat: freshComp.seat,
           title: freshComp.title,
-          actionLabel: "查看",
+          actionLabel: "View",
           onAction: () => drawerCtrl.openSeatDrawer(freshComp.seat),
         },
       });
@@ -1556,10 +1541,10 @@ function renderAll() {
         state: page.liveNudgeState,
         cfg: {
           tone: "done",
-          priority: "完成",
+          priority: "Done",
           seat: "",
           title: freshDone.title,
-          actionLabel: "查看线程",
+          actionLabel: "Open thread",
           onAction: () => {
             showView("collab");
             collabCtrl.selectThread(freshDone.threadId, true);
@@ -1581,8 +1566,8 @@ function renderAll() {
   const badgesEl = el("line-badges");
   const seatCount = [...page.status.objects.values()].filter(isSeat).length;
   badgesEl.replaceChildren(
-    t("span", `${seatCount} 席`, { className: "badge-muted" }),
-    ...(workingCount > 0 ? [t("span", `${workingCount} 运行`, { className: "badge-ok" })] : []),
+    t("span", `${seatCount} seats`, { className: "badge-muted" }),
+    ...(workingCount > 0 ? [t("span", `${workingCount} working`, { className: "badge-ok" })] : []),
   );
 
   // Triage dock & top-bar needs pill
@@ -1770,7 +1755,9 @@ function renderAll() {
           draw();
         },
         onInspectAirlock: (gate) => {
-          showReceipt(`跨用户气闸：${gate.fromUser} -> ${gate.toUser}（最高 ${gate.maxDeliver}）`);
+          showReceipt(
+            `Cross-user gate: ${gate.fromUser} -> ${gate.toUser} (max ${gate.maxDeliver})`,
+          );
         },
         onToggleNodeSelect: (key) => {
           if (page.selectedNodes.has(key)) page.selectedNodes.delete(key);
@@ -1948,7 +1935,7 @@ function setCanvasTool(tool) {
 
 function updateDefaultViewButton() {
   el("default-view-btn").textContent =
-    page.defaultView === "now" ? "默认视图：看板" : "默认视图：线程";
+    page.defaultView === "now" ? "Default view: Board" : "Default view: Threads";
 }
 
 // --- Wiring ------------------------------------------------------------------------------------
@@ -2059,10 +2046,10 @@ function wire() {
     const r = await ask("line.use", { line: page.line });
     if (r.ok) {
       page.current = page.line;
-      showReceipt(`已将 ${page.line} 设为当前 line`);
+      showReceipt(`Set ${page.line} as active line`);
       void loadLines();
     } else {
-      showReceipt(`line.use 失败（${r.error.code}）`, true);
+      showReceipt(`line.use failed (${r.error.code})`, true);
     }
   });
 

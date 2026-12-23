@@ -13,7 +13,6 @@ import {
   hostCapabilities,
   normalizeTranscript,
   seatBackground,
-  seatCompletion,
   seatQuestion,
   seatTitle,
   stateClass,
@@ -35,7 +34,7 @@ import {
   textElement,
   visible,
 } from "./text.js";
-import { extractWorktreeStatus, parseLinks } from "./threads.js";
+import { parseLinks } from "./threads.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -134,22 +133,22 @@ export function createSeatDrawerController(deps) {
     if (!r.ok) {
       const detail =
         r.error.code === "no_attach"
-          ? `${seat} 当前无可接入方式（no_attach）`
-          : `进入失败（${r.error.code}${r.error.message ? `：${r.error.message}` : ""}）`;
+          ? `${seat} has no attach method (no_attach)`
+          : `Enter failed (${r.error.code}${r.error.message ? `: ${r.error.message}` : ""})`;
       deps.showReceipt(detail, true);
       if (btn !== null) triggerShake(btn);
       return;
     }
     const parsed = parseSeatEnterResult(r.result);
     if (parsed === null) {
-      deps.showReceipt("seat.enter 返回格式无法识别", true);
+      deps.showReceipt("Unrecognized seat.enter response", true);
       return;
     }
     if (parsed.opened) {
       if (btn !== null) {
-        morphButtonInPlace(btn, [iconEl(document, "check", { size: 11 }), t("span", "已打开终端")]);
+        morphButtonInPlace(btn, [iconEl(document, "check", { size: 11 }), t("span", "Opened")]);
       }
-      deps.showReceipt(`已在终端打开 @${seat}`);
+      deps.showReceipt(`Opened @${seat} in terminal`);
       return;
     }
     const shell = parsed.command.shell;
@@ -166,12 +165,12 @@ export function createSeatDrawerController(deps) {
       }
       const whereHint =
         parsed.where === "remote" && parsed.command.device_name
-          ? `在 ${parsed.command.device_name} 上运行：`
-          : "已复制接入命令：";
+          ? `Run on ${parsed.command.device_name}:`
+          : "Copied attach command:";
       deps.showReceipt(`${whereHint}${shell}`);
       return;
     }
-    deps.showReceipt(`${seat} 未返回可复制的接入命令`, true);
+    deps.showReceipt(`${seat} did not return a command to copy`, true);
   }
 
   /**
@@ -189,12 +188,12 @@ export function createSeatDrawerController(deps) {
       const r = await deps.ask(op, { seat }, targetLine);
       if (!r.ok) {
         const msg = r.error.message ? `：${r.error.message}` : "";
-        deps.showReceipt(`${op} 失败（${r.error.code}${msg}）`, true);
+        deps.showReceipt(`${op} failed (${r.error.code}${msg})`, true);
         if (btn !== null) triggerShake(btn);
         return;
       }
       const label =
-        op === "seat.start" ? "已恢复启动" : op === "seat.stop" ? "已暂停" : "已清除故障并重试";
+        op === "seat.start" ? "Started" : op === "seat.stop" ? "Stopped" : "Cleared failure";
       deps.recordHistory({ kind: "seat", line: targetLine, seat, summary: `${label} (${op})` });
       deps.showReceipt(`@${seat} ${label}`);
       if (btn !== null) {
@@ -264,7 +263,7 @@ export function createSeatDrawerController(deps) {
     const rows = queueRows(/** @type {never} */ (r.result));
     cnt.textContent = String(rows.length);
     if (rows.length === 0) {
-      list.replaceChildren(t("li", "队列为空", { className: "hint" }));
+      list.replaceChildren(t("li", "Queue is empty", { className: "hint" }));
       return;
     }
     list.replaceChildren(
@@ -301,14 +300,14 @@ export function createSeatDrawerController(deps) {
     badge.textContent = String(rawEntries.length);
 
     const caps = hostCapabilities(o);
-    scopeEl.textContent = `${caps.host} · 只读会话`;
+    scopeEl.textContent = `${caps.host} · read-only`;
 
     if (isForeign) {
       notice.hidden = false;
       notice.className = "tx-notice is-warn";
       notice.replaceChildren(
         iconEl(document, "lock", { size: 12 }),
-        t("span", "跨用户隐私边界（§6.2）：不读取其他协作者的会话记录。"),
+        t("span", "Cross-user boundary (§6.2): transcripts of other users are not read."),
       );
       list.replaceChildren();
       return;
@@ -318,15 +317,15 @@ export function createSeatDrawerController(deps) {
       notice.hidden = false;
       notice.className = "tx-notice";
       const errCode = page.transcriptError?.code ?? "not_local";
-      const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : "远端设备";
+      const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : "remote device";
       const msg =
         errCode === "not_local"
-          ? `该席位运行在 ${dev} 上（not_local）：会话记录仅在本机可读，可点击「进入」复制接入命令。`
-          : `无法读取会话记录（${errCode}${page.transcriptError?.message ? `：${page.transcriptError.message}` : ""}）。`;
+          ? `Runs on ${dev} (not_local): transcripts are readable locally only. Click Enter to copy the attach command.`
+          : `Unable to read transcript (${errCode}${page.transcriptError?.message ? `: ${page.transcriptError.message}` : ""}).`;
       const enterBtn = document.createElement("button");
       enterBtn.type = "button";
       enterBtn.className = "btn-subtle sm";
-      enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "获取进入命令"));
+      enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Get attach command"));
       enterBtn.addEventListener("click", () => {
         void enterSeatAction(seat, page.line ?? "", enterBtn);
       });
@@ -347,7 +346,7 @@ export function createSeatDrawerController(deps) {
     });
 
     if (shown.length === 0) {
-      list.replaceChildren(t("li", "暂无会话记录条目。", { className: "hint" }));
+      list.replaceChildren(t("li", "No transcript entries yet.", { className: "hint" }));
       return;
     }
 
@@ -358,7 +357,7 @@ export function createSeatDrawerController(deps) {
       meta.className = "tx-meta";
       const roleLbl =
         entry.kind === "user"
-          ? "操作者"
+          ? "Operator"
           : entry.kind === "assistant"
             ? (seatTitle(o, seat) ?? `@${seat}`)
             : entry.kind === "unknown"
@@ -409,8 +408,8 @@ export function createSeatDrawerController(deps) {
       const enterBtn = document.createElement("button");
       enterBtn.type = "button";
       enterBtn.className = "btn-gold sm";
-      enterBtn.title = "调用 seat.enter 打开终端或复制接入命令";
-      enterBtn.append(iconEl(document, "terminal", { size: 12 }), t("span", "进入"));
+      enterBtn.title = "Open terminal or copy attach command (seat.enter)";
+      enterBtn.append(iconEl(document, "terminal", { size: 12 }), t("span", "Enter"));
       enterBtn.addEventListener("click", () => {
         void enterSeatAction(seat, line ?? "", enterBtn);
       });
@@ -421,8 +420,8 @@ export function createSeatDrawerController(deps) {
         const startBtn = document.createElement("button");
         startBtn.type = "button";
         startBtn.className = "btn-subtle sm";
-        startBtn.title = "恢复 / 启动声明席位 (seat.start)";
-        startBtn.append(iconEl(document, "play", { size: 11 }), t("span", "启动"));
+        startBtn.title = "Start seat (seat.start)";
+        startBtn.append(iconEl(document, "play", { size: 11 }), t("span", "Start"));
         startBtn.addEventListener("click", () => {
           void lifecycleSeatAction("seat.start", seat, line ?? "", startBtn);
         });
@@ -432,8 +431,8 @@ export function createSeatDrawerController(deps) {
         const stopBtn = document.createElement("button");
         stopBtn.type = "button";
         stopBtn.className = "btn-subtle sm";
-        stopBtn.title = "停止并暂停声明席位 (seat.stop)";
-        stopBtn.append(iconEl(document, "stop", { size: 11 }), t("span", "停止"));
+        stopBtn.title = "Stop seat (seat.stop)";
+        stopBtn.append(iconEl(document, "stop", { size: 11 }), t("span", "Stop"));
         stopBtn.addEventListener("click", () => {
           void lifecycleSeatAction("seat.stop", seat, line ?? "", stopBtn);
         });
@@ -443,8 +442,8 @@ export function createSeatDrawerController(deps) {
         const clrBtn = document.createElement("button");
         clrBtn.type = "button";
         clrBtn.className = "btn-subtle sm";
-        clrBtn.title = "清除故障状态 (seat.clear)";
-        clrBtn.append(iconEl(document, "refresh", { size: 11 }), t("span", "清除"));
+        clrBtn.title = "Clear failure (seat.clear)";
+        clrBtn.append(iconEl(document, "refresh", { size: 11 }), t("span", "Clear"));
         clrBtn.addEventListener("click", () => {
           void lifecycleSeatAction("seat.clear", seat, line ?? "", clrBtn);
         });
@@ -458,7 +457,7 @@ export function createSeatDrawerController(deps) {
     if (sq !== null) {
       qSec.hidden = false;
       qSec.replaceChildren(
-        t("div", sq.title || "等待人工处理", { className: "drawer-subhead" }),
+        t("div", sq.title || "Waiting for input", { className: "drawer-subhead" }),
         t("p", sq.detail || sq.text || "", { multiline: true }),
       );
       if (sq.optionItems.length > 0) {
@@ -473,28 +472,20 @@ export function createSeatDrawerController(deps) {
       qSec.replaceChildren();
     }
 
-    // Context health & worktree telemetry (strictly from spec signals)
+    // Context health & reference links (strictly from spec signals)
     const healthSec = el("drawer-health-sec");
     const ctxVal = !isForeign ? context(o) : null;
     const health = ctxVal !== null ? contextHealth(ctxVal) : null;
-    const wt = !isForeign ? extractWorktreeStatus(o) : null;
     const refLinks =
       !isForeign && typeof o?.["waiting_for"] === "string" ? parseLinks(o["waiting_for"]) : [];
-    if (health !== null || wt !== null || refLinks.length > 0) {
+    if (health !== null || refLinks.length > 0) {
       healthSec.hidden = false;
       healthSec.replaceChildren();
       if (health !== null) {
         const bar = document.createElement("div");
         bar.className = `ctx-health-pill is-${health.tier}`;
-        bar.append(t("span", `上下文用量 ${health.pct}% · ${health.label}`));
+        bar.append(t("span", `Context ${health.pct}% · ${health.label}`));
         healthSec.append(bar);
-      }
-      if (wt !== null) {
-        healthSec.append(
-          t("span", `git: ${wt.branch}${wt.dirty ? ` (${wt.dirtyCount} 处未提交)` : " (干净)"}`, {
-            className: "badge-muted mono",
-          }),
-        );
       }
       for (const lk of refLinks.slice(0, 4)) {
         const a = document.createElement("a");
@@ -516,7 +507,7 @@ export function createSeatDrawerController(deps) {
     if (bg !== null) {
       bgSec.hidden = false;
       bgSec.replaceChildren(
-        t("div", `后台任务 (${bg.count})`, { className: "drawer-subhead" }),
+        t("div", `Background tasks (${bg.count})`, { className: "drawer-subhead" }),
         t("p", bg.summary, { className: "hint" }),
       );
     } else {
@@ -554,24 +545,8 @@ export function createSeatDrawerController(deps) {
 
     // Latest completion result card (read-only)
     const resSec = el("drawer-result-sec");
-    const comp = !isForeign ? seatCompletion(o) : null;
-    if (comp !== null && comp.body !== "") {
-      resSec.hidden = false;
-      const head = document.createElement("div");
-      head.className = "dr-head";
-      const dur = formatDurationShort(comp.durationMs);
-      head.append(t("span", `${comp.title}${dur ? ` · ${dur}` : ""}`, { className: "dr-badge" }));
-      resSec.replaceChildren(
-        head,
-        renderPlainText(document, comp.body, {
-          collapsible: true,
-          collapseLines: 14,
-        }),
-      );
-    } else {
-      resSec.hidden = true;
-      resSec.replaceChildren();
-    }
+    resSec.hidden = true;
+    resSec.replaceChildren();
 
     // Full state object metadata
     const detailDl = el("drawer-detail");

@@ -29,16 +29,16 @@ const OFFLINE_FILL = "#d8d5cc";
 
 /** @type {readonly AvatarSkin[]} */
 export const AVATAR_SKINS = [
-  { id: "apricot", name: "奶油黄", hex: "#FFE08A" },
-  { id: "coral", name: "珊瑚橘", hex: "#FF8566" },
-  { id: "mint", name: "薄荷绿", hex: "#74D680" },
-  { id: "sky", name: "天青蓝", hex: "#6EC6F8" },
-  { id: "berry", name: "莓果粉", hex: "#FF7B93" },
-  { id: "lilac", name: "丁香紫", hex: "#B49BFF" },
-  { id: "aqua", name: "海盐青", hex: "#5CD6C8" },
-  { id: "lemon", name: "柠檬黄", hex: "#FFD95A" },
-  { id: "peach", name: "蜜桃杏", hex: "#FFA88C" },
-  { id: "porcelain", name: "暖白瓷", hex: "#FFFFFF", rim: "#DDD9CE" },
+  { id: "apricot", name: "Apricot", hex: "#FFE08A" },
+  { id: "coral", name: "Coral", hex: "#FF8566" },
+  { id: "mint", name: "Mint", hex: "#74D680" },
+  { id: "sky", name: "Sky", hex: "#6EC6F8" },
+  { id: "berry", name: "Berry", hex: "#FF7B93" },
+  { id: "lilac", name: "Lilac", hex: "#B49BFF" },
+  { id: "aqua", name: "Aqua", hex: "#5CD6C8" },
+  { id: "lemon", name: "Lemon", hex: "#FFD95A" },
+  { id: "peach", name: "Peach", hex: "#FFA88C" },
+  { id: "porcelain", name: "Porcelain", hex: "#FFFFFF", rim: "#DDD9CE" },
 ];
 
 /** @type {Record<string, AvatarSkin>} */
@@ -46,22 +46,22 @@ const SKIN_BY_ID = Object.fromEntries(AVATAR_SKINS.map((s) => [s.id, s]));
 
 /** @type {readonly AvatarOption[]} */
 export const AVATAR_HATS = [
-  { id: "none", name: "无" },
-  { id: "captain", name: "船长帽" },
-  { id: "hardhat", name: "安全帽" },
-  { id: "headphones", name: "大耳机" },
-  { id: "postman", name: "邮差帽" },
-  { id: "books", name: "叠小书" },
-  { id: "windup", name: "金发条" },
+  { id: "none", name: "None" },
+  { id: "captain", name: "Captain" },
+  { id: "hardhat", name: "Hardhat" },
+  { id: "headphones", name: "Headphones" },
+  { id: "postman", name: "Postman" },
+  { id: "books", name: "Books" },
+  { id: "windup", name: "Wind-up" },
 ];
 
 /** @type {readonly AvatarOption[]} */
 export const AVATAR_EYEWEAR = [
-  { id: "none", name: "无" },
-  { id: "magnifier", name: "放大镜" },
-  { id: "square-glasses", name: "方框镜" },
-  { id: "round-glasses", name: "圆框镜" },
-  { id: "sunglasses", name: "酷墨镜" },
+  { id: "none", name: "None" },
+  { id: "magnifier", name: "Magnifier" },
+  { id: "square-glasses", name: "Square" },
+  { id: "round-glasses", name: "Round" },
+  { id: "sunglasses", name: "Shades" },
 ];
 
 /**
@@ -97,7 +97,7 @@ function svgEl(doc, tag, attrs = {}, children = []) {
  */
 const SHAPES = {
   circle: {
-    name: "胖圆球",
+    name: "Orb",
     top: { x: 46, y: 31, rot: -11 },
     eyes: { x: 50, y: 56 },
     sides: { lx: 21, rx: 79, y: 57 },
@@ -114,7 +114,7 @@ const SHAPES = {
     },
   },
   bean: {
-    name: "饱满豌豆",
+    name: "Bean",
     top: { x: 56, y: 27, rot: 7 },
     eyes: { x: 53, y: 52 },
     sides: { lx: 31, rx: 78, y: 55 },
@@ -129,7 +129,7 @@ const SHAPES = {
     },
   },
   pillow: {
-    name: "四角靠枕",
+    name: "Squircle",
     top: { x: 50, y: 38, rot: 0 },
     eyes: { x: 50, y: 58 },
     sides: { lx: 22, rx: 78, y: 58 },
@@ -144,7 +144,7 @@ const SHAPES = {
     },
   },
   oval: {
-    name: "宽扁汤圆",
+    name: "Mochi",
     top: { x: 50, y: 36, rot: 0 },
     eyes: { x: 50, y: 60 },
     sides: { lx: 18, rx: 82, y: 60 },
@@ -159,7 +159,7 @@ const SHAPES = {
     },
   },
   onigiri: {
-    name: "饱满饭团",
+    name: "Onigiri",
     top: { x: 50, y: 28, rot: 0 },
     eyes: { x: 50, y: 55 },
     sides: { lx: 24, rx: 76, y: 58 },
@@ -174,7 +174,7 @@ const SHAPES = {
     },
   },
   cloud: {
-    name: "不规则云",
+    name: "Cloud",
     top: { x: 61, y: 39, rot: 14 },
     eyes: { x: 48, y: 59 },
     sides: { lx: 19, rx: 81, y: 60 },
@@ -205,7 +205,7 @@ const SHAPES = {
     },
   },
   gourd: {
-    name: "海盐肥墩",
+    name: "Pudding",
     top: { x: 50, y: 37, rot: 0 },
     eyes: { x: 50, y: 58 },
     sides: { lx: 23, rx: 77, y: 58 },
@@ -220,7 +220,7 @@ const SHAPES = {
     },
   },
   pear: {
-    name: "胖梨水滴",
+    name: "Drop",
     top: { x: 50, y: 34, rot: 0 },
     eyes: { x: 50, y: 61 },
     sides: { lx: 24, rx: 76, y: 63 },
@@ -243,7 +243,7 @@ const SHAPES = {
 export const ROLE_PRESETS = {
   hub: {
     roleId: "hub",
-    roleZh: "总控",
+    roleZh: "Hub",
     shape: "circle",
     eyes: "glancing",
     badge: "none",
@@ -253,7 +253,7 @@ export const ROLE_PRESETS = {
   },
   research: {
     roleId: "research",
-    roleZh: "调研",
+    roleZh: "Research",
     shape: "bean",
     eyes: "wink-peek",
     badge: "none",
@@ -263,7 +263,7 @@ export const ROLE_PRESETS = {
   },
   testing: {
     roleId: "testing",
-    roleZh: "测试",
+    roleZh: "QA",
     shape: "pillow",
     eyes: "lookup",
     badge: "none",
@@ -273,7 +273,7 @@ export const ROLE_PRESETS = {
   },
   coding: {
     roleId: "coding",
-    roleZh: "开发",
+    roleZh: "Dev",
     shape: "oval",
     eyes: "coder",
     badge: "none",
@@ -283,7 +283,7 @@ export const ROLE_PRESETS = {
   },
   security: {
     roleId: "security",
-    roleZh: "安全",
+    roleZh: "Security",
     shape: "onigiri",
     eyes: "glancing",
     badge: "shield",
@@ -293,7 +293,7 @@ export const ROLE_PRESETS = {
   },
   inbox: {
     roleId: "inbox",
-    roleZh: "收件箱",
+    roleZh: "Inbox",
     shape: "cloud",
     eyes: "happy-arc",
     badge: "envelope",
@@ -303,7 +303,7 @@ export const ROLE_PRESETS = {
   },
   memory: {
     roleId: "memory",
-    roleZh: "记忆",
+    roleZh: "Memory",
     shape: "gourd",
     eyes: "glancing",
     badge: "none",
@@ -313,7 +313,7 @@ export const ROLE_PRESETS = {
   },
   cron: {
     roleId: "cron",
-    roleZh: "定时",
+    roleZh: "Cron",
     shape: "pear",
     eyes: "star",
     badge: "none",

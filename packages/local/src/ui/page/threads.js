@@ -207,10 +207,10 @@ function messageNeedsReason(t) {
   const lastTo = recipient(last.subject);
   const kind = effectiveKind(last);
   if (kind === "question" || kind === "review") {
-    return kind === "question" ? "显式提问" : "等待审阅";
+    return kind === "question" ? "Question" : "Review";
   }
   if (lastTo?.kind === "person" && last.from?.kind !== "person" && kind !== "progress") {
-    return "待你回复";
+    return "Needs reply";
   }
   return null;
 }
@@ -246,11 +246,11 @@ function classifyThread(t, states, threads, latestOpenBySeat, seatsWithMessageNe
     if (o["state"] === "blocked") {
       return {
         status: "needs_you",
-        reason: attention?.kind === "question" ? `${seat} 提问` : `${seat} 等批准`,
+        reason: attention?.kind === "question" ? `${seat} asked` : `${seat} waiting`,
         source: "seat",
       };
     }
-    return { status: "needs_you", reason: `${seat} 失败`, source: "seat" };
+    return { status: "needs_you", reason: `${seat} failed`, source: "seat" };
   }
 
   // 4. Active: any assignee seat is working/running (on its latest open thread) or a child is active/needs_you.
@@ -368,18 +368,18 @@ export function threadOrder(/** @type {Thread} */ a, /** @type {Thread} */ b) {
 
 /** Display labels for honest 4-state thread statuses. */
 export const STATUS_TEXT = {
-  needs_you: "等你",
-  active: "活跃",
-  quiet: "静默",
-  done: "已结束",
+  needs_you: "Needs you",
+  active: "Active",
+  quiet: "Quiet",
+  done: "Done",
 };
 
 /** Display labels for trusted envelope kinds. */
 export const KIND_TEXT = {
-  progress: "进展",
-  question: "提问",
-  review: "待审",
-  done: "完成",
+  progress: "Progress",
+  question: "Question",
+  review: "Review",
+  done: "Done",
 };
 
 /** The top of the tree a thread is in (following `parent`). @param {Map<string, Thread>} threads @param {string} id */
@@ -474,8 +474,8 @@ export function seatActivity(o) {
   const tool = typeof act["last_tool"] === "string" ? act["last_tool"] : null;
   const steps = typeof act["steps_this_turn"] === "number" ? act["steps_this_turn"] : null;
   if (tool === null && steps === null) return null;
-  if (tool !== null && steps !== null) return `${tool} · 第 ${steps} 步`;
-  return tool !== null ? `工具 ${tool}` : `第 ${steps} 步`;
+  if (tool !== null && steps !== null) return `${tool} · step ${steps}`;
+  return tool !== null ? `tool ${tool}` : `step ${steps}`;
 }
 
 /**
@@ -577,7 +577,7 @@ export function classifyWebAlertState(items, inbox, otherLineCount, workingCount
     return {
       tone: /** @type {"alert"} */ ("alert"),
       favicon: "icon-alert.svg",
-      title: `🔴 (${total} · 含预警) batolin`,
+      title: `🔴 (${total} alert) batolin`,
       total,
     };
   }
@@ -585,7 +585,7 @@ export function classifyWebAlertState(items, inbox, otherLineCount, workingCount
     return {
       tone: /** @type {"question"} */ ("question"),
       favicon: "icon-question.svg",
-      title: `❓ (${total} 待拍板) batolin`,
+      title: `❓ (${total} pending) batolin`,
       total,
     };
   }
@@ -642,7 +642,7 @@ export function seatAttentionKey(seat, o) {
   const rawDetail =
     sq?.text ??
     (typeof o["waiting_for"] === "string" && o["waiting_for"] !== "" ? o["waiting_for"] : null) ??
-    (isQ ? "席位向你提问" : "等待在宿主中批准命令");
+    (isQ ? "Seat asked a question" : "Waiting for host approval");
   return `seat:${seat}:${isQ ? "question" : "permission"}:${String(sq?.toolUseId ?? att?.since ?? rawDetail)}`;
 }
 
@@ -732,7 +732,7 @@ export function attentionItems(states, threads, localDevice, priorityOverrides =
         (typeof o["waiting_for"] === "string" && o["waiting_for"] !== ""
           ? o["waiting_for"]
           : null) ??
-        (isQ ? "席位向你提问" : "等待在宿主中批准命令");
+        (isQ ? "Seat asked a question" : "Waiting for host approval");
       const key = seatAttentionKey(seat, o);
       const priority = deriveDecisionPriority(
         {
@@ -748,12 +748,12 @@ export function attentionItems(states, threads, localDevice, priorityOverrides =
         kind: isQ ? "question" : "permission",
         priority,
         badge: isIdeAsk
-          ? "IDE 提问"
+          ? "IDE question"
           : isQ
-            ? "等你回答"
+            ? "Needs answer"
             : sq?.tool
-              ? `需批准 · ${sq.tool}`
-              : "需宿主批准",
+              ? `Approval · ${sq.tool}`
+              : "Host approval",
         title: `${seat} · ${where}`,
         detail: `${toolPrefix}${rawDetail}`,
         where,
@@ -762,12 +762,12 @@ export function attentionItems(states, threads, localDevice, priorityOverrides =
         ...(th !== undefined ? { threadId: th.id } : {}),
         actionLabel:
           (sq?.optionItems.length ?? 0) > 0
-            ? "决策"
+            ? "Decide"
             : isIdeAsk
-              ? "去 IDE 回答"
+              ? "Answer in IDE"
               : isQ
-                ? "去回复"
-                : "进入宿主",
+                ? "Reply"
+                : "Open host",
         actionType:
           (sq?.optionItems.length ?? 0) > 0
             ? "decide"
@@ -783,12 +783,12 @@ export function attentionItems(states, threads, localDevice, priorityOverrides =
         key,
         kind: "failed",
         priority: deriveDecisionPriority({ kind: "failed" }, priorityOverrides.get(key) ?? null),
-        badge: st === "start_failed" ? "启动失败" : "反复失败",
+        badge: st === "start_failed" ? "Start failed" : "Failed",
         title: `${seat} · ${where}`,
-        detail: String(o["waiting_for"] ?? "实例异常停止，需重新启动或清除状态"),
+        detail: String(o["waiting_for"] ?? "Stopped with error; restart or clear state"),
         where,
         seat,
-        actionLabel: "清除状态",
+        actionLabel: "Clear state",
         actionType: "clear",
       });
     }
@@ -798,12 +798,12 @@ export function attentionItems(states, threads, localDevice, priorityOverrides =
         key,
         kind: "quota",
         priority: deriveDecisionPriority({ kind: "quota" }, priorityOverrides.get(key) ?? null),
-        badge: "额度触顶",
+        badge: "Quota reached",
         title: `${seat} · ${String(o["account"] ?? o["host"] ?? "-")}`,
-        detail: "该席位对应账号额度已触顶，派发前请检查账号余量",
+        detail: "Account quota reached; check quota before dispatching.",
         where,
         seat,
-        actionLabel: "查看账号",
+        actionLabel: "View accounts",
         actionType: "accounts",
       });
     }
@@ -840,12 +840,12 @@ export function attentionItems(states, threads, localDevice, priorityOverrides =
         { kind: "person_msg", title: th.title, detail: snippet },
         priorityOverrides.get(key) ?? null,
       ),
-      badge: th.needsReason ?? "等你处理",
+      badge: th.needsReason ?? "Needs you",
       title: `${from} · ${th.title}`,
       detail: snippet,
       where: localDevice,
       threadId: th.id,
-      actionLabel: "打开线程",
+      actionLabel: "Open thread",
       actionType: "thread",
     });
   }
@@ -1023,7 +1023,7 @@ export function dispatchGuard(targetObj, targetName, hubName, localDevice) {
     return {
       blocked: true,
       level: /** @type {"error"} */ ("error"),
-      reason: `席位 ${targetName} 正在等待宿主批准命令：请通过「进入」在 ${device} 的宿主终端处理。`,
+      reason: `Seat ${targetName} is waiting for host approval. Click Enter to open its terminal on ${device}.`,
       bypassingHub,
       remote,
       device,
@@ -1035,7 +1035,7 @@ export function dispatchGuard(targetObj, targetName, hubName, localDevice) {
     return {
       blocked: true,
       level: /** @type {"error"} */ ("error"),
-      reason: `席位 ${targetName} 处于 ${state} 状态，请先重启实例或清除故障状态后再派发。`,
+      reason: `Seat ${targetName} is ${state}; restart or clear its error state first.`,
       bypassingHub,
       remote,
       device,
@@ -1050,9 +1050,9 @@ export function dispatchGuard(targetObj, targetName, hubName, localDevice) {
       bypassingHub && !canDirectQuestion ? "warn" : canDirectQuestion ? "info" : "none"
     ),
     reason: canDirectQuestion
-      ? `${targetName} 正在等你回答问题，发送内容将直接送入它的会话。`
+      ? `${targetName} is waiting for your answer; replies go directly to it.`
       : bypassingHub
-        ? `直发给 ${targetName}：总控 ${hubName} 看不到这条消息（可勾选下方 passive 抄送）。`
+        ? `Direct to ${targetName}: hub ${hubName} will not see this unless passive CC is enabled.`
         : "",
     bypassingHub,
     remote,
@@ -1218,20 +1218,20 @@ export function parseLinks(text) {
         label = `${segs[0]}/${segs[1]}`;
       }
     } else if (host.includes("feishu.cn") || host.includes("larkoffice.com")) {
-      provider = "飞书";
+      provider = "Feishu";
       const kindMap = {
-        docx: "文档",
-        wiki: "知识库",
-        base: "多维表格",
-        sheets: "表格",
-        slides: "幻灯片",
+        docx: "Doc",
+        wiki: "Wiki",
+        base: "Base",
+        sheets: "Sheet",
+        slides: "Slides",
       };
       const k = segs[0] ?? "";
-      const kLabel = kindMap[/** @type {keyof typeof kindMap} */ (k)] ?? "链接";
+      const kLabel = kindMap[/** @type {keyof typeof kindMap} */ (k)] ?? "Link";
       label = `${kLabel} ${(segs[1] ?? "").slice(0, 12)}`;
     } else if (host === "figma.com" || host.endsWith(".figma.com")) {
       provider = "Figma";
-      label = decodeURIComponent(segs[2] ?? segs[1] ?? "设计稿").slice(0, 28);
+      label = decodeURIComponent(segs[2] ?? segs[1] ?? "Design").slice(0, 28);
     } else if (host === "linear.app") {
       provider = "Linear";
       const iss = segs.find((s) => /^[A-Z]+-\d+$/.test(s));
@@ -1272,11 +1272,11 @@ export function minutesSince(ts, now) {
 /** Human-friendly relative time in Chinese. @param {string} ts @param {number} now */
 export function agoText(ts, now) {
   const mins = minutesSince(ts, now);
-  if (mins < 1) return "刚刚";
-  if (mins < 60) return `${mins} 分钟前`;
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
   const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs} 小时前`;
-  return `${Math.floor(hrs / 24)} 天前`;
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
 }
 
 /** A time as `HH:MM`, in this browser's time zone. @param {string} ts */
@@ -1768,7 +1768,7 @@ export function evaluatePermissions(rules, states, me, actor) {
             maxDeliver: null,
             canManage,
             boundary,
-            ruleSource: "rules.deny 显式拦截",
+            ruleSource: "rules.deny",
             bypassWarning: false,
           };
         }
@@ -1789,7 +1789,7 @@ export function evaluatePermissions(rules, states, me, actor) {
             maxDeliver: null,
             canManage,
             boundary,
-            ruleSource: "grants.deny 显式拦截",
+            ruleSource: "grants.deny",
             bypassWarning: false,
           };
         }
@@ -1831,7 +1831,7 @@ export function evaluatePermissions(rules, states, me, actor) {
           maxDeliver: bestDeliver,
           canManage: false,
           boundary,
-          ruleSource: `open 跨人气闸 (最高 ${bestDeliver})`,
+          ruleSource: `open gate (max ${bestDeliver})`,
           bypassWarning: false,
         };
       }
@@ -1843,8 +1843,8 @@ export function evaluatePermissions(rules, states, me, actor) {
         boundary,
         ruleSource:
           from === "__person__"
-            ? "跨人默认隔离（需经 open 放行的总控转达）"
-            : "§6.2 跨人零信任默认隔离",
+            ? "Cross-user isolated (route via open hub)"
+            : "§6.2 cross-user isolated by default",
         bypassWarning: false,
       };
     }
@@ -1858,7 +1858,9 @@ export function evaluatePermissions(rules, states, me, actor) {
         maxDeliver: "now",
         canManage: true,
         boundary,
-        ruleSource: bypass ? `操作者直发（绕过 @${hubName} 建议 CC）` : "操作者主控通道",
+        ruleSource: bypass
+          ? `Direct from operator (bypasses @${hubName})`
+          : "Operator direct route",
         bypassWarning: bypass,
       };
     }
@@ -1872,7 +1874,7 @@ export function evaluatePermissions(rules, states, me, actor) {
           maxDeliver: "now",
           canManage,
           boundary,
-          ruleSource: canManage ? "star.hub 总控 + manage 启停权" : "star.hub 总控派发",
+          ruleSource: canManage ? "star.hub + manage" : "star.hub",
           bypassWarning: false,
         };
       }
@@ -1883,7 +1885,7 @@ export function evaluatePermissions(rules, states, me, actor) {
           maxDeliver: "turn",
           canManage,
           boundary,
-          ruleSource: "star.hub 上报回传",
+          ruleSource: "star.hub return route",
           bypassWarning: false,
         };
       }
@@ -1921,8 +1923,7 @@ export function evaluatePermissions(rules, states, me, actor) {
       maxDeliver: null,
       canManage,
       boundary,
-      ruleSource:
-        hubName !== null ? `星形隔离（子席位间需经 @${hubName} 中转）` : "未授予 grants 通道",
+      ruleSource: hubName !== null ? `Star-isolated (route via @${hubName})` : "No grant route",
       bypassWarning: false,
     };
   };
@@ -1988,53 +1989,53 @@ export function evaluatePermissions(rules, states, me, actor) {
 export function dryRunDispatch(rules, states, me, fromActor, toSeat, deliver) {
   const mat = evaluatePermissions(rules, states, me, fromActor);
   const rel = mat.outgoing.get(toSeat);
-  const fromLabel = fromActor === "__person__" ? "你 (YOU)" : `@${fromActor}`;
+  const fromLabel = fromActor === "__person__" ? "you" : `@${fromActor}`;
   if (rel === undefined) {
     return {
       verdict: "deny",
-      headline: "目标席位不存在",
-      detail: `未在当前 Line 中找到 @${toSeat}。`,
-      ruleSource: "状态表",
+      headline: "Target seat not found",
+      detail: `@${toSeat} is not on this line.`,
+      ruleSource: "state",
     };
   }
   if (rel.effect === "deny") {
     return {
       verdict: "deny",
-      headline: `拦截 · 禁止 ${fromLabel} → @${toSeat}`,
-      detail: `命中显式拒绝规则（${rel.ruleSource}），中继/守护进程将直接拒收。`,
+      headline: `Denied · ${fromLabel} → @${toSeat}`,
+      detail: `Matched explicit deny rule (${rel.ruleSource}).`,
       ruleSource: rel.ruleSource,
     };
   }
   if (rel.effect === "isolated") {
     return {
       verdict: "deny",
-      headline: `隔离不可达 · ${fromLabel} ✕ @${toSeat}`,
-      detail: `${rel.ruleSource}。若需互通，必须在 rules.json 中显式声明放行。`,
+      headline: `Isolated · ${fromLabel} ✕ @${toSeat}`,
+      detail: `${rel.ruleSource}. Declare an explicit grant in rules.json to allow traffic.`,
       ruleSource: rel.ruleSource,
     };
   }
   if (deliverRank(deliver) > deliverRank(rel.maxDeliver)) {
     return {
       verdict: "deny",
-      headline: `越权打断被拦 · 最高仅允许 ${rel.maxDeliver}`,
-      detail: `请求送达级别为 ${deliver}，超过规则上限 ${rel.maxDeliver}（${rel.ruleSource}），不允许强行打断对方会话。`,
+      headline: `Blocked · max deliver is ${rel.maxDeliver}`,
+      detail: `Requested ${deliver} exceeds rule limit ${rel.maxDeliver} (${rel.ruleSource}).`,
       ruleSource: rel.ruleSource,
     };
   }
   if (rel.bypassWarning || deliver === "now") {
     return {
       verdict: "warn",
-      headline: `允许但有风险 · ${deliver} → @${toSeat}`,
+      headline: `Allowed with warning · ${deliver} → @${toSeat}`,
       detail: rel.bypassWarning
-        ? `${rel.ruleSource}，且会绕过总控上下文同步。`
-        : `使用 now 级别将立即打断 @${toSeat} 当前推理轮次。`,
+        ? `${rel.ruleSource}; bypasses hub context.`
+        : `now interrupts @${toSeat} immediately.`,
       ruleSource: rel.ruleSource,
     };
   }
   return {
     verdict: "allow",
-    headline: `放行 · ${fromLabel} → @${toSeat} (${deliver})`,
-    detail: `命中 ${rel.ruleSource}${rel.canManage ? "，且持有该席位启停管理权" : ""}。`,
+    headline: `Allowed · ${fromLabel} → @${toSeat} (${deliver})`,
+    detail: `Matched ${rel.ruleSource}${rel.canManage ? " (with manage)" : ""}.`,
     ruleSource: rel.ruleSource,
   };
 }
@@ -2523,33 +2524,6 @@ export function parseInlineTarget(rawText, existingSeats, pools) {
 }
 
 /**
- * Extracts read-only Git worktree telemetry (`branch`, `dirtyCount`, `dirty`) when reported on
- * `signals.worktree` (e.g., local worktree bridge). Returns `null` when absent.
- * @param {Record<string, unknown> | undefined} o
- * @returns {{ branch: string, dirtyCount: number, dirty: boolean, path: string | null } | null}
- */
-export function extractWorktreeStatus(o) {
-  if (o === undefined) return null;
-  const signals = /** @type {{ worktree?: Record<string, unknown> | null } | undefined} */ (
-    o["signals"]
-  );
-  const wt = signals?.worktree;
-  if (wt === null || wt === undefined || typeof wt !== "object") return null;
-  const branch =
-    typeof wt["branch"] === "string" && wt["branch"].trim() !== "" ? wt["branch"].trim() : null;
-  if (branch === null) return null;
-  const dirtyCount =
-    typeof wt["dirty_count"] === "number" &&
-    Number.isFinite(wt["dirty_count"]) &&
-    wt["dirty_count"] >= 0
-      ? Math.round(wt["dirty_count"])
-      : 0;
-  const path =
-    typeof wt["path"] === "string" && wt["path"].trim() !== "" ? wt["path"].trim() : null;
-  return { branch, dirtyCount, dirty: dirtyCount > 0 || Boolean(wt["dirty"]), path };
-}
-
-/**
  * Instant local filter for Collab threads & historical dispatches by keyword (MR/issue ref, seat,
  * opener, title, or message body) and status bucket.
  * @param {Thread[]} roots
@@ -2627,60 +2601,4 @@ export function computeUrgencyLayoutOffsets(nodes, hubName) {
     if (dx !== 0 || dy !== 0) out.set(node.name, { dx, dy });
   }
   return out;
-}
-
-/**
- * @typedef {"RO" | "RW" | "OUT"} SquadPointerAccess
- * @typedef {{ access: SquadPointerAccess, label: string, ref: string }} SquadContextPointer
- * @typedef {{ rev: number, brief: string, pointers: SquadContextPointer[] }} SquadContext
- * @typedef {{
- *   squadId: string | null,
- *   taskTitle: string | null,
- *   notifyPeers: string[],
- *   createdAt: string | null,
- *   injectedRev: number | null,
- * }} SeatEphemeralMeta
- */
-
-export const SQUAD_BRIEF_MAX_CHARS = 600;
-export const SQUAD_POINTER_MAX_ITEMS = 16;
-
-/**
- * Normalizes a Squad's shared MOC context (`brief` + typed `RO`/`RW`/`OUT` pointers + monotonic `rev`).
- * Returns `null` when both brief and pointers are empty.
- * @param {unknown} raw
- * @returns {SquadContext | null}
- */
-export function normalizeSquadContext(raw) {
-  if (raw === null || raw === undefined || typeof raw !== "object") return null;
-  const rec = /** @type {Record<string, unknown>} */ (raw);
-  const revRaw = typeof rec["rev"] === "number" && Number.isFinite(rec["rev"]) ? rec["rev"] : 1;
-  const rev = Math.max(0, Math.floor(revRaw));
-  const brief =
-    typeof rec["brief"] === "string" ? rec["brief"].trim().slice(0, SQUAD_BRIEF_MAX_CHARS) : "";
-  const rawPtrs = Array.isArray(rec["pointers"]) ? rec["pointers"] : [];
-  /** @type {SquadContextPointer[]} */
-  const pointers = [];
-  for (const item of rawPtrs) {
-    if (pointers.length >= SQUAD_POINTER_MAX_ITEMS) break;
-    if (item === null || typeof item !== "object") continue;
-    const pr = /** @type {Record<string, unknown>} */ (item);
-    const accRaw = typeof pr["access"] === "string" ? pr["access"].trim().toUpperCase() : "RO";
-    /** @type {SquadPointerAccess} */
-    const access = accRaw === "RW" ? "RW" : accRaw === "OUT" ? "OUT" : "RO";
-    const ref = typeof pr["ref"] === "string" ? pr["ref"].trim().slice(0, 320) : "";
-    if (ref === "") continue;
-    const rawLbl = typeof pr["label"] === "string" ? pr["label"].trim().slice(0, 80) : "";
-    const label =
-      rawLbl !== ""
-        ? rawLbl
-        : access === "RW"
-          ? "Shared Ledger"
-          : access === "OUT"
-            ? "Artifact Dir"
-            : "Squad MOC";
-    pointers.push({ access, label, ref });
-  }
-  if (brief === "" && pointers.length === 0) return null;
-  return { rev: Math.max(1, rev), brief, pointers };
 }

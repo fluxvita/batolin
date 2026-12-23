@@ -1,0 +1,297 @@
+// Thread timeline rail docked below the board canvas.
+
+import { te } from "./canvas-shared.js";
+import { keyedList } from "./dom.js";
+import { iconEl } from "./icons.js";
+import { visible } from "./text.js";
+import {
+  clock,
+  deviceCoverage,
+  isThreadRelevantToMe,
+  rootOf,
+  taskTreeSummary,
+  threadOrder,
+} from "./threads.js";
+
+/**
+ * Layer 3: Bottom Interactive Task Timeline Rail (Single-Line & Multi-Line Parallel mode).
+ *
+ * @param {{
+ *   doc: Document,
+ *   filtersEl: HTMLElement,
+ *   covEl: HTMLElement,
+ *   hintEl: HTMLElement,
+ *   bodyEl: HTMLElement,
+ *   objects: Map<string, Record<string, unknown>>,
+ *   messages: Map<string, import("./threads.js").Envelope>,
+ *   threads: Map<string, import("./threads.js").Thread>,
+ *   localDevice: string,
+ *   me: string,
+ *   filter: "all" | "needs" | "mine",
+ *   highlightedThread: string | null,
+ *   selectedSeat: string | null,
+ *   constellationMode: boolean,
+ *   multiLineRows?: {
+ *     line: string,
+ *     summary: import("./threads.js").TaskTreeSummary,
+ *     threads: Map<string, import("./threads.js").Thread>,
+ *     objects: Map<string, Record<string, unknown>>,
+ *   }[],
+ *   onFilterChange: (f: "all" | "needs" | "mine") => void,
+ *   onHighlightThread: (rootId: string | null) => void,
+ *   onHoverThread?: (rootId: string | null) => void,
+ *   onOpenThread: (threadId: string) => void,
+ *   onInspectSeat: (seat: string) => void,
+ *   onCloseThread: (rootId: string) => void,
+ *   onJumpLineThread: (line: string, rootId: string) => void,
+ * }} ctx
+ */
+export function renderTimelineRail(ctx) {
+  const { doc, filtersEl, covEl, hintEl, bodyEl } = ctx;
+  const isMulti = ctx.constellationMode && ctx.multiLineRows !== undefined;
+
+  /** @type {{ key: string, line: string | null, summary: import("./threads.js").TaskTreeSummary, threads: Map<string, import("./threads.js").Thread>, objects: Map<string, Record<string, unknown>> }[]} */
+  let entries;
+  if (isMulti) {
+    entries = (ctx.multiLineRows ?? []).map((r) => ({
+      key: `${r.line}|${r.summary.root.id}`,
+      line: r.line,
+      summary: r.summary,
+      threads: r.threads,
+      objects: r.objects,
+    }));
+  } else {
+    const allRoots = [...ctx.threads.values()].filter((t) => t.parent === null).sort(threadOrder);
+    entries = allRoots
+      .map((r) => taskTreeSummary(r.id, ctx.threads, ctx.objects))
+      .filter((s) => s !== null)
+      .map((summary) => ({
+        key: summary.root.id,
+        line: null,
+        summary,
+        threads: ctx.threads,
+        objects: ctx.objects,
+      }));
+  }
+
+  const countNeeds = entries.filter(
+    (e) => e.summary.root.status === "needs_you" || e.summary.blockedSeats.length > 0,
+  ).length;
+  const countMine = entries.filter((e) =>
+    isThreadRelevantToMe(e.summary.root, e.threads, ctx.me),
+  ).length;
+
+  /** @type {const} */
+  const filterDefs = [
+    {
+      key: /** @type {const} */ ("all"),
+      icon: "layers",
+      label: isMulti ? "All lines" : "All",
+      count: entries.length,
+    },
+    { key: /** @type {const} */ ("needs"), icon: "alert", label: "Blocked", count: countNeeds },
+    { key: /** @type {const} */ ("mine"), icon: "person", label: "Mine", count: countMine },
+  ];
+
+  keyedList(
+    filtersEl,
+    filterDefs,
+    (d) => d.key,
+    (d) => {
+      const b = doc.createElement("button");
+      b.type = "button";
+      b.className = "tl-fbtn";
+      b.title = `${d.label} (${d.count})`;
+      b.setAttribute("aria-label", d.label);
+      b.append(
+        iconEl(doc, d.icon, { size: 11 }),
+        te(doc, "span", String(d.count), { className: "tl-fcnt" }),
+      );
+      b.addEventListener("click", () => ctx.onFilterChange(d.key));
+      return b;
+    },
+    (node, d) => {
+      node.className = `tl-fbtn${ctx.filter === d.key ? " is-on" : ""}`;
+      node.title = `${d.label} (${d.count})`;
+      const c = node.querySelector(".tl-fcnt");
+      if (c !== null) c.textContent = String(d.count);
+    },
+  );
+
+  const cov = deviceCoverage(ctx.objects.values(), ctx.localDevice);
+  covEl.hidden = isMulti || !cov.partial;
+  if (!isMulti && cov.partial) {
+    covEl.replaceChildren(
+      iconEl(doc, "server", { size: 11 }),
+      te(doc, "span", `${cov.visibleDevices}/${cov.totalDevices}`),
+    );
+    covEl.title = `Showing messages seen by this device (${cov.localDevice}) only; remote devices (${cov.remoteDevices.join(", ")}) require sync.`;
+  }
+
+  const filtered = entries.filter((e) => {
+    const s = e.summary;
+    if (ctx.filter === "needs") return s.root.status === "needs_you" || s.blockedSeats.length > 0;
+    if (ctx.filter === "mine") return isThreadRelevantToMe(s.root, e.threads, ctx.me);
+    return true;
+  });
+
+  hintEl.replaceChildren();
+  const hintsWrap = doc.createElement("span");
+  hintsWrap.className = "tl-kbd-hints";
+  const addKbd = (/** @type {string} */ k, /** @type {string} */ tip) => {
+    const node = te(doc, "kbd", k);
+    node.title = tip;
+    hintsWrap.append(node);
+  };
+  if (isMulti) {
+    addKbd("G", "Back to line");
+    addKbd("⌘K", "Quick jump");
+  } else if (ctx.highlightedThread !== null) {
+    addKbd("Esc", "Clear filter");
+  } else {
+    addKbd("P", "Permission lens");
+    addKbd("G", "All lines");
+    addKbd("⌘K", "Quick jump");
+  }
+  hintEl.append(hintsWrap);
+
+  if (filtered.length === 0) {
+    bodyEl.replaceChildren(
+      te(doc, "div", "No threads match this filter", { className: "tl-empty" }),
+    );
+    return;
+  }
+
+  keyedList(
+    bodyEl,
+    filtered,
+    (e) => e.key,
+    () => {
+      const row = doc.createElement("div");
+      row.className = "tl-row";
+      const meta = doc.createElement("div");
+      meta.className = "tl-row-meta";
+      const track = doc.createElement("div");
+      track.className = "tl-track";
+      row.append(meta, track);
+      return row;
+    },
+    (node, entry) => {
+      const s = entry.summary;
+      const isHi =
+        !isMulti &&
+        (ctx.highlightedThread === s.root.id ||
+          (ctx.highlightedThread !== null &&
+            ctx.threads.has(ctx.highlightedThread) &&
+            rootOf(ctx.threads, ctx.highlightedThread) === s.root.id));
+      node.className = `tl-row st-${s.root.status}${isHi ? " is-hi" : ""}`;
+      /** @type {HTMLElement} */ (node).onclick = () => {
+        if (entry.line !== null) {
+          ctx.onJumpLineThread(entry.line, s.root.id);
+        } else {
+          ctx.onHighlightThread(isHi ? null : s.root.id);
+        }
+      };
+      /** @type {HTMLElement} */ (node).onmouseenter = () => {
+        if (entry.line === null) ctx.onHoverThread?.(s.root.id);
+      };
+      /** @type {HTMLElement} */ (node).onmouseleave = () => {
+        if (entry.line === null) ctx.onHoverThread?.(null);
+      };
+
+      const meta = /** @type {HTMLElement} */ (node.children[0]);
+      const track = /** @type {HTMLElement} */ (node.children[1]);
+
+      meta.replaceChildren();
+      if (entry.line !== null) {
+        meta.append(te(doc, "span", entry.line, { className: "tl-line-pill" }));
+      }
+      const stDot = doc.createElement("i");
+      stDot.className = "tl-st-dot";
+      meta.append(stDot);
+      if (s.anchorSource !== null) {
+        const aic = doc.createElement("span");
+        aic.className = "tl-anchor-ic";
+        aic.title = `Source: ${s.anchorSource}`;
+        aic.append(iconEl(doc, "source", { size: 12 }));
+        meta.append(aic);
+      }
+      const ttl = te(doc, "span", s.root.title, { className: "tl-title" });
+      ttl.title = visible(s.root.title);
+      meta.append(ttl);
+
+      if (s.totalChildren > 0) {
+        const rp = doc.createElement("span");
+        rp.className = `tl-rollup${s.blockedSeats.length > 0 ? " has-block" : ""}`;
+        rp.textContent =
+          s.blockedSeats.length > 0
+            ? `${s.doneChildren}/${s.totalChildren} !`
+            : `${s.doneChildren}/${s.totalChildren}`;
+        rp.title = `Sub-threads ${s.doneChildren}/${s.totalChildren}${s.blockedSeats.length > 0 ? ` · blocked: ${s.blockedSeats.join(", ")}` : ""}`;
+        meta.append(rp);
+      }
+
+      if (!isMulti) {
+        const acts = doc.createElement("div");
+        acts.className = "tl-row-acts";
+        if (s.root.status !== "done") {
+          const closeBtn = doc.createElement("button");
+          closeBtn.type = "button";
+          closeBtn.className = "ic-btn sm";
+          closeBtn.title = "Mark done locally";
+          closeBtn.append(iconEl(doc, "check", { size: 12 }));
+          closeBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            ctx.onCloseThread(s.root.id);
+          });
+          acts.append(closeBtn);
+        }
+        const openBtn = doc.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "ic-btn sm";
+        openBtn.title = "Open full thread";
+        openBtn.append(iconEl(doc, "external-arrow", { size: 11 }));
+        openBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          ctx.onOpenThread(s.root.id);
+        });
+        acts.append(openBtn);
+        meta.append(acts);
+      }
+
+      track.replaceChildren();
+      for (let i = 0; i < s.events.length; i++) {
+        const ev = /** @type {import("./threads.js").TimelineChip} */ (s.events[i]);
+        if (i > 0) {
+          const line = doc.createElement("span");
+          line.className = "tl-connector";
+          track.append(line);
+        }
+        const chip = doc.createElement("span");
+        chip.className = `tl-node is-${ev.status}`;
+        const evIcon =
+          ev.status === "done"
+            ? "check"
+            : ev.status === "blocked"
+              ? "alert"
+              : ev.status === "working"
+                ? "pulse"
+                : "threads";
+        chip.append(iconEl(doc, evIcon, { size: 11 }), te(doc, "span", `@${ev.label}`));
+        chip.title = `@${ev.seat} · ${clock(ev.ts)}`;
+        chip.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (entry.line !== null) {
+            ctx.onJumpLineThread(entry.line, s.root.id);
+            return;
+          }
+          ctx.onHighlightThread(s.root.id);
+          if (ctx.objects.has(ev.seat)) ctx.onInspectSeat(ev.seat);
+          else ctx.onOpenThread(ev.threadId);
+        });
+        track.append(chip);
+      }
+      track.append(te(doc, "span", clock(s.root.updated), { className: "tl-time" }));
+    },
+  );
+}

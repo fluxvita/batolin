@@ -80,9 +80,9 @@ export function formatRelativeShort(iso, nowMs = Date.now()) {
   const ts = Date.parse(iso);
   if (Number.isNaN(ts)) return "";
   const diffSec = Math.max(0, Math.round((nowMs - ts) / 1000));
-  if (diffSec < 45) return "刚刚";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分钟前`;
-  if (diffSec < 86_400) return `${Math.floor(diffSec / 3600)}小时前`;
+  if (diffSec < 45) return "just now";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86_400) return `${Math.floor(diffSec / 3600)}h ago`;
   const d = new Date(ts);
   const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -129,12 +129,12 @@ export function renderPlainText(doc, rawText, options = {}) {
     const toggle = doc.createElement("button");
     toggle.type = "button";
     toggle.className = "md-expand-btn";
-    toggle.textContent = startExpanded ? "收起" : "展开全文";
+    toggle.textContent = startExpanded ? "Collapse" : "Show more";
     toggle.addEventListener("click", (ev) => {
       ev.stopPropagation();
       const nextExpanded = content.classList.contains("is-clamped");
       content.classList.toggle("is-clamped", !nextExpanded);
-      toggle.textContent = nextExpanded ? "收起" : "展开全文";
+      toggle.textContent = nextExpanded ? "Collapse" : "Show more";
       options.onToggleExpand?.(nextExpanded);
     });
     root.appendChild(toggle);
