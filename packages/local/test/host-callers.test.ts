@@ -278,6 +278,8 @@ test("the process table is the system's ps, whatever the caller's environment", 
   writeFileSync(show, "#!/bin/sh\nenv\n", { mode: 0o755 });
   const given = await runPs([], { timeout: 5_000, maxBuffer: 100_000 }, [show]);
   assert.match(given, /^LC_ALL=C$/m);
+  // Start times in UTC, whatever this process's own time zone (process-start.ts).
+  assert.match(given, /^TZ=UTC0$/m);
   assert.doesNotMatch(given, /^COLUMNS=|fakeps/m);
   // None where it is looked for: no table, and the caller is then a session's (4.2).
   const o = { timeout: 1_000, maxBuffer: 1_000 };
