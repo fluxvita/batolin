@@ -10,6 +10,7 @@
 import { boundDevice, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { checkCode } from "../hub/device/register.ts";
 import { type RulesChange, rulesChanges } from "../hub/proposals/rules-diff.ts";
+import { isDefaultRules } from "../local/line-files.ts";
 import { visible } from "./picker.ts";
 
 interface Shown {
@@ -126,6 +127,14 @@ export function confirmPage(content: Record<string, unknown>): string[] {
       );
       break;
     case "line.create":
+      // The default ones in a line: whole, they push what matters off the screen.
+      if (isDefaultRules(String(params["rules"] ?? ""))) {
+        lines.push(
+          `  create line "${text(params["name"])}" with the default rules: any seat name, every seat may write to every other, no source publishes`,
+          ...joiningLines(params["joining"]),
+        );
+        break;
+      }
       lines.push(
         `  create line "${text(params["name"])}"; what its rules give by name:`,
         ...givenByName(String(params["rules"] ?? ""), String(params["name"] ?? ""), params),

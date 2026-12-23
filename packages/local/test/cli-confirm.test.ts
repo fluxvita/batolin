@@ -19,6 +19,7 @@ import { confirmationPreimage } from "../src/hub/lan/confirm-preimage.ts";
 import { initHub } from "../src/hub/lan/hub-data.ts";
 import { openLanStores, startLanHub } from "../src/hub/lan/start.ts";
 import { canonicalize } from "../src/hub/proposals/jcs.ts";
+import { defaultRulesText } from "../src/local/line-files.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { connect, identity, inProcessWithStore, LAN_PIN, Sandbox } from "./helpers.ts";
@@ -581,6 +582,36 @@ describe("the confirm page's devices and users (5.10)", () => {
       }),
       /1 change that MAY GIVE MORE/,
     );
+  });
+
+  // Fails if the default rules are shown whole, or any others, however near, are said to be them.
+  it("line.create: the default rules in a line, any others whole", () => {
+    const page = (text: string) =>
+      confirmPage({
+        proposal_id: "p",
+        kind: "line.create",
+        initiator: { user: "lan:julian", device: "d", device_name: "box" },
+        created: 1_800_000_000,
+        exp: 1_800_000_900,
+        params: { name: "team", rules: text },
+      });
+    for (const text of [defaultRulesText(), '{ "version": 1 }']) {
+      const said = page(text);
+      assert.match(said.at(-1) ?? "", /create line "team" with the default rules/);
+      assert.equal(said.length, 3, said.join("\n"));
+    }
+    const doc = JSON.parse(defaultRulesText()) as { limits: Record<string, unknown> };
+    const [limit] = Object.keys(doc.limits) as [string];
+    const others = [
+      { ...doc, sources: { gh: { publish: ["t.>"] } } },
+      { ...doc, limits: { ...doc.limits, [limit]: 1 } },
+      { ...doc, $commen: "x" },
+    ];
+    for (const other of others) {
+      const said = page(JSON.stringify(other)).join("\n");
+      assert.doesNotMatch(said, /with the default rules/);
+      assert.match(said, /its rules:/);
+    }
   });
 
   // Fails if a line or paragraph separator, or a Hangul filler, reaches the terminal.

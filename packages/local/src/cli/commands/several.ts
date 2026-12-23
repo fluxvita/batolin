@@ -256,7 +256,7 @@ class Step {
     this.single = "batolin hub start";
     if ((await runningHub(dir)) === null) {
       await this.run(hubStart, {}, []);
-      if ((await runningHub(dir)) === null) throw new GaveUp("the hub is not started");
+      if ((await runningHub(dir)) === null) throw new GaveUp("no hub is set up");
       this.done.push("the hub runs on this computer");
     } else this.o.say("the hub is running on this computer");
 
@@ -275,11 +275,9 @@ class Step {
       return;
     }
     this.o.say(
-      [
-        "On the other computer: install batolin, run batolin start, and choose “Join a hub that is there already”.",
-        `If it does not find the hub: ${command}, then batolin device lines add ${line}`,
-      ].join("\n"),
+      "On the other computer: install batolin, run batolin start, and choose “Join a hub that is there already”.",
     );
+    this.o.say(`If it does not find the hub: ${command}, then batolin device lines add ${line}`);
     await this.approveJoins();
   }
 
