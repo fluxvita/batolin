@@ -301,6 +301,12 @@ export class CloudLines {
     };
   }
 
+  /**
+   * Called with the lines about to be no longer taken part in (left, another hub joined, the hub
+   * forgotten), while their cache and queue are still there.
+   */
+  beforeLeft: (lines: readonly string[]) => void = () => {};
+
   /** The lines taken part in, sorted. */
   joined(): string[] {
     const rows = this.db.prepare("SELECT line FROM cloud_lines ORDER BY line").all() as {
@@ -334,6 +340,7 @@ export class CloudLines {
     const added = [...after].filter((l) => !before.has(l)).sort();
     const removed = [...before].filter((l) => !after.has(l)).sort();
     const gone = new Set(removed);
+    if (removed.length > 0) this.beforeLeft(removed);
     // Not one out for the relay now: its answer says what became of it (CloudOutbox).
     const dropped = this.outbox()
       .filter((i) => gone.has(i.line) && !this.sending(i.messageId))
@@ -386,6 +393,7 @@ export class CloudLines {
   /** Forgets every line, and whose cache it was. */
   clear(): void {
     const before = this.joined();
+    if (before.length > 0) this.beforeLeft(before);
     const dropped = this.outbox().map((i) => i.messageId);
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -414,6 +422,7 @@ export class CloudLines {
       .get() as { origin: string; device_id: string } | undefined;
     if (owner?.origin === origin && owner.device_id === deviceId) return false;
     const before = this.joined();
+    if (before.length > 0) this.beforeLeft(before);
     const dropped = this.outbox().map((i) => i.messageId);
     this.db.exec("BEGIN IMMEDIATE");
     try {

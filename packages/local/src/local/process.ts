@@ -21,7 +21,7 @@ import { partiesFor, shared } from "../cloud/parties.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
 import { RemoteSeatNotices, remoteCurrent, remoteSeatNames } from "../cloud/remote-notices.ts";
 import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
-import { adoptLocalSubscriptions, CloudSubs } from "../cloud/subscriptions.ts";
+import { adoptLocalSubscriptions, CloudSubs, keepSubscriptions } from "../cloud/subscriptions.ts";
 import { CloudSync } from "../cloud/sync.ts";
 import { BUILTIN_SESSION_VARIABLES, clearSessionOnly, SESSION_VARIABLES } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
@@ -511,6 +511,21 @@ export class LocalProcess {
       // The control plane's table changed here (answered, queued, dropped) or by a pull.
       extra.cloudSubs.onChanged = (line) => messages.subscriptionsChanged(line);
       store?.cloudLines.onLineChanged((line) => messages.subscriptionsChanged(line));
+      if (store !== null) {
+        const subs = extra.cloudSubs;
+        store.cloudLines.beforeLeft = (lines) => {
+          try {
+            keepSubscriptions(store, subs, lines);
+          } catch (err) {
+            // Leaving is not held up by it.
+            log.write(`keeping the subscriptions of ${lines.join(", ")} failed: ${String(err)}`);
+          }
+        };
+        // Left: by the local rules from now on, the seats told at once of what they do not allow.
+        store.cloudLines.onLineChanged((line) => {
+          if (!store.cloudLines.isJoined(line)) messages.lineLeft(line);
+        });
+      }
       // A rule change on the cloud deleted dynamic subscriptions: the seats here told (5.10).
       const names = extra.cloudNames;
       if (names !== undefined) {

@@ -364,3 +364,24 @@ export function adoptLocalSubscriptions(store: Store, lines: readonly string[]):
     }
   });
 }
+
+/**
+ * Lines about to be left (4.13 `device lines remove`): what the seats here subscribe to on them,
+ * queued changes included, goes back to the local table, for the line only here that each is from
+ * now on. The rules' own (static) stay behind; the local rules are judged by Messages.sync, which
+ * takes away what they do not allow and tells the seat.
+ */
+export function keepSubscriptions(
+  store: Store,
+  subs: Pick<CloudSubs, "table">,
+  lines: readonly string[],
+): void {
+  store.transaction(() => {
+    for (const line of lines) {
+      for (const s of subs.table(line)) {
+        if (s.static || store.identities.seat(line, s.seat) === null) continue;
+        store.messaging.putSubscription(line, s.seat, s.subject, s.fallback);
+      }
+    }
+  });
+}

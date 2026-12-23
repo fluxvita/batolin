@@ -886,6 +886,15 @@ export class Messages {
   }
 
   /**
+   * `line` is only here from now on (left, 5.0), its subscriptions back in the local table: judged
+   * by its own rules, seen before or not.
+   */
+  lineLeft(line: string): void {
+    this.synced.delete(line);
+    this.sync(line);
+  }
+
+  /**
    * Dynamic subscriptions a pull of a line on the cloud no longer has (5.10 line.rules: the rules
    * changed, and the control plane deleted those they no longer allow): each seat of this device
    * (`heldHere`) whose subscription the line's new rules do not allow gets a

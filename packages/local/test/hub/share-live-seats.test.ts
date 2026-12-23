@@ -175,6 +175,9 @@ describe("a line shared while seats run on it", () => {
     assert.ok(await soon(async () => (await send(dev.client, "seat.rev", "on our own")) === "ok"));
     assert.deepEqual([dev.closed(), rev.closed()], [false, false]);
     assert.ok((await queued()).includes("before"), "its queue too");
+    assert.ok((await subs()).includes("t.demo.news"), await subs());
+    assert.equal(await send(dev.client, "t.demo.news", "news here"), "ok");
+    assert.ok(await soon(async () => (await queued()).includes("news here")), "still subscribed");
   });
 
   // Fails if, seats publishing to Threads without a stop while the line is shared, one message
