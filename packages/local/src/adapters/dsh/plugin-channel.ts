@@ -134,6 +134,9 @@ export async function runsDsh(
   return p !== undefined && p.uid === euid && namedAsHost(p.exe, p.args, HOST_PROCESS.exe);
 }
 
+/** The most processes of connections gone kept until reported (a guardrail). */
+const GONE_PIDS_MAX = 32;
+
 /** The key of a session across processes. */
 export const sessionKey = (dshHome: string, sessionId: string) => `${dshHome}\u0000${sessionId}`;
 
@@ -214,11 +217,24 @@ export class PluginChannel {
 
   private readonly snapshots = new ProcessSnapshots();
 
-  /** The processes the accepted plugins are in, now (4.14 `session_processes`), each once. */
+  /**
+   * The processes plugins are in (4.14 `session_processes`), each once: the connected ones', and
+   * those of connections gone that were not reported yet (see reported).
+   */
   processes(): number[] {
     const pids = [...this.conns].flatMap((c) => c.hello?.pid ?? []);
-    return [...new Set(pids)].sort((a, b) => a - b);
+    return [...new Set([...pids, ...this.gonePids])].sort((a, b) => a - b);
   }
+
+  /**
+   * The local process has these: it keeps each until the process ends. One whose connection is
+   * gone is not told again, when its id may be another process's.
+   */
+  reported(pids: readonly number[]): void {
+    for (const pid of pids) this.gonePids.delete(pid);
+  }
+
+  private readonly gonePids = new Set<number>();
 
   /** Which connection holds each session: the first to report it, until it stops. */
   private readonly holders = new Map<string, Conn>();
@@ -324,17 +340,19 @@ export class PluginChannel {
     socket.on("error", gone);
   }
 
-  /** The process it says it is in: reported once checked, before it has any session. */
+  /**
+   * The process a plugin says it is in: reported once checked, before it has any session. One
+   * refused too, or gone by now: a command under it is a session's all the same (4.2).
+   */
   private async checkProcess(conn: Conn, pid: unknown): Promise<void> {
-    const runs = await runsDsh(pid, this.snapshots);
-    if (conn.hello === null || !this.conns.has(conn)) return;
-    if (runs) {
-      conn.hello.pid = pid as number;
+    if (await runsDsh(pid, this.snapshots)) {
+      if (conn.hello !== null && this.conns.has(conn)) conn.hello.pid = pid as number;
+      else if (this.gonePids.size < GONE_PIDS_MAX) this.gonePids.add(pid as number);
       this.o.onSessions?.();
       return;
     }
     this.o.log(
-      `dsh plugin of ${conn.hello.dshHome}: process ${JSON.stringify(pid ?? null).slice(0, 40)} is not a live process of this user that dsh runs in; left out`,
+      `dsh plugin: process ${JSON.stringify(pid ?? null).slice(0, 40)} is not a live process of this user that dsh runs in; left out`,
     );
   }
 
@@ -348,6 +366,7 @@ export class PluginChannel {
         this.refuse(conn, "hello needs version and dsh_home");
         return;
       }
+      void this.checkProcess(conn, m["pid"]);
       const plugins = [...this.conns].filter((c) => c.hello !== null).length;
       if (plugins >= CONNECTIONS_MAX) {
         this.refuse(conn, `more than ${CONNECTIONS_MAX} dsh processes connected`);
@@ -374,7 +393,6 @@ export class PluginChannel {
         `dsh plugin ${version} connected: ${conn.hello.profile ?? "a profile"} of ${dshHome}` +
           (typeof m["pid"] === "number" ? ` (pid ${m["pid"]})` : ""),
       );
-      void this.checkProcess(conn, m["pid"]);
       return;
     }
     const home = conn.hello.dshHome;

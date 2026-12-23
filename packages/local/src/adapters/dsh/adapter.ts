@@ -561,7 +561,7 @@ export class DshAdapter {
       // one is a session's, never the operator's). A local process without the field ignores it.
       const processes = this.channel?.processes() ?? [];
       await link.request("adapter.sessions", {
-        ...(processes.length === 0 ? {} : { session_processes: processes }),
+        ...(processes.length === 0 ? {} : { session_processes: processes.map((pid) => ({ pid })) }),
         sessions: [
           ...[...this.owned.values()]
             .filter((i) => !pluginIds.has(i.session_id) && this.launched.has(i.session_id))
@@ -592,6 +592,7 @@ export class DshAdapter {
           .filter(([, present]) => present !== null)
           .map(([home]) => this.envOf(home)),
       });
+      this.channel?.reported(processes);
       for (const s of fromPlugin) {
         if (!this.owned.has(s.sessionId)) await this.claim(link, s);
         // Held already (an adapter restarted: the instance came back with the list): reached

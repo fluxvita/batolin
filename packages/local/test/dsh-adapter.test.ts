@@ -611,10 +611,10 @@ test("the processes plugins connect from: checked, each once, gone with the conn
     for (let i = 0; i < 1000 && !pred(); i++) await new Promise((x) => setTimeout(x, 2));
   };
   const same = (pids: number[]) =>
-    JSON.stringify(last()?.["session_processes"]) === JSON.stringify(pids);
+    JSON.stringify(last()?.["session_processes"]) === JSON.stringify(pids.map((pid) => ({ pid })));
   const one = await plugin(process.pid);
   await until(() => same([process.pid]));
-  assert.deepEqual(last()?.["session_processes"], [process.pid], "with no session yet");
+  assert.deepEqual(last()?.["session_processes"], [{ pid: process.pid }], "with no session yet");
   const two = await plugin(process.pid);
   // A shell, a process that has ended, another user's, and what is no process id.
   const shell = spawn("/bin/sh", ["-c", "read x"], { stdio: ["pipe", "ignore", "ignore"] });
@@ -625,13 +625,56 @@ test("the processes plugins connect from: checked, each once, gone with the conn
   await until(() => logs.filter((l) => l.includes("left out")).length === bad.length);
   await r.adapter.scanOnce();
   await r.adapter.scanOnce();
-  assert.deepEqual(last()?.["session_processes"], [process.pid]);
+  assert.deepEqual(last()?.["session_processes"], [{ pid: process.pid }]);
   assert.equal(logs.filter((l) => l.includes("left out")).length, bad.length);
   assert.equal(await runsDsh(process.pid, new ProcessSnapshots(), 12_345), false, "another user's");
   one.destroy();
   two.destroy();
   await until(() => last() !== undefined && !("session_processes" in (last() as object)));
   assert.equal("session_processes" in (last() as object), false, "none: not written");
+});
+
+// Fails if the process of a plugin that is refused (its DSH_HOME not taken in, another major
+// version) is not reported, though its sessions run commands all the same; or is reported on and
+// on once its connection is gone (its id may be another process's by then); or if a report the
+// local process refused counts as made.
+test("a refused plugin's process is reported too, until the local process has it", async (t) => {
+  const { connect } = await import("node:net");
+  const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
+  t.after(() => rmSync(dirname(sock), { recursive: true, force: true }));
+  let refusing = false;
+  const r = await rig(
+    t,
+    (op) => {
+      if (op === "adapter.sessions" && refusing) throw new Error("not now");
+      return {};
+    },
+    { pluginSocket: sock },
+  );
+  const reports = () =>
+    r.ops("adapter.sessions").flatMap((s) => (s.params["session_processes"] as object[]) ?? []);
+  for (const hello of [
+    { version: "0.0.0", dsh_home: "/not-taken-in" },
+    { version: "9.0.0", dsh_home: r.dshHome },
+  ]) {
+    r.sent.length = 0;
+    refusing = true;
+    const socket = connect(sock);
+    socket.on("error", () => {});
+    const closed = new Promise<void>((res) => socket.once("close", () => res()));
+    socket.write(`${JSON.stringify({ type: "hello", ...hello, pid: process.pid })}\n`);
+    socket.resume();
+    await closed;
+    for (let i = 0; i < 1000 && reports().length === 0; i++)
+      await new Promise((x) => setTimeout(x, 2));
+    await r.adapter.scanOnce();
+    r.sent.length = 0;
+    refusing = false;
+    await r.adapter.scanOnce();
+    assert.deepEqual(reports(), [{ pid: process.pid }], "not taken: told again");
+    await r.adapter.scanOnce();
+    assert.equal(reports().length, 1, "taken: not told again");
+  }
 });
 
 // Fails if, after the adapter restarts, a session a person opened that it held already is not
