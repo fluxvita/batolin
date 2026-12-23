@@ -783,6 +783,9 @@ describe("batolin seat add as a session", () => {
       /the default account \(.*\/\.codex\) is not a codex/,
     );
     assert.equal(seatsOf(home)?.length, 3);
+    // A person's in ~/.codex, not taken in: written, and told the command that takes that one in.
+    const own = await add(false, "six", home);
+    assert.match(own.stderr, /not taken that account in: batolin account add --host codex does/);
     const usage = await add(false, "five", home, "--provider", "p", "--account", codex);
     assert.equal(usage.code, EXIT.usage);
   });

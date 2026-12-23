@@ -211,7 +211,8 @@ export const seatAdd: Command = {
       if (own !== null) {
         accountAs = `its account: ${own} (the host's own; --account names another)`;
         if (facts !== undefined && !ownTakenIn(host, facts, accounts, own)) {
-          accountAs += "\nbatolin has not taken that account in: batolin account add does";
+          const which = host === "claude-code" ? "" : ` --host ${host}`;
+          accountAs += `\nbatolin has not taken that account in: batolin account add${which} does`;
         }
       }
     } else if (variable !== undefined) {
