@@ -9,6 +9,7 @@
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { UNSEEN } from "../cloud/join.ts";
+import type { UnknownOrigin } from "./callers.ts";
 import type { RecordedStart } from "./process-start.ts";
 import type { RecordedSession } from "./store/identities.ts";
 
@@ -69,9 +70,6 @@ export interface ConnectionCounts {
   waiting: ClassCount;
 }
 
-/** Why no pid proves where a caller is (4.2): none given, a bad one, the processes not read. */
-export type NoPid = "none" | "bad" | "unread";
-
 /** An identified connection, as far as the caps look at it. */
 export interface Counted {
   caller: Caller;
@@ -84,7 +82,7 @@ export interface Counted {
   /** One of the operator's reserved ones. */
   reserved?: boolean;
   /** Its session is only what it says: counted with all the sessions, not as that one's. */
-  noPid?: NoPid;
+  unknownOrigin?: UnknownOrigin;
 }
 
 /** A host's process, as one that has its pid later is told from it. */
@@ -101,11 +99,11 @@ export const limitReached = (what: string, max: number): ProtocolError =>
   new ProtocolError("limit_reached", `too many connections: ${what} (at most ${max})`);
 
 /** Whose connection a session's is, or null when it is not known which session's. */
-function whose({ caller, session, within, noPid }: Counted): string | null {
+function whose({ caller, session, within, unknownOrigin }: Counted): string | null {
   if (caller.kind === "seat" || caller.kind === "source") {
     return JSON.stringify([caller.kind, caller.line, caller.name]);
   }
-  if (noPid !== undefined) return null;
+  if (unknownOrigin !== undefined) return null;
   if (session?.sessionId != null) return JSON.stringify([session.host, session.sessionId]);
   if (session?.hostPid != null) return JSON.stringify([session.hostPid, session.hostStart]);
   if (within !== undefined) return JSON.stringify([within.pid, within.start]);
