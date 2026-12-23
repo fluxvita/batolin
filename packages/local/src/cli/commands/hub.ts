@@ -76,10 +76,10 @@ export const hubStop: Command = {
     const { ask, waitMs } = hubStopHooks;
     let r = await stopHub(dir, waitMs);
     if (r.state === "unsure" && r.is === "hub" && !ctx.json && inTerminal(ctx)) {
-      // Its lock is an older batolin's: a person looks, whatever was given (5.11).
+      // An older batolin's lock, or a changed clock: a person looks, whatever was given (5.11).
       const yes = await ask(
         ctx,
-        `process ${r.pid} does not answer. It runs a batolin hub, but its lock does not say that it is this one (ps -p ${r.pid} -o lstart=,command= shows it). Stop it?`,
+        `process ${r.pid} does not answer. It runs a batolin hub, but its lock does not show for certain that it is this one (ps -p ${r.pid} -o lstart=,command= shows it). Stop it?`,
       );
       if (yes) r = await stopHub(dir, waitMs, r.pid);
     }

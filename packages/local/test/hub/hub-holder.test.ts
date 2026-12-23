@@ -116,8 +116,8 @@ const olderLock = (lock: string, pid: number) => writeFileSync(lock, `${pid}\n`,
 
 describe("who holds the hub's lock", () => {
   // Fails if the hub's own process is not known by its lock; if one of an older batolin's lock is
-  // taken for certain; or if a pid that is another process's now is taken for the hub: another
-  // program's, or one that started at another time.
+  // taken for certain, or one whose start is not what the lock says (the clock changed) for another
+  // process; or if another program is taken for the hub.
   it("the hub, for certain or not; another process", async (t) => {
     const h = await hub(t);
     const lock = readFileSync(h.lock, "utf8");
@@ -128,7 +128,8 @@ describe("who holds the hub's lock", () => {
     assert.deepEqual([older?.is, older?.sure], ["hub", false]);
     const started = Number(lock.split("\n")[1]);
     writeFileSync(h.lock, `${h.pid}\n${started - 60}\n`, { mode: 0o600 });
-    assert.equal((await lockHolder(h.dir))?.is, "other", "started at another time");
+    const moved = await lockHolder(h.dir);
+    assert.deepEqual([moved?.is, moved?.sure], ["hub", false], "started at another time");
     const pid = other(t);
     olderLock(h.lock, pid);
     assert.equal((await lockHolder(h.dir))?.is, "other", "another program");
@@ -147,6 +148,22 @@ describe("who holds the hub's lock", () => {
     assert.deepEqual(await stopHub(h.dir, 300), { state: "not_running" });
     assert.equal(existsSync(h.lock), false);
     assert.equal(processAlive(pid), true);
+  });
+});
+
+describe("the ps it is told by", () => {
+  // Fails if a ps put first in PATH is the one run: what is signalled goes by it (4.2).
+  it("the system's own, never PATH's", async (t) => {
+    const h = await hub(t);
+    const bin = mkdtempSync(join(tmpdir(), "bl-ps-"));
+    const was = process.env["PATH"];
+    t.after(() => {
+      process.env["PATH"] = was;
+      rmSync(bin, { recursive: true, force: true });
+    });
+    writeFileSync(join(bin, "ps"), "#!/bin/sh\necho nothing\n", { mode: 0o755 });
+    process.env["PATH"] = `${bin}:${was}`;
+    assert.equal((await lockHolder(h.dir))?.sure, true);
   });
 });
 
@@ -221,25 +238,36 @@ describe("a hub that does not answer (5.11)", () => {
     });
   }
 
-  // Fails if a process known by its command line alone is sent anything without a person's word,
-  // --force or not; or, with it, is not stopped, and ended by force only after a second question.
-  it("an older batolin's lock: a person is asked, always", { timeout: 60_000 }, async (t) => {
-    const h = await hub(t);
-    olderLock(h.lock, h.pid);
-    process.kill(h.pid, "SIGSTOP");
-    const alone = await cli(t, h.home, ["hub", "stop", "--force"]);
-    assert.equal(alone.code, EXIT.error);
-    assert.match(alone.text, /nothing was sent to it/);
-    const no = await cli(t, h.home, ["hub", "stop", "--force"], [false]);
-    assert.equal(no.code, EXIT.error);
-    process.kill(h.pid, "SIGCONT");
-    assert.equal((await status(h.dir)).running, true, "no SIGTERM was waiting for it");
-    process.kill(h.pid, "SIGSTOP");
-    const yes = await cli(t, h.home, ["hub", "stop", "--force"], [true, true]);
-    assert.equal(yes.code, EXIT.ok, yes.text);
-    assert.equal(yes.asked.length, 2);
-    assert.equal(processAlive(h.pid), false);
-  });
+  // Fails if a process whose start the lock does not show is sent anything without a person's word,
+  // --force or not, or its lock is removed; or, with that word, it is not stopped, and ended by
+  // force only after a second question.
+  const locks = {
+    "an older batolin's lock": (lock: string, pid: number) => olderLock(lock, pid),
+    "the clock changed": (lock: string, pid: number) =>
+      writeFileSync(lock, `${pid}\n${Math.floor(Date.now() / 1000) - 3600}\n`, { mode: 0o600 }),
+  };
+  for (const [what, write] of Object.entries(locks))
+    it(`${what}: a person is asked, always`, {
+      timeout: 60_000,
+    }, async (t) => {
+      const h = await hub(t);
+      write(h.lock, h.pid);
+      const lock = readFileSync(h.lock, "utf8");
+      process.kill(h.pid, "SIGSTOP");
+      const alone = await cli(t, h.home, ["hub", "stop", "--force"]);
+      assert.equal(alone.code, EXIT.error);
+      assert.match(alone.text, /nothing was sent to it/);
+      assert.equal(readFileSync(h.lock, "utf8"), lock, "its lock stays");
+      const no = await cli(t, h.home, ["hub", "stop", "--force"], [false]);
+      assert.equal(no.code, EXIT.error);
+      process.kill(h.pid, "SIGCONT");
+      assert.equal((await status(h.dir)).running, true, "no SIGTERM was waiting for it");
+      process.kill(h.pid, "SIGSTOP");
+      const yes = await cli(t, h.home, ["hub", "stop", "--force"], [true, true]);
+      assert.equal(yes.code, EXIT.ok, yes.text);
+      assert.equal(yes.asked.length, 2);
+      assert.equal(processAlive(h.pid), false);
+    });
 });
 
 describe("the hub's storage locked", () => {
