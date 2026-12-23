@@ -53,6 +53,7 @@ import {
   dryRunDispatch,
   evaluatePermissions,
   extractWorktreeStatus,
+  formatExpiryShort,
   isThreadRelevantToMe,
   openGates,
   rootOf,
@@ -1272,7 +1273,10 @@ export function renderTriageDock(ctx) {
         te(
           doc,
           "span",
-          `${p.may_confirm ? "点击拉取确认页 (proposal.show)" : "仅可撤回 · 点击查看详情"}${p.expires_at ? ` · 过期 ${p.expires_at.slice(11, 16)}` : ""}`,
+          (() => {
+            const exp = formatExpiryShort(p.expires_at_ms);
+            return `${p.may_confirm ? "点击拉取确认页 (proposal.show)" : "仅可撤回 · 点击查看详情"}${exp ? ` · 过期 ${exp}` : ""}`;
+          })(),
           { className: "tr-gov-sub" },
         ),
       );

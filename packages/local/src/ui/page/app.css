@@ -11030,26 +11030,6 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   animation: ovCardReveal 0.2s var(--ease);
 }
 
-/* Browser-only preview launcher dock when viewing /overlay outside native macOS shell */
-.ov-preview-dock {
-  position: fixed;
-  bottom: 18px;
-  left: 50%;
-  transform: translateX(-50%);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
-  border-radius: var(--r-md);
-  background: rgba(255, 255, 255, 0.64);
-  backdrop-filter: blur(26px) saturate(190%);
-  -webkit-backdrop-filter: blur(26px) saturate(190%);
-  box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.76),
-    var(--el-2);
-  pointer-events: auto;
-  z-index: 62;
-}
 @media (prefers-reduced-motion: reduce) {
   .ov-vessel,
   .ov-vessel.is-summoning,
@@ -11058,11 +11038,6 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
     animation: none;
     transition: opacity 0.15s linear;
   }
-}
-.ov-preview-dock span {
-  padding: 0 6px;
-  font: 600 11px var(--mono);
-  color: var(--ink-3);
 }
 
 /* =====================================================================
@@ -12195,6 +12170,10 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   font-size: 12.5px;
   line-height: 1.62;
   color: var(--ink);
+  word-break: break-word;
+}
+.md-content.plain-text {
+  white-space: pre-wrap;
   word-break: break-word;
 }
 .md-content.is-clamped {

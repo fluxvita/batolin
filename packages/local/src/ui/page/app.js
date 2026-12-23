@@ -292,6 +292,12 @@ const page = {
   filters: { seat: "", subject: "" },
   /** @type {string | null} */
   queueSeat: null,
+  /** @type {string | null} */
+  queueLine: null,
+  /** @type {number | null} */
+  inboxExpiryTimer: null,
+  /** @type {string | null} */
+  boardEndReason: null,
   /** @type {"overview" | "transcript"} */
   drawerTab: "overview",
   /** @type {ReturnType<typeof refresher> | null} */
@@ -511,13 +517,45 @@ function effectiveHiddenAlertKeys(nowMs = Date.now()) {
   return merged;
 }
 
+function scheduleInboxExpiryTimer() {
+  if (page.inboxExpiryTimer !== null) {
+    window.clearTimeout(page.inboxExpiryTimer);
+    page.inboxExpiryTimer = null;
+  }
+  const nowMs = Date.now();
+  let soonest = Number.POSITIVE_INFINITY;
+  for (const p of page.inbox.proposals) {
+    if (
+      typeof p.expires_at_ms === "number" &&
+      p.expires_at_ms > nowMs &&
+      p.expires_at_ms < soonest
+    ) {
+      soonest = p.expires_at_ms;
+    }
+  }
+  if (!Number.isFinite(soonest)) return;
+  const delay = Math.min(60_000, Math.max(50, soonest - nowMs + 25));
+  page.inboxExpiryTimer = window.setTimeout(() => {
+    page.inboxExpiryTimer = null;
+    draw();
+    scheduleInboxExpiryTimer();
+  }, delay);
+}
+
+/** @param {import("./threads.js").DecisionInbox} nextInbox */
+function applyDecisionInbox(nextInbox) {
+  page.inbox = nextInbox;
+  scheduleInboxExpiryTimer();
+}
+
 function visibleDecisionInbox() {
   const nowMs = Date.now();
   return {
     rev: page.inbox.rev,
-    proposals: page.inbox.proposals.filter(
-      (p) => !isSnoozed(page.snoozedUntil, `proposal|${p.proposal_id}`, nowMs),
-    ),
+    proposals: page.inbox.proposals.filter((p) => {
+      if (typeof p.expires_at_ms === "number" && p.expires_at_ms <= nowMs) return false;
+      return !isSnoozed(page.snoozedUntil, `proposal|${p.proposal_id}`, nowMs);
+    }),
     joins: page.inbox.joins.filter((j) => !isSnoozed(page.snoozedUntil, `join|${j.index}`, nowMs)),
   };
 }
@@ -594,12 +632,12 @@ async function refreshInbox() {
   if (!page.connected || !page.capabilities.supportsApiV1) return;
   const [pRes, jRes] = await Promise.all([ask("proposals.list"), ask("joins.list")]);
   if (!pRes.ok && pRes.error.code === "not_lan") {
-    page.inbox = { rev: null, proposals: [], joins: [] };
+    applyDecisionInbox({ rev: null, proposals: [], joins: [] });
     return;
   }
   const proposals = pRes.ok && Array.isArray(pRes.result) ? pRes.result : page.inbox.proposals;
   const joins = jRes.ok && Array.isArray(jRes.result) ? jRes.result : page.inbox.joins;
-  page.inbox = normalizeDecisionInbox({ rev: page.inbox.rev, proposals, joins });
+  applyDecisionInbox(normalizeDecisionInbox({ rev: page.inbox.rev, proposals, joins }));
 }
 
 // --- Instantiate View Controllers --------------------------------------------------------------
@@ -970,6 +1008,7 @@ function followStreams() {
   if (!page.connected) return;
   if (page.capabilities.supportsApiV1) {
     if (page.boardId !== null) sendWs({ unfollow: page.boardId });
+    page.boardEndReason = null;
     page.boardId = page.nextId++;
     sendWs({ follow: "board.follow", id: page.boardId, params: { lines: "all" } });
 
@@ -992,7 +1031,7 @@ function onPush(m) {
   if (type === "following" && id === page.boardId) {
     const res = /** @type {{ lines?: unknown, inbox?: unknown } | null} */ (m["result"] ?? null);
     if (res?.inbox !== undefined) {
-      page.inbox = normalizeDecisionInbox(res.inbox);
+      applyDecisionInbox(normalizeDecisionInbox(res.inbox));
     }
     draw();
     return;
@@ -1002,6 +1041,21 @@ function onPush(m) {
     if (m["result"] !== null && typeof m["result"] === "object") {
       applyLocalStatus(/** @type {Record<string, unknown>} */ (m["result"]));
     }
+    return;
+  }
+
+  if (type === "ended" && id === page.boardId) {
+    page.boardId = null;
+    const err =
+      m["error"] !== null && typeof m["error"] === "object"
+        ? /** @type {{ code?: unknown, message?: unknown }} */ (m["error"])
+        : null;
+    const code = typeof err?.code === "string" && err.code !== "" ? err.code : "ended";
+    const msg = typeof err?.message === "string" && err.message !== "" ? `：${err.message}` : "";
+    page.boardEndReason = code;
+    say(`stopped (${code})`, "off");
+    showReceipt(`看板实时订阅已结束（${code}${msg}），不再自动更新。`, true);
+    draw();
     return;
   }
 
@@ -1034,7 +1088,9 @@ function onPush(m) {
         snap.objects.set(seat, st);
         if (ln === page.line) {
           page.status.objects.set(seat, st);
-          if (page.queueSeat === seat) drawerCtrl.renderSeatDrawer();
+        }
+        if (ln === (page.queueLine ?? page.line) && page.queueSeat === seat) {
+          drawerCtrl.renderSeatDrawer();
         }
         draw();
       }
@@ -1048,7 +1104,7 @@ function onPush(m) {
       if (ev["line"] === page.line) page.status.objects.delete(ev["seat"]);
       draw();
     } else if (kind === "inbox") {
-      page.inbox = normalizeDecisionInbox(ev);
+      applyDecisionInbox(normalizeDecisionInbox(ev));
       el("triage-dock").removeAttribute("data-sig");
       draw();
     } else if (kind === "lines") {
@@ -1319,7 +1375,9 @@ function renderPaletteResults() {
       const openBtn = document.createElement("button");
       openBtn.type = "button";
       openBtn.className = "btn-subtle sm";
-      openBtn.textContent = `${m.line} / ${m.title ? `${m.title} (@${m.seat})` : `@${m.seat}`} · ${m.state}`;
+      openBtn.textContent = visible(
+        `${m.line} / ${m.title ? `${m.title} (@${m.seat})` : `@${m.seat}`} · ${m.state}`,
+      );
       openBtn.addEventListener("click", () => {
         closePalette();
         if (m.line !== page.line) selectLine(m.line);
@@ -1672,7 +1730,7 @@ function renderAll() {
         permDryVerdict: page.permDryVerdict,
         showRules: page.showRules,
         activeOnly: page.activeOnly,
-        selectedSeat: page.queueSeat,
+        selectedSeat: (page.queueLine ?? page.line) === page.line ? page.queueSeat : null,
         selectedNodes: page.selectedNodes,
         highlightedThread: page.highlightedThread,
         highlightAccount: page.highlightAccount,
@@ -1819,7 +1877,7 @@ function renderAll() {
       me: page.me,
       filter: page.timelineFilter,
       highlightedThread: page.highlightedThread,
-      selectedSeat: page.queueSeat,
+      selectedSeat: (page.queueLine ?? page.line) === page.line ? page.queueSeat : null,
       constellationMode: page.constellationMode,
       ...(multiRows !== undefined ? { multiLineRows: multiRows } : {}),
       onFilterChange: (f) => {

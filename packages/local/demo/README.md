@@ -63,7 +63,7 @@ Requires Xcode Command Line Tools (`swiftc`) on macOS:
 bash packages/local/demo/macos-overlay/run.sh
 ```
 
-Set `PORT=4700` (default) or pass `--url <one-time-url>` to point the floating panel at a running `ui-demo.ts` or `batolin ui` instance.
+Set `PORT=4700` (default) or pass `--url <one-time-url>` to point the floating panel at a running `ui-demo.ts` instance. Synthetic overlay preview events live strictly under `packages/local/demo/` (`overlay-preview.js` and `signal-bead-lab.html`) and are not shipped in the `@fluxvita/batolin` package, so real `batolin ui` sessions never mix fake events with live state.
 
 ---
 

@@ -26,7 +26,13 @@ import {
   updateSegmentedSlider,
 } from "./motion.js";
 import { activeSnoozeEntries, formatHistoryTime, isSnoozed } from "./notify.js";
-import { formatDurationShort, formatRelativeShort, renderMarkdown, textElement } from "./text.js";
+import {
+  formatDurationShort,
+  formatRelativeShort,
+  renderPlainText,
+  textElement,
+  visible,
+} from "./text.js";
 import {
   attentionItems,
   deriveDecisionPriority,
@@ -40,12 +46,13 @@ function t(tag, text, o) {
   return textElement(document, tag, text, o);
 }
 
-/** @typedef {{ key: string, line: string, seat: string, seatTitle?: string | null, kind: string, priority: "P0" | "P1" | "P2", detail: string, fullBody?: string, bad: boolean, simulated?: boolean, threadId?: string, canAttach?: boolean, question?: import("./graph.js").SeatQuestion, proposal?: import("./threads.js").DecisionProposal, join?: import("./threads.js").DecisionJoin }} OverlayBlocker */
+/** @typedef {{ key: string, line: string, seat: string, seatTitle?: string | null, kind: string, priority: "P0" | "P1" | "P2", detail: string, fullBody?: string, bad: boolean, threadId?: string, canAttach?: boolean, question?: import("./graph.js").SeatQuestion, proposal?: import("./threads.js").DecisionProposal, join?: import("./threads.js").DecisionJoin }} OverlayBlocker */
 
 /** @typedef {{ id: string, name: string, size: number, mime?: string, isImage: boolean, file?: File, path?: string, url?: string | null, text?: string }} OverlayAttachment */
 
 /** Returns the native macOS WKWebView message handler if hosted inside BatolinOverlay.app. */
 export function nativeOverlayBridge() {
+  if (typeof window === "undefined") return null;
   const wk =
     /** @type {{ webkit?: { messageHandlers?: { batolinOverlay?: { postMessage: (v: unknown) => void } } } }} */ (
       /** @type {unknown} */ (window)
@@ -63,33 +70,10 @@ export function postNativeOverlay(payload) {
 }
 
 export const isOverlaySurface =
-  document.documentElement.dataset["batolinSurface"] === "overlay" ||
-  window.name === "batolin-overlay" ||
+  (typeof document !== "undefined" &&
+    document.documentElement?.dataset?.["batolinSurface"] === "overlay") ||
+  (typeof window !== "undefined" && window.name === "batolin-overlay") ||
   nativeOverlayBridge() !== null;
-
-const OVERLAY_PREVIEW_EVENTS = [
-  {
-    line: "my-fleet",
-    seat: "ios",
-    kind: "question",
-    detail: "等待在宿主终端确认签名配置",
-    bad: false,
-  },
-  {
-    line: "scale-fleet",
-    seat: "ops",
-    kind: "permission",
-    detail: "等待宿主批准命令",
-    bad: false,
-  },
-  {
-    line: "team-line",
-    seat: "qa",
-    kind: "failed",
-    detail: "席位异常失败，请清除状态或查看日志",
-    bad: true,
-  },
-];
 
 /**
  * @param {{
@@ -155,7 +139,6 @@ export function createOverlayController(deps) {
     /** @type {number[]} */
     morphTimers: [],
     morphSeq: 0,
-    simSeq: 1,
     attSeq: 1,
     lastNativeSig: "",
     lastPillSig: "",
@@ -165,8 +148,6 @@ export function createOverlayController(deps) {
     seenDoneThreads: new Set(),
     /** @type {Set<string>} */
     resolvedKeys: new Set(),
-    /** @type {OverlayBlocker[]} */
-    simulated: [],
     /** @type {OverlayBlocker | null} */
     activePill: null,
     /** @type {OverlayAttachment[]} */
@@ -381,12 +362,6 @@ export function createOverlayController(deps) {
     const blockers = [];
     /** @type {{ key: string, line: string, seat: string, title: string | null, host: string | null, state: string, ctx: number | null, isHub: boolean, device: string, obj: Record<string, unknown> }[]} */
     const seats = [];
-
-    for (const sim of state.simulated) {
-      if (!state.resolvedKeys.has(sim.key) && !isSnoozed(page.snoozedUntil, sim.key, nowMs)) {
-        blockers.push(sim);
-      }
-    }
 
     const gov = deps.visibleDecisionInbox();
     for (const p of gov.proposals) {
@@ -918,66 +893,6 @@ export function createOverlayController(deps) {
     } else if (nextMode === "hidden" && prev !== "hidden") {
       postNativeOverlay({ type: "collapse" });
     }
-  }
-
-  /** @param {"P0" | "P1" | "P2"} [prioOverride] */
-  function simulateBlocker(prioOverride) {
-    const pool =
-      prioOverride === "P0"
-        ? OVERLAY_PREVIEW_EVENTS.filter((e) => e.bad || e.kind === "permission")
-        : prioOverride === "P1"
-          ? OVERLAY_PREVIEW_EVENTS.filter((e) => !e.bad)
-          : OVERLAY_PREVIEW_EVENTS;
-    const src = pool.length > 0 ? pool : OVERLAY_PREVIEW_EVENTS;
-    const pick = src[(state.simSeq - 1) % src.length] ?? OVERLAY_PREVIEW_EVENTS[0];
-    if (pick === undefined) return;
-    const id = state.simSeq++;
-    const prio = /** @type {"P0" | "P1" | "P2"} */ (prioOverride ?? (pick.bad ? "P0" : "P1"));
-    const isAlert = prio === "P0" || pick.bad || pick.kind === "permission";
-    const b = {
-      key: `sim|${id}|${pick.line}|${pick.seat}`,
-      line: pick.line,
-      seat: pick.seat,
-      kind: prio === "P0" && !isAlert ? "failed" : pick.kind,
-      priority: prio,
-      detail: pick.detail,
-      bad: isAlert,
-      simulated: true,
-    };
-    state.simulated.unshift(b);
-    state.activePill = b;
-    state.seenKeys.add(b.key);
-    state.tucked = false;
-    state.doneBanner = null;
-    state.tab = "needs";
-    state.lastListSig = "";
-    triggerSignal(isAlert ? "alert" : "question", {
-      autoExpandMs: isAlert ? 0 : prio === "P2" ? 0 : 3500,
-      stickyPill: isAlert,
-      notifyNative: true,
-      priority: prio,
-      key: b.key,
-      seat: b.seat,
-      line: b.line,
-      summary: `[${prio}] @${b.seat} · ${b.detail}`,
-    });
-  }
-
-  function simulateDone() {
-    state.tucked = false;
-    state.doneBanner = {
-      seat: "qa",
-      title: "回归套件通过，席位已回到空闲",
-    };
-    triggerSignal("done", {
-      autoExpandMs: 2000,
-      stickyPill: false,
-      autoFinishDone: true,
-      notifyNative: true,
-      priority: "P1",
-      seat: "qa",
-      summary: "@qa · 回归套件通过",
-    });
   }
 
   /** Renders attachment chips into any overlay tray element.
@@ -1518,14 +1433,6 @@ export function createOverlayController(deps) {
     foot.className = "ov-foot";
     const footLeft = document.createElement("div");
     footLeft.className = "ov-foot-left";
-    const simBtn = document.createElement("button");
-    simBtn.id = "ov-sim-btn";
-    simBtn.type = "button";
-    simBtn.className = "ov-foot-btn";
-    simBtn.title = "预览微珠状态形变";
-    simBtn.setAttribute("aria-label", "模拟新卡点");
-    simBtn.append(iconEl(document, "bell-plus", { size: 12 }));
-    simBtn.addEventListener("click", () => simulateBlocker());
     const quietBtn = document.createElement("button");
     quietBtn.id = "ov-quiet-btn";
     quietBtn.type = "button";
@@ -1562,7 +1469,7 @@ export function createOverlayController(deps) {
     });
     const summaryTxt = t("span", "", { className: "hint mono" });
     summaryTxt.id = "ov-summary";
-    footLeft.append(simBtn, quietBtn, histBtn, snoozeRestoreBtn, summaryTxt);
+    footLeft.append(quietBtn, histBtn, snoozeRestoreBtn, summaryTxt);
 
     const openFullBtn = document.createElement("button");
     openFullBtn.id = "ov-open-full";
@@ -1590,37 +1497,6 @@ export function createOverlayController(deps) {
     vessel.append(signalBar, dropZone, cardBody);
     shell.append(vessel);
 
-    // Browser-only preview controls mounted on body
-    if (nativeOverlayBridge() === null) {
-      document.getElementById("ov-preview-dock")?.remove();
-      const dock = document.createElement("div");
-      dock.id = "ov-preview-dock";
-      dock.className = "ov-preview-dock";
-      dock.append(t("span", "信号微珠浮层"));
-      const mk = (/** @type {string} */ label, /** @type {() => void} */ fn) => {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "ov-foot-btn";
-        b.textContent = label;
-        b.addEventListener("click", fn);
-        return b;
-      };
-      dock.append(
-        mk("微珠", () => {
-          const { blockers } = collectData();
-          const isAlert = blockers.some((b) => isAlertBlocker(b));
-          triggerSignal(isAlert ? "alert" : "question", { autoExpandMs: 0 });
-        }),
-        mk("P1 提醒", () => simulateBlocker("P1")),
-        mk("P0 预警 !", () => simulateBlocker("P0")),
-        mk("完成 ✓", () => simulateDone()),
-        mk("拖拽区", () => setNativeDropHover(state.mode !== "drop")),
-        mk("展开 ⌥B", () => setMode("expanded")),
-        mk("隐形", () => absorbToHidden()),
-      );
-      document.body.append(dock);
-    }
-
     // Host command receiver for native macOS shell (⌥B hotkey, Menu Bar & Drop-to-Dispatch)
     /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (window))["__batolinOverlay"] = {
       /** @param {string} cmd */
@@ -1641,12 +1517,6 @@ export function createOverlayController(deps) {
           triggerSignal(isAlert ? "alert" : "question", { autoExpandMs: 0 });
         } else if (cmd === "pill") {
           setMode("pill");
-        } else if (cmd === "simulateBlocker") {
-          simulateBlocker("P1");
-        } else if (cmd === "simulateAlert") {
-          simulateBlocker("P0");
-        } else if (cmd === "simulateDone") {
-          simulateDone();
         } else if (cmd === "replaySummon") {
           replaySummon();
         }
@@ -2400,7 +2270,7 @@ export function createOverlayController(deps) {
             }
             const inspMdKey = `insp|${inspKey}|${comp.id || comp.finishedAt || "result"}`;
             resCard.append(
-              renderMarkdown(document, comp.body, {
+              renderPlainText(document, comp.body, {
                 collapsible: true,
                 expanded: state.expandedMdKeys.has(inspMdKey),
                 onToggleExpand: (next) => {
@@ -2409,7 +2279,6 @@ export function createOverlayController(deps) {
                 },
                 collapseChars: 1200,
                 collapseLines: 18,
-                onCopy: deps.copyText,
               }),
             );
             rightCol.append(resCard);
@@ -2431,12 +2300,7 @@ export function createOverlayController(deps) {
                       : item.tool || item.kind.toUpperCase();
               card.append(t("span", roleLabel, { className: "ov-insp-tx-meta" }));
               if (item.kind === "assistant") {
-                card.append(
-                  renderMarkdown(document, item.text, {
-                    className: "ov-insp-tx-body",
-                    onCopy: deps.copyText,
-                  }),
-                );
+                card.append(renderPlainText(document, item.text, { className: "ov-insp-tx-body" }));
               } else {
                 card.append(
                   t("div", item.text.slice(0, isTool ? 280 : 900), {
@@ -2627,7 +2491,9 @@ export function createOverlayController(deps) {
                 rBtn.className = "btn-gold sm";
                 rBtn.dataset["ovPrimary"] = "1";
                 rBtn.dataset["ovReplyBtn"] = "1";
-                rBtn.title = state.replyKey === b.key ? "收起详情" : `查看 @${b.seat} 提问详情`;
+                rBtn.title = visible(
+                  state.replyKey === b.key ? "收起详情" : `查看 @${b.seat} 提问详情`,
+                );
                 rBtn.append(
                   iconEl(document, state.replyKey === b.key ? "close" : "question", { size: 12 }),
                 );
@@ -2636,12 +2502,12 @@ export function createOverlayController(deps) {
                   runPrimary();
                 });
                 acts.append(rBtn);
-              } else if (bSeatObj !== undefined && !b.simulated) {
+              } else if (bSeatObj !== undefined) {
                 const inspBtn = document.createElement("button");
                 inspBtn.type = "button";
                 inspBtn.className = "btn-gold sm";
                 inspBtn.dataset["ovPrimary"] = "1";
-                inspBtn.title = `查看「${b.seatTitle ?? `@${b.seat}`}」详情`;
+                inspBtn.title = visible(`查看「${b.seatTitle ?? `@${b.seat}`}」详情`);
                 inspBtn.append(iconEl(document, "transcript", { size: 12 }), t("span", "查看详情"));
                 runPrimary = () => {
                   state.inspectedSeat = { line: b.line, seat: b.seat };
@@ -2670,12 +2536,7 @@ export function createOverlayController(deps) {
                     showToast(`${b.seat} 不支持终端接入，请打开看板查看只读会话记录`);
                     return;
                   }
-                  if (!b.simulated) {
-                    void deps.enterSeatAction(b.seat, b.line, eBtn);
-                  } else {
-                    state.resolvedKeys.add(b.key);
-                    render(true);
-                  }
+                  void deps.enterSeatAction(b.seat, b.line, eBtn);
                 };
                 eBtn.addEventListener("click", (ev) => {
                   ev.stopPropagation();
@@ -2692,7 +2553,7 @@ export function createOverlayController(deps) {
               const bSeatSpan = t("span", b.seatTitle ?? `@${b.seat}`, {
                 className: `ov-row-seat${b.seatTitle ? " is-titled" : ""}`,
               });
-              if (b.seatTitle) bSeatSpan.title = `${b.seatTitle} (@${b.seat})`;
+              if (b.seatTitle) bSeatSpan.title = visible(`${b.seatTitle} (@${b.seat})`);
               const bAv =
                 !isGov && b.seat
                   ? createAvatarMedallion(
@@ -2744,7 +2605,7 @@ export function createOverlayController(deps) {
                 const blkMdKey = `blk|${b.key}`;
                 detailBox.append(
                   dHead,
-                  renderMarkdown(document, b.fullBody || b.detail, {
+                  renderPlainText(document, b.fullBody || b.detail, {
                     className: "ov-inline-detail-body",
                     collapsible: true,
                     expanded: state.expandedMdKeys.has(blkMdKey),
@@ -2754,7 +2615,6 @@ export function createOverlayController(deps) {
                     },
                     collapseChars: 750,
                     collapseLines: 12,
-                    onCopy: deps.copyText,
                   }),
                 );
                 row.append(detailBox);
@@ -2762,7 +2622,7 @@ export function createOverlayController(deps) {
                 const unavail = document.createElement("div");
                 unavail.className = "ov-inline-actions";
                 unavail.append(t("span", SENDING_UNAVAILABLE_MESSAGE, { className: "hint" }));
-                if (!b.simulated && b.canAttach !== false) {
+                if (b.canAttach !== false) {
                   const enterBtn = document.createElement("button");
                   enterBtn.type = "button";
                   enterBtn.className = "btn-gold sm";
@@ -2831,7 +2691,7 @@ export function createOverlayController(deps) {
                 const stopBtn = document.createElement("button");
                 stopBtn.type = "button";
                 stopBtn.className = "ov-foot-btn";
-                stopBtn.title = `暂停 ${s.title ?? `@${s.seat}`} (seat.stop)`;
+                stopBtn.title = visible(`暂停 ${s.title ?? `@${s.seat}`} (seat.stop)`);
                 stopBtn.append(iconEl(document, "stop", { size: 11 }));
                 stopBtn.addEventListener("click", (ev) => {
                   ev.stopPropagation();
@@ -2842,7 +2702,7 @@ export function createOverlayController(deps) {
                 const recBtn = document.createElement("button");
                 recBtn.type = "button";
                 recBtn.className = "ov-foot-btn";
-                recBtn.title = `清除并重试 ${s.title ?? `@${s.seat}`} (seat.clear)`;
+                recBtn.title = visible(`清除并重试 ${s.title ?? `@${s.seat}`} (seat.clear)`);
                 recBtn.append(iconEl(document, "refresh", { size: 11 }));
                 recBtn.addEventListener("click", (ev) => {
                   ev.stopPropagation();
@@ -2854,7 +2714,7 @@ export function createOverlayController(deps) {
                 const enterBtn = document.createElement("button");
                 enterBtn.type = "button";
                 enterBtn.className = "ov-foot-btn";
-                enterBtn.title = `进入 @${s.seat} (seat.enter)`;
+                enterBtn.title = visible(`进入 @${s.seat} (seat.enter)`);
                 enterBtn.append(iconEl(document, "terminal", { size: 11 }));
                 enterBtn.addEventListener("click", (ev) => {
                   ev.stopPropagation();
@@ -2867,7 +2727,7 @@ export function createOverlayController(deps) {
               dispBtn.type = "button";
               dispBtn.className = "ov-foot-btn is-primary";
               dispBtn.dataset["ovPrimary"] = "1";
-              dispBtn.title = `查看「${s.title ?? `@${s.seat}`}」状态与只读会话`;
+              dispBtn.title = visible(`查看「${s.title ?? `@${s.seat}`}」状态与只读会话`);
               dispBtn.append(iconEl(document, "transcript", { size: 11 }));
               dispBtn.addEventListener("click", (ev) => {
                 ev.stopPropagation();
@@ -2884,7 +2744,7 @@ export function createOverlayController(deps) {
               const seatLabelSpan = t("span", s.title ?? `@${s.seat}`, {
                 className: `ov-row-seat${s.title ? " is-titled" : ""}`,
               });
-              if (s.title) seatLabelSpan.title = `${s.title} (@${s.seat})`;
+              if (s.title) seatLabelSpan.title = visible(`${s.title} (@${s.seat})`);
               const subMeta = s.title
                 ? `@${s.seat}${multiDevice ? ` · ${s.device}` : ""}`
                 : s.device;
@@ -2910,7 +2770,7 @@ export function createOverlayController(deps) {
                       (() => {
                         const bp = document.createElement("span");
                         bp.className = `ov-bg-pill${sBg.count === 0 && sBg.pausedCount > 0 ? " is-paused" : ""}`;
-                        bp.title = `后台任务：${sBg.summary}`;
+                        bp.title = visible(`后台任务：${sBg.summary}`);
                         bp.append(
                           iconEl(document, "cloud", { size: 10 }),
                           t("span", sBg.count > 0 ? String(sBg.count) : "暂停"),
@@ -3013,7 +2873,5 @@ export function createOverlayController(deps) {
     absorbToHidden,
     showToast,
     syncGeometryFromState,
-    simulateBlocker,
-    simulateDone,
   };
 }

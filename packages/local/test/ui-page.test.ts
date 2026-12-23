@@ -24,6 +24,7 @@ import {
 } from "../src/ui/page/capabilities.js";
 import {
   claimPendingJoin,
+  createInboxSheetController,
   fetchHubAddresses,
   fetchProposalDetail,
   rejectPendingJoin,
@@ -35,8 +36,10 @@ import {
   HISTORICAL_NUDGE_GRACE_MS,
   MAX_SEEN_NUDGE_KEYS,
 } from "../src/ui/page/notify.js";
-import { findWideningRuleChanges } from "../src/ui/page/ops-view.js";
-import { formatDurationShort, renderMarkdown, visible } from "../src/ui/page/text.js";
+import { createOpsViewController, findWideningRuleChanges } from "../src/ui/page/ops-view.js";
+import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
+import { formatDurationShort, renderPlainText, visible } from "../src/ui/page/text.js";
+import { normalizeDecisionInbox } from "../src/ui/page/threads.js";
 
 const PAGE = new URL("../src/ui/page/", import.meta.url);
 const TOKEN = "BBBBBBBBBBBBBBBBBBBBBB";
@@ -650,7 +653,7 @@ describe("0034 UI page API helpers", () => {
   });
 });
 
-describe("renderMarkdown (pure DOM, CSP safe)", () => {
+describe("renderPlainText (pure DOM, CSP safe)", () => {
   type FakeNode = {
     tag: string;
     className: string;
@@ -715,6 +718,7 @@ describe("renderMarkdown (pure DOM, CSP safe)", () => {
     };
     return {
       createElement: (tag: string) => makeEl(tag),
+      createElementNS: (_ns: string, tag: string) => makeEl(tag),
       createTextNode: (txt: string) => ({ ...makeEl("#text"), textContent: txt }),
     };
   }
@@ -729,69 +733,47 @@ describe("renderMarkdown (pure DOM, CSP safe)", () => {
     return out;
   }
 
-  it("renders headings, lists, code blocks, tables, safe links, file chips, and neutralizes javascript: & bidi", () => {
+  it("renders literal plain text with no link spoofing, no dropped table columns, and visible bidi marks", () => {
     const doc = fakeDoc();
-    const copied: string[] = [];
-    const md = [
-      "## 结案报告",
-      "",
-      "已完成 **核心修改**，详见 [app.js](file:///tmp/demo/app.js) 与 [官网](https://example.com/ok) 以及 [坏链](javascript:alert(1))。",
-      "",
-      "| 项目 | 状态 |",
+    const raw = [
+      "See [https://github.com/fluxvita/batolin](https://evil.example/x)",
+      "File [app.js](file:///tmp/demo/app.js) and [bad](javascript:alert(1))",
+      "| A | B |",
       "| --- | --- |",
-      "| 测试 | `55/55 PASS` |",
-      "",
-      "- 项目一 ‮spoof",
-      "- 项目二",
-      "",
-      "```ts",
-      "const ok = true;",
-      "```",
+      "| 1 | 2 | EXTRA_COL |",
+      "bidi \u202espoof",
     ].join("\n");
 
-    const el = renderMarkdown(doc as unknown as Parameters<typeof renderMarkdown>[0], md, {
-      onCopy: (txt) => copied.push(txt),
-    }) as unknown as FakeNode;
+    const el = renderPlainText(
+      doc as unknown as Parameters<typeof renderPlainText>[0],
+      raw,
+    ) as unknown as FakeNode;
 
-    assert.equal(findAll(el, (n) => n.tag === "h4").length, 1);
-    assert.equal(findAll(el, (n) => n.tag === "table").length, 1);
-    assert.equal(findAll(el, (n) => n.tag === "ul").length, 1);
-    assert.equal(findAll(el, (n) => n.tag === "strong").length, 1);
-
-    // Only https:// link becomes <a>; javascript: is never an <a>!
-    const anchors = findAll(el, (n) => n.tag === "a");
-    assert.equal(anchors.length, 1);
-    assert.equal(anchors[0]?.href, "https://example.com/ok");
-    assert.equal(anchors[0]?.rel, "noopener noreferrer");
-
-    // file:// link becomes a clickable chip that copies local path
-    const chips = findAll(el, (n) => n.className === "md-file-chip");
-    assert.equal(chips.length, 1);
-    chips[0]?.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
-    assert.equal(copied[0], "/tmp/demo/app.js");
-
-    // Code block has a copy button copying the exact code
-    const copyBtns = findAll(el, (n) => n.className === "md-code-copy");
-    assert.equal(copyBtns.length, 1);
-    copyBtns[0]?.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
-    assert.equal(copied[1], "const ok = true;");
-
-    // Bidi control char is escaped via visible()
-    const texts = findAll(el, (n) => n.tag === "#text").map((n) => n.textContent);
-    assert.ok(texts.some((s) => s.includes("⟨U+202E⟩")));
+    assert.equal(findAll(el, (n) => n.tag === "a").length, 0);
+    assert.equal(findAll(el, (n) => n.tag === "table").length, 0);
+    assert.equal(findAll(el, (n) => n.className === "md-file-chip").length, 0);
+    const body = el.children[0]?.textContent ?? "";
+    assert.ok(body.includes("[https://github.com/fluxvita/batolin](https://evil.example/x)"));
+    assert.ok(body.includes("[app.js](file:///tmp/demo/app.js)"));
+    assert.ok(body.includes("EXTRA_COL"));
+    assert.ok(body.includes("⟨U+202E⟩"));
   });
 
-  it("formats short durations and clamps collapsible long replies", () => {
+  it("formats short durations and clamps collapsible long plain-text replies", () => {
     assert.equal(formatDurationShort(15_000), "15s");
     assert.equal(formatDurationShort(134_000), "2m14s");
     assert.equal(formatDurationShort(3_660_000), "1h01m");
 
     const doc = fakeDoc();
-    const longMd = Array.from({ length: 26 }, (_, i) => `- 第 ${i + 1} 行结论`).join("\n");
-    const root = renderMarkdown(doc as unknown as Parameters<typeof renderMarkdown>[0], longMd, {
-      collapsible: true,
-      collapseLines: 10,
-    }) as unknown as FakeNode;
+    const longText = Array.from({ length: 26 }, (_, i) => `- line ${i + 1}`).join("\n");
+    const root = renderPlainText(
+      doc as unknown as Parameters<typeof renderPlainText>[0],
+      longText,
+      {
+        collapsible: true,
+        collapseLines: 10,
+      },
+    ) as unknown as FakeNode;
     const content = root.children[0];
     const toggle = root.children[1];
     assert.ok(content !== undefined && toggle !== undefined);
@@ -802,9 +784,9 @@ describe("renderMarkdown (pure DOM, CSP safe)", () => {
     assert.equal(toggle.textContent, "收起");
 
     const events: boolean[] = [];
-    const expandedRoot = renderMarkdown(
-      doc as unknown as Parameters<typeof renderMarkdown>[0],
-      longMd,
+    const expandedRoot = renderPlainText(
+      doc as unknown as Parameters<typeof renderPlainText>[0],
+      longText,
       {
         collapsible: true,
         collapseLines: 10,
@@ -821,5 +803,764 @@ describe("renderMarkdown (pure DOM, CSP safe)", () => {
     assert.equal(expContent.classList.contains("is-clamped"), true);
     assert.equal(expToggle.textContent, "展开全文");
     assert.deepEqual(events, [false]);
+  });
+});
+
+describe("0034 controllers (real server shapes & mutation guards)", () => {
+  type FakeEl = {
+    tag: string;
+    id: string;
+    className: string;
+    textContent: string;
+    value: string;
+    type: string;
+    autocomplete: string;
+    placeholder: string;
+    title: string;
+    spellcheck: boolean;
+    hidden: boolean;
+    disabled: boolean;
+    checked: boolean;
+    tabIndex: number;
+    scrollTop: number;
+    dataset: Record<string, string>;
+    attrs: Record<string, string>;
+    children: FakeEl[];
+    readonly childNodes: FakeEl[];
+    listeners: Record<
+      string,
+      ((ev: { preventDefault?: () => void; stopPropagation?: () => void }) => unknown)[]
+    >;
+    classList: {
+      set: Set<string>;
+      add: (...c: string[]) => void;
+      remove: (...c: string[]) => void;
+      contains: (c: string) => boolean;
+      toggle: (c: string, force?: boolean) => void;
+    };
+    appendChild: (n: FakeEl) => FakeEl;
+    append: (...ns: FakeEl[]) => void;
+    replaceChildren: (...ns: FakeEl[]) => void;
+    addEventListener: (
+      ev: string,
+      fn: (e: { preventDefault?: () => void; stopPropagation?: () => void }) => unknown,
+    ) => void;
+    setAttribute: (k: string, v: string) => void;
+    removeAttribute: (k: string) => void;
+    focus: () => void;
+    blur: () => void;
+    contains: (other: FakeEl | null) => boolean;
+    querySelector: (sel: string) => FakeEl | null;
+    getBoundingClientRect: () => { width: number; height: number; top: number; left: number };
+    dispatch: (ev: string) => Promise<void>;
+  };
+
+  function installFakeDom(ids: string[]) {
+    const byId = new Map<string, FakeEl>();
+    const makeEl = (tag: string, id = ""): FakeEl => {
+      const set = new Set<string>();
+      const node: FakeEl = {
+        tag,
+        id,
+        className: "",
+        textContent: "",
+        value: "",
+        type: "",
+        autocomplete: "",
+        placeholder: "",
+        title: "",
+        spellcheck: false,
+        hidden: false,
+        disabled: false,
+        checked: false,
+        tabIndex: 0,
+        scrollTop: 0,
+        dataset: {},
+        attrs: {},
+        children: [],
+        get childNodes() {
+          return node.children;
+        },
+        listeners: {},
+        classList: {
+          set,
+          add: (...cs) => {
+            for (const c of cs) set.add(c);
+          },
+          remove: (...cs) => {
+            for (const c of cs) set.delete(c);
+          },
+          contains: (c) => set.has(c),
+          toggle: (c, force) => {
+            const on = force === undefined ? !set.has(c) : force;
+            if (on) set.add(c);
+            else set.delete(c);
+          },
+        },
+        appendChild: (n) => {
+          node.children.push(n);
+          return n;
+        },
+        append: (...ns) => {
+          for (const n of ns) node.children.push(n);
+        },
+        replaceChildren: (...ns) => {
+          node.children = [...ns];
+        },
+        addEventListener: (ev, fn) => {
+          const list = node.listeners[ev] ?? [];
+          list.push(fn);
+          node.listeners[ev] = list;
+        },
+        setAttribute: (k, v) => {
+          node.attrs[k] = v;
+        },
+        removeAttribute: (k) => {
+          delete node.attrs[k];
+        },
+        focus: () => {
+          fakeDocument.activeElement = node;
+        },
+        blur: () => {
+          if (fakeDocument.activeElement === node) fakeDocument.activeElement = null;
+        },
+        contains: (other) => {
+          if (other === null) return false;
+          if (other === node) return true;
+          return node.children.some((c) => c.contains(other));
+        },
+        querySelector: () => null,
+        getBoundingClientRect: () => ({ width: 80, height: 28, top: 0, left: 0 }),
+        dispatch: async (ev) => {
+          for (const fn of node.listeners[ev] ?? []) {
+            await fn({ preventDefault: () => {}, stopPropagation: () => {} });
+          }
+        },
+      };
+      return node;
+    };
+
+    const roots: FakeEl[] = ids.map((id) => {
+      const n = makeEl("div", id);
+      byId.set(id, n);
+      return n;
+    });
+
+    const findById = (id: string, cur: FakeEl): FakeEl | null => {
+      if (cur.id === id) return cur;
+      for (const ch of cur.children) {
+        const hit = findById(id, ch);
+        if (hit !== null) return hit;
+      }
+      return null;
+    };
+    const findAll = (cur: FakeEl, pred: (n: FakeEl) => boolean): FakeEl[] => {
+      const out: FakeEl[] = [];
+      if (pred(cur)) out.push(cur);
+      for (const ch of cur.children) out.push(...findAll(ch, pred));
+      return out;
+    };
+    const body = makeEl("body");
+    const fakeDocument = {
+      activeElement: null as FakeEl | null,
+      body,
+      createElement: (tag: string) => makeEl(tag),
+      createElementNS: (_ns: string, tag: string) => makeEl(tag),
+      createTextNode: (txt: string) => ({ ...makeEl("#text"), textContent: txt }),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getElementById: (id: string) => {
+        const top = byId.get(id);
+        if (top !== undefined) return top;
+        for (const r of roots) {
+          const hit = findById(id, r);
+          if (hit !== null) return hit;
+        }
+        return null;
+      },
+    };
+    const prevDoc = (globalThis as Record<string, unknown>)["document"];
+    const prevRaf = (globalThis as Record<string, unknown>)["requestAnimationFrame"];
+    const prevCaf = (globalThis as Record<string, unknown>)["cancelAnimationFrame"];
+    const prevWin = (globalThis as Record<string, unknown>)["window"];
+    const prevHTMLEl = (globalThis as Record<string, unknown>)["HTMLElement"];
+    const prevHTMLBtn = (globalThis as Record<string, unknown>)["HTMLButtonElement"];
+    (globalThis as Record<string, unknown>)["document"] = fakeDocument;
+    (globalThis as Record<string, unknown>)["requestAnimationFrame"] = (fn: () => void) => {
+      fn();
+      return 0;
+    };
+    (globalThis as Record<string, unknown>)["cancelAnimationFrame"] = () => {};
+    (globalThis as Record<string, unknown>)["window"] = {
+      matchMedia: () => ({ matches: true }),
+    };
+    (globalThis as Record<string, unknown>)["HTMLElement"] = class {};
+    (globalThis as Record<string, unknown>)["HTMLButtonElement"] = class {};
+
+    const restore = () => {
+      (globalThis as Record<string, unknown>)["document"] = prevDoc;
+      (globalThis as Record<string, unknown>)["requestAnimationFrame"] = prevRaf;
+      (globalThis as Record<string, unknown>)["cancelAnimationFrame"] = prevCaf;
+      (globalThis as Record<string, unknown>)["window"] = prevWin;
+      (globalThis as Record<string, unknown>)["HTMLElement"] = prevHTMLEl;
+      (globalThis as Record<string, unknown>)["HTMLButtonElement"] = prevHTMLBtn;
+    };
+    return {
+      doc: fakeDocument,
+      el: (id: string) => byId.get(id) ?? makeEl("div", id),
+      findAll,
+      restore,
+    };
+  }
+
+  async function flush() {
+    await new Promise((r) => setTimeout(r, 0));
+  }
+
+  it("inbox sheet checks state, clears password field, binds exact proposal_id/hash, and claims by returned id", async () => {
+    const dom = installFakeDom(["proposal-sheet", "proposal-backdrop"]);
+    try {
+      const PROPOSAL_ID = "propIdFromServer012345";
+      const CLAIMED_ID = "claimedFromHub01234567";
+      const SHA = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+      const EXP_SEC = Math.floor((Date.now() + 900_000) / 1000);
+      let confirmReply: Record<string, unknown> = { state: "failed", reason: "rules_changed" };
+      const calls: { op: string; params: Record<string, unknown> | undefined }[] = [];
+      const history: unknown[] = [];
+      const receipts: string[] = [];
+
+      const page = {
+        activeProposal: null,
+        activeJoin: null,
+        activeDecision: null,
+        decisionCtxExpanded: false,
+        capabilities: { supportsPassphrase: true },
+      };
+      const ctrl = createInboxSheetController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>) => {
+          calls.push({ op, params });
+          if (op === "proposal.show") {
+            return {
+              ok: true as const,
+              result: {
+                proposal_id: params?.["proposal_id"],
+                kind: "line.rules",
+                may_confirm: true,
+                expires_at: EXP_SEC,
+                content_sha256: SHA,
+                page: {
+                  title: "Update rules",
+                  widens: ["seats[].publish widened to >"],
+                  lines: ["verification_code: 1234-5678"],
+                },
+              },
+            };
+          }
+          if (op === "proposal.confirm") return { ok: true as const, result: confirmReply };
+          if (op === "proposal.reject") return { ok: true as const, result: { state: "rejected" } };
+          if (op === "join.claim")
+            return { ok: true as const, result: { proposal_id: CLAIMED_ID } };
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        isOverlaySurface: false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        refreshInbox: async () => {},
+        recordHistory: (e: unknown) => history.push(e),
+        showReceipt: (msg: string) => receipts.push(msg),
+        enterSeatAction: async () => {},
+        openSeatDrawer: () => {},
+        snoozeBlocker: () => {},
+      });
+
+      // 1) Open proposal with real integer-second exp from proposal.show (#3)
+      await ctrl.openProposalSheet(PROPOSAL_ID);
+      const sheet = dom.el("proposal-sheet");
+      assert.equal(sheet.hidden, false);
+      assert.equal(
+        (page.activeProposal as unknown as { detail: { expires_at_ms: number } }).detail
+          .expires_at_ms,
+        EXP_SEC * 1000,
+      );
+
+      // Mutation 4: passphrase field MUST be type="password" and autocomplete="off"
+      const pass = dom.doc.getElementById("prop-passphrase");
+      assert.ok(pass !== null);
+      assert.equal(pass.type, "password");
+      assert.equal(pass.autocomplete, "off");
+
+      // Mutation 5 + 3 + 1: `failed` MUST fail without closing sheet, MUST clear passphrase, MUST pass real proposal_id (not hash)
+      const form = dom.findAll(sheet, (n) => n.tag === "form")[0];
+      assert.ok(form !== undefined);
+      pass.value = "my-secret-passphrase";
+      await form.dispatch("submit");
+      await flush();
+      assert.equal(pass.value, "");
+      assert.equal(page.activeProposal !== null, true);
+      assert.equal(history.length, 0);
+      assert.equal(receipts.length, 0);
+      const errsFailed = dom.findAll(sheet, (n) => n.className === "prop-err" && !n.hidden);
+      assert.ok(
+        errsFailed.some(
+          (e) => e.textContent.includes("failed") && e.textContent.includes("rules_changed"),
+        ),
+      );
+      assert.equal(calls[calls.length - 1]?.op, "proposal.confirm");
+      assert.equal(calls[calls.length - 1]?.params?.["proposal_id"], PROPOSAL_ID);
+      assert.equal(calls[calls.length - 1]?.params?.["content_sha256"], SHA);
+
+      // `not_pending` MUST fail without closing sheet
+      confirmReply = { state: "not_pending" };
+      pass.value = "my-secret-passphrase";
+      await form.dispatch("submit");
+      await flush();
+      assert.equal(pass.value, "");
+      assert.equal(page.activeProposal !== null, true);
+      assert.equal(history.length, 0);
+      assert.ok(
+        dom
+          .findAll(sheet, (n) => n.className === "prop-err" && !n.hidden)
+          .some((e) => e.textContent.includes("not_pending")),
+      );
+
+      // `pending` MUST display confirm_by and NOT close sheet
+      confirmReply = {
+        state: "pending",
+        confirm_by: { account: "lan:alice", device_name: "backup-mac" },
+      };
+      pass.value = "my-secret-passphrase";
+      await form.dispatch("submit");
+      await flush();
+      assert.equal(pass.value, "");
+      assert.equal(page.activeProposal !== null, true);
+      assert.equal(history.length, 0);
+      assert.ok(
+        dom
+          .findAll(sheet, (n) => n.className === "prop-err" && !n.hidden)
+          .some((e) => e.textContent.includes("lan:alice") && e.textContent.includes("backup-mac")),
+      );
+
+      // `confirmed` succeeds, clears passphrase, records history, and closes sheet
+      confirmReply = { state: "confirmed" };
+      pass.value = "my-secret-passphrase";
+      await form.dispatch("submit");
+      await flush();
+      assert.equal(pass.value, "");
+      assert.equal(page.activeProposal, null);
+      assert.equal(history.length, 1);
+      assert.equal(receipts.length, 1);
+
+      // Mutation 2: join.claim -> proposal.show MUST pass returned proposal_id, never index
+      ctrl.openJoinSheet({
+        index: 7,
+        device_name: "new-laptop",
+        address: "192.168.1.55",
+        created: new Date().toISOString(),
+        rejoin: false,
+      });
+      const claimBtn = dom.findAll(sheet, (n) => n.dataset["joinClaim"] === "1")[0];
+      assert.ok(claimBtn !== undefined);
+      await claimBtn.dispatch("click");
+      const showAfterClaim = calls.slice(-1)[0];
+      assert.equal(showAfterClaim?.op, "proposal.show");
+      assert.equal(showAfterClaim?.params?.["proposal_id"], CLAIMED_ID);
+      assert.notEqual(showAfterClaim?.params?.["proposal_id"], "7");
+      assert.notEqual(showAfterClaim?.params?.["proposal_id"], 7);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("preserves typed passphrase when hub.addresses arrives and explains same_user consequence (#10, #11)", async () => {
+    const dom = installFakeDom(["proposal-sheet", "proposal-backdrop"]);
+    try {
+      let resolveAddrs!: (v: unknown) => void;
+      const addrPromise = new Promise((r) => {
+        resolveAddrs = r;
+      });
+      const page = {
+        activeProposal: null,
+        activeJoin: null,
+        activeDecision: null,
+        decisionCtxExpanded: false,
+        capabilities: { supportsPassphrase: true },
+      };
+      const ctrl = createInboxSheetController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string) => {
+          if (op === "proposal.show") {
+            return {
+              ok: true as const,
+              result: {
+                proposal_id: "handoverProp0123456789",
+                kind: "hub.handover",
+                may_confirm: true,
+                expires_at: Math.floor((Date.now() + 600_000) / 1000),
+                content_sha256: "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+                page: { title: "Hand over hub", widens: [], lines: ["target: this device"] },
+              },
+            };
+          }
+          if (op === "hub.addresses") return addrPromise;
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        isOverlaySurface: false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        refreshInbox: async () => {},
+        recordHistory: () => {},
+        showReceipt: () => {},
+        enterSeatAction: async () => {},
+        openSeatDrawer: () => {},
+        snoozeBlocker: () => {},
+      });
+
+      const openP = ctrl.openProposalSheet("handoverProp0123456789");
+      await flush();
+      const pass = dom.doc.getElementById("prop-passphrase");
+      assert.ok(pass !== null);
+      pass.value = "keep-me-typed";
+
+      resolveAddrs({
+        ok: true,
+        result: [{ address: "192.168.1.20:7420", interface: "en0" }],
+      });
+      await openP;
+
+      assert.equal(dom.doc.getElementById("prop-passphrase"), pass);
+      assert.equal(pass.value, "keep-me-typed");
+      assert.ok(dom.doc.getElementById("prop-hub-listen") !== null);
+      const sheetText = dom
+        .findAll(dom.el("proposal-sheet"), (n) => n.tag === "span")
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(sheetText.includes("当前操作系统用户目录"));
+      assert.ok(sheetText.includes("可直接修改"));
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("blocks first rules.write on widening changes until reviewed again (Mutation 6)", async () => {
+    const dom = installFakeDom([
+      "rules",
+      "rules-verdict",
+      "rules-edit-btn",
+      "rules-save-btn",
+      "rules-cancel-btn",
+    ]);
+    try {
+      const writes: Record<string, unknown>[] = [];
+      const page = {
+        line: "team-line",
+        rules: { version: 3, star: { hub: "lead" }, grants: [] },
+        rulesRev: 1,
+        rulesEditing: false,
+        rulesEditText: "",
+        rulesSourceHeading: "",
+        rulesRawJson: "",
+        rawAccountsList: [],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const ctrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>) => {
+          if (op === "rules.read") {
+            return {
+              ok: true as const,
+              result: {
+                path: "lines/team-line/rules.json",
+                text: JSON.stringify(page.rules),
+                hash: "hash-base-1234",
+              },
+            };
+          }
+          if (op === "rules.check")
+            return { ok: true as const, result: { ok: true, problems: [] } };
+          if (op === "rules.write") {
+            writes.push(params ?? {});
+            return { ok: true as const, result: { hash: "hash-next-5678" } };
+          }
+          if (op === "rules.show") {
+            return {
+              ok: true as const,
+              result: { line: "team-line", source: "rules.json", rules: page.rules, defaulted: [] },
+            };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        showError: () => {},
+        showReceipt: () => {},
+        draw: () => {},
+      });
+
+      await ctrl.startRulesEdit();
+      const ed = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed !== null);
+      ed.value = JSON.stringify({
+        version: 3,
+        star: { hub: "other-hub" },
+        grants: [{ user: "lan:sam", publish: { allow: ["seat.*"] } }],
+      });
+
+      // First save MUST warn and NOT write
+      await ctrl.saveEditedRules();
+      assert.equal(writes.length, 0);
+      assert.ok(dom.findAll(dom.el("rules"), (n) => n.className === "prop-widens").length === 1);
+      assert.equal(dom.el("rules-verdict").className, "rules-verdict is-bad");
+
+      // Second save with unchanged text writes with exact base_hash
+      await ctrl.saveEditedRules();
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0]?.["base_hash"], "hash-base-1234");
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("keeps {line, seat} across drawer queue, transcript, enter, stop, and clear (#7)", async () => {
+    const dom = installFakeDom([
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-notice",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "triage-dock",
+      "proposal-sheet",
+      "proposal-backdrop",
+    ]);
+    try {
+      const asks: { op: string; line: string | null | undefined; params: unknown }[] = [];
+      const wsFrames: Record<string, unknown>[] = [];
+      const lineBSeat = {
+        seat: "shared",
+        state: "blocked",
+        host: "claude-code",
+        user: "alice",
+        device_name: "laptop-b",
+        session_name: "Bad \u202eTitle",
+        capabilities: { attach: true },
+      };
+      const page: Record<string, unknown> = {
+        line: "line-a",
+        connected: true,
+        nextId: 1,
+        me: "alice",
+        localDevice: "laptop-a",
+        status: {
+          objects: new Map([
+            ["shared", { seat: "shared", state: "idle", host: "claude-code", user: "alice" }],
+          ]),
+        },
+        allLines: new Map([
+          ["line-b", { line: "line-b", objects: new Map([["shared", lineBSeat]]) }],
+        ]),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "overview",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "all",
+        queueTickets: (() => {
+          let seq = 0;
+          let key = "";
+          return {
+            begin(k: string) {
+              key = k;
+              return ++seq;
+            },
+            current(t: number, k: string) {
+              return t === seq && k === key;
+            },
+          };
+        })(),
+        activeProposal: null,
+        activeJoin: null,
+        activeDecision: null,
+        decisionCtxExpanded: false,
+        capabilities: { supportsPassphrase: true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>, line?: string | null) => {
+          asks.push({ op, line, params });
+          if (op === "queue.list") return { ok: true as const, result: [] };
+          if (op === "seat.enter") {
+            return {
+              ok: true as const,
+              result: {
+                where: "remote",
+                opened: false,
+                command: { argv: ["claude"], env: {}, shell: "claude", device_name: "laptop-b" },
+              },
+            };
+          }
+          return { ok: true as const, result: {} };
+        }) as never,
+        sendWs: (frame) => {
+          wsFrames.push(frame);
+          return true;
+        },
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      let openedArgs: { seat: string; opts: unknown } | null = null;
+      const inboxCtrl = createInboxSheetController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: false as const, error: { code: "not_listed" } })) as never,
+        isOverlaySurface: false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        refreshInbox: async () => {},
+        recordHistory: () => {},
+        showReceipt: () => {},
+        enterSeatAction: async () => {},
+        openSeatDrawer: (seat, opts) => {
+          openedArgs = { seat, opts };
+          drawerCtrl.openSeatDrawer(seat, opts);
+        },
+        snoozeBlocker: () => {},
+      });
+
+      inboxCtrl.openDecisionSheet({
+        key: "q|line-b|shared",
+        line: "line-b",
+        seat: "shared",
+        priority: "P1",
+        title: "Need review",
+        detail: "Confirm",
+        question: { title: "Need review", detail: "Confirm", text: "", optionItems: [] } as never,
+      });
+      const inspectBtn = dom
+        .findAll(dom.el("proposal-sheet"), (n) => n.tag === "button")
+        .find((n) => n.textContent === "查看席位详情");
+      assert.ok(inspectBtn !== undefined);
+      await inspectBtn.dispatch("click");
+      await flush();
+
+      assert.deepEqual(openedArgs, { seat: "shared", opts: { line: "line-b" } });
+      assert.equal(page["queueLine"], "line-b");
+      assert.ok(dom.el("drawer-seat-name").textContent.includes("⟨U+202E⟩"));
+      assert.ok(dom.el("drawer-seat-sub").textContent.startsWith("line-b"));
+      assert.equal(asks.find((a) => a.op === "queue.list")?.line, "line-b");
+      assert.equal(
+        wsFrames.find((f) => f["follow"] === "seat.transcript.follow")?.["line"],
+        "line-b",
+      );
+
+      const clrBtn = dom
+        .findAll(dom.el("drawer-actions"), (n) => n.tag === "button")
+        .find((n) => n.title.includes("seat.clear"));
+      assert.ok(clrBtn !== undefined);
+      await clrBtn.dispatch("click");
+      await flush();
+      assert.equal(asks.find((a) => a.op === "seat.clear")?.line, "line-b");
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("evicts expired ms-int proposals and parses real server timestamps (#3)", () => {
+    const now = 1_766_000_000_000;
+    const inbox = normalizeDecisionInbox(
+      {
+        rev: 5,
+        proposals: [
+          {
+            proposal_id: "p_expired",
+            kind: "line.rules",
+            created: now - 120_000,
+            expires_at: now - 1000,
+            may_confirm: true,
+          },
+          {
+            proposal_id: "p_later",
+            kind: "line.rules",
+            created: now - 60_000,
+            expires_at: now + 600_000,
+            may_confirm: true,
+          },
+          {
+            proposal_id: "p_soon",
+            kind: "device.join",
+            created: now - 30_000,
+            expires_at: now + 60_000,
+            may_confirm: true,
+          },
+          {
+            proposal_id: "p_withdraw_only",
+            kind: "hub.handover",
+            created: now - 90_000,
+            expires_at: now + 30_000,
+            may_confirm: false,
+          },
+        ],
+        joins: [],
+      },
+      now,
+    );
+    assert.deepEqual(
+      inbox.proposals.map((p) => p.proposal_id),
+      ["p_soon", "p_later", "p_withdraw_only"],
+    );
+    assert.equal(inbox.proposals[0]?.expires_at_ms, now + 60_000);
+    assert.equal(inbox.proposals[0]?.created_ms, now - 30_000);
+  });
+
+  it("keeps demo simulation helpers out of src/ui/page/overlay.js (#5)", () => {
+    const overlaySrc = readFileSync(new URL("overlay.js", PAGE), "utf8");
+    for (const banned of [
+      "OVERLAY_PREVIEW_EVENTS",
+      "simulateBlocker",
+      "simulateDone",
+      "ov-sim-btn",
+      "ov-preview-dock",
+    ]) {
+      assert.equal(overlaySrc.includes(banned), false, `overlay.js must not contain ${banned}`);
+    }
   });
 });

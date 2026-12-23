@@ -28,7 +28,13 @@ import {
   updateSegmentedSlider,
 } from "./motion.js";
 import { postNativeOverlay } from "./overlay.js";
-import { formatDurationShort, formatRelativeShort, renderMarkdown, textElement } from "./text.js";
+import {
+  formatDurationShort,
+  formatRelativeShort,
+  renderPlainText,
+  textElement,
+  visible,
+} from "./text.js";
 import { extractWorktreeStatus, parseLinks } from "./threads.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
@@ -66,10 +72,26 @@ export function createSeatDrawerController(deps) {
     page.transcriptError = null;
   }
 
-  /** @param {string} seat */
-  function followSeatTranscript(seat) {
+  /** Resolves the line currently held by the drawer (defaults to the active canvas line). */
+  function drawerLine() {
+    return page.queueLine ?? page.line ?? null;
+  }
+
+  /** Resolves the state object for `{ line, seat }` across all known line snapshots (#7).
+   * @param {string | null} line
+   * @param {string} seat
+   */
+  function drawerObject(line, seat) {
+    if (line !== null && line !== page.line) {
+      return page.allLines?.get(line)?.objects?.get(seat);
+    }
+    return page.status.objects.get(seat);
+  }
+
+  /** @param {string} seat @param {string | null} [line] */
+  function followSeatTranscript(seat, line = drawerLine()) {
     stopSeatTranscript();
-    if (!page.connected || page.line === null) return;
+    if (!page.connected || line === null || line === "") return;
     page.transcriptSeat = seat;
     page.transcriptEntries = [];
     page.transcriptError = null;
@@ -78,7 +100,7 @@ export function createSeatDrawerController(deps) {
       follow: "seat.transcript.follow",
       id: page.transcriptId,
       params: { seat, tail: 80 },
-      line: page.line,
+      line,
     });
   }
 
@@ -186,7 +208,7 @@ export function createSeatDrawerController(deps) {
     }
   }
 
-  /** @param {string} seat @param {{ tab?: "overview" | "transcript" }} [opts] */
+  /** @param {string} seat @param {{ line?: string, tab?: "overview" | "transcript" }} [opts] */
   function openSeatDrawer(seat, opts = {}) {
     lastFocusBeforeDrawer = deps.captureFocusTarget();
     deps.closeMenus();
@@ -194,12 +216,14 @@ export function createSeatDrawerController(deps) {
       page.triageOpen = false;
       el("triage-dock").removeAttribute("data-sig");
     }
+    const targetLine = opts.line && opts.line !== "" ? opts.line : page.line;
+    page.queueLine = targetLine;
     page.queueSeat = seat;
     page.drawerTab = opts.tab ?? "overview";
     showOverlaySurface(el("seat-drawer"), el("drawer-backdrop"));
     renderSeatDrawer();
     void loadQueue();
-    followSeatTranscript(seat);
+    followSeatTranscript(seat, targetLine);
     setDrawerTab(page.drawerTab);
     deps.draw();
   }
@@ -207,6 +231,7 @@ export function createSeatDrawerController(deps) {
   function closeDrawer() {
     stopSeatTranscript();
     page.queueSeat = null;
+    page.queueLine = null;
     hideOverlaySurface(el("seat-drawer"), el("drawer-backdrop"));
     const prev = lastFocusBeforeDrawer;
     lastFocusBeforeDrawer = null;
@@ -216,17 +241,18 @@ export function createSeatDrawerController(deps) {
 
   async function loadQueue() {
     const seat = page.queueSeat;
+    const line = drawerLine();
     const list = el("drawer-queue");
     const cnt = el("drawer-queue-cnt");
-    if (seat === null || page.line === null) {
+    if (seat === null || line === null || line === "") {
       list.replaceChildren();
       cnt.textContent = "0";
       return;
     }
-    const key = `${page.line}/${seat}`;
+    const key = `${line}/${seat}`;
     const ticket = page.queueTickets.begin(key);
-    const r = await deps.ask("queue.list", { seat }, page.line);
-    if (!page.queueTickets.current(ticket, `${page.line ?? ""}/${page.queueSeat ?? ""}`)) return;
+    const r = await deps.ask("queue.list", { seat }, line);
+    if (!page.queueTickets.current(ticket, `${drawerLine() ?? ""}/${page.queueSeat ?? ""}`)) return;
     if (!r.ok) {
       list.replaceChildren(
         t("li", `${r.error.code}${r.error.message ? `: ${r.error.message}` : ""}`, {
@@ -259,7 +285,7 @@ export function createSeatDrawerController(deps) {
     const scopeEl = el("drawer-tx-scope");
     if (seat === null) return;
 
-    const o = page.status.objects.get(seat);
+    const o = drawerObject(drawerLine(), seat);
     const isRemote =
       typeof o?.["device_name"] === "string" &&
       o["device_name"] !== "" &&
@@ -346,9 +372,7 @@ export function createSeatDrawerController(deps) {
       );
       li.append(meta);
       if (entry.kind === "assistant") {
-        li.append(
-          renderMarkdown(document, entry.text, { className: "tx-body", onCopy: deps.copyText }),
-        );
+        li.append(renderPlainText(document, entry.text, { className: "tx-body" }));
       } else {
         li.append(t("div", entry.text, { className: "tx-body", multiline: true }));
       }
@@ -360,7 +384,8 @@ export function createSeatDrawerController(deps) {
   function renderSeatDrawer() {
     const seat = page.queueSeat;
     if (seat === null) return;
-    const o = page.status.objects.get(seat);
+    const line = drawerLine();
+    const o = drawerObject(line, seat);
     const st = stateClass(o?.["state"]);
     const caps = hostCapabilities(o);
     const title = seatTitle(o, seat);
@@ -372,11 +397,11 @@ export function createSeatDrawerController(deps) {
     const isForeign = typeof o?.["user"] === "string" && o["user"] !== "" && o["user"] !== page.me;
 
     el("drawer-host-ic").replaceChildren(iconEl(document, hostIconName(hostName), { size: 16 }));
-    el("drawer-seat-name").textContent = title ? `${title} (@${seat})` : `@${seat}`;
+    el("drawer-seat-name").textContent = visible(title ? `${title} (@${seat})` : `@${seat}`);
     const statePill = el("drawer-seat-state");
     statePill.className = `state-pill st-${st}`;
     statePill.textContent = st;
-    el("drawer-seat-sub").textContent = `${page.line ?? ""} · ${hostName} · ${dev}`;
+    el("drawer-seat-sub").textContent = visible(`${line ?? ""} · ${hostName} · ${dev}`);
 
     const actions = el("drawer-actions");
     actions.replaceChildren();
@@ -387,7 +412,7 @@ export function createSeatDrawerController(deps) {
       enterBtn.title = "调用 seat.enter 打开终端或复制接入命令";
       enterBtn.append(iconEl(document, "terminal", { size: 12 }), t("span", "进入"));
       enterBtn.addEventListener("click", () => {
-        void enterSeatAction(seat, page.line ?? "", enterBtn);
+        void enterSeatAction(seat, line ?? "", enterBtn);
       });
       actions.append(enterBtn);
     }
@@ -399,7 +424,7 @@ export function createSeatDrawerController(deps) {
         startBtn.title = "恢复 / 启动声明席位 (seat.start)";
         startBtn.append(iconEl(document, "play", { size: 11 }), t("span", "启动"));
         startBtn.addEventListener("click", () => {
-          void lifecycleSeatAction("seat.start", seat, page.line ?? "", startBtn);
+          void lifecycleSeatAction("seat.start", seat, line ?? "", startBtn);
         });
         actions.append(startBtn);
       }
@@ -410,7 +435,7 @@ export function createSeatDrawerController(deps) {
         stopBtn.title = "停止并暂停声明席位 (seat.stop)";
         stopBtn.append(iconEl(document, "stop", { size: 11 }), t("span", "停止"));
         stopBtn.addEventListener("click", () => {
-          void lifecycleSeatAction("seat.stop", seat, page.line ?? "", stopBtn);
+          void lifecycleSeatAction("seat.stop", seat, line ?? "", stopBtn);
         });
         actions.append(stopBtn);
       }
@@ -421,7 +446,7 @@ export function createSeatDrawerController(deps) {
         clrBtn.title = "清除故障状态 (seat.clear)";
         clrBtn.append(iconEl(document, "refresh", { size: 11 }), t("span", "清除"));
         clrBtn.addEventListener("click", () => {
-          void lifecycleSeatAction("seat.clear", seat, page.line ?? "", clrBtn);
+          void lifecycleSeatAction("seat.clear", seat, line ?? "", clrBtn);
         });
         actions.append(clrBtn);
       }
@@ -538,10 +563,9 @@ export function createSeatDrawerController(deps) {
       head.append(t("span", `${comp.title}${dur ? ` · ${dur}` : ""}`, { className: "dr-badge" }));
       resSec.replaceChildren(
         head,
-        renderMarkdown(document, comp.body, {
+        renderPlainText(document, comp.body, {
           collapsible: true,
           collapseLines: 14,
-          onCopy: deps.copyText,
         }),
       );
     } else {

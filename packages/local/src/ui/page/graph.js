@@ -11,6 +11,8 @@
 //
 // Plain data and plain numbers here, no DOM, so tests run it directly in Node; app.js draws it.
 
+import { visible } from "./text.js";
+
 /** Seat node size and gaps (px, in SVG units). */
 export const NODE_W = 196;
 export const NODE_H = 74;
@@ -79,7 +81,7 @@ export function seatTitle(obj, seatName) {
     const lowSeat = seat.toLowerCase();
     if (lowRaw === lowSeat || lowRaw.endsWith(`:${lowSeat}`)) return null;
   }
-  return raw;
+  return visible(raw);
 }
 
 /**

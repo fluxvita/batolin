@@ -1298,41 +1298,45 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
   });
 
   it("normalizes and prioritizes 0034 decision inbox list entries (confirmable + soonest expires_at first, no unshown details)", () => {
-    const inbox = normalizeDecisionInbox({
-      rev: 3,
-      proposals: [
-        {
-          proposal_id: "p_other",
-          kind: "line.rules",
-          created: "2026-12-19T10:01:00Z",
-          expires_at: "2026-12-19T10:30:00Z",
-          may_confirm: false,
-        },
-        {
-          proposal_id: "p_later",
-          kind: "line.rules",
-          created: "2026-12-19T10:00:00Z",
-          expires_at: "2026-12-19T10:40:00Z",
-          may_confirm: true,
-        },
-        {
-          proposal_id: "p_soonest",
-          kind: "hub.handover",
-          created: "2026-12-19T10:02:00Z",
-          expires_at: "2026-12-19T10:15:00Z",
-          may_confirm: true,
-        },
-      ],
-      joins: [
-        {
-          index: 2,
-          device_name: "alice-air",
-          address: "192.168.1.48",
-          created: "2026-12-19T10:02:00Z",
-          rejoin: false,
-        },
-      ],
-    });
+    const now = Date.parse("2026-12-19T10:05:00Z");
+    const inbox = normalizeDecisionInbox(
+      {
+        rev: 3,
+        proposals: [
+          {
+            proposal_id: "p_other",
+            kind: "line.rules",
+            created: "2026-12-19T10:01:00Z",
+            expires_at: "2026-12-19T10:30:00Z",
+            may_confirm: false,
+          },
+          {
+            proposal_id: "p_later",
+            kind: "line.rules",
+            created: "2026-12-19T10:00:00Z",
+            expires_at: "2026-12-19T10:40:00Z",
+            may_confirm: true,
+          },
+          {
+            proposal_id: "p_soonest",
+            kind: "hub.handover",
+            created: "2026-12-19T10:02:00Z",
+            expires_at: "2026-12-19T10:15:00Z",
+            may_confirm: true,
+          },
+        ],
+        joins: [
+          {
+            index: 2,
+            device_name: "alice-air",
+            address: "192.168.1.48",
+            created: "2026-12-19T10:02:00Z",
+            rejoin: false,
+          },
+        ],
+      },
+      now,
+    );
     assert.equal(inbox.rev, 3);
     assert.deepEqual(
       inbox.proposals.map((p) => p.proposal_id),
@@ -1762,6 +1766,10 @@ describe("batolin ui: worktree telemetry, collab archive search & urgency smart 
     assert.equal(seatTitle({ seat: "dev", session_name: null }, "dev"), null);
     assert.equal(seatTitle({ seat: "dev", session_name: "   " }, "dev"), null);
     assert.equal(seatTitle(undefined, "dev"), null);
+    assert.equal(
+      seatTitle({ seat: "dev", session_name: "abc\u202edef\u0007" }, "dev"),
+      "abc⟨U+202E⟩def␇",
+    );
   });
 
   it("detects cross-seat handoffs, >=85% overload, and irreversible external actions via analyzeDecisionOption", () => {

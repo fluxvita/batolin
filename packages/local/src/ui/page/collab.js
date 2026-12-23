@@ -13,7 +13,7 @@ import { createCritterPeekSvg, getSeatAvatar } from "./avatars.js";
 import { keyedList } from "./dom.js";
 import { clip, isSeat, seatQuestion, seatTitle, stateClass, topology } from "./graph.js";
 import { iconEl } from "./icons.js";
-import { renderMarkdown, textElement, visible } from "./text.js";
+import { renderPlainText, textElement, visible } from "./text.js";
 import {
   agoText,
   clock,
@@ -627,9 +627,8 @@ function message(m, v) {
   top.append(stageEl, t("time", clock(m.ts)));
   bubble.append(
     top,
-    renderMarkdown(document, m.body, {
+    renderPlainText(document, m.body, {
       className: "msg-body",
-      onCopy: v.onCopy,
     }),
   );
   li.append(avatar(from, kindOf(v, from), fromLabel, seatAvOpts(v, from, 26, true)), bubble);

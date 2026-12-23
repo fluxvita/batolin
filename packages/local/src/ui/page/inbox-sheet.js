@@ -13,7 +13,8 @@
 import { SENDING_UNAVAILABLE_MESSAGE } from "./capabilities.js";
 import { iconEl } from "./icons.js";
 import { hideOverlaySurface, showOverlaySurface } from "./motion.js";
-import { textElement } from "./text.js";
+import { textElement, visible } from "./text.js";
+import { formatExpiryShort, parseTimestampMs } from "./threads.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -26,6 +27,7 @@ function t(tag, text, o) {
  *   kind: string,
  *   may_confirm: boolean,
  *   expires_at: string | null,
+ *   expires_at_ms: number | null,
  *   content_sha256: string,
  *   page: { title: string, widens: string[], lines: string[] },
  * }} ProposalDetail
@@ -68,13 +70,15 @@ export async function fetchProposalDetail(askFn, proposalId) {
       error: { code: "bad_response", message: "proposal.show did not return content_sha256" },
     };
   }
+  const expiresAtMs = parseTimestampMs(raw["expires_at"], "s");
   return {
     ok: true,
     detail: {
       proposal_id: typeof raw["proposal_id"] === "string" ? raw["proposal_id"] : proposalId,
       kind: typeof raw["kind"] === "string" ? raw["kind"] : "proposal",
       may_confirm: raw["may_confirm"] === true,
-      expires_at: typeof raw["expires_at"] === "string" ? raw["expires_at"] : null,
+      expires_at: expiresAtMs !== null ? new Date(expiresAtMs).toISOString() : null,
+      expires_at_ms: expiresAtMs,
       content_sha256,
       page: { title, widens, lines },
     },
@@ -182,7 +186,7 @@ export async function rejectPendingJoin(askFn, index) {
  *   recordHistory: (entry: { kind: "gov" | "seat" | "snooze", line: string, seat: string, summary: string }) => void,
  *   showReceipt: (msg: string, isError?: boolean) => void,
  *   enterSeatAction: (seat: string, line: string, btn?: HTMLButtonElement | null) => Promise<void>,
- *   openSeatDrawer: (seat: string, opts?: { tab?: "overview" | "transcript" }) => void,
+ *   openSeatDrawer: (seat: string, opts?: { line?: string, tab?: "overview" | "transcript" }) => void,
  *   snoozeBlocker: (key: string, seat: string, line: string, detail: string) => void,
  * }} deps
  */
@@ -216,6 +220,39 @@ export function createInboxSheetController(deps) {
       document.getElementById("prop-passphrase")
     );
     if (passEl !== null) passEl.value = "";
+  }
+
+  /** Renders `hub.addresses` options inside `#prop-hub-addr-host` without redrawing the form.
+   * @param {HTMLElement} host
+   * @param {any} pState
+   */
+  function renderHubAddressHost(host, pState) {
+    host.replaceChildren();
+    const addrs = /** @type {HubAddressCandidate[]} */ (pState?.hubAddresses ?? []);
+    if (addrs.length > 0) {
+      host.className = "prop-lines";
+      host.append(t("span", "接手中枢监听地址 (hub.addresses)", { className: "drawer-subhead" }));
+      const listenSelect = document.createElement("select");
+      listenSelect.id = "prop-hub-listen";
+      listenSelect.className = "prop-pass";
+      for (const c of addrs) {
+        const opt = document.createElement("option");
+        opt.value = c.address;
+        opt.textContent = visible(c.interface ? `${c.address} (${c.interface})` : c.address);
+        listenSelect.append(opt);
+      }
+      host.append(listenSelect);
+    } else if (pState?.hubAddressesError !== null && pState?.hubAddressesError !== undefined) {
+      host.className = "";
+      host.append(
+        t("p", `无法列出本机监听地址（${pState.hubAddressesError.code}）。`, {
+          className: "hint",
+        }),
+      );
+    } else {
+      host.className = "";
+      host.append(t("p", "正在获取本机监听地址 (hub.addresses)…", { className: "hint" }));
+    }
   }
 
   function closeProposalSheet() {
@@ -280,7 +317,13 @@ export function createInboxSheetController(deps) {
       } else {
         page.activeProposal.hubAddressesError = addrRes.error;
       }
-      renderProposalSheet();
+      // Patch only the address picker container so any typed passphrase stays intact (#10).
+      const host = document.getElementById("prop-hub-addr-host");
+      if (host !== null) {
+        renderHubAddressHost(host, page.activeProposal);
+      } else {
+        renderProposalSheet();
+      }
     }
   }
 
@@ -372,8 +415,9 @@ export function createInboxSheetController(deps) {
     inspBtn.textContent = "查看席位详情";
     inspBtn.addEventListener("click", () => {
       const seat = d.seat;
+      const line = d.line;
       closeProposalSheet();
-      deps.openSeatDrawer(seat);
+      deps.openSeatDrawer(seat, { line });
     });
     const enterBtn = document.createElement("button");
     enterBtn.type = "button";
@@ -499,11 +543,12 @@ export function createInboxSheetController(deps) {
       const hashRow = document.createElement("div");
       hashRow.className = "prop-hash";
       hashRow.title = detail.content_sha256;
+      const expLabel = formatExpiryShort(detail.expires_at_ms);
       hashRow.append(
         iconEl(document, "lock", { size: 11 }),
         t(
           "span",
-          `content_sha256: ${detail.content_sha256.slice(0, 18)}…${detail.expires_at ? ` · 过期 ${detail.expires_at.slice(11, 16)}` : ""}`,
+          `content_sha256: ${detail.content_sha256.slice(0, 18)}…${expLabel ? ` · 过期 ${expLabel}` : ""}`,
         ),
       );
       sheet.append(hashRow);
@@ -529,37 +574,14 @@ export function createInboxSheetController(deps) {
         return;
       }
 
-      /** @type {HTMLSelectElement | null} */
-      let listenSelect = null;
       /** @type {HTMLInputElement | null} */
       let sameUserCheck = null;
 
       if (isHandover && detail.may_confirm) {
-        const addrs = /** @type {HubAddressCandidate[]} */ (pState.hubAddresses ?? []);
-        if (addrs.length > 0) {
-          const addrRow = document.createElement("div");
-          addrRow.className = "prop-lines";
-          addrRow.append(
-            t("span", "接手中枢监听地址 (hub.addresses)", { className: "drawer-subhead" }),
-          );
-          listenSelect = document.createElement("select");
-          listenSelect.id = "prop-hub-listen";
-          listenSelect.className = "prop-pass";
-          for (const c of addrs) {
-            const opt = document.createElement("option");
-            opt.value = c.address;
-            opt.textContent = c.interface ? `${c.address} (${c.interface})` : c.address;
-            listenSelect.append(opt);
-          }
-          addrRow.append(listenSelect);
-          form.append(addrRow);
-        } else if (pState.hubAddressesError !== null) {
-          form.append(
-            t("p", `无法列出本机监听地址（${pState.hubAddressesError.code}）。`, {
-              className: "hint",
-            }),
-          );
-        }
+        const addrHost = document.createElement("div");
+        addrHost.id = "prop-hub-addr-host";
+        renderHubAddressHost(addrHost, pState);
+        form.append(addrHost);
 
         const suLabel = document.createElement("label");
         suLabel.className = "check-inline";
@@ -568,7 +590,10 @@ export function createInboxSheetController(deps) {
         sameUserCheck.id = "prop-same-user";
         suLabel.append(
           sameUserCheck,
-          t("span", "已知晓同用户数据目录边界（§8.1：如本机接入了宿主账号，勾选 same_user）"),
+          t(
+            "span",
+            "已知晓同用户数据目录边界（§8.1）：中枢数据位于当前操作系统用户目录下，该用户的会话可直接修改它；如本机接入了宿主账号，勾选 same_user 后方可接手。",
+          ),
         );
         form.append(suLabel);
       }
@@ -623,21 +648,24 @@ export function createInboxSheetController(deps) {
         rejectBtn.disabled = true;
         errP.hidden = true;
         try {
-          const r =
-            action === "confirm" && isHandover
-              ? await submitHubAccept(deps.ask, {
-                  proposalId: detail.proposal_id,
-                  contentSha256: detail.content_sha256,
-                  ...(listenSelect?.value ? { listen: listenSelect.value } : {}),
-                  ...(sameUserCheck?.checked ? { sameUser: true } : {}),
-                  passphrase: secret,
-                })
-              : await submitProposalDecision(deps.ask, {
-                  proposalId: detail.proposal_id,
-                  contentSha256: detail.content_sha256,
-                  action,
-                  passphrase: secret,
-                });
+          const listenSelect = /** @type {HTMLSelectElement | null} */ (
+            document.getElementById("prop-hub-listen")
+          );
+          const usingHubAccept = action === "confirm" && isHandover;
+          const r = usingHubAccept
+            ? await submitHubAccept(deps.ask, {
+                proposalId: detail.proposal_id,
+                contentSha256: detail.content_sha256,
+                ...(listenSelect?.value ? { listen: listenSelect.value } : {}),
+                ...(sameUserCheck?.checked ? { sameUser: true } : {}),
+                passphrase: secret,
+              })
+            : await submitProposalDecision(deps.ask, {
+                proposalId: detail.proposal_id,
+                contentSha256: detail.content_sha256,
+                action,
+                passphrase: secret,
+              });
           if (!r.ok) {
             if (r.error.code === "content_changed") {
               await openProposalSheet(detail.proposal_id, {
@@ -649,6 +677,47 @@ export function createInboxSheetController(deps) {
             }
             const msg = r.error.message ? `：${r.error.message}` : "";
             errP.textContent = `操作失败（${r.error.code}${msg}）`;
+            errP.hidden = false;
+            return;
+          }
+          // Spec §5.11 / confirming.ts: only `confirmed` / `rejected` are complete.
+          // `pending` reports `confirm_by`; `failed`, `not_pending`, and anything else fail.
+          const rawRes =
+            r.result !== null && typeof r.result === "object"
+              ? /** @type {Record<string, unknown>} */ (r.result)
+              : null;
+          if (!usingHubAccept) {
+            const st = typeof rawRes?.["state"] === "string" ? rawRes["state"] : "";
+            if (st === "pending") {
+              const cb =
+                rawRes?.["confirm_by"] !== null && typeof rawRes?.["confirm_by"] === "object"
+                  ? /** @type {Record<string, unknown>} */ (rawRes["confirm_by"])
+                  : null;
+              const who = [cb?.["account"], cb?.["device_name"]]
+                .filter((x) => typeof x === "string" && x !== "")
+                .join(" / ");
+              errP.textContent = `提案尚未完成，等待下一位确认方（confirm_by${who ? `：${who}` : ""}）。`;
+              errP.hidden = false;
+              await deps.refreshInbox();
+              deps.draw();
+              if (deps.isOverlaySurface) deps.renderOverlay(true);
+              return;
+            }
+            if (st !== "confirmed" && st !== "rejected") {
+              const reason =
+                typeof rawRes?.["reason"] === "string" && rawRes["reason"] !== ""
+                  ? `：${rawRes["reason"]}`
+                  : "";
+              errP.textContent = `操作未生效（state: ${st || "unknown"}${reason}）。`;
+              errP.hidden = false;
+              return;
+            }
+          } else if (typeof rawRes?.["state"] === "string" && rawRes["state"] !== "confirmed") {
+            const reason =
+              typeof rawRes?.["reason"] === "string" && rawRes["reason"] !== ""
+                ? `：${rawRes["reason"]}`
+                : "";
+            errP.textContent = `中枢接手未生效（state: ${rawRes["state"]}${reason}）。`;
             errP.hidden = false;
             return;
           }

@@ -2192,6 +2192,37 @@ export function sharedResourceGraph(lineSnapshots, localDevice, me) {
 }
 
 /**
+ * Parses a server timestamp into Unix milliseconds.
+ * `proposals.list` sends Unix ms integers; `proposal.show` sends Unix seconds (`exp`);
+ * legacy/demo fixtures may send ISO strings.
+ * @param {unknown} value
+ * @param {"ms" | "s"} [numericUnit]
+ * @returns {number | null}
+ */
+export function parseTimestampMs(value, numericUnit = "ms") {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return numericUnit === "s" ? Math.round(value * 1000) : Math.round(value);
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+/**
+ * Formats a Unix millisecond timestamp as `HH:MM` (UTC-free local display) for expiry badges.
+ * @param {number | null | undefined} ms
+ * @returns {string}
+ */
+export function formatExpiryShort(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms)) return "";
+  const d = new Date(ms);
+  const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/**
  * List-level entry for a pending proposal (0034 `proposals.list` / `board.follow` `inbox`).
  * Full proposal page (`title`, `widens`, `lines`) and `content_sha256` are fetched exclusively
  * via `proposal.show` when opening the confirmation sheet.
@@ -2201,7 +2232,9 @@ export function sharedResourceGraph(lineSnapshots, localDevice, me) {
  *   kind: string,
  *   title: string,
  *   created: string,
+ *   created_ms: number | null,
  *   expires_at: string | null,
+ *   expires_at_ms: number | null,
  *   may_confirm: boolean,
  * }} DecisionProposal
  *
@@ -2221,11 +2254,13 @@ export function sharedResourceGraph(lineSnapshots, localDevice, me) {
 
 /**
  * Normalizes a 0034 decision inbox payload (`board.follow` inbox event or `proposals.list` +
- * `joins.list`) into sorted proposals (soonest expiry first per spec §4.13) and joins.
+ * `joins.list`) into non-expired sorted proposals (soonest expiry first per spec §4.13) and joins.
+ * `proposals.list` emits `created` and `expires_at` as Unix milliseconds (`confirming.ts`).
  * @param {unknown} raw
+ * @param {number} [nowMs]
  * @returns {DecisionInbox}
  */
-export function normalizeDecisionInbox(raw) {
+export function normalizeDecisionInbox(raw, nowMs = Date.now()) {
   if (raw === null || raw === undefined || typeof raw !== "object") {
     return { rev: null, proposals: [], joins: [] };
   }
@@ -2240,13 +2275,24 @@ export function normalizeDecisionInbox(raw) {
       const p = /** @type {Record<string, unknown>} */ (item);
       const id = typeof p["proposal_id"] === "string" ? p["proposal_id"] : "";
       if (id === "") continue;
+      const expiresAtMs = parseTimestampMs(p["expires_at"], "ms");
+      // Spec §5.10: hub does not push expiry; device drops expired entries locally by expires_at.
+      if (expiresAtMs !== null && expiresAtMs <= nowMs) continue;
+      const createdMs = parseTimestampMs(p["created"], "ms");
       const kind = typeof p["kind"] === "string" ? p["kind"] : "proposal";
       proposals.push({
         proposal_id: id,
         kind,
         title: `${kind} (${id.slice(0, 8)})`,
-        created: typeof p["created"] === "string" ? p["created"] : "",
-        expires_at: typeof p["expires_at"] === "string" ? p["expires_at"] : null,
+        created:
+          createdMs !== null
+            ? new Date(createdMs).toISOString()
+            : typeof p["created"] === "string"
+              ? p["created"]
+              : "",
+        created_ms: createdMs,
+        expires_at: expiresAtMs !== null ? new Date(expiresAtMs).toISOString() : null,
+        expires_at_ms: expiresAtMs,
         may_confirm: Boolean(p["may_confirm"]),
       });
     }
@@ -2255,12 +2301,17 @@ export function normalizeDecisionInbox(raw) {
   proposals.sort((a, b) => {
     const mc = Number(b.may_confirm) - Number(a.may_confirm);
     if (mc !== 0) return mc;
-    const aExp = a.expires_at ?? "";
-    const bExp = b.expires_at ?? "";
-    if (aExp !== "" && bExp !== "") return cmpStr(aExp, bExp) || cmpStr(a.created, b.created);
-    if (aExp !== "") return -1;
-    if (bExp !== "") return 1;
-    return cmpStr(a.created, b.created);
+    if (a.expires_at_ms !== null && b.expires_at_ms !== null) {
+      if (a.expires_at_ms !== b.expires_at_ms) return a.expires_at_ms - b.expires_at_ms;
+    } else if (a.expires_at_ms !== null) {
+      return -1;
+    } else if (b.expires_at_ms !== null) {
+      return 1;
+    }
+    if (a.created_ms !== null && b.created_ms !== null && a.created_ms !== b.created_ms) {
+      return a.created_ms - b.created_ms;
+    }
+    return cmpStr(a.created, b.created) || cmpStr(a.proposal_id, b.proposal_id);
   });
 
   /** @type {DecisionJoin[]} */
@@ -2271,11 +2322,17 @@ export function normalizeDecisionInbox(raw) {
       const j = /** @type {Record<string, unknown>} */ (item);
       const idx = typeof j["index"] === "number" ? j["index"] : -1;
       if (idx < 0) continue;
+      const jCreatedMs = parseTimestampMs(j["created"], "ms");
       joins.push({
         index: idx,
         device_name: typeof j["device_name"] === "string" ? j["device_name"] : `device-${idx}`,
         address: typeof j["address"] === "string" ? j["address"] : "",
-        created: typeof j["created"] === "string" ? j["created"] : "",
+        created:
+          jCreatedMs !== null
+            ? new Date(jCreatedMs).toISOString()
+            : typeof j["created"] === "string"
+              ? j["created"]
+              : "",
         rejoin: Boolean(j["rejoin"]),
       });
     }

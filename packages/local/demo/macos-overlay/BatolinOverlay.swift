@@ -315,30 +315,6 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     toggleItem.target = self
     menu.addItem(toggleItem)
 
-    let simItem = NSMenuItem(
-      title: "演示：P1 提问微珠",
-      action: #selector(menuSimulateBlocker),
-      keyEquivalent: "",
-    )
-    simItem.target = self
-    menu.addItem(simItem)
-
-    let alertItem = NSMenuItem(
-      title: "演示：P0 预警红线 (!)",
-      action: #selector(menuSimulateAlert),
-      keyEquivalent: "",
-    )
-    alertItem.target = self
-    menu.addItem(alertItem)
-
-    let doneItem = NSMenuItem(
-      title: "演示：任务完成提示 (✓)",
-      action: #selector(menuSimulateDone),
-      keyEquivalent: "",
-    )
-    doneItem.target = self
-    menu.addItem(doneItem)
-
     let muteItem = NSMenuItem(
       title: "静音自动提示（仅留菜单栏角标）",
       action: #selector(menuToggleMute),
@@ -395,18 +371,6 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
   }
 
   @objc private func menuToggleOverlay() { handleHotKey() }
-  @objc private func menuSimulateBlocker() {
-    mutedNudges = false
-    sendWebCommand("simulateBlocker")
-  }
-  @objc private func menuSimulateAlert() {
-    mutedNudges = false
-    sendWebCommand("simulateAlert")
-  }
-  @objc private func menuSimulateDone() {
-    mutedNudges = false
-    sendWebCommand("simulateDone")
-  }
   @objc private func menuToggleMute() {
     mutedNudges.toggle()
     if mutedNudges && (currentMode == "pill" || currentMode == "bead") {

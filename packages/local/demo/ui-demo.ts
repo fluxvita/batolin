@@ -603,7 +603,7 @@ const team = line(
     open: [
       {
         from: { user: ME, match: "pm" },
-        to: { user: "julian", match: "julian-*" },
+        to: { user: "sam", match: "sam-*" },
         deliver: "passive",
       },
       { from: { user: ME, match: "pm" }, to: { user: "mia", match: "mia-*" }, deliver: "turn" },
@@ -621,13 +621,13 @@ const team = line(
     seat("api", { user: ME, device_name: "mac-studio", host: "codex", account: "~/.codex" }),
     // §6.2 Privacy boundary: foreign collaborators expose NO device_name or account by default.
     // `transparent_preview` simulates opt-in visibility when toggled in the UI.
-    seat("julian-core", {
-      user: "julian",
+    seat("sam-core", {
+      user: "sam",
       device_name: null,
       account: null,
       host: "claude-code",
       transparent_preview: {
-        device_name: "julian-mbp",
+        device_name: "sam-laptop",
         host: "claude-code",
         steps: {
           done: 3,
@@ -643,12 +643,12 @@ const team = line(
         },
       },
     }),
-    seat("julian-review", {
-      user: "julian",
+    seat("sam-review", {
+      user: "sam",
       device_name: null,
       account: null,
       host: "claude-code",
-      transparent_preview: { device_name: "julian-mbp", host: "claude-code" },
+      transparent_preview: { device_name: "sam-laptop", host: "claude-code" },
     }),
     seat("mia-web", {
       user: "mia",
@@ -705,9 +705,9 @@ const demoProposals: DemoProposal[] = [
     expires_at: new Date(Date.now() + 19 * 60_000).toISOString(),
     may_confirm: true,
     page: {
-      title: "更新 team-line 跨人规则：允许 julian-* 升级为 turn 投递",
+      title: "更新 team-line 跨人规则：允许 sam-* 升级为 turn 投递",
       widens: [
-        "放宽 open 规则：from julian-* -> to pm 从 passive 提升为 turn",
+        "放宽 open 规则：from sam-* -> to pm 从 passive 提升为 turn",
         "允许通配席位声明：qa-*（限 mac-studio）",
       ],
       lines: [
@@ -1241,20 +1241,20 @@ function seedTeam() {
     l,
     P,
     "seat.pm",
-    "第 12 周冲刺：控制台 0.2.1 的协作视图\njulian 负责核心，mia 负责前端和测试，我来定交互。",
+    "第 12 周冲刺：控制台 0.2.1 的协作视图\nsam 负责核心，mia 负责前端和测试，我来定交互。",
     { ago: 50 },
   );
   send(
     l,
     S("pm"),
     `person.${ME}`,
-    "好，排成三件：julian-core 梳理人发件协议草案，mia-web 做协作视图，julian-review 审改动。",
+    "好，排成三件：sam-core 梳理人发件协议草案，mia-web 做协作视图，sam-review 审改动。",
     { reply_to: t.id, ago: 49, kind: "progress" },
   );
   const a = send(
     l,
     S("pm"),
-    "seat.julian-core",
+    "seat.sam-core",
     "整理操作者发件协议草案\n定义信封 from.kind = person 时的规则校验。",
     { refs: [t.id], ago: 48 },
   );
@@ -1262,21 +1262,21 @@ function seedTeam() {
     refs: [t.id],
     ago: 48,
   });
-  const c = send(l, S("pm"), "seat.julian-review", "审 julian-core 的协议改动", {
+  const c = send(l, S("pm"), "seat.sam-review", "审 sam-core 的协议改动", {
     refs: [t.id],
     ago: 47,
   });
-  send(l, S("julian-core"), "seat.pm", "进展：信封和校验改完了，在补中继那边的核对。", {
+  send(l, S("sam-core"), "seat.pm", "进展：信封和校验改完了，在补中继那边的核对。", {
     reply_to: a.id,
     ago: 5,
   });
-  setState(l, "julian-core", { state: "working" });
+  setState(l, "sam-core", { state: "working" });
   send(l, S("mia-web"), "seat.pm", "任务列表和线程视图做完了，关联图在等协议定下来再接。", {
     reply_to: b.id,
     ago: 9,
   });
-  setState(l, "julian-review", { state: "working" });
-  askPerson(l, "julian-review", c, "规则格式要不要升到 v4？\n还是先在 v3 里加一个可选键？");
+  setState(l, "sam-review", { state: "working" });
+  askPerson(l, "sam-review", c, "规则格式要不要升到 v4？\n还是先在 v3 里加一个可选键？");
   const gh = send(
     l,
     { kind: "source", name: "github" },
@@ -1284,15 +1284,15 @@ function seedTeam() {
     "GitHub：PR #307 有新评论（席位信号规格）",
     { ago: 7 },
   );
-  send(l, S("pm"), "seat.julian-core", "看一下 #307 的新评论，跟你手上的协议改动有关", {
+  send(l, S("pm"), "seat.sam-core", "看一下 #307 的新评论，跟你手上的协议改动有关", {
     refs: [gh.id],
     ago: 6,
   });
   laterAutoplay(20000, () => {
-    send(l, S("julian-core"), "seat.pm", "做完了：中继和收件设备校验用例全部通过。", {
+    send(l, S("sam-core"), "seat.pm", "做完了：中继和收件设备校验用例全部通过。", {
       reply_to: a.id,
     });
-    setState(l, "julian-core", { state: "idle" });
+    setState(l, "sam-core", { state: "idle" });
   });
 }
 
