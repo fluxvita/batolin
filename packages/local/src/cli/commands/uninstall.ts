@@ -32,6 +32,7 @@ import { readOwnFile } from "../../files.ts";
 import { DISABLED_FILE, prepareHome, resolveHome } from "../../home.ts";
 import { hubDir, stopHubProcess } from "../../hub/lan/control.ts";
 import { ACCOUNTS_FILE, PROFILE_NAME } from "../../local/account-refs.ts";
+import { processAlive } from "../../local/lock.ts";
 import { Store } from "../../local/store/store.ts";
 import {
   applyPlugin,
@@ -156,10 +157,14 @@ export function claimedLeft(
   return live.filter((l) => !stopped.has(`${l.line}:${l.seat}`));
 }
 
-/** Whether the local process is still there (one that is stopping answers with an error). */
-async function stillRunning(ctx: CommandContext): Promise<boolean> {
+/**
+ * Whether the local process is still there: its process (it has files of the data directory to
+ * finish with after its socket is gone), or one that answers (one stopping, with an error).
+ */
+async function stillRunning(ctx: CommandContext, pid: number | null): Promise<boolean> {
+  if (pid !== null && pid !== process.pid && processAlive(pid)) return true;
   try {
-    (await ctx.connect({ autospawn: false, ignoreDisabled: true })).close();
+    (await ctx.connect({ autospawn: false, ignoreDisabled: true, stoppingWaitMs: 0 })).close();
     return true;
   } catch (err) {
     return !(err instanceof LocalUnavailable);
@@ -425,7 +430,10 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
         }
         const since = new Date().toISOString();
         let asked = false;
+        let pid: number | null = null;
         try {
+          const status = await client.request("local.status", {}, { signal: ctx.signal });
+          pid = (status as { pid?: number } | null)?.pid ?? null;
           const r = (await client.request(
             "local.stop",
             { instances: true },
@@ -448,7 +456,7 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
         }
         client.close();
         const deadline = Date.now() + (deps.stopWaitMs ?? 40_000);
-        while (await stillRunning(ctx)) {
+        while (await stillRunning(ctx, pid)) {
           if (!asked || Date.now() > deadline) {
             say("the local process has not stopped");
             result.stop.ok = false;
