@@ -989,6 +989,65 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
     assert.deepEqual(makes(), ["--profile batolin --from-default-profile sdk"]);
   });
 
+  // Fails if, after an upgrade, a profile keeps the older batolin's plugin (also with --yes, as it
+  // was chosen once), the person is not told to restart dsh; one never chosen gets it so; or one
+  // that is current, newer, or was taken out by hand is touched.
+  it("a profile with an older batolin's plugin: brought up to date", async (t) => {
+    const s = await serve(t);
+    const profiles = join(s.home, ".dsh", "profiles");
+    for (const p of ["web", "tui"]) mkdirSync(join(profiles, p), { recursive: true });
+    const calls = join(s.home, "dsh-calls.log");
+    const dsh = join(s.home, "dsh");
+    // As dsh: `plugin --profile <p> add file:<dir>` copies the package into the profile.
+    const script = [
+      "#!/bin/sh",
+      '[ "$1" = "--version" ] && echo 0.3.0 && exit 0',
+      `echo "$*" >> ${JSON.stringify(calls)}`,
+      `to="${profiles}/$3/node_modules/batolin-dsh-plugin"`,
+      'mkdir -p "$to" && cp "${5#file:}"/* "$to"/',
+      "",
+    ].join("\n");
+    writeFileSync(dsh, script, { mode: 0o755 });
+    const put = ["account", "add", "--host", "dsh", "--profile", "web", "--dsh", dsh, "--yes"];
+    const added = await cli(put, s.env);
+    assert.equal(added.code, EXIT.ok, added.stderr);
+    const file = join(profiles, "web", "node_modules", "batolin-dsh-plugin", "package.json");
+    const version = (v?: string) => {
+      const doc = JSON.parse(readFileSync(file, "utf8")) as { version: string };
+      if (v !== undefined) writeFileSync(file, JSON.stringify({ ...doc, version: v }));
+      return doc.version;
+    };
+    const start = async () => {
+      writeFileSync(calls, "");
+      const r = await cli(["start", "--yes", "--exe", `dsh=${dsh}`, "--json"], s.env);
+      const mine = (JSON.parse(r.stdout).accounts as { host: string; profiles?: unknown }[]).find(
+        (a) => a.host === "dsh",
+      );
+      return { profiles: mine?.profiles, ran: readFileSync(calls, "utf8") };
+    };
+    const is = (web: string) => [
+      { name: "tui", plugin: "skipped" },
+      { name: "web", plugin: web },
+    ];
+    for (const same of [VERSION, "99.0.0"]) {
+      version(same);
+      assert.deepEqual(await start(), { profiles: is("installed"), ran: "" }, same);
+    }
+    version("0.1.0");
+    const updated = await start();
+    assert.deepEqual(updated.profiles, is("updated"));
+    assert.match(updated.ran, /^plugin --profile web add file:\S+\n$/);
+    assert.equal(version(), VERSION);
+    version("0.1.0");
+    const said = (await cli(["start", "--yes", "--exe", `dsh=${dsh}`], s.env)).stdout;
+    assert.match(
+      said,
+      /plugin in web is updated from 0\.1\.0 to \S+: restart dsh with that profile/,
+    );
+    rmSync(join(profiles, "web", "node_modules"), { recursive: true });
+    assert.deepEqual(await start(), { profiles: is("installed"), ran: "" }, "taken out by hand");
+  });
+
   // Fails if, with --yes, a profile not named with --dsh-profile gets the plugin, the named one
   // does not (dsh's own `plugin add`, then recorded in accounts.json), a profile with it already
   // is not shown so, or a named profile that does not exist is not a usage error.

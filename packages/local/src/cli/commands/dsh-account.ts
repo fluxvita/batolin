@@ -11,7 +11,7 @@
 // not take this plugin.
 
 import { spawn } from "node:child_process";
-import { mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { PLUGIN_PACKAGE, pluginFiles } from "../../adapters/dsh/plugin-files.ts";
@@ -21,6 +21,7 @@ import { PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
 import { currentHosts, findHost, givenPath, stablePath } from "../../local/host-exe.ts";
 import { seen } from "../../seen.ts";
+import { compareVersions } from "../../semver.ts";
 import { VERSION } from "../../version.ts";
 import { type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseExe, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
@@ -334,6 +335,22 @@ export async function dshAccountAdd(
   }
   out(`batolin's dsh plugin is in ${profile}: restart dsh with that profile to load it`);
   return EXIT.ok;
+}
+
+/**
+ * The version of batolin's plugin in a profile when it is older than this batolin's, or null: read
+ * from the plugin's own package.json, where dsh copied it. Not there (taken out by hand) or not
+ * readable is no older one, and a newer one is left (another batolin's).
+ */
+export function olderPlugin(dshHome: string, profile: string): string | null {
+  const file = join(dshHome, "profiles", profile, "node_modules", PLUGIN_PACKAGE, "package.json");
+  try {
+    const { version } = JSON.parse(readFileSync(file, "utf8")) as { version?: unknown };
+    const order = compareVersions(version, VERSION);
+    return order !== null && order < 0 ? (version as string) : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

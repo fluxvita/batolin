@@ -69,7 +69,7 @@ import {
 } from "../setup-run.ts";
 import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.ts";
 import { doctor } from "./doctor.ts";
-import { createDshProfile, hasDshProfile, putPlugin } from "./dsh-account.ts";
+import { createDshProfile, hasDshProfile, olderPlugin, putPlugin } from "./dsh-account.ts";
 import { hookInstall } from "./hook-setup.ts";
 import { connectedWithin } from "./hub.ts";
 
@@ -1430,7 +1430,7 @@ const INSTALL: Record<string, string> = {
 /** Step 2's dsh plugin (4.13): the dsh used, each profile and what became of the plugin in it. */
 export interface DshPluginStep {
   dsh: { path: string; version: string } | null;
-  profiles: { name: string; plugin: "installed" | "added" | "skipped" | "failed" }[];
+  profiles: { name: string; plugin: "installed" | "added" | "updated" | "skipped" | "failed" }[];
   failed: boolean;
 }
 
@@ -1438,6 +1438,8 @@ export interface DshPluginStep {
  * The profiles of a dsh account taken in, and batolin's plugin put into those chosen (4.13 step 2,
  * 4.11 "dsh"): asked one by one in a terminal (not chosen unless said), else only those named
  * with --dsh-profile. With no usable dsh, none listed, none put in; failed if some were named.
+ * One that has the plugin of an older batolin gets this one's, asked or not: it was chosen once,
+ * and nothing else brings it up to date after an upgrade.
  */
 async function dshProfiles(
   ctx: CommandContext,
@@ -1496,11 +1498,13 @@ async function dshProfiles(
   const profiles: DshPluginStep["profiles"] = [];
   let failed = false;
   for (const name of names) {
-    if (installed.has(name)) {
+    const has = installed.has(name);
+    const old = has ? olderPlugin(o.dshHome, name) : null;
+    if (has && old === null) {
       profiles.push({ name, plugin: "installed" });
       continue;
     }
-    let chosen = o.named.includes(name);
+    let chosen = has || o.named.includes(name);
     if (!chosen && o.ask) {
       chosen = await askYes(
         ctx,
@@ -1519,11 +1523,17 @@ async function dshProfiles(
     const failure = await putPlugin(ctx, o.client, o.recorder, o.exe, o.dshHome, name);
     if (failure === null) {
       o.recorder.changed(`batolin's dsh plugin put into ${name}`);
-      o.say(`dsh: batolin's plugin is in ${name}: restart dsh with that profile to load it`);
-      profiles.push({ name, plugin: "added" });
+      const what =
+        old === null ? `is in ${name}` : `in ${name} is updated from ${old} to ${VERSION}`;
+      o.say(`dsh: batolin's plugin ${what}: restart dsh with that profile to load it`);
+      profiles.push({ name, plugin: old === null ? "added" : "updated" });
     } else {
       failed = true;
-      o.say(`dsh: batolin's plugin is not in ${name}: ${failure}`);
+      o.say(
+        old === null
+          ? `dsh: batolin's plugin is not in ${name}: ${failure}`
+          : `dsh: batolin's plugin in ${name} is still that of ${old}: ${failure}`,
+      );
       profiles.push({ name, plugin: "failed" });
     }
   }
