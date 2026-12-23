@@ -29,9 +29,11 @@ import {
   sessionSeatProblem,
 } from "../../local/seat-session.ts";
 import { validateConfig } from "../../protocol/config.ts";
-import { seen } from "../../seen.ts";
+import { allSeen, seen } from "../../seen.ts";
+import { quoteWord } from "../../ui/shell.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { accountChecks } from "../doctor-accounts.ts";
+import { seatKey, untrustedSeats } from "../doctor-trust.ts";
 import { isSession, SetupRecorder } from "../setup-run.ts";
 import { createDshProfile, findDsh, hasDshProfile } from "./dsh-account.ts";
 import { confirm } from "./hook-setup.ts";
@@ -68,6 +70,19 @@ function accountNow(ctx: CommandContext, line: string, name: string): string | n
     return found?.message ?? null;
   } catch {
     // Not readable: doctor says why.
+    return null;
+  }
+}
+
+/** Why the seat just declared cannot start yet for its directory's trust, and what to run; null. */
+function untrustedNow(ctx: CommandContext, line: string, name: string): string | null {
+  try {
+    const text = readOwnFile(join(resolveHome(ctx.env), "config.json"));
+    const config = text === null ? null : (validateConfig(text).config ?? null);
+    const u = untrustedSeats(config, ctx.env).get(seatKey(line, name));
+    return u === undefined ? null : `it cannot start yet: ${u.why}; ${u.fix}`;
+  } catch {
+    // Declared all the same: doctor says it too.
     return null;
   }
 }
@@ -222,17 +237,19 @@ export const seatAdd: Command = {
 
     // What changes, then asked once (off a terminal, --yes).
     const config = join(resolveHome(ctx.env), "config.json");
-    ctx.stderr.write(
-      `${config}: declare ${line}:${name} (${host}, ${run}), in ${cwd}, starting: ${argv.join(" ")}\n`,
+    // Each a line of its own, whatever a directory given is named.
+    const say = (text: string) => ctx.stderr.write(`${seen(text)}\n`);
+    say(
+      `${config}: declare ${line}:${name} (${host}, ${run}), in ${cwd}, starting: ${argv.join(" ")}`,
     );
     const profileDir = join(dshHome, "profiles", profile);
     const makeProfile = host === "dsh" && argv[0] === "dsh" && !hasDshProfile(dshHome, profile);
     if (accountAs !== null) {
-      ctx.stderr.write(`${accountAs}\n`);
+      say(accountAs);
     }
     if (makeProfile) {
-      ctx.stderr.write(
-        `and make dsh profile ${profile} in ${dshHome} (dsh --profile ${profile} --from-default-profile sdk)\n`,
+      say(
+        `and make dsh profile ${profile} in ${dshHome} (dsh --profile ${profile} --from-default-profile sdk)`,
       );
     }
     if (!yes) {
@@ -254,8 +271,11 @@ export const seatAdd: Command = {
       if (problem === null) recorder.changed(`dsh profile ${profile} made`);
       else {
         await recorder.failed([profileDir], problem);
-        ctx.stderr.write(
-          `batolin: dsh profile ${profile} was not made: ${problem}\nthe seat cannot start until it is: DSH_HOME=${dshHome} dsh --profile ${profile} --from-default-profile sdk < /dev/null\n`,
+        say(`batolin: dsh profile ${profile} was not made: ${problem}`);
+        say(
+          allSeen(dshHome)
+            ? `the seat cannot start until it is: DSH_HOME=${quoteWord(dshHome)} dsh --profile ${profile} --from-default-profile sdk < /dev/null`
+            : `the seat cannot start until it is, in ${dshHome}, whose name has characters that are not seen (shown as ?)`,
         );
       }
     }
@@ -268,7 +288,10 @@ export const seatAdd: Command = {
     }
     // An account a person takes in (4.8 "账号要先接入"): declared all the same, and said.
     const outside = accountNow(ctx, line, name);
-    if (outside !== null) ctx.stderr.write(`batolin: ${seen(outside)}\n`);
+    if (outside !== null) say(`batolin: ${outside}`);
+    // What the person has to do before it can start (4.13 "还没被信任的目录").
+    const untrusted = untrustedNow(ctx, line, name);
+    if (untrusted !== null) say(`batolin: ${untrusted}`);
     ctx.emit(
       {
         seat: `${line}:${name}`,
