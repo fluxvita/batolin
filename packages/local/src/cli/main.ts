@@ -8,7 +8,14 @@ import { realpathSync } from "node:fs";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { AbortedError, Client, DisabledError, LocalUnavailable, RequestError } from "../client.ts";
+import {
+  AbortedError,
+  AdvisedError,
+  Client,
+  DisabledError,
+  LocalUnavailable,
+  RequestError,
+} from "../client.ts";
 import { upstreamForEnv } from "../cloud/deployment.ts";
 import { UnsafeHomeError } from "../home.ts";
 import { ProcessSnapshots } from "../local/proctree.ts";
@@ -382,6 +389,7 @@ function report(e: unknown, command: Command, json: boolean, io: Io): number {
     if (json) asJson(e.code, e.message, e.details);
     // A message may come from the hub, through the local process: shown as data.
     else err(`batolin: ${visible(e.code)}: ${visible(e.message)}`);
+    if (!json && e instanceof AdvisedError) for (const line of e.advice) err(visible(line));
     // A short id that is more than one message (4.6, 0037): a usage error, the whole ids listed.
     if (e.code === "ambiguous") {
       const candidates = e.details["candidates"];
