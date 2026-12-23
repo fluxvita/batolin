@@ -19,6 +19,12 @@ import {
 import type { LocalLog } from "../log.ts";
 import { type Hello, parseHello } from "../protocol/hello.ts";
 import { STOPPING } from "../stopping.ts";
+import {
+  type ClassCount,
+  CONNECTION_CAPS,
+  limitReached,
+  RESERVED_LIFE_MS,
+} from "./connection-caps.ts";
 
 // Connections of the local protocol (specification 4.14): framing, the hello handshake,
 // dispatching requests by `op`, request ids, and streams. What each request does is up to the
@@ -60,6 +66,13 @@ export interface Conn {
   backlog: (string | null)[] | null;
   /** Its caller changed: no new requests; caller_changed once those in flight are answered. */
   retiring: boolean;
+  /** One of the operator's reserved ones (4.14): one local.status, and local.stop. */
+  reserved: boolean;
+  /** Its local.status: asked, and answered (it gives way to a new one then). */
+  status: "asked" | "answered" | null;
+  /** Its local.stop: asked, and under way. */
+  stop: "asked" | "done" | null;
+  lifeTimer: NodeJS.Timeout | null;
   /** A hello frame arrived (identification may still be under way, e.g. held for a launch). */
   helloSeen: boolean;
 }
@@ -124,6 +137,12 @@ export interface Handlers {
     caller: Caller,
     conn: Conn,
   ): { fields: Record<string, unknown>; written?(ok: boolean): void } | null;
+  /** Whether the hello of `conn` is held for a launch: that has a limit of its own. */
+  held?(conn: Conn): boolean;
+  /** Whether `conn`, identified, is one of the operator's reserved ones (4.14). */
+  reserved?(conn: Conn): boolean;
+  /** What a request it may not make is answered; it is closed then. */
+  reservedRefusal?(): Promise<ProtocolError>;
   requests: ReadonlyMap<string, RequestHandler>;
   streams: ReadonlyMap<string, StreamHandler>;
 }
@@ -295,6 +314,8 @@ export class Stream {
 export interface ConnectionOptions {
   /** Default HELLO_TIMEOUT_MS. */
   helloTimeoutMs?: number;
+  /** Default RESERVED_LIFE_MS. */
+  reservedLifeMs?: number;
 }
 
 /** What a connection holds, for diagnostics and tests. */
@@ -312,6 +333,7 @@ export class Connections {
   private readonly log: LocalLog;
   private readonly handlers: Handlers;
   private readonly helloTimeoutMs: number;
+  private readonly reservedLifeMs: number;
   private readonly conns = new Set<Conn>();
   private server: Server | null = null;
   private nextConnId = 1;
@@ -320,6 +342,7 @@ export class Connections {
     this.log = log;
     this.handlers = handlers;
     this.helloTimeoutMs = options.helloTimeoutMs ?? HELLO_TIMEOUT_MS;
+    this.reservedLifeMs = options.reservedLifeMs ?? RESERVED_LIFE_MS;
   }
 
   stats(): ConnectionStats[] {
@@ -423,7 +446,35 @@ export class Connections {
     return this.accept(socket);
   }
 
-  // TODO: no cap on the number of connections yet; needed before release.
+  /** The connections whose hello is not answered yet, but for those held for a launch. */
+  private unanswered(): Conn[] {
+    return [...this.conns].filter(
+      (c) =>
+        c.caller === null &&
+        !c.closed &&
+        !c.socket.writableEnded &&
+        this.handlers.held?.(c) !== true,
+    );
+  }
+
+  /** How many wait for their hello's answer (local.status `connections`). */
+  waiting(top = false): ClassCount {
+    const open = this.unanswered().length;
+    return { open, max: CONNECTION_CAPS.waiting, ...(top ? { top: [] } : {}) };
+  }
+
+  /**
+   * Room for `conn` among those not answered yet (4.14): the oldest that has not said hello goes
+   * instead, so that silent connections keep nobody out; all of them being answered, `conn` is
+   * refused.
+   */
+  private makeRoom(conn: Conn): void {
+    const waiting = this.unanswered();
+    if (waiting.length <= CONNECTION_CAPS.waiting) return;
+    const over = waiting.find((c) => !c.helloSeen && c !== conn) ?? conn;
+    this.fail(over, null, limitReached("not answered yet", CONNECTION_CAPS.waiting));
+  }
+
   private accept(socket: Socket): Conn | null {
     if (this.closing) {
       socket.on("error", () => {});
@@ -443,6 +494,10 @@ export class Connections {
       backlog: null,
       retiring: false,
       helloSeen: false,
+      reserved: false,
+      status: null,
+      stop: null,
+      lifeTimer: null,
     };
     this.conns.add(conn);
     // Only for a connection that sends nothing: identifying a hello may take longer (a hello
@@ -481,6 +536,7 @@ export class Connections {
     socket.on("error", () => {});
     socket.on("close", () => {
       clearTimeout(helloTimer);
+      if (conn.lifeTimer !== null) clearTimeout(conn.lifeTimer);
       decoder.stop();
       conn.closed = true;
       this.conns.delete(conn);
@@ -488,6 +544,7 @@ export class Connections {
       for (const stream of [...conn.streams.values()]) stream.close();
       this.handlers.closed?.(conn);
     });
+    this.makeRoom(conn);
     return conn;
   }
 
@@ -581,13 +638,27 @@ export class Connections {
       }
       conn.hello = hello;
       conn.caller = caller;
+      conn.reserved = this.handlers.reserved?.(conn) === true;
       const extra = this.handlers.helloExtra?.(caller, conn) ?? null;
       // The base fields last: an extra never replaces them.
       this.send(
         conn,
-        { ...extra?.fields, ...helloReply(PROTOCOL_VERSION, caller, { ...LIMITS }) },
+        {
+          ...extra?.fields,
+          ...helloReply(PROTOCOL_VERSION, caller, { ...LIMITS }),
+          ...(conn.reserved ? { reserved: true } : {}),
+        },
         extra?.written,
       );
+      if (conn.reserved) {
+        const over = `a reserved connection is kept ${this.reservedLifeMs} ms at most`;
+        conn.lifeTimer = setTimeout(() => {
+          // Stopping: shutdown ends it, its answer written.
+          if (!this.closing && conn.stop !== "asked")
+            this.fail(conn, null, new ProtocolError("limit_reached", over));
+        }, this.reservedLifeMs);
+        conn.lifeTimer.unref();
+      }
     } catch (err) {
       conn.backlog = null;
       this.fail(conn, null, this.asProtocolError(err, "hello"));
@@ -596,6 +667,12 @@ export class Connections {
     const backlog = conn.backlog;
     conn.backlog = null;
     for (const text of backlog) this.onFrame(conn, text);
+  }
+
+  /** A reserved connection gives way to a new one (4.14, givesWay). */
+  giveWay(conn: Conn): void {
+    const why = "this reserved connection gave way to a new one: too many connections of yours";
+    this.fail(conn, null, new ProtocolError("limit_reached", why));
   }
 
   /**
@@ -624,6 +701,15 @@ export class Connections {
 
   private async dispatch(conn: Conn, request: Request): Promise<void> {
     const { id, op } = request;
+    const status = op === "local.status" && conn.status === null;
+    const stop = op === "local.stop" && conn.stop === null;
+    if (status) conn.status = "asked";
+    if (stop) conn.stop = "asked";
+    if (conn.reserved && !status && !stop) {
+      const refusal = await this.handlers.reservedRefusal?.();
+      this.fail(conn, id, refusal ?? limitReached("reserved", CONNECTION_CAPS.reserved));
+      return;
+    }
     const caller = conn.caller as Caller;
     const ctx: RequestContext = { conn, caller, request };
     conn.pending.add(id);
@@ -660,6 +746,9 @@ export class Connections {
       const error = this.asProtocolError(err, op);
       this.send(conn, errorReply(id, (this.handlers.explain?.(conn, error) ?? error).body()));
       this.finishRetiring(conn);
+    } finally {
+      if (status) conn.status = "answered";
+      if (stop) conn.stop = "done";
     }
   }
 

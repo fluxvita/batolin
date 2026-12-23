@@ -532,6 +532,40 @@ describe("batolin doctor: the onboarding hints", () => {
   });
 });
 
+describe("batolin doctor: a declared seat's directory not trusted yet (4.13)", () => {
+  // Fails if doctor does not read config.json's seats and the account's own file, or says it
+  // only once the seat has failed.
+  it("a warning before it fails", async (t) => {
+    const c = context(t, {
+      "local.status": BASE,
+      "rules.check": { ok: true, problems: [] },
+      "line.list": [{ line: "default", seats: 1 }],
+      "status.get": [{ line: "default", seat: "dev", launcher: null }],
+    });
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "bl-doctrust-")));
+    t.after(() => removeTree(home));
+    c.ctx.env["HOME"] = home;
+    writeFileSync(
+      join(home, ".claude.json"),
+      JSON.stringify({ projects: { [home]: { hasTrustDialogAccepted: false } } }),
+    );
+    const start = { argv: ["claude"], cwd: home };
+    const seat = { line: "default", name: "dev", kind: "claude-code", run: "on_message", start };
+    writeFileSync(join(c.sb.home, "config.json"), JSON.stringify({ version: 1, seats: [seat] }), {
+      mode: 0o600,
+    });
+    assert.equal(await doctor.run(c.ctx, { values: {}, positionals: [] }), EXIT.ok);
+    const found = ((c.out[0]?.["checks"] ?? []) as { code: string; message: string }[]).filter(
+      (k) => k.code === "host_untrusted",
+    );
+    assert.equal(found.length, 1);
+    assert.match(
+      found[0]?.message ?? "",
+      /^seat dev on line default cannot start yet: .*; run cd /,
+    );
+  });
+});
+
 describe("batolin doctor: a just-taken Antigravity seat (4.11)", () => {
   // Fails if doctor does not take batolin's plugin of this version as Antigravity's hook: a seat
   // just taken there is then not warned (no_hook) but told it has not reported yet.
