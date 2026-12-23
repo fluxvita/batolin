@@ -4,7 +4,7 @@
 
 import { type Client, RequestError } from "../client.ts";
 import { type CommandContext, UsageError } from "./command.ts";
-import { askInTerminal, confirmHere, inTerminal } from "./confirming.ts";
+import { askInTerminal, confirmHere, inTerminal, tellPending } from "./confirming.ts";
 import { viaHub } from "./hub-connection.ts";
 import {
   confirmWhere,
@@ -109,21 +109,23 @@ export async function proposeAndWait(
       message: "the local process's answer to cloud.propose cannot be shown",
     });
   }
-  ctx.emit({ state: "pending", ...submitted }, () =>
+  const file = o.values["passphrase-file"];
+  const passphraseFile = typeof file === "string" ? file : undefined;
+  const ask = deps.ask ?? (inTerminal(ctx) ? (q: string) => askInTerminal(ctx, q) : null);
+  tellPending(ctx, submitted, { ask, passphraseFile }, () =>
     [
       `To ${o.doing}, confirm at:`,
       `  ${confirmWhere(submitted)}`,
       "Waiting for the confirmation… (nothing changes until then)",
     ].join("\n"),
   );
-  const file = o.values["passphrase-file"];
   // Left pending (by the person, or nothing to confirm it with here): not waited for (4.13).
   const done = await confirmHere(ctx, {
     command: o.command,
     submitted,
     kind: o.kind,
-    passphraseFile: typeof file === "string" ? file : undefined,
-    ask: deps.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q) : null),
+    passphraseFile,
+    ask,
   });
   if (done === "leave" || done === "left") throw new LeftPending(submitted);
   await waitForProposal(

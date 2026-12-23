@@ -451,8 +451,9 @@ describe("the pending text (4.13)", () => {
     assert.ok(!text.includes("\u001b") && !text.includes("\u2028"), text);
   });
 
-  // Fails if the two codes are not each on a line of their own saying what it is for: the user
-  // code typed on the other device, the check code compared there and not typed.
+  // Fails if the check code is not first, on a line that says it is compared and not typed; or if
+  // the hub's own computer, which asks by itself while start waits there, is not named before the
+  // command for when it does not.
   it("says which code is typed and which compared", () => {
     const text = lanPendingText({
       user_code: "VQBC-WKMG",
@@ -461,8 +462,10 @@ describe("the pending text (4.13)", () => {
       verification_uri_complete: null,
       expires_in: 300,
     });
-    assert.match(text, /^ {2}user code \(type it on your other device\): +VQBC-WKMG$/m);
-    assert.match(text, /^ {2}check code \(compare it there, do not type it\): +V6PEC-1MKA2$/m);
+    const [check, look, command] = text.split("\n");
+    assert.equal(check, "Check code (compare it there, do not type it): V6PEC-1MKA2");
+    assert.match(look ?? "", /hub's computer.*asks about this device now\. If nothing asks there/);
+    assert.equal(command, "  batolin device approve VQBC-WKMG");
   });
 });
 
