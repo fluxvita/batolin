@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -25,6 +26,7 @@ import {
 import { main } from "../src/cli/main.ts";
 import { LocalUnavailable, RequestError } from "../src/client.ts";
 import { CLI_ENTRY, readHookEntry } from "../src/hook-entry.ts";
+import { readHosts } from "../src/local/host-exe.ts";
 import { localParts } from "../src/local/process.ts";
 import { VERSION } from "../src/version.ts";
 import {
@@ -36,6 +38,7 @@ import {
   until,
   writeFileSync,
 } from "./helpers.ts";
+import { onTerminal } from "./pty.ts";
 import { NO_PROCESSES, TEST_COMMANDS } from "./test-commands.ts";
 
 assertNotRoot();
@@ -772,11 +775,53 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
     assert.equal(antigravityOf(JSON.parse(r.stdout)), undefined);
   });
 
+  // Fails if, found but never opened (no ~/.gemini/config), it is not listed, can be chosen, or
+  // why and what to do are not said; as a list and as questions (decision record 0041).
+  it("no ~/.gemini/config yet: listed, not to be chosen", async (t) => {
+    for (const raw of [true, false]) {
+      const s = await serve(t);
+      mkdirSync(join(s.home, ".gemini", "antigravity"), { recursive: true });
+      const term = terminal({ raw });
+      const run = startIn(s, term, ["--line", "p"]);
+      if (raw) {
+        // Up from the first account: "Add a path", then Antigravity.
+        await term.type("Add a path", KEY.up + KEY.up + KEY.space + KEY.enter);
+      } else await term.type("Take in /", "n\n");
+      const { json } = await run;
+      assert.match(term.out(), /Antigravity .*cannot be taken in yet.*open Antigravity .* once/);
+      assert.deepEqual(
+        [antigravityOf(json)?.["selected"], antigravityOf(json)?.["scan"]],
+        [false, null],
+      );
+      assert.equal(existsSync(join(s.home, ".gemini", "config")), false);
+    }
+  });
+
+  // Fails if a ~/.gemini/config that is a file, or a link that leads nowhere, is said to be
+  // missing: opening Antigravity would not help.
+  it("~/.gemini/config is no directory: said so", async (t) => {
+    for (const link of [true, false]) {
+      const s = await serve(t);
+      const config = join(s.home, ".gemini", "config");
+      mkdirSync(join(s.home, ".gemini", "antigravity"), { recursive: true });
+      if (link) symlinkSync(join(s.home, "gone"), config);
+      else writeFileSync(config, "");
+      const term = terminal();
+      const run = startIn(s, term, []);
+      await term.type("Add a path", KEY.ctrlC);
+      await run;
+      assert.match(term.out(), /cannot be taken in: .*config is not a directory/);
+      assert.doesNotMatch(term.out(), /open Antigravity/);
+    }
+  });
+
   // Fails if answering yes for it turns it on although its plugin cannot be put there
-  // (Antigravity never opened: no ~/.gemini/config): on, with nothing to bring messages in.
+  // (~/.gemini/config is a link): on, with nothing to bring messages in.
   it("chosen, but its plugin cannot be put there: not turned on", async (t) => {
     const s = await serve(t);
     mkdirSync(join(s.home, ".gemini", "antigravity-cli"), { recursive: true });
+    mkdirSync(join(s.home, "dotfiles"));
+    symlinkSync(join(s.home, "dotfiles"), join(s.home, ".gemini", "config"));
     const term = terminal({ raw: false });
     const run = startIn(s, term, []);
     await term.type("Take in Antigravity", "y\n");
@@ -788,7 +833,7 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
     assert.equal(ag?.["hook"], "skipped");
     const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
     assert.notEqual(config.adapters?.antigravity?.enabled, true);
-    assert.equal(existsSync(join(s.home, ".gemini", "config")), false);
+    assert.deepEqual(readdirSync(join(s.home, "dotfiles")), []);
   });
 
   // Fails if answering yes for it does not turn it on and put batolin's plugin there, as
@@ -857,6 +902,8 @@ describe("start: the hosts' executables (4.13 step 2)", () => {
       [["dsh=relative"], undefined],
       [["dsh"], undefined],
       [["dsh=/a"], "/b"],
+      [["dsh=auto"], "/b"],
+      [[], "auto"],
     ] as [string[], string | undefined][]) {
       assert.throws(() => parseExeGiven(exe, dsh, "/home/u"), /--exe/, JSON.stringify(exe));
     }
@@ -908,6 +955,40 @@ describe("start: the hosts' executables (4.13 step 2)", () => {
 });
 
 describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
+  // Fails if the profile batolin's seats run in is made without being chosen (--yes alone), not
+  // made with --dsh-seat-profile, or made again once there (dsh would replace it).
+  it("--dsh-seat-profile: made only when given, from the sdk template, once", async (t) => {
+    const s = await serve(t);
+    const profile = join(s.home, ".dsh", "profiles", "batolin");
+    mkdirSync(join(s.home, ".dsh", "profiles"), { recursive: true });
+    const log = join(s.home, "dsh-calls.log");
+    const fakeDsh = join(s.home, "dsh-bin", "dsh");
+    mkdirSync(join(s.home, "dsh-bin"));
+    writeFileSync(
+      fakeDsh,
+      `#!/bin/sh\necho "$*" >> ${JSON.stringify(log)}\n[ "$1" = "--version" ] && echo 0.3.0-rc.4\n[ "$3" = "--from-default-profile" ] && mkdir -p "$DSH_HOME/profiles/$2"\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    assert.equal((await cli(["account", "add", "--host", "dsh", "--yes"], s.env)).code, EXIT.ok);
+    const start = async (...more: string[]) => {
+      const argv = ["start", "--yes", "--line", "proj", "--exe", `dsh=${fakeDsh}`, "--json"];
+      const r = await cli([...argv, ...more], s.env);
+      assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
+      const accounts = JSON.parse(r.stdout).accounts as { host: string; seat_profile?: unknown }[];
+      return accounts.find((a) => a.host === "dsh")?.seat_profile;
+    };
+    const makes = () =>
+      readFileSync(log, "utf8")
+        .split("\n")
+        .filter((l) => l.includes("--from-default-profile"));
+    assert.equal(await start(), "skipped");
+    assert.equal(existsSync(profile), false);
+    assert.equal(await start("--dsh-seat-profile"), "made");
+    assert.equal(existsSync(profile), true);
+    assert.equal(await start("--dsh-seat-profile"), null);
+    assert.deepEqual(makes(), ["--profile batolin --from-default-profile sdk"]);
+  });
+
   // Fails if, with --yes, a profile not named with --dsh-profile gets the plugin, the named one
   // does not (dsh's own `plugin add`, then recorded in accounts.json), a profile with it already
   // is not shown so, or a named profile that does not exist is not a usage error.
@@ -1084,6 +1165,39 @@ describe("start: what a session may not redirect (8.3)", () => {
     assert.equal(existsSync(join(s.sb.home, "hosts.json")), false);
   });
 
+  // Fails if a dsh the person chose with --exe is given up for one found on PATH at the next
+  // start, or, once its file is gone, is not said to be and the fixed places looked in.
+  it("--exe: kept while it is there, then looked for again, and said", async (t) => {
+    const s = await serve(t);
+    const make = (dir: string, version: string) => {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "dsh"), `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+      return join(dir, "dsh");
+    };
+    const mine = make(join(s.home, "mine"), "0.3.1");
+    const onPath = make(join(s.home, "path-bin"), "0.3.0");
+    const env = { ...s.env, PATH: `${join(s.home, "path-bin")}:/usr/bin:/bin` };
+    const exe = () => readHosts(s.sb.home)["dsh"]?.exe;
+    await cli(["start", "--yes", "--exe", `dsh=${mine}`], env);
+    assert.equal(exe(), mine);
+    const kept = await cli(["start", "--yes"], env);
+    assert.equal(exe(), mine);
+    assert.match(kept.stdout, /mine\/dsh \(0\.3\.1, the one you chose; --exe dsh=auto looks/);
+    // Given up on purpose: the fixed places again, and from then on.
+    await cli(["start", "--yes", "--exe", "dsh=auto"], env);
+    assert.equal(exe(), onPath);
+    await cli(["start", "--yes"], env);
+    assert.equal(exe(), onPath);
+    await cli(["start", "--yes", "--exe", `dsh=${mine}`], env);
+    await cli(["start", "--yes", "--exe", "dsh=auto"], { ...env, PATH: "/usr/bin:/bin" });
+    assert.equal(exe(), undefined, "none found: not left as the person's choice");
+    await cli(["start", "--yes", "--exe", `dsh=${mine}`], env);
+    rmSync(mine);
+    const r = await cli(["start", "--yes"], env);
+    assert.equal(exe(), onPath);
+    assert.match(r.stdout, /mine\/dsh, used until now, is not there any more: looked for again/);
+  });
+
   // Fails if hosts.json is written before the person has chosen: giving up the list must leave
   // it unwritten (and with --yes it is written, found on PATH).
   it("hosts.json: written once chosen, not when given up", async (t) => {
@@ -1155,5 +1269,67 @@ describe("start: what a session may not redirect (8.3)", () => {
     const bySession = await run({ ...s.env, CLAUDE_CODE_SESSION_ID: "x" });
     assert.equal(at(bySession, inTree), undefined, "a session: a work tree's left out");
     assert.equal(at(bySession, plain)?.selected, false);
+  });
+});
+
+describe("batolin start on a real terminal (a pseudo-terminal)", () => {
+  /** A dsh with these profiles, its account taken in; what it was run with. */
+  async function withDsh(t: TestContext, profiles: string[]) {
+    const s = await serve(t);
+    for (const p of profiles) mkdirSync(join(s.home, ".dsh", "profiles", p), { recursive: true });
+    const log = join(s.home, "dsh-calls.log");
+    const dsh = join(s.home, "dsh");
+    // Makes the profile it is told to, as dsh does with --from-default-profile.
+    const script = [
+      "#!/bin/sh",
+      `echo "$*" >> ${JSON.stringify(log)}`,
+      '[ "$1" = "--version" ] && echo 0.3.0',
+      `[ "$3" = "--from-default-profile" ] && mkdir -p "${join(s.home, ".dsh", "profiles")}/$2"`,
+      "exit 0",
+      "",
+    ].join("\n");
+    writeFileSync(dsh, script, { mode: 0o755 });
+    const add = await cli(["account", "add", "--host", "dsh", "--yes"], s.env);
+    assert.equal(add.code, EXIT.ok, add.stderr);
+    const calls = () => readFileSync(log, "utf8");
+    return { ...s, dsh, calls };
+  }
+
+  // Fails if a question after the list is never answered: the list pauses the terminal's input as
+  // it ends, and an input paused does not go on because someone listens to it. Each question start
+  // asks after the list, in one run: the dsh profiles (yes, then no), the one for batolin's
+  // seats, and the current line.
+  it("the list, then every question after it", async (t) => {
+    const s = await withDsh(t, ["headless", "web"]);
+    const term = onTerminal(t, ["start", "--exe", `dsh=${s.dsh}`], s.env);
+    await term.type("Add a path", "\r");
+    await term.type("into the dsh profile headless", "y\r");
+    await term.type("into the dsh profile web", "n\r");
+    await term.type("Make the dsh profile batolin", "y\r");
+    await term.type("The current line", "proj\r");
+    const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
+    assert.ok(code === EXIT.ok || code === EXIT.problems, `${code}\n${term.out()}`);
+    assert.match(s.calls(), /plugin --profile headless add file:/);
+    assert.doesNotMatch(s.calls(), /--profile web/);
+    assert.match(s.calls(), /--profile batolin --from-default-profile sdk/);
+    assert.match(term.out(), /current line: proj/);
+  });
+
+  // Fails if Ctrl-D at a question leaves a later one waiting for an input that has ended, or
+  // asks the rest of the profiles; or Ctrl-C there still puts the plugin into one that was named.
+  it("Ctrl-D or Ctrl-C at a question after the list: the command ends", async (t) => {
+    for (const [key, exit, named] of [
+      [KEY.ctrlD, EXIT.ok, []],
+      [KEY.ctrlC, 130, ["--dsh-profile", "web"]],
+    ] as const) {
+      const s = await withDsh(t, ["headless", "web"]);
+      const term = onTerminal(t, ["start", "--exe", `dsh=${s.dsh}`, ...named], s.env);
+      await term.type("Add a path", "\r");
+      await term.type("into the dsh profile headless", key);
+      const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
+      assert.equal(code, exit, term.out());
+      assert.doesNotMatch(term.out(), /into the dsh profile web|Make the dsh profile/);
+      assert.doesNotMatch(s.calls(), /plugin --profile/);
+    }
   });
 });

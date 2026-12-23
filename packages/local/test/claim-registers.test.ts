@@ -47,6 +47,7 @@ async function serve(t: TestContext) {
     device_name: "box",
   });
   const asked: string[] = [];
+  const released: string[] = [];
   const control = { answer: "ok" as Answer, delay: 0, holder: 1 };
   let store!: Store;
   const local = inProcessWithStore(t, sb, (s) => {
@@ -55,6 +56,7 @@ async function serve(t: TestContext) {
       lines: s.cloudLines,
       deviceId: () => device,
       request: async (op, params) => {
+        if (op === "name.unregister") released.push(`${params["line"]}:${params["name"]}`);
         if (op !== "name.register") return { id: "1", ok: true, result: {} };
         asked.push(`${params["line"]}:${params["name"]}`);
         if (control.delay > 0) await new Promise((r) => setTimeout(r, control.delay));
@@ -123,7 +125,7 @@ async function serve(t: TestContext) {
     const i = store.identities.seat("team", seat)?.instance ?? null;
     return i !== null && i.ended === null ? i : null;
   };
-  return { sb, store, open, list, claim, live, asked, control, pulled };
+  return { sb, store, open, list, claim, live, asked, released, control, pulled };
 }
 
 describe("claimed by its name on a line on the cloud (4.2, 5.0)", () => {
@@ -255,5 +257,57 @@ describe("a rename followed on a line on the cloud (4.2, 5.0)", () => {
       }[];
       assert.equal(states.find((x) => x.seat === "dev")?.name_mismatch, "team:rev", answer);
     }
+  });
+});
+
+describe("seat rebind to a new seat on a line on the hub (4.14 create, 5.0)", () => {
+  const S1 = { id: "s1", pid: 4242 };
+  /** An operator's rebind of s1 to the new seat fresh, the hub slow to answer. */
+  async function slow(t: TestContext) {
+    const s = await serve(t);
+    await s.list([{ ...S1, name: "notes" }]);
+    const op = await s.open({ line: "team" });
+    s.control.delay = 600;
+    const done = op.request("seat.rebind", { seat: "fresh", session_id: "s1", create: true });
+    await until(() => s.asked.includes("team:fresh"), 5_000).catch(() => {});
+    assert.deepEqual(s.asked, ["team:fresh"], "the hub asked first");
+    s.control.delay = 0;
+    return { ...s, done };
+  }
+
+  // Fails if the seat is made before the hub has its name, or not made after; or if, renamed to
+  // another seat's name since, it does not follow, that name registered first too.
+  it("its name registered first; renamed, it follows", async (t) => {
+    const s = await slow(t);
+    assert.equal(s.store.identities.seat("team", "fresh"), null, "not before the answer");
+    ok(await s.done);
+    assert.equal(s.live("fresh")?.sessionId, "s1");
+    await s.list([{ ...S1, name: "team:qa" }]);
+    await until(() => s.live("qa") !== null, 5_000).catch(() => {});
+    assert.equal(s.live("qa")?.sessionId, "s1");
+    assert.equal(s.live("fresh"), null);
+    assert.deepEqual(s.asked, ["team:fresh", "team:qa"]);
+    assert.deepEqual(s.released, []);
+  });
+
+  // Fails if a session its adapter claims for another seat while the hub answers is given the new
+  // one too (two seats at once, 4.2), or the name registered for nothing is kept.
+  it("claimed for another seat meanwhile: taken, the name given back", async (t) => {
+    const s = await slow(t);
+    await s.list([{ ...S1, name: "team:dev" }]);
+    ok(await s.claim("dev", "s1", 4242));
+    assert.equal(code(await s.done), "taken");
+    assert.equal(s.live("dev")?.sessionId, "s1");
+    assert.equal(s.store.identities.seat("team", "fresh"), null);
+    assert.deepEqual(s.released, ["team:fresh"]);
+  });
+
+  // Fails if a session gone while the hub answers gets the seat.
+  it("the session gone meanwhile: not_found, the name given back", async (t) => {
+    const s = await slow(t);
+    await s.list([]);
+    assert.equal(code(await s.done), "not_found");
+    assert.equal(s.store.identities.seat("team", "fresh"), null);
+    assert.deepEqual(s.released, ["team:fresh"]);
   });
 });

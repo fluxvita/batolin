@@ -384,7 +384,7 @@ test("SessionStart registers only a seat declared through environment variables;
         session_hint: { host: "claude-code", session_id: SESSION },
         line: "ops",
       },
-      requests: [{ op: "seat.register", name: "dev" }],
+      requests: [{ op: "seat.register", name: "dev", via: "env" }],
     },
   );
   // No BATOLIN_LINE: the default line, so no `line` in hello.

@@ -63,8 +63,8 @@ function setupParts(e: Record<string, unknown>): string[] {
     session_id?: unknown;
   };
   const who =
-    e["caller"] === "operator"
-      ? "operator"
+    e["caller"] === "operator" || e["caller"] === "batolin"
+      ? e["caller"]
       : c.seat !== undefined
         ? `seat:${JSON.stringify(c.line)}:${JSON.stringify(c.seat)}`
         : "session_id" in c

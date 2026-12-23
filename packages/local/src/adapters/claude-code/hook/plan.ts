@@ -83,7 +83,7 @@ export type HookRequest =
       capabilities?: { take: ("passive" | "turn")[] };
     }
   | { op: "inbox.take"; at: "turn_start"; max_bytes: number }
-  | { op: "seat.register"; name: string };
+  | { op: "seat.register"; name: string; via: "env" };
 
 export interface HookPlan {
   hello: Hello;
@@ -212,7 +212,7 @@ export function planHook(ctx: PlanContext): HookPlan | null {
       // adapter. Each still connects: the hello says which seat it is, for the session's hint
       // (4.13 "会话怎么知道 batolin").
       if (identity.kind !== "declared") return { hello, requests: [] };
-      return { hello, requests: [{ op: "seat.register", name: identity.seat }] };
+      return { hello, requests: [{ op: "seat.register", name: identity.seat, via: "env" }] };
     case "UserPromptSubmit": {
       const observed: { turn: "start"; permission_mode?: string } = { turn: "start" };
       if (input.permissionMode !== null) observed.permission_mode = input.permissionMode;

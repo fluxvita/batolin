@@ -65,6 +65,7 @@ import {
   rulesPush,
   rulesShow,
 } from "./commands/rules.ts";
+import { seatAdd } from "./commands/seat-add.ts";
 import { seatClear, seatStart, seatStop } from "./commands/seat-control.ts";
 import { seatRebind } from "./commands/seat-rebind.ts";
 import { seatRegister } from "./commands/seat-register.ts";
@@ -137,6 +138,7 @@ export const COMMANDS: readonly Command[] = [
   seatClear,
   seatRebind,
   seatRegister,
+  seatAdd,
   seatUnregister,
   seatShow,
   seatStart,
