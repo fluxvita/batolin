@@ -9,7 +9,7 @@ import { accountEnvOf, runningAccounts } from "../src/cli/host-accounts.ts";
 // running something other than dsh counts as dsh (dsh's include_args), an excluded process (the
 // Claude Code daemon's own helpers) counts, or one account is returned twice.
 test("runningAccounts: hosts' processes; account variables only; each once", async () => {
-  const row = (exe: string, args: string) => ({ ppid: 1, uid: 501, start: "x", exe, args });
+  const row = (exe: string, args: string) => ({ ppid: 1, uid: 501, start: null, exe, args });
   const table = new Map([
     [1, row("claude", "claude")],
     [2, row("claude", "claude --resume x")],

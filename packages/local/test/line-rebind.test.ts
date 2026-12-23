@@ -413,7 +413,7 @@ describe("seat.rebind: what the old holder keeps (4.14)", () => {
           host: "claude-code",
           sessionId: null,
           hostPid: SESSION_PID,
-          hostStart: "Wed Dec 2 11:03:10 2026",
+          hostStart: Date.UTC(2026, 11, 2, 11, 3, 10),
         },
       );
     };
@@ -455,7 +455,7 @@ describe("seat.rebind: what the old holder keeps (4.14)", () => {
     const ids = w.store.identities;
     const read = ids.seatByRecordedPid.bind(ids);
     let changed = false;
-    ids.seatByRecordedPid = (p: number, start: string) => {
+    ids.seatByRecordedPid = (p: number, start: number | null) => {
       const r = read(p, start);
       if (!changed && r !== null) {
         changed = true;
@@ -491,7 +491,7 @@ describe("the process table's command lines (4.2)", () => {
     assert.deepEqual(t.get(263), {
       ppid: 1,
       uid: 501,
-      start: "Wed 2 Dec 11:03:10 2026",
+      start: Date.UTC(2026, 11, 2, 11, 3, 10),
       exe: "claude",
       args: "/Applications/Foo App/claude --resume abc",
     });
