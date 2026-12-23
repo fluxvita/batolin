@@ -110,7 +110,8 @@ describe("findHost", () => {
     const r = await findHost(DSH, env, {
       home,
       systemDirs: [],
-      run: (exe, e) => runVersion(exe, e, 300),
+      // Short for the hang only: the others answer in their own time, however busy the machine.
+      run: (exe, e) => runVersion(exe, e, exe === hang ? 300 : 5000),
     });
     assert.ok(Date.now() - started < 5000, "the hang cut short");
     assert.equal(r.host, null);
