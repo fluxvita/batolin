@@ -270,7 +270,7 @@ export class ProcessSnapshots {
     const entry = table.get(root);
     // A table a test made up need not name the test itself: a person's process, then.
     if (entry === undefined && this.read === readPs) return table;
-    const own = entry ?? { uid: process.geteuid?.() ?? -1, start: "", exe: "node", args: "node" };
+    const own = entry ?? { uid: process.geteuid?.() ?? -1, start: null, exe: "node", args: "node" };
     return this.read === readPs || entry === undefined
       ? new Map([...table, [root, { ...own, ppid: 1 }]])
       : table;
