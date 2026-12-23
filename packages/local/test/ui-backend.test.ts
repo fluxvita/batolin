@@ -110,6 +110,34 @@ describe("ui.info and primary.list", () => {
 /** local.status as seat.enter reads it: the adapters' declared account variables. */
 const STATUS = { adapters: [{ host: "claude-code", account_env: ["CLAUDE_CONFIG_DIR"] }] };
 
+describe("rules.check and rules.write from the page (4.13)", () => {
+  // Fails if rules.check without a text is not the local process's own, one with a text goes to
+  // it (it would answer about the files), a widening rules.write gets past the check of what was
+  // shown (ui-rules-guard.test), or a seat config.json declares is not known to it.
+  it("a text judged here; a widening write held", async (t) => {
+    const text = JSON.stringify({ version: 1, names: ["orch"] });
+    const { b, sb, asked } = backend(t, (op) => {
+      if (op === "line.list") return [{ line: "team", joined: false }];
+      if (op === "rules.read") return { text, hash: "a".repeat(64), state: "valid" };
+      if (op === "rules.show") return { source: "file", rules: {}, defaulted: [] };
+      return { from: op };
+    });
+    assert.deepEqual(await b.request("rules.check", {}, null), { from: "rules.check" });
+    const open = { line: "team", text: '{"version":1}', base_hash: "a".repeat(64) };
+    asked.length = 0;
+    const judged = (await b.request("rules.check", open, null)) as { widens: string[] };
+    assert.equal(judged.widens.length, 1);
+    assert.equal(await code(b.request("rules.write", open, null)), "widens_unseen");
+    assert.ok(!asked.some((a) => a.op === "rules.check" || a.op === "rules.write"));
+    const start = { argv: ["claude"], cwd: "/tmp" };
+    const seats = [{ line: "team", name: "dev", kind: "claude-code", run: "manual", start }];
+    writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats }));
+    const sources = { dev: { publish: ["t.a.b"] } };
+    const named = { ...open, text: JSON.stringify({ version: 1, names: ["orch"], sources }) };
+    assert.equal(((await b.request("rules.check", named, null)) as { ok: boolean }).ok, false);
+  });
+});
+
 describe("seat.enter", () => {
   const LOCAL = {
     seat: "dev",
