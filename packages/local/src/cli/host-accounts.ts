@@ -8,7 +8,7 @@
 import { isAbsolute } from "node:path";
 import { HOST_PROCESS as CLAUDE_PROCESS } from "../adapters/claude-code/declaration.ts";
 import { HOST_PROCESS as DSH_PROCESS } from "../adapters/dsh/declaration.ts";
-import { type HostProcess, looksLikeHostProcess, type ProcessTable } from "../local/proctree.ts";
+import { type CommandTable, type HostProcess, looksLikeHostProcess } from "../local/proctree.ts";
 import type { EnvReader } from "../local/resident.ts";
 
 /** What start needs of a host to find its accounts: its processes and its account variables. */
@@ -43,7 +43,7 @@ export function accountEnvOf(
  * process whose environment cannot be read is skipped.
  */
 export async function runningAccounts(
-  table: ProcessTable | null,
+  table: CommandTable | null,
   uid: number,
   readEnv: EnvReader,
   sources: readonly AccountSource[] = ACCOUNT_SOURCES,

@@ -27,7 +27,6 @@ import {
   type HostProcessRef,
   limitReached,
   type NameOf,
-  type NoPid,
   operatorFull,
   topProcesses,
 } from "./connection-caps.ts";
@@ -35,9 +34,10 @@ import type { Conn, RequestContext } from "./connections.ts";
 import { BUILTIN_HOST_PROCESS, hostByFeatures, type KnownHost } from "./host-process.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
 import type { NamePolicy } from "./policy.ts";
-import { sameStart } from "./process-start.ts";
+import { type ProcessStart, sameStart } from "./process-start.ts";
 import {
   ancestors,
+  type CommandTable,
   looksLikeHostProcess,
   type ProcessSnapshots,
   type ProcessTable,
@@ -81,6 +81,12 @@ export const MAX_HELD_PER_LAUNCH = 4;
 export const DEFAULT_LAUNCH_TIMEOUT_MS = CONFIG_DEFAULTS.launcher.launch_timeout_seconds * 1000;
 export const MAX_HELD = 64;
 
+/**
+ * Why nothing tells where a caller comes from (4.2): it gave no pid; one that does not check out;
+ * the process table could not be read; or a process above it could not.
+ */
+export type UnknownOrigin = "no_pid" | "bad_pid" | "no_table" | "unread";
+
 /** Where the caller's process sits: in a host session (claimed or not), or in none. */
 interface Location {
   /**
@@ -96,11 +102,14 @@ interface Location {
   seat: { line: string; name: string; instance: string } | null;
   /**
    * Set when only a process's features told (4.2): the caller is in some session of this host,
-   * which one is not known. `session` then says nothing more.
+   * which one is not known. `session` then says nothing more. Null when not even the host is: a
+   * process above the caller could not be read, and may be a session's.
    */
-  someSessionOf?: string;
-  /** With someSessionOf: the process whose features told; its connections are counted by it. */
+  someSessionOf?: string | null;
+  /** With someSessionOf a host: the process whose features told; its connections count by it. */
   within?: HostProcessRef;
+  /** With someSessionOf null: that process. */
+  unread?: number;
 }
 
 /** What identification found for a connection, beyond the Caller sent in the hello reply. */
@@ -124,10 +133,12 @@ interface Identity {
    */
   startOver?: boolean;
   /**
-   * An unclaimed session for want of a pid that can be checked: none given, not a good one, or
-   * the processes could not be read. A session it names is not counted as that one's (4.14).
+   * Set for an unclaimed session that is one only because nothing tells where it comes from
+   * (4.13 "不知道从哪里来的"). Not set for a session known to be one. A session it names is not
+   * counted as that one's (4.14); and the requests that change the configuration are to be refused
+   * to these whatever else holds (#478).
    */
-  noPid?: NoPid;
+  unknownOrigin?: UnknownOrigin;
 }
 
 /** How many times a hello is identified again when identities changed meanwhile. */
@@ -353,14 +364,14 @@ export class Callers {
 
   /** What a refusal is answered with: a caller refused for giving no pid is told to give it. */
   explain(conn: Conn, error: ProtocolError): ProtocolError {
-    const noPid = this.identities.get(conn)?.noPid;
-    if (error.code !== "not_allowed" || (noPid !== "none" && noPid !== "bad")) return error;
-    const why = noPid === "none" ? "gave no pid" : "gave a pid that could not be checked";
-    return new ProtocolError(
-      error.code,
-      `${error.message}; this connection's hello ${why}, so it counts as a session: a program of your own gives its process id as pid in hello`,
-      error.extra,
-    );
+    const origin = this.identities.get(conn)?.unknownOrigin;
+    // The whole table not read: the command line says so itself (cli/main.ts).
+    if (error.code !== "not_allowed" || origin === undefined || origin === "no_table") return error;
+    const why =
+      origin === "unread"
+        ? "a process above this one could not be read, so it counts as a session: try again"
+        : `this connection's hello ${origin === "no_pid" ? "gave no pid" : "gave a pid that could not be checked"}, so it counts as a session: a program of your own gives its process id as pid in hello`;
+    return new ProtocolError(error.code, `${error.message}; ${why}`, error.extra);
   }
 
   /** Forgets a closed connection. */
@@ -440,8 +451,8 @@ export class Callers {
       // Nothing that holds says where it comes from (4.2): the smaller rights, and no session of
       // its own; a marker is anyone's to write. A host's sandbox may let a session reach this
       // socket and little else: leaving the pid out must not make it a person, nor a seat.
-      const noPid = hello.pid === undefined ? "none" : "bad";
-      return { caller: { kind: "unclaimed", line }, session: EMPTY_SESSION, noPid };
+      const unknownOrigin = hello.pid === undefined ? "no_pid" : "bad_pid";
+      return { caller: { kind: "unclaimed", line }, session: EMPTY_SESSION, unknownOrigin };
     }
     if (where.pid === "no_table") {
       // An unclaimed session, never an operator (4.2), whatever the hint says (it is recorded as
@@ -449,8 +460,12 @@ export class Callers {
       return {
         caller: { kind: "unclaimed", line },
         session: where.hint ?? EMPTY_SESSION,
-        noPid: "unread",
+        unknownOrigin: "no_table",
       };
+    }
+    if (where.unread !== undefined) {
+      const caller: Caller = { kind: "unclaimed", line };
+      return { caller, session: EMPTY_SESSION, unknownOrigin: "unread" };
     }
     if (where.seat !== null) {
       this.checkLine(hello, where.seat.line);
@@ -507,7 +522,8 @@ export class Callers {
       // In some session of a host (4.2): a batch of a per_batch seat runs in a process that is
       // on no record, so that alone refuses nothing; another host's session does, and so does a
       // marker that names another session.
-      if (bound?.host != null && bound.host !== where.someSessionOf) return reject(holder.line);
+      const { someSessionOf: host } = where;
+      if (host !== null && bound?.host != null && bound.host !== host) return reject(holder.line);
       if (where.hint !== null && !sameSession(where.hint, bound)) return reject(holder.line);
     } else if (where.session !== null && !sameSession(where.session, bound)) {
       return reject(holder.line);
@@ -683,19 +699,31 @@ export class Callers {
    */
   private async locate(hello: Hello, line: string): Promise<Location> {
     let checked: Location["pid"] = hello.pid === undefined ? "unchecked" : "checked";
-    let someSessionOf: string | undefined;
+    let someSessionOf: string | null | undefined;
     let within: HostProcessRef | undefined;
+    let unread: number | undefined;
     if (hello.pid !== undefined) {
       const walked = await this.walk(hello.pid);
       if (walked === "ps_failed") {
         // 4.2: the walk is not possible; the checks that need it are skipped, and recorded.
-        this.record({ type: FALLBACK_EVENT, line, reason: "process_lookup_failed" });
+        const { problem } = this.o.snapshots;
+        this.record({
+          type: FALLBACK_EVENT,
+          line,
+          reason: "process_lookup_failed",
+          ...(problem === null ? {} : { message: problem }),
+        });
         checked = "no_table";
       } else if (walked === "unverified") {
         checked = "unchecked";
-      } else if (typeof walked?.someSessionOf === "string") {
+      } else if (walked !== null && walked.someSessionOf !== undefined) {
         someSessionOf = walked.someSessionOf;
         within = walked.within;
+        unread = walked.unread;
+        if (unread !== undefined) {
+          const message = `the command line of process ${unread}, above the caller, could not be read`;
+          this.record({ type: FALLBACK_EVENT, line, reason: "process_lookup_failed", message });
+        }
       } else if (walked !== null) {
         return { pid: checked, hint: this.hintSession(hello), ...walked };
       }
@@ -703,8 +731,15 @@ export class Callers {
     const hint = this.hintSession(hello);
     if (someSessionOf !== undefined && hint?.host !== someSessionOf) {
       // Never an operator. Its process is not recorded as the session's: it may run others.
-      const some = { someSessionOf, ...(within === undefined ? {} : { within }) };
-      return { pid: checked, hint, session: EMPTY_SESSION, seat: null, ...some };
+      return {
+        pid: checked,
+        hint,
+        session: EMPTY_SESSION,
+        seat: null,
+        someSessionOf,
+        ...(within === undefined ? {} : { within }),
+        ...(unread === undefined ? {} : { unread }),
+      };
     }
     if (hint !== null) {
       const listed = this.o.hostSessions.bySessionId(hint.host as string, hint.sessionId as string);
@@ -737,7 +772,8 @@ export class Callers {
       return table !== null;
     };
     if (!table.has(pid) && !(await refresh())) return "ps_failed";
-    for (;;) {
+    let commands: CommandTable | null = null;
+    again: for (;;) {
       const t = table as ProcessTable;
       const self = t.get(pid);
       if (self === undefined || self.uid !== this.euid) return "unverified";
@@ -767,14 +803,26 @@ export class Callers {
         if (listed !== null) return { session, seat: null };
         // By its features, never the caller's own process: that is the command itself.
         if (p === pid) continue;
-        const entry = t.get(p);
-        const host =
-          this.o.hostSessions.hostRunning?.(p, start) ??
-          (entry === undefined ? null : hostByFeatures(entry, hosts));
-        if (host !== null) {
-          const within = { host, pid: p, start };
-          return { session: EMPTY_SESSION, seat: null, someSessionOf: host, within };
+        const running = this.o.hostSessions.hostRunning?.(p, start) ?? null;
+        if (running !== null) return someSession(running, p, start);
+        if (commands === null) {
+          // Read only when it comes to them, and then from the first process on again: what is
+          // known of the ones passed may have changed in between.
+          commands = await this.o.snapshots.commandsOf(t, chain.slice(1));
+          continue again;
         }
+        const entry = commands.get(p);
+        if (entry === undefined) {
+          // Ended in between, perhaps: the table is read once more. Else it may be a session's.
+          if (!refreshed) {
+            if (!(await refresh())) return "ps_failed";
+            commands = null;
+            continue again;
+          }
+          return { session: EMPTY_SESSION, seat: null, someSessionOf: null, unread: p };
+        }
+        const host = hostByFeatures(entry, hosts);
+        if (host !== null) return someSession(host, p, start);
       }
       return null;
     }
@@ -1190,7 +1238,7 @@ export class Callers {
       }
       table = await this.o.snapshots.fresh();
       if (table === null) throw new ProtocolError("internal", "the process table cannot be read");
-      const entry = table.get(pid);
+      const entry = (await this.o.snapshots.commandsOf(table, [pid])).get(pid);
       const host =
         entry === undefined || entry.uid !== this.euid
           ? null
@@ -1494,6 +1542,16 @@ function claimedRef(c: { line: string; seat: string; instance: string }): {
 
 function seatRef(seat: SeatRecord): { line: string; name: string; instance: string } {
   return { line: seat.line, name: seat.name, instance: seat.instance?.instance ?? "" };
+}
+
+/** In some session of `host`, by the features of its process `pid`; which one is not known. */
+function someSession(
+  host: string,
+  pid: number,
+  start: ProcessStart | null,
+): Omit<Location, "pid" | "hint"> {
+  const within = { host, pid, start };
+  return { session: EMPTY_SESSION, seat: null, someSessionOf: host, within };
 }
 
 /**
