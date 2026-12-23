@@ -16,6 +16,7 @@ import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { PsError } from "../src/local/ps.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { identity, inProcessWithStore, Sandbox, testDeclaration } from "./helpers.ts";
+import { NO_PROCESSES } from "./test-commands.ts";
 
 const EUID = process.geteuid?.() ?? 0;
 const T = "Wed Dec 23 10:00:00 2026";
@@ -184,7 +185,10 @@ describe("the six requests that change batolin's configuration (4.13)", () => {
     const { credential } = s.started("dev", "claude-code", null, "s1");
     broken = true;
     const slow = await s.ask({ pid: 300 });
-    all(slow, /^not_allowed: .*your own commands are refused too: try again in a while/);
+    all(
+      slow,
+      /^not_allowed: .*your own commands are refused too \(ps did not finish within 2000 ms\): try again in a while/,
+    );
     const byHand = slow.filter((a) => a.includes(join(s.sb.home, "local.pid")));
     assert.equal(byHand.length, 1);
     assert.match(byHand[0] ?? "", /: local\.stop .*ps -p <pid> -o command=.*only then kill/);
@@ -383,6 +387,8 @@ describe("the six requests that change batolin's configuration (4.13)", () => {
     let asked = 0;
     const run = (why: PsError["why"]) =>
       startCommand({
+        // Never the accounts of the hosts running on this computer, were it to go on.
+        ...NO_PROCESSES,
         snapshots: () =>
           new ProcessSnapshots({ read: () => Promise.reject(new PsError(why, why)) }),
       }).run(

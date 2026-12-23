@@ -459,7 +459,10 @@ test("publish: the holder only, answered as published; at most 8 in flight", asy
     status: null,
   });
   assert.deepEqual(asked, [
-    { dshHome: "/h", sessionId: S1, action: "send", to: "b", id: null, text: "hi" },
+    {
+      ...{ dshHome: "/h", sessionId: S1, action: "send", to: "b", id: null, text: "hi" },
+      ...{ seat: "zz", newLine: false },
+    },
   ]);
   holder.send({ type: "publish", request_id: "h2", session_id: S1, action: "wait", text: "x" });
   assert.equal(((await answer(holder, "h2"))["error"] as { code: string }).code, "bad_request");

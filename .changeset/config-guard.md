@@ -1,5 +1,5 @@
 ---
-"@fluxvita/batolin": minor
+"@fluxvita/batolin": patch
 ---
 
 A seat that batolin started read-only (`plan` in Claude Code, `read-only` in dsh) can no longer change batolin's own configuration, and neither can a caller of which nothing tells where it comes from. Refused are taking accounts in or out, `line use`, stopping the local process, and the setup commands that record what they change (`start`, `hook install`).

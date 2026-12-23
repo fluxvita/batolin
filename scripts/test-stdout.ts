@@ -10,6 +10,8 @@
 
 // Nothing of the person's own written, no account of theirs found.
 import "./test-guard.ts";
+// A batolin process the file's tests left running fails it.
+import "./test-left.ts";
 
 type Handle = { setBlocking?: (blocking: boolean) => unknown };
 

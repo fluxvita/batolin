@@ -94,6 +94,28 @@ export function hubContents(home: string): HubContents | null {
   }
 }
 
+/** Which devices take part in which lines, by the hub here; null when it cannot be read. */
+export function linesTaken(home: string): { device: string; name: string; line: string }[] | null {
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(join(hubDir(home), "control.db"), {
+      readOnly: true,
+      timeout: BUSY_TIMEOUT_MS,
+    });
+    return db
+      .prepare(
+        `SELECT d.id AS device, d.name AS name, l.line AS line
+         FROM device_lines l JOIN devices d ON d.id = l.device
+         WHERE d.revoked_at IS NULL ORDER BY d.name, l.line`,
+      )
+      .all() as unknown as { device: string; name: string; line: string }[];
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
 export function hubStanding(home: string): Standing {
   const dir = hubDir(home);
   let hub: Hub | null;

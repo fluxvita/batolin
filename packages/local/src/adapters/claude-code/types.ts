@@ -85,6 +85,8 @@ export interface AdapterDeclaration {
   instances?: "resident" | "per_batch";
   /** 4.14 `session_start_hint`: left out when the hook hints at a start (Claude Code). */
   session_start_hint?: boolean;
+  /** 4.14 `open_by_status`: left out where a session's process tells whether it is open. */
+  open_by_status?: boolean;
   /** 4.14 `transcript`: whether the adapter reads its sessions' records. */
   transcript?: boolean;
   /** 4.14 `session_permission_modes`: the modes a session may declare a seat with. */

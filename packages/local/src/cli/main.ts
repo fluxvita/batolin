@@ -48,6 +48,7 @@ import { hookInstall, hookPrint, hookUninstall } from "./commands/hook-setup.ts"
 import { hubAccept, hubStart, hubStatusCommand, hubStop, hubUserReset } from "./commands/hub.ts";
 import { hubHandoverCommand } from "./commands/hub-handover.ts";
 import { hubRemove } from "./commands/hub-remove.ts";
+import { join, leave } from "./commands/join.ts";
 import { lineInit, lineLs, lineUse } from "./commands/line.ts";
 import { lineShare } from "./commands/line-share.ts";
 import { localStatus, localStop } from "./commands/local.ts";
@@ -113,6 +114,8 @@ export const COMMANDS: readonly Command[] = [
   hookInstall,
   hookPrint,
   hookUninstall,
+  join,
+  leave,
   lineInit,
   lineLs,
   lineUse,
@@ -382,6 +385,8 @@ function usageOf(e: Error): string {
  */
 async function explainRefusal(e: unknown, io: Io): Promise<void> {
   if (!(e instanceof RequestError) || e.code !== "not_allowed") return;
+  // The local process has said so, with how it was when this command connected.
+  if (/processes (?:cannot|could not) be read/.test(e.message)) return;
   const processes = io.processes ?? new ProcessSnapshots();
   if ((await processes.fresh()) !== null) return;
   io.stderr.write(

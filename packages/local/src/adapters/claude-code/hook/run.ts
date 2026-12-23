@@ -19,6 +19,7 @@ import {
   renderPromptContext,
   renderSessionContext,
   sessionHint,
+  supersededHint,
   TAKE_MAX_BYTES,
 } from "./output.ts";
 import { type HookPlan, hookIdentity, planHook } from "./plan.ts";
@@ -37,12 +38,13 @@ export type Reply = { ok: true; result: unknown } | { ok: false; code: string };
  * Sends the plan's hello and requests over one connection and returns the replies, or rejects.
  * It must not start the local process, and must give up by `deadline` (ms of budget left).
  * A refused hello (for example `bad_credential`) rejects. `caller` is the caller as the hello
- * identified it (the session-start hint names it).
+ * identified it (the session-start hint names it); `superseded` the seat hello says this session
+ * joined, which another took while it was closed (4.2).
  */
 export type Exchange = (
   plan: HookPlan,
   deadlineMs: number,
-) => Promise<Reply[] & { caller?: unknown }>;
+) => Promise<Reply[] & { caller?: unknown; superseded?: unknown }>;
 
 export interface HookDeps {
   event: string;
@@ -105,17 +107,20 @@ export async function runHook(deps: HookDeps): Promise<string> {
  * seat (the one it registers), and so is an instance batolin started (its credential names it).
  * Any other session gets the generic hint, without connecting: the host gives no session name
  * at its start and a person may rename it later; it is told its seat by a claimed notice once
- * taken. Throws when the local process cannot be reached in time; the caller then gives the
+ * taken. One opened again connects: it may have joined a seat another session took while it was
+ * closed (4.2), which no notice can tell it, as it has no seat. Throws when the local process cannot be reached in time; the caller then gives the
  * generic hint.
  */
 async function sessionStart(deps: HookDeps): Promise<string> {
   const identity = hookIdentity(deps.env);
-  if (identity.kind === "none" || identity.kind === "session") {
-    return renderSessionContext(genericHint(deps.command));
-  }
+  if (identity.kind === "none") return renderSessionContext(genericHint(deps.command));
   const left = (): number => HOOK_BUDGET_MS - deps.elapsedMs();
   const input = parseHookInput(await readHookInput(deps.stdin, left()));
   if (input === null) throw new Error("no hook input");
+  const cleared = input.source === "clear" && identity.kind !== "instance";
+  if (identity.kind === "session" && input.source !== "resume" && !cleared) {
+    return renderSessionContext(genericHint(deps.command));
+  }
   const plan = planHook({
     event: "SessionStart",
     input,
@@ -127,7 +132,24 @@ async function sessionStart(deps: HookDeps): Promise<string> {
     version: VERSION,
   });
   if (plan === null || left() <= 0) throw new Error("no time left");
+  if (cleared) {
+    // The same process under another id (4.2 "清空对话"): its seat goes on, said to a session
+    // that no longer remembers it.
+    const told = { ...plan, requests: [{ op: "session.cleared" } as const] };
+    const [reply] = await deps.exchange(told, left());
+    const moved = reply?.ok === true ? (reply.result as { moved?: unknown } | null)?.moved : null;
+    const [its] = Array.isArray(moved) ? (moved as { line?: unknown; seat?: unknown }[]) : [];
+    if (its !== undefined) {
+      const seat = { kind: "seat", line: its.line, name: its.seat };
+      return renderSessionContext(sessionHint(seat, deps.command));
+    }
+    if (identity.kind === "session") return renderSessionContext(genericHint(deps.command));
+    if (left() <= 0) throw new Error("no time left");
+  }
   const replies = await deps.exchange(plan, left());
+  if (identity.kind === "session") {
+    return renderSessionContext(supersededHint(replies.superseded, deps.command));
+  }
   // A declared session just registered itself: its hello was still unclaimed.
   const registered = plan.requests.findIndex((r) => r.op === "seat.register");
   const caller = replies.caller as { line?: unknown } | undefined;

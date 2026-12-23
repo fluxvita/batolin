@@ -516,6 +516,13 @@ export function alive(pid: number): boolean {
   }
 }
 
+/**
+ * The first of the pids of stand-in sessions, above any a system gives (Linux: 2^22 at most). A
+ * caller is known as a session by its process too: with a pid that a command of the test's happened
+ * to be given, that command would be refused as the session's.
+ */
+export const STAND_IN_PID = 2 ** 22 + 1;
+
 /** The pid of a process that has exited, so no process has it (barring reuse). */
 export async function deadPid(): Promise<number> {
   const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
