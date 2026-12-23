@@ -1219,6 +1219,7 @@ flowchart LR
 - `same_name` 是没有被认领的同名会话（4.2）：`[{session_id, pid, name}]`。
 - `reply_blocked`：这个席位的会话连不上 batolin，只能收、不能回时的原因：`sandbox`（宿主的沙箱不让连，4.11「Codex」）；别的情形为 `null`。
 - `name_mismatch` 是这个实例的会话名和它的席位对不上时的会话名（字符串，4.2「认领之后改名」），对得上、或者宿主不给会话名时为 `null`。
+- `batches_full`：这个实例上交出、还没结束的批到了上限（「送入」的 8 批）、因此暂停送入时，是 `{batches, since, launched}`：这些批的数目，从什么时候起不再送入（最近一批送入的时刻），这个实例是不是 batolin 启动的；没到时为 `null`。`doctor` 对这样的席位报 `warning`：写出席位、批数和起始时刻，说明在其中有批结束之前收不到新消息；宿主一直不报结束的，写明怎么恢复：batolin 启动的用 `seat stop` 再 `seat start`，人自己打开的关掉再打开，等着的消息到时送入，之前交出的标为未确认。
 - `signals` 是给管理者判断「要不要换会话、是不是该开始交接」的信号（决定记录 0033），界面和读 `status --json` 的 Agent 共用。每一项都可能读不到：读不到就是 `{state: "unknown", reason}`，从不写成 0；本机进程重启后全部回到 `unknown`，等下一次读到。
   - `question`：等人回答的问题，没有时为 `null`，有时是 `{kind, tool, text, options, since}`：`kind` 是 `permission`（权限询问）或 `question`（向人提的问题），`tool` 是触发它的工具名，`text`、`options` 是读得到的问题和选项（每项最多 200 个字符，多的截掉；含控制字符或看不见的字符（同 5.10 `status.report`）的那一项按读不到处理，本机进程和云端都核对；`options` 最多留 32 项（初值），hook 的输入本身没有上限；两者都是护栏；读不到为 `null`）；有问题的席位进 `batolin ui` 的决策收件箱（4.13）。问题在同一次工具调用结束时清掉：本机进程收到的 `observed.tool_done` 等于这个问题的 `tool_use_id` 才清（4.14）；一轮结束时也清掉（后备）。权限询问（`PermissionRequest`）的输入里没有 `tool_use_id`（`research/seat-state-sources.md` §1.1），这种问题的 `tool_use_id` 为 `null`，由这个会话的下一个 `tool_done` 清掉，没有就等一轮结束（被拒绝的调用没有 `PostToolUse`）。来源：Claude Code 是 `PermissionRequest` 和 `AskUserQuestion` 的 `PreToolUse` hook（`research/seat-state-sources.md`）；Antigravity 读不到（4.11）。
   - `context`：上下文用量，`{state: "known", used_percent, window_tokens, source, observed_at}`。只有分子（token 数）、没有分母时是 `unknown`，不估百分比。
@@ -1422,7 +1423,7 @@ flowchart LR
 
   停在 `failed`（送入失败后不再送）的不算结束：它从没进过会话，发件方要能在 `queue.list` 里看到它；它不按条数清理，满保留期后按 4.10 清掉。
 - **未确认**：交出之后、结束之前，发生了实例退出（不论怎么得知：适配器报的 `adapter.exited`、从会话列表里消失、换了实例、没有宿主会话的席位最后一条连接断开）、适配器断开或本机进程重启，这些消息标为「未确认」，给不给得出确认都一样：给得出确认的，等的确认不会再来，回确认的那一方（这个实例、送入它的适配器）已经不在了，或者本机进程重启后不知道它还在不在。所有退出的路径一律这样处理。这些消息列进 `unconfirmed` 和 `queue.list`，可以用 `msg.get` 补读。标为未确认之后，席位的状态之后怎么变都不改变它；只有收件方用 `msg.get` 读到，它才结束。取件的连接断开不算上面任何一种（Claude Code 的 hook 每次都是一条用完就断的短连接）；只有没有宿主会话的席位，它最后一条连接断开等于实例退出（4.14 的 `seat.register`）。
-  - **由适配器报的**：已经送出去、却再也没法知道进没进会话的，适配器回 `inbox.ack` 的 `unconfirmed`，同样标为未确认、不再送，发件方的 `wait --after` 随即回 `delivery_unconfirmed`，不用等到实例退出；这一批不再占「交出、还没结束」的名额（「送入」的 8 批）。例如 dsh 的插件收下之后没有回执就断开，或者在时限之内一直不回。它不是 `failed`：`failed` 是确定没有进入会话，会再送一遍，用在这里就可能送两遍。旧版本的本机进程对它回 `bad_request`，适配器就当没有回过，这一批留在已交出，照上面几种情形处理。
+  - **由适配器报的**：已经送出去、却再也没法知道进没进会话的，适配器回 `inbox.ack` 的 `unconfirmed`，同样标为未确认、不再送，发件方的 `wait --after` 随即回 `delivery_unconfirmed`，不用等到实例退出；这一批不再占「交出、还没结束」的名额（「送入」的 8 批）。例如 dsh 的插件收下之后没有回执就断开，或者在时限之内一直不回；Claude Code 的收件 socket 写到一半出错或超时。它不是 `failed`：`failed` 是确定没有进入会话，会再送一遍，用在这里就可能送两遍。旧版本的本机进程对它回 `bad_request`，适配器就当没有回过，这一批留在已交出，照上面几种情形处理。
 - **`inbox.ack` 的状态转换**：只有处在 `handed` 的投递按 `stage` 转换（`confirmed` 结束；`failed` 按上面「送不进去」回到队列或停在 `failed`；`unconfirmed` 标为未确认，不计失败次数）。`confirmed` 是终态：之后再报 `confirmed` 或 `failed` 都不改状态、不计失败次数、不报错。对不在 `handed` 的消息（排队中的、`hold` 的、已经停在 `failed` 的、未确认的）报任何 `stage`，同样不改状态、不报错。标为未确认之后才到的确认，就是这种情形。
 
 **取**

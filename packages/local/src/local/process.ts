@@ -587,6 +587,7 @@ export class LocalProcess {
             states,
             live: (seat) => this.callers.live(seat),
             ...(extra.usage === undefined ? {} : { usage: extra.usage }),
+            batchesFull: (line, seat) => delivery?.batchesFull(line, seat) ?? null,
             connected: (kind, line, name) => this.callers.connected(kind, line, name),
             launcher: (line, seat) => this.launcher?.view(line, seat) ?? null,
             declared: (line) =>

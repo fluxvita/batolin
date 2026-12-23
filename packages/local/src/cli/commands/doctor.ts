@@ -352,6 +352,7 @@ interface SeatObject {
     message?: string;
   } | null;
   name_mismatch?: string | null;
+  batches_full?: { batches: number; since: string; launched: boolean } | null;
   /** The instance's account, its configuration directory (an operator's object, 4.14). */
   account?: string | null;
 }
@@ -428,6 +429,21 @@ export function seatChecks(
         code: "name_mismatch",
         host: o.host ?? o.line,
         message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or ${upstream} do not allow it, it has management rights, it is under a wildcard seat, or it is declared and this session registered itself), or this session does not follow renames (batolin started it, it was declared by BATOLIN_SEAT, or it became the seat under an older batolin); to move it, use batolin seat rebind or batolin seat unregister`,
+      });
+    }
+    // 4.14 "送入": at the limit of batches handed and not finished, so nothing more is pushed.
+    if (o.batches_full) {
+      const { batches, since, launched } = o.batches_full;
+      const at = `${o.seat} --line ${o.line}`;
+      // Not by `open`: a host without an open command (dsh) has none for those batolin starts.
+      const again = launched
+        ? `run batolin seat stop ${at}, then batolin seat start ${at}`
+        : "close the session and open it again";
+      found.push({
+        level: "warning",
+        code: "batches_full",
+        host: o.host ?? o.line,
+        message: `${where} was handed ${batches} batches of messages that are not finished, as many as it may have: since ${shown(since)} new messages wait until one is finished (its turn ends, or its host confirms it). If it is not working and this stays, ${again}: the messages waiting are sent then, those handed before are shown as unconfirmed`,
       });
     }
     // 4.14 start_failed: its launch failed and the launcher does not try again by itself.
