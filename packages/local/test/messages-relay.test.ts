@@ -85,6 +85,7 @@ async function serve(t: TestContext, answer: () => Record<string, unknown>) {
         { kind: "seat", name: "dev", device: key.thumbprint, holder: 1 },
         { kind: "seat", name: "dev2", device: key.thumbprint, holder: 1 },
         { kind: "seat", name: "ghost", device: key.thumbprint, holder: 1 },
+        { kind: "source", name: "gh", device: key.thumbprint, holder: 1 },
       ],
       subscriptions: subscriptions.map((s) => ({ ...s, fallback: false, static: false })),
     });
