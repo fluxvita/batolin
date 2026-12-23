@@ -40,7 +40,7 @@ import {
 } from "../../local/host-exe.ts";
 import { rulesFileOf } from "../../local/line-files.ts";
 import { processAlive } from "../../local/lock.ts";
-import { ProcessSnapshots, type ProcessTable } from "../../local/proctree.ts";
+import { type CommandTable, ProcessSnapshots } from "../../local/proctree.ts";
 import { type EnvReader, platformEnvReader } from "../../local/resident.ts";
 import { DEFAULT_DSH_PROFILE } from "../../local/seat-defaults.ts";
 import { LOCAL_STOP_WAIT_MS } from "../../local/stop.ts";
@@ -94,7 +94,7 @@ export interface StartDeps {
   /** How long to wait for an old local process to go (ms). */
   stopWaitMs?: number;
   /** The process table and an environment reader, for the running hosts' accounts (tests). */
-  processes?: () => Promise<ProcessTable | null>;
+  processes?: () => Promise<CommandTable | null>;
   readEnv?: EnvReader;
   /** Homebrew's and the system's bin directories to look in for the hosts (tests: none). */
   systemDirs?: readonly { dir: string; found_by: HostFoundBy }[];
@@ -805,7 +805,7 @@ export function startCommand(deps: StartDeps = {}): Command {
         given.length > 0
           ? []
           : await runningAccounts(
-              await (deps.processes ?? (() => new ProcessSnapshots().current()))(),
+              await (deps.processes ?? (() => new ProcessSnapshots().full()))(),
               process.getuid?.() ?? -1,
               deps.readEnv ?? platformEnvReader(),
             );
