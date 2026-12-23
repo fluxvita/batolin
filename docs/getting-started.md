@@ -58,7 +58,7 @@ Later: `btl account add <config directory>` and `btl account rm <config director
 
 **Trust.** Claude Code refuses to start a session in a directory nobody has accepted yet, and remembers this per project (a git repository counts as its own project, even inside one you trusted) and per configuration directory. In each directory your sessions will work in, run `claude` once with each account you will use there, and accept the trust prompt.
 
-**Permissions.** A background session has nobody to approve a command, so allow batolin's commands beforehand, either in that account's `settings.json`:
+**Permissions.** A background session has nobody to approve a command, so allow batolin's commands beforehand. `btl start` offers it for each account it takes in ("also allow batolin's commands", off by default; `--allow-batolin` when not in a terminal): every session of that account can then run any batolin command without asking, sending messages to other seats included. It writes this into that account's `settings.json`, which you can also do yourself, and `btl uninstall` takes out what it wrote:
 
 ```json
 { "permissions": { "allow": ["Bash(batolin:*)"] } }
