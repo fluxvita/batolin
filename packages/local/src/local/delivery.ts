@@ -344,6 +344,12 @@ export class Delivery {
   pushFor(line: string, seat: string): void {
     if (this.o.port === undefined || this.stopped) return;
     const k = `${line}\u0000${seat}`;
+    // Unregistered: nothing kept of it.
+    if (this.o.store.identities.seat(line, seat) === null) {
+      this.pushedTo.delete(k);
+      this.woken.delete(k);
+      return;
+    }
     if (this.pushing.has(k)) {
       this.pushAgain.add(k);
       return;
