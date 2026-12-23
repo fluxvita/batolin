@@ -111,6 +111,8 @@ interface Identity {
   within?: HostProcessRef;
   /** One of the operator's reserved connections (4.14). */
   reserved?: boolean;
+  /** Its session is only what its hello says: not counted as that one's (4.14). */
+  unproven?: boolean;
   /** That pid and its ancestors when the hello was identified (it may be reparented since). */
   chain?: number[];
   /**
@@ -177,6 +179,8 @@ export interface CallersOptions {
   release?: (sessionId: string) => void;
   /** A seat's new instance is a listed session its adapter serves (Adapters.assign). */
   assign?: (line: string, seat: string, instance: InstanceRecord) => void;
+  /** Ends a reserved connection for a new one (Connections.giveWay). */
+  giveWay?: (conn: Conn) => void;
   /** Marks unconfirmed what the seat was handed since `since` and has not finished (4.14). */
   markUnconfirmed?: (line: string, seat: string, since: string) => void;
   /**
@@ -289,12 +293,24 @@ export class Callers {
       throw new ProtocolError("bad_credential", BAD_CREDENTIAL);
     }
     // The last thing that can refuse it: before a seat's next instance is started for it.
-    if (hello.pid !== undefined) identity.pid = hello.pid;
+    if (hello.pid === undefined) identity.unproven = true;
+    else identity.pid = hello.pid;
     const open = this.identities;
     if (identity.caller.kind === "operator" && open.size >= CONNECTION_CAPS.operator) {
       // Names for a refusal: read before the count, nothing is awaited after it.
       const names = await this.processNames();
-      if (checkCap(open.values(), identity, names) === "reserved") identity.reserved = true;
+      try {
+        if (checkCap(open.values(), identity, names) === "reserved") identity.reserved = true;
+      } catch (err) {
+        // The reserved ones taken too: the oldest that has its status gives way (4.14).
+        const had = [...open.keys()].find(
+          (c) => this.isReserved(c) && c.status === "answered" && c.stop !== "asked",
+        );
+        if (had === undefined) throw err;
+        open.delete(had);
+        this.o.giveWay?.(had);
+        identity.reserved = true;
+      }
     } else checkCap(open.values(), identity);
     this.startOver(identity);
     this.identities.set(conn, identity);
@@ -393,6 +409,7 @@ export class Callers {
       return {
         caller: { kind: "unclaimed", line },
         session: where.hint ?? EMPTY_SESSION,
+        unproven: true,
       };
     }
     if (where.seat !== null) {

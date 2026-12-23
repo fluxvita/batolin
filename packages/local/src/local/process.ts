@@ -367,6 +367,7 @@ export class LocalProcess {
       ...(extra.launchTimeoutMs === undefined ? {} : { launchTimeoutMs: extra.launchTimeoutMs }),
       record: (event) => store?.appendEvent(event),
       retire: (conn) => net?.retire(conn),
+      giveWay: (conn) => net?.giveWay(conn),
       declarations: this.declarations,
       beforeNewInstance: (line, seat) => this.adapters?.beforeNewInstance(line, seat),
       detach: (line, seat, instance) => this.launcher?.detach(line, seat, instance),

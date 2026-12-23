@@ -29,11 +29,10 @@ export const CONNECTION_CAPS = {
   waiting: 64,
 } as const;
 
-/** A reserved connection with nothing asked for this long is closed. */
-export const RESERVED_IDLE_MS = 10_000;
 /**
- * And this long after its hello, whatever it asks: with one local.status each (then only
- * local.stop), a script that asks again and again does not keep the few there are.
+ * How long a reserved connection is kept after its hello, but for a local.stop under way. It
+ * takes one local.status and one local.stop, and once it has its status it gives way to a new
+ * one: a script that asks again and again does not keep the few there are.
  */
 export const RESERVED_LIFE_MS = 30_000;
 /** How many of those that hold the most are named. */
@@ -81,6 +80,11 @@ export interface Counted {
   within?: HostProcessRef;
   /** One of the operator's reserved ones. */
   reserved?: boolean;
+  /**
+   * Its session is only what it says (no process given, or one that could not be checked, 4.2):
+   * counted with all the sessions, not as that one's.
+   */
+  unproven?: boolean;
 }
 
 /** A host's process, as one that has its pid later is told from it. */
@@ -97,10 +101,11 @@ export const limitReached = (what: string, max: number): ProtocolError =>
   new ProtocolError("limit_reached", `too many connections: ${what} (at most ${max})`);
 
 /** Whose connection a session's is, or null when it is not known which session's. */
-function whose({ caller, session, within }: Counted): string | null {
+function whose({ caller, session, within, unproven }: Counted): string | null {
   if (caller.kind === "seat" || caller.kind === "source") {
     return JSON.stringify([caller.kind, caller.line, caller.name]);
   }
+  if (unproven === true) return null;
   if (session?.sessionId != null) return JSON.stringify([session.host, session.sessionId]);
   if (session?.hostPid != null) return JSON.stringify([session.hostPid, session.hostStart]);
   if (within !== undefined) return JSON.stringify([within.pid, within.start]);

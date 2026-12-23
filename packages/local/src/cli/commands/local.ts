@@ -1,6 +1,6 @@
 // `batolin local status` and `batolin local stop` (4.13; 4.14 local.status, local.stop).
 
-import { AbortedError, LocalUnavailable, RequestError } from "../../client.ts";
+import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import { exited, LOCAL_STOP_WAIT_MS } from "../../local/stop.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
@@ -54,6 +54,27 @@ async function stopped(
   return Promise.race([closed.then(() => true), late]);
 }
 
+/**
+ * Asks the local process to stop, and which process it is. On a reserved connection (4.14) both
+ * at once: with its status only, it would give way to the next one that comes.
+ */
+export async function stopBy(
+  client: Pick<Client, "request" | "reserved">,
+  params: Record<string, unknown> = {},
+  signal?: AbortSignal,
+  /** Told the pid as soon as it is known, whatever becomes of the stop. */
+  known: (pid: number) => void = () => {},
+): Promise<{ pid: number; result: unknown }> {
+  const o = signal === undefined ? {} : { signal };
+  const asked = (client.request("local.status", {}, o) as Promise<LocalStatus>).then((s) => {
+    known(s.pid);
+    return s;
+  });
+  if (!client.reserved) await asked;
+  const [status, result] = await Promise.all([asked, client.request("local.stop", params, o)]);
+  return { pid: status.pid, result };
+}
+
 export const localStop: Command = {
   name: "local stop",
   summary: "stop the local process (the instances batolin started keep running)",
@@ -70,9 +91,8 @@ export const localStop: Command = {
       ctx.emit({}, () => "the local process is not running");
       return EXIT.ok;
     }
-    const { pid } = (await client.request("local.status")) as LocalStatus;
     const closed = new Promise<void>((resolve) => client.onClose(() => resolve()));
-    const result = await client.request("local.stop");
+    const { pid, result } = await stopBy(client);
     // The reply comes first; the local process then answers what is in flight, closes, and has
     // its files to finish with: only once it has exited is it stopped (4.13).
     if (!(await stopped(pid, closed, localStopHooks.waitMs, ctx.signal))) {
