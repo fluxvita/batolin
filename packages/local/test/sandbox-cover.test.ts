@@ -197,6 +197,11 @@ describe("whether a sandbox could write batolin's own", () => {
     symlinkSync(p.at("home/work/plugins"), p.at("acc/plugins"));
     const linked = from("home/work", named("acc")) ?? "";
     assert.match(linked, /could write what its account directory has by a link, .*acc\/plugins$/);
+    // Also for one that works in a worktree the host keeps there.
+    mkdirSync(p.at("acc/worktrees/b"), { recursive: true });
+    assert.equal(from("acc/worktrees/b", named("acc")), null);
+    symlinkSync(p.at("acc/worktrees/b/x"), p.at("acc/config"));
+    assert.match(from("acc/worktrees/b", named("acc")) ?? "", /has by a link, .*acc\/config$/);
     // Handed on from the local process's environment.
     const passed = { ...guarded, env: { ...guarded.env, DSH_HOME: p.at("home/work/acc") } };
     const start = { argv: ["dsh"], cwd: p.at("home/work"), permission_mode: null };
