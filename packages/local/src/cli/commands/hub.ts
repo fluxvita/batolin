@@ -39,6 +39,7 @@ import { listenProblemNow } from "../../local/hub-accept.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, pendingContent } from "../confirming.ts";
+import { connectedWithin, viaHub } from "../hub-connection.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
@@ -116,36 +117,6 @@ export const hubStatusCommand: Command = {
 const CONNECT_WAIT_MS = 5_000;
 /** How long hub accept, going on with a hand-over, waits for the connection to the old hub. */
 export const RESUME_WAIT_MS = 15_000;
-const CONNECT_LOOK_MS = 100;
-
-/**
- * Has this computer's local process connect to its hub now (device.connect), instead of after
- * its back-off, and waits up to `ms` for it, or until `enough` says there is no more need to.
- * `waiting` is called once when it is not connected yet. Whether it is connected at the end.
- */
-async function connectedWithin(
-  ctx: CommandContext,
-  client: Client,
-  ms: number,
-  o: { waiting?: () => void; enough?: () => Promise<boolean> } = {},
-): Promise<boolean> {
-  const connected = async () => {
-    const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
-      cloud?: { state?: unknown } | null;
-    };
-    return status.cloud?.state === "connected";
-  };
-  if (await connected()) return true;
-  o.waiting?.();
-  await client.request("device.connect", {}, { signal: ctx.signal });
-  const deadline = Date.now() + ms;
-  while (Date.now() < deadline) {
-    if (await connected()) return true;
-    if ((await o.enough?.()) === true) return false;
-    await new Promise((r) => setTimeout(r, CONNECT_LOOK_MS));
-  }
-  return false;
-}
 
 /**
  * The hub runs here: this machine's own local process, started if it is not running, connects to
@@ -154,7 +125,7 @@ async function connectedWithin(
  */
 async function connectHere(ctx: CommandContext): Promise<void> {
   try {
-    if (await connectedWithin(ctx, await ctx.connect(), CONNECT_WAIT_MS)) return;
+    if (await connectedWithin(ctx, await ctx.connect(), CONNECT_WAIT_MS, { stopped: true })) return;
     ctx.stderr.write(
       "batolin: this computer has not connected to its hub yet; batolin status shows when it has\n",
     );
@@ -741,11 +712,10 @@ export const hubAccept: Command = {
     }
     const client = await ctx.connect();
     const control = async (op: string, params: Record<string, unknown> = {}) =>
-      (await client.request(
-        "cloud.control",
-        { operation: op, params },
-        { signal: ctx.signal },
-      )) as Record<string, unknown>;
+      (await viaHub(ctx, client, "cloud.control", { operation: op, params })) as Record<
+        string,
+        unknown
+      >;
     // Checked by the local process before anything is confirmed (the old hub freezes then): a
     // hub here already, a hand-over running or under way for another proposal, refused. One
     // under way for this proposal (its answer lost, say) goes on without confirming again.

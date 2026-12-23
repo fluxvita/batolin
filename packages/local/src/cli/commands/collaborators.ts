@@ -12,6 +12,7 @@ import { isStableUser } from "@fluxvita/batolin-protocol/rules.ts";
 import { type Client, RequestError } from "../../client.ts";
 import { table } from "../../render.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { viaHub } from "../hub-connection.ts";
 import {
   confirmWhere,
   type Submitted,
@@ -74,11 +75,10 @@ async function proposeAndWait(
   },
   deps: WaitDeps,
 ): Promise<number> {
-  const submitted = (await client.request(
-    "cloud.propose",
-    { kind: o.kind, params: o.params },
-    { signal: ctx.signal },
-  )) as Submitted;
+  const submitted = (await viaHub(ctx, client, "cloud.propose", {
+    kind: o.kind,
+    params: o.params,
+  })) as Submitted;
   if (!showable(submitted)) {
     throw new RequestError({
       code: "internal",
