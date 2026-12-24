@@ -43,10 +43,11 @@ import { ulid } from "../ulid.ts";
 import type { RequestContext } from "./connections.ts";
 import { type ClaimedHow, type Notice, notice } from "./format.ts";
 import { resolveMessageId } from "./message-ids.ts";
-import type { NamePolicy } from "./policy.ts";
+import { type NamePolicy, removingRefusal } from "./policy.ts";
 import type { SeatState } from "./states.ts";
 import type { SubChange } from "./store/cloud-lines.ts";
-import type { NewDelivery, Sender, StoredSubscription } from "./store/messaging.ts";
+import type { Delivery, NewDelivery, Sender, StoredSubscription } from "./store/messaging.ts";
+import { knownUndelivered, owesOutcome } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
 import { type UsageLimits, wakes } from "./usage.ts";
 
@@ -69,6 +70,20 @@ const bytes = (text: string) => ENCODER.encode(text).length;
 export interface RulesSource {
   /** `parties`: whose the names are (6.2); none (NO_PARTIES) when not given. */
   rules(line: string): { rules: Rules | null; refusal: string; parties?: Parties };
+}
+
+/**
+ * `rules` with the lines being removed closed (4.13): nothing is sent or subscribed to there, as
+ * on a line whose rules cannot be read. Only for what comes new; what waits is judged by `rules`.
+ */
+export function refuseWhileRemoving(
+  rules: RulesSource,
+  isRemoving: (line: string) => boolean,
+): RulesSource {
+  return {
+    rules: (line) =>
+      isRemoving(line) ? { rules: null, refusal: removingRefusal(line) } : rules.rules(line),
+  };
 }
 
 /** No rules file loaded (in-process tests): every line has the defaults. */
@@ -894,6 +909,15 @@ export class Messages {
         });
       }
       for (const c of counts.values()) notices.push({ kind: "queued_dropped", ...c });
+      // Their senders too, each once, but for what they know already will not be delivered (4.4).
+      const gone = new Map<string, { id: string; recipient: string }[]>();
+      for (const d of dropped) {
+        if (knownUndelivered(d)) continue;
+        const seat = this.senderHere(line, d.messageId, d.seat);
+        if (seat === null) continue;
+        gone.set(seat, [...(gone.get(seat) ?? []), { id: d.messageId, recipient: d.seat }]);
+      }
+      for (const [seat, messages] of gone) notices.push({ kind: "sent_dropped", seat, messages });
       for (const n of notices) {
         const { message, delivery } = this.noticeMessage(line, rules, n);
         store.acceptInTransaction(message, [delivery]);
@@ -947,6 +971,14 @@ export class Messages {
     this.o.store.accept(message, [delivery]);
     this.onQueued(line, [n.seat]);
     return message.id;
+  }
+
+  /** `line` was removed on another computer (5.0): each of its seats here is told. */
+  lineEndingNotice(line: string, clears_at: number | null): void {
+    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
+    for (const seat of this.o.store.identities.seatsOf(line)) {
+      this.sendNotice(line, rules, { kind: "line_ending", seat, line, clears_at });
+    }
   }
 
   /**
@@ -1107,23 +1139,31 @@ export class Messages {
   }
 
   /**
-   * Messages to `seat`, let go, that it was never handed (5.0): each sender that is a seat here
-   * is told (message_rejected, unregistered), so that none goes without a word. Not those it was
-   * handed: they may be in its session.
+   * `rows` go with their seat, unregistered or let go (4.14, 5.0): their senders here are told, in
+   * the caller's transaction; those told are returned, for wake() after the commit. One never
+   * handed over is refused, unless its sender knows already that it will not be delivered. One that
+   * may be in the session is not told of, except to a sender that was told to wait for it.
    */
-  undelivered(line: string, seat: string, ids: readonly string[]): void {
-    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
-    for (const id of ids) {
-      const sender = this.senderHere(line, id, seat);
-      if (sender === null) continue;
-      this.sendNotice(line, rules, {
-        kind: "message_rejected",
-        seat: sender,
-        id,
-        reason: "unregistered",
-        recipient: seat,
-      });
+  goneWithSeat(line: string, rows: readonly Delivery[]): string[] {
+    const told: string[] = [];
+    for (const d of rows) {
+      const { messageId: id, seat: recipient } = d;
+      const seat = this.senderHere(line, id, recipient);
+      if (seat === null) continue;
+      const never = d.stage === "queued" || d.stage === "failed";
+      if (never ? knownUndelivered(d) : !owesOutcome(d)) continue;
+      const arrived = d.stage === "handed" && !d.awaitsAck && d.turnSeen;
+      this.noticeInTransaction(
+        line,
+        never
+          ? { kind: "message_rejected", seat, id, reason: "unregistered", recipient }
+          : arrived
+            ? { kind: "delivered_late", seat, id, recipient }
+            : { kind: "outcome", seat, id, recipient, how: "unknown" },
+      );
+      told.push(seat);
     }
+    return told;
   }
 
   /**

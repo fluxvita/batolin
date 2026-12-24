@@ -66,6 +66,7 @@ const PREF_DEFAULT_VIEW = "batolin.ui.defaultView";
 const PREF_QUIET_MODE = "batolin.ui.quietMode";
 const PREF_NOTIFY = "batolin.ui.notifyPrefs";
 const PREF_OFFSETS_PREFIX = "batolin.ui.offsets.";
+const PREF_COSMOS_POS = "batolin.ui.cosmos.pos.v1";
 const PREF_ARCHIVED_PREFIX = "batolin.ui.archived.";
 const PREF_SEEN_NUDGES_PREFIX = "batolin.ui.seenNudges.";
 
@@ -158,6 +159,47 @@ function loadDefaultView() {
   return readPref(PREF_DEFAULT_VIEW) === "collab" ? "collab" : "now";
 }
 
+/** @returns {Map<string, { x: number, y: number }>} */
+function loadCosmosPositions() {
+  const raw = readPref(PREF_COSMOS_POS);
+  /** @type {Map<string, { x: number, y: number }>} */
+  const out = new Map();
+  if (!raw) return out;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed !== null && typeof parsed === "object") {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (
+          v !== null &&
+          typeof v === "object" &&
+          typeof (/** @type {any} */ (v).x) === "number" &&
+          typeof (/** @type {any} */ (v).y) === "number" &&
+          Number.isFinite(/** @type {any} */ (v).x) &&
+          Number.isFinite(/** @type {any} */ (v).y)
+        ) {
+          out.set(k, {
+            x: Math.round(/** @type {any} */ (v).x),
+            y: Math.round(/** @type {any} */ (v).y),
+          });
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed session position cache.
+  }
+  return out;
+}
+
+/** @param {Map<string, { x: number, y: number }>} posMap */
+function persistCosmosPositions(posMap) {
+  /** @type {Record<string, { x: number, y: number }>} */
+  const obj = {};
+  for (const [k, v] of posMap) {
+    obj[k] = { x: Math.round(v.x), y: Math.round(v.y) };
+  }
+  writePref(PREF_COSMOS_POS, JSON.stringify(obj));
+}
+
 /** @param {number} bytes */
 function fmtSize(bytes) {
   if (bytes < 1024) return `${bytes} B`;
@@ -219,7 +261,7 @@ const page = {
   rulesRawJson: "",
   rulesEditText: "",
   rulesEditing: false,
-  /** @type {{ host?: string, config_dir?: string, default?: boolean, hook?: string, sessions?: string | number }[]} */
+  /** @type {{ host?: string, config_dir?: string, default?: boolean, hook?: string, sessions?: string | number, label?: string | null, account_label?: string | null, account_ref?: string | null, quota?: unknown }[]} */
   rawAccountsList: [],
   /** @type {{ host: string, config_dir?: string, hook?: string }[]} */
   localAccounts: [],
@@ -278,7 +320,7 @@ const page = {
   /** @type {{ code: string, message?: string } | null} */
   transcriptError: null,
   /** @type {"all" | "chat" | "tools"} */
-  transcriptFilter: "all",
+  transcriptFilter: "chat",
   filters: { seat: "", subject: "" },
   /** @type {string | null} */
   queueSeat: null,
@@ -313,6 +355,8 @@ const page = {
   permDryVerdict: null,
   /** @type {Map<string, { dx: number, dy: number }>} */
   cosmosOffsets: new Map(),
+  /** @type {Map<string, { x: number, y: number }>} */
+  cosmosPositions: loadCosmosPositions(),
   /** @type {string | null} */
   cosmosFocusKey: null,
   showRules: true,
@@ -593,8 +637,20 @@ function collectAllLineSnapshots() {
   return out;
 }
 
+function collectLiveQuotaAccounts() {
+  return [
+    ...(Array.isArray(page.localRawStatus?.["accounts"])
+      ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["accounts"])
+      : []),
+    ...(Array.isArray(page.localRawStatus?.["remote_accounts"])
+      ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["remote_accounts"])
+      : []),
+  ];
+}
+
 function collectOtherLineBlockers() {
   const nowMs = Date.now();
+  const liveAccounts = collectLiveQuotaAccounts();
   /** @type {{ line: string, seat: string, kind: string, detail: string }[]} */
   const out = [];
   for (const snap of collectAllLineSnapshots()) {
@@ -605,6 +661,7 @@ function collectOtherLineBlockers() {
       snap.threads,
       page.localDevice,
       page.priorityOverrides,
+      liveAccounts,
     ).filter((it) => !archived.has(it.key) && !isSnoozed(page.snoozedUntil, it.key, nowMs));
     for (const it of items) {
       out.push({
@@ -1147,7 +1204,7 @@ function onPush(m) {
         drawerCtrl.renderSeatTranscript();
       }
     } else if (ev["event"] === "synced") {
-      drawerCtrl.renderSeatTranscript();
+      drawerCtrl.renderSeatTranscript({ forceScrollBottom: true, replaySynced: true });
     }
   }
 }
@@ -1160,6 +1217,7 @@ function applyLocalStatus(raw) {
   if (typeof raw["device_name"] === "string" && raw["device_name"] !== "") {
     page.localDevice = raw["device_name"];
   }
+  if (page.rawAccountsList.length > 0) opsCtrl.renderAccountsRack();
   draw();
 }
 
@@ -1451,11 +1509,13 @@ function renderAll() {
   const otherBlockers = collectOtherLineBlockers();
 
   // Tab title & favicon alert classification
+  const liveQuotaAccounts = collectLiveQuotaAccounts();
   const lineItems = attentionItems(
     page.status.objects,
     page.threads,
     page.localDevice,
     page.priorityOverrides,
+    liveQuotaAccounts,
   ).filter((it) => !hiddenAlerts.has(it.key));
   const workingCount = [...page.status.objects.values()].filter(
     (o) => isSeat(o) && stateClass(o["state"]) === "working",
@@ -1569,6 +1629,7 @@ function renderAll() {
     objects: page.status.objects,
     threads: page.threads,
     localDevice: page.localDevice,
+    localAccounts: liveQuotaAccounts,
     archivedAlerts: hiddenAlerts,
     otherLineBlockers: otherBlockers,
     inbox: gov,
@@ -1625,7 +1686,7 @@ function renderAll() {
 
     if (page.constellationMode) {
       const snaps = collectAllLineSnapshots();
-      const resources = sharedResourceGraph(snaps, page.localDevice, page.me);
+      const resources = sharedResourceGraph(snaps, page.localDevice, page.me, liveQuotaAccounts);
       const islands = snaps.map((s) => {
         const objs = [...s.objects.values()];
         const seats = objs.filter(isSeat);
@@ -1661,7 +1722,12 @@ function renderAll() {
         islands,
         resources,
         offsets: page.cosmosOffsets,
+        savedPositions: page.cosmosPositions,
         focusKey: page.cosmosFocusKey,
+        onPositionsChange: (posMap) => {
+          page.cosmosPositions = new Map(posMap);
+          persistCosmosPositions(page.cosmosPositions);
+        },
         onFocusChange: (k) => {
           page.cosmosFocusKey = k;
         },
@@ -1699,6 +1765,7 @@ function renderAll() {
         seenPairs: page.seenPairs,
         localDevice: page.localDevice,
         me: page.me,
+        localAccounts: liveQuotaAccounts,
         lens: page.canvasLens,
         permActor: page.permActor,
         permDryTarget: page.permDryTarget,
@@ -2123,8 +2190,9 @@ function wire() {
     showReceipt(SENDING_UNAVAILABLE_MESSAGE, true);
   });
 
-  // Decision Inbox modal backdrop
+  // Decision Inbox & External Link confirmation backdrops
   el("proposal-backdrop").addEventListener("click", () => inboxCtrl.closeProposalSheet());
+  el("link-confirm-backdrop").addEventListener("click", () => drawerCtrl.closeLinkConfirm());
 
   // Collab view search & disabled composer
   el("tasks-search").addEventListener("input", (e) => {
@@ -2205,7 +2273,10 @@ function wire() {
       return;
     }
     if (e.key === "Escape") {
-      if (
+      if (drawerCtrl.isLinkConfirmOpen()) {
+        e.preventDefault();
+        drawerCtrl.closeLinkConfirm();
+      } else if (
         page.activeProposal !== null ||
         page.activeJoin !== null ||
         page.activeDecision !== null

@@ -5,7 +5,7 @@
 // converts a database of the single chain from before (the public deployment's storage).
 
 import type { DatabaseSync } from "node:sqlite";
-import { StoreError } from "../sqlite.ts";
+import { runSteps, StoreError } from "../sqlite.ts";
 
 /** Version 1 records only when the database was created: the schemas come with their steps. */
 export const CREATED = `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
@@ -394,6 +394,29 @@ export const NAME_HOLDS = `
 `;
 
 /**
+ * The lines that were removed (5.10 line.remove, decision 0047): the version each had last, so
+ * that a line made later under the same name goes on from it, and a device long offline does not
+ * take the new line for the one in its cache. Nothing else of the line is kept here; its names'
+ * last holder numbers stay in name_holders.
+ */
+export const REMOVED_LINES = `
+  CREATE TABLE removed_lines (
+    line    TEXT PRIMARY KEY,
+    version INTEGER NOT NULL,
+    removed TEXT NOT NULL
+  ) STRICT;
+`;
+
+/**
+ * Changes no table: name_holds goes with a hand-over from here on (5.11, HANDED_OVER). An older
+ * batolin refuses a table it does not expect, so this counts as a storage version of its own, and
+ * a hand-over between the two is refused before anything freezes (decision 0040).
+ */
+export const NAME_HOLDS_HANDED_OVER = `
+  SELECT 1;
+`;
+
+/**
  * control.db's core chain (decision 0028): what the hub needs, LAN or public; counted in
  * user_version. Its third step marks the database as having two chains.
  */
@@ -412,6 +435,8 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   USER_IDS,
   DEVICE_LAST_SEEN,
   NAME_HOLDS,
+  REMOVED_LINES,
+  NAME_HOLDS_HANDED_OVER,
 ];
 
 /**
@@ -466,38 +491,36 @@ export interface MetaChain {
 }
 
 /**
- * Runs `chain` on `db` from its count on: each step and its count in one transaction. Throws
- * StoreError for a count newer than the steps, or a step that fails (rolled back).
+ * Runs `chain` on `db` from its count on (runSteps: all of it or nothing). Throws StoreError for
+ * a count newer than the steps, or a step that fails (rolled back).
  */
 export function migrateChain(db: DatabaseSync, path: string, chain: MetaChain): void {
-  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(chain.key) as
-    | { value: string }
-    | undefined;
-  const version = row === undefined ? 0 : Number(row.value);
-  // A count that is not a whole number from 0 (a meta row written by hand, say) is not skipped.
-  if (row !== undefined && (!/^(0|[1-9]\d*)$/.test(row.value) || !Number.isSafeInteger(version))) {
-    throw new StoreError(
-      `${path} has ${chain.name} schema version ${JSON.stringify(row.value)}, not a count of steps`,
-    );
-  }
-  if (version > chain.steps.length) {
-    throw new StoreError(
-      `${path} has ${chain.name} schema version ${version}, newer than this batolin knows`,
-    );
-  }
-  for (let v = version; v < chain.steps.length; v++) {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      db.exec(chain.steps[v] as string);
+  runSteps(db, path, {
+    steps: chain.steps,
+    count: () => {
+      const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(chain.key) as
+        | { value: string }
+        | undefined;
+      if (row === undefined) return 0;
+      const version = Number(row.value);
+      // A count that is not a whole number from 0 (a meta row written by hand, say) is not skipped.
+      if (!/^(0|[1-9]\d*)$/.test(row.value) || !Number.isSafeInteger(version)) {
+        throw new StoreError(
+          `${path} has ${chain.name} schema version ${JSON.stringify(row.value)}, not a count of steps`,
+        );
+      }
+      if (version > chain.steps.length) {
+        throw new StoreError(
+          `${path} has ${chain.name} schema version ${version}, newer than this batolin knows`,
+        );
+      }
+      return version;
+    },
+    ran: (version) => {
       db.prepare(
         "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-      ).run(chain.key, String(v + 1));
-      db.exec("COMMIT");
-    } catch (err) {
-      db.exec("ROLLBACK");
-      throw new StoreError(
-        `migrating ${path} to ${chain.name} version ${v + 1} failed: ${(err as Error).message}`,
-      );
-    }
-  }
+      ).run(chain.key, String(version));
+    },
+    named: `${chain.name} version`,
+  });
 }

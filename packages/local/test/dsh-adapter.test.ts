@@ -785,7 +785,9 @@ test("the plugin gone: one not written yet stays; one is looked for under its pl
   await new Promise((x) => setTimeout(x, 20));
   const last = async () => {
     await p.adapter.scanOnce();
-    return p.ops("adapter.sessions").at(-1)?.params;
+    // Whether its plugin is still there is not what is looked at here.
+    const { host_plugins: _plugins, ...params } = p.ops("adapter.sessions").at(-1)?.params ?? {};
+    return params;
   };
   const row = { session_id: S2, pid: null, name: null, status: null, state: null, host_env };
   assert.deepEqual(await last(), { sessions: [row], listed: [{}, host_env] }, "not written yet");
@@ -1338,8 +1340,37 @@ test("a plugin session's approval is a question, cleared when decided", async (t
 
 // --- the tool `batolin`: publish (decision 0039) --------------------------------------------------
 
+// Fails if the tool does not say, before why the session is no seat, that its line was removed; or
+// says anything of it, or fails, with a local process that does not know the request.
+test("the tool in a session whose line was removed: said first", async (t) => {
+  let gone: () => unknown = () => ({ line: "team", seat: "dev" });
+  const p = await pluginRig(t, (op) => (op === "adapter.line_gone" ? gone() : {}));
+  const its = "session-9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  p.send({ type: "sessions", sessions: [{ session_id: its, title: "notes", status: "idle" }] });
+  const said = async (id: string) => {
+    p.send({ type: "publish", request_id: id, session_id: its, action: "status" });
+    for (let i = 0; i < 300 && !p.got.some((g) => g["request_id"] === id); i++) {
+      await new Promise((x) => setTimeout(x, 2));
+    }
+    return p.got.find((g) => g["request_id"] === id)?.["error"] as Record<string, string>;
+  };
+  const first = await said("r1");
+  assert.equal(first["code"], "not_seat");
+  assert.match(
+    first["message"] ?? "",
+    /^line team was removed, .*\. this session is not a batolin/,
+  );
+  assert.deepEqual(p.ops("adapter.line_gone")[0]?.params["session_id"], its);
+  gone = () => null;
+  assert.match((await said("r2"))["message"] ?? "", /^this session is not a batolin seat/);
+  gone = () => {
+    throw new RequestError("unknown_op", "unknown request");
+  };
+  assert.match((await said("r3"))["message"] ?? "", /^this session is not a batolin seat/);
+});
+
 // Fails if a publish for a session not claimed is sent (it is not_seat), status is not the
-// claimed seat, send and reply do not go through adapter.publish as the held instance (a seat
+// claimed seat, send and reply do not go through adapter.publish as the held instance (urgent only when asked, a seat
 // name to seat.<name>, a subject as it is, a reply by reply_to), the local process's refusal is
 // not passed back as it is, or a publish missing its text or target reaches the local process.
 test("publish: as the claimed seat through adapter.publish; not_seat otherwise", async (t) => {
@@ -1394,9 +1425,12 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
   const sent = await publish({ session_id: S2, action: "send", to: "orch", text: "hi" });
   assert.equal(sent["id"], "01JABCDEFGHJKMNPQRSTVWXYZ0");
   const several = await publish({ session_id: S2, action: "send", to: "topic.build", text: "hi" });
-  const reply = await publish({ session_id: S2, action: "reply", id: "WXYZ0", text: "done" });
+  const reply = await publish({
+    ...{ session_id: S2, action: "reply", id: "WXYZ0", text: "done", urgent: true },
+  });
   // Whom it went to, for the tool's card: one seat, never a guess among several.
   assert.deepEqual([reply["to"], several["to"]], ["orch", undefined]);
+  assert.deepEqual([reply["urgent"], several["urgent"]], [true, undefined]);
   // What the usage limits do to it (4.10), in words; nothing when there is plenty.
   assert.deepEqual(
     [reply["note"], several["note"]],
@@ -1406,7 +1440,10 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
   assert.deepEqual(asked, [
     { line: "default", seat: "review", instance: "2.1", subject: "seat.orch", body: "hi" },
     { line: "default", seat: "review", instance: "2.1", subject: "topic.build", body: "hi" },
-    { line: "default", seat: "review", instance: "2.1", reply_to: "WXYZ0", body: "done" },
+    {
+      ...{ line: "default", seat: "review", instance: "2.1", reply_to: "WXYZ0", body: "done" },
+      urgent: true,
+    },
   ]);
   assert.deepEqual(
     (await publish({ session_id: S2, action: "send", to: "nobody", text: "x" }))["error"],
@@ -1700,4 +1737,22 @@ test("a batch right after another, the idle between not answered yet: both state
   await new Promise((x) => setTimeout(x, 20));
   assert.equal(r.batches.length, 2);
   assert.deepEqual(said.slice(said.indexOf("idle")), ["idle", "working", "idle"]);
+});
+
+// Fails if the local process is not told which plugin an open dsh has loaded, or not that it is gone.
+test("the plugins loaded are reported with the sessions, and none once the dsh is closed", async (t) => {
+  const p = await pluginRig(t, () => ({}));
+  const told = () => p.ops("adapter.sessions").at(-1)?.params["host_plugins"];
+  p.send({ type: "sessions", sessions: [] });
+  for (let i = 0; i < 400 && told() === undefined; i++) {
+    await new Promise((x) => setTimeout(x, 5));
+    await p.adapter.scanOnce();
+  }
+  assert.deepEqual(told(), [{ version: "0.0.0", profile: "web", home: p.dshHome, refused: false }]);
+  p.drop();
+  for (let i = 0; i < 400 && told() !== undefined; i++) {
+    await new Promise((x) => setTimeout(x, 5));
+    await p.adapter.scanOnce();
+  }
+  assert.equal(told(), undefined);
 });

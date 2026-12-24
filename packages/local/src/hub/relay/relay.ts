@@ -208,6 +208,16 @@ export class Relay {
     this.view.onReleased((line, released) => this.released(line, released));
     this.view.onRevoked((device) => this.revoked(device));
     this.view.onCollaboratorRemoved((line, devices) => this.collaboratorRemoved(line, devices));
+    this.view.onLineRemoved((line) => this.lineRemoved(line));
+    // The two databases commit apart: stopped between them, the queue still holds a line that is
+    // gone (its messages' text with it). Cleared at the next start.
+    for (const { line } of this.db
+      .prepare(
+        "SELECT line FROM items WHERE kind = 'deliver' UNION SELECT line FROM source_dedup ORDER BY line",
+      )
+      .all() as { line: string }[]) {
+      if (this.view.snapshot(line) === null) this.lineRemoved(line);
+    }
   }
 
   // ---- msg.send (5.10 上行) ----
@@ -650,6 +660,31 @@ export class Relay {
     });
   }
 
+  /**
+   * A line was removed (5.10 line.remove, decision 0047): every message of it still queued goes,
+   * text and all, pushed or not; the sender of one never pushed is told (`unregistered`), as for
+   * a released name. Its sources' dedup keys go too, or a new line of the same name would take
+   * its first messages for repeats. Notices to senders stay, and so do the records of what was
+   * sent: the same id sent again is answered as before, never queued on the new line.
+   */
+  private lineRemoved(line: string): void {
+    this.tx(() => {
+      const held = this.db
+        .prepare(
+          `SELECT s.seat, i.message_id, i.sender_device FROM item_seats s
+           JOIN items i ON i.device = s.device AND i.seq = s.seq
+           WHERE i.line = ? AND i.kind = 'deliver' AND i.pushed_version IS NULL`,
+        )
+        .all(line) as { seat: string; message_id: string; sender_device: string | null }[];
+      this.db.prepare("DELETE FROM items WHERE line = ? AND kind = 'deliver'").run(line);
+      this.db.prepare("DELETE FROM source_dedup WHERE line = ?").run(line);
+      for (const h of held) {
+        this.rejected(h.sender_device, line, null, h.message_id, h.seat, "unregistered");
+      }
+    });
+    this.pumpTouched();
+  }
+
   /** A device was revoked: its queue goes whole, and nothing more is pushed to it (5.10). */
   private revoked(device: string): void {
     this.db.prepare("DELETE FROM items WHERE device = ?").run(device);
@@ -769,6 +804,16 @@ export class Relay {
         JSON.stringify(payload),
       );
     this.touched.add(sender);
+  }
+
+  /** How many messages of `line` wait here for a device (line.contents, 5.11). */
+  queuedOn(line: string): number {
+    const r = this.db
+      .prepare(
+        "SELECT count(DISTINCT message_id) AS n FROM items WHERE line = ? AND kind = 'deliver'",
+      )
+      .get(line) as { n: number };
+    return Number(r.n);
   }
 
   /** Pushes again to every device connected (paused no more). */

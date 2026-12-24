@@ -12,6 +12,7 @@ import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type DeliveryMode, type LimitName, MODES } from "@fluxvita/batolin-protocol/rules.ts";
 import type { Shown } from "../adapters/claude-code/types.ts";
+import { markersIn } from "../markers.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import { Written } from "./connections.ts";
@@ -20,16 +21,19 @@ import {
   formatBlock,
   isFailureReason,
   joinBlocks,
+  lineGoneBatch,
   NOTE,
   originCategory,
   shortIds,
 } from "./format.ts";
+import type { LineGoneTold } from "./line-gone.ts";
 import { currentMode, type Messages } from "./messages.ts";
 import { shownOf } from "./shown.ts";
-import { BUSY } from "./states.ts";
+import { BUSY, type Entered } from "./states.ts";
 import type { Handed, Delivery as Row } from "./store/messaging.ts";
 import { type RunEvent, type Store, type StoredMessage, urgentFields } from "./store/store.ts";
 import { NO_USAGE_LIMITS, type UsageLimits, wakes } from "./usage.ts";
+import type { WindowListening } from "./window-listening.ts";
 
 /** inbox.ack: this many failures in a row stop a delivery at `failed` (4.14, initial value). */
 export const MAX_ATTEMPTS = 3;
@@ -99,6 +103,8 @@ export interface DeliveryOptions {
    * `after` compares one clock. Default `now`.
    */
   turnClock?: () => number;
+  /** What a session that is no seat is told of its line removed (LineGone.take); null: nothing. */
+  lineGone?: (conn: Conn) => LineGoneTold | null;
   /** The push path (the adapters'); without it nothing is pushed. */
   port?: DeliveryPort;
   /** A seat's synthesized state (States.view), or null without a current instance. */
@@ -110,8 +116,16 @@ export interface DeliveryOptions {
    * or null: a report observed after a push shows whether the state has caught up with it.
    */
   adapterObservedAt?: (line: string, seat: string) => number | null;
+  /** The seats whose conversation waits for its messages in its window (4.11, 0050). */
+  windows?: Pick<WindowListening, "gate" | "takesTurns" | "turn">;
   /** How long messages wait for each other (default GATHER_MS; tests). */
   gather?: GatherMs;
+  /** Whether the seat's hook says which messages entered its session (States.saysEntered). */
+  saysEntered?: (line: string, seat: string) => boolean;
+  /** Whether no turn is known to be open in the seat's session (States.noTurnOpen). */
+  noTurnOpen?: (line: string, seat: string) => boolean;
+  /** How long a seat at the limit of batches, no turn open, is waited for (default FULL_MS; tests). */
+  fullMs?: number;
   /** How long a seat's pushes wait after a failed attempt (default RETRY_MS; tests). */
   retryMs?: readonly number[];
   /** The local process's log (a push that failed for an error of its own). */
@@ -133,6 +147,16 @@ interface Candidate {
  * written without a word (Claude Code: about 30). A guardrail.
  */
 export const MAX_PENDING_BATCHES = 8;
+
+/** After this many turns begun without it, a pushed message is unconfirmed (4.14 "结束"). */
+const MISSED_TURNS = 2;
+
+/**
+ * How long a session at MAX_PENDING_BATCHES may have no turn open before what it was pushed is
+ * unconfirmed (4.14 "结束", an initial value): nothing more is pushed that would start one, so its
+ * turns would never tell.
+ */
+export const FULL_MS = 10_000;
 
 /**
  * How long what can be pushed waits for more to go along in one batch (4.6 "攒一下再送", initial
@@ -193,7 +217,19 @@ export class Delivery {
    * pushed as if to an idle seat. Until the state is seen to change, or the adapter reports
    * what it observed after the push (idle still: the turn ran between two of its scans).
    */
-  private readonly woken = new Map<string, { at: number; ids: readonly string[] }>();
+  private readonly woken = new Map<
+    string,
+    { at: number; ids: readonly string[]; pushedAt: string }
+  >();
+  /**
+   * Seats idle still when first looked at after such a push, with when that was. Idle again at the
+   * next look, and no failure told in between (notWoken): it went in, for a turn too short to be
+   * seen. Enough for what stopped at failed to be tried (4.14); the batch itself waits for a turn.
+   */
+  private readonly quiet = new Map<
+    string,
+    { at: number; ids: readonly string[]; pushedAt: string }
+  >();
   private readonly gather: GatherMs;
   /** Seats (line\0seat) whose queued messages wait for more: when to look again. */
   private readonly gathering = new Map<string, NodeJS.Timeout>();
@@ -212,6 +248,8 @@ export class Delivery {
     this.now = options.now ?? Date.now;
     this.usage = options.usage ?? NO_USAGE_LIMITS;
     this.gather = options.gather ?? GATHER_MS;
+    // Once the transaction it may be in is committed.
+    options.store.messaging.onUnconfirmed = () => this.tellUnknownSoon();
   }
 
   handlers(): [string, (ctx: RequestContext) => unknown][] {
@@ -223,9 +261,11 @@ export class Delivery {
 
   /**
    * At start-up: deliveries handed by an earlier local process to a host that cannot confirm,
-   * with no turn seen after them, become unconfirmed (4.14). Returns how many.
+   * with no turn seen after them, become unconfirmed (4.14). Returns how many. The senders owed how
+   * one ended are told, also when an earlier process did not get to it.
    */
   restarted(): number {
+    this.tellUnknownSoon();
     return this.o.store.messaging.markUnconfirmed().length;
   }
 
@@ -279,6 +319,46 @@ export class Delivery {
       }
     });
     messages.wake(line, told);
+  }
+
+  /** tellUnknown, once what runs now (a transaction, the start) is done. */
+  private tellUnknownSoon(): void {
+    setImmediate(() => {
+      try {
+        this.tellUnknown();
+      } catch (err) {
+        // The store failed (busy, closed): said the next time, the process goes on.
+        this.o.log?.(`senders not told of unconfirmed messages: ${String(err)}`);
+      }
+    });
+  }
+
+  /**
+   * Tells the senders that were told to wait for a message, tried once more since, that it is not
+   * known whether it arrived: it became unconfirmed (4.14). Once: nothing more is said of it.
+   */
+  private tellUnknown(): void {
+    const { store, messages } = this.o;
+    if (this.stopped) return;
+    const rows = store.messaging.unconfirmedOwed();
+    if (rows.length === 0) return;
+    const told = new Map<string, string[]>();
+    store.transaction(() => {
+      for (const { line, seat: recipient, messageId: id } of rows) {
+        store.messaging.setTold(id, recipient, 2);
+        const seat = messages.senderHere(line, id, recipient);
+        if (seat === null) continue;
+        messages.noticeInTransaction(line, {
+          kind: "outcome",
+          seat,
+          id,
+          recipient,
+          how: "unknown",
+        });
+        told.set(line, [...(told.get(line) ?? []), seat]);
+      }
+    });
+    for (const [line, seats] of told) messages.wake(line, seats);
   }
 
   /**
@@ -341,6 +421,8 @@ export class Delivery {
     const caps = instance?.capabilities;
     // The take path cannot insert in the middle of a turn: now goes as turn (4.14).
     const can = new Set<DeliveryMode>((caps?.take ?? []).map((m) => (m === "now" ? "turn" : m)));
+    // 4.11: a window that waits, or was woken for them, takes at its turn's start what wakes it.
+    if (at === "turn_start" && this.o.windows?.takesTurns(line, seat) === true) can.add("turn");
     const candidates: Candidate[] = [];
     // One answer per sender while the batch is formed (4.6 item 5).
     const cache = new Map<string, LimitName | null>();
@@ -436,6 +518,157 @@ export class Delivery {
     return { batches, handed, more, wakes };
   }
 
+  // ---- what entered the session, as its hook says (4.14 "结束" `entered`) ----
+
+  /**
+   * Which marker each message pushed to the seat's instance (its seq) went out with, until it is
+   * finished; `early`: said to have entered before its push was noted as handed over; `missed`: how
+   * many turns began since without it; `lost`: unconfirmed as nothing said it entered. In memory:
+   * after a restart what was handed is unconfirmed.
+   */
+  private readonly out = new Map<
+    string,
+    {
+      instance: number;
+      ids: Map<string, string>;
+      early: Map<string, string>;
+      missed: Map<string, number>;
+      lost: Set<string>;
+    }
+  >();
+  /** Seats (line\0seat) at the limit of batches with no turn open: since when (performance.now). */
+  private readonly fullSince = new Map<string, number>();
+
+  /** `marked` ([marker, id]) go out to the instance; a marker an earlier push gave one is over. */
+  private goingOut(k: string, instance: number, marked: readonly [string, string][]): void {
+    let out = this.out.get(k);
+    if (out?.instance !== instance) {
+      out = { instance, ids: new Map(), early: new Map(), missed: new Map(), lost: new Set() };
+      this.out.set(k, out);
+    }
+    this.notOut(
+      k,
+      marked.map(([, id]) => id),
+    );
+    for (const [marker, id] of marked) out.ids.set(marker, id);
+  }
+
+  /** These are finished, or did not go: their markers say nothing any more. */
+  private notOut(k: string, ids: readonly string[]): void {
+    const out = this.out.get(k);
+    if (out === undefined) return;
+    const gone = new Set(ids);
+    for (const [marker, id] of [...out.ids]) if (gone.has(id)) out.ids.delete(marker);
+    for (const id of ids) {
+      out.early.delete(id);
+      out.missed.delete(id);
+      out.lost.delete(id);
+    }
+  }
+
+  /**
+   * The seat's hook says what entered its session. Those are finished; the others wait on, but not
+   * for ever, or they would keep the host's queue counted as full: after two turns begun without
+   * them, unconfirmed (finished after all if said to have entered later still). A turn that took in
+   * one pushed before it does not count: it is behind that.
+   */
+  enteredSession(e: Entered): void {
+    const k = `${e.line}\u0000${e.seat}`;
+    const out = this.out.get(k);
+    if (this.stopped || out === undefined || out.instance !== e.instance) return;
+    const { store } = this.o;
+    const handedAt = (id: string) => {
+      const d = store.messaging.delivery(id, e.seat);
+      return d?.stage === "handed" && !d.turnSeen ? (d.handedAt ?? "") : null;
+    };
+    const entered: string[] = [];
+    let first: string | null = null;
+    for (const id of new Set(e.markers.flatMap((m) => out.ids.get(m) ?? []))) {
+      if (out.lost.has(id)) {
+        store.messaging.markEnteredLate(id, e.seat, e.at);
+        this.notOut(k, [id]);
+        continue;
+      }
+      const at = handedAt(id);
+      if (at === null) {
+        if (this.reserved.has(key(id, e.seat))) out.early.set(id, e.at);
+        continue;
+      }
+      entered.push(id);
+      if (first === null || at < first) first = at;
+    }
+    store.messaging.markEntered(entered, e.seat, e.at);
+    this.notOut(k, entered);
+    if (!e.newTurn) return;
+    const lost: string[] = [];
+    for (const id of new Set(out.ids.values())) {
+      if (out.lost.has(id) || this.reserved.has(key(id, e.seat))) continue;
+      const at = handedAt(id);
+      if (at === null) {
+        this.notOut(k, [id]); // finished otherwise (read, say), or back in the queue
+        continue;
+      }
+      if (first !== null && first < at) continue;
+      const missed = (out.missed.get(id) ?? 0) + 1;
+      out.missed.set(id, missed);
+      if (missed >= MISSED_TURNS) lost.push(id);
+    }
+    this.notSeen(e.line, e.seat, e.instance, lost);
+  }
+
+  /**
+   * Whether the seat, at the limit of batches, may be pushed to again: they are unconfirmed once no
+   * turn was open for FULL_MS, when its hook says what enters (else the turns' own ends finish
+   * them). Until then it is looked at again.
+   */
+  private fullGivenUp(line: string, seat: string, instance: number): boolean {
+    const k = `${line}\u0000${seat}`;
+    const open = this.o.noTurnOpen?.(line, seat) !== true;
+    const out = this.out.get(k);
+    if (open || out === undefined || this.o.saysEntered?.(line, seat) !== true) {
+      this.fullSince.delete(k);
+      return false;
+    }
+    const since = this.fullSince.get(k) ?? performance.now();
+    this.fullSince.set(k, since);
+    const left = since + (this.o.fullMs ?? FULL_MS) - performance.now();
+    if (left > 0) {
+      this.lookLater(k, left);
+      return false;
+    }
+    this.fullSince.delete(k);
+    const waiting = [...new Set(out.ids.values())].filter((id) => {
+      const d = this.o.store.messaging.delivery(id, seat);
+      return d?.stage === "handed" && !d.turnSeen;
+    });
+    this.notSeen(line, seat, instance, waiting);
+    return waiting.length > 0;
+  }
+
+  /** Nothing said that these entered the session, and it is not waited for any longer. */
+  private notSeen(line: string, seat: string, seq: number, lost: readonly string[]): void {
+    if (lost.length === 0) return;
+    const { store } = this.o;
+    for (const id of lost) this.out.get(`${line}\u0000${seat}`)?.lost.add(id);
+    const instance = store.identities.instance(seq)?.instance;
+    store.transaction(() => {
+      store.messaging.markUnconfirmed({ only: lost.map((messageId) => ({ messageId, seat })) });
+      for (const id of lost) {
+        const m = store.getMessage(id);
+        store.appendEvent({
+          ts: new Date(this.now()).toISOString(),
+          type: "unconfirmed",
+          line,
+          seat,
+          message_id: id,
+          ...(m === null ? {} : { subject: m.subject }),
+          reason: "not_seen",
+          ...(instance === undefined ? {} : { instance }),
+        });
+      }
+    });
+  }
+
   // ---- the push path (4.14 "适配器" `deliver`) ----
 
   /**
@@ -451,7 +684,10 @@ export class Delivery {
     // Unregistered: nothing kept of it.
     if (this.o.store.identities.seat(line, seat) === null) {
       this.pushedTo.delete(k);
+      this.out.delete(k);
+      this.fullSince.delete(k);
       this.woken.delete(k);
+      this.quiet.delete(k);
       this.entered.delete(k);
       this.lookLater(k, null);
       this.retryNow(k);
@@ -475,7 +711,10 @@ export class Delivery {
 
   /** The seat's state changed (States.onChange): what it was pushed while idle is behind it. */
   stateChanged(line: string, seat: string, state: string): void {
-    if (state !== "idle") this.woken.delete(`${line}\u0000${seat}`);
+    if (state !== "idle") {
+      this.woken.delete(`${line}\u0000${seat}`);
+      this.quiet.delete(`${line}\u0000${seat}`);
+    } else this.o.windows?.turn(line, seat, "ended");
     this.pushFor(line, seat);
   }
 
@@ -523,7 +762,9 @@ export class Delivery {
       const stage = this.o.store.messaging.delivery(id, seat)?.stage;
       return stage === "queued" || stage === "failed";
     };
-    if (this.woken.get(k)?.ids.every(out) === true) this.woken.delete(k);
+    for (const marks of [this.woken, this.quiet]) {
+      if (marks.get(k)?.ids.every(out) === true) marks.delete(k);
+    }
   }
 
   /** An attempt failed, the message's `attempts`th: nothing is pushed to the seat for a while. */
@@ -588,32 +829,60 @@ export class Delivery {
         this.retryNow(k);
       }
       // Idle, and not already woken by a push the state has not caught up with.
-      const wokenAt = this.woken.get(k)?.at;
-      if (wokenAt !== undefined && (this.o.adapterObservedAt?.(line, seat) ?? -1) > wokenAt) {
+      const observedAt = this.o.adapterObservedAt?.(line, seat) ?? -1;
+      const quiet = this.quiet.get(k);
+      if (quiet !== undefined && observedAt > quiet.at) {
+        this.quiet.delete(k);
+        // Not when any of it may not have gone in (unconfirmed), or its host says so itself (an ack).
+        const taken = quiet.ids.every((id) => {
+          const d = this.o.store.messaging.delivery(id, seat);
+          return d?.stage === "handed" && !d.awaitsAck;
+        });
+        if (state === "idle" && taken) this.hasEntered(k, quiet.pushedAt);
+      }
+      const woken = this.woken.get(k);
+      if (woken !== undefined && observedAt > woken.at) {
         this.woken.delete(k);
+        if (state === "idle") this.quiet.set(k, { ...woken, at: observedAt });
       }
       const idle = state === "idle" && !this.woken.has(k);
       // 4.14: no more batches while MAX_PENDING_BATCHES are handed and not finished; the next
       // goes once one of them is (a turn seen, an ack).
       const pending = this.pendingBatches(line, seat, instance.seq);
       this.tryAgain(line, seat, instance.seq);
-      if (pending >= MAX_PENDING_BATCHES) return;
+      if (pending >= MAX_PENDING_BATCHES) {
+        if (this.fullGivenUp(line, seat, instance.seq)) continue;
+        return;
+      }
+      this.fullSince.delete(k);
       const next = this.nextPush(line, seat, instance.capabilities, idle, released);
       if (next === undefined) return;
       if (typeof next === "number") {
         this.lookLater(k, next);
         return;
       }
+      // 4.11: open in a window that waits, the window is woken for it, and takes it itself.
+      const gate =
+        this.o.windows?.gate(line, seat, idle, () => this.usage.wake(line, seat, next.senders)) ??
+        "push";
+      if (gate !== "push") {
+        if (gate !== "leave") this.lookLater(k, gate.ms);
+        return;
+      }
       // An urgent one goes ahead of what waits; the rest waits on.
       if (!next.urgent) released = true;
       for (const h of next.handed) this.reserved.add(key(h.messageId, h.seat));
+      this.goingOut(k, instance.seq, next.marked);
       const at = new Date(this.now()).toISOString();
+      const turns = this.o.store.messaging.turnsSeen(line, seat).n;
       let ok: boolean;
       try {
         ok = await port.push(line, seat, next.batch);
       } finally {
         for (const h of next.handed) this.reserved.delete(key(h.messageId, h.seat));
       }
+      const ids = next.handed.map((h) => h.messageId);
+      if (!ok) this.notOut(k, ids);
       if (!ok || this.stopped) return;
       // 4.14 "结束": busy is working, blocked or running; unknown is neither idle nor busy. Still
       // idle after a push that woke it: in the turn that push starts.
@@ -623,12 +892,29 @@ export class Delivery {
       const replaced = this.o.store.identities.seat(line, seat)?.instance?.seq !== instance.seq;
       this.handOver(line, next.handed, instance.capabilities.confirms, null, busy, replaced);
       if (replaced) return;
+      // The turn may have started before this went on (a busy computer): it was marked on what was
+      // handed by then, so not on this batch, and there would be no other start to see.
+      const { messaging } = this.o.store;
+      const seen = messaging.turnsSeen(line, seat);
+      if (this.o.saysEntered?.(line, seat) === true) {
+        const early = this.out.get(k)?.early;
+        const before = ids.filter((id) => early?.has(id) === true);
+        for (const id of before) messaging.markEntered([id], seat, early?.get(id) as string);
+        this.notOut(k, before);
+      } else if (!busy && seen.n > turns) messaging.markTurnSeen(line, seat, seen.at);
       const last = this.pushedTo.get(k);
       const batches = last?.instance === instance.seq ? last.batches : [];
-      batches.push({ ids: next.handed.map((h) => h.messageId), at });
+      batches.push({ ids, at });
       this.pushedTo.set(k, { instance: instance.seq, batches, last: this.now() });
-      // On the clock reports' seq is cut to (States'), to be compared with it.
-      if (idle) this.woken.set(k, { at: (this.o.turnClock ?? this.now)(), ids: next.batch.ids });
+      // Not when that turn is under way already: its end is then seen by the state. On the clock
+      // reports' seq is cut to (States'), to be compared with it.
+      if (idle && this.o.stateOf?.(line, seat) === "idle") {
+        this.woken.set(k, {
+          at: (this.o.turnClock ?? this.now)(),
+          ids: next.batch.ids,
+          pushedAt: at,
+        });
+      }
       // Every push counts as a wake (4.10), idle or busy, now or turn.
       this.usage.wake(line, seat, next.senders);
       this.o.pushed?.(line, seat);
@@ -687,9 +973,10 @@ export class Delivery {
    * when push can do them (otherwise they are the taker's); passive ones only go along, while
    * the seat is idle and its taker can take them, or its push can have them (4.14: they are the
    * next turn's, and are never pushed on their own). One mode per batch, now before turn,
-   * `external` apart, within the batch limit. A number: how long still they wait for more to go
-   * along (not when `released`). `urgent`: it holds only what does not wait (4.6), the rest
-   * waiting on.
+   * `external` apart, within the batch limit. For a host whose push has the passive ones, those
+   * of the other kind go in a batch of their own after it, in the same push (4.6). A number: how
+   * long still they wait for more to go along (not when `released`). `urgent`: it holds only what
+   * does not wait (4.6), the rest waiting on. `marked`: each message's marker, with its id.
    */
   private nextPush(
     line: string,
@@ -697,7 +984,16 @@ export class Delivery {
     caps: Capabilities,
     idle: boolean,
     released: boolean,
-  ): { batch: Batch; handed: Handed[]; senders: string[]; urgent: boolean } | number | undefined {
+  ):
+    | {
+        batch: Batch;
+        handed: Handed[];
+        senders: string[];
+        urgent: boolean;
+        marked: [string, string][];
+      }
+    | number
+    | undefined {
     this.o.messages.sync(line);
     const store = this.o.store;
     if (!caps.push.includes("now") && !caps.push.includes("turn")) return undefined;
@@ -735,6 +1031,34 @@ export class Delivery {
       // Short ids (4.6, 0037), unique among the seat's line's messages.
       ...shortIds(store, line, seat),
     };
+    /** One batch of the first of `from` that fit in `max` bytes of JSON; null when none does. */
+    const fill = (from: readonly Candidate[], mode: DeliveryMode, max: number) => {
+      const taken: Candidate[] = [];
+      const blocks: string[] = [];
+      const marked: [string, string][] = [];
+      let blocksSize = 0;
+      for (const c of from) {
+        const block = formatBlock(
+          { message: c.message, mode: c.mode, late: c.row.again === 2 },
+          { ...options, recipient: seat },
+        );
+        this.formatted++;
+        if (block === null) continue;
+        const size = Buffer.byteLength(JSON.stringify(block)) - 2;
+        if (batchJsonSize(seat, line, mode, taken.length + 1, blocksSize + size) > max) break;
+        taken.push(c);
+        blocks.push(block);
+        for (const marker of markersIn(block)) marked.push([marker, c.row.messageId]);
+        blocksSize += size;
+      }
+      if (taken.length === 0) return null;
+      return {
+        taken,
+        marked,
+        text: joinBlocks(seat, line, blocks) as string,
+        size: batchJsonSize(seat, line, mode, taken.length, blocksSize),
+      };
+    };
     for (const mode of ["now", "turn"] as const) {
       for (const external of [false, true]) {
         const pushable = going.filter(
@@ -749,45 +1073,39 @@ export class Delivery {
                 c.mode === "passive" && (originCategory(c.message) === "external") === external,
             )
           : [];
-        const current: { c: Candidate; block: string }[] = [];
-        let blocksSize = 0;
-        for (const c of [...pushable, ...along]) {
-          const block = formatBlock(
-            { message: c.message, mode: c.mode, late: c.row.again === 2 },
-            { ...options, recipient: seat },
-          );
-          this.formatted++;
-          if (block === null) continue;
-          const size = Buffer.byteLength(JSON.stringify(block)) - 2;
-          if (
-            batchJsonSize(seat, line, mode, current.length + 1, blocksSize + size) > LIMITS.batch
-          ) {
-            break;
-          }
-          current.push({ c, block });
-          blocksSize += size;
-        }
-        if (current.length === 0) continue;
+        const first = fill([...pushable, ...along], mode, LIMITS.batch);
+        if (first === null) continue;
+        // 4.6: what may not go in the same batch goes along as one of its own, after it, where
+        // nothing takes the passive ones at the turn's start (a hook takes them in batches).
+        const other =
+          idle && caps.push.includes("passive")
+            ? fill(
+                candidates.filter(
+                  (c) =>
+                    c.mode === "passive" && (originCategory(c.message) === "external") !== external,
+                ),
+                "passive",
+                LIMITS.batch - first.size - BETWEEN_BATCHES_JSON,
+              )
+            : null;
+        const current = [...first.taken, ...(other?.taken ?? [])];
         return {
           batch: {
-            ids: current.map((x) => x.c.row.messageId),
+            ids: current.map((c) => c.row.messageId),
             mode,
-            text: joinBlocks(
-              seat,
-              line,
-              current.map((x) => x.block),
-            ) as string,
+            text: other === null ? first.text : `${first.text}${BETWEEN_BATCHES}${other.text}`,
             shown: shownOf(
               line,
-              current.map((x) => x.c.message),
+              current.map((c) => c.message),
               options,
             ),
           },
-          handed: current.map((x) => ({ messageId: x.c.row.messageId, seat, mode: x.c.mode })),
+          handed: current.map((c) => ({ messageId: c.row.messageId, seat, mode: c.mode })),
           senders: [
-            ...new Set(current.filter((x) => x.c.mode !== "passive").map((x) => x.c.row.sender)),
+            ...new Set(current.filter((c) => c.mode !== "passive").map((c) => c.row.sender)),
           ],
           urgent,
+          marked: [...first.marked, ...(other?.marked ?? [])],
         };
       }
     }
@@ -807,9 +1125,19 @@ export class Delivery {
    */
   private async take(ctx: RequestContext): Promise<unknown> {
     const caller = ctx.caller;
+    const p = ctx.request.frame;
+    // 4.13: no seat any more, its line removed under it: told that once, at its turn's start.
+    if (caller.kind === "unclaimed" && p["at"] === "turn_start") {
+      const gone = this.o.lineGone?.(ctx.conn) ?? null;
+      if (gone !== null) {
+        const text = lineGoneBatch(gone.line, gone.seat);
+        return new Written({ batches: [{ ids: [], mode: "passive", text }], more: false }, (ok) => {
+          if (!this.stopped) gone.written(ok);
+        });
+      }
+    }
     if (caller.kind !== "seat")
       throw new ProtocolError("not_allowed", "only a seat takes from its inbox");
-    const p = ctx.request.frame;
     const at = p["at"];
     if (at !== "turn_start" && at !== "idle") throw bad("at must be turn_start or idle");
     const maxBytes = p["max_bytes"] ?? LIMITS.batch;
@@ -839,7 +1167,10 @@ export class Delivery {
       this.o.store.identities.seat(line, seat)?.instance?.instance !== caller.instance;
     if (stale()) return { batches: [], more: false };
     // 4.14: a take at the start of a turn is the start of a turn for what was handed before.
-    if (at === "turn_start") this.turnStarted(line, seat);
+    // Not where the hook has just said itself which of them entered (`entered`).
+    if (at === "turn_start" && this.o.saysEntered?.(line, seat) !== true) {
+      this.turnStarted(line, seat);
+    }
     let r = this.takeBatches(line, seat, at, maxBytes);
     if (at === "idle" && r.batches.length === 0 && waitMs > 0 && !this.ending) {
       await this.waitFor(ctx.conn, line, seat, waitMs);
@@ -851,6 +1182,7 @@ export class Delivery {
     const awaitsAck =
       this.o.store.identities.seat(line, seat)?.instance?.capabilities.confirms === true;
     for (const h of r.handed) this.reserved.add(key(h.messageId, h.seat));
+    if (at === "turn_start") this.o.windows?.turn(line, seat, "taken");
     return new Written({ batches: r.batches, more: r.more }, (ok) => {
       for (const h of r.handed) this.reserved.delete(key(h.messageId, h.seat));
       // Not written: everything stays queued. Written: handed over at that moment (4.14), even
@@ -1156,6 +1488,13 @@ function hurried(waiting: readonly Candidate[]): Candidate[] {
   if (last.size === 0) return [];
   return waiting.filter((c, i) => i <= (last.get(of(c)) ?? -1) || c.row.attempts > 0);
 }
+
+/**
+ * Between the batches of one push (4.14 `deliver`): an empty line, as a block ends with its line's
+ * end; and its size in JSON.
+ */
+const BETWEEN_BATCHES = "\n";
+const BETWEEN_BATCHES_JSON = 2;
 
 /** A batch's size as inbox.take sends it: its JSON encoding (4.14). */
 function sizeOf(batch: Batch): number {

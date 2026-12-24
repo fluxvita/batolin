@@ -13,6 +13,12 @@ import { shellLine } from "../../ui/shell.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { waitingProposals } from "../doctor-lan.ts";
 import { remoteWildcardLine, wildcardLine } from "../doctor-wildcard.ts";
+import {
+  endingLines,
+  endingLineText,
+  stoppedRemovals,
+  stoppedRemovalText,
+} from "../ending-lines.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { visible } from "../picker.ts";
 import { blockedNote } from "../reply-blocked.ts";
@@ -199,6 +205,8 @@ async function localLines(
 ): Promise<{ head: string[]; tail: string[] }> {
   let s: {
     joins_refused?: unknown;
+    ending_lines?: unknown;
+    stopped_removals?: unknown;
     unclaimed_names?: unknown;
     cloud?: { confirmable?: unknown };
     wildcard_seats?: unknown;
@@ -224,7 +232,15 @@ async function localLines(
     const its = seats.find((o) => o["line"] === r.line && o["seat"] === r.seat)?.["session_name"];
     return joinRefusedLine(r, typeof its === "string" ? its : null);
   });
-  return { head, tail: [...tail, ...unclaimedNames(s).map(unclaimedNameLine)] };
+  return {
+    head,
+    tail: [
+      ...stoppedRemovals(s).map(stoppedRemovalText),
+      ...endingLines(s).map(endingLineText),
+      ...tail,
+      ...unclaimedNames(s).map(unclaimedNameLine),
+    ],
+  };
 }
 
 /** The `reason`s of a `gone` this command knows (4.14); any other is shown as unknown. */

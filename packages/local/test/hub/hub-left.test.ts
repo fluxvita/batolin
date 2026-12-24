@@ -141,12 +141,16 @@ async function cli(t: TestContext, home: string, argv: string[], typed?: (string
       text += d.toString();
     });
   }
-  const { interactive, ask } = hubRemoveHooks;
-  t.after(() => Object.assign(hubRemoveHooks, { interactive, ask }));
+  const { interactive, ask, yes } = hubRemoveHooks;
+  t.after(() => Object.assign(hubRemoveHooks, { interactive, ask, yes }));
   hubRemoveHooks.interactive = () => typed !== undefined;
   hubRemoveHooks.ask = async (_ctx, q) => {
     text += q;
     return typed?.shift() ?? null;
+  };
+  hubRemoveHooks.yes = async (_ctx, q) => {
+    text += q;
+    return typed?.shift() === "y";
   };
   const io = {
     env: { [HOME_ENV]: home, PATH: process.env["PATH"] ?? "" },

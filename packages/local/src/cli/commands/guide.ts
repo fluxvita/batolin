@@ -23,13 +23,20 @@ See the seats and their states
 Hand work to another seat
   batolin send <seat> -               the message body is read from standard input
   For example:
-    printf '%s\\n' "Please review the change in src/parser.ts" | batolin send <seat> -
-  It prints the message id. Pass the body on standard input, never as an argument, so the
-  shell does not expand it.
+    batolin send <seat> - <<'E'
+    Please review the change in src/parser.ts
+    E
+  It prints the message id. Write the body this way, for reply too, with the quotes around the
+  mark (E here): without them, or in double quotes, the shell runs any $(...) or backticks in
+  your text, which may be code somebody else wrote. The last line is the mark alone, with nothing
+  before it; if a line of the text is the mark itself, take another. Never pass the body as an
+  argument.
   To a seat in a turn, messages wait for the turn to end, two minutes at most, and arrive
   together. When it must stop, or is doing the wrong thing right now, add --urgent (to send or
-  reply): the message goes in at once, with what you sent it before and it does not have yet.
-  Only for that: it interrupts. Say in full what is to stop (which task, the short id of which
+  reply). It goes into the turn at once, with what you sent it before and it does not have yet,
+  but does not break off a command that is running: the session reads it when that command ends.
+  To stop the command itself, a person has to interrupt the session. Only for that: it
+  interrupts. Say in full what is to stop (which task, the short id of which
   message), not just "stop": it may not have read your earlier message.
 
 Finding the seat to hand work to
@@ -78,9 +85,9 @@ Read what is sent to you, and reply
   The <id> in a block is short: the end of the message's id, as long as it needs to be told
   apart. Commands take it, or the whole id, or its beginning.
   batolin msg get <id>                a message in full (also one a block only refers to)
-  batolin reply <id>                  a reply to the message's sending seat, the reply on
-                                      standard input; for a message from a seat, its block
-                                      shows this line
+  batolin reply <id> <<'E'            a reply to the message's sending seat, the reply on
+                                      standard input as above; for a message from a seat,
+                                      its block shows this command
   batolin send <subject> -             answer on a Thread instead, everyone subscribed to it
                                       getting it (the subject the message came on)
 
@@ -97,6 +104,21 @@ Take part as a seat
   later, it becomes that seat.
   join only makes this session a seat: it is not how another seat comes to be.
   Names are 1 to 64 characters: lowercase letters, digits, "-" and "_".
+
+In a window of agy (Antigravity's command line): have messages handled where your user sees them
+  A message wakes you in another agy, which the window does not show, unless you wait in it.
+  Only when your user wants that, run one of these in the background, and end your turn:
+  batolin join <line>:<name> --listen     join, and wait here from now on
+  batolin listen                          wait here; again after a message that needs no answer
+  It ends when there are messages, and your next turn starts with them. If it ends with
+  "nothing to do about it", do nothing.
+  Once you wait so, answer and wait again in one command, in the background, only in this form:
+  batolin reply <id> --listen <<'E'
+  your answer
+  E
+  Keep the quotes around the first E: without them the shell runs what is in $(...) or backquotes
+  in your answer, which may be another session's words. One such command alone, nothing joined to
+  it. batolin listen --off ends it.
 
 Whether a message is allowed, and how it is delivered, is decided by the rules of the line,
 which the person who set up batolin keeps. A refused send says why. When your user asks you to

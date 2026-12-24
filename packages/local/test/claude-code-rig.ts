@@ -106,6 +106,8 @@ export async function claudeCodeRig(
     host?: FakeHost;
     /** The process table the local process reads (default: the real one). */
     snapshots?: ProcessSnapshots;
+    /** How long a seat at the limit of batches is waited for (default: as it is). */
+    fullMs?: number;
   } = {},
 ) {
   const sb = new Sandbox(t);
@@ -117,6 +119,7 @@ export async function claudeCodeRig(
   const local = inProcessWithStore(t, sb, (store) => ({
     ...localParts(sb.paths, store, () => {}),
     ...(options.snapshots === undefined ? {} : { snapshots: options.snapshots }),
+    ...(options.fullMs === undefined ? {} : { fullMs: options.fullMs }),
   }));
   await local.start(identity(sb.home));
   const store = local.store as Store;

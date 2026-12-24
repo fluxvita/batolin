@@ -13,11 +13,13 @@ import {
   AdvisedError,
   Client,
   DisabledError,
+  IN_SANDBOX,
   LocalUnavailable,
   RequestError,
 } from "../client.ts";
 import { upstreamForEnv } from "../cloud/deployment.ts";
-import { resolveHome, UnsafeHomeError } from "../home.ts";
+import { resolveHome, SOCKET_ENV, UnsafeHomeError } from "../home.ts";
+import { lineGoneOf } from "../line-gone.ts";
 import { ProcessSnapshots } from "../local/proctree.ts";
 import { LOCAL_STOP_WAIT_MS } from "../local/stop.ts";
 import { seenText } from "../seen.ts";
@@ -51,7 +53,9 @@ import { hubHandoverCommand } from "./commands/hub-handover.ts";
 import { hubRemove } from "./commands/hub-remove.ts";
 import { join, leave } from "./commands/join.ts";
 import { lineInit, lineLs, lineUse } from "./commands/line.ts";
+import { lineKeep, lineRemove } from "./commands/line-remove.ts";
 import { lineShare } from "./commands/line-share.ts";
+import { listen } from "./commands/listen.ts";
 import { localStatus, localStop } from "./commands/local.ts";
 import { log } from "./commands/log.ts";
 import { msgGet } from "./commands/msg.ts";
@@ -119,7 +123,10 @@ export const COMMANDS: readonly Command[] = [
   join,
   leave,
   lineInit,
+  lineKeep,
   lineLs,
+  lineRemove,
+  listen,
   lineUse,
   lineShare,
   localStatus,
@@ -306,6 +313,9 @@ export async function main(
         thisDevice(client, signal),
       );
       if (told.length > 0) io.stderr.write(noticesText(told, upstreamForEnv(io.env)));
+      // 4.13: the line removed under this session, said once, beside the command's own output.
+      const gone = lineGoneOf(client.lineRemoved);
+      if (gone !== null) io.stderr.write(`batolin: ${gone}\n`);
       // With --json, whose output keeps its shape, beside it (4.13); in the text by onLine.
       if (globals.json) {
         const unknown = unknownSession(client);
@@ -433,8 +443,22 @@ function report(e: unknown, command: Command, json: boolean, io: Io): number {
     return EXIT.unreachable;
   }
   if (e instanceof LocalUnavailable || e instanceof UnsafeHomeError) {
-    if (json) asJson("unreachable", e.message);
-    else err(`batolin: unreachable: ${e.message}`);
+    // Whether it was the connection that was refused, or the data directory looked at before.
+    const sandboxed = e instanceof UnsafeHomeError && e.code === "EPERM";
+    const message = sandboxed ? IN_SANDBOX : e.message;
+    if (json) asJson("unreachable", message);
+    else {
+      err(`batolin: unreachable: ${message}`);
+      // Not told to get out of it: a person may have put it there on purpose, as batolin does with
+      // the seats it gives a socket of their own.
+      const own = (io.env[SOCKET_ENV] ?? "") !== "";
+      const host = sessionHint(io.env)?.host;
+      if (sandboxed && !own && host === "antigravity") {
+        err(
+          "In Antigravity, a command is run outside the sandbox when Antigravity's own check allows it. Do not open the sandbox to batolin's socket or data directory.",
+        );
+      }
+    }
     return EXIT.unreachable;
   }
   if (e instanceof LeftPending) {

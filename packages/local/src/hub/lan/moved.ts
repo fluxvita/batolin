@@ -197,3 +197,26 @@ export function checkMoved(
   }
   return c;
 }
+
+/** The most signatures of a GET /lan/moved's `also` a device tries. */
+const ALSO_MOST = 8;
+
+/**
+ * A GET /lan/moved checked (5.11 "地址变了"): its own hub.moved, or the first of its `also` (the
+ * same content signed by an earlier certificate) that holds, each by all of checkMoved's rules.
+ */
+export function checkAnyMoved(
+  shown: unknown,
+  pinned: { certificate: Buffer; network_id: string; epoch: number },
+  now: number,
+  addressCheck: AddressCheck = movedAddressProblem,
+): MovedContent | string {
+  const own = checkMoved(shown, pinned, now, addressCheck);
+  if (typeof own !== "string") return own;
+  const also = (shown as { also?: unknown } | null)?.also;
+  for (const m of Array.isArray(also) ? also.slice(0, ALSO_MOST) : []) {
+    const c = checkMoved(m, pinned, now, addressCheck);
+    if (typeof c !== "string") return c;
+  }
+  return own;
+}

@@ -33,14 +33,14 @@ import {
 import { validateConfig } from "../../protocol/config.ts";
 import { allSeen, seen } from "../../seen.ts";
 import { quoteWord } from "../../ui/shell.ts";
+import { readLine, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { accountChecks } from "../doctor-accounts.ts";
 import { sandboxChecks } from "../doctor-sandbox.ts";
 import { seatKey, untrustedSeats } from "../doctor-trust.ts";
 import { isSession, SetupRecorder } from "../setup-run.ts";
 import { createDshProfile, findDsh, hasDshProfile } from "./dsh-account.ts";
-import { confirm } from "./hook-setup.ts";
-import { interactive, readLine } from "./hub.ts";
+import { interactive } from "./hub.ts";
 import { seatTarget } from "./seat-register.ts";
 
 const RUNS = ["on_message", "always", "manual"] as const;
@@ -268,7 +268,7 @@ export const seatAdd: Command = {
     if (!yes) {
       if (!interactive(ctx))
         throw new UsageError("seat add needs --yes when not run in a terminal");
-      if (!(await confirm(ctx, "Write it?"))) {
+      if (!(await yesNo(ctx, "Write it?", true))) {
         ctx.stderr.write("batolin: nothing written\n");
         return EXIT.ok;
       }

@@ -434,8 +434,288 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       await cdp.click("#drawer-tab-transcript");
       await cdp.waitFor('!document.getElementById("drawer-transcript-pane").hidden');
+      await cdp.waitFor(
+        'document.querySelectorAll("#drawer-tx-list details.tx-fold").length === 2',
+      );
+      // @ui is currently `working`: batolin prompt separated from user, unknown gap inline outside fold, live tail fold
+      const workingTx = await cdp.eval<{
+        activeFilter: string;
+        resultHidden: boolean;
+        paneOverflowY: string;
+        listOverflowY: string;
+        turnCount: number;
+        batolinRole: string;
+        batolinIsUser: boolean;
+        inlineGapCount: number;
+        foldedGapCount: number;
+        isLiveTailFold: boolean;
+        hasLiveDot: boolean;
+        tailFoldLabel: string;
+        foldInitiallyOpen: boolean;
+        hasFinalReply: boolean;
+      }>(`(() => {
+        const pane = document.getElementById("drawer-transcript-pane");
+        const list = document.getElementById("drawer-tx-list");
+        const activeBtn = document.querySelector("#drawer-tx-filters .tx-filter.is-on");
+        const folds = Array.from(list.querySelectorAll("details.tx-fold"));
+        const tailFold = folds[folds.length - 1];
+        const batolinRow = list.querySelector(".tx-row.tx-batolin");
+        return {
+          activeFilter: activeBtn?.getAttribute("data-tx-filter") ?? "",
+          resultHidden: Boolean(document.getElementById("drawer-result-sec")?.hidden),
+          paneOverflowY: getComputedStyle(pane).overflowY,
+          listOverflowY: getComputedStyle(list).overflowY,
+          turnCount: list.querySelectorAll("li.tx-turn").length,
+          batolinRole: batolinRow?.querySelector(".tx-role")?.textContent ?? "",
+          batolinIsUser: Boolean(batolinRow?.classList.contains("is-user")),
+          inlineGapCount: list.querySelectorAll("li.tx-turn > .tx-row.tx-unknown").length,
+          foldedGapCount: list.querySelectorAll("details.tx-fold .tx-row.tx-unknown").length,
+          isLiveTailFold: Boolean(tailFold?.classList.contains("is-live")),
+          hasLiveDot: list.querySelector(".tx-live-dot") !== null,
+          tailFoldLabel: tailFold?.querySelector(".tx-fold-lbl")?.textContent ?? "",
+          foldInitiallyOpen: Boolean(tailFold?.open),
+          hasFinalReply: list.querySelector(".tx-row.is-agent.is-final") !== null,
+        };
+      })()`);
+      assert.equal(workingTx.activeFilter, "chat", "default transcript filter must be chat");
+      assert.equal(workingTx.resultHidden, true, "duplicate result card must stay hidden");
+      assert.equal(workingTx.paneOverflowY, "hidden", "right pane must keep toolbar pinned");
+      assert.equal(workingTx.listOverflowY, "auto", "tx-list must own vertical scrolling");
+      assert.equal(workingTx.turnCount, 1);
+      assert.equal(workingTx.batolinRole, "Message via batolin");
+      assert.equal(workingTx.batolinIsUser, false, "batolin delivery must not carry is-user");
+      assert.equal(workingTx.inlineGapCount, 1, "unknown gap must render inline in Chat");
+      assert.equal(workingTx.foldedGapCount, 0, "unknown gap must never be hidden inside a fold");
+      assert.equal(workingTx.isLiveTailFold, true, "working seat shows live progress fold");
+      assert.equal(workingTx.hasLiveDot, true, "working fold renders live indicator dot");
+      assert.ok(
+        workingTx.tailFoldLabel.includes("2 messages") &&
+          workingTx.tailFoldLabel.includes("1 tool call"),
+        `fold label must expose both messages and tool calls: ${workingTx.tailFoldLabel}`,
+      );
+      assert.equal(
+        workingTx.foldInitiallyOpen,
+        false,
+        "intermediate steps stay folded until clicked",
+      );
+      assert.equal(
+        workingTx.hasFinalReply,
+        false,
+        "working seat must not promote trailing assistant message as final reply",
+      );
+
+      // Expanding the progress fold reveals nested tool/progress rows; switching filters keeps unknown gaps visible
+      await cdp.click("#drawer-tx-list details.tx-fold summary");
+      await cdp.waitFor('Boolean(document.querySelector("#drawer-tx-list details.tx-fold")?.open)');
+      await cdp.click('#drawer-tx-filters button[data-tx-filter="tools"]');
+      await cdp.waitFor(
+        'document.querySelectorAll("#drawer-tx-list li.tx-turn.is-flat").length >= 4',
+      );
+      assert.equal(
+        await cdp.eval<number>(
+          'document.querySelectorAll("#drawer-tx-list .tx-row.tx-unknown").length',
+        ),
+        1,
+        "Tools filter must keep unknown gap markers visible",
+      );
+      await cdp.click('#drawer-tx-filters button[data-tx-filter="chat"]');
+      await cdp.waitFor(
+        'document.querySelectorAll("#drawer-tx-list details.tx-fold").length === 2',
+      );
+      assert.equal(
+        await cdp.eval<boolean>(
+          'Boolean(document.querySelector("#drawer-tx-list details.tx-fold")?.open)',
+        ),
+        true,
+        "expanded fold must stay open across filter re-renders",
+      );
+
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // Open completed @copy seat drawer: verifies promoted substantive mid-turn reply before brief 'Done.' + copy button
+      await cdp.clickReal('#territory-graph [data-seat="copy"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      await cdp.click("#drawer-tab-transcript");
+      await cdp.waitFor(
+        'document.querySelector("#drawer-tx-list .tx-row.is-agent.is-final .tx-copy-btn") !== null',
+      );
+      const idleTx = await cdp.eval<{
+        isLiveFold: boolean;
+        firstFoldLabel: string;
+        promotedText: string;
+        finalText: string;
+        hasCopyBtn: boolean;
+      }>(`(() => {
+        const list = document.getElementById("drawer-tx-list");
+        const fold = list.querySelector("details.tx-fold");
+        return {
+          isLiveFold: Boolean(fold?.classList.contains("is-live")),
+          firstFoldLabel: fold?.querySelector(".tx-fold-lbl")?.textContent ?? "",
+          promotedText: list.querySelector(".tx-row.is-agent.is-promoted .tx-body")?.textContent ?? "",
+          finalText: list.querySelector(".tx-row.is-agent.is-final .tx-body")?.textContent ?? "",
+          hasCopyBtn: list.querySelector(".tx-row.is-agent.is-final .tx-copy-btn") !== null,
+        };
+      })()`);
+      assert.equal(idleTx.isLiveFold, false, "completed seat fold must not be marked live");
+      assert.equal(idleTx.firstFoldLabel, "1 message · 1 tool call");
+      assert.ok(
+        idleTx.promotedText.includes("Drafted two headline candidates"),
+        `substantive earlier reply must stay visible before brief closing: ${idleTx.promotedText}`,
+      );
+      assert.equal(idleTx.finalText, "Done.");
+      assert.equal(idleTx.hasCopyBtn, true, "completed final reply exposes hover copy button");
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // Open @api seat drawer and verify #562 safe link guardrails + in-page confirmation dialog
+      await cdp.clickReal('#territory-graph [data-seat="api"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      const linkChips = await cdp.eval<{
+        anchorCount: number;
+        hosts: string[];
+        hostClipped: boolean[];
+      }>(`(() => {
+        const sec = document.getElementById("drawer-health-sec");
+        const btns = Array.from(sec.querySelectorAll("button.safe-link-btn"));
+        return {
+          anchorCount: sec.querySelectorAll("a").length,
+          hosts: btns.map((b) => b.querySelector(".safe-link-host")?.textContent ?? ""),
+          hostClipped: btns.map((b) => {
+            const h = b.querySelector(".safe-link-host");
+            return h ? h.scrollWidth > h.clientWidth + 1 : true;
+          }),
+        };
+      })()`);
+      assert.equal(linkChips.anchorCount, 0, "drawer must not render direct <a> links");
+      assert.deepEqual(
+        linkChips.hosts,
+        ["github.com", "xn--mnchen-3ya.de"],
+        "only safe public HTTPS URLs render, with punycode hostname always visible",
+      );
+      assert.deepEqual(
+        linkChips.hostClipped,
+        [false, false],
+        "visible hostnames must never be clipped or ellipsized",
+      );
+
+      // Clicking a link opens in-page confirmation without navigating or fetching the URL
+      const beforeHref = await cdp.eval<string>("location.href");
+      await cdp.click(
+        '#drawer-health-sec button.safe-link-btn[data-safe-link-host="xn--mnchen-3ya.de"]',
+      );
+      await cdp.waitFor('!document.getElementById("link-confirm-sheet").hidden');
+      assert.equal(
+        await cdp.eval<string>("location.href"),
+        beforeHref,
+        "clicking a session link must not navigate directly",
+      );
+      const confirmInfo = await cdp.eval<{
+        fullUrl: string;
+        fromSeat: string;
+        noteText: string;
+        openHref: string;
+        openTarget: string;
+        openRel: string;
+        initiallyDisabled: string | null;
+      }>(`(() => {
+        const s = document.getElementById("link-confirm-sheet");
+        const a = s.querySelector('[data-link-open="1"]');
+        return {
+          fullUrl: s.querySelector(".link-confirm-url")?.textContent ?? "",
+          fromSeat: s.querySelector(".link-confirm-meta dd")?.textContent ?? "",
+          noteText: s.querySelector(".link-confirm-note")?.textContent ?? "",
+          openHref: a?.getAttribute("href") ?? "",
+          openTarget: a?.getAttribute("target") ?? "",
+          openRel: a?.getAttribute("rel") ?? "",
+          initiallyDisabled: a?.getAttribute("aria-disabled") ?? null,
+        };
+      })()`);
+      assert.equal(confirmInfo.fullUrl, "https://xn--mnchen-3ya.de/docs");
+      assert.equal(confirmInfo.fromSeat, "@api · my-fleet", "From seat leads with @seat · line");
+      assert.ok(
+        confirmInfo.noteText.includes("carry what the session has read"),
+        "note warns about URL exfiltration risk",
+      );
+      assert.equal(confirmInfo.openHref, "https://xn--mnchen-3ya.de/docs");
+      assert.equal(confirmInfo.openTarget, "_blank");
+      assert.equal(confirmInfo.openRel, "noopener noreferrer");
+      assert.equal(
+        confirmInfo.initiallyDisabled,
+        "true",
+        "Open in new tab must be guarded against double-click for the first 400ms",
+      );
+      // Immediate second click on Open during 400ms arming window must not close or navigate
+      await cdp.click('#link-confirm-sheet [data-link-open="1"]');
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("link-confirm-sheet").hidden'),
+        false,
+        "early click on Open in new tab must be ignored during arming window",
+      );
+      await cdp.waitFor(
+        'document.querySelector(\'#link-confirm-sheet [data-link-open="1"]\')?.getAttribute("aria-disabled") === null',
+      );
+
+      await cdp.click('#link-confirm-sheet [data-link-copy="1"]');
+      await cdp.waitFor(
+        '!document.getElementById("now-receipt").hidden && (document.getElementById("now-receipt").textContent ?? "").includes("Copied link address")',
+      );
+      // Escape closes the link confirmation dialog while keeping the seat drawer open
+      await cdp.eval(
+        `window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`,
+      );
+      await cdp.waitFor('document.getElementById("link-confirm-sheet").hidden');
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("seat-drawer").hidden'),
+        false,
+        "Escape should close external link confirmation before closing the seat drawer",
+      );
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await assertNoVisibleHidden("link-confirm-closed");
+
+      // Cross-user boundary: foreign seat on team-line renders zero clickable links (plain text only)
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "team-line";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"sam-core\"]') !== null",
+      );
+      await cdp.clickReal('#territory-graph [data-seat="sam-core"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      const foreignLinkCheck = await cdp.eval<{
+        linkBtns: number;
+        anchors: number;
+        detailText: string;
+      }>(`({
+        linkBtns: document.querySelectorAll("#drawer-health-sec .safe-link-btn").length,
+        anchors: document.querySelectorAll("#drawer-health-sec a").length,
+        detailText: document.getElementById("drawer-detail")?.textContent ?? "",
+      })`);
+      assert.equal(
+        foreignLinkCheck.linkBtns,
+        0,
+        "foreign user seats must not render clickable links",
+      );
+      assert.equal(
+        foreignLinkCheck.anchors,
+        0,
+        "foreign user seats must not render direct <a> links",
+      );
+      assert.ok(
+        foreignLinkCheck.detailText.includes("https://github.com/example/batolin/pull/999"),
+        "foreign seat waiting_for URL must still be visible as plain text",
+      );
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
 
       // Open Threads view (collab) and verify real content + zero [hidden] leaks
       await cdp.click('button[data-view="collab"]');
@@ -766,6 +1046,297 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.equal(cosmosCheck.toolsDisplay, "none");
       assert.equal(cosmosCheck.minimapDisplay, "none");
       await assertNoVisibleHidden("overview");
+      await cdp.waitFor('document.querySelectorAll("#cosmos-stage [data-const-line]").length >= 3');
+
+      // Resize to 1470x860 (real desktop width) and verify full Power-Voronoi geometry, zero flat cuts,
+      // zero label/badge/dot overlaps, rest-visible near/at tethers, obstacle-free hover card, and pinned drag!
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1470,
+        height: 860,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await new Promise((r) => setTimeout(r, 180));
+      await cdp.waitFor('document.querySelectorAll("#cosmos-stage [data-const-line]").length >= 3');
+
+      const pebbleCheck = await cdp.eval<{
+        islandCount: number;
+        surfaceCount: number;
+        hasGrainPattern: boolean;
+        fillStrokeWidth: string;
+        vpW: number;
+        vpH: number;
+        svgW: number;
+        svgH: number;
+        nearOrAtRestVisible: number;
+        okRestHidden: number;
+        geometryIssues: string[];
+      }>(`(() => {
+        const vp = document.getElementById("cosmos-viewport").getBoundingClientRect();
+        const svg = document.querySelector("#cosmos-stage svg");
+        const sr = svg.getBoundingClientRect();
+        const fill = svg.querySelector(".c-pebble-fill");
+        const overlaps = (a, b, pad = 0) =>
+          a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+          a.left < b.right - pad && a.right > b.left + pad &&
+          a.top < b.bottom - pad && a.bottom > b.top + pad;
+
+        const geometryIssues = [];
+        for (const isl of svg.querySelectorAll("[data-const-line]")) {
+          const line = isl.getAttribute("data-const-line");
+          const hit = isl.querySelector(".c-pebble-hit");
+          const pr = hit.getBoundingClientRect();
+          const nameEl = isl.querySelector(".c-isl-name");
+          const metaEl = isl.querySelector(".c-isl-meta");
+          const badgeEl = isl.querySelector(".c-isl-badge rect");
+          const dotsEl = isl.querySelector(".c-isl-dots");
+          const ovEl = isl.querySelector(".c-seat-overflow");
+          const jumpEl = isl.querySelector(".cc-quick-btn rect");
+
+          // 1. No flat bottom/top cut against the pebble's bounding radius or resource spine
+          for (const res of svg.querySelectorAll(".c-res")) {
+            const rr = res.getBoundingClientRect();
+            if (overlaps(pr, rr, 1)) {
+              geometryIssues.push(line + ": pebble overlaps resource card");
+            }
+          }
+          // Verify hit path stays round at the bottom (last vertices don't form a long flat horizontal chord)
+          const dStr = hit.getAttribute("d") || "";
+          const pts = [];
+          const re = /[ML]\\s*([0-9.-]+)\\s+([0-9.-]+)/g;
+          let m;
+          while ((m = re.exec(dStr)) !== null) pts.push({ x: Number(m[1]), y: Number(m[2]) });
+          if (pts.length >= 6) {
+            const maxY = Math.max(...pts.map((p) => p.y));
+            const flatBottomPts = pts.filter((p) => Math.abs(p.y - maxY) < 0.8);
+            if (flatBottomPts.length >= 2) {
+              const span = Math.max(...flatBottomPts.map((p) => p.x)) - Math.min(...flatBottomPts.map((p) => p.x));
+              if (span > 55) geometryIssues.push(line + ": flat bottom cut span=" + span.toFixed(1));
+            }
+          }
+
+          // 2. Line name and meta stay strictly inside the pebble's horizontal & vertical bounds
+          if (nameEl) {
+            const nr = nameEl.getBoundingClientRect();
+            if (nr.left < pr.left + 2 || nr.right > pr.right - 2) {
+              geometryIssues.push(line + ": name overflows pebble (" + nr.left.toFixed(1) + ".." + nr.right.toFixed(1) + " vs " + pr.left.toFixed(1) + ".." + pr.right.toFixed(1) + ")");
+            }
+            if (dotsEl && overlaps(dotsEl.getBoundingClientRect(), nr, 0.5)) {
+              geometryIssues.push(line + ": seat dots overlap line name");
+            }
+          }
+          if (metaEl) {
+            const mr = metaEl.getBoundingClientRect();
+            if (mr.left < pr.left + 1 || mr.right > pr.right - 1) {
+              geometryIssues.push(line + ": meta overflows pebble");
+            }
+          }
+          // 3. Badge must never overlap seat dots, line name, or jump button
+          if (badgeEl) {
+            const br = badgeEl.getBoundingClientRect();
+            if (dotsEl && overlaps(dotsEl.getBoundingClientRect(), br, 0.5)) {
+              geometryIssues.push(line + ": badge covers seat dots");
+            }
+            if (nameEl && overlaps(nameEl.getBoundingClientRect(), br, 0.5)) {
+              geometryIssues.push(line + ": badge covers line name");
+            }
+            if (jumpEl && overlaps(jumpEl.getBoundingClientRect(), br, 0.5)) {
+              geometryIssues.push(line + ": badge covers Jump button");
+            }
+          }
+          if (ovEl && dotsEl && overlaps(dotsEl.getBoundingClientRect(), ovEl.getBoundingClientRect(), 0.5)) {
+            geometryIssues.push(line + ": +N overflow overlaps seat dots");
+          }
+        }
+
+        let nearOrAtRestVisible = 0;
+        let okRestHidden = 0;
+        for (const t of svg.querySelectorAll(".c-tether")) {
+          const op = Number.parseFloat(getComputedStyle(t).opacity || "0");
+          if (t.classList.contains("is-quota") && (t.classList.contains("is-hot") || t.classList.contains("is-crit"))) {
+            if (op >= 0.5) nearOrAtRestVisible += 1;
+          } else if (op <= 0.05) {
+            okRestHidden += 1;
+          }
+        }
+        return {
+          islandCount: svg.querySelectorAll("[data-const-line]").length,
+          surfaceCount: svg.querySelectorAll(".c-pebble-surface[clip-path]").length,
+          hasGrainPattern: svg.querySelector("pattern#c-grain-tile") !== null,
+          fillStrokeWidth: fill ? getComputedStyle(fill).strokeWidth : "",
+          vpW: Math.round(vp.width),
+          vpH: Math.round(vp.height),
+          svgW: Math.round(sr.width),
+          svgH: Math.round(sr.height),
+          nearOrAtRestVisible,
+          okRestHidden,
+          geometryIssues,
+        };
+      })()`);
+      assert.ok(pebbleCheck.islandCount >= 3, "overview must render multi-line pebble islands");
+      assert.equal(pebbleCheck.surfaceCount, pebbleCheck.islandCount);
+      assert.equal(pebbleCheck.hasGrainPattern, true, "cached SVG film-grain tile must be present");
+      assert.equal(
+        pebbleCheck.fillStrokeWidth,
+        "0px",
+        "pebbles must remain borderless (0px stroke)",
+      );
+      assert.ok(
+        pebbleCheck.svgW >= pebbleCheck.vpW - 8 && pebbleCheck.svgH >= pebbleCheck.vpH - 8,
+        `pebble cosmos SVG must fill viewport: ${JSON.stringify(pebbleCheck)}`,
+      );
+      assert.deepEqual(
+        pebbleCheck.geometryIssues,
+        [],
+        `1470px pebble drawing must have zero flat cuts, label overflows, or badge/dot collisions: ${pebbleCheck.geometryIssues.join("; ")}`,
+      );
+      assert.ok(
+        pebbleCheck.nearOrAtRestVisible >= 1,
+        "near/at shared quota tethers must remain visible at rest",
+      );
+      assert.ok(pebbleCheck.okRestHidden >= 1, "normal ok tethers stay hidden at rest");
+      await cdp.screenshot("04-overview-1470");
+
+      // PR #568 anti-regression + hover card obstacle avoidance (must never cover resource cards or highlighted tethers)
+      const hoverTargets = await cdp.eval<{
+        ix: number;
+        iy: number;
+        bx: number;
+        by: number;
+        resPts: { id: string; x: number; y: number }[];
+      }>(`(() => {
+        const isl = document.querySelector("#cosmos-stage [data-const-line]");
+        const ir = isl.getBoundingClientRect();
+        const vr = document.getElementById("cosmos-viewport").getBoundingClientRect();
+        const resPts = Array.from(document.querySelectorAll("#cosmos-stage .c-res")).map((r) => {
+          const b = r.getBoundingClientRect();
+          return { id: r.getAttribute("data-cosmos-res") ?? "", x: b.left + b.width / 2, y: b.top + b.height / 2 };
+        });
+        return {
+          ix: ir.left + ir.width / 2,
+          iy: ir.top + ir.height / 2,
+          bx: vr.left + 12,
+          by: vr.top + 12,
+          resPts,
+        };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: hoverTargets.ix,
+        y: hoverTargets.iy,
+      });
+      await cdp.waitFor('document.querySelectorAll("#cosmos-stage .c-island.is-dim").length >= 1');
+
+      // Hover each resource card and verify tooltip covers zero neighboring resource cards and zero highlighted tethers
+      for (const rp of hoverTargets.resPts) {
+        await cdp.send("Input.dispatchMouseEvent", {
+          type: "mouseMoved",
+          x: rp.x,
+          y: rp.y,
+        });
+        await cdp.waitFor('!document.getElementById("cosmos-tooltip").hidden');
+        const tipCollisions = await cdp.eval<string[]>(`(() => {
+          const tip = document.getElementById("cosmos-tooltip").getBoundingClientRect();
+          const svg = document.querySelector("#cosmos-stage svg");
+          const ctm = svg.getScreenCTM();
+          const issues = [];
+          const overlaps = (a, b) =>
+            a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+          for (const card of svg.querySelectorAll(".c-res")) {
+            if (overlaps(tip, card.getBoundingClientRect())) {
+              issues.push("covers card " + card.getAttribute("data-cosmos-res"));
+            }
+          }
+          for (const t of svg.querySelectorAll(".c-tether.is-hi")) {
+            const len = t.getTotalLength();
+            for (let k = 0; k <= 16; k++) {
+              const p = t.getPointAtLength((len * k) / 16);
+              const sx = p.x * ctm.a + ctm.e;
+              const sy = p.y * ctm.d + ctm.f;
+              if (sx >= tip.left && sx <= tip.right && sy >= tip.top && sy <= tip.bottom) {
+                issues.push("covers highlighted tether");
+                break;
+              }
+            }
+          }
+          return issues;
+        })()`);
+        assert.deepEqual(
+          tipCollisions,
+          [],
+          `hovering resource ${rp.id} must not cover cards or dashed tethers: ${tipCollisions.join(", ")}`,
+        );
+      }
+
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: hoverTargets.bx,
+        y: hoverTargets.by,
+      });
+      await cdp.waitFor('document.querySelectorAll("#cosmos-stage .c-island.is-dim").length === 0');
+      const dimAfterLeave = await cdp.eval<number>(
+        'document.querySelectorAll("#cosmos-stage .is-dim").length',
+      );
+      assert.equal(dimAfterLeave, 0, "leaving a pebble island must clear every dimmed node (#568)");
+
+      // Real pointer drag 270px to the left: must STAY where dropped (not pulled back to center!) and persist
+      const dragBefore = await cdp.eval<{ line: string; x: number; y: number }>(`(() => {
+        const isl = document.querySelector("#cosmos-stage [data-const-line]");
+        const b = isl.querySelector(".c-pebble-hit").getBoundingClientRect();
+        return {
+          line: isl.getAttribute("data-const-line") ?? "",
+          x: b.left + b.width / 2,
+          y: b.top + b.height / 2,
+        };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: dragBefore.x,
+        y: dragBefore.y,
+      });
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x: dragBefore.x,
+        y: dragBefore.y,
+        button: "left",
+        clickCount: 1,
+      });
+      for (let s = 1; s <= 6; s++) {
+        await cdp.send("Input.dispatchMouseEvent", {
+          type: "mouseMoved",
+          x: dragBefore.x - s * 45,
+          y: dragBefore.y - s * 4,
+          // Both, as a real mouse's: without the button Chrome takes it for let go of, and the pebble
+          // loses the pointer as soon as a frame falls between two moves.
+          button: "left",
+          buttons: 1,
+        });
+      }
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: dragBefore.x - 270,
+        y: dragBefore.y - 24,
+        button: "left",
+        clickCount: 1,
+      });
+      // Wait 550ms to verify physics does NOT pull the dropped island back toward center
+      await new Promise((r) => setTimeout(r, 550));
+      const afterDrag = await cdp.eval<{ cx: number; persisted: boolean }>(`(() => {
+        const isl = document.querySelector('#cosmos-stage [data-const-line="' + ${JSON.stringify(dragBefore.line)} + '"]');
+        const b = isl.querySelector(".c-pebble-hit").getBoundingClientRect();
+        return {
+          cx: b.left + b.width / 2,
+          persisted: Boolean(sessionStorage.getItem("batolin.ui.cosmos.pos.v1")),
+        };
+      })()`);
+      const movedLeftPx = dragBefore.x - afterDrag.cx;
+      assert.ok(
+        movedLeftPx >= 230,
+        `dragged pebble island (${dragBefore.line}) must stay near its drop point instead of springing back (movedLeft=${movedLeftPx.toFixed(1)}px)`,
+      );
+      assert.equal(afterDrag.persisted, true, "dragged pebble positions persist in sessionStorage");
+      await cdp.send("Emulation.clearDeviceMetricsOverride");
+
       await cdp.click("#const-exit-btn");
       await cdp.waitFor('document.getElementById("constellation-view").hidden');
       const backDisplay = await cdp.eval<string>(

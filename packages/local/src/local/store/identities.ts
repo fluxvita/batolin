@@ -287,6 +287,24 @@ export class Identities {
     return () => this.endedListeners.delete(listener);
   }
 
+  /**
+   * A line's seats, sources and instances were taken away in the store (Store.clearLine): told as
+   * for each seat removed and each instance of `live` ended.
+   */
+  lineCleared(line: string, seats: readonly string[], live: readonly number[]): void {
+    this.rev++;
+    for (const seat of seats) this.changed(line, seat);
+    for (const seq of live) {
+      for (const l of [...this.endedListeners]) {
+        try {
+          l(seq);
+        } catch {
+          // A listener's failure is its own.
+        }
+      }
+    }
+  }
+
   private changed(line: string, seat: string): void {
     for (const l of [...this.listeners]) {
       try {

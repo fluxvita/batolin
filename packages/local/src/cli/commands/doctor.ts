@@ -19,6 +19,7 @@
 // Every finding has a level (4.13, checks.ts): error, warning or info; --json lists them all in
 // `checks`, each {level, code, message, …}. Only errors change the exit code (5).
 
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
@@ -59,8 +60,15 @@ import {
 import { sandboxChecks } from "../doctor-sandbox.ts";
 import { seatKey, type UntrustedSeat, untrustedSeats } from "../doctor-trust.ts";
 import { wildcardChecks } from "../doctor-wildcard.ts";
+import {
+  endingLines,
+  endingLineText,
+  stoppedRemovals,
+  stoppedRemovalText,
+} from "../ending-lines.ts";
 import { hookChecks } from "../hook-check.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
+import { otherPlugins } from "../loaded-plugins.ts";
 import { blockedFinding } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
@@ -684,6 +692,59 @@ export interface DoctorJson {
   device_key: ReturnType<typeof deviceKeyJson>;
 }
 
+/** The rules of Antigravity's command line that let all of batolin's commands through. */
+const AGY_RULES = ["batolin", "btl"].flatMap((n) => [`command(${n})`, `unsandboxed(${n})`]);
+/** Antigravity's settings are read up to this. */
+const AGY_SETTINGS_MAX = 4 * 1024 * 1024;
+
+/** The text of `file` when it is an ordinary file of a likely size; else null, never waited for. */
+function ordinaryText(file: string): string | null {
+  let fd: number;
+  try {
+    // A FIFO would keep a plain open waiting for somebody to write to it.
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  try {
+    const st = fstatSync(fd);
+    return st.isFile() && st.size <= AGY_SETTINGS_MAX ? readFileSync(fd, "utf8") : null;
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * doctor's warning where a person has allowed all of batolin's commands in Antigravity's own
+ * settings (its command line's settings.json, `file`; 4.13, 8.2): such a rule lets a redirection
+ * through as well. Only whether `permissions.allow` has one of them is taken from the file, and
+ * nothing is changed in it. Null when it has none, or cannot be read or understood: Antigravity
+ * says so itself. Rules added in its other scopes are not looked at.
+ */
+export function agyRuleCheck(file: string): Finding | null {
+  let allow: unknown;
+  try {
+    const { permissions } = JSON.parse(ordinaryText(file) ?? "{}") as {
+      permissions?: { allow?: unknown };
+    };
+    allow = permissions?.allow;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(allow)) return null;
+  const found = AGY_RULES.filter((r) => allow.some((x) => typeof x === "string" && x.trim() === r));
+  if (found.length === 0) return null;
+  const one = found.length === 1;
+  return {
+    level: "warning",
+    code: "agy_allow_rule",
+    host: "antigravity",
+    message: `${found.join(" and ")} ${one ? "is" : "are"} allowed in ${file}: ${one ? "it" : "each"} also lets a session write what batolin prints, other sessions' messages in it, into any file, outside the sandbox and without asking you. To take ${one ? "it" : "them"} out: /permissions in agy, or delete ${one ? "that entry" : "those entries"} from this file. Antigravity then decides about batolin's commands as about any other. Rules added under Project or Shared are not looked at here`,
+  };
+}
+
 /**
  * doctor's finding on batolin's Antigravity plugin (4.13), given whether config.json enables
  * Antigravity and the plugin's state (null: ~/.gemini/config is not there); null when fine.
@@ -920,6 +981,30 @@ export async function doctorReport(
   // turn not available on the host's version (4.11).
   checks.push(...turnChecks(adapters));
 
+  // Lines removed on another computer, still here (5.0): one that goes by itself is warned of.
+  for (const e of endingLines(local)) {
+    checks.push({
+      level: e.clears_at === null ? "info" : "warning",
+      code: "line_removed_elsewhere",
+      host: "local",
+      message: endingLineText(e),
+    });
+  }
+  // A removal that stopped half-way (4.13): the line takes nothing meanwhile.
+  for (const r of stoppedRemovals(local)) {
+    const message = stoppedRemovalText(r);
+    checks.push({ level: "error", code: "line_removal_stopped", host: "local", message });
+  }
+  // An open dsh that goes on with the plugin of another version (4.13).
+  for (const { refused, message } of otherPlugins(local, VERSION)) {
+    checks.push({
+      level: refused ? "warning" : "info",
+      code: refused ? "plugin_refused" : "plugin_not_reloaded",
+      host: "dsh",
+      message,
+    });
+  }
+
   // Sessions that joined a seat and are not that seat (4.2): one whose seat went to another is
   // nothing wrong.
   for (const r of joinsRefused(local)) {
@@ -976,6 +1061,11 @@ export async function doctorReport(
     pluginCurrent = state === "current";
     const plugin = pluginCheck(gemini, enabled, state);
     if (plugin !== null) checks.push(plugin);
+    // Only under this command's own HOME: a person's settings are not looked for elsewhere.
+    const rule = ctx.env["HOME"]
+      ? agyRuleCheck(join(ctx.env["HOME"], ".gemini", "antigravity-cli", "settings.json"))
+      : null;
+    if (rule !== null) checks.push(rule);
   }
   // The fixed entry those hooks run (4.13): there, its Node.js and entry file there, not in a
   // temporary place, this command line's version, paths that pass the ownership check.

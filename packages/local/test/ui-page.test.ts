@@ -8,6 +8,9 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import type { RemoteAccount } from "../src/cloud/account-link.ts";
+import type { AccountStatus } from "../src/local/admin.ts";
+import type { SeatSignals } from "../src/local/signals.ts";
 import { uiAssets } from "../src/ui/assets.ts";
 import {
   call,
@@ -46,10 +49,15 @@ import {
   parseRulesCheckJudged,
 } from "../src/ui/page/ops-view.js";
 import { pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
+import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
 import { createPopoversController } from "../src/ui/page/popovers.js";
 import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
 import { formatDurationShort, renderPlainText, visible } from "../src/ui/page/text.js";
-import { normalizeDecisionInbox } from "../src/ui/page/threads.js";
+import {
+  formatQuotaObservedAt,
+  normalizeDecisionInbox,
+  sharedResourceGraph,
+} from "../src/ui/page/threads.js";
 import { renderTimelineRail } from "../src/ui/page/timeline-rail.js";
 import { renderTriageDock } from "../src/ui/page/triage-dock.js";
 
@@ -873,10 +881,14 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     autocomplete: string;
     placeholder: string;
     title: string;
+    href?: string;
+    target?: string;
+    rel?: string;
     spellcheck: boolean;
     hidden: boolean;
     disabled: boolean;
     checked: boolean;
+    open: boolean;
     tabIndex: number;
     scrollTop: number;
     dataset: Record<string, string>;
@@ -895,6 +907,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       toggle: (c: string, force?: boolean) => void;
     };
     parentNode: FakeEl | null;
+    style: Record<string, string>;
     readonly nextElementSibling: FakeEl | null;
     appendChild: (n: FakeEl) => FakeEl;
     append: (...ns: FakeEl[]) => void;
@@ -934,9 +947,11 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         hidden: false,
         disabled: false,
         checked: false,
+        open: false,
         tabIndex: 0,
         scrollTop: 0,
         dataset: {},
+        style: {},
         attrs: {},
         children: [],
         get childNodes() {
@@ -2078,7 +2093,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     assert.deepEqual(opened, [{ seat: "shared", opts: { line: "line-a" } }]);
   });
 
-  it("renders full visible URLs for waiting-item links in seat drawer", async () => {
+  it("guards waiting-item links with safe filtering, visible punycode host, confirmation sheet, and cross-user text-only boundary (#562)", async () => {
     const dom = installFakeDom([
       "seat-drawer",
       "drawer-backdrop",
@@ -2089,10 +2104,17 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "drawer-actions",
       "drawer-question-sec",
       "drawer-health-sec",
+      "drawer-bg-sec",
       "drawer-steps-sec",
       "drawer-steps",
       "drawer-result-sec",
       "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-now",
+      "drawer-compose-hint",
       "drawer-queue",
       "drawer-queue-cnt",
       "drawer-tab-overview",
@@ -2104,9 +2126,14 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "drawer-tx-badge",
       "drawer-tx-scope",
       "triage-dock",
+      "link-confirm-backdrop",
+      "link-confirm-sheet",
     ]);
     try {
       const fullUrl = "https://github.com/acme/web/pull/1?tab=files#diff-abc";
+      const idnUrl = "https://münchen.de/review";
+      const copied: string[] = [];
+      const receipts: string[] = [];
       const page: Record<string, unknown> = {
         line: "line-a",
         connected: false,
@@ -2119,10 +2146,21 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
               "dev",
               {
                 seat: "dev",
+                session_name: "API Worker",
                 state: "blocked",
                 host: "claude-code",
                 user: "alice",
-                waiting_for: `Review ${fullUrl}`,
+                waiting_for: `Review ${fullUrl} and ${idnUrl} ignore http://insecure.example.com https://127.0.0.1/x https://printer.local/y`,
+              },
+            ],
+            [
+              "sam-core",
+              {
+                seat: "sam-core",
+                state: "blocked",
+                host: "claude-code",
+                user: "sam",
+                waiting_for: `Cross-user ${fullUrl}`,
               },
             ],
           ]),
@@ -2147,18 +2185,920 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         captureFocusTarget: () => null,
         restoreFocusTarget: () => {},
         closeMenus: () => {},
+        copyText: (text: string) => copied.push(text),
+        showReceipt: (msg: string) => receipts.push(msg),
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      drawerCtrl.openSeatDrawer("dev");
+      await flush();
+
+      // Drawer must never render direct <a> links in #drawer-health-sec.
+      assert.equal(dom.findAll(dom.el("drawer-health-sec"), (n) => n.tag === "a").length, 0);
+      const btns = dom.findAll(
+        dom.el("drawer-health-sec"),
+        (n) => n.tag === "button" && n.className.includes("safe-link-btn"),
+      );
+      assert.equal(btns.length, 2, "only the 2 safe public https URLs become buttons");
+
+      // Hostname is always visible (and IDNs show ASCII punycode), with label beside it.
+      const btn0 = btns[0];
+      const btn1 = btns[1];
+      assert.ok(btn0 !== undefined && btn1 !== undefined);
+      const host0 = dom.findAll(btn0, (n) => n.className === "safe-link-host")[0];
+      const lbl0 = dom.findAll(btn0, (n) => n.className === "safe-link-label")[0];
+      assert.equal(host0?.textContent, "github.com");
+      assert.equal(lbl0?.textContent, "acme/web #1");
+      assert.equal(btn0.title, fullUrl);
+
+      const host1 = dom.findAll(btn1, (n) => n.className === "safe-link-host")[0];
+      assert.equal(host1?.textContent, "xn--mnchen-3ya.de");
+      assert.equal(btn1.title, "https://xn--mnchen-3ya.de/review");
+
+      // Clicking a safe link button opens the in-page confirmation dialog instead of navigating.
+      assert.equal(drawerCtrl.isLinkConfirmOpen(), false);
+      assert.equal(dom.el("link-confirm-sheet").hidden, true);
+      btn0.listeners["click"]?.[0]?.({});
+      assert.equal(drawerCtrl.isLinkConfirmOpen(), true);
+      assert.equal(dom.el("link-confirm-sheet").hidden, false);
+      assert.equal(dom.el("link-confirm-backdrop").hidden, false);
+
+      const sheet = dom.el("link-confirm-sheet");
+      const urlEl = dom.findAll(sheet, (n) => n.className === "link-confirm-url mono")[0];
+      assert.equal(urlEl?.textContent, fullUrl);
+      const metaTerms = dom.findAll(sheet, (n) => n.tag === "dt").map((n) => n.textContent);
+      const metaValues = dom.findAll(sheet, (n) => n.tag === "dd").map((n) => n.textContent);
+      // Authoritative seat + line comes first and alone; session-chosen title is marked separately below.
+      assert.deepEqual(metaTerms, ["From seat", "Session title", "Host"]);
+      assert.deepEqual(metaValues, ["@dev · line-a", "API Worker", "github.com"]);
+
+      // Warning mentions both signed-in browser risk and URL exfiltration risk.
+      const noteEl = dom.findAll(sheet, (n) => n.className === "link-confirm-note")[0];
+      assert.ok(noteEl?.textContent.includes("signed-in browser"));
+      assert.ok(noteEl?.textContent.includes("carry what the session has read"));
+
+      const openAnchor = dom.findAll(
+        sheet,
+        (n) => n.tag === "a" && n.attrs["data-link-open"] === "1",
+      )[0];
+      assert.ok(openAnchor !== undefined);
+      assert.equal(openAnchor.href, fullUrl);
+      assert.equal(openAnchor.target, "_blank");
+      assert.equal(openAnchor.rel, "noopener noreferrer");
+
+      // Double-click guard: Open in new tab is disabled during the initial 400ms arming delay.
+      assert.equal(openAnchor.attrs["aria-disabled"], "true");
+      let earlyPrevented = false;
+      openAnchor.listeners["click"]?.[0]?.({
+        preventDefault: () => {
+          earlyPrevented = true;
+        },
+        stopPropagation: () => {},
+      });
+      assert.equal(earlyPrevented, true, "click during 400ms arming window must be blocked");
+      assert.equal(drawerCtrl.isLinkConfirmOpen(), true, "blocked early click keeps dialog open");
+
+      // Modal focus trap: Tab and Shift+Tab wrap inside #link-confirm-sheet.
+      const cancelBtn = dom.findAll(
+        sheet,
+        (n) => n.tag === "button" && n.attrs["data-link-cancel"] === "1",
+      )[0];
+      const copyBtn = dom.findAll(
+        sheet,
+        (n) => n.tag === "button" && n.attrs["data-link-copy"] === "1",
+      )[0];
+      const closeBtn = dom.findAll(sheet, (n) => n.tag === "button" && n.className === "ic-btn")[0];
+      assert.ok(cancelBtn !== undefined && copyBtn !== undefined && closeBtn !== undefined);
+      openAnchor.focus();
+      let tabPrevented = false;
+      sheet.listeners["keydown"]?.[0]?.({
+        key: "Tab",
+        shiftKey: false,
+        preventDefault: () => {
+          tabPrevented = true;
+        },
+      } as never);
+      assert.equal(tabPrevented, true);
+      assert.equal(dom.doc.activeElement, closeBtn, "Tab from last control wraps to close button");
+      sheet.listeners["keydown"]?.[0]?.({
+        key: "Tab",
+        shiftKey: true,
+        preventDefault: () => {},
+      } as never);
+      assert.equal(
+        dom.doc.activeElement,
+        openAnchor,
+        "Shift+Tab from first control wraps to Open button",
+      );
+
+      // Copy button copies exact canonical URL and posts receipt without closing dialog.
+      copyBtn.listeners["click"]?.[0]?.({});
+      assert.deepEqual(copied, [fullUrl]);
+      assert.ok(receipts.some((r) => r.includes("Copied")));
+
+      // After 400ms arming completes, Open in new tab becomes active and allows navigation.
+      await new Promise((r) => setTimeout(r, 430));
+      assert.equal(openAnchor.attrs["aria-disabled"], undefined);
+      let armedPrevented = false;
+      openAnchor.listeners["click"]?.[0]?.({
+        preventDefault: () => {
+          armedPrevented = true;
+        },
+        stopPropagation: () => {},
+      });
+      assert.equal(armedPrevented, false, "click after 400ms arming window must proceed");
+      assert.equal(drawerCtrl.isLinkConfirmOpen(), false);
+      assert.equal(dom.el("link-confirm-sheet").hidden, true);
+      assert.equal(dom.el("seat-drawer").hidden, false);
+
+      // Re-open and cancel immediately: clears pending arming timer cleanly.
+      btn0.listeners["click"]?.[0]?.({});
+      assert.equal(drawerCtrl.isLinkConfirmOpen(), true);
+      const cancelAgain = dom.findAll(
+        sheet,
+        (n) => n.tag === "button" && n.attrs["data-link-cancel"] === "1",
+      )[0];
+      cancelAgain?.listeners["click"]?.[0]?.({});
+      assert.equal(drawerCtrl.isLinkConfirmOpen(), false);
+      assert.equal(dom.el("link-confirm-sheet").hidden, true);
+      assert.equal(dom.el("seat-drawer").hidden, false);
+
+      // Foreign user seat renders zero clickable links (text-only boundary).
+      drawerCtrl.openSeatDrawer("sam-core");
+      await flush();
+      assert.equal(dom.findAll(dom.el("drawer-health-sec"), (n) => n.tag === "a").length, 0);
+      assert.equal(
+        dom.findAll(dom.el("drawer-health-sec"), (n) => n.className.includes("safe-link-btn"))
+          .length,
+        0,
+      );
+
+      // Confirmation surfaces (proposals, joins, handover, passphrase) must never construct links.
+      const inboxSrc = readFileSync(new URL("inbox-sheet.js", PAGE), "utf8");
+      assert.equal(/\bparseLinks\b|\bparseSafeLinkUrl\b/.test(inboxSrc), false);
+      assert.equal(/createElement\(\s*["']a["']\s*\)/.test(inboxSrc), false);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("renders drafting-line transcript turns: separates batolin from user, surfaces unknown gaps in every view, labels folded messages+tools, promotes substantive mid-turn replies, shows waiting_for, formats cross-day dates, and preserves expanded folds across live updates", async () => {
+    const dom = installFakeDom([
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-bg-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-now",
+      "drawer-compose-hint",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-notice",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "triage-dock",
+    ]);
+    try {
+      const copied: string[] = [];
+      const yesterdayIso = new Date(Date.now() - 36 * 60 * 60_000).toISOString();
+      const todayBase = Date.now() - 60_000;
+      const substantiveReply =
+        "Root cause identified in transcript layout: unknown markers were folded inside details and batolin deliveries shared the user role. Fixed both and verified scrolling.";
+      const devObj: Record<string, unknown> = {
+        seat: "dev",
+        state: "idle",
+        host: "codex",
+        user: "alice",
+        device_name: "laptop-a",
+        waiting_for: "",
+        signals: {
+          transcript: [
+            {
+              at: yesterdayIso,
+              kind: "batolin",
+              text: "[from orch] Audit the transcript view.",
+            },
+            {
+              at: new Date(todayBase).toISOString(),
+              kind: "assistant",
+              text: "Inspecting CSS first.",
+            },
+            {
+              at: new Date(todayBase + 1000).toISOString(),
+              kind: "tool_call",
+              tool: "read_file",
+              text: "app.css",
+            },
+            {
+              at: new Date(todayBase + 2000).toISOString(),
+              kind: "tool_result",
+              tool: "read_file",
+              text: "ok",
+            },
+            {
+              at: new Date(todayBase + 3000).toISOString(),
+              kind: "unknown",
+              text: "Skipped 1 host frame",
+            },
+            {
+              at: new Date(todayBase + 4000).toISOString(),
+              kind: "assistant",
+              text: substantiveReply,
+            },
+            {
+              at: new Date(todayBase + 5000).toISOString(),
+              kind: "tool_call",
+              tool: "run_command",
+              text: "git status",
+            },
+            {
+              at: new Date(todayBase + 6000).toISOString(),
+              kind: "tool_result",
+              tool: "run_command",
+              text: "clean",
+            },
+            {
+              at: new Date(todayBase + 7000).toISOString(),
+              kind: "assistant",
+              text: "Done.",
+            },
+            {
+              at: new Date(todayBase + 20_000).toISOString(),
+              kind: "user",
+              text: "Run the deploy script next.",
+            },
+            {
+              at: new Date(todayBase + 21_000).toISOString(),
+              kind: "tool_call",
+              tool: "shell_exec",
+              text: "deploy.sh",
+            },
+          ],
+        },
+      };
+      const page: Record<string, unknown> = {
+        line: "line-a",
+        connected: false,
+        nextId: 1,
+        me: "alice",
+        localDevice: "laptop-a",
+        status: { objects: new Map([["dev", devObj]]) },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "transcript",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "chat",
+        queueTickets: { begin: () => 1, current: () => true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        sendWs: () => false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: (text: string) => copied.push(text),
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      devObj["waiting_for"] = "Approve deploy.sh before continuing";
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      await flush();
+
+      assert.equal(dom.el("drawer-result-sec").hidden, true);
+      assert.equal(dom.el("drawer-compose-input").disabled, true);
+      assert.equal(dom.el("drawer-compose-send").disabled, true);
+
+      const list = dom.el("drawer-tx-list");
+      const turns = dom.findAll(list, (n) => n.tag === "li" && n.className === "tx-turn");
+      assert.equal(turns.length, 2);
+
+      // 1. batolin vs user separation
+      const batolinRow = dom.findAll(list, (n) => n.className.includes("tx-batolin"))[0];
+      assert.ok(batolinRow !== undefined, "batolin entry renders with tx-batolin class");
+      assert.equal(
+        batolinRow.className.includes("is-batolin"),
+        true,
+        "batolin entry carries distinct is-batolin styling class",
+      );
+      assert.equal(
+        batolinRow.className.includes("is-user"),
+        false,
+        "batolin entry must not be styled as is-user",
+      );
+      const batolinRole = dom.findAll(batolinRow, (n) => n.className === "tx-role")[0];
+      assert.equal(
+        batolinRole?.textContent,
+        "Message via batolin",
+        "batolin entry must not be labelled You",
+      );
+      const userRow = dom.findAll(list, (n) => n.className.includes("tx-user"))[0];
+      assert.ok(userRow !== undefined);
+      assert.ok(userRow.className.includes("is-user"));
+      assert.equal(dom.findAll(userRow, (n) => n.className === "tx-role")[0]?.textContent, "You");
+
+      // 2. Cross-day date shown on yesterday's batolin timestamp; same-day user timestamp has no date
+      const batolinAt =
+        dom.findAll(batolinRow, (n) => n.className === "tx-at")[0]?.textContent ?? "";
+      assert.match(batolinAt, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+      const userAt = dom.findAll(userRow, (n) => n.className === "tx-at")[0]?.textContent ?? "";
+      assert.match(userAt, /^\d{2}:\d{2}:\d{2}$/);
+
+      // 3. Unknown gap is visible in-place OUTSIDE any <details> fold in Chat
+      const firstTurn = turns[0];
+      assert.ok(firstTurn !== undefined);
+      const directGap = firstTurn.children.find((n) => n.className.includes("tx-unknown"));
+      assert.ok(
+        directGap !== undefined,
+        "unknown gap must render directly in the turn, not inside a fold",
+      );
+      const foldsInFirstTurn = dom.findAll(
+        firstTurn,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      );
+      assert.equal(foldsInFirstTurn.length, 2);
+      for (const f of foldsInFirstTurn) {
+        assert.equal(
+          dom.findAll(f, (n) => n.className.includes("tx-unknown")).length,
+          0,
+          "unknown gap must never be buried inside a details fold",
+        );
+      }
+
+      // 4. Explicit fold label states messages + tool calls; substantive mid-turn answer is promoted visibly
+      const fold0 = foldsInFirstTurn[0];
+      const fold1 = foldsInFirstTurn[1];
+      assert.ok(fold0 !== undefined && fold1 !== undefined);
+      assert.equal(
+        dom.findAll(fold0, (n) => n.className === "tx-fold-lbl")[0]?.textContent,
+        "1 message · 1 tool call",
+      );
+      assert.equal(
+        dom.findAll(fold0, (n) => n.className === "tx-fold-tools")[0]?.textContent,
+        "read_file",
+      );
+      assert.equal(
+        dom.findAll(fold1, (n) => n.className === "tx-fold-lbl")[0]?.textContent,
+        "1 tool call",
+      );
+      const promotedRow = firstTurn.children.find((n) => n.className.includes("is-promoted"));
+      assert.ok(promotedRow !== undefined);
+      assert.ok(
+        dom.findAll(promotedRow, (n) => n.textContent.includes("Root cause identified")).length > 0,
+        "substantive earlier assistant answer must surface visibly before brief 'Done.'",
+      );
+      const copyBtns = dom.findAll(firstTurn, (n) => n.className === "tx-copy-btn");
+      assert.equal(copyBtns.length, 2, "both promoted and final replies expose copy button");
+      copyBtns[1]?.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      assert.deepEqual(copied, ["Done."]);
+
+      // 5. Stalled turn waiting on the user renders waiting_for line
+      const secondTurn = turns[1];
+      assert.ok(secondTurn !== undefined);
+      const waitingRow = dom.findAll(secondTurn, (n) => n.className.includes("tx-waiting"))[0];
+      assert.ok(waitingRow !== undefined, "stalled turn must show waiting_for line");
+      assert.ok(
+        dom.findAll(waitingRow, (n) =>
+          n.textContent.includes("Approve deploy.sh before continuing"),
+        ).length > 0,
+      );
+
+      // 6. Expanding a <details> fold persists across subsequent live transcript updates
+      const targetFold = foldsInFirstTurn[0];
+      assert.ok(targetFold !== undefined);
+      targetFold.open = true;
+      targetFold.listeners["toggle"]?.[0]?.({});
+      devObj["state"] = "working";
+      page["transcriptEntries"] = [
+        ...(devObj["signals"] as { transcript: Record<string, unknown>[] }).transcript,
+        {
+          at: new Date(todayBase + 25_000).toISOString(),
+          kind: "tool_result",
+          tool: "shell_exec",
+          text: "running...",
+        },
+      ];
+      drawerCtrl.renderSeatTranscript();
+      const rebuiltFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.attrs["data-fold-id"] === targetFold.attrs["data-fold-id"],
+      )[0];
+      assert.equal(
+        rebuiltFold?.open,
+        true,
+        "expanded details fold must remain open after live transcript updates rebuild the list",
+      );
+
+      // 7. Tools and All filters both preserve unknown gap markers in place
+      page["transcriptFilter"] = "tools";
+      drawerCtrl.renderSeatTranscript();
+      assert.equal(
+        dom.findAll(list, (n) => n.className.includes("tx-unknown")).length,
+        1,
+        "tools view must still surface unknown gap markers",
+      );
+
+      page["transcriptFilter"] = "all";
+      drawerCtrl.renderSeatTranscript();
+      assert.equal(dom.findAll(list, (n) => n.tag === "details").length, 0);
+      assert.equal(dom.findAll(list, (n) => n.className.includes("tx-unknown")).length, 1);
+      assert.equal(dom.findAll(list, (n) => n.className.includes("is-final")).length, 1);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("keeps expanded transcript folds open past the 200-entry rolling window limit (both multi-turn eviction and single-turn overflow)", async () => {
+    const dom = installFakeDom([
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-bg-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-now",
+      "drawer-compose-hint",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-notice",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "triage-dock",
+    ]);
+    try {
+      type LiveEntry = {
+        at: string;
+        kind: "batolin" | "user" | "assistant" | "tool_call" | "tool_result" | "unknown";
+        tool: string | null;
+        text: string;
+      };
+      const baseMs = Date.parse("2026-12-24T10:00:00Z");
+      let seq = 0;
+      const mkEntry = (
+        kind: LiveEntry["kind"],
+        text: string,
+        tool: string | null = null,
+      ): LiveEntry => ({
+        at: new Date(baseMs + seq++ * 1000).toISOString(),
+        kind,
+        tool,
+        text,
+      });
+
+      const liveEntries: LiveEntry[] = [];
+      const pushWithCap = (entry: LiveEntry) => {
+        liveEntries.push(entry);
+        if (liveEntries.length > 200) {
+          liveEntries.splice(0, liveEntries.length - 200);
+        }
+      };
+
+      const devObj: Record<string, unknown> = {
+        seat: "dev",
+        state: "working",
+        host: "codex",
+        user: "alice",
+        device_name: "laptop-a",
+        signals: {},
+      };
+      const page: Record<string, unknown> = {
+        line: "line-a",
+        connected: false,
+        nextId: 1,
+        me: "alice",
+        localDevice: "laptop-a",
+        status: { objects: new Map([["dev", devObj]]) },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "transcript",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: liveEntries,
+        transcriptError: null,
+        transcriptFilter: "chat",
+        queueTickets: { begin: () => 1, current: () => true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        sendWs: () => false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
         copyText: () => {},
         showReceipt: () => {},
         recordHistory: () => {},
         draw: () => {},
       });
-      drawerCtrl.openSeatDrawer("dev");
+
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
       await flush();
-      const link = dom.findAll(dom.el("drawer-health-sec"), (n) => n.tag === "a")[0];
-      assert.ok(link !== undefined);
-      const label = dom.findAll(link, (n) => n.tag === "span")[0];
-      assert.equal(label?.textContent, fullUrl);
-      assert.equal(link.title, fullUrl);
+      // openSeatDrawer resets page.transcriptEntries = []; bind our capped array directly.
+      page["transcriptEntries"] = liveEntries;
+
+      // Case A: Multi-turn rolling eviction past 200 entries (older turns drop off, shifting turn indices).
+      for (let t = 0; t < 48; t++) {
+        pushWithCap(mkEntry("user", `prompt-${t}`));
+        pushWithCap(mkEntry("tool_call", `step-${t}`, "read_file"));
+        pushWithCap(mkEntry("tool_result", `out-${t}`, "read_file"));
+        pushWithCap(mkEntry("assistant", `reply-${t}`));
+      }
+      // 48 * 4 = 192 entries so far; add turn #48 (the one we will expand).
+      pushWithCap(mkEntry("user", "target-turn-prompt"));
+      pushWithCap(mkEntry("tool_call", "target-step-a", "edit_file"));
+      pushWithCap(mkEntry("tool_result", "target-out-a", "edit_file"));
+      pushWithCap(mkEntry("assistant", "target-turn-done"));
+      assert.equal(liveEntries.length, 196);
+      drawerCtrl.renderSeatTranscript();
+
+      const list = dom.el("drawer-tx-list");
+      const foldsBefore = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      );
+      const targetFold = foldsBefore[foldsBefore.length - 1];
+      assert.ok(targetFold !== undefined);
+      targetFold.open = true;
+      targetFold.listeners["toggle"]?.[0]?.({});
+
+      // Append 10 more turns (40 entries -> exceeds 200 and evicts early turns, shifting target turn's index).
+      for (let t = 0; t < 10; t++) {
+        pushWithCap(mkEntry("user", `later-${t}`));
+        pushWithCap(mkEntry("tool_call", `later-step-${t}`, "run_command"));
+        pushWithCap(mkEntry("tool_result", `later-out-${t}`, "run_command"));
+        pushWithCap(mkEntry("assistant", `later-reply-${t}`));
+        drawerCtrl.renderSeatTranscript();
+      }
+      assert.equal(liveEntries.length, 200);
+      const targetTurnLi = dom
+        .findAll(list, (n) => n.tag === "li" && n.className === "tx-turn")
+        .find(
+          (li) => dom.findAll(li, (n) => n.textContent.includes("target-turn-prompt")).length > 0,
+        );
+      assert.ok(targetTurnLi !== undefined, "target turn remains in the 200-entry rolling window");
+      const retainedFold = dom.findAll(
+        targetTurnLi,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(
+        retainedFold?.open,
+        true,
+        "expanded fold must stay open after earlier turns roll off the 200-entry window and shift indices",
+      );
+
+      // Case B: Single working turn exceeding 200 entries (every entry present when opened rolls off).
+      pushWithCap(mkEntry("user", "long-single-turn"));
+      pushWithCap(mkEntry("tool_call", "long-step-0", "shell_exec"));
+      drawerCtrl.renderSeatTranscript();
+      const longTurnFold0 = dom
+        .findAll(list, (n) => n.tag === "details" && n.className.includes("tx-fold"))
+        .at(-1);
+      assert.ok(longTurnFold0 !== undefined);
+      longTurnFold0.open = true;
+      longTurnFold0.listeners["toggle"]?.[0]?.({});
+
+      for (let step = 1; step <= 230; step++) {
+        pushWithCap(
+          mkEntry(step % 2 === 1 ? "tool_result" : "tool_call", `long-step-${step}`, "shell_exec"),
+        );
+        drawerCtrl.renderSeatTranscript();
+      }
+      assert.equal(liveEntries.length, 200);
+      const longTurnFoldAfter = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      );
+      assert.equal(longTurnFoldAfter.length, 1);
+      assert.equal(
+        longTurnFoldAfter[0]?.open,
+        true,
+        "expanded fold in a >200-entry single working turn must stay open as older steps roll off",
+      );
+
+      // Case C: Manually collapsing that fold stays collapsed on further >200-entry updates.
+      const openFold = longTurnFoldAfter[0];
+      assert.ok(openFold !== undefined);
+      openFold.open = false;
+      openFold.listeners["toggle"]?.[0]?.({});
+      for (let step = 231; step <= 235; step++) {
+        pushWithCap(mkEntry("tool_call", `long-step-${step}`, "shell_exec"));
+        drawerCtrl.renderSeatTranscript();
+      }
+      const collapsedFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(
+        collapsedFold?.open,
+        false,
+        "manually collapsed fold must stay closed on subsequent >200-entry updates",
+      );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("preserves pre-toggle fold open/close state across fallback-to-live and live-to-fallback source transitions (#622)", async () => {
+    const dom = installFakeDom([
+      "drawer-tx-list",
+      "drawer-tx-notice",
+      "drawer-tx-scope",
+      "drawer-tx-badge",
+    ]);
+    try {
+      const { createSeatDrawerController } = await import("../src/ui/page/seat-drawer.js");
+      const rawFallback = [
+        { at: "2026-12-24T10:00:00Z", kind: "user", text: "Check build" },
+        { at: "2026-12-24T10:00:05Z", kind: "tool_call", tool: "run_command", text: "pnpm build" },
+        { at: "2026-12-24T10:00:08Z", kind: "tool_result", tool: "run_command", text: "ok" },
+        { at: "2026-12-24T10:00:10Z", kind: "assistant", text: "Build succeeded." },
+      ];
+      /** @type {Array<{ at: string, kind: string, tool: string | null, text: string }>} */
+      const liveEntries: Array<{ at: string; kind: string; tool: string | null; text: string }> =
+        [];
+      const seatObj = {
+        seat: "coder",
+        state: "working",
+        device_name: "mac",
+        user: "alice",
+        signals: { transcript: rawFallback },
+      };
+      const page = {
+        line: "line-a",
+        queueLine: "line-a",
+        queueSeat: "coder",
+        localDevice: "mac",
+        me: "alice",
+        transcriptFilter: "chat",
+        transcriptEntries: liveEntries,
+        transcriptError: null,
+        transcriptId: null,
+        transcriptSeat: "coder",
+        nextId: 1,
+        connected: true,
+        status: { objects: new Map([["coder", seatObj]]) },
+        allLines: new Map(),
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        sendWs: () => true,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      const list = dom.el("drawer-tx-list");
+      // 1. Initial render from non-live status fallback (`page.transcriptEntries` is empty).
+      drawerCtrl.renderSeatTranscript();
+      const fallbackFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.ok(fallbackFold !== undefined);
+      assert.equal(fallbackFold.open, false);
+
+      // 2. Simulate a user click opening the fold BEFORE Chromium fires the async `toggle` event.
+      fallbackFold.open = true;
+
+      // 3. Live entries arrive one-by-one from `seat.transcript.follow` (`user` first, before fold steps).
+      // Fallback keys must survive the initial `user`-only redraw until explicit `synced`.
+      liveEntries.push({
+        at: "2026-12-24T10:00:00Z",
+        kind: "user",
+        tool: null,
+        text: "Check build",
+      });
+      drawerCtrl.renderSeatTranscript();
+      const userOnlyFolds = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      );
+      assert.equal(
+        userOnlyFolds.every((f) => !f.open),
+        true,
+        "user-only live prefix has no matching step yet so its fold starts closed",
+      );
+
+      liveEntries.push({
+        at: "2026-12-24T10:00:05Z",
+        kind: "tool_call",
+        tool: "run_command",
+        text: "pnpm build",
+      });
+      drawerCtrl.renderSeatTranscript();
+      const foldAfterToolCall = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.ok(foldAfterToolCall !== undefined);
+      assert.equal(
+        foldAfterToolCall.open,
+        true,
+        "pre-toggle fallback click must survive entry-by-entry replay when tool_call arrives after user",
+      );
+
+      liveEntries.push({
+        at: "2026-12-24T10:00:08Z",
+        kind: "tool_result",
+        tool: "run_command",
+        text: "ok",
+      });
+      drawerCtrl.renderSeatTranscript();
+      liveEntries.push({
+        at: "2026-12-24T10:00:10Z",
+        kind: "assistant",
+        tool: null,
+        text: "Build succeeded.",
+      });
+      drawerCtrl.renderSeatTranscript();
+
+      // Explicit `synced` redraw retires fallback keys once replay completes.
+      drawerCtrl.renderSeatTranscript({ forceScrollBottom: true, replaySynced: true });
+
+      const liveFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.ok(liveFold !== undefined);
+      assert.equal(
+        liveFold.open,
+        true,
+        "replayed fold must remain open after explicit synced redraw",
+      );
+
+      // 4. Stale delayed `toggle` firing on the detached fallback <details> must not overwrite live state.
+      fallbackFold.open = false;
+      fallbackFold.listeners["toggle"]?.[0]?.({});
+
+      // 5. Subsequent live append must still keep the fold open.
+      liveEntries.push({ at: "2026-12-24T10:00:15Z", kind: "user", tool: null, text: "Run tests" });
+      drawerCtrl.renderSeatTranscript();
+      const liveFoldAfterAppend = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(
+        liveFoldAfterAppend?.open,
+        true,
+        "fold relayed from fallback to live must stay open across subsequent live appends",
+      );
+
+      // 5b. Collapsing after `synced` stays closed on subsequent appends (fallback keys were cleared).
+      assert.ok(liveFoldAfterAppend !== undefined);
+      liveFoldAfterAppend.open = false;
+      liveEntries.push({
+        at: "2026-12-24T10:00:16Z",
+        kind: "assistant",
+        tool: null,
+        text: "All green.",
+      });
+      drawerCtrl.renderSeatTranscript();
+      const collapsedAfterSynced = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(
+        collapsedAfterSynced?.open,
+        false,
+        "collapsing fold after synced must stay closed on subsequent appends",
+      );
+
+      // Re-open live fold before testing live-to-fallback transition.
+      assert.ok(collapsedAfterSynced !== undefined);
+      collapsedAfterSynced.open = true;
+
+      // 6. Live-to-fallback transition (e.g. reconnect clearing live entries) also preserves open state.
+      liveEntries.length = 0;
+      drawerCtrl.renderSeatTranscript();
+      const backToFallbackFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(
+        backToFallbackFold?.open,
+        true,
+        "open live fold must stay open when source falls back to status transcript",
+      );
+
+      // 6b. Mid-replay collapse before `synced` must stay closed when later steps of the same fold arrive.
+      liveEntries.push({
+        at: "2026-12-24T10:00:00Z",
+        kind: "user",
+        tool: null,
+        text: "Check build",
+      });
+      drawerCtrl.renderSeatTranscript();
+      liveEntries.push({
+        at: "2026-12-24T10:00:05Z",
+        kind: "tool_call",
+        tool: "run_command",
+        text: "pnpm build",
+      });
+      drawerCtrl.renderSeatTranscript();
+      const midReplayFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(midReplayFold?.open, true);
+      assert.ok(midReplayFold !== undefined);
+      midReplayFold.open = false;
+      liveEntries.push({
+        at: "2026-12-24T10:00:08Z",
+        kind: "tool_result",
+        tool: "run_command",
+        text: "ok",
+      });
+      drawerCtrl.renderSeatTranscript();
+      const stillClosedMidReplay = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(
+        stillClosedMidReplay?.open,
+        false,
+        "mid-replay collapse must stay closed even when sibling step fallback key arrives",
+      );
+      drawerCtrl.renderSeatTranscript({ replaySynced: true });
+
+      // 7. Live-to-fallback collapse survives returning to live entry-by-entry again.
+      liveEntries.length = 0;
+      drawerCtrl.renderSeatTranscript();
+      const fallbackBeforeFinalReplay = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.ok(fallbackBeforeFinalReplay !== undefined);
+      fallbackBeforeFinalReplay.open = false;
+      liveEntries.push(
+        { at: "2026-12-24T10:00:00Z", kind: "user", tool: null, text: "Check build" },
+        { at: "2026-12-24T10:00:05Z", kind: "tool_call", tool: "run_command", text: "pnpm build" },
+        { at: "2026-12-24T10:00:08Z", kind: "tool_result", tool: "run_command", text: "ok" },
+        { at: "2026-12-24T10:00:10Z", kind: "assistant", tool: null, text: "Build succeeded." },
+      );
+      drawerCtrl.renderSeatTranscript();
+      drawerCtrl.renderSeatTranscript({ forceScrollBottom: true, replaySynced: true });
+      const closedLiveFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(
+        closedLiveFold?.open,
+        false,
+        "pre-toggle collapse on fallback must stay closed after returning to live",
+      );
     } finally {
       dom.restore();
     }
@@ -3626,6 +4566,1522 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       alpha.listeners["mouseleave"]?.[0]?.({});
       assert.equal(beta.classList.contains("is-dim"), false);
       assert.deepEqual(focusLog, [null, "line:alpha", null]);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("renders borderless single-clip frosted-grain Morandi pebbles and supports draggable resource cards", () => {
+    const dom = installFakeDom(["cosmos-viewport", "cosmos-stage", "cosmos-tooltip"]);
+    try {
+      const vp = dom.el("cosmos-viewport") as unknown as Record<string, unknown>;
+      const stage = dom.el("cosmos-stage");
+      const tip = dom.el("cosmos-tooltip") as unknown as Record<string, unknown>;
+      vp["clientWidth"] = 1200;
+      vp["clientHeight"] = 620;
+      vp["getBoundingClientRect"] = () => ({ left: 0, top: 0, width: 1200, height: 620 });
+      tip["style"] = {};
+      tip["offsetWidth"] = 200;
+      tip["offsetHeight"] = 48;
+
+      const savedLog: Map<string, { x: number; y: number }>[] = [];
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: vp as never,
+        stageEl: stage as never,
+        tooltipEl: tip as never,
+        currentLine: "alpha",
+        islands: [
+          {
+            line: "alpha",
+            mode: "star",
+            team: false,
+            hubName: "hub",
+            seats: [
+              { seat: "hub", state: "working" },
+              { seat: "ui", state: "idle" },
+            ],
+            blockedCount: 0,
+            workingCount: 1,
+            waitCount: 0,
+            doneTasks: 1,
+            totalTasks: 2,
+          },
+          {
+            line: "beta",
+            mode: "mesh",
+            team: false,
+            hubName: null,
+            seats: [{ seat: "qa", state: "blocked" }],
+            blockedCount: 1,
+            workingCount: 0,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: {
+          devices: [
+            {
+              id: "dev:mac",
+              kind: "device",
+              label: "mac-studio",
+              sub: "LOCAL",
+              level: "ok",
+              local: true,
+              contended: true,
+              totalSeats: 3,
+              lines: [
+                { line: "alpha", seats: 2, working: 1, blocked: 0 },
+                { line: "beta", seats: 1, working: 0, blocked: 1 },
+              ],
+            },
+          ],
+          quotas: [],
+        },
+        offsets: new Map(),
+        focusKey: null,
+        onPositionsChange: (m) => savedLog.push(new Map(m)),
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+
+      const svg = stage.children[0];
+      assert.ok(svg !== undefined && svg.tag === "svg");
+      // Cached seamless 180x180 pure-SVG film-grain pattern & single-clip borderless surfaces
+      const grainPat = dom.findAll(
+        svg,
+        (n) => n.tag === "pattern" && n.attrs["id"] === "c-grain-tile",
+      )[0];
+      assert.ok(grainPat !== undefined, "cached SVG film-grain pattern must be mounted");
+      const surfaces = dom.findAll(svg, (n) => n.attrs["data-pebble-surface"] !== undefined);
+      assert.equal(surfaces.length, 2);
+      assert.ok(
+        surfaces.every((s) => (s.attrs["clip-path"] ?? "").startsWith("url(#c-pclip-")),
+        "every pebble surface must clip through a single silhouette path (zero anti-alias fringe)",
+      );
+      const grainRects = dom.findAll(svg, (n) => n.attrs["class"] === "c-pebble-grain");
+      assert.equal(grainRects.length, 2);
+      assert.ok(grainRects.every((r) => r.attrs["fill"] === "url(#c-grain-tile)"));
+
+      // Resource card drag translates the card and persists `res:<id>` coordinates
+      const resEl = dom.findAll(svg, (n) => n.attrs["data-cosmos-res"] === "dev:mac")[0];
+      assert.ok(resEl !== undefined);
+      (svg as unknown as Record<string, unknown>)["getBoundingClientRect"] = () => ({
+        left: 0,
+        top: 0,
+        width: 1200,
+        height: 620,
+      });
+      resEl.listeners["pointerdown"]?.[0]?.({
+        button: 0,
+        pointerId: 1,
+        clientX: 600,
+        clientY: 500,
+        preventDefault: () => {},
+        stopPropagation: () => {},
+      } as never);
+      resEl.listeners["pointermove"]?.[0]?.({
+        pointerId: 1,
+        pointerType: "mouse",
+        buttons: 1,
+        clientX: 680,
+        clientY: 460,
+      } as never);
+      resEl.listeners["pointerup"]?.[0]?.({ pointerId: 1 } as never);
+      assert.ok(savedLog.length >= 1, "dragging resource card must persist updated position");
+      assert.ok(savedLog[savedLog.length - 1]?.has("res:dev:mac"));
+      assert.ok((resEl.attrs["transform"] ?? "").startsWith("translate("));
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("constellation sorts seats by urgency with +N overflow, encodes 4 distinct shapes, splits failed/blocked badges, omits fake progress arcs, respects prefers-reduced-motion, and keeps near/at tethers styled at rest", () => {
+    const dom = installFakeDom(["cosmos-viewport", "cosmos-stage", "cosmos-tooltip"]);
+    const g = globalThis as Record<string, unknown>;
+    const prevMatchMedia = g["window"]
+      ? (g["window"] as Record<string, unknown>)["matchMedia"]
+      : undefined;
+    const prevRaf = g["requestAnimationFrame"];
+    try {
+      const vp = dom.el("cosmos-viewport") as unknown as Record<string, unknown>;
+      const stage = dom.el("cosmos-stage");
+      const tip = dom.el("cosmos-tooltip") as unknown as Record<string, unknown>;
+      vp["clientWidth"] = 1470;
+      vp["clientHeight"] = 760;
+      vp["getBoundingClientRect"] = () => ({ left: 0, top: 0, width: 1470, height: 760 });
+      tip["style"] = {};
+      tip["offsetWidth"] = 220;
+      tip["offsetHeight"] = 52;
+
+      // 17 non-hub seats where late entries are failed & blocked -> urgency sort must promote them first + render "+7"
+      const manySeats = [
+        { seat: "hub", state: "working" },
+        ...Array.from({ length: 13 }, (_, i) => ({
+          seat: `idle-${String(i).padStart(2, "0")}`,
+          state: "idle",
+        })),
+        { seat: "work-01", state: "working" },
+        { seat: "late-blk-1", state: "blocked" },
+        { seat: "late-blk-2", state: "blocked" },
+        { seat: "late-fail-1", state: "failed" },
+      ];
+
+      let rafCount = 0;
+      (globalThis as Record<string, unknown>)["requestAnimationFrame"] = () => {
+        rafCount += 1;
+        return rafCount;
+      };
+      const win = (globalThis as Record<string, unknown>)["window"] as Record<string, unknown>;
+      win["matchMedia"] = (q: string) => ({
+        matches: q.includes("prefers-reduced-motion"),
+        media: q,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      });
+
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: vp as never,
+        stageEl: stage as never,
+        tooltipEl: tip as never,
+        currentLine: "fleet",
+        islands: [
+          {
+            line: "fleet",
+            mode: "star",
+            team: false,
+            hubName: "hub",
+            seats: manySeats,
+            blockedCount: 3,
+            workingCount: 2,
+            waitCount: 0,
+            doneTasks: 2,
+            totalTasks: 5,
+          },
+          {
+            line: "quiet",
+            mode: "mesh",
+            team: false,
+            hubName: null,
+            seats: [{ seat: "a", state: "idle" }],
+            blockedCount: 0,
+            workingCount: 0,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: {
+          devices: [],
+          quotas: [
+            {
+              id: "quota:claude",
+              kind: "quota",
+              label: "claude",
+              sub: "100%",
+              level: "at",
+              usedPct: 100,
+              host: "claude-code",
+              contended: true,
+              totalSeats: 18,
+              lines: [
+                { line: "fleet", seats: 17, working: 2, blocked: 3 },
+                { line: "quiet", seats: 1, working: 0, blocked: 0 },
+              ],
+            },
+          ],
+        },
+        offsets: new Map(),
+        focusKey: null,
+        animateEnter: true,
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+
+      assert.equal(
+        rafCount,
+        0,
+        "prefers-reduced-motion must settle synchronously without scheduling rAF drift",
+      );
+
+      const svg = stage.children[0];
+      assert.ok(svg !== undefined);
+      const fleetIsl = dom.findAll(svg, (n) => n.attrs["data-const-line"] === "fleet")[0];
+      assert.ok(fleetIsl !== undefined);
+
+      // Urgency-sorted seat shapes (failed cross, blocked exclamation, working filled, idle hollow) + "+7"
+      const shapes = dom.findAll(fleetIsl, (n) => n.attrs["data-seat-shape"] !== undefined);
+      assert.equal(shapes.length, 10, "at most 10 seat shapes render around the core");
+      assert.equal(
+        shapes[0]?.attrs["data-seat-shape"],
+        "cross",
+        "failed seat sorts first as cross",
+      );
+      assert.equal(
+        shapes[1]?.attrs["data-seat-shape"],
+        "exclamation",
+        "blocked seats follow failed as exclamation marks",
+      );
+      assert.equal(shapes[2]?.attrs["data-seat-shape"], "exclamation");
+      assert.equal(
+        shapes[3]?.attrs["data-seat-shape"],
+        "filled",
+        "working seat renders as filled circle",
+      );
+      assert.equal(
+        shapes[4]?.attrs["data-seat-shape"],
+        "hollow",
+        "idle seats render as hollow rings",
+      );
+      const overflowEl = dom.findAll(
+        fleetIsl,
+        (n) => n.attrs["data-seat-overflow"] !== undefined,
+      )[0];
+      assert.equal(overflowEl?.textContent, "+7", "17 non-hub seats show +7 overflow");
+
+      // Split failed vs blocked badge
+      const badgeEl = dom.findAll(fleetIsl, (n) => n.attrs["data-isl-badge"] !== undefined)[0];
+      assert.equal(badgeEl?.attrs["data-isl-badge"], "1 failed · 2 blocked");
+
+      // Real progress arc renders when totalTasks > 0, and is omitted when totalTasks === 0
+      const fleetOrbit = dom.findAll(svg, (n) => n.attrs["data-pebble-orbit"] === "fleet")[0];
+      const quietOrbit = dom.findAll(svg, (n) => n.attrs["data-pebble-orbit"] === "quiet")[0];
+      assert.equal(fleetOrbit?.attrs["data-has-progress"], "1");
+      assert.equal(fleetOrbit?.attrs["visibility"], undefined);
+      assert.equal(quietOrbit?.attrs["data-has-progress"], "0");
+      assert.equal(quietOrbit?.attrs["visibility"], "hidden");
+      const quietHi = quietOrbit
+        ? dom.findAll(quietOrbit, (n) => n.attrs["class"] === "c-orbit-hi")[0]
+        : undefined;
+      assert.equal(quietHi?.attrs["d"], "", "no fake progress arc path when totalTasks === 0");
+
+      // Hover under reduced motion must not wake rAF breathing
+      fleetIsl.listeners["mouseenter"]?.[0]?.({} as never);
+      fleetIsl.listeners["mouseleave"]?.[0]?.({} as never);
+      assert.equal(rafCount, 0, "hover under prefers-reduced-motion must not schedule rAF");
+
+      // Critical quota tethers carry is-crit class for rest visibility
+      const critTethers = dom.findAll(
+        svg,
+        (n) =>
+          (n.attrs["class"] ?? "").includes("c-tether") &&
+          (n.attrs["class"] ?? "").includes("is-crit"),
+      );
+      assert.equal(critTethers.length, 2);
+    } finally {
+      const win = g["window"] as Record<string, unknown> | undefined;
+      if (win !== undefined && prevMatchMedia !== undefined) win["matchMedia"] = prevMatchMedia;
+      g["requestAnimationFrame"] = prevRaf;
+      dom.restore();
+    }
+  });
+
+  it("shows unreported with zero percentages and zero bars across overview, resource cards, and Ops when no quota source exists, and omits P1 on unprioritized blocked seats (#646)", () => {
+    const dom = installFakeDom([
+      "territory-viewport",
+      "territory-graph",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "attention-swimlane",
+      "canvas-stage",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+      "cosmos-viewport",
+      "cosmos-stage",
+      "cosmos-tooltip",
+      "accounts",
+    ]);
+    try {
+      const tvp = dom.el("territory-viewport") as unknown as Record<string, unknown>;
+      tvp["clientWidth"] = 1200;
+      tvp["getBoundingClientRect"] = () => ({ left: 0, top: 0, width: 1200, height: 600 });
+      const cvp = dom.el("cosmos-viewport") as unknown as Record<string, unknown>;
+      cvp["clientWidth"] = 1200;
+      cvp["clientHeight"] = 600;
+      cvp["getBoundingClientRect"] = () => ({ left: 0, top: 0, width: 1200, height: 600 });
+      const tip = dom.el("cosmos-tooltip") as unknown as Record<string, unknown>;
+      tip["style"] = {};
+      tip["offsetWidth"] = 200;
+      tip["offsetHeight"] = 48;
+
+      const atSig: SeatSignals = {
+        question: null,
+        context: { state: "unknown", reason: "not_read" },
+        background: { state: "unknown", reason: "not_read" },
+        quota_level: "at",
+      };
+      const blockedSig: SeatSignals = {
+        question: {
+          kind: "permission",
+          tool: "Bash",
+          text: "Run command?",
+          options: null,
+          since: "2026-12-24T11:59:00Z",
+        },
+        context: { state: "unknown", reason: "not_read" },
+        background: { state: "unknown", reason: "not_read" },
+        quota_level: "ok",
+      };
+      const unknownSig: SeatSignals = {
+        question: null,
+        context: { state: "unknown", reason: "not_read" },
+        background: { state: "unknown", reason: "not_read" },
+        quota_level: "unknown",
+      };
+
+      const objs = new Map<string, Record<string, unknown>>([
+        [
+          "hub",
+          {
+            seat: "hub",
+            user: "alice",
+            host: "claude-code",
+            account: "~/.claude-work",
+            state: "working",
+            instance: "i0",
+            signals: atSig,
+          },
+        ],
+        [
+          "s1",
+          {
+            seat: "s1",
+            user: "alice",
+            host: "claude-code",
+            account: "~/.claude-work",
+            state: "blocked",
+            instance: "i1",
+            signals: blockedSig,
+          },
+        ],
+        [
+          "s2",
+          {
+            seat: "s2",
+            user: "alice",
+            host: "dsh",
+            account: "~/.dsh",
+            state: "idle",
+            instance: "i2",
+            signals: unknownSig,
+          },
+        ],
+        [
+          "s3",
+          {
+            seat: "s3",
+            user: "alice",
+            host: "codex",
+            account: null,
+            state: "idle",
+            instance: "i3",
+            signals: unknownSig,
+          },
+        ],
+        [
+          "s4",
+          {
+            seat: "s4",
+            user: "alice",
+            host: "claude-code",
+            account: "~/.claude-work",
+            state: "idle",
+            instance: "i4",
+            signals: unknownSig,
+          },
+        ],
+        [
+          "s5",
+          {
+            seat: "s5",
+            user: "alice",
+            host: "claude-code",
+            account: "~/.claude-work",
+            state: "idle",
+            instance: "i5",
+            signals: unknownSig,
+          },
+        ],
+      ]);
+
+      // --- A. Without any local.status.accounts[].quota source ---
+      renderTerritoryCanvas({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: tvp as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        swimlaneEl: dom.el("attention-swimlane") as never,
+        stageEl: dom.el("canvas-stage") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        objects: objs,
+        line: "alpha",
+        rules: { version: 2, star: { hub: "hub" } },
+        messages: new Map(),
+        threads: new Map(),
+        seenPairs: new Set(),
+        localDevice: "mac-mini",
+        me: "alice",
+        localAccounts: [],
+        lens: "flow",
+        permActor: "__person__",
+        permDryVerdict: null,
+        showRules: false,
+        activeOnly: false,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Set(),
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+
+      const rail = dom.el("account-rail");
+      const railText = dom
+        .findAll(rail, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        railText.includes("quota reached"),
+        `overview rail must show level in words for quota_level=at without percentage, got: ${railText}`,
+      );
+      assert.ok(
+        railText.includes("unreported"),
+        `overview rail must say unreported for quota_level=unknown, got: ${railText}`,
+      );
+      assert.equal(
+        /\d+%/.test(railText),
+        false,
+        `overview rail must show zero percentage digits without a source, got: ${railText}`,
+      );
+      assert.equal(
+        dom.findAll(rail, (n) => n.className.includes("ar-meter")).length,
+        0,
+        "overview rail must render zero bars when unreported",
+      );
+      assert.equal(
+        railText.includes("~/.codex"),
+        false,
+        "overview rail must not fabricate ~/.codex for unknown account",
+      );
+
+      // Blocked seat with no priority must not show a P1 tag in attention swimlane
+      const lane = dom.el("attention-swimlane");
+      const laneTags = dom
+        .findAll(lane, (n) => n.className.includes("attn-tag"))
+        .map((n) => n.textContent);
+      assert.equal(
+        laneTags.includes("P1"),
+        false,
+        `unprioritized blocked seat must not render P1 tag, got: ${JSON.stringify(laneTags)}`,
+      );
+
+      // Star-Island resource cards with no quota source: at-level says "quota reached", unknown says "unreported", 0 percentages, 0 bars
+      const resNoSource = sharedResourceGraph(
+        [{ line: "alpha", objects: objs }],
+        "mac-mini",
+        "alice",
+        [],
+      );
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: cvp as never,
+        stageEl: dom.el("cosmos-stage") as never,
+        tooltipEl: tip as never,
+        currentLine: "alpha",
+        islands: [
+          {
+            line: "alpha",
+            mode: "star",
+            team: false,
+            hubName: "hub",
+            seats: [...objs.values()],
+            blockedCount: 1,
+            workingCount: 1,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: resNoSource,
+        offsets: new Map(),
+        focusKey: null,
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+      const cosmosSvg = dom.el("cosmos-stage").children[0];
+      assert.ok(cosmosSvg !== undefined);
+      const quotaCards = dom.findAll(cosmosSvg, (n) =>
+        (n.attrs["data-cosmos-res"] ?? "").startsWith("quota:"),
+      );
+      assert.ok(quotaCards.length >= 2);
+      const atCard = dom.findAll(
+        cosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:claude-code|~/.claude-work",
+      )[0];
+      const unkCard = dom.findAll(
+        cosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:dsh|~/.dsh",
+      )[0];
+      assert.ok(atCard !== undefined && unkCard !== undefined);
+      const atCardText = dom
+        .findAll(atCard, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        atCardText.includes("quota reached") && !atCardText.includes("unreported"),
+        `level-only at card must say "quota reached" (never "unreported"), got: ${atCardText}`,
+      );
+      const unkCardText = dom
+        .findAll(unkCard, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        unkCardText.includes("unreported"),
+        `unknown card must say unreported, got: ${unkCardText}`,
+      );
+      for (const qc of quotaCards) {
+        const cardText = dom
+          .findAll(qc, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.equal(
+          /\d+%/.test(cardText),
+          false,
+          `resource card must show zero percentages without source, got: ${cardText}`,
+        );
+        assert.equal(
+          dom.findAll(
+            qc,
+            (n) =>
+              (n.attrs["class"] ?? "").includes("t-ctx-track") ||
+              (n.attrs["class"] ?? "").includes("t-ctx-fill"),
+          ).length,
+          0,
+          "resource card must render zero bars when no percentage exists",
+        );
+      }
+      // Hovering level-only at card must NOT produce contradictory "unreported · quota reached" tooltip
+      atCard.listeners["mouseenter"]?.[0]?.({});
+      const atTipText = dom
+        .findAll(dom.el("cosmos-tooltip"), () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        atTipText.includes("quota reached") && !atTipText.includes("unreported"),
+        `tooltip must not contradict itself, got: ${atTipText}`,
+      );
+
+      // Ops accounts rack with no quota source
+      const opsPage = {
+        line: "alpha",
+        rawAccountsList: [
+          {
+            host: "claude-code",
+            config_dir: "~/.claude-work",
+            default: true,
+            hook: "installed",
+            sessions: "2",
+          },
+          {
+            host: "codex",
+            config_dir: "~/.codex",
+            default: false,
+            hook: "installed",
+            sessions: "1",
+          },
+          { host: "dsh", config_dir: "~/.dsh", default: false, hook: "installed", sessions: "1" },
+        ],
+        localRawStatus: { adapters: [], accounts: [] as AccountStatus[] },
+      };
+      const ops = createOpsViewController({
+        page: opsPage as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        showError: () => {},
+        showReceipt: () => {},
+        draw: () => {},
+      });
+      ops.renderAccountsRack();
+      const opsQuotaTags = dom.findAll(
+        dom.el("accounts"),
+        (n) => n.attrs["data-acct-quota"] === "1",
+      );
+      assert.equal(opsQuotaTags.length, 3);
+      for (const tag of opsQuotaTags) {
+        assert.equal(tag.textContent, "unreported");
+        assert.equal(/\d+%/.test(tag.textContent), false);
+      }
+
+      // --- B. With real local.status.accounts[].quota telemetry (known + absolute time, limited + absolute time, unknown) ---
+      const now = Date.now();
+      const workObsIso = new Date(now - 5 * 60_000).toISOString();
+      const limSinceIso = new Date(now - 12 * 60_000).toISOString();
+      const workObsTime = formatQuotaObservedAt(workObsIso, now);
+      const limSinceTime = formatQuotaObservedAt(limSinceIso, now);
+      const liveAccounts: AccountStatus[] = [
+        {
+          account_ref: "ref_work",
+          host: "claude-code",
+          account_label: "~/.claude-work",
+          config_dir: "~/.claude-work",
+          quota: {
+            state: "known",
+            level: "ok",
+            source: "statusline",
+            observed_at: workObsIso,
+            windows: [{ group: null, name: "five_hour", used_percent: 62, resets_at: null }],
+          },
+        },
+        {
+          account_ref: "ref_codex",
+          host: "codex",
+          account_label: "~/.codex",
+          config_dir: "~/.codex",
+          quota: {
+            state: "limited",
+            since: limSinceIso,
+            source: "hook",
+          },
+        },
+        {
+          account_ref: "ref_dsh",
+          host: "dsh",
+          account_label: "~/.dsh",
+          config_dir: "~/.dsh",
+          quota: { state: "unknown", reason: "unsupported_host" },
+        },
+      ];
+
+      opsPage.localRawStatus = { adapters: [], accounts: liveAccounts };
+      ops.renderAccountsRack();
+      const liveOpsTexts = dom
+        .findAll(dom.el("accounts"), (n) => n.attrs["data-acct-quota"] === "1")
+        .map((n) => n.textContent);
+      assert.ok(
+        liveOpsTexts.includes(`62% · ${workObsTime}`),
+        `Ops must show real % and absolute time, got: ${JSON.stringify(liveOpsTexts)}`,
+      );
+      assert.ok(
+        liveOpsTexts.includes(`limited · ${limSinceTime}`),
+        `Ops must show limited + absolute time without fake 100%, got: ${JSON.stringify(liveOpsTexts)}`,
+      );
+      assert.ok(
+        liveOpsTexts.includes("unreported"),
+        `Ops must show unreported for unknown host, got: ${JSON.stringify(liveOpsTexts)}`,
+      );
+
+      renderTerritoryCanvas({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: tvp as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        swimlaneEl: dom.el("attention-swimlane") as never,
+        stageEl: dom.el("canvas-stage") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        objects: objs,
+        line: "alpha",
+        rules: { version: 2, star: { hub: "hub" } },
+        messages: new Map(),
+        threads: new Map(),
+        seenPairs: new Set(),
+        localDevice: "mac-mini",
+        me: "alice",
+        localAccounts: liveAccounts as never,
+        lens: "flow",
+        permActor: "__person__",
+        permDryVerdict: null,
+        showRules: false,
+        activeOnly: false,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Set(),
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+      const liveRailText = dom
+        .findAll(rail, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        liveRailText.includes(`62% · ${workObsTime}`),
+        `overview rail must render live 62% · ${workObsTime}, got: ${liveRailText}`,
+      );
+      assert.equal(
+        dom.findAll(rail, (n) => n.className.includes("ar-meter")).length,
+        1,
+        "only the known account renders a bar",
+      );
+
+      // Star-Island resource cards with live AccountStatus[]: known renders 62% · HH:MM + bar, unknown renders unreported + 0 bars
+      const resLive = sharedResourceGraph(
+        [{ line: "alpha", objects: objs }],
+        "mac-mini",
+        "alice",
+        liveAccounts as never,
+        now,
+      );
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: cvp as never,
+        stageEl: dom.el("cosmos-stage") as never,
+        tooltipEl: tip as never,
+        currentLine: "alpha",
+        islands: [
+          {
+            line: "alpha",
+            mode: "star",
+            team: false,
+            hubName: "hub",
+            seats: [...objs.values()],
+            blockedCount: 1,
+            workingCount: 1,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: resLive,
+        offsets: new Map(),
+        focusKey: null,
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+      const liveCosmosSvg = dom.el("cosmos-stage").children[0];
+      assert.ok(liveCosmosSvg !== undefined);
+      const knownCard = dom.findAll(
+        liveCosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:claude-code|~/.claude-work",
+      )[0];
+      const unknownCard = dom.findAll(
+        liveCosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:dsh|~/.dsh",
+      )[0];
+      assert.ok(knownCard !== undefined && unknownCard !== undefined);
+      const knownCardText = dom
+        .findAll(knownCard, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        knownCardText.includes(`62% · ${workObsTime}`),
+        `known resource card must show 62% · ${workObsTime}, got: ${knownCardText}`,
+      );
+      assert.ok(
+        dom.findAll(knownCard, (n) => (n.attrs["class"] ?? "").includes("t-ctx-fill")).length === 1,
+        "known resource card renders its quota bar",
+      );
+      const unknownCardText = dom
+        .findAll(unknownCard, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(unknownCardText.includes("unreported"));
+      assert.equal(/\d+%/.test(unknownCardText), false);
+      assert.equal(
+        dom.findAll(unknownCard, (n) => (n.attrs["class"] ?? "").includes("t-ctx-fill")).length,
+        0,
+        "unknown resource card renders zero bar",
+      );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("displays account_label on cards, chips, and Ops rows while keeping full paths in tooltips (#649)", async () => {
+    const dom = installFakeDom([
+      "territory-graph",
+      "canvas-viewport",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "attention-swimlane",
+      "canvas-stage",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+      "cosmos-viewport",
+      "cosmos-stage",
+      "cosmos-tooltip",
+      "accounts",
+    ]);
+    try {
+      const tvp = Object.assign(dom.el("canvas-viewport"), {
+        clientWidth: 1100,
+        clientHeight: 620,
+      });
+      const cvp = Object.assign(dom.el("cosmos-viewport"), {
+        clientWidth: 1100,
+        clientHeight: 620,
+      });
+
+      const now = Date.now();
+      const obsIso = new Date(now - 3 * 60_000).toISOString();
+      const workPath = "/Users/alice/.claude-work";
+      const personalPath = "/Users/alice/.claude-personal";
+      const liveAccounts: AccountStatus[] = [
+        {
+          account_ref: "ref_work",
+          host: "claude-code",
+          account_label: "work",
+          config_dir: workPath,
+          quota: {
+            state: "known",
+            level: "near",
+            source: "statusline",
+            observed_at: obsIso,
+            windows: [{ group: null, name: "five_hour", used_percent: 82, resets_at: null }],
+          },
+        },
+        {
+          account_ref: "ref_personal",
+          host: "claude-code",
+          account_label: "personal",
+          config_dir: personalPath,
+          quota: {
+            state: "known",
+            level: "ok",
+            source: "statusline",
+            observed_at: obsIso,
+            windows: [{ group: null, name: "five_hour", used_percent: 25, resets_at: null }],
+          },
+        },
+      ];
+      const objs = new Map<string, Record<string, unknown>>([
+        [
+          "s-work",
+          {
+            seat: "s-work",
+            user: "alice",
+            host: "claude-code",
+            account: workPath,
+            account_label: "work",
+            account_ref: "ref_work",
+            state: "working",
+            instance: "i1",
+          },
+        ],
+        [
+          "s-personal",
+          {
+            seat: "s-personal",
+            user: "alice",
+            host: "claude-code",
+            account: personalPath,
+            account_label: "personal",
+            account_ref: "ref_personal",
+            state: "idle",
+            instance: "i2",
+          },
+        ],
+      ]);
+
+      // 1. Overview #account-rail chips display "work" & "personal" (never "/Users/…") and keep full paths in title
+      renderTerritoryCanvas({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: tvp as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        swimlaneEl: dom.el("attention-swimlane") as never,
+        stageEl: dom.el("canvas-stage") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        objects: objs,
+        line: "alpha",
+        rules: null,
+        messages: new Map(),
+        threads: new Map(),
+        seenPairs: new Set(),
+        localDevice: "mac-mini",
+        me: "alice",
+        localAccounts: liveAccounts as never,
+        lens: "flow",
+        permActor: "__person__",
+        permDryVerdict: null,
+        showRules: false,
+        activeOnly: false,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Set(),
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+      const chips = dom.findAll(dom.el("account-rail"), (n) => n.className.includes("ar-chip"));
+      assert.equal(chips.length, 2);
+      const chipLabels = chips.map((c) => c.children[1]?.textContent ?? "");
+      assert.deepEqual(chipLabels, ["work", "personal"]);
+      assert.equal(
+        chipLabels.some((s) => s.includes("/Users")),
+        false,
+      );
+      assert.ok(
+        chips[0]?.title.includes(workPath),
+        `work chip tooltip must include full path: ${chips[0]?.title}`,
+      );
+      assert.ok(
+        chips[1]?.title.includes(personalPath),
+        `personal chip tooltip must include full path: ${chips[1]?.title}`,
+      );
+
+      // 2. Star-Island .c-res cards display "work" & "personal" and hover tooltip includes the full path
+      const resLive = sharedResourceGraph(
+        [{ line: "alpha", objects: objs }],
+        "mac-mini",
+        "alice",
+        liveAccounts as never,
+        now,
+      );
+      const cosmosTip = dom.el("cosmos-tooltip");
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: cvp as never,
+        stageEl: dom.el("cosmos-stage") as never,
+        tooltipEl: cosmosTip as never,
+        currentLine: "alpha",
+        islands: [
+          {
+            line: "alpha",
+            mode: "mesh",
+            team: false,
+            hubName: null,
+            seats: [...objs.values()],
+            blockedCount: 0,
+            workingCount: 1,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: resLive,
+        offsets: new Map(),
+        focusKey: null,
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+      const cosmosSvg = dom.el("cosmos-stage").children[0];
+      assert.ok(cosmosSvg !== undefined);
+      const workCard = dom.findAll(
+        cosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:claude-code|ref_work",
+      )[0];
+      const personalCard = dom.findAll(
+        cosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:claude-code|ref_personal",
+      )[0];
+      assert.ok(workCard !== undefined && personalCard !== undefined);
+      const workCardName = dom.findAll(workCard, (n) => n.attrs["class"] === "c-res-name")[0];
+      const personalCardName = dom.findAll(
+        personalCard,
+        (n) => n.attrs["class"] === "c-res-name",
+      )[0];
+      assert.equal(workCardName?.textContent, "work");
+      assert.equal(personalCardName?.textContent, "personal");
+      workCard.dispatch("mouseenter");
+      const workTipText = dom
+        .findAll(cosmosTip, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        workTipText.includes(workPath),
+        `cosmos quota tooltip must include full path ${workPath}, got: ${workTipText}`,
+      );
+      personalCard.dispatch("mouseenter");
+      const personalTipText = dom
+        .findAll(cosmosTip, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        personalTipText.includes(personalPath),
+        `cosmos quota tooltip must include full path ${personalPath}, got: ${personalTipText}`,
+      );
+
+      // 3. Ops #accounts rows display "work" & "personal" while row.title preserves full paths
+      const opsPage = {
+        line: "alpha",
+        rawAccountsList: [
+          {
+            host: "claude-code",
+            config_dir: workPath,
+            default: true,
+            hook: "installed",
+            sessions: "listed",
+            account_ref: "ref_work",
+            label: "work",
+          },
+          {
+            host: "claude-code",
+            config_dir: personalPath,
+            default: false,
+            hook: "installed",
+            sessions: "listed",
+            account_ref: "ref_personal",
+          },
+        ],
+        localRawStatus: { adapters: [], accounts: liveAccounts },
+      };
+      const opsCtrl = createOpsViewController({
+        page: opsPage as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        showError: () => {},
+        showReceipt: () => {},
+        draw: () => {},
+      });
+      opsCtrl.renderAccountsRack();
+      const rows = dom.findAll(dom.el("accounts"), (n) => n.className === "acct-row-item");
+      assert.equal(rows.length, 2);
+      const rowLabels = rows.map(
+        (r) => dom.findAll(r, (n) => n.className === "acct-dir")[0]?.textContent ?? "",
+      );
+      assert.deepEqual(rowLabels, ["work", "personal"]);
+      assert.ok(rows[0]?.title.includes(workPath), `ops row title must include ${workPath}`);
+      assert.ok(
+        rows[1]?.title.includes(personalPath),
+        `ops row title must include ${personalPath}`,
+      );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("renders <label> · <device> for remote accounts alongside same-named local accounts and floors 99.6% context in attention card and drawer (#650)", async () => {
+    const dom = installFakeDom([
+      "territory-graph",
+      "canvas-viewport",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "attention-swimlane",
+      "canvas-stage",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+      "cosmos-viewport",
+      "cosmos-stage",
+      "cosmos-tooltip",
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-bg-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-now",
+      "drawer-compose-hint",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-notice",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "triage-dock",
+    ]);
+    try {
+      const tvp = Object.assign(dom.el("canvas-viewport"), {
+        clientWidth: 1100,
+        clientHeight: 620,
+      });
+      const cvp = Object.assign(dom.el("cosmos-viewport"), {
+        clientWidth: 1100,
+        clientHeight: 620,
+      });
+      const now = Date.now();
+      const obsIso = new Date(now - 2 * 60_000).toISOString();
+      const workPath = "/Users/alice/.claude-work";
+      const personalPath = "/Users/alice/.claude-personal";
+      const localAccounts: AccountStatus[] = [
+        {
+          account_ref: "ref_local_work",
+          host: "claude-code",
+          account_label: "work",
+          config_dir: workPath,
+          quota: {
+            state: "known",
+            level: "ok",
+            source: "statusline",
+            observed_at: obsIso,
+            windows: [{ group: null, name: "five_hour", used_percent: 42, resets_at: null }],
+          },
+        },
+        {
+          account_ref: "ref_local_personal",
+          host: "claude-code",
+          account_label: "personal",
+          config_dir: personalPath,
+          quota: {
+            state: "known",
+            level: "ok",
+            source: "statusline",
+            observed_at: obsIso,
+            windows: [{ group: null, name: "five_hour", used_percent: 18, resets_at: null }],
+          },
+        },
+      ];
+      const remoteAccounts: RemoteAccount[] = [
+        {
+          account_ref: "ref_laptop_work",
+          host: "claude-code",
+          account_label: "work",
+          device_name: "laptop",
+          quota: {
+            state: "known",
+            level: "near",
+            source: "statusline",
+            observed_at: obsIso,
+            windows: [{ group: null, name: "five_hour", used_percent: 81, resets_at: null }],
+          },
+        },
+      ];
+      const combinedAccounts = [...localAccounts, ...remoteAccounts];
+
+      const ctx996: SeatSignals = {
+        question: null,
+        context: {
+          state: "known",
+          used_percent: 99.6,
+          window_tokens: 200_000,
+          source: "statusline",
+          observed_at: obsIso,
+        },
+        background: { state: "unknown", reason: "not_read" },
+        quota_level: "ok",
+      };
+      const objs = new Map<string, Record<string, unknown>>([
+        [
+          "hub",
+          {
+            seat: "hub",
+            user: "alice",
+            host: "claude-code",
+            account: workPath,
+            account_label: "work",
+            account_ref: "ref_local_work",
+            state: "idle",
+            instance: "i0",
+          },
+        ],
+        [
+          "s-near-full",
+          {
+            seat: "s-near-full",
+            user: "alice",
+            host: "claude-code",
+            account: workPath,
+            account_label: "work",
+            account_ref: "ref_local_work",
+            state: "working",
+            instance: "i1",
+            signals: ctx996,
+          },
+        ],
+        [
+          "s-personal",
+          {
+            seat: "s-personal",
+            user: "alice",
+            host: "claude-code",
+            account: personalPath,
+            account_label: "personal",
+            account_ref: "ref_local_personal",
+            state: "idle",
+            instance: "i2",
+          },
+        ],
+        [
+          "s-remote",
+          {
+            seat: "s-remote",
+            user: "alice",
+            host: null,
+            device_name: "laptop",
+            account: null,
+            account_label: null,
+            account_ref: "ref_laptop_work",
+            state: "working",
+            instance: "laptop.1",
+          },
+        ],
+        [
+          "s-idle-a",
+          {
+            seat: "s-idle-a",
+            user: "alice",
+            host: "claude-code",
+            account: personalPath,
+            account_label: "personal",
+            account_ref: "ref_local_personal",
+            state: "idle",
+            instance: "i4",
+          },
+        ],
+        [
+          "s-idle-b",
+          {
+            seat: "s-idle-b",
+            user: "alice",
+            host: "claude-code",
+            account: personalPath,
+            account_label: "personal",
+            account_ref: "ref_local_personal",
+            state: "idle",
+            instance: "i5",
+          },
+        ],
+      ]);
+
+      // 1. Overview #account-rail distinguishes "work · laptop" (81%) from local "work" (42%) & "personal" (18%)
+      //    and #attention-swimlane displays 99% (never 100%) for 99.6% context
+      renderTerritoryCanvas({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: tvp as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        swimlaneEl: dom.el("attention-swimlane") as never,
+        stageEl: dom.el("canvas-stage") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        objects: objs,
+        line: "alpha",
+        rules: { version: 2, star: { hub: "hub" } },
+        messages: new Map(),
+        threads: new Map(),
+        seenPairs: new Set(),
+        localDevice: "desktop",
+        me: "alice",
+        localAccounts: combinedAccounts as never,
+        lens: "flow",
+        permActor: "__person__",
+        permDryVerdict: null,
+        showRules: false,
+        activeOnly: false,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Set(),
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+      const chips = dom.findAll(dom.el("account-rail"), (n) => n.className.includes("ar-chip"));
+      assert.equal(chips.length, 3);
+      const chipMap = new Map(
+        chips.map((c) => [
+          c.children[1]?.textContent ?? "",
+          {
+            quota: dom.findAll(c, (n) => n.className.includes("ar-quota"))[0]?.textContent ?? "",
+            title: c.title,
+          },
+        ]),
+      );
+      assert.ok(chipMap.get("work · laptop")?.quota.includes("81%"));
+      assert.ok(chipMap.get("work")?.quota.includes("42%"));
+      assert.ok(chipMap.get("work")?.title.includes(workPath));
+      assert.ok(chipMap.get("personal")?.quota.includes("18%"));
+      assert.ok(chipMap.get("personal")?.title.includes(personalPath));
+
+      const attnTags = dom
+        .findAll(dom.el("attention-swimlane"), (n) => n.className.includes("attn-tag"))
+        .map((n) => n.textContent);
+      assert.ok(
+        attnTags.includes("99%"),
+        `attention card must show 99% for 99.6% context, got: ${JSON.stringify(attnTags)}`,
+      );
+      assert.equal(attnTags.includes("100%"), false);
+
+      // 2. Star-Island .c-res cards show "work · laptop", "work", and "personal" untruncated
+      const resLive = sharedResourceGraph(
+        [{ line: "alpha", objects: objs }],
+        "desktop",
+        "alice",
+        combinedAccounts as never,
+        now,
+      );
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: cvp as never,
+        stageEl: dom.el("cosmos-stage") as never,
+        tooltipEl: dom.el("cosmos-tooltip") as never,
+        currentLine: "alpha",
+        islands: [
+          {
+            line: "alpha",
+            mode: "star",
+            team: false,
+            hubName: "hub",
+            seats: [...objs.values()],
+            blockedCount: 0,
+            workingCount: 2,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: resLive,
+        offsets: new Map(),
+        focusKey: null,
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+      const cosmosSvg = dom.el("cosmos-stage").children[0];
+      assert.ok(cosmosSvg !== undefined);
+      const remoteCard = dom.findAll(
+        cosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:claude-code|ref_laptop_work",
+      )[0];
+      assert.ok(remoteCard !== undefined);
+      assert.equal(
+        dom.findAll(remoteCard, (n) => n.attrs["class"] === "c-res-name")[0]?.textContent,
+        "work · laptop",
+      );
+
+      // 3. Seat Drawer renders "Context 99% · critical" for 99.6% context (never 100%)
+      const drawerPage: Record<string, unknown> = {
+        line: "alpha",
+        connected: false,
+        nextId: 1,
+        me: "alice",
+        localDevice: "desktop",
+        status: { objects: objs },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "overview",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "chat",
+        queueTickets: { begin: () => 1, current: () => true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: drawerPage as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        sendWs: () => false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+      drawerCtrl.openSeatDrawer("s-near-full");
+      await new Promise((r) => setTimeout(r, 0));
+      const healthText = dom
+        .findAll(dom.el("drawer-health-sec"), () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        healthText.includes("Context 99%"),
+        `seat drawer must display Context 99% for 99.6%, got: ${healthText}`,
+      );
+      assert.equal(healthText.includes("100%"), false);
     } finally {
       dom.restore();
     }

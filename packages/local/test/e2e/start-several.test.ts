@@ -13,7 +13,7 @@ import { CHECK_CODE, cloud, seat, seats } from "./steps.ts";
 const DOWN = "\x1b[B";
 /** The first question, answered with its `n`th choice (0: not now). */
 const several = (n: number): Answer => ({
-  when: /Several computers used together\?\n(.*\n){3}$/,
+  when: /Several computers used together\?\n[^◇]*enter choose\n.*\n$/,
   type: DOWN.repeat(n),
 });
 /** A passphrase asked; what is said beside the prompt may come after it. */
@@ -22,11 +22,13 @@ const pass = (what: string): Answer => ({
   type: PASS,
 });
 const CONFIRM: Answer[] = [
-  { when: /Confirm it now with this device's confirm key\?.*\[y\/r\/N\] $/, type: "y" },
-  pass("Passphrase of this device's confirm key, to confirm it"),
+  pass("Your batolin passphrase on this computer, to confirm it \\(Enter alone: not now\\)"),
 ];
-const CURRENT: Answer = { when: /Make team the current line .*\[Y\/n\] $/, type: "" };
-const LINES = /The lines this computer takes part in:\n> \[ \] team\n(.*\n){2}$/;
+const CURRENT: Answer = {
+  when: /Make team your default line\?\n[^◇]*enter choose\n.*\n$/,
+  type: "",
+};
+const LINES = /Which lines does this computer take part in\?\n[^◇]*team\n[^◇]*enter go on\n.*\n$/;
 
 const hub = (box: Device) =>
   box.json<{ pid: number; listen: string[]; port: number }>(["hub", "status"]);
@@ -42,6 +44,7 @@ async function two(t: TestContext) {
   const step = (d: Device, answers: Answer[], onOutput?: (x: string) => Promise<void> | null) =>
     d.cli(["start", "--several"], {
       ms: 120_000,
+      env: { NO_COLOR: "1" },
       answers,
       ...(onOutput === undefined ? {} : { onOutput }),
     });
@@ -56,11 +59,11 @@ async function two(t: TestContext) {
     const join = (address: string) =>
       step(laptop, [
         several(2),
-        { when: /The hub's address, as its computer shows it .*: $/, type: address },
-        pass("A passphrase for this device's confirm key"),
-        pass("A passphrase for this device's confirm key .*, again"),
+        { when: /The hub's address\n[^◇]*$/, type: address },
+        pass("New batolin passphrase for this computer"),
+        pass("New batolin passphrase for this computer, again"),
         {
-          when: /[\s\S]*account (\S+)\. Is it yours\? \[y\/N\] $/,
+          when: /[\s\S]*account (\S+)\. Is it yours\?[^◇]*$/,
           type: (m) => {
             const code = CHECK_CODE.exec(m[0])?.[1];
             assert.deepEqual([code, m[1]], [shown, "lan:julian"], "as box asked about");
@@ -80,24 +83,24 @@ async function two(t: TestContext) {
       box,
       [
         several(1),
-        { when: /Go on\? \[y\/N\] $/, type: "y" },
+        { when: /Go on\?[^◇]*$/, type: "y" },
         { when: /The administrator's account name: $/, type: "julian" },
-        pass("Passphrase for this device's confirm key"),
-        pass("Passphrase for this device's confirm key, again"),
-        { when: /The line your computers share .*\n> A new line…\n$/, type: "" },
-        { when: /The new line's name \[team\]: $/, type: "" },
+        pass("New batolin passphrase for this computer"),
+        pass("New batolin passphrase for this computer, again"),
+        { when: /Which line do your computers share\?\n[^◇]*● .*A new line…[^◇]*$/, type: "" },
+        { when: /The new line's name\n[^◇]*$/, type: "" },
         ...CONFIRM,
         CURRENT,
         {
-          when: /does it show the check code (\S+)\? \[y\/N\] $/,
+          when: /does it show the check code (\S+)\?[^◇]*$/,
           type: (m) => {
             shown = m[1] as string;
             return "y";
           },
         },
-        pass("Passphrase of this device's confirm key, to confirm it"),
+        pass("Your batolin passphrase on this computer, to confirm it"),
         {
-          when: /waiting for the next one/,
+          when: /Waiting for it to choose its lines[\s\S]*Enter: stop waiting; what is done stays\.\n$/,
           type: async () => {
             await other;
             return "";
@@ -106,13 +109,15 @@ async function two(t: TestContext) {
       ],
       (x) => {
         const at = /batolin device join --lan (\S+), then/.exec(x)?.[1];
-        if (at === undefined || !/waiting for the other computer to join/.test(x)) return null;
+        if (at === undefined || !/Waiting for the other computer to join/.test(x)) return null;
         assert.equal(at, "192.168.77.1", "the address other computers reach it at");
         other = join(at);
         return other.then(() => {});
       },
     );
     assert.equal(first.code, 0, first.all);
+    // start makes the hook entry before it looks for it.
+    assert.doesNotMatch(first.all, /there is no hook entry/);
     const { listen, port } = await hub(box);
     assert.deepEqual(listen, [`127.0.0.1:${port}`, `192.168.77.1:${port}`]);
     return (await other) as unknown as Ran;
@@ -160,10 +165,13 @@ describe("start --several, two computers from nothing", { skip: NOT_AMONG_FEW },
       const before = [await cloud(box), await cloud(laptop)].map((c) => c.lines);
       const again = await step(box, [
         {
-          when: /The line your computers share .*\n> team {2}\(on the hub already\)\n.*\n$/,
+          when: /Which line do your computers share\?\n[^◇]*● .*team.* \(on the hub already\)[^◇]*$/,
           type: "",
         },
-        { when: /waiting for the other computer to join \(Enter: stop waiting\)\n$/, type: "" },
+        {
+          when: /Waiting for the other computer to join\n[^◇]*Enter: stop waiting; what is done stays\.\n$/,
+          type: "",
+        },
       ]);
       assert.equal(again.code, 0, again.all);
       assert.equal((await hub(box)).pid, pid, "the same hub, running all along");
@@ -176,10 +184,8 @@ describe("start --several, two computers from nothing", { skip: NOT_AMONG_FEW },
     });
 
     await all.step("a plain start says nothing more of several computers", async () => {
-      const r = await laptop.cli(["start"], {
-        ms: 120_000,
-        answers: [{ when: /Add a path[\s\S]*$/, type: "\r" }],
-      });
+      // Nor asks anything at all: nothing new was found (0049).
+      const r = await laptop.cli(["start"], { ms: 120_000, answers: [] });
       assert.equal(r.code, 0, r.all);
       assert.match(r.all, /Next: in each session/);
       assert.doesNotMatch(r.all, /everal computers/);

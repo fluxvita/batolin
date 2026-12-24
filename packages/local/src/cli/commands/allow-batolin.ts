@@ -15,12 +15,12 @@ import { RequestError } from "../../client.ts";
 import { resolveHome } from "../../home.ts";
 import { seen } from "../../seen.ts";
 import { ALLOWED_FILE, readAllowed, recordAllowed } from "../allowed-record.ts";
+import { yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, SetupRecorder, setupConnection } from "../setup-run.ts";
 import {
   backupName,
   type ConfiguredAccounts,
-  confirm,
   type DirPlan,
   distinct,
   hookDirs,
@@ -169,7 +169,7 @@ export const accountAllowBatolin: Command = {
       const question = undo
         ? `Have Claude Code ask before batolin's commands again in ${n}?`
         : `Let sessions of ${n} run batolin's commands without asking you? They can then also message other sessions and set them to work before you see it.`;
-      if (!(await confirm(ctx, question))) {
+      if (!(await yesNo(ctx, question, true))) {
         for (const x of toWrite) {
           x.plan = null;
           x.row.result = "declined";

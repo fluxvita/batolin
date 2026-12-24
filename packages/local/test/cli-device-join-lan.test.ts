@@ -462,7 +462,10 @@ describe("the pending text (4.13)", () => {
       verification_uri_complete: null,
       expires_in: 300,
     });
-    const [check, look, command] = text.split("\n");
+    // What a check code is first, then the code on a line of its own (0049).
+    const [what, gap, check, look, command] = text.split("\n");
+    assert.match(what ?? "", /^A check code proves that the two computers/);
+    assert.equal(gap, "");
     assert.equal(check, "Check code (compare it there, do not type it): V6PEC-1MKA2");
     assert.match(look ?? "", /hub's computer.*asks about this device now\. If nothing asks there/);
     assert.equal(command, "  batolin device approve VQBC-WKMG");
