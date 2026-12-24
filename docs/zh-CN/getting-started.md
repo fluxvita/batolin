@@ -61,7 +61,7 @@ btl start
 
 **信任。** Claude Code 不肯在还没人接受过的目录里起会话，并且按项目记住这一点（一个 git 仓库算一个项目，即使它在你信任过的目录里面），也按配置目录记。在你的会话要工作的每个目录里，用每个要在那里用的账号各执行一次 `claude`，接受信任的提示。
 
-**权限。** 后台会话没有人替它批准命令，所以事先放开 batolin 的命令。`btl start` 对每个接入的账号都提供这一项（「also allow batolin's commands」，默认不勾；不在终端里时用 `--allow-batolin`）：勾了之后，那个账号的每个会话都能不经询问执行任何 batolin 命令，包括给别的席位发消息（也就能让它们起来干活）、声明新席位。它往那个账号的 `settings.json` 里写下面这一项，你也可以自己写；它写的，`btl uninstall` 会拿掉：
+**权限。** 后台会话没有人替它批准命令，所以事先放开 batolin 的命令。`btl start` 接入账号之后会问一次「Let sessions run batolin's commands without asking you?」，默认是不：不放开时，Claude Code 在会话每次执行 batolin 命令之前都问你。放开之后，那个账号的每个会话都能不经询问执行任何 batolin 命令，包括给别的席位发消息（也就能让它们起来干活）、声明新席位。以后随时能改：`btl account allow-batolin` 放开，加 `--undo` 收回，写上配置目录就只改那一个账号；不在终端里时用 `btl start --allow-batolin`。它往账号的 `settings.json` 里写下面这一项，你也可以自己写；batolin 写的，`--undo` 和 `btl uninstall` 会拿掉：
 
 ```json
 { "permissions": { "allow": ["Bash(batolin:*)"] } }
