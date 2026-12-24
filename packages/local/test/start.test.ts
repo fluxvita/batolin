@@ -47,7 +47,11 @@ assertNotRoot();
 // batolin start (4.13; 0021), with a temporary HOME: the accounts it finds and takes in, the
 // current line and its rules, the check; refusals.
 
-async function serve(t: TestContext) {
+async function serve(
+  t: TestContext,
+  /** Whether start is to ask about batolin's commands (4.13): else as answered No before. */
+  { asks = false }: { asks?: boolean } = {},
+) {
   const sb = new Sandbox(t);
   const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
   await local.start(identity(sb.home));
@@ -73,6 +77,15 @@ async function serve(t: TestContext) {
   mkdirSync(elsewhere, { recursive: true });
   writeFileSync(join(elsewhere, ".claude.json"), "{}");
   const env: NodeJS.ProcessEnv = { BATOLIN_HOME: sb.home, HOME: home, PATH: "/usr/bin:/bin" };
+  const answered = [
+    join(home, ".claude"),
+    join(home, ".claude-accounts", "work"),
+    elsewhere,
+  ].concat(["mine", "plain", ".claude-more"].map((d) => join(home, d)));
+  if (!asks) {
+    const text = JSON.stringify({ version: 1, allow_batolin_asked: answered });
+    writeFileSync(join(sb.home, "start.json"), text, { mode: 0o600 });
+  }
   return { sb, home, elsewhere, env };
 }
 
@@ -569,8 +582,7 @@ describe("batolin start in a terminal: the checklist", () => {
     const s = await serve(t);
     const term = terminal();
     const run = startIn(s, term, []);
-    // Down past the default account's second entry (batolin's commands).
-    await term.type("Add a path", KEY.down + KEY.down + KEY.space + KEY.enter);
+    await term.type("Add a path", KEY.down + KEY.space + KEY.enter);
     await term.type("The current line", "proj2\r");
     const { code, json } = await run;
     assert.ok(code === EXIT.ok || code === EXIT.problems, String(code));
@@ -580,34 +592,89 @@ describe("batolin start in a terminal: the checklist", () => {
     assert.match(term.out(), /Claude Code\n/);
   });
 
-  // Fails if batolin's commands are allowed in an account they were not chosen for, or not in the
-  // one they were; what it means is not shown; or one allowed already is not shown so, or can
-  // be taken back here (4.13, decision record 0041).
-  it("batolin's commands allowed: chosen per account, shown once allowed", async (t) => {
-    const s = await serve(t);
-    const allow = (dir: string) =>
-      JSON.parse(readFileSync(join(s.home, dir, "settings.json"), "utf8")).permissions?.allow;
+  /** `permissions.allow` of an account under the home directory. */
+  const allowIn = (home: string, dir: string) =>
+    JSON.parse(readFileSync(join(home, dir, "settings.json"), "utf8")).permissions?.allow;
+  const askedOf = (s: { sb: Sandbox }) =>
+    JSON.parse(readFileSync(join(s.sb.home, "start.json"), "utf8")).allow_batolin_asked;
+  const ASKS = "Let sessions run batolin's commands without asking you?";
+
+  // Fails if whether batolin's commands run unasked is not asked apart from the list of accounts, what
+  // it means and helps with is not said, No is not where Enter goes, or it is written anywhere; or if
+  // it is asked again, but for an account taken in since (4.13, decision record 0041).
+  it("batolin's commands: asked apart, once; No by Enter; again only of a new account", async (t) => {
+    const s = await serve(t, { asks: true });
+    const term = terminal();
+    const run = startIn(s, term, ["--line", "p"], undefined, false);
+    await term.type("Add a path", KEY.enter);
+    await term.type(ASKS, KEY.enter);
+    await term.type("Several computers used together?", KEY.enter);
+    await run;
+    const list = term.out().split(ASKS)[0] as string;
+    assert.doesNotMatch(list, /also allow/);
+    for (const said of [
+      /Claude Code asks you before each of them/,
+      /> No, keep asking \(default\)\n {2}Yes, in \S+\/\.claude\n/,
+      /Yes helps when sessions work while you are away/,
+      /batolin's commands: Claude Code keeps asking in 1 account \(change it: batolin account allow-batolin\)/,
+    ])
+      assert.match(term.out(), said);
+    assert.equal(allowIn(s.home, ".claude"), undefined);
+    assert.deepEqual(askedOf(s), [join(s.home, ".claude")]);
+    const again = terminal();
+    const second = startIn(s, again, [], undefined, false);
+    await again.type("Add a path", KEY.enter);
+    await second;
+    assert.doesNotMatch(again.out(), /without asking you|keeps asking/);
+    const more = terminal();
+    const third = startIn(s, more, [], undefined, false);
+    await more.type("Add a path", KEY.down + KEY.space + KEY.enter);
+    await more.type(ASKS, KEY.down + KEY.enter);
+    await third;
+    assert.match(more.out(), /Yes, in \S+\/\.claude-accounts\/work\n/);
+    assert.match(
+      more.out(),
+      /sessions of 1 account run them without asking \(take it back: .* --undo\)/,
+    );
+    assert.deepEqual(allowIn(s.home, ".claude-accounts/work"), ["Bash(batolin:*)"]);
+    assert.equal(allowIn(s.home, ".claude"), undefined);
+    assert.deepEqual(askedOf(s), [join(s.home, ".claude")], "Yes is in the settings, not here");
+  });
+
+  // Fails if Yes does not allow them in every account asked about, or Choose in others than those
+  // chosen; one allowed already is not shown so; or the count of the others is said wrong.
+  it("batolin's commands: in all; or in those chosen", async (t) => {
+    const s = await serve(t, { asks: true });
+    const taken = KEY.down + KEY.space + KEY.enter;
+    const choose = KEY.down + KEY.down + KEY.enter;
     const term = terminal();
     const run = startIn(s, term, ["--line", "p"]);
-    // The default account's second entry; then the work account, without its second.
-    await term.type("Add a path", KEY.down + KEY.space + KEY.down + KEY.space + KEY.enter);
+    await term.type("Add a path", taken);
+    await term.type("Yes, in all 2 accounts", choose);
+    await term.type("None of them", KEY.down + KEY.space + KEY.enter);
     const { json } = await run;
-    assert.match(term.out(), /can then run any batolin command without asking/);
-    assert.deepEqual(allow(".claude"), ["Bash(batolin:*)"]);
-    assert.equal(allow(".claude-accounts/work"), undefined);
-    const mine = ((json?.["accounts"] ?? []) as Record<string, unknown>[]).filter(
-      (a) => a["selected"],
-    );
-    assert.deepEqual(
-      mine.map((a) => a["allowed"]),
-      ["added", null],
-    );
-    const later = terminal();
-    const again = startIn(s, later, []);
-    await later.type("Add a path", KEY.down + KEY.space + KEY.enter);
-    await again;
-    assert.match(later.out(), /\[x\] {3}also allow batolin's commands {2}\(allowed already\)/);
-    assert.deepEqual(allow(".claude"), ["Bash(batolin:*)"]);
+    const allowed = ((json?.["accounts"] ?? []) as Record<string, unknown>[])
+      .filter((a) => a["selected"])
+      .map((a) => a["allowed"]);
+    assert.deepEqual(allowed, [null, "added"]);
+    assert.deepEqual(askedOf(s), [join(s.home, ".claude")]);
+    rmSync(join(s.sb.home, "start.json"));
+    mkdirSync(join(s.home, ".claude-more", "projects"), { recursive: true });
+    const all = terminal();
+    const second = startIn(s, all, ["--account", join(s.home, ".claude-more")], undefined, false);
+    await all.type("Add a path", KEY.enter);
+    await all.type("Yes, in the 2 accounts not allowed yet", choose);
+    await all.type("(allowed already)", KEY.ctrlC);
+    await second;
+    assert.match(all.out(), /nothing done: you gave up/);
+    assert.equal(existsSync(join(s.sb.home, "start.json")), false, "no answer");
+    const yes = terminal();
+    const third = startIn(s, yes, ["--account", join(s.home, ".claude-more")]);
+    await yes.type("Add a path", KEY.enter);
+    await yes.type("Yes, in the 2 accounts not allowed yet", KEY.down + KEY.enter);
+    await third;
+    for (const d of [".claude", ".claude-more", ".claude-accounts/work"])
+      assert.deepEqual(allowIn(s.home, d), ["Bash(batolin:*)"], d);
   });
 
   // Fails if --allow-batolin does not hold for an account added in the list.
@@ -727,16 +794,18 @@ describe("batolin start in a terminal: the checklist", () => {
   // Fails if, without raw mode, each account is not asked with its selection as the default, or
   // the line is not asked.
   it("no raw mode: one question each", async (t) => {
-    const s = await serve(t);
+    const s = await serve(t, { asks: true });
     const term = terminal({ raw: false });
     const run = startIn(s, term, []);
-    await term.type("Also allow", "\n");
     await term.type("Take in", "y\n");
-    await term.type("Also allow", "\n");
+    await term.type("without asking you? Yes, in all 2 accounts? [y/N]", "\n");
     await term.type("The current line", "\n");
     const { json } = await run;
     assert.ok(dirsOf(json).includes(join(s.home, ".claude-accounts", "work")));
     assert.equal(json?.["line"], "default");
+    assert.match(term.out(), /Yes helps when sessions work while you are away/);
+    assert.equal(allowIn(s.home, ".claude"), undefined);
+    assert.equal(askedOf(s).length, 2);
   });
 
   // Fails if a current line set before is asked again (it is only shown, with how to change it),
@@ -785,7 +854,6 @@ describe("batolin start: dsh (4.11 dsh)", () => {
     const term = terminal({ raw: false });
     const run = startIn(s, term, []);
     await term.type("Take in dsh", "y\n");
-    await term.type("Also allow", "\n");
     await term.type("Take in", "n\n");
     await term.type("The current line", "\n");
     const { json } = await run;
@@ -845,7 +913,6 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
         // Up from the first account: "Add a path", then Antigravity.
         await term.type("Add a path", KEY.up + KEY.up + KEY.space + KEY.enter);
       } else {
-        await term.type("Also allow", "\n");
         await term.type("Take in /", "n\n");
       }
       const { json } = await run;
@@ -886,7 +953,6 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
     const term = terminal({ raw: false });
     const run = startIn(s, term, []);
     await term.type("Take in Antigravity", "y\n");
-    await term.type("Also allow", "\n");
     await term.type("Take in", "n\n");
     await term.type("The current line", "\n");
     const { json } = await run;
@@ -908,7 +974,6 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
     const term = terminal({ raw: false });
     const run = startIn(s, term, []);
     await term.type("Take in Antigravity", "y\n");
-    await term.type("Also allow", "\n");
     await term.type("Take in", "n\n");
     await term.type("The current line", "\n");
     const { json } = await run;
@@ -1537,13 +1602,14 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
 
   // Fails if a question after the list is never answered: the list pauses the terminal's input as
   // it ends, and an input paused does not go on because someone listens to it. Each question start
-  // asks after the list, in one run: the dsh profiles (yes, then no), the one for batolin's
+  // asks after the list, in one run: batolin's commands (yes), the dsh profiles (yes, then no), the one for batolin's
   // seats, the current line, and several computers (not now).
   it("the list, then every question after it", async (t) => {
     const s = await withDsh(t, ["headless", "web"]);
+    rmSync(join(s.sb.home, "start.json"));
     const term = onTerminal(t, ["start", "--exe", `dsh=${s.dsh}`], s.env);
-    // The default account's second entry: batolin's commands allowed in it.
-    await term.type("Add a path", `${KEY.down}${KEY.space}${KEY.enter}`);
+    await term.type("Add a path", "\r");
+    await term.type("without asking you?", `${KEY.down}${KEY.enter}`);
     await term.type("into the dsh profile headless", "y\r");
     await term.type("into the dsh profile web", "n\r");
     await term.type("Make the dsh profile batolin", "y\r");
@@ -1565,7 +1631,9 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
   it("the profile for batolin's seats: declined once, not asked again", async (t) => {
     const s = await withDsh(t, ["batolin-other"]);
     const file = join(s.sb.home, "start.json");
-    writeFileSync(file, '{"version":1,"several":"later","new":[1]}');
+    const asked = JSON.parse(readFileSync(file, "utf8")).allow_batolin_asked;
+    const kept = { version: 1, several: "later", new: [1], allow_batolin_asked: asked };
+    writeFileSync(file, JSON.stringify(kept));
     const run = async (...answers: [string, string][]) => {
       const term = onTerminal(t, ["start", "--exe", `dsh=${s.dsh}`, "--line", "proj"], s.env);
       await term.type("Add a path", "\r");
@@ -1577,17 +1645,11 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     };
     const ASKS = "Make the dsh profile batolin";
     await run([ASKS, KEY.ctrlD]);
-    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
-      version: 1,
-      several: "later",
-      new: [1],
-    });
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), kept);
     const HOW = /if you want one: batolin start --dsh-seat-profile/;
     assert.match(await run([ASKS, "\r"]), HOW);
     assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
-      version: 1,
-      several: "later",
-      new: [1],
+      ...kept,
       dsh_seat_profile: [realpathSync(join(s.home, ".dsh"))],
     });
     const again = await run();
@@ -1647,7 +1709,9 @@ describe("batolin start: several computers (4.13, decision 0041)", () => {
     const quiet = await cli(["start", "--yes"], s.env);
     assert.doesNotMatch(quiet.stdout, /everal/, "--yes: not a word of it");
     // Something wrong here: put right first, not asked.
-    rmSync(join(s.sb.home, "start.json"));
+    const file = join(s.sb.home, "start.json");
+    const { several: _later, ...others } = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify(others));
     writeFileSync(join(s.sb.home, "lines", "p", "rules.json"), "{ broken");
     const wrong = terminal();
     const third = startIn(s, wrong, [], undefined, false);

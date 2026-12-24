@@ -25,6 +25,7 @@ import { seenText } from "../seen.ts";
 import { VERSION } from "../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "./command.ts";
 import { accountAdd, accountLs, accountRm } from "./commands/account.ts";
+import { accountAllowBatolin } from "./commands/allow-batolin.ts";
 import { capSet } from "./commands/cap.ts";
 import {
   collaboratorLs,
@@ -92,6 +93,7 @@ export { sessionHint };
 /** Every command. A new command adds its module here. */
 export const COMMANDS: readonly Command[] = [
   accountAdd,
+  accountAllowBatolin,
   accountLs,
   accountRm,
   capSet,
