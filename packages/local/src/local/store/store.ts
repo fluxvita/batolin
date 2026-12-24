@@ -9,6 +9,7 @@ import { Identities } from "./identities.ts";
 import { Joins } from "./joins.ts";
 import { LauncherRecords } from "./launcher.ts";
 import { LineGoneNotes } from "./line-gone.ts";
+import { LineRemovals } from "./line-removals.ts";
 import { Messaging, type NewDelivery } from "./messaging.ts";
 import { MIGRATIONS } from "./schema.ts";
 import { UsageRecords, WAKES_KEPT_MS } from "./usage.ts";
@@ -137,7 +138,9 @@ export const storeFaults: {
   afterCheck: (() => void) | null;
   /** Runs inside a migration's transaction, after its statements, before COMMIT. */
   midMigration: ((version: number) => void) | null;
-} = { midAccept: null, afterCommit: null, afterCheck: null, midMigration: null };
+  /** Runs inside clearLine's transaction after its writes, before COMMIT. */
+  midClear: (() => void) | null;
+} = { midAccept: null, afterCommit: null, afterCheck: null, midMigration: null, midClear: null };
 
 /** The shortest short id (4.6). */
 export const SHORT_ID_MIN = 4;
@@ -163,6 +166,8 @@ export class Store {
   readonly wildcardNames: WildcardNames;
   /** The prefixes this device holds on the cloud (5.10 name.hold). */
   readonly cloudHolds: CloudHolds;
+  /** The lines being removed from this device, and those that were (4.13, 0047). */
+  readonly lineRemovals: LineRemovals;
   private readonly db: DatabaseSync;
   private readonly now: () => number;
   private readonly stmt: Record<string, StatementSync>;
@@ -192,6 +197,7 @@ export class Store {
     this.cloudNotices = new CloudNotices(db, now);
     this.wildcardNames = new WildcardNames(db, now);
     this.cloudHolds = new CloudHolds(db);
+    this.lineRemovals = new LineRemovals(db, now);
     // Launches an earlier local process left pending can no longer be reported to this one.
     this.identities.orphanLeftoverLaunches();
     this.stmt = {
@@ -586,6 +592,52 @@ export class Store {
         name: string;
       }[]
     ).map((r) => r.name);
+  }
+
+  /**
+   * Takes away everything the store has of `line`, whose removal is under way (4.13 "清掉什么",
+   * step 3), in one transaction with the record that it did, and with an `expired` entry in the
+   * run log for each message that will not be delivered (as seat.unregister's).
+   */
+  clearLine(line: string): void {
+    this.transaction(() => {
+      const ts = new Date(this.now()).toISOString();
+      const dropped = this.lineRemovals.clear(line);
+      for (const d of dropped) {
+        this.insertEvent({
+          ts,
+          type: "expired",
+          line,
+          seat: d.seat,
+          subject: d.subject,
+          message_id: d.messageId,
+          reason: "unregistered",
+        });
+      }
+      storeFaults.midClear?.();
+    });
+    this.identities.lineCleared();
+  }
+
+  /**
+   * The removal of `line` is complete (4.13, step 6): remembered, told in the run log; if it is
+   * the current line, the one named when it was begun is now, or `default` when none was.
+   * Returns the new current line, or null when that did not change.
+   */
+  finishRemoval(line: string): string | null {
+    return this.transaction(() => {
+      const use = this.lineRemovals.get(line)?.use ?? "default";
+      this.lineRemovals.finish(line);
+      this.insertEvent({
+        ts: new Date(this.now()).toISOString(),
+        type: "line",
+        line,
+        action: "removed",
+      });
+      if (this.currentLine() !== line) return null;
+      this.setCurrentLine(use);
+      return use;
+    });
   }
 
   /** The current line (4.13 "当前 line"): set by line.use; null while never set. */

@@ -287,6 +287,11 @@ export class Identities {
     return () => this.endedListeners.delete(listener);
   }
 
+  /** A line's seats, sources and instances were taken away in the store (Store.clearLine). */
+  lineCleared(): void {
+    this.rev++;
+  }
+
   private changed(line: string, seat: string): void {
     for (const l of [...this.listeners]) {
       try {

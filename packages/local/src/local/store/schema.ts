@@ -691,6 +691,24 @@ const CLOUD_INBOX = `
   CREATE INDEX cloud_relay_notices_by_at ON cloud_relay_notices (at);
 `;
 
+// Removing a line from this device (4.13, decision 0047): the removals under way, each with the
+// last step done (line-removals.ts REMOVAL_STEPS) and what it took away so far (JSON), to go on
+// after a restart; and the lines removed here, which no session's name alone makes again (4.2).
+const LINE_REMOVALS = `
+  CREATE TABLE line_removals (
+    line     TEXT PRIMARY KEY,
+    step     TEXT NOT NULL
+             CHECK (step IN ('begun', 'let_go', 'cleared', 'undeclared', 'moved')),
+    use_line TEXT,
+    since    INTEGER NOT NULL,
+    result   TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE removed_lines (
+    line TEXT PRIMARY KEY,
+    at   INTEGER NOT NULL
+  ) STRICT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -852,6 +870,7 @@ export const MIGRATIONS: readonly string[] = [
   OWN_APPROVALS,
   FAILED_AGAIN,
   LINE_GONE,
+  LINE_REMOVALS,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */
