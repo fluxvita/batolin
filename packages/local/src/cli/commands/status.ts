@@ -462,8 +462,8 @@ const TRANSCRIPT_TAIL_MAX = 200;
  * `seat show --follow [--transcript]`: the seat's state object printed again each time it
  * changes (status.follow for this one seat); with `tail`, its session's own conversation too
  * (seat.transcript.follow), opened again when the seat's instance changes. Text: the state in
- * full (not again when it would read the same, 4.14), then each entry on a line; --json: each
- * event as it comes, a JSON document per line.
+ * full (not again when only its last active would read otherwise, 4.14), then each entry on a
+ * line; --json: each event as it comes, a JSON document per line.
  */
 async function followSeat(
   ctx: CommandContext,
@@ -525,9 +525,9 @@ async function followSeat(
       if (ctx.json) ctx.emit(event, () => "");
       if (event["event"] !== "state") return;
       const o = event["status"] as StateObject;
-      const text = onLine(client, showSeat(o));
-      if (!ctx.json && text !== printed) say(`${text}\n`);
-      printed = text;
+      const same = showSeat({ ...o, last_active: null });
+      if (!ctx.json && same !== printed) say(`${onLine(client, showSeat(o))}\n`);
+      printed = same;
       const instance = o["instance"];
       if (typeof instance === "string") void openRecord(instance);
     },

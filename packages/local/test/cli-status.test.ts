@@ -17,8 +17,11 @@ import {
   WAIT_DEFAULT_MS,
 } from "../src/cli/commands/status.ts";
 import { main } from "../src/cli/main.ts";
+import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
 import type { RequestContext } from "../src/local/connections.ts";
 import { localParts } from "../src/local/process.ts";
+import { Signals } from "../src/local/signals.ts";
+import { States } from "../src/local/states.ts";
 import {
   assertNotRoot,
   identity,
@@ -60,7 +63,11 @@ async function cli(argv: string[], env: NodeJS.ProcessEnv) {
  * them.
  */
 async function setup(t: TestContext) {
-  const w = await world(t, { version: 1, sources: GH });
+  const signals = new Signals({ home: null });
+  const w = await world(t, { version: 1, sources: GH }, (store) => ({
+    signals,
+    states: new States({ store, declarations: new AdapterDeclarations(), signals }),
+  }));
   const bot = await w.seat("bot");
   await w.source("gh");
   let seq = 0;
@@ -165,6 +172,34 @@ describe("batolin status", () => {
 });
 
 describe("batolin seat show", () => {
+  // Fails if --follow prints the seat again for an event in which only its signals and when it was
+  // last active differ (4.14: a session following pays for each), or not for a new state; or
+  // --json leaves an event out.
+  it("--follow: not again when only last active reads otherwise", async (t) => {
+    const { bot, env } = await setup(t);
+    const stop = new AbortController();
+    const text = start(["seat", "show", "bot", "--follow"], env, stop.signal);
+    const json = start(["seat", "show", "bot", "--follow", "--json"], env, stop.signal);
+    const events = () =>
+      json
+        .stdout()
+        .split("\n")
+        .filter((l) => l !== "")
+        .map((l) => JSON.parse(l).status);
+    await until(() => text.stdout().includes("state: idle") && events().length === 1);
+    const context_window = { used_percentage: 42, context_window_size: 200_000 };
+    const said = (seq: number, fields: Record<string, unknown>) =>
+      bot.request("seat.report", { seq, ...fields });
+    ok(await said(100, { observed: { context_window } }));
+    await until(() => events().length === 2);
+    assert.notEqual(events()[0].last_active, events()[1].last_active);
+    ok(await said(101, { state: "working" }));
+    await until(() => text.stdout().includes("state: working") && events().length === 3);
+    assert.equal(text.stdout().split("seat: bot\n").length - 1, 2, text.stdout());
+    stop.abort();
+    assert.deepEqual([await text.code, await json.code], [130, 130]);
+  });
+
   // Fails if a field of the seat's state object is not shown, or a source shows more than its
   // line, name, state, since and usage.
   it("shows a seat in full, and a source by its five fields", async (t) => {
