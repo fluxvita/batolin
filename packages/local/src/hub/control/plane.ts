@@ -2570,6 +2570,23 @@ export function rulesFor(
   return doc;
 }
 
+/**
+ * Whether the owner's device that reads `versions` is given `text` without some of what it says
+ * (rulesFor): rules it sends back are then without it too, which would open up again what that part
+ * kept shut. An empty `grants` or `open` says nothing.
+ */
+export function leftOutFor(text: string, versions: readonly number[]): boolean {
+  const said = (doc: Record<string, unknown>) => {
+    const { version: _version, ...rest } = doc;
+    for (const key of ["grants", "open"]) {
+      if (Array.isArray(rest[key]) && rest[key].length === 0) delete rest[key];
+    }
+    return JSON.stringify(rest);
+  };
+  const whole = JSON.parse(text) as Record<string, unknown>;
+  return said(whole) !== said(rulesFor(text, { owner: true, versions }));
+}
+
 /** 5.10 name.hold: the shortest prefix, and the most names under one (4.15's bounds). */
 const HOLD_PREFIX_MIN = 2;
 const HOLD_MAX_NAMES = 256;

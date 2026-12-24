@@ -5,6 +5,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { leftOutFor } from "@fluxvita/batolin/src/hub/control/plane.ts";
 import { checkCode } from "@fluxvita/batolin/src/hub/device/register.ts";
 import type { LineRulesParams } from "@fluxvita/batolin/src/hub/proposals/proposals.ts";
 import { rulesChanges } from "@fluxvita/batolin/src/hub/proposals/rules-diff.ts";
@@ -317,4 +318,49 @@ test("line.rules: rules of the longest text taken can be submitted", async (t) =
   assert.ok(Buffer.byteLength(rules) > 256 * 1024 - 2);
   const made = await r.submit(laptop, "line.rules", { line: "team", base: rulesVersion(r), rules });
   assert.ok(made.proposal_id);
+});
+
+// Fails if a device that was given the rules without some part may send them back, which would take
+// that part out unseen (4.15: a seat kept from answering its person would answer again); if one
+// that was given all of them, or reads them all, may not; or if a refusal leaves a proposal.
+test("line.rules: not from a device the rules in force are cut for", async (t) => {
+  const { r, laptop, ids } = await team(t, () => ({
+    version: 4,
+    seats: [{ match: ["dev"], publish: { deny: ["person.*"] } }],
+  }));
+  const count = () =>
+    (r.cloud.stores.control.prepare("SELECT count(*) AS n FROM proposals").get() as { n: number })
+      .n;
+  const push = (rules: object, versions: number[]) =>
+    r.submit(
+      laptop,
+      "line.rules",
+      { line: "team", base: rulesVersion(r), rules: JSON.stringify(rules) },
+      versions,
+    );
+  const without = {
+    version: 3,
+    seats: [{ match: ["dev"], publish: { deny: [] } }],
+    names: ["dev"],
+  };
+  const before = count();
+  await assert.rejects(push(without, [1, 2, 3]), (e: { code?: string; message: string }) => {
+    assert.equal(e.code, "not_allowed");
+    assert.match(e.message, /upgrade batolin on this device/);
+    return true;
+  });
+  assert.equal(count(), before);
+  assert.ok((await push({ ...without, version: 4 }, [1, 2, 3, 4])).proposal_id);
+  // Nothing in them for people: nothing is left out, whatever their version.
+  const left = (rules: object, versions: number[]) => leftOutFor(JSON.stringify(rules), versions);
+  for (const versions of [
+    [1, 2, 3],
+    [1, 2],
+  ]) {
+    assert.equal(left({ version: 4, names: ["dev"], grants: [], open: [] }, versions), false);
+  }
+  assert.equal(left({ version: 4, limits: { person_seat_hour: 5 } }, [1, 2, 3]), true);
+  const bound = { version: 2, devices: [{ device: ids.laptop, match: ["dev"] }] };
+  assert.equal(left(bound, [1]), true, "of any version");
+  assert.equal(left(bound, [1, 2]), false);
 });
