@@ -10,7 +10,7 @@
 import { RequestError } from "../../client.ts";
 import { type Command, UsageError } from "../command.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
-import { bodyOrRefused, emitSent, markOf, type SentResult } from "./send.ts";
+import { bodyOrRefused, emitSent, markOf, type SentResult, sayUnmarked } from "./send.ts";
 
 export const reply: Command = {
   name: "reply",
@@ -73,6 +73,7 @@ export const reply: Command = {
       throw err;
     }
     emitSent(ctx, client, result);
+    sayUnmarked(ctx, mark.mark, result);
     return values["listen"] === true ? listenHere(ctx, true) : undefined;
   },
 };

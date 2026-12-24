@@ -123,7 +123,16 @@ export class Cleanup {
     let countNotices = 0;
     store.transaction(() => {
       store.messaging.dropDeliveries(rows);
+      const waited = new Set<string>();
       for (const d of rows) {
+        const never = d.stage === "queued" || d.stage === "failed";
+        const how = never ? ("expired" as const) : ("unknown" as const);
+        const ended = this.o.messages.finish?.ended(d.line, [{ id: d.messageId, how }]);
+        for (const id of ended?.ids ?? []) waited.add(id);
+        for (const seat of ended?.told ?? []) {
+          countNotices++;
+          noticed.set(d.line, (noticed.get(d.line) ?? new Set<string>()).add(seat));
+        }
         store.appendEvent({
           ts,
           type: EXPIRED_TYPE,
@@ -147,14 +156,14 @@ export class Cleanup {
           noticed.set(d.line, seats);
         }
         // Its sender was told to wait for it: how it ended (4.14).
-        const sender = owesOutcome(d)
-          ? this.o.messages.senderHere(d.line, d.messageId, d.seat)
-          : null;
+        const sender =
+          owesOutcome(d) && !waited.has(d.messageId)
+            ? this.o.messages.senderHere(d.line, d.messageId, d.seat)
+            : null;
         if (sender !== null) {
-          const never = d.stage === "queued" || d.stage === "failed";
           this.o.messages.noticeInTransaction(d.line, {
             ...{ kind: "outcome", seat: sender, id: d.messageId, recipient: d.seat },
-            how: never ? "expired" : "unknown",
+            how,
           });
           countNotices++;
           noticed.set(d.line, (noticed.get(d.line) ?? new Set<string>()).add(sender));

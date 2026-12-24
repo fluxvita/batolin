@@ -33,11 +33,27 @@ export function markOf(values: Record<string, unknown>): { mark?: Mark } {
   return { mark };
 }
 
+/** Said when the batolin that runs, an earlier one, passed `mark` over. */
+export function sayUnmarked(
+  ctx: Pick<CommandContext, "stderr">,
+  mark: Mark | undefined,
+  r: SentResult,
+) {
+  if (mark === undefined || r.mark === mark) return;
+  ctx.stderr.write(
+    "batolin: sent without its mark: the batolin that runs is older than this command; batolin start replaces it\n",
+  );
+}
+
 /** What msg.publish answers a sender (4.14). */
 export interface SentResult extends Sent {
   id: string;
   duplicate: boolean;
   deliveries: Delivery[];
+  /** Its sender will be told how it ended (4.14). Absent from a batolin that does not know it. */
+  notify?: true;
+  /** The mark it was taken with (0042); absent from an earlier batolin, which knows none. */
+  mark?: Mark;
 }
 
 /** What send and reply print: the result, and on standard error what the limits do to it (4.10). */
@@ -57,13 +73,14 @@ export const send: Command = {
   name: "send",
   summary: "send standard input to a seat, or to a subject (a Thread)",
   usage:
-    "batolin send <seat|subject> [--reply-to <id>] [--deliver now|turn|passive|hold] [--urgent] [--mark progress|question|done] [--listen] -",
+    "batolin send <seat|subject> [--reply-to <id>] [--deliver now|turn|passive|hold] [--urgent] [--notify] [--mark progress|question|done] [--listen] -",
   options: {
     listen: { type: "boolean" },
     "reply-to": { type: "string" },
     deliver: { type: "string" },
     urgent: { type: "boolean" },
     mark: { type: "string" },
+    notify: { type: "boolean" },
   },
   async run(ctx, { values, positionals }) {
     const [seat, dash, ...rest] = positionals;
@@ -88,12 +105,19 @@ export const send: Command = {
         ...(typeof deliver === "string" ? { deliver } : {}),
         ...(values["urgent"] === true ? { urgent: true } : {}),
         ...mark,
+        ...(values["notify"] === true ? { notify: true } : {}),
       },
       { signal: ctx.signal },
     )) as SentResult;
     // One recipient: it either gets the message (with the mode estimated at accept) or the
     // publish fails with queue_full. A message to oneself has no delivery.
     emitSent(ctx, client, result);
+    sayUnmarked(ctx, mark.mark, result);
+    if (values["notify"] === true && result.notify !== true) {
+      ctx.stderr.write(
+        "batolin: sent, but you will not be told when it is finished: the batolin that runs is older than this command; batolin start replaces it\n",
+      );
+    }
     return values["listen"] === true ? listenHere(ctx, true) : undefined;
   },
 };

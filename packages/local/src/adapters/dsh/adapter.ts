@@ -971,7 +971,8 @@ export class DshAdapter {
         body: p.text,
         ...(p.urgent ? { urgent: true } : {}),
         ...(p.mark === null ? {} : { mark: p.mark }),
-      })) as { id?: unknown } & Sent;
+        ...(p.action === "send" && p.notify ? { notify: true } : {}),
+      })) as { id?: unknown; notify?: unknown; mark?: unknown } & Sent;
       // Whom a reply went to: its arguments name only the message, the tool's card the seat.
       const [d, more] = Array.isArray(r.deliveries) ? r.deliveries : [];
       const to = more === undefined && typeof d?.seat === "string" ? d.seat : null;
@@ -979,7 +980,8 @@ export class DshAdapter {
       return {
         ...{ ok: true, id: typeof r.id === "string" ? r.id : null, to, status: null },
         ...(p.urgent ? { urgent: true as const } : {}),
-        ...(p.mark === null ? {} : { mark: p.mark }),
+        ...(typeof r.mark === "string" ? { mark: r.mark } : {}),
+        ...(r.notify === true ? { notify: true as const } : {}),
         ...(note === "" ? {} : { note: `${note[0]?.toUpperCase()}${note.slice(1)}.` }),
       };
     } catch (error) {

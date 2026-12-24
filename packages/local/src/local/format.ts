@@ -531,6 +531,8 @@ export type Notice =
     }
   /** To its sender, told so before: it reached `recipient` after all, or that one read it itself. */
   | { kind: "delivered_late"; seat: string; id: string; recipient: string; read?: boolean }
+  /** To the sender of messages sent with `notify` (4.14): how each ended, or that it is stuck. */
+  | { kind: "finish"; seat: string; items: { id: string; recipient: string; how: Finish }[] }
   /** To the sender of messages the rules no longer let through, which were dropped (4.4). */
   | { kind: "sent_dropped"; seat: string; messages: { id: string; recipient: string }[] }
   /** To the sender of one said to be tried once more: how else it ended (4.14). */
@@ -657,6 +659,36 @@ export function isFailureReason(reason: unknown): reason is string {
 /** An RFC 3339 UTC time to the millisecond, as the local process writes them. */
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
+/** How a message sent with `notify` ended (4.14), or that its recipient is stuck. */
+export type Finish = keyof typeof FINISH_TEXT;
+
+const FINISH_TEXT = {
+  done: (id: string, seat: string) =>
+    `seat ${seat} has finished the turn that message ${id} went into; whether the work is right, this does not say`,
+  gone: (id: string, seat: string) =>
+    `the session of seat ${seat} ended before the turn that message ${id} went into did`,
+  failed: (id: string, seat: string) =>
+    `message ${id} could not be delivered to seat ${seat}, and is not tried again`,
+  expired: (id: string, seat: string) =>
+    `message ${id} was not delivered to seat ${seat}: it waited too long, and was dropped`,
+  unregistered: (id: string, seat: string) =>
+    `message ${id} was not delivered to seat ${seat}: the seat was unregistered`,
+  not_allowed: (id: string, seat: string) =>
+    `message ${id} was not delivered to seat ${seat}: the rules no longer allow it`,
+  unknown: (id: string, seat: string) =>
+    `it is not known whether message ${id} reached seat ${seat}; decide yourself whether to send it again`,
+  gave_up: (id: string, seat: string) =>
+    `seat ${seat} has not finished with message ${id} in 24 hours; it is not waited for any more`,
+  stuck: (id: string, seat: string) =>
+    `seat ${seat} is stuck in the turn that message ${id} went into: it waits for a person; you will be told how it ends`,
+  stuck_permission: (id: string, seat: string) =>
+    `seat ${seat} is stuck in the turn that message ${id} went into: it waits for a person to allow something; you will be told how it ends`,
+  stuck_question: (id: string, seat: string) =>
+    `seat ${seat} is stuck in the turn that message ${id} went into: it waits for a person to answer a question; you will be told how it ends`,
+  stuck_error: (id: string, seat: string) =>
+    `seat ${seat} is stuck: the turn that message ${id} went into ended with an error of its host; you will be told how it ends`,
+} as const;
+
 /** The most messages one notice names (initial value). */
 const NAMED_MAX = 20;
 
@@ -707,6 +739,14 @@ export function notice(
             ? `message ${n.id} could not be delivered, but seat ${n.recipient} has read it\n`
             : `message ${n.id}, which could not be delivered before, has now reached seat ${n.recipient}\n`,
       };
+    case "finish": {
+      const lines = n.items.map(({ id, recipient, how }) => {
+        checkId(id);
+        if (!isName(recipient)) throw new Error(`not a seat name: ${recipient}`);
+        return FINISH_TEXT[how](id, recipient);
+      });
+      return { subject: inbox, body: `${lines.join("\n")}\n` };
+    }
     case "sent_dropped": {
       const named = n.messages.slice(0, NAMED_MAX).map((m) => {
         checkId(m.id);

@@ -41,6 +41,7 @@ import { type LauncherView, launcherNoticeFields } from "../launcher/view.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import { ulid } from "../ulid.ts";
 import type { RequestContext } from "./connections.ts";
+import { FINISH_WAITS_MAX, type FinishWaits } from "./finish.ts";
 import { type ClaimedHow, type Notice, notice } from "./format.ts";
 import { resolveMessageId } from "./message-ids.ts";
 import { type NamePolicy, removingRefusal } from "./policy.ts";
@@ -142,6 +143,17 @@ export interface MessagesOptions {
   now?: () => number;
 }
 
+/** A finish wait asked for on a message (4.14 `notify`): only a seat's, to another seat. */
+function notifyAsked(value: unknown, caller: { kind: string; name: string }, subject: string) {
+  if (value === undefined) return false;
+  if (caller.kind !== "seat") throw bad("notify is for seats");
+  if (typeof value !== "boolean") throw bad("notify must be true or false");
+  if (!value) return false;
+  if (!subject.startsWith("seat.")) throw bad("notify is for a message to a seat, not to a Thread");
+  if (subject === `seat.${caller.name}`) throw bad("notify is for a message to another seat");
+  return true;
+}
+
 /** What msg.publish needs of the relay (5.3 "谁决定一条消息投给谁"). */
 export interface RelayPort {
   /** Whether `line` is one this device takes part in on the cloud. */
@@ -178,6 +190,8 @@ export class Messages {
   private readonly now: () => number;
   /** Told after a commit that queued deliveries for these seats (wakes waiting takes). */
   onQueued: (line: string, seats: readonly string[]) => void = () => {};
+  /** What senders wait for to finish (4.14 `notify`); set once the states are served. */
+  finish: FinishWaits | null = null;
   /**
    * The seats' current states, for `$sys.seat` (4.7: a subscriber first gets the current
    * value); set once the states are served. `seats` lists the seat names on a line.
@@ -300,10 +314,12 @@ export class Messages {
     if (caller.kind !== "seat" && caller.kind !== "source") {
       throw new ProtocolError("not_allowed", `a caller of kind ${caller.kind} cannot publish`);
     }
-    const frame = { ...ctx.request.frame };
+    // Read as it is given, not from a copy: a test records which fields are (seat-gate.test.ts).
+    let frame = ctx.request.frame;
     // A short reply_to (4.6, 0037): among the messages the seat was handed or sent.
     if (caller.kind === "seat" && typeof frame["reply_to"] === "string") {
-      frame["reply_to"] = this.replyTarget(caller.line, caller.name, frame["reply_to"]);
+      const reply_to = this.replyTarget(caller.line, caller.name, frame["reply_to"]);
+      frame = { ...frame, reply_to };
     }
     const {
       subject,
@@ -316,6 +332,7 @@ export class Messages {
       urgent,
       mark,
     } = messageFields(frame, caller.kind);
+    const notify = notifyAsked(frame["notify"], caller, subject);
     const size = bytes(body);
 
     const line = caller.line;
@@ -419,6 +436,19 @@ export class Messages {
       throw new ProtocolError("unknown_name", `there is no seat ${inbox} on line ${line}`);
     }
     const relayed = relay !== null && !here;
+    if (notify && relayed) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${inbox} is on another device, which does not report when it has finished with a message: send it without notify (--notify)`,
+      );
+    }
+    if (notify && this.finish === null) throw new ProtocolError("internal", "no states are kept");
+    if (notify && this.finish?.full(line, caller.name) === true) {
+      throw new ProtocolError(
+        "limit_reached",
+        `${caller.name} waits for ${FINISH_WAITS_MAX} messages sent with notify already, the most at a time`,
+      );
+    }
     // A Thread the relay delivers: not taken while a subscriber here is not one there yet. With
     // the relay out of reach it is delivered here by the table, those subscriptions included.
     if (relayed && inbox === null && relay?.connected() === true) {
@@ -529,6 +559,12 @@ export class Messages {
         caller.name,
         seat,
       );
+      if (notify && top === "hold") {
+        throw new ProtocolError(
+          "not_allowed",
+          `a message to ${seat} is held, never handed over, so it does not finish: send it without notify (--notify)`,
+        );
+      }
       const hurry = urgentHere(message, seat, parties);
       deliveries.push({ seat, sender, bytes: size, ceiling: top, urgent: hurry });
       reports.push({ seat, ...this.estimate(line, seat, top, sender) });
@@ -542,20 +578,22 @@ export class Messages {
     // Out for the relay with it, all or nothing (5.3: kept here until the relay answers); the
     // deliveries made here recorded by (id, seat), so the relay sending it back to this device
     // does not deliver them twice (5.10).
-    const accepted = store.accept(
-      message,
-      deliveries,
-      limited,
-      relayed
-        ? () => {
-            store.cloudLines.outboxAdd(message.id, line, message.ts);
-            // Kept from now; moved on when the relay takes it (it may be much later).
-            const at = this.now();
-            for (const d of deliveries)
-              store.cloudLines.markDelivered(message.id, d.seat, line, at);
-          }
-        : undefined,
-    );
+    const accepted = store.accept(message, deliveries, limited, () => {
+      if (relayed) {
+        store.cloudLines.outboxAdd(message.id, line, message.ts);
+        // Kept from now; moved on when the relay takes it (it may be much later).
+        const at = this.now();
+        for (const d of deliveries) store.cloudLines.markDelivered(message.id, d.seat, line, at);
+      }
+      for (const d of publisher === null ? [] : deliveries) {
+        // One that does not wake it is no answer to a seat that went to sleep for it (4.14); nor is
+        // one that says it is only on the way.
+        if (mark !== "progress" && (d.ceiling === "now" || d.ceiling === "turn")) {
+          this.finish?.replied(line, caller.name, d.seat, message.reply_to);
+        }
+        if (notify) this.finish?.add(line, message.id, caller.name, d.seat);
+      }
+    });
     if (!accepted.duplicate && deliveries.length > 0) {
       this.onQueued(
         line,
@@ -572,6 +610,8 @@ export class Messages {
       deliveries: accepted.duplicate ? [] : reports,
       // 4.14 as of !233: what was handed to the relay is not listed in deliveries.
       relayed: !accepted.duplicate && relayed,
+      ...(notify ? { notify: true } : {}),
+      ...(mark === undefined ? {} : { mark }),
       ...(near === null ? {} : { near_limit: near }),
     };
   }
@@ -918,8 +958,13 @@ export class Messages {
       for (const c of counts.values()) notices.push({ kind: "queued_dropped", ...c });
       // Their senders too, each once, but for what they know already will not be delivered (4.4).
       const gone = new Map<string, { id: string; recipient: string }[]>();
+      const waited = this.finish?.ended(
+        line,
+        dropped.map((d) => ({ id: d.messageId, how: "not_allowed" as const })),
+      );
+      noticed.push(...(waited?.told ?? []));
       for (const d of dropped) {
-        if (knownUndelivered(d)) continue;
+        if (knownUndelivered(d) || waited?.ids.has(d.messageId) === true) continue;
         const seat = this.senderHere(line, d.messageId, d.seat);
         if (seat === null) continue;
         gone.set(seat, [...(gone.get(seat) ?? []), { id: d.messageId, recipient: d.seat }]);
@@ -1051,9 +1096,11 @@ export class Messages {
 
   /**
    * The seat here that sent `messageId`, to be told what became of it at `recipient`; null when a
-   * source or the system did, the recipient itself, or a seat of another device.
+   * source or the system did, the recipient itself, a seat of another device, or one that sent it
+   * with `notify` and is told how it ended by that alone (4.14), unless `waiting`.
    */
-  senderHere(line: string, messageId: string, recipient: string): string | null {
+  senderHere(line: string, messageId: string, recipient: string, waiting = false): string | null {
+    if (!waiting && this.o.store.messaging.finishWait(messageId) !== null) return null;
     const from = this.o.store.getMessage(messageId)?.from;
     if (from?.kind !== "seat" || from.name === recipient) return null;
     return this.seatExists(line, from.name) ? from.name : null;
@@ -1079,17 +1126,21 @@ export class Messages {
       body,
       sig: null,
     };
-    const top = ceiling(
-      rules,
-      to,
-      subject,
-      {
-        deliver: "now",
-        origin: "system",
-        capSet: this.o.store.messaging.caps(line, to),
-      },
-      this.partiesOf(line),
-    );
+    // What the seat asked to be told wakes it, by whatever it set for notices (4.14 `notify`).
+    const top =
+      n.kind === "finish"
+        ? "turn"
+        : ceiling(
+            rules,
+            to,
+            subject,
+            {
+              deliver: "now",
+              origin: "system",
+              capSet: this.o.store.messaging.caps(line, to),
+            },
+            this.partiesOf(line),
+          );
     return {
       message,
       delivery: { seat: to, sender: "system", bytes: bytes(body), ceiling: top },
@@ -1152,18 +1203,25 @@ export class Messages {
   }
 
   /**
-   * `rows` go with their seat, unregistered or let go (4.14, 5.0): their senders here are told, in
+   * `rows` go with their seat `gone`, unregistered or let go (4.14, 5.0): their senders here are told, in
    * the caller's transaction; those told are returned, for wake() after the commit. One never
    * handed over is refused, unless its sender knows already that it will not be delivered. One that
    * may be in the session is not told of, except to a sender that was told to wait for it.
    */
-  goneWithSeat(line: string, rows: readonly Delivery[]): string[] {
-    const told: string[] = [];
+  goneWithSeat(line: string, gone: string, rows: readonly Delivery[]): string[] {
+    const isNever = (d: Delivery) => d.stage === "queued" || d.stage === "failed";
+    const waited = this.finish?.seatGone(
+      line,
+      gone,
+      rows.map((d) => ({ messageId: d.messageId, never: isNever(d) })),
+    );
+    const told: string[] = [...(waited?.told ?? [])];
     for (const d of rows) {
       const { messageId: id, seat: recipient } = d;
+      if (waited?.ids.has(id) === true) continue;
       const seat = this.senderHere(line, id, recipient);
       if (seat === null) continue;
-      const never = d.stage === "queued" || d.stage === "failed";
+      const never = isNever(d);
       if (never ? knownUndelivered(d) : !owesOutcome(d)) continue;
       const arrived = d.stage === "handed" && !d.awaitsAck && d.turnSeen;
       this.noticeInTransaction(

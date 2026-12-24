@@ -63,7 +63,7 @@ describe("batolin send (4.6, 4.13)", () => {
       env,
       "line 1\n$HOME `x`\n",
     );
-    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual([r.code, r.stderr], [0, ""]);
     const [id, delivery] = r.stdout.trimEnd().split("\n");
     assert.equal(delivery, "dev turn");
     const m = w.store.getMessage(id as string);
@@ -81,6 +81,28 @@ describe("batolin send (4.6, 4.13)", () => {
       "id",
       "relayed",
     ]);
+  });
+
+  // Fails if --notify is not passed on, or an older batolin that runs, which leaves it out, is not
+  // told of: its sender would end its turn and hear nothing.
+  it("--notify: asked for; not known there, said", async (t) => {
+    const { w, env } = await setup(t);
+    const r = await cli(["send", "dev", "--notify", "-"], env, "x\n");
+    assert.deepEqual([r.code, r.stderr], [0, ""]);
+    assert.equal(w.store.messaging.finishWaits()[0]?.messageId, r.stdout.split("\n")[0]);
+    const before = await world(t, undefined, {
+      requests: [["msg.publish", () => ({ id: "i", duplicate: false, deliveries: [] })]],
+    });
+    await before.seat("orch");
+    const { credential } = before.store.identities.issueCredential("seat", "default", "orch");
+    const older = { BATOLIN_HOME: before.sb.home, BATOLIN_CREDENTIAL: credential };
+    const old = await cli(["send", "dev", "--notify", "-"], older, "x\n");
+    assert.equal(old.code, 0);
+    assert.match(old.stderr, /sent, but you will not be told .* older than this command/);
+    // Nor does it know a mark (0042): the message went without it.
+    const unmarked = await cli(["send", "dev", "--mark", "done", "-"], older, "x\n");
+    assert.equal(unmarked.code, 0);
+    assert.match(unmarked.stderr, /sent without its mark: .* older than this command/);
   });
 
   // Fails if a subject (a Thread's, with a dot) is taken as a seat's name: 4.6 answers on a

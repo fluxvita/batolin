@@ -485,7 +485,7 @@ test("publish: the holder only, answered as published; at most 8 in flight", asy
   assert.deepEqual(asked, [
     {
       ...{ dshHome: "/h", sessionId: S1, action: "send", to: "b", id: null, text: "hi" },
-      ...{ seat: "zz", newLine: false, urgent: false, mark: null },
+      ...{ seat: "zz", newLine: false, urgent: false, notify: false, mark: null },
     },
   ]);
   holder.send({ type: "publish", request_id: "h2", session_id: S1, action: "wait", text: "x" });
