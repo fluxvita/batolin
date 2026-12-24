@@ -23,8 +23,9 @@ import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext, test } from "node:test";
 import { HOOK_EVENTS, MARKED_EVENTS } from "../src/adapters/claude-code/launch.ts";
 import { entryHookSettings } from "../src/adapters/claude-code/user-settings.ts";
+import { yesNo } from "../src/cli/asking.ts";
 import { EXIT } from "../src/cli/command.ts";
-import { confirm, writeDirForTests } from "../src/cli/commands/hook-setup.ts";
+import { writeDirForTests } from "../src/cli/commands/hook-setup.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { CLI_ENTRY, hookEntryPath, readHookEntry } from "../src/hook-entry.ts";
 import { localParts } from "../src/local/process.ts";
@@ -795,13 +796,19 @@ describe("the fixed entry the local process writes (4.13)", () => {
 });
 
 // Fails if a second question on the same input is never answered: the first pauses it.
-test("confirm: asked twice", async () => {
+test("yesNo, without raw mode: asked twice", async () => {
   const stdin = new PassThrough();
   const stderr = new PassThrough();
-  const ctx = { stdin, stderr, signal: new AbortController().signal } as never;
+  const ctx = {
+    env: {},
+    stdin,
+    stdout: stderr,
+    stderr,
+    signal: new AbortController().signal,
+  } as never;
   const answers: boolean[] = [];
   for (const typed of ["y\n", "n\n"]) {
-    const asked = confirm(ctx, "Go on?");
+    const asked = yesNo(ctx, "Go on?");
     setImmediate(() => stdin.write(typed));
     answers.push(await within(asked, "never answered"));
   }

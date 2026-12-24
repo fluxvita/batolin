@@ -48,6 +48,8 @@ export interface Choice {
   hint?: string;
   selected?: boolean;
   locked?: boolean;
+  /** The word that moves to it, typed whole or its first letters (one). */
+  word?: string;
 }
 
 /** How a question ended without an answer: given up, the input's end, a signal, no raw mode. */
@@ -234,15 +236,18 @@ export class Steps {
   }
 
   /**
-   * One of `choices`, the first unless moved; its index. `fleeting`: a question within another,
-   * nothing of it stays.
+   * One of `choices`, the first (or `cursor`) unless moved; its index. A choice's word moves to it,
+   * and anything else typed to `otherwise`: a check code with a y in it is no yes. Enter chooses.
+   * `fleeting`: a question within another, nothing of it stays.
    */
   async one(
     q: Question,
     choices: readonly Choice[],
-    o: { fleeting?: boolean } = {},
+    o: { fleeting?: boolean; cursor?: number; otherwise?: number } = {},
   ): Promise<number | Unanswered> {
-    let at = 0;
+    let at = o.cursor ?? 0;
+    const letters = choices.flatMap((c) => (c.word === undefined ? [] : [c.word.slice(0, 1)]));
+    let word = "";
     const entries = () =>
       choices.map((c, i) =>
         this.entry(
@@ -255,11 +260,19 @@ export class Steps {
       q,
       entries,
       () => at,
-      ["move", "enter choose"],
-      (key) => {
+      [letters.length === 0 ? "move" : `or ${letters.join("/")} move`, "enter choose"],
+      (key, typed) => {
+        const back = key.name === "backspace";
         if (key.name === "up") at = (at + choices.length - 1) % choices.length;
         else if (key.name === "down") at = (at + 1) % choices.length;
         else if (key.name === "return" || key.name === "enter") return { at };
+        else if (letters.length > 0 && (back || (typed !== undefined && !/\p{Cc}/u.test(typed)))) {
+          word = back ? [...word].slice(0, -1).join("") : word + (typed ?? "").toLowerCase();
+          const to = choices.findIndex((c) => c.word?.startsWith(word.trim()) === true);
+          at = word.trim() === "" ? (o.cursor ?? 0) : to >= 0 ? to : (o.otherwise ?? at);
+          return undefined;
+        }
+        word = "";
         return undefined;
       },
     );

@@ -20,8 +20,17 @@ interface Shown {
 }
 
 /** A content's time (5.10: `created`, `exp` are Unix seconds), as RFC 3339. */
-const time = (s: unknown) =>
-  typeof s === "number" && Number.isFinite(s) ? new Date(s * 1000).toISOString() : "?";
+/** A time as the person's clock shows it, with its date when that is not today. */
+const time = (s: unknown) => {
+  if (typeof s !== "number" || !Number.isFinite(s)) return "?";
+  const [at, today] = [new Date(s * 1000), new Date()];
+  if (Number.isNaN(at.getTime())) return "?";
+  const two = (n: number) => String(n).padStart(2, "0");
+  const clock = `${two(at.getHours())}:${two(at.getMinutes())}`;
+  return at.toDateString() === today.toDateString()
+    ? clock
+    : `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${clock}`;
+};
 const text = (v: unknown) => visible(typeof v === "string" ? v : (JSON.stringify(v) ?? "?"));
 /** A value as one line of JSON, controls made visible. */
 const json = (v: unknown) => (v === undefined ? "(not written)" : visible(JSON.stringify(v)));
@@ -66,7 +75,7 @@ export function confirmPage(content: Record<string, unknown>): string[] {
     initiator["device_name"] == null
       ? text(initiator["user"])
       : `${text(initiator["user"])} on device "${text(initiator["device_name"])}"`;
-  const when = `at ${time(content["created"])}, expires ${time(content["exp"])}`;
+  const when = `asked for at ${time(content["created"])}, open until ${time(content["exp"])}`;
   // device.approve (5.11): its initiator is the device asking to join, its name its own say, no
   // device of the account yet: never shown as one the account proposed it from.
   const asking =
@@ -77,7 +86,7 @@ export function confirmPage(content: Record<string, unknown>): string[] {
         : `  a new device that calls itself "${text(initiator["device_name"])}" asks to join ${text(initiator["user"])}; compare the check code (${when})`;
   const lines = [
     `Proposal ${text(content["proposal_id"])}: ${kind}`,
-    asking ?? `  proposed by ${by} ${when}`,
+    asking ?? `  proposed by ${by}, ${when}`,
   ];
   switch (content["kind"]) {
     case "device.approve":

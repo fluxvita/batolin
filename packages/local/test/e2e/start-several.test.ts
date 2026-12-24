@@ -63,7 +63,7 @@ async function two(t: TestContext) {
         pass("New batolin passphrase for this computer"),
         pass("New batolin passphrase for this computer, again"),
         {
-          when: /[\s\S]*account (\S+)\. Is it yours\? \[y\/N\] $/,
+          when: /[\s\S]*account (\S+)\. Is it yours\?[^◇]*$/,
           type: (m) => {
             const code = CHECK_CODE.exec(m[0])?.[1];
             assert.deepEqual([code, m[1]], [shown, "lan:julian"], "as box asked about");
@@ -83,7 +83,7 @@ async function two(t: TestContext) {
       box,
       [
         several(1),
-        { when: /Go on\? \[y\/N\] $/, type: "y" },
+        { when: /Go on\?[^◇]*$/, type: "y" },
         { when: /The administrator's account name: $/, type: "julian" },
         pass("New batolin passphrase for this computer"),
         pass("New batolin passphrase for this computer, again"),
@@ -92,7 +92,7 @@ async function two(t: TestContext) {
         ...CONFIRM,
         CURRENT,
         {
-          when: /does it show the check code (\S+)\? \[y\/N\] $/,
+          when: /does it show the check code (\S+)\?[^◇]*$/,
           type: (m) => {
             shown = m[1] as string;
             return "y";
@@ -116,6 +116,8 @@ async function two(t: TestContext) {
       },
     );
     assert.equal(first.code, 0, first.all);
+    // start makes the hook entry before it looks for it.
+    assert.doesNotMatch(first.all, /there is no hook entry/);
     const { listen, port } = await hub(box);
     assert.deepEqual(listen, [`127.0.0.1:${port}`, `192.168.77.1:${port}`]);
     return (await other) as unknown as Ran;

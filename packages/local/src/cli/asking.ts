@@ -1,5 +1,6 @@
 // One question of a command's own (0049), drawn as batolin start draws its questions (look.ts).
 
+import { AbortedError } from "../client.ts";
 import type { CommandContext } from "./command.ts";
 import { type Choice, type Question, Steps } from "./look.ts";
 import type { Terminal } from "./picker.ts";
@@ -18,6 +19,88 @@ export async function pickOne(
 ): Promise<number | null> {
   const at = await new Steps(terminalOf(ctx), ctx.env).one(q, choices);
   return typeof at === "number" ? at : null;
+}
+
+const YES: Choice = { label: "Yes", word: "yes" };
+const NO: Choice = { label: "No", word: "no" };
+
+/**
+ * A yes or no question. Enter alone is `byDefault`; at the input's end it is a no. Ctrl-C ends the
+ * command, as its signal does (AbortedError), rather than go on to its next question. Drawn on
+ * standard error when standard output is not the terminal's, or is JSON.
+ */
+export async function yesNo(
+  ctx: CommandContext,
+  question: string,
+  byDefault = false,
+): Promise<boolean> {
+  const at = await drawn(ctx, { title: question }, [YES, NO], {
+    cursor: byDefault ? 0 : 1,
+    otherwise: 1,
+  });
+  if (at !== "no_raw") return at === 0;
+  const line = await readLine(ctx, `${question} ${byDefault ? "[Y/n]" : "[y/N]"} `, true);
+  if (line === null) return false;
+  return line === "" ? byDefault : /^y(es)?$/i.test(line);
+}
+
+/**
+ * `choices` drawn (Steps.one): an index, null at the input's end, or no_raw. Throws AbortedError
+ * when given up.
+ */
+export async function drawn(
+  ctx: CommandContext,
+  q: Question,
+  choices: readonly Choice[],
+  o: { cursor?: number; otherwise?: number } = {},
+): Promise<number | null | "no_raw"> {
+  const term = terminalOf(ctx);
+  if (typeof term.input.setRawMode !== "function") return "no_raw";
+  const out = ctx.stdout as { isTTY?: boolean };
+  const steps = new Steps(
+    { ...term, output: ctx.json || out.isTTY !== true ? ctx.stderr : ctx.stdout },
+    ctx.env,
+  );
+  steps.apart();
+  const at = await steps.one(q, choices, o);
+  if (at === "aborted" || at === "interrupted") {
+    throw new AbortedError("the question", ctx.signal.reason);
+  }
+  return at === "eof" ? null : at;
+}
+
+/**
+ * A line typed on the terminal after `question` (on stderr); null at the input's end, also of a
+ * line not ended yet when `whole`.
+ */
+export async function readLine(
+  ctx: CommandContext,
+  question: string,
+  whole = false,
+): Promise<string | null> {
+  ctx.stderr.write(question);
+  // Interrupted already: that is not told again.
+  if (ctx.signal.aborted) return null;
+  return new Promise<string | null>((done) => {
+    let text = "";
+    const onData = (chunk: Buffer | string) => {
+      text += chunk.toString();
+      if (text.includes("\n")) finish(text.slice(0, text.indexOf("\n")));
+    };
+    const onEnd = () => finish(text === "" || whole ? null : text);
+    const onAbort = () => finish(null);
+    const finish = (a: string | null) => {
+      ctx.stdin.off("data", onData);
+      ctx.stdin.off("end", onEnd);
+      ctx.signal.removeEventListener("abort", onAbort);
+      ctx.stdin.pause();
+      done(a === null ? null : a.trim());
+    };
+    ctx.stdin.on("data", onData);
+    ctx.stdin.on("end", onEnd);
+    ctx.signal.addEventListener("abort", onAbort, { once: true });
+    ctx.stdin.resume();
+  });
 }
 
 /** What a check code is, said once before the first one is to be compared (0049). */
