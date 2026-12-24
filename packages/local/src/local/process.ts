@@ -690,10 +690,13 @@ export class LocalProcess {
             ...(this.adapters === null ? {} : { port: this.adapters }),
             stateOf: (line, seat) => this.states?.deliveryState(line, seat) ?? null,
             pushed: (line, seat) => this.states?.pushed(line, seat),
+            saysEntered: (line, seat) => this.states?.saysEntered(line, seat) === true,
+            noTurnOpen: (line, seat) => this.states?.noTurnOpen(line, seat) === true,
             adapterObservedAt: (line, seat) => this.states?.adapterObservedAt(line, seat) ?? null,
             lineGone: (conn) => this.lineGone?.take(this.callers.hostSessionOf(conn)) ?? null,
             ...(windows === null ? {} : { windows }),
             ...(extra.gather === undefined ? {} : { gather: extra.gather }),
+            ...(extra.fullMs === undefined ? {} : { fullMs: extra.fullMs }),
             log: (line) => log.write(line),
           });
     const delivery = this.delivery;
@@ -701,6 +704,7 @@ export class LocalProcess {
     if (delivery !== null) {
       this.states?.onChange((v) => delivery.stateChanged(v.line, v.seat, v.state));
       this.states?.onReport((line, seat) => delivery.reported(line, seat));
+      if (this.states !== null) this.states.onEntered = (e) => delivery.enteredSession(e);
       store?.identities.onSeatChange((line, seat) => delivery.pushFor(line, seat));
     }
     const states = this.states;
@@ -1986,6 +1990,8 @@ export interface Registry {
   truncateBytes: () => number;
   /** How long messages wait to go together (4.6; default GATHER_MS; tests). */
   gather: GatherMs;
+  /** How long a seat at the limit of batches is waited for (4.14; tests). */
+  fullMs: number;
   /** How long what woke a window may take to be taken there (default TAKE_IN_MS; tests). */
   takeInMs: number;
   /** The timers the line events' periodic check runs on (tests; null: none). */
