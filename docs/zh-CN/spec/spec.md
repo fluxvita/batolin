@@ -1268,7 +1268,7 @@ flowchart LR
 
     | 请求 | 收的参数 |
     |---|---|
-    | `msg.publish` | `subject`、`body`、`deliver`、`reply_to`、`refs`、`mark`；有了 `notify`（决定记录 0046）之后也收。**`urgent` 不收**（4.6）：沙箱里的会话不给打断别人的能力 |
+    | `msg.publish` | `subject`、`body`、`deliver`、`reply_to`、`refs`、`mark`、`notify`（决定记录 0046）。**`urgent` 不收**（4.6）：沙箱里的会话不给打断别人的能力 |
     | `msg.get` | `message_id`、`as`、`mark_read` |
     | `msg.recent` | `subject`、`limit`、`before` |
     | `inbox.take` | `at`、`max_bytes`、`wait_ms` |

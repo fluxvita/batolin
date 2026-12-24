@@ -130,6 +130,33 @@ test("only what is on the list", async (t) => {
   ok(await conn.request("queue.list", {}));
 });
 
+// Fails if a sandboxed seat cannot ask to be told when what it handed over is finished (4.14,
+// `notify`), or cannot read what it is told.
+test("a message sent with notify: taken, and its sender told how it ended", async (t) => {
+  const r = await rig(t);
+  const l = r.launch();
+  l.started();
+  const conn = await r.dial(l.path);
+  await conn.helloReply();
+  const sent = ok(
+    await conn.request("msg.publish", { subject: "seat.dev", body: "x", notify: true }),
+  );
+  assert.equal(sent["notify"], true);
+  const { credential } = r.store.identities.issueCredential("seat", "default", "dev");
+  const dev = await r.sb.raw();
+  t.after(() => dev.close());
+  await dev.helloReply({ credential });
+  ok(await dev.request("msg.get", { message_id: sent["id"] }));
+  let seq = 0;
+  for (const state of ["idle", "working", "idle"]) {
+    ok(await dev.request("seat.report", { seq: ++seq, state }));
+  }
+  const told = async () =>
+    JSON.stringify(ok(await conn.request("msg.recent", { subject: "$sys.notice.coder" })));
+  await until(async () => (await told()).includes("seat dev has finished the turn"));
+  assert.ok((await told()).includes(String(sent["id"])));
+});
+
 // Fails if another seat's state comes with more than the few keys, asked for or followed.
 test("others' states: the few keys, asked for and followed", async (t) => {
   const r = await rig(t);
