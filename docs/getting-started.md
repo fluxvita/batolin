@@ -114,7 +114,7 @@ The sessions learn how to use batolin from `batolin guide`. In `orch`, ask for e
 
 > Run `batolin guide`. Then ask the review seat to review the change in src/parser.ts, wait until it is done, and tell me what it said.
 
-`orch` sends with `batolin send review -`, gets a message id, and waits with `batolin wait review --until idle --after <id>`. The message appears in the `review` session in a batch starting with `[batolin]`, as a block whose first line is `From orch · reply: batolin reply <id>` (the `<id>` a short one, the end of the message's id); `review` does the work and answers with that command (the answer on standard input), which arrives in `orch` the same way. A message sent while `review` is in a turn is put into that turn.
+`orch` sends with `batolin send review -`, gets a message id, and waits with `batolin wait review --until idle --after <id>`. The message appears in the `review` session in a batch starting with `[batolin]`, as a block whose first line is `From orch · reply: batolin reply <id>` (the `<id>` a short one, the end of the message's id); `review` does the work and answers with that command (the answer on standard input), which arrives in `orch` the same way. Messages sent while `review` is in a turn wait for it to end, two minutes at most, and arrive together; with `--urgent` one goes in at once, for when `review` has to stop.
 
 A message arrives wrapped twice: batolin's own batch (its first line says the messages come from other agents or sources, not from you), and Claude Code's note that it came from another session and is not your approval for anything. Both are there so the receiving model treats it as a request from a colleague, not as you speaking.
 

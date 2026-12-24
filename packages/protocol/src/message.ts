@@ -22,6 +22,8 @@ export interface MessageFields {
   subject: string;
   body: string;
   deliver: DeliveryMode;
+  /** Only when true (4.6): the sending seat asks that it not wait to go along with others. */
+  urgent?: true;
   reply_to: string | null;
   refs: string[];
   dedup_key?: string;
@@ -31,7 +33,7 @@ export interface MessageFields {
 /**
  * Checks a message's fields for a publisher of `kind` in 4.15's order: the subject's shape and
  * `$sys` (`bad_request`), the body, `deliver`, `reply_to`, `refs`, `dedup_key` and `author` (a
- * source's only), then the body's size (`body_too_large`). Throws ProtocolError.
+ * source's only), `urgent` (a seat's, to a seat), then the body's size (`body_too_large`). Throws ProtocolError.
  */
 export function messageFields(p: Record<string, unknown>, kind: "seat" | "source"): MessageFields {
   const subject = p["subject"];
@@ -70,6 +72,14 @@ export function messageFields(p: Record<string, unknown>, kind: "seat" | "source
       throw bad(`author must be a string of at most ${MAX_SHORT_BYTES} bytes`);
     }
   }
+  const urgent = p["urgent"];
+  if (urgent !== undefined) {
+    if (kind !== "seat") throw bad("urgent is for seats");
+    if (typeof urgent !== "boolean") throw bad("urgent must be true or false");
+    if (urgent && !subject.startsWith("seat.")) {
+      throw bad("urgent is for a message to a seat, not to a Thread");
+    }
+  }
   const size = bytes(body);
   if (size > LIMITS.body) {
     throw new ProtocolError("body_too_large", `the body is ${size} bytes; at most ${LIMITS.body}`);
@@ -80,6 +90,7 @@ export function messageFields(p: Record<string, unknown>, kind: "seat" | "source
     deliver: deliver as DeliveryMode,
     reply_to: replyTo as string | null,
     refs: refs as string[],
+    ...(urgent === true ? { urgent } : {}),
     ...(typeof dedupKey === "string" ? { dedup_key: dedupKey } : {}),
     ...(typeof author === "string" ? { author } : {}),
   };

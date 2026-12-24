@@ -14,7 +14,7 @@ const refused = (reason: string, over: Partial<JoinRefused> = {}): JoinRefused =
 test("what is said of a session that is not back in its seat", () => {
   assert.equal(
     joinRefusedLine(refused("superseded"), "other\x1b[2J"),
-    "the claude-code session “notes” is team:dev no more: “other?[2J” took the seat while it was closed; to give it the seat again: batolin seat rebind dev 4f1c-a --line team",
+    "the claude-code session “notes” is team:dev no more: “other?[2J” took the seat while it was closed; to have it back: batolin join team:dev in it, once the other is closed or to wait for that, or at once: batolin seat rebind dev 4f1c-a --line team",
   );
   assert.match(joinRefusedLine(refused("superseded")), /another session took the seat/);
   assert.match(joinRefusedLine(refused("admin")), /management rights; .*batolin seat rebind dev/);

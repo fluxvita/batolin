@@ -82,7 +82,16 @@ import {
   setUpdating,
 } from "./dsh-account.ts";
 import { ALLOW_MEANS, allowsBatolin, hookInstall, refuseAllow } from "./hook-setup.ts";
-import { answeredLater, partOf, SEVERAL, type SeveralDeps, severalComputers } from "./several.ts";
+import {
+  answeredLater,
+  declineSeatProfile,
+  partOf,
+  SEVERAL,
+  type SeveralDeps,
+  seatProfileDeclined,
+  severalComputers,
+  sharesLine,
+} from "./several.ts";
 
 /** How an account was found (4.13 start --json `found_by`). */
 export type FoundBy = "default" | "scan" | "resident" | "env" | "home" | "given";
@@ -1070,6 +1079,7 @@ export function startCommand(deps: StartDeps = {}): Command {
             });
             if (dshPlugin.failed) failed = true;
             s.seat_profile = await dshSeatProfile(ctx, {
+              home,
               recorder,
               lines,
               ask: interactive && !yes,
@@ -1201,10 +1211,14 @@ export function startCommand(deps: StartDeps = {}): Command {
           };
           stopped = r.stopped;
           lineNow = r.line ?? now.current_line ?? line;
-        } else hint = before;
+        } else hint = before && !(await sharesLine(client, ctx.signal));
       }
 
       // 6. What next.
+      if (interactive && !yes && singles.some((s) => s.seat_profile === "skipped"))
+        say(
+          "A dsh profile for the seats batolin starts, if you want one: batolin start --dsh-seat-profile",
+        );
       if (hint) say(`Several computers used together: ${SEVERAL}`);
       if (!stopped)
         say(
@@ -1670,12 +1684,13 @@ async function dshProfiles(
  * 4.13 step 2 "dsh 的专用 profile" (decision 0041): for a dsh account taken in whose
  * `profiles/batolin` is not there, that profile made from dsh's `sdk` template for the seats
  * batolin starts, if chosen: asked in a terminal (no by default), else only with
- * --dsh-seat-profile. One there is never offered nor made again (dsh would replace it, a
- * person's changes lost). Null: not offered.
+ * --dsh-seat-profile; declined, it is not asked again for that account. One there is never
+ * offered nor made again (dsh would replace it, a person's changes lost). Null: not offered.
  */
 async function dshSeatProfile(
   ctx: CommandContext,
   o: {
+    home: string;
     recorder: SetupRecorder;
     lines: Lines;
     ask: boolean;
@@ -1693,12 +1708,15 @@ async function dshSeatProfile(
     return "failed";
   }
   let chosen = o.chosen;
-  if (!chosen && o.ask) {
+  const account = realOrSelf(o.dshHome);
+  if (!chosen && o.ask && !seatProfileDeclined(o.home, account)) {
     chosen = await askYes(
       ctx,
       o.lines,
       `Make the dsh profile ${name} in ${o.dshHome}, for the seats batolin starts? [y/N] `,
     );
+    // Asked once for each account (4.13 step 2); an input that ended (Ctrl-D) is no answer.
+    if (!chosen && !o.lines.over) declineSeatProfile(o.home, account);
   }
   if (!chosen) return "skipped";
   const dir = join(o.dshHome, "profiles", name);

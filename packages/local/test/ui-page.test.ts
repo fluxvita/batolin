@@ -24,6 +24,7 @@ import {
   parseUiInfo,
 } from "../src/ui/page/capabilities.js";
 import { renderRelations } from "../src/ui/page/collab.js";
+import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
 import {
   claimPendingJoin,
   createInboxSheetController,
@@ -44,6 +45,7 @@ import {
   createOpsViewController,
   parseRulesCheckJudged,
 } from "../src/ui/page/ops-view.js";
+import { pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
 import { createPopoversController } from "../src/ui/page/popovers.js";
 import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
 import { formatDurationShort, renderPlainText, visible } from "../src/ui/page/text.js";
@@ -2707,6 +2709,110 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     } finally {
       if (prevWin === undefined) delete (globalThis as Record<string, unknown>)["window"];
       else (globalThis as Record<string, unknown>)["window"] = prevWin;
+      dom.restore();
+    }
+  });
+
+  it("prunes stale overlay seenKeys and resolvedKeys once blockers leave active sets", () => {
+    const seen = new Set(["l1|dev|question|Approve", "l1|ops|permission|Run"]);
+    const resolved = new Set(["l1|ops|permission|Run", "l1|old|question|Gone"]);
+
+    // While backend still reports "l1|ops|permission|Run" (optimistically hidden from visible blockers),
+    // resolvedKeys keeps suppressing it, while seenKeys drops it so expiry/re-entry can re-nudge.
+    pruneOverlayDedupeKeys(
+      seen,
+      resolved,
+      new Set(["l1|dev|question|Approve"]),
+      new Set(["l1|dev|question|Approve", "l1|ops|permission|Run"]),
+    );
+    assert.deepEqual([...seen], ["l1|dev|question|Approve"]);
+    assert.deepEqual([...resolved], ["l1|ops|permission|Run"]);
+
+    // Once backend clears both blockers, both sets prune so identical future prompts trigger a fresh bead.
+    pruneOverlayDedupeKeys(seen, resolved, new Set(), new Set());
+    assert.equal(seen.size, 0);
+    assert.equal(resolved.size, 0);
+  });
+
+  it("updates constellation spotlight in place on hover and clears stale dim on SVG mouseleave", () => {
+    const dom = installFakeDom(["cosmos-viewport", "cosmos-stage", "cosmos-tooltip"]);
+    try {
+      const vp = dom.el("cosmos-viewport") as unknown as Record<string, unknown>;
+      const stage = dom.el("cosmos-stage");
+      const tip = dom.el("cosmos-tooltip") as unknown as Record<string, unknown>;
+      vp["clientWidth"] = 1200;
+      vp["getBoundingClientRect"] = () => ({ left: 0, top: 0, width: 1200, height: 560 });
+      tip["style"] = {};
+      tip["offsetWidth"] = 200;
+      tip["offsetHeight"] = 48;
+
+      const focusLog: (string | null)[] = [];
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: vp as never,
+        stageEl: stage as never,
+        tooltipEl: tip as never,
+        currentLine: "alpha",
+        islands: [
+          {
+            line: "alpha",
+            mode: "star",
+            team: false,
+            hubName: "hub",
+            seats: [{ seat: "hub", state: "working" }],
+            blockedCount: 0,
+            workingCount: 1,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+          {
+            line: "beta",
+            mode: "mesh",
+            team: false,
+            hubName: null,
+            seats: [{ seat: "qa", state: "blocked" }],
+            blockedCount: 1,
+            workingCount: 0,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: { devices: [], quotas: [] },
+        offsets: new Map(),
+        focusKey: "line:alpha",
+        onFocusChange: (k) => focusLog.push(k),
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+
+      const svg = stage.children[0];
+      assert.ok(svg !== undefined && svg.tag === "svg");
+      const islands = dom.findAll(svg, (n) => n.attrs["data-const-line"] !== undefined);
+      assert.equal(islands.length, 2);
+      const [alpha, beta] = islands;
+      assert.ok(alpha !== undefined && beta !== undefined);
+
+      // Initial stale focusKey dimmed beta; leaving the SVG root must clear spotlight & notify null.
+      assert.equal(beta.classList.contains("is-dim"), true);
+      svg.listeners["mouseleave"]?.[0]?.({});
+      assert.equal(beta.classList.contains("is-dim"), false);
+      assert.equal(alpha.classList.contains("is-hi"), false);
+      assert.deepEqual(focusLog, [null]);
+
+      // Hovering alpha highlights in-place without rebuilding the SVG node.
+      alpha.listeners["mouseenter"]?.[0]?.({ clientX: 400, clientY: 200 } as never);
+      assert.equal(stage.children[0], svg);
+      assert.equal(alpha.classList.contains("is-hi"), true);
+      assert.equal(beta.classList.contains("is-dim"), true);
+      assert.deepEqual(focusLog, [null, "line:alpha"]);
+
+      // Leaving alpha restores full opacity on all islands.
+      alpha.listeners["mouseleave"]?.[0]?.({});
+      assert.equal(beta.classList.contains("is-dim"), false);
+      assert.deepEqual(focusLog, [null, "line:alpha", null]);
+    } finally {
       dom.restore();
     }
   });

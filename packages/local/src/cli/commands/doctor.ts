@@ -351,7 +351,7 @@ interface SeatObject {
   instance?: string | null;
   host?: string | null;
   open?: unknown;
-  capabilities?: { take?: string[] } | null;
+  capabilities?: { push?: string[]; take?: string[] } | null;
   launcher?: {
     code?: string;
     last_error?: string | null;
@@ -407,7 +407,19 @@ export function seatChecks(
       });
     }
     const take = o.capabilities?.take ?? [];
-    if (o.instance && o.host && (o.open ?? null) === null && take.length === 0) {
+    // dsh has no hook, and its seats never take (4.11 "dsh"): batolin's plugin in the dsh that has
+    // the session brings the messages. Not reached: closed, as any may be, or open without it.
+    if (o.instance && o.host === "dsh") {
+      // One that cannot answer is sent nothing either: said for that reason, below.
+      if (o.capabilities?.push?.length === 0 && typeof o.reply_blocked !== "string") {
+        found.push({
+          level: "info",
+          code: "not_reached",
+          host: o.host,
+          message: `${where}: its dsh session is closed, or open in a dsh without batolin's plugin: its messages wait until it is open. If it is open now, run batolin start, then restart that dsh`,
+        });
+      }
+    } else if (o.instance && o.host && (o.open ?? null) === null && take.length === 0) {
       // Its account has the hook (Antigravity: the plugin): a session just taken has not had a
       // turn yet, nothing to fix.
       if (hookInstalled(o.host, typeof o.account === "string" ? o.account : null)) {
@@ -959,8 +971,21 @@ export async function doctorReport(
   // Declared seats in a directory nobody trusted yet (4.13), before they fail for it: one that
   // has failed is said once, by seatChecks.
   const untrusted = untrustedSeats(config, ctx.env);
-  for (const { line } of seated) {
-    const there = await ctx.connect({ line });
+  /** One line looked at; what refuses that is said, and the rest goes on. */
+  const onLine = async (line: string, look: (there: Client) => Promise<void>) => {
+    try {
+      await look(await ctx.connect({ line }));
+    } catch (err) {
+      if (!(err instanceof RequestError)) throw err;
+      checks.push({
+        level: "warning",
+        code: "line_not_checked",
+        host: line,
+        message: `line ${line} could not be looked at: ${shown(err.message)}`,
+      });
+    }
+  };
+  const lookAt = (line: string) => async (there: Client) => {
     await failedOn(there);
     const objects = (await there.request("status.get")) as SeatObject[];
     // What was left out of the PATH of its seats whose sandbox writes (4.11), each from its own
@@ -985,7 +1010,7 @@ export async function doctorReport(
         untrusted,
       ),
     );
-    if (cloud === undefined || cloud.state === "none") continue;
+    if (cloud === undefined || cloud.state === "none") return;
     for (const o of objects) {
       const l = o.launcher;
       if (l?.code !== "not_registered" || l.last_error == null) continue;
@@ -996,7 +1021,8 @@ export async function doctorReport(
         message: `seat ${o.seat} on line ${line} is declared but not registered on ${upstreamOf(cloud.mode)}: ${shown(l.last_error)}`,
       });
     }
-  }
+  };
+  for (const { line } of seated) await onLine(line, lookAt(line));
 
   // Declared here, the name another device's: the seat's state is that device's, so this is
   // told apart from the lines' state objects (4.14 declared_elsewhere).
@@ -1050,9 +1076,10 @@ export async function doctorReport(
     });
   }
 
-  if (!seated.some((l) => l.line === "default")) {
-    await failedOn(await ctx.connect({ line: "default" }));
-  }
+  // Recorded on `default` too where a caller named no line; a seat's caller is on its own alone.
+  const { caller } = client;
+  const bound = caller.kind === "seat" || caller.kind === "source";
+  if (!bound && !seated.some((l) => l.line === "default")) await onLine("default", failedOn);
   checks.push(...lookupChecks(failed, started));
 
   // The current line (4.13 "当前 line") no longer exists (retired, 4.15), or never did: the

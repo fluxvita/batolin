@@ -90,8 +90,10 @@ async function rig(
     ...over,
   });
   const running = adapter.run();
+  // Its first list comes with a plugin or in its own time (the interval): asked for here.
   for (let i = 0; i < 50 && !sent.some((s) => s.op === "adapter.sessions"); i++) {
     await new Promise((r) => setTimeout(r, 5));
+    await adapter.scanOnce();
   }
   sent.length = 0;
   t.after(async () => {
@@ -300,6 +302,81 @@ test("an account taken out while an instance ends: read and listed no more", asy
   await r.adapter.onEvent({ event: "scan", scan: [] });
   await r.adapter.scanOnce();
   assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params, { sessions: [], listed: [] });
+});
+
+// Fails if a full list is sent as soon as the instances came, before a dsh that was open all along
+// has connected again: its sessions would count as closed, and those waiting lose their place.
+test("after the first instances: no list until its time, or a plugin's", async (t) => {
+  let lists = 0;
+  const closed = Promise.withResolvers<void>();
+  const adapter = new DshAdapter({
+    connect: async () => ({
+      request: async (op) => {
+        if (op === "adapter.sessions") lists += 1;
+        return null;
+      },
+      attach: async (onEvent) => {
+        await onEvent({ event: "instances", instances: [], scan: [{}] });
+      },
+      closed: closed.promise,
+      close: () => closed.resolve(),
+    }),
+    version: "0.0.0",
+    pid: 1,
+    log: () => {},
+    env: { DSH_HOME: home(t), HOME: "/nonexistent" },
+    scanIntervalMs: 200,
+  });
+  const running = adapter.run();
+  t.after(async () => {
+    adapter.stop();
+    await running;
+  });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(lists, 0);
+  for (let i = 0; i < 200 && lists === 0; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(lists > 0, true);
+});
+
+// Fails if the adapter lists before the local process has said which accounts to read: that list
+// names no environment, and doctor says of a dsh that is well that it cannot be listed, after
+// each update (#547).
+test("nothing is listed before the first instances came; then every account", async (t) => {
+  let say: () => void = () => {};
+  const accounts = new Promise<void>((resolve) => {
+    say = resolve;
+  });
+  const lists: unknown[] = [];
+  const closed = Promise.withResolvers<void>();
+  const adapter = new DshAdapter({
+    connect: async () => ({
+      request: async (op, params) => {
+        if (op === "adapter.sessions") lists.push(params["listed"]);
+        return null;
+      },
+      // As the real link: answered first, the events after.
+      attach: async (onEvent) => {
+        void accounts.then(() => onEvent({ event: "instances", instances: [], scan: [{}] }));
+      },
+      closed: closed.promise,
+      close: () => closed.resolve(),
+    }),
+    version: "0.0.0",
+    pid: 1,
+    log: () => {},
+    env: { DSH_HOME: home(t), HOME: "/nonexistent" },
+    scanIntervalMs: 5,
+  });
+  const running = adapter.run();
+  t.after(async () => {
+    adapter.stop();
+    await running;
+  });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(lists, []);
+  say();
+  for (let i = 0; i < 200 && lists.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(lists[0], [{}]);
 });
 
 test("the scan lists sessions still on disk, and a working then idle state", async (t) => {
@@ -1579,4 +1656,33 @@ test("publish: not for batolin's own session, nor from another DSH_HOME's plugin
     "not_seat",
   );
   assert.equal(p.ops("adapter.publish").length, 0);
+});
+
+// Fails if a batch that begins before the answer to the last report is compared with an older one:
+// neither its working nor its idle is sent, and the seat's messages wait as if its turn went on.
+test("a batch right after another, the idle between not answered yet: both states sent", async (t) => {
+  let answer: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  const said: string[] = [];
+  const r = await rig(t, async (op, params) => {
+    if (op === "adapter.started") return { instance: "1.1" };
+    if (op !== "seat.report") return {};
+    const state = (params["observed"] as { host_state: string }).host_state;
+    said.push(state);
+    // The idle after the first batch: answered late.
+    if (state === "idle" && said.filter((s) => s === "idle").length === 1) await held;
+    return {};
+  });
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  for (let i = 0; i < 100 && !said.includes("idle"); i++)
+    await new Promise((x) => setTimeout(x, 2));
+  const ref = { line: "default", seat: "review", instance: "1.1", session_id: S1, pid: 0 };
+  await r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "a" });
+  await new Promise((x) => setTimeout(x, 20));
+  answer();
+  await new Promise((x) => setTimeout(x, 20));
+  assert.equal(r.batches.length, 2);
+  assert.deepEqual(said.slice(said.indexOf("idle")), ["idle", "working", "idle"]);
 });
