@@ -121,10 +121,11 @@ describe("a seat unregistered with messages to it", () => {
     const s = await setup(t);
     const [queued, waits] = [await s.send(), await s.send(OWED)];
     const tried = await s.send(TRIED);
-    const arrived = await s.send("stage = 'handed', told = 1, again = 2, turn_seen = 1");
     await s.send("stage = 'handed', awaits_ack = 1");
     await s.send("stage = 'failed', told = 1, again = 0");
     await s.send("stage = 'failed', told = 2, again = 2");
+    // Last: the next message to the seat would tell of it before the seat goes.
+    const arrived = await s.send("stage = 'handed', told = 1, again = 2, turn_seen = 1");
     const wait = s.orch.request("seat.wait", {
       ...{ seat: "dev", until: ["idle"], after: queued, timeout_ms: 5000 },
     });
