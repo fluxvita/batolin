@@ -17,6 +17,7 @@ import { lstatSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ProcessSnapshots } from "../../local/proctree.ts";
+import { type Sent, sentNotes } from "../../near-limit.ts";
 import { parseSeatName } from "../claude-code/discover.ts";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
@@ -962,11 +963,15 @@ export class DshAdapter {
         instance: i.instance,
         ...target,
         body: p.text,
-      })) as { id?: unknown; deliveries?: { seat?: unknown }[] };
+      })) as { id?: unknown } & Sent;
       // Whom a reply went to: its arguments name only the message, the tool's card the seat.
       const [d, more] = Array.isArray(r.deliveries) ? r.deliveries : [];
       const to = more === undefined && typeof d?.seat === "string" ? d.seat : null;
-      return { ok: true, id: typeof r.id === "string" ? r.id : null, to, status: null };
+      const note = sentNotes(r, i.line).join(". ");
+      return {
+        ...{ ok: true, id: typeof r.id === "string" ? r.id : null, to, status: null },
+        ...(note === "" ? {} : { note: `${note[0]?.toUpperCase()}${note.slice(1)}.` }),
+      };
     } catch (error) {
       if (error instanceof RequestError) {
         return { ok: false, code: error.code, message: error.message };
