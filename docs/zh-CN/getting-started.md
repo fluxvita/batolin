@@ -435,6 +435,13 @@ this device takes part in team (confirmed)
 
 `btl device lines` 列出一台设备参加的 line；`btl device lines remove <line>` 退出一条。
 
+**删除一条 line。** `btl line remove <line>` 把一条 line 整个删掉：它的席位、席位的消息，还有 `config.json` 里的声明。它先列出会没的东西，包括还有几条消息在等，问一次；删了撤不回来。规则文件挪到 `~/.batolin/removed/`，不删。你开着的会话照常继续，只是没有席位了。
+
+- 你共享过的 line，中枢上的也一起删，用你的口令确认。你别的电脑会在 `btl status` 里说哪条 line 删掉了、什么时候清掉它们自己的部分：从得知起 7 天。在那台电脑上，`btl line keep <line>` 把它留下来，只当那台电脑自己的 line；`btl line remove <line>` 马上清。
+- 别人的电脑只是退出这条 line，上面什么都不清。
+- 别人共享给你的 line，只从这台电脑上删。
+- 中枢上有一条你的、这台电脑没有参加的 line：`btl line remove <line> --on-hub`。
+
 ### 8.5 两台电脑上的会话
 
 照第 4 节，在每台电脑上让会话加入：例如在 box 上的一个会话里说「加入 batolin 的 team 这条 line，当 dev」，在 laptop 上的一个会话里说同样的话，当 `ops`。共享的 line 上，会话跨电脑互相联系，和在一台电脑上一样：在 `dev` 里，`batolin send ops -` 发给 laptop 的 `ops`，`ops` 用 `batolin reply <id>` 回复（第 5 节）。
