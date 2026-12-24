@@ -15,7 +15,7 @@ import {
   RETRY_MS,
 } from "../src/local/delivery.ts";
 import { LocalProcess } from "../src/local/process.ts";
-import type { Store } from "../src/local/store/store.ts";
+import type { Store, StoredMessage } from "../src/local/store/store.ts";
 import { NO_USAGE_LIMITS, type UsageLimits } from "../src/local/usage.ts";
 import { LocalLog } from "../src/log.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
@@ -1357,6 +1357,32 @@ describe("gathering what is pushed (4.6)", () => {
     for (const [conn, p] of refused) {
       assert.equal(code(await conn.request("msg.publish", { body: "x", ...p })), "bad_request");
     }
+  });
+
+  // Fails if urgent on a source's message counts: a source cannot say it (bad_request where it is
+  // published); one that comes from the relay with it all the same waits as any other.
+  it("urgent: a source's is ignored", async (t) => {
+    const w = await world(t, { version: 1, sources: GH });
+    await w.seat("dev");
+    w.store.messaging.putSubscription("default", "dev", "t.gh.>", false);
+    const from = { kind: "source", name: "gh" } as const;
+    const m: StoredMessage = {
+      id: "01JK0000000000000000000034",
+      line: "default",
+      ts: new Date().toISOString(),
+      subject: "t.gh.push",
+      from,
+      origin: "external",
+      deliver: "now",
+      reply_to: null,
+      refs: [],
+      body: "x",
+      sig: null,
+      urgent: true,
+    };
+    const refused = w.local.messages?.receiveRelayed(m, ["dev"], Date.now(), () => true);
+    assert.deepEqual(refused, []);
+    assert.equal(w.store.messaging.delivery(m.id, "dev")?.urgent, false);
   });
 });
 
