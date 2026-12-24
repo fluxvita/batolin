@@ -33,6 +33,16 @@ describe("what a seat's own endpoint takes", () => {
     }
   });
 
+  // Fails if a sandboxed seat cannot answer its person (0042) as it answers a seat: it reads who the
+  // message is from, then sends to person.<id>.
+  it("an answer to a person", () => {
+    const answer = { subject: "person.local", body: "b", reply_to: "x" };
+    assert.deepEqual(ask("msg.publish", answer), answer);
+    const from = { kind: "person", user: null };
+    const got = shownResult("msg.get", { id: "x", subject: "seat.coder", from }, ME);
+    assert.deepEqual((got as { from: unknown }).from, from);
+  });
+
   // Fails if a request or a parameter is added to the table by itself: written out again here, as
   // each one is to be thought about (4.14).
   it("the table, to the letter", () => {

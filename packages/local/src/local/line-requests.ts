@@ -110,6 +110,8 @@ export function rulesDocument(rules: Rules): {
     }
   }
   doc["limits"] = limits;
+  // Written from version 4 on (0042): below it, only leaving it out says its default.
+  defaulted.push({ path: "/limits/person_seat_hour", written: false });
   if (rules.devices.length > 0) {
     doc["devices"] = rules.devices.map((d) => ({ device: d.device, match: d.match.map(entry) }));
   }

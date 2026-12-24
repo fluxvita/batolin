@@ -2037,9 +2037,10 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         `the line ${line} was removed from this computer: a session's name does not make it again`,
       );
     }
-    // 4.3: never a seat by the name system or source (0037). A seat named source from before
+    // 4.3: never a seat by the name system, source or person (0037, 0042). One named so from before
     // (its record still here) goes on working until it is released or unregistered.
-    const kept = seat === "source" && this.o.store.identities.seat(line, seat) !== null;
+    const later = seat === "source" || seat === "person";
+    const kept = later && this.o.store.identities.seat(line, seat) !== null;
     if (isReservedSeatName(seat) && !kept) {
       throw new ProtocolError("not_allowed", RESERVED_SEAT_REASON);
     }

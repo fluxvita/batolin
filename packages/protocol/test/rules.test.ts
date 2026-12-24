@@ -492,7 +492,10 @@ test("publish: defaults, unions across matched entries, deny first, allow: []", 
     "deny with the default allow",
   );
   assert.equal(ok(mayPublishByRules(r, seat("solo"), "t.x.y")), true);
-  assert.deepEqual(listsFor(r, "solo", "publish"), { allow: ["seat.*", "t.>"], deny: ["seat.*"] });
+  assert.deepEqual(listsFor(r, "solo", "publish"), {
+    allow: ["seat.*", "t.>", "person.*"],
+    deny: ["seat.*"],
+  });
 });
 
 test("publish: the star preset, the hard-coded rules, sources", () => {
@@ -550,7 +553,7 @@ test("subscribe: containment by a single allow, deny containment vs intersection
   assert.deepEqual(sub("foo.>"), {
     ok: false,
     code: "bad_request",
-    reason: "foo.> matches no subject of the four forms of 4.3",
+    reason: "foo.> matches no subject of the five forms of 4.3",
   });
   const open = rules({ version: 1, seats: [{ match: ["dev"], subscribe: { allow: [">"] } }] });
   assert.equal(
@@ -1211,4 +1214,25 @@ test("the reserved name system (4.3): refused written out; a prefix that would m
   rules({ version: 1, names: [{ prefix: "s" }], seats: [{ match: [{ prefix: "sys" }] }] });
   // A source may be named source: only a seat's name is read as `From <seat>`.
   rules({ version: 1, sources: { source: { publish: ["t.a.b.>"] } } });
+});
+
+// Fails if a file of a version read today may name people in a publish list: a batolin before 0042,
+// on another of the line's computers, would refuse the whole file.
+test("people in publish lists: refused below version 4", () => {
+  const lists = [{ allow: ["seat.*", "person.*"] }, { deny: ["person.local"] }];
+  for (const publish of lists) {
+    const at = "allow" in publish ? "allow/1" : "deny/0";
+    for (const version of [1, 2, 3]) {
+      const e = rejected({ version, seats: [{ match: ["dev"], publish }] });
+      assert.deepEqual(
+        e.map((x) => x.path),
+        [`/seats/0/publish/${at}`],
+      );
+    }
+    const e = rejected({ version: 3, grants: [{ user: BOB, publish }] });
+    assert.deepEqual(
+      e.map((x) => x.path),
+      [`/grants/0/publish/${at}`],
+    );
+  }
 });
