@@ -255,6 +255,38 @@ describe("a seat gone from config.json (4.8, 0051)", () => {
     assert.equal(p.expired().length, 0);
   });
 
+  // Fails if what batolin started for a seat that stays goes on for ever, is stopped in the middle of
+  // its turn, or takes the seat with it when it stops.
+  it("registered besides, batolin's instance in it: that one stops, the seat stays", async (t) => {
+    const s = await serve(t, []);
+    const p = await s.run();
+    ok(await p.op.request("seat.register", { name: "dev" }));
+    p.store.identities.endInstance(p.seat()?.instance?.seq as number);
+    const a = await p.adapter();
+    s.write([DEV]);
+    await p.reads();
+    await until(() => p.store.declaredNames.get("default", "dev") !== null);
+    const next = a.conn.next((f) => f["event"] === "launch");
+    ok(await p.send("one"));
+    const { instance } = ok(
+      await a.conn.request("adapter.started", {
+        ...{ launch: (await next)["launch"], session_id: "s1", pid: 4242, capabilities: CAPS },
+      }),
+    );
+    await a.observed(instance, "busy");
+    const stop = a.conn.next((f) => f["event"] === "stop", IDLE_MS);
+    s.write([]);
+    ok(await p.send("two"));
+    await until(() => p.store.declaredNames.all().length === 0);
+    assert.equal(p.seat()?.instance?.instance, instance, "to the end of its turn");
+    await a.observed(instance, "idle");
+    assert.equal((await stop)["instance"], instance);
+    ok(await a.conn.request("adapter.exited", { line: "default", seat: "dev", instance }));
+    await until(() => p.seat()?.instance?.ended !== null);
+    assert.equal(p.seat()?.registeredBy, "operator");
+    ok(await p.send("three"));
+  });
+
   // Fails if a seat a session joined by itself goes with its declaration, while the session has it
   // or while it is closed and comes back to it.
   it("joined by itself: only its declaration goes", async (t) => {

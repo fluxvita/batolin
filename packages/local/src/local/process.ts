@@ -756,7 +756,10 @@ export class LocalProcess {
     if (delivery !== null) {
       this.states?.onChange((v) => {
         delivery.stateChanged(v.line, v.seat, v.state);
-        if (v.state === "idle") this.undeclared?.lookSoon();
+        if (v.state !== "idle") return;
+        this.undeclared?.lookSoon();
+        // What batolin started for a seat that stays without its declaration stops now (4.8).
+        if (!policy.isDeclared(v.line, v.seat)) this.launcher?.poke();
       });
       this.states?.onReport((line, seat) => delivery.reported(line, seat));
       if (this.states !== null) this.states.onEntered = (e) => delivery.enteredSession(e);

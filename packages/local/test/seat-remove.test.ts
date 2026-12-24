@@ -201,7 +201,7 @@ test("batolin seat rm in a terminal: asked, and only as it was then", async (t) 
   const s = await serve(t, { seats: [DEV, QA] });
   const no = await s.cli(["seat", "rm", "dev"], false, () => "\n");
   assert.equal(no.code, EXIT.ok);
-  assert.match(no.err, /Take it out\? \[y\/N\] batolin: nothing changed\n$/);
+  assert.match(no.err, /Take default:dev out\? \[y\/N\] batolin: nothing changed\n$/);
   assert.deepEqual(s.seats(), [DEV, QA]);
   const theirs = { ...DEV, run: "always" };
   const raced = await s.cli(["seat", "rm", "dev"], false, () => {
@@ -235,5 +235,7 @@ test("whatGoes: what becomes of the seat", () => {
   assert.match(said({ session: { name: null, comes_back: false } }), /the session that is it now/);
   const stays = said({ stays: true, queued: 3 });
   assert.match(stays, /^it stays a seat/);
+  assert.doesNotMatch(stays, /ends its turn/);
+  assert.match(said({ stays: true, running: "working" }), /\(working\) ends its turn, then stops/);
   assert.doesNotMatch(stays, /refused|dropped/);
 });

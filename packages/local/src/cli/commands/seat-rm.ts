@@ -19,9 +19,14 @@ import { seatTarget } from "./seat-register.ts";
 export function whatGoes(line: string, name: string, now: SeatNow): string[] {
   const { running, queued, stays, session } = now;
   if (stays) {
-    return [
-      "it stays a seat: it was registered as well, or a session joined it by itself. batolin does not start it any more; batolin seat unregister gives its name up",
-    ];
+    const its =
+      "it stays a seat, with its name and its messages: it was registered as well, or a session joined it by itself. batolin does not start it any more; batolin seat unregister gives its name up";
+    return running === null
+      ? [its]
+      : [
+          its,
+          `what batolin started for it (${running}) ends its turn, then stops; messages wait for the next session that is the seat`,
+        ];
   }
   const said = ["new messages to it are refused at once"];
   if (running === "blocked") {
@@ -113,7 +118,7 @@ export const seatRm: Command = {
     }
     if (values["yes"] !== true) {
       if (!interactive(ctx)) throw new UsageError("seat rm needs --yes when not run in a terminal");
-      if (!(await yesNo(ctx, "Take it out?"))) {
+      if (!(await yesNo(ctx, `Take ${line}:${name} out?`))) {
         ctx.stderr.write("batolin: nothing changed\n");
         return EXIT.ok;
       }
