@@ -949,6 +949,7 @@ export class LocalProcess {
           ? {
               joins_refused: this.adapters?.joined.refused().slice(0, REFUSED_MAX) ?? [],
               unclaimed_names: this.adapters?.unclaimedNames() ?? [],
+              host_plugins: this.adapters?.hostPlugins() ?? [],
             }
           : {}),
         cloud: {

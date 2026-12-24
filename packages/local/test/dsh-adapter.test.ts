@@ -785,7 +785,9 @@ test("the plugin gone: one not written yet stays; one is looked for under its pl
   await new Promise((x) => setTimeout(x, 20));
   const last = async () => {
     await p.adapter.scanOnce();
-    return p.ops("adapter.sessions").at(-1)?.params;
+    // Whether its plugin is still there is not what is looked at here.
+    const { host_plugins: _plugins, ...params } = p.ops("adapter.sessions").at(-1)?.params ?? {};
+    return params;
   };
   const row = { session_id: S2, pid: null, name: null, status: null, state: null, host_env };
   assert.deepEqual(await last(), { sessions: [row], listed: [{}, host_env] }, "not written yet");
@@ -1735,4 +1737,22 @@ test("a batch right after another, the idle between not answered yet: both state
   await new Promise((x) => setTimeout(x, 20));
   assert.equal(r.batches.length, 2);
   assert.deepEqual(said.slice(said.indexOf("idle")), ["idle", "working", "idle"]);
+});
+
+// Fails if the local process is not told which plugin an open dsh has loaded, or not that it is gone.
+test("the plugins loaded are reported with the sessions, and none once the dsh is closed", async (t) => {
+  const p = await pluginRig(t, () => ({}));
+  const told = () => p.ops("adapter.sessions").at(-1)?.params["host_plugins"];
+  p.send({ type: "sessions", sessions: [] });
+  for (let i = 0; i < 400 && told() === undefined; i++) {
+    await new Promise((x) => setTimeout(x, 5));
+    await p.adapter.scanOnce();
+  }
+  assert.deepEqual(told(), [{ version: "0.0.0", profile: "web", home: p.dshHome, refused: false }]);
+  p.drop();
+  for (let i = 0; i < 400 && told() !== undefined; i++) {
+    await new Promise((x) => setTimeout(x, 5));
+    await p.adapter.scanOnce();
+  }
+  assert.equal(told(), undefined);
 });

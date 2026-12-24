@@ -61,6 +61,7 @@ import { seatKey, type UntrustedSeat, untrustedSeats } from "../doctor-trust.ts"
 import { wildcardChecks } from "../doctor-wildcard.ts";
 import { hookChecks } from "../hook-check.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
+import { otherPlugins } from "../loaded-plugins.ts";
 import { blockedFinding } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
@@ -919,6 +920,16 @@ export async function doctorReport(
 
   // turn not available on the host's version (4.11).
   checks.push(...turnChecks(adapters));
+
+  // An open dsh that goes on with the plugin of another version (4.13).
+  for (const { refused, message } of otherPlugins(local, VERSION)) {
+    checks.push({
+      level: refused ? "warning" : "info",
+      code: refused ? "plugin_refused" : "plugin_not_reloaded",
+      host: "dsh",
+      message,
+    });
+  }
 
   // Sessions that joined a seat and are not that seat (4.2): one whose seat went to another is
   // nothing wrong.

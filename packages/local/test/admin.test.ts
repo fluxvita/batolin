@@ -142,6 +142,7 @@ describe("local.status (4.14)", () => {
         paused_accounts: [],
         joins_refused: [],
         unclaimed_names: [],
+        host_plugins: [],
         // No wildcard seat in the configuration (4.8).
         wildcard_seats: [],
         remote_wildcard_seats: [],

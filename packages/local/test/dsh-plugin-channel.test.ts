@@ -563,3 +563,25 @@ test("a process's start is read once, when its plugin connects", async (t) => {
   start = "Wed Dec 23 11:00:00 2026";
   assert.deepEqual(ch.processes(), first);
 });
+
+// Fails if a dsh that runs is not told of with the version its plugin has loaded: connected, or
+// turned away for its version while its process runs; or if one that has gone still is.
+test("the plugins loaded: each with its version and profile, until its dsh goes", async (t) => {
+  const { ch, path } = await channel(t);
+  const old = await plugin(t, path);
+  old.send({ type: "hello", version: "0.2.1", dsh_home: "/h/a", profile: "web", pid: 11 });
+  const now = await plugin(t, path);
+  now.send({ type: "hello", version: "0.3.0", dsh_home: "/h/a", pid: 12 });
+  const other = await plugin(t, path);
+  other.send({ type: "hello", version: "1.0.0", dsh_home: "/h/b", profile: "tui", pid: 13 });
+  await until(() => [old, now, other].every((p) => p.got.length > 0));
+  const by = (a: { version: string }, b: { version: string }) => a.version.localeCompare(b.version);
+  assert.deepEqual(ch.plugins().sort(by), [
+    { version: "0.2.1", profile: "web", home: "/h/a", refused: false },
+    { version: "0.3.0", profile: null, home: "/h/a", refused: false },
+    { version: "1.0.0", profile: "tui", home: "/h/b", refused: true },
+  ]);
+  old.socket.destroy();
+  await until(() => ch.plugins().length === 2);
+  assert.ok(!ch.plugins().some((p) => p.version === "0.2.1"));
+});

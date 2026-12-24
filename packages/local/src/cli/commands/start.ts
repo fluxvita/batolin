@@ -59,6 +59,7 @@ import {
 import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
 import { askWith, connectedWithin } from "../hub-connection.ts";
 import { type Renewed, renewHub } from "../hub-renew.ts";
+import { otherPlugins } from "../loaded-plugins.ts";
 import { Steps } from "../look.ts";
 import type { Terminal } from "../picker.ts";
 import {
@@ -1289,6 +1290,10 @@ export function startCommand(deps: StartDeps = {}): Command {
         last.push(
           `batolin's commands: sessions of ${inThese(unasked)} run them without asking (take it back: batolin account allow-batolin --undo)`,
         );
+      const open = (await client.request("local.status", {}, { signal: ctx.signal })) as Parameters<
+        typeof otherPlugins
+      >[0];
+      last.push(...otherPlugins(open, VERSION).map((n) => n.message));
       if (hint) last.push(`Several computers used together: ${SEVERAL}`);
       const well = !failed && !stopped && check.code === EXIT.ok;
       if (drawn !== null) {
@@ -1573,7 +1578,8 @@ async function dshProfiles(
         !has || typeof before !== "string"
           ? `is in ${name}`
           : `in ${name} is updated from ${before} to ${VERSION}`;
-      o.say(`dsh: batolin's plugin ${what}: restart dsh with that profile to load it`);
+      // Whether an open dsh goes on with an older one is looked at, and said at the end.
+      o.say(`dsh: batolin's plugin ${what}`);
       profiles.push({ name, plugin: has ? "updated" : "added" });
     } else {
       failed = true;

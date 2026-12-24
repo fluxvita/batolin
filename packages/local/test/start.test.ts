@@ -16,6 +16,7 @@ import { dirname, join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { stripVTControlCharacters } from "node:util";
+import { declaration as dshDeclaration } from "../src/adapters/dsh/declaration.ts";
 import type { CommandContext } from "../src/cli/command.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { decline, isDeclined } from "../src/cli/commands/several.ts";
@@ -1254,10 +1255,28 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
     assert.equal(version(), VERSION);
     version("0.1.0");
     const said = (await cli(["start", "--yes", "--exe", `dsh=${dsh}`], s.env)).stdout;
+    assert.match(said, /plugin in web is updated from 0\.1\.0 to \S+\n/);
+    // No dsh is open: nothing of restarting one. With one that goes on with the old plugin, a line.
+    assert.doesNotMatch(said, /restart/);
+    const conn = await s.sb.raw();
+    const hello = { client: { kind: "adapter", version: "1" }, adapter: dshDeclaration() };
+    assert.equal((await conn.helloReply(hello))["ok"], true);
+    assert.equal((await conn.request("adapter.attach"))["ok"], true);
+    const old = { version: "0.1.0", profile: "web", home: join(s.home, ".dsh"), refused: false };
+    const report = { sessions: [], listed: [], host_plugins: [old] };
+    assert.equal((await conn.request("adapter.sessions", report))["ok"], true);
+    const open = (await cli(["start", "--yes", "--exe", `dsh=${dsh}`], s.env)).stdout;
     assert.match(
-      said,
-      /plugin in web is updated from 0\.1\.0 to \S+: restart dsh with that profile/,
+      open,
+      /dsh \(profile web\) still runs batolin's plugin 0\.1\.0: restart it to load \S+\n/,
     );
+    const doctor = (await cli(["doctor", "--json"], s.env)).stdout;
+    const checks = JSON.parse(doctor).checks as { code: string; level: string }[];
+    assert.deepEqual(
+      checks.filter((c) => c.code.startsWith("plugin_not_reloaded")).map((c) => c.level),
+      ["info"],
+    );
+    conn.close();
     rmSync(join(profiles, "web", "node_modules"), { recursive: true });
     assert.deepEqual(await start(), { profiles: is("installed"), ran: "" }, "taken out by hand");
     // What dsh did, as found there afterwards and not as it says.
