@@ -1474,10 +1474,10 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
       d.queued("default", ["dev"]);
       return r["id"] as string;
     };
-    /** The latest push failed, as its adapter says. */
-    const fail = async () => {
+    /** The latest push failed, or `only` these of it, as its adapter says. */
+    const fail = async (only?: string[]) => {
       const n = pushed.length;
-      const ids = pushed.at(-1)?.ids ?? [];
+      const ids = only ?? pushed.at(-1)?.ids ?? [];
       await until(() => ids.every((id) => stageOf(w.store, id, "dev") === "handed"));
       const caller = { kind: "seat", line: "default", name: "dev" };
       const request = { frame: { ids, stage: "failed", reason: "no_socket" } };
@@ -1527,6 +1527,34 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
     await until(() => r.pushed.length === 4);
     assert.ok(r.pushed.at(-1)?.ids.includes(b));
   });
+
+  // Fails if a session that a push did wake counts as idle once a later push fails, or one message
+  // of the push that woke it: what comes next would not wait for its turn.
+  for (const [what, partly] of [
+    ["a later push", false],
+    ["a part of that one", true],
+  ] as const) {
+    it(`one that was woken stays so when ${what} fails`, async (t) => {
+      const r = await rig(t, [20, 20], { idle: 50, busy: 700 }, "idle");
+      const first = [await r.send("a"), await r.send("b")];
+      await until(() => r.pushed.length === 1);
+      assert.deepEqual(r.pushed[0]?.ids, first);
+      if (!partly) {
+        await r.send("in its turn");
+        await until(() => r.pushed.length === 2);
+      }
+      for (let n = 0; n < 3; n++) {
+        const at = r.pushed.length;
+        await r.fail(partly ? [first[1] as string] : undefined);
+        if (n < 2) await until(() => r.pushed.length === at + 1);
+      }
+      const sent = Date.now();
+      const later = await r.send("later");
+      await until(() => r.pushed.some((p) => p.ids.includes(later)));
+      const waited = (r.pushed.at(-1)?.at ?? 0) - sent;
+      assert.ok(waited >= 650, `${waited} ms: as for an idle one`);
+    });
+  }
 
   // Fails if stop() leaves the wait after a failed attempt, or that for more messages, behind.
   it("stopped: nothing waits any more", async (t) => {

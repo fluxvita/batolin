@@ -513,6 +513,19 @@ export class Delivery {
     return waited >= 0 ? (idle ? this.gather.idle : this.gather.busy) - waited : 0;
   }
 
+  /**
+   * An attempt failed. When nothing of the push that woke the seat reached its session, it woke
+   * nothing: what comes next waits as for an idle one, not as for a turn (4.6).
+   */
+  private notWoken(line: string, seat: string): void {
+    const k = `${line}\u0000${seat}`;
+    const out = (id: string) => {
+      const stage = this.o.store.messaging.delivery(id, seat)?.stage;
+      return stage === "queued" || stage === "failed";
+    };
+    if (this.woken.get(k)?.ids.every(out) === true) this.woken.delete(k);
+  }
+
   /** An attempt failed, the message's `attempts`th: nothing is pushed to the seat for a while. */
   private retryLater(line: string, seat: string, attempts: number): void {
     const instance = this.o.store.identities.seat(line, seat)?.instance?.seq;
@@ -1063,9 +1076,6 @@ export class Delivery {
           store.messaging.markUnconfirmed({ only: [{ messageId: d.messageId, seat }] });
           continue;
         }
-        // It never reached the session, so it woke nothing: what comes next waits as for an idle one.
-        const k = `${line}\u0000${seat}`;
-        if (this.woken.get(k)?.ids.includes(d.messageId) === true) this.woken.delete(k);
         const now = store.messaging.failAttempt(d.messageId, seat, MAX_ATTEMPTS, unable);
         if (now === "queued") {
           requeued.add(`${line}\u0000${seat}`);
@@ -1097,6 +1107,7 @@ export class Delivery {
         requeued.add(`${line}\u0000${seat}`); // the notice is new in the seat's queue
       }
     });
+    if (stage === "failed") this.notWoken(target.line, target.seat);
     if (attempts > 0) this.retryLater(target.line, target.seat, attempts);
     for (const k of requeued) {
       const [line, seat] = k.split("\u0000") as [string, string];
