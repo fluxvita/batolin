@@ -1604,9 +1604,11 @@ export class Callers {
    */
   private async listen(ctx: RequestContext, stream: Stream): Promise<unknown> {
     const { caller, conn } = ctx;
-    const off = ctx.request.frame["off"];
-    if (off !== undefined && typeof off !== "boolean") {
-      throw new ProtocolError("bad_request", "off must be true or false");
+    const { off, due } = ctx.request.frame;
+    for (const [name, value] of Object.entries({ off, due })) {
+      if (value !== undefined && typeof value !== "boolean") {
+        throw new ProtocolError("bad_request", `${name} must be true or false`);
+      }
     }
     const { windows, windowListens } = this.o;
     const its = () => {
@@ -1627,7 +1629,7 @@ export class Callers {
       stream.close();
       return { off: true };
     }
-    if (ctx.request.frame["due"] === true) {
+    if (due === true) {
       // The hook at a turn's end: whether to remind the conversation that it waits no more. Not in
       // an agy without a window, nor where it is not known to be the one it waited in.
       stream.close();

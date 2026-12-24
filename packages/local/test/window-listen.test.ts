@@ -487,6 +487,8 @@ it("the Stop hook: reminds once, and only then", async (t) => {
   const s = await rig(t);
   const stop = { decision: "stop" };
   assert.deepEqual(await s.stop(), stop, "never turned on");
+  const bad = await (await s.inside(300)).request("seat.listen", { due: "yes" });
+  assert.equal((bad["error"] as Frame)["code"], "bad_request");
   const l = await s.listen();
   assert.deepEqual(await s.stop({ fullyIdle: false }), stop, "it waits");
   l.conn.close();
