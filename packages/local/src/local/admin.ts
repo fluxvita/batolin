@@ -22,7 +22,7 @@ import { compareVersions } from "../semver.ts";
 import { AccountRefs, type ConfiguredAccount } from "./account-refs.ts";
 import { accountDir } from "./accounts.ts";
 import { hostFacts } from "./adapter-declarations.ts";
-import type { UnclaimedName } from "./adapters.ts";
+import type { HostPlugin, UnclaimedName } from "./adapters.ts";
 import { type BuiltinState, explicitDefault, singleLogin } from "./builtin-adapters.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { ConnectionCounts } from "./connection-caps.ts";
@@ -91,6 +91,8 @@ export interface LocalStatus {
   /** Operators only: removals that stopped, after which step and why (4.13; doctor). */
   stopped_removals?: { line: string; after: RemovalStep; why: string }[];
   unclaimed_names?: UnclaimedName[];
+  /** Operators only: batolin's plugins as the hosts' processes that run have them loaded (4.14). */
+  host_plugins?: (HostPlugin & { host: string })[];
   /** The adapters online: each one's declaration as it said hello, and what it scans (4.14). */
   adapters: OnlineAdapterStatus[];
   /**

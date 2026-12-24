@@ -391,7 +391,9 @@ export async function dshAccountAdd(
     );
     return EXIT.error;
   }
-  out(`batolin's dsh plugin is in ${profile}: restart dsh with that profile to load it`);
+  out(
+    `batolin's dsh plugin is in ${profile}: a dsh that is open with it loads it once you restart it`,
+  );
   return EXIT.ok;
 }
 
