@@ -76,6 +76,7 @@ import {
   isOlder,
   isUpdating,
   pluginVersion,
+  profileNames,
   putBack,
   putPlugin,
   setUpdating,
@@ -1580,21 +1581,7 @@ async function dshProfiles(
   },
 ): Promise<DshPluginStep> {
   const profilesDir = join(o.dshHome, "profiles");
-  let names: string[] = [];
-  try {
-    names = readdirSync(profilesDir)
-      .filter((n) => PROFILE_NAME.test(n))
-      .filter((n) => {
-        try {
-          return lstatSync(join(profilesDir, n)).isDirectory();
-        } catch {
-          return false;
-        }
-      })
-      .sort();
-  } catch {
-    // No profiles yet.
-  }
+  const names = profileNames(o.dshHome);
   for (const n of o.named) {
     if (!names.includes(n))
       throw new UsageError(`${o.dshHome} has no profile ${n}: start dsh with it once first`);
