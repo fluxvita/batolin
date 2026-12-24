@@ -65,6 +65,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "capabilities.js",
   "collab-view.js",
   "collab.js",
+  "constellation-interior.js",
   "constellation.js",
   "dom.js",
   "graph.js",
@@ -4429,7 +4430,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
-  it("constellation sorts seats by urgency with +N overflow, encodes 4 distinct shapes, splits failed/blocked badges, omits fake progress arcs, respects prefers-reduced-motion, and keeps near/at tethers styled at rest", () => {
+  it("constellation renders 3-tier celestial interiors (zero circle seat dots, named linked constellations, active silk, escort arcs), splits failed/blocked badges, omits fake progress arcs, respects prefers-reduced-motion, and keeps near/at tethers styled at rest", () => {
     const dom = installFakeDom(["cosmos-viewport", "cosmos-stage", "cosmos-tooltip"]);
     const g = globalThis as Record<string, unknown>;
     const prevMatchMedia = g["window"]
@@ -4447,17 +4448,26 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       tip["offsetWidth"] = 220;
       tip["offsetHeight"] = 52;
 
-      // 17 non-hub seats where late entries are failed & blocked -> urgency sort must promote them first + render "+7"
-      const manySeats = [
-        { seat: "hub", state: "working" },
-        ...Array.from({ length: 13 }, (_, i) => ({
-          seat: `idle-${String(i).padStart(2, "0")}`,
+      // Tier 3 island: 4-seat Lyra group + 8 loose escort seats (with 1 failed + 2 blocked)
+      const fleetSeats = [
+        { seat: "hub", state: "working", signals: { group: "core" } },
+        { seat: "ui", state: "working", signals: { group: "core" } },
+        { seat: "api", state: "idle", signals: { group: "core" } },
+        { seat: "qa", state: "blocked", waiting_for: "review", signals: { group: "core" } },
+        ...Array.from({ length: 6 }, (_, i) => ({
+          seat: `loose-${String(i).padStart(2, "0")}`,
           state: "idle",
         })),
-        { seat: "work-01", state: "working" },
         { seat: "late-blk-1", state: "blocked" },
-        { seat: "late-blk-2", state: "blocked" },
         { seat: "late-fail-1", state: "failed" },
+      ];
+      // Tier 2 island: 5 ungrouped seats (single glowing arc ring)
+      const midSeats = [
+        { seat: "lead", state: "working" },
+        { seat: "a", state: "idle" },
+        { seat: "b", state: "idle" },
+        { seat: "c", state: "blocked" },
+        { seat: "d", state: "idle" },
       ];
 
       let rafCount = 0;
@@ -4485,12 +4495,26 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             mode: "star",
             team: false,
             hubName: "hub",
-            seats: manySeats,
+            seats: fleetSeats,
+            groups: [{ id: "core", name: "Core Squad" }],
+            activePairs: new Set(["hub<->ui"]),
             blockedCount: 3,
             workingCount: 2,
             waitCount: 0,
             doneTasks: 2,
             totalTasks: 5,
+          },
+          {
+            line: "mid",
+            mode: "star",
+            team: false,
+            hubName: "lead",
+            seats: midSeats,
+            blockedCount: 1,
+            workingCount: 1,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
           },
           {
             line: "quiet",
@@ -4515,11 +4539,12 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
               sub: "100%",
               level: "at",
               usedPct: 100,
+              quotaDetail: "5h window 100% (resets 2h)",
               host: "claude-code",
               contended: true,
               totalSeats: 18,
               lines: [
-                { line: "fleet", seats: 17, working: 2, blocked: 3 },
+                { line: "fleet", seats: 12, working: 2, blocked: 3 },
                 { line: "quiet", seats: 1, working: 0, blocked: 0 },
               ],
             },
@@ -4542,37 +4567,99 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const svg = stage.children[0];
       assert.ok(svg !== undefined);
       const fleetIsl = dom.findAll(svg, (n) => n.attrs["data-const-line"] === "fleet")[0];
-      assert.ok(fleetIsl !== undefined);
+      const midIsl = dom.findAll(svg, (n) => n.attrs["data-const-line"] === "mid")[0];
+      const quietIsl = dom.findAll(svg, (n) => n.attrs["data-const-line"] === "quiet")[0];
+      assert.ok(fleetIsl !== undefined && midIsl !== undefined && quietIsl !== undefined);
 
-      // Urgency-sorted seat shapes (failed cross, blocked exclamation, working filled, idle hollow) + "+7"
-      const shapes = dom.findAll(fleetIsl, (n) => n.attrs["data-seat-shape"] !== undefined);
-      assert.equal(shapes.length, 10, "at most 10 seat shapes render around the core");
+      // Verify 3-tier classification and zero solid circle seat dots across all islands
       assert.equal(
-        shapes[0]?.attrs["data-seat-shape"],
-        "cross",
-        "failed seat sorts first as cross",
+        dom.findAll(fleetIsl, (n) => n.attrs["data-interior-tier"] === "3").length,
+        1,
+        "grouped island renders Tier 3 linked constellation + escort arcs",
       );
       assert.equal(
-        shapes[1]?.attrs["data-seat-shape"],
-        "exclamation",
-        "blocked seats follow failed as exclamation marks",
-      );
-      assert.equal(shapes[2]?.attrs["data-seat-shape"], "exclamation");
-      assert.equal(
-        shapes[3]?.attrs["data-seat-shape"],
-        "filled",
-        "working seat renders as filled circle",
+        dom.findAll(midIsl, (n) => n.attrs["data-interior-tier"] === "2").length,
+        1,
+        "5-seat ungrouped island renders Tier 2 single glowing arc ring",
       );
       assert.equal(
-        shapes[4]?.attrs["data-seat-shape"],
-        "hollow",
-        "idle seats render as hollow rings",
+        dom.findAll(quietIsl, (n) => n.attrs["data-interior-tier"] === "1").length,
+        1,
+        "1-seat ungrouped island renders Tier 1 airy star + crescent arc",
       );
-      const overflowEl = dom.findAll(
-        fleetIsl,
-        (n) => n.attrs["data-seat-overflow"] !== undefined,
-      )[0];
-      assert.equal(overflowEl?.textContent, "+7", "17 non-hub seats show +7 overflow");
+
+      // Zero solid circle seat dots inside any celestial interior (circles are nebula/veil/halo only)
+      for (const isl of [fleetIsl, midIsl, quietIsl]) {
+        const celestial = dom.findAll(isl, (n) =>
+          (n.attrs["class"] ?? "").includes("c-isl-celestial"),
+        )[0];
+        assert.ok(celestial !== undefined);
+        const strayCircles = dom.findAll(
+          celestial,
+          (n) =>
+            n.tag === "circle" &&
+            !(n.attrs["class"] ?? "").includes("c-const-nebula") &&
+            !(n.attrs["class"] ?? "").includes("c-nebula-veil") &&
+            !(n.attrs["class"] ?? "").includes("c-star-halo"),
+        );
+        assert.equal(
+          strayCircles.length,
+          0,
+          "no solid circle seat dots inside star-island interior",
+        );
+        assert.ok(
+          dom.findAll(celestial, (n) => (n.attrs["class"] ?? "").includes("c-star-glyph")).length >=
+            1,
+          "every island renders at least one 4-point sparkle star glyph",
+        );
+      }
+
+      // Tier 3 details: Lyra constellation, alpha lead star, active silk, 8 escort arcs, hover tooltip
+      const constGrp = dom.findAll(fleetIsl, (n) => n.attrs["data-const-squad"] === "core")[0];
+      assert.ok(constGrp !== undefined);
+      assert.equal(constGrp.attrs["data-const-name"], "Lyra");
+      assert.equal(
+        dom.findAll(
+          constGrp,
+          (n) =>
+            (n.attrs["class"] ?? "").includes("c-star-glyph") &&
+            (n.attrs["class"] ?? "").includes("is-lead"),
+        ).length,
+        1,
+        "alpha lead star is marked with 1.4x prominence",
+      );
+      assert.ok(
+        dom.findAll(
+          constGrp,
+          (n) =>
+            (n.attrs["class"] ?? "").includes("c-const-silk") &&
+            (n.attrs["class"] ?? "").includes("is-live"),
+        ).length >= 1,
+        "active inter-seat pair lights up its constellation silk",
+      );
+      assert.equal(
+        dom.findAll(fleetIsl, (n) => (n.attrs["class"] ?? "").includes("c-seat-arc")).length,
+        8,
+        "all 8 ungrouped seats render as escort arcs around the constellation",
+      );
+      constGrp.listeners["mouseenter"]?.[0]?.({
+        clientX: 400,
+        clientY: 200,
+        stopPropagation: () => {},
+      } as never);
+      assert.equal(tip["hidden"], false, "hovering constellation group surfaces star-map tooltip");
+
+      // Tier 2 & Tier 1 arc counts
+      assert.equal(
+        dom.findAll(midIsl, (n) => (n.attrs["class"] ?? "").includes("c-seat-arc")).length,
+        5,
+        "Tier 2 renders 1 glowing arc per loose seat",
+      );
+      assert.equal(
+        dom.findAll(quietIsl, (n) => (n.attrs["class"] ?? "").includes("c-seat-arc")).length,
+        1,
+        "Tier 1 renders 1 side crescent arc for a 1-seat island",
+      );
 
       // Split failed vs blocked badge
       const badgeEl = dom.findAll(fleetIsl, (n) => n.attrs["data-isl-badge"] !== undefined)[0];
@@ -4607,6 +4694,82 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const win = g["window"] as Record<string, unknown> | undefined;
       if (win !== undefined && prevMatchMedia !== undefined) win["matchMedia"] = prevMatchMedia;
       g["requestAnimationFrame"] = prevRaf;
+      dom.restore();
+    }
+  });
+
+  it("renders real 4.14 account quota telemetry in Ops accounts rack without fabricating percentages", async () => {
+    const dom = installFakeDom(["accounts"]);
+    try {
+      const { createOpsViewController } = await import("../src/ui/page/ops-view.js");
+      const page = {
+        line: "alpha",
+        rawAccountsList: [
+          {
+            host: "claude-code",
+            config_dir: "~/.claude-work",
+            default: true,
+            hook: "ok",
+            sessions: "2",
+          },
+          { host: "codex", config_dir: "~/.codex-pro", default: false, hook: "ok", sessions: "1" },
+          { host: "dsh", config_dir: "~/.dsh", default: false, hook: "ok", sessions: "1" },
+        ],
+        localRawStatus: {
+          adapters: [],
+          accounts: [
+            {
+              host: "claude-code",
+              config_dir: "~/.claude-work",
+              quota: {
+                state: "known",
+                level: "ok",
+                windows: [{ name: "5h", used_percent: 62, resets_at: "2026-12-25T10:00:00Z" }],
+              },
+            },
+            {
+              host: "codex",
+              config_dir: "~/.codex-pro",
+              quota: {
+                state: "known",
+                level: "near",
+                windows: [{ name: "7d", used_percent: 91 }],
+              },
+            },
+            {
+              host: "dsh",
+              config_dir: "~/.dsh",
+              quota: { state: "unknown", reason: "unsupported_host" },
+            },
+          ],
+        },
+      };
+      const ops = createOpsViewController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        showError: () => {},
+        showReceipt: () => {},
+        draw: () => {},
+      });
+      ops.renderAccountsRack();
+      const root = dom.el("accounts");
+      const tags = dom.findAll(root, (n) => n.className.includes("acct-tag"));
+      const texts = tags.map((n) => n.textContent);
+      assert.ok(
+        texts.includes("62%"),
+        `expected live 62% quota pill, got ${JSON.stringify(texts)}`,
+      );
+      assert.ok(
+        texts.includes("91%"),
+        `expected live 91% quota pill, got ${JSON.stringify(texts)}`,
+      );
+      assert.ok(
+        texts.includes("unreported"),
+        `expected honest unreported pill for unknown quota, got ${JSON.stringify(texts)}`,
+      );
+      assert.equal(texts.includes("38%"), false, "must never fabricate 38% quota");
+    } finally {
       dom.restore();
     }
   });

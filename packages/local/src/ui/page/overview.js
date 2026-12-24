@@ -296,7 +296,7 @@ export function renderTerritoryCanvas(ctx) {
     ctx.me,
     ctx.localDevice,
   );
-  const acctPools = accountQuotaPools(allObjs, ctx.me);
+  const acctPools = accountQuotaPools(allObjs, ctx.me, ctx.localAccounts ?? []);
   const permMatrix = isPerm
     ? evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.permActor)
     : null;
@@ -2235,20 +2235,28 @@ export function renderTerritoryCanvas(ctx) {
         .filter(Boolean)
         .join(" ");
       chip.title = visible(
-        `${pool.label} · seats: ${pool.seats.join(", ")} (click to lock highlight)`,
+        `${pool.label}${pool.detail ? ` · ${pool.detail}` : ` · ${pool.sub}`} · seats: ${pool.seats.join(", ")} (click to lock highlight)`,
       );
-      const meter = doc.createElement("span");
-      meter.className = "ar-meter";
-      const fill = doc.createElement("i");
-      fill.style.width = `${pool.usedPct}%`;
-      meter.append(fill);
       const shortLbl = pool.label.replace(/^~\/\.?/, "").replace(/^gemini\//, "");
-      chip.append(
-        iconEl(doc, hostIconName(pool.host), { size: 12 }),
-        te(doc, "span", shortLbl),
-        meter,
-        te(doc, "span", `×${pool.seats.length}`, { className: "ar-cnt" }),
-      );
+      if (typeof pool.usedPct === "number") {
+        const meter = doc.createElement("span");
+        meter.className = "ar-meter";
+        const fill = doc.createElement("i");
+        fill.style.width = `${pool.usedPct}%`;
+        meter.append(fill);
+        chip.append(
+          iconEl(doc, hostIconName(pool.host), { size: 12 }),
+          te(doc, "span", shortLbl),
+          meter,
+          te(doc, "span", `${pool.usedPct}%`, { className: "ar-cnt" }),
+        );
+      } else {
+        chip.append(
+          iconEl(doc, hostIconName(pool.host), { size: 12 }),
+          te(doc, "span", shortLbl),
+          te(doc, "span", `${pool.sub} · ×${pool.seats.length}`, { className: "ar-cnt" }),
+        );
+      }
       chip.addEventListener("mouseenter", () => ctx.onHoverAccount(pool.id));
       chip.addEventListener("mouseleave", () => ctx.onHoverAccount(null));
       chip.addEventListener("click", () => ctx.onClickAccount(pool.id));

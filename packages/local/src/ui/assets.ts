@@ -15,6 +15,7 @@ const SCRIPTS = [
   "capabilities.js",
   "collab-view.js",
   "collab.js",
+  "constellation-interior.js",
   "constellation.js",
   "dom.js",
   "graph.js",

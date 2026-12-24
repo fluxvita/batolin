@@ -3812,12 +3812,85 @@ body.has-depth-layer main {
 .c-isl-content {
   pointer-events: auto;
 }
-.c-isl-inner-orbit {
-  fill: none;
-  stroke-opacity: 0.34;
-  stroke-width: 1;
-  stroke-dasharray: 2.2 3.6;
+/* Star-Island Interior: "Loose Seats as Arcs · Groups as Linked Constellations" */
+.c-isl-celestial {
   pointer-events: none;
+}
+.c-const-group {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.c-nebula-veil,
+.c-star-halo,
+.c-star-glyph,
+.c-seat-arc {
+  pointer-events: none;
+}
+.c-const-nebula {
+  pointer-events: auto;
+  transition: fill-opacity 0.18s var(--ease);
+}
+.c-const-group:hover .c-const-nebula {
+  fill-opacity: 0.44;
+}
+.c-const-silk {
+  pointer-events: none;
+  transition: stroke-opacity 0.18s var(--ease);
+}
+.c-const-group:hover .c-const-silk {
+  stroke-opacity: 0.84;
+}
+@keyframes c-silk-shimmer {
+  0% {
+    stroke-dashoffset: 18;
+    opacity: 0.25;
+  }
+  45% {
+    opacity: 0.95;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0.25;
+  }
+}
+.c-const-silk-pulse {
+  pointer-events: none;
+  stroke-dasharray: 4 14;
+  animation: c-silk-shimmer 1.6s linear infinite;
+}
+@keyframes c-star-breathe {
+  0%,
+  100% {
+    opacity: 0.68;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.c-star-halo {
+  animation: c-star-breathe 2.4s ease-in-out infinite;
+}
+.c-star-halo.is-static {
+  animation: none;
+}
+.c-isl-actions {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s var(--ease);
+}
+.c-island:hover .c-isl-actions,
+.c-island.is-hi .c-isl-actions,
+.c-island:focus-within .c-isl-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.acct-tag.is-bad {
+  background: var(--bad-bg);
+  color: var(--bad);
+}
+.acct-tag.is-muted {
+  background: rgba(17, 19, 24, 0.05);
+  color: var(--ink-3);
 }
 /* Adaptive outer star-orbit + enclosed inner-orbit relay */
 .c-isl-outer-orbit {
@@ -3894,8 +3967,8 @@ body.has-depth-layer main {
   cursor: pointer;
 }
 .c-isl-quick rect {
-  fill: rgba(255, 255, 255, 0.76);
-  stroke: rgba(27, 34, 48, 0.08);
+  fill: rgba(255, 255, 255, 0.92);
+  stroke: rgba(27, 34, 48, 0.1);
   stroke-width: 0.8;
   transition:
     fill 0.15s var(--ease),

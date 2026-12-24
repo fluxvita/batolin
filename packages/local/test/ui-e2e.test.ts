@@ -1089,9 +1089,22 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           const nameEl = isl.querySelector(".c-isl-name");
           const metaEl = isl.querySelector(".c-isl-meta");
           const badgeEl = isl.querySelector(".c-isl-badge rect");
-          const dotsEl = isl.querySelector(".c-isl-dots");
-          const ovEl = isl.querySelector(".c-seat-overflow");
+          const celestialEl = isl.querySelector(".c-isl-celestial");
           const jumpEl = isl.querySelector(".cc-quick-btn rect");
+
+          // Verify 3-tier celestial interior: at least one 4-point star glyph and zero solid circle seat dots
+          if (!celestialEl) {
+            geometryIssues.push(line + ": missing .c-isl-celestial interior");
+          } else {
+            if (celestialEl.querySelectorAll(".c-star-glyph").length < 1) {
+              geometryIssues.push(line + ": missing .c-star-glyph inside celestial interior");
+            }
+            for (const c of celestialEl.querySelectorAll("circle")) {
+              if (!c.classList.contains("c-const-nebula") && !c.classList.contains("c-nebula-veil") && !c.classList.contains("c-star-halo")) {
+                geometryIssues.push(line + ": unexpected solid circle inside celestial interior");
+              }
+            }
+          }
 
           // 1. No flat bottom/top cut against the pebble's bounding radius or resource spine
           for (const res of svg.querySelectorAll(".c-res")) {
@@ -1121,8 +1134,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
             if (nr.left < pr.left + 2 || nr.right > pr.right - 2) {
               geometryIssues.push(line + ": name overflows pebble (" + nr.left.toFixed(1) + ".." + nr.right.toFixed(1) + " vs " + pr.left.toFixed(1) + ".." + pr.right.toFixed(1) + ")");
             }
-            if (dotsEl && overlaps(dotsEl.getBoundingClientRect(), nr, 0.5)) {
-              geometryIssues.push(line + ": seat dots overlap line name");
+            if (celestialEl && overlaps(celestialEl.getBoundingClientRect(), nr, 0.5)) {
+              geometryIssues.push(line + ": celestial interior overlaps line name");
             }
           }
           if (metaEl) {
@@ -1131,11 +1144,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
               geometryIssues.push(line + ": meta overflows pebble");
             }
           }
-          // 3. Badge must never overlap seat dots, line name, or jump button
+          // 3. Badge must never overlap celestial interior, line name, or jump button
           if (badgeEl) {
             const br = badgeEl.getBoundingClientRect();
-            if (dotsEl && overlaps(dotsEl.getBoundingClientRect(), br, 0.5)) {
-              geometryIssues.push(line + ": badge covers seat dots");
+            if (celestialEl && overlaps(celestialEl.getBoundingClientRect(), br, 0.5)) {
+              geometryIssues.push(line + ": badge covers celestial interior");
             }
             if (nameEl && overlaps(nameEl.getBoundingClientRect(), br, 0.5)) {
               geometryIssues.push(line + ": badge covers line name");
@@ -1143,9 +1156,6 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
             if (jumpEl && overlaps(jumpEl.getBoundingClientRect(), br, 0.5)) {
               geometryIssues.push(line + ": badge covers Jump button");
             }
-          }
-          if (ovEl && dotsEl && overlaps(dotsEl.getBoundingClientRect(), ovEl.getBoundingClientRect(), 0.5)) {
-            geometryIssues.push(line + ": +N overflow overlaps seat dots");
           }
         }
 

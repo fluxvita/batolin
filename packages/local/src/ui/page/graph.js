@@ -2860,6 +2860,8 @@ export function cosmosTetherPath(sx, sy, tx, ty, kind) {
  *   height?: number,
  *   islands: {
  *     line: string, displayName?: string, color?: string,
+ *     groups?: { id: string, name: string }[],
+ *     activePairs?: ReadonlySet<string>,
  *     mode: "star" | "mesh", team: boolean, hubName: string | null,
  *     seats: StateObject[], workingCount: number, blockedCount: number, waitCount: number,
  *     doneTasks: number, totalTasks: number,
@@ -3052,7 +3054,8 @@ export function constellationLayout(opts) {
       w: resW,
       h: resH,
       level: q.level,
-      usedPct: q.usedPct,
+      ...(typeof q.usedPct === "number" ? { usedPct: q.usedPct } : {}),
+      ...(q.quotaDetail ? { quotaDetail: q.quotaDetail } : {}),
       host: q.host,
       contended: q.contended,
       lines: q.lines,

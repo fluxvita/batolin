@@ -1204,6 +1204,7 @@ function applyLocalStatus(raw) {
   if (typeof raw["device_name"] === "string" && raw["device_name"] !== "") {
     page.localDevice = raw["device_name"];
   }
+  if (Array.isArray(raw["accounts"])) opsCtrl.renderAccountsRack();
   draw();
 }
 
@@ -1669,23 +1670,47 @@ function renderAll() {
 
     if (page.constellationMode) {
       const snaps = collectAllLineSnapshots();
-      const resources = sharedResourceGraph(snaps, page.localDevice, page.me);
+      const liveQuotaAccounts = Array.isArray(page.localRawStatus?.["accounts"])
+        ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["accounts"])
+        : [];
+      const resources = sharedResourceGraph(snaps, page.localDevice, page.me, liveQuotaAccounts);
+      const nowMs = Date.now();
       const islands = snaps.map((s) => {
         const objs = [...s.objects.values()];
         const seats = objs.filter(isSeat);
         const hubName = hubOfRules(s.rules);
-        const roots = [...s.threads.values()].filter((th) => th.parent === null);
+        const allThreads = [...s.threads.values()];
+        const roots = allThreads.filter((th) => th.parent === null);
         const users = new Set(
           seats
             .map((o) => (typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : page.me))
             .filter((u) => u !== ""),
         );
+        /** @type {Set<string>} */
+        const activePairs = new Set();
+        const addPair = (/** @type {string} */ a, /** @type {string} */ b) => {
+          if (a === "" || b === "" || a === b) return;
+          activePairs.add(a < b ? `${a}<->${b}` : `${b}<->${a}`);
+        };
+        for (const th of allThreads) {
+          const isHot = th.status === "active" || th.status === "needs_you";
+          for (const m of th.messages) {
+            if (m.from?.kind !== "seat") continue;
+            const toMatch = /^seat\.(.+)$/.exec(String(m.subject ?? ""));
+            if (toMatch === null) continue;
+            const tsMs = Date.parse(String(m.ts ?? ""));
+            if (isHot || (Number.isFinite(tsMs) && nowMs - tsMs <= 5 * 60 * 1000)) {
+              addPair(String(m.from.name ?? ""), toMatch[1] ?? "");
+            }
+          }
+        }
         return {
           line: s.line,
           mode: /** @type {"star" | "mesh"} */ (hubName !== null ? "star" : "mesh"),
           team: users.size > 1,
           hubName,
           seats,
+          activePairs,
           workingCount: seats.filter((o) => stateClass(o["state"]) === "working").length,
           blockedCount: seats.filter((o) => {
             const st = stateClass(o["state"]);
@@ -1743,6 +1768,9 @@ function renderAll() {
         objects: page.status.objects,
         line: page.line,
         rules: page.rules,
+        localAccounts: Array.isArray(page.localRawStatus?.["accounts"])
+          ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["accounts"])
+          : [],
         messages: page.messages,
         threads: page.threads,
         seenPairs: page.seenPairs,

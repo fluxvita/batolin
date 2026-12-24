@@ -8,6 +8,13 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import {
+  classifyInteriorTier,
+  fourPointStarD,
+  getConstellationTemplate,
+  pairKey,
+  seatVisualState,
+} from "../src/ui/page/constellation-interior.js";
 import { keyedList } from "../src/ui/page/dom.js";
 import {
   analyzeCoastlineExposure,
@@ -60,12 +67,15 @@ import {
   filterThreads,
   findMatchingWildcard,
   fleetTier,
+  formatQuotaResetShort,
   isStaleQuiet,
   isThreadRelevantToMe,
   isValidSeatName,
   MAX_SAFE_LINK_LENGTH,
+  matchLocalAccountQuota,
   nextPriority,
   nextWildcardSeatName,
+  normalizeAccountQuota,
   normalizeDecisionInbox,
   normalizeWildcardPools,
   openGates,
@@ -75,6 +85,7 @@ import {
   parseSafeLinkUrl,
   participantsExcludingHub,
   priorityRank,
+  quotaLevel,
   recipient,
   relations,
   rootOf,
@@ -2458,5 +2469,113 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
     }
     assert.equal(dropped[0]?.x, 100, "pinned lone island must stay at dropped X");
     assert.equal(dropped[0]?.y, 100, "pinned lone island must stay at dropped Y");
+  });
+
+  it("maps named constellations, 3-tier interior growth, and honest 4.14 account quota telemetry without fake percentages", () => {
+    // 1. 4-point sparkle star path & named astronomical templates
+    const d = fourPointStarD(10, 20, 6);
+    assert.ok(d.startsWith("M ") && d.includes(" Q ") && d.endsWith(" Z"));
+    assert.equal(getConstellationTemplate(2, "star").name, "Gemini");
+    assert.equal(getConstellationTemplate(3, "star").name, "Orion");
+    assert.equal(getConstellationTemplate(3, "mesh").name, "Triangulum");
+    assert.equal(getConstellationTemplate(4, "star").name, "Lyra");
+    assert.equal(getConstellationTemplate(5, "mesh").name, "Cassiopeia");
+    assert.equal(getConstellationTemplate(6, "star").name, "Cygnus");
+    assert.equal(getConstellationTemplate(7, "star").name, "Ursa Major");
+    assert.equal(getConstellationTemplate(12, "star").pts.length, 7, "caps linked core at 7 stars");
+    assert.equal(pairKey("ui", "hub"), "hub<->ui");
+    assert.equal(seatVisualState({ state: "working" }), "working");
+    assert.equal(seatVisualState({ state: "blocked" }), "waiting");
+    assert.equal(seatVisualState({ state: "failed" }), "failed");
+    assert.equal(seatVisualState({ state: "idle" }), "idle");
+
+    // 2. 3-tier classification & alpha lead sorting
+    const t1 = classifyInteriorTier([{ seat: "a", state: "idle" }], undefined, null);
+    assert.equal(t1.tier, 1);
+    const t2 = classifyInteriorTier(
+      [
+        { seat: "a", state: "idle" },
+        { seat: "b", state: "working" },
+        { seat: "c", state: "idle" },
+      ],
+      undefined,
+      null,
+    );
+    assert.equal(t2.tier, 2);
+    const t3 = classifyInteriorTier(
+      [
+        { seat: "b", state: "idle", signals: { group: "g1" } },
+        { seat: "hub", state: "working", signals: { group: "g1" } },
+        { seat: "loose", state: "idle" },
+      ],
+      [{ id: "g1", name: "Core" }],
+      "hub",
+    );
+    assert.equal(t3.tier, 3);
+    assert.equal(t3.squadGroups[0]?.members[0]?.["seat"], "hub", "hub sorts first as alpha lead");
+    assert.equal(t3.looseSeats.length, 1);
+
+    // 3. Real 4.14 quota_level & local.status.accounts[].quota normalization
+    assert.equal(quotaLevel({ signals: { quota_level: "near" } }), "near");
+    assert.equal(quotaLevel({ signals: { quota_level: "at" } }), "at");
+    assert.equal(quotaLevel({ signals: { quota: { level: "ok" } } }), "ok");
+    assert.equal(
+      formatQuotaResetShort("2099-01-01T00:00:00Z", Date.parse("2098-12-31T21:30:00Z")),
+      "resets in 2h30m",
+    );
+
+    const localAccts = [
+      {
+        host: "claude-code",
+        config_dir: "~/.claude-work",
+        quota: {
+          state: "known",
+          level: "near",
+          windows: [
+            { name: "5h", used_percent: 45 },
+            { name: "7d", used_percent: 84, resets_at: "2099-01-02T00:00:00Z" },
+          ],
+        },
+      },
+      {
+        host: "dsh",
+        config_dir: "~/.dsh",
+        quota: { state: "unknown", reason: "unsupported_host" },
+      },
+    ];
+    const norm = normalizeAccountQuota(localAccts[0]?.quota);
+    assert.equal(norm?.state, "known");
+    assert.equal(norm?.usedPct, 84);
+    assert.equal(norm?.level, "near");
+    assert.ok(norm?.detail.includes("5h 45%") && norm?.detail.includes("7d 84%"));
+
+    const matched = matchLocalAccountQuota("claude-code", "~/.claude-work", null, localAccts);
+    assert.equal(matched?.usedPct, 84);
+
+    // 4. accountQuotaPools & sharedResourceGraph never fabricate 38%/36% when quota is unreported
+    const seats = [
+      { seat: "a", user: "alice", host: "claude-code", account: "~/.claude-work", instance: {} },
+      { seat: "b", user: "alice", host: "dsh", account: "~/.dsh", instance: {} },
+    ];
+    const poolsWithTelemetry = accountQuotaPools(seats, "alice", localAccts);
+    const claudePool = poolsWithTelemetry.find((p) => p.label === "~/.claude-work");
+    const dshPool = poolsWithTelemetry.find((p) => p.label === "~/.dsh");
+    assert.equal(claudePool?.usedPct, 84);
+    assert.equal(claudePool?.level, "near");
+    assert.equal(dshPool?.usedPct, null, "unreported host quota must stay null, never fake 38%");
+    assert.equal(dshPool?.sub, "unreported");
+
+    const res = sharedResourceGraph(
+      [{ line: "alpha", objects: new Map(seats.map((s) => [s.seat, s])) }],
+      "mac",
+      "alice",
+      localAccts,
+    );
+    const qClaude = res.quotas.find((q) => q.label === "~/.claude-work");
+    const qDsh = res.quotas.find((q) => q.label === "~/.dsh");
+    assert.equal(qClaude?.usedPct, 84);
+    assert.equal(qClaude?.sub, "84%");
+    assert.equal(qDsh?.usedPct, undefined);
+    assert.equal(qDsh?.sub, "unreported");
   });
 });
