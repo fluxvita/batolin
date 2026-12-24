@@ -46,7 +46,8 @@ import { resolveMessageId } from "./message-ids.ts";
 import type { NamePolicy } from "./policy.ts";
 import type { SeatState } from "./states.ts";
 import type { SubChange } from "./store/cloud-lines.ts";
-import type { NewDelivery, Sender, StoredSubscription } from "./store/messaging.ts";
+import type { Delivery, NewDelivery, Sender, StoredSubscription } from "./store/messaging.ts";
+import { owesOutcome } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
 import { type UsageLimits, wakes } from "./usage.ts";
 
@@ -894,6 +895,13 @@ export class Messages {
         });
       }
       for (const c of counts.values()) notices.push({ kind: "queued_dropped", ...c });
+      // The sender that was told to wait for one hears that it does not come (4.14).
+      for (const d of dropped.filter(owesOutcome)) {
+        const seat = this.senderHere(line, d.messageId, d.seat);
+        if (seat === null) continue;
+        const refused = { id: d.messageId, reason: "not_allowed", recipient: d.seat };
+        notices.push({ kind: "message_rejected", seat, ...refused });
+      }
       for (const n of notices) {
         const { message, delivery } = this.noticeMessage(line, rules, n);
         store.acceptInTransaction(message, [delivery]);
@@ -1107,23 +1115,31 @@ export class Messages {
   }
 
   /**
-   * Messages to `seat`, let go, that it was never handed (5.0): each sender that is a seat here
-   * is told (message_rejected, unregistered), so that none goes without a word. Not those it was
-   * handed: they may be in its session.
+   * `rows` go with their seat, unregistered or let go (4.14, 5.0): their senders here are told, in
+   * the caller's transaction; those told are returned, for wake() after the commit. One never
+   * handed over is refused, unless its sender knows already that it will not be delivered. One that
+   * may be in the session is not told of, except to a sender that was told to wait for it.
    */
-  undelivered(line: string, seat: string, ids: readonly string[]): void {
-    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
-    for (const id of ids) {
-      const sender = this.senderHere(line, id, seat);
-      if (sender === null) continue;
-      this.sendNotice(line, rules, {
-        kind: "message_rejected",
-        seat: sender,
-        id,
-        reason: "unregistered",
-        recipient: seat,
-      });
+  goneWithSeat(line: string, rows: readonly Delivery[]): string[] {
+    const told: string[] = [];
+    for (const d of rows) {
+      const { messageId: id, seat: recipient } = d;
+      const seat = this.senderHere(line, id, recipient);
+      if (seat === null) continue;
+      const never = d.stage === "queued" || d.stage === "failed";
+      if (never ? d.stage === "failed" && d.told > 0 && d.again !== 1 : !owesOutcome(d)) continue;
+      const arrived = d.stage === "handed" && !d.awaitsAck && d.turnSeen;
+      this.noticeInTransaction(
+        line,
+        never
+          ? { kind: "message_rejected", seat, id, reason: "unregistered", recipient }
+          : arrived
+            ? { kind: "delivered_late", seat, id, recipient }
+            : { kind: "outcome", seat, id, recipient, how: "unknown" },
+      );
+      told.push(seat);
     }
+    return told;
   }
 
   /**

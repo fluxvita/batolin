@@ -515,6 +515,8 @@ export type Notice =
     }
   /** To its sender, told so before: it reached `recipient` after all, or that one read it itself. */
   | { kind: "delivered_late"; seat: string; id: string; recipient: string; read?: boolean }
+  /** To the sender of one said to be tried once more: how else it ended (4.14). */
+  | { kind: "outcome"; seat: string; id: string; recipient: string; how: "unknown" | "expired" }
   /** The rules no longer allow a subscription, which was removed (4.4). */
   | { kind: "subscription_removed"; seat: string; pattern: string }
   /**
@@ -673,6 +675,16 @@ export function notice(
           n.read === true
             ? `message ${n.id} could not be delivered, but seat ${n.recipient} has read it\n`
             : `message ${n.id}, which could not be delivered before, has now reached seat ${n.recipient}\n`,
+      };
+    case "outcome":
+      checkId(n.id);
+      if (!isName(n.recipient)) throw new Error(`not a seat name: ${n.recipient}`);
+      return {
+        subject: inbox,
+        body:
+          n.how === "expired"
+            ? `message ${n.id} could not be delivered to seat ${n.recipient} in time and was dropped; it will not be delivered again\n`
+            : `it is not known whether message ${n.id}, tried once more, has reached seat ${n.recipient}; decide yourself whether to send it again\n`,
       };
     case "subscription_removed":
       if (!isPattern(n.pattern)) throw new Error(`not a pattern: ${n.pattern}`);
