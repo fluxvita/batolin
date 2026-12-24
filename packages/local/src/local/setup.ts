@@ -29,6 +29,7 @@ export const SETUP_COMMANDS: readonly string[] = [
   "start",
   "account add",
   "account rm",
+  "account allow-batolin",
   "hook install",
   "hook uninstall",
   "statusline install",
