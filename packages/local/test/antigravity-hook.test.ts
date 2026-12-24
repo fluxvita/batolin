@@ -67,6 +67,22 @@ test("SessionStart: a declared seat registers, and nothing is brought in", async
   assert.deepEqual(r.out, inject(null));
 });
 
+// Fails if a hook in a subagent's conversation says anything to the local process: the process it is
+// in would be taken to run that conversation, and the main one's `join` be refused; or a seat
+// declared for the main one be registered for it. Or if the main one's own says nothing.
+test("a subagent's conversation: nothing is said for it, nor taken", async () => {
+  const C2 = "7a1d3c5e-2b4f-4a6c-8e9d-1f0a2b3c4d5e";
+  const env = { ...IN_CONVERSATION, BATOLIN_SEAT: "fe", BATOLIN_LINE: "ops" };
+  for (const event of ["SessionStart", "PreInvocation", "Stop"]) {
+    const input = { conversationId: C2, rootConversationId: C1, invocationNum: 0, fullyIdle: true };
+    const sub = await run(event, input, env);
+    assert.equal(sub.plans.length, 0, event);
+    assert.deepEqual(sub.out, event === "Stop" ? JSON.parse(STOP_OUTPUT) : inject(null));
+    const main = await run(event, { ...input, conversationId: C1 }, env);
+    assert.deepEqual(main.plans[0]?.hello.session_hint?.session_id, C1, event);
+  }
+});
+
 // Fails if the first model call of a turn does not report the turn's start (with take for
 // passive) and take what waits, or brings it in as anything but the batches' own text
 // in user messages; or if a later call of the same turn does anything.

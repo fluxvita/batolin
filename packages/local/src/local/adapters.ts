@@ -22,7 +22,7 @@ import type { AdapterListener, AdapterPort, InstanceRef, LaunchEvent } from "../
 import { type Config, wildcardMatches } from "../protocol/config.ts";
 import { type Capabilities, parseCapabilityParts, perBatch } from "../protocol/hello.ts";
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
-import { explicitDefault, openByStatus } from "./builtin-adapters.ts";
+import { explicitDefault, listsSome, openByStatus } from "./builtin-adapters.ts";
 import { ClearedSessions } from "./cleared-sessions.ts";
 import { type Away, ClosedHolders } from "./closed-holders.ts";
 import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
@@ -31,6 +31,7 @@ import type { ClaimedHow } from "./format.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
 import { JoinedSessions, type JoinPort, type JoinRefusal, SETTLE_MS } from "./joined-sessions.ts";
 import { seatNamed, stillLeft } from "./joins.ts";
+import { LookFor } from "./look-for.ts";
 import { editDistance, othersThan } from "./near-names.ts";
 import type { NamePolicy } from "./policy.ts";
 import {
@@ -178,6 +179,10 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   private launcher: Launcher | null = null;
   /** A list of sessions arrived (set by the local process: recorded sessions are looked at). */
   onListed: (host: string) => void = () => {};
+  /** The sessions an adapter that lists only some is asked for (4.14 `look_for`). */
+  readonly looking = new LookFor((host, event) => {
+    this.attached.get(host)?.stream.emit("look_for", { ...event });
+  });
   /** Whether a line is on this device (4.15; set by the local process): none is made anew. */
   lineExists: (line: string) => boolean = () => true;
 
@@ -904,6 +909,14 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const scan = this.scanSet(host);
     stream.emit("instances", { instances: this.servedBy(host), scan });
     this.attached.set(host, { stream, since: this.now(), scan: JSON.stringify(scan) });
+    const some = listsSome(host, this.o.declarations.get(host));
+    const joined = this.o.store.joins.ofHost(host).filter((r) => r.supersededBy === null);
+    this.looking.attached(
+      host,
+      some && this.o.launchedOnly?.(host) !== true
+        ? joined.sort((a, b) => b.seen - a.seen).map((r) => r.sessionId)
+        : [],
+    );
     // Its instances can be pushed to again (push fell away when it went, 4.14): what each
     // instance's adapter reported for it (or its defaults, for a session handed to it), never
     // more; push stays off for a seat judged to skip confirmation (4.11).
@@ -1711,6 +1724,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         ? new Set()
         : listedEnvs,
     );
+    this.looking.listed(host, (id) => list.some((s) => s.session_id === id), listedEnvs.size > 0);
     this.onListed(host);
     // What a host whose sessions ask through their adapter tells them (4.11 "dsh").
     return { not_seats: this.joined.notSeats(host) };
