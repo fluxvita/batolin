@@ -160,6 +160,15 @@ describe("local process and client", () => {
     );
   });
 
+  // Fails if there is no end to the wait: what holds the local process's lock lives on, and never
+  // answers.
+  it("waits no longer than its limit, whatever is alive", { timeout: 15_000 }, async (t) => {
+    const sb = new Sandbox(t);
+    writeFileSync(sb.paths.pid, `${process.pid}\n`, { mode: 0o600 });
+    const connecting = connect(sb.home, { startWait: { ms: 20, aliveMs: 500 } });
+    await assert.rejects(connecting, /did not come up within/);
+  });
+
   /** Has every process started from here on run `code` first, if it is a local process. */
   const first = (t: TestContext, sb: Sandbox, code: string) => {
     const file = join(sb.home, "first.cjs");

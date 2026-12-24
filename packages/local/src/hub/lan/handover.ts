@@ -102,6 +102,7 @@ export const HANDED_OVER: readonly { db: "control" | "relay"; table: string; whe
   { db: "control", table: "subscriptions" },
   { db: "control", table: "user_notices" },
   { db: "control", table: "notice_counters" },
+  { db: "control", table: "notices_numbering" },
   { db: "control", table: "device_notice_cursors" },
   { db: "control", table: "proposals", where: "state != 'pending'" },
   { db: "control", table: "lan_rejoins" },
