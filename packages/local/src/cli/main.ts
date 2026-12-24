@@ -13,12 +13,12 @@ import {
   AdvisedError,
   Client,
   DisabledError,
+  IN_SANDBOX,
   LocalUnavailable,
-  NotLetThroughError,
   RequestError,
 } from "../client.ts";
 import { upstreamForEnv } from "../cloud/deployment.ts";
-import { resolveHome, UnsafeHomeError } from "../home.ts";
+import { resolveHome, SOCKET_ENV, UnsafeHomeError } from "../home.ts";
 import { ProcessSnapshots } from "../local/proctree.ts";
 import { LOCAL_STOP_WAIT_MS } from "../local/stop.ts";
 import { seenText } from "../seen.ts";
@@ -434,12 +434,19 @@ function report(e: unknown, command: Command, json: boolean, io: Io): number {
     return EXIT.unreachable;
   }
   if (e instanceof LocalUnavailable || e instanceof UnsafeHomeError) {
-    if (json) asJson("unreachable", e.message);
+    // Whether it was the connection that was refused, or the data directory looked at before.
+    const sandboxed = e instanceof UnsafeHomeError && e.code === "EPERM";
+    const message = sandboxed ? IN_SANDBOX : e.message;
+    if (json) asJson("unreachable", message);
     else {
-      err(`batolin: unreachable: ${e.message}`);
-      if (e instanceof NotLetThroughError && sessionHint(io.env)?.host === "antigravity") {
+      err(`batolin: unreachable: ${message}`);
+      // Not told to get out of it: a person may have put it there on purpose, as batolin does with
+      // the seats it gives a socket of their own.
+      const own = (io.env[SOCKET_ENV] ?? "") !== "";
+      const host = sessionHint(io.env)?.host;
+      if (sandboxed && !own && host === "antigravity") {
         err(
-          "In Antigravity: run it again outside the sandbox. So that it runs there at once, the person can allow command(batolin) with /permissions; do not open the sandbox to batolin's socket or data directory",
+          "In Antigravity, a command is run outside the sandbox when Antigravity's own check allows it. Your user can allow batolin's commands for good: /permissions, command(batolin). Do not open the sandbox to batolin's socket or data directory.",
         );
       }
     }

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { createServer } from "node:net";
+import { userInfo } from "node:os";
+import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { Client, NotLetThroughError } from "../src/client.ts";
 import { assertNotRoot, localPids, Sandbox } from "./helpers.ts";
@@ -31,10 +33,41 @@ describe("refused by the system", () => {
         (x: unknown) => x,
       );
       assert.ok(e instanceof NotLetThroughError, String(e));
-      assert.match(e.message, /\(EACCES\).*sandbox/);
+      assert.match(e.message, /no permission to connect to .*\(EACCES\)/);
+      assert.ok(e.message.includes(sb.paths.socket));
+      assert.doesNotMatch(e.message, /sandbox/);
     }
     assert.equal(existsSync(sb.paths.spawnLock), false);
     assert.deepEqual(localPids(sb.home), []);
+  });
+
+  // Fails if a data directory that cannot be made where the person may not write is put down to a
+  // sandbox: its path is what helps.
+  it("an ordinary permission: said with its path, no word of a sandbox", async (t) => {
+    const sb = new Sandbox(t);
+    const above = join(sb.home, "above");
+    mkdirSync(above, { mode: 0o500 });
+    const home = join(above, "home");
+    const e = await Client.connect({ client: { kind: "cli" }, home }).catch((x: unknown) => x);
+    assert.match(String(e), /cannot create the data directory .*above\/home: EACCES/);
+    assert.doesNotMatch(String(e), /sandbox/);
+  });
+
+  // Fails if a socket left behind by a local process that is gone (nobody answers: ECONNREFUSED) is
+  // said to be a sandbox's doing instead of a new one being started.
+  it("a socket left behind is no sandbox: a local process is started", async (t) => {
+    const sb = new Sandbox(t);
+    const left = spawnSync(process.execPath, [
+      "-e",
+      "require('node:net').createServer().listen(process.argv[1], () => process.kill(process.pid, 'SIGKILL'))",
+      sb.paths.socket,
+    ]);
+    assert.equal(left.signal, "SIGKILL");
+    assert.ok(existsSync(sb.paths.socket));
+    const client = await Client.connect({ client: { kind: "cli" }, home: sb.home });
+    t.after(() => client.close());
+    const { pid } = (await client.request("local.status")) as { pid: number };
+    assert.equal(pid, sb.localPid());
   });
 
   // As on a real computer: the command as a process of its own in macOS's sandbox. Fails if what is
@@ -45,16 +78,19 @@ describe("refused by the system", () => {
   }, async (t) => {
     const sb = await listening(t);
     const dir = `(subpath ${JSON.stringify(sb.home)})`;
+    // Whatever goes wrong here, nothing of the person's is written: HOME is the test's own, and the
+    // sandbox refuses their real one too.
+    const real = `(deny file-write* (subpath ${JSON.stringify(userInfo().homedir)}))`;
     const main = new URL("../src/cli/main.ts", import.meta.url).pathname;
-    const run = (rules: string, session: Record<string, string>) =>
+    const run = (rules: string, session: Record<string, string>, ...argv: string[]) =>
       spawnSync(
         "/usr/bin/sandbox-exec",
         [
           "-p",
-          `(version 1)(allow default)(deny network*)${rules}`,
+          `(version 1)(allow default)(deny network*)${real}${rules}`,
           process.execPath,
           main,
-          "status",
+          ...(argv.length === 0 ? ["status"] : argv),
         ],
         {
           env: { PATH: "/usr/bin:/bin", HOME: sb.home, BATOLIN_HOME: sb.home, ...session },
@@ -66,11 +102,35 @@ describe("refused by the system", () => {
       const agy = run(rules, { ANTIGRAVITY_CONVERSATION_ID: "c1" });
       assert.equal(agy.status, 4, `${rules}: ${agy.stderr}`);
       assert.match(agy.stderr, /unreachable: .*\(EPERM\).*sandbox/, rules);
-      assert.match(agy.stderr, /outside the sandbox.*command\(batolin\) with \/permissions/, rules);
+      assert.match(agy.stderr, /own check allows it.*\/permissions, command\(batolin\)/, rules);
+      // Its socket named by BATOLIN_SOCKET: it is in there on purpose.
+      const own = run(rules, {
+        ANTIGRAVITY_CONVERSATION_ID: "c1",
+        BATOLIN_SOCKET: sb.paths.socket,
+      });
+      assert.match(own.stderr, /unreachable: .*\(EPERM\).*sandbox/, rules);
+      assert.doesNotMatch(own.stderr, /Antigravity/, rules);
       const other = run(rules, { CLAUDE_CODE_SESSION_ID: "s1" });
       assert.match(other.stderr, /unreachable: .*\(EPERM\).*sandbox/, rules);
       assert.doesNotMatch(other.stderr, /Antigravity/, rules);
+      // Fails if what it cannot reach is taken for not running: stopped already, or free to be
+      // taken away.
+      for (const argv of [
+        ["local", "stop"],
+        ["uninstall", "--yes"],
+      ]) {
+        const r = run(rules, {}, ...argv);
+        assert.equal(r.status, 4, `${argv.join(" ")} ${rules}: ${r.stdout}${r.stderr}`);
+        assert.match(r.stderr, /\(EPERM\).*sandbox/, `${argv.join(" ")} ${rules}`);
+        assert.doesNotMatch(r.stdout, /not running/);
+      }
     }
     assert.deepEqual(localPids(sb.home), []);
+    // None running: one started in the same sandbox cannot listen, for the same cause.
+    const none = new Sandbox(t);
+    const r = run("", { BATOLIN_HOME: none.home, HOME: none.home });
+    assert.equal(r.status, 4);
+    assert.match(r.stderr, /\(EPERM\).*sandbox/);
+    assert.deepEqual(localPids(none.home), []);
   });
 });
