@@ -11,7 +11,7 @@
  * separators, format characters that are not seen (direction marks, zero-width space, tag
  * characters, interlinear marks), and the Hangul fillers, which show as blank space.
  */
-const UNSEEN =
+export const UNSEEN =
   /[\p{Cc}\p{Zl}\p{Zp}\u{FFF9}-\u{FFFB}\u115F\u1160\u3164\uFFA0]|[[\p{Cf}&&\p{Default_Ignorable_Code_Point}]--[\u200C\u200D]]/gv;
 
 /** On a line of ours: nothing in it starts another line, moves the cursor or turns it around. */

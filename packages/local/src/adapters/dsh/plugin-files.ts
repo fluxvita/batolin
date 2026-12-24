@@ -12,6 +12,7 @@
 // and one function: the bare kind `plugin` would make the woken turn end with an error and stick
 // in the inbox (research/dsh-probes §8). A guardrail, with a test that every message sent has it.
 
+import { UNSEEN } from "../../seen.ts";
 import { PLUGIN_SOURCE } from "./transcript.ts";
 
 /** The dsh versions the plugin is for: 0.3, its prereleases included. */
@@ -163,6 +164,71 @@ function summaryOf(args, r) {
   }
   if (args.action === "join" || args.action === "leave") return joinSummary(args, r);
   return args.action === "reply" ? \`Replied (id \${r.id}).\` : \`Sent to \${args.to} (id \${r.id}).\`;
+}
+
+/** Characters a terminal would act on, or that are there without being seen: shown as "?". */
+const UNSEEN = new RegExp(${JSON.stringify(UNSEEN.source)}, "gv");
+/** Of how many replies the plugin remembers whom they went to, for their cards. */
+const REPLIES_KEPT = 100;
+/** The most of a message a card shows (as much as of one received). */
+export const CARD_TEXT_MAX = 4000;
+
+/** The most of a card's head, or of why a message was not sent, shown on its one line. */
+const CARD_LINE_MAX = 200;
+
+/** A text on one line of a card, cut when long. */
+const line = (text) => {
+  const all = [...String(text ?? "")];
+  const shown = all.slice(0, CARD_LINE_MAX).join("").replace(UNSEEN, "?");
+  return all.length <= CARD_LINE_MAX ? shown : shown + "…";
+};
+
+/** A message's text as a card shows it: its lines kept, cut with how much there is. */
+function cardText(text) {
+  const all = [...String(text ?? "").replaceAll("\\r\\n", "\\n")];
+  const shown = all
+    .slice(0, CARD_TEXT_MAX)
+    .join("")
+    .replace(UNSEEN, (c) => (c === "\\n" || c === "\\t" ? c : "?"));
+  return all.length <= CARD_TEXT_MAX
+    ? shown
+    : shown + "\\n[truncated: " + CARD_TEXT_MAX + " of " + all.length + " characters]";
+}
+
+/** The head of a card, as a received message's is ("batolin · receive ← <seat>"). */
+function cardTitle(args, to) {
+  const action = line(args?.action);
+  if (action === "send") return "batolin · send → " + line(args?.to).replace(/^seat\\./, "");
+  if (action === "reply") {
+    return "batolin · reply → " + (to === undefined ? "message " + line(args?.id) : line(to));
+  }
+  if (action === "join") return "batolin · join → " + line(args?.seat);
+  return "batolin · " + action;
+}
+
+/** Whether a call brings a message; of the others (status, join, leave) the answer is shown. */
+const brings = (args) => args?.action === "send" || args?.action === "reply";
+
+const block = (text) => [{ type: "text", text }];
+
+/** How the UI shows a call (dsh presentCall): never what the model sent or gets. */
+export function presentCall(args) {
+  const view = { card: "generic", title: cardTitle(args), kind: "other" };
+  return brings(args) ? { ...view, content: block(cardText(args?.text)) } : view;
+}
+
+/** How it is shown once done: the message as sent, or why it was not. */
+export function presentResult(args, result) {
+  const said = (result?.content ?? []).map((c) => (c?.type === "text" ? c.text : "")).join("");
+  const title = cardTitle(args, result?.meta?.to);
+  const done = /^(Sent to |Replied \\(id )/.test(said) && !result?.isError;
+  if (!brings(args)) return { card: "generic", title, content: block(cardText(said)) };
+  if (done) return { card: "generic", title, content: block(cardText(args?.text)) };
+  return {
+    card: "generic",
+    title,
+    content: block("not sent: " + line(said.replace(/^Not sent: /, "")) + "\\n\\n" + cardText(args?.text)),
+  };
 }
 
 /**
@@ -392,6 +458,8 @@ export function apply(ctx, config = {}) {
   /** Why the tool batolin is not registered, told to the adapter once connected; null: it is. */
   let toolProblem = null;
   let unregister = null;
+  /** Whom the last replies went to, by their messages' ids (kept: dsh may ask more than once). */
+  const repliedTo = new Map();
   try {
   const tool = defineTool({
     name: "batolin",
@@ -418,7 +486,14 @@ export function apply(ctx, config = {}) {
         },
       },
       render: (_args, value) => [{ type: "text", text: String(value?.summary ?? "") }],
+      // For the card alone, kept with the result: whom a reply went to. The model never sees it.
+      presentationMeta: (_args, value) => {
+        const to = repliedTo.get(value?.id);
+        return to === undefined ? {} : { to };
+      },
     },
+    presentCall,
+    presentResult,
     async execute(args, exec) {
       const action = String(args?.action ?? "");
       // Which session: dsh's say (the calling agent), never the arguments'.
@@ -436,6 +511,10 @@ export function apply(ctx, config = {}) {
         return { action, ok: false, summary: "batolin cannot tell which session called.", id: null };
       }
       const r = await publish(session, args ?? {}, exec?.signal);
+      if (action === "reply" && typeof r.id === "string" && typeof r.to === "string") {
+        repliedTo.set(r.id, r.to);
+        if (repliedTo.size > REPLIES_KEPT) repliedTo.delete(repliedTo.keys().next().value);
+      }
       return {
         action,
         ok: r.ok === true,

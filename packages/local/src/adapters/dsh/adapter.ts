@@ -937,8 +937,11 @@ export class DshAdapter {
         instance: i.instance,
         ...target,
         body: p.text,
-      })) as { id?: unknown };
-      return { ok: true, id: typeof r.id === "string" ? r.id : null, status: null };
+      })) as { id?: unknown; deliveries?: { seat?: unknown }[] };
+      // Whom a reply went to: its arguments name only the message, the tool's card the seat.
+      const [d, more] = Array.isArray(r.deliveries) ? r.deliveries : [];
+      const to = more === undefined && typeof d?.seat === "string" ? d.seat : null;
+      return { ok: true, id: typeof r.id === "string" ? r.id : null, to, status: null };
     } catch (error) {
       if (error instanceof RequestError) {
         return { ok: false, code: error.code, message: error.message };
