@@ -88,6 +88,13 @@ export function lineRemoveHandlers(o: LineRemoveOptions): [string, RequestHandle
           throw new ProtocolError("not_found", `there is no line ${line} on this computer`);
         }
         const current = o.currentLine() === line;
+        // All that would stop it here is said by the check too: an owner's command has the hub
+        // remove its half between the two, and that cannot be taken back.
+        if (use === line) throw bad(`${line} is the line being removed: name another with use`);
+        if (use !== undefined && use !== "default" && !o.exists(use)) {
+          throw bad(`there is no line ${use} on this computer`);
+        }
+        o.preflight(line);
         if (check === true) {
           return {
             line,
@@ -97,14 +104,9 @@ export function lineRemoveHandlers(o: LineRemoveOptions): [string, RequestHandle
             ...o.contents(line),
           };
         }
-        if (use === line) throw bad(`${line} is the line being removed: name another with use`);
-        if (use !== undefined && use !== "default" && !o.exists(use)) {
-          throw bad(`there is no line ${use} on this computer`);
-        }
         if (current && use === undefined) {
           throw bad(`${line} is the current line: name the one to use after it with use`);
         }
-        o.preflight(line);
         if (proposal_id !== undefined) await confirmed(line, proposal_id);
         else if (joined !== null && joined.view !== "collaborator") {
           throw new ProtocolError(
