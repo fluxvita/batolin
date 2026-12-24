@@ -190,7 +190,7 @@ A conversation that joined, with an ordinary title, differs from section 4 in th
 
 Titled `<line>:<seat>` in the Antigravity app, a conversation keeps its seat, and one of the command line is woken by messages too (`agy` itself has no way to set a title). Or use a seat batolin starts (below).
 
-A conversation learns which seat it is from the first message batolin brings it, at the start of its next turn.
+A conversation learns which seat it is from the first message batolin brings it, at the start of its next turn. Its subagents are not that seat: a `batolin send` or `reply` one of them runs is refused, so let the conversation itself send.
 
 **What reaches a conversation, and when.**
 - A conversation of the command line (`agy`) that batolin started, or whose title is `<line>:<seat>`: a message for it wakes it. When it is idle, batolin runs one `agy` turn on it with the message; when it is in a turn, the message waits for that turn to end.
