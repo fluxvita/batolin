@@ -7,7 +7,7 @@ import { Server } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 
 /** Where the local processes of the data directory `home` write the steps of their start. */
-const traceOf = (home: string) => `${home}.starts`;
+export const traceOf = (home: string) => `${home}.starts`;
 
 /** The last step: from then on a client gets through. */
 const LISTENING = "listening";

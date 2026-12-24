@@ -13,6 +13,7 @@ import { openLanStores } from "../../src/hub/lan/start.ts";
 import { CONTROL_MIGRATIONS, RELAY_MIGRATIONS } from "../../src/hub/storage.ts";
 import { MIGRATIONS } from "../../src/local/store/schema.ts";
 import { Store } from "../../src/local/store/store.ts";
+import { migrate } from "../../src/sqlite.ts";
 import { ulid } from "../../src/ulid.ts";
 import { removeTree } from "../helpers.ts";
 import { released, withoutTag } from "./release.ts";
@@ -185,6 +186,50 @@ describe("migrations in one transaction", () => {
     };
     Store.open(path).close();
     assert.equal(commits, 1);
+  });
+
+  // Fails if a step holds what does nothing, or fails, in a transaction: all run in one.
+  it("no step holds a PRAGMA, a VACUUM or a transaction of its own", () => {
+    const chains = {
+      local: MIGRATIONS,
+      core: CONTROL_MIGRATIONS,
+      lan: LAN_CHAIN.steps,
+      relay: RELAY_MIGRATIONS,
+    };
+    const found = (sql: string) =>
+      sql
+        .replace(/--.*$/gm, "")
+        .replace(/'[^']*'/g, "''")
+        // A trigger's body is between BEGIN and END: no transaction.
+        .replace(/\bCREATE\s+(TEMP\s+)?TRIGGER\b[\s\S]*?\bEND\b/gi, "")
+        .match(
+          /\b(PRAGMA|VACUUM|BEGIN|COMMIT|END\s+TRANSACTION|ROLLBACK|SAVEPOINT|ATTACH)\b/i,
+        )?.[0];
+    assert.equal(found("DROP TABLE a; -- PRAGMA\n vacuum;"), "vacuum", "it finds one");
+    for (const [name, steps] of Object.entries(chains)) {
+      for (const [i, sql] of steps.entries())
+        assert.equal(found(sql), undefined, `${name} ${i + 1}`);
+    }
+  });
+
+  // Fails if the disk filling up in the middle, for which SQLite ends the transaction itself, is
+  // reported as a failed ROLLBACK, or leaves some of the steps done.
+  it("the disk full in the middle: said, and the store as it was", (t) => {
+    const path = join(directory(t), "local.db");
+    raw(path, (db) => {
+      db.exec("PRAGMA journal_mode = WAL");
+      const steps = [
+        "CREATE TABLE a (x TEXT)",
+        "CREATE TABLE b (x TEXT); INSERT INTO b VALUES (hex(randomblob(100000)))",
+      ];
+      db.exec("PRAGMA max_page_count = 5");
+      assert.throws(
+        () => migrate(db, path, steps),
+        (err: Error) => /^migrating .* to version 2 failed: .*full/.test(err.message),
+      );
+      assert.equal(db.isTransaction, false);
+    });
+    assert.deepEqual(contents(path), { version: 0, schema: [], rows: {} });
   });
 
   // Fails if a process killed in the middle leaves a new store with some of the steps.

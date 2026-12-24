@@ -26,7 +26,7 @@ import { LocalProcess, type Registry } from "../src/local/process.ts";
 import { processTableForTests } from "../src/local/proctree.ts";
 import { Store } from "../src/local/store/store.ts";
 import { LocalLog } from "../src/log.ts";
-import { startsOf } from "./start-trace.ts";
+import { startsOf, traceOf } from "./start-trace.ts";
 
 // The tests' own process tree may be a host session's (they may run inside one): the command
 // line's process tree check says operator unless a test passes its own (Io.inHostSession).
@@ -303,6 +303,7 @@ export class Sandbox {
         // Gone.
       }
     }
+    rmSync(traceOf(this.home), { force: true });
     removeTree(this.home);
   }
 }
