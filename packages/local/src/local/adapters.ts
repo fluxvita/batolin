@@ -907,7 +907,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const scan = this.scanSet(host);
     stream.emit("instances", { instances: this.servedBy(host), scan });
     this.attached.set(host, { stream, since: this.now(), scan: JSON.stringify(scan) });
-    this.looking.attached(host);
+    const { identities, joins } = this.o.store;
+    this.looking.attached(
+      host,
+      (id) =>
+        identities.liveInstanceOfSession(id) !== null ||
+        joins.ofHost(host).some((r) => r.sessionId === id),
+    );
     // Its instances can be pushed to again (push fell away when it went, 4.14): what each
     // instance's adapter reported for it (or its defaults, for a session handed to it), never
     // more; push stays off for a seat judged to skip confirmation (4.11).

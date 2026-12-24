@@ -61,10 +61,17 @@ export class LookFor {
     });
   }
 
-  /** The adapter attached: asked for what it has not listed, and to go on listing what it did. */
-  attached(host: string): void {
-    for (const a of this.asked.values()) {
+  /**
+   * The adapter attached: asked for what it has not listed, and again for what it had, while that
+   * is a seat or waits for one (`matters`).
+   */
+  attached(host: string, matters: (sessionId: string) => boolean): void {
+    for (const [k, a] of [...this.asked]) {
       if (a.host !== host) continue;
+      if (a.found && !matters(a.event.session_id)) {
+        this.asked.delete(k);
+        continue;
+      }
       a.missed = 0;
       this.emit(host, a.event);
     }

@@ -237,6 +237,17 @@ test("listed only later: not known yet, then as any other", async (t) => {
   }
   const push = s.store.identities.seat("team", "dev")?.instance?.capabilities.push;
   assert.deepEqual([s.record(ID)?.seat, push], ["dev", ["turn"]]);
+  // Attached anew: asked again while it is that seat, no more once it left it.
+  const attachAgain = async () => {
+    s.a.conn.close();
+    await new Promise((x) => setTimeout(x, 50));
+    s.a.conn = await s.attach();
+    return (await s.asked(100))?.["session_id"];
+  };
+  assert.equal(await attachAgain(), ID);
+  await s.list(ID);
+  ok(await (await s.inside(300, ID)).request("session.leave"));
+  assert.equal(await attachAgain(), undefined);
 });
 
 // Fails if an adapter that leaves it out of two complete lists is not taken to decline (the join
