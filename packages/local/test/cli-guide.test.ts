@@ -40,7 +40,7 @@ test("guide: the uses 4.13 lists, nothing that lifts a limit, no local process",
   for (const use of [
     "batolin status",
     "batolin send <seat> -",
-    "batolin send <seat> --notify -",
+    "batolin send <seat> --notify - <<'E'\n",
     "Only for a seat on this device",
     "batolin wait <seat> --until idle --after <message id>",
     "batolin msg get <id>",
