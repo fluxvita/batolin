@@ -972,6 +972,26 @@ describe("batolin start: Codex", () => {
     assert.equal(configOf(s).adapters?.dsh, undefined);
   });
 
+  // Fails if one that was not wanted at an earlier start, and is chosen now that another is asked
+  // about, is still kept as not wanted.
+  it("not wanted before, chosen now: no longer one that is not wanted", async (t) => {
+    const s = await serve(t);
+    const other = join(s.home, "codex-work");
+    for (const dir of [join(s.home, ".codex"), other]) mkdirSync(dir);
+    const first = { host: "codex", dir: join(s.home, ".codex") };
+    decline(s.sb.home, [first]);
+    const term = terminal({ raw: false });
+    const run = startIn({ ...s, env: { ...s.env, CODEX_HOME: other } }, term, []);
+    await term.type("Take in", "n\n");
+    await term.type(`Take in Codex, ${first.dir}? [y/N]`, "y\n");
+    await term.type(`Take in Codex, ${other}? [y/N]`, "n\n");
+    await term.type("Pick a default line", "\n");
+    await run;
+    assert.deepEqual(configOf(s).adapters?.codex, { env: {} });
+    assert.equal(isDeclined(s.sb.home, first), false);
+    assert.ok(isDeclined(s.sb.home, { host: "codex", dir: other }));
+  });
+
   // Fails if reading Codex's version lets it write into the person's CODEX_HOME or ~/.codex
   // (a run of codex was seen to), or leaves the directory it was given behind.
   it("its version is read with a CODEX_HOME of its own, gone after", async (t) => {
@@ -1018,6 +1038,12 @@ describe("account add and rm --host codex", () => {
     assert.equal((await account("add", work)).code, EXIT.ok);
     assert.deepEqual(codex(), { env: {}, scan: [{ CODEX_HOME: realpathSync(work) }] });
     assert.deepEqual(readdirSync(work), [], "nothing put into Codex's own files");
+    // One that was not wanted at an earlier start is wanted now.
+    for (const dir of [join(s.home, ".codex"), work]) {
+      decline(s.sb.home, [{ host: "codex", dir }]);
+      assert.equal((await account("add", dir)).code, EXIT.ok);
+      assert.equal(isDeclined(s.sb.home, { host: "codex", dir }), false, dir);
+    }
     assert.equal((await account("rm")).code, EXIT.ok);
     assert.equal(codex()?.env, undefined);
     assert.equal((await account("rm", work)).code, EXIT.ok);
