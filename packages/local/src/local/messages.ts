@@ -281,20 +281,20 @@ export class Messages {
 
   /**
    * The message a seat replies to (4.6, 0037): a whole id or a short one, among the messages on
-   * its line it was handed or sent; any other, or none, is not_found, as batolin reply's msg.get
+   * its line it was handed or sent (`seat` null, an operator: any on the line); any other, or none, is not_found, as batolin reply's msg.get
    * says. A whole id is checked as a short one is: it never tells of a message the seat does not
    * see, or one on another line.
    */
-  private replyTarget(line: string, seat: string, given: string): string {
+  private replyTarget(line: string, seat: string | null, given: string): string {
     const id = resolveMessageId(
       given,
       (part, limit) => this.o.store.messageIdsMatching(line, part, limit),
-      (m) => this.handedOrSent(m, seat),
+      (m) => seat === null || this.handedOrSent(m, seat),
     );
     // Not an id at all: the fields' own check refuses it (bad_request).
     if (!isCanonicalUlid(id)) return id;
     const m = this.o.store.getMessage(id);
-    if (m === null || m.line !== line || !this.handedOrSent(id, seat)) {
+    if (m === null || m.line !== line || (seat !== null && !this.handedOrSent(id, seat))) {
       throw new ProtocolError("not_found", `no message ${given}`);
     }
     return id;
@@ -326,9 +326,10 @@ export class Messages {
     const name = person ? "" : caller.name;
     // Read as it is given, not from a copy: a test records which fields are (seat-gate.test.ts).
     let frame = ctx.request.frame;
-    // A short reply_to (4.6, 0037): among the messages the seat was handed or sent.
-    if (caller.kind === "seat" && typeof frame["reply_to"] === "string") {
-      const reply_to = this.replyTarget(caller.line, caller.name, frame["reply_to"]);
+    // A short reply_to (4.6, 0037): among the messages the seat was handed or sent, or the
+    // person's line holds.
+    if (caller.kind !== "source" && typeof frame["reply_to"] === "string") {
+      const reply_to = this.replyTarget(caller.line, person ? null : name, frame["reply_to"]);
       frame = { ...frame, reply_to };
     }
     const {

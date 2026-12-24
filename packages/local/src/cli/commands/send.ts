@@ -8,6 +8,7 @@
 // (it is a source's to send: batolin publish).
 
 import { MODES } from "@fluxvita/batolin-protocol/rules.ts";
+import { LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Client } from "../../client.ts";
 import { type Sent, sentNotes } from "../../near-limit.ts";
 import { type Command, type CommandContext, UsageError } from "../command.ts";
@@ -50,8 +51,11 @@ export function emitSent(
   for (const note of sentNotes(result, line)) ctx.stderr.write(`batolin: ${note}\n`);
 }
 
-/** Refuses to send as a person what nobody at a terminal, or --as-person, says is one's. */
-function asWhom(
+/**
+ * Refuses to send as a person what nobody at a terminal, or --as-person, says is one's: a script's,
+ * or a session's whose process batolin cannot place (8.2), which is taken for the operator.
+ */
+export function asWhom(
   ctx: Pick<CommandContext, "stderr">,
   client: Pick<Client, "caller">,
   asPerson: boolean,
@@ -64,7 +68,20 @@ function asWhom(
   // The body is often piped in: it is where the command reports to that tells a person is there.
   if (asPerson || (ctx.stderr as { isTTY?: boolean }).isTTY === true) return;
   throw new UsageError(
-    "this would be sent as your own message (from your user): say --as-person where there is no terminal; a script sends as a source",
+    "this would be sent as the user's own message, as batolin sees no session here: an agent must not send it, and tells its user instead; a person without a terminal says --as-person; a script sends as a source",
+  );
+}
+
+/** Tells a person at a terminal where the answer will be: no session of theirs is told of it. */
+export function whereAnswered(
+  ctx: Pick<CommandContext, "stderr" | "json">,
+  client: Pick<Client, "caller">,
+): void {
+  const { caller } = client;
+  if (caller.kind !== "operator" || ctx.json) return;
+  if ((ctx.stderr as { isTTY?: boolean }).isTTY !== true) return;
+  ctx.stderr.write(
+    `batolin: an answer to you is kept here: batolin msg recent ${LOCAL_PERSON} --line ${caller.line}\n`,
   );
 }
 
@@ -110,6 +127,7 @@ export const send: Command = {
     // One recipient: it either gets the message (with the mode estimated at accept) or the
     // publish fails with queue_full. A message to oneself has no delivery.
     emitSent(ctx, client, result);
+    whereAnswered(ctx, client);
     if (values["notify"] === true && result.notify !== true) {
       ctx.stderr.write(
         "batolin: sent, but you will not be told when it is finished: the batolin that runs is older than this command; batolin start replaces it\n",
