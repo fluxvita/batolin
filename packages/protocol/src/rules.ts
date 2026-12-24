@@ -84,9 +84,16 @@ export interface DeviceBinding {
 
 /**
  * The rules file versions this implementation reads (4.15): 2 adds `devices`, 3 adds `grants`
- * and `open` (decision 0019).
+ * and `open` (decision 0019), 4 `person_seat_hour` and `person.*` in publish lists (0042).
  */
-export const RULES_VERSIONS: readonly number[] = [1, 2, 3];
+export const RULES_VERSIONS: readonly number[] = [1, 2, 3, 4];
+/** The version from which the rules may name people (0042). */
+export const PERSON_VERSION = 4;
+
+/** Whether a pattern written in a publish list names people, `person.…` (4.15, version 4). */
+export function namesPeople(pattern: string): boolean {
+  return pattern.split(".")[0] === "person";
+}
 
 /**
  * A collaborator's entry of `grants` (4.15, version 3): what the names in that user's prefix
@@ -411,11 +418,22 @@ const TOP_KEYS = [
 const LIMIT_KEYS: readonly LimitName[] = [
   "seat_hour",
   "sender_seat_hour",
+  "person_seat_hour",
   "line_external_day",
   "line_day",
   "queue_messages",
   "queue_bytes",
 ];
+
+/** The limits an entry of `seats` or `grants` may tighten (4.15). */
+const ENTRY_LIMITS = ["seat_hour", "sender_seat_hour", "person_seat_hour"] as const;
+
+/** Refuses a limit that a file of `version` cannot write yet. */
+function tooEarly(c: Checker, k: LimitName, version: number, path: Path): boolean {
+  if (k !== "person_seat_hour" || version >= PERSON_VERSION) return false;
+  c.error(path, `person_seat_hour needs version ${PERSON_VERSION}`);
+  return true;
+}
 
 /** The first segment of a pattern, literally. */
 const firstSegment = (pattern: string): string => pattern.split(".")[0] as string;
@@ -431,13 +449,15 @@ function sourcePatternOk(pattern: string): boolean {
 
 /**
  * The parts a `seats[]` entry and a `grants` entry share (4.15): `publish` and `subscribe`
- * lists, `caps`, `limits` (seat_hour, sender_seat_hour), read from `o` into `rule`.
+ * lists, `caps`, `limits` (seat_hour, sender_seat_hour, person_seat_hour), read from `o` into
+ * `rule`, for a file of `version` (what a later one added is refused).
  */
 function entryOf(
   c: Checker,
   o: Record<string, JsonValue>,
   path: Path,
   rule: Pick<SeatRule, "publish" | "subscribe" | "caps" | "limits">,
+  version: number,
 ): void {
   for (const which of ["publish", "subscribe"] as const) {
     if (o[which] === undefined) continue;
@@ -450,6 +470,9 @@ function entryOf(
         const where = [...path, which, kind, j];
         if (which === "publish" && firstSegment(p) === "$sys") {
           c.error(where, "only the local process publishes to $sys subjects");
+        }
+        if (which === "publish" && namesPeople(p) && version < PERSON_VERSION) {
+          c.error(where, `person.… in a publish list needs version ${PERSON_VERSION}`);
         }
         if (which === "subscribe") {
           const segs = p.split(".");
@@ -487,9 +510,9 @@ function entryOf(
     }
   }
   if (o["limits"] !== undefined) {
-    const limits = c.object(o["limits"], [...path, "limits"], ["seat_hour", "sender_seat_hour"]);
-    for (const k of ["seat_hour", "sender_seat_hour"] as const) {
-      if (limits?.[k] === undefined) continue;
+    const limits = c.object(o["limits"], [...path, "limits"], [...ENTRY_LIMITS]);
+    for (const k of ENTRY_LIMITS) {
+      if (limits?.[k] === undefined || tooEarly(c, k, version, [...path, "limits", k])) continue;
       const n = c.count(limits[k], [...path, "limits", k], false);
       if (n !== null) rule.limits[k] = n;
     }
@@ -524,7 +547,7 @@ function userOf(c: Checker, value: JsonValue | undefined, path: Path): string | 
  * error. Whether `user` is a collaborator now, and whether the source names are in that user's
  * prefix, is the control plane's to check (5.10).
  */
-function grantsOf(c: Checker, value: JsonValue): Grant[] {
+function grantsOf(c: Checker, value: JsonValue, version: number): Grant[] {
   const out: Grant[] = [];
   const items = c.array(value, ["grants"]) ?? [];
   for (const [i, item] of items.entries()) {
@@ -551,7 +574,7 @@ function grantsOf(c: Checker, value: JsonValue): Grant[] {
       limits: {},
       sources: new Map(),
     };
-    entryOf(c, o, path, grant);
+    entryOf(c, o, path, grant, version);
     if (o["sources"] !== undefined) {
       const keys = Object.keys((o["sources"] as Record<string, JsonValue>) ?? {}).filter(
         (k) => !k.startsWith("$comment"),
@@ -773,7 +796,7 @@ export function validateRules(
         caps: [],
         limits: {},
       };
-      entryOf(c, o, path, rule);
+      entryOf(c, o, path, rule, version);
       rules.seats.push(rule);
     }
   }
@@ -781,6 +804,7 @@ export function validateRules(
   if (top["limits"] !== undefined) {
     const limits = c.object(top["limits"], ["limits"], LIMIT_KEYS);
     for (const k of LIMIT_KEYS) {
+      if (limits?.[k] !== undefined && tooEarly(c, k, version, ["limits", k])) continue;
       if (limits?.[k] === undefined) continue;
       const n = c.count(limits[k], ["limits", k], k === "queue_bytes");
       if (n !== null) rules.limits[k] = n;
@@ -829,7 +853,7 @@ export function validateRules(
     // Without a version the file is already refused for it: no second error here.
     if (version < 3) {
       if (top["version"] !== undefined) c.error([key], `${key} needs version 3`);
-    } else if (key === "grants") rules.grants = grantsOf(c, top[key]);
+    } else if (key === "grants") rules.grants = grantsOf(c, top[key], version);
     else rules.open = openingsOf(c, top[key]);
   }
 
@@ -1425,7 +1449,7 @@ export function limitsFor(
 function limitsOf(rules: Rules, seat: string): Record<LimitName, number> {
   const out: Record<LimitName, number> = { ...INITIAL_LIMITS, ...rules.limits };
   for (const r of entriesFor(rules, seat)) {
-    for (const k of ["seat_hour", "sender_seat_hour", "person_seat_hour"] as const) {
+    for (const k of ENTRY_LIMITS) {
       const v = r.limits[k];
       if (v !== undefined) out[k] = Math.min(out[k], v);
     }

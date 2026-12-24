@@ -81,6 +81,12 @@ export function sentNotes(r: Sent, line: string): string[] {
       `${not(senderHour)}: woken by you as often as the limit for one hour allows (sender_seat_hour); the next wake-up comes back within the hour`,
     );
   }
+  const personHour = held("person_seat_hour");
+  if (personHour.length > 0) {
+    notes.push(
+      `${not(personHour)}: woken by your own messages as often as the limit for one hour allows (person_seat_hour); the next wake-up comes back within the hour`,
+    );
+  }
   const byDay = held("line_day");
   if (byDay.length > 0)
     notes.push(`${not(byDay)}: ${day ?? "the line has no wake-ups left (line_day)"}`);

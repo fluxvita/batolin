@@ -21,10 +21,13 @@ import {
   maySubscribeByRules,
   nameListed,
   nameMatches,
+  namesPeople,
   type OpenSide,
   type Parties,
+  PERSON_VERSION,
   partyOf,
   RULES_TEXT_MAX_BYTES,
+  RULES_VERSIONS,
   type Rules,
   rulesFor as rulesOfName,
   validateRules,
@@ -396,12 +399,18 @@ const PAGE_OVERHEAD = 1024;
 export const RULES_TEXT_MAX = RULES_TEXT_MAX_BYTES;
 
 /**
- * A collaborator's view of the rules (6.2 协作者看到的规则): version (3), the top-level limits,
- * their own grants entry, and the open entries that name them. Nothing else of the owner's.
+ * A collaborator's view of the rules (6.2 协作者看到的规则): version (3, or 4 when the rules are and
+ * the device reads it), the top-level limits, their own grants entry, and the open entries that name
+ * them. Nothing else of the owner's.
  */
-export function collaboratorView(text: string, user: string): Record<string, unknown> {
+export function collaboratorView(
+  text: string,
+  user: string,
+  versions: readonly number[] = RULES_VERSIONS,
+): Record<string, unknown> {
   const doc = JSON.parse(text) as Record<string, unknown>;
-  const view: Record<string, unknown> = { version: 3 };
+  const people = peopleKept(doc, versions);
+  const view: Record<string, unknown> = { version: people ? PERSON_VERSION : 3 };
   // The line's numbers only: no $comment or anything else of the owner's comes along.
   const limits = doc["limits"] as Record<string, unknown> | undefined;
   if (limits !== undefined && limits !== null && typeof limits === "object") {
@@ -1916,7 +1925,7 @@ export class ControlPlane implements ControlView {
             versions: c.rulesVersions ?? [1],
             shared: all.length > 0,
           })
-        : collaboratorView(full.rules_text, me),
+        : collaboratorView(full.rules_text, me, c.rulesVersions ?? [1]),
       names,
       holds,
       // Only the subscriptions of this user's own seats.
@@ -2497,6 +2506,37 @@ export function namesLost<T extends { name: string; kind: NameKind; device: stri
 }
 
 /**
+ * What version 4 added taken out of `doc` for a device that does not read it (4.15, 0042):
+ * `person_seat_hour`, and `person.…` in publish lists. Such a device takes no person's messages
+ * (5.10 envelope_versions), so nothing that limits it goes. An `allow` left empty stays, empty:
+ * without the key the default would hold, which allows more. The document is then of version 3.
+ * Returns whether it is still of version 4.
+ */
+function peopleKept(doc: Record<string, unknown>, versions: readonly number[]): boolean {
+  if (doc["version"] !== PERSON_VERSION) return false;
+  if (versions.includes(PERSON_VERSION)) return true;
+  const without = (limits: unknown) => {
+    if (typeof limits === "object" && limits !== null) {
+      delete (limits as Record<string, unknown>)["person_seat_hour"];
+    }
+  };
+  without(doc["limits"]);
+  for (const key of ["seats", "grants"]) {
+    for (const entry of (doc[key] as Record<string, unknown>[] | undefined) ?? []) {
+      without(entry["limits"]);
+      const publish = entry["publish"] as Record<string, unknown> | undefined;
+      for (const list of ["allow", "deny"]) {
+        const patterns = publish?.[list];
+        if (publish === undefined || !Array.isArray(patterns)) continue;
+        publish[list] = patterns.filter((p) => !namesPeople(String(p)));
+      }
+    }
+  }
+  doc["version"] = PERSON_VERSION - 1;
+  return false;
+}
+
+/**
  * The rules as a device is given them (5.10 sync.pull, 4.15): the parsed document, `devices`
  * only for the owner's devices (6.2: a collaborator does not see the owner's devices) and, for a
  * device that reads version 1 only, without `devices` and at version 1 (the same meaning: devices
@@ -2508,13 +2548,14 @@ export function rulesFor(
   to: { owner: boolean; versions: readonly number[]; shared?: boolean },
 ): Record<string, unknown> {
   const doc = JSON.parse(text) as Record<string, unknown>;
+  const people = peopleKept(doc, to.versions);
   if (!to.owner || !to.versions.includes(2)) delete doc["devices"];
   // grants and open are never taken out (4.15, 5.10, 6.2): without them a device would judge a
   // collaborator's names by the owner's keys and defaults, more than they are given. Rules that
   // have them, and every line with collaborators, go out at version 3 as they are; a device that
   // does not read 3 keeps the rules it had and says so (4.15).
   const some = (key: string) => Array.isArray(doc[key]) && (doc[key] as unknown[]).length > 0;
-  if (to.shared === true) return { ...doc, version: 3 };
+  if (to.shared === true) return { ...doc, version: people ? PERSON_VERSION : 3 };
   if (some("grants") || some("open")) return doc;
   if (!to.versions.includes(3)) {
     // Both empty, and no collaborators: the same meaning without them.
