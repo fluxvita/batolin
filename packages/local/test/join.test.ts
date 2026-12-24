@@ -22,7 +22,7 @@ describe("session.join (4.13, 4.14)", () => {
     const instance = s.store.identities.seat("team", "dev")?.instance;
     assert.deepEqual(r, {
       ...{ joined: true, line: "team", seat: "dev" },
-      ...{ instance: instance?.instance, recorded: true },
+      ...{ instance: instance?.instance, recorded: true, push: instance?.capabilities.push },
     });
     assert.deepEqual(instance?.capabilities.push, claude(null).default_capabilities.push);
     const { db } = s.store as unknown as { db: DatabaseSync };

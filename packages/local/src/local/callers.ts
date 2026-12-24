@@ -1185,6 +1185,11 @@ export class Callers {
     return null;
   }
 
+  /** What the seat's instance can be pushed now: nothing, and its messages wait for its turns. */
+  private pushOf(line: string, seat: string): Capabilities["push"] {
+    return this.requireIdentities().seat(line, seat)?.instance?.capabilities.push ?? [];
+  }
+
   /**
    * `session.join` (4.13 "加入", 4.14): the session it comes from becomes the seat, or waits for it
    * while another session has it, and is that seat again when it is opened again (4.2). A session
@@ -1237,6 +1242,7 @@ export class Callers {
         return {
           ...{ joined: true, line: to, seat, instance: instance.instance },
           recorded: this.keepJoined(to, seat, instance, byProcess ? session.hostStart : undefined),
+          push: this.pushOf(to, seat),
         };
       }
       const why = this.mayNotMove(instance, `${caller.line}:${caller.name}`);
@@ -1260,6 +1266,7 @@ export class Callers {
       });
       return {
         ...{ joined: true, line: to, seat, instance: r.instance, recorded: r.recorded },
+        push: this.pushOf(to, seat),
         ...(from === null ? {} : { taken_from: from }),
       };
     } catch (err) {
@@ -1312,7 +1319,8 @@ export class Callers {
       }
       const now = this.requireIdentities().seat(to, seat)?.instance ?? held;
       if (now.ended === null && now.sessionId === session.sessionId) {
-        return { joined: true, line: to, seat, instance: now.instance, recorded: true };
+        const its = { line: to, seat, instance: now.instance };
+        return { joined: true, ...its, recorded: true, push: this.pushOf(to, seat) };
       }
       return {
         ...{ joined: false, waiting: true },

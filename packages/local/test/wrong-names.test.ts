@@ -22,12 +22,20 @@ const told = (s: Rig, line: string, seat: string) =>
 describe("local.status unclaimed_names (4.14)", () => {
   // Fails if a session whose name looks like a seat's and is none is not listed with why; if one
   // with an ordinary title, one that is a seat, that waits for one or that left it is; or if it
-  // stays once it is named otherwise.
+  // stays once it is named otherwise. Or if an ordinary title is, whose first part is no line here.
   it("a name that is none, one refused; not a title, a seat, or one that waits", async (t) => {
     const s = await sessionsRig(t);
     const { a, b, c } = s.sessions;
     await s.list({ ...a, name: "Team:Dev" }, { ...b, name: "fix: login" }, { ...c, name: "x:y:z" });
     assert.deepEqual(await names(s), ["Team:Dev bad_name"]);
+    const titles = ["TODO:Fix", "http://x.test/y", "note:这个", "tam:Dev", "TEAMS:x!", "tm:Dev"];
+    const say = async (name: string) => {
+      await s.list({ ...a, name }, b, c);
+      return (await names(s)).length;
+    };
+    const listed = [];
+    for (const n of titles) if ((await say(n)) > 0) listed.push(n);
+    assert.deepEqual(listed, ["tam:Dev", "TEAMS:x!"], "a line here, or a character off; no title");
     await s.list({ ...a, name: "team:评审" }, { ...b, name: "team:system" }, c);
     assert.equal(code(await s.claim("b", 400, "system")), "not_allowed");
     assert.deepEqual(await names(s), ["team:评审 bad_name", "team:system not_allowed"]);

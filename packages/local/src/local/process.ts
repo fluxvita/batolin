@@ -496,6 +496,7 @@ export class LocalProcess {
     // A session taken for a seat by its name is told which seat it now is (4.13 as of !270).
     if (this.adapters !== null && messages !== null) {
       this.adapters.onClaimed = (line, seat, how) => messages.claimedNotice(line, seat, how);
+      this.adapters.listedLines = () => this.status?.listedLines() ?? [];
       this.adapters.knownLines = () => (store === null ? [] : this.knownLines(store));
       this.adapters.lineExists = (line) => line === "default" || this.lineExists(line);
     }

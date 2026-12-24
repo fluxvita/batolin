@@ -31,7 +31,7 @@ import type { ClaimedHow } from "./format.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
 import { JoinedSessions, type JoinPort, type JoinRefusal } from "./joined-sessions.ts";
 import { seatNamed, stillLeft } from "./joins.ts";
-import { othersThan } from "./near-names.ts";
+import { editDistance, othersThan } from "./near-names.ts";
 import type { NamePolicy } from "./policy.ts";
 import {
   type ProcessStart,
@@ -179,15 +179,24 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   /** The lines a session may be on without making one (4.13): a name of another makes it. */
   knownLines: (() => string[]) | null = null;
 
+  /** The lines listed on this device (4.15), for a name that was perhaps meant to be on one. */
+  listedLines: (() => string[]) | null = null;
+
   /** Why a session could not be taken by its name, as last tried (4.14 `unclaimed_names`). */
   private readonly notTaken = new Map<string, { name: string; reason: UnclaimedReason }>();
 
   /**
    * The open sessions whose name looks like a seat's (one part, a colon, another, no blanks) and
    * that are none, with why (4.14 `unclaimed_names`). Those that wait for the seat, or left it, are
-   * told of elsewhere (`same_name`, `joins_refused`).
+   * told of elsewhere (`same_name`, `joins_refused`). One whose name is none (`bad_name`) only when
+   * its line is one here, or nearly: an ordinary title, TODO:fix or an address, is not listed.
    */
   unclaimedNames(): UnclaimedName[] {
+    const lines = this.listedLines?.() ?? [];
+    const meant = (name: string) => {
+      const line = name.slice(0, name.indexOf(":")).toLowerCase();
+      return lines.some((l) => editDistance(line, l) <= 1);
+    };
     const out: UnclaimedName[] = [];
     for (const [host, list] of this.listed) {
       const byStatus = openByStatus(host, this.o.declarations.get(host));
@@ -198,7 +207,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         if (this.o.store.identities.liveInstanceOfSession(session_id) !== null) continue;
         const tried = this.notTaken.get(`${host}\u0000${session_id}`);
         const reason =
-          seatNamed(name) === null ? "bad_name" : tried?.name === name ? tried.reason : null;
+          seatNamed(name) === null
+            ? meant(name)
+              ? "bad_name"
+              : null
+            : tried?.name === name
+              ? tried.reason
+              : null;
         if (reason !== null) out.push({ host, session_id, name, reason });
       }
     }
