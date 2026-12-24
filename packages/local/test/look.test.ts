@@ -178,7 +178,7 @@ describe("a question on the command line", () => {
     const coloured = await run(COLOURS);
     assert.match(coloured.out, COLOUR);
     assert.deepEqual([coloured.open, coloured.end], [plain.open, plain.end]);
-    for (const env of [{ ...COLOURS, TERM: "dumb" }, { LANG: "C" }]) {
+    for (const env of [{ ...COLOURS, TERM: "dumb" }, { LANG: "C" }, { TERM: "linux" }]) {
       const ascii = await run(env);
       assert.doesNotMatch(ascii.out, COLOUR);
       assert.match(ascii.open, /^\* {2}Which\?\n\| {2}Why\.\n\|\n\| {2}\[x\] ~\/one/);

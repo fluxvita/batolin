@@ -281,7 +281,7 @@ export class Steps {
       text === "" && initial !== ""
         ? `${cursor([...initial][0] as string)}${this.style("dim", [...initial].slice(1).join(""))}`
         : `${fit(this.shown(text), this.room() - 1, this.sign.more)}${cursor(" ")}`,
-      ...(why === null ? [] : wrap(why, this.room()).map((l) => this.style("red", l))),
+      ...(why === null ? [] : wrap(this.shown(why), this.room()).map((l) => this.style("red", l))),
     ];
     const r = await this.ask<{ text: string }>(
       q,

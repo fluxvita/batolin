@@ -181,7 +181,9 @@ async function askAccounts(q: Questions): Promise<Found[]> {
   const isIn = (a: Account) => a.found_by === "default" || a.found_by === "scan";
   const found = (a: Account): Found => ({ host: a.host, dir: a.config_dir });
   const others = q.accounts.filter((a) => !isIn(a));
-  if (q.before && others.every((a) => q.declined(found(a)))) {
+  // One named now (--account) is wanted, whatever was answered before.
+  const unwanted = (a: Account) => a.found_by !== "given" && q.declined(found(a));
+  if (q.before && others.every(unwanted)) {
     // The default one is always in, but there is none before Claude Code was opened once.
     const used = q.accounts.filter((a) => isIn(a) && q.isDir(a.config_dir)).length;
     q.steps.step("Claude Code", [

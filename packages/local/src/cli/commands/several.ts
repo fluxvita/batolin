@@ -5,6 +5,7 @@
 // next. What is done already is seen in the files and the local process, never remembered, so
 // start --several goes on wherever it was left.
 
+import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { AbortedError, AdvisedError, type Client, RequestError } from "../../client.ts";
@@ -98,9 +99,18 @@ function declinedAccounts(home: string): Record<string, string[] | true> {
   return out;
 }
 
+/** As kept and compared: its real path, or itself when it is not there. */
+function realOf(dir: string): string {
+  try {
+    return realpathSync(dir);
+  } catch {
+    return dir;
+  }
+}
+
 export function isDeclined(home: string, f: Found): boolean {
   const v = declinedAccounts(home)[f.host];
-  return f.dir === null ? v === true : Array.isArray(v) && v.includes(f.dir);
+  return f.dir === null ? v === true : Array.isArray(v) && v.includes(realOf(f.dir));
 }
 
 /** Found, and not wanted: not asked about again for its own sake. */
@@ -109,7 +119,8 @@ export function decline(home: string, found: readonly Found[]): void {
   const declined = declinedAccounts(home);
   for (const { host, dir } of found) {
     const v = declined[host];
-    declined[host] = dir === null ? true : [...new Set([...(Array.isArray(v) ? v : []), dir])];
+    declined[host] =
+      dir === null ? true : [...new Set([...(Array.isArray(v) ? v : []), realOf(dir)])];
   }
   keepAnswer(home, { declined });
 }
@@ -118,7 +129,8 @@ export function decline(home: string, found: readonly Found[]): void {
 export function undecline(home: string, f: Found): void {
   if (!isDeclined(home, f)) return;
   const { [f.host]: v, ...others } = declinedAccounts(home);
-  const left = Array.isArray(v) ? v.filter((d) => d !== f.dir) : [];
+  const gone = f.dir === null ? null : realOf(f.dir);
+  const left = Array.isArray(v) ? v.filter((d) => d !== gone) : [];
   keepAnswer(home, { declined: left.length === 0 ? others : { ...others, [f.host]: left } });
 }
 

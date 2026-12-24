@@ -18,6 +18,7 @@ import { describe, it, type TestContext } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import type { CommandContext } from "../src/cli/command.ts";
 import { EXIT } from "../src/cli/command.ts";
+import { decline, isDeclined } from "../src/cli/commands/several.ts";
 import {
   candidates,
   expandHome,
@@ -656,6 +657,16 @@ describe("batolin start in a terminal: the checklist", () => {
     const [, chosen] = pickedOf((await again).json);
     const other = chosen === work ? more : work;
     assert.deepEqual(declinedIn(s), { "claude-code": [other] });
+    // Named now, it is wanted: listed and marked, and not called one not taken in.
+    const named = terminal();
+    const given = startIn(s, named, ["--account", other], undefined, false);
+    await named.type("Add a path", KEY.ctrlC);
+    await given;
+    assert.match(
+      named.out(),
+      new RegExp(`◼ ~/${other.slice(s.home.length + 1)} \\(added by you\\)`),
+    );
+    assert.doesNotMatch(named.out(), /not taken in/);
     const add = await cli(["account", "add", other, "--yes"], s.env);
     assert.equal(add.code, EXIT.ok, add.stderr);
     assert.deepEqual(declinedIn(s), {});
@@ -695,6 +706,8 @@ describe("batolin start in a terminal: the checklist", () => {
     await more.type(ASKS, KEY.down + KEY.enter);
     await third;
     assert.match(more.out(), /Yes, in \S+\/\.claude-new\n/);
+    // Asked in this run, with how to change it: not said again at its end.
+    assert.doesNotMatch(more.out(), /run them without asking/);
     assert.deepEqual(allowIn(s.home, ".claude-new"), ["Bash(batolin:*)"]);
     assert.equal(allowIn(s.home, ".claude"), undefined);
     assert.deepEqual(askedOf(s), [join(s.home, ".claude")], "Yes is in the settings, not here");
@@ -1717,6 +1730,23 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     assert.doesNotMatch(s.calls(), /--profile web/);
     const kept = JSON.parse(readFileSync(join(s.sb.home, "start.json"), "utf8"));
     assert.deepEqual(Object.values(kept.dsh_profiles_declined), [["web"]]);
+  });
+
+  // Fails if a dsh account found through a link is kept by another name than account add takes it
+  // in by: it would stay one not wanted (start.json has real paths, 4.13).
+  it("not wanted by a link, taken in by its real path", async (t) => {
+    const s = await serve(t);
+    const real = join(s.home, "dsh-real");
+    const link = join(s.home, "dsh-link");
+    mkdirSync(join(real, "profiles"), { recursive: true });
+    symlinkSync(real, link);
+    decline(s.sb.home, [{ host: "dsh", dir: link }]);
+    const kept = () => JSON.parse(readFileSync(join(s.sb.home, "start.json"), "utf8")).declined;
+    assert.deepEqual(kept(), { dsh: [real] });
+    assert.ok(isDeclined(s.sb.home, { host: "dsh", dir: link }));
+    const add = await cli(["account", "add", "--host", "dsh", real, "--yes"], s.env);
+    assert.equal(add.code, EXIT.ok, add.stderr);
+    assert.deepEqual(kept(), {});
   });
 
   // Fails if start asks for a dsh profile for batolin's seats (seat add does, when one is needed),
