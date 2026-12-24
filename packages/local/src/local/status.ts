@@ -242,6 +242,8 @@ export interface StatusOptions {
     latest?(line: string, seat: string): unknown;
   };
   now?: () => number;
+  /** Tests only: in place of SIGNALS_EVENT_MS. */
+  signalsEventMs?: number;
 }
 
 interface Entry {
@@ -269,6 +271,43 @@ interface Known {
   chain: Promise<void>;
   followers: Set<(object: StatusObject) => void>;
   waiters: Set<() => void>;
+  /**
+   * The signals someone was given last (4.14): the last event's, and those of each first value
+   * given since. A change is one against any of them.
+   */
+  given: SeatSignals[];
+  /** Runs for SIGNALS_EVENT_MS after an event for signals alone: no other meanwhile. */
+  resting: NodeJS.Timeout | null;
+}
+
+/** An event for a change of context or background alone: at most this often per seat (4.14). */
+export const SIGNALS_EVENT_MS = 10_000;
+/** The points of context use that count as a change, and from where on one does (4.14). */
+const CONTEXT_STEP = 5;
+const CONTEXT_FULL = 80;
+
+/**
+ * Whether the signals `now` are to be told to one who was given `was` (4.14): `now`, a question
+ * or the quota level; `later`, context or background, at most every SIGNALS_EVENT_MS; or null.
+ * When they were read (observed_at) does not count.
+ */
+export function signalsMoved(was: SeatSignals, now: SeatSignals): "now" | "later" | null {
+  if (was.quota_level !== now.quota_level) return "now";
+  if (JSON.stringify(was.question) !== JSON.stringify(now.question)) return "now";
+  const [c, d] = [was.context, now.context];
+  if (c.state !== d.state) return "later";
+  if (c.state === "known" && d.state === "known") {
+    const step = Math.max(c.used_percent, d.used_percent) >= CONTEXT_FULL ? 1 : CONTEXT_STEP;
+    // The percentages may be fractions: 47.1 - 42.1 is a little under 5.
+    if (Math.abs(c.used_percent - d.used_percent) >= step - 1e-9) return "later";
+  }
+  const [b, e] = [was.background, now.background];
+  if (b.state !== e.state) return "later";
+  if (b.state === "known" && e.state === "known") {
+    const kinds = ["shell", "subagent", "other"] as const;
+    if (b.count !== e.count || kinds.some((t) => b.by_type[t] !== e.by_type[t])) return "later";
+  }
+  return null;
 }
 
 type Reader = Extract<Caller, { kind: "seat" | "unclaimed" | "operator" }>;
@@ -449,31 +488,77 @@ export class Status {
   }
 
   /**
-   * The quota level of the account `accountRef` changed (4.7 `quota_level`): the seats whose live
-   * instance here runs in it, each one's followers given its object. Their states did not change,
-   * so nothing else is told.
+   * The quota level of the account `accountRef` changed (4.7 `quota_level`): the signals of the
+   * seats whose live instance here runs in it.
    */
-  quotaLevelChanged(accountRef: string): { line: string; seat: string }[] {
-    if (this.stopped) return [];
+  quotaLevelChanged(accountRef: string): void {
+    if (this.stopped) return;
     const { identities } = this.o.store;
-    const its: { line: string; seat: string }[] = [];
     for (const line of this.lines()) {
       for (const seat of this.seatNames(line)) {
         const i = identities.seat(line, seat)?.instance;
         if (i == null || i.ended !== null || i.host === null || i.hostEnv === null) continue;
         if (this.o.accountOf?.(i.host, i.hostEnv)?.account_ref !== accountRef) continue;
-        its.push({ line, seat });
-        const k = this.knownOf("seat", line, seat);
-        if (k.followers.size === 0) continue;
-        k.chain = k.chain
-          .then(async () => {
-            const object = await this.compute(k, true);
-            if (object !== null) for (const f of [...k.followers]) f(object);
-          })
-          .catch(() => {});
+        this.signalsChanged(line, seat);
       }
     }
-    return its;
+  }
+
+  /**
+   * A seat's signals may have changed, its state not (4.14): followers and the reporter are given
+   * its object when signalsMoved says so. Nothing else is told: no notice, no waiter.
+   */
+  signalsChanged(line: string, seat: string): void {
+    if (this.stopped) return;
+    const k = this.knownOf("seat", line, seat);
+    k.chain = k.chain.then(() => this.tellSignals(k)).catch(() => {});
+  }
+
+  private async tellSignals(k: Known): Promise<void> {
+    const now = this.signalsNow(k);
+    if (now === null || this.stopped) return;
+    const moved = k.given.map((was) => signalsMoved(was, now));
+    const atOnce = moved.includes("now");
+    // While resting, looked at again at its end, against the values of then.
+    if (!atOnce && (k.resting !== null || !moved.includes("later"))) return;
+    const object = await this.compute(k, true);
+    if (object === null || this.stopped) return;
+    if (!atOnce) {
+      k.resting = setTimeout(() => {
+        k.resting = null;
+        this.signalsChanged(k.line, k.name);
+      }, this.o.signalsEventMs ?? SIGNALS_EVENT_MS);
+      k.resting.unref();
+    }
+    this.tell(k, object);
+  }
+
+  /** The signals `k`'s object would be given with now; null for a source, or none known. */
+  private signalsNow(k: Known): SeatSignals | null {
+    if (k.object === null || !("instance" in k.object)) return null;
+    return (this.asReported(k.object) as SeatStatus).signals ?? null;
+  }
+
+  /** `k`'s object was given to one follower, or to the reporter: a change is one to it too. */
+  private gave(k: Known): void {
+    const now = this.signalsNow(k);
+    if (now === null) return;
+    // Those read at another time only are the same: a list no longer than the values are many.
+    const said = (s: SeatSignals) =>
+      JSON.stringify(s, (name, v) => (name === "observed_at" ? undefined : v));
+    if (!k.given.some((was) => said(was) === said(now))) k.given.push(now);
+  }
+
+  /** Gives `object` to `k`'s followers and the reporter; its signals count anew from here. */
+  private tell(k: Known, object: StatusObject): void {
+    const now = this.signalsNow(k);
+    k.given = now === null ? [] : [now];
+    for (const f of [...k.followers]) f(object);
+    try {
+      this.o.changed?.(this.asReported(object));
+    } catch {
+      // The reporter's failure does not hold back the notices and waiters.
+    }
   }
 
   /** The launcher planned: seats whose account changed are computed again. */
@@ -519,7 +604,11 @@ export class Status {
     }
     this.lineFollows.clear();
     for (const u of this.unsubscribe.splice(0)) u();
-    for (const k of this.known.values()) for (const w of [...k.waiters]) w();
+    for (const k of this.known.values()) {
+      if (k.resting !== null) clearTimeout(k.resting);
+      k.resting = null;
+      for (const w of [...k.waiters]) w();
+    }
   }
 
   // ---- computing ----
@@ -539,6 +628,8 @@ export class Status {
         history: [],
         prunedTo: Number.NEGATIVE_INFINITY,
         chain: Promise.resolve(),
+        given: [],
+        resting: null,
         followers: known?.followers ?? new Set(),
         waiters: known?.waiters ?? new Set(),
       };
@@ -559,12 +650,7 @@ export class Status {
       const followed = followSignature(object);
       if (followed !== k.followed) {
         k.followed = followed;
-        for (const f of [...k.followers]) f(object);
-        try {
-          this.o.changed?.(this.asReported(object));
-        } catch {
-          // The reporter's failure does not hold back the notices and waiters.
-        }
+        this.tell(k, object);
       }
     }
     if (object !== null && "instance" in object) {
@@ -981,7 +1067,9 @@ export class Status {
    */
   async reportedSeat(line: string, seat: string): Promise<SeatStatus | null> {
     const o = await this.currentSeat(line, seat);
-    return o === null ? null : (this.asReported(o) as SeatStatus);
+    if (o === null) return null;
+    this.gave(this.knownOf("seat", line, seat));
+    return this.asReported(o) as SeatStatus;
   }
 
   /**
@@ -1051,7 +1139,9 @@ export class Status {
     const sendAll = async () => {
       for (const k of targets) {
         const object = await this.current(k);
-        if (object !== null && !stream.closed) emit(object);
+        if (object === null || stream.closed) continue;
+        emit(object);
+        this.gave(k);
       }
     };
     for (const k of targets) k.followers.add(emit);
@@ -1139,7 +1229,10 @@ export class Status {
       n.k.followers.delete(f.emit);
       return false;
     }
-    if (object !== null && f.names.get(name) === n) f.emit(object);
+    if (object !== null && f.names.get(name) === n) {
+      f.emit(object);
+      this.gave(n.k);
+    }
     return true;
   }
 

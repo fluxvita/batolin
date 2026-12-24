@@ -809,15 +809,9 @@ export class LocalProcess {
     if (status !== null) {
       // As an operator is given it: with the signals and the account (0033, 5.10 status.report).
       extra.statusReporter?.useStatus((line, seat) => status.reportedSeat(line, seat));
-      // A seat's signals changing is reported too, a question at once (status.report).
-      this.signals?.onChange((line, seat, urgent) =>
-        extra.statusReporter?.signalsChanged(line, seat, urgent),
-      );
-      this.signals?.onLevel((ref) => {
-        for (const { line, seat } of status.quotaLevelChanged(ref)) {
-          extra.statusReporter?.signalsChanged(line, seat, true);
-        }
-      });
+      // A seat's signals changing is an event too, and reported with it (4.14, status.report).
+      this.signals?.onChange((line, seat) => status.signalsChanged(line, seat));
+      this.signals?.onLevel((ref) => status.quotaLevelChanged(ref));
     }
     // A pull landing, or the lines taken part in changing: the names of other devices a
     // whole-line status.follow gives may have changed (4.14).
