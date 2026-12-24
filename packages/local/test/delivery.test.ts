@@ -1686,7 +1686,7 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
   // Fails if an urgent message waits for what failed, goes without it, or, failed itself, is tried
   // again without a wait (its attempts used up at once).
   it("an urgent message: at once, with what failed; failed itself, it waits", async (t) => {
-    const r = await rig(t, [300, 60_000], { idle: 60_000, busy: 60_000 });
+    const r = await rig(t, [3_000, 60_000], { idle: 60_000, busy: 60_000 });
     const lead = await r.w.seat("lead");
     const urgent = async () => {
       const p = { subject: "seat.dev", body: "stop", urgent: true };
