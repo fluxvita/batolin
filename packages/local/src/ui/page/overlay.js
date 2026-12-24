@@ -417,9 +417,23 @@ export function createOverlayController(deps) {
       });
     }
 
+    const liveQuotaAccounts = [
+      ...(Array.isArray(page.localRawStatus?.["accounts"])
+        ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["accounts"])
+        : []),
+      ...(Array.isArray(page.localRawStatus?.["remote_accounts"])
+        ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["remote_accounts"])
+        : []),
+    ];
     for (const s of snaps) {
       const hub = deps.hubOfRules(s.rules);
-      const items = attentionItems(s.objects, s.threads, page.localDevice, page.priorityOverrides);
+      const items = attentionItems(
+        s.objects,
+        s.threads,
+        page.localDevice,
+        page.priorityOverrides,
+        liveQuotaAccounts,
+      );
       for (const it of items) {
         const thObj = it.threadId !== undefined ? s.threads.get(it.threadId) : undefined;
         let seatName = it.seat ?? "";

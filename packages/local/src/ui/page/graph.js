@@ -669,7 +669,7 @@ export function seatLines(o) {
     const queued = Number(o["undelivered"] ?? 0) + Number(o["unconfirmed"] ?? 0);
     if (queued > 0) bits.push(`${queued} queued`);
     const ctx = context(o);
-    if (ctx !== null) bits.push(`context ${Math.round(ctx * 100)}%`);
+    if (ctx !== null) bits.push(`context ${floorSubHundredPercent(ctx * 100)}%`);
     if (bits.length === 0) bits.push(o["instance"] === null ? "not running" : "ready");
   }
   return { sub, meta: bits.join(" · ") };
@@ -718,6 +718,18 @@ export function normalizePriority(raw) {
 }
 
 /**
+ * Rounds a 0..100 percentage down to a whole integer for display without ever rounding a
+ * sub-100 reading (e.g. `99.6`) up to `100`. Only readings `>= 100` return `100`.
+ * @param {number} rawPercent
+ * @returns {number}
+ */
+export function floorSubHundredPercent(rawPercent) {
+  const clamped = Math.max(0, Math.min(100, rawPercent));
+  if (clamped >= 100) return 100;
+  return Math.min(99, Math.floor(clamped + 1e-9));
+}
+
+/**
  * 3-tier Context Window Health grading derived honestly from 0038 `context_window.used_percentage`.
  * Returns `null` when context usage is unreported.
  * @param {StateObject | number | null | undefined} input
@@ -731,7 +743,7 @@ export function contextHealth(input) {
     ratio = context(input);
   }
   if (ratio === null) return null;
-  const pct = Math.round(ratio * 100);
+  const pct = floorSubHundredPercent(ratio * 100);
   if (pct >= 82) return { pct, ratio, tier: "critical", label: "critical" };
   if (pct >= 65) return { pct, ratio, tier: "warm", label: "warm" };
   return { pct, ratio, tier: "healthy", label: "healthy" };

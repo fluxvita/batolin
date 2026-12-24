@@ -637,8 +637,20 @@ function collectAllLineSnapshots() {
   return out;
 }
 
+function collectLiveQuotaAccounts() {
+  return [
+    ...(Array.isArray(page.localRawStatus?.["accounts"])
+      ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["accounts"])
+      : []),
+    ...(Array.isArray(page.localRawStatus?.["remote_accounts"])
+      ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["remote_accounts"])
+      : []),
+  ];
+}
+
 function collectOtherLineBlockers() {
   const nowMs = Date.now();
+  const liveAccounts = collectLiveQuotaAccounts();
   /** @type {{ line: string, seat: string, kind: string, detail: string }[]} */
   const out = [];
   for (const snap of collectAllLineSnapshots()) {
@@ -649,6 +661,7 @@ function collectOtherLineBlockers() {
       snap.threads,
       page.localDevice,
       page.priorityOverrides,
+      liveAccounts,
     ).filter((it) => !archived.has(it.key) && !isSnoozed(page.snoozedUntil, it.key, nowMs));
     for (const it of items) {
       out.push({
@@ -1496,11 +1509,13 @@ function renderAll() {
   const otherBlockers = collectOtherLineBlockers();
 
   // Tab title & favicon alert classification
+  const liveQuotaAccounts = collectLiveQuotaAccounts();
   const lineItems = attentionItems(
     page.status.objects,
     page.threads,
     page.localDevice,
     page.priorityOverrides,
+    liveQuotaAccounts,
   ).filter((it) => !hiddenAlerts.has(it.key));
   const workingCount = [...page.status.objects.values()].filter(
     (o) => isSeat(o) && stateClass(o["state"]) === "working",
@@ -1614,6 +1629,7 @@ function renderAll() {
     objects: page.status.objects,
     threads: page.threads,
     localDevice: page.localDevice,
+    localAccounts: liveQuotaAccounts,
     archivedAlerts: hiddenAlerts,
     otherLineBlockers: otherBlockers,
     inbox: gov,
@@ -1668,14 +1684,6 @@ function renderAll() {
       el("attention-swimlane").hidden = true;
     }
 
-    const liveQuotaAccounts = [
-      ...(Array.isArray(page.localRawStatus?.["accounts"])
-        ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["accounts"])
-        : []),
-      ...(Array.isArray(page.localRawStatus?.["remote_accounts"])
-        ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["remote_accounts"])
-        : []),
-    ];
     if (page.constellationMode) {
       const snaps = collectAllLineSnapshots();
       const resources = sharedResourceGraph(snaps, page.localDevice, page.me, liveQuotaAccounts);
