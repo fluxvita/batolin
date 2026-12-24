@@ -186,6 +186,8 @@ export interface ConnectOptions {
    * again.
    */
   stoppingWaitMs?: number;
+  /** Told once when a start takes longer and is waited for on: for how long at most (ms). */
+  onSlowStart?: (ms: number) => void;
   /** Tests only: in place of START_WAIT. */
   startWait?: { ms: number; aliveMs: number };
   /** Sent as `pid` (default: this process's pid; `null` to leave it out). */
@@ -684,7 +686,7 @@ async function findAndOpen(options: ConnectOptions, signal?: AbortSignal): Promi
   if (options.ignoreDisabled !== true && isDisabled(paths.home)) {
     throw new DisabledError("batolin is disabled");
   }
-  return spawnAndConnect(paths, options.startWait ?? START_WAIT, signal);
+  return spawnAndConnect(paths, options.startWait ?? START_WAIT, signal, options.onSlowStart);
 }
 
 /**
@@ -737,17 +739,21 @@ async function spawnAndConnect(
   paths: Paths,
   wait: { ms: number; aliveMs: number },
   signal?: AbortSignal,
+  onSlow: (ms: number) => void = () => {},
 ): Promise<Socket> {
   const began = Date.now();
   let child: Spawned | null = null;
+  let slow = false;
   const goOn = () => {
     const waited = Date.now() - began;
     if (waited < wait.ms) return true;
     if (waited >= wait.aliveMs) return false;
     // The spawn lock is this client's own once it has started one: it says nothing then.
-    return child === null
-      ? spawnInProgress(paths.spawnLock) || lockHeld(paths)
-      : child.alive() || lockHeld(paths);
+    const seen = child === null ? spawnInProgress(paths.spawnLock) : child.alive();
+    if (!seen && !lockHeld(paths)) return false;
+    if (!slow) onSlow(wait.aliveMs - waited);
+    slow = true;
+    return true;
   };
   let spawned = false;
   while (goOn()) {

@@ -3,6 +3,7 @@
 // an operator. A guardrail: a session on this device can suppress it. Said as the deployment is:
 // a LAN hub has no pages, passkeys or device code flow.
 
+import type { Writable } from "node:stream";
 import type { Client } from "../client.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import { UNSEEN } from "../cloud/join.ts";
@@ -139,4 +140,18 @@ export async function thisDevice(
     cloud?: { device_id?: string | null };
   };
   return s.cloud?.device_id ?? null;
+}
+
+/**
+ * What a connection says to a person at a terminal when the local process is long in starting
+ * (4.14): once. Nothing elsewhere: a session pays for each line, a program reads none.
+ */
+export function slowStart(stderr: Writable, json: boolean): { onSlowStart?: (ms: number) => void } {
+  if (json || (stderr as { isTTY?: boolean }).isTTY !== true) return {};
+  return {
+    onSlowStart: (ms) =>
+      stderr.write(
+        `batolin is still starting; waiting for it, ${Math.ceil(ms / 1000)} seconds more at most\n`,
+      ),
+  };
 }

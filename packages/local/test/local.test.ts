@@ -13,8 +13,11 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
+import { main } from "../src/cli/main.ts";
+import { slowStart } from "../src/cli/notices.ts";
 import { LocalUnavailable } from "../src/client.ts";
 import { checkOwnSocket, UnsafeFileError } from "../src/files.ts";
 import { stopLocalProcess } from "../src/local/stop.ts";
@@ -175,8 +178,50 @@ describe("local process and client", () => {
   it("waits longer while the process it started is alive", async (t) => {
     const sb = new Sandbox(t);
     first(t, sb, "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);");
-    const client = await connect(sb.home, { startWait });
-    client.close();
+    const told: number[] = [];
+    const onSlowStart = (ms: number) => told.push(ms);
+    (await connect(sb.home, { startWait, onSlowStart })).close();
+    assert.equal(told.length, 1, "told once that it waits on");
+    assert.ok((told[0] ?? 0) <= startWait.aliveMs - startWait.ms);
+    // In time: nothing to tell.
+    (await connect(sb.home, { startWait, onSlowStart })).close();
+    assert.equal(told.length, 1);
+  });
+
+  // Fails if a person at a terminal is not told that it waits on, or a session, a pipe or a
+  // program (--json) is.
+  it("a wait that goes on is said at a terminal only", () => {
+    const said = (isTTY: boolean, json: boolean) => {
+      const out: string[] = [];
+      const stderr = Object.assign(new PassThrough(), { isTTY });
+      stderr.on("data", (d: Buffer) => out.push(d.toString()));
+      slowStart(stderr, json).onSlowStart?.(14_980);
+      stderr.read();
+      return out.join("");
+    };
+    assert.equal(
+      said(true, false),
+      "batolin is still starting; waiting for it, 15 seconds more at most\n",
+    );
+    assert.equal(said(false, false), "");
+    assert.equal(said(true, true), "");
+  });
+
+  // Fails if the command line does not pass it on. It takes the 5 seconds the wait is.
+  it("a command at a terminal says that it waits on", async (t) => {
+    const sb = new Sandbox(t);
+    // Another client is at starting one, and does not get there.
+    writeFileSync(sb.paths.spawnLock, `${process.pid}\n`, { mode: 0o600 });
+    const stop = new AbortController();
+    const stderr = Object.assign(new PassThrough(), { isTTY: true });
+    let said = "";
+    stderr.on("data", (d: Buffer) => {
+      said += d.toString();
+      stop.abort();
+    });
+    const io = { env: { BATOLIN_HOME: sb.home }, stdin: Readable.from([]), stderr };
+    await main(["status"], { ...io, stdout: new PassThrough(), signal: stop.signal });
+    assert.match(said, /^batolin is still starting; waiting for it, 15 seconds more at most\n/);
   });
 
   // Fails if a client waits on for a process it started that is gone without a word: its own
