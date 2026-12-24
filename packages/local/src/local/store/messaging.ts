@@ -38,6 +38,8 @@ export interface NewDelivery {
   bytes: number;
   /** 4.6 items 1–3, fixed at accept. */
   ceiling: DeliveryMode;
+  /** It does not wait to go along with others (4.6 `urgent`, taken so here). */
+  urgent?: boolean;
 }
 
 export interface Delivery extends NewDelivery {
@@ -292,11 +294,21 @@ export class Messaging {
   insertDeliveries(messageId: string, line: string, deliveries: readonly NewDelivery[]): void {
     const ts = this.ts();
     const put = this.db.prepare(
-      `INSERT INTO deliveries (message_id, line, seat, sender, bytes, ceiling, stage, updated, queued_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
+      `INSERT INTO deliveries (message_id, line, seat, sender, bytes, ceiling, stage, updated, queued_at, urgent)
+       VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
     );
     for (const d of deliveries) {
-      put.run(messageId, line, d.seat, d.sender, d.bytes, d.ceiling, ts, ts);
+      put.run(
+        messageId,
+        line,
+        d.seat,
+        d.sender,
+        d.bytes,
+        d.ceiling,
+        ts,
+        ts,
+        d.urgent === true ? 1 : 0,
+      );
     }
   }
 
@@ -665,5 +677,6 @@ function toDelivery(r: Record<string, string | number | null>): Delivery {
     stage: r["stage"] as Stage,
     attempts: Number(r["attempts"]),
     queuedAt: r["queued_at"] as string,
+    urgent: r["urgent"] === 1,
   };
 }

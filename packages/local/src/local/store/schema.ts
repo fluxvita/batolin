@@ -493,6 +493,15 @@ const DELIVERY_QUEUED_AT = `
   UPDATE deliveries SET queued_at = updated;
 `;
 
+// `urgent` (4.6): as the message says it; per delivery, whether it is taken so here (not from
+// another user's seat); and in the run log's accepted and handed events.
+const URGENT = `
+  ALTER TABLE messages ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE deliveries ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE events ADD COLUMN urgent INTEGER;
+  ALTER TABLE events ADD COLUMN urgent_ignored INTEGER;
+`;
+
 // A confirm_key.added notice's key (5.11): JSON {device_id, key, first}, null when the hub did not
 // say (an older one), and for every other notice.
 const CLOUD_NOTICE_KEY = `
@@ -798,6 +807,7 @@ export const MIGRATIONS: readonly string[] = [
   LEFT_PROCESSES,
   DEPARTED_SEAT,
   DELIVERY_QUEUED_AT,
+  URGENT,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

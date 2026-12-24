@@ -27,7 +27,7 @@ import { currentMode, type Messages } from "./messages.ts";
 import { shownOf } from "./shown.ts";
 import { BUSY } from "./states.ts";
 import type { Handed, Delivery as Row } from "./store/messaging.ts";
-import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
+import { type RunEvent, type Store, type StoredMessage, urgentFields } from "./store/store.ts";
 import { NO_USAGE_LIMITS, type UsageLimits, wakes } from "./usage.ts";
 
 /** inbox.ack: this many failures in a row stop a delivery at `failed` (4.14, initial value). */
@@ -474,6 +474,20 @@ export class Delivery {
     this.retrying.set(k, { instance, from, ms, timer });
   }
 
+  /**
+   * Whether an urgent message (4.6) that can be pushed waits, not tried yet: one that failed itself
+   * waits as any other, or its attempts would be used up at once.
+   */
+  private newUrgent(line: string, seat: string, caps: Capabilities): boolean {
+    const { store } = this.o;
+    const cache = new Map<string, LimitName | null>();
+    return store.messaging.queueOf(line, seat, ["queued"]).some((d) => {
+      if (d.urgent !== true || d.attempts > 0) return false;
+      const offered = currentMode(caps, d.ceiling);
+      return wakes(usageMode(store, this.usage, line, seat, d, offered, cache));
+    });
+  }
+
   /** The seat's pushes no longer wait for a failed attempt. */
   private retryNow(k: string): void {
     clearTimeout(this.retrying.get(k)?.timer);
@@ -493,10 +507,14 @@ export class Delivery {
       if (state === null || state === "starting") return;
       const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
       if (instance === null || instance.ended !== null) return;
-      // 4.14 "送不进去": what failed goes first, after a while; to another instance, at once.
+      // 4.14 "送不进去": what failed goes first, after a while; to another instance, or with an
+      // urgent message, at once.
       const retry = this.retrying.get(k);
-      if (retry?.instance === instance.seq) return;
-      if (retry !== undefined) this.retryNow(k);
+      if (retry !== undefined) {
+        const same = retry.instance === instance.seq;
+        if (same && !this.newUrgent(line, seat, instance.capabilities)) return;
+        this.retryNow(k);
+      }
       // Idle, and not already woken by a push the state has not caught up with.
       const wokenAt = this.woken.get(k);
       if (wokenAt !== undefined && (this.o.adapterObservedAt?.(line, seat) ?? -1) > wokenAt) {
@@ -512,7 +530,8 @@ export class Delivery {
         this.lookLater(k, next);
         return;
       }
-      released = true;
+      // An urgent one goes ahead of what waits; the rest waits on.
+      if (!next.urgent) released = true;
       for (const h of next.handed) this.reserved.add(key(h.messageId, h.seat));
       let ok: boolean;
       try {
@@ -582,6 +601,7 @@ export class Delivery {
    * the seat is idle and its taker can take them (they are the next turn's, and cannot be
    * pushed on their own). One mode per batch, now before turn, `external` apart, within the
    * batch limit. A number: how long still they wait for more to go along (not when `released`).
+   * `urgent`: it holds only what does not wait (4.6), the rest waiting on.
    */
   private nextPush(
     line: string,
@@ -589,7 +609,7 @@ export class Delivery {
     caps: Capabilities,
     idle: boolean,
     released: boolean,
-  ): { batch: Batch; handed: Handed[]; senders: string[] } | number | undefined {
+  ): { batch: Batch; handed: Handed[]; senders: string[]; urgent: boolean } | number | undefined {
     this.o.messages.sync(line);
     const store = this.o.store;
     if (!caps.push.includes("now") && !caps.push.includes("turn")) return undefined;
@@ -611,9 +631,15 @@ export class Delivery {
     }
     const wakeable = candidates.filter((c) => c.mode !== "passive");
     if (wakeable.length === 0) return undefined;
+    let going = wakeable;
+    let urgent = false;
     if (!released) {
       const left = this.waitLeft(wakeable, idle);
-      if (left > 0) return left;
+      if (left > 0) {
+        going = hurried(wakeable);
+        if (going.length === 0) return left;
+        urgent = true;
+      }
     }
     const options = {
       hostTags: store.messaging.hostTags(),
@@ -623,7 +649,7 @@ export class Delivery {
     };
     for (const mode of ["now", "turn"] as const) {
       for (const external of [false, true]) {
-        const pushable = candidates.filter(
+        const pushable = going.filter(
           (c) => c.mode === mode && (originCategory(c.message) === "external") === external,
         );
         if (pushable.length === 0) continue;
@@ -673,6 +699,7 @@ export class Delivery {
           senders: [
             ...new Set(current.filter((x) => x.c.mode !== "passive").map((x) => x.c.row.sender)),
           ],
+          urgent,
         };
       }
     }
@@ -780,6 +807,7 @@ export class Delivery {
           ...(m === null ? {} : { subject: m.subject, from: m.from }),
           message_id: h.messageId,
           mode: h.mode,
+          ...urgentFields(m, [store.messaging.delivery(h.messageId, h.seat) ?? {}]),
         });
       }
     });
@@ -992,6 +1020,21 @@ function batchJsonSize(
   const ids = n * 28 + (n - 1);
   // header + "\n\n" (escaped: 4) + blocks joined by "\n" (escaped: 2 each)
   return fixed + ids + header.length + 4 + blocks + (n - 1) * 2;
+}
+
+/**
+ * Of what waits to go in together (oldest first), what goes now (4.6 `urgent`): the urgent ones,
+ * and before each what its sender sent the seat earlier in the same mode. Without those, "stop"
+ * would arrive before the "do it" it is about. What failed before goes along (4.14 "送不进去").
+ */
+function hurried(waiting: readonly Candidate[]): Candidate[] {
+  const of = (c: Candidate) => `${c.mode} ${c.row.sender}`;
+  const last = new Map<string, number>();
+  waiting.forEach((c, i) => {
+    if (c.row.urgent === true) last.set(of(c), i);
+  });
+  if (last.size === 0) return [];
+  return waiting.filter((c, i) => i <= (last.get(of(c)) ?? -1) || c.row.attempts > 0);
 }
 
 /** A batch's size as inbox.take sends it: its JSON encoding (4.14). */
