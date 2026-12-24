@@ -45,6 +45,7 @@ export const CLEARED: readonly string[] = [
   "launcher_seats",
   "launches",
   "messages",
+  "removal_proposals",
   "seats",
   "sources",
   "subscriptions",
@@ -65,6 +66,9 @@ export const KEPT: readonly string[] = [
   "line_removals",
   "removed_lines",
 ];
+
+/** How long a proposal submitted here is remembered: as long as the hub keeps its notice (5.10). */
+const PROPOSAL_KEPT_MS = 90 * 24 * 60 * 60 * 1000;
 
 /** A delivery that will not be made, for the run log. */
 export interface Dropped {
@@ -178,6 +182,24 @@ export class LineRemovals {
     this.db
       .prepare("INSERT OR REPLACE INTO removed_lines (line, at) VALUES (?, ?)")
       .run(line, this.now());
+  }
+
+  /** `proposal`, submitted here just now, asks the hub to remove `line` (5.10 line.remove). */
+  proposed(proposal: string, line: string): void {
+    this.db
+      .prepare("DELETE FROM removal_proposals WHERE at < ?")
+      .run(this.now() - PROPOSAL_KEPT_MS);
+    this.db
+      .prepare("INSERT OR REPLACE INTO removal_proposals (proposal_id, line, at) VALUES (?, ?, ?)")
+      .run(proposal, line, this.now());
+  }
+
+  /** The line `proposal`, submitted here, asked to remove, and when; null for any other. */
+  proposalOf(proposal: string): { line: string; at: number } | null {
+    const r = this.db
+      .prepare("SELECT line, at FROM removal_proposals WHERE proposal_id = ?")
+      .get(proposal) as { line: string; at: number } | undefined;
+    return r === undefined ? null : { line: r.line, at: Number(r.at) };
   }
 
   /** Whether `line` was removed here, and not made again by a person or a session since (4.2). */

@@ -17,6 +17,14 @@ export interface LineRemoveOptions {
   currentLine: () => string;
   /** Throws why the line cannot be removed as things are (config.json, its directory). */
   preflight: (line: string) => void;
+  /** The line that `proposal`, submitted on this device, asks to remove; null for any other. */
+  proposedFor: (proposal: string) => string | null;
+  /** What became of it, asked of the hub now; offline when the hub cannot be asked. */
+  proposalState: (proposal: string) => Promise<{ state: string; reason?: string }>;
+  /** The hub removed the line: this device takes part in it no more. */
+  gone: (line: string) => void;
+  /** This device leaves the line, without the hub if need be (cloud.leave's). */
+  leave: (line: string) => Promise<void>;
   /** What is on it. */
   contents: (line: string) => {
     seats: { seat: string; state: string; started: boolean; declared: boolean }[];
@@ -30,6 +38,25 @@ export interface LineRemoveOptions {
 const bad = (message: string) => new ProtocolError("bad_request", message);
 
 export function lineRemoveHandlers(o: LineRemoveOptions): [string, RequestHandler][] {
+  /**
+   * The hub says that `proposal` was confirmed (and so carried out), and it was one of this
+   * device's to remove `line`: the hub says only the first, so another confirmed proposal, for
+   * something else, would pass for leave to remove any line.
+   */
+  const confirmed = async (line: string, proposal: string) => {
+    if (o.proposedFor(proposal) !== line) {
+      throw new ProtocolError(
+        "not_allowed",
+        `this is not a proposal of this computer's to remove the line ${line}`,
+      );
+    }
+    const { state, reason } = await o.proposalState(proposal);
+    if (state === "confirmed") return;
+    throw new ProtocolError(
+      "not_allowed",
+      `the proposal to remove the line ${line} is not confirmed: ${reason === undefined ? state : `${state} (${reason})`}`,
+    );
+  };
   return [
     [
       "line.remove",
@@ -43,8 +70,8 @@ export function lineRemoveHandlers(o: LineRemoveOptions): [string, RequestHandle
           throw bad("check must be true or false");
         }
         if (use !== undefined && !isName(use)) throw bad("use must be a line name");
-        if (proposal_id !== undefined) {
-          throw new ProtocolError("not_allowed", "no line of a hub is removed here yet");
+        if (proposal_id !== undefined && typeof proposal_id !== "string") {
+          throw bad("proposal_id must be a proposal's id");
         }
         // Every device has it (4.13).
         if (line === "default") {
@@ -68,12 +95,6 @@ export function lineRemoveHandlers(o: LineRemoveOptions): [string, RequestHandle
             ...o.contents(line),
           };
         }
-        if (joined !== null) {
-          throw new ProtocolError(
-            "not_allowed",
-            `the line ${line} is shared: leave it on this computer first (batolin device lines remove ${line})`,
-          );
-        }
         if (use === line) throw bad(`${line} is the line being removed: name another with use`);
         if (use !== undefined && use !== "default" && !o.exists(use)) {
           throw bad(`there is no line ${use} on this computer`);
@@ -82,6 +103,17 @@ export function lineRemoveHandlers(o: LineRemoveOptions): [string, RequestHandle
           throw bad(`${line} is the current line: name the one to use after it with use`);
         }
         o.preflight(line);
+        if (proposal_id !== undefined) await confirmed(line, proposal_id);
+        else if (joined !== null && joined.view !== "collaborator") {
+          throw new ProtocolError(
+            "not_allowed",
+            `the line ${line} is on the hub, for its owner to remove: this needs the confirmed proposal (batolin line remove ${line})`,
+          );
+        }
+        // Off it here first, or what the hub still sends would come to a line being cleared. The
+        // hub hears of a collaborator's leave now or once it can be reached (0035).
+        if (proposal_id !== undefined) o.gone(line);
+        else if (joined !== null) await o.leave(line);
         return o.removal.remove(line, use ?? null);
       },
     ],

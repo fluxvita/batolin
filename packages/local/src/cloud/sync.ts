@@ -386,6 +386,14 @@ export class CloudSync {
   }
 
   /**
+   * `line` is on the hub no more (5.10 line.remove, confirmed): not taken part in here from now on,
+   * without waiting for the hub's lines.changed.
+   */
+  gone(line: string): void {
+    this.join(this.o.lines.joined().filter((l) => l !== line));
+  }
+
+  /**
    * Sets the lines taken part in, but for those being left (0035); the ones new to it (joined
    * now) are returned.
    */

@@ -80,7 +80,7 @@ import {
 import { Callers } from "./callers.ts";
 import { Cleanup, DAY_MS, type Retention } from "./cleanup.ts";
 import { cloudLeaveHandlers } from "./cloud-leave.ts";
-import { proposalHandlers } from "./cloud-proposals.ts";
+import { proposalHandlers, proposalState } from "./cloud-proposals.ts";
 import { guardConfig, readOnlyModes } from "./config-guard.ts";
 import { ConfigStore, type DeclaredPart } from "./config-store.ts";
 import {
@@ -1252,7 +1252,10 @@ export class LocalProcess {
           ...proposalHandlers({
             ...(store === null
               ? {}
-              : { approved: (p, a) => store.cloudNotices.recordApproval(p, a) }),
+              : {
+                  approved: (p, a) => store.cloudNotices.recordApproval(p, a),
+                  removing: (p, line) => store.lineRemovals.proposed(p, line),
+                }),
             home: this.paths.home,
             channel:
               cloud === null
@@ -1367,7 +1370,18 @@ export class LocalProcess {
               })),
           ...(this.lineRemoval === null || store === null || extra.config === undefined
             ? []
-            : lineRemoveHandlers(this.lineRemoveOptions(this.lineRemoval, store, extra.config))),
+            : lineRemoveHandlers({
+                ...this.lineRemoveOptions(this.lineRemoval, store, extra.config),
+                gone: (line) => extra.cloudSync?.gone?.(line),
+                leave: async (line) => {
+                  // As cloud.leave: recorded first, then left here; the hub told when it can be.
+                  if (extra.leaving === undefined || extra.cloudSync?.leave === undefined) {
+                    throw new ProtocolError("internal", "no hub to leave");
+                  }
+                  if (!extra.leaving.has(line)) extra.leaving.add(line);
+                  await extra.cloudSync.leave(line);
+                },
+              })),
           ...seatControlHandlers({
             launcher: this.launcher,
             config: extra.config ?? null,
@@ -1733,7 +1747,7 @@ export class LocalProcess {
     removal: LineRemoval,
     store: Store,
     config: ConfigStore,
-  ): LineRemoveOptions {
+  ): Omit<LineRemoveOptions, "gone" | "leave"> {
     const rules = this.rules as RulesStore;
     return {
       removal,
@@ -1741,6 +1755,19 @@ export class LocalProcess {
       joined: (line) =>
         store.cloudLines.isJoined(line) ? { view: store.cloudLines.get(line)?.view ?? null } : null,
       currentLine: () => store.currentLine() ?? "default",
+      proposedFor: (proposal) => store.lineRemovals.proposalOf(proposal)?.line ?? null,
+      proposalState: (proposal) => {
+        const cloud = this.cloud;
+        const channel =
+          cloud === null
+            ? null
+            : {
+                request: (op: string, params: Record<string, unknown>) => cloud.request(op, params),
+                connectionId: () => cloud.connectionId(),
+                upstream: () => cloud.upstream(),
+              };
+        return proposalState(this.paths.home, channel, proposal);
+      },
       preflight: (line) => removalPreflight(this.paths.home, this.editsOf(config, rules), line),
       contents: (line) => {
         const view = config.view().config;
@@ -1925,6 +1952,8 @@ export interface CloudSyncPort {
   pull(line: string): Promise<void>;
   /** Leaves `line` here and tells the hub if it is there (0035); absent in some tests. */
   leave?(line: string): Promise<boolean>;
+  /** `line` is on the hub no more: not taken part in from now on; absent in some tests. */
+  gone?(line: string): void;
 }
 
 /** Something that happened, for whoever listens. */
