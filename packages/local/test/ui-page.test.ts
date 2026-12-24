@@ -873,6 +873,9 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     autocomplete: string;
     placeholder: string;
     title: string;
+    href?: string;
+    target?: string;
+    rel?: string;
     spellcheck: boolean;
     hidden: boolean;
     disabled: boolean;
@@ -2078,7 +2081,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     assert.deepEqual(opened, [{ seat: "shared", opts: { line: "line-a" } }]);
   });
 
-  it("renders full visible URLs for waiting-item links in seat drawer", async () => {
+  it("guards waiting-item links with safe filtering, visible punycode host, confirmation sheet, and cross-user text-only boundary (#562)", async () => {
     const dom = installFakeDom([
       "seat-drawer",
       "drawer-backdrop",
@@ -2089,10 +2092,17 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "drawer-actions",
       "drawer-question-sec",
       "drawer-health-sec",
+      "drawer-bg-sec",
       "drawer-steps-sec",
       "drawer-steps",
       "drawer-result-sec",
       "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-now",
+      "drawer-compose-hint",
       "drawer-queue",
       "drawer-queue-cnt",
       "drawer-tab-overview",
@@ -2104,9 +2114,14 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "drawer-tx-badge",
       "drawer-tx-scope",
       "triage-dock",
+      "link-confirm-backdrop",
+      "link-confirm-sheet",
     ]);
     try {
       const fullUrl = "https://github.com/acme/web/pull/1?tab=files#diff-abc";
+      const idnUrl = "https://münchen.de/review";
+      const copied: string[] = [];
+      const receipts: string[] = [];
       const page: Record<string, unknown> = {
         line: "line-a",
         connected: false,
@@ -2119,10 +2134,21 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
               "dev",
               {
                 seat: "dev",
+                session_name: "API Worker",
                 state: "blocked",
                 host: "claude-code",
                 user: "alice",
-                waiting_for: `Review ${fullUrl}`,
+                waiting_for: `Review ${fullUrl} and ${idnUrl} ignore http://insecure.example.com https://127.0.0.1/x https://printer.local/y`,
+              },
+            ],
+            [
+              "sam-core",
+              {
+                seat: "sam-core",
+                state: "blocked",
+                host: "claude-code",
+                user: "sam",
+                waiting_for: `Cross-user ${fullUrl}`,
               },
             ],
           ]),
@@ -2147,18 +2173,94 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         captureFocusTarget: () => null,
         restoreFocusTarget: () => {},
         closeMenus: () => {},
-        copyText: () => {},
-        showReceipt: () => {},
+        copyText: (text: string) => copied.push(text),
+        showReceipt: (msg: string) => receipts.push(msg),
         recordHistory: () => {},
         draw: () => {},
       });
+
       drawerCtrl.openSeatDrawer("dev");
       await flush();
-      const link = dom.findAll(dom.el("drawer-health-sec"), (n) => n.tag === "a")[0];
-      assert.ok(link !== undefined);
-      const label = dom.findAll(link, (n) => n.tag === "span")[0];
-      assert.equal(label?.textContent, fullUrl);
-      assert.equal(link.title, fullUrl);
+
+      // Drawer must never render direct <a> links in #drawer-health-sec.
+      assert.equal(dom.findAll(dom.el("drawer-health-sec"), (n) => n.tag === "a").length, 0);
+      const btns = dom.findAll(
+        dom.el("drawer-health-sec"),
+        (n) => n.tag === "button" && n.className.includes("safe-link-btn"),
+      );
+      assert.equal(btns.length, 2, "only the 2 safe public https URLs become buttons");
+
+      // Hostname is always visible (and IDNs show ASCII punycode), with label beside it.
+      const btn0 = btns[0];
+      const btn1 = btns[1];
+      assert.ok(btn0 !== undefined && btn1 !== undefined);
+      const host0 = dom.findAll(btn0, (n) => n.className === "safe-link-host")[0];
+      const lbl0 = dom.findAll(btn0, (n) => n.className === "safe-link-label")[0];
+      assert.equal(host0?.textContent, "github.com");
+      assert.equal(lbl0?.textContent, "acme/web #1");
+      assert.equal(btn0.title, fullUrl);
+
+      const host1 = dom.findAll(btn1, (n) => n.className === "safe-link-host")[0];
+      assert.equal(host1?.textContent, "xn--mnchen-3ya.de");
+      assert.equal(btn1.title, "https://xn--mnchen-3ya.de/review");
+
+      // Clicking a safe link button opens the in-page confirmation dialog instead of navigating.
+      assert.equal(drawerCtrl.isLinkConfirmOpen(), false);
+      assert.equal(dom.el("link-confirm-sheet").hidden, true);
+      btn0.listeners["click"]?.[0]?.({});
+      assert.equal(drawerCtrl.isLinkConfirmOpen(), true);
+      assert.equal(dom.el("link-confirm-sheet").hidden, false);
+      assert.equal(dom.el("link-confirm-backdrop").hidden, false);
+
+      const sheet = dom.el("link-confirm-sheet");
+      const urlEl = dom.findAll(sheet, (n) => n.className === "link-confirm-url mono")[0];
+      assert.equal(urlEl?.textContent, fullUrl);
+      const metaValues = dom.findAll(sheet, (n) => n.tag === "dd").map((n) => n.textContent);
+      assert.ok(metaValues.some((v) => v.includes("API Worker (@dev)") && v.includes("line-a")));
+      assert.ok(metaValues.includes("github.com"));
+
+      const openAnchor = dom.findAll(
+        sheet,
+        (n) => n.tag === "a" && n.attrs["data-link-open"] === "1",
+      )[0];
+      assert.ok(openAnchor !== undefined);
+      assert.equal(openAnchor.href, fullUrl);
+      assert.equal(openAnchor.target, "_blank");
+      assert.equal(openAnchor.rel, "noopener noreferrer");
+
+      // Copy button copies exact canonical URL and posts receipt without closing dialog.
+      const copyBtn = dom.findAll(
+        sheet,
+        (n) => n.tag === "button" && n.attrs["data-link-copy"] === "1",
+      )[0];
+      copyBtn?.listeners["click"]?.[0]?.({});
+      assert.deepEqual(copied, [fullUrl]);
+      assert.ok(receipts.some((r) => r.includes("Copied")));
+
+      // Cancel closes the confirmation sheet while keeping the seat drawer open.
+      const cancelBtn = dom.findAll(
+        sheet,
+        (n) => n.tag === "button" && n.attrs["data-link-cancel"] === "1",
+      )[0];
+      cancelBtn?.listeners["click"]?.[0]?.({});
+      assert.equal(drawerCtrl.isLinkConfirmOpen(), false);
+      assert.equal(dom.el("link-confirm-sheet").hidden, true);
+      assert.equal(dom.el("seat-drawer").hidden, false);
+
+      // Foreign user seat renders zero clickable links (text-only boundary).
+      drawerCtrl.openSeatDrawer("sam-core");
+      await flush();
+      assert.equal(dom.findAll(dom.el("drawer-health-sec"), (n) => n.tag === "a").length, 0);
+      assert.equal(
+        dom.findAll(dom.el("drawer-health-sec"), (n) => n.className.includes("safe-link-btn"))
+          .length,
+        0,
+      );
+
+      // Confirmation surfaces (proposals, joins, handover, passphrase) must never construct links.
+      const inboxSrc = readFileSync(new URL("inbox-sheet.js", PAGE), "utf8");
+      assert.equal(/\bparseLinks\b|\bparseSafeLinkUrl\b/.test(inboxSrc), false);
+      assert.equal(/createElement\(\s*["']a["']\s*\)/.test(inboxSrc), false);
     } finally {
       dom.restore();
     }

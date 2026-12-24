@@ -437,6 +437,132 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
 
+      // Open @api seat drawer and verify #562 safe link guardrails + in-page confirmation dialog
+      await cdp.clickReal('#territory-graph [data-seat="api"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      const linkChips = await cdp.eval<{
+        anchorCount: number;
+        hosts: string[];
+        hostClipped: boolean[];
+      }>(`(() => {
+        const sec = document.getElementById("drawer-health-sec");
+        const btns = Array.from(sec.querySelectorAll("button.safe-link-btn"));
+        return {
+          anchorCount: sec.querySelectorAll("a").length,
+          hosts: btns.map((b) => b.querySelector(".safe-link-host")?.textContent ?? ""),
+          hostClipped: btns.map((b) => {
+            const h = b.querySelector(".safe-link-host");
+            return h ? h.scrollWidth > h.clientWidth + 1 : true;
+          }),
+        };
+      })()`);
+      assert.equal(linkChips.anchorCount, 0, "drawer must not render direct <a> links");
+      assert.deepEqual(
+        linkChips.hosts,
+        ["github.com", "xn--mnchen-3ya.de"],
+        "only safe public HTTPS URLs render, with punycode hostname always visible",
+      );
+      assert.deepEqual(
+        linkChips.hostClipped,
+        [false, false],
+        "visible hostnames must never be clipped or ellipsized",
+      );
+
+      // Clicking a link opens in-page confirmation without navigating or fetching the URL
+      const beforeHref = await cdp.eval<string>("location.href");
+      await cdp.click(
+        '#drawer-health-sec button.safe-link-btn[data-safe-link-host="xn--mnchen-3ya.de"]',
+      );
+      await cdp.waitFor('!document.getElementById("link-confirm-sheet").hidden');
+      assert.equal(
+        await cdp.eval<string>("location.href"),
+        beforeHref,
+        "clicking a session link must not navigate directly",
+      );
+      const confirmInfo = await cdp.eval<{
+        fullUrl: string;
+        sheetText: string;
+        openHref: string;
+        openTarget: string;
+        openRel: string;
+      }>(`(() => {
+        const s = document.getElementById("link-confirm-sheet");
+        const a = s.querySelector('[data-link-open="1"]');
+        return {
+          fullUrl: s.querySelector(".link-confirm-url")?.textContent ?? "",
+          sheetText: s.textContent ?? "",
+          openHref: a?.getAttribute("href") ?? "",
+          openTarget: a?.getAttribute("target") ?? "",
+          openRel: a?.getAttribute("rel") ?? "",
+        };
+      })()`);
+      assert.equal(confirmInfo.fullUrl, "https://xn--mnchen-3ya.de/docs");
+      assert.ok(confirmInfo.sheetText.includes("@api"), "confirmation must name the source seat");
+      assert.equal(confirmInfo.openHref, "https://xn--mnchen-3ya.de/docs");
+      assert.equal(confirmInfo.openTarget, "_blank");
+      assert.equal(confirmInfo.openRel, "noopener noreferrer");
+
+      await cdp.click('#link-confirm-sheet [data-link-copy="1"]');
+      await cdp.waitFor(
+        '!document.getElementById("now-receipt").hidden && (document.getElementById("now-receipt").textContent ?? "").includes("Copied link address")',
+      );
+      // Escape closes the link confirmation dialog while keeping the seat drawer open
+      await cdp.eval(
+        `window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`,
+      );
+      await cdp.waitFor('document.getElementById("link-confirm-sheet").hidden');
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("seat-drawer").hidden'),
+        false,
+        "Escape should close external link confirmation before closing the seat drawer",
+      );
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await assertNoVisibleHidden("link-confirm-closed");
+
+      // Cross-user boundary: foreign seat on team-line renders zero clickable links (plain text only)
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "team-line";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"sam-core\"]') !== null",
+      );
+      await cdp.clickReal('#territory-graph [data-seat="sam-core"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      const foreignLinkCheck = await cdp.eval<{
+        linkBtns: number;
+        anchors: number;
+        detailText: string;
+      }>(`({
+        linkBtns: document.querySelectorAll("#drawer-health-sec .safe-link-btn").length,
+        anchors: document.querySelectorAll("#drawer-health-sec a").length,
+        detailText: document.getElementById("drawer-detail")?.textContent ?? "",
+      })`);
+      assert.equal(
+        foreignLinkCheck.linkBtns,
+        0,
+        "foreign user seats must not render clickable links",
+      );
+      assert.equal(
+        foreignLinkCheck.anchors,
+        0,
+        "foreign user seats must not render direct <a> links",
+      );
+      assert.ok(
+        foreignLinkCheck.detailText.includes("https://github.com/example/batolin/pull/999"),
+        "foreign seat waiting_for URL must still be visible as plain text",
+      );
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
+
       // Open Threads view (collab) and verify real content + zero [hidden] leaks
       await cdp.click('button[data-view="collab"]');
       await cdp.waitFor('!document.getElementById("view-collab").hidden');

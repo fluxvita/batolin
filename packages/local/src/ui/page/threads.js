@@ -1173,32 +1173,104 @@ export function buildDieTiles(objects, localDevice) {
  * Offline link parser for structured link chips (GitHub, GitLab, Feishu/Lark, Figma, Linear)
  * with zero network egress.
  *
+/** Maximum URL length accepted for clickable links (spec §4.13 "链接", decision 0048). */
+export const MAX_SAFE_LINK_LENGTH = 2048;
+
+/**
+ * Validates and canonicalizes a single untrusted URL string per spec §4.13 "链接" (decision 0048):
+ *   - `https:` scheme only
+ *   - at most 2048 characters (both raw input and canonical ASCII href)
+ *   - no username or password (including bare `@` authority)
+ *   - no ASCII control characters or whitespace
+ *   - dotted public hostname only: rejects single-label hosts, IPv4/IPv6 literals,
+ *     `localhost`, `*.localhost`, `*.local`, and `*.internal` (with or without trailing dot)
+ *   - returns canonical ASCII punycode `host` and `url`
+ *
+ * @param {unknown} raw
+ * @returns {{ url: string, host: string } | null}
+ */
+export function parseSafeLinkUrl(raw) {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_SAFE_LINK_LENGTH) {
+    return null;
+  }
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return null;
+  }
+  if (/\s/.test(raw)) return null;
+  if (!/^https:\/\//i.test(raw)) return null;
+  if (/^https:\/\/[^/?#]*@/i.test(raw)) return null;
+
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:") return null;
+  if (u.username !== "" || u.password !== "") return null;
+  if (u.href.length > MAX_SAFE_LINK_LENGTH) return null;
+
+  const rawHost = u.hostname.toLowerCase();
+  if (
+    rawHost === "" ||
+    rawHost.includes("[") ||
+    rawHost.includes("]") ||
+    rawHost.includes(":") ||
+    rawHost.startsWith(".") ||
+    rawHost.includes("..")
+  ) {
+    return null;
+  }
+
+  const stripped = rawHost.endsWith(".") ? rawHost.slice(0, -1) : rawHost;
+  if (stripped === "" || stripped.endsWith(".") || !stripped.includes(".")) {
+    return null;
+  }
+
+  const labels = stripped.split(".");
+  const lastLabel = labels[labels.length - 1] ?? "";
+  if (/^\d+(?:\.\d+){1,3}$/.test(stripped) || /^(?:\d+|0x[0-9a-f]+)$/i.test(lastLabel)) {
+    return null;
+  }
+  if (
+    stripped === "localhost" ||
+    stripped.endsWith(".localhost") ||
+    stripped.endsWith(".local") ||
+    stripped.endsWith(".internal")
+  ) {
+    return null;
+  }
+
+  return { url: u.href, host: rawHost };
+}
+
+/**
+ * Extracts safe clickable https:// links offline (zero network calls) per spec §4.13 "链接".
+ *
  * @typedef {{ url: string, host: string, provider: string, label: string }} ParsedLink
  * @param {string} text
  * @returns {ParsedLink[]}
  */
 export function parseLinks(text) {
-  const re = /https?:\/\/[^\s<>()[\]"']+/g;
+  const re = /https:\/\/[^\s<>()[\]"']+/gi;
   /** @type {ParsedLink[]} */
   const out = [];
   /** @type {Set<string>} */
   const seen = new Set();
   for (const match of text.matchAll(re)) {
     const raw = match[0].replace(/[.,;:!?。，；：！？）)]+$/, "");
-    if (seen.has(raw)) continue;
-    let u;
-    try {
-      u = new URL(raw);
-    } catch {
-      continue;
-    }
-    seen.add(raw);
-    const host = u.hostname.toLowerCase();
+    const safe = parseSafeLinkUrl(raw);
+    if (safe === null || seen.has(safe.url)) continue;
+    seen.add(safe.url);
+    const u = new URL(safe.url);
+    const host = safe.host;
+    const strippedHost = host.endsWith(".") ? host.slice(0, -1) : host;
     const segs = u.pathname.split("/").filter((s) => s !== "");
-    let provider = host.replace(/^www\./, "");
+    let provider = strippedHost.replace(/^www\./, "");
     let label = segs.slice(0, 3).join("/") || host;
 
-    if (host === "github.com" && segs.length >= 2) {
+    if (strippedHost === "github.com" && segs.length >= 2) {
       provider = "GitHub";
       const repo = `${segs[0]}/${segs[1]}`;
       if ((segs[2] === "pull" || segs[2] === "issues") && segs[3] !== undefined) {
@@ -1206,7 +1278,7 @@ export function parseLinks(text) {
       } else {
         label = repo;
       }
-    } else if (host.includes("gitlab") && segs.length >= 2) {
+    } else if (strippedHost.includes("gitlab") && segs.length >= 2) {
       provider = "GitLab";
       const mrIdx = segs.indexOf("merge_requests");
       const issIdx = segs.indexOf("issues");
@@ -1217,7 +1289,7 @@ export function parseLinks(text) {
       } else {
         label = `${segs[0]}/${segs[1]}`;
       }
-    } else if (host.includes("feishu.cn") || host.includes("larkoffice.com")) {
+    } else if (strippedHost.includes("feishu.cn") || strippedHost.includes("larkoffice.com")) {
       provider = "Feishu";
       const kindMap = {
         docx: "Doc",
@@ -1229,17 +1301,24 @@ export function parseLinks(text) {
       const k = segs[0] ?? "";
       const kLabel = kindMap[/** @type {keyof typeof kindMap} */ (k)] ?? "Link";
       label = `${kLabel} ${(segs[1] ?? "").slice(0, 12)}`;
-    } else if (host === "figma.com" || host.endsWith(".figma.com")) {
+    } else if (strippedHost === "figma.com" || strippedHost.endsWith(".figma.com")) {
       provider = "Figma";
-      label = decodeURIComponent(segs[2] ?? segs[1] ?? "Design").slice(0, 28);
-    } else if (host === "linear.app") {
+      const rawSeg = segs[2] ?? segs[1] ?? "Design";
+      let decoded = rawSeg;
+      try {
+        decoded = decodeURIComponent(rawSeg);
+      } catch {
+        // Keep raw segment if percent-encoding is malformed.
+      }
+      label = decoded.slice(0, 28);
+    } else if (strippedHost === "linear.app") {
       provider = "Linear";
       const iss = segs.find((s) => /^[A-Z]+-\d+$/.test(s));
       label = iss ?? segs.slice(0, 2).join("/");
     } else if (label.length > 32) {
       label = `${label.slice(0, 31)}…`;
     }
-    out.push({ url: raw, host, provider, label });
+    out.push({ url: safe.url, host, provider, label });
   }
   return out;
 }

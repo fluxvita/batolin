@@ -28,7 +28,7 @@ import {
 } from "./motion.js";
 import { postNativeOverlay } from "./overlay.js";
 import { formatRelativeShort, renderPlainText, textElement, visible } from "./text.js";
-import { parseLinks } from "./threads.js";
+import { parseLinks, parseSafeLinkUrl } from "./threads.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -54,6 +54,123 @@ export function createSeatDrawerController(deps) {
   const { page, el } = deps;
   /** @type {HTMLElement | null} */
   let lastFocusBeforeDrawer = null;
+  /** @type {HTMLElement | null} */
+  let lastFocusBeforeLinkConfirm = null;
+  let linkConfirmOpen = false;
+
+  /**
+   * Opens the in-page external link confirmation dialog (spec §4.13 "链接", decision 0048).
+   * Never fetches or previews the link and never navigates until the user clicks "Open in new tab".
+   * @param {{ url: string, host: string, label: string }} lk
+   * @param {{ seat: string, line: string, sourceLabel: string }} src
+   */
+  function openLinkConfirm(lk, src) {
+    const safe = parseSafeLinkUrl(lk.url);
+    if (safe === null) return;
+    const sheet = document.getElementById("link-confirm-sheet");
+    const backdrop = document.getElementById("link-confirm-backdrop");
+    if (sheet === null || backdrop === null) return;
+
+    lastFocusBeforeLinkConfirm = deps.captureFocusTarget();
+    linkConfirmOpen = true;
+
+    const head = document.createElement("div");
+    head.className = "prop-head";
+    const headInfo = document.createElement("div");
+    headInfo.append(
+      t("p", "EXTERNAL LINK", { className: "eyebrow" }),
+      t("h2", "Open external link?", { className: "prop-title" }),
+    );
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "ic-btn";
+    closeBtn.title = "Close (Esc)";
+    closeBtn.setAttribute("aria-label", "Close external link confirmation");
+    closeBtn.append(iconEl(document, "close", { size: 14 }));
+    closeBtn.addEventListener("click", () => closeLinkConfirm());
+    head.append(headInfo, closeBtn);
+
+    const meta = document.createElement("dl");
+    meta.className = "link-confirm-meta";
+    const sourceText = src.line ? `${src.sourceLabel} · ${src.line}` : src.sourceLabel;
+    meta.append(
+      t("dt", "From seat"),
+      t("dd", sourceText),
+      t("dt", "Host"),
+      t("dd", safe.host, { className: "mono" }),
+    );
+
+    const urlBox = document.createElement("div");
+    urlBox.className = "link-confirm-url-box";
+    urlBox.append(
+      t("span", "Full address", { className: "link-confirm-url-lbl" }),
+      t("div", safe.url, { className: "link-confirm-url mono" }),
+    );
+
+    const note = t(
+      "p",
+      "A session wrote this address. Opening it uses your browser session and cookies. Verify the host and full address before continuing.",
+      { className: "link-confirm-note" },
+    );
+
+    const foot = document.createElement("div");
+    foot.className = "prop-foot";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn-subtle sm";
+    cancelBtn.setAttribute("data-link-cancel", "1");
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", () => closeLinkConfirm());
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "btn-subtle sm";
+    copyBtn.setAttribute("data-link-copy", "1");
+    copyBtn.append(iconEl(document, "copy", { size: 11 }), t("span", "Copy"));
+    copyBtn.addEventListener("click", () => {
+      deps.copyText(safe.url, copyBtn);
+      deps.showReceipt("Copied link address");
+    });
+
+    const openLink = document.createElement("a");
+    openLink.className = "btn-gold sm link-confirm-open";
+    openLink.setAttribute("data-link-open", "1");
+    openLink.href = safe.url;
+    openLink.target = "_blank";
+    openLink.rel = "noopener noreferrer";
+    openLink.append(iconEl(document, "external-arrow", { size: 11 }), t("span", "Open in new tab"));
+    openLink.addEventListener("click", () => closeLinkConfirm());
+
+    foot.append(cancelBtn, copyBtn, openLink);
+    sheet.replaceChildren(head, meta, urlBox, note, foot);
+    showOverlaySurface(sheet, backdrop);
+    if (typeof cancelBtn.focus === "function") {
+      requestAnimationFrame(() => cancelBtn.focus());
+    }
+  }
+
+  /** @param {boolean} [restoreFocus] */
+  function closeLinkConfirm(restoreFocus = true) {
+    const sheet = document.getElementById("link-confirm-sheet");
+    const backdrop = document.getElementById("link-confirm-backdrop");
+    const wasOpen = linkConfirmOpen;
+    linkConfirmOpen = false;
+    if (sheet !== null) {
+      hideOverlaySurface(sheet, backdrop, { immediate: true });
+      sheet.replaceChildren();
+    } else if (backdrop !== null) {
+      backdrop.hidden = true;
+    }
+    const prev = lastFocusBeforeLinkConfirm;
+    lastFocusBeforeLinkConfirm = null;
+    if (wasOpen && restoreFocus) {
+      deps.restoreFocusTarget(prev);
+    }
+  }
+
+  function isLinkConfirmOpen() {
+    return linkConfirmOpen;
+  }
 
   function stopSeatTranscript() {
     if (page.transcriptId !== null) {
@@ -203,6 +320,7 @@ export function createSeatDrawerController(deps) {
 
   /** @param {string} seat @param {{ line?: string, tab?: "overview" | "transcript" }} [opts] */
   function openSeatDrawer(seat, opts = {}) {
+    closeLinkConfirm(false);
     lastFocusBeforeDrawer = deps.captureFocusTarget();
     deps.closeMenus();
     if (page.triageOpen) {
@@ -222,6 +340,7 @@ export function createSeatDrawerController(deps) {
   }
 
   function closeDrawer() {
+    closeLinkConfirm(false);
     stopSeatTranscript();
     page.queueSeat = null;
     page.queueLine = null;
@@ -484,14 +603,23 @@ export function createSeatDrawerController(deps) {
         healthSec.append(bar);
       }
       for (const lk of refLinks.slice(0, 4)) {
-        const a = document.createElement("a");
-        a.className = "dec-ref-chip";
-        a.href = lk.url;
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-        a.title = visible(lk.url);
-        a.append(iconEl(document, "link", { size: 10 }), t("span", lk.url));
-        healthSec.append(a);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "dec-ref-chip safe-link-btn";
+        btn.title = visible(lk.url);
+        btn.setAttribute("data-safe-link-host", lk.host);
+        btn.append(
+          iconEl(document, "link", { size: 10 }),
+          t("span", lk.host, { className: "safe-link-host" }),
+          ...(lk.label !== "" && lk.label !== lk.host
+            ? [t("span", lk.label, { className: "safe-link-label" })]
+            : []),
+        );
+        const sourceLabel = title ? `${title} (@${seat})` : `@${seat}`;
+        btn.addEventListener("click", () => {
+          openLinkConfirm(lk, { seat, line: line ?? "", sourceLabel });
+        });
+        healthSec.append(btn);
       }
     } else {
       healthSec.hidden = true;
@@ -577,6 +705,8 @@ export function createSeatDrawerController(deps) {
   return {
     openSeatDrawer,
     closeDrawer,
+    closeLinkConfirm,
+    isLinkConfirmOpen,
     setDrawerTab,
     renderSeatDrawer,
     renderSeatTranscript,
