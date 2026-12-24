@@ -19,6 +19,7 @@ import {
   type Pending,
 } from "../../cloud/join.ts";
 import { joinedAlready, joinLan, type LanJoined } from "../../cloud/lan-join.ts";
+import { hubOfCode, joinByCode } from "../../cloud/pair-join.ts";
 import {
   newRegistrationDir,
   theRegistration,
@@ -35,10 +36,13 @@ import {
 } from "../../confirm-key.ts";
 import { readDeviceKey } from "../../device-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
+import { checkCode } from "../../hub/device/register.ts";
 import { DEFAULT_PORT } from "../../hub/lan/addresses.ts";
 import { discover, type Found } from "../../hub/lan/mdns/service.ts";
+import { readSecretCode, type SecretCode } from "../../hub/lan/secret-code.ts";
 import { CHECK_CODE, pickOne, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { viaHub } from "../hub-connection.ts";
 import type { Question } from "../look.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { visible } from "../picker.ts";
@@ -79,6 +83,8 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
     usage:
       "batolin device join <cloud address> [--name <name>] [--join-key -] [--timeout <seconds>]\n" +
       "       batolin device join --lan [<address>[:<port>]] [--account lan:<name>] [--name <name>] " +
+      "[--passphrase-file <path>] [--timeout <seconds>]\n" +
+      "       batolin device join --lan [<address>[:<port>]] --pair <code|-> [--name <name>] " +
       "[--passphrase-file <path>] [--timeout <seconds>]",
     options: {
       name: { type: "string" },
@@ -336,10 +342,8 @@ async function joinLanCommand(
   deps: JoinDeps,
 ): Promise<number> {
   if (values["join-key"] !== undefined) throw new UsageError("--join-key is a public cloud's");
-  if (values["pair"] !== undefined) {
-    throw new UsageError("--pair (a pairing code) is not in this version of batolin");
-  }
   const rejoin = values["rejoin"] === true;
+  const pair = values["pair"] === undefined ? null : await pairCode(ctx, values);
   if (rejoin && (values["account"] !== undefined || values["name"] !== undefined)) {
     throw new UsageError("--rejoin keeps the device's name and account: no --name, no --account");
   }
@@ -351,12 +355,12 @@ async function joinLanCommand(
     ctx.stderr.write("batolin: nothing chosen, nothing sent\n");
     return EXIT.ok;
   }
-  const account = typeof values["account"] === "string" ? values["account"] : null;
+  let account = typeof values["account"] === "string" ? values["account"] : null;
   if (account !== null && !LAN_ACCOUNT.test(account)) {
     throw new UsageError("--account is lan:<name>, the account as the hub names it");
   }
   const tty = isTerminal(ctx);
-  if (!tty && account === null && !rejoin) {
+  if (!tty && account === null && !rejoin && pair === null) {
     throw new UsageError(
       "not in a terminal: say which account this device is to be approved into, with --account lan:<name>",
     );
@@ -376,6 +380,8 @@ async function joinLanCommand(
   const had = rejoin ? rejoining(home) : undefined;
   // Its keys with it: those of a registration there already are never another's (0043).
   const dir = had?.dir ?? newRegistrationDir(home);
+  // The hub known by the code before anything is asked for or sent (5.11).
+  const pin = pair === null ? null : await hubOfCode(origin, pair, ctx.signal);
   // Joined already, or to another hub: said before any passphrase is asked or key made.
   // In --json the steps are likely run off a terminal, where the account must be said.
   const into = account ?? (ctx.json ? "lan:<name>" : null);
@@ -393,32 +399,49 @@ async function joinLanCommand(
     }
     let approved = false;
     try {
-      joined = await joinLan({
-        home,
-        origin,
-        name,
-        confirmJwk: key.jwk,
-        account,
-        ...(had === undefined ? {} : { rejoin: had }),
-        recognize: async (approvedInto) => {
-          return yesNo(
-            ctx,
-            `This device was approved into the account ${approvedInto}. Is it yours?`,
-          );
-        },
-        signal: ctx.signal,
-        onPending: (p) => ctx.emit({ state: "pending", ...p }, () => lanPendingText(p)),
-        onApproved: () => {
-          approved = true;
-          deps.onApproved?.();
-        },
-        // A withdrawal through a hub handing over waits (up to 30 minutes, 5.11): said each time.
-        withdrawing: (why) => ctx.stderr.write(`batolin: ${why}\n`),
-        // A withdrawal begun on Ctrl-C stops on the next one (5.11).
-        ...(ctx.again === undefined ? {} : { again: ctx.again }),
-        ...(deps.now === undefined ? {} : { now: deps.now }),
-        ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
-      });
+      if (pair !== null && pin !== null) {
+        const by = await joinByCode({
+          dir,
+          origin,
+          name,
+          confirmJwk: key.jwk,
+          code: pair,
+          pin,
+          signal: ctx.signal,
+          onRegistered: () => {
+            approved = true;
+          },
+          ...(deps.now === undefined ? {} : { now: deps.now }),
+        });
+        joined = { file: by.file, already: false };
+        account = by.account;
+      } else
+        joined = await joinLan({
+          home,
+          origin,
+          name,
+          confirmJwk: key.jwk,
+          account,
+          ...(had === undefined ? {} : { rejoin: had }),
+          recognize: async (approvedInto) => {
+            return yesNo(
+              ctx,
+              `This device was approved into the account ${approvedInto}. Is it yours?`,
+            );
+          },
+          signal: ctx.signal,
+          onPending: (p) => ctx.emit({ state: "pending", ...p }, () => lanPendingText(p)),
+          onApproved: () => {
+            approved = true;
+            deps.onApproved?.();
+          },
+          // A withdrawal through a hub handing over waits (up to 30 minutes, 5.11): said each time.
+          withdrawing: (why) => ctx.stderr.write(`batolin: ${why}\n`),
+          // A withdrawal begun on Ctrl-C stops on the next one (5.11).
+          ...(ctx.again === undefined ? {} : { again: ctx.again }),
+          ...(deps.now === undefined ? {} : { now: deps.now }),
+          ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
+        });
     } catch (err) {
       // Made here and the device never approved: taken away (5.11). Approved (the hub has its
       // public half), it stays, whatever failed after.
@@ -440,11 +463,61 @@ async function joinLanCommand(
     ctx.stderr.write(`batolin: this device has joined ${origin} already\n`);
   }
   await waitConnected(ctx, timeoutS * 1000, deps);
+  const own = pair === null || joined.already ? null : await ownDevices(ctx);
+  const checked = own === null ? null : checkCode(deviceId);
   ctx.emit(
-    { state: "connected", origin, device_id: deviceId, device_name: deviceName },
-    () => `joined the LAN hub ${origin} as “${deviceName}” (${deviceId}); connected`,
+    {
+      ...{ state: "connected", origin, device_id: deviceId, device_name: deviceName },
+      ...(own === null ? {} : { account, check_code: checked, devices: own }),
+    },
+    () =>
+      [
+        `joined the LAN hub ${origin} as “${deviceName}” (${deviceId}); connected`,
+        ...(own === null ? [] : pairedLines(account ?? "", checked ?? "", own)),
+      ].join("\n"),
   );
   return EXIT.ok;
+}
+
+/** The code of --pair, given on the command line or, with -, on standard input. */
+async function pairCode(ctx: CommandContext, values: Record<string, unknown>): Promise<SecretCode> {
+  for (const o of ["account", "rejoin"]) {
+    if (values[o] !== undefined) throw new UsageError(`--pair says the account: no --${o}`);
+  }
+  const code = readSecretCode(
+    values["pair"] === "-" ? await ctx.readStdin() : String(values["pair"]),
+  );
+  // Not echoed: it may be most of a code that is good.
+  if (code === null) {
+    throw new UsageError("--pair takes the whole pairing code the administrator gave you");
+  }
+  return code;
+}
+
+interface OwnDevice {
+  id?: unknown;
+  name?: unknown;
+  check_code?: unknown;
+  created?: unknown;
+}
+
+/** The account's devices as the hub has them (5.11: said to who came in by a code). */
+async function ownDevices(ctx: CommandContext): Promise<OwnDevice[]> {
+  const listed = await viaHub(ctx, await ctx.connect(), "cloud.devices");
+  return Array.isArray(listed) ? (listed as OwnDevice[]) : [];
+}
+
+/** Whose account it is now, what to answer the administrator, and any device not one's own. */
+export function pairedLines(account: string, code: string, devices: OwnDevice[]): string[] {
+  const others = devices.filter((d) => d.check_code !== code);
+  return [
+    `This computer is ${visible(account)}'s. If the administrator asks, its check code is ${visible(code)} (batolin device list shows it again).`,
+    ...(others.length === 0
+      ? ["It is the account's only device."]
+      : [
+          `The account has other devices too: ${others.map((d) => `"${visible(String(d.name))}"`).join(", ")}. One you do not know: tell the administrator at once.`,
+        ]),
+  ];
 }
 
 /**

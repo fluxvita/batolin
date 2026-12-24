@@ -11,6 +11,7 @@ import type { TokenAnswer } from "../device/auth.ts";
 import { rememberProof } from "../device/dpop.ts";
 import { addNotice } from "../device/notices.ts";
 import {
+  checkCode,
   countRate,
   keyRefusal,
   registerDeviceIn,
@@ -22,7 +23,6 @@ import { JwsError, type PublicJwk, publicKey, thumbprint } from "../jws.ts";
 import { LAN_NAME } from "./account-name.ts";
 import { addLanUser, lanAdmin, lanUser } from "./account-rows.ts";
 import { addConfirmKey, ConfirmKeyRefused, currentConfirmKey } from "./confirm-keys.ts";
-import { deviceCheckCode } from "./join-check-code.ts";
 import { newSecretCode, secretHash } from "./secret-code.ts";
 
 /**
@@ -41,7 +41,6 @@ export const LAN_PAIR_CODES = `
   CREATE INDEX lan_pair_codes_by_user ON lan_pair_codes (user_id);
 `;
 
-export const PAIR_CODE_GRANT = "urn:batolin:params:oauth:grant-type:pair_code";
 /** How long a pairing code lasts (5.11: initial value 24 hours). */
 export const PAIR_CODE_MS = 24 * 3600_000;
 /** Codes handed over a minute per source address (as joins; a guardrail). */
@@ -228,11 +227,8 @@ export async function pairCodeGrant(
         name: string;
       };
       if (admin !== null) {
-        const check_code = deviceCheckCode({
-          device: device.jkt,
-          confirmKey,
-          certificate: o.fingerprint,
-        });
+        // The one device list shows for it, on any device at any time (5.10).
+        const check_code = checkCode(device.jkt);
         const told = { account: `lan:${account.name}`, device_name: name, check_code };
         addNotice(tx, admin, { event: "pair_code.used", ...told }, now);
       }

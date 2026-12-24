@@ -67,8 +67,10 @@ import { LinesAvailable } from "./lines-available.ts";
 import { LocalResetRefused, resetAdminLocally } from "./local-reset.ts";
 import { Advertiser, advertisable, type MdnsTransport } from "./mdns/service.ts";
 import type { AddressCheck } from "./moved.ts";
-import { addUser, checkUserAdd, PAIR_CODE_GRANT, pairCodeGrant } from "./pairing.ts";
+import { PAIR_CODE_GRANT } from "./pair-grant.ts";
+import { addUser, checkUserAdd, pairCodeGrant } from "./pairing.ts";
 import { checkRejoin, clearRejoin, markRejoin, rejoined } from "./rejoins.ts";
+import { Users } from "./users.ts";
 
 /** The process's own status for `batolin hub status` (127.0.0.1 only, the holder's request). */
 export const HUB_STATUS_PATH = "/v1/hub/status";
@@ -436,6 +438,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         confirming,
         joining,
         new LinesAvailable(db),
+        new Users(db, options.now ?? Date.now),
         new LineContentsOps({
           db,
           connected: (device) => deviceServer.connectionOf(device) !== null,

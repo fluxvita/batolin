@@ -15,7 +15,9 @@ export type NoticeEvent =
   | "confirm_key.added"
   | "confirm_key.revoked"
   | "user.reset"
-  | "line.removed";
+  | "line.removed"
+  /** To the administrator: a pairing code was used (0053). */
+  | "pair_code.used";
 
 /** A notice as the cloud sent it, checked. */
 export interface Notice {
@@ -36,6 +38,14 @@ export interface Notice {
   approval?: NoticeApproval;
   /** line.removed: which line, and whether it was asked for on this computer (5.10). */
   removed?: NoticeRemoved;
+  /** pair_code.used: whose account it is, and the device's check code. */
+  pairing?: NoticePairing;
+}
+
+/** What a pair_code.used notice is of (5.11). */
+export interface NoticePairing {
+  account: string;
+  check_code: string;
 }
 
 /** The line a line.removed notice is of, as it is kept. */
@@ -315,14 +325,18 @@ export class CloudNotices {
 }
 
 function detailOf(n: Notice): string | null {
-  const detail = n.key ?? n.approval ?? n.removed;
+  const detail = n.key ?? n.approval ?? n.removed ?? n.pairing;
   return detail === undefined ? null : JSON.stringify(detail);
 }
 
 /** What key_json holds, by the notice's event. */
-function more(event: unknown, json: unknown): Pick<Notice, "key" | "approval" | "removed"> {
+function more(
+  event: unknown,
+  json: unknown,
+): Pick<Notice, "key" | "approval" | "removed" | "pairing"> {
   if (typeof json !== "string") return {};
   if (event === "line.removed") return { removed: JSON.parse(json) as NoticeRemoved };
+  if (event === "pair_code.used") return { pairing: JSON.parse(json) as NoticePairing };
   return event === "device.added"
     ? { approval: JSON.parse(json) as NoticeApproval }
     : { key: JSON.parse(json) as NoticeKey };

@@ -65,6 +65,7 @@ export const CONTROL_OPS: readonly string[] = [
   "proposal.reject",
   "line.available",
   "line.contents",
+  "user.list",
 ];
 
 /** The operations that answer a challenge: on the connection it was given on only. */

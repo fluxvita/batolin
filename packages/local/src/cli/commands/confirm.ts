@@ -23,6 +23,7 @@ import {
   whoConfirms,
 } from "../confirming.ts";
 import { visible } from "../picker.ts";
+import { pairCodeText } from "./hub-user.ts";
 
 /** A proposal id as the hub makes them. */
 const PROPOSAL_ID = /^[A-Za-z0-9_-]{22}$/;
@@ -85,6 +86,16 @@ export const confirm: Command = {
       // confirm_by); pending after any other kind is an error, as before.
       ctx.stderr.write(`${whoConfirms(confirmByOf(decided["confirm_by"]))}: batolin hub accept\n`);
       ctx.emit({ proposal_id: id, state }, () => `proposal ${id}: confirmed here, pending`);
+      return EXIT.ok;
+    }
+    // Given in this answer alone (5.11): what is not shown now is gone.
+    const code = decided["pair_code"];
+    if (state === "confirmed" && typeof code === "string") {
+      const name = String((content["params"] as { name?: unknown } | undefined)?.name);
+      const pair_code = visible(code);
+      ctx.emit({ proposal_id: id, state, pair_code }, () =>
+        pairCodeText(visible(name), pair_code, null),
+      );
       return EXIT.ok;
     }
     ctx.emit({ proposal_id: id, state, ...(reason === undefined ? {} : { reason }) }, () =>

@@ -37,6 +37,7 @@ const HOW: Record<string, string> = {
 /** How a device was added on a LAN hub: approved on a device of the account (device approve). */
 const LAN_HOW: Record<string, string> = {
   device_code: " (approved with a check code on one of your devices)",
+  pair_code: " (with the pairing code of your account)",
 };
 
 /** Text without characters that are not seen as they are (as device names): nothing a
@@ -105,17 +106,19 @@ export function noticesText(
     const at = when(n["at"]);
     const says = SAYS[action];
     const what =
-      says === undefined
-        ? `notice ${action}`
-        : says(
-            plain(n["device"]),
-            (lan ? LAN_HOW : HOW)[plain(n["reason"])] ?? "",
-            // The device it was confirmed on (a LAN hub's notices' by), when there was one.
-            typeof n["reason"] === "string" && n["reason"] !== ""
-              ? ` (confirmed on your device “${plain(n["reason"])}”)`
-              : "",
-            plain(n["line"]),
-          );
+      action === "pair_code.used"
+        ? `${plain(n["account"])} joined with the pairing code you gave, on “${plain(n["device"])}”, check code ${plain(n["check_code"])}: ask them whether it is the one their computer shows (batolin device list there). If it is not, somebody else has the account`
+        : says === undefined
+          ? `notice ${action}`
+          : says(
+              plain(n["device"]),
+              (lan ? LAN_HOW : HOW)[plain(n["reason"])] ?? "",
+              // The device it was confirmed on (a LAN hub's notices' by), when there was one.
+              typeof n["reason"] === "string" && n["reason"] !== ""
+                ? ` (confirmed on your device “${plain(n["reason"])}”)`
+                : "",
+              plain(n["line"]),
+            );
     return `batolin: !! ${at}: ${what}`;
   });
   return [

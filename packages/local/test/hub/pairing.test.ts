@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { describe, it, type TestContext } from "node:test";
+import { checkCode } from "../../src/hub/device/register.ts";
 import { thumbprint } from "../../src/hub/jws.ts";
-import { deviceCheckCode } from "../../src/hub/lan/join-check-code.ts";
-import { PAIR_CODE_GRANT, PAIR_CODE_MS } from "../../src/hub/lan/pairing.ts";
+import { PAIR_CODE_GRANT } from "../../src/hub/lan/pair-grant.ts";
+import { PAIR_CODE_MS } from "../../src/hub/lan/pairing.ts";
 import { readSecretCode, writeSecretCode } from "../../src/hub/lan/secret-code.ts";
 import { FakeDevice } from "./fake-device.ts";
 import { code, result, rig } from "./lan-rig.ts";
@@ -111,6 +112,26 @@ describe("user.add", () => {
     assert.ok(!JSON.stringify(h.admin.unasked).includes(got["pair_code"] as string));
   });
 
+  // Fails if the accounts are shown to anybody but the administrator, or not as they are.
+  it("user.list", async (t) => {
+    const h = await hub(t);
+    const { pair_code } = await h.added("alice");
+    const list = async () =>
+      (result(await h.admin.ask("user.list")) as unknown as Record<string, unknown>[]).map((u) => [
+        u["name"],
+        u["admin"],
+        u["devices"],
+        u["pairing_until"] !== null,
+      ]);
+    const julian = ["julian", true, 2, false];
+    const maria = ["maria", false, 1, false];
+    assert.deepEqual(await list(), [["alice", false, 0, true], julian, maria]);
+    await h.pair(pair_code as string, await h.device());
+    assert.deepEqual(await list(), [["alice", false, 1, false], julian, maria]);
+    const other = await h.r.connect(h.r.members.other);
+    assert.equal(code(await other.ask("user.list")), "not_allowed");
+  });
+
   // Fails if anybody but the administrator adds accounts, or a name is taken that is not one.
   it("the administrator's alone; names checked", async (t) => {
     const h = await hub(t);
@@ -143,16 +164,11 @@ describe("a device by a pairing code", () => {
       [got.json["account"], got.json["fingerprint"]],
       ["lan:alice", h.r.fingerprint],
     );
-    const check_code = deviceCheckCode({
-      device: device.id,
-      confirmKey: thumbprint(got.confirm),
-      certificate: h.r.fingerprint,
-    });
     const [told, ...more] = h.notices("pair_code.used");
     assert.deepEqual(more, []);
     assert.deepEqual(
       [told?.["to"], told?.["account"], told?.["device_name"], told?.["check_code"]],
-      ["julian", "lan:alice", "alice-laptop", check_code],
+      ["julian", "lan:alice", "alice-laptop", checkCode(device.id)],
     );
     const key = h.db.prepare("SELECT thumbprint FROM confirm_keys WHERE device = ?").get(device.id);
     assert.deepEqual({ ...key }, { thumbprint: thumbprint(got.confirm) });

@@ -32,6 +32,7 @@ export const NOTICE_EVENTS: readonly NoticeEvent[] = [
   "confirm_key.revoked",
   "user.reset",
   "line.removed",
+  "pair_code.used",
 ];
 
 /**
@@ -118,6 +119,20 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     return `${event} ${seq}: at must be Unix seconds`;
   }
   if (event === "line.removed") return lineRemoved(f, seq, at);
+  if (event === "pair_code.used") {
+    const { account, device_name: device, check_code } = f;
+    if (typeof account !== "string" || !/^lan:[a-z0-9][a-z0-9._-]{0,31}$/.test(account)) {
+      return `${event} ${seq}: account is not a local account`;
+    }
+    if (typeof device !== "string" || deviceNameProblem(device) !== null) {
+      return `${event} ${seq}: device_name is not a device name`;
+    }
+    if (typeof check_code !== "string" || !/^[0-9A-Z]{5}-[0-9A-Z]{5}$/.test(check_code)) {
+      return `${event} ${seq}: check_code is not one`;
+    }
+    const pairing = { account, check_code };
+    return { seq, event, at, device_name: device, method: null, pairing };
+  }
   if (event === "confirm_key.added" || event === "confirm_key.revoked" || event === "user.reset") {
     // by: the device it was confirmed on, by its name; null when none (5.11).
     const by = f["by"];
@@ -140,8 +155,8 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     return `${event} ${seq}: device_name is not a device name`;
   }
   const method = f["method"];
-  if (method !== "device_code" && method !== "join_key") {
-    return `${event} ${seq}: method must be device_code or join_key`;
+  if (method !== "device_code" && method !== "join_key" && method !== "pair_code") {
+    return `${event} ${seq}: method must be device_code, join_key or pair_code`;
   }
   // Which device, by which proposal: a LAN hub's (5.11); one that does not say, or not so, is told.
   const { device_id, proposal_id } = f;
@@ -351,6 +366,9 @@ export interface HelloNotice {
   first?: boolean;
   /** line.removed: which line. */
   line?: string;
+  /** pair_code.used: whose account, and the device's check code. */
+  account?: string;
+  check_code?: string;
 }
 
 /**
@@ -373,6 +391,7 @@ export function helloNotices(
         reason: n.method,
         ...n.key,
         ...(n.removed === undefined ? {} : { line: n.removed.line }),
+        ...n.pairing,
         // Done on this device: the command line does not warn of it (5.11).
         ...(notices.approvedHere(n) ? { approved_here: true } : {}),
       })),
