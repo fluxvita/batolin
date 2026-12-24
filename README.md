@@ -73,18 +73,15 @@ In the JSON:
 - `line` is the line now in use.
 - `doctor` is the check's result.
 
-**5. Tell your user how sessions join.** A Claude Code session becomes a *seat* (a named member of a line) in either of two ways:
-
-- your user renames it: `/rename <line>:<name>`;
-- the agent in that session registers itself: `btl seat register <line>:<name>`.
+**5. Tell your user how sessions join.** A session becomes a *seat* (a named member of a line) when your user asks it to join: "Join batolin's line `<line>` as `<name>`". The agent in it then runs `btl join <line>:<name>`. Closed and opened again, the session is that seat again. A shortcut in Claude Code: your user renames the session, `/rename <line>:<name>`.
 
 Ask your user whether this session should become a seat, and under what name.
 
-If you register this session:
+If they want that, run `btl join <line>:<name>` and tell them what it says:
 
-- After `btl seat register`, batolin knows this session as that seat. The `batolin` commands you run in this session afterwards need nothing more, and you do not rename the session.
+- batolin then knows this session as that seat. The `batolin` commands you run in this session afterwards need nothing more, and you do not rename the session.
+- If another session is that seat, this one waits, and takes it once that one closes.
 - Its state may show as `unknown` at first. That is normal until the session reports its next turn.
-- The command also prints a **credential**, once. Processes of this session, including child processes that still have this session's variables in their environment, do not need it. It is only for a process without those variables, for example a script or service this session starts with a cleaned environment, which then passes it as `BATOLIN_CREDENTIAL`. You do not need to keep it. Do not send it to other sessions, and do not put it in files, commits or messages.
 
 Then run `btl guide` to learn how to send work to other seats and wait for them.
 
@@ -135,7 +132,7 @@ npm install --global @fluxvita/batolin
 btl start          # btl is batolin's short name
 ```
 
-`btl start` starts batolin's local process, finds your Claude accounts and asks once which to take in (it installs batolin's hook into each), asks which line this project is on (here `default`), and checks everything. It also puts a batolin skill into each account, so that sessions read batolin's usage when a task needs it. Then open two Claude Code sessions, in two terminals, and name them: in the first run `/rename default:orch`, in the second `/rename default:review`. A few seconds later `btl status` lists both as seats. Then, in `orch`, ask:
+`btl start` starts batolin's local process, finds your Claude accounts and asks once which to take in (it installs batolin's hook into each), asks which line this project is on (here `default`), and checks everything. It also puts a batolin skill into each account, so that sessions read batolin's usage when a task needs it. Then open two Claude Code sessions, in two terminals, and tell the first "Join batolin's line default as orch", the second the same as `review`. `btl status` then lists both as seats. Then, in `orch`, ask:
 
 > Run `batolin guide`. Then ask the review seat to review the change in src/parser.ts, wait until it is done, and tell me what it said.
 
