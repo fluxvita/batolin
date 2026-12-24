@@ -5,13 +5,14 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { declaration as agy } from "../src/adapters/antigravity/declaration.ts";
 import { main } from "../src/cli/main.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
+import type { Store } from "../src/local/store/store.ts";
 import { identity, inProcessWithStore, Sandbox } from "./helpers.ts";
-import { ok } from "./world.ts";
+import { code, ok } from "./world.ts";
 
 const ID = "26075eb0-94a3-4a35-a047-88b4b6918d12";
 const EUID = process.geteuid?.() ?? 0;
@@ -77,4 +78,179 @@ test("joined under an ordinary title: not woken, and told so", async (t) => {
   const titled = await run("join", "team:qa");
   assert.match(titled, /now seat qa on line team/);
   assert.doesNotMatch(titled, /do not wake/);
+});
+
+/** batolin with Antigravity on, a raw connection as its adapter, and a made-up process table. */
+async function rig(t: TestContext, adapterConfig: object = {}) {
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "lines", "team"), { recursive: true, mode: 0o700 });
+  const config = { version: 1, adapters: { antigravity: { enabled: true, ...adapterConfig } } };
+  writeFileSync(join(sb.home, "config.json"), JSON.stringify(config), { mode: 0o600 });
+  let clock = 0;
+  const table = [
+    row(200, 1, "agy", "/Users/alice/.local/bin/agy"),
+    row(300, 200, "node", "node batolin"),
+    row(210, 1, "agy", "/Users/alice/.local/bin/agy"),
+    row(310, 210, "node", "node batolin"),
+    row(220, 1, "agy", "/Users/alice/.local/bin/agy --log-file=/x/cli-server.log server run"),
+    row(320, 220, "node", "node batolin"),
+    row(230, 1, "language_server", "/Applications/Antigravity.app/x/language_server --standalone"),
+    row(330, 230, "node", "node batolin"),
+    row(process.pid, 1, "zsh", "-zsh"),
+  ].join("\n");
+  const now = () => {
+    clock += 5000;
+    return clock;
+  };
+  const snapshots = new ProcessSnapshots({ now, read: async () => table });
+  const local = inProcessWithStore(t, sb, (store) => ({
+    ...localParts(sb.paths, store, () => {}),
+    snapshots,
+  }));
+  await local.start(identity(sb.home));
+  const store = local.store as Store;
+  const attach = async () => {
+    const conn = await sb.raw();
+    t.after(() => conn.close());
+    const hello = { client: { kind: "adapter", version: "1" }, adapter: agy() };
+    assert.equal((await conn.helloReply(hello))["ok"], true);
+    ok(await conn.request("adapter.attach"));
+    return conn;
+  };
+  const a = { conn: await attach() };
+  const session = (id: string, name: string | null = null) => ({
+    ...{ session_id: id, pid: null, name, status: "IDLE", state: null, host_env: {} },
+  });
+  /** A connection from inside the agy above `pid`, of the conversation its marker says. */
+  const inside = async (pid: number, id: string, client?: object) => {
+    const conn = await sb.raw();
+    t.after(() => conn.close());
+    const session_hint = { host: "antigravity", session_id: id };
+    await conn.helloReply({ pid, session_hint, ...(client === undefined ? {} : { client }) });
+    return conn;
+  };
+  return {
+    ...{ store, attach, a, session, inside },
+    list: async (...ids: string[]) =>
+      ok(
+        await a.conn.request("adapter.sessions", {
+          ...{ listed: [{}], sessions: ids.map((id) => session(id)) },
+        }),
+      ),
+    unread: async () => ok(await a.conn.request("adapter.sessions", { listed: [], sessions: [] })),
+    hook: (pid: number, id: string) => inside(pid, id, { kind: "hook", version: "1" }),
+    join: async (pid: number, id: string, name = "dev") =>
+      (await inside(pid, id)).request("session.join", { line: "team", name }),
+    asked: async (ms = 1000) =>
+      a.conn.next((f) => f["event"] === "look_for", ms).catch(() => null) as Promise<Record<
+        string,
+        unknown
+      > | null>,
+    held: () => {
+      const i = store.identities.seat("team", "dev")?.instance ?? null;
+      return i === null || i.ended !== null ? null : i.sessionId;
+    },
+    record: (id: string) => store.joins.ofHost("antigravity").find((r) => r.sessionId === id),
+  };
+}
+const OTHER = "1fa04653-9d5a-435c-894a-3675445dc581";
+
+// Fails if the adapter is not asked for a conversation that joins, with its process and what the
+// hook said of it; or if, listed in time, it is not a seat as any its adapter has: pushed to, kept
+// as joined, assigned; or cannot wait for a seat that another has.
+test("a conversation that joins: its adapter is asked, and it is that seat for good", async (t) => {
+  const s = await rig(t);
+  await s.list();
+  await s.hook(300, ID);
+  const joining = s.join(300, ID);
+  const e = await s.asked();
+  assert.deepEqual(
+    [e?.["session_id"], e?.["pid"], e?.["started_at"], e?.["by"]],
+    [ID, 200, Date.UTC(2026, 11, 23, 10), "hook"],
+  );
+  await s.list(ID);
+  const r = ok(await joining) as Record<string, unknown>;
+  assert.deepEqual([r["joined"], r["recorded"], r["push"]], [true, true, ["turn"]]);
+  assert.equal(s.record(ID)?.seat, "dev");
+  assert.notEqual(await s.a.conn.next((f) => f["event"] === "assigned", 1000), null);
+  const second = s.join(310, OTHER);
+  assert.equal((await s.asked())?.["by"], undefined, "no hook said it");
+  await s.list(ID, OTHER);
+  assert.deepEqual((ok(await second) as Record<string, unknown>)["waiting"], true);
+  assert.equal(s.held(), ID);
+});
+
+// Fails if a marker of another conversation than the one that process runs gets a seat, by join or
+// by register; or if the hook's last word there is not what counts.
+test("a marker that is not the process's conversation: refused", async (t) => {
+  const s = await rig(t);
+  await s.list();
+  await s.hook(300, OTHER);
+  await s.hook(300, ID);
+  assert.equal(code(await s.join(300, OTHER)), "not_allowed");
+  const other = await s.inside(300, OTHER);
+  const register = { name: "dev", via: "command" };
+  assert.equal(code(await other.request("seat.register", register)), "not_allowed");
+  assert.equal(s.held(), null);
+});
+
+// Fails if one in a process that runs several conversations is asked for, or refused by what the
+// hook said of another there; or one is asked for though only what batolin starts is taken.
+test("not asked for: a shared server's, the app's, or with claim launched", async (t) => {
+  const s = await rig(t);
+  await s.list();
+  for (const [pid, name] of [
+    [320, "dev"],
+    [330, "qa"],
+  ] as const) {
+    await s.hook(pid, OTHER);
+    const r = ok(await s.join(pid, ID, name)) as Record<string, unknown>;
+    assert.deepEqual([r["joined"], r["recorded"], r["push"]], [true, false, []]);
+    ok(await (await s.inside(pid, ID)).request("session.leave"));
+  }
+  assert.equal(await s.asked(50), null);
+  const only = await rig(t, { claim: "launched" });
+  await only.list();
+  ok(await only.join(300, ID));
+  assert.equal(await only.asked(50), null);
+});
+
+// Fails if a join that is not answered in time does not say that it is not known yet; if the
+// conversation, listed later, is not its adapter's and kept as joined from then on; or if an
+// adapter that attaches meanwhile is not asked.
+test("listed only later: not known yet, then as any other", async (t) => {
+  const s = await rig(t);
+  await s.list();
+  s.a.conn.close();
+  await new Promise((x) => setTimeout(x, 50));
+  const r = ok(await s.join(300, ID)) as Record<string, unknown>;
+  assert.deepEqual([r["joined"], r["recorded"], r["push"]], [true, null, []]);
+  s.a.conn = await s.attach();
+  assert.equal((await s.asked())?.["session_id"], ID);
+  await s.list(ID);
+  for (let i = 0; i < 100 && s.record(ID) === undefined; i++) {
+    await new Promise((x) => setTimeout(x, 10));
+  }
+  const push = s.store.identities.seat("team", "dev")?.instance?.capabilities.push;
+  assert.deepEqual([s.record(ID)?.seat, push], ["dev", ["turn"]]);
+});
+
+// Fails if an adapter that leaves it out of two complete lists is not taken to decline (the join
+// would wait on, and say that it is not known yet), or a list not read counts as one.
+test("declined: left out of two complete lists", async (t) => {
+  const s = await rig(t);
+  await s.list();
+  let answered = false;
+  const joining = s.join(300, ID).finally(() => {
+    answered = true;
+  });
+  await s.asked();
+  await s.list();
+  await s.unread();
+  await s.unread();
+  await new Promise((x) => setTimeout(x, 30));
+  assert.equal(answered, false);
+  await s.list();
+  const r = ok(await joining) as Record<string, unknown>;
+  assert.deepEqual([r["joined"], r["recorded"], r["push"]], [true, false, []]);
 });

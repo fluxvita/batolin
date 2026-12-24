@@ -26,14 +26,16 @@
 
 import { statSync } from "node:fs";
 import { BASE_VARIABLES } from "../../env.ts";
+import { sameStart } from "../../local/process-start.ts";
+import { ProcessSnapshots } from "../../local/proctree.ts";
 import { parseSeatName } from "../claude-code/discover.ts";
-import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
+import type { AdapterEvent, AdapterHello, LookForEvent } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
 import type { DeliverEvent, InstanceRef, LaunchEvent } from "../claude-code/types.ts";
 import { hostCommand } from "../host-command.ts";
 import { TranscriptStreams } from "../transcript.ts";
 import { type BatchOptions, type BatchResult, runBatch } from "./batch.ts";
-import { declaration } from "./declaration.ts";
+import { declaration, runsSeveral, startedWith } from "./declaration.ts";
 import {
   CLI_DIR,
   type ConversationInstance,
@@ -70,6 +72,8 @@ export interface AntigravityOptions {
   runBatch?: (o: BatchOptions) => Promise<BatchResult>;
   /** The longest one batch may run before it is ended. */
   batchTimeoutMs?: number;
+  /** The process table, for the process a joining conversation says it is in (4.14 `look_for`). */
+  snapshots?: Pick<ProcessSnapshots, "fresh" | "commandsOf">;
   /** Runs `agy usage` (usage.ts runUsage); replaced in tests. */
   runUsage?: (exe: string, env: Readonly<Record<string, string>>) => Promise<string | null>;
   /** How often the quota is read while the account is in use (4.11: 10 min, initial value). */
@@ -118,6 +122,8 @@ export class AntigravityAdapter {
   private usageTimer: ReturnType<typeof setInterval> | null = null;
   /** The scan running now, which a scan asked for meanwhile joins. */
   private scanning: Promise<void> | null = null;
+  /** Conversations of ordinary titles listed because they joined a seat (4.14 `look_for`). */
+  private readonly asked = new Set<string>();
   /** The last reason the indexes could not be read, logged once until it changes. */
   private unread: string | null = null;
   /** The instances the adapter is responsible for, by session id. */
@@ -151,6 +157,7 @@ export class AntigravityAdapter {
       env: process.env,
       batchTimeoutMs: 2 * 60 * 60 * 1000,
       runUsage,
+      snapshots: new ProcessSnapshots(),
       usageIntervalMs: 10 * 60 * 1000,
       usageGapMs: 60_000,
       findRecord,
@@ -298,6 +305,8 @@ export class AntigravityAdapter {
       case "assigned":
         this.own(event);
         return Promise.resolve();
+      case "look_for":
+        return this.lookFor(event);
       case "launch":
         return this.launch(event);
       case "stop":
@@ -684,6 +693,34 @@ export class AntigravityAdapter {
   }
 
   /**
+   * 4.14 `look_for`: a conversation that joins a seat, listed from now on when it is here and the
+   * caller's process runs it: by batolin's hook (`by`), else by the command line that started it.
+   * Never one of a process that runs several. Refused by not listing it.
+   */
+  private async lookFor({ session_id: id, pid, started_at, by }: LookForEvent): Promise<void> {
+    const listing = this.o.list(this.o.geminiDir);
+    if (listing.listed && !listing.conversations.some((c) => c.id === id && !c.killed)) {
+      this.o.log(`asked for conversation ${id}: not in Antigravity's lists`);
+      return;
+    }
+    const table = await this.o.snapshots.fresh();
+    const is =
+      table === null ? undefined : (await this.o.snapshots.commandsOf(table, [pid])).get(pid);
+    if (is === undefined || !sameStart(is.start, started_at)) {
+      this.o.log(`asked for conversation ${id}: process ${pid} is not there, or cannot be read`);
+      return;
+    }
+    if (runsSeveral(is.exe, is.args) || (by !== "hook" && !startedWith(is.args, id))) {
+      this.o.log(`asked for conversation ${id}: process ${pid} does not say that it runs it`);
+      return;
+    }
+    this.asked.add(id);
+    // A scan that runs may have read the indexes already: one after it.
+    if (this.scanning !== null) await this.scanning;
+    void this.scanOnce();
+  }
+
+  /**
    * One scan: read both indexes, report them, claim what is titled `<line>:<seat>`. Scans do not
    * overlap: one asked for while another runs gets that one's promise.
    */
@@ -710,11 +747,17 @@ export class AntigravityAdapter {
       await link.request("adapter.sessions", {
         sessions: conversations
           .filter((c) => !c.killed)
-          .filter((c) => this.owned.has(c.id) || parseSeatName(c.title) !== null)
+          .filter(
+            (c) => this.owned.has(c.id) || this.asked.has(c.id) || parseSeatName(c.title) !== null,
+          )
           .map((c) => ({
             session_id: c.id,
             pid: null,
-            name: c.title === "" ? null : c.title,
+            // One only asked for may have any title: its text stays here.
+            name:
+              c.title === "" || (this.asked.has(c.id) && parseSeatName(c.title) === null)
+                ? null
+                : c.title,
             status: c.status === "" ? null : c.status,
             state: null,
             host_env: {},
@@ -725,6 +768,9 @@ export class AntigravityAdapter {
       });
       if (!listing.listed) return;
       const { alive, exited, candidates } = reconcileConversations(this.instances(), conversations);
+      for (const id of this.asked) {
+        if (!conversations.some((c) => c.id === id && !c.killed)) this.asked.delete(id);
+      }
       // The local process ends these itself once two lists miss them; forgotten here.
       for (const i of exited) {
         this.owned.delete(i.session_id);

@@ -22,6 +22,7 @@ import { accessSync, constants, statSync } from "node:fs";
 import type { Socket } from "node:net";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runsSeveral } from "../adapters/antigravity/declaration.ts";
 import { DSH_RANGE } from "../adapters/dsh/plugin-files.ts";
 import { LocalLog } from "../log.ts";
 import { onPath } from "../path-lookup.ts";
@@ -63,6 +64,15 @@ export function explicitDefault(
 export function openByStatus(host: string, declared?: { open_by_status?: boolean }): boolean {
   return host === "dsh" || declared?.open_by_status === true;
 }
+
+/**
+ * Whether a host's adapter lists only some of its sessions, and is asked for another that joins
+ * (4.14 `look_for`): Antigravity's, those titled <line>:<seat> and those that are seats.
+ */
+export const listsSome = (host: string): boolean => host === "antigravity";
+
+/** Whether this process of such a host may run several sessions at a time: none is asked for. */
+export const runsSeveralSessions = (exe: string, args: string): boolean => runsSeveral(exe, args);
 
 /** batolin's own adapters for a host with one login, before any has declared itself (4.14). */
 export const BUILTIN_SINGLE: readonly string[] = ["antigravity"];

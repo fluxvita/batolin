@@ -1,6 +1,7 @@
 // What the Antigravity adapter declares in `hello` (specification 4.11 "Antigravity", 4.14
 // "版本与握手"; research/antigravity-probes).
 
+import { hasArgs, namedAsHost } from "../../local/proctree.ts";
 import type { AdapterDeclaration } from "../claude-code/types.ts";
 
 export const HOST = "antigravity";
@@ -47,6 +48,21 @@ export const HOST_PROCESS = {
   resident_args: [],
   multi_session_args: ["--standalone"],
 } as const;
+
+/**
+ * Whether a process of these runs several conversations at a time (4.14 `look_for`): the app's
+ * language server, and agy's own shared server (`agy … server run`, research §12). Which of them a
+ * command under it is in, only its marker says. An agy with those words in its prompt counts too:
+ * the stricter side.
+ */
+export function runsSeveral(exe: string, args: string): boolean {
+  return namedAsHost(exe, args, ["language_server"]) || hasArgs(args, ["server run"]);
+}
+
+/** Whether an agy was started to run this conversation, by its command line. */
+export function startedWith(args: string, id: string): boolean {
+  return hasArgs(args, [`--conversation=${id}`, `--conversation ${id}`]);
+}
 
 /**
  * The declaration (4.14). One login for the app and the CLI (`accounts: single`, no account
