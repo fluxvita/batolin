@@ -33,7 +33,7 @@ function terminal(typed: string, o: { json?: boolean; tty?: boolean } = {}) {
 test("drawn on the terminal's stream, never into the result", async () => {
   const plain = terminal("y\r");
   assert.equal(await yesNo(plain.ctx, "Go on?"), true);
-  assert.match(plain.got.out, /◆ {2}Go on\?[\s\S]*○ Yes[\s\S]*● No[\s\S]*◇ {2}Go on\? {2}Yes\n/);
+  assert.match(plain.got.out, /◆ {2}Go on\?[\s\S]*○ Yes[\s\S]*● No[\s\S]*◇ {2}Go on\? {2}Yes\n\n$/);
   assert.match(plain.got.out, /↑↓ or y\/n move · enter choose/);
   assert.equal(plain.got.err, "");
   for (const o of [{ json: true }, { tty: false }]) {

@@ -17,7 +17,7 @@ export async function pickOne(
   q: Question,
   choices: readonly Choice[],
 ): Promise<number | null> {
-  const at = await new Steps(terminalOf(ctx), ctx.env).one(q, choices);
+  const at = await new Steps(terminalOf(ctx), ctx.env).one(q, choices, { alone: true });
   return typeof at === "number" ? at : null;
 }
 
@@ -62,7 +62,7 @@ export async function drawn(
     ctx.env,
   );
   steps.apart();
-  const at = await steps.one(q, choices, o);
+  const at = await steps.one(q, choices, { ...o, alone: true });
   if (at === "aborted" || at === "interrupted") {
     throw new AbortedError("the question", ctx.signal.reason);
   }
