@@ -491,6 +491,7 @@ test("the tool: the calling agent's session, a subagent's root; never the argume
             ...{ ok: true, id: "01JABCDEFGHJKMNPQRSTVWXYZ0", note: "Few are left.", status: null },
             // An adapter from before urgent says nothing of it.
             ...(p.urgent && p.to !== "old" ? { urgent: true } : {}),
+            ...(p.notify && p.to !== "old" ? { notify: true } : {}),
           };
     },
   });
@@ -527,14 +528,22 @@ test("the tool: the calling agent's session, a subagent's root; never the argume
   );
   assert.match(String(old["summary"]), /Few are left\. It was not sent as urgent: .*batolin start/);
   const plain = await tool.execute({ action: "send", to: "old", text: "x" }, { agent: root });
-  assert.doesNotMatch(String(plain["summary"]), /urgent/);
+  assert.doesNotMatch(String(plain["summary"]), /urgent|told/);
+  // Told when it is finished (4.14): send only, and said when it will not be.
+  const told = async (args: object) => {
+    const r = await tool.execute({ text: "x", notify: true, ...args }, { agent: root });
+    return [(seen.at(-1) as { notify: boolean }).notify, /not be told/.test(String(r["summary"]))];
+  };
+  assert.deepEqual(await told({ action: "send", to: "orch" }), [true, false]);
+  assert.deepEqual(await told({ action: "send", to: "old" }), [true, true]);
+  assert.deepEqual(await told({ action: "reply", id: "WXYZ0" }), [false, false]);
   assert.equal(
     fromChild["summary"],
     "This session is seat review on line default; batolin is connected.",
   );
   const nobody = await tool.execute({ action: "send", to: "orch", text: "x" }, {});
   assert.equal(nobody["ok"], false);
-  assert.equal(seen.length, 4, "no caller: nothing sent");
+  assert.equal(seen.length, 7, "no caller: nothing sent");
 });
 
 // Fails if a subagent, a question asked beside a session, or a session of a kind not known here
