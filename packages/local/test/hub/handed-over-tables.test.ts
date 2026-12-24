@@ -55,3 +55,56 @@ it("every table of a hub is handed over, or left behind by name", async (t) => {
     "one or the other",
   );
 });
+
+/**
+ * What is handed over, and the hub's storage version that came with it. An older batolin refuses a
+ * hand-over with a table it does not expect, and only after the hub has frozen; another version
+ * is refused before (decision 0040). So when the list changes, a migration goes with it, one that
+ * changes no table if need be (storage.ts NAME_HOLDS_HANDED_OVER), and both are written here.
+ */
+const SINCE = { core: 16, lan: 6, relay: 5 };
+const LIST: readonly string[] = [
+  "control.users",
+  "control.user_ids",
+  "control.lan_accounts",
+  "control.meta where key = 'lan_admin'",
+  "control.devices",
+  "control.confirm_keys",
+  "control.lines",
+  "control.line_rules",
+  "control.collaborators",
+  "control.device_lines",
+  "control.names",
+  "control.name_holders",
+  "control.name_holds",
+  "control.removed_lines",
+  "control.subscriptions",
+  "control.user_notices",
+  "control.notice_counters",
+  "control.device_notice_cursors",
+  "control.proposals where state != 'pending'",
+  "control.lan_rejoins",
+  "relay.items",
+  "relay.item_seats",
+  "relay.sends",
+  "relay.relay_devices",
+  "relay.rejects",
+  "relay.source_dedup",
+];
+
+// Fails if the list of what is handed over changes, a condition of it too, with nobody made to
+// look at the version; or if the version written here is one the hub's storage does not have yet.
+it("the list of what is handed over changes only with the storage's version", async () => {
+  await import("../../src/hub/lan/start.ts");
+  const { HANDED_OVER } = await import("../../src/hub/lan/handover.ts");
+  const { hubSchema } = await import("../../src/hub/lan/hub-schema.ts");
+  assert.deepEqual(
+    HANDED_OVER.map((h) => `${h.db}.${h.table}${h.where === undefined ? "" : ` where ${h.where}`}`),
+    LIST,
+    "the list changed: add a migration to the hub's storage, then write both here",
+  );
+  const now = hubSchema();
+  for (const chain of ["core", "lan", "relay"] as const) {
+    assert.ok(now[chain] >= SINCE[chain], `${chain}: ${now[chain]}, here ${SINCE[chain]}`);
+  }
+});
