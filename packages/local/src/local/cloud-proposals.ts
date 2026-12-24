@@ -153,6 +153,8 @@ export interface ProposalOptions {
   connected?: () => boolean;
   /** A device was approved by `proposal`, confirmed on this device just now (5.11). */
   approved?: (proposal: string, a: Approved) => void;
+  /** `proposal`, submitted here just now, asks the hub to remove `line` (5.10 line.remove). */
+  removing?: (proposal: string, line: string) => void;
   /** Whether this device is leaving a line, its leave not with the hub yet (0035). */
   leaving?: (line: string) => boolean;
 }
@@ -251,6 +253,26 @@ export async function submitProposal(
     throw new ProtocolError("internal", "the cloud's reply to proposal.submit is not one");
   }
   return { proposal_id: id, confirm_url: url };
+}
+
+/** What became of a proposal of this device's, asked of the hub now (5.10 proposal.get). */
+export async function proposalState(
+  home: string,
+  channel: ProposalChannel | null,
+  id: string,
+): Promise<{ state: string; reason?: string }> {
+  joined(home);
+  const r = await ask(linked(channel), "proposal.get", { proposal_id: id });
+  const state = r["state"];
+  const reason = r["reason"];
+  if (
+    typeof state !== "string" ||
+    !PROPOSAL_STATES.includes(state) ||
+    (reason !== undefined && typeof reason !== "string")
+  ) {
+    throw new ProtocolError("internal", "the cloud's reply to proposal.get is not one");
+  }
+  return reason === undefined ? { state } : { state, reason };
 }
 
 /** What a proposal shown would register (device.approve); null for any other, or a rejoin. */
@@ -378,14 +400,13 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
           }
         }
         const { file, key } = joined(o.home);
-        return submitProposal(
-          linked(o.channel),
-          file,
-          key,
-          kind,
-          params as Record<string, unknown>,
-          now(),
-        );
+        const p = params as Record<string, unknown>;
+        const made = await submitProposal(linked(o.channel), file, key, kind, p, now());
+        const line = p["line"];
+        if (kind === "line.remove" && typeof line === "string") {
+          o.removing?.(made.proposal_id, line);
+        }
+        return made;
       },
     ],
     [
@@ -431,18 +452,7 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
         if (typeof id !== "string" || !PROPOSAL_ID.test(id)) {
           throw new ProtocolError("bad_request", "proposal_id must be a proposal's id");
         }
-        joined(o.home);
-        const r = await ask(linked(o.channel), "proposal.get", { proposal_id: id });
-        const state = r["state"];
-        const reason = r["reason"];
-        if (
-          typeof state !== "string" ||
-          !PROPOSAL_STATES.includes(state) ||
-          (reason !== undefined && typeof reason !== "string")
-        ) {
-          throw new ProtocolError("internal", "the cloud's reply to proposal.get is not one");
-        }
-        return reason === undefined ? { state } : { state, reason };
+        return proposalState(o.home, o.channel, id);
       },
     ],
     [
