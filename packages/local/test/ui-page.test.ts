@@ -3324,4 +3324,204 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       dom.restore();
     }
   });
+
+  it("keeps reopened editor base hash intact when an in-flight rules.write returns after Cancel -> Edit", async () => {
+    const dom = installFakeDom([
+      "rules",
+      "rules-verdict",
+      "rules-edit-btn",
+      "rules-save-btn",
+      "rules-cancel-btn",
+    ]);
+    try {
+      const receipts: { msg: string; isError: boolean }[] = [];
+      const checks: Record<string, unknown>[] = [];
+      const writes: Record<string, unknown>[] = [];
+      const initialText = '{"limits":{"seat_hour":60}}';
+      const initialHash = "a".repeat(64);
+      const textX = '{"limits":{"seat_hour":50}}';
+      const hashX = "b".repeat(64);
+      const textY = '{"limits":{"seat_hour":55}}';
+      let diskText = initialText;
+      let diskHash = initialHash;
+      let releaseWrite!: () => void;
+      let writeGate = new Promise<void>((r) => {
+        releaseWrite = r;
+      });
+      let writeStarted!: () => void;
+      let writeStartedP = new Promise<void>((r) => {
+        writeStarted = r;
+      });
+      let blockNextWrite = true;
+      let nextWriteHash = hashX;
+
+      const page = {
+        line: "line-a",
+        view: "dev",
+        rules: { limits: { seat_hour: 60 } },
+        rulesRev: 1,
+        rulesEditing: false,
+        rulesEditText: "",
+        rulesSourceHeading: "",
+        rulesRawJson: initialText,
+        rawAccountsList: [],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const ctrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>, line?: string | null) => {
+          if (op === "rules.read") {
+            return {
+              ok: true as const,
+              result: {
+                path: `lines/${line}/rules.json`,
+                text: diskText,
+                hash: diskHash,
+              },
+            };
+          }
+          if (op === "rules.check") {
+            checks.push({ ...(params ?? {}), line });
+            if (params?.["base_hash"] !== diskHash) {
+              return {
+                ok: false as const,
+                error: { code: "file_changed", message: "rules file changed since rules.read" },
+              };
+            }
+            return {
+              ok: true as const,
+              result: {
+                ok: true,
+                problems: [],
+                widens: [],
+                lines: [],
+                takes_effect: true,
+                widens_sha256: null,
+              },
+            };
+          }
+          if (op === "rules.write") {
+            writes.push({ ...(params ?? {}), line });
+            if (blockNextWrite) {
+              blockNextWrite = false;
+              writeStarted();
+              await writeGate;
+            }
+            if (params?.["base_hash"] !== diskHash) {
+              return {
+                ok: false as const,
+                error: { code: "file_changed", message: "rules file changed since rules.read" },
+              };
+            }
+            diskText = String(params?.["text"] ?? "");
+            diskHash = nextWriteHash;
+            return { ok: true as const, result: { hash: diskHash } };
+          }
+          if (op === "rules.show") {
+            return {
+              ok: true as const,
+              result: {
+                line,
+                source: `lines/${line}/rules.json`,
+                rules: JSON.parse(diskText),
+                defaulted: [],
+              },
+            };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        showError: () => {},
+        showReceipt: (msg: string, isError = false) => receipts.push({ msg, isError }),
+        draw: () => {},
+      });
+
+      // 1. Change to X and click Save; pause while rules.write is in flight.
+      await ctrl.startRulesEdit();
+      const ed1 = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed1 !== null);
+      ed1.value = textX;
+      const saveXP = ctrl.saveEditedRules();
+      await writeStartedP;
+
+      // 2. Click Cancel, then Edit again: reads the old text and old base_hash.
+      ctrl.cancelRulesEdit();
+      assert.equal(page.rulesEditing, false);
+      await ctrl.startRulesEdit();
+      const ed2 = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed2 !== null);
+      assert.equal(ed2.value, initialText);
+      assert.equal(ctrl.isRulesDirty(), false);
+
+      // 3. First rules.write returns success (X is now on disk): must report saved receipt
+      //    but leave the reopened editor text, draft, and base_hash untouched.
+      releaseWrite();
+      await saveXP;
+
+      assert.ok(
+        receipts.some((r) => !r.isError && r.msg.includes("Saved rules for line-a")),
+        `expected saved receipt naming line-a, got: ${JSON.stringify(receipts)}`,
+      );
+      assert.equal(page.rulesEditing, true);
+      assert.equal(page.rulesEditText, initialText);
+      assert.equal(dom.doc.getElementById("rules-editor-input")?.value, initialText);
+      assert.equal(ctrl.isRulesDirty(), false);
+
+      // 4. Edit slightly to Y and Save: must still send initialHash and hit file_changed
+      //    instead of silently overwriting X on disk.
+      ed2.value = textY;
+      await ctrl.saveEditedRules();
+
+      assert.equal(checks.length, 2);
+      assert.equal(checks[1]?.["base_hash"], initialHash);
+      assert.equal(writes.length, 1, "second save must not overwrite X after file_changed");
+      assert.equal(diskText, textX);
+      assert.ok(
+        receipts.some(
+          (r) => r.isError && r.msg.includes("line-a") && r.msg.includes("file_changed"),
+        ),
+        `expected file_changed receipt naming line-a, got: ${JSON.stringify(receipts)}`,
+      );
+      assert.equal(dom.el("rules-verdict").hidden, false);
+      assert.equal(dom.el("rules-verdict").className, "rules-verdict is-bad");
+      assert.equal(dom.doc.getElementById("rules-editor-input")?.value, textY);
+
+      // 5. Cancel while rules.write is in flight without reopening Edit leaves read-only state intact.
+      ctrl.cancelRulesEdit();
+      await ctrl.startRulesEdit();
+      const ed3 = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed3 !== null);
+      assert.equal(ed3.value, textX);
+      writeGate = new Promise<void>((r) => {
+        releaseWrite = r;
+      });
+      writeStartedP = new Promise<void>((r) => {
+        writeStarted = r;
+      });
+      blockNextWrite = true;
+      nextWriteHash = "c".repeat(64);
+      ed3.value = textY;
+      const saveYP = ctrl.saveEditedRules();
+      await writeStartedP;
+      ctrl.cancelRulesEdit();
+      assert.equal(page.rulesEditing, false);
+      assert.equal(ctrl.getEditingLine(), null);
+      const receiptsBefore = receipts.length;
+      releaseWrite();
+      await saveYP;
+      assert.equal(page.rulesEditing, false);
+      assert.equal(ctrl.getEditingLine(), null);
+      assert.equal(dom.doc.getElementById("rules-editor-input"), null);
+      assert.ok(
+        receipts
+          .slice(receiptsBefore)
+          .some((r) => !r.isError && r.msg.includes("Saved rules for line-a")),
+        `expected saved receipt after Cancel-only, got: ${JSON.stringify(receipts.slice(receiptsBefore))}`,
+      );
+    } finally {
+      dom.restore();
+    }
+  });
 });

@@ -819,6 +819,7 @@ export function createOpsViewController(deps) {
       if (needsSeenHash && widensSha !== null) {
         writeParams["widens_sha256"] = widensSha;
       }
+      const cancelSeqBeforeWrite = getLineCancelSeq(line);
       inFlightWrites++;
       inFlightWritesByLine.set(line, (inFlightWritesByLine.get(line) ?? 0) + 1);
       let r;
@@ -889,6 +890,13 @@ export function createOpsViewController(deps) {
         ? `Saved rules for ${line} (live).`
         : `Saved draft rules for ${line} (not yet in effect).`;
       deps.showReceipt(savedMsg);
+
+      // If the user explicitly cancelled this line while rules.write was in flight
+      // (and possibly re-opened Edit on the previous revision), only report that the
+      // write landed; never alter the current editor, draft, or base hash.
+      if (getLineCancelSeq(line) !== cancelSeqBeforeWrite) {
+        return;
+      }
 
       const curDraft = draftsByLine.get(line);
       const liveText = isEditorMountedFor(line) ? currentEditorText() : null;
