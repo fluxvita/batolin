@@ -8,7 +8,7 @@
 // (it is a source's to send: batolin publish).
 
 import { MODES } from "@fluxvita/batolin-protocol/rules.ts";
-import { LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
+import { encodeSegment, LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Client } from "../../client.ts";
 import { type Sent, sentNotes } from "../../near-limit.ts";
 import { type Command, type CommandContext, UsageError } from "../command.ts";
@@ -33,6 +33,8 @@ export function bodyOrRefused(body: string): string {
 export interface SentResult extends Sent {
   id: string;
   duplicate: boolean;
+  /** Given to the hub for other computers (4.14). */
+  relayed?: boolean;
   deliveries: Delivery[];
   /** Its sender will be told how it ended (4.14). Absent from a batolin that does not know it. */
   notify?: true;
@@ -72,16 +74,32 @@ export function asWhom(
   );
 }
 
-/** Tells a person at a terminal where the answer will be: no session of theirs is told of it. */
-export function whereAnswered(
-  ctx: Pick<CommandContext, "stderr" | "json">,
-  client: Pick<Client, "caller">,
-): void {
+/**
+ * Tells a person at a terminal where the answer will be: no session of theirs is told of it. On a
+ * line shared with other computers they have a subject of their own, which the message sent says.
+ */
+export async function whereAnswered(
+  ctx: Pick<CommandContext, "stderr" | "json" | "signal">,
+  client: Pick<Client, "caller" | "request">,
+  id: string,
+): Promise<void> {
   const { caller } = client;
   if (caller.kind !== "operator" || ctx.json) return;
   if ((ctx.stderr as { isTTY?: boolean }).isTTY !== true) return;
+  let user: string | null = null;
+  try {
+    const p = { message_id: id, as: "object", mark_read: false };
+    const m = (await client.request("msg.get", p, { signal: ctx.signal })) as {
+      from?: { user?: string | null };
+    };
+    user = m.from?.user ?? null;
+  } catch {
+    // Sent all the same: a wrong place to look would be worse than none.
+    return;
+  }
+  const subject = user === null ? LOCAL_PERSON : `person.${encodeSegment(user)}`;
   ctx.stderr.write(
-    `batolin: an answer to you is kept here: batolin msg recent ${LOCAL_PERSON} --line ${caller.line}\n`,
+    `batolin: an answer to you is kept here: batolin msg recent ${subject} --line ${caller.line}\n`,
   );
 }
 
@@ -127,7 +145,7 @@ export const send: Command = {
     // One recipient: it either gets the message (with the mode estimated at accept) or the
     // publish fails with queue_full. A message to oneself has no delivery.
     emitSent(ctx, client, result);
-    whereAnswered(ctx, client);
+    await whereAnswered(ctx, client, result.id);
     if (values["notify"] === true && result.notify !== true) {
       ctx.stderr.write(
         "batolin: sent, but you will not be told when it is finished: the batolin that runs is older than this command; batolin start replaces it\n",

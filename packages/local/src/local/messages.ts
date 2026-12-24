@@ -184,6 +184,10 @@ export interface RelayPort {
   shared?(line: string): boolean;
   /** Messages were put out for the relay (after their commit): send them. */
   sent(): void;
+  /** The user this device is of there, by their stable identifier; null: not told yet. */
+  user(): string | null;
+  /** Whether the hub said on this connection that it takes envelope version 2 (0042). */
+  takesPeople(): boolean;
 }
 
 /** One delivery as msg.publish reports it (4.14): an estimate at accept time. */
@@ -347,15 +351,10 @@ export class Messages {
 
     const line = caller.line;
     const toPerson = subject.startsWith("person.");
-    // Envelope version 2 (0042) is not spoken with the hub yet: a person's messages stay on lines
-    // that are only here, also those to a seat of this computer, whose answer could not come back
-    // to the person on their others.
-    if ((person || toPerson) && this.o.relay?.isJoined(line) === true) {
-      throw new ProtocolError(
-        "not_allowed",
-        `line ${line} is shared with other computers: this version of batolin does not carry messages from or to a person on such a line yet`,
-      );
-    }
+    // Who the person is (0042): the user this device is of, on a line on the cloud; nobody else's
+    // on a line only here.
+    const user = person || toPerson ? this.userOn(line) : null;
+    const from = caller.kind === "operator" ? { kind: "person" as const, user } : fromOf(caller);
     if (caller.kind === "seat") this.registered(line, caller.name);
     else if (caller.kind === "source") this.sourceRegistered(line, caller.name);
     // 4.15 "发布的判断顺序", 6.2: on a line on the cloud shared with collaborators, a recipient
@@ -373,14 +372,13 @@ export class Messages {
         type: "rejected",
         line,
         subject,
-        from: fromOf(caller),
+        from,
         reason,
       });
       throw new ProtocolError("not_allowed", reason);
     }
     const rules = this.rulesOf(line);
     const parties = this.partiesOf(line);
-    const from = fromOf(caller);
     const actor: Actor = person
       ? { kind: "operator" }
       : { kind: caller.kind as "seat" | "source", name: caller.name };
@@ -397,8 +395,15 @@ export class Messages {
       throw new ProtocolError("not_allowed", verdict.reason);
     }
     // Only to its own user (6.2), who on a line only here is this one.
-    if (toPerson && subject !== LOCAL_PERSON) {
-      throw new ProtocolError("not_allowed", `on line ${line} a person is ${LOCAL_PERSON}`);
+    if (toPerson && subject !== personSubject(user)) {
+      throw new ProtocolError(
+        "not_allowed",
+        `on line ${line} a seat here writes to its own user only: ${personSubject(user)}`,
+      );
+    }
+    // And a person to their own seats only, whatever the rules open (the relay's to hold to).
+    if (person && to !== null && !this.isUsers(line, user, to, parties)) {
+      throw new ProtocolError("not_allowed", `${to} on line ${line} is another user's seat`);
     }
     const parsed = parseSubject(subject);
     const inbox = parsed.ok && parsed.value.kind === "seat" ? parsed.value.seat : null;
@@ -462,7 +467,17 @@ export class Messages {
     ) {
       throw new ProtocolError("unknown_name", `there is no seat ${inbox} on line ${line}`);
     }
-    const relayed = relay !== null && !here;
+    // A hub of an earlier batolin takes neither (0042): a person is told now, and a seat's answer
+    // stays here, where its person may read it. Not connected, it is not known: kept, and the
+    // refusal told when it comes.
+    const oldHub = relay !== null && relay.connected() && !relay.takesPeople();
+    if (person && !here && oldHub) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${inbox} is on another computer, and the batolin on the hub's computer does not carry a person's messages yet: upgrade batolin there`,
+      );
+    }
+    const relayed = relay !== null && !here && !(toPerson && oldHub);
     if (notify && relayed) {
       throw new ProtocolError(
         "not_allowed",
@@ -478,7 +493,7 @@ export class Messages {
     }
     // A Thread the relay delivers: not taken while a subscriber here is not one there yet. With
     // the relay out of reach it is delivered here by the table, those subscriptions included.
-    if (relayed && inbox === null && relay?.connected() === true) {
+    if (relayed && inbox === null && !toPerson && relay?.connected() === true) {
       const missing = this.o.unreached?.(line, subject) ?? [];
       if (missing.length > 0) {
         throw new ProtocolError(
@@ -545,7 +560,9 @@ export class Messages {
         publisher,
         parties,
       );
-    const sender: Sender = person ? "person:local" : `${caller.kind as "seat" | "source"}:${name}`;
+    const sender: Sender = person
+      ? `person:${user ?? "local"}`
+      : `${caller.kind as "seat" | "source"}:${name}`;
     const deliveries: NewDelivery[] = [];
     const reports: DeliveryReport[] = [];
     const limited: RunEvent[] = [];
@@ -641,6 +658,27 @@ export class Messages {
       ...(notify ? { notify: true } : {}),
       ...(near === null ? {} : { near_limit: near }),
     };
+  }
+
+  /**
+   * The user a person is on `line` (0042): by their stable identifier on one on the cloud, null on
+   * one only here. Throws while this device has not been told whose it is.
+   */
+  private userOn(line: string): string | null {
+    if (this.o.relay?.isJoined(line) !== true) return null;
+    const user = this.o.relay.user();
+    if (user !== null) return user;
+    throw new ProtocolError(
+      "offline",
+      `line ${line} is shared with other computers, and ${this.o.upstream?.() ?? "the cloud"} has not said yet whose this one is, which a person's message needs: try again once it is connected`,
+    );
+  }
+
+  /** Whether `seat` on `line` is `user`'s (6.2), as this device was told. */
+  private isUsers(line: string, user: string | null, seat: string, parties: Parties): boolean {
+    if (user === null || this.o.relay?.shared?.(line) !== true) return true;
+    const whose = partyOf(seat, parties);
+    return whose === (parties.collaborators.some((c) => c.user === user) ? user : null);
   }
 
   /**
@@ -1322,16 +1360,17 @@ export class Messages {
     const store = this.o.store;
     const line = message.line;
     const { from } = message;
-    // A person's is envelope version 2, which this device has not said it takes (5.10, 0042).
-    if (from.kind === "person") {
-      const none = [...new Set(to)].map((seat) => ({ seat, reason: "bad_request" }));
-      store.transaction(() => also?.(none));
-      return none;
+    if (message.subject.startsWith("person.")) {
+      this.receiveAnswer(message, acceptedAt, () => also?.([]));
+      return [];
     }
     const refused: { seat: string; reason: string }[] = [];
     const { rules, parties = NO_PARTIES } = this.o.rules.rules(line);
     const window = store.cloudLines.deliveredWindow(line, store.retention().dedupMs);
-    const sender: Sender = from.kind === "system" ? "system" : `${from.kind}:${from.name}`;
+    const sender: Sender =
+      from.kind === "system"
+        ? "system"
+        : `${from.kind}:${from.kind === "person" ? from.user : from.name}`;
     const deliveries: NewDelivery[] = [];
     const records: string[] = [];
     if (rules !== null) this.sync(line);
@@ -1357,15 +1396,16 @@ export class Messages {
           message.subject,
           {
             deliver: message.deliver as DeliveryMode,
-            origin: message.origin as "session" | "external",
+            origin: message.origin as MessageOrigin,
             capSet: store.messaging.caps(line, seat),
           },
           parties,
         ),
         rules as Rules,
         parties,
-        // A notice of the system's is no user's to cap across (refused above if not here).
-        from.kind === "system" ? seat : from.name,
+        // A notice of the system's is no user's to cap across (refused above if not here); a
+        // person's are to their own seats.
+        "name" in from ? from.name : seat,
         seat,
       );
       const urgent = urgentHere(message, seat, parties);
@@ -1386,6 +1426,27 @@ export class Messages {
     });
     if (deliveries.length > 0) this.onQueued(line, records);
     return refused;
+  }
+
+  /**
+   * A seat's answer to a person, from the relay (0042): kept, for its person to read here, and
+   * nobody woken. For this device's user only (a guardrail: the relay holds to it), once, and not
+   * past the retention.
+   */
+  private receiveAnswer(message: StoredMessage, acceptedAt: number, also: () => void): void {
+    const store = this.o.store;
+    const { line } = message;
+    const window = store.cloudLines.deliveredWindow(line, store.retention().dedupMs);
+    const user = this.o.relay?.user() ?? null;
+    const theirs =
+      message.from.kind === "seat" && user !== null && message.subject === personSubject(user);
+    store.transaction(() => {
+      if (theirs && this.now() - acceptedAt <= window) {
+        // Seen before, it is not kept twice (its id).
+        store.acceptInTransaction(message, []);
+      }
+      also();
+    });
   }
 
   /** Refused deliveries the relay has been told of (msg.reject answered): recorded. */
@@ -1431,7 +1492,10 @@ export class Messages {
     // rules of another user's names (they allow nothing there), and what lets them in is `open`
     // alone, checked below (6.2).
     const across = by !== null && partyOf(by, parties) !== partyOf(seat, parties);
-    if (!(across && rules.view === "collaborator") && !senderMay(rules, message, parties)) {
+    if (message.from.kind === "person") {
+      // Their own seats only, and every seat here is this device's user's (6.2).
+      if (message.from.user !== (this.o.relay?.user() ?? null)) return "not_allowed";
+    } else if (!(across && rules.view === "collaborator") && !senderMay(rules, message, parties)) {
       return "not_allowed";
     }
     if (this.now() - acceptedAt > window) return "expired";
@@ -1577,6 +1641,21 @@ export class Messages {
         });
       }
       return;
+    }
+    // To a person (0042): the device of theirs skipped, so that an answer missing there is seen.
+    for (const d of o.devices ?? []) {
+      this.record({
+        ts,
+        type: "limited",
+        line: m.line,
+        ...(seat === null ? {} : { seat }),
+        subject: m.subject,
+        message_id: m.id,
+        from: m.from,
+        device: d.device,
+        limited_by: d.limited_by,
+        reason: "the queue of that device in the relay is full",
+      });
     }
     const seats = o.seats.filter((s) => isName(s));
     for (const s of seats) {
@@ -1762,11 +1841,11 @@ const ORIGIN: Record<StoredMessage["from"]["kind"], MessageOrigin> = {
   ...{ seat: "session", source: "external", person: "person", system: "system" },
 };
 
-function fromOf(
-  caller: { kind: "seat" | "source"; name: string; instance?: string } | { kind: "operator" },
-): StoredMessage["from"] {
-  // Not the operating system's user name: on a line only here it is nobody else's (0042).
-  if (caller.kind === "operator") return { kind: "person", user: null };
+function fromOf(caller: {
+  kind: "seat" | "source";
+  name: string;
+  instance?: string;
+}): StoredMessage["from"] {
   return caller.kind === "seat"
     ? { kind: "seat", name: caller.name, instance: caller.instance ?? "" }
     : { kind: "source", name: caller.name };
@@ -1775,8 +1854,12 @@ function fromOf(
 /** The subject an answer to a message goes to (4.6): its sender's; null for one that takes none. */
 export function answerTo(from: StoredMessage["from"]): string | null {
   if (from.kind === "seat") return `seat.${from.name}`;
-  if (from.kind !== "person") return null;
-  return from.user === null ? LOCAL_PERSON : `person.${encodeSegment(from.user)}`;
+  return from.kind === "person" ? personSubject(from.user) : null;
+}
+
+/** The subject a person is written to on (4.3): null, the person of a line only here. */
+function personSubject(user: string | null): string {
+  return user === null ? LOCAL_PERSON : `person.${encodeSegment(user)}`;
 }
 
 function bad(message: string): ProtocolError {

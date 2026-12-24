@@ -640,6 +640,8 @@ export class LocalProcess {
                       ),
                     shared: (line: string) => shared({ lines: store.cloudLines }, line),
                     sent: () => void extra.outbox?.send(),
+                    user: () => store.cloudLines.selfUser(),
+                    takesPeople: () => cloud.takesPeople(),
                   },
                 }),
           });

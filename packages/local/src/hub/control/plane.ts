@@ -253,7 +253,9 @@ export interface ControlView {
   /** The devices taking part in the line (a revoked one takes part in none). */
   devicesOf(line: string): string[];
   /** A device's user and whether it is revoked, or null if there is no such device. */
-  deviceInfo(device: string): { user: string; revoked: boolean } | null;
+  deviceInfo(device: string): { user: string; revoked: boolean; name: string } | null;
+  /** A user's stable identifier (`<provider>:<account>`), or null: who a person is (0042). */
+  stableUser(user: string): string | null;
   /** A line's collaborators, as the rules functions take them (6.1): whose names are whose. */
   parties(line: string): Parties;
   /** A line's version changed (rules, names, subscriptions, retention). */
@@ -271,11 +273,13 @@ export interface ControlView {
    * A message is sent to seat `name` of `line`, registered by no device (5.10 "发给持有前缀下的
    * 新名字"): registered now for the device holding a prefix it falls under, as name.register
    * would (its checks, and that device's names under the prefix below its max_names). Null when
-   * no prefix is held over it; the refusal's code otherwise (nothing registered).
+   * no prefix is held over it; the refusal's code otherwise (nothing registered). `takes`: whether
+   * the holding device can take the message at all (unsupported_target when not, 0042).
    */
   registerHeld?(
     line: string,
     name: string,
+    takes?: (device: string) => boolean,
   ): { holder: number } | { refused: string; message: string } | null;
   /**
    * A collaborator was removed from a line, or left it (5.10 collaborator.remove): what their
@@ -1784,11 +1788,11 @@ export class ControlPlane implements ControlView {
     return partiesOf(this.db, line);
   }
 
-  deviceInfo(device: string): { user: string; revoked: boolean } | null {
-    const d = this.db.prepare("SELECT user, revoked_at FROM devices WHERE id = ?").get(device) as
-      | { user: string; revoked_at: string | null }
-      | undefined;
-    return d === undefined ? null : { user: d.user, revoked: d.revoked_at !== null };
+  deviceInfo(device: string): { user: string; revoked: boolean; name: string } | null {
+    const d = this.db
+      .prepare("SELECT user, revoked_at, name FROM devices WHERE id = ?")
+      .get(device) as { user: string; revoked_at: string | null; name: string } | undefined;
+    return d === undefined ? null : { user: d.user, revoked: d.revoked_at !== null, name: d.name };
   }
 
   onChange(listener: (line: string, version: number) => void): () => void {
@@ -2124,6 +2128,7 @@ export class ControlPlane implements ControlView {
   registerHeld(
     line: string,
     name: string,
+    takes?: (device: string) => boolean,
   ): { holder: number } | { refused: string; message: string } | null {
     if (!isName(name)) return null;
     let result: { holder: number } | { refused: string; message: string } | null = null;
@@ -2169,6 +2174,13 @@ export class ControlPlane implements ControlView {
         .get(line, hold.device, hold.prefix.length, hold.prefix, hold.prefix.length) as {
         n: number;
       };
+      if (takes?.(hold.device) === false) {
+        result = {
+          refused: "unsupported_target",
+          message: `the batolin on the device of ${name} does not take this message yet`,
+        };
+        return;
+      }
       if (Number(under.n) >= Number(hold.max_names)) {
         result = {
           refused: "limit_reached",

@@ -483,12 +483,21 @@ export const RELAY_SOURCE_DEDUP = `
   CREATE INDEX source_dedup_by_expiry ON source_dedup (expires_at);
 `;
 
+/**
+ * The envelope versions each device said it reads in its last hello (5.10 `envelope_versions`, a
+ * JSON array): asked when a message from or to a person is routed, its device connected or not.
+ */
+export const RELAY_ENVELOPE_VERSIONS = `
+  ALTER TABLE relay_devices ADD COLUMN envelope_versions TEXT NOT NULL DEFAULT '[1]';
+`;
+
 export const RELAY_MIGRATIONS: readonly string[] = [
   CREATED,
   RELAY_QUEUES,
   RELAY_PUSHED,
   RELAY_SEND_EXPIRY,
   RELAY_SOURCE_DEDUP,
+  RELAY_ENVELOPE_VERSIONS,
 ];
 
 /**
