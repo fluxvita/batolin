@@ -867,9 +867,15 @@ export class LocalProcess {
         : this.lineRemovalOver(store, extra.config, this.rules);
     // Cut short by a config.json that could not be changed: on with it once that is mended.
     store?.onEvent((e) => {
-      if (e.type === "files" && e.line === undefined && !this.isStopped) {
-        queueMicrotask(() => this.lineRemoval?.resume());
-      }
+      if (e.type !== "files" || e.line !== undefined) return;
+      queueMicrotask(() => {
+        try {
+          this.lineRemoval?.resume();
+        } catch (err) {
+          // The store closed meanwhile (stopping): the next start goes on with it.
+          log.write(`removing lines: going on failed: ${String(err)}`);
+        }
+      });
     });
     extra.planned?.on(() => {
       status?.launcherPlanned();
