@@ -58,12 +58,13 @@ export const CLEARED: readonly string[] = [
  * The tables with a line that keep their rows, and why: the run log holds no message's text
  * (4.13); a credential stays, revoked, as its hash alone, so that a program that still has it is
  * refused as after seat.unregister; cloud_lines goes when the line is left, before this; and what
- * is said here.
+ * is said here. line_gone is what the line's sessions are still to be told (line-gone.ts).
  */
 export const KEPT: readonly string[] = [
   "cloud_lines",
   "credentials",
   "events",
+  "line_gone",
   "line_removals",
   "removed_lines",
 ];

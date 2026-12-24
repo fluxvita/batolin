@@ -1738,16 +1738,20 @@ export class LocalProcess {
         // Instances of ours only; a session a person opened goes on (4.13, step 2).
         const until = Date.now() + HAND_OVER_MS;
         for (;;) {
+          // Not done: the next process asks again, and only then goes on.
+          if (this.isStopped) throw new Error("the local process is stopping");
           const left = this.launcher?.stopLine(line) ?? 0;
-          if (left === 0 || this.isStopped) return;
+          if (left === 0) break;
           if (Date.now() >= until) {
             this.log.write(
               `removing the line ${line}: ${left} of its instances did not stop in time`,
             );
-            return;
+            break;
           }
           await new Promise((res) => setTimeout(res, 100));
         }
+        // Said to each once it has to do with batolin again; noted while its seat is known.
+        this.lineGone?.note(line);
       },
       cleared: (line) => this.callers.lineRemoved(line),
       undeclare: (line) => undeclareLine(this.editsOf(config, rules), line),
