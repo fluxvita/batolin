@@ -232,11 +232,15 @@ test("dsh closed, the adapter restarted: messages wait in the queue, then arrive
   const r = await rig(t);
   const stop = await r.start();
   const first = r.open();
-  await until(() => r.push()?.length === 2);
+  await until(() => r.push()?.length === 3);
   const zero = await r.send("zero");
   await until(() => r.stage(zero) === "confirmed");
   // What the person is shown comes through as the local process made it (4.14 `shown`).
-  assert.deepEqual(first.shown, [{ sender: "orch", session: "default:orch", text: "zero" }]);
+  // With it may come the notice of which seat the session is: passive, along with what wakes it.
+  assert.equal(first.shown.length, 1);
+  const { sender, text } = first.shown[0] as { sender: string; text: string };
+  assert.match(sender, /^orch(, system)?$/);
+  assert.match(text, /^(From orch\n {2})?zero/);
   first.close();
   await until(() => r.push()?.length === 0);
   const one = await r.send("one");
@@ -260,7 +264,7 @@ test("dsh closed while the adapter was down: back to the queue, not given up", a
   const r = await rig(t);
   const stop = await r.start();
   const first = r.open();
-  await until(() => r.push()?.length === 2);
+  await until(() => r.push()?.length === 3);
   await stop();
   first.close();
   await r.start();
@@ -281,7 +285,7 @@ test("dsh closed before it answered, 9 times: unconfirmed at once; the next stil
   await r.start();
   for (let i = 1; i <= 9; i++) {
     const dsh = r.open(false);
-    await until(() => r.push()?.length === 2);
+    await until(() => r.push()?.length === 3);
     const id = await r.send(`lost ${i}`);
     const told = r.waited(id);
     await until(() => dsh.texts.length === 1);
@@ -292,7 +296,10 @@ test("dsh closed before it answered, 9 times: unconfirmed at once; the next stil
     assert.deepEqual([r.stage(id), r.failures(id)], ["unconfirmed", 0]);
   }
   // Written to the run log, with the instance it was given to and the adapter's class.
-  const logged = r.log().filter((e) => e.type === "unconfirmed");
+  // Its own messages': a notice that went along with one is unconfirmed as well.
+  const logged = r
+    .log()
+    .filter((e) => e.type === "unconfirmed" && e.subject?.startsWith("seat.") === true);
   assert.equal(logged.length, 9);
   const { ts: _ts, message_id: _id, ...entry } = logged[0] as unknown as Record<string, unknown>;
   assert.deepEqual(entry, {
@@ -316,7 +323,7 @@ test("a plugin that never answers, 9 times: unconfirmed; the next still goes", a
   const r = await rig(t);
   await r.start(20);
   const mute = r.open(false);
-  await until(() => r.push()?.length === 2);
+  await until(() => r.push()?.length === 3);
   for (let i = 1; i <= 9; i++) {
     const id = await r.send(`lost ${i}`);
     assert.equal(await r.waited(id), "delivery_unconfirmed");

@@ -519,8 +519,8 @@ export class Delivery {
    * The batch to push to the seat next (4.6, 4.14 `deliver`), if any. Each message's mode from
    * its capabilities (push and take, 4.6 item 4) and the usage limits: now and turn go by push
    * when push can do them (otherwise they are the taker's); passive ones only go along, while
-   * the seat is idle and its taker can take them (they are the next turn's, and cannot be
-   * pushed on their own). One mode per batch, now before turn, `external` apart, within the
+   * the seat is idle and its taker can take them, or its push can have them (4.14: they are the
+   * next turn's, and are never pushed on their own). One mode per batch, now before turn, `external` apart, within the
    * batch limit.
    */
   private nextPush(

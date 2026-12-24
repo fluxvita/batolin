@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
+import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
 import { type RequestContext, Written } from "../src/local/connections.ts";
 import {
   type Batch,
@@ -845,6 +846,9 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
     push: DeliveryPort["push"],
     log?: (l: string) => void,
     caps: Capabilities = { push: ["now", "turn"], take: [], confirms: false },
+    stateOf: () => string = () => "idle",
+    /** When its adapter last observed it, as States has it. */
+    observedAt: () => number | null = () => null,
   ) {
     const w = await world(t);
     await w.seat("dev", caps);
@@ -863,7 +867,8 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
       messages,
       usage,
       port: { push },
-      stateOf: () => "idle",
+      stateOf,
+      adapterObservedAt: observedAt,
       pushed: (_l, seat) => pushedTo.push(seat),
       truncateBytes: () => 300_000,
       ...(log === undefined ? {} : { log }),
@@ -946,6 +951,55 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
     await until(() => logged.length === 1);
     assert.match(logged[0] as string, /disk full/);
     assert.equal(stageOf(r.w.store, id, "dev"), "queued");
+  });
+
+  // Fails if passive messages, for a host whose push has them (dsh, 4.14), are pushed by themselves
+  // (they would wake the session), come into a turn that runs, or do not come with what wakes it;
+  // or if a hundred that waited are not kept to a batch's limit, the rest left for the next.
+  it("push with passive: only along with what wakes; a hundred, a batch at a time", async (t) => {
+    const pushes: Batch[] = [];
+    let state: "idle" | "working" = "idle";
+    let observed = 0;
+    const r = await rig(
+      t,
+      (_l, _s, b) => {
+        pushes.push(b);
+        return Promise.resolve(true);
+      },
+      undefined,
+      { push: ["now", "turn", "passive"], take: [], confirms: false },
+      () => state,
+      () => observed,
+    );
+    const ids = async (n: number) => {
+      r.d.pushFor("default", "dev");
+      await until(() => pushes.length === n);
+      await sleep(30);
+      assert.equal(pushes.length, n, "one push, and nothing after it by itself");
+      return (pushes[n - 1] as Batch).ids;
+    };
+    const held: string[] = [];
+    for (let i = 0; i < 100; i++) held.push(await r.send(`${i} ${"x".repeat(20_000)}`, "passive"));
+    r.d.pushFor("default", "dev");
+    await sleep(50);
+    assert.equal(pushes.length, 0, "nothing for them alone");
+    state = "working";
+    const now = await r.send("into the turn", "now");
+    assert.deepEqual(await ids(1), [now], "not into a turn that runs");
+    state = "idle";
+    const came: string[] = [];
+    for (let n = 2; came.length < 100 && n < 9; n++) {
+      // Seen idle again: before that, what the last push woke is not over.
+      observed = Date.now() + 1000;
+      const wakes = await r.send(`wake ${n}`, "turn");
+      const [first, ...along] = await ids(n);
+      assert.equal(first, wakes);
+      assert.ok(along.length > 0);
+      assert.ok(Buffer.byteLength(JSON.stringify((pushes[n - 1] as Batch).text)) <= LIMITS.batch);
+      came.push(...along);
+    }
+    assert.deepEqual(came, held, "each once, in order");
+    assert.ok(pushes.length > 2, "more than one batch");
   });
 
   // Fails if a turn message is pushed when only the taker can do turn (push now, take turn).
