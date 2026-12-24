@@ -165,11 +165,21 @@ describe("NoticeKeeper", () => {
     assert.deepEqual([r.acks, store.acked(DEVICE)], [[6, 5, 6, 1], 1]);
     const all = [...events.slice(1), "passkey.counter_regressed", "passkey.added", "passkey.reset"];
     assert.deepEqual(unshown(), all);
+    // The highest seq there can be, as a false hub may give: numbered anew all the same.
+    await hello([notice(Number.MAX_SAFE_INTEGER, "passkey.added", { at: 1 })]);
+    await hello([notice(1, "passkey.removed")], one);
+    assert.deepEqual(unshown(), [...all, "passkey.added", "passkey.removed"]);
+    assert.equal(store.acked(DEVICE), 1);
+    assert.deepEqual(
+      store.unshown(DEVICE).map((n) => n.seq),
+      [-6, -5, -4, -3, -2, -1, 1],
+      "dense, not farther down each time",
+    );
     // Another device's stay as they are.
     r.setDevice(OTHER);
     await hello([notice(2)]);
     r.setDevice(DEVICE);
-    await hello([], one);
+    await hello([], two);
     r.setDevice(OTHER);
     await hello([notice(2)]);
     assert.deepEqual([store.acked(OTHER), store.unshown(OTHER).length], [2, 1]);

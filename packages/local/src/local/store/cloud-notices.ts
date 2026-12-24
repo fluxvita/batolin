@@ -72,6 +72,9 @@ export const APPROVAL_RETENTION_MS = 30 * 24 * 3600 * 1000;
 /** How long a notice is kept: as long as the cloud keeps it (5.10, 90 days). */
 export const NOTICE_RETENTION_MS = 90 * 24 * 3600 * 1000;
 
+/** 2^62, as SQL reads it: farther from 0 than any seq (2^53 at most) in either direction. */
+const FAR = "4611686018427387904";
+
 export class CloudNotices {
   private readonly db: DatabaseSync;
   private readonly now: () => number;
@@ -161,15 +164,23 @@ export class CloudNotices {
         .get(deviceId) as { id: string } | undefined;
       const other = said?.id !== id;
       if (other) {
-        // All below 0, and below every number there now: no two meet on the way.
-        const { by } = this.db
-          .prepare(
-            "SELECT max(max(seq), max(seq) - min(seq)) + 1 AS by FROM cloud_notices WHERE device_id = ?",
-          )
-          .get(deviceId) as { by: number | null };
+        // Counted anew as -n to -1, in their order: by way of numbers far below any other, so that
+        // no two meet. Done in SQL: a seq near 2^53, which a hub may give, is past what JS reads.
         this.db
-          .prepare("UPDATE cloud_notices SET seq = seq - ? WHERE device_id = ?")
-          .run(by ?? 0, deviceId);
+          .prepare(
+            `UPDATE cloud_notices SET seq = r.n - ${FAR}
+             FROM (SELECT rowid AS id, row_number() OVER (ORDER BY seq) AS n
+                   FROM cloud_notices WHERE device_id = ?) AS r
+             WHERE cloud_notices.rowid = r.id`,
+          )
+          .run(deviceId);
+        this.db
+          .prepare(
+            `UPDATE cloud_notices SET seq = seq + ${FAR} - 1
+               - (SELECT count(*) FROM cloud_notices WHERE device_id = ?1)
+             WHERE device_id = ?1`,
+          )
+          .run(deviceId);
         this.db.prepare("DELETE FROM cloud_notice_cursor WHERE device_id = ?").run(deviceId);
         this.db
           .prepare(
