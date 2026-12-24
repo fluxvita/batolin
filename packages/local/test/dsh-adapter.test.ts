@@ -1352,7 +1352,11 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
       // As msg.publish answers: each seat it goes to.
       const to = params["reply_to"] === undefined ? ["orch", "dev"] : ["orch"];
       const deliveries = to.map((seat) => ({ seat, mode: "turn" }));
-      return { id: "01JABCDEFGHJKMNPQRSTVWXYZ0", deliveries };
+      const near = { limit: "line_day", left: 5, max: 100, resets_at: null };
+      return {
+        ...{ id: "01JABCDEFGHJKMNPQRSTVWXYZ0", deliveries },
+        ...(to.length === 1 ? { near_limit: near } : {}),
+      };
     }
     return {};
   });
@@ -1393,6 +1397,11 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
   const reply = await publish({ session_id: S2, action: "reply", id: "WXYZ0", text: "done" });
   // Whom it went to, for the tool's card: one seat, never a guess among several.
   assert.deepEqual([reply["to"], several["to"]], ["orch", undefined]);
+  // What the usage limits do to it (4.10), in words; nothing when there is plenty.
+  assert.deepEqual(
+    [reply["note"], several["note"]],
+    ["This computer has 5 of 100 wake-ups left today on line default.", undefined],
+  );
   const asked = p.ops("adapter.publish").map((o) => o.params);
   assert.deepEqual(asked, [
     { line: "default", seat: "review", instance: "2.1", subject: "seat.orch", body: "hi" },

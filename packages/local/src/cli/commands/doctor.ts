@@ -37,6 +37,7 @@ import { currentHosts, goneHost } from "../../local/host-exe.ts";
 import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { NO_BATOLIN, sandboxWrites } from "../../local/writable.ts";
+import { comeBack, dayOf, dayText, nearStep } from "../../near-limit.ts";
 import {
   type Config,
   type DeclaredSeat,
@@ -367,6 +368,24 @@ interface SeatObject {
   failed_deliveries?: number | null;
   /** The instance's account, its configuration directory (an operator's object, 4.14). */
   account?: string | null;
+}
+
+/** The line's wake-ups of the day, nearly used up or used up (4.10): said once for the line. */
+export function dayCheck(line: string, objects: readonly object[]): Finding[] {
+  const day = dayOf(objects);
+  const text = day === null ? null : dayText(day, line);
+  if (day === null || text === null) return [];
+  const used = nearStep(day) === "used_up";
+  return [
+    {
+      level: used ? "warning" : "info",
+      code: "line_day",
+      host: line,
+      message:
+        `${text}${used ? ": until then messages wake no session here, and wait for its next turn" : comeBack(day)}. ` +
+        "To allow more, raise limits.line_day in the line's rules (batolin rules show)",
+    },
+  ];
 }
 
 /** Whether a session's name is a seat's, `<line>:<seat>` (4.2). */
@@ -1010,6 +1029,7 @@ export async function doctorReport(
       if (!declared) continue;
       checks.push(...shortenedChecks(await lastShortened(there, seat, String(local.started_at))));
     }
+    checks.push(...dayCheck(line, objects));
     checks.push(
       ...seatChecks(
         objects,
