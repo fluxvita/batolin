@@ -163,7 +163,8 @@ function summaryOf(args, r) {
     return \`This session is seat \${r.status?.seat} on line \${r.status?.line}; \${link}.\`;
   }
   if (args.action === "join" || args.action === "leave") return joinSummary(args, r);
-  return args.action === "reply" ? \`Replied (id \${r.id}).\` : \`Sent to \${args.to} (id \${r.id}).\`;
+  const note = typeof r.note === "string" ? \` \${r.note}\` : "";
+  return args.action === "reply" ? \`Replied (id \${r.id}).\${note}\` : \`Sent to \${args.to} (id \${r.id}).\${note}\`;
 }
 
 /** Characters a terminal would act on, or that are there without being seen: shown as "?". */
