@@ -76,13 +76,13 @@ const CHUNK_BYTES = 512 * 1024;
 
 /**
  * What a hand-over hands over, in this order (5.11: the accounts, the devices, the confirm keys'
- * public keys, the lines, the rules, the names, the subscriptions, the notices, the relay's
- * queue). Not handed over: tokens and what only guards against floods (access_tokens, dpop_jti,
- * rate_counts, code_failures), what a LAN hub does not use (device_authorizations, join_keys,
- * invites), the joins waiting (they join again), the proposals still pending (cancelled), what
- * each device last said of the hub's storage version (lan_device_schemas: the new hub learns it
- * from each next hello, 0040), and the databases' own bookkeeping (meta, but for the
- * administrator).
+ * public keys, the lines, the rules, the names, the prefixes held for wildcard seats, the
+ * subscriptions, the notices, the relay's queue). Not handed over: tokens and what only guards
+ * against floods (access_tokens, dpop_jti, rate_counts, code_failures), what a LAN hub does not
+ * use (device_authorizations, join_keys, invites), the joins waiting (they join again), the
+ * proposals still pending (cancelled), what each device last said of the hub's storage version
+ * (lan_device_schemas: the new hub learns it from each next hello, 0040), and the databases' own
+ * bookkeeping (meta, but for the administrator).
  */
 export const HANDED_OVER: readonly { db: "control" | "relay"; table: string; where?: string }[] = [
   { db: "control", table: "users" },
@@ -97,6 +97,7 @@ export const HANDED_OVER: readonly { db: "control" | "relay"; table: string; whe
   { db: "control", table: "device_lines" },
   { db: "control", table: "names" },
   { db: "control", table: "name_holders" },
+  { db: "control", table: "name_holds" },
   { db: "control", table: "removed_lines" },
   { db: "control", table: "subscriptions" },
   { db: "control", table: "user_notices" },
