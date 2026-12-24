@@ -240,6 +240,15 @@ describe("batolin send by a person", () => {
       assert.equal(r.code, EXIT.ok, r.err);
       const id = r.out.split("\n")[0] ?? "";
       assert.deepEqual(w.store.getMessage(id)?.from, { kind: "person", user: null });
+      // Where the answer will be, to who is there to read it.
+      const where = /kept here: batolin (msg recent person\.local --line default)\n/.exec(r.err);
+      assert.equal(where !== null, tty, r.err);
+      if (where === null) continue;
+      const { credential } = w.store.identities.issueCredential("seat", "default", "dev");
+      const dev = await w.open({ credential });
+      ok(await dev.request("msg.publish", { subject: "person.local", body: "it is green" }));
+      const shown = await cli((where[1] as string).split(" "), env);
+      assert.match(shown.out, /it is green/, "as it says");
     }
   });
 });
