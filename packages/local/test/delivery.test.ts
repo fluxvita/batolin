@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
+import { parseEnvelope } from "@fluxvita/batolin-protocol/message.ts";
+import { envelopeOf } from "../src/cloud/outbox.ts";
 import { Written } from "../src/local/connections.ts";
 import {
   type Batch,
@@ -9,6 +11,7 @@ import {
   type DeliveryPort,
   type GatherMs,
   MAX_ATTEMPTS,
+  MAX_PENDING_BATCHES,
 } from "../src/local/delivery.ts";
 import { LocalProcess } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
@@ -1240,5 +1243,118 @@ describe("gathering what is pushed (4.6)", () => {
       [kept, notice],
     );
     assert.equal(r.pushed.length, 0);
+  });
+
+  const urgent = async (conn: RawConn, body: string, more: Record<string, unknown> = {}) =>
+    ok(await conn.request("msg.publish", { subject: "seat.dev", body, urgent: true, ...more }))[
+      "id"
+    ] as string;
+
+  // Fails if an urgent message waits, arrives before what its sender sent earlier, or takes along
+  // what need not go: another sender's, or what goes in another way.
+  it("urgent: at once, after its sender's earlier ones; the others wait on", async (t) => {
+    const r = await rig(t, { idle: LONG, busy: LONG });
+    const orch = await r.w.seat("lead");
+    const from = async (body: string, deliver = "now") =>
+      ok(await orch.request("msg.publish", { subject: "seat.dev", body, deliver }))["id"] as string;
+    for (const state of ["working", "idle"]) {
+      r.at.state = state;
+      const other = await r.send("another's");
+      const turn = await from("later", "turn");
+      const go = await from("do it");
+      const stop = await urgent(orch, "stop");
+      const after = await from("then this");
+      r.d.queued("default", ["dev"]);
+      await until(() => r.pushed.length > 0);
+      await sleep(50);
+      assert.deepEqual(
+        r.pushed.splice(0).map((p) => p.ids),
+        [[go, stop]],
+        state,
+      );
+      const handed = r.w.store.events().filter((e) => e.type === "handed" && e.message_id === stop);
+      assert.deepEqual(
+        handed.map((e) => [e.urgent, e.urgent_ignored]),
+        [[true, undefined]],
+      );
+      for (const id of [other, turn, after]) {
+        assert.equal(stageOf(r.w.store, id, "dev"), "queued", state);
+        r.w.store.messaging.setStage(id, "dev", "confirmed");
+      }
+    }
+  });
+
+  // Fails if an urgent message of one mode takes along its sender's earlier one of another.
+  it("urgent: what was sent in another mode waits on", async (t) => {
+    const r = await rig(t, { idle: LONG, busy: LONG });
+    r.at.state = "working";
+    const orch = await r.w.seat("lead");
+    const body = { subject: "seat.dev", body: "now", deliver: "now" };
+    ok(await orch.request("msg.publish", body));
+    const turn = await urgent(orch, "turn", { deliver: "turn" });
+    r.d.queued("default", ["dev"]);
+    await until(() => r.pushed.length > 0);
+    await sleep(50);
+    assert.deepEqual(
+      r.pushed.map((p) => p.ids),
+      [[turn]],
+    );
+  });
+
+  // Fails if urgent passes a cap: the recipient's, or the limit on unfinished batches.
+  it("urgent passes no limit", async (t) => {
+    const r = await rig(t, { idle: LONG, busy: LONG });
+    r.at.state = "working";
+    const orch = await r.w.seat("lead");
+    for (let i = 0; i < MAX_PENDING_BATCHES; i++) {
+      await urgent(orch, `${i}`);
+      r.d.queued("default", ["dev"]);
+      await until(() => r.pushed.length === i + 1);
+    }
+    const ninth = await urgent(orch, "9");
+    r.d.queued("default", ["dev"]);
+    await sleep(50);
+    assert.equal(r.pushed.length, MAX_PENDING_BATCHES);
+    r.d.turnStarted("default", "dev");
+    r.d.pushFor("default", "dev");
+    await until(() => r.pushed.length === MAX_PENDING_BATCHES + 1);
+    assert.deepEqual(r.pushed.at(-1)?.ids, [ninth]);
+    r.w.store.messaging.setCap("default", "dev", "seat.dev", "passive");
+    const capped = await urgent(orch, "capped");
+    r.d.queued("default", ["dev"]);
+    await sleep(50);
+    assert.equal(r.pushed.length, MAX_PENDING_BATCHES + 1);
+    assert.equal(stageOf(r.w.store, capped, "dev"), "queued");
+  });
+
+  // Fails if urgent is lost on the way (the message, the run log, the envelope for the relay),
+  // is said of a message without it, or is taken from who may not say it.
+  it("urgent: kept and logged; for a seat, to a seat, true or false", async (t) => {
+    const w = await world(t, { version: 1, sources: GH });
+    await w.seat("dev", TAKE_ALL);
+    const orch = await w.seat("orch");
+    const id = await urgent(orch, "stop");
+    const plain = await urgent(orch, "no hurry", { urgent: false });
+    const m = w.store.getMessage(id);
+    assert.equal(m?.urgent, true);
+    assert.equal(parseEnvelope(envelopeOf(m)).urgent, true);
+    assert.equal(w.store.getMessage(plain)?.urgent, undefined);
+    w.local.delivery?.takeBatches("default", "dev", "turn_start", 1 << 20);
+    const says = (of: string) =>
+      w.store
+        .events()
+        .filter((e) => e.message_id === of)
+        .map((e) => [e.type, e.urgent, e.urgent_ignored]);
+    assert.deepEqual(says(id), [["accepted", true, undefined]]);
+    assert.deepEqual(says(plain), [["accepted", undefined, undefined]]);
+    const gh = await w.source("gh");
+    const refused: [RawConn, Record<string, unknown>][] = [
+      [gh, { subject: "t.gh.x", dedup_key: "k", urgent: false }],
+      [orch, { subject: "t.gh.x", urgent: true }],
+      [orch, { subject: "seat.dev", urgent: "yes" }],
+    ];
+    for (const [conn, p] of refused) {
+      assert.equal(code(await conn.request("msg.publish", { body: "x", ...p })), "bad_request");
+    }
   });
 });
