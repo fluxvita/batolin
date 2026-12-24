@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
 import type { Conn, RequestContext } from "../src/local/connections.ts";
-import { Delivery } from "../src/local/delivery.ts";
+import { Delivery, MAX_PENDING_BATCHES } from "../src/local/delivery.ts";
 import { States } from "../src/local/states.ts";
 import { ENTERED_MAX, markersIn } from "../src/markers.ts";
 import { AT_ONCE, assertNotRoot, testDeclaration, until } from "./helpers.ts";
@@ -42,7 +43,7 @@ describe("the markers in a text", () => {
 });
 
 /** A Claude Code session on `dev`, its States and Delivery wired as the local process does it. */
-async function rig(t: TestContext) {
+async function rig(t: TestContext, fullMs?: number) {
   const w = await world(t);
   const instance = w.store.identities.newInstance(
     "default",
@@ -64,6 +65,7 @@ async function rig(t: TestContext) {
     store: w.store,
     messages,
     gather: AT_ONCE,
+    ...(fullMs === undefined ? {} : { fullMs }),
     port: {
       push: async (_line, _seat, batch) => {
         pushed.push({ ids: batch.ids, markers: markersIn(batch.text) });
@@ -86,12 +88,16 @@ async function rig(t: TestContext) {
   const adapter: Caller = { kind: "adapter", host: "claude-code" };
   const own: Caller = { kind: "seat", line: "default", name: "dev", instance: instance.instance };
   let seq = Date.now();
-  const say = (caller: Caller, frame: Record<string, unknown>) =>
-    report({
+  const say = (caller: Caller, frame: Record<string, unknown>) => {
+    // Each at a time of its own: of two in one millisecond, which came later is not known.
+    while (Date.now() <= seq);
+    seq = Date.now();
+    return report({
       conn: {} as Conn,
       caller,
-      request: { id: "r", op: "seat.report", frame: { seq: ++seq, ...frame } },
+      request: { id: "r", op: "seat.report", frame: { seq, ...frame } },
     });
+  };
   const list = (status: string) =>
     say(adapter, {
       ...{ line: "default", seat: "dev", instance: instance.instance },
@@ -100,8 +106,8 @@ async function rig(t: TestContext) {
   /** The hook at a prompt: what is in it, or `null` for a hook that does not say. */
   const prompt = (entered: string[] | null) =>
     say(own, { observed: { turn: "start" }, ...(entered === null ? {} : { entered }) });
-  const stop = () => {
-    say(own, { observed: { turn: "end", background_tasks: 0 } });
+  const stop = (tasks = 0) => {
+    say(own, { observed: { turn: "end", background_tasks: tasks } });
     list("idle");
   };
   const send = async (deliver = "now") => {
@@ -207,6 +213,7 @@ describe("what entered, as the hook says it", () => {
     for (const one of all) {
       r.stop();
       r.prompt([one.marker]);
+      assert.ok(all.every((x) => r.row(x.id)?.stage === "handed"));
     }
     assert.deepEqual(
       all.map((x) => r.entered(x.id)),
@@ -240,6 +247,69 @@ describe("what entered, as the hook says it", () => {
     const b = await r.out();
     r.list("busy");
     assert.equal(r.entered(b.id), true, "by the state, too");
+  });
+
+  // Fails if a session that shows busy is taken for one that took in what it was pushed while idle.
+  it("busy after a push while idle: not a guess either", async (t) => {
+    const r = await rig(t);
+    r.prompt([]);
+    r.stop();
+    const a = await r.out();
+    r.list("busy");
+    assert.equal(r.entered(a.id), false);
+    r.prompt([a.marker]);
+    assert.equal(r.entered(a.id), true);
+  });
+
+  // Fails if, once the hook is gone (a whole turn without it), nothing finishes any more.
+  it("the hook is gone: guessed from the turns again", async (t) => {
+    const r = await rig(t);
+    r.prompt([]);
+    r.list("busy");
+    r.stop();
+    r.list("busy"); // a whole turn the hook says nothing of
+    r.list("idle");
+    const a = await r.out();
+    r.list("busy");
+    assert.equal(r.entered(a.id), true);
+  });
+
+  // Fails if a session that lost all it may be given gets nothing more for good: no push, so no
+  // turn that would tell; or if those are given up while a turn is open.
+  for (const tasks of [0, 1]) {
+    it(`as many as may wait, none seen, ${tasks} background tasks: given up, and the next goes`, async (t) => {
+      const r = await rig(t, 100);
+      r.prompt([]);
+      const all: Awaited<ReturnType<typeof r.out>>[] = [];
+      for (let i = 0; i < MAX_PENDING_BATCHES; i++) all.push(await r.out());
+      const next = await r.send();
+      await sleep(300);
+      assert.ok(
+        all.every((x) => r.row(x.id)?.stage === "handed"),
+        "the turn is open",
+      );
+      assert.equal(r.row(next)?.stage, "queued");
+      r.stop(tasks);
+      assert.equal(r.state(), tasks === 0 ? "idle" : "running");
+      assert.equal(r.row(next)?.stage, "queued", "not at once");
+      await until(() => r.row(next)?.stage === "handed");
+      assert.ok(all.every((x) => r.row(x.id)?.stage === "unconfirmed"));
+      r.prompt([all[0]?.marker as string]);
+      assert.equal(r.entered(all[0]?.id as string), true, "said to be in after all");
+    });
+  }
+
+  // Fails if a turn begun in the meantime does not start the wait anew.
+  it("as many as may wait, and a turn begins: not given up", async (t) => {
+    const r = await rig(t, 1000);
+    r.prompt([]);
+    const all: Awaited<ReturnType<typeof r.out>>[] = [];
+    for (let i = 0; i < MAX_PENDING_BATCHES; i++) all.push(await r.out());
+    await r.send();
+    r.stop();
+    r.prompt([]);
+    await sleep(1200);
+    assert.ok(all.every((x) => r.row(x.id)?.stage === "handed"));
   });
 
   // Fails if a report of another shape is taken.

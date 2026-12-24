@@ -19,7 +19,7 @@ const SESSION = "37e39487-0594-427d-901d-fde89620dd6d";
 
 type Event = "SessionStart" | "UserPromptSubmit" | "Stop" | "StopFailure";
 
-function input(event: Event, session: string): Record<string, unknown> {
+function input(event: Event, session: string, prompt: string): Record<string, unknown> {
   const common = {
     session_id: session,
     transcript_path: `/home/alice/.claude/projects/p/${session}.jsonl`,
@@ -27,7 +27,7 @@ function input(event: Event, session: string): Record<string, unknown> {
     permission_mode: "default",
     hook_event_name: event,
   };
-  if (event === "UserPromptSubmit") return { ...common, prompt: "Go on." };
+  if (event === "UserPromptSubmit") return { ...common, prompt };
   if (event === "SessionStart") return { ...common, source: "startup" };
   // A turn an API error ended (§12.1): an error class, the last message, no task list.
   if (event === "StopFailure") {
@@ -42,9 +42,10 @@ function hook(
   env: Record<string, string>,
   home: string,
   session = SESSION,
+  prompt = "Go on.",
 ): Promise<string> {
   const stdin = new PassThrough();
-  stdin.end(JSON.stringify(input(event, session)));
+  stdin.end(JSON.stringify(input(event, session, prompt)));
   const deps: HookDeps = {
     event,
     stdin,
@@ -218,5 +219,45 @@ describe("the hook against a real local process", () => {
     host.sessions = [{ ...session, status: "idle" }];
     await hook("Stop", {}, sb.home);
     assert.equal(await stateAfterScan(), "idle");
+  });
+
+  // Fails if what the hook found in the prompt does not reach the deliveries in the local process
+  // as it runs, or the rest counts as in with it (4.14 "结束" `entered`).
+  it("UserPromptSubmit: the pushed messages in the prompt are finished, no others", async (t) => {
+    const { sb, store, host, adapter, instance: seat } = await claudeCodeRig(t, () => []);
+    const session = {
+      ...{ sessionId: SESSION, pid: 4343, kind: "interactive", name: "default:dev" },
+      ...{ status: "busy", state: null, shortId: null },
+    };
+    host.sessions = [session];
+    await until(async () => {
+      await adapter.scanOnce();
+      return seat("dev")?.sessionId === SESSION;
+    }, 10_000);
+    await hook("UserPromptSubmit", {}, sb.home);
+    store.identities.newInstance("default", "orch", "operator", DEFAULT_SEAT_CAPABILITIES, {
+      ...{ host: null, sessionId: null, hostPid: null, hostStart: null },
+    });
+    const orch = await sb.raw();
+    t.after(() => orch.close());
+    const { credential } = store.identities.issueCredential("seat", "default", "orch");
+    assert.equal((await orch.helloReply({ credential }))["ok"], true);
+    const out = async (body: string) => {
+      const r = ok(
+        await orch.request("msg.publish", {
+          ...{ subject: "seat.dev", body, deliver: "now", urgent: true },
+        }),
+      );
+      const id = r["id"] as string;
+      await until(() => store.messaging.delivery(id, "dev")?.stage === "handed", 10_000);
+      return { id, text: host.writes.find((w) => w.text.includes(body))?.text as string };
+    };
+    const one = await out("the first of them");
+    const two = await out("the second of them");
+    const seen = () => [one, two].map((x) => store.messaging.delivery(x.id, "dev")?.turnSeen);
+    await hook("UserPromptSubmit", {}, sb.home, SESSION, `A message:\n${one.text}\n`);
+    assert.deepEqual(seen(), [true, false]);
+    await hook("UserPromptSubmit", {}, sb.home, SESSION, `A message:\n${two.text}\n`);
+    assert.deepEqual(seen(), [true, true]);
   });
 });
