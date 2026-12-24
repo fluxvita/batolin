@@ -327,7 +327,11 @@ export class UiInbox {
     networkId: string,
     control: Control = this.o.control,
   ): Promise<Record<string, unknown>> {
-    const key = await this.o.presence.unlock(this.o.session, this.o.home as string, passphrase);
+    const key = await this.o.presence.unlock(
+      this.o.session,
+      theRegistration(this.o.home as string).dir,
+      passphrase,
+    );
     const hash = createHash("sha256").update(canonicalize(content)).digest();
     return answerChallenge({ networkId, control }, { id, kind, hash, key });
   }

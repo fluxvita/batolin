@@ -61,11 +61,11 @@ export class Presence {
   }
 
   /**
-   * This device's confirm key (in `home`) unlocked with `passphrase` for `session`'s request.
+   * This device's confirm key (its registration's, in `dir`) unlocked with `passphrase` for `session`'s request.
    * Throws RequestError: no_confirm_key, bad_passphrase, busy.
    */
-  async unlock(session: string, home: string, passphrase: string): Promise<KeyObject> {
-    const file = readConfirmKey(home);
+  async unlock(session: string, dir: string, passphrase: string): Promise<KeyObject> {
+    const file = readConfirmKey(dir);
     if (file === null) {
       throw new RequestError({
         code: "no_confirm_key",

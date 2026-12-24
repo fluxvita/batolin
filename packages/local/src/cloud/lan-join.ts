@@ -30,7 +30,7 @@ import { publicJwk } from "./jws.ts";
 import { leaveFirst, listensAt, ownHub, shownAddress } from "./own-hub.ts";
 import { observingFetch, type Pin, pinnedFetch, pinnedTls } from "./pinned.ts";
 import { dpopProof } from "./proofs.ts";
-import { theRegistration } from "./registrations.ts";
+import { newRegistrationDir, theRegistration } from "./registrations.ts";
 import { type OAuthReply, TokenClient, tokenFrom } from "./token-client.ts";
 import { dial } from "./websocket.ts";
 
@@ -51,6 +51,11 @@ export const WITHDRAW_MS = 15_000;
 export interface LanJoinOptions {
   /** The checked data directory. */
   home: string;
+  /**
+   * The registration's directory, where its files are or will be (registrations.ts); not given:
+   * where a new one goes.
+   */
+  dir?: string;
   /** The hub's address, https://host:port. */
   origin: string;
   /** The device name, already checked. */
@@ -152,7 +157,8 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
   }
   const now = o.now ?? Date.now;
   const sleep = o.sleep ?? abortableSleep;
-  const key = deviceKey(o.home);
+  const dir = o.dir ?? newRegistrationDir(o.home);
+  const key = deviceKey(dir);
   const observing = observingFetch();
   const client = new TokenClient({ key, address, fetch: observing.fetch, now, signal: o.signal });
   const post = (path: string, form: Record<string, string>) =>
@@ -340,7 +346,7 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
     network_id: networkId,
     epoch,
   };
-  writeCloudFile(o.home, file);
+  writeCloudFile(dir, file);
   return { file, already: false };
 }
 

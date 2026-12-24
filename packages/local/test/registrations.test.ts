@@ -33,6 +33,19 @@ describe("the registrations of a device", () => {
   });
 });
 
+// Fails if a rejoin's keys are looked for, or a join's made, anywhere but in the registration's own
+// directory: with several, one hub would be given the key of another.
+it("a registration's keys are read from its directory alone", () => {
+  const src = fileURLToPath(new URL("../src/", import.meta.url));
+  const by =
+    /\b(?:readConfirmKey|createConfirmKey|retireConfirmKey|changePassphrase)\((?:this\.)?(?:o\.)?home\b/;
+  const wrong = readdirSync(src, { recursive: true, encoding: "utf8" })
+    .filter((f) => f.endsWith(".ts") && f !== "confirm-key.ts")
+    .filter((f) => by.test(readFileSync(join(src, f), "utf8")));
+  // The first hub start makes the first registration's (hub.ts firstStart).
+  assert.deepEqual(wrong, ["cli/commands/hub.ts"]);
+});
+
 // Fails if a file reads cloud.json for itself again: it would know of one registration only, and
 // not of the next. (The cloud link has the one it was made for.)
 it("cloud.json is read in one place", () => {

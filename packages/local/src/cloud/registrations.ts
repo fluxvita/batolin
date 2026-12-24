@@ -36,6 +36,14 @@ export function usableRegistrations(home: string): UsableRegistration[] {
 }
 
 /**
+ * Where a new registration's files go: the first place, which is free as long as a device has one
+ * registration at most (whoever makes one looks before whether there is one already).
+ */
+export function newRegistrationDir(home: string): string {
+  return home;
+}
+
+/**
  * The registration that a command, a request or a page is about when none is named: the only one.
  * Not registered anywhere: the place the first would have, with cloud.json `absent`. With several
  * this is where one has to be named (4.13 `--hub`): it never guesses.

@@ -15,7 +15,7 @@ import type { CloudAddress } from "./address.ts";
 import { type CloudFile, writeCloudFile } from "./cloud-file.ts";
 import { publicJwk } from "./jws.ts";
 import { leaveFirst } from "./own-hub.ts";
-import { theRegistration } from "./registrations.ts";
+import { newRegistrationDir, theRegistration } from "./registrations.ts";
 import { type OAuthReply, TokenClient, tokenFrom } from "./token-client.ts";
 
 export const DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
@@ -103,13 +103,13 @@ export interface Joined {
  * (access_denied with its batolin_error, expired_token, invalid_grant, …), unreachable.
  */
 export async function joinCloud(o: JoinOptions): Promise<Joined> {
-  const { dir, cloud: state } = theRegistration(o.home);
+  const { dir: place, cloud: state } = theRegistration(o.home);
   if (state.kind === "unusable") {
     throw new RequestError({ code: "bad_request", message: state.reason });
   }
   if (state.kind === "present") {
     const had = state.file;
-    const key = readDeviceKey(dir);
+    const key = readDeviceKey(place);
     if (key.kind === "unusable") {
       throw new RequestError({
         code: "bad_request",
@@ -122,6 +122,7 @@ export async function joinCloud(o: JoinOptions): Promise<Joined> {
     }
     throw leaveFirst(o.home, had, `batolin device join ${o.address.origin}`);
   }
+  const dir = newRegistrationDir(o.home);
   const key = deviceKey(dir);
   const client = new TokenClient({
     key,
