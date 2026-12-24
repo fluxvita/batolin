@@ -2880,4 +2880,448 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       dom.restore();
     }
   });
+
+  it("retains widening draft and reports receipt naming original line on same-tick line switch, clearing on confirmed save", async () => {
+    const dom = installFakeDom([
+      "rules",
+      "rules-verdict",
+      "rules-edit-btn",
+      "rules-save-btn",
+      "rules-cancel-btn",
+    ]);
+    try {
+      const receipts: { msg: string; isError: boolean }[] = [];
+      const writes: Record<string, unknown>[] = [];
+      let releaseCheck!: () => void;
+      let releaseShowB!: () => void;
+      const checkGate = new Promise<void>((r) => {
+        releaseCheck = r;
+      });
+      const showBGate = new Promise<void>((r) => {
+        releaseShowB = r;
+      });
+      let firstCheck = true;
+      const originalA = '{"limits":{"seat_hour":57}}';
+      const widenedA = '{"limits":{"seat_hour":87}}';
+      const page = {
+        line: "line-a",
+        view: "dev",
+        rules: { limits: { seat_hour: 57 } },
+        rulesRev: 1,
+        rulesEditing: false,
+        rulesEditText: "",
+        rulesSourceHeading: "",
+        rulesRawJson: originalA,
+        rawAccountsList: [],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const ctrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>, line?: string | null) => {
+          if (op === "rules.read") {
+            return {
+              ok: true as const,
+              result: {
+                path: `lines/${line}/rules.json`,
+                text: line === "line-a" ? originalA : '{"limits":{"seat_hour":60}}',
+                hash: line === "line-a" ? "a".repeat(64) : "b".repeat(64),
+              },
+            };
+          }
+          if (op === "rules.check") {
+            if (firstCheck) {
+              firstCheck = false;
+              await checkGate;
+            }
+            return {
+              ok: true as const,
+              result: {
+                ok: true,
+                problems: [],
+                widens: ["limits.seat_hour: raised 57 -> 87"],
+                lines: [],
+                takes_effect: true,
+                widens_sha256: "WIDENS_SHA_87",
+              },
+            };
+          }
+          if (op === "rules.write") {
+            writes.push({ ...(params ?? {}), line });
+            return { ok: true as const, result: { hash: "c".repeat(64) } };
+          }
+          if (op === "rules.show") {
+            if (line === "line-b") await showBGate;
+            return {
+              ok: true as const,
+              result: {
+                line,
+                source: `lines/${line}/rules.json`,
+                rules:
+                  line === "line-a"
+                    ? { limits: { seat_hour: writes.length > 0 ? 87 : 57 } }
+                    : { limits: { seat_hour: 60 } },
+                defaulted: [],
+              },
+            };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        showError: () => {},
+        showReceipt: (msg: string, isError = false) => receipts.push({ msg, isError }),
+        draw: () => {},
+      });
+
+      await ctrl.startRulesEdit();
+      const edA = dom.doc.getElementById("rules-editor-input");
+      assert.ok(edA !== null);
+      edA.value = widenedA;
+
+      // Same tick: click Save on line-a, then switch to line-b before rules.check resolves.
+      const saveP = ctrl.saveEditedRules();
+      ctrl.stashRulesDraft();
+      page.line = "line-b";
+      const loadBP = ctrl.loadRules();
+
+      // Resolve line-a widening check BEFORE line-b's rules.show completes.
+      releaseCheck();
+      await saveP;
+
+      assert.equal(writes.length, 0, "widening check must not write without confirmation");
+      assert.ok(
+        receipts.some(
+          (r) =>
+            r.isError &&
+            r.msg.includes("line-a") &&
+            r.msg.toLowerCase().includes("widen") &&
+            r.msg.toLowerCase().includes("confirm"),
+        ),
+        `expected widening receipt naming line-a, got: ${JSON.stringify(receipts)}`,
+      );
+
+      releaseShowB();
+      await loadBP;
+      assert.equal(page.rulesEditing, false);
+      assert.equal(dom.el("rules-verdict").hidden, true);
+      assert.equal(dom.findAll(dom.el("rules"), (n) => n.className === "prop-widens").length, 0);
+
+      // Switch back to line-a: unsaved widening draft, widening warning box, and verdict are restored.
+      page.line = "line-a";
+      await ctrl.loadRules();
+      assert.equal(page.rulesEditing, true);
+      assert.equal(page.rulesEditText, widenedA);
+      assert.equal(dom.doc.getElementById("rules-editor-input")?.value, widenedA);
+      assert.equal(dom.findAll(dom.el("rules"), (n) => n.className === "prop-widens").length, 1);
+      assert.equal(dom.el("rules-verdict").hidden, false);
+      assert.equal(dom.el("rules-verdict").className, "rules-verdict is-bad");
+
+      // Second Save on line-a confirms widening -> rules.write succeeds and clears the retained draft.
+      await ctrl.saveEditedRules();
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0]?.["line"], "line-a");
+      assert.equal(writes[0]?.["widens_sha256"], "WIDENS_SHA_87");
+      assert.equal(page.rulesEditing, false);
+
+      // Switching away and back now stays in read-only mode (draft cleared on save success).
+      page.line = "line-b";
+      await ctrl.loadRules();
+      page.line = "line-a";
+      await ctrl.loadRules();
+      assert.equal(page.rulesEditing, false);
+      assert.equal(dom.doc.getElementById("rules-editor-input"), null);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("retains draft and reports receipt naming original line when rules.check fails after same-tick line switch, clearing on Cancel", async () => {
+    const dom = installFakeDom([
+      "rules",
+      "rules-verdict",
+      "rules-edit-btn",
+      "rules-save-btn",
+      "rules-cancel-btn",
+    ]);
+    try {
+      const receipts: { msg: string; isError: boolean }[] = [];
+      const writes: Record<string, unknown>[] = [];
+      let releaseCheck!: () => void;
+      const checkGate = new Promise<void>((r) => {
+        releaseCheck = r;
+      });
+      const originalA = '{"limits":{"seat_hour":57}}';
+      const brokenA = '{"limits":{"seat_hour":-1}}';
+      const page = {
+        line: "line-a",
+        view: "dev",
+        rules: { limits: { seat_hour: 57 } },
+        rulesRev: 1,
+        rulesEditing: false,
+        rulesEditText: "",
+        rulesSourceHeading: "",
+        rulesRawJson: originalA,
+        rawAccountsList: [],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const ctrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>, line?: string | null) => {
+          if (op === "rules.read") {
+            return {
+              ok: true as const,
+              result: {
+                path: `lines/${line}/rules.json`,
+                text: originalA,
+                hash: "a".repeat(64),
+              },
+            };
+          }
+          if (op === "rules.check") {
+            await checkGate;
+            return {
+              ok: true as const,
+              result: {
+                ok: false,
+                problems: [{ severity: "error", message: "seat_hour must be positive" }],
+                widens: null,
+                lines: null,
+                takes_effect: null,
+                widens_sha256: null,
+              },
+            };
+          }
+          if (op === "rules.write") {
+            writes.push({ ...(params ?? {}), line });
+            return { ok: true as const, result: { hash: "c".repeat(64) } };
+          }
+          if (op === "rules.show") {
+            return {
+              ok: true as const,
+              result: {
+                line,
+                source: `lines/${line}/rules.json`,
+                rules: { limits: { seat_hour: 57 } },
+                defaulted: [],
+              },
+            };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        showError: () => {},
+        showReceipt: (msg: string, isError = false) => receipts.push({ msg, isError }),
+        draw: () => {},
+      });
+
+      await ctrl.startRulesEdit();
+      const edA = dom.doc.getElementById("rules-editor-input");
+      assert.ok(edA !== null);
+      edA.value = brokenA;
+
+      // Same tick: click Save on line-a, then switch to line-b.
+      const saveP = ctrl.saveEditedRules();
+      ctrl.stashRulesDraft();
+      page.line = "line-b";
+      const loadBP = ctrl.loadRules();
+      await loadBP;
+
+      // Resolve line-a failing check after line-b is already shown.
+      releaseCheck();
+      await saveP;
+
+      assert.equal(writes.length, 0, "failed rules.check must not call rules.write");
+      assert.ok(
+        receipts.some(
+          (r) =>
+            r.isError && r.msg.includes("line-a") && r.msg.includes("seat_hour must be positive"),
+        ),
+        `expected failure receipt naming line-a, got: ${JSON.stringify(receipts)}`,
+      );
+      // line-b's UI was not polluted by line-a's error verdict.
+      assert.equal(page.rulesEditing, false);
+      assert.equal(dom.el("rules-verdict").hidden, true);
+
+      // Switch back to line-a: unsaved text and check error verdict are restored.
+      page.line = "line-a";
+      await ctrl.loadRules();
+      assert.equal(page.rulesEditing, true);
+      assert.equal(page.rulesEditText, brokenA);
+      assert.equal(dom.doc.getElementById("rules-editor-input")?.value, brokenA);
+      assert.equal(dom.el("rules-verdict").hidden, false);
+      assert.equal(dom.el("rules-verdict").className, "rules-verdict is-bad");
+      assert.ok(dom.el("rules-verdict").title.includes("seat_hour must be positive"));
+
+      // Explicit Cancel discards the draft so switching away and back stays read-only.
+      ctrl.cancelRulesEdit();
+      assert.equal(page.rulesEditing, false);
+      page.line = "line-b";
+      await ctrl.loadRules();
+      page.line = "line-a";
+      await ctrl.loadRules();
+      assert.equal(page.rulesEditing, false);
+      assert.equal(dom.doc.getElementById("rules-editor-input"), null);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("completes a valid non-widening save even when target line's rules.show resolves first, and surfaces errors on rejects/file_changed", async () => {
+    const dom = installFakeDom([
+      "rules",
+      "rules-verdict",
+      "rules-edit-btn",
+      "rules-save-btn",
+      "rules-cancel-btn",
+    ]);
+    try {
+      const receipts: { msg: string; isError: boolean }[] = [];
+      const writes: Record<string, unknown>[] = [];
+      let releaseCheck!: () => void;
+      const checkGate = new Promise<void>((r) => {
+        releaseCheck = r;
+      });
+      let mode: "ok" | "file_changed" | "throw" = "ok";
+      const page = {
+        line: "line-a",
+        view: "dev",
+        rules: { limits: { seat_hour: 60 } },
+        rulesRev: 1,
+        rulesEditing: false,
+        rulesEditText: "",
+        rulesSourceHeading: "",
+        rulesRawJson: '{"limits":{"seat_hour":60}}',
+        rawAccountsList: [],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const ctrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>, line?: string | null) => {
+          if (op === "rules.read") {
+            return {
+              ok: true as const,
+              result: {
+                path: `lines/${line}/rules.json`,
+                text: '{"limits":{"seat_hour":60}}',
+                hash: "a".repeat(64),
+              },
+            };
+          }
+          if (op === "rules.check") {
+            if (mode === "ok") {
+              await checkGate;
+              return {
+                ok: true as const,
+                result: {
+                  ok: true,
+                  problems: [],
+                  widens: [],
+                  lines: ["limits.seat_hour: lowered 60 -> 50"],
+                  takes_effect: true,
+                  widens_sha256: null,
+                },
+              };
+            }
+            if (mode === "file_changed") {
+              return {
+                ok: false as const,
+                error: { code: "file_changed", message: "changed on disk" },
+              };
+            }
+            throw new Error("network down");
+          }
+          if (op === "rules.write") {
+            writes.push({ ...(params ?? {}), line });
+            return { ok: true as const, result: { hash: "d".repeat(64) } };
+          }
+          if (op === "rules.show") {
+            return {
+              ok: true as const,
+              result: {
+                line,
+                source: `lines/${line}/rules.json`,
+                rules: { limits: { seat_hour: 50 } },
+                defaulted: [],
+              },
+            };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        showError: () => {},
+        showReceipt: (msg: string, isError = false) => receipts.push({ msg, isError }),
+        draw: () => {},
+      });
+
+      // 1. Valid non-widening save succeeds even if line-b finishes loadRules() before rules.check resolves.
+      await ctrl.startRulesEdit();
+      const ed1 = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed1 !== null);
+      ed1.value = '{"limits":{"seat_hour":50}}';
+      const saveP = ctrl.saveEditedRules();
+      ctrl.stashRulesDraft();
+      page.line = "line-b";
+      await ctrl.loadRules();
+      releaseCheck();
+      await saveP;
+
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0]?.["line"], "line-a");
+      assert.ok(receipts.some((r) => !r.isError && r.msg.includes("line-a")));
+      // Draft cleared after save succeeded
+      page.line = "line-a";
+      await ctrl.loadRules();
+      assert.equal(page.rulesEditing, false);
+
+      // 2. file_changed while switched away retains draft + reports line-a in receipt
+      mode = "file_changed";
+      await ctrl.startRulesEdit();
+      const ed2 = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed2 !== null);
+      const staleDraft = '{"limits":{"seat_hour":45}}';
+      ed2.value = staleDraft;
+      const saveFcP = ctrl.saveEditedRules();
+      ctrl.stashRulesDraft();
+      page.line = "line-b";
+      await ctrl.loadRules();
+      await saveFcP;
+      assert.ok(
+        receipts.some(
+          (r) => r.isError && r.msg.includes("line-a") && r.msg.includes("file_changed"),
+        ),
+      );
+      page.line = "line-a";
+      await ctrl.loadRules();
+      assert.equal(page.rulesEditing, true);
+      assert.equal(dom.doc.getElementById("rules-editor-input")?.value, staleDraft);
+
+      // 3. Rejected ask() while switched away retains draft + reports line-a in receipt
+      mode = "throw";
+      const ed3 = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed3 !== null);
+      const throwDraft = '{"limits":{"seat_hour":40}}';
+      ed3.value = throwDraft;
+      const saveThrowP = ctrl.saveEditedRules();
+      ctrl.stashRulesDraft();
+      page.line = "line-b";
+      await ctrl.loadRules();
+      await saveThrowP;
+      assert.ok(
+        receipts.some(
+          (r) => r.isError && r.msg.includes("line-a") && r.msg.includes("network down"),
+        ),
+      );
+      page.line = "line-a";
+      await ctrl.loadRules();
+      assert.equal(page.rulesEditing, true);
+      assert.equal(dom.doc.getElementById("rules-editor-input")?.value, throwDraft);
+    } finally {
+      dom.restore();
+    }
+  });
 });

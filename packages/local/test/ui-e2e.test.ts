@@ -540,6 +540,80 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         "rules cancel button must be hidden when not editing",
       );
 
+      // Save + same-tick line switch: widening and failing edits keep per-line draft and show receipts naming my-fleet
+      await cdp.click("#rules-edit-btn");
+      await cdp.waitFor('document.getElementById("rules-editor-input") !== null');
+      const wideningDraft = await cdp.eval<string>(`(() => {
+        const ta = document.getElementById("rules-editor-input");
+        const parsed = JSON.parse(ta.value);
+        parsed.limits = { ...(parsed.limits ?? {}), seat_hour: 87 };
+        const next = JSON.stringify(parsed, null, 2);
+        ta.value = next;
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+        document.getElementById("rules-save-btn").click();
+        const sel = document.getElementById("line-select");
+        sel.value = "starter";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        return next;
+      })()`);
+      await cdp.waitFor(
+        'document.getElementById("line-select").value === "starter" && !document.getElementById("now-receipt").hidden && (document.getElementById("now-receipt").textContent ?? "").includes("my-fleet")',
+      );
+      // Switch back to my-fleet: unsaved widening text and widening confirmation box are restored
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        'document.getElementById("rules-editor-input") !== null && document.querySelector("#rules .prop-widens") !== null',
+      );
+      const restoredWidening = await cdp.eval<string>(
+        'document.getElementById("rules-editor-input").value',
+      );
+      assert.equal(
+        restoredWidening,
+        wideningDraft,
+        "widening draft text must be restored after same-tick Save + line switch",
+      );
+
+      // Same-tick Save + switch for an edit that fails rules.check: receipt names my-fleet and draft is restored
+      const failingDraft = await cdp.eval<string>(`(() => {
+        const ta = document.getElementById("rules-editor-input");
+        const parsed = JSON.parse(ta.value);
+        parsed.limits = { ...(parsed.limits ?? {}), seat_hour: -1 };
+        const next = JSON.stringify(parsed, null, 2);
+        ta.value = next;
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+        document.getElementById("rules-save-btn").click();
+        const sel = document.getElementById("line-select");
+        sel.value = "starter";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        return next;
+      })()`);
+      await cdp.waitFor(
+        'document.getElementById("line-select").value === "starter" && !document.getElementById("now-receipt").hidden && (document.getElementById("now-receipt").textContent ?? "").includes("Failed to save rules for my-fleet")',
+      );
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        'document.getElementById("rules-editor-input") !== null && !document.getElementById("rules-verdict").hidden',
+      );
+      const restoredFailing = await cdp.eval<string>(
+        'document.getElementById("rules-editor-input").value',
+      );
+      assert.equal(
+        restoredFailing,
+        failingDraft,
+        "failing rules draft text must be restored after same-tick Save + line switch",
+      );
+      // Cancel explicitly clears the retained draft
+      await cdp.click("#rules-cancel-btn");
+      await cdp.waitFor('document.getElementById("rules-editor-input") === null');
+
       // Verify 420px narrow viewport & 900px viewport: no horizontal overflow or topbar overlap on Ops
       for (const vp of [
         { width: 420, height: 840, checkOverlap: true },

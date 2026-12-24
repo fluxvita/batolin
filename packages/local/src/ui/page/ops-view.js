@@ -115,23 +115,107 @@ export function parseRulesCheckJudged(raw) {
 export function createOpsViewController(deps) {
   const { page, el } = deps;
   const maxLogRows = deps.maxLogRows ?? 500;
+  /**
+   * @typedef {{
+   *   line: string,
+   *   text: string,
+   *   baseHash: string | null,
+   *   widens: string[],
+   *   lines: string[],
+   *   widensSha256: string,
+   * }} PendingWidening
+   *
+   * @typedef {{
+   *   ok: boolean,
+   *   msg: string,
+   *   detail?: string,
+   * }} RulesVerdict
+   *
+   * @typedef {{
+   *   line: string,
+   *   text: string,
+   *   originalText: string,
+   *   baseHash: string | null,
+   *   sourceHeading: string,
+   *   pendingWidening: PendingWidening | null,
+   *   verdict: RulesVerdict | null,
+   * }} RulesDraft
+   */
+
   /** @type {string | null} */
   let rulesBaseHash = null;
   /** @type {string | null} */
   let editingLine = null;
   let rulesOriginalText = "";
-  let inFlightSaves = 0;
-  let inFlightWrites = 0;
-  /** @type {string | null} */
-  let activeSaveLine = null;
-  /** @type {string | null} */
-  let activeSaveText = null;
-  let editSeq = 0;
+  /** @type {RulesVerdict | null} */
+  let activeVerdict = null;
   /**
    * Last `#439`/`#441` widening result shown to the operator for confirmation.
-   * @type {{ line: string, text: string, baseHash: string | null, widens: string[], lines: string[], widensSha256: string } | null}
+   * @type {PendingWidening | null}
    */
   let pendingWidening = null;
+  /**
+   * Retained unsaved rules drafts keyed by line name until that line's save succeeds
+   * (`rules.write` ok) or the user explicitly clicks Cancel.
+   * @type {Map<string, RulesDraft>}
+   */
+  const draftsByLine = new Map();
+  /**
+   * Per-line cancel sequence bumped only on explicit Cancel for that line.
+   * Switching lines never bumps this counter.
+   * @type {Map<string, number>}
+   */
+  const lineCancelSeq = new Map();
+  /** @type {Map<string, { count: number, text: string }>} */
+  const inFlightSavesByLine = new Map();
+  /** @type {Map<string, number>} */
+  const inFlightWritesByLine = new Map();
+  let inFlightWrites = 0;
+  let readSeq = 0;
+  let checkSeq = 0;
+  let loadSeq = 0;
+  /** @type {string | null} */
+  let lastShownLine = null;
+  let lastShownHeading = "";
+
+  /** @param {string} line */
+  function getLineCancelSeq(line) {
+    return lineCancelSeq.get(line) ?? 0;
+  }
+
+  /** @param {string} line */
+  function bumpLineCancelSeq(line) {
+    const next = getLineCancelSeq(line) + 1;
+    lineCancelSeq.set(line, next);
+    return next;
+  }
+
+  function currentEditorText() {
+    const ed = /** @type {HTMLTextAreaElement | null} */ (
+      document.getElementById("rules-editor-input")
+    );
+    return ed !== null ? ed.value : page.rulesEditText;
+  }
+
+  /** @param {string} line */
+  function hasInFlightSaveForLine(line) {
+    return (inFlightSavesByLine.get(line)?.count ?? 0) > 0;
+  }
+
+  /** @param {string} line */
+  function isEditorMountedFor(line) {
+    return (
+      page.line === line &&
+      page.rulesEditing &&
+      editingLine === line &&
+      document.getElementById("rules-editor-input") !== null
+    );
+  }
+
+  /** @param {string} line */
+  function isEditorVisibleToUser(line) {
+    return isEditorMountedFor(line) && (page.view === undefined || page.view === "dev");
+  }
 
   /** @param {Record<string, unknown>} record */
   function addLogRow(record) {
@@ -182,6 +266,7 @@ export function createOpsViewController(deps) {
 
   /** @param {boolean} ok @param {string} msg @param {string} [detail] */
   function setRulesVerdict(ok, msg, detail = "") {
+    activeVerdict = { ok, msg, detail };
     const v = el("rules-verdict");
     v.hidden = false;
     v.className = `rules-verdict${ok ? "" : " is-bad"}`;
@@ -190,10 +275,97 @@ export function createOpsViewController(deps) {
   }
 
   function clearRulesVerdict() {
+    activeVerdict = null;
     const v = el("rules-verdict");
     v.hidden = true;
     v.title = "";
     v.replaceChildren();
+  }
+
+  /** @param {string} line @param {string} text */
+  function syncDraftFromActive(line, text) {
+    const existing = draftsByLine.get(line);
+    const pw =
+      pendingWidening !== null && pendingWidening.text === text
+        ? pendingWidening
+        : existing !== undefined &&
+            existing.text === text &&
+            existing.pendingWidening !== null &&
+            existing.pendingWidening.text === text
+          ? existing.pendingWidening
+          : null;
+    const verdict =
+      activeVerdict !== null
+        ? activeVerdict
+        : existing !== undefined && existing.text === text
+          ? existing.verdict
+          : null;
+    const hasErrorVerdict = verdict !== null && !verdict.ok;
+    if (
+      text !== rulesOriginalText ||
+      pw !== null ||
+      hasErrorVerdict ||
+      hasInFlightSaveForLine(line)
+    ) {
+      draftsByLine.set(line, {
+        line,
+        text,
+        originalText: rulesOriginalText,
+        baseHash: rulesBaseHash,
+        sourceHeading: page.rulesSourceHeading || existing?.sourceHeading || "",
+        pendingWidening: pw,
+        verdict,
+      });
+    } else {
+      draftsByLine.delete(line);
+    }
+  }
+
+  function stashActiveDraft() {
+    if (!page.rulesEditing || editingLine === null) return;
+    const text = currentEditorText();
+    page.rulesEditText = text;
+    syncDraftFromActive(editingLine, text);
+  }
+
+  function detachActiveEditor() {
+    editingLine = null;
+    rulesBaseHash = null;
+    rulesOriginalText = "";
+    pendingWidening = null;
+    page.rulesEditing = false;
+    page.rulesEditText = "";
+    clearRulesVerdict();
+  }
+
+  /** @param {string} line */
+  function restoreDraftForLine(line) {
+    const draft = draftsByLine.get(line);
+    if (draft === undefined) return false;
+    editingLine = line;
+    rulesBaseHash = draft.baseHash;
+    rulesOriginalText = draft.originalText;
+    pendingWidening = draft.pendingWidening;
+    page.rulesEditText = draft.text;
+    if (draft.sourceHeading !== "") {
+      page.rulesSourceHeading = draft.sourceHeading;
+    }
+    page.rulesEditing = true;
+    if (draft.verdict !== null) {
+      setRulesVerdict(draft.verdict.ok, draft.verdict.msg, draft.verdict.detail ?? "");
+    } else {
+      clearRulesVerdict();
+    }
+    renderRulesPanel();
+    return true;
+  }
+
+  function stashRulesDraft() {
+    if (!page.rulesEditing || editingLine === null) return;
+    stashActiveDraft();
+    detachActiveEditor();
+    readSeq++;
+    checkSeq++;
   }
 
   function renderRulesPanel() {
@@ -211,6 +383,9 @@ export function createOpsViewController(deps) {
         page.rulesEditText = ta.value;
         if (pendingWidening !== null && pendingWidening.text !== ta.value) {
           pendingWidening = null;
+        }
+        if (editingLine !== null) {
+          syncDraftFromActive(editingLine, ta.value);
         }
       });
       /** @type {Node[]} */
@@ -261,12 +436,27 @@ export function createOpsViewController(deps) {
   async function startRulesEdit() {
     const line = page.line;
     if (line === null) return;
-    const myEdit = ++editSeq;
+    if (editingLine !== null && editingLine !== line) {
+      stashActiveDraft();
+      detachActiveEditor();
+    }
+    if (draftsByLine.has(line)) {
+      readSeq++;
+      checkSeq++;
+      restoreDraftForLine(line);
+      return;
+    }
+    const myRead = ++readSeq;
+    checkSeq++;
     pendingWidening = null;
     const r = await deps.ask("rules.read", { line }, line);
-    if (editSeq !== myEdit || page.line !== line) return;
+    if (readSeq !== myRead || page.line !== line) return;
     if (!r.ok) {
       setRulesVerdict(false, r.error.code, r.error.message ?? "");
+      return;
+    }
+    if (draftsByLine.has(line)) {
+      restoreDraftForLine(line);
       return;
     }
     const raw = /** @type {{ path?: unknown, text?: unknown, hash?: unknown, state?: unknown }} */ (
@@ -286,23 +476,29 @@ export function createOpsViewController(deps) {
   }
 
   function cancelRulesEdit() {
-    editSeq++;
-    editingLine = null;
-    rulesBaseHash = null;
-    rulesOriginalText = "";
-    page.rulesEditing = false;
-    pendingWidening = null;
-    clearRulesVerdict();
+    const line = editingLine ?? page.line;
+    if (line !== null) {
+      draftsByLine.delete(line);
+      bumpLineCancelSeq(line);
+    }
+    readSeq++;
+    checkSeq++;
+    detachActiveEditor();
+    if (page.line !== null && lastShownLine === page.line && lastShownHeading !== "") {
+      page.rulesSourceHeading = lastShownHeading;
+    }
     renderRulesPanel();
   }
 
   function isRulesDirty() {
-    if (!page.rulesEditing) return false;
-    const ed = /** @type {HTMLTextAreaElement | null} */ (
-      document.getElementById("rules-editor-input")
-    );
-    const cur = ed !== null ? ed.value : page.rulesEditText;
-    return cur !== rulesOriginalText;
+    if (page.rulesEditing && editingLine !== null) {
+      return currentEditorText() !== rulesOriginalText;
+    }
+    if (page.line !== null) {
+      const draft = draftsByLine.get(page.line);
+      if (draft !== undefined) return draft.text !== draft.originalText;
+    }
+    return false;
   }
 
   function getEditingLine() {
@@ -310,15 +506,13 @@ export function createOpsViewController(deps) {
   }
 
   function hasInFlightRulesWrite() {
-    if (inFlightWrites > 0) return true;
-    if (inFlightSaves === 0 || activeSaveLine === null || activeSaveLine !== editingLine) {
-      return false;
+    if (editingLine !== null) {
+      if ((inFlightWritesByLine.get(editingLine) ?? 0) > 0) return true;
+      const active = inFlightSavesByLine.get(editingLine);
+      if (active === undefined || active.count === 0) return false;
+      return currentEditorText() === active.text;
     }
-    const ed = /** @type {HTMLTextAreaElement | null} */ (
-      document.getElementById("rules-editor-input")
-    );
-    const cur = ed !== null ? ed.value : page.rulesEditText;
-    return cur === activeSaveText;
+    return inFlightWrites > 0;
   }
 
   async function checkCurrentRules() {
@@ -326,11 +520,11 @@ export function createOpsViewController(deps) {
       document.getElementById("rules-editor-input")
     );
     if (!page.rulesEditing || ed === null) {
-      const myEdit = editSeq;
+      const myCheck = ++checkSeq;
       const line = page.line;
       if (line === null) return;
       const r = await deps.ask("rules.check", {}, line);
-      if (editSeq !== myEdit || page.line !== line) return;
+      if (checkSeq !== myCheck || page.line !== line || page.rulesEditing) return;
       if (!r.ok) {
         setRulesVerdict(false, r.error.code, r.error.message ?? "");
         return;
@@ -353,25 +547,29 @@ export function createOpsViewController(deps) {
       return;
     }
 
-    const myEdit = editSeq;
+    const myCheck = ++checkSeq;
     const line = editingLine;
     const baseHash = rulesBaseHash;
     if (line === null) return;
     const body = ed.value;
+    page.rulesEditText = body;
+    syncDraftFromActive(line, body);
     try {
       JSON.parse(body);
     } catch (err) {
       setRulesVerdict(false, "Invalid JSON", err instanceof Error ? err.message : String(err));
+      syncDraftFromActive(line, body);
       return;
     }
     const r = await deps.ask("rules.check", { line, text: body, base_hash: baseHash }, line);
-    if (editSeq !== myEdit) return;
+    if (checkSeq !== myCheck || !isEditorMountedFor(line) || currentEditorText() !== body) return;
     if (!r.ok) {
       const msg =
         r.error.code === "file_changed"
           ? "File changed on disk (file_changed); cancel and re-open edit mode."
           : (r.error.message ?? r.error.code);
       setRulesVerdict(false, r.error.code, msg);
+      syncDraftFromActive(line, body);
       return;
     }
     const judged = parseRulesCheckJudged(r.result);
@@ -381,16 +579,19 @@ export function createOpsViewController(deps) {
         "Widening check unavailable",
         "This UI process did not return widens/lines/takes_effect/widens_sha256 from rules.check (requires #439/#441).",
       );
+      syncDraftFromActive(line, body);
       return;
     }
     const errs = judged.problems.filter((p) => p.severity === "error");
     if (!judged.ok || errs.length > 0) {
       setRulesVerdict(false, `${errs.length} errors`, errs.map((e) => e.message ?? "").join("; "));
+      syncDraftFromActive(line, body);
       return;
     }
     const widens = judged.widens ?? [];
     if (judged.takes_effect && widens.length > 0) {
       setRulesVerdict(false, `OK · widens ${widens.length} (live)`, widens.join("\n"));
+      syncDraftFromActive(line, body);
       return;
     }
     if (!judged.takes_effect) {
@@ -398,72 +599,170 @@ export function createOpsViewController(deps) {
         true,
         widens.length > 0 ? `Draft (widens ${widens.length}; confirm to apply)` : "Draft OK",
       );
+      syncDraftFromActive(line, body);
       return;
     }
     setRulesVerdict(
       true,
       judged.problems.length > 0 ? `OK (${judged.problems.length} warnings)` : "OK",
     );
+    syncDraftFromActive(line, body);
   }
 
   async function saveEditedRules() {
-    const myEdit = editSeq;
     const line = editingLine;
     const baseHash = rulesBaseHash;
+    const originalText = rulesOriginalText;
+    const sourceHeading = page.rulesSourceHeading;
     if (!page.rulesEditing || line === null) return;
     const ed = /** @type {HTMLTextAreaElement | null} */ (
       document.getElementById("rules-editor-input")
     );
     if (ed === null) return;
     const text = ed.value;
+    page.rulesEditText = text;
+    const myCancelSeq = getLineCancelSeq(line);
+
+    // Snapshot the unsaved draft immediately before any check/await so switching lines
+    // in the same tick can never lose the text.
+    const existingDraft = draftsByLine.get(line);
+    const activePending =
+      pendingWidening !== null && pendingWidening.line === line && pendingWidening.text === text
+        ? pendingWidening
+        : existingDraft !== undefined &&
+            existingDraft.pendingWidening !== null &&
+            existingDraft.pendingWidening.text === text
+          ? existingDraft.pendingWidening
+          : null;
+    draftsByLine.set(line, {
+      line,
+      text,
+      originalText,
+      baseHash,
+      sourceHeading: sourceHeading || existingDraft?.sourceHeading || "",
+      pendingWidening: activePending,
+      verdict: activeVerdict ?? (existingDraft?.text === text ? existingDraft.verdict : null),
+    });
+
+    /**
+     * Retains `line`'s draft with updated widening/verdict unless the user explicitly
+     * cancelled `line` or has already edited `line` to different text.
+     * @param {{ pendingWidening?: PendingWidening | null, verdict: RulesVerdict }} update
+     */
+    const retainDraftOutcome = (update) => {
+      if (getLineCancelSeq(line) !== myCancelSeq) return false;
+      const liveText = isEditorMountedFor(line) ? currentEditorText() : null;
+      if (liveText !== null && liveText !== text) return false;
+      const cur = draftsByLine.get(line);
+      if (cur !== undefined && cur.text !== text) return false;
+      const nextWidening =
+        update.pendingWidening !== undefined
+          ? update.pendingWidening
+          : (cur?.pendingWidening ?? null);
+      draftsByLine.set(line, {
+        line,
+        text,
+        originalText: cur?.originalText ?? originalText,
+        baseHash: cur?.baseHash ?? baseHash,
+        sourceHeading: cur?.sourceHeading || sourceHeading,
+        pendingWidening: nextWidening,
+        verdict: update.verdict,
+      });
+      return true;
+    };
+
+    /**
+     * Retains the draft with an error verdict, surfaces a receipt naming `line`,
+     * and updates/shakes the editor if it is still mounted for `line` with the same text.
+     * @param {string} verdictMsg
+     * @param {string} detail
+     * @param {{ clearWidening?: boolean, receipt?: string }} [opts]
+     */
+    const reportSaveFailure = (verdictMsg, detail, opts = {}) => {
+      const verdict = { ok: false, msg: verdictMsg, detail: detail || verdictMsg };
+      const retained = retainDraftOutcome({
+        ...(opts.clearWidening ? { pendingWidening: null } : {}),
+        verdict,
+      });
+      deps.showReceipt(
+        opts.receipt ?? `Failed to save rules for ${line}: ${detail || verdictMsg}`,
+        true,
+      );
+      if (isEditorMountedFor(line) && currentEditorText() === text && retained) {
+        if (opts.clearWidening) pendingWidening = null;
+        setRulesVerdict(false, verdictMsg, detail);
+        const curEd = /** @type {HTMLTextAreaElement | null} */ (
+          document.getElementById("rules-editor-input")
+        );
+        if (curEd !== null) triggerShake(curEd);
+      }
+    };
+
     try {
       JSON.parse(text);
     } catch (err) {
-      setRulesVerdict(false, "Invalid JSON", err instanceof Error ? err.message : String(err));
-      triggerShake(ed);
+      const detail = err instanceof Error ? err.message : String(err);
+      const verdict = { ok: false, msg: "Invalid JSON", detail };
+      retainDraftOutcome({ pendingWidening: null, verdict });
+      if (isEditorMountedFor(line)) {
+        pendingWidening = null;
+        setRulesVerdict(false, verdict.msg, detail);
+        triggerShake(ed);
+      }
+      if (!isEditorVisibleToUser(line)) {
+        deps.showReceipt(`Failed to save rules for ${line}: Invalid JSON (${detail})`, true);
+      }
       return;
     }
 
     // Spec §4.13 (#439/#441): ask the ui process what the unsaved text widens against base_hash.
-    inFlightSaves++;
-    activeSaveLine = line;
-    activeSaveText = text;
+    const prevInFlight = inFlightSavesByLine.get(line);
+    inFlightSavesByLine.set(line, { count: (prevInFlight?.count ?? 0) + 1, text });
     try {
-      const chk = await deps.ask("rules.check", { line, text, base_hash: baseHash }, line);
+      let chk;
+      try {
+        chk = await deps.ask("rules.check", { line, text, base_hash: baseHash }, line);
+      } catch (err) {
+        reportSaveFailure("check_failed", err instanceof Error ? err.message : String(err));
+        return;
+      }
+
+      if (getLineCancelSeq(line) !== myCancelSeq) {
+        deps.showReceipt(`Rules save for ${line} was cancelled; re-open ${line} to save.`, true);
+        return;
+      }
+
       if (!chk.ok) {
         const msg =
           chk.error.code === "file_changed"
             ? "File changed on disk (file_changed); cancel and re-open edit mode."
             : (chk.error.message ?? chk.error.code);
-        deps.showReceipt(`Failed to save rules for ${line}: ${msg}`, true);
-        if (editSeq !== myEdit) return;
-        if (chk.error.code === "file_changed") pendingWidening = null;
-        setRulesVerdict(false, chk.error.code, msg);
-        triggerShake(ed);
+        reportSaveFailure(chk.error.code, msg, {
+          clearWidening: chk.error.code === "file_changed",
+        });
         return;
       }
+
       const judged = parseRulesCheckJudged(chk.result);
       if (judged === null) {
-        const msg =
-          "This UI process did not return widens/lines/takes_effect/widens_sha256 from rules.check (requires #439/#441); nothing was written.";
-        deps.showReceipt(`Failed to save rules for ${line}: ${msg}`, true);
-        if (editSeq !== myEdit) return;
-        setRulesVerdict(false, "Widening check unavailable", msg);
-        triggerShake(ed);
+        reportSaveFailure(
+          "Widening check unavailable",
+          "This UI process did not return widens/lines/takes_effect/widens_sha256 from rules.check (requires #439/#441); nothing was written.",
+        );
         return;
       }
+
       const errs = judged.problems.filter((p) => p.severity === "error");
       if (!judged.ok || errs.length > 0) {
-        const errDetail = errs.map((e) => e.message ?? "").join("; ");
-        deps.showReceipt(
-          `Failed to save rules for ${line}: ${errDetail || `${errs.length} errors`}`,
-          true,
-        );
-        if (editSeq !== myEdit) return;
-        setRulesVerdict(false, `${errs.length} errors`, errDetail);
-        triggerShake(ed);
+        const errDetail = errs
+          .map((e) => e.message ?? "")
+          .filter(Boolean)
+          .join("; ");
+        const errLabel = errs.length > 0 ? `${errs.length} errors` : "Rules check failed";
+        reportSaveFailure(errLabel, errDetail);
         return;
       }
+
       const widens = judged.widens ?? [];
       const lines = judged.lines ?? [];
       const widensSha = judged.widens_sha256;
@@ -471,44 +770,47 @@ export function createOpsViewController(deps) {
       if (needsSeenHash) {
         if (
           widensSha === null ||
-          pendingWidening === null ||
-          pendingWidening.line !== line ||
-          pendingWidening.text !== text ||
-          pendingWidening.baseHash !== baseHash ||
-          pendingWidening.widensSha256 !== widensSha
+          activePending === null ||
+          activePending.line !== line ||
+          activePending.text !== text ||
+          activePending.baseHash !== baseHash ||
+          activePending.widensSha256 !== widensSha
         ) {
-          if (editSeq !== myEdit) {
+          const nextPending =
+            widensSha !== null
+              ? {
+                  line,
+                  text,
+                  baseHash,
+                  widens,
+                  lines,
+                  widensSha256: widensSha,
+                }
+              : null;
+          const verdict = {
+            ok: false,
+            msg: `Widens ${widens.length}; review and save again`,
+            detail: widens.join("\n"),
+          };
+          const retained = retainDraftOutcome({ pendingWidening: nextPending, verdict });
+          if (isEditorMountedFor(line) && currentEditorText() === text && retained) {
+            page.rulesEditText = text;
+            pendingWidening = nextPending;
+            setRulesVerdict(false, verdict.msg, verdict.detail);
+            renderRulesPanel();
+          }
+          if (!isEditorVisibleToUser(line)) {
             deps.showReceipt(
               `Rules for ${line} widen access; switch back to ${line} to review and confirm.`,
               true,
             );
-            return;
           }
-          if (widensSha !== null) {
-            page.rulesEditText = text;
-            pendingWidening = {
-              line,
-              text,
-              baseHash,
-              widens,
-              lines,
-              widensSha256: widensSha,
-            };
-          }
-          setRulesVerdict(
-            false,
-            `Widens ${widens.length}; review and save again`,
-            widens.join("\n"),
-          );
-          renderRulesPanel();
           return;
         }
       }
-      if (editSeq !== myEdit) {
-        deps.showReceipt(
-          `Rules save for ${line} was cancelled after starting another edit; re-open ${line} to save.`,
-          true,
-        );
+
+      if (getLineCancelSeq(line) !== myCancelSeq) {
+        deps.showReceipt(`Rules save for ${line} was cancelled; re-open ${line} to save.`, true);
         return;
       }
 
@@ -518,71 +820,117 @@ export function createOpsViewController(deps) {
         writeParams["widens_sha256"] = widensSha;
       }
       inFlightWrites++;
+      inFlightWritesByLine.set(line, (inFlightWritesByLine.get(line) ?? 0) + 1);
       let r;
       try {
         r = await deps.ask("rules.write", writeParams, line);
+      } catch (err) {
+        reportSaveFailure("write_failed", err instanceof Error ? err.message : String(err));
+        return;
       } finally {
         inFlightWrites--;
+        const remW = (inFlightWritesByLine.get(line) ?? 1) - 1;
+        if (remW <= 0) inFlightWritesByLine.delete(line);
+        else inFlightWritesByLine.set(line, remW);
       }
+
       if (!r.ok) {
         if (r.error.code === "widens_unseen") {
           const msg = `Unreviewed widening changes for ${line} (widens_unseen); confirm and save again.`;
-          deps.showReceipt(msg, true);
-          if (editSeq !== myEdit || editingLine !== line) return;
           const errWidens = Array.isArray(r.error.widens) ? r.error.widens : [];
           const errSha = typeof r.error.widens_sha256 === "string" ? r.error.widens_sha256 : null;
-          if (errWidens.length > 0 && errSha !== null) {
-            page.rulesEditText = text;
-            pendingWidening = {
-              line,
-              text,
-              baseHash,
-              widens: errWidens,
-              lines: [],
-              widensSha256: errSha,
-            };
-            renderRulesPanel();
+          const nextPending =
+            errWidens.length > 0 && errSha !== null
+              ? {
+                  line,
+                  text,
+                  baseHash,
+                  widens: errWidens,
+                  lines: [],
+                  widensSha256: errSha,
+                }
+              : null;
+          const verdict = { ok: false, msg: "widens_unseen", detail: msg };
+          const retained = retainDraftOutcome({
+            ...(nextPending !== null ? { pendingWidening: nextPending } : {}),
+            verdict,
+          });
+          deps.showReceipt(
+            isEditorVisibleToUser(line)
+              ? msg
+              : `Unreviewed widening changes for ${line} (widens_unseen); switch back to ${line} to review and confirm.`,
+            true,
+          );
+          if (isEditorMountedFor(line) && currentEditorText() === text && retained) {
+            if (nextPending !== null) {
+              page.rulesEditText = text;
+              pendingWidening = nextPending;
+              renderRulesPanel();
+            }
+            setRulesVerdict(false, "widens_unseen", msg);
+            const curEd = /** @type {HTMLTextAreaElement | null} */ (
+              document.getElementById("rules-editor-input")
+            );
+            if (curEd !== null) triggerShake(curEd);
           }
-          setRulesVerdict(false, "widens_unseen", msg);
-          triggerShake(ed);
           return;
         }
         const detail =
           r.error.code === "file_changed"
             ? "File changed on disk (file_changed); cancel and re-open edit mode."
             : (r.error.message ?? r.error.code);
-        deps.showReceipt(`Failed to save rules for ${line}: ${detail}`, true);
-        if (editSeq !== myEdit || editingLine !== line) return;
-        if (r.error.code === "file_changed") pendingWidening = null;
-        setRulesVerdict(false, r.error.code, detail);
-        triggerShake(ed);
+        reportSaveFailure(r.error.code, detail, { clearWidening: r.error.code === "file_changed" });
         return;
       }
+
       const res = /** @type {{ hash?: unknown }} */ (r.result);
+      const newHash = typeof res?.hash === "string" ? res.hash : null;
       const savedMsg = judged.takes_effect
         ? `Saved rules for ${line} (live).`
         : `Saved draft rules for ${line} (not yet in effect).`;
       deps.showReceipt(savedMsg);
-      if (editSeq !== myEdit) {
+
+      const curDraft = draftsByLine.get(line);
+      const liveText = isEditorMountedFor(line) ? currentEditorText() : null;
+      const newerEdits =
+        (liveText !== null && liveText !== text) ||
+        (curDraft !== undefined && curDraft.text !== text);
+      if (newerEdits) {
+        if (curDraft !== undefined) {
+          draftsByLine.set(line, {
+            ...curDraft,
+            originalText: text,
+            baseHash: newHash,
+            pendingWidening: null,
+          });
+        }
+        if (isEditorMountedFor(line)) {
+          rulesBaseHash = newHash;
+          rulesOriginalText = text;
+          pendingWidening = null;
+        }
         return;
       }
-      editSeq++;
-      rulesBaseHash = typeof res?.hash === "string" ? res.hash : null;
-      editingLine = null;
-      rulesOriginalText = "";
-      pendingWidening = null;
-      page.rulesEditing = false;
+
+      draftsByLine.delete(line);
+
       if (page.line === line) {
+        rulesBaseHash = newHash;
+        editingLine = null;
+        rulesOriginalText = "";
+        pendingWidening = null;
+        page.rulesEditing = false;
         const verdictMsg = judged.takes_effect ? "Saved (live)" : "Saved draft";
         await loadRules({ keepVerdict: { ok: true, msg: verdictMsg, detail: savedMsg } });
-      } else {
+      } else if (editingLine === line) {
+        detachActiveEditor();
         renderRulesPanel();
       }
     } finally {
-      inFlightSaves--;
-      if (inFlightSaves === 0) {
-        activeSaveLine = null;
-        activeSaveText = null;
+      const entry = inFlightSavesByLine.get(line);
+      if (entry !== undefined) {
+        if (entry.count <= 1) inFlightSavesByLine.delete(line);
+        else inFlightSavesByLine.set(line, { ...entry, count: entry.count - 1 });
       }
     }
   }
@@ -592,16 +940,48 @@ export function createOpsViewController(deps) {
     const target = el("rules");
     const line = page.line;
     if (line === null) return;
+    const myLoad = ++loadSeq;
+    readSeq++;
+    checkSeq++;
+
+    // Synchronously stash any active edit from another line before awaiting rules.show so an
+    // in-flight save for that previous line immediately sees its editor is no longer mounted.
+    if (editingLine !== null && editingLine !== line) {
+      stashActiveDraft();
+      detachActiveEditor();
+    }
+
+    if (opts.keepVerdict === undefined && draftsByLine.has(line) && !isEditorMountedFor(line)) {
+      restoreDraftForLine(line);
+    }
+
     const r = await deps.ask("rules.show", { line }, line);
-    if (page.line !== line) return;
-    if (!r.ok) return deps.showError(target, r);
+    if (loadSeq !== myLoad || page.line !== line) return;
+    if (!r.ok) {
+      if (!isEditorMountedFor(line)) deps.showError(target, r);
+      return;
+    }
     const shown = /** @type {{ rules: Record<string, unknown> | null }} */ (r.result);
     page.rules = shown.rules;
     page.rulesRev++;
     const v = rulesView(/** @type {never} */ (r.result));
-    page.rulesSourceHeading = v.heading;
+    lastShownLine = line;
+    lastShownHeading = v.heading;
     page.rulesRawJson = v.json;
-    editSeq++;
+
+    const draft = draftsByLine.get(line);
+    if (draft !== undefined) {
+      if (isEditorMountedFor(line)) {
+        if (page.rulesSourceHeading === "") page.rulesSourceHeading = v.heading;
+      } else {
+        page.rulesSourceHeading = draft.sourceHeading || v.heading;
+        restoreDraftForLine(line);
+      }
+      deps.draw();
+      return;
+    }
+
+    page.rulesSourceHeading = v.heading;
     editingLine = null;
     rulesBaseHash = null;
     rulesOriginalText = "";
@@ -780,6 +1160,7 @@ export function createOpsViewController(deps) {
     renderRulesPanel,
     startRulesEdit,
     cancelRulesEdit,
+    stashRulesDraft,
     isRulesDirty,
     getEditingLine,
     hasInFlightRulesWrite,

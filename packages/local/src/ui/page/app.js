@@ -879,15 +879,7 @@ function selectLine(line) {
   if (page.line === line) return;
   const sel = /** @type {HTMLSelectElement} */ (el("line-select"));
   const palSel = /** @type {HTMLSelectElement} */ (el("pal-line-select"));
-  if (page.line !== null && !opsCtrl.hasInFlightRulesWrite() && opsCtrl.isRulesDirty()) {
-    const editLn = opsCtrl.getEditingLine() ?? page.line;
-    if (!window.confirm(`Discard unsaved rules changes for ${editLn}?`)) {
-      sel.value = page.line;
-      palSel.value = page.line;
-      syncLinePickerButton();
-      return;
-    }
-  }
+  opsCtrl.stashRulesDraft();
   page.line = line;
   sel.value = line;
   palSel.value = line;
