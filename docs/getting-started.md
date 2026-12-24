@@ -192,7 +192,7 @@ A conversation of the desktop app, or one that is not recognized, differs in thr
 
 Titled `<line>:<seat>` in the Antigravity app, a conversation keeps its seat.
 
-A conversation learns which seat it is from the first message batolin brings it, at the start of its next turn. Its subagents are not that seat: a `batolin send` or `reply` one of them runs is refused, so let the conversation itself send.
+A conversation learns which seat it is from the first message batolin brings it, at the start of its next turn. Its subagents are not that seat: a `batolin join`, `send` or `reply` is for the conversation itself to run.
 
 **What reaches a conversation, and when.**
 - A conversation of the command line (`agy`), whether batolin started it, it joined, or its title is `<line>:<seat>`: a message for it wakes it. When it is idle, batolin runs one `agy` turn of its own on it with the message; when it is in a turn, the message waits for that turn to end. A window you have open on the conversation does not show that turn until you enter the conversation again.
