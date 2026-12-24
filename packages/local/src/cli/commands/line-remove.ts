@@ -75,7 +75,10 @@ const names = (o: { seats: string[]; sources: string[] }) =>
       : [`${o.sources.length === 1 ? "source" : "sources"} ${list(o.sources)}`]),
   ].join("; ") || "no seats";
 
-const LOST = "they are lost, and who sent them is not told";
+const lost = (n: number) =>
+  n === 1
+    ? "it is lost, and who sent it is not told"
+    : "they are lost, and who sent them is not told";
 
 /** What goes on this computer, a line each. */
 export function hereLines(h: Here): string[] {
@@ -97,7 +100,7 @@ export function hereLines(h: Here): string[] {
       : [`  ${count(h.sources.length, "source")}: ${list(h.sources)}`]),
     h.queued === 0
       ? "  no message waits"
-      : `  ${count(h.queued, "message")} not delivered yet: ${LOST}`,
+      : `  ${count(h.queued, "message")} not delivered yet: ${lost(h.queued)}`,
     ...(h.declared === 0
       ? []
       : [`  ${count(h.declared, "declaration")} in config.json (a backup is made)`]),
@@ -142,7 +145,9 @@ export function hubLines(
     `line ${visible(line)} is removed from the hub, for good: its rules and its names go, and the name can be used again`,
     ...(h.queued === 0
       ? []
-      : [`  ${count(h.queued, "message")} on the hub, not delivered yet: they are lost`]),
+      : [
+          `  ${count(h.queued, "message")} on the hub, not delivered yet: ${h.queued === 1 ? "it is" : "they are"} lost`,
+        ]),
     ...(others.length === 0
       ? []
       : [
