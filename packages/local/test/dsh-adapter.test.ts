@@ -1426,11 +1426,12 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
   assert.equal(sent["id"], "01JABCDEFGHJKMNPQRSTVWXYZ0");
   const several = await publish({ session_id: S2, action: "send", to: "topic.build", text: "hi" });
   const reply = await publish({
-    ...{ session_id: S2, action: "reply", id: "WXYZ0", text: "done", urgent: true },
+    ...{ session_id: S2, action: "reply", id: "WXYZ0", text: "done", urgent: true, mark: "done" },
   });
   // Whom it went to, for the tool's card: one seat, never a guess among several.
   assert.deepEqual([reply["to"], several["to"]], ["orch", undefined]);
   assert.deepEqual([reply["urgent"], several["urgent"]], [true, undefined]);
+  assert.deepEqual([reply["mark"], several["mark"]], ["done", undefined]);
   // What the usage limits do to it (4.10), in words; nothing when there is plenty.
   assert.deepEqual(
     [reply["note"], several["note"]],
@@ -1442,7 +1443,7 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
     { line: "default", seat: "review", instance: "2.1", subject: "topic.build", body: "hi" },
     {
       ...{ line: "default", seat: "review", instance: "2.1", reply_to: "WXYZ0", body: "done" },
-      urgent: true,
+      ...{ urgent: true, mark: "done" },
     },
   ]);
   assert.deepEqual(

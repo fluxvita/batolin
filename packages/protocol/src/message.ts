@@ -14,6 +14,11 @@ export const MAX_REF_BYTES = 1024;
 /** `author` and `dedup_key`: at most this many UTF-8 bytes (4.14). */
 export const MAX_SHORT_BYTES = 256;
 
+/** What a sender may say of its message (4.14 `mark`, 0042): its own word, checked by nobody. */
+export const MARKS = ["progress", "question", "done"] as const;
+export type Mark = (typeof MARKS)[number];
+export const isMark = (v: unknown): v is Mark => MARKS.some((m) => m === v);
+
 const ENCODER = new TextEncoder();
 const bytes = (text: string) => ENCODER.encode(text).length;
 
@@ -26,6 +31,8 @@ export interface MessageFields {
   urgent?: true;
   reply_to: string | null;
   refs: string[];
+  /** What the sender says it is (0042); absent for none. Never a source's. */
+  mark?: Mark;
   dedup_key?: string;
   author?: string;
 }
@@ -33,7 +40,7 @@ export interface MessageFields {
 /**
  * Checks a message's fields for a publisher of `kind` in 4.15's order: the subject's shape and
  * `$sys` (`bad_request`), the body, `deliver`, `reply_to`, `refs`, `dedup_key` and `author` (a
- * source's only), `urgent` (a seat's, to a seat), then the body's size (`body_too_large`). Throws ProtocolError.
+ * source's only), `urgent` (a seat's, to a seat), `mark` (not a source's), then the body's size (`body_too_large`). Throws ProtocolError.
  */
 export function messageFields(p: Record<string, unknown>, kind: "seat" | "source"): MessageFields {
   const subject = p["subject"];
@@ -80,6 +87,11 @@ export function messageFields(p: Record<string, unknown>, kind: "seat" | "source
       throw bad("urgent is for a message to a seat, not to a Thread");
     }
   }
+  const mark = p["mark"] ?? null;
+  if (mark !== null) {
+    if (kind === "source") throw bad("mark is not for sources");
+    if (!isMark(mark)) throw bad(`mark must be ${MARKS.join(", ")} or null`);
+  }
   const size = bytes(body);
   if (size > LIMITS.body) {
     throw new ProtocolError("body_too_large", `the body is ${size} bytes; at most ${LIMITS.body}`);
@@ -91,6 +103,7 @@ export function messageFields(p: Record<string, unknown>, kind: "seat" | "source
     reply_to: replyTo as string | null,
     refs: refs as string[],
     ...(urgent === true ? { urgent } : {}),
+    ...(mark === null ? {} : { mark }),
     ...(typeof dedupKey === "string" ? { dedup_key: dedupKey } : {}),
     ...(typeof author === "string" ? { author } : {}),
   };

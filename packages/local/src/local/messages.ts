@@ -314,6 +314,7 @@ export class Messages {
       dedup_key: dedupKey,
       author,
       urgent,
+      mark,
     } = messageFields(frame, caller.kind);
     const size = bytes(body);
 
@@ -447,6 +448,7 @@ export class Messages {
       // (an unknown parameter, ignored as 4.14 says); null on the local layer.
       sig: null,
       ...(urgent === undefined ? {} : { urgent }),
+      ...(mark === undefined ? {} : { mark }),
       ...(typeof author === "string" ? { author } : {}),
       ...(typeof dedupKey === "string" ? { dedup_key: dedupKey } : {}),
     };

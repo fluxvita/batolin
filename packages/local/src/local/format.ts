@@ -9,6 +9,7 @@
 // model's misreading, not a model that chooses to follow what a body says.
 
 import { randomBytes } from "node:crypto";
+import { isMark } from "@fluxvita/batolin-protocol/message.ts";
 import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import { isPattern, isSubject } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Upstream } from "../cloud/deployment.ts";
@@ -43,6 +44,8 @@ export interface FormatMessage {
   from: unknown;
   origin: unknown;
   reply_to?: unknown;
+  /** Written when it is one of 0042's, and the sender may give one. */
+  mark?: unknown;
   refs?: unknown;
   author?: unknown;
   body: string;
@@ -178,6 +181,7 @@ function block(
   const invalid = `(invalid; batolin msg get ${id})`;
   const external = originCategory(m) === "external";
   const lines: string[] = [firstLine(m, id, options, retrieved)];
+  if (isMark(m.mark) && originCategory(m) === "session") lines.push(`mark: ${m.mark}`);
   if (m.redelivered === true) lines.push(`redelivered: ${REDELIVERED}`);
   if (late) {
     const sent = typeof m.ts === "string" && TIME.test(m.ts) ? `sent ${m.ts}, ` : "";

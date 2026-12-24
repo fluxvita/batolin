@@ -1,8 +1,9 @@
-// `batolin send <seat|subject> [--reply-to <id>] [--deliver <mode>] [--urgent] -` (4.6, 4.13): publishes
+// `batolin send <seat|subject> [--reply-to <id>] [--deliver <mode>] [--urgent] [--mark <mark>] -` (4.6, 4.13): publishes
 // the standard input to seat.<seat>, or to a subject (a Thread's: 4.6 says to answer on a
 // Thread with batolin send <subject>). A seat's name has no dot, a subject has: no ambiguity.
 // The body from standard input, so the shell expands nothing in it.
 
+import { isMark, MARKS, type Mark } from "@fluxvita/batolin-protocol/message.ts";
 import { MODES } from "@fluxvita/batolin-protocol/rules.ts";
 import type { Client } from "../../client.ts";
 import { type Sent, sentNotes } from "../../near-limit.ts";
@@ -22,6 +23,14 @@ interface Delivery {
 export function bodyOrRefused(body: string): string {
   if (body.trim() === "") throw new UsageError("the message body on standard input is empty");
   return body;
+}
+
+/** `--mark` (0042), as msg.publish takes it. */
+export function markOf(values: Record<string, unknown>): { mark?: Mark } {
+  const mark = values["mark"];
+  if (mark === undefined) return {};
+  if (!isMark(mark)) throw new UsageError(`--mark is one of ${MARKS.join(", ")}`);
+  return { mark };
 }
 
 /** What msg.publish answers a sender (4.14). */
@@ -48,12 +57,13 @@ export const send: Command = {
   name: "send",
   summary: "send standard input to a seat, or to a subject (a Thread)",
   usage:
-    "batolin send <seat|subject> [--reply-to <id>] [--deliver now|turn|passive|hold] [--urgent] [--listen] -",
+    "batolin send <seat|subject> [--reply-to <id>] [--deliver now|turn|passive|hold] [--urgent] [--mark progress|question|done] [--listen] -",
   options: {
     listen: { type: "boolean" },
     "reply-to": { type: "string" },
     deliver: { type: "string" },
     urgent: { type: "boolean" },
+    mark: { type: "string" },
   },
   async run(ctx, { values, positionals }) {
     const [seat, dash, ...rest] = positionals;
@@ -66,6 +76,7 @@ export const send: Command = {
     }
     if (values["listen"] === true) onlyAgy(ctx, "--listen");
     const replyTo = values["reply-to"];
+    const mark = markOf(values);
     const body = bodyOrRefused(await ctx.readStdin());
     const client = await ctx.connect();
     const result = (await client.request(
@@ -76,6 +87,7 @@ export const send: Command = {
         ...(typeof replyTo === "string" ? { reply_to: replyTo } : {}),
         ...(typeof deliver === "string" ? { deliver } : {}),
         ...(values["urgent"] === true ? { urgent: true } : {}),
+        ...mark,
       },
       { signal: ctx.signal },
     )) as SentResult;

@@ -48,7 +48,18 @@ describe("batolin send (4.6, 4.13)", () => {
     const first = await cli(["send", "dev", "-"], env, "first\n");
     const parent = first.stdout.split("\n")[0] as string;
     const r = await cli(
-      ["send", "dev", "--reply-to", parent, "--deliver", "turn", "--urgent", "-"],
+      [
+        "send",
+        "dev",
+        "--reply-to",
+        parent,
+        "--deliver",
+        "turn",
+        "--urgent",
+        "--mark",
+        "question",
+        "-",
+      ],
       env,
       "line 1\n$HOME `x`\n",
     );
@@ -59,6 +70,9 @@ describe("batolin send (4.6, 4.13)", () => {
     assert.equal(m?.body, "line 1\n$HOME `x`\n");
     assert.equal(m?.reply_to, parent);
     assert.equal(m?.urgent, true);
+    assert.equal(m?.mark, "question");
+    const wrong = await cli(["send", "dev", "--mark", "blocked", "-"], env, "x");
+    assert.deepEqual([wrong.code, /one of progress, question, done/.test(wrong.stderr)], [2, true]);
     assert.equal(m?.subject, "seat.dev");
     const json = await cli(["send", "dev", "-", "--json"], env, "x");
     assert.deepEqual(Object.keys(JSON.parse(json.stdout)).sort(), [

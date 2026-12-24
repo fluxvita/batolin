@@ -1,4 +1,4 @@
-// `batolin reply <id> [--urgent]` (4.6, 4.13): the reply line of a delivered message. The body is read from
+// `batolin reply <id> [--urgent] [--mark <mark>]` (4.6, 4.13): the reply line of a delivered message. The body is read from
 // standard input (so the shell expands nothing in it), and goes to the message's sending seat,
 // seat.<sender>, with reply_to: whether the message was sent to you or on a Thread (to answer on
 // the Thread, batolin send <subject>). The sender is read from the stored message (msg.get with
@@ -10,17 +10,22 @@
 import { RequestError } from "../../client.ts";
 import { type Command, UsageError } from "../command.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
-import { bodyOrRefused, emitSent, type SentResult } from "./send.ts";
+import { bodyOrRefused, emitSent, markOf, type SentResult } from "./send.ts";
 
 export const reply: Command = {
   name: "reply",
   summary: "reply to a message's sending seat, the reply read from standard input",
-  usage: "batolin reply <id> [--urgent] [--listen]",
-  options: { urgent: { type: "boolean" }, listen: { type: "boolean" } },
+  usage: "batolin reply <id> [--urgent] [--mark progress|question|done] [--listen]",
+  options: {
+    urgent: { type: "boolean" },
+    mark: { type: "string" },
+    listen: { type: "boolean" },
+  },
   async run(ctx, { values, positionals }) {
     const [id, ...rest] = positionals;
     if (id === undefined || rest.length > 0) throw new UsageError("give one message id");
     if (values["listen"] === true) onlyAgy(ctx, "--listen");
+    const mark = markOf(values);
     const client = await ctx.connect();
     let message: { id?: string; from?: { kind?: string; name?: string } };
     try {
@@ -54,6 +59,7 @@ export const reply: Command = {
           body,
           reply_to: message.id ?? id,
           ...(values["urgent"] === true ? { urgent: true } : {}),
+          ...mark,
         },
         { signal: ctx.signal },
       )) as SentResult;
