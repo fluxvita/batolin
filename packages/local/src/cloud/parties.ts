@@ -37,6 +37,21 @@ export function whose(o: PartyLookup, line: string, name: string): string | null
 }
 
 /**
+ * The party (rules.ts partyOf) of `user` on `line`: null for its owner, themselves for one of its
+ * collaborators, undefined for one this device knows as neither.
+ */
+export function partyOfUser(
+  o: Pick<PartyLookup, "lines">,
+  line: string,
+  user: string,
+): string | null | undefined {
+  const cached = o.lines.get(line);
+  // Not shared: every name is the owner's, and this device's user is the owner (6.2).
+  if (cached === null || !shared(o, line) || cached.owner === user) return null;
+  return cached.collaborators.some((c) => c.user === user) ? user : undefined;
+}
+
+/**
  * Whether `line` is shared with collaborators as far as this device knows (6.2): a
  * collaborator's device always; the owner's while its collaborators list is not empty. Not
  * shared, everything goes the old way.

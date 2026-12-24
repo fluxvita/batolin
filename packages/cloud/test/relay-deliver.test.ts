@@ -383,6 +383,7 @@ describe("a push or a check that fails (5.10: nothing skipped)", () => {
       devicesOf: (l) => cp.devicesOf(l),
       deviceInfo: (d) => cp.deviceInfo(d),
       stableUser: (u) => cp.stableUser(u),
+      ownerOf: (l) => cp.ownerOf(l),
       parties: (l) => cp.parties(l),
       onChange: (f) => cp.onChange(f),
       onReleased: (f) => cp.onReleased(f),

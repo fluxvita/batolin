@@ -4,6 +4,7 @@ import { describe, it, type TestContext } from "node:test";
 import { DEFAULT_RULES } from "@fluxvita/batolin-protocol/rules.ts";
 import { declaration as dshDeclaration } from "../src/adapters/dsh/declaration.ts";
 import { EXIT } from "../src/cli/command.ts";
+import { settled } from "../src/cli/commands/send.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { batchKind, NOTE, PERSON_NOTE } from "../src/local/format.ts";
 import { CountedUsage } from "../src/local/usage.ts";
@@ -250,6 +251,85 @@ describe("batolin send by a person", () => {
       const shown = await cli((where[1] as string).split(" "), env);
       assert.match(shown.out, /it is green/, "as it says");
     }
+  });
+
+  // Fails if a person is not told, before their message goes, that the seat's rules do not let it
+  // answer; if it is not sent all the same; or it is said of a seat that may, or to a seat.
+  it("a seat that may not answer: said, and sent", async (t) => {
+    const { w } = await rig(t, {
+      version: 1,
+      seats: [{ match: ["dev"], publish: { allow: ["seat.*"] } }],
+    });
+    await w.seat("qa", TAKES);
+    const op = await w.open();
+    assert.deepEqual(ok(await op.request("rules.show", {}))["cannot_answer"], ["dev"]);
+    const env = { BATOLIN_HOME: w.sb.home, HOME: w.sb.home, PATH: "/usr/bin:/bin" };
+    const said = /the rules of dev do not let it answer you.*version 4/;
+    const r = await cli(["send", "dev", "-"], env, { tty: true });
+    assert.equal(r.code, EXIT.ok, r.err);
+    assert.match(r.err, said);
+    assert.equal(w.store.messaging.queueOf("default", "dev", ["queued"]).length, 1);
+    assert.doesNotMatch((await cli(["send", "qa", "-"], env, { tty: true })).err, /do not let/);
+    const { credential } = w.store.identities.issueCredential("seat", "default", "qa");
+    const seat = await cli(["send", "dev", "-"], { ...env, BATOLIN_CREDENTIAL: credential });
+    assert.equal(seat.code, EXIT.ok, seat.err);
+    assert.doesNotMatch(seat.err, /do not let/);
+    const doctor = await cli(["doctor", "--json"], env);
+    const found = (
+      JSON.parse(doctor.out) as { checks: { code: string; level: string; message: string }[] }
+    ).checks.filter((c) => c.code === "cannot_answer_you");
+    assert.deepEqual(
+      found.map((c) => c.level),
+      ["info"],
+    );
+    assert.match(found[0]?.message ?? "", /on line default, the rules do not let dev answer you/);
+  });
+
+  // Fails if a person is told their message went where the hub has not said so, waits when the hub
+  // cannot answer, or a refusal is no error, or does not say which computer to upgrade.
+  it("to another computer: the hub's answer waited for", async () => {
+    const wait = async (answers: object[], o: { kind?: string; relayed?: boolean } = {}) => {
+      let err = "";
+      const asked: string[] = [];
+      const ctx = {
+        stderr: { write: (s: string) => (err += s) },
+        signal: new AbortController().signal,
+      } as unknown as Parameters<typeof settled>[0];
+      const client = {
+        caller: { kind: o.kind ?? "operator", line: "ops" },
+        request: async (op: string) => {
+          asked.push(op);
+          return op === "status.get" ? [{ device_name: "desk" }] : (answers.shift() ?? answers);
+        },
+      } as unknown as Parameters<typeof settled>[1];
+      const sent = { id: "m", duplicate: false, deliveries: [], relayed: o.relayed ?? true };
+      const failed = await settled(ctx, client, sent, "dev", 250).then(
+        () => null,
+        (e: Error) => e.message,
+      );
+      return { failed, err, asked: asked.length };
+    };
+    const waiting = { state: "waiting", connected: true };
+    assert.deepEqual(await wait([waiting, { state: "taken" }]), {
+      failed: null,
+      err: "",
+      asked: 2,
+    });
+    const refused = { state: "refused", reason: "unsupported_target" };
+    assert.match(
+      (await wait([waiting, refused])).failed ?? "",
+      /on desk, where dev is.*upgrade it there/,
+    );
+    const other = await wait([{ state: "refused", reason: "queue_full" }]);
+    assert.match(other.failed ?? "", /the hub refused it \(queue_full\)/);
+    const slow = await wait(Array(20).fill(waiting));
+    assert.equal(slow.failed, null);
+    assert.match(slow.err, /accepted here; the hub has not answered yet, see batolin log/);
+    const off = await wait([{ state: "waiting", connected: false }]);
+    assert.equal(off.asked, 1, "nothing to wait for");
+    assert.match(off.err, /cannot be reached now/);
+    assert.equal((await wait([], { kind: "seat" })).asked, 0);
+    assert.equal((await wait([], { relayed: false })).asked, 0);
   });
 
   // Fails if batolin reply sends as the person where send would not (a script, or a session batolin

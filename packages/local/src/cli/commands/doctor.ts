@@ -77,6 +77,7 @@ import {
 import { hookChecks } from "../hook-check.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { otherPlugins } from "../loaded-plugins.ts";
+import { visible } from "../picker.ts";
 import { blockedFinding } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
@@ -1186,6 +1187,22 @@ export async function doctorReport(
     }
   };
   for (const { line } of seated) await onLine(line, lookAt(line));
+  // Seats whose rules do not let them answer their person (4.13, 0042): said before one is asked.
+  for (const { line } of seated) {
+    const shown = (await client.request("rules.show", { line }).catch((err: unknown) => {
+      // Said elsewhere: a line not to be looked at, rules that cannot be read.
+      if (err instanceof RequestError) return {};
+      throw err;
+    })) as { cannot_answer?: string[] } | undefined;
+    const none = shown?.cannot_answer ?? [];
+    if (none.length === 0) continue;
+    checks.push({
+      level: "info",
+      code: "cannot_answer_you",
+      host: line,
+      message: `on line ${line}, the rules do not let ${none.map((s) => visible(s)).join(", ")} answer you when you write to ${none.length === 1 ? "it" : "them"} (batolin send): to allow it, give the rules version 4 and add person.* to publish.allow`,
+    });
+  }
 
   // Declared here, the name another device's: the seat's state is that device's, so this is
   // told apart from the lines' state objects (4.14 declared_elsewhere).

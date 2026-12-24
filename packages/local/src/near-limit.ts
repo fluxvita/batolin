@@ -57,6 +57,8 @@ export function dayText(u: LimitUse, line: string): string | null {
 export interface Sent {
   deliveries?: { seat: string; mode: string | null; limited_by?: string | null }[];
   near_limit?: LimitUse;
+  /** A seat's answer to its person that only this computer keeps, the hub being old (0042). */
+  kept_here?: boolean;
 }
 
 /**
@@ -65,6 +67,11 @@ export interface Sent {
  */
 export function sentNotes(r: Sent, line: string): string[] {
   const notes: string[] = [];
+  if (r.kept_here === true) {
+    notes.push(
+      "kept on this computer only, where your user can read it: the batolin on the hub's computer is of an earlier version and does not carry it to their others",
+    );
+  }
   const day = r.near_limit === undefined ? null : dayText(r.near_limit, line);
   const held = (limit: string) => (r.deliveries ?? []).filter((d) => d.limited_by === limit);
   const not = (seats: { seat: string }[]) =>

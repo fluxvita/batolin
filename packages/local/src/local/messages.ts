@@ -162,6 +162,9 @@ function notifyAsked(value: unknown, caller: { kind: string; name: string }, sub
   return true;
 }
 
+/** How many of a person's refused messages msg.sent can tell of: it is asked right after. */
+const REFUSED_KEPT = 256;
+
 /** What msg.publish needs of the relay (5.3 "谁决定一条消息投给谁"). */
 export interface RelayPort {
   /** Whether `line` is one this device takes part in on the cloud. */
@@ -186,6 +189,8 @@ export interface RelayPort {
   sent(): void;
   /** The user this device is of there, by their stable identifier; null: not told yet. */
   user(): string | null;
+  /** The party of `user` on `line` (6.2): null its owner, undefined not known there. */
+  partyOfUser(line: string, user: string): string | null | undefined;
   /** Whether the hub said on this connection that it takes envelope version 2 (0042). */
   takesPeople(): boolean;
 }
@@ -234,6 +239,7 @@ export class Messages {
   handlers(): [string, (ctx: RequestContext) => unknown][] {
     return [
       ["msg.publish", (ctx) => this.publish(ctx)],
+      ["msg.sent", (ctx) => this.sent(ctx)],
       ["adapter.publish", (ctx) => this.adapterPublish(ctx)],
       ["sub.add", (ctx) => this.subAdd(ctx)],
       ["sub.remove", (ctx) => this.subRemove(ctx)],
@@ -309,6 +315,32 @@ export class Messages {
     if (this.o.store.messaging.delivery(id, seat) !== null) return true;
     const from = this.o.store.getMessage(id)?.from;
     return from?.kind === "seat" && from.name === seat;
+  }
+
+  // ---- msg.sent ----
+
+  /** What the relay refused of a person's messages, lately: no notice tells a person of it. */
+  private readonly refusedOfPerson = new Map<string, string>();
+
+  /**
+   * msg.sent (4.14, 0042): what became of a person's message on its way to another computer. An
+   * operator asks, as no seat of theirs is told: `waiting` for the hub's answer (`connected`:
+   * whether it can come now), `taken`, or `refused` with its reason.
+   */
+  private sent(ctx: RequestContext): unknown {
+    const { caller } = ctx;
+    if (caller.kind !== "operator") throw new ProtocolError("not_allowed", "for a person only");
+    const id = ctx.request.frame["message_id"];
+    if (!isCanonicalUlid(id)) throw bad("message_id must be a message's whole id");
+    const m = this.o.store.getMessage(id);
+    if (m === null || m.line !== caller.line || m.from.kind !== "person") {
+      throw new ProtocolError("not_found", `no message ${id} of yours`);
+    }
+    const reason = this.refusedOfPerson.get(id);
+    if (reason !== undefined) return { state: "refused", reason };
+    return this.o.store.cloudLines.outbox().some((i) => i.messageId === id)
+      ? { state: "waiting", connected: this.o.relay?.connected() === true }
+      : { state: "taken" };
   }
 
   // ---- msg.publish ----
@@ -656,6 +688,8 @@ export class Messages {
       // 4.14 as of !233: what was handed to the relay is not listed in deliveries.
       relayed: !accepted.duplicate && relayed,
       ...(notify ? { notify: true } : {}),
+      // The person may be at another of their computers, which it does not reach (0042).
+      ...(toPerson && oldHub ? { kept_here: true } : {}),
       ...(near === null ? {} : { near_limit: near }),
     };
   }
@@ -676,9 +710,8 @@ export class Messages {
 
   /** Whether `seat` on `line` is `user`'s (6.2), as this device was told. */
   private isUsers(line: string, user: string | null, seat: string, parties: Parties): boolean {
-    if (user === null || this.o.relay?.shared?.(line) !== true) return true;
-    const whose = partyOf(seat, parties);
-    return whose === (parties.collaborators.some((c) => c.user === user) ? user : null);
+    if (user === null || this.o.relay === undefined) return true;
+    return this.o.relay.partyOfUser(line, user) === partyOf(seat, parties);
   }
 
   /**
@@ -1588,6 +1621,11 @@ export class Messages {
         from: m.from,
         reason: `the relay refused it: ${reason}`,
       });
+      if (m.from.kind === "person") {
+        const [oldest] = this.refusedOfPerson.keys();
+        if (this.refusedOfPerson.size >= REFUSED_KEPT) this.refusedOfPerson.delete(oldest ?? "");
+        this.refusedOfPerson.set(m.id, reason);
+      }
       if (seat !== null) {
         this.sendNotice(m.line, rules, {
           kind: "message_rejected",
@@ -1858,7 +1896,7 @@ export function answerTo(from: StoredMessage["from"]): string | null {
 }
 
 /** The subject a person is written to on (4.3): null, the person of a line only here. */
-function personSubject(user: string | null): string {
+export function personSubject(user: string | null): string {
   return user === null ? LOCAL_PERSON : `person.${encodeSegment(user)}`;
 }
 

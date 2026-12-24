@@ -644,6 +644,30 @@ describe("a person on a shared line (0042)", () => {
     );
   });
 
+  // Fails if what the hub answered for a person's message cannot be had, or another's, or a seat's
+  // own, can be asked about; or a seat elsewhere that may not answer is not among those.
+  it("msg.sent; rules.show's cannot_answer", async (t) => {
+    const s = await serve(t, { answer: { accepted: false, reason: "unsupported_target" } });
+    const dev = await s.seat("b-dev");
+    // VIEW names what bob's seats may publish, without person.*; a-open is another user's.
+    const shown = ok(await s.op.request("rules.show", {}));
+    assert.deepEqual(shown["cannot_answer"], ["b-decl", "b-dev", "b-two"]);
+    assert.equal(ok(await dev.request("rules.show", {}))["cannot_answer"], undefined);
+    const send = async () =>
+      ok(await s.op.request("msg.publish", { subject: "seat.b-two", body: "x" }))["id"];
+    const state = async (message_id: unknown) => ok(await s.op.request("msg.sent", { message_id }));
+    const refused = await send();
+    await until(async () => (await state(refused))["state"] !== "waiting");
+    assert.deepEqual(await state(refused), { state: "refused", reason: "unsupported_target" });
+    s.link.state = "waiting";
+    assert.deepEqual(await state(await send()), { state: "waiting", connected: false });
+    const here = ok(await s.op.request("msg.publish", { subject: "seat.b-dev", body: "x" }));
+    assert.deepEqual(await state(here["id"]), { state: "taken" });
+    assert.equal(code(await dev.request("msg.sent", { message_id: refused })), "not_allowed");
+    const seats = ok(await dev.request("msg.publish", { subject: "seat.b-two", body: "x" }));
+    assert.equal(code(await s.op.request("msg.sent", { message_id: seats["id"] })), "not_found");
+  });
+
   // Fails if a person writes to another user's seat because the rules open it to a seat of theirs.
   it("never to another user's seat", async (t) => {
     const s = await serve(t, { rules: DEFAULTS });
@@ -679,7 +703,7 @@ describe("a person on a shared line (0042)", () => {
     assert.match(JSON.stringify(r), /upgrade batolin there/);
     ok(await s.op.request("msg.publish", { subject: "seat.b-dev", body: "x" }));
     const answer = ok(await dev.request("msg.publish", { subject: ME, body: "green" }));
-    assert.equal(answer["relayed"], false);
+    assert.deepEqual([answer["relayed"], answer["kept_here"]], [false, true]);
     assert.equal(s.store.getMessage(answer["id"] as string)?.body, "green");
     assert.deepEqual(s.sent, []);
   });

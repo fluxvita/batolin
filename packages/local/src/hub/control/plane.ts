@@ -256,6 +256,8 @@ export interface ControlView {
   deviceInfo(device: string): { user: string; revoked: boolean; name: string } | null;
   /** A user's stable identifier (`<provider>:<account>`), or null: who a person is (0042). */
   stableUser(user: string): string | null;
+  /** The stable identifier of a line's owner, or null: no such line, or none recorded. */
+  ownerOf(line: string): string | null;
   /** A line's collaborators, as the rules functions take them (6.1): whose names are whose. */
   parties(line: string): Parties;
   /** A line's version changed (rules, names, subscriptions, retention). */
@@ -1786,6 +1788,13 @@ export class ControlPlane implements ControlView {
 
   parties(line: string): Parties {
     return partiesOf(this.db, line);
+  }
+
+  ownerOf(line: string): string | null {
+    const l = this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as
+      | { owner: string }
+      | undefined;
+    return l === undefined ? null : stableIdOf(this.db, l.owner);
   }
 
   deviceInfo(device: string): { user: string; revoked: boolean; name: string } | null {
