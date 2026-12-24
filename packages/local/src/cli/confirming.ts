@@ -19,11 +19,12 @@ import {
 } from "../confirm-key.ts";
 import { prepareHome, resolveHome } from "../home.ts";
 import { canonicalize } from "../hub/proposals/jcs.ts";
+import { drawn, readLine } from "./asking.ts";
 import type { CommandContext } from "./command.ts";
 import { confirmPage, confirmSummary } from "./confirm-page.ts";
 import { viaHub } from "./hub-connection.ts";
 import { askPassphrase } from "./passphrase.ts";
-import { type Terminal, typeLine, visible } from "./picker.ts";
+import { visible } from "./picker.ts";
 import type { Submitted } from "./proposal-wait.ts";
 import { isSession } from "./setup-run.ts";
 
@@ -284,9 +285,7 @@ export async function confirmHere(
   const typed = o.ask !== null && o.passphraseFile === undefined;
   if (o.ask !== null && !typed) {
     try {
-      choice = await o.ask(
-        "Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending",
-      );
+      choice = await o.ask("Confirm it now with this device's confirm key?");
     } catch {
       // Interrupted while asked: left as it is.
       choice = "leave";
@@ -359,18 +358,27 @@ export function whoConfirms(by: { account: string; device_name: string | null } 
   return `To be confirmed by ${by.account} ${where}, who runs`;
 }
 
-/** The person's choice in the terminal: y confirms, r rejects, anything else leaves it. */
+/** The person's choice in the terminal; left as it is unless they choose otherwise. */
 export async function askInTerminal(ctx: CommandContext, question: string): Promise<Choice> {
-  const term: Terminal = {
-    input: ctx.stdin as Terminal["input"],
-    output: ctx.stdout,
-    signal: ctx.signal,
-  };
-  const answer = await typeLine(term, `${question} [y/r/N] `);
-  if (typeof answer !== "string") return "leave";
-  if (/^y(es)?$/i.test(answer)) return "confirm";
-  if (/^r(eject)?$/i.test(answer)) return "reject";
-  return "leave";
+  const all: [Choice, string, string][] = [
+    ["confirm", "Confirm it", "yes"],
+    ["reject", "Reject it", "reject"],
+    ["leave", "Not now: leave it pending", "no"],
+  ];
+  const at = await drawn(
+    ctx,
+    { title: question },
+    all.map(([, label, word]) => ({ label, word })),
+    { cursor: 2, otherwise: 2 },
+  );
+  if (at !== "no_raw") return at === null ? "leave" : (all[at] as (typeof all)[number])[0];
+  const answer = await readLine(
+    ctx,
+    `${question} y: confirm, r: reject, anything else: leave it pending [y/r/N] `,
+    true,
+  );
+  if (answer !== null && /^y(es)?$/i.test(answer)) return "confirm";
+  return answer !== null && /^r(eject)?$/i.test(answer) ? "reject" : "leave";
 }
 
 /**

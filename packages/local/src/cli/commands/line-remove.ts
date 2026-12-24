@@ -4,13 +4,14 @@
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { AdvisedError, type Client, RequestError } from "../../client.ts";
+import { drawn, yesNo } from "../asking.ts";
 import { cloudLines, proposeAndWait, timeoutOf } from "../cloud-lines.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { viaHub } from "../hub-connection.ts";
-import { chooseOne, type Terminal, visible } from "../picker.ts";
+import { visible } from "../picker.ts";
 import { LeftPending, type WaitDeps } from "../proposal-wait.ts";
 import { operator } from "./account.ts";
-import { interactive, readLine } from "./hub.ts";
+import { interactive } from "./hub.ts";
 
 /** line.remove with `check` (4.14): what is on the line here. */
 interface Here {
@@ -51,15 +52,13 @@ interface Removed {
 /** Replaced by tests: whether there is a person, and what they answer and choose. */
 export const lineRemoveHooks = {
   interactive,
-  ask: readLine,
-  choose: (ctx: CommandContext, title: string, options: readonly string[]) => {
-    const term: Terminal = {
-      input: ctx.stdin as Terminal["input"],
-      output: ctx.stderr,
-      signal: ctx.signal,
-    };
-    return chooseOne(term, title, options);
-  },
+  yes: yesNo,
+  choose: (ctx: CommandContext, title: string, options: readonly string[]) =>
+    drawn(
+      ctx,
+      { title },
+      options.map((label) => ({ label })),
+    ),
 };
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -229,8 +228,7 @@ async function agreed(ctx: CommandContext, yes: boolean): Promise<boolean> {
   if (!lineRemoveHooks.interactive(ctx)) {
     throw new UsageError("not in a terminal: give --yes once you have read what goes");
   }
-  const answer = await lineRemoveHooks.ask(ctx, "Remove it? [y/N] ");
-  if (answer !== null && /^y(es)?$/i.test(answer)) return true;
+  if (await lineRemoveHooks.yes(ctx, "Remove it?")) return true;
   ctx.stderr.write("batolin: nothing changed\n");
   return false;
 }

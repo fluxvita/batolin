@@ -126,9 +126,13 @@ describe("batolin seat rebind", () => {
       const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
       const output = Object.assign(new PassThrough(), { isTTY: true, columns: 80 });
       let shown = "";
+      let asked = false;
       output.on("data", (d: Buffer) => {
         shown += d.toString();
-        if (/Make it\? \[y\/N\] $/.test(shown)) setImmediate(() => input.write(`${typed}\r`));
+        if (/Make it\?[^◇■]*$/.test(shown) && !asked) {
+          asked = true;
+          setImmediate(() => input.write(`${typed}\r`));
+        }
       });
       const argv = ["seat", "rebind", "bto", String(SESSION_PID)];
       const io = { env, stdin: input, stdout: output, stderr: new PassThrough() };

@@ -341,7 +341,7 @@ The hub announces itself on the local network by mDNS, which is how `device join
 
 While the hub runs, it asks the computer not to sleep when idle (closing the lid still does); where that cannot be asked, `btl hub status` shows idle sleep as unavailable and the hub runs anyway. `--allow-idle-sleep` lets the computer sleep. `btl hub status` shows the hub, `btl hub stop` stops it, and `btl hub start` starts it again as it was.
 
-**The same user.** If the user running the hub also has Claude accounts taken in by batolin (section 2), the sessions of those accounts could change the hub's data directly: approve devices, change rules. `hub start` says so and asks before going on (`Go on? [y/N]`); off a terminal, `--same-user` says yes. For a hub others rely on, run it as a separate operating system user who has no Claude accounts.
+**The same user.** If the user running the hub also has Claude accounts taken in by batolin (section 2), the sessions of those accounts could change the hub's data directly: approve devices, change rules. `hub start` says so and asks before going on (`Go on?`); off a terminal, `--same-user` says yes. For a hub others rely on, run it as a separate operating system user who has no Claude accounts.
 
 ### 8.2 Join another computer (on laptop)
 
@@ -372,15 +372,21 @@ With one join waiting, it takes that one; with several, it lists them (index, de
 
 ```
 Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
-  a new device that calls itself "laptop" asks to join lan:julian; compare the check code (at 2026-12-13T05:24:11.000Z, expires 2026-12-13T05:29:11.000Z)
+  a new device that calls itself "laptop" asks to join lan:julian; compare the check code (asked for at 13:24, open until 13:29)
   approve device "laptop" into your account
   its key: o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo
   its confirm key: h5IAI0sW0pByARZVSilCwIZ6B0CG0Zqdj_VpJ-F6wTM
   check code: V6PEC-1MKA2 (refuse if the device is not at hand)
-Is "laptop" at hand, and does it show the check code V6PEC-1MKA2? [y/N]
+
+◆  Is "laptop" at hand, and does it show the check code V6PEC-1MKA2?
+│  ○ Yes
+│  ● No
+│
+│  ↑↓ or y/n move · enter choose
+└
 ```
 
-Answer `y` only if the laptop is in front of you and shows the same check code. Then type box's passphrase. The approval answers `approved: "laptop" joins your account`. On the laptop, `device join` asks `This device was approved into the account lan:julian. Is it yours? [y/N]`, and once you answer `y`:
+Choose Yes (press `y`, then Enter) only if the laptop is in front of you and shows the same check code. Then type box's passphrase. The approval answers `approved: "laptop" joins your account`. On the laptop, `device join` asks `This device was approved into the account lan:julian. Is it yours?`, and once you answer `y`:
 
 ```
 joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo); connected
@@ -613,7 +619,7 @@ btl device revoke desk
 
 ```
 Proposal mZX7aO6t35fRAX7gkw8zcg: device.revoke
-  proposed by lan:julian on device "laptop" at 2026-12-13T07:01:57.000Z, expires 2026-12-13T07:16:57.000Z
+  proposed by lan:julian on device "laptop", asked for at 15:01, open until 15:16
   revoke device "desk" (0CrwbDQnftcYBkP_4HN_mpxXla1VN8uzOlMJIgc_oAE), for good:
   its names on every line released, what the relay holds for it dropped, its token and its confirm key void
   to be used again, it joins anew

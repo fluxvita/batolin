@@ -1728,8 +1728,8 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
         /Stopped here[\s\S]*Not done: the hub on this computer; a line to share/,
       );
       assert.doesNotMatch(term.out(), /has no hub|Next: /);
-      // Ctrl-C at a line typed is the signal's; in raw mode (the passphrase) it is a key.
-      assert.equal(code, what === "Ctrl-C at the question" ? 130 : EXIT.ok, term.out());
+      // In raw mode Ctrl-C is a key, at the question as at the passphrase.
+      assert.equal(code, EXIT.ok, term.out());
     });
   }
 

@@ -26,7 +26,7 @@ import {
 
 /** The person says yes to the list, and confirms it on the hub. */
 const REMOVED = [
-  { when: /Remove it\? \[y\/N\] $/, type: "y" },
+  { when: /Remove it\?[^◇]*$/, type: "y" },
   { when: PASSPHRASE, type: PASS },
 ];
 
@@ -88,7 +88,7 @@ describe("a line removed, every part a process of its own", { skip: NOT_AMONG_FE
       // Answered no, it only lists what would go: until the hub has seen tablet go.
       await all.wait("the list says that tablet is off", async () => {
         const no = await box.ok(["line", "remove", "team"], {
-          answers: [{ when: /Remove it\? \[y\/N\] $/, type: "n" }],
+          answers: [{ when: /Remove it\?[^◇]*$/, type: "n" }],
         });
         assert.match(no.stderr, /nothing changed/);
         return /^ {4}tablet \(off now\)/m.test(no.stderr) ? true : null;
