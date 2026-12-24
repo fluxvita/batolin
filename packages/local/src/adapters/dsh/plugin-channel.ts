@@ -16,8 +16,8 @@
 //   adapter → plugin
 //     hello {ok, version} | {ok: false, error}
 //     deliver {session_id, mode, text, delivery_id, shown?}   steer (now) or followup (turn), flush
-//     published {request_id, ok, id, status, error: {code, message, lines?}}   the answer to a
-//                                                        publish; of join and leave also what
+//     published {request_id, ok, id, to?, status, error: {code, message, lines?}}   the answer to
+//                                                        a publish; of join and leave also what
 //                                                        adapter.join, adapter.leave answered
 //
 // Sessions are keyed by (DSH_HOME, session id): several processes may serve one DSH_HOME. The
@@ -75,6 +75,8 @@ export type PublishAnswer =
   | {
       ok: true;
       id: string | null;
+      /** reply: the seat it went to, when it is one. */
+      to?: string | null;
       status: { line: string; seat: string; connected: boolean } | null;
       /** join, leave: the local process's reply as it is. */
       more?: Record<string, unknown>;
@@ -543,6 +545,7 @@ export class PluginChannel {
           ? {
               ...{ ...a.more, type: "published", request_id: requestId },
               ...{ ok: true, id: a.id, status: a.status },
+              ...(a.to == null ? {} : { to: a.to }),
             }
           : {
               type: "published",
