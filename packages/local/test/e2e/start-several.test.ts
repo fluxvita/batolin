@@ -22,8 +22,7 @@ const pass = (what: string): Answer => ({
   type: PASS,
 });
 const CONFIRM: Answer[] = [
-  { when: /Confirm it now with this device's confirm key\?.*\[y\/r\/N\] $/, type: "y" },
-  pass("Your batolin passphrase on this computer, to confirm it"),
+  pass("Your batolin passphrase on this computer, to confirm it \\(Enter alone: not now\\)"),
 ];
 const CURRENT: Answer = {
   when: /Make team your default line\?\n[^◇]*enter choose\n.*\n$/,

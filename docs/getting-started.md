@@ -415,7 +415,7 @@ On box, put the line `team` on the hub:
 btl line share team
 ```
 
-It shows the proposal and asks `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`, and box's passphrase:
+It shows the proposal and asks for box's batolin passphrase, which confirms it (Enter alone: not now):
 
 ```
 team is on the hub, and this device takes part in it (confirmed); lines/team/rules.json is now the draft of its rules
@@ -460,7 +460,7 @@ On a shared line, `~/.batolin/lines/team/rules.json` is a draft: the rules in ef
 btl rules push team
 ```
 
-It shows the proposal and asks `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`, and your passphrase:
+It shows the proposal and asks for your batolin passphrase, which confirms it (Enter alone: not now):
 
 ```
 Proposal FR-MvKb_caNMIPV6lObxYA: line.rules
@@ -477,7 +477,7 @@ the rules of team are changed (confirmed); they take effect here once pulled
 
 The page lists first what may give more than before. On another device, `btl rules pull team` writes the hub's rules into its draft before you change them there.
 
-A proposal not confirmed on the spot (you answered with anything but `y`, or ran the command off a terminal without `--passphrase-file`) waits. `btl confirm` lists what waits for your account and lets you pick one. `btl confirm <proposal id>` confirms one, and `btl confirm --reject <proposal id>` rejects it.
+A proposal not confirmed on the spot (you pressed Enter alone, or ran the command off a terminal without `--passphrase-file`) waits. `btl confirm` lists what waits for your account and lets you pick one. `btl confirm <proposal id>` confirms one, and `btl confirm --reject <proposal id>` rejects it.
 
 ### 8.7 Hand the hub over to another computer
 

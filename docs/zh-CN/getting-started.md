@@ -417,7 +417,7 @@ batolin: !! if this was not you, look at your devices (batolin device list) and 
 btl line share team
 ```
 
-它显示这份提案，问 `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`，再问 box 的口令：
+它显示这份提案，问 box 的 batolin 口令；输了口令就是确认（空着回车是先不确认）：
 
 ```
 team is on the hub, and this device takes part in it (confirmed); lines/team/rules.json is now the draft of its rules
@@ -462,7 +462,7 @@ this device takes part in team (confirmed)
 btl rules push team
 ```
 
-它显示这份提案，问 `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`，再问你的口令：
+它显示这份提案，问你的 batolin 口令；输了口令就是确认（空着回车是先不确认）：
 
 ```
 Proposal FR-MvKb_caNMIPV6lObxYA: line.rules
@@ -479,7 +479,7 @@ the rules of team are changed (confirmed); they take effect here once pulled
 
 确认页先列出可能比以前放得更宽的改动。在另一台设备上改之前，先用 `btl rules pull team` 把中枢的规则写进那里的草稿。
 
-没有当场确认的提案（你答的不是 `y`，或者不在终端里执行、又没给 `--passphrase-file`）会等着。`btl confirm` 列出等你的账号确认的提案，让你选一个。`btl confirm <proposal id>` 确认一个，`btl confirm --reject <proposal id>` 拒绝它。
+没有当场确认的提案（你空着回车，或者不在终端里执行、又没给 `--passphrase-file`）会等着。`btl confirm` 列出等你的账号确认的提案，让你选一个。`btl confirm <proposal id>` 确认一个，`btl confirm --reject <proposal id>` 拒绝它。
 
 ### 8.7 把中枢移交给另一台电脑
 
