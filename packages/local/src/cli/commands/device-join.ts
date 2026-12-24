@@ -11,7 +11,6 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { RequestError } from "../../client.ts";
 import { CloudAddressError, cloudAddress } from "../../cloud/address.ts";
-import type { CloudFile } from "../../cloud/cloud-file.ts";
 import {
   abortableSleep,
   deviceNameProblem,
@@ -20,7 +19,11 @@ import {
   type Pending,
 } from "../../cloud/join.ts";
 import { joinedAlready, joinLan, type LanJoined } from "../../cloud/lan-join.ts";
-import { newRegistrationDir, theRegistration } from "../../cloud/registrations.ts";
+import {
+  newRegistrationDir,
+  theRegistration,
+  type UsableRegistration,
+} from "../../cloud/registrations.ts";
 import {
   CONFIRM_KEY_FILE,
   ConfirmKeyError,
@@ -296,7 +299,7 @@ const isTerminal = (ctx: CommandContext) =>
  * What a rejoin starts from: this device's cloud.json for a LAN hub, its key the one it names,
  * and a confirm key (the one the hub has for it). Else a refusal: nothing is sent.
  */
-function rejoining(home: string): { dir: string; file: CloudFile } {
+function rejoining(home: string): UsableRegistration {
   const { dir, cloud: state } = theRegistration(home);
   const key = readDeviceKey(dir);
   if (
@@ -392,12 +395,11 @@ async function joinLanCommand(
     try {
       joined = await joinLan({
         home,
-        dir,
         origin,
         name,
         confirmJwk: key.jwk,
         account,
-        ...(had === undefined ? {} : { rejoin: had.file }),
+        ...(had === undefined ? {} : { rejoin: had }),
         recognize: async (approvedInto) => {
           return yesNo(
             ctx,

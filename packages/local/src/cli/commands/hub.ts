@@ -11,7 +11,7 @@ import {
   MAX_DEVICE_NAME_BYTES,
   writeCloudFile,
 } from "../../cloud/cloud-file.ts";
-import { theRegistration } from "../../cloud/registrations.ts";
+import { newRegistrationDir, theRegistration } from "../../cloud/registrations.ts";
 import { CONFIRM_KEY_FILE, ConfirmKeyError, createConfirmKey } from "../../confirm-key.ts";
 import { readResetFile } from "../../confirm-key-reset.ts";
 import { deviceKey } from "../../device-key.ts";
@@ -604,7 +604,8 @@ async function firstStart(
     );
   }
   // Any file there, usable or not: this device's key is not replaced here (a reset does that).
-  if (existsSync(join(home, CONFIRM_KEY_FILE))) {
+  const dir = newRegistrationDir(home);
+  if (existsSync(join(dir, CONFIRM_KEY_FILE))) {
     throw new RequestError({
       code: "not_allowed",
       message:
@@ -637,10 +638,10 @@ async function firstStart(
     ctx.stderr.write("batolin: nothing changed\n");
     return false;
   }
-  const key = deviceKey(home);
+  const key = deviceKey(dir);
   let confirmKey: unknown;
   try {
-    confirmKey = createConfirmKey(home, passphrase);
+    confirmKey = createConfirmKey(dir, passphrase);
   } catch (err) {
     if (err instanceof ConfirmKeyError) throw new UsageError(err.message);
     throw err;
@@ -655,16 +656,16 @@ async function firstStart(
       device: { id: key.thumbprint, name: machineName(), confirmKey },
     });
   } catch (err) {
-    removeConfirmKey(home);
+    removeConfirmKey(dir);
     throw err;
   }
   return true;
 }
 
 /** Removes a confirm key just made and registered nowhere (a first start that failed). */
-function removeConfirmKey(home: string): void {
+function removeConfirmKey(dir: string): void {
   try {
-    unlinkSync(join(home, CONFIRM_KEY_FILE));
+    unlinkSync(join(dir, CONFIRM_KEY_FILE));
   } catch {
     // Gone already.
   }
@@ -762,7 +763,7 @@ export const hubAccept: Command = {
     }
     const dir = await operatorHubDir(ctx, "hub accept");
     const home = prepareHome(resolveHome(ctx.env)).path;
-    const cloud = theRegistration(home).cloud;
+    const { dir: place, cloud } = theRegistration(home);
     if (cloud.kind !== "present" || cloud.file.mode !== "lan" || !cloud.file.network_id) {
       throw new RequestError({
         code: "not_found",
@@ -834,7 +835,7 @@ export const hubAccept: Command = {
       ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
       const decided = await decide(
         ctx,
-        { home, networkId: cloud.file.network_id, control },
+        { dir: place, networkId: cloud.file.network_id, control },
         {
           id,
           content,

@@ -30,7 +30,7 @@ import { publicJwk } from "./jws.ts";
 import { leaveFirst, listensAt, ownHub, shownAddress } from "./own-hub.ts";
 import { observingFetch, type Pin, pinnedFetch, pinnedTls } from "./pinned.ts";
 import { dpopProof } from "./proofs.ts";
-import { newRegistrationDir, theRegistration } from "./registrations.ts";
+import { newRegistrationDir, theRegistration, type UsableRegistration } from "./registrations.ts";
 import { type OAuthReply, TokenClient, tokenFrom } from "./token-client.ts";
 import { dial } from "./websocket.ts";
 
@@ -51,11 +51,6 @@ export const WITHDRAW_MS = 15_000;
 export interface LanJoinOptions {
   /** The checked data directory. */
   home: string;
-  /**
-   * The registration's directory, where its files are or will be (registrations.ts); not given:
-   * where a new one goes.
-   */
-  dir?: string;
   /** The hub's address, https://host:port. */
   origin: string;
   /** The device name, already checked. */
@@ -96,7 +91,7 @@ export interface LanJoinOptions {
    * leaves cloud.json as it was. Joined, cloud.json gets the hub's address, certificate and
    * epoch (not compared with the one recorded).
    */
-  rejoin?: CloudFile;
+  rejoin?: UsableRegistration;
 }
 
 /** Joining refused or given up; `registered`: the device was approved first (and withdrawn). */
@@ -157,7 +152,8 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
   }
   const now = o.now ?? Date.now;
   const sleep = o.sleep ?? abortableSleep;
-  const dir = o.dir ?? newRegistrationDir(o.home);
+  const dir = o.rejoin?.dir ?? newRegistrationDir(o.home);
+  const had = o.rejoin?.file;
   const key = deviceKey(dir);
   const observing = observingFetch();
   const client = new TokenClient({ key, address, fetch: observing.fetch, now, signal: o.signal });
@@ -170,7 +166,7 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
     device_jwk: JSON.stringify(publicJwk(key.jwk)),
     confirm_jwk: JSON.stringify(o.confirmJwk),
     // A rejoin's name is the one it joined with (cloud.json's), whatever o.name says.
-    device_name: o.rejoin?.device_name ?? o.name,
+    device_name: had?.device_name ?? o.name,
     commit: createHash("sha256").update(nD).digest().toString("base64url"),
     rejoin: o.rejoin === undefined ? "false" : "true",
   });
@@ -180,7 +176,7 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
   if (typeof joinId !== "string" || typeof nH !== "string" || !isNetworkId(networkId)) {
     throw unreachable("the hub's reply to the commit is not one");
   }
-  if (o.rejoin !== undefined && networkId !== o.rejoin.network_id) {
+  if (o.rejoin !== undefined && networkId !== had?.network_id) {
     throw new LanJoinError({
       code: "not_allowed",
       message:
@@ -336,10 +332,10 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
     if (!yes) return withdraw(`approved into ${account}, which was not recognized`);
   }
   const file: CloudFile = {
-    ...(o.rejoin ?? {}),
+    ...(had ?? {}),
     origin: address.origin,
     device_id: token.deviceId,
-    device_name: o.rejoin?.device_name ?? o.name,
+    device_name: had?.device_name ?? o.name,
     mode: "lan",
     certificate: pin.certificate,
     fingerprint: pin.fingerprint,

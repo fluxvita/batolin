@@ -6,7 +6,7 @@
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { usableRegistrations } from "../cloud/registrations.ts";
+import { theRegistration, usableRegistrations } from "../cloud/registrations.ts";
 import { readDeviceKey } from "../device-key.ts";
 import { HUB_LOG, hubDir } from "../hub/lan/control.ts";
 import { type Hub, readHub } from "../hub/lan/hub-data.ts";
@@ -67,7 +67,7 @@ export function hubContents(home: string): HubContents | null {
   let db: DatabaseSync | null = null;
   try {
     // Only looked at: a key is made by what registers with it.
-    const key = readDeviceKey(home);
+    const key = readDeviceKey(theRegistration(home).dir);
     const me = key.kind === "present" ? key.key.thumbprint : "";
     db = new DatabaseSync(join(hubDir(home), "control.db"), {
       readOnly: true,

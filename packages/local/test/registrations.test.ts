@@ -33,17 +33,28 @@ describe("the registrations of a device", () => {
   });
 });
 
-// Fails if a rejoin's keys are looked for, or a join's made, anywhere but in the registration's own
-// directory: with several, one hub would be given the key of another.
-it("a registration's keys are read from its directory alone", () => {
+// Fails if what reads, makes, replaces or takes away a registration's file is given anything but a
+// registration's directory, called `dir` or `place`: by any other name it may be the data directory,
+// and with several registrations one hub's key would be used for another. The cloud link still has
+// its files there: it is made for the one there is (#529, second part).
+it("a registration's files are used in its directory alone", () => {
   const src = fileURLToPath(new URL("../src/", import.meta.url));
-  const by =
-    /\b(?:readConfirmKey|createConfirmKey|retireConfirmKey|changePassphrase)\((?:this\.)?(?:o\.)?home\b/;
-  const wrong = readdirSync(src, { recursive: true, encoding: "utf8" })
-    .filter((f) => f.endsWith(".ts") && f !== "confirm-key.ts")
-    .filter((f) => by.test(readFileSync(join(src, f), "utf8")));
-  // The first hub start makes the first registration's (hub.ts firstStart).
-  assert.deepEqual(wrong, ["cli/commands/hub.ts"]);
+  const uses =
+    /\b(readDeviceKey|deviceKey|replaceDeviceKey|readConfirmKey|createConfirmKey|retireConfirmKey|changePassphrase|writeCloudFile|removeCloudFile)\(\s*([^,)]*)/g;
+  const own = ["device-key.ts", "confirm-key.ts", "cloud/cloud-file.ts"];
+  const other = readdirSync(src, { recursive: true, encoding: "utf8" })
+    .filter((f) => f.endsWith(".ts") && !own.includes(f))
+    .flatMap((f) =>
+      [...readFileSync(join(src, f), "utf8").matchAll(uses)]
+        .filter(([, , given]) => !/^(?:\w+\.)?(?:dir|place)$/.test(given ?? ""))
+        .filter(([, , given]) => !/^theRegistration\(/.test(given ?? ""))
+        .map(([, fn, given]) => `${f}: ${fn}(${given})`),
+    )
+    .sort();
+  assert.deepEqual(other, [
+    "cloud/cloud-link.ts: writeCloudFile(this.o.home)",
+    "cloud/cloud-link.ts: writeCloudFile(this.o.home)",
+  ]);
 });
 
 // Fails if a file reads cloud.json for itself again: it would know of one registration only, and

@@ -49,5 +49,5 @@ export function newRegistrationDir(home: string): string {
  * this is where one has to be named (4.13 `--hub`): it never guesses.
  */
 export function theRegistration(home: string): Registration {
-  return registrations(home)[0] ?? { dir: home, cloud: { kind: "absent" } };
+  return registrations(home)[0] ?? { dir: newRegistrationDir(home), cloud: { kind: "absent" } };
 }

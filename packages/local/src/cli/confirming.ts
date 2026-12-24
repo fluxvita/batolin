@@ -35,7 +35,8 @@ export type Control = (
 ) => Promise<Record<string, unknown>>;
 
 export interface LanDevice {
-  home: string;
+  /** The directory of the registration it is there by, its confirm key in it (registrations.ts). */
+  dir: string;
   networkId: string;
   /** This device's id (cloud.json's device_id). */
   deviceId: string;
@@ -79,7 +80,7 @@ export async function lanDevice(
       string,
       unknown
     >;
-  return { home, networkId: cloud.file.network_id, deviceId: cloud.file.device_id, control };
+  return { dir, networkId: cloud.file.network_id, deviceId: cloud.file.device_id, control };
 }
 
 /**
@@ -141,7 +142,7 @@ export async function pendingContent(
  */
 export async function decide(
   ctx: CommandContext,
-  d: Pick<LanDevice, "home" | "networkId" | "control">,
+  d: Pick<LanDevice, "dir" | "networkId" | "control">,
   o: {
     id: string;
     content: Record<string, unknown>;
@@ -167,7 +168,7 @@ export async function decide(
   if (passphrase === null || (o.orNotNow === true && passphrase === "")) return null;
   let key: KeyObject;
   try {
-    const file = readConfirmKey(d.home);
+    const file = readConfirmKey(d.dir);
     if (file === null) throw new ConfirmKeyError("this device's confirm key is gone");
     key = unlockConfirmKey(file, passphrase);
   } catch (e) {
