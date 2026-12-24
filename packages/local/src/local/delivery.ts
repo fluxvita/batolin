@@ -12,6 +12,7 @@ import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type DeliveryMode, type LimitName, MODES } from "@fluxvita/batolin-protocol/rules.ts";
 import type { Shown } from "../adapters/claude-code/types.ts";
+import { markersIn } from "../markers.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import { Written } from "./connections.ts";
@@ -28,7 +29,7 @@ import {
 import type { LineGoneTold } from "./line-gone.ts";
 import { currentMode, type Messages } from "./messages.ts";
 import { shownOf } from "./shown.ts";
-import { BUSY } from "./states.ts";
+import { BUSY, type Entered } from "./states.ts";
 import type { Handed, Delivery as Row } from "./store/messaging.ts";
 import { type RunEvent, type Store, type StoredMessage, urgentFields } from "./store/store.ts";
 import { NO_USAGE_LIMITS, type UsageLimits, wakes } from "./usage.ts";
@@ -116,6 +117,8 @@ export interface DeliveryOptions {
   adapterObservedAt?: (line: string, seat: string) => number | null;
   /** How long messages wait for each other (default GATHER_MS; tests). */
   gather?: GatherMs;
+  /** Whether the seat's hook says which messages entered its session (States.saysEntered). */
+  saysEntered?: (line: string, seat: string) => boolean;
   /** How long a seat's pushes wait after a failed attempt (default RETRY_MS; tests). */
   retryMs?: readonly number[];
   /** The local process's log (a push that failed for an error of its own). */
@@ -137,6 +140,9 @@ interface Candidate {
  * written without a word (Claude Code: about 30). A guardrail.
  */
 export const MAX_PENDING_BATCHES = 8;
+
+/** After this many turns begun without it, a pushed message is unconfirmed (4.14 "结束"). */
+const MISSED_TURNS = 2;
 
 /**
  * How long what can be pushed waits for more to go along in one batch (4.6 "攒一下再送", initial
@@ -496,6 +502,121 @@ export class Delivery {
     return { batches, handed, more, wakes };
   }
 
+  // ---- what entered the session, as its hook says (4.14 "结束" `entered`) ----
+
+  /**
+   * Which marker each message pushed to the seat's instance (its seq) went out with, until it is
+   * finished; `early`: said to have entered before its push was noted as handed over; `missed`: how
+   * many turns began since without it; `lost`: unconfirmed for that. In memory: after a restart what was handed is unconfirmed.
+   */
+  private readonly out = new Map<
+    string,
+    {
+      instance: number;
+      ids: Map<string, string>;
+      early: Map<string, string>;
+      missed: Map<string, number>;
+      lost: Set<string>;
+    }
+  >();
+
+  /** `marked` ([marker, id]) go out to the instance; a marker an earlier push gave one is over. */
+  private goingOut(k: string, instance: number, marked: readonly [string, string][]): void {
+    let out = this.out.get(k);
+    if (out?.instance !== instance) {
+      out = { instance, ids: new Map(), early: new Map(), missed: new Map(), lost: new Set() };
+      this.out.set(k, out);
+    }
+    this.notOut(
+      k,
+      marked.map(([, id]) => id),
+    );
+    for (const [marker, id] of marked) out.ids.set(marker, id);
+  }
+
+  /** These are finished, or did not go: their markers say nothing any more. */
+  private notOut(k: string, ids: readonly string[]): void {
+    const out = this.out.get(k);
+    if (out === undefined) return;
+    const gone = new Set(ids);
+    for (const [marker, id] of [...out.ids]) if (gone.has(id)) out.ids.delete(marker);
+    for (const id of ids) {
+      out.early.delete(id);
+      out.missed.delete(id);
+      out.lost.delete(id);
+    }
+  }
+
+  /**
+   * The seat's hook says what entered its session. Those are finished; the others wait on, but not
+   * for ever, or they would keep the host's queue counted as full: after two turns begun without
+   * them, unconfirmed (finished after all if said to have entered later still). A turn that took in
+   * one pushed before it does not count: it is behind that.
+   */
+  enteredSession(e: Entered): void {
+    const k = `${e.line}\u0000${e.seat}`;
+    const out = this.out.get(k);
+    if (this.stopped || out === undefined || out.instance !== e.instance) return;
+    const { store } = this.o;
+    const handedAt = (id: string) => {
+      const d = store.messaging.delivery(id, e.seat);
+      return d?.stage === "handed" && !d.turnSeen ? (d.handedAt ?? "") : null;
+    };
+    const entered: string[] = [];
+    let first: string | null = null;
+    for (const id of new Set(e.markers.flatMap((m) => out.ids.get(m) ?? []))) {
+      if (out.lost.has(id)) {
+        store.messaging.markEnteredLate(id, e.seat, e.at);
+        this.notOut(k, [id]);
+        continue;
+      }
+      const at = handedAt(id);
+      if (at === null) {
+        if (this.reserved.has(key(id, e.seat))) out.early.set(id, e.at);
+        continue;
+      }
+      entered.push(id);
+      if (first === null || at < first) first = at;
+    }
+    store.messaging.markEntered(entered, e.seat, e.at);
+    this.notOut(k, entered);
+    if (!e.newTurn) return;
+    const lost: string[] = [];
+    for (const id of new Set(out.ids.values())) {
+      if (out.lost.has(id) || this.reserved.has(key(id, e.seat))) continue;
+      const at = handedAt(id);
+      if (at === null) {
+        this.notOut(k, [id]); // finished otherwise (read, say), or back in the queue
+        continue;
+      }
+      if (first !== null && first < at) continue;
+      const missed = (out.missed.get(id) ?? 0) + 1;
+      out.missed.set(id, missed);
+      if (missed >= MISSED_TURNS) lost.push(id);
+    }
+    if (lost.length === 0) return;
+    for (const id of lost) out.lost.add(id);
+    const instance = store.identities.instance(e.instance)?.instance;
+    store.transaction(() => {
+      store.messaging.markUnconfirmed({
+        only: lost.map((messageId) => ({ messageId, seat: e.seat })),
+      });
+      for (const id of lost) {
+        const m = store.getMessage(id);
+        store.appendEvent({
+          ts: new Date(this.now()).toISOString(),
+          type: "unconfirmed",
+          line: e.line,
+          seat: e.seat,
+          message_id: id,
+          ...(m === null ? {} : { subject: m.subject }),
+          reason: "not_seen",
+          ...(instance === undefined ? {} : { instance }),
+        });
+      }
+    });
+  }
+
   // ---- the push path (4.14 "适配器" `deliver`) ----
 
   /**
@@ -511,6 +632,7 @@ export class Delivery {
     // Unregistered: nothing kept of it.
     if (this.o.store.identities.seat(line, seat) === null) {
       this.pushedTo.delete(k);
+      this.out.delete(k);
       this.woken.delete(k);
       this.quiet.delete(k);
       this.entered.delete(k);
@@ -685,6 +807,7 @@ export class Delivery {
       // An urgent one goes ahead of what waits; the rest waits on.
       if (!next.urgent) released = true;
       for (const h of next.handed) this.reserved.add(key(h.messageId, h.seat));
+      this.goingOut(k, instance.seq, next.marked);
       const at = new Date(this.now()).toISOString();
       const turns = this.o.store.messaging.turnsSeen(line, seat).n;
       let ok: boolean;
@@ -693,6 +816,8 @@ export class Delivery {
       } finally {
         for (const h of next.handed) this.reserved.delete(key(h.messageId, h.seat));
       }
+      const ids = next.handed.map((h) => h.messageId);
+      if (!ok) this.notOut(k, ids);
       if (!ok || this.stopped) return;
       // 4.14 "结束": busy is working, blocked or running; unknown is neither idle nor busy. Still
       // idle after a push that woke it: in the turn that push starts.
@@ -704,11 +829,17 @@ export class Delivery {
       if (replaced) return;
       // The turn may have started before this went on (a busy computer): it was marked on what was
       // handed by then, so not on this batch, and there would be no other start to see.
-      const seen = this.o.store.messaging.turnsSeen(line, seat);
-      if (!busy && seen.n > turns) this.o.store.messaging.markTurnSeen(line, seat, seen.at);
+      const { messaging } = this.o.store;
+      const seen = messaging.turnsSeen(line, seat);
+      if (this.o.saysEntered?.(line, seat) === true) {
+        const early = this.out.get(k)?.early;
+        const before = ids.filter((id) => early?.has(id) === true);
+        for (const id of before) messaging.markEntered([id], seat, early?.get(id) as string);
+        this.notOut(k, before);
+      } else if (!busy && seen.n > turns) messaging.markTurnSeen(line, seat, seen.at);
       const last = this.pushedTo.get(k);
       const batches = last?.instance === instance.seq ? last.batches : [];
-      batches.push({ ids: next.handed.map((h) => h.messageId), at });
+      batches.push({ ids, at });
       this.pushedTo.set(k, { instance: instance.seq, batches, last: this.now() });
       // Not when that turn is under way already: its end is then seen by the state. On the clock
       // reports' seq is cut to (States'), to be compared with it.
@@ -780,7 +911,7 @@ export class Delivery {
    * `external` apart, within the batch limit. For a host whose push has the passive ones, those
    * of the other kind go in a batch of their own after it, in the same push (4.6). A number: how
    * long still they wait for more to go along (not when `released`). `urgent`: it holds only what
-   * does not wait (4.6), the rest waiting on.
+   * does not wait (4.6), the rest waiting on. `marked`: each message's marker, with its id.
    */
   private nextPush(
     line: string,
@@ -788,7 +919,16 @@ export class Delivery {
     caps: Capabilities,
     idle: boolean,
     released: boolean,
-  ): { batch: Batch; handed: Handed[]; senders: string[]; urgent: boolean } | number | undefined {
+  ):
+    | {
+        batch: Batch;
+        handed: Handed[];
+        senders: string[];
+        urgent: boolean;
+        marked: [string, string][];
+      }
+    | number
+    | undefined {
     this.o.messages.sync(line);
     const store = this.o.store;
     if (!caps.push.includes("now") && !caps.push.includes("turn")) return undefined;
@@ -830,6 +970,7 @@ export class Delivery {
     const fill = (from: readonly Candidate[], mode: DeliveryMode, max: number) => {
       const taken: Candidate[] = [];
       const blocks: string[] = [];
+      const marked: [string, string][] = [];
       let blocksSize = 0;
       for (const c of from) {
         const block = formatBlock(
@@ -842,11 +983,13 @@ export class Delivery {
         if (batchJsonSize(seat, line, mode, taken.length + 1, blocksSize + size) > max) break;
         taken.push(c);
         blocks.push(block);
+        for (const marker of markersIn(block)) marked.push([marker, c.row.messageId]);
         blocksSize += size;
       }
       if (taken.length === 0) return null;
       return {
         taken,
+        marked,
         text: joinBlocks(seat, line, blocks) as string,
         size: batchJsonSize(seat, line, mode, taken.length, blocksSize),
       };
@@ -897,6 +1040,7 @@ export class Delivery {
             ...new Set(current.filter((c) => c.mode !== "passive").map((c) => c.row.sender)),
           ],
           urgent,
+          marked: [...first.marked, ...(other?.marked ?? [])],
         };
       }
     }
@@ -958,7 +1102,10 @@ export class Delivery {
       this.o.store.identities.seat(line, seat)?.instance?.instance !== caller.instance;
     if (stale()) return { batches: [], more: false };
     // 4.14: a take at the start of a turn is the start of a turn for what was handed before.
-    if (at === "turn_start") this.turnStarted(line, seat);
+    // Not where the hook has just said itself which of them entered (`entered`).
+    if (at === "turn_start" && this.o.saysEntered?.(line, seat) !== true) {
+      this.turnStarted(line, seat);
+    }
     let r = this.takeBatches(line, seat, at, maxBytes);
     if (at === "idle" && r.batches.length === 0 && waitMs > 0 && !this.ending) {
       await this.waitFor(ctx.conn, line, seat, waitMs);

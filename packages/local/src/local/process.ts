@@ -626,6 +626,7 @@ export class LocalProcess {
             ...(this.adapters === null ? {} : { port: this.adapters }),
             stateOf: (line, seat) => this.states?.deliveryState(line, seat) ?? null,
             pushed: (line, seat) => this.states?.pushed(line, seat),
+            saysEntered: (line, seat) => this.states?.saysEntered(line, seat) === true,
             adapterObservedAt: (line, seat) => this.states?.adapterObservedAt(line, seat) ?? null,
             lineGone: (conn) => this.lineGone?.take(this.callers.hostSessionOf(conn)) ?? null,
             ...(extra.gather === undefined ? {} : { gather: extra.gather }),
@@ -636,6 +637,7 @@ export class LocalProcess {
     if (delivery !== null) {
       this.states?.onChange((v) => delivery.stateChanged(v.line, v.seat, v.state));
       this.states?.onReport((line, seat) => delivery.reported(line, seat));
+      if (this.states !== null) this.states.onEntered = (e) => delivery.enteredSession(e);
       store?.identities.onSeatChange((line, seat) => delivery.pushFor(line, seat));
     }
     const states = this.states;

@@ -56,6 +56,8 @@ export interface HookInput {
    * The tool events: the tool's name, its input as given, the call's id (none on
    * PermissionRequest).
    */
+  /** UserPromptSubmit only: the text that goes into the session (#613); null when not given. */
+  prompt: string | null;
   toolName: string | null;
   toolInput: unknown;
   toolUseId: string | null;
@@ -151,6 +153,7 @@ export function parseHookInput(raw: unknown): HookInput | null {
     source: stringOrNull(r["source"]),
     error: stringOrNull(r["error"]),
     background: tasksByType(r["background_tasks"]),
+    prompt: typeof r["prompt"] === "string" ? r["prompt"] : null,
     toolName: stringOrNull(r["tool_name"]),
     toolInput: r["tool_input"],
     toolUseId: stringOrNull(r["tool_use_id"]),

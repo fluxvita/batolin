@@ -12,6 +12,7 @@
 // again once its adapter reports.
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { ENTERED_MAX } from "../markers.ts";
 import { type Capabilities, parseCapabilityParts } from "../protocol/hello.ts";
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
 import type { RequestContext } from "./connections.ts";
@@ -131,6 +132,13 @@ interface Tracked {
   setOnHostError: boolean;
   /** The seq of the hook's latest turn start and turn end, or null. */
   lastTurnStart: number | null;
+  /** A turn the hook said started, not ended, nor the host idle since. */
+  turnOpen: boolean;
+  /**
+   * The hook says which messages entered with each turn start (4.14 `entered`), so nothing is
+   * guessed from the turns: its last one did.
+   */
+  saysEntered: boolean;
   lastTurnEnd: number | null;
 }
 
@@ -178,12 +186,27 @@ export interface StatesOptions {
   accountRefOf?: (host: string, hostEnv: Record<string, string>) => string | null;
 }
 
+/** What a hook says entered a seat's session (4.14 "结束"). */
+export interface Entered {
+  line: string;
+  seat: string;
+  /** The instance's seq. */
+  instance: number;
+  markers: string[];
+  /** False for what went into a turn that is running. */
+  newTurn: boolean;
+  /** Now, as the start of a turn is written. */
+  at: string;
+}
+
 export class States {
   /** Seats whose launch an adapter's started is binding right now (startingWhile). */
   private readonly binding = new Set<string>();
   private readonly o: StatesOptions;
   private readonly now: () => number;
   private readonly tracked = new Map<number, Tracked>();
+  /** Told of each turn start whose hook says which messages entered (4.14 `entered`). */
+  onEntered: (e: Entered) => void = () => {};
   /** Set by stop(): a late connection-close callback must not write once the store is closed. */
   private stopped = false;
   private readonly listeners = new Set<(view: StateView) => void>();
@@ -388,6 +411,7 @@ export class States {
         throw new ProtocolError("not_allowed", `${who} cannot report capabilities.${foreign}`);
       }
     }
+    const entered = kind === "own" ? enteredOf(p["entered"]) : null;
     const t = this.track(line, seat, instance);
     if (kind === "adapter") {
       const o = observedAdapter(observed);
@@ -428,10 +452,13 @@ export class States {
       t.own = { seq, ...own };
       if (own.turn !== null) t.hookTurns = true;
       if (own.turn === "start") {
-        this.turnStart(t);
+        this.turnStart(t, entered);
         t.lastTurnStart = seq;
       }
-      if (own.turn === "end") t.lastTurnEnd = seq;
+      if (own.turn === "end") {
+        t.lastTurnEnd = seq;
+        t.turnOpen = false;
+      }
       // 4.16: a turn a host error ended; cleared by a newer turn start, or a newer turn end
       // without an error (a turn happened, even if its start was not reported).
       if (own.turn === "end" && own.error !== null) {
@@ -636,10 +663,14 @@ export class States {
       // unconfirmed, not finished.
       const wasIdle = prev === "idle" || (prev === "blocked" && prevOnError);
       const isIdle = next === "idle" || onError;
-      if (wasIdle && BUSY.has(next) && !isIdle) {
+      // running: the host is idle, but no end was told, as when a person cut the turn short.
+      if (next === "idle" || next === "running") t.turnOpen = false;
+      // The hook says which messages entered (4.14 `entered`): not guessed from these.
+      const guess = !t.saysEntered;
+      if (guess && wasIdle && BUSY.has(next) && !isIdle) {
         store.messaging.markBusyAfterIdle(t.line, t.seat, at);
       }
-      if (isIdle && !wasIdle) {
+      if (guess && isIdle && !wasIdle) {
         if (onError) store.messaging.markNowUnconfirmed(t.line, t.seat);
         store.messaging.markIdle(t.line, t.seat, at);
       }
@@ -658,11 +689,27 @@ export class States {
   /**
    * The hook said turn:start: a turn started (4.14), and the take cycle saw the hook. What the
    * last turn end said of background tasks no longer holds: idle waits for this turn's end.
+   * `entered`: the markers of what went in, when the hook says so; then only those are finished,
+   * and it may be said in the middle of a turn, for what goes into it (#613).
    */
-  private turnStart(t: Tracked): void {
+  private turnStart(t: Tracked, entered: string[] | null): void {
+    const newTurn = !(t.turnOpen && t.state === "working");
+    const at = new Date(this.now()).toISOString();
+    t.turnOpen = true;
     t.tasksAtTurnEnd = null;
-    this.o.store.messaging.markTurnSeen(t.line, t.seat, new Date(this.now()).toISOString());
     t.hookTurnInCycle = true;
+    t.saysEntered = entered !== null;
+    if (entered === null) this.o.store.messaging.markTurnSeen(t.line, t.seat, at);
+    else {
+      const { line, seat, seq: instance } = t;
+      this.onEntered({ line, seat, instance, markers: entered, newTurn, at });
+    }
+  }
+
+  /** Whether the hook of the seat's session says which messages entered it (4.14 `entered`). */
+  saysEntered(line: string, seat: string): boolean {
+    const seq = this.o.store.identities.seat(line, seat)?.instance?.seq;
+    return seq !== undefined && this.tracked.get(seq)?.saysEntered === true;
   }
 
   /**
@@ -686,6 +733,8 @@ export class States {
     const instance = store.identities.instance(t.seq);
     if (instance === null || instance.capabilities.take.length === 0) return;
     store.identities.updateCapabilities(t.seq, { take: [] });
+    // Nobody says any more what entered: guessed from the turns again.
+    t.saysEntered = false;
     this.record({ type: "degraded", line: t.line, seat: t.seat, reason: "take_expired" });
   }
 
@@ -759,6 +808,8 @@ export class States {
             },
       setOnHostError: false,
       lastTurnStart: null,
+      turnOpen: false,
+      saysEntered: false,
       lastTurnEnd: null,
     };
     this.tracked.set(instance.seq, t);
@@ -863,6 +914,17 @@ const SIGNAL_FIELDS = ["question", "tool_done", "background", "context_window", 
 
 /** What only an adapter reports (4.14): refused from a seat's own connection (a guardrail). */
 const ADAPTER_FIELDS = ["host_status", "host_state", "waiting"];
+
+/** The markers of 4.14 `entered`; null when the report has none. Those not of a marker's form match nothing. */
+function enteredOf(value: unknown): string[] | null {
+  if (value === undefined) return null;
+  const ok =
+    Array.isArray(value) &&
+    value.length <= ENTERED_MAX &&
+    value.every((m) => typeof m === "string" && m.length <= 64);
+  if (!ok) throw bad(`entered must be at most ${ENTERED_MAX} markers`);
+  return value as string[];
+}
 
 function ownObserved(value: unknown): Omit<OwnReport, "seq"> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
