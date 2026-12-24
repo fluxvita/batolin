@@ -1031,6 +1031,7 @@ export class Proposals {
           name: content.params.device_name,
           by: "device_code",
           now,
+          ...(this.o.approvingIn === undefined ? {} : { proposal: proposalId }),
         });
         this.o.approvingIn?.(proposalId, content.params, by);
         return undefined;

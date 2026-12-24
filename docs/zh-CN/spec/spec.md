@@ -2419,6 +2419,7 @@ sequenceDiagram
       - 指纹对不上的照旧提示：可能是拷走了设备私钥的人用另一把登记的。
       - 没有这几个字段的（中枢的版本旧）照旧提示；本机的 `confirm-key.json` 没有、读不出或者不合格的，也照旧提示。
       - 这是护栏：同一个操作系统用户之下的程序能换掉 `confirm-key.json`（4.15）。
+    - **在这台设备上批准的新设备，在这台设备上不再提醒**：批准一台新设备会来两条通知，`device.added` 和它的 `confirm_key.added`。`device.added` 另带 `device_id`（新设备）和 `proposal_id`（批准它的那份 `device.approve`）。显示通知的一方只看这台设备自己的记录：在这里用确认密钥确认过、中枢报执行成功的 `device.approve`（命令行或 `batolin ui`），由本机进程记下提案标识、里面的设备标识和确认公钥的指纹，留 30 天（初值）。`device.added` 的 `proposal_id`、`device_id` 都和一条记录对得上的，`confirm_key.added` 的 `device_id`、`key` 都对得上而且 `first` 为 `true` 的，略过。照常确认收到、留在运行记录里。别的设备上照旧提醒；没有这几项的（中枢的版本旧）、记录里没有的，照旧提醒。中枢说是谁批准的不算数，只看本机的记录。
     - `user.reset`：`{at, by}`，`by` 同上（管理员确认时是管理员那台设备的名字，`--local` 时为 `null`）。
 - 改口令只在本机：`batolin device passphrase` 输入旧口令解开私钥，再用新口令加密存回，中枢不知道也不用知道。
 

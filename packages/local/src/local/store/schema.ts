@@ -508,6 +508,18 @@ const CLOUD_NOTICE_KEY = `
   ALTER TABLE cloud_notices ADD COLUMN key_json TEXT;
 `;
 
+// The devices approved on this one (5.11): the proposal confirmed here, the device in it and its
+// confirm key's thumbprint. The notices of these are not told of here; which device, proposal and
+// key a notice is of is in its key_json.
+const OWN_APPROVALS = `
+  CREATE TABLE own_approvals (
+    proposal_id TEXT PRIMARY KEY,
+    device_id   TEXT NOT NULL,
+    confirm_key TEXT NOT NULL,
+    at          INTEGER NOT NULL
+  ) STRICT;
+`;
+
 // What a launch started with, for the later batches of a per_batch host's instance (4.8, 4.14
 // \`instances\`): JSON {argv, cwd, permission_mode, prompt, env, env_pass}, env as config.json
 // writes it and env_pass by name only: no credential, no value taken from the environment.
@@ -808,6 +820,7 @@ export const MIGRATIONS: readonly string[] = [
   DEPARTED_SEAT,
   DELIVERY_QUEUED_AT,
   URGENT,
+  OWN_APPROVALS,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */
