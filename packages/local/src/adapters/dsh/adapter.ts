@@ -736,6 +736,10 @@ export class DshAdapter {
     const seq = this.o.now();
     const last = this.reported.get(id);
     if (last !== undefined && last.state === state && seq - last.at < this.o.fullReportMs) return;
+    // Kept as it is sent, not once answered: a batch may begin or end before the answer, and its
+    // state is to be compared with this one, or it would pass for no change and not be sent.
+    const sent = { state, at: seq };
+    this.reported.set(id, sent);
     try {
       await this.link.request("seat.report", {
         line: i.line,
@@ -746,11 +750,11 @@ export class DshAdapter {
         ...(waitingFor === null ? {} : { waiting_for: waitingFor }),
         ...(push === null ? {} : { capabilities: push }),
       });
-      this.reported.set(id, { state, at: seq });
     } catch (error) {
+      // Not taken: sent again the next time.
+      if (this.reported.get(id) === sent) this.reported.delete(id);
       if (error instanceof RequestError && error.code === "not_found") {
         this.owned.delete(id);
-        this.reported.delete(id);
         return;
       }
       this.o.log(`seat.report ${i.seat}: ${(error as Error).message}`);
