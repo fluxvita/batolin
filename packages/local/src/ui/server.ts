@@ -56,7 +56,8 @@ export const MAX_SOCKETS_PER_SESSION = 4;
 /**
  * The reading requests (4.13 "页面的接口"): the local protocol's, as they are, and those this
  * process answers itself: `ui.info`, `account.list` (account ls's rows), `primary.list` (the
- * board's primary seats) and `doctor` (doctor --json's checks).
+ * board's primary seats), `seat.choices` (what a new seat may be given) and `doctor` (doctor
+ * --json's checks).
  */
 export const READ_ONLY: ReadonlySet<string> = new Set([
   "ui.info",
@@ -71,6 +72,7 @@ export const READ_ONLY: ReadonlySet<string> = new Set([
   "rules.read",
   "account.list",
   "primary.list",
+  "seat.choices",
   "doctor",
 ]);
 
@@ -78,6 +80,7 @@ export const READ_ONLY: ReadonlySet<string> = new Set([
  * The requests that change this device (4.13 "页面的接口"), the local protocol's as they are, and
  * `seat.enter`, this process's own: it may open a terminal running the seat's attach command,
  * taken only from the state object it reads itself (the page names a seat, never a command).
+ * seat.add and seat.remove go through writeSeat: a session's limits, and only what was looked at.
  */
 export const CHANGES: ReadonlySet<string> = new Set([
   "rules.write",
@@ -88,6 +91,8 @@ export const CHANGES: ReadonlySet<string> = new Set([
   "seat.stop",
   "seat.clear",
   "seat.enter",
+  "seat.add",
+  "seat.remove",
 ]);
 
 /**

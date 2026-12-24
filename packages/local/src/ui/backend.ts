@@ -29,6 +29,7 @@ import { BOARD_LINES_MAX, type BoardSource, Boards, type Inbox, linesParam } fro
 import { INBOX_OPS, PRESENCE, UiInbox } from "./inbox.ts";
 import { Presence } from "./presence.ts";
 import { RulesGuard } from "./rules-guard.ts";
+import { type StatusForChoices, seatChoices, writeSeat } from "./seats.ts";
 import type { Timers, UiBackend, UpstreamState } from "./server.ts";
 import { shellLine } from "./shell.ts";
 import type { Terminals } from "./terminal.ts";
@@ -145,6 +146,17 @@ export class CliBackend implements UiBackend {
     const { client } = await this.clientFor(line);
     if (op === "account.list") return accountRows(this.o.ctx, client);
     if (op === "primary.list") return this.primary(client);
+    if (op === "seat.choices") {
+      const signal = this.o.ctx.signal;
+      const status = (await client.request("local.status", {}, { signal })) as StatusForChoices;
+      return seatChoices(status, this.config());
+    }
+    if (op === "seat.add" || op === "seat.remove") {
+      const request = (o: string, p: Record<string, unknown>) =>
+        client.request(o, p, { signal: this.o.ctx.signal });
+      const file = this.o.home === null ? null : join(this.o.home, "config.json");
+      return writeSeat({ request, file }, op, params);
+    }
     if (op === "rules.write") return this.rulesGuard(client).write(params);
     if (op === "rules.check" && RulesGuard.asks(params)) {
       return this.rulesGuard(client).check(params);
