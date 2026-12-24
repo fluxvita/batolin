@@ -71,7 +71,8 @@ export function declaration(): AdapterDeclaration {
     // dsh sets no session variable in the commands a session runs.
     session_env: [],
     session_only_env: [],
-    default_capabilities: { push: ["turn"], take: [], confirms: false },
+    // passive: along with what begins a turn, never by itself (4.14); nothing here takes them.
+    default_capabilities: { push: ["turn", "passive"], take: [], confirms: false },
     account_env: [...ACCOUNT_ENV],
     permission_modes: [...PERMISSION_PRESETS],
     skip_permission_modes: [...SKIP_PERMISSION_MODES],

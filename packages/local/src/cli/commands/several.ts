@@ -88,6 +88,18 @@ export function declineSeatProfile(home: string, dshHome: string): void {
   keepAnswer(home, { dsh_seat_profile: [...new Set([...declinedProfiles(home), dshHome])] });
 }
 
+/** The accounts that No was answered for, or whose permission was taken back (4.13 step 2). */
+export function allowAnswered(home: string): ReadonlySet<string> {
+  const list = startAnswers(home)["allow_batolin_asked"];
+  return new Set(Array.isArray(list) ? list.filter((x) => typeof x === "string") : []);
+}
+
+/** batolin start does not ask again whether these may run batolin's commands unasked. */
+export function answeredAllow(home: string, dirs: readonly string[]): void {
+  if (dirs.length === 0) return;
+  keepAnswer(home, { allow_batolin_asked: [...new Set([...allowAnswered(home), ...dirs])] });
+}
+
 /** Whether this computer takes part in a line with others already (4.13 step 5). */
 export async function sharesLine(client: Client, signal: AbortSignal): Promise<boolean> {
   const { cloud } = (await client.request("local.status", {}, { signal })) as {

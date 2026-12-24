@@ -350,6 +350,8 @@ export function inProcessWithStore(
     { hookEntry: null, gather: AT_ONCE, ...parts },
     store,
   );
+  // What a list leaves out counts at once; the tests of the time before that set it themselves.
+  if (local.adapters !== null) local.adapters.settleMs = 0;
   t.after(() => {
     local.stop();
     process.chdir(cwd);

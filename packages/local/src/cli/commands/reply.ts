@@ -9,12 +9,7 @@
 
 import { RequestError } from "../../client.ts";
 import { type Command, UsageError } from "../command.ts";
-import { bodyOrRefused } from "./send.ts";
-
-interface Delivery {
-  seat: string;
-  mode: string | null;
-}
+import { bodyOrRefused, emitSent, type SentResult } from "./send.ts";
 
 export const reply: Command = {
   name: "reply",
@@ -47,7 +42,7 @@ export const reply: Command = {
       });
     }
     const body = bodyOrRefused(await ctx.readStdin());
-    let result: { id: string; duplicate: boolean; deliveries: Delivery[] };
+    let result: SentResult;
     try {
       result = (await client.request(
         "msg.publish",
@@ -59,7 +54,7 @@ export const reply: Command = {
           ...(values["urgent"] === true ? { urgent: true } : {}),
         },
         { signal: ctx.signal },
-      )) as typeof result;
+      )) as SentResult;
     } catch (err) {
       if (err instanceof RequestError && err.code === "not_allowed") {
         throw new RequestError({
@@ -69,9 +64,7 @@ export const reply: Command = {
       }
       throw err;
     }
-    ctx.emit(result, () =>
-      [result.id, ...result.deliveries.map((d) => `${d.seat} ${d.mode}`)].join("\n"),
-    );
+    emitSent(ctx, client, result);
     return undefined;
   },
 };

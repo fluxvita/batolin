@@ -8745,15 +8745,40 @@ button.prio-tag:hover {
   }
   .collab {
     grid-template-columns: 224px minmax(0, 1fr);
-    overflow: auto;
+    grid-auto-rows: max-content;
+    align-content: start;
+    overflow-y: auto;
+    overflow-x: hidden;
   }
   .rail {
-    max-height: calc(100vh - 84px);
+    max-height: 520px;
+    min-width: 0;
+    overflow-y: auto;
+  }
+  .thread {
+    min-width: 0;
+    min-height: 480px;
+    overflow: visible;
+  }
+  .thread .timeline {
+    flex: 1 1 auto;
+    min-height: 220px;
+    max-height: 60vh;
+    overflow-y: auto;
+  }
+  .composer {
+    flex: none;
+    margin-top: 12px;
+    min-width: 0;
   }
   .context {
     grid-column: 1 / -1;
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    min-width: 0;
+    display: block;
+    overflow: visible;
+  }
+  .context-card {
+    height: auto;
     overflow: visible;
   }
   .tl-row {
@@ -8816,7 +8841,36 @@ button.prio-tag:hover {
     display: none;
   }
   .collab {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .collab > *,
+  .rail,
+  .rail-sec,
+  .thread,
+  .thread-headwrap,
+  .thread-head,
+  .timeline,
+  .composer,
+  .composer-to,
+  .composer-foot,
+  .context,
+  .context-card {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .thread {
+    min-height: 460px;
+    overflow: visible;
+  }
+  .thread .timeline {
+    min-height: 220px;
+    max-height: 55vh;
+  }
+  .composer-to,
+  .composer-foot,
+  .thread-head-top,
+  .tasks-status-pills {
+    flex-wrap: wrap;
   }
   .rail {
     max-height: none;
@@ -12573,6 +12627,16 @@ html[data-batolin-surface="overlay"] .undo-toast {
 .prop-proof .check-inline input {
   flex: 0 0 auto;
   margin-top: 3px;
+}
+
+body.is-constellation-mode #territory-viewport,
+body.is-constellation-mode .canvas-float-tr,
+body.is-constellation-mode #attention-swimlane,
+body.is-constellation-mode #canvas-left-dock,
+body.is-constellation-mode #canvas-minimap,
+body.is-constellation-mode #zoom-hud,
+body.is-constellation-mode #account-rail {
+  display: none;
 }
 
 /* Global hidden state (must beat two-class layout rules like `.room.dev`) & panning pause */

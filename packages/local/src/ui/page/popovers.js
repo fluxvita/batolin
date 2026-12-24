@@ -54,34 +54,119 @@ export function createPopoversController(deps) {
     }
   }
 
+  /** @type {WeakMap<HTMLButtonElement, () => void>} */
+  const menuHandlers = new WeakMap();
+
   /**
-   * Renders listbox options inside `#ui-menu`.
+   * Populates/updates a single option button in place so keyboard focus stays intact on refresh.
+   * @param {HTMLButtonElement} btn
+   * @param {{ value: string, label: string, meta?: string, dot?: string, selected?: boolean, onSelect: () => void }} it
+   */
+  function syncMenuOption(btn, it) {
+    btn.dataset["value"] = it.value;
+    btn.className = `ui-menu-item${it.selected ? " is-on" : ""}`;
+    btn.setAttribute("aria-selected", String(Boolean(it.selected)));
+    menuHandlers.set(btn, it.onSelect);
+    /** @type {Node[]} */
+    const children = [];
+    if (it.dot) {
+      const dot = document.createElement("span");
+      dot.className = "ui-picker-dot";
+      dot.style.background = it.dot;
+      children.push(dot);
+    }
+    children.push(t("span", it.label, { className: "ui-menu-lbl" }));
+    if (it.meta) children.push(t("span", it.meta, { className: "ui-menu-meta mono" }));
+    if (it.selected) {
+      children.push(iconEl(document, "check", { size: 12, className: "ui-menu-chk" }));
+    }
+    btn.replaceChildren(...children);
+  }
+
+  /**
+   * Creates a listbox option button whose click handler always runs the latest callback.
+   * @param {{ value: string, label: string, meta?: string, dot?: string, selected?: boolean, onSelect: () => void }} it
+   */
+  function makeMenuOption(it) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.role = "option";
+    btn.addEventListener("click", () => {
+      const handler = menuHandlers.get(btn);
+      closePorcelainMenu();
+      handler?.();
+    });
+    syncMenuOption(btn, it);
+    return btn;
+  }
+
+  /**
+   * Reconciles listbox options inside `#ui-menu` keyed by `it.value`, keeping existing DOM nodes
+   * (and keyboard focus) intact across async refreshes.
    * @param {HTMLElement} menu
    * @param {{ value: string, label: string, meta?: string, dot?: string, selected?: boolean, onSelect: () => void }[]} items
+   * @param {HTMLElement | null} [trigger]
    */
-  function fillPorcelainMenu(menu, items) {
-    menu.replaceChildren();
-    for (const it of items) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.role = "option";
-      btn.className = `ui-menu-item${it.selected ? " is-on" : ""}`;
-      btn.setAttribute("aria-selected", String(Boolean(it.selected)));
-      if (it.dot) {
-        const dot = document.createElement("span");
-        dot.className = "ui-picker-dot";
-        dot.style.background = it.dot;
-        btn.append(dot);
+  function fillPorcelainMenu(menu, items, trigger = null) {
+    const rawActive = document.activeElement;
+    const activeEl =
+      rawActive !== null &&
+      rawActive !== undefined &&
+      typeof rawActive === "object" &&
+      typeof menu.contains === "function" &&
+      menu.contains(rawActive)
+        ? /** @type {HTMLElement} */ (rawActive)
+        : null;
+    const focusedVal = activeEl?.dataset?.["value"] ?? null;
+
+    /** @type {Map<string, HTMLButtonElement>} */
+    const existing = new Map();
+    for (const ch of [...menu.children]) {
+      const btn = /** @type {HTMLButtonElement} */ (ch);
+      if (btn.role === "option" && typeof btn.dataset?.["value"] === "string") {
+        existing.set(btn.dataset["value"], btn);
+      } else {
+        ch.remove();
       }
-      btn.append(t("span", it.label, { className: "ui-menu-lbl" }));
-      if (it.meta) btn.append(t("span", it.meta, { className: "ui-menu-meta mono" }));
-      if (it.selected)
-        btn.append(iconEl(document, "check", { size: 12, className: "ui-menu-chk" }));
-      btn.addEventListener("click", () => {
-        closePorcelainMenu();
-        it.onSelect();
-      });
-      menu.append(btn);
+    }
+
+    /** @type {HTMLButtonElement[]} */
+    const ordered = [];
+    const keepValues = new Set();
+    for (const it of items) {
+      keepValues.add(it.value);
+      const prev = existing.get(it.value);
+      if (prev !== undefined) {
+        syncMenuOption(prev, it);
+        ordered.push(prev);
+      } else {
+        ordered.push(makeMenuOption(it));
+      }
+    }
+
+    for (const [val, btn] of existing) {
+      if (!keepValues.has(val)) btn.remove();
+    }
+
+    // Move or insert only nodes that are not already in the right slot to avoid blurring focus.
+    ordered.forEach((btn, idx) => {
+      const atIdx = menu.children[idx];
+      if (atIdx !== btn) {
+        if (typeof menu.insertBefore === "function") menu.insertBefore(btn, atIdx ?? null);
+        else menu.append(btn);
+      }
+    });
+
+    if (focusedVal !== null) {
+      const kept = keepValues.has(focusedVal)
+        ? (ordered.find((b) => b.dataset?.["value"] === focusedVal) ?? null)
+        : null;
+      if (kept !== null) {
+        if (document.activeElement !== kept && typeof kept.focus === "function") kept.focus();
+      } else {
+        const fallback = ordered[0] ?? trigger;
+        if (fallback !== null && typeof fallback.focus === "function") fallback.focus();
+      }
     }
   }
 
@@ -100,7 +185,7 @@ export function createPopoversController(deps) {
     closePorcelainMenu();
     activeMenuTrigger = trigger;
     trigger.setAttribute("aria-expanded", "true");
-    fillPorcelainMenu(menu, items);
+    fillPorcelainMenu(menu, items, trigger);
     const r = trigger.getBoundingClientRect();
     menu.style.left = `${Math.max(8, Math.min(window.innerWidth - 228, r.left))}px`;
     menu.style.top = `${Math.min(window.innerHeight - 240, r.bottom + 6)}px`;
@@ -116,7 +201,7 @@ export function createPopoversController(deps) {
   function updatePorcelainMenu(trigger, items) {
     const menu = document.getElementById("ui-menu");
     if (menu === null || menu.hidden || activeMenuTrigger !== trigger) return false;
-    fillPorcelainMenu(menu, items);
+    fillPorcelainMenu(menu, items, trigger);
     return true;
   }
 

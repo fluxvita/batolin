@@ -167,7 +167,10 @@ export function devices(t: TestContext): Devices {
     // says of the rest (nothing left) is worth nothing.
     const unseen = up.filter((pid) => alive(pid) && !mine.has(pid));
     const confined = new Set(pidsWithEnv("NODE_OPTIONS", NODE_OPTIONS));
-    const open = [...mine].filter((pid) => !confined.has(pid)).map((pid) => noted.get(pid) ?? pid);
+    // One that ended between the two looks is in the first alone: only what still runs counts.
+    const open = [...mine]
+      .filter((pid) => !confined.has(pid) && alive(pid))
+      .map((pid) => noted.get(pid) ?? pid);
     const signal = (s: NodeJS.Signals) => {
       for (const pid of noted.keys()) if (mine.has(pid) && alive(pid)) process.kill(pid, s);
     };

@@ -21,6 +21,7 @@ import {
   RequestError,
 } from "../src/adapters/claude-code/link.ts";
 import type { LaunchEvent } from "../src/adapters/claude-code/types.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
 
 const C1 = "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
 const C2 = "7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3";
@@ -919,4 +920,65 @@ test("transcript.open follows the held conversation's record; transcript.close s
   } finally {
     await r.done();
   }
+});
+
+// Fails if a conversation asked for is not listed when its process runs it (by the hook, or by the
+// command line that started it), its title is told, or it is not listed at once; or if it is listed
+// though the process does not say so, is another by now, or runs several conversations.
+test("look_for: listed only when that process runs it", async () => {
+  const id = "26075eb0-94a3-4a35-a047-88b4b6918d12";
+  const started_at = Date.UTC(2026, 11, 23, 10);
+  const uid = process.geteuid?.() ?? 0;
+  const line = (pid: number, args: string) =>
+    `${pid} 1 ${uid} Wed Dec 23 10:00:00 2026 ${args.split(" ")[0]} ${args}`;
+  const read = async () =>
+    [
+      line(10, "agy"),
+      line(11, `agy --conversation=${id}`),
+      line(12, "agy --conversation=1fa04653-9d5a-435c-894a-3675445dc581"),
+      line(13, "agy --log-file=/x server run"),
+      line(14, `language_server --standalone --conversation=${id}`),
+    ].join("\n");
+  const listing = {
+    listed: true as const,
+    conversations: [conv(id, "Notes on a parser")],
+  };
+  const ask = async (
+    e: { pid: number; by?: "hook"; started_at?: number } | { by: "joined" },
+    l: Listing = listing,
+  ) => {
+    const r = await rig(
+      () => ({}),
+      Date.now,
+      { snapshots: new ProcessSnapshots({ read }) },
+      { listing: l },
+    );
+    const before = r.sent.length;
+    await r.adapter.onEvent(
+      e.by === "joined"
+        ? { event: "look_for", session_id: id, by: e.by }
+        : { event: "look_for", session_id: id, started_at, ...e },
+    );
+    await new Promise((x) => setTimeout(x, 10));
+    const last = r.sent.slice(before).findLast((s) => s.op === "adapter.sessions");
+    await r.done();
+    const rows = (last?.params["sessions"] ?? []) as { session_id: string; name: unknown }[];
+    return rows.map((x) => [x.session_id, x.name]);
+  };
+  assert.deepEqual(await ask({ pid: 10, by: "hook" }), [[id, null]]);
+  assert.deepEqual(await ask({ pid: 11 }), [[id, null]]);
+  for (const no of [
+    { pid: 10 },
+    { pid: 12 },
+    { pid: 13, by: "hook" as const },
+    { pid: 14, by: "hook" as const },
+    { pid: 10, by: "hook" as const, started_at: started_at + 60_000 },
+    { pid: 99, by: "hook" as const },
+  ]) {
+    assert.deepEqual(await ask(no), [], JSON.stringify(no));
+  }
+  const killed = { ...listing, conversations: [conv(id, "Notes", { killed: true })] };
+  assert.deepEqual(await ask({ pid: 11 }, killed), []);
+  assert.deepEqual(await ask({ by: "joined" }), [[id, null]], "checked when it joined");
+  assert.deepEqual(await ask({ by: "joined" }, killed), []);
 });

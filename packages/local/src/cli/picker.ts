@@ -27,8 +27,6 @@ export interface PickItem {
 /** A titled group of a checklist (one per host). */
 export interface PickGroup {
   title: string;
-  /** A line under the title: what an entry of the group means. */
-  note?: string;
   items: PickItem[];
 }
 
@@ -164,7 +162,6 @@ export async function checklist(
     for (const g of groups) {
       if (g.items.length === 0) continue;
       lines.push(visible(g.title));
-      if (g.note !== undefined) lines.push(`  ${visible(g.note)}`);
       for (const it of g.items) {
         const box = it.selected ? "[x]" : "[ ]";
         lines.push(`${i === at ? ">" : " "} ${box} ${visible(it.label)}`);
@@ -202,6 +199,8 @@ export async function chooseOne(
   term: Terminal,
   title: string,
   options: readonly string[],
+  /** Lines under the options: what helps to choose. */
+  note: readonly string[] = [],
 ): Promise<number | null | "eof" | "interrupted" | "no_raw"> {
   let at = 0;
   let drawn = 0;
@@ -210,6 +209,7 @@ export async function chooseOne(
     const lines = [
       visible(title),
       ...options.map((o, i) => `${i === at ? ">" : " "} ${visible(o)}`),
+      ...note.map(visible),
     ];
     drawn = writeLines(term.output, lines);
   };
