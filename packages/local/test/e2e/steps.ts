@@ -5,7 +5,7 @@ import { type Answer, type Device, type Devices, PASS } from "./devices.ts";
 // started on box, laptop joined to it, the line team on both, a seat.
 
 // Up to 0.2.3 it is said to be this device's confirm key's: a released batolin may be asking.
-const PASSPHRASE =
+export const PASSPHRASE =
   /(Your batolin passphrase on this computer|Passphrase of this device's confirm key), to confirm it( \(Enter alone: not now\))?: $/;
 // Up to 0.2.3 a proposal of one's own is asked about first; since then the passphrase alone confirms
 // it.
