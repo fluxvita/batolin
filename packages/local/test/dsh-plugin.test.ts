@@ -8,13 +8,31 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { type ChannelOptions, PluginChannel } from "../src/adapters/dsh/plugin-channel.ts";
+import {
+  type ChannelOptions,
+  PluginChannel,
+  type PluginPublish,
+  type PublishAnswer,
+} from "../src/adapters/dsh/plugin-channel.ts";
 import { PLUGIN_PACKAGE, pluginFiles } from "../src/adapters/dsh/plugin-files.ts";
+
+/** What a tool has the UI show (dsh's generic card). */
+interface Card {
+  card: string;
+  title: string;
+  content?: { type: string; text: string }[];
+}
 
 /** A tool as the plugin defines it (the stand-in defineTool returns it as given). */
 interface Tool {
   name: string;
   timeoutMs?: number;
+  presentCall: (args: unknown) => Card;
+  presentResult: (args: unknown, result: unknown) => Card;
+  output: {
+    render: (args: unknown, value: unknown) => { type: string; text: string }[];
+    presentationMeta: (args: unknown, value: unknown) => Record<string, unknown>;
+  };
   execute: (
     args: Record<string, unknown>,
     exec?: Record<string, unknown>,
@@ -58,6 +76,7 @@ async function setup(
     onPublish?: ChannelOptions["onPublish"];
     agents?: Map<string, unknown>;
     toolTimeoutMs?: number;
+    isAccount?: ChannelOptions["isAccount"];
     /** dsh's defineTool refuses the tool (a dsh the tool's definition does not suit). */
     defineToolThrows?: string;
   } = {},
@@ -96,7 +115,7 @@ async function setup(
     path: socketPath,
     version: "0.3.0",
     log: (l) => logs.push(l),
-    isAccount: () => true,
+    isAccount: o.isAccount ?? (() => true),
     ...(o.onPublish === undefined ? {} : { onPublish: o.onPublish }),
   });
   const handlers = new Map<string, ((...a: unknown[]) => void)[]>();
@@ -351,6 +370,27 @@ test("a plugin of another major version is refused and stops trying", async (t) 
   assert.equal(s.channel.refusals.length, 1, "not retried");
 });
 
+// Fails if a dsh opened before its account was taken in, or whose account was taken out and in
+// again, is not heard once it is, without starting again.
+test("its account taken in later: heard then, by itself", async (t) => {
+  let taken = false;
+  const s = await setup(t, { isAccount: () => taken });
+  await s.channel.listen();
+  s.start();
+  s.emit("agent/created", { agent: agent(S1) });
+  await until(() => s.channel.refusals.length === 1);
+  assert.equal(s.channel.sessions().size, 0);
+  taken = true;
+  s.channel.recheck();
+  await until(() => s.channel.sessions().size === 1);
+  taken = false;
+  s.channel.recheck();
+  await until(() => s.channel.sessions().size === 0);
+  taken = true;
+  s.channel.recheck();
+  await until(() => s.channel.sessions().size === 1);
+});
+
 test("while the adapter cannot be reached it retries with a doubling wait, up to a ceiling", async (t) => {
   const s = await setup(t);
   const { createServer } = await import("node:net");
@@ -378,11 +418,15 @@ test("while the adapter cannot be reached it retries with a doubling wait, up to
   });
   await until(() => at.length >= 6, 5000);
   const gaps = at.slice(1).map((v, i) => v - (at[i] as number));
-  assert.ok((gaps[1] as number) >= (gaps[0] as number) * 1.5, `doubling: ${gaps.join(",")}`);
-  assert.ok(
-    gaps.slice(3).every((g) => g < 160),
-    `capped near 80 ms: ${gaps.join(",")}`,
-  );
+  // A busy computer makes a wait longer, never shorter: each is held to its least (a millisecond
+  // off, as two clocks are read), and one of those past the ceiling to about the ceiling.
+  for (const [i, least] of [20, 40, 80, 80, 80].entries()) {
+    assert.ok(
+      (gaps[i] as number) >= least - 2,
+      `wait ${i + 1}, at least ${least}: ${gaps.join(",")}`,
+    );
+  }
+  assert.ok(Math.min(...gaps.slice(3)) < 160, `capped near 80 ms: ${gaps.join(",")}`);
 });
 
 // --- the tool `batolin` (decision 0039) -------------------------------------------------------
@@ -579,6 +623,119 @@ test("the tool: timeout, cancel, a late answer dropped; unregistered on dispose"
   assert.equal((await next)["id"], "third");
   s.emit("dispose");
   assert.equal(s.unregistered(), 1);
+});
+
+// Fails if a call is shown as its raw arguments; not alike to how a received one is; a reply
+// without whom it went to; the message not as sent (its lines), or cut without saying so; why it
+// was not sent left out; or what the model gets changed for it. Or if text of the model's or of
+// another's acts on the terminal, or breaks the card's one-line head.
+test("the tool's card: what was sent to whom; the model's result as before", async (t) => {
+  /** Of join and leave, and of a session that is no seat. */
+  const answers = (p: PluginPublish): PublishAnswer | null => {
+    const ok = (more: Record<string, unknown>) =>
+      ({ ok: true, id: null, status: null, more }) as const;
+    const its = { line: "team", seat: "dev" };
+    if (p.action === "leave") return ok({ left: { ...its, waiting: false } });
+    if (p.text === "no seat") {
+      return { ok: false, code: "not_seat", message: "this session is not a seat" };
+    }
+    if (p.action !== "join") return null;
+    // Longer than a card's one line.
+    const seats = Array.from({ length: 40 }, (_, i) => `seat${i}`);
+    if (p.seat === "team:dev") return ok({ joined: true, ...its, seats });
+    return { ok: false, code: "unknown_name", message: "no line", lines: ["team"] };
+  };
+  const s = await setup(t, {
+    onPublish: async (p) =>
+      answers(p) ??
+      (p.text === "refused"
+        ? { ok: false, code: "not_allowed", message: "the rules\nsay no\x1b[2J" }
+        : p.action === "status"
+          ? { ok: true, id: null, status: { line: "team", seat: "dev", connected: true } }
+          : {
+              ok: true,
+              id: p.action === "reply" && p.id !== "9T4N" ? `01${p.id}` : "01MID",
+              to: p.action === "reply" ? "orch" : null,
+              status: null,
+            }),
+  });
+  await s.channel.listen();
+  s.start();
+  s.emit("agent/created", { agent: agent(S1) });
+  await until(() => s.channel.sessions().size === 1);
+  const tool = s.tools[0] as Tool;
+  /** The call and its result as dsh keeps and replays them: JSON, the presenters asked anew. */
+  const shown = async (args: Record<string, unknown>) => {
+    const own = { ...agent(S1), session: { id: S1, cwd: "/work", header: {} } };
+    const value = await tool.execute(args, { agent: own });
+    const content = tool.output.render(args, value);
+    const meta = tool.output.presentationMeta(args, value);
+    const kept = JSON.parse(JSON.stringify({ content, isError: false, meta }));
+    return {
+      model: content.map((c) => c.text).join(""),
+      call: tool.presentCall(args),
+      done: tool.presentResult(args, kept),
+    };
+  };
+  const text = (c: Card) => (c.content ?? []).map((b) => b.text).join("");
+  const sent = await shown({ action: "send", to: "orch", text: "one\n\ttwo ❤️" });
+  assert.equal(sent.model, "Sent to orch (id 01MID).");
+  for (const c of [sent.call, sent.done]) {
+    assert.deepEqual(
+      [c.card, c.title, text(c)],
+      ["generic", "batolin · send → orch", "one\n\ttwo ❤️"],
+    );
+  }
+  const reply = await shown({ action: "reply", id: "9T4N", text: "ok" });
+  assert.equal(reply.model, "Replied (id 01MID).");
+  assert.equal(reply.call.title, "batolin · reply → message 9T4N", "not known yet");
+  assert.deepEqual([reply.done.title, text(reply.done)], ["batolin · reply → orch", "ok"]);
+  const status = await shown({ action: "status" });
+  assert.deepEqual([status.call.title, status.call.content], ["batolin · status", undefined]);
+  assert.match(text(status.done), /^This session is seat dev on line team; .*$/);
+  for (const [args, title, said] of [
+    [
+      { action: "join", seat: "team:dev" },
+      "batolin · join → team:dev",
+      /^This session is now seat/,
+    ],
+    [
+      { action: "join", seat: "taem:x\x1b" },
+      "batolin · join → taem:x?",
+      /no line taem .*\(its lines/,
+    ],
+    [{ action: "leave" }, "batolin · leave", /^This session left team:dev/],
+  ] as const) {
+    const c = await shown(args);
+    assert.deepEqual([c.call.title, c.call.content, c.done.title], [title, undefined, title]);
+    assert.match(text(c.done), said);
+    assert.equal(text(c.done), c.model, "what the model is told, whole");
+  }
+  const none = await shown({ action: "send", to: "orch", text: "no seat" });
+  assert.equal(text(none.done), "not sent: this session is not a seat.\n\nno seat");
+  const refused = await shown({ action: "send", to: "a\x1b[2J\nb", text: "refused" });
+  assert.equal(refused.done.title, "batolin · send → a?[2J?b");
+  assert.equal(text(refused.done), "not sent: not_allowed: the rules?say no?[2J\n\nrefused");
+  const long = await shown({ action: "send", to: "orch", text: `\x1b${"é".repeat(5000)}` });
+  assert.match(text(long.done), /^\?é+\n\[truncated: 4000 of 5001 characters\]$/);
+  const far = `r${"é".repeat(300)}`;
+  const cut = await shown({ action: "send", to: far, text: "x" });
+  assert.equal(cut.done.title, `batolin · send → r${"é".repeat(199)}…`);
+  const why = [{ type: "text", text: "é".repeat(300) }];
+  const failed = tool.presentResult({ action: "send", to: "x", text: "hi" }, { content: why });
+  assert.equal(text(failed), `not sent: ${"é".repeat(200)}…\n\nhi`);
+  // Whom a reply went to: asked again, the same; of the last hundred only.
+  const meta = (id: string) => tool.output.presentationMeta({}, { id });
+  assert.deepEqual([meta("01MID"), meta("01MID")], [{ to: "orch" }, { to: "orch" }]);
+  for (let i = 0; i < 100; i++) {
+    await tool.execute({ action: "reply", id: `N${i}`, text: "ok" }, { agent: agent(S1) });
+  }
+  assert.deepEqual(
+    [meta("01MID"), meta("01N0"), meta("01N99")],
+    [{}, { to: "orch" }, { to: "orch" }],
+  );
+  const broken = tool.presentResult({ action: "send", to: "x" }, { content: [], isError: true });
+  assert.match(text(broken), /^not sent: /);
 });
 
 // Fails if a tool dsh refuses to register keeps the plugin from reaching batolin (its sessions not

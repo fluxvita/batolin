@@ -3,6 +3,8 @@
 
 /** The most lines an error names (4.14). */
 export const NEAR_LINES_MAX = 20;
+/** The most other lines a claimed notice names, for a line that is new (4.6). */
+export const OTHER_LINES_MAX = 5;
 /** A name this many edits away, or fewer, is likely the one meant. */
 const NEAR_EDITS = 2;
 
@@ -18,6 +20,11 @@ export function editDistance(a: string, b: string): number {
     row = next;
   }
   return row[b.length] as number;
+}
+
+/** For a line not among `known`: the others, the nearest first; null when it is one of them. */
+export function othersThan(line: string, known: readonly string[]): string[] | null {
+  return known.includes(line) ? null : nearestFirst(line, known).slice(0, OTHER_LINES_MAX);
 }
 
 /** `names`, those a character or two from `name` first, the nearest of them first; then by name. */

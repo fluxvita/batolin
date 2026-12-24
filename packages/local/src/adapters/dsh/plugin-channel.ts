@@ -16,8 +16,8 @@
 //   adapter → plugin
 //     hello {ok, version} | {ok: false, error}
 //     deliver {session_id, mode, text, delivery_id, shown?}   steer (now) or followup (turn), flush
-//     published {request_id, ok, id, status, error: {code, message, lines?}}   the answer to a
-//                                                        publish; of join and leave also what
+//     published {request_id, ok, id, to?, status, error: {code, message, lines?}}   the answer to
+//                                                        a publish; of join and leave also what
 //                                                        adapter.join, adapter.leave answered
 //
 // Sessions are keyed by (DSH_HOME, session id): several processes may serve one DSH_HOME. The
@@ -75,6 +75,8 @@ export type PublishAnswer =
   | {
       ok: true;
       id: string | null;
+      /** reply: the seat it went to, when it is one. */
+      to?: string | null;
       status: { line: string; seat: string; connected: boolean } | null;
       /** join, leave: the local process's reply as it is. */
       more?: Record<string, unknown>;
@@ -219,6 +221,7 @@ export class PluginChannel {
    * sessions go with them. Called when the accounts change.
    */
   recheck(): void {
+    this.said.clear();
     for (const c of [...this.conns]) {
       if (c.hello !== null && !this.o.isAccount(c.hello.dshHome)) {
         this.o.log(`dsh plugin of ${c.hello.dshHome}: no longer an account; disconnected`);
@@ -419,11 +422,11 @@ export class PluginChannel {
       void this.checkProcess(conn, m["pid"]);
       const plugins = [...this.conns].filter((c) => c.hello !== null).length;
       if (plugins >= CONNECTIONS_MAX) {
-        this.refuse(conn, `more than ${CONNECTIONS_MAX} dsh processes connected`);
+        this.putOff(conn, `more than ${CONNECTIONS_MAX} dsh processes connected`);
         return;
       }
       if (!this.o.isAccount(dshHome)) {
-        this.refuse(
+        this.putOff(
           conn,
           `${dshHome} is not a dsh account taken in (batolin account add --host dsh)`,
         );
@@ -543,6 +546,7 @@ export class PluginChannel {
           ? {
               ...{ ...a.more, type: "published", request_id: requestId },
               ...{ ok: true, id: a.id, status: a.status },
+              ...(a.to == null ? {} : { to: a.to }),
             }
           : {
               type: "published",
@@ -633,6 +637,24 @@ export class PluginChannel {
    */
   mayBeOpen(dshHome: string): boolean {
     return [...this.unheard.values()].some((u) => u.dshHome === dshHome);
+  }
+
+  /** What was put off, each logged once until the accounts change. */
+  private readonly said = new Set<string>();
+
+  /**
+   * Not now, for what may change while that dsh runs (an account taken in, another dsh closed):
+   * disconnected without an answer, so that the plugin tries again. One told `ok: false` never
+   * does, until its dsh starts again.
+   */
+  private putOff(conn: Conn, why: string): void {
+    if (!this.said.has(why)) {
+      this.said.add(why);
+      this.o.log(`dsh plugin not taken now: ${why}`);
+      this.refusals.push(why);
+      if (this.refusals.length > 10) this.refusals.shift();
+    }
+    conn.socket.destroy();
   }
 
   private refuse(conn: Conn, why: string): void {
