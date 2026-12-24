@@ -175,7 +175,7 @@ describe("a hub made again from its backup, every part a process of its own", {
       assert.notEqual(no.code, 0);
       const r = await spare.ok([...argv, "--old-hub-taken"], { ms: 60_000 });
       assert.match(r.all, /Yet to come: laptop\./);
-      assert.match(r.all, /still connected to the other hub does not/);
+      assert.match(r.all, /still connected to the other hub does not[^\n]* marked to join again/);
       await connected(all, spare);
       const listed = await spare.json<{ name: string; self: boolean; revoked: boolean }[]>([
         "device",

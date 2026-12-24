@@ -51,6 +51,17 @@ function on<T>(dir: string, f: (db: DatabaseSync) => T): T {
 const one = (dir: string, sql: string, ...p: string[]) =>
   on(dir, (db) => ({ ...(db.prepare(sql).get(...p) as Record<string, unknown>) }));
 
+/** One row of what `backup` holds. */
+function stateOf(backup: Backup, sql: string, ...p: string[]): Record<string, unknown> {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.deserialize(backup.control);
+    return { ...(db.prepare(sql).get(...p) as Record<string, unknown>) };
+  } finally {
+    db.close();
+  }
+}
+
 /** A hub with a line two devices take part in, its backup, and the rig. */
 async function backedUp(t: TestContext) {
   const r = await rig(t);
@@ -199,6 +210,44 @@ describe("a hub made again from its backup", () => {
     assert.equal(count("names WHERE device = ?"), 0);
     assert.equal(count("device_lines WHERE device = ?"), 0);
     assert.equal(one(dir, "SELECT count(*) AS n FROM names")["n"], 1, "the other's stays");
+  });
+
+  // Fails if a person who was removed since the backup can still connect; or if anyone else's
+  // device goes with theirs.
+  it("revokes every device of an account removed since, before it is ever started", async (t) => {
+    const { backup, members } = await backedUp(t);
+    const home = place(t);
+    const user = (m: { device: { id: string } }) =>
+      stateOf(backup, "SELECT user FROM devices WHERE id = ?", m.device.id)["user"] as string;
+    const bob = user(members.other);
+    restoreHub(home, backup, { ...where, removed: [bob] });
+    const dir = installRestored(home);
+    const live = "SELECT count(*) AS n FROM devices WHERE revoked_at IS NULL AND user";
+    assert.equal(one(dir, `${live} = ?`, bob)["n"], 0);
+    assert.equal(
+      one(dir, `${live} != ?`, bob)["n"],
+      stateOf(backup, `${live} != ?`, bob)["n"],
+      "the others'",
+    );
+    assert.throws(
+      () => restoreHub(home, backup, { ...where, removed: [user(members.spare)] }),
+      /the administrator's account cannot be removed/,
+    );
+  });
+
+  // Fails if a device is not marked, one revoked is, or any is when nothing was said of the old hub.
+  it("marks the devices to join again, when the old hub runs in other hands", async (t) => {
+    const { backup, members } = await backedUp(t);
+    const marked = (o: object) => {
+      const home = place(t);
+      restoreHub(home, backup, { ...where, ...o });
+      const dir = installRestored(home);
+      const is = (id: string) =>
+        one(dir, "SELECT count(*) AS n FROM lan_rejoins WHERE device = ?", id)["n"];
+      return [is(members.other.device.id), is(members.spare.device.id)];
+    };
+    assert.deepEqual(marked({ rejoin: true, revoke: [members.spare.device.id] }), [1, 0]);
+    assert.deepEqual(marked({}), [0, 0]);
   });
 
   it("leaves nothing when it cannot be made, and never takes a hub's place", async (t) => {

@@ -67,9 +67,10 @@ export const hubRestore: Command = {
   name: "hub restore",
   summary: "make a LAN hub again from its backup, on this computer",
   usage:
-    "batolin hub restore <file> [--listen <address>[:<port>]] [--revoke <device>]... [--old-computer lost|kept] [--old-hub-gone | --old-hub-taken] [--stale] [--same-user] [--backup-passphrase-file <path>] [--passphrase-file <path>]",
+    "batolin hub restore <file> [--listen <address>[:<port>]] [--removed-user <name>]... [--revoke <device>]... [--old-computer lost|kept] [--old-hub-gone | --old-hub-taken] [--stale] [--same-user] [--backup-passphrase-file <path>] [--passphrase-file <path>]",
   options: {
     listen: { type: "string" },
+    "removed-user": { type: "string", multiple: true },
     revoke: { type: "string", multiple: true },
     "old-computer": { type: "string" },
     "old-hub-gone": { type: "boolean" },
@@ -153,7 +154,10 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
       values["old-hub-gone"] === true ? "" : "--old-hub-gone",
     );
   }
-  const revoke = await toRevoke(ctx, backup, devices, { me: key.thumbprint, taken, values });
+  const removed = await removedSince(ctx, accountsOf(backup), devices, values);
+  const gone = new Set(removed.map((a) => a.user));
+  const left = devices.filter((d) => !gone.has(d.user));
+  const revoke = await toRevoke(ctx, backup, left, { me: key.thumbprint, taken, values });
   if (!(await sameUserConfirmed(ctx, values))) return EXIT.ok;
   const where = await listenOn(ctx, backup, values["listen"] as string | undefined);
 
@@ -164,7 +168,7 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
   try {
     made = restoreHub(home, backup, {
       ...where,
-      revoke,
+      ...{ revoke, removed: [...gone], rejoin: taken },
       now,
       addressCheck: hubRestoreHooks.addressCheck,
       ...(cloud === null ? {} : { seen: statSync(join(home, CLOUD_FILE)).mtimeMs }),
@@ -198,26 +202,35 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
   }
   await connectHere(ctx);
   const code = certificateCode(file.certificate.fingerprint);
-  const others = devices.filter(
+  const others = left.filter(
     (d) => !d.revoked && d.id !== key.thumbprint && !revoke.includes(d.id),
   );
   const address = where.listen.address as string;
   const result = {
     ...{ state: "restored", network_id: file.network_id, epoch: file.epoch, address },
     ...{ port: file.port, fingerprint: file.certificate.fingerprint, code, put_aside: aside },
-    ...{ revoked: revoke, devices: others.map(({ id, name }) => ({ id, name })) },
+    ...{ revoked: revoke, removed_users: removed.map((a) => a.name) },
+    ...{ devices: others.map(({ id, name }) => ({ id, name })) },
   };
   ctx.emit(result, () =>
     [
       `the hub is back, on this computer: ${address} port ${file.port}, epoch ${file.epoch}`,
       `its certificate's code: ${code} (batolin hub status shows it again)`,
       ...(aside === null ? [] : [`the hub that was here is put aside: ${aside}`]),
+      ...removed.map((a) => {
+        const lines = a.lines.map(visible).join(", ");
+        const owned =
+          lines === "" ? "" : `, and so are its lines, with nobody to manage them: ${lines}`;
+        return `Every device of lan:${visible(a.name)} is revoked. The account itself is still there${owned}. This batolin cannot remove an account`;
+      }),
       ...(others.length === 0
         ? []
         : [
             `Yet to come: ${others.map((d) => visible(d.name)).join(", ")}. They follow by themselves within 30 days, once they are on and find it on the network.`,
             ...(taken
-              ? ["One still connected to the other hub does not, and what it sends is read there."]
+              ? [
+                  "One still connected to the other hub does not, and what it sends is read there. They are marked to join again, for 24 hours: until then the first of the two commands is not needed.",
+                ]
               : []),
             `One that does not: batolin device rejoin <device> here, then batolin device join --lan ${address.includes(":") ? `[${address}]` : address}:${file.port} --rejoin, on it.`,
           ]),
@@ -293,6 +306,7 @@ function memberOf(home: string, backup: Backup, stale: boolean): CloudFile | nul
 
 interface Registered {
   id: string;
+  user: string;
   name: string;
   revoked: boolean;
   /** Whose it is: the account's name. */
@@ -310,7 +324,7 @@ function devicesOf(backup: Backup): Registered[] {
     db.deserialize(backup.control);
     const rows = db
       .prepare(
-        `SELECT d.id, d.name, d.revoked_at, d.last_seen, s.version, a.name AS account,
+        `SELECT d.id, d.user, d.name, d.revoked_at, d.last_seen, s.version, a.name AS account,
            d.user = (SELECT value FROM meta WHERE key = 'lan_admin') AS admins
          FROM devices d LEFT JOIN lan_device_schemas s ON s.device = d.id
            LEFT JOIN lan_accounts a ON a.user_id = d.user
@@ -328,6 +342,93 @@ function devicesOf(backup: Backup): Registered[] {
   } finally {
     db.close();
   }
+}
+
+interface Account {
+  user: string;
+  name: string;
+  /** The lines it owns. */
+  lines: string[];
+}
+
+/** The accounts in the backup but the administrator's. */
+function accountsOf(backup: Backup): Account[] {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.deserialize(backup.control);
+    const rows = db
+      .prepare(
+        `SELECT user_id AS user, name FROM lan_accounts
+         WHERE user_id != (SELECT value FROM meta WHERE key = 'lan_admin') ORDER BY name`,
+      )
+      .all() as { user: string; name: string }[];
+    const lines = db.prepare("SELECT name FROM lines WHERE owner = ? ORDER BY name");
+    return rows.map((a) => ({
+      ...a,
+      lines: (lines.all(a.user) as { name: string }[]).map((l) => l.name),
+    }));
+  } finally {
+    db.close();
+  }
+}
+
+const seenOn = (d: Registered) =>
+  `last seen ${d.last_seen === null ? "never" : new Date(d.last_seen).toISOString().slice(0, 10)}`;
+
+/** Which of `count` things listed the person names by number; none by Enter. */
+async function byNumber(ctx: CommandContext, question: string, count: number): Promise<number[]> {
+  const answer = await hubRestoreHooks.line(ctx, question);
+  if (answer === null) throw new Declined();
+  return answer
+    .split(/[\s,]+/)
+    .filter((x) => x !== "")
+    .map((n) => {
+      const at = /^\d+$/.test(n) ? Number(n) - 1 : -1;
+      if (at < 0 || at >= count) {
+        throw new UsageError(`${visible(n)} is none of them: nothing changed`);
+      }
+      return at;
+    });
+}
+
+/** The accounts the person removed since the backup: valid again in it, with their devices (0053). */
+async function removedSince(
+  ctx: CommandContext,
+  accounts: Account[],
+  devices: Registered[],
+  values: Record<string, unknown>,
+): Promise<Account[]> {
+  const given = values["removed-user"] as string[] | undefined;
+  if (given !== undefined) {
+    return [...new Set(given.map((g) => g.replace(/^lan:/, "")))].map((name) => {
+      const a = accounts.find((x) => x.name === name);
+      if (a === undefined) {
+        throw new UsageError(
+          `--removed-user ${name}: the backup has no such account beside the administrator's`,
+        );
+      }
+      return a;
+    });
+  }
+  if (accounts.length === 0 || !hubRestoreHooks.interactive(ctx)) return [];
+  const of = (a: Account) => {
+    const own = devices.filter((d) => d.user === a.user && !d.revoked);
+    if (own.length === 0) return "no device";
+    return own.map((d) => `${visible(d.name)} (${seenOn(d)})`).join(", ");
+  };
+  ctx.stderr.write(
+    [
+      "The other accounts in the backup, with their devices:",
+      ...accounts.map((a, i) => `  ${i + 1}. lan:${visible(a.name)}: ${of(a)}`),
+      "",
+    ].join("\n"),
+  );
+  const at = await byNumber(
+    ctx,
+    "Those you removed since, by number (Enter for none): ",
+    accounts.length,
+  );
+  return accounts.filter((_, i) => at.includes(i));
 }
 
 /** Before 0.4.0 a device takes part again in a line it had removed (decision 0052, section 4). */
@@ -356,7 +457,7 @@ function summary(backup: Backup, devices: Registered[], me: string): string[] {
     `The backup is of network ${backup.hub.network_id}, made at ${backup.at.toISOString()} by batolin ${visible(backup.batolin)}: administrator ${visible(admin)}, ${n(there.length, "device")}, ${n(lines, "line")}.`,
     "The network goes back to then. What was changed since is not in it, and is to be done again:",
     "- a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again",
-    "- an account removed: valid again, and its devices with it: have those revoked when asked, and remove it again",
+    "- an account removed: valid again, and its devices with it: say so when asked, and they are revoked",
     "- a line removed: there again, until its owner removes it again",
     "- a line, an account or a device added: not there; the line stays on its computers and can be shared again",
     "- a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused",
@@ -491,7 +592,7 @@ async function outOfTheirHands(
     [
       `${there[0]?.toUpperCase()}${there.slice(1)}. While it runs:`,
       "- a device connected to it stays with it, and does not come to yours by itself. What it sends meanwhile can be read there",
-      "- for each of them, once yours runs: batolin device rejoin <device> here, then batolin device join --lan <address of yours> --rejoin on it. They are listed at the end",
+      "- on each of them, once yours runs: batolin device join --lan <address of yours> --rejoin, approved here. They are marked for it for 24 hours, and listed at the end",
       "- the device of the computer it was on is revoked, before yours starts",
       "If it is still yours, do not restore: hand it over (batolin hub handover), or renew its certificate (batolin hub rekey).",
       "",
@@ -544,21 +645,14 @@ async function toRevoke(
         "The other devices in the backup; those of other accounts say whose:",
         ...rest.map(
           (d, i) =>
-            `  ${i + 1}. ${visible(d.name)}${d.admins ? "" : `, of ${d.account === null ? "another account" : `lan:${visible(d.account)}`}`} (last seen ${d.last_seen === null ? "never" : new Date(d.last_seen).toISOString().slice(0, 10)})`,
+            `  ${i + 1}. ${visible(d.name)}${d.admins ? "" : `, of ${d.account === null ? "another account" : `lan:${visible(d.account)}`}`} (${seenOn(d)})`,
         ),
         "",
       ].join("\n"),
     );
-    const answer = await hubRestoreHooks.line(
-      ctx,
-      "Those revoked since, or lost, by number (Enter for none): ",
-    );
-    if (answer === null) throw new Declined();
-    for (const n of answer.split(/[\s,]+/).filter((x) => x !== "")) {
-      const d = /^\d+$/.test(n) ? rest[Number(n) - 1] : undefined;
-      if (d === undefined) throw new UsageError(`${visible(n)} is none of them: nothing changed`);
-      chosen.add(d.id);
-    }
+    const question = "Those revoked since, or lost, by number (Enter for none): ";
+    const at = await byNumber(ctx, question, rest.length);
+    for (const [i, d] of rest.entries()) if (at.includes(i)) chosen.add(d.id);
   }
   return [...chosen];
 }

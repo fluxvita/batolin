@@ -111,10 +111,12 @@ const onceShown = (on: Device, d: Device) => (text: string) => {
   return user === undefined || check === undefined ? null : approved(on, d, user, check);
 };
 
-/** `d`, in the network already, brought to the hub at `address` by hand, approved on `on`. */
+/**
+ * `d`, in the network already and marked to join again, brought to the hub at `address` by hand,
+ * approved on `on`.
+ */
 export function rejoined(all: Devices, on: Device, d: Device, address: string): Promise<void> {
   return all.step(`${d.name} rejoins at ${address}, ${on.name} approves`, async () => {
-    await on.ok(["device", "rejoin", d.name], { answers: CONFIRMED });
     await d.ok(["device", "join", "--lan", address, "--rejoin"], {
       answers: [{ when: /Your batolin passphrase on this computer: $/, type: PASS }],
       onOutput: onceShown(on, d),

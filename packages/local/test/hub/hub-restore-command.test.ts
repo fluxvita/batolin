@@ -262,10 +262,30 @@ describe("batolin hub restore, before anything is changed", () => {
       }
     });
     p.terminal({ "stopped for good": true });
-    const { err } = await p.run();
-    assert.match(err, /- an account removed: valid again, and its devices with it/);
-    assert.match(err, /\d\. bobs, of lan:bob \(last seen never\)/);
-    assert.match(err, /\d\. mine \(last seen never\)/);
+    const answers = (...given: string[]) =>
+      Object.assign(hubRestoreHooks, {
+        line: async (_: unknown, question: string) => {
+          p.asked.push(question);
+          return given.shift() ?? null;
+        },
+      });
+    answers("");
+    const kept = (await p.run()).err;
+    assert.match(kept, /- an account removed: valid again, and its devices with it/);
+    assert.match(kept, /1\. lan:bob: bobs \(last seen never\)/);
+    assert.match(kept, /\d\. bobs, of lan:bob \(last seen never\)/);
+    assert.match(kept, /\d\. mine \(last seen never\)/);
+    // Removed: not among the devices asked about after it.
+    answers("1");
+    const gone = (await p.run()).err;
+    assert.match(gone, /\d\. mine \(last seen never\)/);
+    assert.doesNotMatch(gone, /bobs, of lan:bob/);
+    answers("2");
+    assert.match((await p.run()).err, /2 is none of them: nothing changed/);
+    for (const name of ["julian", "nobody"]) {
+      const r = await p.run(["--old-hub-gone", "--removed-user", name]);
+      assert.match(r.err, /the backup has no such account beside the administrator's/);
+    }
   });
 
   it("names a device with a batolin that takes part again in a line removed", async (t) => {

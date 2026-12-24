@@ -30,6 +30,7 @@ import { enableHub, hubDir } from "./control.ts";
 import { type Hub, initHub, type Listen, writeHubFile } from "./hub-data.ts";
 import { keepMoved } from "./kept-moved.ts";
 import { type AddressCheck, MOVED_LONGEST_S, movedAddressProblem, signMoved } from "./moved.ts";
+import { markAllRejoin } from "./rejoins.ts";
 import { openLanStores } from "./start.ts";
 
 /** Where a hub is made before it is `hub/`. */
@@ -44,6 +45,13 @@ export interface RestoreOptions {
   port: number;
   /** The devices (ids) revoked before the hub is ever started. */
   revoke?: readonly string[];
+  /**
+   * The accounts (user ids) removed since the backup, which has them again: every device of theirs
+   * is revoked before the hub is ever started. Removing the account itself goes here too (0053).
+   */
+  removed?: readonly string[];
+  /** The old hub runs in somebody else's hands: the devices are marked to join again. */
+  rejoin?: boolean;
   /**
    * This computer's device, when the backup does not know it: registered as the administrator's.
    * Whoever opened the backup has the whole hub, so nobody is asked to approve it.
@@ -115,6 +123,18 @@ function goOn(db: DatabaseSync, revoke: readonly string[], now: Date, at: number
   }
 }
 
+/** The devices, not revoked, of accounts removed since the backup. */
+function devicesOfRemoved(db: DatabaseSync, users: readonly string[]): string[] {
+  const admin = lanAdmin(db);
+  return users.flatMap((user) => {
+    if (user === admin) throw new RestoreError("the administrator's account cannot be removed");
+    const rows = db
+      .prepare("SELECT id FROM devices WHERE user = ? AND revoked_at IS NULL")
+      .all(user) as { id: string }[];
+    return rows.map((r) => r.id);
+  });
+}
+
 /** `d` registered as one of the administrator's devices, whose others are told. */
 function register(db: DatabaseSync, d: NonNullable<RestoreOptions["register"]>, now: Date): void {
   const user = lanAdmin(db);
@@ -167,11 +187,14 @@ export function restoreHub(home: string, backup: Backup, o: RestoreOptions): Hub
     try {
       goOn(
         stores.control,
-        o.revoke ?? [],
+        [...new Set([...(o.revoke ?? []), ...devicesOfRemoved(stores.control, o.removed ?? [])])],
         now,
         Math.floor(Math.max(now.getTime(), backup.at.getTime(), o.seen ?? 0)),
       );
       if (o.register !== undefined) register(stores.control, o.register, now);
+      if (o.rejoin === true) {
+        markAllRejoin(stores.control, o.register?.device ?? null, now.getTime());
+      }
     } finally {
       stores.relay.close();
       stores.control.close();
