@@ -150,6 +150,8 @@ export class DshAdapter {
   private readonly transcripts: TranscriptStreams;
   /** The plugin channel, once listening. */
   private channel: PluginChannel | null = null;
+  /** Whether it listens, or has tried to: once. */
+  private listening = false;
   /**
    * The sessions a person opened that can be sent to now: their plugin had them at the last scan,
    * and has not been found gone since. Another's instance is reported to take no push (4.14):
@@ -219,7 +221,6 @@ export class DshAdapter {
 
   /** Runs until stop(): connects, attaches, and reconnects with backoff. */
   async run(): Promise<void> {
-    await this.listenForPlugins();
     let backoff = this.o.backoffMinMs;
     while (!this.stopped) {
       const startedAt = this.o.now();
@@ -306,7 +307,7 @@ export class DshAdapter {
         this.scanEnvs = event.scan.map((e) => ({ ...e }));
         // An account taken out: its plugins are no longer heard.
         this.channel?.recheck();
-        return Promise.resolve();
+        return this.listenForPlugins();
       case "instances":
         if (event.scan) this.scanEnvs = event.scan.map((e) => ({ ...e }));
         // Reported anew after a reconnect (4.14); a batolin-started one runs on as launched.
@@ -321,7 +322,8 @@ export class DshAdapter {
           }
         }
         this.dropEnded();
-        return Promise.resolve();
+        this.channel?.recheck();
+        return this.listenForPlugins();
       case "assigned":
         this.own(event);
         return Promise.resolve();
@@ -669,6 +671,8 @@ export class DshAdapter {
             status: s.status ?? "idle",
             state: null,
             host_env: this.envOf(s.dshHome),
+            // It would receive and not answer (4.11 "dsh").
+            ...(s.tool === false ? { reply_blocked: "no_tool" } : {}),
           })),
         ],
         // Each account whose sessions were read in full; one that could not be read lists no
@@ -679,11 +683,14 @@ export class DshAdapter {
       });
       this.channel?.reported(processes);
       // Reached through their plugin from here on: the local process has judged their titles.
-      this.reachable = pluginIds;
+      // One without batolin's tool is sent nothing: it could not answer.
+      this.reachable = new Set(fromPlugin.filter((s) => s.tool !== false).map((s) => s.sessionId));
       const { not_seats: not } = (answer ?? {}) as { not_seats?: unknown };
       this.notSeats = Array.isArray(not) ? (not as NotSeat[]) : [];
       for (const s of fromPlugin) {
-        if (!this.owned.has(s.sessionId)) await this.claim(link, s);
+        if (!this.owned.has(s.sessionId)) {
+          if (s.tool !== false) await this.claim(link, s);
+        }
         // Held already (an adapter restarted: the instance came back with the list): reached
         // through the plugin again.
         else if (!this.held.has(s.sessionId)) {
@@ -844,9 +851,13 @@ export class DshAdapter {
     return this.held.get(id)?.dshHome || this.instanceHomes.get(id) || this.dshHome();
   }
 
-  /** Listens for batolin's dsh plugin (4.11 "dsh"); a failure is logged, the adapter goes on. */
+  /**
+   * Listens for batolin's dsh plugin (4.11 "dsh"), once the accounts are known: which plugins are
+   * heard goes by them. A failure is logged, the adapter goes on.
+   */
   private async listenForPlugins(): Promise<void> {
-    if (this.o.pluginSocket === null || this.channel !== null) return;
+    if (this.o.pluginSocket === null || this.channel !== null || this.listening) return;
+    this.listening = true;
     const channel = new PluginChannel({
       ...(this.o.snapshots === null ? {} : { snapshots: this.o.snapshots }),
       path: this.o.pluginSocket,
@@ -860,7 +871,8 @@ export class DshAdapter {
     });
     try {
       await channel.listen();
-      this.channel = channel;
+      if (this.stopped) channel.close();
+      else this.channel = channel;
     } catch (error) {
       this.o.log(`dsh plugin channel not listening: ${(error as Error).message}`);
     }
@@ -930,8 +942,11 @@ export class DshAdapter {
         instance: i.instance,
         ...target,
         body: p.text,
-      })) as { id?: unknown };
-      return { ok: true, id: typeof r.id === "string" ? r.id : null, status: null };
+      })) as { id?: unknown; deliveries?: { seat?: unknown }[] };
+      // Whom a reply went to: its arguments name only the message, the tool's card the seat.
+      const [d, more] = Array.isArray(r.deliveries) ? r.deliveries : [];
+      const to = more === undefined && typeof d?.seat === "string" ? d.seat : null;
+      return { ok: true, id: typeof r.id === "string" ? r.id : null, to, status: null };
     } catch (error) {
       if (error instanceof RequestError) {
         return { ok: false, code: error.code, message: error.message };

@@ -32,10 +32,11 @@ import {
   topProcesses,
 } from "./connection-caps.ts";
 import type { Conn, RequestContext } from "./connections.ts";
+import type { ClaimedHow } from "./format.ts";
 import { BUILTIN_HOST_PROCESS, hostByFeatures, type KnownHost } from "./host-process.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
 import type { JoinRefusal } from "./joined-sessions.ts";
-import { NEAR_LINES_MAX, nearestFirst } from "./near-names.ts";
+import { NEAR_LINES_MAX, nearestFirst, othersThan } from "./near-names.ts";
 import type { NamePolicy } from "./policy.ts";
 import { type ProcessStart, type RecordedStart, sameStart } from "./process-start.ts";
 import {
@@ -322,7 +323,7 @@ const notTold = (inDsh: string) =>
 
 export class Callers {
   /** Sends a seat the claimed notice (4.6): set by the local process once messages exist. */
-  claimedNotice: ((line: string, seat: string) => void) | null = null;
+  claimedNotice: ((line: string, seat: string, how?: ClaimedHow) => void) | null = null;
 
   private readonly o: CallersOptions;
   private readonly identities = new Map<Conn, Identity>();
@@ -1184,6 +1185,11 @@ export class Callers {
     return null;
   }
 
+  /** What the seat's instance can be pushed now: nothing, and its messages wait for its turns. */
+  private pushOf(line: string, seat: string): Capabilities["push"] {
+    return this.requireIdentities().seat(line, seat)?.instance?.capabilities.push ?? [];
+  }
+
   /**
    * `session.join` (4.13 "加入", 4.14): the session it comes from becomes the seat, or waits for it
    * while another session has it, and is that seat again when it is opened again (4.2). A session
@@ -1236,6 +1242,7 @@ export class Callers {
         return {
           ...{ joined: true, line: to, seat, instance: instance.instance },
           recorded: this.keepJoined(to, seat, instance, byProcess ? session.hostStart : undefined),
+          push: this.pushOf(to, seat),
         };
       }
       const why = this.mayNotMove(instance, `${caller.line}:${caller.name}`);
@@ -1259,6 +1266,7 @@ export class Callers {
       });
       return {
         ...{ joined: true, line: to, seat, instance: r.instance, recorded: r.recorded },
+        push: this.pushOf(to, seat),
         ...(from === null ? {} : { taken_from: from }),
       };
     } catch (err) {
@@ -1311,7 +1319,8 @@ export class Callers {
       }
       const now = this.requireIdentities().seat(to, seat)?.instance ?? held;
       if (now.ended === null && now.sessionId === session.sessionId) {
-        return { joined: true, line: to, seat, instance: now.instance, recorded: true };
+        const its = { line: to, seat, instance: now.instance };
+        return { joined: true, ...its, recorded: true, push: this.pushOf(to, seat) };
       }
       return {
         ...{ joined: false, waiting: true },
@@ -1653,6 +1662,9 @@ export class Callers {
     this.noInstanceUnregistered(line, name);
     // What the seat's earlier instance was handed and did not finish becomes unconfirmed.
     this.o.beforeNewInstance?.(line, name);
+    // Made by a name in an environment, perhaps mistyped; not one asked to be made (new_line).
+    const known = via === "join" || via === "command" ? undefined : this.o.knownLines?.();
+    const madeNow = known === undefined ? null : othersThan(line, known);
     const instance = identities.newInstance(
       line,
       name,
@@ -1690,7 +1702,7 @@ export class Callers {
     // with this new instance (4.6, 4.14 `session_start_hint`).
     if (caller.kind === "unclaimed" && session.host !== null && this.o.hintless?.(session.host)) {
       try {
-        this.claimedNotice?.(line, name);
+        this.claimedNotice?.(line, name, madeNow === null ? {} : { newLine: madeNow });
       } catch {
         // A notice that cannot be sent does not undo the registration.
       }

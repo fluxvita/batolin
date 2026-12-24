@@ -41,7 +41,7 @@ interface Entry {
 }
 
 /** A dsh profile's name as batolin takes it: a directory name under DSH_HOME/profiles. */
-export const PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export const PROFILE_NAME = /^(?!node_modules$)[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /** Why a display name cannot be taken, or null. */
 export function labelProblem(label: string): string | null {

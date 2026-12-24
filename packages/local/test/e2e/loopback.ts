@@ -57,5 +57,17 @@ for (const src of [new URL("../../src/", import.meta.url).href, release]) {
     if (m.processTableForTests !== undefined && root > 1) m.processTableForTests.root = root;
   }
 }
+// A test ended from outside (killed) takes down nothing it started: a hub and a local process, on
+// their own by design, would run on for good. Each looks for itself whether its test is there.
+const test = Number(process.env["BL_TEST_ROOT_PID"]);
+if (test > 1 && test !== process.pid) {
+  setInterval(() => {
+    try {
+      process.kill(test, 0);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ESRCH") process.kill(process.pid, "SIGKILL");
+    }
+  }, 2_000).unref();
+}
 // Last: only once all of the above holds. entry.ts refuses to run without it.
 (globalThis as Record<symbol, unknown>)[E2E_CONFINED] = true;

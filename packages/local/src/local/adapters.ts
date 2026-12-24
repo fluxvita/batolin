@@ -24,12 +24,14 @@ import { type Capabilities, parseCapabilityParts, perBatch } from "../protocol/h
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
 import { explicitDefault, openByStatus } from "./builtin-adapters.ts";
 import { ClearedSessions } from "./cleared-sessions.ts";
-import { ClosedHolders } from "./closed-holders.ts";
+import { type Away, ClosedHolders } from "./closed-holders.ts";
 import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { Batch, DeliveryPort } from "./delivery.ts";
+import type { ClaimedHow } from "./format.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
 import { JoinedSessions, type JoinPort, type JoinRefusal } from "./joined-sessions.ts";
-import { stillLeft } from "./joins.ts";
+import { seatNamed, stillLeft } from "./joins.ts";
+import { editDistance, othersThan } from "./near-names.ts";
 import type { NamePolicy } from "./policy.ts";
 import {
   type ProcessStart,
@@ -60,12 +62,31 @@ export interface ListedSession {
   host_id: string | null;
   /** Its adapter cannot tell that it is closed, though it has no status (4.14 `may_be_open`). */
   may_be_open: boolean;
+  /** Why it would receive and not answer (4.14 `reply_blocked`), or null; any value counts. */
+  reply_blocked: string | null;
 }
+
+/** Why a session named like a seat is none (4.14 `unclaimed_names`). */
+const UNCLAIMED_REASONS = ["not_allowed", "offline", "name_taken"] as const;
+/** Besides those, a session's `reply_blocked` as its adapter gives it (`no_tool`). */
+export type UnclaimedReason = string;
+
+export interface UnclaimedName {
+  host: string;
+  session_id: string;
+  name: string;
+  reason: UnclaimedReason;
+}
+
+/** The most of them local.status gives (4.14). */
+const UNCLAIMED_MAX = 50;
 
 /** Whose seat a session that joined took, closed for long (4.14 `taken_from`). */
 export interface TakenFrom {
   session_name: string | null;
   closed_since: string;
+  /** It was open and could not answer, since then (4.11 "dsh"); absent: it was closed. */
+  reply_blocked?: true;
   /** The messages that wait in the seat's queue. */
   queued: number;
 }
@@ -159,6 +180,63 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   onListed: (host: string) => void = () => {};
   /** Whether a line is on this device (4.15; set by the local process): none is made anew. */
   lineExists: (line: string) => boolean = () => true;
+
+  /** The lines a session may be on without making one (4.13): a name of another makes it. */
+  knownLines: (() => string[]) | null = null;
+
+  /** The lines listed on this device (4.15), for a name that was perhaps meant to be on one. */
+  listedLines: (() => string[]) | null = null;
+
+  /** Why a session could not be taken by its name, as last tried (4.14 `unclaimed_names`). */
+  private readonly notTaken = new Map<string, { name: string; reason: UnclaimedReason }>();
+
+  /**
+   * The open sessions whose name looks like a seat's (one part, a colon, another, no blanks) and
+   * that are none, with why (4.14 `unclaimed_names`). Those that wait for the seat, or left it, are
+   * told of elsewhere (`same_name`, `joins_refused`). One whose name is none (`bad_name`) only when
+   * its line is one here, or nearly: an ordinary title, TODO:fix or an address, is not listed.
+   */
+  unclaimedNames(): UnclaimedName[] {
+    const lines = this.listedLines?.() ?? [];
+    const meant = (name: string) => {
+      const line = name.slice(0, name.indexOf(":")).toLowerCase();
+      return lines.some((l) => editDistance(line, l) <= 1);
+    };
+    const out: UnclaimedName[] = [];
+    for (const [host, list] of this.listed) {
+      const byStatus = openByStatus(host, this.o.declarations.get(host));
+      for (const s of list) {
+        const { name, session_id } = s;
+        if (name === null || !/^[^\s:]+:[^\s:]+$/.test(name)) continue;
+        if (byStatus ? s.status === null : s.pid === null && !this.perBatch(host)) continue;
+        if (this.o.store.identities.liveInstanceOfSession(session_id) !== null) continue;
+        const tried = this.notTaken.get(`${host}\u0000${session_id}`);
+        const reason =
+          seatNamed(name) === null
+            ? meant(name)
+              ? "bad_name"
+              : null
+            : (s.reply_blocked ?? (tried?.name === name ? tried.reason : null));
+        if (reason !== null) out.push({ host, session_id, name, reason });
+      }
+    }
+    return out.slice(0, UNCLAIMED_MAX);
+  }
+
+  /** What came of a session's claim by its name: kept while it is listed under that name. */
+  private triedToTake(
+    host: string,
+    sessionId: unknown,
+    line: unknown,
+    seat: unknown,
+    err: unknown,
+  ) {
+    const k = `${host}\u0000${String(sessionId)}`;
+    const code = err instanceof ProtocolError ? err.code : null;
+    const reason = UNCLAIMED_REASONS.find((r) => r === code);
+    if (reason === undefined) this.notTaken.delete(k);
+    else this.notTaken.set(k, { name: `${String(line)}:${String(seat)}`, reason });
+  }
   /** caller_changed for the connections of a seat's earlier instances (set by the callers). */
   instanceReplaced: (line: string, seat: string, current: string) => void = () => {};
   /** host kind → its attach stream. */
@@ -224,13 +302,17 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
 
   /**
    * The seat's holder, when it is a session a person closed long enough ago for one that joins the
-   * seat to take it (4.2), with since when. Never one batolin started.
+   * seat to take it (4.2), or one that could not answer for as long (4.11 "dsh"), with since when.
+   * Never one batolin started.
    */
-  closedHolder(line: string, seat: string): { instance: InstanceRecord; since: number } | null {
+  closedHolder(
+    line: string,
+    seat: string,
+  ): { instance: InstanceRecord; since: number; why: Away } | null {
     const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
     if (instance === null || instance.ended !== null) return null;
-    const since = this.closed.longClosed(instance.seq);
-    return since === null ? null : { instance, since };
+    const away = this.closed.longAway(instance.seq);
+    return away === null ? null : { instance, ...away };
   }
 
   /**
@@ -240,11 +322,12 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   takeOver(line: string, seat: string): TakenFrom | null {
     const holder = this.closedHolder(line, seat);
     if (holder === null) return null;
-    const { instance, since } = holder;
+    const { instance, since, why } = holder;
     const from: TakenFrom = {
       session_name:
         this.sessionName(line, seat) ?? this.nameJoined(instance) ?? instance.claimedName,
       closed_since: new Date(since).toISOString(),
+      ...(why === "blocked" ? { reply_blocked: true as const } : {}),
       queued: this.o.store.messaging.queueOf(line, seat, ["queued"]).length,
     };
     // One that had it by its name has a record too now, to be told by.
@@ -261,9 +344,19 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     this.o.store.appendEvent({
       ...{ ts: new Date(this.now()).toISOString(), type: "claimed", line, seat },
       reason: "taken_over",
-      message: `from ${from.session_name ?? instance.sessionId ?? "a session"}, closed for ${minutes} min`,
+      message: `from ${from.session_name ?? instance.sessionId ?? "a session"}, ${why === "blocked" ? "unable to answer" : "closed"} for ${minutes} min`,
     });
     return from;
+  }
+
+  /** Why the session that is the seat's live instance cannot answer (4.14 `reply_blocked`). */
+  replyBlocked(line: string, seat: string): string | null {
+    const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
+    if (instance === null || instance.ended !== null || instance.host === null) return null;
+    const { host, seq } = instance;
+    if (this.o.store.identities.launched(seq)) return null;
+    const s = this.listed.get(host)?.find((x) => listedAs(instance, x, this.perBatch(host)));
+    return s?.reply_blocked ?? null;
   }
 
   /** The name a session had when it was last listed with one, by its record. */
@@ -484,7 +577,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const defaults = this.o.declarations.get(r.host)?.default_capabilities;
     const caps = { push: defaults?.push ?? [], confirms: defaults?.confirms ?? false };
     const next = this.newClaimed(r.host, r.line, r.seat, {
-      ...{ sessionId: r.sessionId, pid: s.pid, hostEnv: s.host_env, caps },
+      ...{ sessionId: r.sessionId, pid: s.pid, hostEnv: s.host_env, caps, again: true },
     });
     // It follows a rename as one that joined, and does not leave with its name.
     identities.setClaimedName(next.seq, null);
@@ -1477,6 +1570,10 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     if (before !== undefined) this.previous.set(host, before);
     this.listed.set(host, list);
     this.clearings.listed(host, list);
+    for (const k of this.notTaken.keys()) {
+      const [h, id] = k.split("\u0000");
+      if (h === host && !list.some((s) => s.session_id === id)) this.notTaken.delete(k);
+    }
     this.closed.listed(host);
     const started = ctx.request.frame["scan_started_at"];
     if (started !== undefined && !Number.isSafeInteger(started)) {
@@ -1523,7 +1620,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       // read: neither missing nor present this time.
       if (instance.hostEnv === null) continue;
       if (!listedEnvs.has(canonical(accountOnly(instance.hostEnv, account)))) {
-        this.closed.saw(host, instance.seq, false);
+        this.closed.saw(host, instance.seq, null);
         continue;
       }
       const here = list.some((s) => listedAs(instance, s, this.perBatch(host)));
@@ -1531,10 +1628,12 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         const s = list.find((x) => listedAs(instance, x, this.perBatch(host)));
         const its = !identities.launched(instance.seq) && instance.sessionId !== null;
         const started = its && identities.startedSession(host, instance.sessionId as string);
+        const closed = s?.status === null && !s.may_be_open;
+        const blocked = typeof s?.reply_blocked === "string";
         this.closed.saw(
           host,
           instance.seq,
-          its && !started && s?.status === null && !s.may_be_open,
+          !its || started ? null : closed ? "closed" : blocked ? "blocked" : null,
         );
       }
       if (here) {
@@ -1639,7 +1738,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    * Called when a session is taken for a seat by its name (a new instance): the local process
    * sends the seat a claimed notice (4.6, 4.13 as of !270).
    */
-  onClaimed: ((line: string, seat: string) => void) | null = null;
+  onClaimed: ((line: string, seat: string, how?: ClaimedHow) => void) | null = null;
 
   /**
    * adapter.claim (4.2, 4.14): a session found by the naming convention becomes the seat's
@@ -1650,6 +1749,25 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    * not allow): not_allowed.
    */
   private claim(ctx: RequestContext): unknown {
+    const host = adapterHost(ctx.caller);
+    const { session_id: id, line, seat } = ctx.request.frame;
+    const failed = (err: unknown): never => {
+      this.triedToTake(host, id, line, seat, err);
+      throw err;
+    };
+    const taken = (r: unknown) => {
+      this.triedToTake(host, id, line, seat, null);
+      return r;
+    };
+    try {
+      const r = this.claimNow(ctx);
+      return r instanceof Promise ? r.then(taken, failed) : taken(r);
+    } catch (err) {
+      return failed(err);
+    }
+  }
+
+  private claimNow(ctx: RequestContext): unknown {
     const host = adapterHost(ctx.caller);
     const p = ctx.request.frame;
     const line = p["line"];
@@ -1917,9 +2035,12 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       pid: number | null;
       hostEnv: HostEnv;
       caps: { push: Capabilities["push"]; confirms: boolean };
+      /** Back in the seat it joined (4.2). */
+      again?: boolean;
     },
   ): InstanceRecord {
     const identities = this.o.store.identities;
+    const newLine = othersThan(line, this.knownLines?.() ?? [line]);
     this.beforeNewInstance(line, seat);
     const instance = identities.newInstance(
       line,
@@ -1942,7 +2063,10 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     });
     // 4.13 as of !270: the session is told which seat it now is (a claimed notice).
     try {
-      this.onClaimed?.(line, seat);
+      this.onClaimed?.(line, seat, {
+        ...(s.again === true ? { again: true } : {}),
+        ...(newLine === null ? {} : { newLine }),
+      });
     } catch (error) {
       this.o.log?.(`claimed notice for ${seat} on ${line}: ${(error as Error).message}`);
     }
@@ -2221,6 +2345,12 @@ function adapterHost(caller: Caller): string {
   return caller.host;
 }
 
+/** A listed session's `reply_blocked` (4.14): a value not known here still says that it is. */
+function replyBlocked(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  return typeof value === "string" && /^[a-z_]{1,64}$/.test(value) ? value : "unknown";
+}
+
 function parseSessions(value: unknown, perBatchHost: boolean): ListedSession[] {
   if (!Array.isArray(value)) throw bad("sessions must be an array");
   return value.map((v, i) => {
@@ -2237,6 +2367,7 @@ function parseSessions(value: unknown, perBatchHost: boolean): ListedSession[] {
       host_env: o["host_env"] === undefined ? {} : parseHostEnv(o["host_env"]),
       host_id: o["host_id"] === undefined ? null : text(o["host_id"], `sessions[${i}].host_id`),
       may_be_open: o["may_be_open"] === true,
+      reply_blocked: replyBlocked(o["reply_blocked"]),
     };
   });
 }

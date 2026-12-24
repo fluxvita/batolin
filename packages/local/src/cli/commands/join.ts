@@ -6,6 +6,7 @@ import type { Client } from "../../client.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { noSuchLine } from "../new-line.ts";
 import { visible } from "../picker.ts";
+import { sessionHint } from "../session-env.ts";
 import { seatTarget } from "./seat-register.ts";
 
 /** The most other seats of the line named. */
@@ -40,14 +41,32 @@ interface Joined {
   line: string;
   seat: string;
   recorded?: boolean;
+  /** What it can be pushed; absent from an older local process. */
+  push?: string[];
   held_by?: { session_name: string | null; since: string };
-  taken_from?: { session_name: string | null; closed_since: string; queued: number };
+  taken_from?: {
+    session_name: string | null;
+    closed_since: string;
+    reply_blocked?: true;
+    queued: number;
+  };
 }
 
-/** Whose seat it was: a session closed for long (4.2). */
-function takenFrom({ session_name: by, closed_since: at, queued }: Taken): string {
+/**
+ * An Antigravity conversation whose title is no seat's: its adapter does not have it (it reports
+ * only those titled so, 4.11), so nothing wakes it, and nothing keeps the seat for it.
+ */
+const notWoken = (ctx: CommandContext, r: Joined) =>
+  r.push?.length === 0 && sessionHint(ctx.env)?.host === "antigravity";
+const NOT_WOKEN = [
+  "messages do not wake this conversation: it sees them when its next turn starts; another session that joins this seat takes it",
+  "to keep the seat, title it <line>:<name> in Antigravity's app (agy itself cannot set a title); messages then wake it too, if it is a conversation of agy, not of the app",
+];
+
+/** Whose seat it was: a session closed for long (4.2), or unable to answer for as long. */
+function takenFrom({ session_name: by, closed_since: at, reply_blocked, queued }: Taken): string {
   const whose = by === null ? "another session" : `“${visible(by)}”`;
-  return `it was ${whose}'s, closed since ${at}; ${queued} message${queued === 1 ? " waits" : "s wait"} for it`;
+  return `it was ${whose}'s, ${reply_blocked ? "which could not answer" : "closed"} since ${at}; ${queued} message${queued === 1 ? " waits" : "s wait"} for it`;
 }
 
 export const join: Command = {
@@ -97,9 +116,11 @@ export const join: Command = {
                     others.length > OTHERS_MAX ? `, and ${others.length - OTHERS_MAX} more` : ""
                   }`,
             ]),
-        ...(r.recorded === false
-          ? ["closed and opened again, it has to join again: it is not remembered as this seat"]
-          : []),
+        ...(notWoken(ctx, r)
+          ? NOT_WOKEN
+          : r.recorded === false
+            ? ["closed and opened again, it has to join again: it is not remembered as this seat"]
+            : []),
         "how to work with batolin: batolin guide",
       ].join("\n"),
     );
