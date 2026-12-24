@@ -27,11 +27,16 @@ import { currentMode, type Messages } from "./messages.ts";
 import { shownOf } from "./shown.ts";
 import { BUSY } from "./states.ts";
 import type { Handed, Delivery as Row } from "./store/messaging.ts";
-import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
+import { type RunEvent, type Store, type StoredMessage, urgentFields } from "./store/store.ts";
 import { NO_USAGE_LIMITS, type UsageLimits, wakes } from "./usage.ts";
 
 /** inbox.ack: this many failures in a row stop a delivery at `failed` (4.14, initial value). */
 export const MAX_ATTEMPTS = 3;
+/**
+ * How long nothing is pushed to the seat after a failed attempt, by how many the message has had
+ * (4.14 "送不进去", initial values): a host that takes nothing for a moment must not use them all up.
+ */
+export const RETRY_MS: readonly number[] = [5_000, 30_000];
 /** inbox.take's wait_ms at most (a client waits longer by calling again). */
 export const MAX_WAIT_MS = 10 * 60 * 1000;
 
@@ -104,6 +109,10 @@ export interface DeliveryOptions {
    * or null: a report observed after a push shows whether the state has caught up with it.
    */
   adapterObservedAt?: (line: string, seat: string) => number | null;
+  /** How long messages wait for each other (default GATHER_MS; tests). */
+  gather?: GatherMs;
+  /** How long a seat's pushes wait after a failed attempt (default RETRY_MS; tests). */
+  retryMs?: readonly number[];
   /** The local process's log (a push that failed for an error of its own). */
   log?: (line: string) => void;
 }
@@ -123,6 +132,17 @@ interface Candidate {
  * written without a word (Claude Code: about 30). A guardrail.
  */
 export const MAX_PENDING_BATCHES = 8;
+
+/**
+ * How long what can be pushed waits for more to go along in one batch (4.6 "攒一下再送", initial
+ * values), from when the first of it was queued: while the seat is idle, and at most while it is
+ * in a turn (its end sends them).
+ */
+export interface GatherMs {
+  idle: number;
+  busy: number;
+}
+export const GATHER_MS: GatherMs = { idle: 1500, busy: 2 * 60 * 1000 };
 
 /** A seat at that limit: how many, and since when nothing more is pushed (4.14 `batches_full`). */
 export interface BatchesFull {
@@ -167,11 +187,24 @@ export class Delivery {
    * what it observed after the push (idle still: the turn ran between two of its scans).
    */
   private readonly woken = new Map<string, number>();
+  private readonly gather: GatherMs;
+  /** Seats (line\0seat) whose queued messages wait for more: when to look again. */
+  private readonly gathering = new Map<string, NodeJS.Timeout>();
+  /**
+   * Seats (line\0seat) whose pushes wait after a failed attempt (4.14 "送不进去"): to which
+   * instance, from when and how long, and the timer that looks at them again. In memory only: after
+   * a restart it is tried at once.
+   */
+  private readonly retrying = new Map<
+    string,
+    { instance: number; from: number; ms: number; timer: NodeJS.Timeout }
+  >();
 
   constructor(options: DeliveryOptions) {
     this.o = options;
     this.now = options.now ?? Date.now;
     this.usage = options.usage ?? NO_USAGE_LIMITS;
+    this.gather = options.gather ?? GATHER_MS;
   }
 
   handlers(): [string, (ctx: RequestContext) => unknown][] {
@@ -195,6 +228,9 @@ export class Delivery {
    */
   stop(): void {
     this.stopped = true;
+    for (const timer of this.gathering.values()) clearTimeout(timer);
+    this.gathering.clear();
+    for (const k of [...this.retrying.keys()]) this.retryNow(k);
     this.endWaits();
   }
 
@@ -360,6 +396,8 @@ export class Delivery {
     if (this.o.store.identities.seat(line, seat) === null) {
       this.pushedTo.delete(k);
       this.woken.delete(k);
+      this.lookLater(k, null);
+      this.retryNow(k);
       return;
     }
     if (this.pushing.has(k)) {
@@ -384,8 +422,84 @@ export class Delivery {
     this.pushFor(line, seat);
   }
 
+  /**
+   * A report was taken for the seat, its state changed or not (States.onReport). Idle still after a
+   * push: a turn too short to be seen has ended, and what waited for its end can go.
+   */
+  reported(line: string, seat: string): void {
+    if (this.woken.has(`${line}\u0000${seat}`)) this.pushFor(line, seat);
+  }
+
+  /** Looks at the seat again in `ms`, instead of any time set before; null: at no set time. */
+  private lookLater(k: string, ms: number | null): void {
+    clearTimeout(this.gathering.get(k));
+    this.gathering.delete(k);
+    if (ms === null || this.stopped) return;
+    const timer = setTimeout(() => {
+      this.gathering.delete(k);
+      const [line, seat] = k.split("\u0000") as [string, string];
+      this.pushFor(line, seat);
+    }, ms);
+    timer.unref();
+    this.gathering.set(k, timer);
+  }
+
+  /**
+   * How long still until what can be pushed goes (4.6 "攒一下再送"): from when the first of it was
+   * queued, so what comes later does not put it off. 0 or less: now. A clock set back since does
+   * not hold it up.
+   */
+  private waitLeft(pushable: readonly Candidate[], idle: boolean): number {
+    const waited = this.now() - Math.min(...pushable.map((c) => Date.parse(c.row.queuedAt)));
+    return waited >= 0 ? (idle ? this.gather.idle : this.gather.busy) - waited : 0;
+  }
+
+  /** An attempt failed, the message's `attempts`th: nothing is pushed to the seat for a while. */
+  private retryLater(line: string, seat: string, attempts: number): void {
+    const instance = this.o.store.identities.seat(line, seat)?.instance?.seq;
+    const waits = this.o.retryMs ?? RETRY_MS;
+    const ms = waits[Math.min(attempts, waits.length) - 1];
+    if (instance === undefined || ms === undefined) return;
+    const k = `${line}\u0000${seat}`;
+    const from = this.now();
+    const before = this.retrying.get(k);
+    // Several failed: until the last of them may go again.
+    if (before?.instance === instance && before.from + before.ms >= from + ms) return;
+    this.retryNow(k);
+    const timer = setTimeout(() => {
+      this.retryNow(k);
+      this.pushFor(line, seat);
+    }, ms);
+    timer.unref();
+    this.retrying.set(k, { instance, from, ms, timer });
+  }
+
+  /**
+   * Whether an urgent message (4.6) that can be pushed waits, not tried yet: one that failed itself
+   * waits as any other, or its attempts would be used up at once.
+   */
+  private newUrgent(line: string, seat: string, caps: Capabilities): boolean {
+    const { store } = this.o;
+    const cache = new Map<string, LimitName | null>();
+    return store.messaging.queueOf(line, seat, ["queued"]).some((d) => {
+      if (d.urgent !== true || d.attempts > 0) return false;
+      const offered = currentMode(caps, d.ceiling);
+      return wakes(usageMode(store, this.usage, line, seat, d, offered, cache));
+    });
+  }
+
+  /** The seat's pushes no longer wait for a failed attempt. */
+  private retryNow(k: string): void {
+    clearTimeout(this.retrying.get(k)?.timer);
+    this.retrying.delete(k);
+  }
+
   private async pushLoop(line: string, seat: string): Promise<void> {
     const port = this.o.port as DeliveryPort;
+    const k = `${line}\u0000${seat}`;
+    // Waited long enough: everything that can go does, batch by batch, not only the first.
+    let released = false;
+    this.lookLater(k, null);
     for (;;) {
       if (this.stopped) return;
       const state = this.o.stateOf?.(line, seat) ?? null;
@@ -393,7 +507,14 @@ export class Delivery {
       if (state === null || state === "starting") return;
       const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
       if (instance === null || instance.ended !== null) return;
-      const k = `${line}\u0000${seat}`;
+      // 4.14 "送不进去": what failed goes first, after a while; to another instance, or with an
+      // urgent message, at once.
+      const retry = this.retrying.get(k);
+      if (retry !== undefined) {
+        const same = retry.instance === instance.seq;
+        if (same && !this.newUrgent(line, seat, instance.capabilities)) return;
+        this.retryNow(k);
+      }
       // Idle, and not already woken by a push the state has not caught up with.
       const wokenAt = this.woken.get(k);
       if (wokenAt !== undefined && (this.o.adapterObservedAt?.(line, seat) ?? -1) > wokenAt) {
@@ -403,8 +524,14 @@ export class Delivery {
       // 4.14: no more batches while MAX_PENDING_BATCHES are handed and not finished; the next
       // goes once one of them is (a turn seen, an ack).
       if (this.pendingBatches(line, seat, instance.seq) >= MAX_PENDING_BATCHES) return;
-      const next = this.nextPush(line, seat, instance.capabilities, idle);
+      const next = this.nextPush(line, seat, instance.capabilities, idle, released);
       if (next === undefined) return;
+      if (typeof next === "number") {
+        this.lookLater(k, next);
+        return;
+      }
+      // An urgent one goes ahead of what waits; the rest waits on.
+      if (!next.urgent) released = true;
       for (const h of next.handed) this.reserved.add(key(h.messageId, h.seat));
       let ok: boolean;
       try {
@@ -473,14 +600,16 @@ export class Delivery {
    * when push can do them (otherwise they are the taker's); passive ones only go along, while
    * the seat is idle and its taker can take them (they are the next turn's, and cannot be
    * pushed on their own). One mode per batch, now before turn, `external` apart, within the
-   * batch limit.
+   * batch limit. A number: how long still they wait for more to go along (not when `released`).
+   * `urgent`: it holds only what does not wait (4.6), the rest waiting on.
    */
   private nextPush(
     line: string,
     seat: string,
     caps: Capabilities,
     idle: boolean,
-  ): { batch: Batch; handed: Handed[]; senders: string[] } | undefined {
+    released: boolean,
+  ): { batch: Batch; handed: Handed[]; senders: string[]; urgent: boolean } | number | undefined {
     this.o.messages.sync(line);
     const store = this.o.store;
     if (!caps.push.includes("now") && !caps.push.includes("turn")) return undefined;
@@ -500,6 +629,18 @@ export class Delivery {
       if (mode === "passive" ? !either.has("passive") : !caps.push.includes(mode)) continue;
       candidates.push({ row, message, mode });
     }
+    const wakeable = candidates.filter((c) => c.mode !== "passive");
+    if (wakeable.length === 0) return undefined;
+    let going = wakeable;
+    let urgent = false;
+    if (!released) {
+      const left = this.waitLeft(wakeable, idle);
+      if (left > 0) {
+        going = hurried(wakeable);
+        if (going.length === 0) return left;
+        urgent = true;
+      }
+    }
     const options = {
       hostTags: store.messaging.hostTags(),
       truncateBytes: this.o.truncateBytes?.() ?? DEFAULT_TRUNCATE_BYTES,
@@ -508,7 +649,7 @@ export class Delivery {
     };
     for (const mode of ["now", "turn"] as const) {
       for (const external of [false, true]) {
-        const pushable = candidates.filter(
+        const pushable = going.filter(
           (c) => c.mode === mode && (originCategory(c.message) === "external") === external,
         );
         if (pushable.length === 0) continue;
@@ -558,6 +699,7 @@ export class Delivery {
           senders: [
             ...new Set(current.filter((x) => x.c.mode !== "passive").map((x) => x.c.row.sender)),
           ],
+          urgent,
         };
       }
     }
@@ -627,6 +769,11 @@ export class Delivery {
       // if the connection has closed since; what a take hands over is in a turn already.
       if (!ok || this.stopped) return;
       this.handOver(line, r.handed, awaitsAck);
+      // The session takes what there is itself: nothing to wait for any more (4.14 "送不进去").
+      if (r.handed.length > 0 && this.retrying.has(`${line}\u0000${seat}`)) {
+        this.retryNow(`${line}\u0000${seat}`);
+        this.pushFor(line, seat);
+      }
       if (r.wakes.length > 0) this.usage.wake(line, seat, r.wakes);
     });
   }
@@ -660,6 +807,7 @@ export class Delivery {
           ...(m === null ? {} : { subject: m.subject, from: m.from }),
           message_id: h.messageId,
           mode: h.mode,
+          ...urgentFields(m, [store.messaging.delivery(h.messageId, h.seat) ?? {}]),
         });
       }
     });
@@ -800,6 +948,8 @@ export class Delivery {
     }
     const ts = new Date(this.now()).toISOString();
     const requeued = new Set<string>();
+    /** The most attempts a message that goes back to the queue has had. */
+    let attempts = 0;
     store.transaction(() => {
       for (const d of rows) {
         const { line, seat } = d;
@@ -827,6 +977,7 @@ export class Delivery {
         const now = store.messaging.failAttempt(d.messageId, seat, MAX_ATTEMPTS);
         if (now === "queued") {
           requeued.add(`${line}\u0000${seat}`);
+          attempts = Math.max(attempts, d.attempts + 1);
           continue;
         }
         this.o.messages.noticeInTransaction(line, {
@@ -838,6 +989,7 @@ export class Delivery {
         requeued.add(`${line}\u0000${seat}`); // the notice is new in the seat's queue
       }
     });
+    if (attempts > 0) this.retryLater(target.line, target.seat, attempts);
     for (const k of requeued) {
       const [line, seat] = k.split("\u0000") as [string, string];
       this.queued(line, [seat]);
@@ -868,6 +1020,21 @@ function batchJsonSize(
   const ids = n * 28 + (n - 1);
   // header + "\n\n" (escaped: 4) + blocks joined by "\n" (escaped: 2 each)
   return fixed + ids + header.length + 4 + blocks + (n - 1) * 2;
+}
+
+/**
+ * Of what waits to go in together (oldest first), what goes now (4.6 `urgent`): the urgent ones,
+ * and before each what its sender sent the seat earlier in the same mode. Without those, "stop"
+ * would arrive before the "do it" it is about. What failed before goes along (4.14 "送不进去").
+ */
+function hurried(waiting: readonly Candidate[]): Candidate[] {
+  const of = (c: Candidate) => `${c.mode} ${c.row.sender}`;
+  const last = new Map<string, number>();
+  waiting.forEach((c, i) => {
+    if (c.row.urgent === true) last.set(of(c), i);
+  });
+  if (last.size === 0) return [];
+  return waiting.filter((c, i) => i <= (last.get(of(c)) ?? -1) || c.row.attempts > 0);
 }
 
 /** A batch's size as inbox.take sends it: its JSON encoding (4.14). */

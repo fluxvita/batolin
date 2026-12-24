@@ -700,17 +700,24 @@ export class ClaudeCodeAdapter {
     const observed: Record<string, string> = {};
     if (s.status !== null) observed["host_status"] = s.status;
     if (s.state !== null) observed["host_state"] = s.state;
-    await this.request("seat.report", {
-      line: ref.line,
-      seat: ref.seat,
-      instance: ref.instance,
-      seq,
-      observed,
-      ...(waitingFor === null ? {} : { waiting_for: waitingFor }),
-      ...(owned.reportedPush === pushKey ? {} : { capabilities: push }),
-    });
-    owned.lastStatus = status;
+    // Kept as it is sent, not once answered: a delivery written before the answer asks for the next
+    // report to be sent whatever it says (lastReportAt deleted), and that is to stand.
     owned.lastReportAt = seq;
+    try {
+      await this.request("seat.report", {
+        line: ref.line,
+        seat: ref.seat,
+        instance: ref.instance,
+        seq,
+        observed,
+        ...(waitingFor === null ? {} : { waiting_for: waitingFor }),
+        ...(owned.reportedPush === pushKey ? {} : { capabilities: push }),
+      });
+    } catch (error) {
+      delete owned.lastReportAt;
+      throw error;
+    }
+    owned.lastStatus = status;
     owned.reportedPush = pushKey;
   }
 

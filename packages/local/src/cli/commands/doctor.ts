@@ -60,6 +60,7 @@ import { seatKey, type UntrustedSeat, untrustedSeats } from "../doctor-trust.ts"
 import { wildcardChecks } from "../doctor-wildcard.ts";
 import { hookChecks } from "../hook-check.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
+import { blockedFinding } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
 import { waitingForSession } from "../text.ts";
@@ -361,6 +362,7 @@ interface SeatObject {
     message?: string;
   } | null;
   name_mismatch?: string | null;
+  reply_blocked?: string | null;
   batches_full?: { batches: number; since: string; launched: boolean } | null;
   /** The instance's account, its configuration directory (an operator's object, 4.14). */
   account?: string | null;
@@ -428,6 +430,14 @@ export function seatChecks(
         code: "no_hook",
         host: o.host,
         message: `${where} is a session you opened without ${what} (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; ${fix}`,
+      });
+    }
+    if (typeof o.reply_blocked === "string") {
+      found.push({
+        level: "warning",
+        code: "reply_blocked",
+        host: o.host ?? o.line,
+        message: `${where}: ${blockedFinding(o.reply_blocked)}`,
       });
     }
     // 4.2: named as another seat, and still this one. Any other name is no mistake (a session
@@ -949,8 +959,21 @@ export async function doctorReport(
   // Declared seats in a directory nobody trusted yet (4.13), before they fail for it: one that
   // has failed is said once, by seatChecks.
   const untrusted = untrustedSeats(config, ctx.env);
-  for (const { line } of seated) {
-    const there = await ctx.connect({ line });
+  /** One line looked at; what refuses that is said, and the rest goes on. */
+  const onLine = async (line: string, look: (there: Client) => Promise<void>) => {
+    try {
+      await look(await ctx.connect({ line }));
+    } catch (err) {
+      if (!(err instanceof RequestError)) throw err;
+      checks.push({
+        level: "warning",
+        code: "line_not_checked",
+        host: line,
+        message: `line ${line} could not be looked at: ${shown(err.message)}`,
+      });
+    }
+  };
+  const lookAt = (line: string) => async (there: Client) => {
     await failedOn(there);
     const objects = (await there.request("status.get")) as SeatObject[];
     // What was left out of the PATH of its seats whose sandbox writes (4.11), each from its own
@@ -975,7 +998,7 @@ export async function doctorReport(
         untrusted,
       ),
     );
-    if (cloud === undefined || cloud.state === "none") continue;
+    if (cloud === undefined || cloud.state === "none") return;
     for (const o of objects) {
       const l = o.launcher;
       if (l?.code !== "not_registered" || l.last_error == null) continue;
@@ -986,7 +1009,8 @@ export async function doctorReport(
         message: `seat ${o.seat} on line ${line} is declared but not registered on ${upstreamOf(cloud.mode)}: ${shown(l.last_error)}`,
       });
     }
-  }
+  };
+  for (const { line } of seated) await onLine(line, lookAt(line));
 
   // Declared here, the name another device's: the seat's state is that device's, so this is
   // told apart from the lines' state objects (4.14 declared_elsewhere).
@@ -1040,9 +1064,10 @@ export async function doctorReport(
     });
   }
 
-  if (!seated.some((l) => l.line === "default")) {
-    await failedOn(await ctx.connect({ line: "default" }));
-  }
+  // Recorded on `default` too where a caller named no line; a seat's caller is on its own alone.
+  const { caller } = client;
+  const bound = caller.kind === "seat" || caller.kind === "source";
+  if (!bound && !seated.some((l) => l.line === "default")) await onLine("default", failedOn);
   checks.push(...lookupChecks(failed, started));
 
   // The current line (4.13 "当前 line") no longer exists (retired, 4.15), or never did: the

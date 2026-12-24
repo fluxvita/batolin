@@ -671,6 +671,8 @@ export class DshAdapter {
             status: s.status ?? "idle",
             state: null,
             host_env: this.envOf(s.dshHome),
+            // It would receive and not answer (4.11 "dsh").
+            ...(s.tool === false ? { reply_blocked: "no_tool" } : {}),
           })),
         ],
         // Each account whose sessions were read in full; one that could not be read lists no
@@ -681,11 +683,14 @@ export class DshAdapter {
       });
       this.channel?.reported(processes);
       // Reached through their plugin from here on: the local process has judged their titles.
-      this.reachable = pluginIds;
+      // One without batolin's tool is sent nothing: it could not answer.
+      this.reachable = new Set(fromPlugin.filter((s) => s.tool !== false).map((s) => s.sessionId));
       const { not_seats: not } = (answer ?? {}) as { not_seats?: unknown };
       this.notSeats = Array.isArray(not) ? (not as NotSeat[]) : [];
       for (const s of fromPlugin) {
-        if (!this.owned.has(s.sessionId)) await this.claim(link, s);
+        if (!this.owned.has(s.sessionId)) {
+          if (s.tool !== false) await this.claim(link, s);
+        }
         // Held already (an adapter restarted: the instance came back with the list): reached
         // through the plugin again.
         else if (!this.held.has(s.sessionId)) {
@@ -736,6 +741,10 @@ export class DshAdapter {
     const seq = this.o.now();
     const last = this.reported.get(id);
     if (last !== undefined && last.state === state && seq - last.at < this.o.fullReportMs) return;
+    // Kept as it is sent, not once answered: a batch may begin or end before the answer, and its
+    // state is to be compared with this one, or it would pass for no change and not be sent.
+    const sent = { state, at: seq };
+    this.reported.set(id, sent);
     try {
       await this.link.request("seat.report", {
         line: i.line,
@@ -746,11 +755,11 @@ export class DshAdapter {
         ...(waitingFor === null ? {} : { waiting_for: waitingFor }),
         ...(push === null ? {} : { capabilities: push }),
       });
-      this.reported.set(id, { state, at: seq });
     } catch (error) {
+      // Not taken: sent again the next time.
+      if (this.reported.get(id) === sent) this.reported.delete(id);
       if (error instanceof RequestError && error.code === "not_found") {
         this.owned.delete(id);
-        this.reported.delete(id);
         return;
       }
       this.o.log(`seat.report ${i.seat}: ${(error as Error).message}`);
