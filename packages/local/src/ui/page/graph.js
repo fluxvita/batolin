@@ -653,7 +653,7 @@ export function stateClass(/** @type {unknown} */ state) {
  */
 export function seatLines(o) {
   const host = str(o["host"]) ?? "-";
-  const account = str(o["account"]);
+  const account = str(o["account_label"]) ?? str(o["account"]);
   const sub = account === null ? host : `${host} · ${account}`;
   /** @type {string[]} */
   const bits = [];
@@ -2579,7 +2579,7 @@ export function territoryLayout(opts) {
  *   doneTasks: number, totalTasks: number,
  * }} CosmosIsland
  * @typedef {{
- *   id: string, kind: "device" | "quota", label: string, sub: string,
+ *   id: string, kind: "device" | "quota", label: string, accountPath?: string, sub: string,
  *   x: number, y: number, w: number, h: number, level: "ok" | "near" | "at",
  *   usedPct?: number, observedLabel?: string, quotaDetail?: string, host?: string, local?: boolean, contended: boolean,
  *   lines: { line: string, seats: number, working: number, blocked: number }[],
@@ -3051,6 +3051,7 @@ export function constellationLayout(opts) {
       id: q.id,
       kind: "quota",
       label: q.label,
+      ...(q.accountPath ? { accountPath: q.accountPath } : {}),
       sub: q.sub,
       x: pRes !== undefined ? clampResX(pRes.x) : rx,
       y: pRes !== undefined ? clampResY(pRes.y) : spineY,

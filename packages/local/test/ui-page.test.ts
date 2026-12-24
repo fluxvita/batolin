@@ -5174,4 +5174,282 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       dom.restore();
     }
   });
+
+  it("displays account_label on cards, chips, and Ops rows while keeping full paths in tooltips (#649)", async () => {
+    const dom = installFakeDom([
+      "territory-graph",
+      "canvas-viewport",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "attention-swimlane",
+      "canvas-stage",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+      "cosmos-viewport",
+      "cosmos-stage",
+      "cosmos-tooltip",
+      "accounts",
+    ]);
+    try {
+      const tvp = Object.assign(dom.el("canvas-viewport"), {
+        clientWidth: 1100,
+        clientHeight: 620,
+      });
+      const cvp = Object.assign(dom.el("cosmos-viewport"), {
+        clientWidth: 1100,
+        clientHeight: 620,
+      });
+
+      const now = Date.now();
+      const obsIso = new Date(now - 3 * 60_000).toISOString();
+      const workPath = "/Users/alice/.claude-work";
+      const personalPath = "/Users/alice/.claude-personal";
+      const liveAccounts: AccountStatus[] = [
+        {
+          account_ref: "ref_work",
+          host: "claude-code",
+          account_label: "work",
+          config_dir: workPath,
+          quota: {
+            state: "known",
+            level: "near",
+            source: "statusline",
+            observed_at: obsIso,
+            windows: [{ group: null, name: "five_hour", used_percent: 82, resets_at: null }],
+          },
+        },
+        {
+          account_ref: "ref_personal",
+          host: "claude-code",
+          account_label: "personal",
+          config_dir: personalPath,
+          quota: {
+            state: "known",
+            level: "ok",
+            source: "statusline",
+            observed_at: obsIso,
+            windows: [{ group: null, name: "five_hour", used_percent: 25, resets_at: null }],
+          },
+        },
+      ];
+      const objs = new Map<string, Record<string, unknown>>([
+        [
+          "s-work",
+          {
+            seat: "s-work",
+            user: "alice",
+            host: "claude-code",
+            account: workPath,
+            account_label: "work",
+            account_ref: "ref_work",
+            state: "working",
+            instance: "i1",
+          },
+        ],
+        [
+          "s-personal",
+          {
+            seat: "s-personal",
+            user: "alice",
+            host: "claude-code",
+            account: personalPath,
+            account_label: "personal",
+            account_ref: "ref_personal",
+            state: "idle",
+            instance: "i2",
+          },
+        ],
+      ]);
+
+      // 1. Overview #account-rail chips display "work" & "personal" (never "/Users/…") and keep full paths in title
+      renderTerritoryCanvas({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: tvp as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        swimlaneEl: dom.el("attention-swimlane") as never,
+        stageEl: dom.el("canvas-stage") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        objects: objs,
+        line: "alpha",
+        rules: null,
+        messages: new Map(),
+        threads: new Map(),
+        seenPairs: new Set(),
+        localDevice: "mac-mini",
+        me: "alice",
+        localAccounts: liveAccounts as never,
+        lens: "flow",
+        permActor: "__person__",
+        permDryVerdict: null,
+        showRules: false,
+        activeOnly: false,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Set(),
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+      const chips = dom.findAll(dom.el("account-rail"), (n) => n.className.includes("ar-chip"));
+      assert.equal(chips.length, 2);
+      const chipLabels = chips.map((c) => c.children[1]?.textContent ?? "");
+      assert.deepEqual(chipLabels, ["work", "personal"]);
+      assert.equal(
+        chipLabels.some((s) => s.includes("/Users")),
+        false,
+      );
+      assert.ok(
+        chips[0]?.title.includes(workPath),
+        `work chip tooltip must include full path: ${chips[0]?.title}`,
+      );
+      assert.ok(
+        chips[1]?.title.includes(personalPath),
+        `personal chip tooltip must include full path: ${chips[1]?.title}`,
+      );
+
+      // 2. Star-Island .c-res cards display "work" & "personal" and hover tooltip includes the full path
+      const resLive = sharedResourceGraph(
+        [{ line: "alpha", objects: objs }],
+        "mac-mini",
+        "alice",
+        liveAccounts as never,
+        now,
+      );
+      const cosmosTip = dom.el("cosmos-tooltip");
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: cvp as never,
+        stageEl: dom.el("cosmos-stage") as never,
+        tooltipEl: cosmosTip as never,
+        currentLine: "alpha",
+        islands: [
+          {
+            line: "alpha",
+            mode: "mesh",
+            team: false,
+            hubName: null,
+            seats: [...objs.values()],
+            blockedCount: 0,
+            workingCount: 1,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: resLive,
+        offsets: new Map(),
+        focusKey: null,
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+      const cosmosSvg = dom.el("cosmos-stage").children[0];
+      assert.ok(cosmosSvg !== undefined);
+      const workCard = dom.findAll(
+        cosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:claude-code|ref_work",
+      )[0];
+      const personalCard = dom.findAll(
+        cosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:claude-code|ref_personal",
+      )[0];
+      assert.ok(workCard !== undefined && personalCard !== undefined);
+      const workCardName = dom.findAll(workCard, (n) => n.attrs["class"] === "c-res-name")[0];
+      const personalCardName = dom.findAll(
+        personalCard,
+        (n) => n.attrs["class"] === "c-res-name",
+      )[0];
+      assert.equal(workCardName?.textContent, "work");
+      assert.equal(personalCardName?.textContent, "personal");
+      workCard.dispatch("mouseenter");
+      const workTipText = dom
+        .findAll(cosmosTip, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        workTipText.includes(workPath),
+        `cosmos quota tooltip must include full path ${workPath}, got: ${workTipText}`,
+      );
+      personalCard.dispatch("mouseenter");
+      const personalTipText = dom
+        .findAll(cosmosTip, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        personalTipText.includes(personalPath),
+        `cosmos quota tooltip must include full path ${personalPath}, got: ${personalTipText}`,
+      );
+
+      // 3. Ops #accounts rows display "work" & "personal" while row.title preserves full paths
+      const opsPage = {
+        line: "alpha",
+        rawAccountsList: [
+          {
+            host: "claude-code",
+            config_dir: workPath,
+            default: true,
+            hook: "installed",
+            sessions: "listed",
+            account_ref: "ref_work",
+            label: "work",
+          },
+          {
+            host: "claude-code",
+            config_dir: personalPath,
+            default: false,
+            hook: "installed",
+            sessions: "listed",
+            account_ref: "ref_personal",
+          },
+        ],
+        localRawStatus: { adapters: [], accounts: liveAccounts },
+      };
+      const opsCtrl = createOpsViewController({
+        page: opsPage as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        showError: () => {},
+        showReceipt: () => {},
+        draw: () => {},
+      });
+      opsCtrl.renderAccountsRack();
+      const rows = dom.findAll(dom.el("accounts"), (n) => n.className === "acct-row-item");
+      assert.equal(rows.length, 2);
+      const rowLabels = rows.map(
+        (r) => dom.findAll(r, (n) => n.className === "acct-dir")[0]?.textContent ?? "",
+      );
+      assert.deepEqual(rowLabels, ["work", "personal"]);
+      assert.ok(rows[0]?.title.includes(workPath), `ops row title must include ${workPath}`);
+      assert.ok(
+        rows[1]?.title.includes(personalPath),
+        `ops row title must include ${personalPath}`,
+      );
+    } finally {
+      dom.restore();
+    }
+  });
 });

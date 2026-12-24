@@ -12,7 +12,7 @@ import { hostIconName, iconEl } from "./icons.js";
 import { doctorGroups, lineChange, logRow, queueStale, rulesView } from "./model.js";
 import { triggerShake } from "./motion.js";
 import { textElement, visible } from "./text.js";
-import { matchLocalAccountQuota } from "./threads.js";
+import { matchLocalAccountRecord, normalizeAccountQuota } from "./threads.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -1040,19 +1040,44 @@ export function createOpsViewController(deps) {
         const hookStr = typeof acc.hook === "string" ? acc.hook : "";
         const hookOk = hookStr.includes("installed") && !hookStr.includes("not");
         const sessRaw = acc.sessions !== undefined ? String(acc.sessions) : "";
-        const quotaInfo = matchLocalAccountQuota(
+        const accRef =
+          typeof acc.account_ref === "string" && acc.account_ref.trim() !== ""
+            ? acc.account_ref.trim()
+            : null;
+        const rawAccLabel =
+          typeof acc.account_label === "string" && acc.account_label.trim() !== ""
+            ? acc.account_label.trim()
+            : typeof acc.label === "string" && acc.label.trim() !== ""
+              ? acc.label.trim()
+              : null;
+        const matchedRec = matchLocalAccountRecord(
           host,
           dir !== "" ? dir : null,
-          null,
+          accRef,
           liveAccounts,
-          Date.now(),
-          { allowSingleLogin: dir === "" },
+          { allowSingleLogin: dir === "", accountLabel: rawAccLabel },
         );
+        const recLabel =
+          typeof matchedRec?.["account_label"] === "string" &&
+          matchedRec["account_label"].trim() !== ""
+            ? matchedRec["account_label"].trim()
+            : null;
+        const acctLabel = rawAccLabel ?? recLabel;
+        const quotaInfo =
+          matchedRec !== null
+            ? normalizeAccountQuota(matchedRec["quota"], Date.now())
+            : acc.quota !== undefined && acc.quota !== null
+              ? normalizeAccountQuota(acc.quota, Date.now())
+              : null;
 
         const row = document.createElement("div");
         row.className = "acct-row-item";
+        const acctTitle =
+          acctLabel !== null && dir !== "" && acctLabel !== dir
+            ? `${acctLabel} (${dir})`
+            : (acctLabel ?? (dir || "single"));
         row.title = visible(
-          `${host} · ${dir || "single"} · ${hookStr || "unknown"} · ${sessRaw || "none"}${quotaInfo ? ` · ${quotaInfo.detail}` : " · Quota unreported"}`,
+          `${host} · ${acctTitle} · ${hookStr || "unknown"} · ${sessRaw || "none"}${quotaInfo ? ` · ${quotaInfo.detail}` : " · Quota unreported"}`,
         );
 
         const left = document.createElement("div");
@@ -1062,7 +1087,7 @@ export function createOpsViewController(deps) {
         left.append(
           led,
           iconEl(document, hostIconName(host), { size: 12 }),
-          t("span", dir || "(single login)", { className: "acct-dir" }),
+          t("span", acctLabel ?? (dir || "(single login)"), { className: "acct-dir" }),
         );
 
         const right = document.createElement("div");
@@ -1143,7 +1168,7 @@ export function createOpsViewController(deps) {
     const r = await deps.ask("account.list");
     if (!r.ok) return deps.showError(target, r);
     page.rawAccountsList = Array.isArray(r.result)
-      ? /** @type {{ host?: string, config_dir?: string, default?: boolean, hook?: string, sessions?: string | number }[]} */ (
+      ? /** @type {{ host?: string, config_dir?: string, default?: boolean, hook?: string, sessions?: string | number, label?: string | null, account_label?: string | null, account_ref?: string | null, quota?: unknown }[]} */ (
           r.result
         )
       : [];

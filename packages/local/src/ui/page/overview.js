@@ -280,7 +280,7 @@ export function renderTerritoryCanvas(ctx) {
               const wins = Array.isArray(q?.["windows"])
                 ? q["windows"].map((w) => String(w?.["used_percent"] ?? "")).join("/")
                 : "";
-              return `${String(a["account_ref"] ?? a["config_dir"] ?? "")}:${String(q?.["state"] ?? "")}:${String(q?.["observed_at"] ?? q?.["since"] ?? "")}:${wins}`;
+              return `${String(a["account_ref"] ?? a["config_dir"] ?? "")}:${String(a["account_label"] ?? "")}:${String(q?.["state"] ?? "")}:${String(q?.["observed_at"] ?? q?.["since"] ?? "")}:${wins}`;
             })
             .join(",")
         : "",
@@ -2248,8 +2248,12 @@ export function renderTerritoryCanvas(ctx) {
       ]
         .filter(Boolean)
         .join(" ");
+      const pathNote =
+        pool.accountPath !== null && pool.accountPath !== pool.label
+          ? ` (${pool.accountPath})`
+          : "";
       chip.title = visible(
-        `${pool.label} · ${pool.detail} · seats: ${pool.seats.join(", ")} (click to lock highlight)`,
+        `${pool.label}${pathNote} · ${pool.detail} · seats: ${pool.seats.join(", ")} (click to lock highlight)`,
       );
       const shortLbl = pool.label.replace(/^~\/\.?/, "").replace(/^gemini\//, "");
       const quotaText = pool.observedLabel ? `${pool.sub} · ${pool.observedLabel}` : pool.sub;

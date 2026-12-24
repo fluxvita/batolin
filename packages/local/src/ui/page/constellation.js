@@ -1147,10 +1147,16 @@ export function renderConstellationCosmos(ctx) {
       !res.sub.includes("reached")
         ? `${res.label} · ${res.sub} · quota reached`
         : `${res.label} (${res.sub})`;
-    const tipSub =
-      res.kind === "quota" && res.quotaDetail
-        ? `${res.quotaDetail} · Lines: ${lineDesc} · Drag to reposition`
-        : `Lines: ${lineDesc} · Drag to reposition`;
+    const pathNote =
+      res.kind === "quota" && res.accountPath && res.accountPath !== res.label
+        ? res.accountPath
+        : "";
+    /** @type {string[]} */
+    const tipSubParts = [];
+    if (pathNote !== "") tipSubParts.push(pathNote);
+    if (res.kind === "quota" && res.quotaDetail) tipSubParts.push(res.quotaDetail);
+    tipSubParts.push(`Lines: ${lineDesc}`, "Drag to reposition");
+    const tipSub = tipSubParts.join(" · ");
     rg.addEventListener("mouseenter", () => {
       if (runtime.draggedIdx >= 0 || runtime.draggedResId !== null) return;
       runtime.hoverFocus = res.id;

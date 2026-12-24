@@ -2852,4 +2852,159 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
       "blocked seat without priority must not default to P1",
     );
   });
+
+  it("prefers account_label over full config_dir path while preserving accountPath for tooltips (#649)", () => {
+    const now = Date.parse("2026-12-24T12:00:00Z");
+    const liveAccounts: AccountStatus[] = [
+      {
+        account_ref: "acct_work",
+        host: "claude-code",
+        account_label: "work",
+        config_dir: "/Users/alice/.claude-work",
+        quota: {
+          state: "known",
+          level: "near",
+          source: "statusline",
+          observed_at: "2026-12-24T11:55:00Z",
+          windows: [
+            {
+              group: null,
+              name: "five_hour",
+              used_percent: 84,
+              resets_at: "2026-12-24T14:00:00Z",
+            },
+          ],
+        },
+      },
+      {
+        account_ref: "acct_personal",
+        host: "claude-code",
+        account_label: "personal",
+        config_dir: "/Users/alice/.claude-personal",
+        quota: {
+          state: "known",
+          level: "ok",
+          source: "statusline",
+          observed_at: "2026-12-24T11:56:00Z",
+          windows: [
+            {
+              group: null,
+              name: "five_hour",
+              used_percent: 22,
+              resets_at: "2026-12-24T15:00:00Z",
+            },
+          ],
+        },
+      },
+    ];
+    const remoteAccounts: RemoteAccount[] = [
+      {
+        account_ref: "acct_remote_lab",
+        host: "codex",
+        device_name: "lab-linux",
+        account_label: "lab-codex",
+        quota: {
+          state: "known",
+          level: "ok",
+          source: "codex",
+          observed_at: "2026-12-24T11:57:00Z",
+          windows: [{ group: null, name: "five_hour", used_percent: 31, resets_at: null }],
+        },
+      },
+    ];
+
+    const objs = new Map<string, Record<string, unknown>>([
+      [
+        "s-work",
+        {
+          seat: "s-work",
+          user: "alice",
+          host: "claude-code",
+          account: "/Users/alice/.claude-work",
+          account_label: "work",
+          account_ref: "acct_work",
+          state: "working",
+          instance: "i1",
+          signals: {
+            question: null,
+            context: { state: "unknown", reason: "not_read" },
+            background: { state: "unknown", reason: "not_read" },
+            quota_level: "at",
+          },
+        },
+      ],
+      [
+        "s-personal",
+        {
+          seat: "s-personal",
+          user: "alice",
+          host: "claude-code",
+          // Even when the seat carries only the full path, matched AccountStatus supplies account_label.
+          account: "/Users/alice/.claude-personal",
+          account_ref: "acct_personal",
+          state: "idle",
+          instance: "i2",
+        },
+      ],
+      [
+        "s-remote",
+        {
+          seat: "s-remote",
+          user: "alice",
+          host: "codex",
+          device_name: "lab-linux",
+          account: null,
+          account_label: null,
+          account_ref: "acct_remote_lab",
+          state: "idle",
+          instance: null,
+        },
+      ],
+    ]);
+
+    const allAccts = [...liveAccounts, ...remoteAccounts];
+    const pools = accountQuotaPools(objs.values(), "alice", allAccts as never, now);
+    const workPool = pools.find((p) => p.id === "claude-code|acct_work");
+    const personalPool = pools.find((p) => p.id === "claude-code|acct_personal");
+    const remotePool = pools.find((p) => p.id === "codex|acct_remote_lab");
+    assert.equal(workPool?.label, "work");
+    assert.equal(workPool?.accountPath, "/Users/alice/.claude-work");
+    assert.equal(personalPool?.label, "personal");
+    assert.equal(personalPool?.accountPath, "/Users/alice/.claude-personal");
+    assert.equal(remotePool?.label, "lab-codex");
+    assert.equal(remotePool?.accountPath, null);
+
+    const graph = sharedResourceGraph(
+      [{ line: "alpha", objects: objs }],
+      "mac-mini",
+      "alice",
+      allAccts as never,
+      now,
+    );
+    const qWork = graph.quotas.find((q) => q.id === "quota:claude-code|acct_work");
+    const qPersonal = graph.quotas.find((q) => q.id === "quota:claude-code|acct_personal");
+    const qRemote = graph.quotas.find((q) => q.id === "quota:codex|acct_remote_lab");
+    assert.equal(qWork?.label, "work");
+    assert.equal(qWork?.accountPath, "/Users/alice/.claude-work");
+    assert.equal(qPersonal?.label, "personal");
+    assert.equal(qPersonal?.accountPath, "/Users/alice/.claude-personal");
+    assert.equal(qRemote?.label, "lab-codex");
+    assert.equal(qRemote?.accountPath, undefined);
+
+    const lay = constellationLayout({
+      islands: [],
+      devices: graph.devices,
+      quotas: graph.quotas,
+      width: 1100,
+      height: 620,
+    });
+    assert.equal(
+      lay.quotas.find((q) => q.id === "quota:claude-code|acct_work")?.accountPath,
+      "/Users/alice/.claude-work",
+    );
+
+    const attn = attentionItems(objs, new Map(), "mac-mini");
+    const quotaAlert = attn.find((a) => a.kind === "quota");
+    assert.equal(quotaAlert?.title, "s-work · work");
+  });
 });

@@ -261,7 +261,7 @@ const page = {
   rulesRawJson: "",
   rulesEditText: "",
   rulesEditing: false,
-  /** @type {{ host?: string, config_dir?: string, default?: boolean, hook?: string, sessions?: string | number }[]} */
+  /** @type {{ host?: string, config_dir?: string, default?: boolean, hook?: string, sessions?: string | number, label?: string | null, account_label?: string | null, account_ref?: string | null, quota?: unknown }[]} */
   rawAccountsList: [],
   /** @type {{ host: string, config_dir?: string, hook?: string }[]} */
   localAccounts: [],

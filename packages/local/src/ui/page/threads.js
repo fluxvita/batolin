@@ -795,12 +795,14 @@ export function attentionItems(states, threads, localDevice, priorityOverrides =
     }
     if (quotaLevel(o) === "at") {
       const key = `quota:${seat}`;
+      const acctDisplay =
+        trimText(o["account_label"]) ?? trimText(o["account"]) ?? trimText(o["host"]) ?? "-";
       items.push({
         key,
         kind: "quota",
         priority: deriveDecisionPriority({ kind: "quota" }, priorityOverrides.get(key) ?? null),
         badge: "Quota reached",
-        title: `${seat} · ${String(o["account"] ?? o["host"] ?? "-")}`,
+        title: `${seat} · ${acctDisplay}`,
         detail: "Account quota reached; check quota before dispatching.",
         where,
         seat,
@@ -1369,9 +1371,15 @@ export function clock(ts) {
  * or `local.status.remote_accounts[].quota` (`state === "known"` with `windows[].used_percent`);
  * never fabricates numbers or host paths.
  *
- * @typedef {{ id: string, label: string, host: string, level: "ok" | "near" | "at",
- *   usedPct: number | null, sub: string, observedLabel: string, detail: string, seats: string[] }} AccountPool
+ * @typedef {{ id: string, label: string, accountPath: string | null, host: string,
+ *   level: "ok" | "near" | "at", usedPct: number | null, sub: string, observedLabel: string,
+ *   detail: string, seats: string[] }} AccountPool
  */
+
+/** @param {unknown} v @returns {string | null} */
+function trimText(v) {
+  return typeof v === "string" && v.trim() !== "" ? v.trim() : null;
+}
 
 /**
  * Formats an ISO quota observation/limit timestamp into an absolute local wall-clock time
@@ -1552,28 +1560,22 @@ export function normalizeAccountQuota(raw, nowMs = Date.now()) {
 }
 
 /**
- * Matches a seat or account row against `local.status.accounts[]` (and `remote_accounts[]`, spec 4.14).
+ * Matches a seat or account row against `local.status.accounts[]` (and `remote_accounts[]`, spec 4.14),
+ * returning the matched account record so callers can read both `account_label` / `config_dir` and `quota`.
  * Never guesses an account for a seat whose account identity is unknown.
  * @param {string} host
  * @param {string | null} acct
  * @param {string | null} accountRef
  * @param {readonly Record<string, unknown>[] | undefined} localAccounts
- * @param {number} [nowMs]
- * @param {{ allowSingleLogin?: boolean, deviceName?: string | null }} [opts]
- * @returns {NormalizedAccountQuota | null}
+ * @param {{ allowSingleLogin?: boolean, deviceName?: string | null, accountLabel?: string | null }} [opts]
+ * @returns {Record<string, unknown> | null}
  */
-export function matchLocalAccountQuota(
-  host,
-  acct,
-  accountRef,
-  localAccounts,
-  nowMs = Date.now(),
-  opts = {},
-) {
+export function matchLocalAccountRecord(host, acct, accountRef, localAccounts, opts = {}) {
   if (!Array.isArray(localAccounts) || localAccounts.length === 0) return null;
   const norm = (/** @type {unknown} */ v) => (typeof v === "string" ? v.trim() : "");
   const h = norm(host);
   const a = norm(acct);
+  const lbl = norm(opts.accountLabel);
   const ref = norm(accountRef);
   const dev = norm(opts.deviceName);
   /** @param {readonly Record<string, unknown>[]} cands */
@@ -1601,13 +1603,45 @@ export function matchLocalAccountQuota(
       ),
     );
   }
+  if (found === undefined && lbl !== "" && lbl !== "unknown" && lbl !== a) {
+    found = pickDevice(
+      localAccounts.filter(
+        (x) =>
+          norm(x["host"]) === h &&
+          (norm(x["account_label"]) === lbl || norm(x["config_dir"]) === lbl),
+      ),
+    );
+  }
   if (found === undefined && opts.allowSingleLogin === true && h !== "" && a === "") {
     const singleMatches = localAccounts.filter(
       (x) => norm(x["host"]) === h && norm(x["config_dir"]) === "" && norm(x["device_name"]) === "",
     );
     if (singleMatches.length === 1) found = singleMatches[0];
   }
-  return found !== undefined ? normalizeAccountQuota(found["quota"], nowMs) : null;
+  return found ?? null;
+}
+
+/**
+ * Matches a seat or account row against `local.status.accounts[]` (and `remote_accounts[]`, spec 4.14).
+ * Never guesses an account for a seat whose account identity is unknown.
+ * @param {string} host
+ * @param {string | null} acct
+ * @param {string | null} accountRef
+ * @param {readonly Record<string, unknown>[] | undefined} localAccounts
+ * @param {number} [nowMs]
+ * @param {{ allowSingleLogin?: boolean, deviceName?: string | null, accountLabel?: string | null }} [opts]
+ * @returns {NormalizedAccountQuota | null}
+ */
+export function matchLocalAccountQuota(
+  host,
+  acct,
+  accountRef,
+  localAccounts,
+  nowMs = Date.now(),
+  opts = {},
+) {
+  const found = matchLocalAccountRecord(host, acct, accountRef, localAccounts, opts);
+  return found !== null ? normalizeAccountQuota(found["quota"], nowMs) : null;
 }
 
 /**
@@ -1627,25 +1661,21 @@ export function accountQuotaPools(objects, me, localAccounts = [], nowMs = Date.
     // Never reveal or aggregate foreign collaborators' private accounts (§6.2).
     if (owner !== null && owner !== me) continue;
     const host = typeof o["host"] === "string" && o["host"] !== "" ? o["host"] : "unknown";
-    const rawAcct =
-      typeof o["account"] === "string" && o["account"].trim() !== ""
-        ? o["account"].trim()
-        : typeof o["account_label"] === "string" && o["account_label"].trim() !== ""
-          ? o["account_label"].trim()
-          : null;
-    const acctRef =
-      typeof o["account_ref"] === "string" && o["account_ref"].trim() !== ""
-        ? o["account_ref"].trim()
-        : null;
-    const devName =
-      typeof o["device_name"] === "string" && o["device_name"].trim() !== ""
-        ? o["device_name"].trim()
-        : null;
-    const label = rawAcct ?? "unknown";
-    const key = `${host}|${acctRef ?? label}`;
-    const matched = matchLocalAccountQuota(host, rawAcct, acctRef, localAccounts, nowMs, {
+    const rawPath = trimText(o["account"]);
+    const rawLabel = trimText(o["account_label"]);
+    const acctRef = trimText(o["account_ref"]);
+    const devName = trimText(o["device_name"]);
+    const matchedRec = matchLocalAccountRecord(host, rawPath, acctRef, localAccounts, {
       deviceName: devName,
+      accountLabel: rawLabel,
     });
+    const matched = matchedRec !== null ? normalizeAccountQuota(matchedRec["quota"], nowMs) : null;
+    const recLabel = trimText(matchedRec?.["account_label"]);
+    const recPath = trimText(matchedRec?.["config_dir"]);
+    const preferredLabel = rawLabel ?? recLabel;
+    const label = preferredLabel ?? rawPath ?? "unknown";
+    const accountPath = rawPath ?? recPath ?? null;
+    const key = `${host}|${acctRef ?? rawPath ?? label}`;
     const sigLvl = quotaLevel(o);
     const hasMeasured =
       matched !== null && (matched.state === "known" || matched.state === "limited");
@@ -1667,6 +1697,7 @@ export function accountQuotaPools(objects, me, localAccounts = [], nowMs = Date.
       pool = {
         id: key,
         label,
+        accountPath,
         host,
         level: lvl,
         usedPct: pct,
@@ -1676,6 +1707,14 @@ export function accountQuotaPools(objects, me, localAccounts = [], nowMs = Date.
         seats: [],
       };
       pools.set(key, pool);
+    } else {
+      if (pool.accountPath === null && accountPath !== null) pool.accountPath = accountPath;
+      if (
+        preferredLabel !== null &&
+        (pool.label === "unknown" || (pool.accountPath !== null && pool.label === pool.accountPath))
+      ) {
+        pool.label = preferredLabel;
+      }
     }
     pool.seats.push(String(o["seat"]));
     if (levelRank[lvl] > levelRank[pool.level]) pool.level = lvl;
@@ -2405,6 +2444,7 @@ export function dryRunDispatch(rules, states, me, fromActor, toSeat, deliver) {
  *   id: string,
  *   kind: "device" | "quota",
  *   label: string,
+ *   accountPath?: string,
  *   sub: string,
  *   local?: boolean,
  *   host?: string,
@@ -2435,7 +2475,7 @@ export function sharedResourceGraph(
 ) {
   /** @type {Map<string, { name: string, local: boolean, perLine: Map<string, { seats: number, working: number, blocked: number }> }>} */
   const devMap = new Map();
-  /** @type {Map<string, { label: string, host: string, usedPct: number | null, sub: string, observedLabel: string, quotaDetail: string, level: "ok" | "near" | "at", perLine: Map<string, { seats: number, working: number, blocked: number }> }>} */
+  /** @type {Map<string, { label: string, accountPath: string | null, host: string, usedPct: number | null, sub: string, observedLabel: string, quotaDetail: string, level: "ok" | "near" | "at", perLine: Map<string, { seats: number, working: number, blocked: number }> }>} */
   const quotaMap = new Map();
 
   for (const snap of lineSnapshots) {
@@ -2464,23 +2504,23 @@ export function sharedResourceGraph(
       dEntry.perLine.set(snap.line, dl);
 
       // Account quota pool aggregation (percentages strictly from local.status accounts/remote_accounts)
-      const acct =
-        typeof o["account"] === "string" && o["account"].trim() !== ""
-          ? o["account"].trim()
-          : typeof o["account_label"] === "string" && o["account_label"].trim() !== ""
-            ? o["account_label"].trim()
-            : null;
-      const acctRef =
-        typeof o["account_ref"] === "string" && o["account_ref"].trim() !== ""
-          ? o["account_ref"].trim()
-          : null;
-      if (acct !== null || acctRef !== null) {
+      const rawPath = trimText(o["account"]);
+      const rawLabel = trimText(o["account_label"]);
+      const acctRef = trimText(o["account_ref"]);
+      if (rawPath !== null || rawLabel !== null || acctRef !== null) {
         const host = typeof o["host"] === "string" && o["host"] !== "" ? o["host"] : "unknown";
-        const label = acct ?? "unknown";
-        const qKey = `${host}|${acctRef ?? label}`;
-        const matched = matchLocalAccountQuota(host, acct, acctRef, localAccounts, nowMs, {
+        const matchedRec = matchLocalAccountRecord(host, rawPath, acctRef, localAccounts, {
           deviceName: rawDev,
+          accountLabel: rawLabel,
         });
+        const matched =
+          matchedRec !== null ? normalizeAccountQuota(matchedRec["quota"], nowMs) : null;
+        const recLabel = trimText(matchedRec?.["account_label"]);
+        const recPath = trimText(matchedRec?.["config_dir"]);
+        const preferredLabel = rawLabel ?? recLabel;
+        const label = preferredLabel ?? rawPath ?? "unknown";
+        const accountPath = rawPath ?? recPath ?? null;
+        const qKey = `${host}|${acctRef ?? rawPath ?? label}`;
         const sigLvl = quotaLevel(o);
         const hasMeasured =
           matched !== null && (matched.state === "known" || matched.state === "limited");
@@ -2501,6 +2541,7 @@ export function sharedResourceGraph(
         if (qEntry === undefined) {
           qEntry = {
             label,
+            accountPath,
             host,
             usedPct,
             sub,
@@ -2511,6 +2552,14 @@ export function sharedResourceGraph(
           };
           quotaMap.set(qKey, qEntry);
         } else {
+          if (qEntry.accountPath === null && accountPath !== null) qEntry.accountPath = accountPath;
+          if (
+            preferredLabel !== null &&
+            (qEntry.label === "unknown" ||
+              (qEntry.accountPath !== null && qEntry.label === qEntry.accountPath))
+          ) {
+            qEntry.label = preferredLabel;
+          }
           if (usedPct !== null && (qEntry.usedPct === null || usedPct > qEntry.usedPct)) {
             qEntry.usedPct = usedPct;
             qEntry.sub = sub;
@@ -2586,6 +2635,7 @@ export function sharedResourceGraph(
         id: `quota:${key}`,
         kind: /** @type {const} */ ("quota"),
         label: disambig,
+        ...(q.accountPath !== null && q.accountPath !== "" ? { accountPath: q.accountPath } : {}),
         sub: q.sub,
         host: q.host,
         ...(q.usedPct !== null ? { usedPct: q.usedPct } : {}),
