@@ -408,6 +408,15 @@ export const REMOVED_LINES = `
 `;
 
 /**
+ * Changes no table: name_holds goes with a hand-over from here on (5.11, HANDED_OVER). An older
+ * batolin refuses a table it does not expect, so this counts as a storage version of its own, and
+ * a hand-over between the two is refused before anything freezes (decision 0040).
+ */
+export const NAME_HOLDS_HANDED_OVER = `
+  SELECT 1;
+`;
+
+/**
  * control.db's core chain (decision 0028): what the hub needs, LAN or public; counted in
  * user_version. Its third step marks the database as having two chains.
  */
@@ -427,6 +436,7 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   DEVICE_LAST_SEEN,
   NAME_HOLDS,
   REMOVED_LINES,
+  NAME_HOLDS_HANDED_OVER,
 ];
 
 /**

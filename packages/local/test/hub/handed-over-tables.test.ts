@@ -25,8 +25,6 @@ const LEFT: readonly string[] = [
   // The hand-over's own.
   "control.lan_handovers",
   "relay.meta",
-  // Not on purpose: missed, and added with #526. Take it out of here then.
-  "control.name_holds",
 ];
 
 // Fails if a table of the hub's stores is neither handed over nor left behind by name: whoever adds
