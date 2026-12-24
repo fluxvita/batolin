@@ -195,6 +195,8 @@ export interface CallersOptions {
    * inside `transaction`, with the seat's record removed in it.
    */
   seatUnregistered?: (line: string, name: string) => void;
+  /** Before a seat's record goes: waits after a message to it end by what became of it (4.14). */
+  seatGoing?: (line: string, name: string) => void;
   /** Runs `fn` in one store transaction (store.transaction); without one, it just runs it. */
   transaction?: <T>(fn: () => T) => T;
   hostSessions: HostSessions;
@@ -1606,6 +1608,7 @@ export class Callers {
       // Revoked first (its own transaction): should what follows fail, the seat is still there
       // to unregister again, and no one is using it meanwhile.
       const revoked = identities.revokeSeatCredentials(line, name);
+      this.o.seatGoing?.(line, name);
       const transaction = this.o.transaction ?? (<T>(fn: () => T) => fn());
       transaction(() => {
         identities.removeSeat(line, name);
@@ -2178,6 +2181,7 @@ export class Callers {
     const identities = this.o.identities;
     if (identities === null || identities.seat(line, name) === null) return;
     const revoked = identities.revokeSeatCredentials(line, name);
+    this.o.seatGoing?.(line, name);
     const transaction = this.o.transaction ?? (<T>(fn: () => T) => fn());
     transaction(() => {
       identities.removeSeat(line, name);

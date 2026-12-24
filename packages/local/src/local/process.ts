@@ -413,6 +413,9 @@ export class LocalProcess {
       // seat.unregister (4.14): what the seat leaves in the store goes, each unfinished message
       // with an `expired` run log entry whose reason is unregistered.
       // Inside the transaction that removes the seat's record (transaction, below).
+      seatGoing: (line, name) => {
+        if (store !== null) this.status?.letGo(line, name, store.messaging.leftTo(line, name));
+      },
       seatUnregistered: (line, name) => {
         if (store === null) return;
         // No session that joined it comes back to it (4.2), but those that wait for it take it.
@@ -423,7 +426,15 @@ export class LocalProcess {
           waiting.map((w) => w.sessionId),
         );
         const ts = new Date().toISOString();
-        for (const d of store.messaging.forgetSeat(line, name)) {
+        const left = store.messaging.forgetSeat(line, name);
+        const told = this.messages?.goneWithSeat(line, left) ?? [];
+        // Once this transaction is committed.
+        if (told.length > 0) {
+          setImmediate(() => {
+            if (!this.isStopped) this.messages?.wake(line, told);
+          });
+        }
+        for (const d of left) {
           store.appendEvent({
             ts,
             type: "expired",
@@ -542,10 +553,7 @@ export class LocalProcess {
         await cloudNames.locks.run(line, seat, async () => {
           // Stopping, the line left meanwhile, or the name got after all: it stays.
           if (this.isStopped || !existing.pending(line, seat)) return;
-          const left = store.messaging.leftTo(line, seat);
-          this.status?.letGo(line, seat, left);
           this.callers.retireName(line, seat);
-          messages.undelivered(line, seat, left.never);
           this.log.write(`seat ${seat} let go on line ${line}: ${why.code}`);
         });
       };
