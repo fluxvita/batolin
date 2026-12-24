@@ -17,8 +17,11 @@ import {
   WAIT_DEFAULT_MS,
 } from "../src/cli/commands/status.ts";
 import { main } from "../src/cli/main.ts";
+import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
 import type { RequestContext } from "../src/local/connections.ts";
 import { localParts } from "../src/local/process.ts";
+import { Signals } from "../src/local/signals.ts";
+import { States } from "../src/local/states.ts";
 import {
   assertNotRoot,
   identity,
@@ -60,7 +63,11 @@ async function cli(argv: string[], env: NodeJS.ProcessEnv) {
  * them.
  */
 async function setup(t: TestContext) {
-  const w = await world(t, { version: 1, sources: GH });
+  const signals = new Signals({ home: null });
+  const w = await world(t, { version: 1, sources: GH }, (store) => ({
+    signals,
+    states: new States({ store, declarations: new AdapterDeclarations(), signals }),
+  }));
   const bot = await w.seat("bot");
   await w.source("gh");
   let seq = 0;
@@ -165,6 +172,34 @@ describe("batolin status", () => {
 });
 
 describe("batolin seat show", () => {
+  // Fails if --follow prints the seat again for an event in which only its signals and when it was
+  // last active differ (4.14: a session following pays for each), or not for a new state; or
+  // --json leaves an event out.
+  it("--follow: not again when only last active reads otherwise", async (t) => {
+    const { bot, env } = await setup(t);
+    const stop = new AbortController();
+    const text = start(["seat", "show", "bot", "--follow"], env, stop.signal);
+    const json = start(["seat", "show", "bot", "--follow", "--json"], env, stop.signal);
+    const events = () =>
+      json
+        .stdout()
+        .split("\n")
+        .filter((l) => l !== "")
+        .map((l) => JSON.parse(l).status);
+    await until(() => text.stdout().includes("state: idle") && events().length === 1);
+    const context_window = { used_percentage: 42, context_window_size: 200_000 };
+    const said = (seq: number, fields: Record<string, unknown>) =>
+      bot.request("seat.report", { seq, ...fields });
+    ok(await said(100, { observed: { context_window } }));
+    await until(() => events().length === 2);
+    assert.notEqual(events()[0].last_active, events()[1].last_active);
+    ok(await said(101, { state: "working" }));
+    await until(() => text.stdout().includes("state: working") && events().length === 3);
+    assert.equal(text.stdout().split("seat: bot\n").length - 1, 2, text.stdout());
+    stop.abort();
+    assert.deepEqual([await text.code, await json.code], [130, 130]);
+  });
+
   // Fails if a field of the seat's state object is not shown, or a source shows more than its
   // line, name, state, since and usage.
   it("shows a seat in full, and a source by its five fields", async (t) => {
@@ -378,6 +413,50 @@ describe("status --follow's output after lost", () => {
       ["b  gone (unknown)\n"],
     );
     assert.match(err.join(""), /3 updates were dropped/);
+    assert.ok(out[0]?.startsWith("2026-12-08T10:00:00.000Z  a  idle"), "the state again, as said");
+  });
+
+  // Fails if an event whose line would read the same as the last printed is printed (a session
+  // following pays for each, 4.14); one that differs, or comes after a gone, is not; or --json
+  // leaves one out.
+  it("a line that would read the same is not printed again; --json gives every event", () => {
+    const out: string[] = [];
+    const events: unknown[] = [];
+    const printer = (json: boolean) =>
+      followPrinter(
+        {
+          json,
+          emit: (e: unknown) => events.push(e),
+          stdout: { write: (s: string) => out.push(s) } as never,
+          stderr: { write: () => true } as never,
+        },
+        "default",
+      );
+    const state = (seat: string, state: string, used: number) => ({
+      event: "state",
+      status: {
+        ...{ line: "default", seat, state, since: "2026-12-08T10:00:00.000Z", instance: "1.1" },
+        signals: { context: { state: "known", used_percent: used } },
+      },
+    });
+    const all = [
+      state("a", "idle", 10),
+      state("b", "idle", 10),
+      state("a", "idle", 20),
+      state("a", "working", 20),
+      state("a", "idle", 20),
+      { event: "gone", seat: "a", reason: "released" },
+      state("a", "idle", 20),
+    ];
+    const text = printer(false);
+    for (const e of all) text(e);
+    assert.deepEqual(
+      out.map((l) => l.trim().split(/ +/).slice(1, 3).join(" ")),
+      ["a idle", "b idle", "a working", "a idle", "gone (released)", "a idle"],
+    );
+    const json = printer(true);
+    for (const e of all) json(e);
+    assert.equal(events.length, all.length);
   });
 });
 
