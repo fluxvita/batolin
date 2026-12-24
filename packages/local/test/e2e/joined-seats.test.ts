@@ -33,9 +33,10 @@ interface Seat {
   same_name: { session_id: string }[];
 }
 
-async function oneComputer(t: TestContext) {
+async function oneComputer(t: TestContext, also?: string) {
   const all = devices(t);
   const box = all.device("box");
+  if (also !== undefined) box.also(also);
   await box.ok(["line", "init", "team"]);
   const h = await host(t, box);
   const seat = async (name: string) =>
@@ -132,7 +133,7 @@ describe("a session that joined a seat, every part a process of its own", {
   it("another took the seat meanwhile: opened again, it is not that seat", {
     timeout: 120_000,
   }, async (t) => {
-    const { all, h, held, listed } = await oneComputer(t);
+    const { all, h, held, listed } = await oneComputer(t, "./settled-soon.ts");
     const dev = await h.open("s-dev", "fixing the login");
     await register(dev, "dev");
     await dev.close();
