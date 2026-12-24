@@ -1055,6 +1055,7 @@ export class LocalProcess {
               ending_lines: this.endingLines?.list() ?? [],
               stopped_removals: this.lineRemoval?.stopped() ?? [],
               unclaimed_names: this.adapters?.unclaimedNames() ?? [],
+              host_plugins: this.adapters?.hostPlugins() ?? [],
             }
           : {}),
         cloud: {
