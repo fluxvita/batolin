@@ -153,6 +153,11 @@ export interface AdapterDeclaration {
    * told by its `status` (null: not open); absent, being listed is all there is (4.2 "开着").
    */
   open_by_status?: boolean;
+  /**
+   * 4.14 `lists_some_sessions`: its lists leave out some of the host's sessions, and it is asked
+   * for one that joins or registers (`look_for`); false if absent.
+   */
+  lists_some_sessions?: boolean;
 }
 
 /** Whether instances of the host this declaration is for are known by their session id alone. */
@@ -472,6 +477,10 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   if (transcript !== undefined && typeof transcript !== "boolean") {
     throw bad(`adapter.transcript must be true or false, not ${echo(transcript)}`);
   }
+  const listsSome = value["lists_some_sessions"];
+  if (listsSome !== undefined && typeof listsSome !== "boolean") {
+    throw bad(`adapter.lists_some_sessions must be true or false, not ${echo(listsSome)}`);
+  }
   const openByStatus = value["open_by_status"];
   if (openByStatus !== undefined && typeof openByStatus !== "boolean") {
     throw bad(`adapter.open_by_status must be true or false, not ${echo(openByStatus)}`);
@@ -508,6 +517,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     ...(defaultAccount === undefined ? {} : { default_account: defaultAccount }),
     ...(installDirs === undefined ? {} : { install_dirs: installDirs }),
     ...(openByStatus === undefined ? {} : { open_by_status: openByStatus }),
+    ...(listsSome === undefined ? {} : { lists_some_sessions: listsSome }),
   };
 }
 

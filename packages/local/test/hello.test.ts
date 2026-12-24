@@ -403,6 +403,17 @@ describe("an adapter's transcript (4.14)", () => {
   });
 });
 
+describe("an adapter's lists_some_sessions (4.14)", () => {
+  // Fails if it is lost, made up when absent, or taken when it is no boolean.
+  it("kept as given", () => {
+    assert.equal(Object.hasOwn(hello(FULL).adapter ?? {}, "lists_some_sessions"), false);
+    for (const v of [true, false]) {
+      assert.equal(hello({ ...FULL, lists_some_sessions: v }).adapter?.lists_some_sessions, v);
+    }
+    assert.throws(() => hello({ ...FULL, lists_some_sessions: "yes" }), /lists_some_sessions/);
+  });
+});
+
 describe("an adapter's session_start_hint (4.14)", () => {
   // Fails if a declaration without it gains it (Claude Code's would change), a declared value is
   // lost, or a value that is not a boolean is accepted.

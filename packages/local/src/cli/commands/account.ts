@@ -27,6 +27,7 @@ import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.
 import { codexAccount } from "./codex-account.ts";
 import { dshAccountAdd, dshAccountRm } from "./dsh-account.ts";
 import { hookInstall, hookOwner, hookUninstall } from "./hook-setup.ts";
+import { undecline } from "./several.ts";
 
 /** The variable naming an account's configuration directory, by host (4.11 `account_env`). */
 const DIR_VARIABLE: Record<string, string> = { "claude-code": "CLAUDE_CONFIG_DIR" };
@@ -94,6 +95,7 @@ async function singleHost(
     await recorder.failed([config], "config.json was not changed");
     throw e;
   }
+  if (mode === "add") undecline(resolveHome(ctx.env), { host, dir: null });
   if (!ctx.json) {
     const backup = r.backup === null ? "" : ` (config.json as it was: ${r.backup})`;
     ctx.stdout.write(
@@ -440,6 +442,7 @@ export const accountAdd: Command = {
       await recorder.failed([config], "config.json was not changed");
       throw e;
     }
+    undecline(resolveHome(ctx.env), { host, dir });
     if (!ctx.json) {
       ctx.stdout.write(
         r.changed

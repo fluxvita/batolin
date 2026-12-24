@@ -22,7 +22,7 @@ import { compareVersions } from "../semver.ts";
 import { AccountRefs, type ConfiguredAccount } from "./account-refs.ts";
 import { accountDir } from "./accounts.ts";
 import { hostFacts } from "./adapter-declarations.ts";
-import type { UnclaimedName } from "./adapters.ts";
+import type { HostPlugin, UnclaimedName } from "./adapters.ts";
 import { type BuiltinState, explicitDefault, singleLogin } from "./builtin-adapters.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { ConnectionCounts } from "./connection-caps.ts";
@@ -31,6 +31,7 @@ import type { JoinRefused } from "./joined-sessions.ts";
 import type { ResidentProcess } from "./resident.ts";
 import type { RulesStore } from "./rules-store.ts";
 import { type SessionOf, setupCaller } from "./setup.ts";
+import type { EndingLine, RemovalStep } from "./store/line-removals.ts";
 import type { RunEvent } from "./store/store.ts";
 import type { WildcardStatus } from "./wildcard.ts";
 
@@ -85,7 +86,13 @@ export interface LocalStatus {
   paused_accounts: Record<string, unknown>[];
   /** Operators only (4.2, 0045): sessions open that joined a seat and are not that seat. */
   joins_refused?: JoinRefused[];
+  /** Operators only: lines removed on another of the user's computers, still here (5.0). */
+  ending_lines?: EndingLine[];
+  /** Operators only: removals that stopped, after which step and why (4.13; doctor). */
+  stopped_removals?: { line: string; after: RemovalStep; why: string }[];
   unclaimed_names?: UnclaimedName[];
+  /** Operators only: batolin's plugins as the hosts' processes that run have them loaded (4.14). */
+  host_plugins?: (HostPlugin & { host: string })[];
   /** The adapters online: each one's declaration as it said hello, and what it scans (4.14). */
   adapters: OnlineAdapterStatus[];
   /**

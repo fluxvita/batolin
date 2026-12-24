@@ -1,6 +1,7 @@
 // The local store's schema, as an ordered list of migrations (PRAGMA user_version counts the
 // ones applied). Each later step adds its tables by appending a migration; existing ones are
-// never edited once released.
+// never edited once released. Those not yet applied run in one transaction (sqlite.ts runSteps,
+// which says what a step may therefore not hold).
 
 /**
  * The run log's `file` field, and `line` made optional (4.14): `files` events name the
@@ -486,10 +487,80 @@ const DEPARTED_SEAT = `
   ALTER TABLE departures ADD COLUMN why TEXT;
 `;
 
+// When a delivery was first queued here (4.6 "攒一下再送"): what it waits counts from then, across a
+// restart, and not anew when it failed and went back to the queue (`updated` moves then).
+const DELIVERY_QUEUED_AT = `
+  ALTER TABLE deliveries ADD COLUMN queued_at TEXT NOT NULL DEFAULT '';
+  UPDATE deliveries SET queued_at = updated;
+`;
+
+// `urgent` (4.6): as the message says it; per delivery, whether it is taken so here (not from
+// another user's seat); and in the run log's accepted and handed events.
+const URGENT = `
+  ALTER TABLE messages ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE deliveries ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE events ADD COLUMN urgent INTEGER;
+  ALTER TABLE events ADD COLUMN urgent_ignored INTEGER;
+`;
+
+// What stopped at `failed` because its session could not take it (4.14 "停在 failed 的"): `again` is
+// 1 while one more round is owed it, 2 once given; `failed_instance` the instance (seq) it stopped
+// at. `told`: its sender was told that it stopped (1), and how it ended (2).
+const FAILED_AGAIN = `
+  ALTER TABLE deliveries ADD COLUMN again INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE deliveries ADD COLUMN failed_instance INTEGER;
+  ALTER TABLE deliveries ADD COLUMN told INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX deliveries_again ON deliveries (line, seat) WHERE again = 1;
+  CREATE INDEX deliveries_told ON deliveries (line, seat) WHERE told = 1;
+`;
+
+// The sessions a line was removed under (4.13 "清掉什么", step 2), each by the instance (seq) it was
+// there: told once that it is a seat no more, whatever is cleared of the line.
+const LINE_GONE = `
+  CREATE TABLE line_gone (
+    instance   INTEGER PRIMARY KEY,
+    line       TEXT NOT NULL,
+    seat       TEXT NOT NULL,
+    host       TEXT,
+    session_id TEXT,
+    host_pid   INTEGER,
+    host_start TEXT,
+    noted      INTEGER NOT NULL,
+    told       INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  CREATE INDEX line_gone_by_session ON line_gone (session_id);
+  CREATE INDEX line_gone_by_pid ON line_gone (host_pid);
+`;
+
+// The conversations that wait for their messages in their window (4.11, decision 0050), with the
+// window's process when they first did.
+const WINDOW_LISTENS = `
+  CREATE TABLE window_listens (
+    host       TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    pid        INTEGER NOT NULL,
+    start      TEXT,
+    used       INTEGER NOT NULL,
+    PRIMARY KEY (host, session_id)
+  ) STRICT;
+`;
+
 // A confirm_key.added notice's key (5.11): JSON {device_id, key, first}, null when the hub did not
 // say (an older one), and for every other notice.
 const CLOUD_NOTICE_KEY = `
   ALTER TABLE cloud_notices ADD COLUMN key_json TEXT;
+`;
+
+// The devices approved on this one (5.11): the proposal confirmed here, the device in it and its
+// confirm key's thumbprint. The notices of these are not told of here; which device, proposal and
+// key a notice is of is in its key_json.
+const OWN_APPROVALS = `
+  CREATE TABLE own_approvals (
+    proposal_id TEXT PRIMARY KEY,
+    device_id   TEXT NOT NULL,
+    confirm_key TEXT NOT NULL,
+    at          INTEGER NOT NULL
+  ) STRICT;
 `;
 
 // What a launch started with, for the later batches of a per_batch host's instance (4.8, 4.14
@@ -632,6 +703,50 @@ const CLOUD_INBOX = `
     PRIMARY KEY (kind, message_id, seat)
   ) STRICT;
   CREATE INDEX cloud_relay_notices_by_at ON cloud_relay_notices (at);
+`;
+
+// Removing a line from this device (4.13, decision 0047): the removals under way, each with the
+// last step done (line-removals.ts REMOVAL_STEPS) and what it took away so far (JSON), to go on
+// after a restart; the lines removed here, which no session's name alone makes again (4.2); and the
+// line.remove proposals this device submitted, with the line each is about: a hub says of a
+// proposal that it was confirmed, not what it was.
+const LINE_REMOVALS = `
+  CREATE TABLE line_removals (
+    line     TEXT PRIMARY KEY,
+    step     TEXT NOT NULL
+             CHECK (step IN ('begun', 'let_go', 'cleared', 'undeclared', 'moved')),
+    use_line TEXT,
+    since    INTEGER NOT NULL,
+    result   TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE removed_lines (
+    line TEXT PRIMARY KEY,
+    at   INTEGER NOT NULL
+  ) STRICT;
+  -- Removed on another of the user's computers (5.0): still here, until clears_at (null: for good).
+  CREATE TABLE ending_lines (
+    line       TEXT PRIMARY KEY,
+    removed_by TEXT,
+    at         INTEGER NOT NULL,
+    learned_at INTEGER NOT NULL,
+    clears_at  INTEGER
+  ) STRICT;
+  -- The line's version when the message was queued (JSON), to tell it from one made again.
+  ALTER TABLE cloud_outbox ADD COLUMN line_version TEXT;
+  -- done: when this computer had cleared the line by it; it is good for no other after that.
+  CREATE TABLE removal_proposals (
+    proposal_id TEXT PRIMARY KEY,
+    line        TEXT NOT NULL,
+    at          INTEGER NOT NULL,
+    done        INTEGER
+  ) STRICT;
+  -- The lines here that were shared once and are not any more, each with its last version (JSON):
+  -- only such a one can be what a hub's line.removed is about. Gone with the line, so that one
+  -- made since under its name is not taken for it.
+  CREATE TABLE former_lines (
+    line    TEXT PRIMARY KEY,
+    version TEXT
+  ) STRICT;
 `;
 
 export const MIGRATIONS: readonly string[] = [
@@ -790,6 +905,13 @@ export const MIGRATIONS: readonly string[] = [
   JOINS,
   LEFT_PROCESSES,
   DEPARTED_SEAT,
+  DELIVERY_QUEUED_AT,
+  URGENT,
+  OWN_APPROVALS,
+  FAILED_AGAIN,
+  LINE_GONE,
+  LINE_REMOVALS,
+  WINDOW_LISTENS,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */
@@ -817,6 +939,9 @@ export const MESSAGES_BY_TIME_INDEX = MIGRATIONS.indexOf(MESSAGES_BY_TIME);
 
 /** The index of DELIVERY in MIGRATIONS (tests build the store before it). */
 export const DELIVERY_INDEX = MIGRATIONS.indexOf(DELIVERY);
+
+/** The index of DELIVERY_QUEUED_AT in MIGRATIONS (tests build the store before it). */
+export const DELIVERY_QUEUED_AT_INDEX = MIGRATIONS.indexOf(DELIVERY_QUEUED_AT);
 
 /** The index of TURN_BOUNDARIES in MIGRATIONS (tests build the store before it). */
 export const TURN_BOUNDARIES_INDEX = MIGRATIONS.indexOf(TURN_BOUNDARIES);

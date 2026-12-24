@@ -33,15 +33,15 @@ import {
 import { validateConfig } from "../../protocol/config.ts";
 import { allSeen, seen } from "../../seen.ts";
 import { quoteWord } from "../../ui/shell.ts";
+import { readLine, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { accountChecks } from "../doctor-accounts.ts";
 import { seatKey, untrustedSeats } from "../doctor-trust.ts";
+import { sandboxWhy } from "../reply-blocked.ts";
 import { isSession, SetupRecorder } from "../setup-run.ts";
-import { replyBlockedText } from "../text.ts";
 import { codexRepoChecks, codexSandboxChecks } from "./doctor.ts";
 import { createDshProfile, findDsh, hasDshProfile } from "./dsh-account.ts";
-import { confirm } from "./hook-setup.ts";
-import { interactive, readLine } from "./hub.ts";
+import { interactive } from "./hub.ts";
 import { seatTarget } from "./seat-register.ts";
 
 const RUNS = ["on_message", "always", "manual"] as const;
@@ -282,13 +282,13 @@ export const seatAdd: Command = {
       ctx.stderr.write(
         process.platform === "darwin"
           ? "in its sandbox it reaches batolin and nothing else on the network: it can send what it can read, your files included, to the seats on this line, and ask seats without a sandbox to do things. Not while other people take part in the line; start.options.batolin_socket in config.json (allow, deny) says otherwise\n"
-          : `it will receive messages and cannot answer them: ${replyBlockedText("platform").why} (--permission-mode danger-full-access has none)\n`,
+          : `it will receive messages and cannot answer them: ${sandboxWhy("platform")} (--permission-mode danger-full-access has none)\n`,
       );
     }
     if (!yes) {
       if (!interactive(ctx))
         throw new UsageError("seat add needs --yes when not run in a terminal");
-      if (!(await confirm(ctx, "Write it?"))) {
+      if (!(await yesNo(ctx, "Write it?", true))) {
         ctx.stderr.write("batolin: nothing written\n");
         return EXIT.ok;
       }

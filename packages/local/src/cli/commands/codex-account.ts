@@ -7,9 +7,10 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { resolveHome } from "../../home.ts";
 import { seen } from "../../seen.ts";
+import { yesNo } from "../asking.ts";
 import { type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
-import { confirm } from "./hook-setup.ts";
+import { undecline } from "./several.ts";
 
 export async function codexAccount(
   ctx: CommandContext,
@@ -38,7 +39,7 @@ export async function codexAccount(
     if ((ctx.stdin as { isTTY?: boolean }).isTTY !== true) {
       throw new UsageError(`${command} needs --yes when not run in a terminal`);
     }
-    if (!(await confirm(ctx, "Make this change?"))) {
+    if (!(await yesNo(ctx, "Make this change?"))) {
       out("nothing changed: you said no");
       return EXIT.ok;
     }
@@ -63,6 +64,7 @@ export async function codexAccount(
     await recorder.failed([config], "config.json was not changed");
     throw error;
   }
+  if (mode === "add") undecline(resolveHome(ctx.env), { host: "codex", dir: codexHome });
   if (ctx.json) {
     ctx.emit({ host: "codex", config_dir: codexHome, changed: r.changed }, () => "");
   } else if (mode === "add") {

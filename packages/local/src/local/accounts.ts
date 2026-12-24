@@ -224,6 +224,91 @@ function createNew(dir: string, name: string, text: string): void {
   }
 }
 
+/** What config.json is changed with (configEditor). */
+export type ConfigEditOptions = Pick<
+  AccountsOptions,
+  "home" | "config" | "adoption" | "beforeWrite"
+>;
+
+/** The one way batolin changes config.json: account.add, seat.add, a line removed (4.13). */
+export function configEditor(o: ConfigEditOptions) {
+  const present = (): boolean => {
+    try {
+      lstatSync(join(o.home, FILE));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  /**
+   * config.json changed with `change` (4.13 "接入命令", the one way account.add and seat.add
+   * write it): given the file as read and checked now, the change to its parsed document (null
+   * for none); the result checked whole, written only if the file is still as read, the old one
+   * backed up, adopted at once. `onMissing`: the document of a new file (null: none written).
+   * Refused (bad_request) when the file is not adopted as it is, or would not be valid. `dry`:
+   * all of that but the writing.
+   */
+  const editDoc = (
+    change: (read: Config) => ((doc: Record<string, unknown>) => void) | null,
+    onMissing: () => Record<string, unknown> | null,
+    check: (config: Config) => string | null = () => null,
+    dry = false,
+  ): { changed: boolean; backup: string | null } => {
+    if (!present() && !o.adoption.wasAdopted(FILE)) {
+      const doc = onMissing();
+      if (doc === null) return { changed: false, backup: null };
+      const text = `${JSON.stringify(doc, null, 2)}\n`;
+      const fresh = validateConfig(text, FILE);
+      if (fresh.config === null) {
+        throw bad(`the new ${FILE} would not be valid: ${fresh.problems[0]?.message ?? ""}`);
+      }
+      const why = check(fresh.config);
+      if (why !== null) throw bad(why);
+      if (dry) return { changed: false, backup: null };
+      createNew(o.home, FILE, text);
+      o.config.view();
+      return { changed: true, backup: null };
+    }
+    const view = o.config.view();
+    if (view.state !== "ok" || view.config === null || !present()) {
+      throw bad(
+        `${FILE} is not adopted as it is (batolin rules check says why): fix it first; batolin does not change it then`,
+      );
+    }
+    const before = readOwnFile(join(o.home, FILE));
+    if (before === null) throw bad(`${FILE} went meanwhile: try again`);
+    // The list changed is the file's as read now, not the adopted one: an entry someone added
+    // since it was adopted is kept.
+    const read = validateConfig(before, FILE).config;
+    if (read === null) {
+      throw bad(`${FILE} is not valid as it is now (batolin rules check says why): fix it first`);
+    }
+    const apply = change(read);
+    if (apply === null) return { changed: false, backup: null };
+    const doc = JSON.parse(before) as Record<string, unknown>;
+    apply(doc);
+    const text = `${JSON.stringify(doc, null, 2)}\n`;
+    const checked = validateConfig(text, FILE);
+    if (checked.config === null) {
+      throw bad(`the changed ${FILE} would not be valid: ${checked.problems[0]?.message ?? ""}`);
+    }
+    const why = check(checked.config);
+    if (why !== null) throw bad(why);
+    if (dry) return { changed: false, backup: null };
+    o.beforeWrite?.();
+    // Changed by someone else since it was read: not written over.
+    if (readOwnFile(join(o.home, FILE)) !== before)
+      throw bad(`${FILE} changed meanwhile: try again`);
+    replaceOwnFile(o.home, BACKUP, before);
+    replaceOwnFile(o.home, FILE, text);
+    o.config.view();
+    return { changed: true, backup: join(o.home, BACKUP) };
+  };
+
+  return { present, editDoc };
+}
+
 export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] {
   /**
    * A session taking an account in (4.13 "接入命令"): the directory must be there and outside
@@ -292,14 +377,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
   };
 
   /** Whether config.json is there (whatever it holds). */
-  const present = (): boolean => {
-    try {
-      lstatSync(join(o.home, FILE));
-      return true;
-    } catch {
-      return false;
-    }
-  };
+  const { present, editDoc } = configEditor(o);
 
   /**
    * Changes config.json's adapters.<host> with `change`: given that host's settings as the file
@@ -331,71 +409,6 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
         return mine === null ? null : { version: 1, adapters: { [host]: mine } };
       },
     );
-
-  /**
-   * config.json changed with `change` (4.13 "接入命令", the one way account.add and seat.add
-   * write it): given the file as read and checked now, the change to its parsed document (null
-   * for none); the result checked whole, written only if the file is still as read, the old one
-   * backed up, adopted at once. `onMissing`: the document of a new file (null: none written).
-   * Refused (bad_request) when the file is not adopted as it is, or would not be valid. `dry`:
-   * all of that but the writing.
-   */
-  const editDoc = (
-    change: (read: Config) => ((doc: Record<string, unknown>) => void) | null,
-    onMissing: () => Record<string, unknown> | null,
-    check: (config: Config) => string | null = () => null,
-    dry = false,
-  ): { changed: boolean; backup: string | null } => {
-    if (!present() && !o.adoption.wasAdopted(FILE)) {
-      const doc = onMissing();
-      if (doc === null) return { changed: false, backup: null };
-      const text = `${JSON.stringify(doc, null, 2)}\n`;
-      const fresh = validateConfig(text, FILE);
-      if (fresh.config === null) {
-        throw bad(`the new ${FILE} would not be valid: ${fresh.problems[0]?.message ?? ""}`);
-      }
-      const why = check(fresh.config);
-      if (why !== null) throw bad(why);
-      if (dry) return { changed: false, backup: null };
-      createNew(o.home, FILE, text);
-      o.config.view();
-      return { changed: true, backup: null };
-    }
-    const view = o.config.view();
-    if (view.state !== "ok" || view.config === null || !present()) {
-      throw bad(
-        `${FILE} is not adopted as it is (batolin rules check says why): fix it first; batolin does not change it then`,
-      );
-    }
-    const before = readOwnFile(join(o.home, FILE));
-    if (before === null) throw bad(`${FILE} went meanwhile: try again`);
-    // The list changed is the file's as read now, not the adopted one: an entry someone added
-    // since it was adopted is kept.
-    const read = validateConfig(before, FILE).config;
-    if (read === null) {
-      throw bad(`${FILE} is not valid as it is now (batolin rules check says why): fix it first`);
-    }
-    const apply = change(read);
-    if (apply === null) return { changed: false, backup: null };
-    const doc = JSON.parse(before) as Record<string, unknown>;
-    apply(doc);
-    const text = `${JSON.stringify(doc, null, 2)}\n`;
-    const checked = validateConfig(text, FILE);
-    if (checked.config === null) {
-      throw bad(`the changed ${FILE} would not be valid: ${checked.problems[0]?.message ?? ""}`);
-    }
-    const why = check(checked.config);
-    if (why !== null) throw bad(why);
-    if (dry) return { changed: false, backup: null };
-    o.beforeWrite?.();
-    // Changed by someone else since it was read: not written over.
-    if (readOwnFile(join(o.home, FILE)) !== before)
-      throw bad(`${FILE} changed meanwhile: try again`);
-    replaceOwnFile(o.home, BACKUP, before);
-    replaceOwnFile(o.home, FILE, text);
-    o.config.view();
-    return { changed: true, backup: join(o.home, BACKUP) };
-  };
 
   /** A change of adapters.<host>.scan to `next` (given the current list; null for none). */
   const editScan = (

@@ -9,6 +9,13 @@ import type { JoinRecord, Joins } from "./store/joins.ts";
 /** How often a session seen open is written down as seen (its record is kept for 90 days). */
 const SEEN_EVERY_MS = 60 * 60 * 1000;
 
+/**
+ * For so long after an adapter attached, a session that joined and is not in its list is not known
+ * to be closed (4.2, initial): it may be open and not told of yet. Longer than a dsh plugin waits
+ * at most between two tries to connect (60 s).
+ */
+export const SETTLE_MS = 75_000;
+
 /** What the adapters do for it. */
 export interface JoinPort extends Pick<JoinView, "seatOf" | "holder" | "elsewhere"> {
   /**

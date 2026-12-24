@@ -14,7 +14,7 @@
 // before anything connects.
 
 import { spawn } from "node:child_process";
-import { existsSync, lstatSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, statSync, unlinkSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +23,7 @@ import { encodeFrame, FrameDecoder, parseFrame } from "@fluxvita/batolin-protoco
 import { LIMITS, type Limits, PROTOCOL_VERSION } from "@fluxvita/batolin-protocol/limits.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { withoutSessionVariables } from "./env.ts";
-import { checkOwnSocket, createOwnFile, readOwnFile, UnsafeFileError } from "./files.ts";
+import { checkOwnSocket, createOwnFile, readOwnFile } from "./files.ts";
 import {
   checkEndpoint,
   checkHome,
@@ -33,6 +33,7 @@ import {
   pathsFor,
   prepareHome,
   resolveEndpoint,
+  UnsafeHomeError,
 } from "./home.ts";
 import { processAlive } from "./local/lock.ts";
 import type { AdapterDeclaration } from "./protocol/hello.ts";
@@ -119,6 +120,24 @@ export class LocalUnavailable extends Error {
 export class DisabledError extends LocalUnavailable {
   override readonly name = "DisabledError";
 }
+
+/**
+ * The system does not let this program reach the data directory or the socket, though they are this
+ * user's. Nothing is started. Not a LocalUnavailable: the local process may well be running, and
+ * what goes on without one (`uninstall`, `local stop`) must not go on here.
+ */
+export class NotLetThroughError extends UnsafeHomeError {
+  override readonly name = "NotLetThroughError";
+}
+
+/** For EPERM, macOS's sandbox's answer, which a host puts around the commands of its sessions. */
+export const IN_SANDBOX =
+  "the system does not let this command reach batolin (EPERM). It seems to run in a sandbox, from which batolin cannot be reached.";
+
+const inSandbox = (): NotLetThroughError => new NotLetThroughError(IN_SANDBOX, "EPERM");
+
+const codeOf = (err: unknown): string | undefined =>
+  (err as NodeJS.ErrnoException | null)?.code ?? undefined;
 
 /** An event on a stream, as sent: `{event, stream, …fields}`. */
 export type StreamEvent = Record<string, unknown> & { event: string; stream: string };
@@ -265,6 +284,8 @@ export class Client {
   readonly lineChoice: LineChoice;
   /** The seat this session joined, which went to another while it was closed (4.2); as it came. */
   readonly superseded: unknown;
+  /** This session's line and seat, removed under it and said once (4.13 `line_removed`); as it came. */
+  readonly lineRemoved: unknown;
   private readonly conn: Connection;
 
   private constructor(
@@ -276,6 +297,7 @@ export class Client {
     reserved: boolean,
     lineChoice: LineChoice,
     superseded: unknown,
+    lineRemoved: unknown,
   ) {
     this.conn = conn;
     this.caller = caller;
@@ -285,6 +307,7 @@ export class Client {
     this.reserved = reserved;
     this.lineChoice = lineChoice;
     this.superseded = superseded;
+    this.lineRemoved = lineRemoved;
   }
 
   /**
@@ -371,6 +394,7 @@ export class Client {
           : null,
       },
       reply["superseded"] ?? null,
+      reply["line_removed"] ?? null,
     );
   }
 
@@ -609,6 +633,14 @@ function readLimits(value: unknown): Limits | null {
  * first if allowed and needed.
  */
 async function openEndpoint(options: ConnectOptions, signal?: AbortSignal): Promise<Socket> {
+  try {
+    return await findAndOpen(options, signal);
+  } catch (err) {
+    throw codeOf(err) === "EPERM" ? inSandbox() : err;
+  }
+}
+
+async function findAndOpen(options: ConnectOptions, signal?: AbortSignal): Promise<Socket> {
   const autospawn = options.autospawn !== false;
   let home: string | null;
   let socketPath: string;
@@ -624,18 +656,19 @@ async function openEndpoint(options: ConnectOptions, signal?: AbortSignal): Prom
     try {
       return await openSocket(real);
     } catch (err) {
-      if (err instanceof UnsafeFileError) throw err;
+      if (err instanceof UnsafeHomeError) throw err;
       throw new LocalUnavailable(`the local process is not running (no answer on ${real})`);
     }
   }
-  if (!autospawn && !existsSync(home)) {
+  if (!autospawn && isMissing(home)) {
     throw new LocalUnavailable(`the local process is not running (no ${home})`);
   }
   const paths = pathsFor((autospawn ? prepareHome(home) : checkHome(home)).path);
   try {
     return await openSocket(paths.socket);
   } catch (err) {
-    if (err instanceof UnsafeFileError) throw err;
+    // Refused by the system: it may well be running, and another could not be reached either.
+    if (err instanceof UnsafeHomeError) throw err;
     if (!autospawn) {
       throw new LocalUnavailable(`the local process is not running (no answer on ${paths.socket})`);
     }
@@ -657,7 +690,7 @@ function openSocket(path: string): Promise<Socket> {
       return Promise.reject(Object.assign(new Error(`no socket at ${path}`), { code: "ENOENT" }));
     }
   } catch (err) {
-    return Promise.reject(err);
+    return Promise.reject(refused(path, err as Error));
   }
   return new Promise((resolve, reject) => {
     const s = createConnection(path);
@@ -665,8 +698,26 @@ function openSocket(path: string): Promise<Socket> {
       s.removeAllListeners("error");
       resolve(s);
     });
-    s.once("error", reject);
+    s.once("error", (err) => reject(refused(path, err)));
   });
+}
+
+/** Not there, for certain: one that may not be looked at is for checkHome to say. */
+function isMissing(home: string): boolean {
+  try {
+    statSync(home);
+    return false;
+  } catch (err) {
+    return codeOf(err) === "ENOENT";
+  }
+}
+
+/** No permission for the socket: said with its path, and not taken for nobody answering. */
+function refused(path: string, err: Error): Error {
+  const code = codeOf(err);
+  if (code === "EPERM") return inSandbox();
+  if (code !== "EACCES") return err;
+  return new NotLetThroughError(`no permission to connect to ${path} (EACCES)`, code);
 }
 
 /**
@@ -681,7 +732,7 @@ async function spawnAndConnect(paths: Paths, signal?: AbortSignal): Promise<Sock
     try {
       return await openSocket(paths.socket);
     } catch (err) {
-      if (err instanceof UnsafeFileError) throw err;
+      if (err instanceof UnsafeHomeError) throw err;
       // Not up yet.
     }
     if (!spawned && takeSpawnLock(paths.spawnLock)) {
@@ -689,7 +740,7 @@ async function spawnAndConnect(paths: Paths, signal?: AbortSignal): Promise<Sock
         try {
           return await openSocket(paths.socket);
         } catch (err) {
-          if (err instanceof UnsafeFileError) throw err;
+          if (err instanceof UnsafeHomeError) throw err;
           // Still nobody; we spawn.
         }
         const child = startDetached(paths.home);
@@ -706,7 +757,10 @@ async function spawnAndConnect(paths: Paths, signal?: AbortSignal): Promise<Sock
     }
     await sleep(20);
   }
-  throw new LocalUnavailable(`the local process did not come up within ${SPAWN_WAIT_MS} ms`);
+  // Not killed: it goes on starting. Nothing was asked of it yet, so the command may run again.
+  throw new LocalUnavailable(
+    `the local process did not come up within ${SPAWN_WAIT_MS} ms; it may still be starting: run the command again`,
+  );
 }
 
 async function pollSocket(
@@ -718,11 +772,13 @@ async function pollSocket(
   while (Date.now() < deadline) {
     if (signal?.aborted) throw new AbortedError("connect", signal.reason);
     const refusal = child.refusal();
+    // Started in the same sandbox, it may not listen either.
+    if (refusal !== null && /\bEPERM\b/.test(refusal)) throw inSandbox();
     if (refusal !== null) throw new LocalUnavailable(`the local process did not start: ${refusal}`);
     try {
       return await openSocket(path);
     } catch (err) {
-      if (err instanceof UnsafeFileError) throw err;
+      if (err instanceof UnsafeHomeError) throw err;
       await sleep(15);
     }
   }

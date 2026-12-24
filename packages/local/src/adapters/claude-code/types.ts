@@ -90,6 +90,8 @@ export interface AdapterDeclaration {
   session_start_hint?: boolean;
   /** 4.14 `open_by_status`: left out where a session's process tells whether it is open. */
   open_by_status?: boolean;
+  /** 4.14 `lists_some_sessions`: its lists leave some out; it is asked for one (`look_for`). */
+  lists_some_sessions?: boolean;
   /** 4.14 `transcript`: whether the adapter reads its sessions' records. */
   transcript?: boolean;
   /** 4.14 `session_permission_modes`: the modes a session may declare a seat with. */

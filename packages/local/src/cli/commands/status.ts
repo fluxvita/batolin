@@ -6,15 +6,23 @@
 import type { Client, OpenStream } from "../../client.ts";
 import { AbortedError, RequestError } from "../../client.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
+import { comeBack, dayOf, dayText, limitUse, nearStep } from "../../near-limit.ts";
 import { table } from "../../render.ts";
 import { allSeen, seen } from "../../seen.ts";
 import { shellLine } from "../../ui/shell.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { waitingProposals } from "../doctor-lan.ts";
 import { remoteWildcardLine, wildcardLine } from "../doctor-wildcard.ts";
+import {
+  endingLines,
+  endingLineText,
+  stoppedRemovals,
+  stoppedRemovalText,
+} from "../ending-lines.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { visible } from "../picker.ts";
-import { duration, onLine, replyBlockedText, str, waitingForSession } from "../text.ts";
+import { blockedNote } from "../reply-blocked.ts";
+import { duration, onLine, str, waitingForSession } from "../text.ts";
 import { unclaimedNameLine, unclaimedNames } from "../unclaimed-names.ts";
 import { shown } from "./doctor.ts";
 
@@ -77,20 +85,28 @@ function note(o: StateObject): string {
   if (typeof o["name_mismatch"] === "string") {
     parts.push(`its session is named ${shown(o["name_mismatch"])}`);
   }
-  if (typeof o["reply_blocked"] === "string") {
-    parts.push(`receives only, cannot answer: ${replyBlockedText(o["reply_blocked"]).why}`);
-  }
+  if (typeof o["reply_blocked"] === "string") parts.push(blockedNote(o["reply_blocked"]));
   const launcher = waitingForSession(o["launcher"], o.seat, o.line) ?? launcherText(o["launcher"]);
   if (launcher !== null) parts.push(`launcher: ${launcher}`);
   if (typeof o["unconfirmed"] === "number" && o["unconfirmed"] > 0) {
     parts.push(`${o["unconfirmed"]} unconfirmed`);
+  }
+  if (typeof o["failed_deliveries"] === "number" && o["failed_deliveries"] > 0) {
+    parts.push(`${o["failed_deliveries"]} not delivered`);
+  }
+  const hour = limitUse(o, "seat_hour");
+  const step = hour === null ? null : nearStep(hour);
+  if (hour !== null && step === "near") {
+    parts.push(`${hour.left} of ${hour.max} wake-ups left this hour`);
+  } else if (hour !== null && step === "used_up") {
+    parts.push(`all ${hour.max} wake-ups of the last hour used${comeBack(hour)}`);
   }
   return parts.join("; ");
 }
 
 /** The usage limits' remainders, as `<limit> <left>`; `-` when none are counted. */
 function usageCell(o: StateObject): string {
-  const usage = usageText(o["usage"]).map((u) => u.replace(/ left( \(resets .*\))?$/, ""));
+  const usage = usageText(o["usage"]).map((u) => u.replace(/( of \d+)? left( \(.*\))?$/, ""));
   return usage.length === 0 ? "-" : usage.join(", ");
 }
 
@@ -159,9 +175,12 @@ export const status: Command = {
     const { head, tail } = ctx.json
       ? { head: [], tail: [] }
       : await localLines(client, objects, ctx.signal);
+    const day = dayOf(objects);
+    const near = day === null ? null : dayText(day, objects[0]?.line ?? "default");
     ctx.emit(objects, () =>
       [
         ...head,
+        ...(near === null ? [] : [near]),
         onLine(
           client,
           objects.length === 0 ? "no seats or sources" : table(HEADER, objects.map(row)),
@@ -186,6 +205,8 @@ async function localLines(
 ): Promise<{ head: string[]; tail: string[] }> {
   let s: {
     joins_refused?: unknown;
+    ending_lines?: unknown;
+    stopped_removals?: unknown;
     unclaimed_names?: unknown;
     cloud?: { confirmable?: unknown };
     wildcard_seats?: unknown;
@@ -211,7 +232,15 @@ async function localLines(
     const its = seats.find((o) => o["line"] === r.line && o["seat"] === r.seat)?.["session_name"];
     return joinRefusedLine(r, typeof its === "string" ? its : null);
   });
-  return { head, tail: [...tail, ...unclaimedNames(s).map(unclaimedNameLine)] };
+  return {
+    head,
+    tail: [
+      ...stoppedRemovals(s).map(stoppedRemovalText),
+      ...endingLines(s).map(endingLineText),
+      ...tail,
+      ...unclaimedNames(s).map(unclaimedNameLine),
+    ],
+  };
 }
 
 /** The `reason`s of a `gone` this command knows (4.14); any other is shown as unknown. */
@@ -341,13 +370,16 @@ export function showSeat(o: StateObject): string {
     }`,
     `undelivered: ${String(o["undelivered"] ?? 0)}`,
     `unconfirmed: ${String(o["unconfirmed"] ?? 0)}`,
+    ...(Number(o["failed_deliveries"] ?? 0) > 0
+      ? [
+          `not delivered: ${String(o["failed_deliveries"])} (batolin queue ${o.seat} --line ${o.line})`,
+        ]
+      : []),
     `usage: ${list(usageText(o["usage"]))}`,
     `waiting for: ${shown(String(o["waiting_for"] ?? "-"))}`,
     `same-name sessions: ${list(sameName.map((s) => `${seen(s.name)} (session ${seen(s.session_id)}${s.pid === null ? "" : `, pid ${s.pid}`})`))}`,
     `session name: ${typeof o["name_mismatch"] === "string" ? `${shown(o["name_mismatch"])} (not this seat's)` : "-"}`,
-    ...(typeof o["reply_blocked"] === "string"
-      ? [`cannot answer: ${replyBlockedText(o["reply_blocked"]).why}`]
-      : []),
+    ...(typeof o["reply_blocked"] === "string" ? [blockedNote(o["reply_blocked"])] : []),
     `launcher: ${waitingForSession(o["launcher"], o.seat, o.line) ?? launcherText(o["launcher"]) ?? "-"}`,
     `open: ${open === null ? "-" : openText(open)}`,
     ...(attach === undefined ? [] : [`attach: ${attach === null ? "-" : openText(attach)}`]),
@@ -357,8 +389,9 @@ export function showSeat(o: StateObject): string {
 function usageText(usage: unknown): string[] {
   if (!Array.isArray(usage)) return [];
   return usage.map((u) => {
-    const e = u as { limit?: unknown; left?: unknown; resets_at?: unknown };
-    return `${String(e.limit)} ${String(e.left)} left${e.resets_at ? ` (resets ${String(e.resets_at)})` : ""}`;
+    const e = u as { limit?: unknown; left?: unknown; max?: unknown; resets_at?: unknown };
+    const of = typeof e.max === "number" ? ` of ${e.max}` : "";
+    return `${String(e.limit)} ${String(e.left)}${of} left${e.resets_at ? ` (the earliest used comes back at ${String(e.resets_at)})` : ""}`;
   });
 }
 

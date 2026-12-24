@@ -115,14 +115,31 @@ export function applyStatus(view, event) {
 }
 
 /**
+ * What is left of one limit; from 80 % used it says so (4.10; the queue's are no wake-ups).
+ * @param {{ limit: string, left: number, max?: number }} u
+ */
+function usageLeft(u) {
+  if (typeof u.max !== "number") return `${u.limit} ${u.left} left`;
+  const step =
+    u.max === 0 || (u.limit !== "line_day" && u.limit !== "seat_hour")
+      ? ""
+      : u.left <= 0
+        ? " (used up)"
+        : u.max - u.left >= u.max * 0.8
+          ? " (nearly used up)"
+          : "";
+  return `${u.limit} ${u.left} of ${u.max} left${step}`;
+}
+
+/**
  * One seat's or source's row: the cells, by heading, as text.
  * @param {Record<string, unknown>} o a state object (4.14)
  * @returns {{ name: string, kind: "seat" | "source", cells: [string, string][] }}
  */
 export function seatRow(o) {
   const name = String(o["seat"]);
-  const usage = /** @type {{ limit: string, left: number }[]} */ (o["usage"] ?? []);
-  const usageText = usage.map((u) => `${u.limit} ${u.left} left`).join(", ") || "-";
+  const usage = /** @type {{ limit: string, left: number, max?: number }[]} */ (o["usage"] ?? []);
+  const usageText = usage.map(usageLeft).join(", ") || "-";
   if (!("instance" in o)) {
     return {
       name,

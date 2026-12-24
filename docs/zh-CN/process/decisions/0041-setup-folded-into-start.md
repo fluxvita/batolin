@@ -11,7 +11,7 @@
 - **`batolin seat add`**：用参数声明一个事先声明的席位，写进本机配置的 `seats`，和手写的同样校验。每种宿主有默认的 `start.argv`。dsh 要写明提供方和模型（交互时问），batolin 不读 dsh 的配置来猜；专用的 profile 没有时，问一次替人建。
 - **会话声明的席位不比会话自己的权限大**（安全审查之后）：会话能给的只有名字、line、宿主、工作目录、`on_message` 或 `manual`、提示（最多 8 KiB）、已经接入的账号（只成为宿主的账号变量）、和默认一样会问或更严的权限模式（适配器给出允许清单）、dsh 的提供方、模型和已有的 profile。别的环境变量、`env_pass`、宿主声明之外的 `start.options`、非默认的 `argv`、清单之外的权限模式、`always`、`--replace`、落在已有通配席位前缀下的名字都不行。检查都在任何写入之前。会话声明的 Claude Code 席位不带 `--allowedTools Bash(batolin:*)`。写经本机协议的 `seat.add`，限制由本机进程执行。
 - **放行 batolin 的命令**（Claude Code）：`start` 第 2 步、`hook install` 里，每个账号多一项「也放行 batolin 的命令」，默认不勾。勾了就往那个账号的 `settings.json` 的 `permissions.allow` 里加 `Bash(batolin:*)`，和装 hook 同一次确认、同一份备份，记下是 batolin 加的，拿掉 hook 时一并拿掉。写明它放行了什么。会话执行时不做这一项。
-- **dsh 的专用 profile**：`start` 选了 dsh 账号、找到能用的 dsh 之后，`<DSH_HOME>/profiles/batolin` 还没有时，多一项「为 batolin 的席位建 profile `batolin`」，默认不勾。已经有的不碰：dsh 再建一次会用模板替换掉它。
+- **dsh 的专用 profile**：`start` 选了 dsh 账号、找到能用的 dsh 之后，`<DSH_HOME>/profiles/batolin` 还没有时，多一项「为 batolin 的席位建 profile `batolin`」，默认不勾。已经有的不碰：dsh 再建一次会用模板替换掉它。（后来 `start` 不再问这一样：第一次要答的太多，而这一问在用到之前没人答得了；`seat add` 用到时问，见 0049。）
 - **还没被信任的目录**：Claude Code 的席位声明里的工作目录，batolin 读得出这个账号还没接受过信任的，`doctor` 报 `warning`、写出要执行的那一行命令；`start` 的自检照常列出它。读不出时不报。
 - **Antigravity 缺配置目录**：有数据目录、没有 `~/.gemini/config` 时，`start` 照样列出它，不能勾选，写明「先打开一次 Antigravity，再执行 `btl start`」。
 

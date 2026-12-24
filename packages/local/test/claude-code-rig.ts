@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { ClaudeCodeAdapter } from "../src/adapters/claude-code/adapter.ts";
-import type { WriteInboxOptions } from "../src/adapters/claude-code/inbox.ts";
+import type { InboxResult, WriteInboxOptions } from "../src/adapters/claude-code/inbox.ts";
 import type { HostCommand } from "../src/adapters/claude-code/launch.ts";
 import type { Host } from "../src/adapters/claude-code/link.ts";
 import type { HostSession } from "../src/adapters/claude-code/sessions.ts";
@@ -46,7 +46,7 @@ export class FakeHost implements Host {
   }
   /** What was written into sessions' inbox sockets (the push path, 4.14 `deliver`). */
   readonly writes: { pid: number; mode: string; text: string }[] = [];
-  async writeInbox(o: WriteInboxOptions): Promise<{ status: "written" }> {
+  async writeInbox(o: WriteInboxOptions): Promise<InboxResult> {
     this.writes.push({ pid: o.pid, mode: o.mode, text: o.text });
     return { status: "written" };
   }
@@ -106,6 +106,8 @@ export async function claudeCodeRig(
     host?: FakeHost;
     /** The process table the local process reads (default: the real one). */
     snapshots?: ProcessSnapshots;
+    /** How long a seat at the limit of batches is waited for (default: as it is). */
+    fullMs?: number;
   } = {},
 ) {
   const sb = new Sandbox(t);
@@ -117,6 +119,7 @@ export async function claudeCodeRig(
   const local = inProcessWithStore(t, sb, (store) => ({
     ...localParts(sb.paths, store, () => {}),
     ...(options.snapshots === undefined ? {} : { snapshots: options.snapshots }),
+    ...(options.fullMs === undefined ? {} : { fullMs: options.fullMs }),
   }));
   await local.start(identity(sb.home));
   const store = local.store as Store;

@@ -26,6 +26,8 @@ const EVENT_FIELDS = [
   "subject",
   "message_id",
   "mode",
+  "urgent",
+  "urgent_ignored",
   "limited_by",
   "file",
   "device",
@@ -165,42 +167,3 @@ export function waitingForSession(launcher: unknown, seat: string, line: string)
     `or give its conversation up and start a new one with batolin seat start ${at} --new-session`
   );
 }
-
-/**
- * Why a sandboxed seat's session cannot reach batolin (4.14 `reply_blocked`), for a person: in a
- * few words, what to do about it, and whether it passes by itself. One from a later version, or
- * another device, that is not known here: its code.
- */
-export function replyBlockedText(code: string): { why: string; fix: string; passes: boolean } {
-  const known = Object.hasOwn(REPLY_BLOCKED, code) ? REPLY_BLOCKED[code] : undefined;
-  return known === undefined
-    ? { why: seen(code), fix: "", passes: false }
-    : { why: known[0], fix: known[1], passes: code === "line_pending" };
-}
-
-const REPLY_BLOCKED: Readonly<Record<string, readonly [string, string]>> = {
-  declared: [
-    "its start.options.batolin_socket is deny",
-    "take that out of config.json to let it answer",
-  ],
-  collaborators: [
-    "other people take part in its line",
-    'set start.options.batolin_socket to "allow" in config.json if its session, which can read your files, may send to them',
-  ],
-  line_pending: [
-    "who takes part in its line is not known yet",
-    "it can answer again once the line has been read from its cloud or hub",
-  ],
-  platform: [
-    "its host's sandbox is let through on macOS only so far",
-    "only start.permission_mode danger-full-access, which has no sandbox at all, lets it answer here",
-  ],
-  socket_path: [
-    "the path of its endpoint would be longer than the system takes",
-    "have batolin's data directory (BATOLIN_HOME) at a shorter path",
-  ],
-  socket_failed: [
-    "its endpoint could not be made",
-    "it is tried again when the seat is next started",
-  ],
-};

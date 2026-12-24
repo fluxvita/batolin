@@ -44,6 +44,7 @@ import {
   type PluginRemove,
   planPluginRemove,
 } from "../antigravity-plugin.ts";
+import { yesNo } from "../asking.ts";
 import {
   type Command,
   type CommandContext,
@@ -81,34 +82,7 @@ export const REACH_MS = 10_000;
 
 /** The warning --force gives (as device reset-key's): the device stays known to the cloud. */
 const unrevokedWarning = (upstream: string) =>
-  `batolin: WARNING: this device is not revoked. ${upstream === "the hub" ? "The hub" : "The cloud"} keeps it, its names stay taken, and whoever has its private key can still connect as it, until the revocation is confirmed (8.2).`;
-
-/** Asks on the terminal; Enter is `byDefault`. */
-async function confirm(
-  ctx: CommandContext,
-  question: string,
-  byDefault: boolean,
-): Promise<boolean> {
-  ctx.stderr.write(`${question} ${byDefault ? "[Y/n]" : "[y/N]"} `);
-  const answer = await new Promise<string>((done) => {
-    let text = "";
-    const onData = (chunk: Buffer | string) => {
-      text += chunk.toString();
-      if (text.includes("\n")) finish(text.slice(0, text.indexOf("\n")));
-    };
-    const onEnd = () => finish(text);
-    const finish = (a: string) => {
-      ctx.stdin.off("data", onData);
-      ctx.stdin.off("end", onEnd);
-      ctx.stdin.pause();
-      done(a.trim().toLowerCase());
-    };
-    ctx.stdin.on("data", onData);
-    ctx.stdin.on("end", onEnd);
-    ctx.stdin.resume();
-  });
-  return answer === "" ? byDefault : answer === "y" || answer === "yes";
-}
+  `batolin: WARNING: this device is not revoked. ${upstream === "the hub" ? "The hub" : "The cloud"} keeps it, its names stay taken, and whoever has its private key can still connect as it, until the revocation is confirmed.`;
 
 /** The local process if it is running (never started: the disabled mark may be there). */
 async function running(ctx: CommandContext): Promise<Client | null> {
@@ -376,7 +350,7 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
         }
       });
       // Deleting the data directory is not undone: asked with no as the default.
-      if (interactive && values["yes"] !== true && !(await confirm(ctx, "Go on?", !purge))) {
+      if (interactive && values["yes"] !== true && !(await yesNo(ctx, "Go on?", !purge))) {
         say("nothing done");
         return EXIT.ok;
       }

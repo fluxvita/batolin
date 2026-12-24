@@ -51,6 +51,7 @@ import { validateConfig } from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { ALLOWED_FILE, readAllowed, recordAllowed } from "../allowed-record.ts";
+import { yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseSessionDir, SetupRecorder, setupConnection } from "../setup-run.ts";
 import { applySkill, planSkillInstall, planSkillRemove, type SkillPlan } from "../skill.ts";
@@ -278,43 +279,6 @@ export function backupName(file: string, now: Date): string {
 function backUp(file: string, name: string): string {
   copyFileSync(file, name, constants.COPYFILE_EXCL);
   return name;
-}
-
-/**
- * Asks on the terminal: true for y or yes, and for an empty line when `byDefault`. Anything
- * else, Ctrl-C, or the end of input before a line ends is a no.
- */
-export async function confirm(
-  ctx: CommandContext,
-  question: string,
-  byDefault = true,
-): Promise<boolean> {
-  ctx.stderr.write(`${question} ${byDefault ? "[Y/n]" : "[y/N]"} `);
-  const line = await new Promise<string | null>((done) => {
-    let text = "";
-    const finish = (answer: string | null) => {
-      ctx.stdin.off("data", onData);
-      ctx.stdin.off("end", onEnd);
-      ctx.signal.removeEventListener("abort", onAbort);
-      ctx.stdin.pause();
-      done(answer);
-    };
-    const onData = (chunk: Buffer | string) => {
-      text += String(chunk);
-      const end = text.indexOf("\n");
-      if (end >= 0) finish(text.slice(0, end));
-    };
-    const onEnd = () => finish(null);
-    const onAbort = () => finish(null);
-    if (ctx.signal.aborted) return done(null);
-    ctx.stdin.on("data", onData);
-    ctx.stdin.on("end", onEnd);
-    ctx.signal.addEventListener("abort", onAbort);
-    // One question before may have paused it, and listening alone does not start it again.
-    ctx.stdin.resume();
-  });
-  if (line === null) return false;
-  return line.trim() === "" ? byDefault : /^\s*y(es)?\s*$/i.test(line);
 }
 
 type Mode = "install" | "uninstall";
@@ -642,7 +606,7 @@ async function runHooks(
       !allowsBatolin(d);
     if (offered) {
       ctx.stderr.write(`Allow batolin's commands in ${seen(d)} too? ${ALLOW_MEANS}.\n`);
-      allow = await confirm(ctx, "Allow them?", false);
+      allow = await yesNo(ctx, "Allow them?");
     }
     // Not added when it could not be recorded: nothing would take it out again.
     if (allow && "why" in recorded && !allowsBatolin(d)) {
@@ -730,7 +694,7 @@ async function runHooks(
         : [`the permission for batolin's commands (${rules} file${rules === 1 ? "" : "s"})`]),
     ].join(" and ");
     const question = mode === "install" ? `Write ${what}?` : `Take out ${what}?`;
-    if (!(await confirm(ctx, question))) {
+    if (!(await yesNo(ctx, question, true))) {
       for (const p of toWrite) {
         // A directory whose hooks needed nothing keeps its result (unchanged); only one that
         // was to be written is declined.

@@ -39,9 +39,10 @@ import { allSeen, seen } from "../../seen.ts";
 import { compareVersions } from "../../semver.ts";
 import { quoteWord } from "../../ui/shell.ts";
 import { VERSION } from "../../version.ts";
+import { yesNo } from "../asking.ts";
 import { type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseExe, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
-import { confirm } from "./hook-setup.ts";
+import { undecline } from "./several.ts";
 
 /** How long one `dsh` command may take before it is ended. */
 const DSH_TIMEOUT_MS = 120_000;
@@ -334,7 +335,7 @@ async function agreed(
   if ((ctx.stdin as { isTTY?: boolean }).isTTY !== true) {
     throw new UsageError(`${command} needs --yes when not run in a terminal`);
   }
-  return confirm(ctx, question);
+  return yesNo(ctx, question, true);
 }
 
 export async function dshAccountAdd(
@@ -386,6 +387,7 @@ export async function dshAccountAdd(
     },
     { signal: ctx.signal },
   )) as { changed: boolean };
+  undecline(resolveHome(ctx.env), { host: "dsh", dir: dshHome });
   out(added.changed ? `batolin takes in ${dshHome} now` : `${dshHome} is taken in already`);
   if (profile === null || exe === null) return EXIT.ok;
   const failure = await putPlugin(ctx, client, recorder, exe, dshHome, profile);
@@ -395,7 +397,9 @@ export async function dshAccountAdd(
     );
     return EXIT.error;
   }
-  out(`batolin's dsh plugin is in ${profile}: restart dsh with that profile to load it`);
+  out(
+    `batolin's dsh plugin is in ${profile}: a dsh that is open with it loads it once you restart it`,
+  );
   return EXIT.ok;
 }
 

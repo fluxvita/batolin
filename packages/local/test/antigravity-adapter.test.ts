@@ -21,6 +21,7 @@ import {
   RequestError,
 } from "../src/adapters/claude-code/link.ts";
 import type { LaunchEvent } from "../src/adapters/claude-code/types.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
 
 const C1 = "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
 const C2 = "7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3";
@@ -281,7 +282,7 @@ test("a refused claim: tried again each scan, logged once", async () => {
 });
 
 // Fails if a conversation's row is not mapped as 4.11 says: running, busy or canceling working;
-// idle with work left in the background (not_fully_idle) working too; idle with none idle; and a
+// idle with work left in the background (not_fully_idle) busy, no turn running; idle with none idle; and a
 // status batolin does not know not reported at all (no guess).
 test("observedOf: the host's run status to the observed one", () => {
   const busy = { host_status: "busy", host_state: "working" };
@@ -292,7 +293,11 @@ test("observedOf: the host's run status to the observed one", () => {
   ]) {
     assert.deepEqual(observedOf({ status, notFullyIdle: false }), busy, status);
   }
-  assert.deepEqual(observedOf({ status: "CASCADE_RUN_STATUS_IDLE", notFullyIdle: true }), busy);
+  // Told apart from a turn that runs: it may be the conversation's own wait for its messages.
+  assert.deepEqual(observedOf({ status: "CASCADE_RUN_STATUS_IDLE", notFullyIdle: true }), {
+    host_status: "busy",
+    host_state: "idle",
+  });
   assert.deepEqual(observedOf({ status: "CASCADE_RUN_STATUS_IDLE", notFullyIdle: false }), {
     host_status: "idle",
     host_state: "idle",
@@ -695,6 +700,58 @@ test("while our batch runs, working, whatever the index says", async () => {
   await r.done();
 });
 
+// Fails if the answer to a report, come late, makes the adapter forget what it said since: the idle
+// after the batch would pass for no change, and the seat's messages wait as if its turn went on.
+test("a batch while the scan's idle is not answered yet: its end is reported", async () => {
+  let answer: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  const said: string[] = [];
+  let ended = false;
+  const r = await rig(
+    async (op, params) => {
+      if (op === "adapter.claim") return { instance: "1.1" };
+      if (op !== "seat.report") return {};
+      said.push((params["observed"] as { host_state: string }).host_state);
+      if (said.length === 1) await held;
+      return {};
+    },
+    Date.now,
+    {
+      runBatch: async (o: BatchOptions): Promise<BatchResult> => {
+        o.onInit?.(C1, null);
+        answer();
+        await new Promise((x) => setTimeout(x, 10));
+        ended = true;
+        return {
+          conversationId: C1,
+          status: "SUCCESS",
+          exit: 0,
+          signal: null,
+          timedOut: false,
+          error: null,
+        };
+      },
+    },
+  );
+  try {
+    r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+    await r.adapter.scanOnce();
+    const scan = r.adapter.scanOnce();
+    for (let i = 0; i < 200 && said.length === 0; i++) await new Promise((x) => setTimeout(x, 2));
+    const ref = { line: "default", seat: "fe", instance: "1.1", session_id: C1, pid: 0 };
+    await r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "a" });
+    for (let i = 0; i < 200 && !ended; i++) await new Promise((x) => setTimeout(x, 2));
+    await scan;
+    await r.adapter.scanOnce();
+    assert.deepEqual(said, ["idle", "working", "idle"]);
+  } finally {
+    answer();
+    await r.done();
+  }
+});
+
 // Fails if a failed launch is reported without its class (4.14 adapter.failed `code`, the list
 // shared with Claude Code) or with another one's: an empty start, a resume id not the host's,
 // agy not started (its cwd gone included), a conversation named by an id not shaped as its own.
@@ -919,4 +976,65 @@ test("transcript.open follows the held conversation's record; transcript.close s
   } finally {
     await r.done();
   }
+});
+
+// Fails if a conversation asked for is not listed when its process runs it (by the hook, or by the
+// command line that started it), its title is told, or it is not listed at once; or if it is listed
+// though the process does not say so, is another by now, or runs several conversations.
+test("look_for: listed only when that process runs it", async () => {
+  const id = "26075eb0-94a3-4a35-a047-88b4b6918d12";
+  const started_at = Date.UTC(2026, 11, 23, 10);
+  const uid = process.geteuid?.() ?? 0;
+  const line = (pid: number, args: string) =>
+    `${pid} 1 ${uid} Wed Dec 23 10:00:00 2026 ${args.split(" ")[0]} ${args}`;
+  const read = async () =>
+    [
+      line(10, "agy"),
+      line(11, `agy --conversation=${id}`),
+      line(12, "agy --conversation=1fa04653-9d5a-435c-894a-3675445dc581"),
+      line(13, "agy --log-file=/x server run"),
+      line(14, `language_server --standalone --conversation=${id}`),
+    ].join("\n");
+  const listing = {
+    listed: true as const,
+    conversations: [conv(id, "Notes on a parser")],
+  };
+  const ask = async (
+    e: { pid: number; by?: "hook"; started_at?: number } | { by: "joined" },
+    l: Listing = listing,
+  ) => {
+    const r = await rig(
+      () => ({}),
+      Date.now,
+      { snapshots: new ProcessSnapshots({ read }) },
+      { listing: l },
+    );
+    const before = r.sent.length;
+    await r.adapter.onEvent(
+      e.by === "joined"
+        ? { event: "look_for", session_id: id, by: e.by }
+        : { event: "look_for", session_id: id, started_at, ...e },
+    );
+    await new Promise((x) => setTimeout(x, 10));
+    const last = r.sent.slice(before).findLast((s) => s.op === "adapter.sessions");
+    await r.done();
+    const rows = (last?.params["sessions"] ?? []) as { session_id: string; name: unknown }[];
+    return rows.map((x) => [x.session_id, x.name]);
+  };
+  assert.deepEqual(await ask({ pid: 10, by: "hook" }), [[id, null]]);
+  assert.deepEqual(await ask({ pid: 11 }), [[id, null]]);
+  for (const no of [
+    { pid: 10 },
+    { pid: 12 },
+    { pid: 13, by: "hook" as const },
+    { pid: 14, by: "hook" as const },
+    { pid: 10, by: "hook" as const, started_at: started_at + 60_000 },
+    { pid: 99, by: "hook" as const },
+  ]) {
+    assert.deepEqual(await ask(no), [], JSON.stringify(no));
+  }
+  const killed = { ...listing, conversations: [conv(id, "Notes", { killed: true })] };
+  assert.deepEqual(await ask({ pid: 11 }, killed), []);
+  assert.deepEqual(await ask({ by: "joined" }), [[id, null]], "checked when it joined");
+  assert.deepEqual(await ask({ by: "joined" }, killed), []);
 });

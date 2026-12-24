@@ -149,13 +149,17 @@ export function hubStanding(home: string): Standing {
 
 /** When the hub last ran, by what it last wrote (Unix ms); null when it has written nothing. */
 export function lastRun(dir: string): number | null {
-  const at = [HUB_LOG, "control.db", "relay.db"].flatMap((name) => {
-    try {
-      return [statSync(join(dir, name)).mtimeMs];
-    } catch {
-      return [];
-    }
-  });
+  const at = [HUB_LOG, ...["control.db", "relay.db"].flatMap((f) => [f, `${f}-wal`])].flatMap(
+    (name) => {
+      try {
+        const s = statSync(join(dir, name));
+        // Written to the -wal first; an empty one is made by whoever only looks into it.
+        return name.endsWith("-wal") && s.size === 0 ? [] : [s.mtimeMs];
+      } catch {
+        return [];
+      }
+    },
+  );
   return at.length === 0 ? null : Math.max(...at);
 }
 
