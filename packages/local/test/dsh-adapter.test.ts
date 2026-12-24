@@ -1586,3 +1586,32 @@ test("publish: not for batolin's own session, nor from another DSH_HOME's plugin
   );
   assert.equal(p.ops("adapter.publish").length, 0);
 });
+
+// Fails if a batch that begins before the answer to the last report is compared with an older one:
+// neither its working nor its idle is sent, and the seat's messages wait as if its turn went on.
+test("a batch right after another, the idle between not answered yet: both states sent", async (t) => {
+  let answer: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  const said: string[] = [];
+  const r = await rig(t, async (op, params) => {
+    if (op === "adapter.started") return { instance: "1.1" };
+    if (op !== "seat.report") return {};
+    const state = (params["observed"] as { host_state: string }).host_state;
+    said.push(state);
+    // The idle after the first batch: answered late.
+    if (state === "idle" && said.filter((s) => s === "idle").length === 1) await held;
+    return {};
+  });
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  for (let i = 0; i < 100 && !said.includes("idle"); i++)
+    await new Promise((x) => setTimeout(x, 2));
+  const ref = { line: "default", seat: "review", instance: "1.1", session_id: S1, pid: 0 };
+  await r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "a" });
+  await new Promise((x) => setTimeout(x, 20));
+  answer();
+  await new Promise((x) => setTimeout(x, 20));
+  assert.equal(r.batches.length, 2);
+  assert.deepEqual(said.slice(said.indexOf("idle")), ["idle", "working", "idle"]);
+});
