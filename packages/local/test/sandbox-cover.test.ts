@@ -247,10 +247,10 @@ describe("whether a sandbox could write batolin's own", () => {
     assert.ok(own.some((o) => o.path === "/data") && own.some((o) => o.path === process.execPath));
     const here = dirname(dirname(fileURLToPath(import.meta.url)));
     const protocol = join(dirname(here), "protocol");
+    // Not the same path, there being nothing at either.
     const elsewhere = {
-      env: { TMPDIR: "/none", HOME: "/none" },
+      ...{ env: { TMPDIR: "/none/a", HOME: "/none/b" }, tmp: "/none/a" },
       hostExe: () => null,
-      tmp: "/none",
     };
     const from = (cwd: string) =>
       sandboxCovers(
