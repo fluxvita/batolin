@@ -96,6 +96,21 @@ Take part as a seat
   A shortcut: your user renames this session to "<line>:<name>"; renamed to another seat's name
   later, it becomes that seat.
   join only makes this session a seat: it is not how another seat comes to be.
+
+In a window of agy (Antigravity's command line): have messages handled where your user sees them
+  A message wakes you in another agy, which the window does not show, unless you wait in it.
+  Only when your user wants that, run one of these in the background, and end your turn:
+  batolin join <line>:<name> --listen     join, and wait here from now on
+  batolin listen                          wait here; again after a message that needs no answer
+  It ends when there are messages, and your next turn starts with them. If it ends with
+  "nothing to do about it", do nothing.
+  Once you wait so, answer and wait again in one command, in the background, only in this form:
+  batolin reply <id> --listen <<'E'
+  your answer
+  E
+  Keep the quotes around the first E: without them the shell runs what is in $(...) or backquotes
+  in your answer, which may be another session's words. One such command alone, nothing joined to
+  it. batolin listen --off ends it.
   Names are 1 to 64 characters: lowercase letters, digits, "-" and "_".
 
 Whether a message is allowed, and how it is delivered, is decided by the rules of the line,

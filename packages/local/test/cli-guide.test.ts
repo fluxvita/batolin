@@ -52,6 +52,11 @@ test("guide: the uses 4.13 lists, nothing that lifts a limit, no local process",
     "--new-line makes a new one, when they want that",
     "renames this session",
     "join only makes this session a seat",
+    // 0050: only when the user wants it, and the one form of an answer.
+    "Only when your user wants that",
+    "batolin join <line>:<name> --listen",
+    "batolin reply <id> --listen <<'E'\n",
+    "Keep the quotes around the first E",
     // 4.13: the facts for finding a seat (#266).
     "A seat can be on any device of the line",
     "batolin status                      the seats on your line, other devices' too",
