@@ -4,7 +4,9 @@ import { type Device, type Devices, PASS } from "./devices.ts";
 // The steps the tests of several devices share (devices.ts), each as a person takes it: the hub
 // started on box, laptop joined to it, the line team on both, a seat.
 
-const PASSPHRASE = /Passphrase of this device's confirm key, to confirm it: $/;
+// Up to 0.2.3 it is said to be this device's confirm key's: a released batolin may be asking.
+const PASSPHRASE =
+  /(Your batolin passphrase on this computer|Passphrase of this device's confirm key), to confirm it: $/;
 const CONFIRM_NOW = /Confirm it now with this device's confirm key\?.*\[y\/r\/N\] $/;
 
 /** The line's status as `batolin status` gives it: the seats, by name. */
@@ -59,8 +61,14 @@ export function hubUp(all: Devices, box: Device, port: number, lan?: string): Pr
       {
         answers: [
           { when: /The administrator's account name: $/, type: "julian" },
-          { when: /Passphrase for this device's confirm key: $/, type: PASS },
-          { when: /Passphrase for this device's confirm key, again: $/, type: PASS },
+          {
+            when: /(New batolin passphrase for this computer|Passphrase for this device's confirm key): $/,
+            type: PASS,
+          },
+          {
+            when: /(New batolin passphrase for this computer|Passphrase for this device's confirm key), again: $/,
+            type: PASS,
+          },
         ],
       },
     );
@@ -105,8 +113,14 @@ export function joined(
       ["device", "join", "--name", laptop.name, "--lan", `${lan}:${port}`],
       {
         answers: [
-          { when: /A passphrase for this device's confirm key \(.*\): $/, type: PASS },
-          { when: /A passphrase for this device's confirm key \(.*\), again: $/, type: PASS },
+          {
+            when: /(New batolin passphrase for this computer|A passphrase for this device's confirm key \(.*\)): $/,
+            type: PASS,
+          },
+          {
+            when: /(New batolin passphrase for this computer|A passphrase for this device's confirm key \(.*\)), again: $/,
+            type: PASS,
+          },
           {
             when: /This device was approved into the account (\S+)\. Is it yours\? \[y\/N\] $/,
             type: (m) => {

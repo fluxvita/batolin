@@ -313,7 +313,7 @@ The examples use two computers, `box` (the hub) and `laptop`, on a network where
 - On `box`, choose "Start a hub on this computer". It starts the hub, shares a line you choose or a new one (`team`), and then waits for the other computer, whose approval it asks you for.
 - On `laptop`, choose "Join a hub that is there already". It lists the hubs it finds nearby, or takes an address you type, waits for the approval, and lets you choose the lines to take part in.
 
-Every question, passphrase and check code stays as in the sections below. If you stop halfway, what is done stays, and `btl start --several` goes on from there.
+Every question, passphrase and check code stays as in the sections below. If you stop halfway, what is done stays, it says what is not done yet, and `btl start --several` goes on from there.
 
 ### 8.1 Start the hub (on box)
 
@@ -321,7 +321,7 @@ Every question, passphrase and check code stays as in the sections below. If you
 btl hub start
 ```
 
-The first start sets the hub up. It asks for the administrator's account name (`The administrator's account name:`) and a passphrase for this device's confirm key, twice. Off a terminal, give them with `--admin <name>` and `--passphrase-file <path>`, a file only you can read. It listens on this computer's private address on its Ethernet or wireless interface, port 7443; with several, it asks which, and `--listen <address>[:<port>]` names one.
+The first start sets the hub up. It asks for the administrator's account name (`The administrator's account name:`) and a batolin passphrase for this computer, twice: one you choose, not the one you log in with. It locks this device's confirm key. Off a terminal, give them with `--admin <name>` and `--passphrase-file <path>`, a file only you can read. It listens on this computer's private address on its Ethernet or wireless interface, port 7443; with several, it asks which, and `--listen <address>[:<port>]` names one.
 
 ```
 the hub is running (pid 4039), listening on 127.0.0.1:7443, 192.168.1.20:7443
@@ -344,7 +344,7 @@ Install batolin there and run `btl start` (sections 1 and 2): its sessions take 
 btl device join --lan 192.168.1.20
 ```
 
-Without an address, it looks for hubs on the network and lists them to choose from. It asks for a new passphrase for this device's confirm key, twice; if this computer has a confirm key already, it asks for that key's passphrase instead. Off a terminal, give `--passphrase-file <path>` and `--account lan:<name>`, the account you expect it to be approved into. Then:
+Without an address, it looks for hubs on the network and lists them to choose from. It asks for a new batolin passphrase for this computer, twice; if this computer has a confirm key already, it asks for that key's passphrase instead. Off a terminal, give `--passphrase-file <path>` and `--account lan:<name>`, the account you expect it to be approved into. Then:
 
 ```
 Check code (compare it there, do not type it): V6PEC-1MKA2
@@ -521,7 +521,7 @@ A device that was off during the hand-over follows the hub once it is back, for 
    btl device join --lan 192.168.1.21 --rejoin
    ```
 
-   It asks for this device's passphrase (its confirm key stays the same), then shows a check code, which you compare and approve with `btl device approve` as in 8.3. Its name and lines stay as they were.
+   It asks for your batolin passphrase on this computer (its confirm key stays the same), then shows a check code, which you compare and approve with `btl device approve` as in 8.3. Its name and lines stay as they were.
 
 ### 8.9 The hub's address changed
 

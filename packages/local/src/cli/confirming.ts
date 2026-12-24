@@ -157,7 +157,7 @@ export async function decide(
   const passphrase = o.passphrase
     ? await o.passphrase()
     : await askPassphrase(ctx, {
-        prompt: `Passphrase of this device's confirm key, to ${o.kind} it`,
+        prompt: `Your batolin passphrase on this computer, to ${o.kind} it`,
         file: o.passphraseFile,
         option: "--passphrase-file",
       });

@@ -19,7 +19,7 @@ import { isSession } from "../setup-run.ts";
 
 export const devicePassphrase: Command = {
   name: "device passphrase",
-  summary: "change the passphrase of this device's confirm key (LAN hub)",
+  summary: "change the batolin passphrase of this computer (its confirm key's, on a LAN hub)",
   usage: "batolin device passphrase [--passphrase-file <path>] [--new-passphrase-file <path>]",
   options: {
     "passphrase-file": { type: "string" },
@@ -49,7 +49,7 @@ export const devicePassphrase: Command = {
         return EXIT.ok;
       };
       const old = await askPassphrase(ctx, {
-        prompt: "Current passphrase of this device's confirm key",
+        prompt: "Your batolin passphrase on this computer, the one until now",
         file: given(values["passphrase-file"]),
         option: "--passphrase-file",
       });
@@ -59,7 +59,7 @@ export const devicePassphrase: Command = {
       if (current === null) throw new ConfirmKeyError("this device has no confirm key");
       unlockConfirmKey(current, old);
       const next = await askPassphrase(ctx, {
-        prompt: "New passphrase",
+        prompt: "New batolin passphrase for this computer",
         fresh: true,
         file: given(values["new-passphrase-file"]),
         option: "--new-passphrase-file",
@@ -74,7 +74,7 @@ export const devicePassphrase: Command = {
       }
       throw e;
     }
-    ctx.emit({}, () => "the passphrase of this device's confirm key is changed");
+    ctx.emit({}, () => "the batolin passphrase of this computer is changed");
     return EXIT.ok;
   },
 };
