@@ -670,6 +670,10 @@ const FINISH_TEXT = {
     `seat ${seat} has not finished with message ${id} in 24 hours; it is not waited for any more`,
   stuck: (id: string, seat: string) =>
     `seat ${seat} is stuck in the turn that message ${id} went into: it waits for a person; you will be told how it ends`,
+  stuck_permission: (id: string, seat: string) =>
+    `seat ${seat} is stuck in the turn that message ${id} went into: it waits for a person to allow something; you will be told how it ends`,
+  stuck_question: (id: string, seat: string) =>
+    `seat ${seat} is stuck in the turn that message ${id} went into: it waits for a person to answer a question; you will be told how it ends`,
   stuck_error: (id: string, seat: string) =>
     `seat ${seat} is stuck: the turn that message ${id} went into ended with an error of its host; you will be told how it ends`,
 } as const;

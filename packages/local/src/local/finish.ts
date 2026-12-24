@@ -21,6 +21,8 @@ export interface FinishWaitsOptions {
   messages: Messages;
   /** The seat's state now; null without a live instance. */
   view: (line: string, seat: string) => StateView | null;
+  /** What a person is asked in the session of an instance (its seq) now (4.7); null: not known. */
+  asked?: (instance: number) => "permission" | "question" | null;
   now?: () => number;
   stuckMs?: number;
   waitMs?: number;
@@ -172,7 +174,9 @@ export class FinishWaits {
       if (view?.state === "idle" && Date.parse(view.since) >= Date.parse(w.started)) return "done";
       const stuckAt = this.stuckAt(w, view);
       if (stuckAt !== null && stuckAt <= this.now()) {
-        return view?.hostError === true ? "stuck_error" : "stuck";
+        if (view?.hostError === true) return "stuck_error";
+        const asked = this.o.asked?.(instance.seq) ?? null;
+        return asked === null ? "stuck" : `stuck_${asked}`;
       }
     }
     return w.until <= this.now() ? "gave_up" : null;
@@ -190,13 +194,8 @@ export class FinishWaits {
     const { store, messages } = this.o;
     const bySender = new Map<string, { id: string; recipient: string; how: Finish }[]>();
     for (const { w, how } of found) {
-      if (how === "stuck" || how === "stuck_error") store.messaging.setFinishStuck(w.messageId);
+      if (how.startsWith("stuck")) store.messaging.setFinishStuck(w.messageId);
       else this.drop(w);
-      // Not a seat here any more: nobody waits for it.
-      if (!messages.seatExists(line, w.sender)) {
-        this.drop(w);
-        continue;
-      }
       const item = { id: w.messageId, recipient: w.recipient, how };
       bySender.set(w.sender, [...(bySender.get(w.sender) ?? []), item]);
     }

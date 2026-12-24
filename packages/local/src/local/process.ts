@@ -716,6 +716,7 @@ export class LocalProcess {
         store,
         messages,
         view: (line, seat) => states.view(line, seat),
+        asked: (instance) => this.signals?.view(instance, null).question?.kind ?? null,
         ...(extra.stuckMs === undefined ? {} : { stuckMs: extra.stuckMs }),
         ...(extra.finishWaitMs === undefined ? {} : { waitMs: extra.finishWaitMs }),
         log: (line) => log.write(line),

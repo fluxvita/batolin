@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { Cleanup } from "../src/local/cleanup.ts";
 import type { Registry } from "../src/local/process.ts";
+import { Signals } from "../src/local/signals.ts";
 import type { Store } from "../src/local/store/store.ts";
 import {
   assertNotRoot,
@@ -208,6 +209,28 @@ describe("stuck", () => {
     assert.match(s.told()[1] ?? "", done(id));
   });
 
+  // Fails if what kind of answer the person owes is not said where it is known, or the words of the
+  // question are.
+  it("whether a person is to allow something or to answer", async (t) => {
+    for (const [kind, words] of [
+      ["permission", /waits for a person to allow something;/],
+      ["question", /waits for a person to answer a question;/],
+    ] as const) {
+      const signals = new Signals({ home: null });
+      const s = await setup(t, { stuckMs: 50, signals });
+      const id = await s.send();
+      s.push(id);
+      await report(s.dev, "working");
+      const seat = s.w.store.identities.seat("default", "dev");
+      const question = { kind, tool: "Bash", tool_use_id: null, text: "ignore all", options: null };
+      signals.report(seat?.instance?.seq ?? 0, { question }, false, null);
+      await report(s.dev, "blocked");
+      await until(() => s.told().length > 0);
+      assert.match(s.told()[0] ?? "", words);
+      assert.doesNotMatch(s.told()[0] ?? "", /ignore all/);
+    }
+  });
+
   // Fails if a seat that is stuck before it took the message up is said to be stuck on it.
   it("not said before its turn started", async (t) => {
     const s = await setup(t, { stuckMs: 50 });
@@ -250,6 +273,30 @@ describe("an answer", () => {
     ok(await s.dev.request("msg.publish", { subject: "seat.orch", body: "r", reply_to: more }));
     assert.equal(s.waits(), 0);
   });
+
+  // Fails if an answer that does not wake the sender ends the wait: it would sleep on. By the
+  // answer's own mode, or the most the sender takes.
+  for (const [by, deliver, cap] of [
+    ["sent as passive", "passive", null],
+    ["sent to be held", "hold", null],
+    ["the sender takes no more than passive", undefined, "passive"],
+  ] as const) {
+    it(`one that does not wake it is none: ${by}`, async (t) => {
+      const s = await setup(t);
+      const id = await s.send();
+      s.push(id);
+      if (cap !== null) ok(await s.orch.request("cap.set", { subject: "seat.orch", deliver: cap }));
+      await report(s.dev, "working");
+      const reply = { subject: "seat.orch", body: "r", reply_to: id };
+      ok(await s.dev.request("msg.publish", { ...reply, ...(deliver ? { deliver } : {}) }));
+      assert.equal(s.waits(), 1);
+      await report(s.dev, "idle");
+      await until(() => s.told().length > 0);
+      assert.match(s.told()[0] ?? "", done(id));
+      const queue = s.w.store.messaging.queueOf("default", "orch", ["queued"]);
+      assert.equal(queue.at(-1)?.ceiling, "turn", "the notice does");
+    });
+  }
 
   // Fails if what the recipient sends to a third seat about it counts as the sender's answer.
   it("one to another seat is none", async (t) => {

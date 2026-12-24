@@ -580,7 +580,10 @@ export class Messages {
         for (const d of deliveries) store.cloudLines.markDelivered(message.id, d.seat, line, at);
       }
       for (const d of publisher === null ? [] : deliveries) {
-        this.finish?.replied(line, caller.name, d.seat, message.reply_to);
+        // One that does not wake it is no answer to a seat that went to sleep for it (4.14).
+        if (d.ceiling === "now" || d.ceiling === "turn") {
+          this.finish?.replied(line, caller.name, d.seat, message.reply_to);
+        }
         if (notify) this.finish?.add(line, message.id, caller.name, d.seat);
       }
     });
