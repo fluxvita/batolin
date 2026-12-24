@@ -448,6 +448,34 @@ export class Status {
     this.poke(this.knownOf("seat", line, seat));
   }
 
+  /**
+   * The quota level of the account `accountRef` changed (4.7 `quota_level`): the seats whose live
+   * instance here runs in it, each one's followers given its object. Their states did not change,
+   * so nothing else is told.
+   */
+  quotaLevelChanged(accountRef: string): { line: string; seat: string }[] {
+    if (this.stopped) return [];
+    const { identities } = this.o.store;
+    const its: { line: string; seat: string }[] = [];
+    for (const line of this.lines()) {
+      for (const seat of this.seatNames(line)) {
+        const i = identities.seat(line, seat)?.instance;
+        if (i == null || i.ended !== null || i.host === null || i.hostEnv === null) continue;
+        if (this.o.accountOf?.(i.host, i.hostEnv)?.account_ref !== accountRef) continue;
+        its.push({ line, seat });
+        const k = this.knownOf("seat", line, seat);
+        if (k.followers.size === 0) continue;
+        k.chain = k.chain
+          .then(async () => {
+            const object = await this.compute(k, true);
+            if (object !== null) for (const f of [...k.followers]) f(object);
+          })
+          .catch(() => {});
+      }
+    }
+    return its;
+  }
+
   /** The launcher planned: seats whose account changed are computed again. */
   launcherPlanned(): void {
     if (this.stopped) return;
