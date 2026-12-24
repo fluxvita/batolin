@@ -288,7 +288,7 @@ describe("a line shared while seats run on it", () => {
     assert.deepEqual(await waiting, ["delivery_failed", "delivery_unconfirmed"]);
     const told = async () => (await d.queuedFor("team", "dev")).join("");
     assert.ok(await soon(async () => (await told()).includes(id)), await told());
-    assert.match(await told(), /refused for seat rev \(unregistered\)/);
+    assert.match(await told(), /seat rev is no longer there \(unregistered\)/);
     assert.ok(!(await told()).includes(handed), "it may be in its session");
     // The other one goes on, and rev is the other device's now.
     assert.ok(await soon(async () => (await send(dev.client, "seat.rev", "to box")) === "ok"));

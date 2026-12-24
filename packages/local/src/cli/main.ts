@@ -76,6 +76,7 @@ import { seatAdd } from "./commands/seat-add.ts";
 import { seatClear, seatStart, seatStop } from "./commands/seat-control.ts";
 import { seatRebind } from "./commands/seat-rebind.ts";
 import { seatRegister } from "./commands/seat-register.ts";
+import { seatRm } from "./commands/seat-rm.ts";
 import { seatUnregister } from "./commands/seat-unregister.ts";
 import { send } from "./commands/send.ts";
 import { start } from "./commands/start.ts";
@@ -154,6 +155,7 @@ export const COMMANDS: readonly Command[] = [
   seatRebind,
   seatRegister,
   seatAdd,
+  seatRm,
   seatUnregister,
   seatShow,
   seatStart,

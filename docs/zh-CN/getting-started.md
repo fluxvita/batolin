@@ -142,6 +142,8 @@ btl seat add tester --host claude-code --cwd /home/alice/projects/app
 
 它先列出要写什么、问一次（不在终端里要带 `--yes`），备份 `config.json`，batolin 立即采用这个席位。不带 `--cwd` 时是当前目录；`--run always` 或 `manual` 改它什么时候起；`--prompt`、`--account <配置目录>` 设其余的；自己的启动命令写在 `--` 之后。`btl seat add` 往 `~/.batolin/config.json` 里写的是下面这些，你也可以手写：
 
+不要这个席位了：`btl seat rm tester`。它先说明会没掉什么、问一次；正在做的一轮先做完，新消息马上不收，没送到的消息会告诉发件方。
+
 ```json
 {
   "seats": [
@@ -159,7 +161,7 @@ btl seat add tester --host claude-code --cwd /home/alice/projects/app
 }
 ```
 
-手写的话，执行 `batolin status`，让它马上被采用。在 `orch` 里说：
+手写的话，执行 `batolin status`，让它马上被采用。要暂停一个席位，用 `btl seat stop`；从文件里删掉它，10 分钟后它没送到的消息就作废了。在 `orch` 里说：
 
 > Ask the tester seat to run the unit tests and report the result, and wait for it.
 

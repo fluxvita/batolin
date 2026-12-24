@@ -454,6 +454,15 @@ export class Identities {
     return true;
   }
 
+  /** The seat stays, as registered by `by`: it is no longer declared (4.8). */
+  setRegisteredBy(line: string, name: string, by: "operator" | "session"): void {
+    this.db
+      .prepare("UPDATE seats SET registered_by = ? WHERE line = ? AND name = ?")
+      .run(by, line, name);
+    this.rev++;
+    this.changed(line, name);
+  }
+
   /**
    * An instance exited (4.8, 4.14 adapter.exited): it is ended; the seat keeps its name and its
    * queue, and has no live instance until the next one.

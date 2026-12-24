@@ -837,6 +837,12 @@ export function notice(
       }
       const by = n.recipient === undefined ? "" : ` for seat ${n.recipient}`;
       const where = n.recipient === undefined ? "" : " there";
+      if (n.reason === "unregistered" && n.recipient !== undefined) {
+        return {
+          subject: inbox,
+          body: `message ${n.id} was not delivered: seat ${n.recipient} is no longer there (unregistered)\n`,
+        };
+      }
       return {
         subject: inbox,
         body: `message ${n.id} was refused${by} (${n.reason}); it will not be delivered${where}\n`,

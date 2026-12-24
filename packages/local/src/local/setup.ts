@@ -36,6 +36,7 @@ export const SETUP_COMMANDS: readonly string[] = [
   "statusline uninstall",
   "line use",
   "seat add",
+  "seat rm",
 ];
 
 /** A setup event's own fields, as JSON, at most this many bytes (one fits a log page). */

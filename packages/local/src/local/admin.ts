@@ -33,6 +33,7 @@ import type { RulesStore } from "./rules-store.ts";
 import { type SessionOf, setupCaller } from "./setup.ts";
 import type { EndingLine, RemovalStep } from "./store/line-removals.ts";
 import type { RunEvent } from "./store/store.ts";
+import type { UndeclaredSeat } from "./undeclared.ts";
 import type { WildcardStatus } from "./wildcard.ts";
 
 /** 4.14 `local.status`. */
@@ -88,6 +89,8 @@ export interface LocalStatus {
   joins_refused?: JoinRefused[];
   /** Operators only: lines removed on another of the user's computers, still here (5.0). */
   ending_lines?: EndingLine[];
+  /** Seats gone from config.json by hand, still here for a while (4.8). */
+  undeclared_seats?: UndeclaredSeat[];
   /** Operators only: removals that stopped, after which step and why (4.13; doctor). */
   stopped_removals?: { line: string; after: RemovalStep; why: string }[];
   unclaimed_names?: UnclaimedName[];

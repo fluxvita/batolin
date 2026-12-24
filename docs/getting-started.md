@@ -140,6 +140,8 @@ btl seat add tester --host claude-code --cwd /home/alice/projects/app
 
 It shows what it will write and asks once (off a terminal, give `--yes`), backs `config.json` up, and batolin takes the seat up at once. Without `--cwd` it is the current directory; `--run always` or `manual` changes when it starts; `--prompt` and `--account <config directory>` set the rest; a command of your own goes after `--`. `btl seat add` writes this into `~/.batolin/config.json`, which you can also write by hand:
 
+To take a declared seat away again: `btl seat rm tester`. It says what goes with it and asks once; what runs ends its turn first, new messages are refused at once, and the senders of what was not delivered are told.
+
 ```json
 {
   "seats": [
@@ -157,7 +159,7 @@ It shows what it will write and asks once (off a terminal, give `--yes`), backs 
 }
 ```
 
-Written by hand, run `batolin status` to have it taken up at once. In `orch`, ask:
+Written by hand, run `batolin status` to have it taken up at once. To pause a seat, use `btl seat stop`. Taking it out of the file drops its messages after ten minutes. In `orch`, ask:
 
 > Ask the tester seat to run the unit tests and report the result, and wait for it.
 
