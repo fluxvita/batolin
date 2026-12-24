@@ -647,8 +647,38 @@ The line `hub:` shows the connection (`connected`, `connecting`, `offline`). Wha
 | The hub's data belongs to a user with Claude accounts taken in (on the hub's computer) | warning | Run the hub as a separate user (8.1). |
 | The hub's LAN address is lost (on the hub's computer) | error | 8.9. |
 | Idle sleep is not held off (on the hub's computer) | info | The reason is given; the hub runs anyway. |
+| No backup of the hub that is of use (on the hub's computer) | info | 8.13. |
+| The hub was restored from a backup | info | See what has to be done again (8.13). |
 
 Run in a session, `doctor` does not check the hub's computer; run it in your own terminal for that.
+
+### 8.13 Back the hub up, and bring it back
+
+If the hub's computer is lost with no backup, every device joins a new network. On the hub's computer, in your own terminal:
+
+```sh
+btl hub backup ~/hub.backup
+```
+
+It shows a passphrase, once, and writes one encrypted file. Keep the file on another computer, and the passphrase somewhere else than the file: whoever has both can pass for your hub, and without the passphrase the file is of no use. It holds the network's key, accounts, devices, lines and rules; no messages. What changes afterwards is not in it, so back up again after a change that matters. `btl hub status` shows when the last backup was made.
+
+When the hub's computer is gone, on another computer with batolin (one of your devices, or a new one):
+
+```sh
+btl hub restore ~/hub.backup
+```
+
+It says what the backup holds and what has to be done again, looks for the old hub, and asks: that the old hub is gone for good, whether its computer was lost or stolen (its device is revoked then), and which other devices were lost or revoked since. On a computer that is not in the network yet, it asks for a new batolin passphrase, and that computer becomes one of the administrator's devices. Then the hub runs there, and your other devices find it and follow by themselves, within 30 days. One that does not joins again as in 8.8. Messages that waited in the old hub are lost.
+
+A backup works until the hub's certificate changes: after a restore, a hand-over (8.7) or a rekey, make a new one.
+
+If a backup or its passphrase may be in other hands, give the hub a new certificate, on any device of the administrator, confirmed with your passphrase:
+
+```sh
+btl hub rekey
+```
+
+It names the devices not back yet: turn them on soon, as each goes by the old key until it has connected once.
 
 ## When something does not work
 

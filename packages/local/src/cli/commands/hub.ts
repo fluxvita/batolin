@@ -218,6 +218,11 @@ export function hubStatusLines(s: HubStatus): string[] {
       : [
           `joins waiting for approval: ${s.pending_joins}${s.pending_joins > 0 ? " (batolin device approve --list)" : ""}`,
         ]),
+    `last backup: ${
+      s.last_backup === null
+        ? "none (batolin hub backup <file>)"
+        : `${visible(s.last_backup.at)}${s.last_backup.current ? "" : ", of an earlier certificate: of no use now"}`
+    }`,
     ...(s.handover === null ? [] : handoverLines(s.handover)),
     `log: ${s.log}`,
   ];

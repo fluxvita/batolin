@@ -122,7 +122,11 @@ it("a line removed since: not back where it is gone, whole where it was not yet"
     ((await c.request("line.list")) as { line: string }[]).some((l) => l.line === "team");
   const ending = async () =>
     ((await laptop.request("local.status")) as { ending_lines: unknown[] }).ending_lines.length;
+  const wentBack = async () =>
+    ((await laptop.request("local.status")) as { cloud: { hub_went_back_at: number | null } }).cloud
+      .hub_went_back_at;
   assert.equal(takingPart().length, 2);
+  assert.equal(await wentBack(), null);
   await removeLine();
   assert.ok(await until(async () => (await ending()) === 1));
   assert.equal(await has(box), false);
@@ -130,6 +134,7 @@ it("a line removed since: not back where it is gone, whole where it was not yet"
   await goBack();
   await back();
   assert.ok(await until(() => takingPart().join() === "laptop"), takingPart().join());
+  assert.notEqual(await wentBack(), null);
   await rulesHere(laptop);
   assert.ok(await until(async () => (await ending()) === 0));
   assert.ok((await laptop.queuedFor("team", "ops")).includes("before"));

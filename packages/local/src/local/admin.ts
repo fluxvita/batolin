@@ -110,6 +110,8 @@ export interface LocalStatus {
     leaving_problem: string | null;
     /** The latest user.reset notice's time (Unix seconds), or null (5.11 "忘了口令"). */
     user_reset_at: number | null;
+    /** When the LAN hub was seen restored from a backup (Unix seconds), or null (0052). */
+    hub_went_back_at: number | null;
     /** The joins waiting on a LAN hub (join.list's count), or null (4.14). */
     joins_waiting: number | null;
     /** Bumped on each proposals.changed and joins.changed (batolin ui's inbox), or null. */

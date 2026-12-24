@@ -7,7 +7,7 @@ import type { Check } from "../checks.ts";
 import { answered, type HubStatus, hubDir, hubStatus } from "../hub/lan/control.ts";
 import { readHub } from "../hub/lan/hub-data.ts";
 import { discover, type Found } from "../hub/lan/mdns/service.ts";
-import { hubStanding, leftHub } from "../local/hub-standing.ts";
+import { hubContents, hubStanding, leftHub } from "../local/hub-standing.ts";
 import { VERSION } from "../version.ts";
 import { newerThanThis } from "./hub-renew.ts";
 import { visible } from "./picker.ts";
@@ -37,6 +37,10 @@ export const doctorLanHooks = {
 const MOVED_LIFE_MS = 7 * 24 * 3600_000;
 /** How long a user.reset notice is reported (orch: 7 days). */
 const USER_RESET_SHOWN_MS = 7 * 24 * 3600_000;
+/** How long a hub seen restored from a backup is reported. */
+const WENT_BACK_SHOWN_MS = 7 * 24 * 3600_000;
+/** A backup older than this is said (0052: initial value 30 days). */
+const BACKUP_OLD_MS = 30 * 24 * 3600_000;
 
 /** local.status's cloud, as these checks read it. */
 export interface LanCloud {
@@ -45,6 +49,8 @@ export interface LanCloud {
   origin: string | null;
   last_connected_at?: string | null;
   user_reset_at?: number | null;
+  hub_went_back_at?: number | null;
+  not_followed?: { origin: string; why: string } | null;
   /** Proposals waiting for this device's confirmation (4.13); null: not known. */
   confirmable?: number | null;
 }
@@ -71,6 +77,7 @@ export function lanCloudChecks(c: LanCloud | undefined, now: number): Finding[] 
   const out: Finding[] = [];
   const at = visible(c.origin ?? "the hub");
   if (c.state === "offline") {
+    const refused = c.not_followed ?? null;
     const last = c.last_connected_at ?? null;
     const lastMs = last === null ? Number.NaN : Date.parse(last);
     const when = last === null ? "never connected yet" : `last connected ${visible(last)}`;
@@ -81,9 +88,11 @@ export function lanCloudChecks(c: LanCloud | undefined, now: number): Finding[] 
       host: "cloud",
       message:
         `the LAN hub at ${at} is not online (${when}): its machine may be asleep or off` +
-        (long
-          ? "; if the hub was handed over meanwhile, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here"
-          : ""),
+        (refused !== null
+          ? `. A hub of its network at ${visible(refused.origin)} was found and is not followed (${visible(refused.why)}): waiting does not help. If it is yours, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here`
+          : long
+            ? "; if the hub was handed over meanwhile, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here"
+            : ". It is looked for on the network at intervals; batolin device connect looks now"),
     });
   }
   const waiting = waitingProposals(c.confirmable);
@@ -104,6 +113,15 @@ export function lanCloudChecks(c: LanCloud | undefined, now: number): Finding[] 
       message: `the administrator's confirm key was reset locally on the hub's machine (${new Date(reset * 1000).toISOString()}): if it was not you, look at that machine`,
     });
   }
+  const back = c.hub_went_back_at ?? null;
+  if (back !== null && now - back * 1000 < WENT_BACK_SHOWN_MS) {
+    out.push({
+      level: "info",
+      code: "hub_restored",
+      host: "cloud",
+      message: `the LAN hub was restored from a backup (seen ${new Date(back * 1000).toISOString()}), now at ${at}: what was changed on it after the backup (a device revoked, rules, a line shared or removed) may have to be done again`,
+    });
+  }
   return out;
 }
 
@@ -119,6 +137,7 @@ export async function hubMachineChecks(
   status: (dir: string) => Promise<HubStatus | null> = hubStatus,
   /** Run from a session: the hub's holder key is not read nor its status asked (operators only). */
   inSession = false,
+  now: number = Date.now(),
 ): Promise<Finding[]> {
   const dir = hubDir(home);
   const hub = readHub(dir);
@@ -183,6 +202,27 @@ export async function hubMachineChecks(
       host,
       message: `the hub could not ask the system not to sleep while idle: ${visible(s.idle_sleep.reason)}`,
     });
+  }
+  // Only with other devices to lose it, and not one handed over.
+  if (s.moved_away === null && (hubContents(home)?.others ?? 0) > 0) {
+    const b = s.last_backup;
+    const old = b !== null && now - Date.parse(b.at) > BACKUP_OLD_MS;
+    const why =
+      b === null
+        ? "has never been backed up"
+        : !b.current
+          ? "has a new certificate since its last backup, which is of no use now"
+          : old
+            ? `was last backed up at ${visible(b.at)}`
+            : null;
+    if (why !== null) {
+      out.push({
+        level: "info",
+        code: "hub_backup",
+        host,
+        message: `the LAN hub ${why}: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine`,
+      });
+    }
   }
   const listen = hub.file.listen;
   // Only an address it stopped listening on (listen.lost): a hub on loopback from the start

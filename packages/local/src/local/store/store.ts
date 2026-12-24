@@ -701,6 +701,29 @@ export class Store {
   }
 
   /**
+   * When the LAN hub of network `link` was first seen back at an earlier state, restored from a
+   * backup (decision 0052), in Unix milliseconds; null when it was not.
+   */
+  hubWentBackAt(link: string): number | null {
+    const r = this.db
+      .prepare("SELECT value FROM local_settings WHERE key = 'hub_went_back_at'")
+      .get() as { value: string } | undefined;
+    const v = r === undefined ? null : parseJson(r.value);
+    if (v === null || !v.ok || typeof v.value !== "object" || v.value === null) return null;
+    const { link: was, at } = v.value as { link?: unknown; at?: unknown };
+    return was === link && Number.isSafeInteger(at) ? (at as number) : null;
+  }
+
+  setHubWentBackAt(link: string, ms: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO local_settings (key, value) VALUES ('hub_went_back_at', ?)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(JSON.stringify({ link, at: ms }));
+  }
+
+  /**
    * The account environments each host had in the local configuration last adopted (4.13
    * "拿掉一个账号或关掉一种宿主"), canonical, by host; null when none was recorded yet. Kept across
    * restarts: an account removed while the local process was not running is still found.
