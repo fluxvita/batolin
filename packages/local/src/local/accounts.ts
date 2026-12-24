@@ -39,11 +39,13 @@ import { explicitDefault, singleLogin } from "./builtin-adapters.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { AdoptionRecord } from "./rules-store.ts";
+import { type Guarded, sandboxCovers } from "./sandbox-cover.ts";
 import { defaultArgv, defaultPrompt } from "./seat-defaults.ts";
 import {
   asTakenIn,
   builtinSeatFacts,
   type SeatHostFacts,
+  sandboxFacts,
   sessionSeatProblem,
 } from "./seat-session.ts";
 
@@ -89,6 +91,8 @@ export interface AccountsOptions {
    * (checkAgainstAdapter, once its adapter declared itself): the first problem, or null.
    */
   hostCheck?: (config: Config, host: string) => string | null;
+  /** batolin's own, which a seat's sandbox may not reach (4.8); none by default. */
+  guarded?: Guarded;
   /**
    * The accounts' identifiers and display names (accounts.json, 4.13): brought in step with the
    * configuration once it changed (an account taken out loses its identifier), and a display name
@@ -484,6 +488,18 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
         ...given("options"),
       },
     };
+    // One that would never start is not written, a person's neither (4.8). What is not valid is
+    // the configuration's to say.
+    if (typeof seat.start.cwd === "string" && Array.isArray(argv) && o.guarded !== undefined) {
+      const mode = f["permission_mode"];
+      const start = {
+        ...{ argv, cwd: seat.start.cwd, env },
+        permission_mode: typeof mode === "string" ? mode : null,
+        env_pass: Array.isArray(f["env_pass"]) ? (f["env_pass"] as string[]) : [],
+      };
+      const covers = sandboxCovers(host, sandboxFacts(host, facts), start, o.guarded);
+      if (covers !== null) throw bad(covers);
+    }
     const same = (e: unknown) => {
       const s = (e ?? {}) as Record<string, unknown>;
       return s["name"] === name && (s["line"] ?? "default") === line;

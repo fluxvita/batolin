@@ -101,10 +101,45 @@ describe("batolin doctor: the declared dsh seats", () => {
       mode: 0o600,
     });
     const r = await cli(["doctor", "--json"], s.env);
-    const checks = JSON.parse(r.stdout).checks as { code: string; message: string }[];
-    const said = (code: string) => checks.filter((c) => c.code === code).map((c) => c.message);
+    const checks = JSON.parse(r.stdout).checks as {
+      code: string;
+      level: string;
+      message: string;
+    }[];
+    const said = (code: string) =>
+      checks.filter((c) => c.code === code).map((c) => `${c.level}: ${c.message}`);
     assert.match(said("account_not_taken_in").join(), /seat dev on line team runs in/);
-    assert.match(said("sandbox_covers_batolin").join(), /^seat team:dev works in/);
+    assert.match(
+      said("sandbox_covers_batolin").join(),
+      /^error: seat dev on line team is not started: give it another/,
+    );
+  });
+
+  // Fails if a seat not started for its sandbox, whose state says so too, is said twice.
+  it("not started for its sandbox: said once, in full", async (t) => {
+    const sb = new Sandbox(t);
+    const start = {
+      ...{ argv: ["dsh"], cwd: sb.home, options: { provider: "p", model: "m" } },
+      env: { DSH_PERMISSION_MODE: "read-only" },
+    };
+    writeFileSync(
+      join(sb.home, "config.json"),
+      JSON.stringify({
+        version: 1,
+        adapters: { dsh: { env: {} } },
+        seats: [{ line: "team", name: "dev", kind: "dsh", run: "always", start }],
+      }),
+      { mode: 0o600 },
+    );
+    const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+    await local.start(identity(sb.home));
+    const env = { BATOLIN_HOME: sb.home };
+    const status = await cli(["status", "team", "--json"], env);
+    assert.match(status.stdout, /"reason": ?"sandbox_covers_batolin"/);
+    const { checks } = JSON.parse((await cli(["doctor", "--json"], env)).stdout);
+    const said = checks.filter((c: { code: string }) => c.code === "sandbox_covers_batolin");
+    assert.equal(said.length, 1);
+    assert.match(said[0].message, /write that mode as start\.permission_mode$/);
   });
 });
 

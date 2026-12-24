@@ -53,10 +53,15 @@ export interface Access {
 
 /**
  * Whether a seat in this mode needs an endpoint of its own, by its host's `seat_socket_modes`. With
- * no mode written it is in the host's own default, which is not known here: taken for one of them.
+ * no mode written it is in the host's `usual` one; that not known, it is taken for one of them.
  */
-export function needsEndpoint(modes: readonly string[] | undefined, mode: string | null): boolean {
-  return mode === null ? (modes ?? []).length > 0 : (modes ?? []).includes(mode);
+export function needsEndpoint(
+  modes: readonly string[] | undefined,
+  mode: string | null,
+  usual: string | undefined,
+): boolean {
+  const runsIn = mode ?? usual;
+  return runsIn === undefined ? (modes ?? []).length > 0 : (modes ?? []).includes(runsIn);
 }
 
 /**

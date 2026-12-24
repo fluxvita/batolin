@@ -76,6 +76,13 @@ async function serve(t: TestContext) {
   return { sb, home, elsewhere, env };
 }
 
+/** A profile as dsh leaves one: with its package.json. */
+function dshProfile(dshHome: string, name: string): void {
+  const dir = join(dshHome, "profiles", name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "package.json"), "{}");
+}
+
 async function cli(argv: string[], env: NodeJS.ProcessEnv) {
   const out: string[] = [];
   const err: string[] = [];
@@ -1052,7 +1059,7 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
   it("a profile with an older batolin's plugin: brought up to date", async (t) => {
     const s = await serve(t);
     const profiles = join(s.home, ".dsh", "profiles");
-    for (const p of ["web", "tui"]) mkdirSync(join(profiles, p), { recursive: true });
+    for (const p of ["web", "tui"]) dshProfile(join(s.home, ".dsh"), p);
     const says = join(s.home, "dsh-does");
     const calls = join(s.home, "dsh-calls.log");
     const dsh = join(s.home, "dsh");
@@ -1167,14 +1174,20 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
     ]);
   });
 
-  // Fails if, with --yes, a profile not named with --dsh-profile gets the plugin, the named one
+  // Fails if a directory that is no profile by dsh's rule is one here, or, with --yes, a profile
+  // not named with --dsh-profile gets the plugin, the named one
   // does not (dsh's own `plugin add`, then recorded in accounts.json), a profile with it already
   // is not shown so, or a named profile that does not exist is not a usage error.
   it("--dsh-profile: only those named; recorded; a missing one refused", async (t) => {
     const s = await serve(t);
     const dshHome = join(s.home, ".dsh");
-    for (const p of ["web", "dsh-tui"])
-      mkdirSync(join(dshHome, "profiles", p), { recursive: true });
+    for (const p of ["web", "dsh-tui"]) dshProfile(dshHome, p);
+    // Not profiles: what dsh links its packages in, a hidden one, one dsh never made, a file, a link.
+    dshProfile(dshHome, "node_modules");
+    dshProfile(dshHome, ".old");
+    mkdirSync(join(dshHome, "profiles", "empty"));
+    writeFileSync(join(dshHome, "profiles", "notes"), "");
+    symlinkSync(join(dshHome, "profiles", "web"), join(dshHome, "profiles", "linked"));
     const bin = join(s.home, "dsh-bin");
     mkdirSync(bin, { recursive: true });
     const log = join(s.home, "dsh-calls.log");
@@ -1226,6 +1239,8 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
     );
     assert.equal(missing.code, EXIT.usage, missing.stderr);
     assert.match(missing.stderr, /has no profile nope/);
+    const never = ["account", "add", "--host", "dsh", "--profile", "node_modules", "--yes"];
+    assert.equal((await cli(never, s.env)).code, EXIT.usage);
   });
 });
 
@@ -1474,7 +1489,7 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
   /** A dsh with these profiles, its account taken in; what it was run with. */
   async function withDsh(t: TestContext, profiles: string[]) {
     const s = await serve(t);
-    for (const p of profiles) mkdirSync(join(s.home, ".dsh", "profiles", p), { recursive: true });
+    for (const p of profiles) dshProfile(join(s.home, ".dsh"), p);
     const log = join(s.home, "dsh-calls.log");
     const dsh = join(s.home, "dsh");
     // Makes the profile it is told to, as dsh does with --from-default-profile.

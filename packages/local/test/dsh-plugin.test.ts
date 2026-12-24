@@ -76,6 +76,7 @@ async function setup(
     onPublish?: ChannelOptions["onPublish"];
     agents?: Map<string, unknown>;
     toolTimeoutMs?: number;
+    isAccount?: ChannelOptions["isAccount"];
     /** dsh's defineTool refuses the tool (a dsh the tool's definition does not suit). */
     defineToolThrows?: string;
   } = {},
@@ -114,7 +115,7 @@ async function setup(
     path: socketPath,
     version: "0.3.0",
     log: (l) => logs.push(l),
-    isAccount: () => true,
+    isAccount: o.isAccount ?? (() => true),
     ...(o.onPublish === undefined ? {} : { onPublish: o.onPublish }),
   });
   const handlers = new Map<string, ((...a: unknown[]) => void)[]>();
@@ -367,6 +368,27 @@ test("a plugin of another major version is refused and stops trying", async (t) 
   await until(() => s.channel.refusals.length === 1);
   await new Promise((r) => setTimeout(r, 100));
   assert.equal(s.channel.refusals.length, 1, "not retried");
+});
+
+// Fails if a dsh opened before its account was taken in, or whose account was taken out and in
+// again, is not heard once it is, without starting again.
+test("its account taken in later: heard then, by itself", async (t) => {
+  let taken = false;
+  const s = await setup(t, { isAccount: () => taken });
+  await s.channel.listen();
+  s.start();
+  s.emit("agent/created", { agent: agent(S1) });
+  await until(() => s.channel.refusals.length === 1);
+  assert.equal(s.channel.sessions().size, 0);
+  taken = true;
+  s.channel.recheck();
+  await until(() => s.channel.sessions().size === 1);
+  taken = false;
+  s.channel.recheck();
+  await until(() => s.channel.sessions().size === 0);
+  taken = true;
+  s.channel.recheck();
+  await until(() => s.channel.sessions().size === 1);
 });
 
 test("while the adapter cannot be reached it retries with a doubling wait, up to a ceiling", async (t) => {

@@ -128,11 +128,16 @@ test("over: closed", () => {
 // that has sandboxes; or a host without any, or a mode without one, is given an endpoint.
 test("which seats need one: by the modes the host declares", () => {
   const modes = ["read-only", "workspace-write"];
-  assert.equal(needsEndpoint(modes, "read-only"), true);
-  assert.equal(needsEndpoint(modes, null), true);
-  assert.equal(needsEndpoint(modes, "danger-full-access"), false);
+  assert.equal(needsEndpoint(modes, "read-only", "open"), true);
+  assert.equal(needsEndpoint(modes, "danger-full-access", "read-only"), false);
+  // None written: by the host's own, or, that not known, as if it were one of them.
+  assert.equal(needsEndpoint(modes, null, "read-only"), true);
+  assert.equal(needsEndpoint(modes, null, "danger-full-access"), false);
+  assert.equal(needsEndpoint(modes, null, undefined), true);
   for (const none of [undefined, []]) {
-    for (const mode of [null, "read-only"]) assert.equal(needsEndpoint(none, mode), false);
+    for (const mode of [null, "read-only"]) {
+      assert.equal(needsEndpoint(none, mode, undefined), false);
+    }
   }
 });
 

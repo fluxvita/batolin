@@ -375,6 +375,10 @@ test("a front end whose plugin is refused: its commands are a session's all the 
 // Fails if the local process starts a seat whose sandbox writes with what its session can write
 // on PATH: the program run here writes down the one it got (4.11).
 test("a seat batolin starts: PATH without its working directory", async (t) => {
+  // On Linux this test's data directory is in /tmp, which such a seat could write (4.8).
+  if (`${realpathSync(tmpdir())}/`.startsWith(`${realpathSync("/tmp")}/`)) {
+    return t.skip("the data directory would be in /tmp: such a seat is not started");
+  }
   let got = "";
   const r = await rig(t, (dir) => {
     got = join(dir, "got");
@@ -396,9 +400,6 @@ test("a seat batolin starts: PATH without its working directory", async (t) => {
   });
   await r.start();
   await until(() => existsSync(got));
-  // batolin is not on what is left: its fixed entry, last; not in /tmp, where this test is on Linux.
-  const entry = `${r.data}/`.startsWith(`${realpathSync("/tmp")}/`)
-    ? ""
-    : `:${join(r.data, "bin")}`;
-  assert.equal(readFileSync(got, "utf8"), `/usr/bin:/bin${entry}`);
+  // batolin is not on what is left: its fixed entry, last.
+  assert.equal(readFileSync(got, "utf8"), `/usr/bin:/bin:${join(r.data, "bin")}`);
 });

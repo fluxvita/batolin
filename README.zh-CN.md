@@ -32,7 +32,7 @@ npm install --global @fluxvita/batolin
 btl start          # btl 是 batolin 的短名
 ```
 
-`btl start` 启动 batolin 的本机进程，找出你的 Claude 账号、问一次要接入哪些（给每个装上 batolin 的 hook），问这个项目在哪个 line 上（这里用 `default`），最后整体检查一遍。它还在每个账号里放一份 batolin 的 skill，会话遇到派活、等别的会话这类任务时会自己去读用法。然后在两个终端里各开一个 Claude Code 会话，给它们起名：第一个里运行 `/rename default:orch`，第二个里运行 `/rename default:review`。几秒后 `btl status` 会把两个都列成席位。然后在 `orch` 里说：
+`btl start` 启动 batolin 的本机进程，找出你的 Claude 账号、问一次要接入哪些（给每个装上 batolin 的 hook），问这个项目在哪个 line 上（这里用 `default`），最后整体检查一遍。它还在每个账号里放一份 batolin 的 skill，会话遇到派活、等别的会话这类任务时会自己去读用法。然后在两个终端里各开一个 Claude Code 会话，对第一个说「加入 batolin 的 default 这条 line，当 orch」，对第二个说同样的话，当 `review`。`btl status` 就会把两个都列成席位。然后在 `orch` 里说：
 
 > Run `batolin guide`. Then ask the review seat to review the change in src/parser.ts, wait until it is done, and tell me what it said.
 
@@ -40,7 +40,7 @@ btl start          # btl 是 batolin 的短名
 
 这个 line 的规则（默认值）在 `~/.batolin/lines/<line>/rules.json`；`btl rules show` 打出实际生效的规则。
 
-完整的走一遍（第二个 Claude 账号、有消息时才由 batolin 拉起的席位、出问题时怎么查）见 [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.1/docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.1/docs/getting-started.md)）。
+完整的走一遍（第二个 Claude 账号、有消息时才由 batolin 拉起的席位、出问题时怎么查）见 [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.2/docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.2/docs/getting-started.md)）。
 
 ## 状态和限制
 
@@ -81,7 +81,7 @@ npm uninstall --global @fluxvita/batolin
 
 ## 文档
 
-- 上手（一台电脑，再经局域网中枢连几台）：[`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.1/docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.1/docs/getting-started.md)）
+- 上手（一台电脑，再经局域网中枢连几台）：[`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.2/docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.2/docs/getting-started.md)）
 - 规格：[`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
 - 第一版范围和里程碑：[`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
 - 全部文档：[`docs/zh-CN/README.md`](docs/zh-CN/README.md)

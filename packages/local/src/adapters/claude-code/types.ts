@@ -62,6 +62,8 @@ export interface AdapterDeclaration {
   permission_modes: string[];
   /** Those of permission_modes that skip confirmation (4.11). */
   skip_permission_modes: string[];
+  sandbox_write_modes?: string[];
+  default_permission_mode?: string;
   read_only_permission_modes?: string[];
   seat_socket_modes?: string[];
   /**

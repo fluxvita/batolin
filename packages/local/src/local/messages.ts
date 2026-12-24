@@ -41,7 +41,7 @@ import { type LauncherView, launcherNoticeFields } from "../launcher/view.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import { ulid } from "../ulid.ts";
 import type { RequestContext } from "./connections.ts";
-import { type Notice, notice } from "./format.ts";
+import { type ClaimedHow, type Notice, notice } from "./format.ts";
 import { resolveMessageId } from "./message-ids.ts";
 import type { NamePolicy } from "./policy.ts";
 import type { SeatState } from "./states.ts";
@@ -947,9 +947,9 @@ export class Messages {
    * seat, saying which seat on which line it now is. Passive as every `$sys` notice: it goes in
    * with the next batch, never waking the session for itself.
    */
-  claimedNotice(line: string, seat: string, ownEndpoint = false): void {
+  claimedNotice(line: string, seat: string, how: ClaimedHow = {}): void {
     const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
-    this.sendNotice(line, rules, { kind: "claimed", seat, line, ownEndpoint });
+    this.sendNotice(line, rules, { kind: "claimed", seat, line, ...how });
   }
 
   /** A sandboxed seat's session no longer reaches batolin: somebody joined its line (4.11). */

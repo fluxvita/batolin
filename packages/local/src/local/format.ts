@@ -476,6 +476,22 @@ function isHidden(cp: number): boolean {
 
 // ---- system notices (4.6): fixed templates; only values with a fixed syntax go in ----
 
+/** What more a claimed notice says (4.6). */
+export interface ClaimedHow {
+  /** It is in a sandbox that reaches batolin, on an endpoint of its own, and no more (4.14). */
+  ownEndpoint?: boolean;
+  /** Back in the seat it joined, opened again (4.2). */
+  again?: boolean;
+  /** The line is new, made by this: the others here, so that a name mistyped is seen. */
+  newLine?: readonly string[];
+}
+
+function newLineText(others: readonly string[]): string {
+  if (!others.every((l) => isName(l))) throw new Error("not line names");
+  const rest = others.length === 0 ? "" : ` (other lines on this computer: ${others.join(", ")})`;
+  return `a line made just now by that name${rest}`;
+}
+
 /** The notices the local process sends a seat, with the values their template takes. */
 export type Notice =
   /** A message stopped at `failed` after the attempts limit (4.14 "收件的各步"). */
@@ -540,8 +556,7 @@ export type Notice =
    */
   | { kind: "reply_closed"; seat: string; line: string }
   /** A session was taken for this seat (4.6, 4.13 as of !270): which seat it is now. */
-  /** `ownEndpoint`: it is in a sandbox that reaches batolin, on an endpoint of its own, and no more. */
-  | { kind: "claimed"; seat: string; line: string; ownEndpoint?: boolean }
+  | ({ kind: "claimed"; seat: string; line: string } & ClaimedHow)
   /**
    * The state of a seat changed (`$sys.seat.<seat>`, 4.7): the body is one line, with the
    * launcher's code and its numbers, times and host kind (launcherNoticeFields: never `path`
@@ -717,7 +732,8 @@ export function notice(
       return {
         subject: inbox,
         body:
-          `this session is now seat ${n.seat} on line ${n.line}; ` +
+          `this session is ${n.again === true ? "again" : "now"} seat ${n.seat} on line ${n.line}` +
+          `${n.newLine === undefined ? "" : `, ${newLineText(n.newLine)}`}; ` +
           "for how to use batolin, run: batolin guide\n" +
           (n.ownEndpoint === true
             ? "This session's sandbox reaches batolin and nothing else on the network: installing " +

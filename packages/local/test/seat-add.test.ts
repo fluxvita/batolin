@@ -191,8 +191,13 @@ describe("batolin seat add", () => {
     const { env, calls } = fakeDsh(sb.home);
     const dshHome = join(sb.home, ".dsh");
     mkdirSync(join(dshHome, "profiles"), { recursive: true });
+    // Without a sandbox: a test's data directory is in a temporary one (4.8).
+    const open = ["--permission-mode", "danger-full-access"];
     const add = (more: string[]) =>
-      cli(["seat", "add", "team:coder", "--host", "dsh", "--cwd", sb.home, "--yes", ...more], env);
+      cli(
+        ["seat", "add", "team:coder", "--host", "dsh", "--cwd", sb.home, "--yes", ...open, ...more],
+        env,
+      );
     const none = await add([]);
     assert.equal(none.code, EXIT.usage);
     assert.match(none.stderr, /needs --provider/);
@@ -737,6 +742,30 @@ describe("batolin seat add as a session", () => {
     assert.deepEqual(written?.start.argv, ["claude"]);
   });
 
+  // Fails if a dsh seat that would never start, its sandbox writing batolin's data directory, is
+  // written, a profile made for it, or a person's is let through; or one elsewhere is refused.
+  it("a sandbox that could write batolin's own: not declared", async (t) => {
+    const sb = await serve(t);
+    const home = realpathSync(sb.home);
+    const { env, calls } = fakeDsh(home);
+    const add = (cwd: string, ...more: string[]) =>
+      cli(
+        [
+          ...["seat", "add", "team:dev", "--host", "dsh", "--cwd", cwd, "--yes"],
+          ...["--provider", "p", "--model", "m", ...more],
+        ],
+        env,
+      );
+    for (const cwd of [home, join(home, "..")]) {
+      const r = await add(cwd);
+      assert.equal(r.code, EXIT.usage, r.stderr);
+      assert.match(r.stderr, /give it another working directory.*workspace-write.*data directory/);
+      assert.equal(seatsOf(home), undefined);
+      assert.equal(existsSync(calls), false, "dsh not run");
+    }
+    assert.equal((await add(home, "--permission-mode", "read-only")).code, EXIT.ok);
+  });
+
   // Fails if what a session may not declare is written, or a dsh profile, a backup or a record is
   // left behind, when only the command line can tell that it is a session's (its variables
   // cleared: the local process takes the connection for an operator's); or if a person's seat
@@ -760,7 +789,11 @@ describe("batolin seat add as a session", () => {
     writeFileSync(join(home, "config.json"), config, { mode: 0o600 });
     const run = (session: boolean, target: string, host: string, more: string[]) =>
       cli(
-        ["seat", "add", target, "--host", host, "--cwd", home, "--yes", ...more],
+        [
+          ...["seat", "add", target, "--host", host, "--cwd", home, "--yes", ...more],
+          // A person's without a sandbox: a test's data directory is in a temporary one (4.8).
+          ...(session || host !== "dsh" ? [] : ["--permission-mode", "danger-full-access"]),
+        ],
         env,
         "",
         session,
@@ -822,10 +855,6 @@ describe("batolin seat add as a session", () => {
     // line of its own.
     const none = await run(false, "team:none", "dsh", model);
     assert.equal(none.stderr.match(/not taken in/g)?.length, 1, none.stderr);
-    // Where it works is batolin's data directory here (4.13): said, a read-only one apart.
-    const covers = /^batolin: seat team:none works in .*, which is your home directory/m;
-    assert.match(none.stderr, covers);
-    assert.doesNotMatch(ok.stderr, /its sandbox does not keep it/);
     assert.doesNotMatch(none.stderr, /\?/);
     assert.ok(
       none.stderr.includes(`its account: ${join(home, ".dsh")} (the host's own`),

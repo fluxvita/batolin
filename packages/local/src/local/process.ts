@@ -107,9 +107,11 @@ import {
 } from "./resident.ts";
 import { rulesDraftHandlers } from "./rules-draft.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
+import { guardedBy, sandboxCovers } from "./sandbox-cover.ts";
 import { needsEndpoint, othersOn, SeatAccess } from "./seat-access.ts";
 import { seatControlHandlers } from "./seat-control.ts";
 import { SeatEndpoints } from "./seat-endpoints.ts";
+import { sandboxFacts } from "./seat-session.ts";
 import { setupHandlers } from "./setup.ts";
 import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
@@ -404,17 +406,7 @@ export class LocalProcess {
       hasLeft: (session) => this.adapters?.hasLeft(session) ?? false,
       cleared: (host, sessionId, above) => this.adapters?.cleared(host, sessionId, above) ?? [],
       judgeJoined: (host) => this.adapters?.joined.freed(host),
-      // The current line too: a person chose it, though nothing may be on it yet (4.13).
-      ...(store === null
-        ? {}
-        : {
-            knownLines: () => [
-              ...new Set([
-                ...(this.status?.listedLines() ?? []),
-                ...["default", store.currentLine() ?? "default"],
-              ]),
-            ],
-          }),
+      ...(store === null ? {} : { knownLines: () => this.knownLines(store) }),
       recordJoin: (line, seat, by, pidStart) =>
         this.adapters?.recordJoin(line, seat, by, pidStart) ?? false,
       sessionName: (line, seat) => this.adapters?.sessionName(line, seat) ?? null,
@@ -509,13 +501,17 @@ export class LocalProcess {
     const messages = this.messages;
     // A session taken for a seat by its name is told which seat it now is (4.13 as of !270).
     if (this.adapters !== null && messages !== null) {
-      this.adapters.onClaimed = (line, seat) =>
-        messages.claimedNotice(line, seat, this.launcher?.ownEndpoint(line, seat) === true);
+      this.adapters.onClaimed = (line, seat, how) => {
+        const ownEndpoint = this.launcher?.ownEndpoint(line, seat) === true;
+        messages.claimedNotice(line, seat, { ...how, ...(ownEndpoint ? { ownEndpoint } : {}) });
+      };
+      this.adapters.listedLines = () => this.status?.listedLines() ?? [];
+      this.adapters.knownLines = () => (store === null ? [] : this.knownLines(store));
       this.adapters.lineExists = (line) => line === "default" || this.lineExists(line);
     }
     // A session of a host that cannot hint at its start, registering itself (4.6, 4.14).
     if (messages !== null) {
-      this.callers.claimedNotice = (line, seat) => messages.claimedNotice(line, seat);
+      this.callers.claimedNotice = (line, seat, how) => messages.claimedNotice(line, seat, how);
     }
     // What became of a message out for the relay: told to its sender (5.10 msg.send).
     if (extra.outbox !== undefined && messages !== null && store !== null) {
@@ -927,7 +923,10 @@ export class LocalProcess {
         // The accounts paused (4.16): none until pausing is built (the field is there, empty).
         paused_accounts: [],
         ...(caller.kind === "operator"
-          ? { joins_refused: this.adapters?.joined.refused().slice(0, REFUSED_MAX) ?? [] }
+          ? {
+              joins_refused: this.adapters?.joined.refused().slice(0, REFUSED_MAX) ?? [],
+              unclaimed_names: this.adapters?.unclaimedNames() ?? [],
+            }
           : {}),
         cloud: {
           ...(this.cloud?.status() ?? {
@@ -1231,6 +1230,7 @@ export class LocalProcess {
                   configuredAccounts(extra.config?.view().config ?? null, null, (h) =>
                     this.declarations.get(h),
                   ),
+                guarded: guardedBy(this.paths.home),
                 hostCheck: (config, host) => {
                   const d = this.declarations.get(host);
                   if (d === undefined) return null;
@@ -1342,7 +1342,14 @@ export class LocalProcess {
       });
     return new SeatAccess({
       endpoints: this.seatEndpoints,
-      needs: (host, mode) => needsEndpoint(this.declarations.get(host)?.seat_socket_modes, mode),
+      needs: (host, mode) => {
+        const d = this.declarations.get(host);
+        return needsEndpoint(
+          d?.seat_socket_modes,
+          mode,
+          sandboxFacts(host, d).default_permission_mode,
+        );
+      },
       others: (line) => othersOn(lines, line),
       onClosed: (l, why) => {
         record(l, why);
@@ -1639,6 +1646,15 @@ export class LocalProcess {
       read: this.envReader,
       sessionOnly: [...SESSION_VARIABLES, ...(this.store?.sessionOnlyEnv() ?? [])],
     });
+  }
+
+  /**
+   * The lines a session is on without making one (4.13): those listed here, default, and the
+   * current one, which a person chose though nothing may be on it yet.
+   */
+  private knownLines(store: Store): string[] {
+    const more = ["default", store.currentLine() ?? "default"];
+    return [...new Set([...(this.status?.listedLines() ?? []), ...more])];
   }
 
   /**
@@ -1951,6 +1967,8 @@ export function openLauncher(
     usage: NO_USAGE_LIMITS,
   },
 ): Launcher {
+  const guarded = guardedBy(paths.home);
+  const factsOf = (host: string) => sandboxFacts(host, shared.declarations.get(host));
   return new Launcher({
     disabled: () => isDisabled(paths.home),
     config: stores.config,
@@ -1969,6 +1987,7 @@ export function openLauncher(
       );
     },
     notTakenIn: (kind, env, config) => notTakenIn(config, kind, shared.declarations.get(kind), env),
+    covers: (kind, start) => sandboxCovers(kind, factsOf(kind), start, guarded),
     accountName: (kind, env, config) =>
       spelledDefault(config, kind, shared.declarations.get(kind), env),
     records: store.launcher,
@@ -1994,6 +2013,7 @@ export function openLauncher(
     accountEnv: (host) => shared.declarations.get(host)?.account_env ?? [],
     seatEnv: (host, start, env) =>
       seatEnv(host, start, env, {
+        facts: factsOf(host),
         entryDir: join(paths.home, "bin"),
         hostExe: currentHosts(paths.home)[host]?.exe ?? null,
       }),

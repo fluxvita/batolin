@@ -33,10 +33,17 @@ import { hookEntryProblems } from "../../hook-entry.ts";
 import { hubDir } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
-import { currentHosts, goneHost } from "../../local/host-exe.ts";
+import { goneHost } from "../../local/host-exe.ts";
+import {
+  type Guarded,
+  guardedBy,
+  SANDBOX_COVERS,
+  sandboxCovers,
+} from "../../local/sandbox-cover.ts";
+import { builtinSeatFacts } from "../../local/seat-session.ts";
 import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
-import { NO_BATOLIN, sandboxWrites } from "../../local/writable.ts";
+import { NO_BATOLIN, type SandboxFacts, writingSandbox } from "../../local/writable.ts";
 import {
   type Config,
   type DeclaredSeat,
@@ -55,7 +62,6 @@ import {
   type LanCloud,
   lanCloudChecks,
 } from "../doctor-lan.ts";
-import { sandboxChecks } from "../doctor-sandbox.ts";
 import { seatKey, type UntrustedSeat, untrustedSeats } from "../doctor-trust.ts";
 import { wildcardChecks } from "../doctor-wildcard.ts";
 import { hookChecks } from "../hook-check.ts";
@@ -459,12 +465,16 @@ export function seatChecks(
     if (o.launcher?.code === "start_failed") {
       const l = o.launcher;
       const why = `${shown(l.reason ?? "no code")}${l.message ? `: ${shown(l.message)}` : ""}`;
+      // Judged anew at every plan: nothing to clear (4.8).
+      const covers = l.reason === SANDBOX_COVERS;
       found.push({
-        level: "warning",
-        code: "start_failed",
+        level: covers ? "error" : "warning",
+        code: covers ? SANDBOX_COVERS : "start_failed",
         host: o.line,
-        message:
-          l.retry === "on_message"
+        ...(covers ? { line: o.line, seat: o.seat } : {}),
+        message: covers
+          ? `${where} is not started${l.message ? `: ${shown(l.message)}` : ""}`
+          : l.retry === "on_message"
             ? `${where} could not be started at ${shown(l.at ?? "-")} (${why}); it is tried again when a message can wake it, or now with batolin seat clear ${o.seat} --line ${o.line}`
             : `${where} failed: it could not be started at ${shown(l.at ?? "-")} (${why}) and is not tried again; once the cause is dealt with, run batolin seat clear ${o.seat} --line ${o.line}`,
       });
@@ -517,6 +527,35 @@ export function modeInArgvChecks(
       host: "claude-code",
       message: `the seat ${line}:${name} gives --permission-mode in start.argv, which batolin does not read: write it as start.permission_mode, or a read-only seat is not kept from changing batolin's configuration`,
     }));
+}
+
+/**
+ * Declared seats, wildcard ones too, whose sandbox could write batolin's own: not started (4.8).
+ * Before one is tried; the state object of one that is declared says the same.
+ */
+export function coveringChecks(
+  config: Pick<Config, "seats" | "wildcards">,
+  guarded: Guarded,
+  factsOf: (host: string) => SandboxFacts | undefined = builtinSeatFacts,
+): Finding[] {
+  return [
+    ...config.seats.map((s) => ({ ...s, named: s.name })),
+    ...config.wildcards.map((w) => ({ ...w, named: `${w.prefix}…` })),
+  ].flatMap(({ line, named, kind, start }) => {
+    const why = start === null ? null : sandboxCovers(kind, factsOf(kind), start, guarded);
+    return why === null
+      ? []
+      : [
+          {
+            level: "error" as const,
+            code: SANDBOX_COVERS,
+            host: kind,
+            line,
+            seat: named,
+            message: `seat ${shown(named)} on line ${line} is not started: ${seen(why)}`,
+          },
+        ];
+  });
 }
 
 /** How far back doctor looks for callers whose processes could not be read. */
@@ -909,12 +948,6 @@ export async function doctorReport(
       config = text === null ? null : (validateConfig(text).config ?? null);
       enabled = config?.adapters.get("antigravity")?.enabled === true;
       checks.push(...accountChecks(config, ctx.env));
-      checks.push(
-        ...sandboxChecks(config, {
-          ...{ dataDir: own.home, env: ctx.env },
-          dsh: currentHosts(own.home)["dsh"]?.exe ?? null,
-        }),
-      );
       checks.push(...modeInArgvChecks(config?.seats ?? []));
     } catch {
       // Not readable: the rules checks say why.
@@ -957,7 +990,9 @@ export async function doctorReport(
     // last events.
     for (const { seat } of objects) {
       const mine = (d: { line: string; start: Start | null; kind: string }) =>
-        d.line === line && d.start !== null && sandboxWrites(d.kind, d.start.permission_mode);
+        d.line === line &&
+        d.start !== null &&
+        writingSandbox(builtinSeatFacts(d.kind), d.start.permission_mode) !== null;
       const declared =
         config?.seats.some((d) => d.name === seat && mine(d)) ||
         config?.wildcards.some((d) => seat.startsWith(d.prefix) && mine(d));
@@ -1042,6 +1077,15 @@ export async function doctorReport(
 
   if (!seated.some((l) => l.line === "default")) {
     await failedOn(await ctx.connect({ line: "default" }));
+  }
+  // Every declared seat, wildcard ones too, in full: a state object keeps the beginning only.
+  if (config !== null) {
+    const covering = coveringChecks(config, guardedBy(own.home, ctx.env));
+    const said = new Set(covering.map((c) => `${c["line"]}:${c["seat"]}`));
+    const others = checks.filter(
+      (c) => c.code !== SANDBOX_COVERS || !said.has(`${c["line"]}:${c["seat"]}`),
+    );
+    checks.splice(0, checks.length, ...others, ...covering);
   }
   checks.push(...lookupChecks(failed, started));
 
