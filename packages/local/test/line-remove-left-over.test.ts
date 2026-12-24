@@ -67,9 +67,9 @@ it("the same from the command line: one question, one y", async (t) => {
   t.after(() => Object.assign(lineRemoveHooks, kept));
   const asked: string[] = [];
   lineRemoveHooks.interactive = () => true;
-  lineRemoveHooks.ask = async (_ctx, question) => {
+  lineRemoveHooks.yes = async (_ctx, question) => {
     asked.push(question);
-    return "y";
+    return true;
   };
   lineRemoveHooks.choose = async () => assert.fail("it is not the current line");
   const btl = async (...argv: string[]) => {
