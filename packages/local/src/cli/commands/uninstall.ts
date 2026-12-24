@@ -24,9 +24,10 @@ import { existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
-import { type CloudFile, readCloudFile } from "../../cloud/cloud-file.ts";
+import type { CloudFile } from "../../cloud/cloud-file.ts";
 import { lookForIt, upstreamForEnv } from "../../cloud/deployment.ts";
 import { abortableSleep } from "../../cloud/join.ts";
+import { theRegistration } from "../../cloud/registrations.ts";
 import { existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
 import { DISABLED_FILE, pathsFor, prepareHome, resolveHome } from "../../home.ts";
@@ -303,7 +304,7 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       }
       // batolin's dsh plugin, in the profiles accounts.json records (read directly, 4.11 "dsh").
       const dshPlugins = recordedDshProfiles(home, warn);
-      const cloud = readCloudFile(home);
+      const cloud = theRegistration(home).cloud;
       const revoke = purge && cloud.kind === "present";
       // 5.11: this computer is a LAN hub (hub/ here). Its process is stopped with the local
       // process, its enabled mark kept; its data stays unless --purge-hub: deleting it ends the

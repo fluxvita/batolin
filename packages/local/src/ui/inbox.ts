@@ -31,7 +31,7 @@ import {
 import { oldHubWithin, onceConnected } from "../cli/hub-connection.ts";
 import { visible } from "../cli/picker.ts";
 import { RequestError } from "../client.ts";
-import { readCloudFile } from "../cloud/cloud-file.ts";
+import { theRegistration } from "../cloud/registrations.ts";
 import { type Candidate, candidates, DEFAULT_PORT } from "../hub/lan/addresses.ts";
 import { canonicalize } from "../hub/proposals/jcs.ts";
 import type { Presence } from "./presence.ts";
@@ -111,7 +111,7 @@ export class UiInbox {
 
   /** The LAN hub's network id; not_lan when this device is not on one. */
   private lan(): string {
-    const c = this.o.home === null ? null : readCloudFile(this.o.home);
+    const c = this.o.home === null ? null : theRegistration(this.o.home).cloud;
     if (c?.kind !== "present" || c.file.mode !== "lan" || !c.file.network_id) {
       throw new RequestError({
         code: "not_lan",
@@ -230,7 +230,7 @@ export class UiInbox {
   }
 
   private deviceId(): string {
-    const c = readCloudFile(this.o.home as string);
+    const c = theRegistration(this.o.home as string).cloud;
     return c.kind === "present" ? c.file.device_id : "";
   }
 
@@ -327,7 +327,11 @@ export class UiInbox {
     networkId: string,
     control: Control = this.o.control,
   ): Promise<Record<string, unknown>> {
-    const key = await this.o.presence.unlock(this.o.session, this.o.home as string, passphrase);
+    const key = await this.o.presence.unlock(
+      this.o.session,
+      theRegistration(this.o.home as string).dir,
+      passphrase,
+    );
     const hash = createHash("sha256").update(canonicalize(content)).digest();
     return answerChallenge({ networkId, control }, { id, kind, hash, key });
   }

@@ -7,6 +7,7 @@ import type { Writable } from "node:stream";
 import type { Client } from "../client.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import { UNSEEN } from "../cloud/join.ts";
+import { theRegistration } from "../cloud/registrations.ts";
 import { readConfirmKey } from "../confirm-key.ts";
 import { thumbprint } from "../hub/jws.ts";
 
@@ -84,7 +85,7 @@ async function withoutOwnKey(
   let key: string | null = null;
   try {
     device = await deviceId();
-    const file = readConfirmKey(home);
+    const file = readConfirmKey(theRegistration(home).dir);
     if (file !== null) key = thumbprint(file.public_jwk);
   } catch {
     // Not there, or not to be read: every notice told.

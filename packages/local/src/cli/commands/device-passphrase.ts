@@ -5,6 +5,7 @@
 // command's environment and process tree: it needs no local process, and never asks one.
 
 import { RequestError } from "../../client.ts";
+import { theRegistration } from "../../cloud/registrations.ts";
 import {
   ConfirmKeyError,
   changePassphrase,
@@ -33,9 +34,9 @@ export const devicePassphrase: Command = {
         message: "batolin device passphrase is for operators: run it in your own terminal",
       });
     }
-    const home = prepareHome(resolveHome(ctx.env)).path;
+    const { dir } = theRegistration(prepareHome(resolveHome(ctx.env)).path);
     try {
-      if (readConfirmKey(home) === null) {
+      if (readConfirmKey(dir) === null) {
         throw new RequestError({
           code: "not_found",
           message:
@@ -55,7 +56,7 @@ export const devicePassphrase: Command = {
       });
       if (old === null) return nothing();
       // The current one checked before a new one is asked for.
-      const current = readConfirmKey(home);
+      const current = readConfirmKey(dir);
       if (current === null) throw new ConfirmKeyError("this device has no confirm key");
       unlockConfirmKey(current, old);
       const next = await askPassphrase(ctx, {
@@ -67,7 +68,7 @@ export const devicePassphrase: Command = {
       if (next === null) return nothing();
       const problem = passphraseProblem(next);
       if (problem !== null) throw new UsageError(problem);
-      changePassphrase(home, old, next);
+      changePassphrase(dir, old, next);
     } catch (e) {
       if (e instanceof ConfirmKeyError) {
         throw new RequestError({ code: "bad_request", message: e.message });

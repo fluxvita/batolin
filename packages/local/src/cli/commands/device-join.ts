@@ -11,7 +11,6 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { RequestError } from "../../client.ts";
 import { CloudAddressError, cloudAddress } from "../../cloud/address.ts";
-import { type CloudFile, readCloudFile } from "../../cloud/cloud-file.ts";
 import {
   abortableSleep,
   deviceNameProblem,
@@ -20,6 +19,11 @@ import {
   type Pending,
 } from "../../cloud/join.ts";
 import { joinedAlready, joinLan, type LanJoined } from "../../cloud/lan-join.ts";
+import {
+  newRegistrationDir,
+  theRegistration,
+  type UsableRegistration,
+} from "../../cloud/registrations.ts";
 import {
   CONFIRM_KEY_FILE,
   ConfirmKeyError,
@@ -295,9 +299,9 @@ const isTerminal = (ctx: CommandContext) =>
  * What a rejoin starts from: this device's cloud.json for a LAN hub, its key the one it names,
  * and a confirm key (the one the hub has for it). Else a refusal: nothing is sent.
  */
-function rejoining(home: string): CloudFile {
-  const state = readCloudFile(home);
-  const key = readDeviceKey(home);
+function rejoining(home: string): UsableRegistration {
+  const { dir, cloud: state } = theRegistration(home);
+  const key = readDeviceKey(dir);
   if (
     state.kind !== "present" ||
     state.file.mode !== "lan" ||
@@ -310,13 +314,13 @@ function rejoining(home: string): CloudFile {
         "this device has not joined a LAN hub: nothing to rejoin (batolin device join --lan)",
     });
   }
-  if (readConfirmKey(home) === null) {
+  if (readConfirmKey(dir) === null) {
     throw new RequestError({
       code: "not_found",
       message: "this device has no confirm key: it joins anew (batolin device join --lan)",
     });
   }
-  return state.file;
+  return { dir, file: state.file };
 }
 
 /**
@@ -370,6 +374,8 @@ async function joinLanCommand(
   const home = prepareHome(resolveHome(ctx.env)).path;
   // A rejoin (5.11 "移交中枢"): this device as it joined, with its confirm key; nothing made.
   const had = rejoin ? rejoining(home) : undefined;
+  // Its keys with it: those of a registration there already are never another's (0043).
+  const dir = had?.dir ?? newRegistrationDir(home);
   // Joined already, or to another hub: said before any passphrase is asked or key made.
   // In --json the steps are likely run off a terminal, where the account must be said.
   const into = account ?? (ctx.json ? "lan:<name>" : null);
@@ -380,7 +386,7 @@ async function joinLanCommand(
   } else {
     const file =
       typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined;
-    const key = await confirmKeyFor(ctx, home, file);
+    const key = await confirmKeyFor(ctx, dir, file);
     if (key === null) {
       ctx.stderr.write("batolin: nothing sent\n");
       return EXIT.ok;
@@ -416,7 +422,7 @@ async function joinLanCommand(
     } catch (err) {
       // Made here and the device never approved: taken away (5.11). Approved (the hub has its
       // public half), it stays, whatever failed after.
-      if (key.made && !approved) removeConfirmKey(home, key.jwk);
+      if (key.made && !approved) removeConfirmKey(dir, key.jwk);
       throw err;
     }
   }
@@ -448,12 +454,12 @@ async function joinLanCommand(
  */
 async function confirmKeyFor(
   ctx: CommandContext,
-  home: string,
+  dir: string,
   file: string | undefined,
 ): Promise<{ jwk: PublicJwk; made: boolean } | null> {
   let had: ReturnType<typeof readConfirmKey>;
   try {
-    had = readConfirmKey(home);
+    had = readConfirmKey(dir);
   } catch (e) {
     if (e instanceof ConfirmKeyError) {
       throw new RequestError({ code: "bad_request", message: `${e.message}: nothing sent` });
@@ -494,7 +500,7 @@ async function confirmKeyFor(
   const problem = passphraseProblem(passphrase);
   if (problem !== null) throw new UsageError(problem);
   try {
-    return { jwk: createConfirmKey(home, passphrase), made: true };
+    return { jwk: createConfirmKey(dir, passphrase), made: true };
   } catch (e) {
     if (e instanceof ConfirmKeyError) {
       throw new RequestError({ code: "bad_request", message: e.message });
@@ -507,16 +513,16 @@ async function confirmKeyFor(
  * Takes away the confirm key this join made: only if confirm-key.json is still that key (another
  * join, run meanwhile, may have made its own).
  */
-function removeConfirmKey(home: string, jwk: PublicJwk): void {
+function removeConfirmKey(dir: string, jwk: PublicJwk): void {
   let now: ReturnType<typeof readConfirmKey>;
   try {
-    now = readConfirmKey(home);
+    now = readConfirmKey(dir);
   } catch {
     return;
   }
   if (now === null || now.public_jwk.x !== jwk.x || now.public_jwk.y !== jwk.y) return;
   try {
-    unlinkSync(join(home, CONFIRM_KEY_FILE));
+    unlinkSync(join(dir, CONFIRM_KEY_FILE));
   } catch {
     // Gone already.
   }
