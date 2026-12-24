@@ -118,8 +118,8 @@ describe("batolin send (4.6, 4.13)", () => {
     const bad = await cli(["send", "dev", "--reply-to", "nope", "-"], env, "x");
     assert.match(bad.stderr, /^batolin: bad_request: /);
     const op = await cli(["send", "dev", "-"], { BATOLIN_HOME: env.BATOLIN_HOME }, "x");
-    assert.equal(op.code, 1);
-    assert.match(op.stderr, /^batolin: not_allowed: /, "an operator cannot send");
+    assert.equal(op.code, 2);
+    assert.match(op.stderr, /^batolin: usage: .*--as-person/, "not as a person without being told");
   });
 });
 
