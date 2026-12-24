@@ -313,6 +313,44 @@ describe("the confirm key this device has just registered itself (5.11)", () => 
     assert.equal(await thisDevice(client(false), signal), DEVICE);
   });
 
+  // Fails if a device approved on this computer, or its first confirm key, is told of here; or if
+  // any other is not: approved elsewhere, another proposal or device or key than the one confirmed
+  // here, a reset's key, one the hub says less of, or one approved more than 30 days ago.
+  it("a device approved here, and its confirm key: not told of; every other is", async (t) => {
+    const sb = new Sandbox(t);
+    let now = Date.parse("2026-12-24T00:00:00Z");
+    const store = Store.open(sb.paths.store, { fullfsync: false, now: () => now });
+    t.after(() => store.close());
+    const [device, key, proposal] = ["L".repeat(43), "K".repeat(43), "P".repeat(22)];
+    store.cloudNotices.recordApproval(proposal, { device, confirmKey: key });
+    const added = { device_name: "laptop", method: "device_code" };
+    const keyed = { device_name: "laptop", by: "box" };
+    const own = [
+      n(1, "device.added", { ...added, device_id: device, proposal_id: proposal }),
+      n(2, "confirm_key.added", { ...keyed, device_id: device, key, first: true }),
+    ];
+    const other = "X".repeat(43);
+    const others = [
+      n(3, "device.added", { ...added, device_id: device, proposal_id: "Q".repeat(22) }),
+      n(4, "device.added", { ...added, device_id: other, proposal_id: proposal }),
+      n(5, "device.added", added),
+      n(6, "confirm_key.added", { ...keyed, device_id: device, key, first: false }),
+      n(7, "confirm_key.added", { ...keyed, device_id: device, key: other, first: true }),
+      n(8, "confirm_key.added", { ...keyed, device_id: other, key, first: true }),
+      n(9, "confirm_key.revoked", { ...keyed, device_id: device, key, first: true }),
+    ];
+    for (const x of [...own, ...others]) store.cloudNotices.keep(DEVICE, x);
+    const told = async () => {
+      const given = helloNotices(store.cloudNotices, DEVICE)?.fields.cloud_notices ?? [];
+      const ask = async () => DEVICE;
+      const list = given as unknown as Record<string, unknown>[];
+      return (await worthTelling(list, sb.home, ask)).length;
+    };
+    assert.equal(await told(), others.length);
+    now += 31 * 24 * 3600_000;
+    assert.equal(await told(), others.length + own.length, "long ago");
+  });
+
   // Fails if the hub's word on the key is lost between its connection and an operator's hello.
   it("which key it is reaches the command line", (t) => {
     const sb = new Sandbox(t);

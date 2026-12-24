@@ -1729,6 +1729,28 @@ describe("what stopped at failed is tried once more (4.14)", () => {
     assert.match(r.told()[0] ?? "", /; it will not be delivered again\n$/);
   });
 
+  // Fails if can_retry counts from the seat's own connection: only the adapter knows whether
+  // nothing was written (4.14).
+  it("can_retry from the seat itself does nothing", async (t) => {
+    const r = await rig(t);
+    const a = await r.send("a");
+    await until(() => r.pushed.length === 1);
+    const instance = r.w.store.identities.seat("default", "dev")?.instance?.instance;
+    const op = r.at.d.handlers().find(([name]) => name === "inbox.ack")?.[1];
+    for (let n = 1; n <= 3; n++) {
+      await until(() => r.pushed.length === n && r.stage(a) === "handed");
+      op?.({
+        caller: { kind: "seat", line: "default", name: "dev", instance },
+        request: { frame: { ids: [a], stage: "failed", reason: "timeout", can_retry: true } },
+      } as unknown as RequestContext);
+    }
+    assert.equal(r.stage(a), "failed");
+    assert.match(r.told()[0] ?? "", /; it will not be delivered again\n$/);
+    r.renew();
+    await r.settle();
+    assert.equal(r.pushed.length, 3);
+  });
+
   // Fails if a queue full by then keeps it out: it was accepted long ago (4.10).
   it("the queue full by then: back in it all the same", async (t) => {
     const r = await rig(t);

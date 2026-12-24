@@ -1174,6 +1174,9 @@ export class LocalProcess {
                 log: (l) => this.log.write(l),
               })),
           ...proposalHandlers({
+            ...(store === null
+              ? {}
+              : { approved: (p, a) => store.cloudNotices.recordApproval(p, a) }),
             home: this.paths.home,
             channel:
               cloud === null
