@@ -32,6 +32,11 @@ export interface NamePolicy {
   sourceListed(line: string, name: string): boolean;
   /** Why no name at all is taken on `line` now (it is being removed, 4.13); null when any may. */
   closed?(line: string): string | null;
+  /**
+   * Whether `line` was removed from this device and is not there again (4.2 "删过的 line"): a
+   * session's name or environment alone does not make it anew.
+   */
+  removed?(line: string): boolean;
 }
 
 /** What is said while `line` is being removed from this device (4.13 "清掉什么", step 1). */
@@ -45,12 +50,14 @@ export const removingRefusal = (line: string) =>
 export function closedWhileRemoving(
   policy: NamePolicy,
   isRemoving: (line: string) => boolean,
+  removed: (line: string) => boolean,
 ): NamePolicy {
   return {
     nameAllowed: (line, name) => !isRemoving(line) && policy.nameAllowed(line, name),
     isDeclared: (line, name) => !isRemoving(line) && policy.isDeclared(line, name),
     hasAdmin: (line, name) => policy.hasAdmin(line, name),
     sourceListed: (line, name) => !isRemoving(line) && policy.sourceListed(line, name),
+    removed,
     closed: (line) => (isRemoving(line) ? removingRefusal(line) : (policy.closed?.(line) ?? null)),
   };
 }

@@ -250,7 +250,11 @@ export class LocalProcess {
     this.extraConfig = extra.config ?? null;
     /** A line being removed from this device (4.13): nothing new comes to it. */
     const isRemoving = (line: string) => (store?.lineRemovals.get(line) ?? null) !== null;
-    const policy = closedWhileRemoving(extra.policy ?? DEFAULT_POLICY, isRemoving);
+    const policy = closedWhileRemoving(
+      extra.policy ?? DEFAULT_POLICY,
+      isRemoving,
+      (line) => store?.lineRemovals.wasRemoved(line) === true && !this.lineExists(line),
+    );
     const rulesStore = this.rules;
     this.defaultRules =
       rulesStore === null || store === null
@@ -533,6 +537,7 @@ export class LocalProcess {
                 }),
           });
     const messages = this.messages;
+    if (this.adapters !== null) this.adapters.policy = policy;
     // A session taken for a seat by its name is told which seat it now is (4.13 as of !270).
     if (this.adapters !== null && messages !== null) {
       this.adapters.onClaimed = (line, seat, how) => messages.claimedNotice(line, seat, how);
@@ -850,6 +855,9 @@ export class LocalProcess {
               ]),
             ],
             append: (event) => store.appendEvent(event),
+            // Only what is asked for makes a removed line again (4.2): once there, it is a line
+            // like any other.
+            there: (line) => store.lineRemovals.madeAgain(line),
             ...(extra.lineCheckTimers === undefined ? {} : { timers: extra.lineCheckTimers }),
           });
     const lineEvents = this.lineEvents;
@@ -1003,6 +1011,7 @@ export class LocalProcess {
           ? {
               joins_refused: this.adapters?.joined.refused().slice(0, REFUSED_MAX) ?? [],
               ending_lines: this.endingLines?.list() ?? [],
+              stopped_removals: this.lineRemoval?.stopped() ?? [],
               unclaimed_names: this.adapters?.unclaimedNames() ?? [],
             }
           : {}),
