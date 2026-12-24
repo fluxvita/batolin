@@ -335,6 +335,9 @@ const SHELL = `<!doctype html>
 <!-- 0034 Decision Inbox Confirmation Sheet -->
 <div id="proposal-backdrop" class="drawer-backdrop" hidden></div>
 <section id="proposal-sheet" class="proposal-sheet" aria-label="Proposals and device join confirmation" hidden></section>
+<!-- 0048 External Link Confirmation Dialog -->
+<div id="link-confirm-backdrop" class="drawer-backdrop link-confirm-backdrop" hidden></div>
+<section id="link-confirm-sheet" class="link-confirm-sheet" role="dialog" aria-modal="true" aria-label="Open external link" hidden></section>
 <section id="overlay-shell" class="overlay-shell" aria-label="Desktop overlay" hidden></section>
 <div id="morph-layer" class="morph-layer" aria-hidden="true"></div>
 <div id="ui-menu" class="ui-menu" role="listbox" hidden></div>

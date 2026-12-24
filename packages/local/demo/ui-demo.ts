@@ -446,7 +446,8 @@ const fleet = line(
       account: "~/.codex",
       state: "blocked",
       attention: { kind: "question", since: new Date(Date.now() - 11 * 60_000).toISOString() },
-      waiting_for: "问你：网关限流缓存策略 3 选 1",
+      waiting_for:
+        "问你：网关限流缓存策略 3 选 1 — https://github.com/example/batolin/pull/380?tab=files https://münchen.de/docs http://insecure.example.com/a https://127.0.0.1/admin https://printer.local/status https://user:pass@github.com/secret",
       signals: {
         context: { used: 0.44 },
         quota: { level: "ok", used: 0.46 },
@@ -665,6 +666,7 @@ const team = line(
       device_name: null,
       account: null,
       host: "claude-code",
+      waiting_for: "Check https://github.com/example/batolin/pull/999",
       transparent_preview: {
         device_name: "sam-laptop",
         host: "claude-code",

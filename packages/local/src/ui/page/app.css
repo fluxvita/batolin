@@ -6914,6 +6914,132 @@ button.prio-tag:hover {
   color: var(--ink);
   box-shadow: var(--el-1);
 }
+.safe-link-btn {
+  height: auto;
+  min-height: 24px;
+  max-width: 100%;
+  padding: 3px 8px;
+  flex-wrap: wrap;
+  text-align: left;
+  line-height: 1.35;
+}
+.safe-link-host {
+  flex: 0 0 auto;
+  color: var(--ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.safe-link-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--ink-3);
+  font-weight: 500;
+  font-family: var(--sans);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.link-confirm-backdrop {
+  z-index: 81;
+}
+.link-confirm-sheet {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -48%) scale(0.96);
+  opacity: 0;
+  width: min(520px, calc(100vw - 28px));
+  max-height: min(82vh, 620px);
+  overflow-y: auto;
+  z-index: 82;
+  border-radius: var(--r-lg);
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  box-shadow: var(--el-3);
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition:
+    opacity 0.18s var(--ease),
+    transform 0.22s var(--ease);
+}
+.link-confirm-sheet.is-open {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+.link-confirm-sheet:focus {
+  outline: none;
+}
+.link-confirm-meta {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--bg-well);
+  font-size: 12px;
+}
+.link-confirm-meta dt {
+  color: var(--ink-3);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.link-confirm-meta dd {
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.link-confirm-url-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.link-confirm-url-lbl {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.link-confirm-url {
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: rgba(17, 19, 24, 0.04);
+  box-shadow: inset 0 0 0 1px var(--hair-mid);
+  color: var(--ink);
+  font-size: 11.5px;
+  line-height: 1.5;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.link-confirm-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--ink-2);
+}
+.link-confirm-session-title {
+  color: var(--ink-2);
+}
+.link-confirm-open {
+  text-decoration: none;
+}
+.link-confirm-open.is-arming,
+.link-confirm-open[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+  transform: none;
+  box-shadow: none;
+}
+.link-confirm-open.is-arming:hover {
+  background: var(--ink-strong);
+  transform: none;
+  box-shadow: none;
+}
 .dec-opt-list {
   flex: none;
   display: flex;
