@@ -665,17 +665,18 @@ stateDiagram-v2
 - **放行 batolin 的命令**（决定记录 0050）：人在 `start` 第 2 步选了放行时，插件的 `hooks.json` 另有一条 `PreToolUse`（`matcher` 是 `run_command`）；没选，没有这一条。batolin 不往宿主的权限设置里写规则。
   - 整条命令（`CommandLine`）逐字符对得上下面的写法，才回 `{"decision": "auto_approve"}`（宿主的意思：本来会问人的替人同意，人自己写的规则照样算数）：
     - 第一个词是 `batolin`、`btl`，或者固定入口的绝对路径（4.13）；
-    - 接着是会话用的子命令之一：`status`、`queue`、`msg get`、`guide`、`join`、`leave`、`listen`、`send`、`reply`、`wait`；选项只认写死的一张表里这个子命令的那几个，不认得的选项对不上；
-    - 其余的词只由 `A-Z a-z 0-9 . _ : / @ = -` 组成，用一个或多个空格隔开；
-    - 后面最多一个 heredoc：`<<'标记'`，标记只由大写字母、数字和 `_` 组成，加单引号；正文到第一个恰好等于标记的行为止（shell 就是这样认的），那一行之后什么都没有（一个换行除外）；`<<-` 不认。没有 heredoc 的，整条命令只有一行。
+    - 接着是会话用的子命令之一：`status`、`queue`、`msg get`、`guide`、`join`、`leave`、`listen`、`send`、`reply`、`wait`；选项按子命令写死，此外的（包括全局选项）对不上：`join` 的 `--new-line`、`--listen`，`listen` 的 `--off`，`send` 的 `--reply-to`、`--deliver`、`--listen`，`reply` 的 `--listen`，`wait` 的 `--until`、`--after`、`--timeout`；别的子命令没有。以后加了选项，要加进来才放行。`--urgent` 有意不在里面：它会打断别的会话，照宿主平常的检查；
+    - 其余的词只由 `A-Z a-z 0-9 . _ : / @ , = -` 组成，不以 `=` 开头（zsh 会把 `=名字` 换成那个程序的路径），用一个或多个空格隔开；
+    - 后面最多一个 heredoc：前面至少一个空格，`<<'标记'` 之后立刻换行，标记至少一个字符，只由大写字母、数字和 `_` 组成，加单引号；只按 `\n` 分行，正文到第一个恰好等于标记的行为止（shell 就是这样认的），没有这样一行的对不上，那一行之后什么都没有（一个换行除外）；`<<-` 不认。没有 heredoc 的，整条命令只有一行。
     - 整条里除了换行和正文里的制表符，不许有控制字符（`\r`、NUL 等）；
-    - `run_command` 的参数里只许有官方文档列出的那几个字段，多出不认得的就对不上。
+    - `run_command` 的参数里只许有 `CommandLine`、`WaitMsBeforeAsync`、`IsDaemon`、`BypassSandbox`、`NotificationTimeoutSeconds`、`toolSummary`，多出不认得的就对不上。
     - 写的是允许什么，不是禁止什么：重定向、`$`、反引号、管道、`&`、`;`、`~`、`*`、`?`、`{}`、`#`、别的引号、反斜杠都不在允许的字符里；`--passphrase-file` 和管操作者的命令也不在里面。
   - 对不上的回 `{}`，照宿主平常的检查走：不拦，也不放。
-  - 只管主对话；子代理里的回 `{}`。
+  - 只管主对话；子代理里的回 `{}`，没有 `rootConversationId`、分不出来的（命令行 1.5.22 以前）也回 `{}`。
+  - 次序：先只看命令的文字，对不上马上回 `{}`；对得上才读放行的记录，最后才问本机进程。宿主只能按工具名挑，所以人的每条命令都会先起一次这个 hook，要尽量短。问本机进程时不拉起它。
   - 对得上的，用 `overwrite` 把第一个词换成固定入口的绝对路径，免得按 `PATH` 找到同名的别的程序；固定入口的路径里有上面不允许的字符时不放行。
   - 对得上、而且这个对话打开了「在窗口里等」（或者这条命令自己带 `--listen`、是 `listen`）的，另用 `overwrite` 把 `BypassSandbox` 改成 `true`：命令一次就在沙箱外执行，不用先失败，也不用叫会话做什么。别的参数原样。对话开没开着等，问本机进程；问不到的只放行，不改。
-  - hook 出错、超时，宿主当它不存在（官方文档），结果是照平常问人。放行还在不在，每次都看 `<数据目录>/allowed-antigravity.json`，收回了马上不算，不等插件更新。
+  - hook 自己的错误一律接住，回 `{}`，结果是照平常的检查。官方文档只写了用户和工作区的 hook 出错时当它不存在，没有写插件的，所以不靠它。放行还在不在，每次都看 `<数据目录>/allowed-antigravity.json`，收回了马上不算，不等插件更新。
   - 这是护栏：会话改得了 batolin 的文件（8.1 前提 1）。
 - **`doctor`**：启用了而插件不在，`warning`（消息送不进 Antigravity 的对话）；插件是别的数据目录装的，`warning`；有本数据目录的插件而没启用，`info`；插件是旧版本，`info`（`batolin start` 会更新它）。打开和删除照 4.2 的文件规矩（不跟随符号链接，核对属主）。`~/.gemini`、`~/.gemini/config` 或 `plugins/` 是符号链接时（常见于指向 dotfiles 仓库），不装，报 `skipped` 和原因，`doctor` 给 `warning`：`hooks.json` 里写着这台设备的数据目录路径，装进去可能被提交进那个仓库；同 skill 的父目录是符号链接时的做法（4.13）。**不挂 `PreToolUse`**：桌面应用里这个 hook 回 `{}` 会拦下每一个工具调用（实测记录 §6）；明写 `allow` 又会越过 Antigravity 自己的权限检查，没有「不表态」的写法。所以这个宿主上读不到 `ask_question` 一类的提问。
 - **会话变量**：宿主会话标记（`session_env`）是 `ANTIGRAVITY_CONVERSATION_ID`。只属于会话的变量（`session_only_env`）：`ANTIGRAVITY_AGENT`、`ANTIGRAVITY_AGENTAPI_EXE`、`ANTIGRAVITY_APP_DATA_DIR`、`ANTIGRAVITY_CONVERSATION_ID`、`ANTIGRAVITY_CSRF_TOKEN`、`ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_LS_VERSION`、`ANTIGRAVITY_PROJECT_ID`、`ANTIGRAVITY_SOURCE_METADATA`、`ANTIGRAVITY_TRAJECTORY_ID`、`AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP`。其中 `ANTIGRAVITY_CSRF_TOKEN` 是应用本机接口的凭据：从环境里清掉，不写进运行记录和状态，batolin 不用它。
