@@ -98,8 +98,13 @@ interface Held {
   approval: string | null;
 }
 
-/** What a session's plugin takes: it steers a running one (now) and wakes an idle one (turn). */
-const PLUGIN_PUSH = ["now", "turn"] as const;
+/**
+ * What a session's plugin takes: it steers a running one (now) and wakes an idle one (turn), with
+ * the passive ones that go along (4.14: dsh has no hook that takes them at a turn's start).
+ */
+const PLUGIN_PUSH = ["now", "turn", "passive"] as const;
+/** What a session batolin runs a batch at a time takes: a turn, and what goes along with it. */
+const BATCH_PUSH = ["turn", "passive"] as const;
 
 /** How the batches of a batolin-started session run: its launch's start. */
 interface RunInfo {
@@ -455,7 +460,7 @@ export class DshAdapter {
       launch: event.launch,
       session_id: sessionId,
       pid: null,
-      capabilities: { push: ["turn"], confirms: false },
+      capabilities: { push: BATCH_PUSH, confirms: false },
     })) as { instance?: string } | undefined;
     if (typeof r?.instance === "string") {
       this.owned.set(sessionId, {
@@ -744,9 +749,11 @@ export class DshAdapter {
           ? { host_status: "busy" as const, host_state: "working" as const }
           : { host_status: "idle" as const, host_state: "idle" as const };
     const waitingFor = waiting === undefined ? null : `approval of ${waiting}`;
-    // A person's session: what can be sent to it now. A new instance (a rename) is told anew.
+    // What can be sent to it now: a person's session by its plugin; one batolin starts always the
+    // same, told as well, as an older batolin may have started it and said less. A new instance (a
+    // rename) is told anew.
     const push = this.launched.has(id)
-      ? null
+      ? { push: BATCH_PUSH, confirms: false }
       : { push: this.reachable.has(id) ? PLUGIN_PUSH : [], confirms: true };
     const state = JSON.stringify([observed, waitingFor, push, i.instance]);
     const seq = this.o.now();
@@ -764,7 +771,7 @@ export class DshAdapter {
         seq,
         observed,
         ...(waitingFor === null ? {} : { waiting_for: waitingFor }),
-        ...(push === null ? {} : { capabilities: push }),
+        capabilities: push,
       });
     } catch (error) {
       // Not taken: sent again the next time.
