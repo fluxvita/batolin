@@ -111,6 +111,12 @@ export class Undeclared {
     return was.registered_by ?? (this.o.joined(was.line, was.name) ? "session" : null);
   }
 
+  /** Whether a declared seat would stay without its declaration: registered besides, or joined. */
+  stays(line: string, name: string): boolean {
+    const registered_by = this.o.registeredBy(line, name);
+    return this.keptAs(this.o.names.get(line, name) ?? { line, name, registered_by }) !== null;
+  }
+
   /** Remembers what is declared, and carries on with what no longer is. */
   look(): void {
     if (this.stopped || this.looking) return;

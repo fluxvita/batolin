@@ -53,7 +53,7 @@ import { perBatch } from "../protocol/hello.ts";
 import { readRulesFile } from "../rules-text.ts";
 import { VERSION } from "../version.ts";
 import { AccountRefs } from "./account-refs.ts";
-import { accountHandlers, configEditor } from "./accounts.ts";
+import { accountHandlers, configEditor, type SeatNow } from "./accounts.ts";
 import { AdapterDeclarations, hostFacts } from "./adapter-declarations.ts";
 import { Adapters } from "./adapters.ts";
 import {
@@ -1449,6 +1449,7 @@ export class LocalProcess {
                   return p.length === 0 ? null : `${p[0]?.path}: ${p[0]?.message}`;
                 },
                 defaultAccount: (host) => this.declarations.get(host)?.default_account,
+                seatNow: (line, name) => this.seatNow(line, name),
                 ...(this.accountRefs === null
                   ? {}
                   : {
@@ -1989,6 +1990,33 @@ export class LocalProcess {
   /** `end` is called when this stops. */
   endWith(end: () => void): void {
     this.ends.push(end);
+  }
+
+  /** What there is of a declared seat, for seat.remove (4.14). */
+  private seatNow(line: string, name: string): SeatNow {
+    const store = this.store;
+    const none = { running: null, queued: 0, stays: false, session: null };
+    if (store === null) return none;
+    const launch = store.launcher
+      .active()
+      .find((l) => !l.detached && l.line === line && l.seat === name);
+    const instance = store.identities.seat(line, name)?.instance ?? null;
+    const theirs = launch === undefined && instance !== null && instance.ended === null;
+    const session = theirs ? (this.adapters?.sessionName(line, name) ?? null) : null;
+    const stays = this.undeclared?.stays(line, name) === true;
+    return {
+      running:
+        launch === undefined
+          ? null
+          : launch.result === "pending"
+            ? "starting"
+            : (this.states?.deliveryState(line, name) ?? "unknown"),
+      queued: store.messaging.unfinishedTo(line, name).length,
+      stays,
+      session: theirs
+        ? { name: session, comes_back: !stays && session === `${line}:${name}` }
+        : null,
+    };
   }
 
   stop(): void {

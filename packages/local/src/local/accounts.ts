@@ -33,7 +33,12 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { ACCOUNT_ENV as CLAUDE_CODE_ACCOUNT_ENV } from "../adapters/claude-code/declaration.ts";
 import { openOwnFile, readOwnFile, replaceOwnFile } from "../files.ts";
-import { type AdapterSettings, type Config, validateConfig } from "../protocol/config.ts";
+import {
+  type AdapterSettings,
+  type Config,
+  validateConfig,
+  wildcardMatches,
+} from "../protocol/config.ts";
 import { workTreeOf } from "../work-tree.ts";
 import { labelProblem, PROFILE_NAME } from "./account-refs.ts";
 import { explicitDefault, singleLogin } from "./builtin-adapters.ts";
@@ -76,6 +81,8 @@ export interface AccountsOptions {
   accounts?: (host: string) => "config_dir" | "single" | undefined;
   /** How an adapter of `host` declared its default account (4.14 `default_account`), if one did. */
   defaultAccount?: (host: string) => "implicit" | "explicit" | undefined;
+  /** What there is of a declared seat now, for who is about to take its declaration out (4.14). */
+  seatNow?: (line: string, name: string) => SeatNow;
   /** Called between reading config.json and checking it again before writing (tests). */
   beforeWrite?: () => void;
   /**
@@ -110,6 +117,23 @@ export interface AccountsOptions {
 }
 
 type Env = Record<string, string>;
+
+/** seat.remove's reply, but for what was written (4.14, decision 0051). */
+export interface SeatNow {
+  /** The state of the instance batolin started, or null: none runs. */
+  running: string | null;
+  /** The messages not finished yet. */
+  queued: number;
+  /** It stays a seat: registered besides, or joined by a session itself. */
+  stays: boolean;
+  /**
+   * The session a person opened that has it: its name, and whether that is still the seat's, by
+   * which it comes back as one that is not declared (4.2). Null: none.
+   */
+  session: { name: string | null; comes_back: boolean } | null;
+}
+
+const NOTHING_NOW: SeatNow = { running: null, queued: 0, stays: false, session: null };
 
 /** seat.add's parameters (4.14). */
 const SEAT_ADD_PARAMS: ReadonlySet<string> = new Set([
@@ -245,6 +269,12 @@ function changedSince(): ProtocolError {
     "file_changed",
     `${FILE} is not as it was when this was shown: look at it again`,
   );
+}
+
+/** Whether an entry of `seats` as written declares exactly this name (no wildcard seat does). */
+function isSeat(entry: unknown, line: string, name: string): boolean {
+  const s = (entry ?? {}) as Record<string, unknown>;
+  return s["name"] === name && (s["line"] ?? "default") === line;
 }
 
 /** What config.json is changed with (configEditor). */
@@ -556,9 +586,13 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
         ...given("options"),
       },
     };
-    const same = (e: unknown) => {
-      const s = (e ?? {}) as Record<string, unknown>;
-      return s["name"] === name && (s["line"] ?? "default") === line;
+    const add = (doc: Record<string, unknown>): void => {
+      const seats = [...((doc["seats"] ?? []) as unknown[])];
+      const at = seats.findIndex((e) => isSeat(e, line, name));
+      if (at < 0) seats.push(seat);
+      else if (f["replace"] === true) seats[at] = seat;
+      else throw bad(`${line}:${name} is declared already (--replace writes over it)`);
+      doc["seats"] = seats;
     };
     let hash = "";
     const look = (file: string | null) => {
@@ -579,19 +613,60 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       seen === undefined ? undefined : changedSince,
     );
     return { ...done, declaration: seat, sha256: hash };
+  };
 
-    function add(doc: Record<string, unknown>): void {
-      const seats = [...((doc["seats"] ?? []) as unknown[])];
-      const at = seats.findIndex(same);
-      if (at < 0) seats.push(seat);
-      else if (f["replace"] === true) seats[at] = seat;
-      else throw bad(`${line}:${name} is declared already (--replace writes over it)`);
-      doc["seats"] = seats;
+  /**
+   * seat.remove (4.13 "去掉一个声明", 4.14; decision 0051): the declaration of exactly this name out
+   * of config.json's `seats`, written as seat.add writes. What becomes of the seat then is
+   * undeclared.ts's. `check`: nothing written, only what would go.
+   */
+  const seatRemove = (ctx: RequestContext) => {
+    if (ctx.caller.kind !== "operator") {
+      throw new ProtocolError("not_allowed", "seat.remove is for operators");
     }
+    const { line: given, name, check, sha256 } = ctx.request.frame as Record<string, unknown>;
+    const line = given ?? "default";
+    if (typeof name !== "string" || typeof line !== "string")
+      throw bad("name and line must be names");
+    if (check !== undefined && typeof check !== "boolean") throw bad("check must be true or false");
+    const seen = sha256Of(sha256);
+    const now = o.seatNow?.(line, name) ?? NOTHING_NOW;
+    const none = (read: Config | null) => {
+      const made = read?.wildcards.find((w) => w.line === line && wildcardMatches(w, name));
+      return new ProtocolError(
+        "not_found",
+        made === undefined
+          ? `${line}:${name} is not declared in ${FILE}`
+          : `${line}:${name} has no declaration of its own: it is made by the wildcard seat ${made.prefix}* on line ${line}`,
+      );
+    };
+    let hash = "";
+    const done = editDoc(
+      (read, text) => {
+        const seats = ((JSON.parse(text) as { seats?: unknown[] }).seats ?? []) as unknown[];
+        const its = seats.find((e) => isSeat(e, line, name));
+        if (its === undefined) throw seen === undefined ? none(read) : changedSince();
+        hash = seenHash(its, text);
+        if (seen !== undefined && seen !== hash) throw changedSince();
+        return (doc) => {
+          const kept = (doc["seats"] as unknown[]).filter((e) => !isSeat(e, line, name));
+          if (kept.length > 0) doc["seats"] = kept;
+          else delete doc["seats"];
+        };
+      },
+      () => {
+        throw none(null);
+      },
+      undefined,
+      check === true,
+      seen === undefined ? undefined : changedSince,
+    );
+    return { ...done, ...now, sha256: hash };
   };
 
   return [
     ["seat.add", seatAdd],
+    ["seat.remove", seatRemove],
     [
       "account.add",
       (ctx: RequestContext) => {
