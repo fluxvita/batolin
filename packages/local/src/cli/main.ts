@@ -19,6 +19,7 @@ import {
 } from "../client.ts";
 import { upstreamForEnv } from "../cloud/deployment.ts";
 import { resolveHome, SOCKET_ENV, UnsafeHomeError } from "../home.ts";
+import { lineGoneOf } from "../line-gone.ts";
 import { ProcessSnapshots } from "../local/proctree.ts";
 import { LOCAL_STOP_WAIT_MS } from "../local/stop.ts";
 import { seenText } from "../seen.ts";
@@ -307,6 +308,9 @@ export async function main(
         thisDevice(client, signal),
       );
       if (told.length > 0) io.stderr.write(noticesText(told, upstreamForEnv(io.env)));
+      // 4.13: the line removed under this session, said once, beside the command's own output.
+      const gone = lineGoneOf(client.lineRemoved);
+      if (gone !== null) io.stderr.write(`batolin: ${gone}\n`);
       // With --json, whose output keeps its shape, beside it (4.13); in the text by onLine.
       if (globals.json) {
         const unknown = unknownSession(client);

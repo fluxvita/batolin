@@ -91,6 +91,7 @@ import { REFUSED_MAX } from "./joined-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
 import { LineEvents, type LineEventsOptions } from "./line-events.ts";
 import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
+import { LineGone } from "./line-gone.ts";
 import { lineRequestHandlers } from "./line-requests.ts";
 import { ChangeSignal, LocalFollow } from "./local-follow.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
@@ -162,6 +163,8 @@ export class LocalProcess {
   readonly queries: Queries | null;
   /** Batches, inbox.take and inbox.ack; null without a store. */
   readonly delivery: Delivery | null;
+  /** What sessions are told of a line removed under them (4.13): `note(line)` as it goes. */
+  readonly lineGone: LineGone | null;
   /** Sessions recorded for seats with no adapter serving them (4.14); null without adapters. */
   readonly recorded: RecordedSessions | null;
   /** Expiry and history cleanup; null without a store. */
@@ -360,7 +363,9 @@ export class LocalProcess {
         }
       });
     }
+    this.lineGone = store === null ? null : new LineGone(store);
     this.callers = new Callers({
+      lineGone: (session) => this.lineGone?.take(session) ?? null,
       upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
       hostOff: hostOffWith(() => extra.config?.view().config ?? null, this.declarations),
       hintless: hintlessWith(this.declarations),
@@ -622,6 +627,7 @@ export class LocalProcess {
             stateOf: (line, seat) => this.states?.deliveryState(line, seat) ?? null,
             pushed: (line, seat) => this.states?.pushed(line, seat),
             adapterObservedAt: (line, seat) => this.states?.adapterObservedAt(line, seat) ?? null,
+            lineGone: (conn) => this.lineGone?.take(this.callers.hostSessionOf(conn)) ?? null,
             ...(extra.gather === undefined ? {} : { gather: extra.gather }),
             log: (line) => log.write(line),
           });
@@ -1123,11 +1129,21 @@ export class LocalProcess {
           // 4.2: a session whose seat went to another while it was closed is told so at its start.
           const id = caller.kind === "unclaimed" ? this.callers.sessionIdOf(conn) : null;
           const superseded = id === null ? null : (store?.joins.supersededSeat(id) ?? null);
+          // 4.13: a session whose line was removed under it, by the command it runs. Its hook
+          // takes that itself (inbox.take): it would not show it from here.
+          const gone =
+            caller.kind === "unclaimed" && conn.hello?.client.kind === "cli"
+              ? (this.lineGone?.take(this.callers.hostSessionOf(conn)) ?? null)
+              : null;
           return {
-            ...extra,
             fields: {
               ...{ ...extra?.fields, ...fields },
               ...(superseded === null ? {} : { superseded }),
+              ...(gone === null ? {} : { line_removed: { line: gone.line, seat: gone.seat } }),
+            },
+            written: (ok) => {
+              extra?.written?.(ok);
+              if (!this.isStopped) gone?.written(ok);
             },
           };
         },

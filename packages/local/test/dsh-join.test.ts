@@ -13,6 +13,7 @@ import { type Away, ClosedHolders } from "../src/local/closed-holders.ts";
 import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { identity, inProcessWithStore, type RawConn, Sandbox } from "./helpers.ts";
+import { clearLine } from "./sessions-rig.ts";
 import { code, ok } from "./world.ts";
 
 type Frame = Record<string, unknown>;
@@ -70,7 +71,26 @@ async function rig(t: TestContext) {
     (local.adapters as Adapters).settleMs = ms;
   };
   const refused = () => local.adapters?.joined.refused().map((r) => [r.session_id, r.reason]);
-  return { sb, store, open, adapter, a, session, list, ask, held, closed, settle, refused };
+  /** `line` removed: its sessions noted, then all of it cleared (batolin line remove's steps). */
+  const removed = (line: string) => {
+    local.lineGone?.note(line);
+    clearLine(store, line);
+  };
+  return {
+    sb,
+    store,
+    open,
+    adapter,
+    a,
+    session,
+    list,
+    ask,
+    held,
+    closed,
+    settle,
+    refused,
+    removed,
+  };
 }
 
 describe("adapter.join, adapter.leave", () => {
@@ -140,6 +160,28 @@ describe("adapter.join, adapter.leave", () => {
     assert.equal(code(await s.ask("join", "a", "nowhere:dev")), "not_allowed");
     s.store.identities.startedSession = started;
     assert.equal(code(await s.ask("join", "a", "nowhere:dev")), "unknown_name");
+  });
+});
+
+describe("adapter.line_gone", () => {
+  // Fails if a dsh session whose line was removed is not told so, by its adapter, once; if it is
+  // for a session of another account, one that is a seat, or one nothing was removed under.
+  it("the line removed under the session, once", async (t) => {
+    const s = await rig(t);
+    await s.list(s.session("a", null), s.session("b", null), s.session("c", null));
+    ok(await s.ask("join", "a"));
+    ok(await s.ask("join", "b", "default:qa"));
+    s.removed("team");
+    const gone = (id: string, env: Frame = ENV) =>
+      s.a.conn.request("adapter.line_gone", { session_id: id, host_env: env });
+    assert.equal(code(await gone("a", { DSH_HOME: "/other" })), "not_allowed");
+    assert.deepEqual(ok(await gone("b")), {}, "a seat, on another line");
+    assert.deepEqual(ok(await gone("c")), {});
+    assert.deepEqual(ok(await gone("a")), { line: "team", seat: "dev" });
+    assert.deepEqual(ok(await gone("a")), {}, "said once");
+    const person = await s.open({});
+    const asked = await person.request("adapter.line_gone", { session_id: "a", host_env: ENV });
+    assert.equal(code(asked), "not_allowed");
   });
 });
 

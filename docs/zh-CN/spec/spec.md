@@ -1133,7 +1133,7 @@ flowchart LR
   - `--json`：成功时原样输出 `line.remove` 的回复（4.14）；只删中枢上的输出 `{line, on_hub: true}`；`line keep` 输出 `{line}`。问之前的清单不在里面，照常以文字打在标准错误上。提案没有确认成的，输出和退出码同 `rules push`，别的失败同别的命令。
   - **清掉什么**，由本机进程按这个顺序做，中途断掉（本机进程重启）从断的地方接着做：
     1. 记下「正在删除」，连同换成哪条当前 line（`--use` 或者人选的那条）。从这时起这条 line 上不收新消息、不启动、不认领、不登记，都回 `not_allowed`。
-    2. batolin 启动的实例照 `seat stop` 停掉。人打开的会话不停、不叫醒，也不等：给每一个记下一句话（line 删掉了，会话照常继续，只是没有席位，不用做什么），记在会话上，不进席位的队列，第 3 步清不掉它。会话下一轮开始时，它的 hook 来取（`inbox.take`），即使这时已经不是席位，也把这一句作为系统通知给它；没有 hook 的，它下一次执行 `batolin` 命令、用 dsh 的 `batolin` 工具时说。说过一次就去掉；没说成的留到它又成了席位，或者 90 天。不为它叫醒会话：删 line 的人已经在终端里看到结果，而每叫醒一个会话都要花它一轮的用量。
+    2. batolin 启动的实例照 `seat stop` 停掉。人打开的会话不停、不叫醒，也不等：给每一个记下一句话（line 删掉了，会话照常继续，只是没有席位，不用做什么），记在会话上，不进席位的队列，第 3 步清不掉它。会话下一轮开始时，它的 hook 来取（`inbox.take`），即使这时已经不是席位，也把这一句作为系统通知给它；没有 hook 的，它下一次执行 `batolin` 命令、用 dsh 的 `batolin` 工具时说。只说一次，谁先到谁说；清理中断后重做，说过的不再说。没说成的留到它又成了席位（哪条 line 上的都算），或者 90 天。会话按进程（进程号和启动时间）或者会话 ID 认，所以清空对话（`/clear`）之后仍说得到。不为它叫醒会话：删 line 的人已经在终端里看到结果，而每叫醒一个会话都要花它一轮的用量。
     3. 全部席位和来源照「注销」处理（4.14）：凭据作废，队列里没结束的照规则告诉发件方。动态订阅、能力降级、加入记录、离开的记录、待发出的消息一并去掉。这条 line 的消息历史（4.12 保留期内的正文）也删掉：以后同名的新 line 上可能有别人，`msg.recent`、`msg.get` 不能把旧的内容给他们的会话。
     4. 从 `config.json` 里去掉这条 line 的席位和来源的声明，先备份，写法同 `seat add`。`config.json` 不合格时，在第 1 步之前就回 `bad_request`，什么都不做；自动清的先不开始，修好之后再清。做到一半才坏的，停在这一步，`doctor` 报 `error` 写明原因，修好之后接着做。
     5. `lines/<line>/` 挪到 `<数据目录>/removed/<line>-<时刻>/`，不删；忘掉采用过的规则（同 `rules forget`，不重新写出）。
@@ -1198,6 +1198,8 @@ flowchart LR
 失败时回 `{"id":null,"ok":false,"error":{"code":"…","message":"…"}}` 并断开；版本不支持时 `error` 里另有 `supported`（支持的版本数组）。
 
 调用方是未认领的会话、它加入过的席位在它关着的时候由别的会话接过了（4.2「作废」），回复里另带 `superseded`：`{line, seat}`，hook 据此在会话开始时告诉它。
+
+会话里执行的命令行（`client.kind` 为 `cli`、调用方是未认领的会话），它的 line 被删掉、还没告诉过它的（4.13「清掉什么」第 2 步），回复里另带 `line_removed`：`{line, seat}`；回复写出去之后记为说过。命令行把它写到标准错误一行（`--json` 时同样）。hook 的 `hello` 不带、也不记：它经 `inbox.take` 取。
 
 调用方是操作者时，回复里另带 `cloud_notices`：本机进程收到、还没给人提示过的云端通知（5.10），每项 `{action, at, device, reason}`；回复写出去之后标为已提示。命令行把它们以醒目的格式写到标准错误（`--json` 时同样只走标准错误）。调用方不是操作者（会话里执行的命令行、hook、适配器）时不带、也不标记：会话一天会执行很多次命令，通知要留给人在自己终端里看到。这是护栏：会话能改数据目录，也能在会话之外执行命令。
 
@@ -1384,6 +1386,7 @@ flowchart LR
 | `adapter.publish` | A | `line`、`seat`、`instance`；`msg.publish` 给席位用的那几项：`subject`、`body`，可选 `deliver`、`reply_to`、`refs`、`urgent` | 同 `msg.publish`：以这个席位的身份发一条消息（决定记录 0039）。只用于这个适配器持有、此刻活着的实例：调用方是这种宿主的适配器，`instance` 是这个席位当前的实例，由这个适配器负责（认领的或启动的）；不符合的一律回 `not_allowed`，不说是哪一条。通过后按这个席位自己调用 `msg.publish` 处理：规则、用量上限、发件方 `{kind: "seat", name}`、`origin` 为 `session`、短 id 的解析、联网的 line 上的检查都照席位算。只带 `reply_to`、不带 `subject` 时，收件方是原消息的发件席位，同 `batolin reply`（原消息发自来源或系统时回 `bad_request`）。席位的凭据不经过适配器。用于宿主只能经适配器认出调用方会话的情形（4.2，例如 dsh 插件的工具，4.11「dsh」） | 4.6 |
 | `adapter.join` | A | `session_id`、`host_env`、`line`、`name`；可选 `new_line` | 同 `session.join`：替一个会话加入席位（决定记录 0045），写下加入记录。用于宿主只能经适配器认出调用方会话的情形。只在这几条都成立时做，否则回 `not_allowed`，不说是哪一条：调用方是这种宿主的适配器；`(host_env, session_id)` 在它最近一次 `adapter.sessions` 里，而且开着（4.2）；会话不是 batolin 启动的，也不是按环境变量声明的。通过后按这个会话自己调用 `session.join` 处理，检查和回复都一样，回复另带 `seats`（这条 line 在这台设备上的别的席位名，最多 20 个：适配器不能以席位的身份去查）和 `seats_more`（没列出来的还有几个，没有时为 `0`）：已经是席位的按 S，否则按 U | 4.2、4.11 |
 | `adapter.leave` | A | `session_id`、`host_env` | 同 `session.leave`，条件同 `adapter.join` | 4.2、4.11 |
+| `adapter.line_gone` | A | `session_id`、`host_env` | `{line, seat}`，没有时为 `null`：这个会话的 line 被删掉、还没告诉过它（4.13「清掉什么」第 2 步）；回复写出去之后记为说过。条件同 `adapter.join`；会话此刻是席位的回 `null`。用于只有经适配器的工具才问得到 batolin 的宿主（dsh）：工具在说「不是席位」之前先说这一句 | 4.11、4.13 |
 | `adapter.started` | A | `launch`；`session_id`；`pid`（`per_batch` 的宿主可以为 `null`，同 `adapter.claim`）；`capabilities`（`push`、`confirms`，见「能力」）；可选 `host_id`（同 `adapter.sessions`） | `instance` | 4.8 |
 | `adapter.quota` | A | `host_env`、`quota`（同 `local.status` 的 `accounts` 里的 `quota`：`windows` 或 `limited` 或 `unknown`） | —：适配器报一个账号的额度（例如 Antigravity 从 `agy usage` 读的，4.11）。本机进程按 `host_env` 找到账号（`accounts` 为 `single` 的宿主就是这个宿主），记到它的 `account_ref` 下，找不到已接入的账号时回 `not_found`；校验同 `observed` 的原始对象，不合格的按 `unknown`。`observed` 的 `rate_limits` 照旧只来自席位自己的连接 | 4.7 |
 | `adapter.failed` | A | `launch`；`reason`（给人看的说明）；可选 `code`：有固定语法的失败类别，各宿主共用一份清单，同一个名字在每个宿主上意思相同：`host_untrusted`（宿主要求人先在这个工作目录里接受信任，启动器把席位标为 `failed`，`launcher` 为 `host_untrusted`，不计入退避的重试）；`bad_start`（`start` 本身用不了）；`not_started`（宿主的程序没起来，或者在给出会话之前就退出了，包括 `cwd` 不存在）；`no_session`（程序跑了，但认不出它的会话，或者会话 ID 不合格）；`still_running`（要续接的会话还在跑，Claude Code；续接时不算失败，见 4.8「要续接的会话正开着」）；`resume_copy`（续接出来一个会话 ID 不同的副本，Claude Code）；`bad_resume`（要续接的会话 ID 不合格）；`not_logged_in`（宿主在这个账号下没有登录，要人登录，batolin 不代做；登录之后下一次启动就行，所以照普通的启动失败重试）；`settings_unwritable`（这个会话的设置文件写不了，Claude Code）。除了 `host_untrusted` 和续接时的 `still_running`，这些都按普通的启动失败处理、计入退避，只用来填 `launcher` 的 `start_failed` 的 `reason`（4.7）；启动器自己的 `launch_timeout` 也填在那里。没有 `code` 或者不认识的，同样按普通的启动失败处理，`reason` 为 `null` | — | 4.8 |
@@ -1522,6 +1525,8 @@ flowchart LR
 - `at: idle`：harness 空闲时取来开新的一轮。只在有可以唤醒的消息时返回，带上它们和该随下一轮带上的 `passive` 消息；按 4.10 计一次唤醒。没有时最多等 `wait_ms` 再返回空。
 
 返回的是若干批（`external` 不和别的来源类别同批，4.6；一批只用一种送达方式，和推送的路一样），总量不超过 `max_bytes`。`more` 是布尔值，表示还有没取的：取走的已经交出，再调一次就是下一批，所以这里没有游标，不用 `msg.recent`、`log.query` 那种 `next`。`hold` 的消息不会出现在 `deliver` 和 `inbox.take` 里，只能用 `queue.list` 和 `msg.get` 看到。
+
+调用方是未认领的会话时回 `not_allowed`，只有一个例外：`at` 为 `turn_start`，而它的 line 被删掉、还没告诉过它（4.13「清掉什么」第 2 步）。这时返回一批，`ids` 是空的，`mode` 为 `passive`，`text` 照 4.6 包好，里面是一条 `From system` 的消息，不带主题和消息 id（它不是存着的消息，查不到）。回复全部写出之后记为说过。
 
 **错误码**
 

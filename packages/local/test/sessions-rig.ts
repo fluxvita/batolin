@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join as path } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { PassThrough, Readable } from "node:stream";
 import type { TestContext } from "node:test";
 import { declaration as claude } from "../src/adapters/claude-code/declaration.ts";
@@ -21,6 +22,14 @@ const row = (pid: number, ppid: number, comm: string, args: string, start = T) =
   `${pid} ${ppid} ${EUID} ${start} ${comm} ${args}`;
 const ENV = { CLAUDE_CONFIG_DIR: "" };
 export type Frame = Record<string, unknown>;
+
+/** All that a line's removal clears of its seats and sessions (4.13 "清掉什么", step 3). */
+export function clearLine(store: Store, line: string): void {
+  const { db } = store as unknown as { db: DatabaseSync };
+  for (const table of ["instances", "seats", "joins", "departures"]) {
+    db.prepare(`DELETE FROM ${table} WHERE line = ?`).run(line);
+  }
+}
 
 /**
  * A local process whose processes are sessions a (200), b (400) and c (600), and this test's own
@@ -130,11 +139,12 @@ export async function sessionsRig(t: TestContext) {
     return { code: exit, stdout: text.join(""), stderr: errors.join("") };
   };
   const conn = { a, open };
-  const { adapters } = local;
+  const { adapters, lineGone } = local;
   return {
     sb,
     store,
     adapters,
+    lineGone,
     state,
     sessions,
     conn,

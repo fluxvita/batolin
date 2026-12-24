@@ -1338,6 +1338,35 @@ test("a plugin session's approval is a question, cleared when decided", async (t
 
 // --- the tool `batolin`: publish (decision 0039) --------------------------------------------------
 
+// Fails if the tool does not say, before why the session is no seat, that its line was removed; or
+// says anything of it, or fails, with a local process that does not know the request.
+test("the tool in a session whose line was removed: said first", async (t) => {
+  let gone: () => unknown = () => ({ line: "team", seat: "dev" });
+  const p = await pluginRig(t, (op) => (op === "adapter.line_gone" ? gone() : {}));
+  const its = "session-9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  p.send({ type: "sessions", sessions: [{ session_id: its, title: "notes", status: "idle" }] });
+  const said = async (id: string) => {
+    p.send({ type: "publish", request_id: id, session_id: its, action: "status" });
+    for (let i = 0; i < 300 && !p.got.some((g) => g["request_id"] === id); i++) {
+      await new Promise((x) => setTimeout(x, 2));
+    }
+    return p.got.find((g) => g["request_id"] === id)?.["error"] as Record<string, string>;
+  };
+  const first = await said("r1");
+  assert.equal(first["code"], "not_seat");
+  assert.match(
+    first["message"] ?? "",
+    /^line team was removed, .*\. this session is not a batolin/,
+  );
+  assert.deepEqual(p.ops("adapter.line_gone")[0]?.params["session_id"], its);
+  gone = () => null;
+  assert.match((await said("r2"))["message"] ?? "", /^this session is not a batolin seat/);
+  gone = () => {
+    throw new RequestError("unknown_op", "unknown request");
+  };
+  assert.match((await said("r3"))["message"] ?? "", /^this session is not a batolin seat/);
+});
+
 // Fails if a publish for a session not claimed is sent (it is not_seat), status is not the
 // claimed seat, send and reply do not go through adapter.publish as the held instance (urgent only when asked, a seat
 // name to seat.<name>, a subject as it is, a reply by reply_to), the local process's refusal is

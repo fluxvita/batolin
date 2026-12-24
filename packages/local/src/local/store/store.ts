@@ -8,6 +8,7 @@ import { CloudNotices } from "./cloud-notices.ts";
 import { Identities } from "./identities.ts";
 import { Joins } from "./joins.ts";
 import { LauncherRecords } from "./launcher.ts";
+import { LineGoneNotes } from "./line-gone.ts";
 import { Messaging, type NewDelivery } from "./messaging.ts";
 import { MIGRATIONS } from "./schema.ts";
 import { UsageRecords, WAKES_KEPT_MS } from "./usage.ts";
@@ -146,6 +147,8 @@ export class Store {
   readonly identities: Identities;
   /** The sessions that joined a seat, and those that left one (4.2). */
   readonly joins: Joins;
+  /** The sessions a line was removed under, and whether they were told (4.13). */
+  readonly lineGone: LineGoneNotes;
   /** The launcher's records (4.8). */
   readonly launcher: LauncherRecords;
   /** Subscriptions, caps, deliveries and host tags (4.4, 4.6, 4.10). */
@@ -182,6 +185,7 @@ export class Store {
     this.identities = new Identities(db, now);
     this.launcher = new LauncherRecords(db);
     this.joins = new Joins(db);
+    this.lineGone = new LineGoneNotes(db);
     this.messaging = new Messaging(db, now);
     this.usage = new UsageRecords(db, now);
     this.cloudLines = new CloudLines(db, now);
