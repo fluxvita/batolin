@@ -192,6 +192,22 @@ describe("line remove: what is said before it is asked (4.13)", () => {
       "    Bo: 2 computers, seat bo-dev",
       "    lan:cy: 1 computer, no seats",
     ]);
+    // Two computers of one name: the other one is there, whichever comes first.
+    const [box, laptop] = ON_HUB.devices.map((d) => ({
+      ...d,
+      device_name: "mac",
+      connected: true,
+    }));
+    const here = { ...HERE, seats: SEATS };
+    for (const devices of [
+      [box, laptop],
+      [laptop, box],
+    ]) {
+      const alike = { ...ON_HUB, devices } as typeof ON_HUB;
+      const said = hubLines("team", alike, "mac", here).join("\n");
+      assert.match(said, /your other computer, [^\n]*\n {4}mac: seat ops; source ci\n/);
+      assert.doesNotMatch(said, /mac: seats dev, qa/);
+    }
     const evil = { ...ON_HUB, collaborators: [{ ...ON_HUB.collaborators[0], name: "a\u001b[2J" }] };
     assert.ok(
       !hubLines("team", evil as never, null)
@@ -214,7 +230,9 @@ describe("line remove: a line of this computer's own", () => {
     }
     const r = await run(t, {}, {}, { says: "y" });
     // Then whether one of that name is on the hub as well.
-    assert.deepEqual(r.ops, ["line.remove check", "line.remove", "line.contents"]);
+    assert.deepEqual(r.ops, [
+      ...["line.remove check", "line.remove check", "line.remove", "line.contents"],
+    ]);
     assert.deepEqual(r.last(), { line: "team" });
     assert.equal(
       r.out,
@@ -283,8 +301,8 @@ describe("line remove: a line on the hub", () => {
   it("its owner: the hub first, then here, with the proposal", async (t) => {
     const r = await run(t, { values: { yes: true } }, OWNER);
     assert.deepEqual(r.ops, [
-      ...["line.remove check", "line.contents", "cloud.devices", "cloud.propose"],
-      ...["cloud.proposal", "line.remove"],
+      ...["line.remove check", "line.contents", "cloud.devices", "line.remove check"],
+      ...["cloud.propose", "cloud.proposal", "line.remove"],
     ]);
     assert.deepEqual(r.sent[r.ops.indexOf("cloud.propose")], {
       kind: "line.remove",
@@ -297,6 +315,32 @@ describe("line remove: a line on the hub", () => {
     );
     assert.match(r.err, /your other computer, [^\n]*\n {4}laptop/, "this one is not another");
     assert.match(r.out, /removed from the hub and this computer/);
+  });
+
+  // Fails if what would stop it here (a line after it that is not there, config.json broken) is
+  // found only once the hub's is gone, or once the person has said yes; or the line named is not
+  // what is looked at.
+  it("what would stop it here: found before the hub is asked", async (t) => {
+    const looked: unknown[] = [];
+    const r = await run(
+      t,
+      { values: { use: "defalut" } },
+      {
+        ...OWNER,
+        "line.remove": (p) => {
+          if (p["check"] !== true) return DONE;
+          if (p["use"] === undefined) {
+            return { ...HERE, joined: true, view: "owner", current: true };
+          }
+          looked.push(p["use"]);
+          throw refused("bad_request", "there is no line defalut on this computer");
+        },
+      },
+      { says: "y" },
+    );
+    assert.equal(codeOf(r.ended), "bad_request");
+    assert.deepEqual([looked, r.asked], [["defalut"], []]);
+    assert.ok(!r.ops.includes("cloud.propose") && !r.ops.includes("line.remove"));
   });
 
   // Fails if one on the hub is cleared here without the hub, because whose it is is not known yet;
@@ -395,7 +439,7 @@ describe("line remove: a line on the hub", () => {
           p["check"] === true ? { ...HERE, joined: true, view: "collaborator" } : DONE,
       },
     );
-    assert.deepEqual(r.ops, ["line.remove check", "line.remove"]);
+    assert.deepEqual(r.ops, ["line.remove check", "line.remove check", "line.remove"]);
     assert.deepEqual(r.last(), { line: "team" });
     assert.match(r.err, /goes on on the hub for the others.*batolin line leave team/);
   });

@@ -107,9 +107,37 @@ export function hereLines(h: Here): string[] {
   ];
 }
 
-/** What goes on the hub, and what becomes of the other computers; `own`: this one's name. */
-export function hubLines(line: string, h: OnHub, own: string | null): string[] {
-  const others = h.devices.filter((d) => d.device_name !== own);
+/**
+ * The owner's computers but this one, which goes by the name `own` there. Names may be alike: of
+ * several, the one that is this is connected and has the seats and sources that are here; one is
+ * left out at most, so that another is never missed.
+ */
+function otherComputers(h: OnHub, own: string | null, here: Here | null): OnHub["devices"] {
+  const seats = new Set(here?.seats.map((s) => s.seat));
+  const sources = new Set(here?.sources);
+  const fits = (d: OnHub["devices"][number]) =>
+    (d.connected ? 1 : 0) +
+    (d.seats.length === seats.size && d.seats.every((s) => seats.has(s)) ? 2 : 0) +
+    (d.sources.length === sources.size && d.sources.every((s) => sources.has(s)) ? 2 : 0);
+  let mine = -1;
+  h.devices.forEach((d, i) => {
+    const best = h.devices[mine];
+    if (d.device_name === own && (best === undefined || fits(d) > fits(best))) mine = i;
+  });
+  return h.devices.filter((_d, i) => i !== mine);
+}
+
+/**
+ * What goes on the hub, and what becomes of the other computers. `own`: this one's name there, null
+ * when it takes no part; `here`: what is on the line on it.
+ */
+export function hubLines(
+  line: string,
+  h: OnHub,
+  own: string | null,
+  here: Here | null = null,
+): string[] {
+  const others = otherComputers(h, own, here);
   return [
     `line ${visible(line)} is removed from the hub, for good: its rules and its names go, and the name can be used again`,
     ...(h.queued === 0
@@ -332,7 +360,7 @@ export function lineRemoveCommand(deps: WaitDeps = {}): Command {
       try {
         here = (await client.request(
           "line.remove",
-          { line, check: true },
+          { line, check: true, ...(use === undefined ? {} : { use }) },
           { signal: ctx.signal },
         )) as Here;
       } catch (err) {
@@ -353,7 +381,7 @@ export function lineRemoveCommand(deps: WaitDeps = {}): Command {
         }[];
         const own = Array.isArray(mine) ? mine.find((d) => d.self === true)?.name : null;
         say([
-          ...hubLines(line, contents, typeof own === "string" ? own : null),
+          ...hubLines(line, contents, typeof own === "string" ? own : null, here),
           ...hereLines(here),
         ]);
       } else {
@@ -366,6 +394,13 @@ export function lineRemoveCommand(deps: WaitDeps = {}): Command {
       }
       const next = await nextLine(ctx, client, here, use);
       if (next === "none") return EXIT.ok;
+      // Whatever would stop it here (the line after it, config.json) is found before the question,
+      // and before the hub is asked: what goes there does not come back.
+      await client.request(
+        "line.remove",
+        { line, check: true, ...(next === null ? {} : { use: next }) },
+        { signal: ctx.signal },
+      );
       if (!(await agreed(ctx, yes))) return EXIT.ok;
       const id = owned
         ? await removeOnHub(

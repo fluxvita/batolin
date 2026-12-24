@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
 import { EXIT } from "../../src/cli/command.ts";
@@ -127,6 +127,33 @@ it("batolin line remove, line keep, --on-hub: as a person runs them", {
   await rulesHere(laptop);
   await box.seat("team", "dev");
   await laptop.seat("team", "ops");
+
+  // What would stop it on this computer stops it before the hub is asked: the line stays on both.
+  const onHub = async () => JSON.stringify(await box.request("cloud.control", ASK)).includes("ops");
+  const ASK = { operation: "line.contents", params: { line: "team" } };
+  await run(box, ["line", "use", "team"]);
+  const wrong = await box.cli([
+    "line",
+    "remove",
+    "team",
+    "--use",
+    "defalut",
+    "--yes",
+    ...pass(box),
+  ]);
+  assert.notEqual(wrong.code, EXIT.ok);
+  assert.match(wrong.stderr, /there is no line defalut/);
+  assert.equal(await onHub(), true, "--use wrong: still on the hub");
+  await run(box, ["line", "use", "default"]);
+  const config = join(box.home, "config.json");
+  const had = existsSync(config) ? readFileSync(config, "utf8") : null;
+  writeFileSync(config, "{ broken", { mode: 0o600 });
+  const broken = await box.cli(["line", "remove", "team", "--yes", ...pass(box)]);
+  assert.notEqual(broken.code, EXIT.ok);
+  assert.match(broken.stderr, /config\.json/);
+  assert.equal(await onHub(), true, "config.json broken: still on the hub");
+  if (had === null) rmSync(config);
+  else writeFileSync(config, had, { mode: 0o600 });
 
   const gone = await run(box, ["line", "remove", "team", "--yes", ...pass(box), "--json"]);
   const reply = JSON.parse(gone.stdout.trim().split("\n").at(-1) as string);
