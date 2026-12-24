@@ -4,7 +4,7 @@
 
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ACCOUNT_ENV, MODE_VARIABLE as DSH_MODE_VARIABLE } from "../adapters/dsh/declaration.ts";
 import { currentHosts } from "./host-exe.ts";
@@ -46,6 +46,20 @@ export interface Guarded {
 }
 
 /**
+ * The modules of the package it is made with, by the way Node finds them: in a checkout a link in
+ * `node_modules`, which whoever can write there can turn elsewhere.
+ */
+function protocolModules(): string {
+  const NAME = "@fluxvita/batolin-protocol";
+  const real = dirname(fileURLToPath(import.meta.resolve(`${NAME}/names.ts`)));
+  for (let at = dirname(fileURLToPath(import.meta.url)); ; at = dirname(at)) {
+    const found = join(at, "node_modules", NAME, basename(real));
+    if (existsSync(found)) return found;
+    if (dirname(at) === at) return real;
+  }
+}
+
+/**
  * batolin's own on this computer: `home`, the data directory; the directories that hold the modules
  * this process runs, its own and those of the package it is made with (`src` in a checkout, `dist`
  * as installed), not what else is beside them; the Node.js that runs it.
@@ -54,10 +68,7 @@ export function ownPaths(home: string): Own[] {
   return [
     { what: "batolin's data directory", path: home },
     { what: "batolin's program", path: fileURLToPath(new URL("..", import.meta.url)) },
-    {
-      what: "batolin's program",
-      path: fileURLToPath(new URL(".", import.meta.resolve("@fluxvita/batolin-protocol/names.ts"))),
-    },
+    { what: "batolin's program", path: protocolModules() },
     { what: "the Node.js that runs batolin", path: process.execPath },
   ];
 }
