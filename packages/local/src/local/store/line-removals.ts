@@ -38,6 +38,7 @@ export const CLEARED: readonly string[] = [
   "dedup",
   "deliveries",
   "departures",
+  "ending_lines",
   "instances",
   "joins",
   "launcher_launches",
@@ -69,6 +70,18 @@ export const KEPT: readonly string[] = [
 
 /** How long a proposal submitted here is remembered: as long as the hub keeps its notice (5.10). */
 const PROPOSAL_KEPT_MS = 90 * 24 * 60 * 60 * 1000;
+
+/** A line removed on another computer, still here (5.0; local.status `ending_lines`). */
+export interface EndingLine {
+  line: string;
+  /** The device it was confirmed on, by its name; null when not known, or another user's. */
+  by: string | null;
+  /** When it was removed, Unix seconds. */
+  at: number;
+  /** When this computer learnt of it, and when it clears it (null: never by itself), Unix ms. */
+  learned_at: number;
+  clears_at: number | null;
+}
 
 /** A delivery that will not be made, for the run log. */
 export interface Dropped {
@@ -200,6 +213,43 @@ export class LineRemovals {
       .prepare("SELECT line, at FROM removal_proposals WHERE proposal_id = ?")
       .get(proposal) as { line: string; at: number } | undefined;
     return r === undefined ? null : { line: r.line, at: Number(r.at) };
+  }
+
+  /** `e.line` ends here from now on; false, and as it was, when it did already. */
+  ending(e: EndingLine): boolean {
+    return (
+      Number(
+        this.db
+          .prepare(
+            `INSERT INTO ending_lines (line, removed_by, at, learned_at, clears_at)
+             VALUES (?, ?, ?, ?, ?) ON CONFLICT (line) DO NOTHING`,
+          )
+          .run(e.line, e.by, e.at, e.learned_at, e.clears_at).changes,
+      ) > 0
+    );
+  }
+
+  endingLines(): EndingLine[] {
+    return (
+      this.db.prepare("SELECT * FROM ending_lines ORDER BY line").all() as {
+        line: string;
+        removed_by: string | null;
+        at: number;
+        learned_at: number;
+        clears_at: number | null;
+      }[]
+    ).map((r) => ({
+      line: r.line,
+      by: r.removed_by,
+      at: Number(r.at),
+      learned_at: Number(r.learned_at),
+      clears_at: r.clears_at === null ? null : Number(r.clears_at),
+    }));
+  }
+
+  /** `line` does not end here; whether it did. */
+  notEnding(line: string): boolean {
+    return Number(this.db.prepare("DELETE FROM ending_lines WHERE line = ?").run(line).changes) > 0;
   }
 
   /** Whether `line` was removed here, and not made again by a person or a session since (4.2). */

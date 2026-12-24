@@ -541,9 +541,37 @@ export class CloudLines {
   outboxAdd(messageId: string, line: string, ts: string): void {
     this.db
       .prepare(
-        "INSERT INTO cloud_outbox (message_id, line, ts) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+        `INSERT INTO cloud_outbox (message_id, line, ts, line_version)
+         VALUES (?1, ?2, ?3, (SELECT version FROM cloud_lines WHERE line = ?2))
+         ON CONFLICT DO NOTHING`,
       )
       .run(messageId, line, ts);
+  }
+
+  /**
+   * The line `line` as it was up to `version` is no more (5.0): what waits for it goes unsent,
+   * their senders told; also what does not say which version it was for (queued by an earlier
+   * batolin). What was queued for one made since under the name stays.
+   */
+  dropOutboxUpTo(line: string, version: number): void {
+    const old = (
+      this.db
+        .prepare("SELECT message_id, line_version FROM cloud_outbox WHERE line = ?")
+        .all(line) as {
+        message_id: string;
+        line_version: string | null;
+      }[]
+    )
+      .filter((r) => {
+        const v: unknown = r.line_version === null ? null : JSON.parse(r.line_version);
+        return typeof v !== "number" || v <= version;
+      })
+      .map((r) => r.message_id)
+      .filter((id) => !this.sending(id));
+    if (old.length === 0) return;
+    const unsend = this.db.prepare("DELETE FROM cloud_outbox WHERE message_id = ?");
+    for (const id of old) unsend.run(id);
+    this.dropped(old, "left_line");
   }
 
   /** The messages out for the relay, in the order of their ts. */

@@ -709,6 +709,16 @@ const LINE_REMOVALS = `
     line TEXT PRIMARY KEY,
     at   INTEGER NOT NULL
   ) STRICT;
+  -- Removed on another of the user's computers (5.0): still here, until clears_at (null: for good).
+  CREATE TABLE ending_lines (
+    line       TEXT PRIMARY KEY,
+    removed_by TEXT,
+    at         INTEGER NOT NULL,
+    learned_at INTEGER NOT NULL,
+    clears_at  INTEGER
+  ) STRICT;
+  -- The line's version when the message was queued (JSON), to tell it from one made again.
+  ALTER TABLE cloud_outbox ADD COLUMN line_version TEXT;
   CREATE TABLE removal_proposals (
     proposal_id TEXT PRIMARY KEY,
     line        TEXT NOT NULL,

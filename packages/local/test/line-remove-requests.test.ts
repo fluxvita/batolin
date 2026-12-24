@@ -18,6 +18,7 @@ function handler(over: Partial<LineRemoveOptions> = {}) {
         return REMOVED;
       },
     },
+    keep: () => false,
     exists: () => true,
     joined: () => ({ view: "collaborator" }),
     currentLine: () => "default",

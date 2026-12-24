@@ -10,6 +10,8 @@ import type { LineView } from "./store/cloud-lines.ts";
 
 export interface LineRemoveOptions {
   removal: Pick<LineRemoval, "remove" | "isRemoving">;
+  /** Keeps a line that was removed on another computer; false when there is no such. */
+  keep: (line: string) => boolean;
   /** Whether there is such a line on this device (line.list's). */
   exists: (line: string) => boolean;
   /** Whose the line is when this device takes part in it on a hub; null when it does not. */
@@ -115,6 +117,21 @@ export function lineRemoveHandlers(o: LineRemoveOptions): [string, RequestHandle
         if (proposal_id !== undefined) o.gone(line);
         else if (joined !== null) await o.leave(line);
         return o.removal.remove(line, use ?? null);
+      },
+    ],
+    [
+      "line.keep",
+      ({ caller, request }: RequestContext) => {
+        operatorOnly(caller, "line.keep");
+        const line = request.frame["line"];
+        if (!isName(line)) throw bad("line must be a line name: [a-z0-9_-]+, at most 64 bytes");
+        if (!o.keep(line)) {
+          throw new ProtocolError(
+            "not_found",
+            `the line ${line} is not one removed on another computer and still here`,
+          );
+        }
+        return {};
       },
     ],
   ];

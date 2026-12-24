@@ -973,6 +973,14 @@ export class Messages {
     return message.id;
   }
 
+  /** `line` was removed on another computer (5.0): each of its seats here is told. */
+  lineEndingNotice(line: string, clears_at: number | null): void {
+    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
+    for (const seat of this.o.store.identities.seatsOf(line)) {
+      this.sendNotice(line, rules, { kind: "line_ending", seat, line, clears_at });
+    }
+  }
+
   /**
    * A session was taken for `seat` by its name (4.6, 4.13 as of !270): a claimed notice to the
    * seat, saying which seat on which line it now is. Passive as every `$sys` notice: it goes in

@@ -23,7 +23,7 @@ import { CloudInbox } from "../cloud/inbox.ts";
 import { LanInbox } from "../cloud/lan-inbox.ts";
 import { LeavingLines } from "../cloud/leaving.ts";
 import { CloudNames } from "../cloud/names.ts";
-import { helloNotices, makeNoticeKeeper } from "../cloud/notices.ts";
+import { helloNotices, type LineRemovedNotice, makeNoticeKeeper } from "../cloud/notices.ts";
 import { CloudOutbox } from "../cloud/outbox.ts";
 import { partiesFor, shared } from "../cloud/parties.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
@@ -90,6 +90,7 @@ import {
   type StreamHandler,
 } from "./connections.ts";
 import { Delivery, type GatherMs, wakeSource } from "./delivery.ts";
+import { EndingLines } from "./ending-lines.ts";
 import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { hubAcceptHandlers, keepSettled, ownMoved } from "./hub-accept.ts";
@@ -212,6 +213,8 @@ export class LocalProcess {
   private readonly lineEvents: LineEvents | null;
   /** Lines being removed from this device (4.13, decision 0047). */
   private readonly lineRemoval: LineRemoval | null;
+  /** Lines removed on another of the user's computers, still here (5.0). */
+  private readonly endingLines: EndingLines | null;
   /** Resolves once the local process has stopped after `local.stop` (4.13). */
   readonly stopped: Promise<void>;
   private resolveStopped: () => void = () => {};
@@ -865,6 +868,18 @@ export class LocalProcess {
       store === null || extra.config === undefined || this.rules === null
         ? null
         : this.lineRemovalOver(store, extra.config, this.rules);
+    this.endingLines =
+      store === null || this.lineRemoval === null
+        ? null
+        : this.endingLinesOver(store, this.lineRemoval, extra);
+    if (extra.lineRemovedSink !== undefined && this.endingLines !== null) {
+      const ending = this.endingLines;
+      extra.lineRemovedSink.take = (n) => ending.take(n);
+      // Joined again, by a person: it does not end (5.0).
+      store?.cloudLines.onLineChanged((line) => {
+        if (store.cloudLines.isJoined(line)) ending.keep(line);
+      });
+    }
     // Cut short by a config.json that could not be changed: on with it once that is mended.
     store?.onEvent((e) => {
       if (e.type !== "files" || e.line !== undefined) return;
@@ -987,6 +1002,7 @@ export class LocalProcess {
         ...(caller.kind === "operator"
           ? {
               joins_refused: this.adapters?.joined.refused().slice(0, REFUSED_MAX) ?? [],
+              ending_lines: this.endingLines?.list() ?? [],
               unclaimed_names: this.adapters?.unclaimedNames() ?? [],
             }
           : {}),
@@ -1558,6 +1574,7 @@ export class LocalProcess {
     this.launcher?.start();
     // A line whose removal was cut short (4.13): from where it stopped.
     this.lineRemoval?.resume();
+    this.endingLines?.start();
     // Expiry and history now, then every hour (4.10, 4.12).
     this.cleanup?.start();
     this.wildcards?.start();
@@ -1743,6 +1760,37 @@ export class LocalProcess {
     });
   }
 
+  private endingLinesOver(
+    store: Store,
+    removal: LineRemoval,
+    extra: Partial<Registry>,
+  ): EndingLines {
+    return new EndingLines({
+      removals: store.lineRemovals,
+      lines: store.cloudLines,
+      deviceId: () => this.cloud?.deviceId() ?? null,
+      leaving: {
+        has: (line) => extra.leaving?.has(line) ?? false,
+        remove: (line) => extra.leaving?.remove(line),
+      },
+      gone: (line) => extra.cloudSync?.gone?.(line),
+      exists: (line) => this.lineExists(line),
+      tell: (line, clearsAt) => this.messages?.lineEndingNotice(line, clearsAt),
+      clear: async (line) => {
+        if (!removal.isRemoving(line)) {
+          removalPreflight(
+            this.paths.home,
+            this.editsOf(extra.config as ConfigStore, this.rules as RulesStore),
+            line,
+          );
+        }
+        await removal.remove(line, null);
+      },
+      changed: () => extra.localChanges?.touch(),
+      log: (l) => this.log.write(l),
+    });
+  }
+
   private lineRemoveOptions(
     removal: LineRemoval,
     store: Store,
@@ -1751,6 +1799,7 @@ export class LocalProcess {
     const rules = this.rules as RulesStore;
     return {
       removal,
+      keep: (line) => this.endingLines?.keep(line) ?? false,
       exists: (line) => this.lineExists(line),
       joined: (line) =>
         store.cloudLines.isJoined(line) ? { view: store.cloudLines.get(line)?.view ?? null } : null,
@@ -1830,6 +1879,7 @@ export class LocalProcess {
     this.wildcards?.stop();
     this.recorded?.stop();
     this.lineEvents?.stop();
+    this.endingLines?.stop();
     this.states?.stop();
     this.status?.stop();
     this.adapters?.shutdown();
@@ -1926,6 +1976,8 @@ export interface Registry {
   accountLink: AccountLink;
   /** Pulls a line on the cloud (CloudSync.pull), for rules.pull (4.14). */
   cloudSync: CloudSyncPort;
+  /** Where the hub's line.removed notices go: set by the local process (5.0). */
+  lineRemovedSink: LineRemovedSink;
   /** The lines this device is leaving without the hub (0035). */
   leaving: LeavingLines;
   /**
@@ -1948,6 +2000,10 @@ export interface Registry {
 }
 
 /** What rules.pull needs of the cloud's sync (CloudSync). */
+export interface LineRemovedSink {
+  take: (n: LineRemovedNotice) => { own: boolean };
+}
+
 export interface CloudSyncPort {
   pull(line: string): Promise<void>;
   /** Leaves `line` here and tells the hub if it is there (0035); absent in some tests. */
@@ -2244,6 +2300,7 @@ export function localParts(
   | "statusReporter"
   | "accountLink"
   | "cloudSync"
+  | "lineRemovedSink"
   | "leaving"
   | "confirmable"
   | "lanInbox"
@@ -2384,7 +2441,18 @@ export function localParts(
   });
   // The cloud's notices to this user's devices (5.10): kept once, acknowledged, recorded in the
   // run log (notice), shown to the operator (helloExtra). On the cloud link made just below.
-  const notices = makeNoticeKeeper(store, () => cloud, log);
+  // What a line.removed notice does here is the local process's (EndingLines, set there).
+  const lineRemovedSink: LineRemovedSink = {
+    take: () => {
+      throw new Error("the local process is not ready");
+    },
+  };
+  const notices = makeNoticeKeeper(
+    store,
+    () => cloud,
+    log,
+    (n) => lineRemovedSink.take(n),
+  );
   // This device's seat states (5.10 status.report): each change while ready, and every seat
   // held here once after sync.ready (step 6, a ready hook). The state objects come from the
   // local process's Status, made later (useStatus).
@@ -2481,6 +2549,8 @@ export function localParts(
     // (notices, messages, status) hang on the same list.
     cache: sync,
     handlers: [
+      // Before sync: a line removed is known to be before the lines of the same hello (5.0).
+      notices.first,
       sync,
       notices,
       { state: (s) => statusReporter.state(s) },
@@ -2611,6 +2681,7 @@ export function localParts(
     statusReporter,
     accountLink,
     cloudSync: sync,
+    lineRemovedSink,
     leaving,
     remote,
     confirmable,

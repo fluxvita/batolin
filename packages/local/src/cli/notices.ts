@@ -10,7 +10,7 @@ import { readConfirmKey } from "../confirm-key.ts";
 import { thumbprint } from "../hub/jws.ts";
 
 /** What each notice says. */
-const SAYS: Record<string, (device: string, how: string, by: string) => string> = {
+const SAYS: Record<string, (device: string, how: string, by: string, line: string) => string> = {
   "passkey.added": () => "a passkey was registered on your account",
   "passkey.removed": () => "a passkey was removed from your account",
   "passkey.reset": () => "your passkeys were reset by the deployment's administrator",
@@ -23,6 +23,8 @@ const SAYS: Record<string, (device: string, how: string, by: string) => string> 
     `the confirm key of your device “${device}” was revoked${by}: it confirms nothing until it has another`,
   "user.reset": (_device, _how, by) =>
     `your account's confirm keys were reset${by || " on the hub's machine"}: your devices confirm nothing until each has a new one`,
+  "line.removed": (device, _how, _by, line) =>
+    `the line “${line}” was removed${device === "" ? " by its owner" : ` (confirmed on your device “${device}”)`}`,
 };
 
 const HOW: Record<string, string> = {
@@ -110,6 +112,7 @@ export function noticesText(
             typeof n["reason"] === "string" && n["reason"] !== ""
               ? ` (confirmed on your device “${plain(n["reason"])}”)`
               : "",
+            plain(n["line"]),
           );
     return `batolin: !! ${at}: ${what}`;
   });

@@ -581,6 +581,11 @@ export type Notice =
       code: string;
       device: string | null;
     }
+  /**
+   * The seat's line was removed on another computer (5.0): it goes on here, alone; `clears_at`
+   * (Unix ms), when it is cleared here too, or null when it is not by itself.
+   */
+  | { kind: "line_ending"; seat: string; line: string; clears_at: number | null }
   /** Its line joined, this seat's name could not be registered there yet: retried (5.0). */
   | { kind: "registration_retrying"; seat: string; line: string; code: string }
   /** A session was taken for this seat (4.6, 4.13 as of !270): which seat it is now. */
@@ -801,6 +806,15 @@ export function notice(
         subject: inbox,
         body: `message ${n.id} was not queued for ${names(n.seats)}: their queues are full\n`,
       };
+    case "line_ending": {
+      if (!isName(n.line)) throw new Error(`not a line name: ${n.line}`);
+      const here = `the line ${n.line} was removed on another computer; here it goes on, for this computer alone`;
+      const body =
+        n.clears_at === null
+          ? `${here}\n`
+          : `${here}, until ${new Date(n.clears_at).toISOString()}: then its seats and messages go. A person can keep it: batolin line keep ${n.line}\n`;
+      return { subject: inbox, body };
+    }
     case "registration_retrying":
       if (!isName(n.line)) throw new Error(`not a line name: ${n.line}`);
       if (!WORD.test(n.code)) throw new Error(`not a code: ${n.code}`);
