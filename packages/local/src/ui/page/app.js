@@ -1345,6 +1345,7 @@ function setEntryMode(on) {
 function setConstellationMode(on) {
   page.constellationMode = on;
   if (on) page.entryMode = false;
+  else page.cosmosFocusKey = null;
   el("constellation-view").hidden = !on;
   el("overview-toggle-btn").classList.toggle("is-on", on);
   draw();
@@ -1659,7 +1660,6 @@ function renderAll() {
         focusKey: page.cosmosFocusKey,
         onFocusChange: (k) => {
           page.cosmosFocusKey = k;
-          draw();
         },
         onSelectLine: (ln) => {
           selectLine(ln);
