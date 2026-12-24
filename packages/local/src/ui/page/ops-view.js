@@ -12,6 +12,7 @@ import { hostIconName, iconEl } from "./icons.js";
 import { doctorGroups, lineChange, logRow, queueStale, rulesView } from "./model.js";
 import { triggerShake } from "./motion.js";
 import { textElement, visible } from "./text.js";
+import { matchLocalAccountRecord, normalizeAccountQuota } from "./threads.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -1025,6 +1026,9 @@ export function createOpsViewController(deps) {
     const adapters = Array.isArray(page.localRawStatus?.["adapters"])
       ? page.localRawStatus["adapters"]
       : [];
+    const liveAccounts = Array.isArray(page.localRawStatus?.["accounts"])
+      ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["accounts"])
+      : [];
 
     const nodes = [];
     for (const [host, items] of byHost) {
@@ -1036,11 +1040,44 @@ export function createOpsViewController(deps) {
         const hookStr = typeof acc.hook === "string" ? acc.hook : "";
         const hookOk = hookStr.includes("installed") && !hookStr.includes("not");
         const sessRaw = acc.sessions !== undefined ? String(acc.sessions) : "";
+        const accRef =
+          typeof acc.account_ref === "string" && acc.account_ref.trim() !== ""
+            ? acc.account_ref.trim()
+            : null;
+        const rawAccLabel =
+          typeof acc.account_label === "string" && acc.account_label.trim() !== ""
+            ? acc.account_label.trim()
+            : typeof acc.label === "string" && acc.label.trim() !== ""
+              ? acc.label.trim()
+              : null;
+        const matchedRec = matchLocalAccountRecord(
+          host,
+          dir !== "" ? dir : null,
+          accRef,
+          liveAccounts,
+          { allowSingleLogin: dir === "", accountLabel: rawAccLabel },
+        );
+        const recLabel =
+          typeof matchedRec?.["account_label"] === "string" &&
+          matchedRec["account_label"].trim() !== ""
+            ? matchedRec["account_label"].trim()
+            : null;
+        const acctLabel = rawAccLabel ?? recLabel;
+        const quotaInfo =
+          matchedRec !== null
+            ? normalizeAccountQuota(matchedRec["quota"], Date.now())
+            : acc.quota !== undefined && acc.quota !== null
+              ? normalizeAccountQuota(acc.quota, Date.now())
+              : null;
 
         const row = document.createElement("div");
         row.className = "acct-row-item";
+        const acctTitle =
+          acctLabel !== null && dir !== "" && acctLabel !== dir
+            ? `${acctLabel} (${dir})`
+            : (acctLabel ?? (dir || "single"));
         row.title = visible(
-          `${host} · ${dir || "single"} · ${hookStr || "unknown"} · ${sessRaw || "none"}`,
+          `${host} · ${acctTitle} · ${hookStr || "unknown"} · ${sessRaw || "none"}${quotaInfo ? ` · ${quotaInfo.detail}` : " · Quota unreported"}`,
         );
 
         const left = document.createElement("div");
@@ -1050,7 +1087,7 @@ export function createOpsViewController(deps) {
         left.append(
           led,
           iconEl(document, hostIconName(host), { size: 12 }),
-          t("span", dir || "(single login)", { className: "acct-dir" }),
+          t("span", acctLabel ?? (dir || "(single login)"), { className: "acct-dir" }),
         );
 
         const right = document.createElement("div");
@@ -1069,6 +1106,24 @@ export function createOpsViewController(deps) {
           warnTag.append(iconEl(document, "alert", { size: 9 }));
           right.append(warnTag);
         }
+        const qCls =
+          quotaInfo !== null && (quotaInfo.state === "limited" || quotaInfo.level === "at")
+            ? "acct-tag is-bad"
+            : quotaInfo !== null && quotaInfo.level === "near"
+              ? "acct-tag is-warn"
+              : quotaInfo !== null && quotaInfo.state === "known"
+                ? "acct-tag is-ok"
+                : "acct-tag is-muted";
+        const qText =
+          quotaInfo !== null && (quotaInfo.state === "known" || quotaInfo.state === "limited")
+            ? quotaInfo.observedLabel
+              ? `${quotaInfo.summary} · ${quotaInfo.observedLabel}`
+              : quotaInfo.summary
+            : "unreported";
+        const qTag = t("span", qText, { className: qCls });
+        qTag.setAttribute("data-acct-quota", "1");
+        qTag.title = visible(quotaInfo?.detail ?? "Quota unreported");
+        right.append(qTag);
         right.append(t("span", sessRaw || "—", { className: "acct-tag" }));
 
         const rmBtn = document.createElement("button");
@@ -1113,7 +1168,7 @@ export function createOpsViewController(deps) {
     const r = await deps.ask("account.list");
     if (!r.ok) return deps.showError(target, r);
     page.rawAccountsList = Array.isArray(r.result)
-      ? /** @type {{ host?: string, config_dir?: string, default?: boolean, hook?: string, sessions?: string | number }[]} */ (
+      ? /** @type {{ host?: string, config_dir?: string, default?: boolean, hook?: string, sessions?: string | number, label?: string | null, account_label?: string | null, account_ref?: string | null, quota?: unknown }[]} */ (
           r.result
         )
       : [];
