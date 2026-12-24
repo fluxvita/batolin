@@ -240,13 +240,31 @@ describe("whether a sandbox could write batolin's own", () => {
     assert.equal(judge({}), null);
   });
 
-  // Fails if what this process runs is not among batolin's own.
-  it("batolin's own: the data directory, this program with what it needs, this Node.js", () => {
-    const own = ownPaths("/data").map((o) => o.path.replace(/\/$/, ""));
+  // Fails if a seat that works among the modules this process runs is started, by its declared
+  // place in a checkout or below it, or one that holds them; or one beside them is not.
+  it("batolin's own: the data directory, its modules, this Node.js", () => {
+    const own = ownPaths("/data");
+    assert.ok(own.some((o) => o.path === "/data") && own.some((o) => o.path === process.execPath));
     const here = dirname(dirname(fileURLToPath(import.meta.url)));
-    assert.ok(own.includes("/data") && own.includes(here) && own.includes(process.execPath));
     const protocol = join(dirname(here), "protocol");
-    assert.ok(own.map((o) => (existsSync(o) ? realpathSync(o) : o)).includes(protocol));
+    const elsewhere = {
+      env: { TMPDIR: "/none", HOME: "/none" },
+      hostExe: () => null,
+      tmp: "/none",
+    };
+    const from = (cwd: string) =>
+      sandboxCovers(
+        "x",
+        FACTS,
+        { argv: ["x"], cwd, permission_mode: null },
+        { ...elsewhere, own: own.filter((o) => o.path !== process.execPath) },
+      );
+    for (const cwd of [here, join(here, "src"), join(here, "src/local"), join(protocol, "src")]) {
+      assert.match(from(cwd) ?? "", /could write batolin's program, /, cwd);
+    }
+    for (const cwd of [join(here, "test"), join(protocol, "test"), join(here, "../../docs")]) {
+      assert.equal(from(cwd), null, cwd);
+    }
   });
 });
 
