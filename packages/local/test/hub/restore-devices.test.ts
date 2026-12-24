@@ -66,13 +66,15 @@ async function network(t: TestContext) {
   const back = async () => {
     for (const c of [box, laptop]) assert.ok(await c.connected(60_000), c.cloudState());
   };
-  const removeLine = async () => {
-    const made = (await box.request("cloud.propose", {
-      kind: "line.remove",
-      params: { line: "team" },
-    })) as { proposal_id: string };
+  /** Submitted and confirmed on box, whatever device it is about. */
+  const propose = async (kind: string, params: Record<string, unknown>) => {
+    const made = (await box.request("cloud.propose", { kind, params })) as { proposal_id: string };
     await run(box, ["confirm", made.proposal_id, "--passphrase-file", box.passFile]);
-    await box.request("line.remove", { line: "team", proposal_id: made.proposal_id });
+    return made.proposal_id;
+  };
+  const removeLine = async (line = "team") => {
+    const proposal_id = await propose("line.remove", { line });
+    await box.request("line.remove", { line, proposal_id });
   };
   /** What the hub has of `team`: the devices that take part in it, by name. */
   const takingPart = () => {
@@ -89,7 +91,7 @@ async function network(t: TestContext) {
       db.close();
     }
   };
-  return { box, laptop, dev, ops, stop, goBack, back, removeLine, takingPart };
+  return { box, laptop, dev, ops, stop, goBack, back, propose, removeLine, takingPart };
 }
 
 // Fails if a seat registered before the backup is not the same instance after the restore, or a
@@ -137,4 +139,44 @@ it("a line removed since: not back where it is gone, whole where it was not yet"
   await box.startLocal();
   await back();
   assert.deepEqual([await has(box), takingPart()], [false, ["laptop"]]);
+});
+
+// Fails if a line made since the backup, and again after the restore, begins at a version below the
+// one the laptop knew: put on it again from box while it is off, and removed before it is on, it
+// would take the notice for an older removal, and keep the line for good without a word.
+it("a line made since, again and removed: the laptop, off meanwhile, hears of it", {
+  timeout: 240_000,
+}, async (t) => {
+  const { box, laptop, stop, goBack, back, propose, removeLine } = await network(t);
+  const shared = async () => {
+    await run(box, ["line", "share", "later", ...pass(box)]);
+  };
+  await run(box, ["line", "init", "later"]);
+  await shared();
+  await run(laptop, ["device", "lines", "add", "later", ...pass(laptop)]);
+  assert.ok(
+    await until(async () => {
+      const l = (await laptop.request("line.list")) as { line: string; rules: { state: string } }[];
+      return l.some((x) => x.line === "later" && x.rules.state !== "pending");
+    }),
+  );
+  // Each raises the line's version, well past what one made anew comes to here.
+  for (let i = 0; i < 12; i++) await laptop.seat("later", `s${i}`);
+  await stop();
+  await goBack();
+  await back();
+  const lines = async () =>
+    ((await laptop.request("local.status")) as { cloud: { lines: { line: string }[] } }).cloud
+      .lines;
+  assert.ok(await until(async () => !(await lines()).some((l) => l.line === "later")));
+  const id = (laptop.cloudFile() as CloudFile).device_id;
+  laptop.stopLocal();
+  await shared();
+  await propose("device.lines", { device: id, lines: ["later", "team"], base: ["team"] });
+  await removeLine("later");
+  await laptop.startLocal();
+  await back();
+  const ending = async () =>
+    ((await laptop.request("local.status")) as { ending_lines: { line: string }[] }).ending_lines;
+  assert.ok(await until(async () => (await ending()).some((e) => e.line === "later")));
 });
