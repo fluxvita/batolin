@@ -93,6 +93,8 @@ export interface Device {
   configure(o: Record<string, unknown> & { adapters?: Record<string, unknown> }): void;
   /** Its data directory made anew, after `uninstall --purge` deleted it. */
   renew(): void;
+  /** Another process of the test's on this device (a host's session): ended with the test. */
+  started(child: ChildProcess): void;
   /** Runs `batolin <argv>` on this device. */
   cli(argv: string[], o?: RunOptions): Promise<Ran>;
   /** As cli; fails unless it exits 0. */
@@ -143,12 +145,14 @@ export function devices(t: TestContext): Devices {
   const logs = () =>
     [...homes]
       .flatMap(([name, home]) =>
-        [join(home, "local.log"), join(hubDir(home), "hub.log")].map((file) => {
-          const text = textOf(file).trimEnd().split("\n").slice(-15).join("\n");
-          return text === ""
-            ? ""
-            : `--- ${name}: ${file.slice(home.length + 1)} (its end)\n${text}`;
-        }),
+        [join(home, "local.log"), join(home, "adapter-dsh.log"), join(hubDir(home), "hub.log")].map(
+          (file) => {
+            const text = textOf(file).trimEnd().split("\n").slice(-15).join("\n");
+            return text === ""
+              ? ""
+              : `--- ${name}: ${file.slice(home.length + 1)} (its end)\n${text}`;
+          },
+        ),
       )
       .filter((x) => x !== "")
       .join("\n");
@@ -323,6 +327,10 @@ export function devices(t: TestContext): Devices {
           else also.set(name, { module: new URL(module, import.meta.url).href, env });
         },
         renew,
+        started: (child) => {
+          commands.add(child);
+          child.once("exit", () => commands.delete(child));
+        },
         cli: (argv, o = {}) => run(name, home, argv, o),
         async ok(argv, o = {}) {
           const r = await self.cli(argv, o);
