@@ -1935,7 +1935,7 @@ describe("what stopped at failed is tried once more (4.14)", () => {
   });
 
   // Fails if a turn nobody saw, too short for the adapter's looks, leaves what stopped waiting; or
-  // if a look from before the push counts.
+  // if a look from before the push counts, one look is enough, or a push that then failed counts.
   it("idle still when looked at after a push that woke it: it went in", async (t) => {
     const r = await rig(t);
     const a = await r.send("a");
@@ -1949,10 +1949,25 @@ describe("what stopped at failed is tried once more (4.14)", () => {
     r.at.d.reported("default", "dev");
     await r.settle();
     assert.equal(r.stage(a), "failed", "looked at before the push");
-    r.seen.observedAt = Date.now() + 1;
-    r.at.d.reported("default", "dev");
+    const look = () => {
+      r.seen.observedAt = Math.max(r.seen.observedAt, Date.now()) + 1;
+      r.at.d.reported("default", "dev");
+    };
+    look();
+    await r.settle();
+    assert.equal(r.stage(a), "failed", "it may fail yet");
+    // The whole batch, the notice that went along too, as the adapters say it.
+    const failed = { stage: "failed", reason: "no_socket", can_retry: true };
+    await r.ack(r.pushed[3]?.ids ?? [], failed);
     await until(() => r.pushed.length === 5);
-    assert.deepEqual(r.pushed[4]?.ids, [a]);
+    assert.ok(r.pushed[4]?.ids.includes(b));
+    await until(() => r.stage(b) === "handed");
+    look();
+    await r.settle();
+    assert.equal(r.stage(a), "failed", "the first look at the next attempt");
+    look();
+    await until(() => r.pushed.length === 6);
+    assert.deepEqual(r.pushed[5]?.ids, [a]);
   });
 
   // Fails if another instance does not get it, or it gets more than one round: at a further
