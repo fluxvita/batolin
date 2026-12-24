@@ -265,6 +265,25 @@ function exactKeys(o: Record<string, unknown>, keys: readonly string[]): boolean
   return have.length === keys.length && keys.every((k) => have.includes(k));
 }
 
+/** Whether `v` is scrypt's parameters within the bounds (4.15), checked before scrypt runs. */
+export function isKdf(v: unknown): v is Kdf {
+  const k = v as Record<string, unknown> | null;
+  if (k === null || typeof k !== "object" || !exactKeys(k, ["name", "N", "r", "p", "salt"])) {
+    return false;
+  }
+  const whole = (n: unknown, min: number, max: number): n is number =>
+    typeof n === "number" && Number.isInteger(n) && n >= min && n <= max;
+  const N = k["N"];
+  return (
+    k["name"] === "scrypt" &&
+    whole(N, KDF_N_MIN, KDF_N_MAX) &&
+    (N & (N - 1)) === 0 &&
+    whole(k["r"], 1, KDF_R_MAX) &&
+    whole(k["p"], 1, KDF_P_MAX) &&
+    b64(k["salt"], SALT_BYTES)
+  );
+}
+
 /** A file's contents checked (shape, bounds); null when it is not one. Nothing is derived. */
 export function parseConfirmKey(text: string): ConfirmKeyFile | null {
   let v: unknown;
@@ -282,32 +301,7 @@ export function parseConfirmKey(text: string): ConfirmKeyFile | null {
   if (j["kty"] !== "EC" || j["crv"] !== "P-256" || !b64(j["x"], 32) || !b64(j["y"], 32)) {
     return null;
   }
-  const k = o["kdf"] as Record<string, unknown> | null;
-  if (k === null || typeof k !== "object" || !exactKeys(k, ["name", "N", "r", "p", "salt"])) {
-    return null;
-  }
-  const N = k["N"];
-  const r = k["r"];
-  const p = k["p"];
-  if (
-    k["name"] !== "scrypt" ||
-    typeof N !== "number" ||
-    !Number.isInteger(N) ||
-    N < KDF_N_MIN ||
-    N > KDF_N_MAX ||
-    (N & (N - 1)) !== 0 ||
-    typeof r !== "number" ||
-    !Number.isInteger(r) ||
-    r < 1 ||
-    r > KDF_R_MAX ||
-    typeof p !== "number" ||
-    !Number.isInteger(p) ||
-    p < 1 ||
-    p > KDF_P_MAX ||
-    !b64(k["salt"], SALT_BYTES)
-  ) {
-    return null;
-  }
+  if (!isKdf(o["kdf"])) return null;
   if (!b64(o["nonce"], NONCE_BYTES) || !b64(o["ciphertext"])) return null;
   if (Buffer.from(o["ciphertext"] as string, "base64url").length <= TAG_BYTES) return null;
   return o as unknown as ConfirmKeyFile;
