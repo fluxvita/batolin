@@ -397,6 +397,9 @@ export class LocalProcess {
       waitToJoin: (session, line, seat) =>
         this.adapters === null ? "unlisted" : this.adapters.waitToJoin(session, line, seat),
       stopWaiting: (session) => this.adapters?.stopWaiting(session) ?? null,
+      ...(this.adapters === null ? {} : { looking: this.adapters.looking }),
+      launchedOnly: (host) => extra.config?.view().config?.adapters.get(host)?.claim === "launched",
+      handOver: () => this.recorded?.check() ?? Promise.resolve(),
       hasLeft: (session) => this.adapters?.hasLeft(session) ?? false,
       cleared: (host, sessionId, above) => this.adapters?.cleared(host, sessionId, above) ?? [],
       judgeJoined: (host) => this.adapters?.joined.freed(host),
@@ -589,6 +592,7 @@ export class LocalProcess {
             rules: extra.rules ?? DEFAULT_RULES_SOURCE,
             sync: (line) => messages.sync(line),
             sessionOf: (conn) => this.callers.sessionIdOf(conn),
+            read: (line, seat, id) => this.delivery?.read(line, seat, id),
             ...(extra.frameBytes === undefined ? {} : { frameBytes: extra.frameBytes }),
             ...(this.states === null
               ? {}
@@ -842,7 +846,16 @@ export class LocalProcess {
             hostSessions: adapters,
             declarations: this.declarations,
             snapshots,
-            assign: (line, seat, instance) => adapters.assign(line, seat, instance),
+            assign: (line, seat, instance) => {
+              adapters.assign(line, seat, instance);
+              // One that joined, found by its adapter only now (4.14 `look_for`): kept as joined.
+              const { host, sessionId } = instance;
+              if (host !== null && sessionId !== null) {
+                if (adapters.looking.foundJoining(host, sessionId)) {
+                  adapters.recordJoin(line, seat, "session", null);
+                }
+              }
+            },
             connected: (line, seat) => this.callers.connected("seat", line, seat),
             ended: () => this.launcher?.poke(),
             ...(extra.recordedCheckMs === undefined ? {} : { intervalMs: extra.recordedCheckMs }),
@@ -1173,6 +1186,9 @@ export class LocalProcess {
                 log: (l) => this.log.write(l),
               })),
           ...proposalHandlers({
+            ...(store === null
+              ? {}
+              : { approved: (p, a) => store.cloudNotices.recordApproval(p, a) }),
             home: this.paths.home,
             channel:
               cloud === null

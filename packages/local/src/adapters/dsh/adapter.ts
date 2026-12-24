@@ -17,6 +17,7 @@ import { lstatSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ProcessSnapshots } from "../../local/proctree.ts";
+import { type Sent, sentNotes } from "../../near-limit.ts";
 import { parseSeatName } from "../claude-code/discover.ts";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
@@ -98,8 +99,13 @@ interface Held {
   approval: string | null;
 }
 
-/** What a session's plugin takes: it steers a running one (now) and wakes an idle one (turn). */
-const PLUGIN_PUSH = ["now", "turn"] as const;
+/**
+ * What a session's plugin takes: it steers a running one (now) and wakes an idle one (turn), with
+ * the passive ones that go along (4.14: dsh has no hook that takes them at a turn's start).
+ */
+const PLUGIN_PUSH = ["now", "turn", "passive"] as const;
+/** What a session batolin runs a batch at a time takes: a turn, and what goes along with it. */
+const BATCH_PUSH = ["turn", "passive"] as const;
 
 /** How the batches of a batolin-started session run: its launch's start. */
 interface RunInfo {
@@ -455,7 +461,7 @@ export class DshAdapter {
       launch: event.launch,
       session_id: sessionId,
       pid: null,
-      capabilities: { push: ["turn"], confirms: false },
+      capabilities: { push: BATCH_PUSH, confirms: false },
     })) as { instance?: string } | undefined;
     if (typeof r?.instance === "string") {
       this.owned.set(sessionId, {
@@ -517,6 +523,8 @@ export class DshAdapter {
       ids: event.ids,
       stage,
       reason,
+      // No plugin to give it to now; there may be one later (4.14).
+      ...(stage === "failed" && reason === "no_plugin" ? { can_retry: true } : {}),
     });
   }
 
@@ -742,9 +750,11 @@ export class DshAdapter {
           ? { host_status: "busy" as const, host_state: "working" as const }
           : { host_status: "idle" as const, host_state: "idle" as const };
     const waitingFor = waiting === undefined ? null : `approval of ${waiting}`;
-    // A person's session: what can be sent to it now. A new instance (a rename) is told anew.
+    // What can be sent to it now: a person's session by its plugin; one batolin starts always the
+    // same, told as well, as an older batolin may have started it and said less. A new instance (a
+    // rename) is told anew.
     const push = this.launched.has(id)
-      ? null
+      ? { push: BATCH_PUSH, confirms: false }
       : { push: this.reachable.has(id) ? PLUGIN_PUSH : [], confirms: true };
     const state = JSON.stringify([observed, waitingFor, push, i.instance]);
     const seq = this.o.now();
@@ -762,7 +772,7 @@ export class DshAdapter {
         seq,
         observed,
         ...(waitingFor === null ? {} : { waiting_for: waitingFor }),
-        ...(push === null ? {} : { capabilities: push }),
+        capabilities: push,
       });
     } catch (error) {
       // Not taken: sent again the next time.
@@ -955,11 +965,15 @@ export class DshAdapter {
         instance: i.instance,
         ...target,
         body: p.text,
-      })) as { id?: unknown; deliveries?: { seat?: unknown }[] };
+      })) as { id?: unknown } & Sent;
       // Whom a reply went to: its arguments name only the message, the tool's card the seat.
       const [d, more] = Array.isArray(r.deliveries) ? r.deliveries : [];
       const to = more === undefined && typeof d?.seat === "string" ? d.seat : null;
-      return { ok: true, id: typeof r.id === "string" ? r.id : null, to, status: null };
+      const note = sentNotes(r, i.line).join(". ");
+      return {
+        ...{ ok: true, id: typeof r.id === "string" ? r.id : null, to, status: null },
+        ...(note === "" ? {} : { note: `${note[0]?.toUpperCase()}${note.slice(1)}.` }),
+      };
     } catch (error) {
       if (error instanceof RequestError) {
         return { ok: false, code: error.code, message: error.message };

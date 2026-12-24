@@ -92,7 +92,7 @@ export interface MessagesOptions {
   /** Whether a seat is declared in the local configuration (4.1: such a name exists). */
   policy: Pick<NamePolicy, "isDeclared">;
   /** The usage limits, for what msg.publish estimates (4.6 item 5). */
-  usage?: Pick<UsageLimits, "limitedBy">;
+  usage?: Pick<UsageLimits, "limitedBy" | "nearDay">;
   /**
    * A seat here whose name is not registered on the cloud its line is on (5.0): declared, or
    * there before the line was joined and being registered ("pending": a little later it is).
@@ -544,12 +544,16 @@ export class Messages {
       );
     }
     if (!accepted.duplicate && relayed) relay?.sent();
+    // 4.10: said to whoever sends to a seat here; one elsewhere spends that device's wake-ups.
+    const near =
+      accepted.duplicate || deliveries.length === 0 ? null : (this.o.usage?.nearDay(line) ?? null);
     return {
       id: accepted.id,
       duplicate: accepted.duplicate,
       deliveries: accepted.duplicate ? [] : reports,
       // 4.14 as of !233: what was handed to the relay is not listed in deliveries.
       relayed: !accepted.duplicate && relayed,
+      ...(near === null ? {} : { near_limit: near }),
     };
   }
 
@@ -1000,6 +1004,16 @@ export class Messages {
     this.o.store.acceptInTransaction(message, [delivery]);
   }
 
+  /**
+   * The seat here that sent `messageId`, to be told what became of it at `recipient`; null when a
+   * source or the system did, the recipient itself, or a seat of another device.
+   */
+  senderHere(line: string, messageId: string, recipient: string): string | null {
+    const from = this.o.store.getMessage(messageId)?.from;
+    if (from?.kind !== "seat" || from.name === recipient) return null;
+    return this.seatExists(line, from.name) ? from.name : null;
+  }
+
   private noticeMessage(
     line: string,
     rules: Rules,
@@ -1100,12 +1114,11 @@ export class Messages {
   undelivered(line: string, seat: string, ids: readonly string[]): void {
     const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
     for (const id of ids) {
-      const from = this.o.store.getMessage(id)?.from;
-      if (from?.kind !== "seat" || from.name === seat || !this.seatExists(line, from.name))
-        continue;
+      const sender = this.senderHere(line, id, seat);
+      if (sender === null) continue;
       this.sendNotice(line, rules, {
         kind: "message_rejected",
-        seat: from.name,
+        seat: sender,
         id,
         reason: "unregistered",
         recipient: seat,

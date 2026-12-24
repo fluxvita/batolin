@@ -502,10 +502,33 @@ const URGENT = `
   ALTER TABLE events ADD COLUMN urgent_ignored INTEGER;
 `;
 
+// What stopped at `failed` because its session could not take it (4.14 "停在 failed 的"): `again` is
+// 1 while one more round is owed it, 2 once given; `failed_instance` the instance (seq) it stopped
+// at. `told`: its sender was told that it stopped (1), and how it ended (2).
+const FAILED_AGAIN = `
+  ALTER TABLE deliveries ADD COLUMN again INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE deliveries ADD COLUMN failed_instance INTEGER;
+  ALTER TABLE deliveries ADD COLUMN told INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX deliveries_again ON deliveries (line, seat) WHERE again = 1;
+  CREATE INDEX deliveries_told ON deliveries (line, seat) WHERE told = 1;
+`;
+
 // A confirm_key.added notice's key (5.11): JSON {device_id, key, first}, null when the hub did not
 // say (an older one), and for every other notice.
 const CLOUD_NOTICE_KEY = `
   ALTER TABLE cloud_notices ADD COLUMN key_json TEXT;
+`;
+
+// The devices approved on this one (5.11): the proposal confirmed here, the device in it and its
+// confirm key's thumbprint. The notices of these are not told of here; which device, proposal and
+// key a notice is of is in its key_json.
+const OWN_APPROVALS = `
+  CREATE TABLE own_approvals (
+    proposal_id TEXT PRIMARY KEY,
+    device_id   TEXT NOT NULL,
+    confirm_key TEXT NOT NULL,
+    at          INTEGER NOT NULL
+  ) STRICT;
 `;
 
 // What a launch started with, for the later batches of a per_batch host's instance (4.8, 4.14
@@ -808,6 +831,8 @@ export const MIGRATIONS: readonly string[] = [
   DEPARTED_SEAT,
   DELIVERY_QUEUED_AT,
   URGENT,
+  OWN_APPROVALS,
+  FAILED_AGAIN,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

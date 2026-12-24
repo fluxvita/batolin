@@ -78,6 +78,8 @@ export type PublishAnswer =
       id: string | null;
       /** reply: the seat it went to, when it is one. */
       to?: string | null;
+      /** send, reply: what the usage limits do to it, in words (4.10). */
+      note?: string;
       status: { line: string; seat: string; connected: boolean } | null;
       /** join, leave: the local process's reply as it is. */
       more?: Record<string, unknown>;
@@ -551,6 +553,7 @@ export class PluginChannel {
               ...{ ...a.more, type: "published", request_id: requestId },
               ...{ ok: true, id: a.id, status: a.status },
               ...(a.to == null ? {} : { to: a.to }),
+              ...(a.note === undefined ? {} : { note: a.note }),
             }
           : {
               type: "published",

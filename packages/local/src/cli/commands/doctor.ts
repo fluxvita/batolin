@@ -37,6 +37,7 @@ import { currentHosts, goneHost } from "../../local/host-exe.ts";
 import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { NO_BATOLIN, sandboxWrites } from "../../local/writable.ts";
+import { comeBack, dayOf, dayText, nearStep } from "../../near-limit.ts";
 import {
   type Config,
   type DeclaredSeat,
@@ -364,8 +365,27 @@ interface SeatObject {
   name_mismatch?: string | null;
   reply_blocked?: string | null;
   batches_full?: { batches: number; since: string; launched: boolean } | null;
+  failed_deliveries?: number | null;
   /** The instance's account, its configuration directory (an operator's object, 4.14). */
   account?: string | null;
+}
+
+/** The line's wake-ups of the day, nearly used up or used up (4.10): said once for the line. */
+export function dayCheck(line: string, objects: readonly object[]): Finding[] {
+  const day = dayOf(objects);
+  const text = day === null ? null : dayText(day, line);
+  if (day === null || text === null) return [];
+  const used = nearStep(day) === "used_up";
+  return [
+    {
+      level: used ? "warning" : "info",
+      code: "line_day",
+      host: line,
+      message:
+        `${text}${used ? ": until then messages wake no session here, and wait for its next turn" : comeBack(day)}. ` +
+        "To allow more, raise limits.line_day in the line's rules (batolin rules show)",
+    },
+  ];
 }
 
 /** Whether a session's name is a seat's, `<line>:<seat>` (4.2). */
@@ -475,6 +495,16 @@ export function seatChecks(
         code: "batches_full",
         host: o.host ?? o.line,
         message: `${where} was handed ${batches} batches of messages that are not finished, as many as it may have: since ${shown(since)} new messages wait until one is finished (its turn ends, or its host confirms it). If it is not working and this stays, ${again}: the messages waiting are sent then, those handed before are shown as unconfirmed`,
+      });
+    }
+    // 4.14 "送不进去": stopped at failed.
+    if (typeof o.failed_deliveries === "number" && o.failed_deliveries > 0) {
+      const n = o.failed_deliveries;
+      found.push({
+        level: "warning",
+        code: "failed_deliveries",
+        host: o.host ?? o.line,
+        message: `${where} did not get ${n === 1 ? "1 message" : `${n} messages`}: its session could not take ${n === 1 ? "it" : "them"}. See which with batolin queue ${o.seat} --line ${o.line}`,
       });
     }
     // 4.14 start_failed: its launch failed and the launcher does not try again by itself.
@@ -999,6 +1029,7 @@ export async function doctorReport(
       if (!declared) continue;
       checks.push(...shortenedChecks(await lastShortened(there, seat, String(local.started_at))));
     }
+    checks.push(...dayCheck(line, objects));
     checks.push(
       ...seatChecks(
         objects,

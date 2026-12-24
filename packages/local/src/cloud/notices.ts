@@ -96,7 +96,16 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
   if (method !== "device_code" && method !== "join_key") {
     return `${event} ${seq}: method must be device_code or join_key`;
   }
-  return { seq, event: "device.added", at, device_name: name, method };
+  // Which device, by which proposal: a LAN hub's (5.11); one that does not say, or not so, is told.
+  const { device_id, proposal_id } = f;
+  const approval =
+    typeof device_id === "string" &&
+    /^[A-Za-z0-9_-]{43}$/.test(device_id) &&
+    typeof proposal_id === "string" &&
+    /^[A-Za-z0-9_-]{22}$/.test(proposal_id)
+      ? { approval: { device_id, proposal_id } }
+      : {};
+  return { seq, event: "device.added", at, device_name: name, method, ...approval };
 }
 
 export interface NoticeKeeperOptions {
@@ -255,6 +264,8 @@ export function helloNotices(
         device: n.device_name,
         reason: n.method,
         ...n.key,
+        // Done on this device: the command line does not warn of it (5.11).
+        ...(notices.approvedHere(n) ? { approved_here: true } : {}),
       })),
     },
     written: (ok) => {

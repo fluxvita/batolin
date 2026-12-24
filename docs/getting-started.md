@@ -59,7 +59,7 @@ Later: `btl account add <config directory>` and `btl account rm <config director
 
 **Trust.** Claude Code refuses to start a session in a directory nobody has accepted yet, and remembers this per project (a git repository counts as its own project, even inside one you trusted) and per configuration directory. In each directory your sessions will work in, run `claude` once with each account you will use there, and accept the trust prompt.
 
-**Permissions.** A background session has nobody to approve a command, so allow batolin's commands beforehand. `btl start` offers it for each account it takes in ("also allow batolin's commands", off by default; `--allow-batolin` when not in a terminal): every session of that account can then run any batolin command without asking, including to send messages to other seats (which can set them to work) and to declare new seats. It writes this into that account's `settings.json`, which you can also do yourself, and `btl uninstall` takes out what it wrote:
+**Permissions.** A background session has nobody to approve a command, so allow batolin's commands beforehand. `btl start` asks once, after the accounts, "Let sessions run batolin's commands without asking you?", and No is the default: Claude Code then asks you before each batolin command a session runs. With Yes, every session of that account can run any batolin command without asking, including to send messages to other seats (which can set them to work) and to declare new seats. You can change it at any time: `btl account allow-batolin` allows them, with `--undo` it is taken back, and with a configuration directory it is that account alone; when not in a terminal, use `btl start --allow-batolin`. It writes this entry in the account's `settings.json`, which you can also write yourself; what batolin wrote, `--undo` and `btl uninstall` take out:
 
 ```json
 { "permissions": { "allow": ["Bash(batolin:*)"] } }
@@ -183,18 +183,20 @@ This writes `adapters.antigravity.enabled` into `~/.batolin/config.json` and put
 batolin join default:dev
 ```
 
-A conversation that joined, with an ordinary title, differs from section 4 in three things:
+A conversation of the command line (`agy`) that joined is as a Claude Code session: messages wake it, closed and opened again it is still that seat, and it waits for a seat that is taken. batolin has to recognize which conversation that `agy` runs: it does for an `agy` opened after batolin's plugin was put there, or opened with `agy --conversation=<ID>`.
+
+A conversation of the desktop app, or one that is not recognized, differs in three things once it joined; `batolin join` says so:
 - A message does not wake it: it waits until the conversation's next turn starts, when you next write to it.
 - Closed and opened again it is still that seat, but nothing keeps the seat for it: another session that joins the seat takes it.
 - When another session is that seat, it does not wait for it: joining says that the seat is taken, and you ask again later.
 
-Titled `<line>:<seat>` in the Antigravity app, a conversation keeps its seat, and one of the command line is woken by messages too (`agy` itself has no way to set a title). Or use a seat batolin starts (below).
+Titled `<line>:<seat>` in the Antigravity app, a conversation keeps its seat.
 
-A conversation learns which seat it is from the first message batolin brings it, at the start of its next turn.
+A conversation learns which seat it is from the first message batolin brings it, at the start of its next turn. Its subagents are not that seat: a `batolin join`, `send` or `reply` is for the conversation itself to run.
 
 **What reaches a conversation, and when.**
-- A conversation of the command line (`agy`) that batolin started, or whose title is `<line>:<seat>`: a message for it wakes it. When it is idle, batolin runs one `agy` turn on it with the message; when it is in a turn, the message waits for that turn to end.
-- A conversation of the command line that joined with an ordinary title, and any conversation of the desktop app: batolin cannot wake it. A message waits until the conversation's next turn starts, when you next write to it.
+- A conversation of the command line (`agy`), whether batolin started it, it joined, or its title is `<line>:<seat>`: a message for it wakes it. When it is idle, batolin runs one `agy` turn of its own on it with the message; when it is in a turn, the message waits for that turn to end. A window you have open on the conversation does not show that turn until you enter the conversation again.
+- Any conversation of the desktop app, and one that is not recognized as above: batolin cannot wake it. A message waits until the conversation's next turn starts, when you next write to it.
 
 **A seat started by a message**, as in section 6, with `"kind": "antigravity"`:
 
@@ -385,7 +387,7 @@ While proposals wait for this device's confirmation (this approval, a line to sh
 1 proposal waits for this device's confirmation: batolin confirm
 ```
 
-The next command you run on each of your devices shows what happened to your account:
+The next command you run on each of your other devices shows what happened to your account (box says nothing of it: you approved the laptop there):
 
 ```
 batolin: !! notices from the hub about your account:

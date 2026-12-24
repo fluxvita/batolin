@@ -487,7 +487,7 @@ test("the tool: the calling agent's session, a subagent's root; never the argume
       seen.push(p);
       return p.action === "status"
         ? { ok: true, id: null, status: { line: "default", seat: "review", connected: true } }
-        : { ok: true, id: "01JABCDEFGHJKMNPQRSTVWXYZ0", status: null };
+        : { ok: true, id: "01JABCDEFGHJKMNPQRSTVWXYZ0", note: "Few are left.", status: null };
     },
   });
   await s.channel.listen();
@@ -505,7 +505,7 @@ test("the tool: the calling agent's session, a subagent's root; never the argume
   assert.deepEqual(sent, {
     action: "send",
     ok: true,
-    summary: "Sent to orch (id 01JABCDEFGHJKMNPQRSTVWXYZ0).",
+    summary: "Sent to orch (id 01JABCDEFGHJKMNPQRSTVWXYZ0). Few are left.",
     id: "01JABCDEFGHJKMNPQRSTVWXYZ0",
   });
   assert.equal(

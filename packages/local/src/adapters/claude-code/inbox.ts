@@ -53,6 +53,9 @@ export type InboxResult =
   | { status: "failed"; reason: InboxFailure; detail: string }
   | { status: "uncertain"; reason: "timeout" | "io_error"; detail: string };
 
+/** Failures of a session that cannot take a batch now, and may later (4.14 `can_retry`). */
+export const CAN_RETRY: ReadonlySet<InboxFailure> = new Set(["no_socket", "refused", "timeout"]);
+
 type Failed = Extract<InboxResult, { status: "failed" }>;
 
 function failed(reason: InboxFailure, detail: string): Failed {

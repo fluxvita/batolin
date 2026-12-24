@@ -62,6 +62,10 @@ export interface Delivery extends NewDelivery {
    * can confirm too), or null.
    */
   turnStartedAt: string | null;
+  /** Its one more round after it stopped at `failed` (4.14): 1 owed, 2 given; 0 neither. */
+  again: number;
+  /** Its sender was told that it stopped at `failed` (1), and how it ended (2). */
+  told: number;
 }
 
 /** One delivery handed over: which, and with what mode. */
@@ -362,18 +366,24 @@ export class Messaging {
   }
 
   /**
-   * A seat's counts for its state object (4.7): `undelivered` (queued, held ones included) and
-   * `unconfirmed`.
+   * A seat's counts for its state object (4.7): `undelivered` (queued, held ones included),
+   * `unconfirmed`, and `failed` (stopped there).
    */
-  counts(line: string, seat: string): { undelivered: number; unconfirmed: number } {
+  counts(line: string, seat: string): { undelivered: number; unconfirmed: number; failed: number } {
     const r = this.db
       .prepare(
         `SELECT coalesce(sum(stage = 'queued'), 0) AS undelivered,
-           coalesce(sum(stage = 'unconfirmed'), 0) AS unconfirmed
-         FROM deliveries WHERE line = ? AND seat = ? AND stage IN ('queued', 'unconfirmed')`,
+           coalesce(sum(stage = 'unconfirmed'), 0) AS unconfirmed,
+           coalesce(sum(stage = 'failed'), 0) AS failed
+         FROM deliveries
+         WHERE line = ? AND seat = ? AND stage IN ('queued', 'unconfirmed', 'failed')`,
       )
-      .get(line, seat) as { undelivered: number; unconfirmed: number };
-    return { undelivered: Number(r.undelivered), unconfirmed: Number(r.unconfirmed) };
+      .get(line, seat) as { undelivered: number; unconfirmed: number; failed: number };
+    return {
+      undelivered: Number(r.undelivered),
+      unconfirmed: Number(r.unconfirmed),
+      failed: Number(r.failed),
+    };
   }
 
   /** One delivery, or null. */
@@ -517,9 +527,16 @@ export class Messaging {
 
   /**
    * An inbox.ack of `failed` (4.14): back to the queue with one more attempt, or stopped at
-   * `failed` once `limit` attempts in a row have failed. Returns the new stage.
+   * `failed` once `limit` attempts in a row have failed. `instance` (its seq) when it stops because
+   * that instance could not take it: one more round is owed it, unless it had it. Returns the new
+   * stage.
    */
-  failAttempt(messageId: string, seat: string, limit: number): "queued" | "failed" {
+  failAttempt(
+    messageId: string,
+    seat: string,
+    limit: number,
+    instance: number | null = null,
+  ): "queued" | "failed" {
     const d = this.delivery(messageId, seat);
     const attempts = (d?.attempts ?? 0) + 1;
     const stage = attempts >= limit ? "failed" : "queued";
@@ -529,7 +546,52 @@ export class Messaging {
            awaits_ack = 0, updated = ? WHERE message_id = ? AND seat = ?`,
       )
       .run(stage, attempts, this.ts(), messageId, seat);
+    if (stage === "failed") {
+      this.db
+        .prepare(
+          `UPDATE deliveries SET failed_instance = ?1,
+             again = CASE WHEN again = 2 THEN 2 WHEN ?1 IS NULL THEN 0 ELSE 1 END
+           WHERE message_id = ?2 AND seat = ?3`,
+        )
+        .run(instance, messageId, seat);
+    }
     return stage;
+  }
+
+  /**
+   * Back to the queue for their one more round (4.14): the seat's deliveries that are owed it, when
+   * its instance (`instance`, a seq) is not the one they stopped at, or they stopped before
+   * `entered`, when a batch that entered its session was pushed. Returns how many.
+   */
+  tryAgain(line: string, seat: string, instance: number, entered: string | null): number {
+    return Number(
+      this.db
+        .prepare(
+          `UPDATE deliveries SET stage = 'queued', attempts = 0, again = 2, updated = ?1
+           WHERE line = ?2 AND seat = ?3 AND again = 1 AND stage = 'failed'
+             AND (failed_instance IS NOT ?4 OR updated <= ?5)`,
+        )
+        .run(this.ts(), line, seat, instance, entered).changes,
+    );
+  }
+
+  /** The seat's deliveries that arrived after their sender was told they had not (4.14). */
+  arrivedAfterAll(line: string, seat: string): string[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT message_id FROM deliveries d WHERE line = ? AND seat = ? AND told = 1
+             AND NOT (${UNFINISHED_SQL}) ORDER BY message_id`,
+        )
+        .all(line, seat) as { message_id: string }[]
+    ).map((r) => r.message_id);
+  }
+
+  /** The delivery's sender was told that it stopped (1), or how it ended (2). */
+  setTold(messageId: string, seat: string, told: 1 | 2): void {
+    this.db
+      .prepare("UPDATE deliveries SET told = ? WHERE message_id = ? AND seat = ?")
+      .run(told, messageId, seat);
   }
 
   /**
@@ -678,5 +740,7 @@ function toDelivery(r: Record<string, string | number | null>): Delivery {
     attempts: Number(r["attempts"]),
     queuedAt: r["queued_at"] as string,
     urgent: r["urgent"] === 1,
+    again: Number(r["again"]),
+    told: Number(r["told"]),
   };
 }

@@ -40,7 +40,8 @@ interface Joined {
   joined: boolean;
   line: string;
   seat: string;
-  recorded?: boolean;
+  /** Null: not known yet, its host's adapter is still asked for it (4.14 `look_for`). */
+  recorded?: boolean | null;
   /** What it can be pushed; absent from an older local process. */
   push?: string[];
   held_by?: { session_name: string | null; since: string };
@@ -52,12 +53,21 @@ interface Joined {
   };
 }
 
+/** What an Antigravity conversation has to know of its messages, now that it is a seat (4.11). */
+function antigravityLines(r: Joined): string[] {
+  if (r.push === undefined) return [];
+  if (r.push.length > 0) return [WOKEN_APART];
+  return r.recorded === null ? [LOOKED_FOR, ...NOT_WOKEN] : NOT_WOKEN;
+}
+/** batolin wakes it with an agy of its own: research/antigravity-probes §5, §10. */
+const WOKEN_APART =
+  "a message wakes this conversation in an agy of its own: a window that is open on it shows that turn only when you enter the conversation again";
+const LOOKED_FOR =
+  "batolin still looks for this conversation in Antigravity's lists: batolin status shows later whether messages wake it; until then:";
 /**
- * An Antigravity conversation whose title is no seat's: its adapter does not have it (it reports
- * only those titled so, 4.11), so nothing wakes it, and nothing keeps the seat for it.
+ * Its adapter does not have it: it is of the app or of agy's shared server, or its process does not
+ * say that it runs it. Nothing wakes it, and nothing keeps the seat for it.
  */
-const notWoken = (ctx: CommandContext, r: Joined) =>
-  r.push?.length === 0 && sessionHint(ctx.env)?.host === "antigravity";
 const NOT_WOKEN = [
   "messages do not wake this conversation: it sees them when its next turn starts; another session that joins this seat takes it",
   "to keep the seat, title it <line>:<name> in Antigravity's app (agy itself cannot set a title); messages then wake it too, if it is a conversation of agy, not of the app",
@@ -103,6 +113,7 @@ export const join: Command = {
       return EXIT.ok;
     }
     const others = ctx.json ? null : await otherSeats(ctx, name);
+    const agy = sessionHint(ctx.env)?.host === "antigravity";
     ctx.emit(r, () =>
       [
         `this session is now seat ${name} on line ${line}`,
@@ -116,11 +127,10 @@ export const join: Command = {
                     others.length > OTHERS_MAX ? `, and ${others.length - OTHERS_MAX} more` : ""
                   }`,
             ]),
-        ...(notWoken(ctx, r)
-          ? NOT_WOKEN
-          : r.recorded === false
-            ? ["closed and opened again, it has to join again: it is not remembered as this seat"]
-            : []),
+        ...(agy ? antigravityLines(r) : []),
+        ...(r.recorded === false && !(agy && r.push?.length === 0)
+          ? ["closed and opened again, it has to join again: it is not remembered as this seat"]
+          : []),
         "how to work with batolin: batolin guide",
       ].join("\n"),
     );
