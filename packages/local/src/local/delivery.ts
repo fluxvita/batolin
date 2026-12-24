@@ -20,10 +20,12 @@ import {
   formatBlock,
   isFailureReason,
   joinBlocks,
+  lineGoneBatch,
   NOTE,
   originCategory,
   shortIds,
 } from "./format.ts";
+import type { LineGoneTold } from "./line-gone.ts";
 import { currentMode, type Messages } from "./messages.ts";
 import { shownOf } from "./shown.ts";
 import { BUSY } from "./states.ts";
@@ -99,6 +101,8 @@ export interface DeliveryOptions {
    * `after` compares one clock. Default `now`.
    */
   turnClock?: () => number;
+  /** What a session that is no seat is told of its line removed (LineGone.take); null: nothing. */
+  lineGone?: (conn: Conn) => LineGoneTold | null;
   /** The push path (the adapters'); without it nothing is pushed. */
   port?: DeliveryPort;
   /** A seat's synthesized state (States.view), or null without a current instance. */
@@ -870,9 +874,19 @@ export class Delivery {
    */
   private async take(ctx: RequestContext): Promise<unknown> {
     const caller = ctx.caller;
+    const p = ctx.request.frame;
+    // 4.13: no seat any more, its line removed under it: told that once, at its turn's start.
+    if (caller.kind === "unclaimed" && p["at"] === "turn_start") {
+      const gone = this.o.lineGone?.(ctx.conn) ?? null;
+      if (gone !== null) {
+        const text = lineGoneBatch(gone.line, gone.seat);
+        return new Written({ batches: [{ ids: [], mode: "passive", text }], more: false }, (ok) => {
+          if (!this.stopped) gone.written(ok);
+        });
+      }
+    }
     if (caller.kind !== "seat")
       throw new ProtocolError("not_allowed", "only a seat takes from its inbox");
-    const p = ctx.request.frame;
     const at = p["at"];
     if (at !== "turn_start" && at !== "idle") throw bad("at must be turn_start or idle");
     const maxBytes = p["max_bytes"] ?? LIMITS.batch;

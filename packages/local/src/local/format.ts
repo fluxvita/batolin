@@ -12,6 +12,7 @@ import { randomBytes } from "node:crypto";
 import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import { isPattern, isSubject } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Upstream } from "../cloud/deployment.ts";
+import { lineGoneText } from "../line-gone.ts";
 import type { SeatState } from "./states.ts";
 
 /** The truncation threshold when the local configuration sets none (4.6, 4.15). */
@@ -153,6 +154,15 @@ export function formatRetrieved(
   if (!isCanonicalUlid(message.id)) return null;
   // No batch head: its sentence on its own line before the block (4.6).
   return `${RETRIEVED_NOTE}\n${block(message, options, true, options.envelopeOnly === true)}`;
+}
+
+/**
+ * What a session is told of the line removed under it (4.13), as a system message in a batch. It
+ * is not a kept message, so it names no id.
+ */
+export function lineGoneBatch(line: string, seat: string, marker = newMarker()): string {
+  const said = `From system\n<<< ${marker}\n${lineGoneText(line, seat)}\n>>> ${marker}\n`;
+  return joinBlocks(seat, line, [said]) as string;
 }
 
 /** One message block: head lines, then the body between separators (or what replaces it). */

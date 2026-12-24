@@ -32,11 +32,12 @@ import {
   operatorFull,
   topProcesses,
 } from "./connection-caps.ts";
-import type { Conn, RequestContext } from "./connections.ts";
+import { type Conn, type RequestContext, Written } from "./connections.ts";
 import type { ClaimedHow } from "./format.ts";
 import { BUILTIN_HOST_PROCESS, hostByFeatures, type KnownHost } from "./host-process.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
 import type { JoinRefusal } from "./joined-sessions.ts";
+import type { LineGoneTold } from "./line-gone.ts";
 import { HookTurns, LOOK_WAIT_MS, type LookFor } from "./look-for.ts";
 import { NEAR_LINES_MAX, nearestFirst, othersThan } from "./near-names.ts";
 import type { NamePolicy } from "./policy.ts";
@@ -174,6 +175,8 @@ interface Identity extends CallerOrigin {
 const IDENTIFY_ATTEMPTS = 3;
 
 export interface CallersOptions {
+  /** What a session that is no seat is told of its line removed (LineGone.take). */
+  lineGone?: (session: RecordedSession) => LineGoneTold | null;
   /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
   upstream?: () => Upstream;
   /**
@@ -1069,6 +1072,7 @@ export class Callers {
       ["session.cleared", (ctx) => this.sessionCleared(ctx)],
       ["adapter.join", (ctx) => this.adapterJoin(ctx)],
       ["adapter.leave", (ctx) => this.adapterLeave(ctx)],
+      ["adapter.line_gone", (ctx) => this.adapterLineGone(ctx)],
       ["seat.rebind", (ctx) => this.rebindSeat(ctx)],
       ["source.register", (ctx) => this.registerSource(ctx)],
     ];
@@ -1485,6 +1489,17 @@ export class Callers {
   private adapterLeave(ctx: RequestContext): unknown {
     const { caller, session, instance } = this.spokenFor(ctx);
     return this.leaveAs(caller, { session, instance });
+  }
+
+  /**
+   * `adapter.line_gone` (4.13 "清掉什么"): what a session that is no seat is to be told of its line
+   * removed under it, or null. Told once: for a host whose session asks batolin only by a tool.
+   */
+  private adapterLineGone(ctx: RequestContext): unknown {
+    const { session, instance } = this.spokenFor(ctx);
+    const gone = instance !== null ? null : (this.o.lineGone?.(session) ?? null);
+    if (gone === null) return null;
+    return new Written({ line: gone.line, seat: gone.seat }, (ok) => gone.written(ok));
   }
 
   /** `session.cleared` (4.2 "清空对话", 4.14): a hook's, its hello with the session's new id. */
@@ -2235,6 +2250,11 @@ export class Callers {
     return this.identities.get(conn)?.session?.sessionId ?? null;
   }
 
+  /** The host session a connection was identified as, whole (its id, its process); or null. */
+  hostSessionOf(conn: Conn): RecordedSession | null {
+    return this.identities.get(conn)?.session ?? null;
+  }
+
   /** Connections of an unclaimed session that just registered get caller_changed. */
   private retireSession(session: RecordedSession): void {
     for (const [conn, identity] of this.identities) {
@@ -2280,7 +2300,7 @@ function someSession(
  * (claimed, started, handed over by session id): it is identified by its session id then, as
  * the adapter lists it. What is compared comes from the caller and the adapter: a guardrail.
  */
-function sameSession(a: RecordedSession, b: RecordedSession | null): boolean {
+export function sameSession(a: RecordedSession, b: RecordedSession | null): boolean {
   if (b === null) return false;
   if (a.hostPid !== null && b.hostPid !== null && a.hostStart !== null && b.hostStart !== null)
     return a.hostPid === b.hostPid && sameStart(a.hostStart, b.hostStart);
