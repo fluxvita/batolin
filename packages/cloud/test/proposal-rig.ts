@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ControlError } from "@fluxvita/batolin/src/hub/control/errors.ts";
 import { FakeDevice } from "@fluxvita/batolin/test/hub/fake-device.ts";
+import { RULES_VERSIONS } from "@fluxvita/batolin-protocol/rules.ts";
 import { type Cloud, startCloud } from "../src/cloud.ts";
 import { parseConfig } from "../src/config.ts";
 import { Accounts } from "../src/web/accounts.ts";
@@ -113,8 +114,13 @@ export async function rig(t: T, o: { clientIpHeader?: string; graceMs?: number }
       ...extra,
     };
   };
-  const submit = async (d: FakeDevice, kind: string, params: unknown) =>
-    cloud.proposals.submitProposal(d.id, await d.submission(payload(kind, params)));
+  /** Submitted by a device that reads `versions` of the rules (its hello; all of them). */
+  const submit = async (
+    d: FakeDevice,
+    kind: string,
+    params: unknown,
+    versions: readonly number[] = RULES_VERSIONS,
+  ) => cloud.proposals.submitProposal(d.id, await d.submission(payload(kind, params)), versions);
   return {
     cloud,
     dir,

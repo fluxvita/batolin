@@ -41,6 +41,8 @@ export interface StoredMessage {
   from:
     | { kind: "seat"; name: string; instance: string }
     | { kind: "source"; name: string }
+    /** A person (0042): their stable identifier, null on a line only here. */
+    | { kind: "person"; user: string | null }
     | { kind: "system" };
   origin: string;
   deliver: string;
@@ -314,7 +316,7 @@ export class Store {
       message.ts,
       message.subject,
       from.kind,
-      from.kind === "system" ? null : from.name,
+      from.kind === "system" ? null : from.kind === "person" ? from.user : from.name,
       from.kind === "seat" ? from.instance : null,
       message.origin,
       message.deliver,
@@ -864,7 +866,9 @@ function toMessage(r: Row): StoredMessage {
       ? { kind, name: r["from_name"] as string, instance: r["from_instance"] as string }
       : kind === "source"
         ? { kind, name: r["from_name"] as string }
-        : { kind: "system" };
+        : kind === "person"
+          ? { kind, user: r["from_name"] as string | null }
+          : { kind: "system" };
   const m: StoredMessage = {
     id: r["id"] as string,
     line: r["line"] as string,

@@ -962,7 +962,7 @@ test("collaborators: names without their device; version 3 taken, 4 not", async 
   assert.deepEqual(JSON.parse(taken?.goodRulesText ?? "null"), view);
   r.cloud.lines.set("ops", {
     version: 3,
-    rules: { version: 4 },
+    rules: { version: 5 },
     names: [mine],
     subscriptions: [],
     ...parties,
@@ -970,7 +970,7 @@ test("collaborators: names without their device; version 3 taken, 4 not", async 
   await r.sync.pull("ops");
   const after = r.cache.get("ops");
   assert.equal(after?.version, 3);
-  assert.match(after?.rulesProblem ?? "", /version 4 is not supported/);
+  assert.match(after?.rulesProblem ?? "", /version 5 is not supported/);
   assert.deepEqual(JSON.parse(after?.goodRulesText ?? "null"), view);
 });
 

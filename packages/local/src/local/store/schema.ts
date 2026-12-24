@@ -787,6 +787,15 @@ const DECLARED_NAMES = `
   ) STRICT;
 `;
 
+// What the hub calls the numbering of its notices (5.10 hello's `notices_id`), as it last said, by
+// this device's id there. Another one: its storage went back, and it gives the numbers again.
+const CLOUD_NOTICES_NUMBERING = `
+  CREATE TABLE cloud_notice_numbering (
+    device_id  TEXT PRIMARY KEY,
+    notices_id TEXT NOT NULL
+  ) STRICT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -952,6 +961,7 @@ export const MIGRATIONS: readonly string[] = [
   WINDOW_LISTENS,
   DECLARED_NAMES,
   FINISH_WAITS,
+  CLOUD_NOTICES_NUMBERING,
   MARK,
 ];
 

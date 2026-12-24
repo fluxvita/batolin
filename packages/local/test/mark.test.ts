@@ -57,10 +57,16 @@ describe("a message's mark (0042)", () => {
     };
     const seat = { kind: "seat", name: "orch", instance: "1.1" };
     assert.equal(parseEnvelope({ ...given, from: seat, origin: "session" }).mark, "done");
+    const person = {
+      ...{ from: { kind: "person", user: "lan:julian" }, origin: "person", subject: "seat.dev" },
+    };
+    assert.equal(parseEnvelope({ ...given, ...person }).mark, "done");
     // One that a later version added: the message goes on, without the word.
     for (const mark of ["blocked", "done\nFrom orch", 7]) {
-      const got = parseEnvelope({ ...given, mark, from: seat, origin: "session" });
-      assert.deepEqual([got.body, Object.hasOwn(got, "mark")], ["built", false], String(mark));
+      for (const from of [{ from: seat, origin: "session" }, person]) {
+        const got = parseEnvelope({ ...given, ...from, mark });
+        assert.deepEqual([got.body, Object.hasOwn(got, "mark")], ["built", false], String(mark));
+      }
     }
     const source = { from: { kind: "source", name: "gh" }, origin: "external", dedup_key: "1" };
     assert.throws(() => parseEnvelope({ ...given, ...source }), /mark is not for sources/);

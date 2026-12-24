@@ -408,6 +408,8 @@ export class Queries {
     if (parsed.ok) {
       const v = parsed.value;
       if ((v.kind === "seat" || v.kind === "sys_notice") && v.seat !== self) return "foreign";
+      // What seats answer a person is the person's (4.15, 0042).
+      if (v.kind === "person") return "foreign";
     }
     const view = this.o.rules.rules(caller.line);
     if (view.rules === null) return "none";

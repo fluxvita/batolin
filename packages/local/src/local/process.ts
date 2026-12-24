@@ -11,7 +11,8 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
-import type { SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
+import { NO_PARTIES, partyOf, type SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
+import { LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
 import { AccountLink } from "../cloud/account-link.ts";
 import { CloudLink, type CloudLinkOptions } from "../cloud/cloud-link.ts";
 import { Confirmable } from "../cloud/confirmable.ts";
@@ -25,7 +26,7 @@ import { LeavingLines } from "../cloud/leaving.ts";
 import { CloudNames } from "../cloud/names.ts";
 import { helloNotices, type LineRemovedNotice, makeNoticeKeeper } from "../cloud/notices.ts";
 import { CloudOutbox } from "../cloud/outbox.ts";
-import { partiesFor, shared } from "../cloud/parties.ts";
+import { partiesFor, partyOfUser, shared } from "../cloud/parties.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
 import { RemoteSeatNotices, remoteCurrent, remoteSeatNames } from "../cloud/remote-notices.ts";
 import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
@@ -109,6 +110,7 @@ import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
 import {
   DEFAULT_RULES_SOURCE,
   Messages,
+  personSubject,
   refuseWhileRemoving,
   type SeatStateNotice,
 } from "./messages.ts";
@@ -640,6 +642,10 @@ export class LocalProcess {
                       ),
                     shared: (line: string) => shared({ lines: store.cloudLines }, line),
                     sent: () => void extra.outbox?.send(),
+                    user: () => store.cloudLines.selfUser(),
+                    partyOfUser: (line: string, user: string) =>
+                      partyOfUser({ lines: store.cloudLines }, line, user),
+                    takesPeople: () => cloud.takesPeople(),
                   },
                 }),
           });
@@ -1527,6 +1533,7 @@ export class LocalProcess {
             defaults: this.defaultRules,
             isJoined: (line) => store?.cloudLines.isJoined(line) ?? false,
             lineExists: (line) => this.lineExists(line),
+            person: (line) => (store === null ? null : this.personOn(line, store)),
             ...(this.rules === null
               ? {}
               : {
@@ -1922,6 +1929,22 @@ export class LocalProcess {
       read: this.envReader,
       sessionOnly: [...SESSION_VARIABLES, ...(this.store?.sessionOnlyEnv() ?? [])],
     });
+  }
+
+  /** Who a person is on `line`, and the seats they may write to there (0042); null: not told yet. */
+  private personOn(line: string, store: Store) {
+    const parties = this.rules?.rules(line).parties ?? NO_PARTIES;
+    const here = this.status?.seatNames(line) ?? [];
+    if (!store.cloudLines.isJoined(line)) return { subject: LOCAL_PERSON, seats: here, parties };
+    const user = store.cloudLines.selfUser();
+    if (user === null) return null;
+    // On their other computers too; another user's are not theirs to write to (6.2).
+    const party = partyOfUser({ lines: store.cloudLines }, line, user);
+    const named = (store.cloudLines.get(line)?.names ?? [])
+      .filter((n) => n.kind === "seat" && partyOf(n.name, parties) === party)
+      .map((n) => n.name);
+    const seats = [...new Set([...here, ...named])].sort();
+    return { subject: personSubject(user), seats, parties };
   }
 
   /**

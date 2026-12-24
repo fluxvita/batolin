@@ -29,7 +29,7 @@ export type Stage = "queued" | "handed" | "confirmed" | "failed" | "unconfirmed"
 export const COUNTED: readonly Stage[] = ["queued"];
 
 /** Who a delivery counts against in the queue share: a seat, a source, or nobody (system). */
-export type Sender = `seat:${string}` | `source:${string}` | "system";
+export type Sender = `seat:${string}` | `source:${string}` | `person:${string}` | "system";
 
 /** A delivery to write when a message is accepted. */
 export interface NewDelivery {

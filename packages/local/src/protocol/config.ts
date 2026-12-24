@@ -482,11 +482,11 @@ export function validateConfig(text: string, file = "config.json"): ValidatedCon
         if (o[k] !== undefined)
           c.error([...path, k], 'only a wildcard seat ({"prefix": …}) has it');
       }
-      // source (reserved by 0037): this entry is not used, the others are.
-      if (o["name"] === "source") {
+      // source and person (reserved by 0037, 0042): this entry is not used, the others are.
+      if (o["name"] === "source" || o["name"] === "person") {
         c.dropEntry(
           [...path, "name"],
-          `must not be a reserved name, so not used: ${SOURCE_REASON}`,
+          `must not be a reserved name, so not used: ${LATER_RESERVED[o["name"]]}`,
         );
         continue;
       }
@@ -796,7 +796,11 @@ function wildcard(
  */
 const RESERVED_FOR_WILDCARDS: readonly string[] = ["system"];
 
-const SOURCE_REASON = "source is reserved: `From source <name>` in a session's text names a source";
+/** Seat names reserved only after they could be taken (0037, 0042), and why. */
+const LATER_RESERVED = {
+  source: "source is reserved: `From source <name>` in a session's text names a source",
+  person: "person is reserved: `From person <user>` in a session's text names a person",
+};
 
 function reservedPrefix(c: Checker, path: Path): null {
   c.error([...path, "name", "prefix"], `must not match a reserved name: ${RESERVED_REASON}`);
