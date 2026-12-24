@@ -2252,7 +2252,7 @@ export function renderTerritoryCanvas(ctx) {
         `${pool.label} · ${pool.detail} · seats: ${pool.seats.join(", ")} (click to lock highlight)`,
       );
       const shortLbl = pool.label.replace(/^~\/\.?/, "").replace(/^gemini\//, "");
-      const quotaText = pool.age ? `${pool.sub} · ${pool.age}` : pool.sub;
+      const quotaText = pool.observedLabel ? `${pool.sub} · ${pool.observedLabel}` : pool.sub;
       chip.append(iconEl(doc, hostIconName(pool.host), { size: 12 }), te(doc, "span", shortLbl));
       if (pool.usedPct !== null) {
         const meter = doc.createElement("span");

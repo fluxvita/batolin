@@ -1100,7 +1100,7 @@ export function renderConstellationCosmos(ctx) {
 
     const lineUnit = res.lines.length === 1 ? "line" : "lines";
     const sub = svgEl(doc, "text", { x: res.x + 27, y: res.y + 35, class: "c-res-sub" });
-    const quotaSub = res.age ? `${res.sub} · ${res.age}` : res.sub;
+    const quotaSub = res.observedLabel ? `${res.sub} · ${res.observedLabel}` : res.sub;
     sub.textContent =
       res.kind === "device"
         ? `${res.lines.length} ${lineUnit} · ${res.sub}`
@@ -1141,8 +1141,11 @@ export function renderConstellationCosmos(ctx) {
 
     const lineDesc = res.lines.map((l) => `${l.line} (${l.seats})`).join(" · ");
     const tipTitle =
-      res.kind === "quota" && res.level === "at"
-        ? `${res.label} · ${res.sub === "limited" ? "limited" : `${res.sub} · quota reached`}`
+      res.kind === "quota" &&
+      res.level === "at" &&
+      res.sub !== "limited" &&
+      !res.sub.includes("reached")
+        ? `${res.label} · ${res.sub} · quota reached`
         : `${res.label} (${res.sub})`;
     const tipSub =
       res.kind === "quota" && res.quotaDetail

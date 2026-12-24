@@ -676,46 +676,27 @@ export function seatLines(o) {
 }
 
 /**
- * How much of its context the seat has used (0..1).
- * Primarily reads the local process's `SeatSignals.context` (`state === "known"` -> `used_percent`);
- * when `context.state` is present and not `"known"`, strictly returns `null` without guessing.
- * Falls back to legacy `signals.context_window.used_percentage` / `signals.context.used` only when
- * `context.state` is absent.
+ * How much of its context the seat has used (0..1), strictly from the local process's
+ * `SeatSignals.context` (`state === "known"` -> `used_percent`).
+ * Returns `null` when `context.state !== "known"` or unreported.
  * @param {StateObject} o
  */
 export function context(o) {
   const signals =
-    /** @type {{ context?: { state?: unknown, used_percent?: unknown, used?: unknown, used_percentage?: unknown }, context_window?: { used_percentage?: unknown } } | undefined} */ (
+    /** @type {{ context?: { state?: unknown, used_percent?: unknown } } | undefined} */ (
       o["signals"]
     );
   const ctxObj = signals?.context;
-  if (ctxObj !== undefined && ctxObj !== null && typeof ctxObj === "object") {
-    if (typeof ctxObj.state === "string") {
-      if (ctxObj.state !== "known") return null;
-      if (
-        typeof ctxObj.used_percent === "number" &&
-        Number.isFinite(ctxObj.used_percent) &&
-        ctxObj.used_percent >= 0
-      ) {
-        return Math.min(ctxObj.used_percent / 100, 1);
-      }
-      return null;
-    }
-    if (
-      typeof ctxObj.used_percent === "number" &&
-      Number.isFinite(ctxObj.used_percent) &&
-      ctxObj.used_percent >= 0
-    ) {
-      return Math.min(ctxObj.used_percent / 100, 1);
-    }
-  }
-  const direct = signals?.context?.used ?? o["context_used"];
-  if (typeof direct === "number" && Number.isFinite(direct) && direct >= 0) {
-    return Math.min(direct > 1 ? direct / 100 : direct, 1);
-  }
-  const pct = signals?.context_window?.used_percentage ?? signals?.context?.used_percentage;
-  if (typeof pct === "number" && Number.isFinite(pct) && pct >= 0) {
-    return Math.min(pct / 100, 1);
+  if (
+    ctxObj !== undefined &&
+    ctxObj !== null &&
+    typeof ctxObj === "object" &&
+    ctxObj.state === "known" &&
+    typeof ctxObj.used_percent === "number" &&
+    Number.isFinite(ctxObj.used_percent) &&
+    ctxObj.used_percent >= 0
+  ) {
+    return Math.min(ctxObj.used_percent / 100, 1);
   }
   return null;
 }
@@ -2600,7 +2581,7 @@ export function territoryLayout(opts) {
  * @typedef {{
  *   id: string, kind: "device" | "quota", label: string, sub: string,
  *   x: number, y: number, w: number, h: number, level: "ok" | "near" | "at",
- *   usedPct?: number, age?: string, quotaDetail?: string, host?: string, local?: boolean, contended: boolean,
+ *   usedPct?: number, observedLabel?: string, quotaDetail?: string, host?: string, local?: boolean, contended: boolean,
  *   lines: { line: string, seats: number, working: number, blocked: number }[],
  * }} CosmosResource
  * @typedef {{
@@ -3077,7 +3058,7 @@ export function constellationLayout(opts) {
       h: resH,
       level: q.level,
       ...(typeof q.usedPct === "number" ? { usedPct: q.usedPct } : {}),
-      ...(q.age ? { age: q.age } : {}),
+      ...(q.observedLabel ? { observedLabel: q.observedLabel } : {}),
       ...(q.quotaDetail ? { quotaDetail: q.quotaDetail } : {}),
       host: q.host,
       contended: q.contended,

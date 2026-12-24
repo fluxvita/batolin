@@ -52,7 +52,11 @@ import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
 import { createPopoversController } from "../src/ui/page/popovers.js";
 import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
 import { formatDurationShort, renderPlainText, visible } from "../src/ui/page/text.js";
-import { normalizeDecisionInbox, sharedResourceGraph } from "../src/ui/page/threads.js";
+import {
+  formatQuotaObservedAt,
+  normalizeDecisionInbox,
+  sharedResourceGraph,
+} from "../src/ui/page/threads.js";
 import { renderTimelineRail } from "../src/ui/page/timeline-rail.js";
 import { renderTriageDock } from "../src/ui/page/triage-dock.js";
 
@@ -4804,8 +4808,12 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         .map((n) => n.textContent)
         .join(" ");
       assert.ok(
+        railText.includes("quota reached"),
+        `overview rail must show level in words for quota_level=at without percentage, got: ${railText}`,
+      );
+      assert.ok(
         railText.includes("unreported"),
-        `overview rail must say unreported, got: ${railText}`,
+        `overview rail must say unreported for quota_level=unknown, got: ${railText}`,
       );
       assert.equal(
         /\d+%/.test(railText),
@@ -4834,7 +4842,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         `unprioritized blocked seat must not render P1 tag, got: ${JSON.stringify(laneTags)}`,
       );
 
-      // Star-Island resource cards with no quota source
+      // Star-Island resource cards with no quota source: at-level says "quota reached", unknown says "unreported", 0 percentages, 0 bars
       const resNoSource = sharedResourceGraph(
         [{ line: "alpha", objects: objs }],
         "mac-mini",
@@ -4873,16 +4881,37 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const quotaCards = dom.findAll(cosmosSvg, (n) =>
         (n.attrs["data-cosmos-res"] ?? "").startsWith("quota:"),
       );
-      assert.ok(quotaCards.length >= 1);
+      assert.ok(quotaCards.length >= 2);
+      const atCard = dom.findAll(
+        cosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:claude-code|~/.claude-work",
+      )[0];
+      const unkCard = dom.findAll(
+        cosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:dsh|~/.dsh",
+      )[0];
+      assert.ok(atCard !== undefined && unkCard !== undefined);
+      const atCardText = dom
+        .findAll(atCard, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        atCardText.includes("quota reached") && !atCardText.includes("unreported"),
+        `level-only at card must say "quota reached" (never "unreported"), got: ${atCardText}`,
+      );
+      const unkCardText = dom
+        .findAll(unkCard, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        unkCardText.includes("unreported"),
+        `unknown card must say unreported, got: ${unkCardText}`,
+      );
       for (const qc of quotaCards) {
         const cardText = dom
           .findAll(qc, () => true)
           .map((n) => n.textContent)
           .join(" ");
-        assert.ok(
-          cardText.includes("unreported"),
-          `resource card must say unreported, got: ${cardText}`,
-        );
         assert.equal(
           /\d+%/.test(cardText),
           false,
@@ -4896,9 +4925,19 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
               (n.attrs["class"] ?? "").includes("t-ctx-fill"),
           ).length,
           0,
-          "resource card must render zero bars when unreported",
+          "resource card must render zero bars when no percentage exists",
         );
       }
+      // Hovering level-only at card must NOT produce contradictory "unreported · quota reached" tooltip
+      atCard.listeners["mouseenter"]?.[0]?.({});
+      const atTipText = dom
+        .findAll(dom.el("cosmos-tooltip"), () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        atTipText.includes("quota reached") && !atTipText.includes("unreported"),
+        `tooltip must not contradict itself, got: ${atTipText}`,
+      );
 
       // Ops accounts rack with no quota source
       const opsPage = {
@@ -4941,8 +4980,12 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.equal(/\d+%/.test(tag.textContent), false);
       }
 
-      // --- B. With real local.status.accounts[].quota telemetry (known + age, limited + age, unknown) ---
+      // --- B. With real local.status.accounts[].quota telemetry (known + absolute time, limited + absolute time, unknown) ---
       const now = Date.now();
+      const workObsIso = new Date(now - 5 * 60_000).toISOString();
+      const limSinceIso = new Date(now - 12 * 60_000).toISOString();
+      const workObsTime = formatQuotaObservedAt(workObsIso, now);
+      const limSinceTime = formatQuotaObservedAt(limSinceIso, now);
       const liveAccounts: AccountStatus[] = [
         {
           account_ref: "ref_work",
@@ -4953,7 +4996,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             state: "known",
             level: "ok",
             source: "statusline",
-            observed_at: new Date(now - 5 * 60_000).toISOString(),
+            observed_at: workObsIso,
             windows: [{ group: null, name: "five_hour", used_percent: 62, resets_at: null }],
           },
         },
@@ -4964,7 +5007,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           config_dir: "~/.codex",
           quota: {
             state: "limited",
-            since: new Date(now - 12 * 60_000).toISOString(),
+            since: limSinceIso,
             source: "hook",
           },
         },
@@ -4983,12 +5026,12 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         .findAll(dom.el("accounts"), (n) => n.attrs["data-acct-quota"] === "1")
         .map((n) => n.textContent);
       assert.ok(
-        liveOpsTexts.includes("62% · 5m ago"),
-        `Ops must show real % and age, got: ${JSON.stringify(liveOpsTexts)}`,
+        liveOpsTexts.includes(`62% · ${workObsTime}`),
+        `Ops must show real % and absolute time, got: ${JSON.stringify(liveOpsTexts)}`,
       );
       assert.ok(
-        liveOpsTexts.includes("limited · 12m ago"),
-        `Ops must show limited + age without fake 100%, got: ${JSON.stringify(liveOpsTexts)}`,
+        liveOpsTexts.includes(`limited · ${limSinceTime}`),
+        `Ops must show limited + absolute time without fake 100%, got: ${JSON.stringify(liveOpsTexts)}`,
       );
       assert.ok(
         liveOpsTexts.includes("unreported"),
@@ -5049,8 +5092,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         .map((n) => n.textContent)
         .join(" ");
       assert.ok(
-        liveRailText.includes("62% · 5m ago"),
-        `overview rail must render live 62% · 5m ago, got: ${liveRailText}`,
+        liveRailText.includes(`62% · ${workObsTime}`),
+        `overview rail must render live 62% · ${workObsTime}, got: ${liveRailText}`,
       );
       assert.equal(
         dom.findAll(rail, (n) => n.className.includes("ar-meter")).length,
@@ -5058,7 +5101,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         "only the known account renders a bar",
       );
 
-      // Star-Island resource cards with live AccountStatus[]: known renders 62% · 5m ago + bar, unknown renders unreported + 0 bars
+      // Star-Island resource cards with live AccountStatus[]: known renders 62% · HH:MM + bar, unknown renders unreported + 0 bars
       const resLive = sharedResourceGraph(
         [{ line: "alpha", objects: objs }],
         "mac-mini",
@@ -5109,8 +5152,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         .map((n) => n.textContent)
         .join(" ");
       assert.ok(
-        knownCardText.includes("62% · 5m ago"),
-        `known resource card must show 62% · 5m ago, got: ${knownCardText}`,
+        knownCardText.includes(`62% · ${workObsTime}`),
+        `known resource card must show 62% · ${workObsTime}, got: ${knownCardText}`,
       );
       assert.ok(
         dom.findAll(knownCard, (n) => (n.attrs["class"] ?? "").includes("t-ctx-fill")).length === 1,

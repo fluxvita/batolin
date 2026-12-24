@@ -1091,8 +1091,8 @@ export function createOpsViewController(deps) {
                 : "acct-tag is-muted";
         const qText =
           quotaInfo !== null && (quotaInfo.state === "known" || quotaInfo.state === "limited")
-            ? quotaInfo.age
-              ? `${quotaInfo.summary} · ${quotaInfo.age}`
+            ? quotaInfo.observedLabel
+              ? `${quotaInfo.summary} · ${quotaInfo.observedLabel}`
               : quotaInfo.summary
             : "unreported";
         const qTag = t("span", qText, { className: qCls });

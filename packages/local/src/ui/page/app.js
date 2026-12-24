@@ -1668,9 +1668,14 @@ function renderAll() {
       el("attention-swimlane").hidden = true;
     }
 
-    const liveQuotaAccounts = Array.isArray(page.localRawStatus?.["accounts"])
-      ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["accounts"])
-      : [];
+    const liveQuotaAccounts = [
+      ...(Array.isArray(page.localRawStatus?.["accounts"])
+        ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["accounts"])
+        : []),
+      ...(Array.isArray(page.localRawStatus?.["remote_accounts"])
+        ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["remote_accounts"])
+        : []),
+    ];
     if (page.constellationMode) {
       const snaps = collectAllLineSnapshots();
       const resources = sharedResourceGraph(snaps, page.localDevice, page.me, liveQuotaAccounts);
