@@ -97,10 +97,10 @@ jobs:
         run: |
           for n in 1 2 3 4 5; do
             git fetch --depth=1 https://github.com/fluxvita/batolin.git \
-              tag v0.2.0 tag v0.2.1 tag v0.2.2 && exit 0
+              tag v0.2.0 tag v0.2.1 tag v0.2.2 tag v0.2.3 && exit 0
             sleep $((n * 5))
           done
-          echo "::error::the tags v0.2.0, v0.2.1 and v0.2.2 could not be fetched"
+          echo "::error::the tags v0.2.0 to v0.2.3 could not be fetched"
           exit 1
       - run: pnpm test
         env:
