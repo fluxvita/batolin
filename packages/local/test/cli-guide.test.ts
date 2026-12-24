@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { test } from "node:test";
@@ -135,4 +137,20 @@ test("guide rules: the reference 4.13 lists", async (t) => {
   const json = await cli(["guide", "rules", "--json"], missing);
   assert.equal(JSON.parse(json.stdout).text.trimEnd(), r.stdout.trimEnd());
   assert.equal((await cli(["guide", "rules", "extra"], missing)).code, 2);
+});
+
+// Fails if the form the guide teaches for a body lets the shell run something in it: a reply often
+// quotes code that came from another session.
+test("guide: the shell runs nothing of a body written as it says", async (t) => {
+  const sb = new Sandbox(t);
+  const { stdout } = await cli(["guide"], join(sb.home, "nowhere"));
+  const form = /^ {4}(batolin send <seat> - .*)\n {4}(.*)\n {4}(\S+)$/m.exec(stdout);
+  assert.ok(form, "the example of batolin send, its body and its mark");
+  const [, first = "", , mark = ""] = form;
+  const ran = join(sb.home, "ran");
+  const body = `see $(touch '${ran}') and \`touch '${ran}'\` and "$HOME"`;
+  const script = `${first.replace("batolin send <seat> -", "cat")}\n${body}\n${mark}\n`;
+  assert.equal(execFileSync("/bin/sh", ["-c", script], { encoding: "utf8" }), `${body}\n`);
+  assert.equal(existsSync(ran), false, "nothing in the body ran");
+  assert.ok(!/\| *batolin (send|reply)/.test(stdout), "no body by a pipe");
 });
