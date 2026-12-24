@@ -248,7 +248,8 @@ export async function confirmHere(
 > {
   if (o.submitted.confirm_url !== null) return "public";
   const id = o.submitted.proposal_id;
-  const hint = `batolin confirm ${id.startsWith("-") ? `-- ${id}` : id}`;
+  const idArg = id.startsWith("-") ? `-- ${id}` : id;
+  const hint = `batolin confirm ${idArg}`;
   if (o.ask === null && o.passphraseFile === undefined) {
     // Most often a session's command: told at once who confirms it, so that it can go and say
     // so. Its expiry as reckoned here: submitted just now, valid for SUBMISSION_MAX_S at most
@@ -299,7 +300,7 @@ export async function confirmHere(
         : "";
     ctx.stderr.write(
       `Left pending: confirm it later with: ${hint} (${until}nothing changes until it is ` +
-        "confirmed)\n",
+        `confirmed), or reject it with: batolin confirm --reject ${idArg}\n`,
     );
     return "leave";
   };

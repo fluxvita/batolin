@@ -216,6 +216,7 @@ describe("confirmed right here on a LAN hub (4.13)", () => {
       assert.equal(await n.here({ typed }), "leave");
       assert.ok(!n.ops.includes("proposal.challenge"), "nothing signed");
       assert.match(n.err(), /Left pending: confirm it later with: batolin confirm /);
+      assert.match(n.err(), /or reject it with: batolin confirm --reject \S+\n$/);
     }
     const w = fake(t);
     await assert.rejects(w.here({ typed: "not the passphrase at all" }), {
