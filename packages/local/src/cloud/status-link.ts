@@ -337,13 +337,14 @@ export type RemoteReason = "offline" | "not_reported" | "holder_offline" | "sour
  */
 export type RemoteSeatStatus = Omit<
   SeatStatus,
-  "since" | "undelivered" | "unconfirmed" | "account_ref"
+  "since" | "undelivered" | "unconfirmed" | "failed_deliveries" | "account_ref"
 > & {
   since: string | null;
   /** 0033: the holding device's report, for this user as the cloud gives it. */
   attach_argv: string[] | null;
   account_ref: string | null;
   undelivered: null;
+  failed_deliveries: null;
   unconfirmed: null;
   device_name: string | null;
   remote_reason: RemoteReason | null;
@@ -422,10 +423,12 @@ export function remoteObject(
     capabilities: caps,
     undelivered: null,
     unconfirmed: null,
+    failed_deliveries: null,
     usage: [],
     waiting_for: waitingFor === null ? null : cutBytes(waitingFor, REPORT_WAITING_FOR_BYTES),
     same_name: [],
     name_mismatch: null,
+    reply_blocked: null,
     batches_full: null,
     launcher: null,
     open: null,
@@ -569,10 +572,12 @@ function offlineSeat(line: string, seat: string): RemoteSeatStatus {
     capabilities: null,
     undelivered: null,
     unconfirmed: null,
+    failed_deliveries: null,
     usage: [],
     waiting_for: null,
     same_name: [],
     name_mismatch: null,
+    reply_blocked: null,
     batches_full: null,
     launcher: null,
     open: null,

@@ -40,12 +40,23 @@ export type AdapterEvent =
   | { event: "instances"; instances: InstanceRef[]; scan?: HostEnv[] }
   | { event: "scan"; scan: HostEnv[] }
   | ({ event: "assigned" } & InstanceRef)
+  /** One of the host's sessions to list from now on, if that process runs it (4.14). */
+  | ({ event: "look_for" } & LookForEvent)
   | ({ event: "deliver" } & DeliverEvent)
   | ({ event: "launch" } & LaunchEvent)
   | ({ event: "stop" } & InstanceRef)
   | ({ event: "transcript.open" } & TranscriptOpen)
   | { event: "transcript.close"; tid: string }
   | { event: "end"; reason?: string };
+
+/**
+ * 4.14 `look_for`: a session that joins, with its caller's host process; `by` "hook": the local
+ * process knows from batolin's hook that the process runs it. Or one that joined before ("joined"),
+ * its process checked then: it only has to be there still.
+ */
+export type LookForEvent =
+  | { session_id: string; pid: number; started_at: number; by?: "hook" }
+  | { session_id: string; by: "joined" };
 
 /** 4.14 `transcript.open`: read this instance's record, the last `tail` entries, then follow. */
 export interface TranscriptOpen {

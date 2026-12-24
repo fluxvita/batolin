@@ -87,6 +87,46 @@ test("seatChecks: an Antigravity seat: its plugin decides, the plugin named", ()
   assert.doesNotMatch(warning?.message ?? "", /hook install/);
 });
 
+// Fails if a dsh seat, which never takes, is told of a hook (dsh has none), or warned of while
+// batolin's plugin reaches its session or batolin runs it itself; or if one that is not reached
+// is not told what its messages wait for.
+test("seatChecks: a dsh seat: only one its plugin does not reach, and no hook", () => {
+  const dsh = { instance: "1.1", host: "dsh", open: null };
+  for (const push of [["now", "turn"], ["turn"]]) {
+    assert.deepEqual(seatChecks([seat({ ...dsh, capabilities: { push, take: [] } })]), []);
+  }
+  const [found, ...more] = seatChecks([seat({ ...dsh, capabilities: { push: [], take: [] } })]);
+  assert.deepEqual([found?.level, found?.code, more.length], ["info", "not_reached", 0]);
+  assert.match(found?.message ?? "", /orch on line default: its dsh session is closed/);
+  assert.match(found?.message ?? "", /restart that dsh/);
+  assert.doesNotMatch(found?.message ?? "", /hook/);
+});
+
+// Fails if a seat whose session cannot answer is not warned of, with what to do for that reason, or
+// one for a reason not known here is told what to do for another.
+test("seatChecks: a seat whose session cannot answer, by the reason", () => {
+  const of = (reply_blocked: string | null) =>
+    seatChecks([seat({ instance: "1.1", host: "dsh", open: {}, reply_blocked })]);
+  assert.deepEqual(of(null), []);
+  const [tool, ...more] = of("no_tool");
+  const unreached = {
+    instance: "1.1",
+    host: "dsh",
+    open: null,
+    capabilities: { push: [], take: [] },
+  };
+  const both = seatChecks([seat({ ...unreached, reply_blocked: "no_tool" })]);
+  assert.deepEqual(
+    both.map((f) => f.code),
+    ["reply_blocked"],
+    "not said to be closed as well",
+  );
+  assert.deepEqual([tool?.level, tool?.code, more.length], ["warning", "reply_blocked", 0]);
+  assert.match(tool?.message ?? "", /has no batolin tool.*Standard mode/);
+  assert.doesNotMatch(of("other")[0]?.message ?? "", /Standard/);
+  assert.match(of("other")[0]?.message ?? "", /\(other\): update batolin/);
+});
+
 // Fails if a seat failed with host_untrusted is not told to trust the directory (named) and
 // clear the seat, or a name with control characters is shown as it is.
 test("seatChecks: a seat failed because the host was not trusted", () => {
@@ -221,4 +261,10 @@ test("seatChecks: a seat at the limit of unfinished batches", () => {
   assert.match(theirs, /close the session and open it again/);
   assert.doesNotMatch(theirs, /seat stop/);
   assert.equal(said({ open: {}, batches_full: null }), "");
+  // Messages stopped at failed (4.14): counted, with the command that lists them.
+  assert.match(
+    said({ open: {}, batches_full: null, failed_deliveries: 2 }),
+    /^warning failed_deliveries seat orch .* 2 messages: .*batolin queue orch --line default$/,
+  );
+  assert.equal(said({ open: {}, batches_full: null, failed_deliveries: 0 }), "");
 });

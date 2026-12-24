@@ -63,13 +63,20 @@ function alive(pid: number): boolean {
   }
 }
 
+/** Whether `pid` goes within `ms`: one sent SIGKILL may be there for a moment more. */
+async function goes(pid: number, ms = 10_000): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (alive(pid) && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+  return !alive(pid);
+}
+
 // Fails if a file whose tests pass, and leave a hub running with its directory deleted, passes; or
 // if that hub runs on, or is not named.
-test("a hub left running: the file fails, the hub is stopped", (t) => {
+test("a hub left running: the file fails, the hub is stopped", async (t) => {
   const r = run(t, "");
   assert.notEqual(r.code, 0, r.text);
   assert.match(r.text, new RegExp(`hub/main\\.js \\(pid ${r.pid}, .*still ran`));
-  assert.equal(alive(r.pid), false);
+  assert.equal(await goes(r.pid), true);
 });
 
 // Fails if one stopped by its test fails the file, or one that takes a moment to go does.

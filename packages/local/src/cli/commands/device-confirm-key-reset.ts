@@ -24,9 +24,9 @@ import {
 } from "../../confirm-key.ts";
 import { writeResetFile } from "../../confirm-key-reset.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
+import { yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { askPassphrase } from "../passphrase.ts";
-import { type Terminal, typeLine } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
 
 const tty = (ctx: CommandContext) =>
@@ -67,19 +67,7 @@ export function deviceConfirmKeyResetCommand(deps: ResetDeps = {}): Command {
         });
       }
       const yes = values["yes"] === true;
-      const ask =
-        deps.ask ??
-        (tty(ctx)
-          ? async (question: string) => {
-              const term: Terminal = {
-                input: ctx.stdin as Terminal["input"],
-                output: ctx.stdout,
-                signal: ctx.signal,
-              };
-              const answer = await typeLine(term, `${question} [y/N] `);
-              return typeof answer === "string" && /^y(es)?$/i.test(answer);
-            }
-          : null);
+      const ask = deps.ask ?? (tty(ctx) ? (question: string) => yesNo(ctx, question) : null);
       if (!yes && ask === null) {
         throw new UsageError(
           "not in a terminal: say --yes to replace this device's confirm key (it confirms nothing until the hub registers the new one)",
@@ -116,7 +104,7 @@ export function deviceConfirmKeyResetCommand(deps: ResetDeps = {}): Command {
         }
       }
       const passphrase = await askPassphrase(ctx, {
-        prompt: "A new passphrase for this device's confirm key",
+        prompt: "New batolin passphrase for this computer",
         fresh: true,
         file: typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
         option: "--passphrase-file",

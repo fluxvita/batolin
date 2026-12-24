@@ -11,6 +11,7 @@
 import { RequestError } from "../../client.ts";
 import { confirmByOf } from "../../cloud/confirm-by.ts";
 import type { ConfirmKind } from "../../confirm-key.ts";
+import { pickOne } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import {
@@ -21,7 +22,7 @@ import {
   refuseHandoverHere,
   whoConfirms,
 } from "../confirming.ts";
-import { chooseOne, type Terminal, visible } from "../picker.ts";
+import { visible } from "../picker.ts";
 
 /** A proposal id as the hub makes them. */
 const PROPOSAL_ID = /^[A-Za-z0-9_-]{22}$/;
@@ -120,13 +121,15 @@ async function choose(
       `not in a terminal: give the proposal id (batolin confirm -- <proposal_id>); waiting:\n${listed.map(line).join("\n")}`,
     );
   }
-  const term: Terminal = {
-    input: ctx.stdin as Terminal["input"],
-    output: ctx.stdout,
-    signal: ctx.signal,
-  };
-  const picked = await chooseOne(term, "Proposal to decide:", listed.map(line));
-  if (typeof picked !== "number") return null;
+  const picked = await pickOne(
+    ctx,
+    {
+      title: `Which proposal do you want to ${kind}?`,
+      before: ["A proposal is a change to the network, asked for and not made yet."],
+    },
+    listed.map((p) => ({ label: line(p) })),
+  );
+  if (picked === null) return null;
   const id = listed[picked]?.proposal_id;
   if (typeof id !== "string" || !PROPOSAL_ID.test(id)) {
     throw new RequestError({

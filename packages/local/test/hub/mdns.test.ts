@@ -61,12 +61,27 @@ function prng(seed: number) {
   };
 }
 
-/** A network made here: every endpoint's multicast reaches every responder; unicast its peer. */
+/** The longest a test looks for hubs: it ends once all is in, not by the clock (#586). */
+const LONG_MS = 10_000;
+
+/**
+ * A network made here: every endpoint's multicast reaches every responder; unicast its peer. It
+ * knows what is under way, so that nobody waits by the clock.
+ */
 function network(askerAddress = "192.168.1.30") {
   const responders = new Map<number, (p: Buffer, from: Peer) => void>();
   const askers = new Map<number, (p: Buffer, from: Peer) => void>();
   const sent: { packet: Buffer; to: string }[] = [];
   let ports = 40000;
+  let flying = 0;
+  let landed: (() => void) | null = null;
+  const fly = (deliver: () => void) => {
+    flying++;
+    setImmediate(() => {
+      deliver();
+      if (--flying === 0) landed?.();
+    });
+  };
   const transport: MdnsTransport = async ({ responder }, onPacket) => {
     const port = responder ? 5353 : ++ports;
     const self: Peer = { address: responder ? "192.168.1.20" : askerAddress, port };
@@ -74,14 +89,15 @@ function network(askerAddress = "192.168.1.30") {
     const endpoint: MdnsEndpoint = {
       multicast: (packet) => {
         sent.push({ packet, to: "multicast" });
+        if (!responder) asked = true;
         for (const [p, f] of [...responders, ...askers]) {
-          if (p !== port) setImmediate(() => f(packet, self));
+          if (p !== port) fly(() => f(packet, self));
         }
       },
       unicast: (packet, to) => {
         sent.push({ packet, to: `${to.address}:${to.port}` });
         const f = askers.get(to.port) ?? responders.get(to.port);
-        if (f !== undefined) setImmediate(() => f(packet, self));
+        if (f !== undefined) fly(() => f(packet, self));
       },
       close: async () => {
         (responder ? responders : askers).delete(port);
@@ -89,7 +105,24 @@ function network(askerAddress = "192.168.1.30") {
     };
     return endpoint;
   };
-  return { transport, sent };
+  let asked = false;
+  /** Once a question is out, and everything sent since, the answers too, has arrived. */
+  const settled = () =>
+    new Promise<void>((resolve) => {
+      asked = false;
+      landed = () => {
+        if (!asked) return;
+        landed = null;
+        resolve();
+      };
+    });
+  /** discover, ended as soon as nothing is under way any more. */
+  const search = () => {
+    const over = new AbortController();
+    void settled().then(() => over.abort());
+    return discover({ transport, signal: over.signal, timeoutMs: LONG_MS });
+  };
+  return { transport, sent, settled, search };
 }
 
 const valid = (): Buffer =>
@@ -221,7 +254,7 @@ describe("a hub's advertisement and discovery (5.11 发现)", () => {
     const n = network();
     const ad = new Advertiser({ transport: n.transport, log: () => {} });
     await ad.start(HUB);
-    const hubs = await discover({ transport: n.transport, timeoutMs: 50 });
+    const hubs = await n.search();
     await ad.stop();
     assert.deepEqual(hubs.map((h) => [h.address, h.port, h.networkId, h.fingerprint10]).sort(), [
       ["192.168.1.20", 7443, NET, FP.slice(0, 10)],
@@ -235,30 +268,30 @@ describe("a hub's advertisement and discovery (5.11 发现)", () => {
   // answered at all.
   it("a legacy unicast asker: answered alone; another question: not answered", async () => {
     const n = network();
-    const ad = new Advertiser({ transport: n.transport, log: () => {} });
+    let now = Date.now();
+    const ad = new Advertiser({ transport: n.transport, log: () => {}, now: () => now });
     await ad.start(HUB);
     const before = n.sent.length;
-    await discover({ transport: n.transport, timeoutMs: 30 });
+    await n.search();
     const answer = n.sent.slice(before).find((s) => s.to !== "multicast");
     assert.ok(answer !== undefined, "answered by unicast");
     const m = decode(answer.packet) as Message;
     assert.equal(m.questions[0]?.name, SERVICE);
     assert.ok([...m.answers, ...m.additional].every((r) => r.ttl === 10));
-    const quiet = n.sent.length;
-    const other = network();
-    void other;
-    // A question for another service: nothing sent.
-    const q = encode({
-      id: 9,
-      response: false,
-      questions: [{ name: "_http._tcp.local", type: TYPE.PTR, unicast: true }],
-      answers: [],
-      additional: [],
-    });
     const asker = await n.transport({ responder: false }, () => {});
-    asker.multicast(q);
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal(n.sent.length, quiet + 1, "only the question itself");
+    /** What is sent once `name` is asked for, the question itself too. */
+    const sentFor = async (name: string) => {
+      // Past the gap in which an address is not answered again, whatever it asks.
+      now += 60_000;
+      const already = n.sent.length;
+      const settled = n.settled();
+      const questions = [{ name, type: TYPE.PTR, unicast: true }];
+      asker.multicast(encode({ id: 9, response: false, questions, answers: [], additional: [] }));
+      await settled;
+      return n.sent.length - already;
+    };
+    assert.equal(await sentFor("_http._tcp.local"), 1, "only the question itself");
+    assert.equal(await sentFor(SERVICE), 2, "asked the same way for the hub's: answered");
     await asker.close();
     await ad.stop();
   });
@@ -326,7 +359,7 @@ describe("a hub's advertisement and discovery (5.11 发现)", () => {
         liar.unicast(forged(good, [`n=${NET}`, `f=${FP.slice(0, 10)}`], `192.0.2.${i}`), from);
       }
     });
-    const hubs = await discover({ transport: n.transport, timeoutMs: 50 });
+    const hubs = await n.search();
     await liar.close();
     assert.ok(hubs.length <= 32, String(hubs.length));
     assert.ok(hubs.length > 0);
@@ -349,7 +382,18 @@ describe("a hub's advertisement and discovery (5.11 发现)", () => {
     });
     const ad = new Advertiser({ transport, log: () => {} });
     await ad.start({ ...HUB, addresses: ["192.168.1.20"], network: "127.0.0.0/8" });
-    const hubs = await discover({ transport, timeoutMs: 300 });
+    // Over with the first answer, which has all of it.
+    const over = new AbortController();
+    const hearing: MdnsTransport = (as, onPacket) =>
+      transport(as, (packet, from) => {
+        onPacket(packet, from);
+        over.abort();
+      });
+    const hubs = await discover({
+      transport: hearing,
+      signal: over.signal,
+      timeoutMs: LONG_MS,
+    });
     await ad.stop();
     assert.deepEqual(
       hubs.map((h) => [h.address, h.port]),
@@ -560,7 +604,7 @@ describe("what discovery takes (5.11)", () => {
         liar.unicast(answer(theirId, a), from);
       liar.unicast(answer(theirId, "192.0.2.11"), from);
     });
-    const hubs = await discover({ transport: n.transport, timeoutMs: 30 });
+    const hubs = await n.search();
     await liar.close();
     assert.deepEqual(
       hubs.map((h) => h.address),

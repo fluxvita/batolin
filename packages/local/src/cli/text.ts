@@ -26,6 +26,8 @@ const EVENT_FIELDS = [
   "subject",
   "message_id",
   "mode",
+  "urgent",
+  "urgent_ignored",
   "limited_by",
   "file",
   "device",

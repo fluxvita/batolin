@@ -10,7 +10,7 @@ import { readConfirmKey } from "../confirm-key.ts";
 import { thumbprint } from "../hub/jws.ts";
 
 /** What each notice says. */
-const SAYS: Record<string, (device: string, how: string, by: string) => string> = {
+const SAYS: Record<string, (device: string, how: string, by: string, line: string) => string> = {
   "passkey.added": () => "a passkey was registered on your account",
   "passkey.removed": () => "a passkey was removed from your account",
   "passkey.reset": () => "your passkeys were reset by the deployment's administrator",
@@ -23,6 +23,8 @@ const SAYS: Record<string, (device: string, how: string, by: string) => string> 
     `the confirm key of your device “${device}” was revoked${by}: it confirms nothing until it has another`,
   "user.reset": (_device, _how, by) =>
     `your account's confirm keys were reset${by || " on the hub's machine"}: your devices confirm nothing until each has a new one`,
+  "line.removed": (device, _how, _by, line) =>
+    `the line “${line}” was removed${device === "" ? " by its owner" : ` (confirmed on your device “${device}”)`}`,
 };
 
 const HOW: Record<string, string> = {
@@ -49,13 +51,27 @@ function when(at: unknown): string {
 }
 
 /**
- * `notices` without the confirm key this device has just registered itself (5.11): warning a
+ * `notices` without a device approved on this one, and without the confirm key this device has just
+ * registered itself (5.11): warning a
  * person of what they did here a moment ago would only alarm them. All three must hold: it is
  * this device's, its first, and the very key in this data directory; anything else is told. A
  * guardrail: a program of the same user could put another confirm-key.json there. `deviceId`,
  * the local process's word on which device this is, is asked only when there is such a notice.
  */
 export async function worthTelling(
+  notices: readonly Record<string, unknown>[],
+  home: string,
+  deviceId: () => Promise<string | null>,
+): Promise<readonly Record<string, unknown>[]> {
+  return withoutOwnKey(
+    // A device approved right here, and its confirm key (5.11), by the local process's own record.
+    notices.filter((n) => n["approved_here"] !== true),
+    home,
+    deviceId,
+  );
+}
+
+async function withoutOwnKey(
   notices: readonly Record<string, unknown>[],
   home: string,
   deviceId: () => Promise<string | null>,
@@ -96,6 +112,7 @@ export function noticesText(
             typeof n["reason"] === "string" && n["reason"] !== ""
               ? ` (confirmed on your device “${plain(n["reason"])}”)`
               : "",
+            plain(n["line"]),
           );
     return `batolin: !! ${at}: ${what}`;
   });

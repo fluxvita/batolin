@@ -36,6 +36,7 @@ export const DEVICE_PROPOSAL_KINDS: readonly string[] = [
   "device.lines",
   "invite.create",
   "collaborator.remove",
+  "line.remove",
   // A LAN hub's (5.11 "移交中枢"); a public deployment refuses them.
   "device.rejoin",
   "hub.handover",
@@ -61,6 +62,7 @@ export const CONTROL_OPS: readonly string[] = [
   "proposal.confirm",
   "proposal.reject",
   "line.available",
+  "line.contents",
 ];
 
 /** The operations that answer a challenge: on the connection it was given on only. */
@@ -68,6 +70,8 @@ const ANSWERS: readonly string[] = ["proposal.confirm", "proposal.reject"];
 
 /** How long a challenge's connection is remembered (the hub's nonces live 5 minutes). */
 const CHALLENGE_KEPT_MS = 5 * 60_000;
+/** How long what a proposal was shown with is remembered: past its own life (5.10). */
+const SHOWN_KEPT_MS = 30 * 60_000;
 /** At most this many challenges remembered at once (the oldest go first). */
 const CHALLENGES_KEPT = 256;
 
@@ -131,6 +135,12 @@ export async function ask(
   );
 }
 
+/** A device a device.approve registers, and its confirm key's thumbprint. */
+interface Approved {
+  device: string;
+  confirmKey: string;
+}
+
 export interface ProposalOptions {
   /** The checked data directory (cloud.json, the device key). */
   home: string;
@@ -141,6 +151,10 @@ export interface ProposalOptions {
   lines?: Pick<CloudLines, "get" | "selfUser">;
   /** Whether the control channel is connected (collaborator.list's `stale`). */
   connected?: () => boolean;
+  /** A device was approved by `proposal`, confirmed on this device just now (5.11). */
+  approved?: (proposal: string, a: Approved) => void;
+  /** `proposal`, submitted here just now, asks the hub to remove `line` (5.10 line.remove). */
+  removing?: (proposal: string, line: string) => void;
   /** Whether this device is leaving a line, its leave not with the hub yet (0035). */
   leaving?: (line: string) => boolean;
 }
@@ -241,13 +255,49 @@ export async function submitProposal(
   return { proposal_id: id, confirm_url: url };
 }
 
+/** What became of a proposal of this device's, asked of the hub now (5.10 proposal.get). */
+export async function proposalState(
+  home: string,
+  channel: ProposalChannel | null,
+  id: string,
+): Promise<{ state: string; reason?: string }> {
+  joined(home);
+  const r = await ask(linked(channel), "proposal.get", { proposal_id: id });
+  const state = r["state"];
+  const reason = r["reason"];
+  if (
+    typeof state !== "string" ||
+    !PROPOSAL_STATES.includes(state) ||
+    (reason !== undefined && typeof reason !== "string")
+  ) {
+    throw new ProtocolError("internal", "the cloud's reply to proposal.get is not one");
+  }
+  return reason === undefined ? { state } : { state, reason };
+}
+
+/** What a proposal shown would register (device.approve); null for any other, or a rejoin. */
+function approvedBy(shown: unknown): Approved | null {
+  const { content } = (shown ?? {}) as { content?: { kind?: unknown; params?: unknown } };
+  if (content?.kind !== "device.approve") return null;
+  const p = (content.params ?? {}) as Record<string, unknown>;
+  const { device, confirm_key: confirmKey } = p;
+  if (typeof device !== "string" || typeof confirmKey !== "string") return null;
+  return p["rejoin"] === true ? null : { device, confirmKey };
+}
+
 export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][] {
   const now = o.now ?? Date.now;
   // proposal_id → the connection its last challenge was given on, and when.
   const challenges = new Map<string, { connection: number | null; at: number }>();
+  // proposal_id → the device a device.approve was last shown with here: what is confirmed.
+  const approving = new Map<string, Approved & { at: number }>();
   const forget = (t: number) => {
     for (const [id, c] of challenges) {
       if (t - c.at > CHALLENGE_KEPT_MS) challenges.delete(id);
+    }
+    for (const [id, a] of approving) if (t - a.at > SHOWN_KEPT_MS) approving.delete(id);
+    while (approving.size > CHALLENGES_KEPT) {
+      approving.delete(approving.keys().next().value as string);
     }
     while (challenges.size > CHALLENGES_KEPT) {
       const oldest = challenges.keys().next().value as string;
@@ -299,6 +349,15 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
           // nonce bound to the old one.
           if (op === "proposal.challenge") challenges.set(id, { connection, at: t });
           else if (ANSWERS.includes(op)) challenges.delete(id);
+          if (op === "proposal.show") {
+            const a = approvedBy(result);
+            if (a === null) approving.delete(id);
+            else approving.set(id, { ...a, at: t });
+          } else if (op === "proposal.confirm") {
+            const a = approving.get(id);
+            const { state } = (result ?? {}) as { state?: unknown };
+            if (a !== undefined && state === "confirmed") o.approved?.(id, a);
+          }
         }
         return result;
       },
@@ -341,14 +400,13 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
           }
         }
         const { file, key } = joined(o.home);
-        return submitProposal(
-          linked(o.channel),
-          file,
-          key,
-          kind,
-          params as Record<string, unknown>,
-          now(),
-        );
+        const p = params as Record<string, unknown>;
+        const made = await submitProposal(linked(o.channel), file, key, kind, p, now());
+        const line = p["line"];
+        if (kind === "line.remove" && typeof line === "string") {
+          o.removing?.(made.proposal_id, line);
+        }
+        return made;
       },
     ],
     [
@@ -394,18 +452,7 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
         if (typeof id !== "string" || !PROPOSAL_ID.test(id)) {
           throw new ProtocolError("bad_request", "proposal_id must be a proposal's id");
         }
-        joined(o.home);
-        const r = await ask(linked(o.channel), "proposal.get", { proposal_id: id });
-        const state = r["state"];
-        const reason = r["reason"];
-        if (
-          typeof state !== "string" ||
-          !PROPOSAL_STATES.includes(state) ||
-          (reason !== undefined && typeof reason !== "string")
-        ) {
-          throw new ProtocolError("internal", "the cloud's reply to proposal.get is not one");
-        }
-        return reason === undefined ? { state } : { state, reason };
+        return proposalState(o.home, o.channel, id);
       },
     ],
     [

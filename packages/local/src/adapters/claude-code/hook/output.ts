@@ -137,8 +137,9 @@ export function supersededHint(superseded: unknown, command = "batolin"): string
   if (!NAME.test(line) || !NAME.test(seat)) return generic;
   return (
     `batolin: this session was seat ${seat} on line ${line}; another session took that seat ` +
-    "while this one was closed, so it is no seat now, and gets no messages. If the person wants " +
-    `it back here, they run in a terminal: batolin seat rebind. ${generic}`
+    "while this one was closed, so it is no seat now, and gets no messages. If your user " +
+    `wants it back here, run: ${command} join ${line}:${seat} (it waits until the other session ` +
+    `closes; batolin seat rebind, which they run in a terminal, gives it back at once). ${generic}`
   );
 }
 

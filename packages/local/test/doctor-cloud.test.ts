@@ -9,7 +9,7 @@ import type { CommandContext } from "../src/cli/command.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { cloudChecks, doctor } from "../src/cli/commands/doctor.ts";
 import { main } from "../src/cli/main.ts";
-import type { Client } from "../src/client.ts";
+import { type Client, RequestError } from "../src/client.ts";
 import { dataDirId } from "../src/data-id.ts";
 import { hookEntryPath } from "../src/hook-entry.ts";
 import { localParts } from "../src/local/process.ts";
@@ -275,6 +275,7 @@ function context(t: TestContext, answers: Record<string, unknown>) {
     connect: async (o: { line?: string } = {}) => {
       lines.push(o.line);
       return {
+        caller: { kind: "operator", line: o.line ?? "default" },
         request: async (op: string) => {
           const a = answers[op] ?? (op === "log.query" ? { events: [], next: null } : undefined);
           return typeof a === "function" ? (a as (line?: string) => unknown)(o.line) : a;
@@ -511,6 +512,39 @@ describe("batolin doctor: the builtin adapters", () => {
     const none = await run([]);
     assert.equal(none.code, EXIT.ok);
     assert.match(none.texts[0] ?? "", /warning: the built-in claude-code adapter is not running/);
+  });
+});
+
+describe("batolin doctor: a line that refuses to be looked at", () => {
+  // Fails if it ends the check (nothing else is said, exit 1), or is not said itself; or if a seat's
+  // doctor asks `default`, which is not its line (#564).
+  it("said, and the rest goes on; a seat's asks its own alone", async (t) => {
+    const refuses = (line?: string) => {
+      if (line === "ops") throw new RequestError({ code: "not_allowed", message: "not this one" });
+      return [];
+    };
+    const answers = {
+      "local.status": BASE,
+      "rules.check": { ok: true, problems: [] },
+      "line.list": [
+        { line: "ops", seats: 1 },
+        { line: "team", seats: 1 },
+      ],
+      "status.get": refuses,
+    };
+    const r = context(t, answers);
+    assert.equal(await doctor.run(r.ctx, { values: {}, positionals: [] }), EXIT.ok);
+    const checks = r.out[0]?.["checks"] as { code: string; message: string }[];
+    const said = checks.filter((c) => c.code === "line_not_checked").map((c) => c.message);
+    assert.equal(said.length, 1);
+    assert.match(said[0] ?? "", /line ops could not be looked at: .*not this one/);
+    assert.deepEqual(r.lines.filter(Boolean), ["ops", "team", "default"]);
+    const s = context(t, { ...answers, "line.list": [{ line: "team", seats: 1 }] });
+    const connect = s.ctx.connect;
+    s.ctx.connect = async (o) =>
+      Object.assign(await connect(o), { caller: { kind: "seat", line: "team", name: "dev" } });
+    assert.equal(await doctor.run(s.ctx, { values: {}, positionals: [] }), EXIT.ok);
+    assert.deepEqual(s.lines.filter(Boolean), ["team"]);
   });
 });
 

@@ -8,6 +8,7 @@ import {
   type Stats,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -139,6 +140,20 @@ describe("local process and client", () => {
       );
     });
     assert.ok(Date.now() - started < 4000, "reported before the spawn timeout");
+  });
+
+  // Fails if a client that waited long enough does not say what to do: the process it (or here,
+  // another client) started goes on coming up, and the same command then works.
+  it("a local process long in coming up: the client says to run the command again", async (t) => {
+    const sb = new Sandbox(t);
+    // Another client is at starting one.
+    writeFileSync(sb.paths.spawnLock, `${process.pid}\n`, { mode: 0o600 });
+    await assert.rejects(
+      connect(sb.home),
+      (err: Error) =>
+        err instanceof LocalUnavailable &&
+        err.message.endsWith("it may still be starting: run the command again"),
+    );
   });
 
   // Fails if a client connects through a symbolic link at batolin.sock (left by someone else

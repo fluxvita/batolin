@@ -43,10 +43,11 @@ import { ulid } from "../ulid.ts";
 import type { RequestContext } from "./connections.ts";
 import { type ClaimedHow, type Notice, notice } from "./format.ts";
 import { resolveMessageId } from "./message-ids.ts";
-import type { NamePolicy } from "./policy.ts";
+import { type NamePolicy, removingRefusal } from "./policy.ts";
 import type { SeatState } from "./states.ts";
 import type { SubChange } from "./store/cloud-lines.ts";
-import type { NewDelivery, Sender, StoredSubscription } from "./store/messaging.ts";
+import type { Delivery, NewDelivery, Sender, StoredSubscription } from "./store/messaging.ts";
+import { knownUndelivered, owesOutcome } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
 import { type UsageLimits, wakes } from "./usage.ts";
 
@@ -71,6 +72,20 @@ export interface RulesSource {
   rules(line: string): { rules: Rules | null; refusal: string; parties?: Parties };
 }
 
+/**
+ * `rules` with the lines being removed closed (4.13): nothing is sent or subscribed to there, as
+ * on a line whose rules cannot be read. Only for what comes new; what waits is judged by `rules`.
+ */
+export function refuseWhileRemoving(
+  rules: RulesSource,
+  isRemoving: (line: string) => boolean,
+): RulesSource {
+  return {
+    rules: (line) =>
+      isRemoving(line) ? { rules: null, refusal: removingRefusal(line) } : rules.rules(line),
+  };
+}
+
 /** No rules file loaded (in-process tests): every line has the defaults. */
 export const DEFAULT_RULES_SOURCE: RulesSource = {
   rules: () => ({ rules: DEFAULT_RULES, refusal: "" }),
@@ -92,7 +107,7 @@ export interface MessagesOptions {
   /** Whether a seat is declared in the local configuration (4.1: such a name exists). */
   policy: Pick<NamePolicy, "isDeclared">;
   /** The usage limits, for what msg.publish estimates (4.6 item 5). */
-  usage?: Pick<UsageLimits, "limitedBy">;
+  usage?: Pick<UsageLimits, "limitedBy" | "nearDay">;
   /**
    * A seat here whose name is not registered on the cloud its line is on (5.0): declared, or
    * there before the line was joined and being registered ("pending": a little later it is).
@@ -296,6 +311,7 @@ export class Messages {
       refs,
       dedup_key: dedupKey,
       author,
+      urgent,
     } = messageFields(frame, caller.kind);
     const size = bytes(body);
 
@@ -428,6 +444,7 @@ export class Messages {
       // 4.14: filled by the sending device's local process (5.6), never taken from the caller
       // (an unknown parameter, ignored as 4.14 says); null on the local layer.
       sig: null,
+      ...(urgent === undefined ? {} : { urgent }),
       ...(typeof author === "string" ? { author } : {}),
       ...(typeof dedupKey === "string" ? { dedup_key: dedupKey } : {}),
     };
@@ -508,7 +525,8 @@ export class Messages {
         caller.name,
         seat,
       );
-      deliveries.push({ seat, sender, bytes: size, ceiling: top });
+      const hurry = urgentHere(message, seat, parties);
+      deliveries.push({ seat, sender, bytes: size, ceiling: top, urgent: hurry });
       reports.push({ seat, ...this.estimate(line, seat, top, sender) });
     }
     // 4.10: every recipient full is queue_full; for a Thread routed here while offline, unless
@@ -541,12 +559,16 @@ export class Messages {
       );
     }
     if (!accepted.duplicate && relayed) relay?.sent();
+    // 4.10: said to whoever sends to a seat here; one elsewhere spends that device's wake-ups.
+    const near =
+      accepted.duplicate || deliveries.length === 0 ? null : (this.o.usage?.nearDay(line) ?? null);
     return {
       id: accepted.id,
       duplicate: accepted.duplicate,
       deliveries: accepted.duplicate ? [] : reports,
       // 4.14 as of !233: what was handed to the relay is not listed in deliveries.
       relayed: !accepted.duplicate && relayed,
+      ...(near === null ? {} : { near_limit: near }),
     };
   }
 
@@ -887,6 +909,15 @@ export class Messages {
         });
       }
       for (const c of counts.values()) notices.push({ kind: "queued_dropped", ...c });
+      // Their senders too, each once, but for what they know already will not be delivered (4.4).
+      const gone = new Map<string, { id: string; recipient: string }[]>();
+      for (const d of dropped) {
+        if (knownUndelivered(d)) continue;
+        const seat = this.senderHere(line, d.messageId, d.seat);
+        if (seat === null) continue;
+        gone.set(seat, [...(gone.get(seat) ?? []), { id: d.messageId, recipient: d.seat }]);
+      }
+      for (const [seat, messages] of gone) notices.push({ kind: "sent_dropped", seat, messages });
       for (const n of notices) {
         const { message, delivery } = this.noticeMessage(line, rules, n);
         store.acceptInTransaction(message, [delivery]);
@@ -942,6 +973,14 @@ export class Messages {
     return message.id;
   }
 
+  /** `line` was removed on another computer (5.0): each of its seats here is told. */
+  lineEndingNotice(line: string, clears_at: number | null): void {
+    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
+    for (const seat of this.o.store.identities.seatsOf(line)) {
+      this.sendNotice(line, rules, { kind: "line_ending", seat, line, clears_at });
+    }
+  }
+
   /**
    * A session was taken for `seat` by its name (4.6, 4.13 as of !270): a claimed notice to the
    * seat, saying which seat on which line it now is. Passive as every `$sys` notice: it goes in
@@ -995,6 +1034,16 @@ export class Messages {
     const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
     const { message, delivery } = this.noticeMessage(line, rules, n);
     this.o.store.acceptInTransaction(message, [delivery]);
+  }
+
+  /**
+   * The seat here that sent `messageId`, to be told what became of it at `recipient`; null when a
+   * source or the system did, the recipient itself, or a seat of another device.
+   */
+  senderHere(line: string, messageId: string, recipient: string): string | null {
+    const from = this.o.store.getMessage(messageId)?.from;
+    if (from?.kind !== "seat" || from.name === recipient) return null;
+    return this.seatExists(line, from.name) ? from.name : null;
   }
 
   private noticeMessage(
@@ -1090,24 +1139,31 @@ export class Messages {
   }
 
   /**
-   * Messages to `seat`, let go, that it was never handed (5.0): each sender that is a seat here
-   * is told (message_rejected, unregistered), so that none goes without a word. Not those it was
-   * handed: they may be in its session.
+   * `rows` go with their seat, unregistered or let go (4.14, 5.0): their senders here are told, in
+   * the caller's transaction; those told are returned, for wake() after the commit. One never
+   * handed over is refused, unless its sender knows already that it will not be delivered. One that
+   * may be in the session is not told of, except to a sender that was told to wait for it.
    */
-  undelivered(line: string, seat: string, ids: readonly string[]): void {
-    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
-    for (const id of ids) {
-      const from = this.o.store.getMessage(id)?.from;
-      if (from?.kind !== "seat" || from.name === seat || !this.seatExists(line, from.name))
-        continue;
-      this.sendNotice(line, rules, {
-        kind: "message_rejected",
-        seat: from.name,
-        id,
-        reason: "unregistered",
-        recipient: seat,
-      });
+  goneWithSeat(line: string, rows: readonly Delivery[]): string[] {
+    const told: string[] = [];
+    for (const d of rows) {
+      const { messageId: id, seat: recipient } = d;
+      const seat = this.senderHere(line, id, recipient);
+      if (seat === null) continue;
+      const never = d.stage === "queued" || d.stage === "failed";
+      if (never ? knownUndelivered(d) : !owesOutcome(d)) continue;
+      const arrived = d.stage === "handed" && !d.awaitsAck && d.turnSeen;
+      this.noticeInTransaction(
+        line,
+        never
+          ? { kind: "message_rejected", seat, id, reason: "unregistered", recipient }
+          : arrived
+            ? { kind: "delivered_late", seat, id, recipient }
+            : { kind: "outcome", seat, id, recipient, how: "unknown" },
+      );
+      told.push(seat);
     }
+    return told;
   }
 
   /**
@@ -1207,7 +1263,8 @@ export class Messages {
         message.from.kind === "system" ? seat : message.from.name,
         seat,
       );
-      deliveries.push({ seat, sender, bytes: bytes(message.body), ceiling: top });
+      const urgent = urgentHere(message, seat, parties);
+      deliveries.push({ seat, sender, bytes: bytes(message.body), ceiling: top, urgent });
       records.push(seat);
     }
     store.transaction(() => {
@@ -1605,4 +1662,14 @@ function fromOf(caller: {
 
 function bad(message: string): ProtocolError {
   return new ProtocolError("bad_request", message);
+}
+
+/**
+ * Whether `seat` here takes the message as urgent (4.6): marked so, and from a seat of the same
+ * user. Whether a person's session is interrupted at once is not another user's to say (6.2).
+ */
+function urgentHere(message: StoredMessage, seat: string, parties: Parties): boolean {
+  const { from } = message;
+  if (message.urgent !== true || from.kind !== "seat") return false;
+  return partyOf(from.name, parties) === partyOf(seat, parties);
 }

@@ -24,6 +24,11 @@
 // line interrupted, say, and run again) is refused with the stage the first is at, and touches
 // nothing. Only a run removes what it made itself; a leftover `initialized` (a local process
 // that ended mid-way) is begun again. A retired hub removes handover.json with its other files.
+//
+// Handed back to the machine it came from (5.11 "移回来"): the hub handed over from here, which
+// still tells devices where the network went, is stopped and set aside before the new one is made;
+// put back and started when the hand-over does not come about; and, once it is committed, signs
+// the new hub's hub.moved and goes (hand-back.ts).
 
 import { createHash } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
@@ -33,7 +38,6 @@ import type { DatabaseSync } from "node:sqlite";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { type CloudFile, readCloudFile, writeCloudFile } from "../cloud/cloud-file.ts";
 import type { StreamHandlers } from "../cloud/streams.ts";
-import { replaceOwnFile } from "../files.ts";
 import { prepareHome } from "../home.ts";
 import {
   type AcceptRecord,
@@ -43,7 +47,8 @@ import {
   writeAcceptRecord,
 } from "../hub/lan/accept-record.ts";
 import { listenProblem } from "../hub/lan/addresses.ts";
-import { enableHub, hubDir, runningHubAt, spawnHub } from "../hub/lan/control.ts";
+import { enableHub, hubDir, hubEnabled, runningHubAt, spawnHub } from "../hub/lan/control.ts";
+import { handedOverHub, isSetAside, setAside, settle } from "../hub/lan/hand-back.ts";
 import { chunkBytes, HANDED_OVER, TRANSFER_MS } from "../hub/lan/handover.ts";
 import { initHub, type Listen, readHub, writeHubFile } from "../hub/lan/hub-data.ts";
 import {
@@ -53,6 +58,7 @@ import {
   parseHubSchema,
   reportedVersion,
 } from "../hub/lan/hub-schema.ts";
+import { keepMoved } from "../hub/lan/kept-moved.ts";
 import {
   type AddressCheck,
   checkMoved,
@@ -88,6 +94,8 @@ export interface AcceptOptions {
    * default; tests).
    */
   running?: (dir: string) => Promise<{ pid: number; epoch: number | null } | null>;
+  /** Stops and sets aside the hub handed over from here (hand-back.ts by default; tests). */
+  setAside?: (home: string) => Promise<void>;
   /** How the new hub's address is checked (moved.ts AddressCheck); in-process only (tests). */
   addressCheck?: AddressCheck;
   /** Tests only: how long the transfer may take (TRANSFER_MS) and bring (TRANSFER_MAX_BYTES). */
@@ -162,6 +170,9 @@ export function acceptCheck(home: string, proposalId?: string): UnderWay | null 
     rmSync(join(dir, HANDOVER_FILE), { force: true });
     record = null;
   }
+  // The network handed over from here and coming back: that hub is set aside, its own record of
+  // how it came here with it.
+  if (!underWay.has(dir) && comesBack(home, dir, record)) return null;
   if (underWay.has(dir)) {
     throw new ProtocolError(
       "not_allowed",
@@ -189,6 +200,64 @@ export function acceptCheck(home: string, proposalId?: string): UnderWay | null 
   return { proposal_id: record.proposal_id, stage: record.stage };
 }
 
+/**
+ * Whether the hub in `dir` is one handed over from here, of the network this device is in: it may
+ * come back (5.11 "移回来"). Of another network: not_allowed, saying which.
+ */
+function comesBack(home: string, dir: string, record: AcceptRecord | null): boolean {
+  if (record !== null && record.stage !== "started") return false;
+  const hub = readHub(dir);
+  if (hub === null) return false;
+  const cloud = readCloudFile(home);
+  const network = cloud.kind === "present" ? cloud.file.network_id : undefined;
+  if (network !== undefined && hub.file.network_id !== network) {
+    throw new ProtocolError(
+      "not_allowed",
+      `this machine keeps a hub of another network (${hub.file.network_id}): remove it first with batolin hub remove`,
+    );
+  }
+  return handedOverHub(dir) !== null;
+}
+
+/** How often a hub set aside is looked at while the local process runs (initial value). */
+const SETTLE_MS = 3600_000;
+
+/**
+ * Goes on with a hand-over back to this machine (hand-back.ts settle) now, and every `everyMs`: a
+ * hub set aside does not outlive its exp because this process runs on. Not while a hub.accept runs
+ * here: it does so itself. `back`: that hub is in its place again, to be started. Until the
+ * function returned is called.
+ */
+export function keepSettled(
+  home: string,
+  o: { log: (line: string) => void; back: () => void; everyMs?: number; now?: () => number },
+): () => void {
+  const look = () => {
+    if (underWay.has(hubDir(home))) return;
+    try {
+      if (settle(home, o.log, o.now?.()) === "put_back") o.back();
+    } catch (err) {
+      o.log(`hub: the hub handed over from here not settled: ${String(err)}`);
+    }
+  };
+  look();
+  const timer = setInterval(look, o.everyMs ?? SETTLE_MS);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
+/** What a hand-over made, removed; the hub set aside for it, put back and started (5.11). */
+async function undo(
+  o: Pick<AcceptOptions, "home" | "spawn" | "log" | "now">,
+  dir: string,
+): Promise<void> {
+  wipe(dir);
+  const log = o.log ?? (() => {});
+  if (settle(o.home, log, o.now?.()) !== "put_back" || !hubEnabled(dir)) return;
+  const r = await (o.spawn ?? ((home) => spawnHub(home)))(o.home);
+  if (!r.ok) log(`hub: the hub handed over from here did not start again: ${r.reason}`);
+}
+
 const failed = (message: string) => new ProtocolError("internal", message);
 
 /** What batolin hub accept --abandon removed: the hand-over's proposal and the stage it was at. */
@@ -206,7 +275,7 @@ export interface Abandoned {
  * nothing touched; offline when the old hub cannot be reached and the person has not said so.
  */
 export async function abandonHandover(
-  o: { home: string; hub: HubPort | null },
+  o: { home: string; hub: HubPort | null } & Pick<AcceptOptions, "spawn" | "log" | "now">,
   proposalId: string | undefined,
   oldHubGone: boolean,
 ): Promise<Abandoned> {
@@ -225,8 +294,8 @@ export async function abandonHandover(
   ) {
     throw new ProtocolError("not_found", "no hand-over to this machine to give up");
   }
-  const done = (): Abandoned => {
-    wipe(dir);
+  const done = async (): Promise<Abandoned> => {
+    await undo(o, dir);
     return { proposal_id: r.proposal_id, stage: r.stage };
   };
   if (r.stage === "initialized" || r.stage === "transferred") return done();
@@ -322,18 +391,33 @@ export async function acceptHandover(
           "the new hub needs an address other devices reach, and a port (not 0)",
         );
       }
+      // Handed back here: the hub handed over from here lets go of its port and of hub/.
+      if (record === null && handedOverHub(dir) !== null) {
+        try {
+          await (o.setAside ?? setAside)(o.home);
+        } catch (err) {
+          throw new ProtocolError("internal", `${(err as Error).message}: nothing was handed over`);
+        }
+        prepareHome(dir, undefined, { socket: false });
+      }
       // Before anything is made or handed over: a port taken now would fail the new hub after.
       const busy = await listenProblemNow(listen.address, port);
       if (busy !== null) {
+        if (isSetAside(o.home)) await undo(o, dir);
         throw new ProtocolError("bad_request", `${busy}: give another with --listen`);
       }
-      record = begin(dir, cloud.file, proposalId, listen, port);
+      try {
+        record = begin(dir, cloud.file, proposalId, listen, port);
+      } catch (err) {
+        await undo(o, dir);
+        throw err;
+      }
       // The transfer's stream is opened once: one that broke cannot be opened again (5.11).
       // What this run made goes; the old hub unfreezes in its time.
       try {
         record = await transfer(o, dir, record);
       } catch (err) {
-        wipe(dir);
+        await undo(o, dir);
         throw err;
       }
     }
@@ -516,7 +600,7 @@ async function commit(o: AcceptOptions, dir: string, r: AcceptRecord): Promise<A
   // The network is never handed to a hub whose files are not all there (a removal interrupted
   // by an older batolin, say): before the commit, what is left goes; once sent, it is kept.
   if (!madeWhole(dir)) {
-    if (r.stage === "transferred") wipe(dir);
+    if (r.stage === "transferred") await undo(o, dir);
     throw failed(
       `the new hub's files are not all there (${r.stage}): nothing was sent; batolin hub status shows where it stands`,
     );
@@ -533,7 +617,7 @@ async function commit(o: AcceptOptions, dir: string, r: AcceptRecord): Promise<A
   } catch (err) {
     if (err instanceof ProtocolError && err.code === "transfer_failed") {
       // Unfrozen (or not ours): the network is the old hub's still; what was made goes.
-      wipe(dir);
+      await undo(o, dir);
     }
     if (err instanceof ProtocolError && err.code === "offline") {
       // Whether the old hub took it is not known; asked again, it answers the same (5.11).
@@ -627,7 +711,13 @@ async function finish(
     Buffer.from(r.moved.content, "base64url").toString("utf8"),
   ) as MovedContent;
   writeHubFile(dir, { ...hub.file, epoch: content.epoch });
-  replaceOwnFile(dir, "moved.json", `${JSON.stringify(r.moved)}\n`);
+  keepMoved(dir, r.moved);
+  try {
+    settle(o.home, log, o.now?.());
+  } catch (err) {
+    // The network is here all the same: gone on with when the local process next starts.
+    log(`hub: the hub handed over from here is not removed yet: ${String(err)}`);
+  }
   const cloud = readCloudFile(o.home);
   if (cloud.kind !== "present") throw failed("cloud.json is gone");
   const stores = openLanStores(dir);
@@ -761,7 +851,7 @@ export function hubAcceptHandlers(o: {
           }
           return {
             abandoned: await abandonHandover(
-              { home: o.home, hub: o.hub },
+              { home: o.home, hub: o.hub, ...(o.log === undefined ? {} : { log: o.log }) },
               id as string | undefined,
               f["old_hub_gone"] === true,
             ),

@@ -19,6 +19,7 @@
 // Every finding has a level (4.13, checks.ts): error, warning or info; --json lists them all in
 // `checks`, each {level, code, message, …}. Only errors change the exit code (5).
 
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
@@ -37,6 +38,7 @@ import { currentHosts, goneHost } from "../../local/host-exe.ts";
 import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { NO_BATOLIN, sandboxWrites } from "../../local/writable.ts";
+import { comeBack, dayOf, dayText, nearStep } from "../../near-limit.ts";
 import {
   type Config,
   type DeclaredSeat,
@@ -58,8 +60,16 @@ import {
 import { sandboxChecks } from "../doctor-sandbox.ts";
 import { seatKey, type UntrustedSeat, untrustedSeats } from "../doctor-trust.ts";
 import { wildcardChecks } from "../doctor-wildcard.ts";
+import {
+  endingLines,
+  endingLineText,
+  stoppedRemovals,
+  stoppedRemovalText,
+} from "../ending-lines.ts";
 import { hookChecks } from "../hook-check.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
+import { otherPlugins } from "../loaded-plugins.ts";
+import { blockedFinding } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
 import { waitingForSession } from "../text.ts";
@@ -350,7 +360,7 @@ interface SeatObject {
   instance?: string | null;
   host?: string | null;
   open?: unknown;
-  capabilities?: { take?: string[] } | null;
+  capabilities?: { push?: string[]; take?: string[] } | null;
   launcher?: {
     code?: string;
     last_error?: string | null;
@@ -361,9 +371,29 @@ interface SeatObject {
     message?: string;
   } | null;
   name_mismatch?: string | null;
+  reply_blocked?: string | null;
   batches_full?: { batches: number; since: string; launched: boolean } | null;
+  failed_deliveries?: number | null;
   /** The instance's account, its configuration directory (an operator's object, 4.14). */
   account?: string | null;
+}
+
+/** The line's wake-ups of the day, nearly used up or used up (4.10): said once for the line. */
+export function dayCheck(line: string, objects: readonly object[]): Finding[] {
+  const day = dayOf(objects);
+  const text = day === null ? null : dayText(day, line);
+  if (day === null || text === null) return [];
+  const used = nearStep(day) === "used_up";
+  return [
+    {
+      level: used ? "warning" : "info",
+      code: "line_day",
+      host: line,
+      message:
+        `${text}${used ? ": until then messages wake no session here, and wait for its next turn" : comeBack(day)}. ` +
+        "To allow more, raise limits.line_day in the line's rules (batolin rules show)",
+    },
+  ];
 }
 
 /** Whether a session's name is a seat's, `<line>:<seat>` (4.2). */
@@ -405,7 +435,19 @@ export function seatChecks(
       });
     }
     const take = o.capabilities?.take ?? [];
-    if (o.instance && o.host && (o.open ?? null) === null && take.length === 0) {
+    // dsh has no hook, and its seats never take (4.11 "dsh"): batolin's plugin in the dsh that has
+    // the session brings the messages. Not reached: closed, as any may be, or open without it.
+    if (o.instance && o.host === "dsh") {
+      // One that cannot answer is sent nothing either: said for that reason, below.
+      if (o.capabilities?.push?.length === 0 && typeof o.reply_blocked !== "string") {
+        found.push({
+          level: "info",
+          code: "not_reached",
+          host: o.host,
+          message: `${where}: its dsh session is closed, or open in a dsh without batolin's plugin: its messages wait until it is open. If it is open now, run batolin start, then restart that dsh`,
+        });
+      }
+    } else if (o.instance && o.host && (o.open ?? null) === null && take.length === 0) {
       // Its account has the hook (Antigravity: the plugin): a session just taken has not had a
       // turn yet, nothing to fix.
       if (hookInstalled(o.host, typeof o.account === "string" ? o.account : null)) {
@@ -428,6 +470,14 @@ export function seatChecks(
         code: "no_hook",
         host: o.host,
         message: `${where} is a session you opened without ${what} (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; ${fix}`,
+      });
+    }
+    if (typeof o.reply_blocked === "string") {
+      found.push({
+        level: "warning",
+        code: "reply_blocked",
+        host: o.host ?? o.line,
+        message: `${where}: ${blockedFinding(o.reply_blocked)}`,
       });
     }
     // 4.2: named as another seat, and still this one. Any other name is no mistake (a session
@@ -453,6 +503,16 @@ export function seatChecks(
         code: "batches_full",
         host: o.host ?? o.line,
         message: `${where} was handed ${batches} batches of messages that are not finished, as many as it may have: since ${shown(since)} new messages wait until one is finished (its turn ends, or its host confirms it). If it is not working and this stays, ${again}: the messages waiting are sent then, those handed before are shown as unconfirmed`,
+      });
+    }
+    // 4.14 "送不进去": stopped at failed.
+    if (typeof o.failed_deliveries === "number" && o.failed_deliveries > 0) {
+      const n = o.failed_deliveries;
+      found.push({
+        level: "warning",
+        code: "failed_deliveries",
+        host: o.host ?? o.line,
+        message: `${where} did not get ${n === 1 ? "1 message" : `${n} messages`}: its session could not take ${n === 1 ? "it" : "them"}. See which with batolin queue ${o.seat} --line ${o.line}`,
       });
     }
     // 4.14 start_failed: its launch failed and the launcher does not try again by itself.
@@ -630,6 +690,59 @@ export interface DoctorJson {
   rules: CheckResult | null;
   checks: Check[];
   device_key: ReturnType<typeof deviceKeyJson>;
+}
+
+/** The rules of Antigravity's command line that let all of batolin's commands through. */
+const AGY_RULES = ["batolin", "btl"].flatMap((n) => [`command(${n})`, `unsandboxed(${n})`]);
+/** Antigravity's settings are read up to this. */
+const AGY_SETTINGS_MAX = 4 * 1024 * 1024;
+
+/** The text of `file` when it is an ordinary file of a likely size; else null, never waited for. */
+function ordinaryText(file: string): string | null {
+  let fd: number;
+  try {
+    // A FIFO would keep a plain open waiting for somebody to write to it.
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  try {
+    const st = fstatSync(fd);
+    return st.isFile() && st.size <= AGY_SETTINGS_MAX ? readFileSync(fd, "utf8") : null;
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * doctor's warning where a person has allowed all of batolin's commands in Antigravity's own
+ * settings (its command line's settings.json, `file`; 4.13, 8.2): such a rule lets a redirection
+ * through as well. Only whether `permissions.allow` has one of them is taken from the file, and
+ * nothing is changed in it. Null when it has none, or cannot be read or understood: Antigravity
+ * says so itself. Rules added in its other scopes are not looked at.
+ */
+export function agyRuleCheck(file: string): Finding | null {
+  let allow: unknown;
+  try {
+    const { permissions } = JSON.parse(ordinaryText(file) ?? "{}") as {
+      permissions?: { allow?: unknown };
+    };
+    allow = permissions?.allow;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(allow)) return null;
+  const found = AGY_RULES.filter((r) => allow.some((x) => typeof x === "string" && x.trim() === r));
+  if (found.length === 0) return null;
+  const one = found.length === 1;
+  return {
+    level: "warning",
+    code: "agy_allow_rule",
+    host: "antigravity",
+    message: `${found.join(" and ")} ${one ? "is" : "are"} allowed in ${file}: ${one ? "it" : "each"} also lets a session write what batolin prints, other sessions' messages in it, into any file, outside the sandbox and without asking you. To take ${one ? "it" : "them"} out: /permissions in agy, or delete ${one ? "that entry" : "those entries"} from this file. Antigravity then decides about batolin's commands as about any other. Rules added under Project or Shared are not looked at here`,
+  };
 }
 
 /**
@@ -868,6 +981,30 @@ export async function doctorReport(
   // turn not available on the host's version (4.11).
   checks.push(...turnChecks(adapters));
 
+  // Lines removed on another computer, still here (5.0): one that goes by itself is warned of.
+  for (const e of endingLines(local)) {
+    checks.push({
+      level: e.clears_at === null ? "info" : "warning",
+      code: "line_removed_elsewhere",
+      host: "local",
+      message: endingLineText(e),
+    });
+  }
+  // A removal that stopped half-way (4.13): the line takes nothing meanwhile.
+  for (const r of stoppedRemovals(local)) {
+    const message = stoppedRemovalText(r);
+    checks.push({ level: "error", code: "line_removal_stopped", host: "local", message });
+  }
+  // An open dsh that goes on with the plugin of another version (4.13).
+  for (const { refused, message } of otherPlugins(local, VERSION)) {
+    checks.push({
+      level: refused ? "warning" : "info",
+      code: refused ? "plugin_refused" : "plugin_not_reloaded",
+      host: "dsh",
+      message,
+    });
+  }
+
   // Sessions that joined a seat and are not that seat (4.2): one whose seat went to another is
   // nothing wrong.
   for (const r of joinsRefused(local)) {
@@ -924,6 +1061,11 @@ export async function doctorReport(
     pluginCurrent = state === "current";
     const plugin = pluginCheck(gemini, enabled, state);
     if (plugin !== null) checks.push(plugin);
+    // Only under this command's own HOME: a person's settings are not looked for elsewhere.
+    const rule = ctx.env["HOME"]
+      ? agyRuleCheck(join(ctx.env["HOME"], ".gemini", "antigravity-cli", "settings.json"))
+      : null;
+    if (rule !== null) checks.push(rule);
   }
   // The fixed entry those hooks run (4.13): there, its Node.js and entry file there, not in a
   // temporary place, this command line's version, paths that pass the ownership check.
@@ -949,8 +1091,21 @@ export async function doctorReport(
   // Declared seats in a directory nobody trusted yet (4.13), before they fail for it: one that
   // has failed is said once, by seatChecks.
   const untrusted = untrustedSeats(config, ctx.env);
-  for (const { line } of seated) {
-    const there = await ctx.connect({ line });
+  /** One line looked at; what refuses that is said, and the rest goes on. */
+  const onLine = async (line: string, look: (there: Client) => Promise<void>) => {
+    try {
+      await look(await ctx.connect({ line }));
+    } catch (err) {
+      if (!(err instanceof RequestError)) throw err;
+      checks.push({
+        level: "warning",
+        code: "line_not_checked",
+        host: line,
+        message: `line ${line} could not be looked at: ${shown(err.message)}`,
+      });
+    }
+  };
+  const lookAt = (line: string) => async (there: Client) => {
     await failedOn(there);
     const objects = (await there.request("status.get")) as SeatObject[];
     // What was left out of the PATH of its seats whose sandbox writes (4.11), each from its own
@@ -964,6 +1119,7 @@ export async function doctorReport(
       if (!declared) continue;
       checks.push(...shortenedChecks(await lastShortened(there, seat, String(local.started_at))));
     }
+    checks.push(...dayCheck(line, objects));
     checks.push(
       ...seatChecks(
         objects,
@@ -975,7 +1131,7 @@ export async function doctorReport(
         untrusted,
       ),
     );
-    if (cloud === undefined || cloud.state === "none") continue;
+    if (cloud === undefined || cloud.state === "none") return;
     for (const o of objects) {
       const l = o.launcher;
       if (l?.code !== "not_registered" || l.last_error == null) continue;
@@ -986,7 +1142,8 @@ export async function doctorReport(
         message: `seat ${o.seat} on line ${line} is declared but not registered on ${upstreamOf(cloud.mode)}: ${shown(l.last_error)}`,
       });
     }
-  }
+  };
+  for (const { line } of seated) await onLine(line, lookAt(line));
 
   // Declared here, the name another device's: the seat's state is that device's, so this is
   // told apart from the lines' state objects (4.14 declared_elsewhere).
@@ -1040,9 +1197,10 @@ export async function doctorReport(
     });
   }
 
-  if (!seated.some((l) => l.line === "default")) {
-    await failedOn(await ctx.connect({ line: "default" }));
-  }
+  // Recorded on `default` too where a caller named no line; a seat's caller is on its own alone.
+  const { caller } = client;
+  const bound = caller.kind === "seat" || caller.kind === "source";
+  if (!bound && !seated.some((l) => l.line === "default")) await onLine("default", failedOn);
   checks.push(...lookupChecks(failed, started));
 
   // The current line (4.13 "当前 line") no longer exists (retired, 4.15), or never did: the

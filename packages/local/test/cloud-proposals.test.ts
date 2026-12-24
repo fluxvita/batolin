@@ -53,6 +53,7 @@ function rig(
     connected?: () => boolean;
     mode?: "cloud" | "lan";
   } = {},
+  approved?: ProposalOptions["approved"],
 ): Rig {
   const home = prepareHome(join(new Sandbox(t).home, "home"), undefined, { socket: false }).path;
   const key = deviceKey(home);
@@ -86,6 +87,7 @@ function rig(
       now: () => NOW,
       ...(lines === undefined ? {} : { lines }),
       ...(connected === undefined ? {} : { connected }),
+      ...(approved === undefined ? {} : { approved }),
     }),
   );
   const call = async (op: string, frame: Record<string, unknown>, caller = OPERATOR) =>
@@ -520,6 +522,39 @@ describe("cloud.control (4.14, 5.11)", () => {
       }),
       refusedWith("bad_credential"),
     );
+  });
+
+  // Fails if an approval confirmed here is not recorded with the device and key it was shown with;
+  // or if anything else is: a rejection, one the hub did not carry out, one never shown here,
+  // another kind, or a device that joins again (nothing of it is announced).
+  it("an approval confirmed here: recorded, and nothing else", async (t) => {
+    const done: unknown[] = [];
+    const r = rig(t, { mode: "lan" }, (...a) => done.push(a));
+    const params = { device: "L".repeat(43), confirm_key: "K".repeat(43) };
+    const run = async (content: object | null, op: string, state: string) => {
+      if (content !== null) {
+        r.replies.push({ proposal_id: ID, content });
+        await r.call("cloud.control", { operation: "proposal.show", params: { proposal_id: ID } });
+      }
+      r.replies.push({ state });
+      await r.call("cloud.control", { operation: op, params: { proposal_id: ID } });
+      return done.splice(0);
+    };
+    const approve = { kind: "device.approve", params };
+    assert.deepEqual(await run(null, "proposal.confirm", "confirmed"), [], "never shown");
+    const { device, confirm_key: confirmKey } = params;
+    const [[id, what] = []] = (await run(approve, "proposal.confirm", "confirmed")) as [
+      [string, Record<string, unknown>]?,
+    ];
+    assert.deepEqual([id, what?.["device"], what?.["confirmKey"]], [ID, device, confirmKey]);
+    assert.deepEqual(await run(approve, "proposal.reject", "rejected"), []);
+    // Whatever a hub answers to a rejection.
+    assert.deepEqual(await run(approve, "proposal.reject", "confirmed"), []);
+    assert.deepEqual(await run(approve, "proposal.confirm", "failed"), []);
+    const again = { ...approve, params: { ...params, rejoin: true } };
+    assert.deepEqual(await run(again, "proposal.confirm", "confirmed"), []);
+    const revoke = { kind: "device.revoke", params };
+    assert.deepEqual(await run(revoke, "proposal.confirm", "confirmed"), []);
   });
 
   // Fails if a confirm or reject after a reconnection (the challenge's nonce bound to the old

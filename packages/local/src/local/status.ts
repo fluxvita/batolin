@@ -81,6 +81,8 @@ export interface SeatStatus {
   capabilities: Capabilities | null;
   undelivered: number;
   unconfirmed: number;
+  /** Messages stopped at `failed`: they could not be put into its session (4.14). */
+  failed_deliveries: number;
   /** What is left of the usage limits (4.10). */
   usage: UsageLeft[];
   waiting_for: string | null;
@@ -89,6 +91,11 @@ export interface SeatStatus {
   same_name: { session_id: string; pid: number | null; name: string | null }[];
   /** Its instance's session name when it does not match the seat (4.2, 4.14), or null. */
   name_mismatch: string | null;
+  /**
+   * Why its session receives and cannot answer (4.14): `no_tool`, a dsh session without batolin's
+   * tool; null otherwise, and when it is not known here (another device's).
+   */
+  reply_blocked: string | null;
   /** Its batches not finished, once at the limit and nothing more is pushed (4.14), or null. */
   batches_full: BatchesFull | null;
   launcher: LauncherView | null;
@@ -185,6 +192,8 @@ export interface StatusOptions {
   ) => { account_ref: string; label: string } | null;
   /** The session name of its instance when it does not match the seat (Adapters.nameMismatch). */
   nameMismatch?: (line: string, seat: string) => string | null;
+  /** Why its session cannot answer (Adapters.replyBlocked). */
+  replyBlocked?: (line: string, seat: string) => string | null;
   /** Its unfinished batches when at the limit (Delivery.batchesFull). */
   batchesFull?: (line: string, seat: string) => BatchesFull | null;
   /** The `open_command` its adapter declared for a host kind (4.14), or null. */
@@ -193,7 +202,7 @@ export interface StatusOptions {
   attachCommand?: (host: string) => readonly string[] | null;
   /** Sends a `$sys.seat` notice to the seats subscribed to it. */
   notify?: (n: SeatNotice) => void;
-  /** Told of each change of a state object followers hear of (the status reporter, 5.10). */
+  /** Told of each change of a state object followers hear of, as reportedSeat gives it (5.10). */
   changed?: (object: StatusObject) => void;
   /** Seats on other devices on lines on the cloud (5.10, cloud/status-link.ts). */
   remote?: {
@@ -324,10 +333,12 @@ function unknownObject(line: string, seat: string, kind: "seat" | "source"): unk
     capabilities: null,
     undelivered: null,
     unconfirmed: null,
+    failed_deliveries: null,
     usage: null,
     waiting_for: null,
     same_name: null,
     name_mismatch: null,
+    reply_blocked: null,
     batches_full: null,
     launcher: null,
     open: null,
@@ -437,6 +448,34 @@ export class Status {
     this.poke(this.knownOf("seat", line, seat));
   }
 
+  /**
+   * The quota level of the account `accountRef` changed (4.7 `quota_level`): the seats whose live
+   * instance here runs in it, each one's followers given its object. Their states did not change,
+   * so nothing else is told.
+   */
+  quotaLevelChanged(accountRef: string): { line: string; seat: string }[] {
+    if (this.stopped) return [];
+    const { identities } = this.o.store;
+    const its: { line: string; seat: string }[] = [];
+    for (const line of this.lines()) {
+      for (const seat of this.seatNames(line)) {
+        const i = identities.seat(line, seat)?.instance;
+        if (i == null || i.ended !== null || i.host === null || i.hostEnv === null) continue;
+        if (this.o.accountOf?.(i.host, i.hostEnv)?.account_ref !== accountRef) continue;
+        its.push({ line, seat });
+        const k = this.knownOf("seat", line, seat);
+        if (k.followers.size === 0) continue;
+        k.chain = k.chain
+          .then(async () => {
+            const object = await this.compute(k, true);
+            if (object !== null) for (const f of [...k.followers]) f(object);
+          })
+          .catch(() => {});
+      }
+    }
+    return its;
+  }
+
   /** The launcher planned: seats whose account changed are computed again. */
   launcherPlanned(): void {
     if (this.stopped) return;
@@ -522,7 +561,7 @@ export class Status {
         k.followed = followed;
         for (const f of [...k.followers]) f(object);
         try {
-          this.o.changed?.(object);
+          this.o.changed?.(this.asReported(object));
         } catch {
           // The reporter's failure does not hold back the notices and waiters.
         }
@@ -629,10 +668,12 @@ export class Status {
       capabilities: instance?.capabilities ?? null,
       undelivered: counts.undelivered,
       unconfirmed: counts.unconfirmed,
+      failed_deliveries: counts.failed,
       usage: this.o.usage?.seatLeft(line, seat) ?? [],
       waiting_for: state === "blocked" ? (view?.waitingFor ?? null) : null,
       same_name: this.o.sameName?.(line, seat) ?? [],
       name_mismatch: this.o.nameMismatch?.(line, seat) ?? null,
+      reply_blocked: this.o.replyBlocked?.(line, seat) ?? null,
       batches_full: this.o.batchesFull?.(line, seat) ?? null,
       launcher,
       open: instance === null ? null : this.openOf(instance),
@@ -940,7 +981,15 @@ export class Status {
    */
   async reportedSeat(line: string, seat: string): Promise<SeatStatus | null> {
     const o = await this.currentSeat(line, seat);
-    return o === null ? null : (this.shownTo({ kind: "operator", line })(o) as SeatStatus);
+    return o === null ? null : (this.asReported(o) as SeatStatus);
+  }
+
+  /**
+   * `object` as this device reports it: whole at each change of state too, for the hub keeps the
+   * last report alone, and what one leaves out is unknown on the other devices.
+   */
+  private asReported(object: StatusObject): StatusObject {
+    return this.shownTo({ kind: "operator", line: object.line })(object);
   }
 
   /** The current object, computed in turn with the seat's other computations. */

@@ -17,6 +17,7 @@ import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   CLOUD_LINES_PARTIES_INDEX,
+  DELIVERY_QUEUED_AT_INDEX,
   EVENTS_FILE_AND_OPTIONAL_LINE_INDEX,
   INSTANCE_HOLDER_INDEX,
   MIGRATIONS,
@@ -216,6 +217,26 @@ describe("store: opening", () => {
     assert.equal(turnStart("waiting"), null, "not finished: its turn start is still to come");
     assert.equal(turnStart("read"), "2026-12-01T00:00:05.000Z", "read without a hand-over");
     assert.equal(turnStart("kept"), "2026-12-01T00:00:09.000Z", "one recorded is kept");
+  });
+
+  // Fails if what is queued as batolin is upgraded has no time to wait from, and waits anew.
+  it("migrates when a delivery was queued: from its last change", (t) => {
+    const path = join(scratch(t), "local.db");
+    const raw = new DatabaseSync(path);
+    for (const m of MIGRATIONS.slice(0, DELIVERY_QUEUED_AT_INDEX)) raw.exec(m);
+    raw.exec(`PRAGMA user_version = ${DELIVERY_QUEUED_AT_INDEX}`);
+    const at = "2026-12-01T00:00:00.000Z";
+    raw
+      .prepare(
+        `INSERT INTO deliveries (message_id, line, seat, sender, bytes, ceiling, stage, updated)
+         VALUES ('m', 'default', 'dev', 'seat:orch', 1, 'now', 'queued', ?)`,
+      )
+      .run(at);
+    raw.close();
+    chmodSync(path, 0o600);
+    const store = Store.open(path);
+    t.after(() => store.close());
+    assert.equal(store.messaging.delivery("m", "dev")?.queuedAt, at);
   });
 
   // Fails if a symbolic link, FIFO, hard link or someone else's file at the store's paths is

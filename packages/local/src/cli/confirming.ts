@@ -19,11 +19,12 @@ import {
 } from "../confirm-key.ts";
 import { prepareHome, resolveHome } from "../home.ts";
 import { canonicalize } from "../hub/proposals/jcs.ts";
+import { drawn, readLine } from "./asking.ts";
 import type { CommandContext } from "./command.ts";
 import { confirmPage, confirmSummary } from "./confirm-page.ts";
 import { viaHub } from "./hub-connection.ts";
 import { askPassphrase } from "./passphrase.ts";
-import { type Terminal, typeLine, visible } from "./picker.ts";
+import { visible } from "./picker.ts";
 import type { Submitted } from "./proposal-wait.ts";
 import { isSession } from "./setup-run.ts";
 
@@ -148,6 +149,8 @@ export async function decide(
     passphraseFile: string | undefined;
     /** Tests only: the passphrase, in place of asking it. */
     passphrase?: () => Promise<string | null>;
+    /** The passphrase is the whole answer: Enter alone is "not now" (confirmHere). */
+    orNotNow?: boolean;
   },
 ): Promise<Record<string, unknown> | null> {
   // Hashed here, from what is shown: never the hub's hash (5.11).
@@ -157,11 +160,11 @@ export async function decide(
   const passphrase = o.passphrase
     ? await o.passphrase()
     : await askPassphrase(ctx, {
-        prompt: `Passphrase of this device's confirm key, to ${o.kind} it`,
+        prompt: `Your batolin passphrase on this computer, to ${o.kind} it${o.orNotNow === true ? " (Enter alone: not now)" : ""}`,
         file: o.passphraseFile,
         option: "--passphrase-file",
       });
-  if (passphrase === null) return null;
+  if (passphrase === null || (o.orNotNow === true && passphrase === "")) return null;
   let key: KeyObject;
   try {
     const file = readConfirmKey(d.home);
@@ -217,8 +220,10 @@ export type Choice = "confirm" | "reject" | "leave";
  * confirm it right here when it went to a LAN hub and this device's account is the one that may
  * confirm it now (proposal.list says may_confirm for it: one listed only to be rejected, a
  * staged hand-over's to its administrator, is not confirmed here): the content fetched and checked
- * to be this proposal's and of `kind`, its page shown, then the person's choice (in a terminal) or
- * a confirmation (out of one, with a passphrase file), signed with this device's confirm key.
+ * to be this proposal's and of `kind`, its page shown, then signed with this device's confirm key.
+ * The person asked for this change in this very run: their passphrase, typed under its page, is the
+ * confirmation, Enter alone "not now". With a passphrase file nothing is typed: in a terminal the
+ * person is asked, out of one the file stands for it.
  * Otherwise only said: on a public deployment the page is the way (said already); another account
  * confirms (who, and how); out of a terminal with no passphrase file, `batolin confirm <id>`. What
  * was done.
@@ -231,15 +236,21 @@ export async function confirmHere(
     submitted: Submitted;
     kind: string;
     passphraseFile: string | undefined;
-    /** Asks the person (in a terminal); tests give their own. Null: not in a terminal. */
+    /**
+     * Asks the person (in a terminal), when a passphrase file leaves nothing to type; tests give
+     * their own. Null: not in a terminal.
+     */
     ask: ((question: string) => Promise<Choice>) | null;
+    /** Tests only: the passphrase typed, "" for Enter alone, null given up. */
+    passphrase?: () => Promise<string | null>;
   },
 ): Promise<
   "public" | "left" | "not_ours" | Choice | "confirmed" | "rejected" | "pending" | "sent" | "failed"
 > {
   if (o.submitted.confirm_url !== null) return "public";
   const id = o.submitted.proposal_id;
-  const hint = `batolin confirm ${id.startsWith("-") ? `-- ${id}` : id}`;
+  const idArg = id.startsWith("-") ? `-- ${id}` : id;
+  const hint = `batolin confirm ${idArg}`;
   if (o.ask === null && o.passphraseFile === undefined) {
     // Most often a session's command: told at once who confirms it, so that it can go and say
     // so. Its expiry as reckoned here: submitted just now, valid for SUBMISSION_MAX_S at most
@@ -271,17 +282,16 @@ export async function confirmHere(
   const content = await pendingContent(d.control, id, "confirm", o.kind);
   ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
   let choice: Choice = "confirm";
-  if (o.ask !== null) {
+  const typed = o.ask !== null && o.passphraseFile === undefined;
+  if (o.ask !== null && !typed) {
     try {
-      choice = await o.ask(
-        "Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending",
-      );
+      choice = await o.ask("Confirm it now with this device's confirm key?");
     } catch {
       // Interrupted while asked: left as it is.
       choice = "leave";
     }
   }
-  if (choice === "leave") {
+  const left = (): "leave" => {
     const expires = listed.find((p) => p?.proposal_id === id)?.expires_at;
     const until =
       typeof expires === "number" && Number.isFinite(expires)
@@ -289,10 +299,11 @@ export async function confirmHere(
         : "";
     ctx.stderr.write(
       `Left pending: confirm it later with: ${hint} (${until}nothing changes until it is ` +
-        "confirmed)\n",
+        `confirmed), or reject it with: batolin confirm --reject ${idArg}\n`,
     );
     return "leave";
-  }
+  };
+  if (choice === "leave") return left();
   let decided: Record<string, unknown> | null;
   try {
     decided = await decide(ctx, d, {
@@ -300,8 +311,17 @@ export async function confirmHere(
       content,
       kind: choice,
       passphraseFile: o.passphraseFile,
+      orNotNow: typed,
+      ...(typed && o.passphrase !== undefined ? { passphrase: o.passphrase } : {}),
     });
   } catch (err) {
+    // A passphrase typed wrong: the proposal is there all the same.
+    if (typed && err instanceof RequestError && err.code === "bad_request") {
+      throw new RequestError({
+        code: err.code,
+        message: `${err.message}. It is still pending: ${hint}`,
+      });
+    }
     // Sent, its answer lost with the connection: performing it can end this very connection (a
     // revocation of this device ends it, 5.10). Not a failure: the wait that follows tells
     // (device reset-key's confirmedWhenOffline, say).
@@ -311,10 +331,7 @@ export async function confirmHere(
     }
     throw err;
   }
-  if (decided === null) {
-    ctx.stderr.write(`Nothing sent: confirm it later with: ${hint}\n`);
-    return "left";
-  }
+  if (decided === null) return left();
   const state = String(decided["state"]);
   // Confirmed here, another confirmation to come: only a hub.handover has one (its target's,
   // 5.11 confirm_by); pending after any other is not taken for done.
@@ -341,18 +358,27 @@ export function whoConfirms(by: { account: string; device_name: string | null } 
   return `To be confirmed by ${by.account} ${where}, who runs`;
 }
 
-/** The person's choice in the terminal: y confirms, r rejects, anything else leaves it. */
+/** The person's choice in the terminal; left as it is unless they choose otherwise. */
 export async function askInTerminal(ctx: CommandContext, question: string): Promise<Choice> {
-  const term: Terminal = {
-    input: ctx.stdin as Terminal["input"],
-    output: ctx.stdout,
-    signal: ctx.signal,
-  };
-  const answer = await typeLine(term, `${question} [y/r/N] `);
-  if (typeof answer !== "string") return "leave";
-  if (/^y(es)?$/i.test(answer)) return "confirm";
-  if (/^r(eject)?$/i.test(answer)) return "reject";
-  return "leave";
+  const all: [Choice, string, string][] = [
+    ["confirm", "Confirm it", "yes"],
+    ["reject", "Reject it", "reject"],
+    ["leave", "Not now: leave it pending", "no"],
+  ];
+  const at = await drawn(
+    ctx,
+    { title: question },
+    all.map(([, label, word]) => ({ label, word })),
+    { cursor: 2, otherwise: 2 },
+  );
+  if (at !== "no_raw") return at === null ? "leave" : (all[at] as (typeof all)[number])[0];
+  const answer = await readLine(
+    ctx,
+    `${question} y: confirm, r: reject, anything else: leave it pending [y/r/N] `,
+    true,
+  );
+  if (answer !== null && /^y(es)?$/i.test(answer)) return "confirm";
+  return answer !== null && /^r(eject)?$/i.test(answer) ? "reject" : "leave";
 }
 
 /**

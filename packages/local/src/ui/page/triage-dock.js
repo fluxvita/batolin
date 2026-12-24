@@ -15,6 +15,7 @@ import { agoText, attentionItems, formatExpiryShort } from "./threads.js";
  *   objects: Map<string, Record<string, unknown>>,
  *   threads: Map<string, import("./threads.js").Thread>,
  *   localDevice: string,
+ *   localAccounts?: readonly Record<string, unknown>[],
  *   archivedAlerts: Set<string>,
  *   otherLineBlockers: { line: string, seat: string, kind: string, detail: string }[],
  *   inbox?: import("./threads.js").DecisionInbox,
@@ -38,7 +39,13 @@ import { agoText, attentionItems, formatExpiryShort } from "./threads.js";
  */
 export function renderTriageDock(ctx) {
   const { doc, dockEl, needsPill } = ctx;
-  const raw = attentionItems(ctx.objects, ctx.threads, ctx.localDevice, ctx.priorityOverrides);
+  const raw = attentionItems(
+    ctx.objects,
+    ctx.threads,
+    ctx.localDevice,
+    ctx.priorityOverrides,
+    ctx.localAccounts,
+  );
   const items = raw.filter((it) => !ctx.archivedAlerts.has(it.key));
   const other = ctx.otherLineBlockers;
   const proposals = ctx.inbox?.proposals ?? [];

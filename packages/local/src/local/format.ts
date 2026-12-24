@@ -12,6 +12,8 @@ import { randomBytes } from "node:crypto";
 import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import { isPattern, isSubject } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Upstream } from "../cloud/deployment.ts";
+import { lineGoneText } from "../line-gone.ts";
+import { MARKER } from "../markers.ts";
 import type { SeatState } from "./states.ts";
 
 /** The truncation threshold when the local configuration sets none (4.6, 4.15). */
@@ -45,6 +47,8 @@ export interface FormatMessage {
   author?: unknown;
   body: string;
   redelivered?: unknown;
+  /** When it was sent: written on the `late:` line only. */
+  ts?: unknown;
 }
 
 export interface FormatOptions {
@@ -73,6 +77,8 @@ export interface BatchItem {
   message: FormatMessage;
   /** The `deliver:` value: the actual mode (`now` taken on the take path is written `turn`). */
   mode: "now" | "turn" | "passive" | "hold";
+  /** It could not be delivered at first (4.14): it arrives after messages sent later. */
+  late?: boolean;
 }
 
 export interface Batch {
@@ -84,7 +90,6 @@ export interface Batch {
   invalid: unknown[];
 }
 
-const MARKER = /^[0-9a-f]{8}$/;
 const ZWSP = "\u200b";
 const REDELIVERED = "may have been handled by another instance";
 const ENCODER = new TextEncoder();
@@ -121,7 +126,7 @@ export function formatBatch(
  */
 export function formatBlock(item: BatchItem, options: FormatOptions): string | null {
   if (!isCanonicalUlid(item.message.id)) return null;
-  return block(item.message, options, false);
+  return block(item.message, options, false, false, item.late === true);
 }
 
 /**
@@ -151,12 +156,22 @@ export function formatRetrieved(
   return `${RETRIEVED_NOTE}\n${block(message, options, true, options.envelopeOnly === true)}`;
 }
 
+/**
+ * What a session is told of the line removed under it (4.13), as a system message in a batch. It
+ * is not a kept message, so it names no id.
+ */
+export function lineGoneBatch(line: string, seat: string, marker = newMarker()): string {
+  const said = `From system\n<<< ${marker}\n${lineGoneText(line, seat)}\n>>> ${marker}\n`;
+  return joinBlocks(seat, line, [said]) as string;
+}
+
 /** One message block: head lines, then the body between separators (or what replaces it). */
 function block(
   m: FormatMessage,
   options: FormatOptions,
   retrieved: boolean,
   envelopeOnly = false,
+  late = false,
 ): string {
   const short = options.short ?? ((id: string) => id);
   const id = short(m.id as string);
@@ -164,6 +179,10 @@ function block(
   const external = originCategory(m) === "external";
   const lines: string[] = [firstLine(m, id, options, retrieved)];
   if (m.redelivered === true) lines.push(`redelivered: ${REDELIVERED}`);
+  if (late) {
+    const sent = typeof m.ts === "string" && TIME.test(m.ts) ? `sent ${m.ts}, ` : "";
+    lines.push(`late: ${sent}could not be delivered until now`);
+  }
   const refs = refList(m.refs);
   if (refs === null) lines.push(`refs: ${invalid}`);
   else if (refs.length > 0) {
@@ -493,7 +512,23 @@ function newLineText(others: readonly string[]): string {
 /** The notices the local process sends a seat, with the values their template takes. */
 export type Notice =
   /** A message stopped at `failed` after the attempts limit (4.14 "收件的各步"). */
-  | { kind: "delivery_failed"; seat: string; id: string; attempts: number }
+  /** `again`: it is tried once more when the session can take messages. */
+  | { kind: "delivery_failed"; seat: string; id: string; attempts: number; again?: boolean }
+  /** To its sender: it stopped at `failed` for `recipient`; `reason`, the adapter's code. */
+  | {
+      kind: "not_delivered";
+      seat: string;
+      id: string;
+      recipient: string;
+      reason: string | null;
+      again: boolean;
+    }
+  /** To its sender, told so before: it reached `recipient` after all, or that one read it itself. */
+  | { kind: "delivered_late"; seat: string; id: string; recipient: string; read?: boolean }
+  /** To the sender of messages the rules no longer let through, which were dropped (4.4). */
+  | { kind: "sent_dropped"; seat: string; messages: { id: string; recipient: string }[] }
+  /** To the sender of one said to be tried once more: how else it ended (4.14). */
+  | { kind: "outcome"; seat: string; id: string; recipient: string; how: "unknown" | "expired" }
   /** The rules no longer allow a subscription, which was removed (4.4). */
   | { kind: "subscription_removed"; seat: string; pattern: string }
   /**
@@ -546,6 +581,11 @@ export type Notice =
       code: string;
       device: string | null;
     }
+  /**
+   * The seat's line was removed on another computer (5.0): it goes on here, alone; `clears_at`
+   * (Unix ms), when it is cleared here too, or null when it is not by itself.
+   */
+  | { kind: "line_ending"; seat: string; line: string; clears_at: number | null }
   /** Its line joined, this seat's name could not be registered there yet: retried (5.0). */
   | { kind: "registration_retrying"; seat: string; line: string; code: string }
   /** A session was taken for this seat (4.6, 4.13 as of !270): which seat it is now. */
@@ -576,8 +616,38 @@ const STATES = new Set([
 const PLAIN_NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$/u;
 /** A launcher code or field name. */
 const WORD = /^[a-z][a-z_]*$/;
+/**
+ * Why an adapter could not deliver, as a notice says it (4.6): only these, which the adapters that
+ * come with batolin give. Any other is an adapter's own text, even one shaped as a code.
+ */
+const FAILURE_REASONS: ReadonlySet<string> = new Set([
+  "bad_resume",
+  "bad_start",
+  "ended_before_reading",
+  "io_error",
+  "mode_not_pushable",
+  "mode_not_supported",
+  "no_plugin",
+  "no_socket",
+  "no_workspace",
+  "not_a_cli_conversation",
+  "not_started",
+  "not_started_by_batolin",
+  "pid_mismatch",
+  "refused",
+  "socket_untrusted",
+  "timeout",
+  "turn_unsupported",
+]);
+
+export function isFailureReason(reason: unknown): reason is string {
+  return typeof reason === "string" && FAILURE_REASONS.has(reason);
+}
 /** An RFC 3339 UTC time to the millisecond, as the local process writes them. */
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+/** The most messages one notice names (initial value). */
+const NAMED_MAX = 20;
 
 /**
  * A notice's subject and body. Every value is checked against its syntax: the templates never
@@ -598,7 +668,57 @@ export function notice(
         subject: inbox,
         body:
           `message ${n.id} could not be put into this session after ${n.attempts} attempts; ` +
-          `it will not be delivered again. Read it with: batolin msg get ${n.id}\n`,
+          (n.again === true
+            ? `it is tried once more when this session can take messages again. To read it now: batolin msg get ${n.id}\n`
+            : `it will not be delivered again. Read it with: batolin msg get ${n.id}\n`),
+      };
+    case "not_delivered": {
+      checkId(n.id);
+      if (!isName(n.recipient)) throw new Error(`not a seat name: ${n.recipient}`);
+      if (n.reason !== null && !isFailureReason(n.reason)) throw new Error("not a known reason");
+      const why = n.reason === null ? "" : ` (${n.reason})`;
+      return {
+        subject: inbox,
+        body:
+          `message ${n.id} could not be put into the session of seat ${n.recipient}${why}; ` +
+          (n.again
+            ? "it is sent once more when that session can take messages again: do not send it again yet\n"
+            : "it will not be delivered again\n"),
+      };
+    }
+    case "delivered_late":
+      checkId(n.id);
+      if (!isName(n.recipient)) throw new Error(`not a seat name: ${n.recipient}`);
+      return {
+        subject: inbox,
+        body:
+          n.read === true
+            ? `message ${n.id} could not be delivered, but seat ${n.recipient} has read it\n`
+            : `message ${n.id}, which could not be delivered before, has now reached seat ${n.recipient}\n`,
+      };
+    case "sent_dropped": {
+      const named = n.messages.slice(0, NAMED_MAX).map((m) => {
+        checkId(m.id);
+        if (!isName(m.recipient)) throw new Error(`not a seat name: ${m.recipient}`);
+        return `${m.id} to seat ${m.recipient}`;
+      });
+      const more = n.messages.length - named.length;
+      return {
+        subject: inbox,
+        body:
+          `the rules no longer let through what you sent, and it was dropped before it was delivered: ` +
+          `${named.join(", ")}${more > 0 ? `, and ${more} more` : ""}\n`,
+      };
+    }
+    case "outcome":
+      checkId(n.id);
+      if (!isName(n.recipient)) throw new Error(`not a seat name: ${n.recipient}`);
+      return {
+        subject: inbox,
+        body:
+          n.how === "expired"
+            ? `message ${n.id} could not be delivered to seat ${n.recipient} in time and was dropped; it will not be delivered again\n`
+            : `it is not known whether message ${n.id}, tried once more, has reached seat ${n.recipient}; decide yourself whether to send it again\n`,
       };
     case "subscription_removed":
       if (!isPattern(n.pattern)) throw new Error(`not a pattern: ${n.pattern}`);
@@ -686,6 +806,15 @@ export function notice(
         subject: inbox,
         body: `message ${n.id} was not queued for ${names(n.seats)}: their queues are full\n`,
       };
+    case "line_ending": {
+      if (!isName(n.line)) throw new Error(`not a line name: ${n.line}`);
+      const here = `the line ${n.line} was removed on another computer; here it goes on, for this computer alone`;
+      const body =
+        n.clears_at === null
+          ? `${here}\n`
+          : `${here}, until ${new Date(n.clears_at).toISOString()}: then its seats and messages go. A person can keep it: batolin line keep ${n.line}\n`;
+      return { subject: inbox, body };
+    }
     case "registration_retrying":
       if (!isName(n.line)) throw new Error(`not a line name: ${n.line}`);
       if (!WORD.test(n.code)) throw new Error(`not a code: ${n.code}`);
