@@ -175,8 +175,8 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
       }
     };
     /**
-     * Codex runs each command in a process group of its own, and ends them itself when it is asked
-     * to stop. Killed, it does not: they are looked for first, and ended with it.
+     * For good: the commands the batch started, in process groups of their own, are looked for
+     * first and ended with it.
      */
     const kill = async () => {
       const { pid } = child;

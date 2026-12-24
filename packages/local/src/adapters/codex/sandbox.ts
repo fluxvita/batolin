@@ -33,8 +33,8 @@ const PROFILES: Readonly<Record<string, string>> = {
 /**
  * What says the mode: `-s`, or, for a seat with an endpoint of its own (4.14, decision 0044), a
  * permission profile that is the same mode and lets one socket through, that one. The rest of the
- * network stays closed. Its name is taken from the socket's, which nobody can guess: a profile of
- * the same name in the person's settings would be merged with it.
+ * network stays closed. Its name is made from the socket's path, new at each start, so that
+ * it is no name of the person's own settings.
  */
 function modeArgs(mode: string, socket: string | null): string[] {
   const base = PROFILES[mode];

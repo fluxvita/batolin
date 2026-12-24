@@ -277,5 +277,4 @@ macOS，`codex-cli` 0.179.0，真的 `codex exec`，模型是回环地址上的�
 
 - 模式从 Codex 发给模型的请求里看：都和席位声明的一致，用户配置里的 `danger-full-access` 压不过它。
 - 不认的档案：退出码 1，标准错误是 ``Error: permissions profile `<名字>` cannot extend …``，会话没有开始。管理员策略不许时是什么样子，没有测。
-- Codex 每次启动自己在后台执行 `git ls-remote https://github.com/openai/plugins.git`，会话结束时它可能还在跑。和席位的沙箱无关，是 Codex 自己连的。没有找到只关这一项的开关：`features.plugins=false` 会把用户装的插件一起停用，所以不替人关。
 - **没有测**：这样起的会话里，命令够不够得着那个 socket、够不够得着别的。测试用的隔离外壳本身是 macOS 的沙箱，里面不能再起一层，Codex 执行不了沙箱里的命令。固定名字、不带其余几项的写法在 `codex exec` 里测过，够得着放行的那个，够不着平常的端点。
