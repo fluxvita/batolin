@@ -421,7 +421,7 @@ test("two devices end to end: join, line, seats, messages, offline and back, ref
     // does) rather than waiting out the link's back-off.
     b.net.restore();
     b.link.connect();
-    await until("bob has the catch-up", () => bodies(b, "bob", "seat.bob").length === 3);
+    await until("bob has the catch-up", () => bodies(b, "bob", "seat.bob").length === 4);
     await until("alice has what bob sent while away", () =>
       bodies(a, "alice", "seat.alice").includes("from offline"),
     );
