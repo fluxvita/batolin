@@ -193,7 +193,7 @@ export class Delivery {
    * pushed as if to an idle seat. Until the state is seen to change, or the adapter reports
    * what it observed after the push (idle still: the turn ran between two of its scans).
    */
-  private readonly woken = new Map<string, number>();
+  private readonly woken = new Map<string, { at: number; ids: readonly string[] }>();
   private readonly gather: GatherMs;
   /** Seats (line\0seat) whose queued messages wait for more: when to look again. */
   private readonly gathering = new Map<string, NodeJS.Timeout>();
@@ -557,6 +557,19 @@ export class Delivery {
     return waited >= 0 ? (idle ? this.gather.idle : this.gather.busy) - waited : 0;
   }
 
+  /**
+   * An attempt failed. When nothing of the push that woke the seat reached its session, it woke
+   * nothing: what comes next waits as for an idle one, not as for a turn (4.6).
+   */
+  private notWoken(line: string, seat: string): void {
+    const k = `${line}\u0000${seat}`;
+    const out = (id: string) => {
+      const stage = this.o.store.messaging.delivery(id, seat)?.stage;
+      return stage === "queued" || stage === "failed";
+    };
+    if (this.woken.get(k)?.ids.every(out) === true) this.woken.delete(k);
+  }
+
   /** An attempt failed, the message's `attempts`th: nothing is pushed to the seat for a while. */
   private retryLater(line: string, seat: string, attempts: number): void {
     const instance = this.o.store.identities.seat(line, seat)?.instance?.seq;
@@ -619,7 +632,7 @@ export class Delivery {
         this.retryNow(k);
       }
       // Idle, and not already woken by a push the state has not caught up with.
-      const wokenAt = this.woken.get(k);
+      const wokenAt = this.woken.get(k)?.at;
       if (wokenAt !== undefined && (this.o.adapterObservedAt?.(line, seat) ?? -1) > wokenAt) {
         this.woken.delete(k);
       }
@@ -659,7 +672,7 @@ export class Delivery {
       batches.push({ ids: next.handed.map((h) => h.messageId), at });
       this.pushedTo.set(k, { instance: instance.seq, batches, last: this.now() });
       // On the clock reports' seq is cut to (States'), to be compared with it.
-      if (idle) this.woken.set(k, (this.o.turnClock ?? this.now)());
+      if (idle) this.woken.set(k, { at: (this.o.turnClock ?? this.now)(), ids: next.batch.ids });
       // Every push counts as a wake (4.10), idle or busy, now or turn.
       this.usage.wake(line, seat, next.senders);
       this.o.pushed?.(line, seat);
@@ -1157,6 +1170,7 @@ export class Delivery {
         requeued.add(`${line}\u0000${seat}`); // the notice is new in the seat's queue
       }
     });
+    if (stage === "failed") this.notWoken(target.line, target.seat);
     if (attempts > 0) this.retryLater(target.line, target.seat, attempts);
     for (const k of requeued) {
       const [line, seat] = k.split("\u0000") as [string, string];

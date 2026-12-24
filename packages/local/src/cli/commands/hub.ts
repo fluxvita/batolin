@@ -35,6 +35,13 @@ import {
   stopHub,
   userResetViaHub,
 } from "../../hub/lan/control.ts";
+import {
+  handedOverHub,
+  heldByHandedOver,
+  leftBehind,
+  notSeenSince,
+  setAsideDir,
+} from "../../hub/lan/hand-back.ts";
 import { HANDED_OVER_FILE, type HandedOver, readHandedOver } from "../../hub/lan/handed-over.ts";
 import { type Listen, readHub, setAllowIdleSleep, writeHubFile } from "../../hub/lan/hub-data.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
@@ -796,7 +803,9 @@ export const hubAccept: Command = {
     const left = readAcceptRecord(dir);
     if (left === null || left.stage === "initialized") {
       const busy = await hubAcceptHooks.probe(where.listen.address, where.port);
-      if (busy !== null) throw new UsageError(`${busy}: give another with --listen`);
+      // The hub handed over from here lets go of it when the network comes back (5.11).
+      const own = busy !== null && (await heldByHandedOver(home, where.listen.address, where.port));
+      if (busy !== null && !own) throw new UsageError(`${busy}: give another with --listen`);
     }
     const client = await ctx.connect();
     const control = async (op: string, params: Record<string, unknown> = {}) =>
@@ -838,6 +847,7 @@ export const hubAccept: Command = {
       if (refused !== null) {
         throw new RequestError({ code: "not_allowed", message: `${refused}: nothing sent` });
       }
+      await sayLeftBehind(ctx, control, dir);
       // Shown before the passphrase: what is typed for is what is on the screen.
       ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
       const decided = await decide(
@@ -863,6 +873,8 @@ export const hubAccept: Command = {
         return EXIT.error;
       }
     }
+    // Coming back to the machine it was handed over from (5.11 "移回来"): when it went.
+    const went = [hubDir(home), setAsideDir(home)].map(wentAt).find((at) => at !== null) ?? null;
     let r: { address: string; fingerprint: string; epoch: number; pid: number };
     try {
       r = (await client.request(
@@ -879,16 +891,64 @@ export const hubAccept: Command = {
       }
       throw err;
     }
-    ctx.emit({ state: "accepted", ...r }, () =>
+    const off =
+      went === null
+        ? []
+        : notSeenSince(hubDir(home), went)
+            .filter((d) => d.id !== me)
+            .map((d) => d.name);
+    ctx.emit({ state: "accepted", ...r, ...(went === null ? {} : { not_back_yet: off }) }, () =>
       [
         `this device is the hub now (pid ${r.pid}), at ${r.address}`,
         `certificate fingerprint: ${r.fingerprint}, epoch ${r.epoch}`,
         "the other devices follow it on their own (hub.moved)",
+        ...(off.length === 0
+          ? []
+          : [
+              `not seen since the hub went from here: ${off.map(visible).join(", ")}. They follow by themselves when they are next on, within 7 days; one with a batolin before 0.2.4 joins again (batolin device rejoin)`,
+            ]),
       ].join("\n"),
     );
     return EXIT.ok;
   },
 };
+
+/** When the hub in `dir` was handed over (Unix ms); null when it was not, or cannot be read. */
+function wentAt(dir: string): number | null {
+  try {
+    const over = handedOverHub(dir);
+    return over === null ? null : over.at * 1000;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Before a hub comes back here for the second time in a few days: the devices that then have to
+ * join again (hand-back.ts leftBehind), but for those the hub now says it has seen since. A person
+ * can wait for them first.
+ */
+export async function sayLeftBehind(
+  ctx: Pick<CommandContext, "stderr">,
+  control: (op: string) => Promise<Record<string, unknown>>,
+  dir: string,
+): Promise<void> {
+  if (wentAt(dir) === null) return;
+  const off = leftBehind(dir);
+  if (off.length === 0) return;
+  const seen = new Set<unknown>();
+  const { devices } = (await control("device.list")) as {
+    devices?: { device?: unknown; last_seen?: unknown }[];
+  };
+  for (const d of Array.isArray(devices) ? devices : []) {
+    if (typeof d.last_seen === "number" && d.last_seen >= (off[0]?.since ?? 0)) seen.add(d.device);
+  }
+  const names = off.filter((d) => !seen.has(d.id)).map((d) => visible(d.name));
+  if (names.length === 0) return;
+  ctx.stderr.write(
+    `batolin: off since before the hub first came back here: ${names.join(", ")}. Once it is here again they have to join again (batolin device rejoin). To spare them that, have them on and connected first\n`,
+  );
+}
 
 /** A hand-over to this machine, for hub status: its proposal and stage, and what to do next. */
 function handoverLines(h: { proposal_id: string; stage: string; next: string | null }): string[] {

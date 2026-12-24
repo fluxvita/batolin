@@ -309,9 +309,9 @@ const SHELL = `<!doctype html>
 <section id="drawer-result-sec" class="drawer-result-sec" hidden></section>
 <div class="tx-toolbar">
 <div id="drawer-tx-filters" class="tx-filters">
-<button type="button" class="tx-filter is-on" data-tx-filter="all" title="All entries"><span class="btn-ic" data-icon="layers"></span><span>All</span></button>
-<button type="button" class="tx-filter" data-tx-filter="chat" title="Messages only"><span class="btn-ic" data-icon="chat"></span><span>Chat</span></button>
-<button type="button" class="tx-filter" data-tx-filter="tools" title="Tool calls only"><span class="btn-ic" data-icon="tool"></span><span>Tools</span></button>
+<button type="button" class="tx-filter is-on" data-tx-filter="chat" title="Conversation turns"><span class="btn-ic" data-icon="chat"></span><span>Chat</span></button>
+<button type="button" class="tx-filter" data-tx-filter="all" title="All entries"><span class="btn-ic" data-icon="layers"></span><span>All</span></button>
+<button type="button" class="tx-filter" data-tx-filter="tools" title="Progress and tool calls only"><span class="btn-ic" data-icon="tool"></span><span>Tools</span></button>
 </div>
 <span id="drawer-tx-scope" class="badge-muted"><span class="btn-ic" data-icon="lock"></span><span>Read-only</span></span>
 </div>

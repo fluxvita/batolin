@@ -268,7 +268,8 @@ describe("a hub's advertisement and discovery (5.11 发现)", () => {
   // answered at all.
   it("a legacy unicast asker: answered alone; another question: not answered", async () => {
     const n = network();
-    const ad = new Advertiser({ transport: n.transport, log: () => {} });
+    let now = Date.now();
+    const ad = new Advertiser({ transport: n.transport, log: () => {}, now: () => now });
     await ad.start(HUB);
     const before = n.sent.length;
     await n.search();
@@ -277,22 +278,20 @@ describe("a hub's advertisement and discovery (5.11 发现)", () => {
     const m = decode(answer.packet) as Message;
     assert.equal(m.questions[0]?.name, SERVICE);
     assert.ok([...m.answers, ...m.additional].every((r) => r.ttl === 10));
-    const quiet = n.sent.length;
-    const other = network();
-    void other;
-    // A question for another service: nothing sent.
-    const q = encode({
-      id: 9,
-      response: false,
-      questions: [{ name: "_http._tcp.local", type: TYPE.PTR, unicast: true }],
-      answers: [],
-      additional: [],
-    });
     const asker = await n.transport({ responder: false }, () => {});
-    const settled = n.settled();
-    asker.multicast(q);
-    await settled;
-    assert.equal(n.sent.length, quiet + 1, "only the question itself");
+    /** What is sent once `name` is asked for, the question itself too. */
+    const sentFor = async (name: string) => {
+      // Past the gap in which an address is not answered again, whatever it asks.
+      now += 60_000;
+      const already = n.sent.length;
+      const settled = n.settled();
+      const questions = [{ name, type: TYPE.PTR, unicast: true }];
+      asker.multicast(encode({ id: 9, response: false, questions, answers: [], additional: [] }));
+      await settled;
+      return n.sent.length - already;
+    };
+    assert.equal(await sentFor("_http._tcp.local"), 1, "only the question itself");
+    assert.equal(await sentFor(SERVICE), 2, "asked the same way for the hub's: answered");
     await asker.close();
     await ad.stop();
   });

@@ -126,6 +126,35 @@ describe("a device finding its LAN hub again (5.11 地址变了)", () => {
     assert.deepEqual([d.file()?.origin, d.file()?.epoch], [d.origin, 2]);
   });
 
+  // Fails if the signatures by an earlier certificate are shown past the content's exp, or not
+  // shown before it.
+  it("GET /lan/moved: `also` until its exp", async (t) => {
+    const r = await rig(t);
+    const old = makeCertificate("the-hub-before");
+    const shown = async (exp: number) => {
+      const content = {
+        v: 1 as const,
+        network_id: NETWORK,
+        epoch: 2,
+        address: r.origin,
+        fingerprint: r.fingerprint,
+        certificate: r.hub.der.toString("base64url"),
+        at: exp - 3600,
+        exp,
+      };
+      const m = signMoved(old.keyPem, content);
+      writeFileSync(join(r.dir, "moved.json"), JSON.stringify({ ...m, also: [m] }), {
+        mode: 0o600,
+      });
+      const seen = await observeHub(r.origin);
+      t.after(() => seen.close());
+      return Object.keys((await seen.moved()) as object).sort();
+    };
+    const now = Math.floor(Date.now() / 1000);
+    assert.deepEqual(await shown(now + 600), ["also", "content", "signature"]);
+    assert.deepEqual(await shown(now - 1), ["content", "signature"]);
+  });
+
   // Fails if a hub with no hub.moved of its own answers GET /lan/moved with anything but 404
   // (null), or the observed connection does not give the certificate presented.
   it("GET /lan/moved: none, 404; the certificate observed", async (t) => {
