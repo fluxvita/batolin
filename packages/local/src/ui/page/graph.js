@@ -2336,8 +2336,239 @@ export function territoryLayout(opts) {
  *   id: string, line: string, resourceId: string, kind: "device" | "quota",
  *   contended: boolean, level: "ok" | "near" | "at", seats: number, d: string,
  * }} CosmosTether
+ */
+
+export const GHOST_PEBBLE_RADIUS = 46;
+
+/** Ordered keys for deterministic distinct Morandi single-theme hues across lines. */
+export const MORANDI_HUE_KEYS = /** @type {const} */ ([
+  "sky",
+  "emerald",
+  "violet",
+  "gold",
+  "coral",
+  "slate",
+]);
+
+/** Luminous, airy single-theme frosted-glass palettes for soft-body cosmos pebbles. */
+export const MORANDI_HUES = {
+  sky: {
+    fillA: "#e4f4fb",
+    fillMid: "#bce2f2",
+    fillB: "#89c0e3",
+    bloom: "#9ce6de",
+    depth: "#6a9ed1",
+    mist: "#f4fbff",
+    pod: "rgba(32, 102, 148, 0.12)",
+    podStroke: "rgba(32, 102, 148, 0.24)",
+    orbit: "#4893be",
+    hi: "#1e6fa8",
+    dragStroke: "rgba(30, 111, 168, 0.52)",
+    hubAccent: "#237bb3",
+  },
+  emerald: {
+    fillA: "#e8f8ee",
+    fillMid: "#bce7cf",
+    fillB: "#84cbb0",
+    bloom: "#d0eb9f",
+    depth: "#5eb09c",
+    mist: "#f4fcf7",
+    pod: "rgba(26, 114, 82, 0.12)",
+    podStroke: "rgba(26, 114, 82, 0.24)",
+    orbit: "#3f9c7c",
+    hi: "#177e5d",
+    dragStroke: "rgba(23, 126, 93, 0.52)",
+    hubAccent: "#1f8c69",
+  },
+  violet: {
+    fillA: "#efeafc",
+    fillMid: "#d4c5f5",
+    fillB: "#b19ce8",
+    bloom: "#f5b8de",
+    depth: "#8c7bd6",
+    mist: "#f9f6ff",
+    pod: "rgba(88, 66, 156, 0.12)",
+    podStroke: "rgba(88, 66, 156, 0.24)",
+    orbit: "#7e68c4",
+    hi: "#5b42b0",
+    dragStroke: "rgba(91, 66, 176, 0.52)",
+    hubAccent: "#694fc2",
+  },
+  gold: {
+    fillA: "#fff6df",
+    fillMid: "#fae0a8",
+    fillB: "#f0be7a",
+    bloom: "#ffe68a",
+    depth: "#e39b66",
+    mist: "#fffcf0",
+    pod: "rgba(164, 104, 24, 0.13)",
+    podStroke: "rgba(164, 104, 24, 0.26)",
+    orbit: "#c68934",
+    hi: "#a86414",
+    dragStroke: "rgba(168, 100, 20, 0.52)",
+    hubAccent: "#b8711c",
+  },
+  coral: {
+    fillA: "#ffefe8",
+    fillMid: "#fbd0bc",
+    fillB: "#f0a28f",
+    bloom: "#ffd59e",
+    depth: "#de7c70",
+    mist: "#fff7f2",
+    pod: "rgba(170, 74, 56, 0.12)",
+    podStroke: "rgba(170, 74, 56, 0.24)",
+    orbit: "#cc705e",
+    hi: "#b54938",
+    dragStroke: "rgba(181, 73, 56, 0.52)",
+    hubAccent: "#c25544",
+  },
+  slate: {
+    fillA: "#ecf2f9",
+    fillMid: "#cedceb",
+    fillB: "#a6bfd9",
+    bloom: "#bfe3ea",
+    depth: "#7f9ec2",
+    mist: "#f7fafd",
+    pod: "rgba(62, 88, 120, 0.12)",
+    podStroke: "rgba(62, 88, 120, 0.24)",
+    orbit: "#5e7fa3",
+    hi: "#3c5d82",
+    dragStroke: "rgba(60, 93, 130, 0.50)",
+    hubAccent: "#496c94",
+  },
+};
+
+/** Varied multi-point mesh-like light orientations per pebble. */
+export const PEBBLE_LIGHT_VARIANTS = [
+  {
+    x1: "8%",
+    y1: "4%",
+    x2: "92%",
+    y2: "96%",
+    bx: "24%",
+    by: "72%",
+    dx: "86%",
+    dy: "84%",
+    mx: "20%",
+    my: "16%",
+  },
+  {
+    x1: "92%",
+    y1: "8%",
+    x2: "8%",
+    y2: "92%",
+    bx: "76%",
+    by: "68%",
+    dx: "16%",
+    dy: "84%",
+    mx: "80%",
+    my: "18%",
+  },
+  {
+    x1: "14%",
+    y1: "92%",
+    x2: "86%",
+    y2: "8%",
+    bx: "74%",
+    by: "26%",
+    dx: "22%",
+    dy: "82%",
+    mx: "20%",
+    my: "24%",
+  },
+  {
+    x1: "86%",
+    y1: "88%",
+    x2: "14%",
+    y2: "12%",
+    bx: "26%",
+    by: "28%",
+    dx: "82%",
+    dy: "76%",
+    mx: "78%",
+    my: "22%",
+  },
+  {
+    x1: "50%",
+    y1: "2%",
+    x2: "50%",
+    y2: "98%",
+    bx: "30%",
+    by: "66%",
+    dx: "78%",
+    dy: "86%",
+    mx: "58%",
+    my: "16%",
+  },
+  {
+    x1: "4%",
+    y1: "46%",
+    x2: "96%",
+    y2: "54%",
+    bx: "68%",
+    by: "36%",
+    dx: "22%",
+    dy: "78%",
+    mx: "26%",
+    my: "22%",
+  },
+];
+
+/**
+ * Smooth seat-count to base pebble radius mapping (0 seats ≈ 52px, 5 seats ≈ 69px, 14 seats ≈ 92px).
+ * @param {number} seatCount
+ */
+export function pebbleRadiusForSeats(seatCount) {
+  const n = Math.max(0, seatCount);
+  return Math.round(Math.min(104, 52 + 4.35 * n ** 0.84));
+}
+
+/**
+ * Fits a line label cleanly inside a pebble of radius `r` (accounting for wide CJK glyphs)
+ * so compact 0-seat pebbles never overflow text into neighboring islands.
+ * @param {string} raw
+ * @param {number} r
+ * @param {number} fontPx
+ */
+export function fitPebbleLabel(raw, r, fontPx) {
+  const maxPx = Math.max(66, r * 1.62);
+  let acc = 0;
+  let cutIdx = raw.length;
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    const w = code > 0x2e7f ? fontPx * 0.98 : fontPx * 0.57;
+    if (acc + w > maxPx) {
+      cutIdx = i;
+      break;
+    }
+    acc += w;
+  }
+  if (cutIdx >= raw.length) return raw;
+  const safe = Math.max(2, cutIdx - 1);
+  return `${raw.slice(0, safe).trimEnd()}…`;
+}
+
+/**
+ * Builds a smooth cubic tether path from an island shore to a shared resource card.
+ * @param {number} sx
+ * @param {number} sy
+ * @param {number} tx
+ * @param {number} ty
+ * @param {"device" | "quota"} kind
+ */
+export function cosmosTetherPath(sx, sy, tx, ty, kind) {
+  const midY = Math.round((sy + ty) / 2 + (kind === "quota" ? 12 : -4));
+  return `M ${sx.toFixed(1)} ${sy.toFixed(1)} C ${sx.toFixed(1)} ${midY} ${tx.toFixed(1)} ${midY} ${tx.toFixed(1)} ${ty.toFixed(1)}`;
+}
+
+/**
+ * Computes bounded soft-body Power-Voronoi pebble placement and shared resource cards for the
+ * all-lines overview canvas.
+ *
+ * @typedef {{ left: number, right: number, top: number, bottom: number }} CosmosBounds
  * @param {{
  *   width: number,
+ *   height?: number,
  *   islands: {
  *     line: string, displayName?: string, color?: string,
  *     mode: "star" | "mesh", team: boolean, hubName: string | null,
@@ -2347,54 +2578,17 @@ export function territoryLayout(opts) {
  *   devices: import("./threads.js").SharedResourceNode[],
  *   quotas: import("./threads.js").SharedResourceNode[],
  *   offsets?: ReadonlyMap<string, { dx: number, dy: number }>,
+ *   savedPositions?: ReadonlyMap<string, { x: number, y: number }>,
  *   showAddGhost?: boolean,
  * }} opts
- * @returns {{ width: number, height: number, islands: CosmosIsland[], addGhost: { cx: number, cy: number, r: number } | null,
+ * @returns {{ width: number, height: number, centerX: number, centerY: number, bounds: CosmosBounds,
+ *   islands: CosmosIsland[], addGhost: { cx: number, cy: number, r: number } | null,
  *   devices: CosmosResource[], quotas: CosmosResource[], tethers: CosmosTether[] }}
  */
 export function constellationLayout(opts) {
   const showGhost = opts.showAddGhost === true;
-  const totalSlots = Math.max(1, opts.islands.length + (showGhost ? 1 : 0));
-  const islandR = 72;
-  const colSpan = 248;
-  const W = Math.max(980, Math.round(opts.width), totalSlots * colSpan + 112);
-  const offsets = opts.offsets ?? new Map();
-
-  // 1. Place Orbital Star Islands along a gentle celestial arc across the upper cosmos
-  const spanW = (totalSlots - 1) * Math.min(colSpan, (W - 220) / Math.max(1, totalSlots - 1));
-  const x0 = Math.round(W / 2 - spanW / 2);
-  /** @type {CosmosIsland[]} */
-  const islands = [];
-  /** @type {Map<string, CosmosIsland>} */
-  const islandByName = new Map();
-
-  opts.islands.forEach((item, i) => {
-    const t = totalSlots === 1 ? 0.5 : i / (totalSlots - 1);
-    const arcLift = Math.round(Math.sin(t * Math.PI) * 24);
-    const off = offsets.get(`island:${item.line}`) ?? { dx: 0, dy: 0 };
-    const cx = Math.round((totalSlots === 1 ? W / 2 : x0 + t * spanW) + off.dx);
-    const cy = Math.round(112 - arcLift + off.dy);
-    const isl = { ...item, cx, cy, r: islandR };
-    islands.push(isl);
-    islandByName.set(item.line, isl);
-  });
-
-  /** @type {{ cx: number, cy: number, r: number } | null} */
-  let addGhost = null;
-  if (showGhost) {
-    const i = opts.islands.length;
-    const t = totalSlots === 1 ? 0.5 : i / (totalSlots - 1);
-    const arcLift = Math.round(Math.sin(t * Math.PI) * 24);
-    addGhost = {
-      cx: Math.round(totalSlots === 1 ? W / 2 : x0 + t * spanW),
-      cy: Math.round(112 - arcLift),
-      r: 56,
-    };
-  }
-
-  // 2. Shared Physical Resource Spine along the lower cosmos:
-  //    Left wing = Shared Machines (`devices`), Right wing = Shared Account Quota Pools (`quotas`)
-  const spineY = 314;
+  const count = opts.islands.length;
+  const hasResources = opts.devices.length > 0 || opts.quotas.length > 0;
   const resW = 152;
   const resH = 46;
   const resGap = 14;
@@ -2405,24 +2599,128 @@ export function constellationLayout(opts) {
   const quotaW =
     opts.quotas.length > 0 ? opts.quotas.length * resW + (opts.quotas.length - 1) * resGap : 0;
   const totalResW = devW + (devW > 0 && quotaW > 0 ? wingGap : 0) + quotaW;
-  const finalW = Math.max(W, totalResW + 80);
-  const shiftX = Math.round((finalW - W) / 2);
-  if (shiftX > 0) {
-    for (const isl of islands) isl.cx += shiftX;
-    if (addGhost !== null) addGhost.cx += shiftX;
+  const finalW = Math.max(960, Math.round(opts.width), totalResW + 64);
+
+  // Fill the full viewport height (reserving bottom space for resource spine + floating Cmd+K pill)
+  const minH = count >= 5 ? 520 : 480;
+  const finalH = Math.max(minH, Math.round(opts.height ?? minH));
+  const bottomPillReserve = 62;
+  const spineY = hasResources
+    ? Math.max(330, finalH - resH - 26 - bottomPillReserve)
+    : Math.max(340, finalH - bottomPillReserve);
+
+  /** @type {CosmosBounds} */
+  const bounds = {
+    left: 16,
+    right: finalW - 16,
+    top: 14,
+    bottom: hasResources ? spineY - 22 : finalH - bottomPillReserve - 10,
+  };
+  const centerX = Math.round(finalW / 2);
+  const centerY = Math.round((bounds.top + bounds.bottom) / 2);
+  const offsets = opts.offsets ?? new Map();
+  const saved = opts.savedPositions ?? new Map();
+
+  // 1. Seat-scaled base radii + organic clustered initial placement so pebbles softly kiss on load
+  const radii = opts.islands.map((item) => pebbleRadiusForSeats(item.seats.length));
+  const packed = 0.94;
+  /** @type {{ cx: number, cy: number }[]} */
+  const seeds = opts.islands.map((_, idx) => {
+    const r = radii[idx] ?? 64;
+    if (count === 1) return { cx: centerX, cy: centerY };
+    if (count === 2) {
+      const sep = ((radii[0] ?? 64) + (radii[1] ?? 64)) * packed * 0.52;
+      return { cx: Math.round(centerX + (idx === 0 ? -sep : sep)), cy: centerY };
+    }
+    if (count === 3) {
+      const r0 = radii[0] ?? 64;
+      const r1 = radii[1] ?? 64;
+      const r2 = radii[2] ?? 64;
+      if (idx === 0) return { cx: centerX, cy: centerY - 12 };
+      const side = idx === 1 ? -1 : 1;
+      const dx = (r0 + (idx === 1 ? r1 : r2)) * packed * 0.96;
+      return { cx: Math.round(centerX + side * dx), cy: centerY + 14 };
+    }
+    // 4+ islands: anchor largest/first island near center and nestle neighbors in a ring cluster
+    if (idx === 0) return { cx: centerX, cy: centerY };
+    const ringTotal = count - 1;
+    const ang = ((idx - 1) / ringTotal) * Math.PI * 2 - Math.PI * 0.72;
+    const dist = ((radii[0] ?? 76) + r) * packed;
+    return {
+      cx: Math.round(centerX + Math.cos(ang) * dist * 1.12),
+      cy: Math.round(centerY + Math.sin(ang) * dist * 0.88),
+    };
+  });
+
+  /** @type {CosmosIsland[]} */
+  const islands = [];
+  /** @type {Map<string, CosmosIsland>} */
+  const islandByName = new Map();
+  let maxRightX = centerX;
+
+  opts.islands.forEach((item, i) => {
+    const r = radii[i] ?? 64;
+    const seed = seeds[i] ?? { cx: centerX, cy: centerY };
+    const persisted = saved.get(item.line);
+    const off = offsets.get(`island:${item.line}`) ?? { dx: 0, dy: 0 };
+    const rawX = persisted !== undefined ? persisted.x : seed.cx + off.dx;
+    const rawY = persisted !== undefined ? persisted.y : seed.cy + off.dy;
+    const cx = Math.round(
+      Math.max(bounds.left + r * 0.65, Math.min(bounds.right - r * 0.65, rawX)),
+    );
+    const cy = Math.round(
+      Math.max(bounds.top + r * 0.65, Math.min(bounds.bottom - r * 0.65, rawY)),
+    );
+    if (cx + r > maxRightX) maxRightX = cx + r;
+    const isl = { ...item, cx, cy, r };
+    islands.push(isl);
+    islandByName.set(item.line, isl);
+  });
+
+  /** @type {{ cx: number, cy: number, r: number } | null} */
+  let addGhost = null;
+  if (showGhost) {
+    const persistedGhost = saved.get("__add_ghost__");
+    const defaultGx = Math.min(
+      bounds.right - GHOST_PEBBLE_RADIUS - 8,
+      Math.round(maxRightX + GHOST_PEBBLE_RADIUS + 20),
+    );
+    const gx = persistedGhost !== undefined ? persistedGhost.x : defaultGx;
+    const gy = persistedGhost !== undefined ? persistedGhost.y : centerY + 12;
+    addGhost = {
+      cx: Math.round(
+        Math.max(
+          bounds.left + GHOST_PEBBLE_RADIUS,
+          Math.min(bounds.right - GHOST_PEBBLE_RADIUS, gx),
+        ),
+      ),
+      cy: Math.round(
+        Math.max(
+          bounds.top + GHOST_PEBBLE_RADIUS,
+          Math.min(bounds.bottom - GHOST_PEBBLE_RADIUS, gy),
+        ),
+      ),
+      r: GHOST_PEBBLE_RADIUS,
+    };
   }
 
+  // 2. Shared Physical Resource Spine along the lower cosmos (each card freely draggable & persisted)
+  const clampResX = (/** @type {number} */ v) =>
+    Math.round(Math.max(12, Math.min(finalW - resW - 12, v)));
+  const clampResY = (/** @type {number} */ v) =>
+    Math.round(Math.max(16, Math.min(finalH - resH - 14, v)));
   let rx = Math.round((finalW - totalResW) / 2);
   /** @type {CosmosResource[]} */
   const devices = [];
   for (const d of opts.devices) {
+    const pRes = saved.get(`res:${d.id}`);
     devices.push({
       id: d.id,
       kind: "device",
       label: d.label,
       sub: d.sub,
-      x: rx,
-      y: spineY,
+      x: pRes !== undefined ? clampResX(pRes.x) : rx,
+      y: pRes !== undefined ? clampResY(pRes.y) : spineY,
       w: resW,
       h: resH,
       level: d.level,
@@ -2436,13 +2734,14 @@ export function constellationLayout(opts) {
   /** @type {CosmosResource[]} */
   const quotas = [];
   for (const q of opts.quotas) {
+    const pRes = saved.get(`res:${q.id}`);
     quotas.push({
       id: q.id,
       kind: "quota",
       label: q.label,
       sub: q.sub,
-      x: rx,
-      y: spineY,
+      x: pRes !== undefined ? clampResX(pRes.x) : rx,
+      y: pRes !== undefined ? clampResY(pRes.y) : spineY,
       w: resW,
       h: resH,
       level: q.level,
@@ -2454,7 +2753,7 @@ export function constellationLayout(opts) {
     rx += resW + resGap;
   }
 
-  // 3. Smooth luminous Tether Arcs connecting each Line Island to every shared Machine & Quota it uses
+  // 3. Smooth Tether Arcs connecting each Line Island to every shared Machine & Quota it uses
   /** @type {CosmosTether[]} */
   const tethers = [];
   for (const res of [...devices, ...quotas]) {
@@ -2463,10 +2762,8 @@ export function constellationLayout(opts) {
     for (const ln of res.lines) {
       const isl = islandByName.get(ln.line);
       if (isl === undefined) continue;
-      // Anchor smoothly below the island's caption + quick-dispatch footer so tethers never cross text!
-      const sx = Math.round(isl.cx + Math.max(-18, Math.min(18, (tx - isl.cx) * 0.08)));
-      const sy = Math.round(isl.cy + isl.r + 68);
-      const midY = Math.round((sy + ty) / 2 + (res.kind === "quota" ? 10 : -6));
+      const sx = Math.round(isl.cx + Math.max(-22, Math.min(22, (tx - isl.cx) * 0.1)));
+      const sy = Math.round(isl.cy + isl.r);
       tethers.push({
         id: `${ln.line}->${res.id}`,
         line: ln.line,
@@ -2475,18 +2772,494 @@ export function constellationLayout(opts) {
         contended: res.contended,
         level: res.level,
         seats: ln.seats,
-        d: `M ${sx} ${sy} C ${sx} ${midY} ${tx} ${midY} ${tx} ${ty}`,
+        d: cosmosTetherPath(sx, sy, tx, ty, res.kind),
       });
     }
   }
 
   return {
     width: finalW,
-    height: spineY + resH + 34,
+    height: finalH,
+    centerX,
+    centerY,
+    bounds,
     islands,
     addGhost,
     devices,
     quotas,
     tethers,
   };
+}
+
+/** Soft-body Power-Voronoi & spring-damping configuration constants. */
+export const SOFT_COSMOS_CONFIG = {
+  N_SIDES: 22,
+  GAP: 10,
+  FILLET_MAX: 20,
+  MERGE_DIST: 2.5,
+  PACK_FACTOR: 0.92,
+  REPULSION_K: 18,
+  CENTER_PULL: 0.8,
+  NEAR_ATTRACT_K: 0.55,
+  NEAR_ATTRACT_MULT: 1.4,
+  DAMPING_RATE: 7.5,
+  VEL_SCALE: 12,
+  SLEEP_VEL: 0.12,
+  HOVER_BREATHE_PX: 14,
+  OUTER_ORBIT_OFFSET: 10,
+  MIN_OUTER_ARC_DEG: 45,
+  SEMI_MAX_DEG: 130,
+  MAX_OPEN_ARC_DEG: 204,
+  COAST_SAMPLES: 72,
+};
+
+/**
+ * Generates a regular CCW polygon around `(cx, cy)` with radius `r`.
+ * @param {number} cx
+ * @param {number} cy
+ * @param {number} r
+ * @param {number} [sides]
+ * @returns {{ x: number, y: number }[]}
+ */
+export function buildRegularPolygon(cx, cy, r, sides = SOFT_COSMOS_CONFIG.N_SIDES) {
+  /** @type {{ x: number, y: number }[]} */
+  const pts = [];
+  for (let i = 0; i < sides; i++) {
+    const ang = (i / sides) * Math.PI * 2;
+    pts.push({ x: cx + Math.cos(ang) * r, y: cy + Math.sin(ang) * r });
+  }
+  return pts;
+}
+
+/**
+ * Sutherland-Hodgman convex polygon clipping against the half-plane
+ * `(P.x - ox) * nx + (P.y - oy) * ny <= cut`.
+ * @param {{ x: number, y: number }[]} poly
+ * @param {number} ox
+ * @param {number} oy
+ * @param {number} nx
+ * @param {number} ny
+ * @param {number} cut
+ * @returns {{ x: number, y: number }[]}
+ */
+export function clipPolygonHalfPlane(poly, ox, oy, nx, ny, cut) {
+  const n = poly.length;
+  if (n < 3) return poly;
+  /** @type {{ x: number, y: number }[]} */
+  const out = [];
+  let prev = /** @type {{ x: number, y: number }} */ (poly[n - 1]);
+  let prevDist = (prev.x - ox) * nx + (prev.y - oy) * ny - cut;
+  for (let i = 0; i < n; i++) {
+    const curr = /** @type {{ x: number, y: number }} */ (poly[i]);
+    const currDist = (curr.x - ox) * nx + (curr.y - oy) * ny - cut;
+    const prevIn = prevDist <= 0;
+    const currIn = currDist <= 0;
+    if (prevIn !== currIn) {
+      const denom = prevDist - currDist;
+      const t = Math.abs(denom) > 1e-9 ? prevDist / denom : 0.5;
+      out.push({
+        x: prev.x + (curr.x - prev.x) * t,
+        y: prev.y + (curr.y - prev.y) * t,
+      });
+    }
+    if (currIn) out.push(curr);
+    prev = curr;
+    prevDist = currDist;
+  }
+  return out;
+}
+
+/**
+ * Merges consecutive polygon vertices closer than `minDist` (including wrap-around)
+ * to suppress micro-jitter at grazing clip intersections.
+ * @param {{ x: number, y: number }[]} poly
+ * @param {number} [minDist]
+ * @returns {{ x: number, y: number }[]}
+ */
+export function mergeCloseVertices(poly, minDist = SOFT_COSMOS_CONFIG.MERGE_DIST) {
+  if (poly.length <= 3) return poly;
+  const minSq = minDist * minDist;
+  /** @type {{ x: number, y: number }[]} */
+  const out = [];
+  for (const p of poly) {
+    const last = out[out.length - 1];
+    if (last === undefined) {
+      out.push(p);
+    } else {
+      const dx = p.x - last.x;
+      const dy = p.y - last.y;
+      if (dx * dx + dy * dy >= minSq) out.push(p);
+    }
+  }
+  while (out.length > 3) {
+    const first = /** @type {{ x: number, y: number }} */ (out[0]);
+    const last = /** @type {{ x: number, y: number }} */ (out[out.length - 1]);
+    const dx = first.x - last.x;
+    const dy = first.y - last.y;
+    if (dx * dx + dy * dy < minSq) out.pop();
+    else break;
+  }
+  return out;
+}
+
+/**
+ * Computes the bounded Power-Voronoi clipped convex polygon for `nodes[index]`.
+ * @param {number} index
+ * @param {readonly { x: number, y: number, r: number }[]} nodes
+ * @param {{ left: number, right: number, top: number, bottom: number }} bounds
+ * @param {{ N_SIDES?: number, GAP?: number, MERGE_DIST?: number }} [cfg]
+ * @returns {{ x: number, y: number }[]}
+ */
+export function computePowerVoronoiPebble(index, nodes, bounds, cfg = SOFT_COSMOS_CONFIG) {
+  const me = nodes[index];
+  if (me === undefined) return [];
+  const sides = cfg.N_SIDES ?? SOFT_COSMOS_CONFIG.N_SIDES;
+  const gap = cfg.GAP ?? SOFT_COSMOS_CONFIG.GAP;
+  const mergeDist = cfg.MERGE_DIST ?? SOFT_COSMOS_CONFIG.MERGE_DIST;
+  const r1 = me.r;
+  let poly = buildRegularPolygon(me.x, me.y, r1, sides);
+
+  for (let j = 0; j < nodes.length; j++) {
+    if (j === index) continue;
+    const other = /** @type {{ x: number, y: number, r: number }} */ (nodes[j]);
+    const r2 = other.r;
+    const dx = other.x - me.x;
+    const dy = other.y - me.y;
+    const rawD = Math.hypot(dx, dy);
+    if (rawD >= r1 + r2 + gap) continue;
+    const d = Math.max(1e-3, rawD);
+    const nx = rawD > 1e-3 ? dx / d : index < j ? 1 : -1;
+    const ny = rawD > 1e-3 ? dy / d : 0;
+    let cut = (d * d + r1 * r1 - r2 * r2) / (2 * d);
+    cut = Math.max(r1 * 0.45, Math.min(d - r2 * 0.45, cut)) - gap * 0.5;
+    cut = Math.max(r1 * 0.34, cut);
+    const next = clipPolygonHalfPlane(poly, me.x, me.y, nx, ny, cut);
+    if (next.length >= 3) poly = next;
+  }
+
+  // Safe canvas boundary clip
+  const cLeft = clipPolygonHalfPlane(poly, me.x, me.y, -1, 0, Math.max(16, me.x - bounds.left));
+  if (cLeft.length >= 3) poly = cLeft;
+  const cRight = clipPolygonHalfPlane(poly, me.x, me.y, 1, 0, Math.max(16, bounds.right - me.x));
+  if (cRight.length >= 3) poly = cRight;
+  const cTop = clipPolygonHalfPlane(poly, me.x, me.y, 0, -1, Math.max(16, me.y - bounds.top));
+  if (cTop.length >= 3) poly = cTop;
+  const cBot = clipPolygonHalfPlane(poly, me.x, me.y, 0, 1, Math.max(16, bounds.bottom - me.y));
+  if (cBot.length >= 3) poly = cBot;
+
+  return mergeCloseVertices(poly, mergeDist);
+}
+
+/**
+ * Converts a convex polygon into a smooth closed SVG `<path>` using quadratic Bézier fillets.
+ * @param {readonly { x: number, y: number }[]} pts
+ * @param {number} [maxRadius]
+ * @returns {string}
+ */
+export function polygonToFilletedPath(pts, maxRadius = SOFT_COSMOS_CONFIG.FILLET_MAX) {
+  const n = pts.length;
+  if (n < 3) return "";
+  /** @type {string[]} */
+  const segs = [];
+  for (let i = 0; i < n; i++) {
+    const p0 = /** @type {{ x: number, y: number }} */ (pts[(i - 1 + n) % n]);
+    const p1 = /** @type {{ x: number, y: number }} */ (pts[i]);
+    const p2 = /** @type {{ x: number, y: number }} */ (pts[(i + 1) % n]);
+    const dx1 = p0.x - p1.x;
+    const dy1 = p0.y - p1.y;
+    const dx2 = p2.x - p1.x;
+    const dy2 = p2.y - p1.y;
+    const len1 = Math.hypot(dx1, dy1);
+    const len2 = Math.hypot(dx2, dy2);
+    if (len1 < 1e-4 || len2 < 1e-4) continue;
+    const cr = Math.min(maxRadius, len1 * 0.45, len2 * 0.45);
+    const s1x = p1.x + (dx1 / len1) * cr;
+    const s1y = p1.y + (dy1 / len1) * cr;
+    const s2x = p1.x + (dx2 / len2) * cr;
+    const s2y = p1.y + (dy2 / len2) * cr;
+    if (segs.length === 0) {
+      segs.push(`M ${s1x.toFixed(1)} ${s1y.toFixed(1)}`);
+    } else {
+      segs.push(`L ${s1x.toFixed(1)} ${s1y.toFixed(1)}`);
+    }
+    segs.push(`Q ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} ${s2x.toFixed(1)} ${s2y.toFixed(1)}`);
+  }
+  if (segs.length === 0) return "";
+  segs.push("Z");
+  return segs.join(" ");
+}
+
+/**
+ * Analyzes angular free coastline around `nodes[index]` for adaptive outer/inner star-orbit grading:
+ * - `maxFreeDeg < 45` -> `"enclosed"` (fade outer orbit to 0, relay load arc onto concentric inner ring)
+ * - `45 <= maxFreeDeg <= 130` -> `"semi"` (local open outer star-orbit along the free shore)
+ * - `maxFreeDeg > 130` -> `"open"` (graceful outer orbital crescent on free flank)
+ *
+ * @param {number} index
+ * @param {readonly { x: number, y: number, r: number }[]} nodes
+ * @param {{ left: number, right: number, top: number, bottom: number }} bounds
+ * @param {typeof SOFT_COSMOS_CONFIG} [cfg]
+ * @returns {{ mode: "open" | "semi" | "enclosed", maxFreeDeg: number, startRad: number, endRad: number, orbitR: number }}
+ */
+export function analyzeCoastlineExposure(index, nodes, bounds, cfg = SOFT_COSMOS_CONFIG) {
+  const me = nodes[index];
+  if (me === undefined) {
+    return { mode: "enclosed", maxFreeDeg: 0, startRad: 0, endRad: 0, orbitR: 60 };
+  }
+  const S = cfg.COAST_SAMPLES ?? SOFT_COSMOS_CONFIG.COAST_SAMPLES;
+  const gap = cfg.GAP ?? SOFT_COSMOS_CONFIG.GAP;
+  const orbitR = me.r + (cfg.OUTER_ORBIT_OFFSET ?? SOFT_COSMOS_CONFIG.OUTER_ORBIT_OFFSET);
+  const stepRad = (Math.PI * 2) / S;
+
+  /** @type {{ nx: number, ny: number, limit: number }[]} */
+  const planes = [];
+  for (let j = 0; j < nodes.length; j++) {
+    if (j === index) continue;
+    const other = /** @type {{ x: number, y: number, r: number }} */ (nodes[j]);
+    const dx = other.x - me.x;
+    const dy = other.y - me.y;
+    const d = Math.hypot(dx, dy);
+    if (d >= me.r + other.r + gap + 24) continue;
+    const safeD = Math.max(1e-3, d);
+    const nx = d > 1e-3 ? dx / safeD : index < j ? 1 : -1;
+    const ny = d > 1e-3 ? dy / safeD : 0;
+    let cut = (safeD * safeD + me.r * me.r - other.r * other.r) / (2 * safeD);
+    cut = Math.max(me.r * 0.45, Math.min(safeD - other.r * 0.45, cut)) - gap * 0.5;
+    planes.push({ nx, ny, limit: cut - 4 });
+  }
+
+  /** @type {boolean[]} */
+  const freeMask = new Array(S);
+  let freeCount = 0;
+  for (let k = 0; k < S; k++) {
+    const ang = k * stepRad;
+    const ux = Math.cos(ang);
+    const uy = Math.sin(ang);
+    const px = me.x + ux * orbitR;
+    const py = me.y + uy * orbitR;
+    let blocked =
+      px < bounds.left + 2 ||
+      px > bounds.right - 2 ||
+      py < bounds.top + 2 ||
+      py > bounds.bottom - 2;
+    if (!blocked) {
+      for (const pl of planes) {
+        if (orbitR * (ux * pl.nx + uy * pl.ny) > pl.limit) {
+          blocked = true;
+          break;
+        }
+      }
+    }
+    freeMask[k] = !blocked;
+    if (!blocked) freeCount++;
+  }
+
+  if (freeCount === 0) {
+    return { mode: "enclosed", maxFreeDeg: 0, startRad: 0, endRad: 0, orbitR };
+  }
+
+  if (freeCount === S) {
+    const maxSpan = ((cfg.MAX_OPEN_ARC_DEG ?? 204) * Math.PI) / 180;
+    const mid = -Math.PI * 0.72;
+    return {
+      mode: "open",
+      maxFreeDeg: 360,
+      startRad: mid - maxSpan / 2,
+      endRad: mid + maxSpan / 2,
+      orbitR,
+    };
+  }
+
+  const firstBlocked = freeMask.indexOf(false);
+  /** @type {{ startIdx: number, len: number }[]} */
+  const runs = [];
+  let curStart = -1;
+  let curLen = 0;
+  for (let offset = 1; offset <= S; offset++) {
+    const idx = (firstBlocked + offset) % S;
+    if (freeMask[idx]) {
+      if (curStart === -1) curStart = idx;
+      curLen++;
+    } else if (curStart !== -1) {
+      runs.push({ startIdx: curStart, len: curLen });
+      curStart = -1;
+      curLen = 0;
+    }
+  }
+  if (curStart !== -1) runs.push({ startIdx: curStart, len: curLen });
+
+  let best = /** @type {{ startIdx: number, len: number }} */ (runs[0]);
+  const upperPrefScore = (/** @type {{ startIdx: number, len: number }} */ r) => {
+    const midAng = (r.startIdx + r.len / 2) * stepRad;
+    return r.len * (360 / S) + -Math.sin(midAng) * 6;
+  };
+  for (let i = 1; i < runs.length; i++) {
+    const cand = /** @type {{ startIdx: number, len: number }} */ (runs[i]);
+    if (upperPrefScore(cand) > upperPrefScore(best)) best = cand;
+  }
+
+  const maxFreeDeg = Math.round(best.len * (360 / S));
+  const minArc = cfg.MIN_OUTER_ARC_DEG ?? SOFT_COSMOS_CONFIG.MIN_OUTER_ARC_DEG;
+  const semiMax = cfg.SEMI_MAX_DEG ?? SOFT_COSMOS_CONFIG.SEMI_MAX_DEG;
+  if (maxFreeDeg < minArc) {
+    return { mode: "enclosed", maxFreeDeg, startRad: 0, endRad: 0, orbitR };
+  }
+
+  const rawStart = best.startIdx * stepRad;
+  const rawSpan = best.len * stepRad;
+  const trim = Math.min((12 * Math.PI) / 180, rawSpan * 0.14);
+  let span = Math.max(0.2, rawSpan - trim * 2);
+  const maxAllowed = ((cfg.MAX_OPEN_ARC_DEG ?? 204) * Math.PI) / 180;
+  const mid = rawStart + rawSpan / 2;
+  if (span > maxAllowed) span = maxAllowed;
+
+  return {
+    mode: maxFreeDeg <= semiMax ? "semi" : "open",
+    maxFreeDeg,
+    startRad: mid - span / 2,
+    endRad: mid + span / 2,
+    orbitR,
+  };
+}
+
+/**
+ * Formats an SVG circular arc `<path>` from `startRad` to `endRad` (clockwise in screen space).
+ * @param {number} cx
+ * @param {number} cy
+ * @param {number} r
+ * @param {number} startRad
+ * @param {number} endRad
+ */
+export function arcPathD(cx, cy, r, startRad, endRad) {
+  const span = endRad - startRad;
+  if (Math.abs(span) < 0.02 || r <= 0) return "";
+  const sx = cx + Math.cos(startRad) * r;
+  const sy = cy + Math.sin(startRad) * r;
+  const ex = cx + Math.cos(endRad) * r;
+  const ey = cy + Math.sin(endRad) * r;
+  const large = Math.abs(span) > Math.PI ? 1 : 0;
+  const sweep = span >= 0 ? 1 : 0;
+  return `M ${sx.toFixed(1)} ${sy.toFixed(1)} A ${r.toFixed(1)} ${r.toFixed(1)} 0 ${large} ${sweep} ${ex.toFixed(1)} ${ey.toFixed(1)}`;
+}
+
+/**
+ * Advances the spring-damped soft-body physics simulation by one clamped frame step `dt`.
+ * Mutates `nodes` in place and returns `{ maxSpeed, settled }`.
+ *
+ * @param {{ x: number, y: number, vx: number, vy: number, r: number }[]} nodes
+ * @param {number} rawDtSec
+ * @param {{ x: number, y: number }} center
+ * @param {{ left: number, right: number, top: number, bottom: number }} bounds
+ * @param {{
+ *   draggedIdx?: number,
+ *   breatheIdx?: number,
+ *   packFactor?: number,
+ *   cfg?: typeof SOFT_COSMOS_CONFIG,
+ * }} [opts]
+ */
+export function stepSoftCosmosPhysics(nodes, rawDtSec, center, bounds, opts = {}) {
+  const cfg = opts.cfg ?? SOFT_COSMOS_CONFIG;
+  const dt = Math.min(0.05, Math.max(0.001, rawDtSec));
+  const draggedIdx = opts.draggedIdx ?? -1;
+  const breatheIdx = opts.breatheIdx ?? -1;
+  const packFactor = opts.packFactor ?? cfg.PACK_FACTOR;
+  const damp = Math.exp(-cfg.DAMPING_RATE * dt);
+  const n = nodes.length;
+
+  /** @type {number[]} */
+  const fx = new Array(n).fill(0);
+  /** @type {number[]} */
+  const fy = new Array(n).fill(0);
+
+  for (let i = 0; i < n; i++) {
+    const a = /** @type {{ x: number, y: number, vx: number, vy: number, r: number }} */ (nodes[i]);
+    if (i !== draggedIdx) {
+      fx[i] += (center.x - a.x) * cfg.CENTER_PULL;
+      fy[i] += (center.y - a.y) * cfg.CENTER_PULL;
+    }
+    for (let j = i + 1; j < n; j++) {
+      const b = /** @type {{ x: number, y: number, vx: number, vy: number, r: number }} */ (
+        nodes[j]
+      );
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const rawD = Math.hypot(dx, dy);
+      const d = Math.max(1e-2, rawD);
+      const nx = rawD > 1e-2 ? dx / d : 1;
+      const ny = rawD > 1e-2 ? dy / d : 0;
+      const breatheExtra =
+        breatheIdx >= 0 && (i === breatheIdx || j === breatheIdx) ? cfg.HOVER_BREATHE_PX : 0;
+      const target = (a.r + b.r) * packFactor + breatheExtra;
+      if (d < target) {
+        const push = (target - d) * cfg.REPULSION_K;
+        if (i !== draggedIdx) {
+          fx[i] -= nx * push;
+          fy[i] -= ny * push;
+        }
+        if (j !== draggedIdx) {
+          fx[j] += nx * push;
+          fy[j] += ny * push;
+        }
+      } else if (
+        breatheExtra === 0 &&
+        i !== draggedIdx &&
+        j !== draggedIdx &&
+        d < target * cfg.NEAR_ATTRACT_MULT
+      ) {
+        const pull = (d - target) * cfg.NEAR_ATTRACT_K;
+        fx[i] += nx * pull;
+        fy[i] += ny * pull;
+        fx[j] -= nx * pull;
+        fy[j] -= ny * pull;
+      }
+    }
+  }
+
+  let maxSpeed = 0;
+  for (let i = 0; i < n; i++) {
+    const node = /** @type {{ x: number, y: number, vx: number, vy: number, r: number }} */ (
+      nodes[i]
+    );
+    if (i === draggedIdx) {
+      node.vx = 0;
+      node.vy = 0;
+      continue;
+    }
+    node.vx = (node.vx + /** @type {number} */ (fx[i]) * dt) * damp;
+    node.vy = (node.vy + /** @type {number} */ (fy[i]) * dt) * damp;
+    node.x += node.vx * dt * cfg.VEL_SCALE;
+    node.y += node.vy * dt * cfg.VEL_SCALE;
+
+    const pad = node.r * 0.65;
+    const minX = bounds.left + pad;
+    const maxX = bounds.right - pad;
+    const minY = bounds.top + pad;
+    const maxY = bounds.bottom - pad;
+    if (node.x < minX) {
+      node.x = minX;
+      if (node.vx < 0) node.vx *= -0.25;
+    } else if (node.x > maxX) {
+      node.x = maxX;
+      if (node.vx > 0) node.vx *= -0.25;
+    }
+    if (node.y < minY) {
+      node.y = minY;
+      if (node.vy < 0) node.vy *= -0.25;
+    } else if (node.y > maxY) {
+      node.y = maxY;
+      if (node.vy > 0) node.vy *= -0.25;
+    }
+
+    const spd = Math.hypot(node.vx, node.vy);
+    if (spd > maxSpeed) maxSpeed = spd;
+  }
+
+  const settled = draggedIdx < 0 && maxSpeed < cfg.SLEEP_VEL;
+  if (settled) {
+    for (const node of nodes) {
+      node.vx = 0;
+      node.vy = 0;
+    }
+  }
+  return { maxSpeed, settled };
 }

@@ -3630,4 +3630,131 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       dom.restore();
     }
   });
+
+  it("renders borderless single-clip frosted-grain Morandi pebbles and supports draggable resource cards", () => {
+    const dom = installFakeDom(["cosmos-viewport", "cosmos-stage", "cosmos-tooltip"]);
+    try {
+      const vp = dom.el("cosmos-viewport") as unknown as Record<string, unknown>;
+      const stage = dom.el("cosmos-stage");
+      const tip = dom.el("cosmos-tooltip") as unknown as Record<string, unknown>;
+      vp["clientWidth"] = 1200;
+      vp["clientHeight"] = 620;
+      vp["getBoundingClientRect"] = () => ({ left: 0, top: 0, width: 1200, height: 620 });
+      tip["style"] = {};
+      tip["offsetWidth"] = 200;
+      tip["offsetHeight"] = 48;
+
+      const savedLog: Map<string, { x: number; y: number }>[] = [];
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: vp as never,
+        stageEl: stage as never,
+        tooltipEl: tip as never,
+        currentLine: "alpha",
+        islands: [
+          {
+            line: "alpha",
+            mode: "star",
+            team: false,
+            hubName: "hub",
+            seats: [
+              { seat: "hub", state: "working" },
+              { seat: "ui", state: "idle" },
+            ],
+            blockedCount: 0,
+            workingCount: 1,
+            waitCount: 0,
+            doneTasks: 1,
+            totalTasks: 2,
+          },
+          {
+            line: "beta",
+            mode: "mesh",
+            team: false,
+            hubName: null,
+            seats: [{ seat: "qa", state: "blocked" }],
+            blockedCount: 1,
+            workingCount: 0,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: {
+          devices: [
+            {
+              id: "dev:mac",
+              kind: "device",
+              label: "mac-studio",
+              sub: "LOCAL",
+              level: "ok",
+              local: true,
+              contended: true,
+              totalSeats: 3,
+              lines: [
+                { line: "alpha", seats: 2, working: 1, blocked: 0 },
+                { line: "beta", seats: 1, working: 0, blocked: 1 },
+              ],
+            },
+          ],
+          quotas: [],
+        },
+        offsets: new Map(),
+        focusKey: null,
+        onPositionsChange: (m) => savedLog.push(new Map(m)),
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+
+      const svg = stage.children[0];
+      assert.ok(svg !== undefined && svg.tag === "svg");
+      // Cached seamless 180x180 pure-SVG film-grain pattern & single-clip borderless surfaces
+      const grainPat = dom.findAll(
+        svg,
+        (n) => n.tag === "pattern" && n.attrs["id"] === "c-grain-tile",
+      )[0];
+      assert.ok(grainPat !== undefined, "cached SVG film-grain pattern must be mounted");
+      const surfaces = dom.findAll(svg, (n) => n.attrs["data-pebble-surface"] !== undefined);
+      assert.equal(surfaces.length, 2);
+      assert.ok(
+        surfaces.every((s) => (s.attrs["clip-path"] ?? "").startsWith("url(#c-pclip-")),
+        "every pebble surface must clip through a single silhouette path (zero anti-alias fringe)",
+      );
+      const grainRects = dom.findAll(svg, (n) => n.attrs["class"] === "c-pebble-grain");
+      assert.equal(grainRects.length, 2);
+      assert.ok(grainRects.every((r) => r.attrs["fill"] === "url(#c-grain-tile)"));
+
+      // Resource card drag translates the card and persists `res:<id>` coordinates
+      const resEl = dom.findAll(svg, (n) => n.attrs["data-cosmos-res"] === "dev:mac")[0];
+      assert.ok(resEl !== undefined);
+      (svg as unknown as Record<string, unknown>)["getBoundingClientRect"] = () => ({
+        left: 0,
+        top: 0,
+        width: 1200,
+        height: 620,
+      });
+      resEl.listeners["pointerdown"]?.[0]?.({
+        button: 0,
+        pointerId: 1,
+        clientX: 600,
+        clientY: 500,
+        preventDefault: () => {},
+        stopPropagation: () => {},
+      } as never);
+      resEl.listeners["pointermove"]?.[0]?.({
+        pointerId: 1,
+        pointerType: "mouse",
+        buttons: 1,
+        clientX: 680,
+        clientY: 460,
+      } as never);
+      resEl.listeners["pointerup"]?.[0]?.({ pointerId: 1 } as never);
+      assert.ok(savedLog.length >= 1, "dragging resource card must persist updated position");
+      assert.ok(savedLog[savedLog.length - 1]?.has("res:dev:mac"));
+      assert.ok((resEl.attrs["transform"] ?? "").startsWith("translate("));
+    } finally {
+      dom.restore();
+    }
+  });
 });

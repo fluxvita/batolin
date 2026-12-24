@@ -766,6 +766,119 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.equal(cosmosCheck.toolsDisplay, "none");
       assert.equal(cosmosCheck.minimapDisplay, "none");
       await assertNoVisibleHidden("overview");
+      await cdp.waitFor('document.querySelectorAll("#cosmos-stage [data-const-line]").length >= 3');
+
+      // Verify Power-Voronoi Morandi pebbles, cached grain, full-viewport bounds, #568 hover recovery, and drag
+      const pebbleCheck = await cdp.eval<{
+        islandCount: number;
+        surfaceCount: number;
+        hasGrainPattern: boolean;
+        fillStrokeWidth: string;
+        vpW: number;
+        vpH: number;
+        svgW: number;
+        svgH: number;
+      }>(`(() => {
+        const vp = document.getElementById("cosmos-viewport").getBoundingClientRect();
+        const svg = document.querySelector("#cosmos-stage svg");
+        const sr = svg.getBoundingClientRect();
+        const fill = svg.querySelector(".c-pebble-fill");
+        return {
+          islandCount: svg.querySelectorAll("[data-const-line]").length,
+          surfaceCount: svg.querySelectorAll(".c-pebble-surface[clip-path]").length,
+          hasGrainPattern: svg.querySelector("pattern#c-grain-tile") !== null,
+          fillStrokeWidth: fill ? getComputedStyle(fill).strokeWidth : "",
+          vpW: Math.round(vp.width),
+          vpH: Math.round(vp.height),
+          svgW: Math.round(sr.width),
+          svgH: Math.round(sr.height),
+        };
+      })()`);
+      assert.ok(pebbleCheck.islandCount >= 3, "overview must render multi-line pebble islands");
+      assert.equal(pebbleCheck.surfaceCount, pebbleCheck.islandCount);
+      assert.equal(pebbleCheck.hasGrainPattern, true, "cached SVG film-grain tile must be present");
+      assert.equal(
+        pebbleCheck.fillStrokeWidth,
+        "0px",
+        "pebbles must remain borderless (0px stroke)",
+      );
+      assert.ok(
+        pebbleCheck.svgW >= pebbleCheck.vpW - 8 && pebbleCheck.svgH >= pebbleCheck.vpH - 8,
+        `pebble cosmos SVG must fill viewport: ${JSON.stringify(pebbleCheck)}`,
+      );
+
+      // PR #568 anti-regression: hovering an island highlights tethers & dims siblings; leaving restores all
+      const hoverPts = await cdp.eval<{ ix: number; iy: number; bx: number; by: number }>(`(() => {
+        const isl = document.querySelector("#cosmos-stage [data-const-line]");
+        const ir = isl.getBoundingClientRect();
+        const vr = document.getElementById("cosmos-viewport").getBoundingClientRect();
+        return {
+          ix: ir.left + ir.width / 2,
+          iy: ir.top + ir.height / 2,
+          bx: vr.left + 12,
+          by: vr.top + 12,
+        };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: hoverPts.ix,
+        y: hoverPts.iy,
+      });
+      await cdp.waitFor('document.querySelectorAll("#cosmos-stage .c-island.is-dim").length >= 1');
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: hoverPts.bx,
+        y: hoverPts.by,
+      });
+      await cdp.waitFor('document.querySelectorAll("#cosmos-stage .c-island.is-dim").length === 0');
+      const dimAfterLeave = await cdp.eval<number>(
+        'document.querySelectorAll("#cosmos-stage .is-dim").length',
+      );
+      assert.equal(dimAfterLeave, 0, "leaving a pebble island must clear every dimmed node (#568)");
+
+      // Real pointer drag on a pebble island moves it smoothly and persists to sessionStorage
+      const beforeTx = await cdp.eval<string>(
+        'document.querySelector("#cosmos-stage [data-const-line] .c-isl-content").getAttribute("transform") ?? ""',
+      );
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: hoverPts.ix,
+        y: hoverPts.iy,
+      });
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x: hoverPts.ix,
+        y: hoverPts.iy,
+        button: "left",
+        clickCount: 1,
+      });
+      for (let s = 1; s <= 5; s++) {
+        await cdp.send("Input.dispatchMouseEvent", {
+          type: "mouseMoved",
+          x: hoverPts.ix + s * 18,
+          y: hoverPts.iy - s * 8,
+          buttons: 1,
+        });
+      }
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: hoverPts.ix + 90,
+        y: hoverPts.iy - 40,
+        button: "left",
+        clickCount: 1,
+      });
+      await new Promise((r) => setTimeout(r, 120));
+      const afterDrag = await cdp.eval<{ tx: string; persisted: boolean }>(`({
+        tx: document.querySelector("#cosmos-stage [data-const-line] .c-isl-content").getAttribute("transform") ?? "",
+        persisted: Boolean(sessionStorage.getItem("batolin.ui.cosmos.pos.v1")),
+      })`);
+      assert.notEqual(
+        afterDrag.tx,
+        beforeTx,
+        "dragging a pebble island must update its live geometry",
+      );
+      assert.equal(afterDrag.persisted, true, "dragged pebble positions persist in sessionStorage");
+
       await cdp.click("#const-exit-btn");
       await cdp.waitFor('document.getElementById("constellation-view").hidden');
       const backDisplay = await cdp.eval<string>(

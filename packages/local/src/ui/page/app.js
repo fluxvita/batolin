@@ -66,6 +66,7 @@ const PREF_DEFAULT_VIEW = "batolin.ui.defaultView";
 const PREF_QUIET_MODE = "batolin.ui.quietMode";
 const PREF_NOTIFY = "batolin.ui.notifyPrefs";
 const PREF_OFFSETS_PREFIX = "batolin.ui.offsets.";
+const PREF_COSMOS_POS = "batolin.ui.cosmos.pos.v1";
 const PREF_ARCHIVED_PREFIX = "batolin.ui.archived.";
 const PREF_SEEN_NUDGES_PREFIX = "batolin.ui.seenNudges.";
 
@@ -156,6 +157,47 @@ function loadNotifyPrefs() {
 /** @returns {"now" | "collab"} */
 function loadDefaultView() {
   return readPref(PREF_DEFAULT_VIEW) === "collab" ? "collab" : "now";
+}
+
+/** @returns {Map<string, { x: number, y: number }>} */
+function loadCosmosPositions() {
+  const raw = readPref(PREF_COSMOS_POS);
+  /** @type {Map<string, { x: number, y: number }>} */
+  const out = new Map();
+  if (!raw) return out;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed !== null && typeof parsed === "object") {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (
+          v !== null &&
+          typeof v === "object" &&
+          typeof (/** @type {any} */ (v).x) === "number" &&
+          typeof (/** @type {any} */ (v).y) === "number" &&
+          Number.isFinite(/** @type {any} */ (v).x) &&
+          Number.isFinite(/** @type {any} */ (v).y)
+        ) {
+          out.set(k, {
+            x: Math.round(/** @type {any} */ (v).x),
+            y: Math.round(/** @type {any} */ (v).y),
+          });
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed session position cache.
+  }
+  return out;
+}
+
+/** @param {Map<string, { x: number, y: number }>} posMap */
+function persistCosmosPositions(posMap) {
+  /** @type {Record<string, { x: number, y: number }>} */
+  const obj = {};
+  for (const [k, v] of posMap) {
+    obj[k] = { x: Math.round(v.x), y: Math.round(v.y) };
+  }
+  writePref(PREF_COSMOS_POS, JSON.stringify(obj));
 }
 
 /** @param {number} bytes */
@@ -313,6 +355,8 @@ const page = {
   permDryVerdict: null,
   /** @type {Map<string, { dx: number, dy: number }>} */
   cosmosOffsets: new Map(),
+  /** @type {Map<string, { x: number, y: number }>} */
+  cosmosPositions: loadCosmosPositions(),
   /** @type {string | null} */
   cosmosFocusKey: null,
   showRules: true,
@@ -1661,7 +1705,12 @@ function renderAll() {
         islands,
         resources,
         offsets: page.cosmosOffsets,
+        savedPositions: page.cosmosPositions,
         focusKey: page.cosmosFocusKey,
+        onPositionsChange: (posMap) => {
+          page.cosmosPositions = new Map(posMap);
+          persistCosmosPositions(page.cosmosPositions);
+        },
         onFocusChange: (k) => {
           page.cosmosFocusKey = k;
         },
