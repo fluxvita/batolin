@@ -14,6 +14,7 @@ import { waitingProposals } from "../doctor-lan.ts";
 import { remoteWildcardLine, wildcardLine } from "../doctor-wildcard.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { visible } from "../picker.ts";
+import { blockedNote } from "../reply-blocked.ts";
 import { duration, onLine, str, waitingForSession } from "../text.ts";
 import { unclaimedNameLine, unclaimedNames } from "../unclaimed-names.ts";
 import { shown } from "./doctor.ts";
@@ -77,6 +78,7 @@ function note(o: StateObject): string {
   if (typeof o["name_mismatch"] === "string") {
     parts.push(`its session is named ${shown(o["name_mismatch"])}`);
   }
+  if (typeof o["reply_blocked"] === "string") parts.push(blockedNote(o["reply_blocked"]));
   const launcher = waitingForSession(o["launcher"], o.seat, o.line) ?? launcherText(o["launcher"]);
   if (launcher !== null) parts.push(`launcher: ${launcher}`);
   if (typeof o["unconfirmed"] === "number" && o["unconfirmed"] > 0) {
@@ -342,6 +344,7 @@ export function showSeat(o: StateObject): string {
     `waiting for: ${shown(String(o["waiting_for"] ?? "-"))}`,
     `same-name sessions: ${list(sameName.map((s) => `${seen(s.name)} (session ${seen(s.session_id)}${s.pid === null ? "" : `, pid ${s.pid}`})`))}`,
     `session name: ${typeof o["name_mismatch"] === "string" ? `${shown(o["name_mismatch"])} (not this seat's)` : "-"}`,
+    ...(typeof o["reply_blocked"] === "string" ? [blockedNote(o["reply_blocked"])] : []),
     `launcher: ${waitingForSession(o["launcher"], o.seat, o.line) ?? launcherText(o["launcher"]) ?? "-"}`,
     `open: ${open === null ? "-" : openText(open)}`,
     ...(attach === undefined ? [] : [`attach: ${attach === null ? "-" : openText(attach)}`]),

@@ -79,6 +79,8 @@ async function setup(
     isAccount?: ChannelOptions["isAccount"];
     /** dsh's defineTool refuses the tool (a dsh the tool's definition does not suit). */
     defineToolThrows?: string;
+    /** The tools dsh offers an agent (its registry's getAll); not given: a dsh without it. */
+    offered?: (agent: unknown) => { name: string }[];
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "bl-dplg-"));
@@ -130,6 +132,7 @@ async function setup(
       if (name === "sessionTitle") return { get: () => ({ title: "default:review" }) };
       if (name === "tools") {
         return {
+          ...(o.offered === undefined ? {} : { getAll: o.offered }),
           register: (tool: Tool) => {
             tools.push(tool);
             return () => {
@@ -216,6 +219,7 @@ test("it connects (retrying until the adapter listens), says hello, and reports 
     title: "default:review",
     status: "running",
     cwd: "/work",
+    tool: null,
   });
 });
 
@@ -329,6 +333,36 @@ test("titles, turn ends and approvals are passed on; a disposed agent's session 
   ]);
   s.emit("agent/disposed", { agent: a });
   await until(() => s.channel.sessions().size === 0);
+});
+
+// Fails if a session is not said to be with or without batolin's tool by the tools dsh offers it
+// (one that runs code calls the others, so it is with); if what cannot be told is said to be
+// without; or if a change of them while the session is open is not told (4.11 "dsh").
+test("whether a session has the tool: by what dsh offers it, told anew when that changes", async (t) => {
+  const offers = new Map<string, string[] | null>([
+    [S1, ["read", "batolin"]],
+    [S2, ["web_search", "web_fetch"]],
+  ]);
+  const s = await setup(t, {
+    offered: (a) => {
+      const names = offers.get((a as { session: { id: string } }).session.id);
+      if (names == null) throw new Error("no root registry");
+      return names.map((name) => ({ name }));
+    },
+  });
+  await s.channel.listen();
+  s.start();
+  for (const id of [S1, S2]) s.emit("agent/created", { agent: agent(id) });
+  const told = () =>
+    [S1, S2].map((id) => [...s.channel.sessions().values()].find((x) => x.sessionId === id)?.tool);
+  const becomes = (...is: unknown[]) => until(() => JSON.stringify(told()) === JSON.stringify(is));
+  await becomes(true, false);
+  offers.set(S1, ["run_code"]).set(S2, null);
+  s.emit("tools/change");
+  await becomes(true, null);
+  offers.set(S1, []).set(S2, ["batolin"]);
+  s.emit("tools/change");
+  await becomes(false, true);
 });
 
 // Fails if a session already open when the plugin comes up (dsh-tui composes the profile after

@@ -812,6 +812,35 @@ test("the plugin away: no push; back: now and turn again", async (t) => {
   assert.deepEqual(pushes(p), ["now,turn", "", "now,turn"]);
 });
 
+// Fails if a session without batolin's tool is claimed by its title, or not listed as one that
+// cannot answer; if one that is a seat is still pushed to once it lost the tool, or not again once
+// it has it; or if one whose tool is not known (null, an older plugin) is taken for one without.
+test("a session without batolin's tool: not claimed, not pushed to, listed so", async (t) => {
+  const p = await pluginRig(t, (op) => (op === "adapter.claim" ? { instance: "2.1" } : {}));
+  const S = { session_id: S2, title: "default:review" };
+  const say = (tool: unknown) => p.send({ type: "sessions", sessions: [{ ...S, tool }] });
+  const last = () =>
+    (p.ops("adapter.sessions").at(-1)?.params["sessions"] as Record<string, unknown>[])?.[0];
+  const listed = async (is: string | undefined) => {
+    await eventually(() => last() !== undefined && last()?.["reply_blocked"] === is);
+    assert.deepEqual([last()?.["session_id"], last()?.["reply_blocked"]], [S2, is]);
+  };
+  say(false);
+  await listed("no_tool");
+  await p.adapter.scanOnce();
+  assert.equal(p.ops("adapter.claim").length, 0);
+  say(null);
+  await listed(undefined);
+  await eventually(() => p.ops("adapter.claim").length === 1);
+  await eventually(() => pushes(p).join("|") === "now,turn");
+  say(false);
+  await listed("no_tool");
+  await eventually(() => pushes(p).length === 2);
+  say(true);
+  await eventually(() => pushes(p).length === 3);
+  assert.deepEqual(pushes(p), ["now,turn", "", "now,turn"]);
+});
+
 // Fails if a batch for a session whose plugin is away is answered failed before the local process
 // is told nothing can be sent (it would push it again at once, until given up); or if a new
 // instance (a rename) is not told what can be sent to it.

@@ -102,6 +102,31 @@ test("seatChecks: a dsh seat: only one its plugin does not reach, and no hook", 
   assert.doesNotMatch(found?.message ?? "", /hook/);
 });
 
+// Fails if a seat whose session cannot answer is not warned of, with what to do for that reason, or
+// one for a reason not known here is told what to do for another.
+test("seatChecks: a seat whose session cannot answer, by the reason", () => {
+  const of = (reply_blocked: string | null) =>
+    seatChecks([seat({ instance: "1.1", host: "dsh", open: {}, reply_blocked })]);
+  assert.deepEqual(of(null), []);
+  const [tool, ...more] = of("no_tool");
+  const unreached = {
+    instance: "1.1",
+    host: "dsh",
+    open: null,
+    capabilities: { push: [], take: [] },
+  };
+  const both = seatChecks([seat({ ...unreached, reply_blocked: "no_tool" })]);
+  assert.deepEqual(
+    both.map((f) => f.code),
+    ["reply_blocked"],
+    "not said to be closed as well",
+  );
+  assert.deepEqual([tool?.level, tool?.code, more.length], ["warning", "reply_blocked", 0]);
+  assert.match(tool?.message ?? "", /has no batolin tool.*Standard mode/);
+  assert.doesNotMatch(of("other")[0]?.message ?? "", /Standard/);
+  assert.match(of("other")[0]?.message ?? "", /\(other\): update batolin/);
+});
+
 // Fails if a seat failed with host_untrusted is not told to trust the directory (named) and
 // clear the seat, or a name with control characters is shown as it is.
 test("seatChecks: a seat failed because the host was not trusted", () => {

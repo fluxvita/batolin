@@ -680,6 +680,8 @@ export class DshAdapter {
             status: s.status ?? "idle",
             state: null,
             host_env: this.envOf(s.dshHome),
+            // It would receive and not answer (4.11 "dsh").
+            ...(s.tool === false ? { reply_blocked: "no_tool" } : {}),
           })),
         ],
         // Each account whose sessions were read in full; one that could not be read lists no
@@ -690,11 +692,14 @@ export class DshAdapter {
       });
       this.channel?.reported(processes);
       // Reached through their plugin from here on: the local process has judged their titles.
-      this.reachable = pluginIds;
+      // One without batolin's tool is sent nothing: it could not answer.
+      this.reachable = new Set(fromPlugin.filter((s) => s.tool !== false).map((s) => s.sessionId));
       const { not_seats: not } = (answer ?? {}) as { not_seats?: unknown };
       this.notSeats = Array.isArray(not) ? (not as NotSeat[]) : [];
       for (const s of fromPlugin) {
-        if (!this.owned.has(s.sessionId)) await this.claim(link, s);
+        if (!this.owned.has(s.sessionId)) {
+          if (s.tool !== false) await this.claim(link, s);
+        }
         // Held already (an adapter restarted: the instance came back with the list): reached
         // through the plugin again.
         else if (!this.held.has(s.sessionId)) {
