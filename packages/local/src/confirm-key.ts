@@ -362,7 +362,7 @@ export async function unlockConfirmKeyAsync(
 function openConfirmKey(file: ConfirmKeyFile, key: Buffer): KeyObject {
   const wrong = () =>
     new WrongPassphraseError(
-      "the passphrase is not this device's, or the confirm key file was changed",
+      "that is not the batolin passphrase of this computer, or the confirm key file was changed",
     );
   const data = Buffer.from(file.ciphertext, "base64url");
   let plain: Buffer;

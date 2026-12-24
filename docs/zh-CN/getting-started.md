@@ -315,7 +315,7 @@ btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provide
 - 在 `box` 上选「Start a hub on this computer」（在这台上起中枢）：它起中枢，共享你选的一条 line 或者新建一条（`team`），然后等另一台电脑来加入，来了就请你批准。
 - 在 `laptop` 上选「Join a hub that is there already」（加入已有的中枢）：它列出在附近找到的中枢，也可以输入地址；等批准之后，让你选要参加的 line。
 
-每个问题、口令和核对码都和下面各节里的一样，一样不少。中途停下时，做完的保留，再执行 `btl start --several` 就从那里接着做。
+每个问题、口令和核对码都和下面各节里的一样，一样不少。中途停下时，做完的保留，并写明还没做什么，再执行 `btl start --several` 就从那里接着做。
 
 ### 8.1 起中枢（在 box 上）
 
@@ -323,7 +323,7 @@ btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provide
 btl hub start
 ```
 
-第一次启动时设置中枢。它问管理员账号的名字（`The administrator's account name:`），以及这台设备的确认密钥的口令，问两次。不在终端里时，用 `--admin <名字>` 和 `--passphrase-file <路径>`（一个只有你能读的文件）给出。它听这台电脑以太网或无线网卡上的私有地址，端口 7443；有几个时会问选哪个，`--listen <地址>[:<端口>]` 可以指定一个。
+第一次启动时设置中枢。它问管理员账号的名字（`The administrator's account name:`），以及这台电脑的 batolin 口令，问两次：由你自己定，不是电脑的登录密码。它锁着这台设备的确认密钥。不在终端里时，用 `--admin <名字>` 和 `--passphrase-file <路径>`（一个只有你能读的文件）给出。它听这台电脑以太网或无线网卡上的私有地址，端口 7443；有几个时会问选哪个，`--listen <地址>[:<端口>]` 可以指定一个。
 
 ```
 the hub is running (pid 4039), listening on 127.0.0.1:7443, 192.168.1.20:7443
@@ -346,7 +346,7 @@ other devices join with: batolin device join --lan 192.168.1.20
 btl device join --lan 192.168.1.20
 ```
 
-不带地址时，它在网络里找中枢，列出来让你选。它为这台设备的确认密钥问一个新口令，问两次；这台电脑已经有确认密钥时，改为问那把密钥的口令。不在终端里时，给 `--passphrase-file <路径>` 和 `--account lan:<名字>`（你预期它被批准进的账号）。然后：
+不带地址时，它在网络里找中枢，列出来让你选。它为这台电脑问一个新的 batolin 口令，问两次；这台电脑已经有确认密钥时，改为问那把密钥的口令。不在终端里时，给 `--passphrase-file <路径>` 和 `--account lan:<名字>`（你预期它被批准进的账号）。然后：
 
 ```
 Check code (compare it there, do not type it): V6PEC-1MKA2
@@ -530,7 +530,7 @@ the other devices follow it on their own (hub.moved)
    btl device join --lan 192.168.1.21 --rejoin
    ```
 
-   它问这台设备的口令（它的确认密钥不变），再显示一个核对码，你照 8.3 用 `btl device approve` 比对、批准。它的名字和 line 照旧。
+   它问你在这台电脑上的 batolin 口令（确认密钥不变），再显示一个核对码，你照 8.3 用 `btl device approve` 比对、批准。它的名字和 line 照旧。
 
 ### 8.9 中枢的地址变了
 

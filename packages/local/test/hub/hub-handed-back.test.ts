@@ -6,7 +6,6 @@ import { EXIT } from "../../src/cli/command.ts";
 import { type CloudFile, writeCloudFile } from "../../src/cloud/cloud-file.ts";
 import { hubDir, hubStatus, runningHub } from "../../src/hub/lan/control.ts";
 import { setAsideDir } from "../../src/hub/lan/hand-back.ts";
-import { readHub } from "../../src/hub/lan/hub-data.ts";
 import { startLanHub } from "../../src/hub/lan/start.ts";
 import {
   arrives,
@@ -84,14 +83,7 @@ it("handed back at once: the device that was off all along comes back by itself"
   const named = `https://localhost:${boxAt.port}`;
   const tablet = await computer(t, "tablet", {
     addressCheck: (a) => (a === named ? null : LOOPBACK_TOO(a)),
-    // Its look for the hub finds what box's advertises (mDNS stood in for).
-    discover: async () => {
-      const hub = readHub(hubDir(box.home));
-      if (hub === null) return [];
-      const { network_id: networkId, certificate } = hub.file;
-      const fingerprint10 = certificate.fingerprint.slice(0, 10);
-      return [{ address: "localhost", port: boxAt.port, networkId, fingerprint10 }];
-    },
+    // Its look for the hub by mDNS finds nothing, as where multicast does not pass.
   });
   mkdirSync(join(box.home, "lines", "team"), { recursive: true, mode: 0o700 });
   writeFileSync(join(box.home, "lines", "team", "rules.json"), '{"version": 1}\n', {

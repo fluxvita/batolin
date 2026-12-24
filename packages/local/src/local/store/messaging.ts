@@ -482,12 +482,26 @@ export class Messaging {
     );
   }
 
+  /** Each seat's turn starts since this process began (line\0seat): how many, the last one's time. */
+  private readonly turns = new Map<string, { n: number; at: string }>();
+
+  private noteTurn(line: string, seat: string, at: string): void {
+    const k = `${line}\u0000${seat}`;
+    this.turns.set(k, { n: (this.turns.get(k)?.n ?? 0) + 1, at });
+  }
+
+  /** The seat's turn starts seen so far, to be compared with a later look; the last one's time. */
+  turnsSeen(line: string, seat: string): { n: number; at: string } {
+    return this.turns.get(`${line}\u0000${seat}`) ?? { n: 0, at: "" };
+  }
+
   /**
    * A turn started for the seat (4.14), at `at`: its deliveries handed before now to a host that
    * cannot confirm are finished; for every delivery handed and not yet past a turn start (one
    * awaiting an ack too), this is its turn start. Returns how many were finished.
    */
   markTurnSeen(line: string, seat: string, at: string = this.ts()): number {
+    this.noteTurn(line, seat, at);
     this.db
       .prepare(
         `UPDATE deliveries SET turn_started_at = ? WHERE line = ? AND seat = ?
@@ -722,6 +736,7 @@ export class Messaging {
    * cannot confirm is finished.
    */
   markBusyAfterIdle(line: string, seat: string, at: string = this.ts()): void {
+    this.noteTurn(line, seat, at);
     this.db
       .prepare(
         `UPDATE deliveries SET turn_started_at = ?1,

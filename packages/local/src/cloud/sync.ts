@@ -672,7 +672,7 @@ export class CloudSync {
     const out: string[] = [];
     for (const l of value) {
       if (l === "default") {
-        this.o.log(`cloud: ${where} names line default, which is only ever local (5.0); ignored`);
+        this.o.log(`cloud: ${where} names line default, which is only ever local; ignored`);
       } else if (!isName(l)) {
         this.o.log(`cloud: ${where} names ${show(l)}, not a line name; ignored`);
       } else {

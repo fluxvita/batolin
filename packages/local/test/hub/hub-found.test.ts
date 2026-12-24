@@ -40,6 +40,8 @@ async function lostDevice(
   r: Awaited<ReturnType<typeof rig>>,
   m: Member,
   pin: { der: Buffer; epoch: number },
+  /** Where it has the hub (nothing listens there by default), and what its look by mDNS finds. */
+  o: { port?: number; found?: () => "hub" | "nothing" } = {},
 ) {
   const sb = new Sandbox(t);
   const { kty, crv, x, y, d } = m.device.privateJwk as Record<string, string>;
@@ -49,7 +51,7 @@ async function lostDevice(
   writeCloudFile(sb.home, {
     // A name for this machine, not 127.0.0.1 (that address a device never changes: the hub's
     // own machine's): refused at once, then looked for.
-    origin: `https://localhost:${await deadPort()}`,
+    origin: `https://localhost:${o.port ?? (await deadPort())}`,
     device_id: m.device.id,
     device_name: "box",
     mode: "lan",
@@ -64,11 +66,14 @@ async function lostDevice(
     home: sb.home,
     version: "0.0.0-test",
     log: (l) => logs.push(l),
-    movedAddress: LOOPBACK_TOO,
+    // The name stands for an address other devices reach.
+    movedAddress: (a) =>
+      typeof a === "string" && a.startsWith("https://localhost:") ? null : LOOPBACK_TOO(a),
     findHub: {
-      discover: async () => [
-        { address: "127.0.0.1", port, networkId: NETWORK, fingerprint10: "x".repeat(10) },
-      ],
+      discover: async () =>
+        o.found?.() === "nothing"
+          ? []
+          : [{ address: "127.0.0.1", port, networkId: NETWORK, fingerprint10: "x".repeat(10) }],
     },
   });
   link.start();
@@ -124,6 +129,70 @@ describe("a device finding its LAN hub again (5.11 地址变了)", () => {
       d.logs.join("\n"),
     );
     assert.deepEqual([d.file()?.origin, d.file()?.epoch], [d.origin, 2]);
+  });
+
+  // Fails if a hub that is back at the address the device has, with another certificate, is not
+  // looked at there by itself where mDNS finds nothing (multicast does not pass); or is taken
+  // without a hub.moved the pinned one signed.
+  it("the hub back at its old address, no mDNS: followed by its hub.moved alone", async (t) => {
+    for (const signed of [true, false]) {
+      const r = await rig(t);
+      const old = makeCertificate("the-hub-before");
+      const at = Math.floor(Date.now() / 1000);
+      const content = {
+        ...{ v: 1 as const, network_id: NETWORK, epoch: 3, address: r.origin },
+        ...{ fingerprint: r.fingerprint, certificate: r.hub.der.toString("base64url") },
+        ...{ at, exp: at + 3600 },
+      };
+      // The hub in between signed it; the first one too, in `also`.
+      const by = (key: string) => signMoved(key, content);
+      const also = [by(signed ? old.keyPem : makeCertificate("a stranger").keyPem)];
+      const moved = { ...by(makeCertificate("in between").keyPem), also };
+      writeFileSync(join(r.dir, "moved.json"), JSON.stringify(moved), { mode: 0o600 });
+      const pin = { der: old.der, epoch: 1 };
+      let looks = 0;
+      const d = await lostDevice(t, r, r.members.admin, pin, {
+        port: Number(new URL(r.origin).port),
+        found: () => {
+          looks++;
+          return "nothing";
+        },
+      });
+      const its = () => [d.file()?.fingerprint, d.file()?.epoch];
+      if (signed) {
+        assert.ok(await until(() => d.file()?.epoch === 3), d.logs.join("\n"));
+        assert.deepEqual([...its(), looks], [r.fingerprint, 3, 0], "not by mDNS");
+      } else {
+        assert.ok(await until(() => looks > 0), "then looked for by mDNS");
+        assert.deepEqual(its(), [certificateFingerprint(old.der), 1]);
+        assert.match(d.logs.join("\n"), /not followed: the signature is not the pinned hub's/);
+      }
+      d.link.stop();
+    }
+  });
+
+  // Fails if the pinned hub, answering where it was, is "followed" to where it is, and the look
+  // by mDNS left out for it.
+  it("the pinned hub still at its address: nothing followed there, looked for by mDNS", async (t) => {
+    const r = await rig(t);
+    let looks = 0;
+    const d = await lostDevice(
+      t,
+      r,
+      r.members.admin,
+      { der: r.hub.der, epoch: 1 },
+      {
+        port: Number(new URL(r.origin).port),
+        found: () => {
+          looks++;
+          return "nothing";
+        },
+      },
+    );
+    const before = d.file();
+    assert.ok(await until(() => looks > 0), d.logs.join("\n"));
+    assert.deepEqual(d.file(), before);
+    assert.doesNotMatch(d.logs.join("\n"), /: following/);
   });
 
   // Fails if the signatures by an earlier certificate are shown past the content's exp, or not
