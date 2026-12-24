@@ -116,6 +116,11 @@ export class SeatAccess {
     return this.known.get(launch)?.blocked ?? null;
   }
 
+  /** Whether a launch's endpoint is open. */
+  has(launch: string): boolean {
+    return this.o.endpoints.path(launch) !== null;
+  }
+
   /** Closes what belongs to none of these launches: over, failed or replaced. */
   keep(launches: Iterable<string>): void {
     const live = new Set(launches);

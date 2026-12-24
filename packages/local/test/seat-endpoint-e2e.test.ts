@@ -212,7 +212,13 @@ test("a seat batolin starts: its launch's endpoint, until somebody joins the lin
     join(sb.home, "config.json"),
     JSON.stringify({
       version: 1,
-      seats: [{ line: "default", name: "coder", kind: "x", run: "always", start }],
+      seats: [
+        { line: "default", name: "coder", kind: "x", run: "always", start },
+        {
+          ...{ line: "default", name: "free", kind: "x", run: "always" },
+          start: { ...start, permission_mode: "open" },
+        },
+      ],
     }),
     { mode: 0o600 },
   );
@@ -221,12 +227,17 @@ test("a seat batolin starts: its launch's endpoint, until somebody joins the lin
   const conn = await sb.raw();
   t.after(() => conn.close());
   const modes = { permission_modes: ["look", "open"], seat_socket_modes: ["look"] };
-  const declaration = { ...testDeclaration("x", { instances: "per_batch" }), ...modes };
+  const declaration = {
+    ...testDeclaration("x", { instances: "per_batch", session_start_hint: false }),
+    ...modes,
+  };
   const client = { kind: "adapter", version: "0" };
   assert.equal((await conn.helloReply({ client, adapter: declaration }))["ok"], true);
   ok(await conn.request("adapter.attach"));
   await conn.next((f) => f["event"] === "instances");
-  const launch = (await conn.next((f) => f["event"] === "launch")) as unknown as {
+  const launched = (seat: string) =>
+    conn.next((f) => f["event"] === "launch" && f["seat"] === seat);
+  const launch = (await launched("coder")) as unknown as {
     launch: string;
     seat_socket: string | null;
     reply_blocked: string | null;
@@ -236,6 +247,9 @@ test("a seat batolin starts: its launch's endpoint, until somebody joins the lin
     assert.deepEqual([launch.seat_socket, launch.reply_blocked], [null, "platform"]);
     return;
   }
+  // One without a sandbox: nothing of an endpoint.
+  const free = await launched("free");
+  assert.equal("seat_socket" in free, false);
   const path = launch.seat_socket as string;
   assert.equal(launch.reply_blocked, null);
   assert.equal(launch.start.env["BATOLIN_SOCKET"], path);
@@ -245,6 +259,24 @@ test("a seat batolin starts: its launch's endpoint, until somebody joins the lin
       capabilities: { push: ["turn"], confirms: false },
     }),
   );
+  ok(
+    await conn.request("adapter.started", {
+      ...{ launch: free["launch"], session_id: "s-2", pid: null },
+      capabilities: { push: ["turn"], confirms: false },
+    }),
+  );
+  // What each is told as it is told its seat (4.6): only the one in a sandbox, what that reaches.
+  const person = await sb.raw();
+  t.after(() => person.close());
+  await person.helloReply();
+  const toldOf = async (seat: string) => {
+    const queued = ok(await person.request("queue.list", { seat })) as unknown as {
+      message: { body: string };
+    }[];
+    return queued.map((q) => q.message.body).find((b) => b.startsWith("this session is now seat"));
+  };
+  assert.match((await toldOf("coder")) ?? "", /nothing else on the network: .* in your reply\.\n$/);
+  assert.match((await toldOf("free")) ?? "", /^this session is now seat free .*batolin guide\n$/);
   const session = await RawConn.open(path);
   t.after(() => session.close());
   assert.equal(((await session.helloReply())["caller"] as { name: string }).name, "coder");
@@ -294,13 +326,10 @@ test("a seat batolin starts: its launch's endpoint, until somebody joins the lin
     events.map((e) => [e.type, e.line, e.seat, e.message]),
     [["degraded", "default", "coder", "collaborators"]],
   );
-  const person = await sb.raw();
-  t.after(() => person.close());
-  await person.helloReply();
   const queued = ok(await person.request("queue.list", { seat: "coder" })) as unknown as {
     message: { body: string };
   }[];
-  const notices = queued.map((q) => q.message.body).filter((b) => b.includes("sandbox"));
+  const notices = queued.map((q) => q.message.body).filter((b) => b.startsWith("other people"));
   assert.equal(notices.length, 1);
   assert.match(
     notices[0] ?? "",

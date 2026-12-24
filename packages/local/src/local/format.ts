@@ -540,7 +540,8 @@ export type Notice =
    */
   | { kind: "reply_closed"; seat: string; line: string }
   /** A session was taken for this seat (4.6, 4.13 as of !270): which seat it is now. */
-  | { kind: "claimed"; seat: string; line: string }
+  /** `ownEndpoint`: it is in a sandbox that reaches batolin, on an endpoint of its own, and no more. */
+  | { kind: "claimed"; seat: string; line: string; ownEndpoint?: boolean }
   /**
    * The state of a seat changed (`$sys.seat.<seat>`, 4.7): the body is one line, with the
    * launcher's code and its numbers, times and host kind (launcherNoticeFields: never `path`
@@ -717,7 +718,11 @@ export function notice(
         subject: inbox,
         body:
           `this session is now seat ${n.seat} on line ${n.line}; ` +
-          "for how to use batolin, run: batolin guide\n",
+          "for how to use batolin, run: batolin guide\n" +
+          (n.ownEndpoint === true
+            ? "This session's sandbox reaches batolin and nothing else on the network: installing " +
+              "packages or fetching pages will fail. If the work needs that, say so in your reply.\n"
+            : ""),
       };
     case "seat_state": {
       if (!STATES.has(n.state)) throw new Error(`not a state: ${n.state}`);

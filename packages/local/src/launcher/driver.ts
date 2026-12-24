@@ -726,9 +726,9 @@ export class Launcher implements AdapterListener {
   // ---- planning ----
 
   /** The endpoints of sandboxed seats (4.14): given once the local process has them. */
-  private access: Pick<SeatAccess, "open" | "keep" | "blocked"> | null = null;
+  private access: Pick<SeatAccess, "open" | "keep" | "blocked" | "has"> | null = null;
 
-  useSeatAccess(access: Pick<SeatAccess, "open" | "keep" | "blocked">): void {
+  useSeatAccess(access: Pick<SeatAccess, "open" | "keep" | "blocked" | "has">): void {
     this.access = access;
   }
 
@@ -736,6 +736,12 @@ export class Launcher implements AdapterListener {
   replyBlocked(line: string, seat: string, instance: string | null): string | null {
     const l = instance === null ? null : this.o.records.running(line, seat, instance);
     return l === null ? null : (this.access?.blocked(l.launch) ?? null);
+  }
+
+  /** Whether the seat's instance of ours reaches batolin on an endpoint of its own (4.14). */
+  ownEndpoint(line: string, seat: string): boolean {
+    const l = this.o.records.active().find((r) => r.line === line && r.seat === seat);
+    return l !== undefined && this.access?.has(l.launch) === true;
   }
 
   private planOnce(): void {

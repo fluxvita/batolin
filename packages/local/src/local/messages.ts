@@ -947,9 +947,9 @@ export class Messages {
    * seat, saying which seat on which line it now is. Passive as every `$sys` notice: it goes in
    * with the next batch, never waking the session for itself.
    */
-  claimedNotice(line: string, seat: string): void {
+  claimedNotice(line: string, seat: string, ownEndpoint = false): void {
     const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
-    this.sendNotice(line, rules, { kind: "claimed", seat, line });
+    this.sendNotice(line, rules, { kind: "claimed", seat, line, ownEndpoint });
   }
 
   /** A sandboxed seat's session no longer reaches batolin: somebody joined its line (4.11). */

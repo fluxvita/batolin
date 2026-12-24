@@ -509,7 +509,8 @@ export class LocalProcess {
     const messages = this.messages;
     // A session taken for a seat by its name is told which seat it now is (4.13 as of !270).
     if (this.adapters !== null && messages !== null) {
-      this.adapters.onClaimed = (line, seat) => messages.claimedNotice(line, seat);
+      this.adapters.onClaimed = (line, seat) =>
+        messages.claimedNotice(line, seat, this.launcher?.ownEndpoint(line, seat) === true);
       this.adapters.lineExists = (line) => line === "default" || this.lineExists(line);
     }
     // A session of a host that cannot hint at its start, registering itself (4.6, 4.14).
