@@ -141,7 +141,7 @@ export async function listenHere(ctx: CommandContext, sent = false): Promise<num
       if (Date.now() - lost >= listenHooks.reconnectMs) {
         say(
           "unreachable",
-          `batolin has not come back for ${Math.round(listenHooks.reconnectMs / 60_000)} minutes, and this no longer waits for messages; ${NOTHING} now`,
+          `batolin is not running, for ${Math.round(listenHooks.reconnectMs / 60_000)} minutes now, and this no longer waits for messages; ${NOTHING} here`,
         );
         return EXIT.unreachable;
       }

@@ -20,6 +20,8 @@ interface Seat {
   wokenAt: number | null;
   /** Since when it could wait again: its turn's end, or its command's going. */
   freeSince: number | null;
+  /** Its window is closed: there is nothing to give a while to. Until a command waits again. */
+  closed: boolean;
 }
 
 const key = (line: string, seat: string) => `${line}\u0000${seat}`;
@@ -31,6 +33,8 @@ export interface WindowListeningOptions {
   began: (line: string, seat: string) => void;
   /** Looks at what can go to the seat (Delivery.pushFor). */
   look: (line: string, seat: string) => void;
+  /** Whether the process of the window it waited in is gone, by the process table. */
+  gone?: (line: string, seat: string) => Promise<boolean>;
   now?: () => number;
   takeInMs?: number;
 }
@@ -51,7 +55,7 @@ export class WindowListening {
     const k = key(line, seat);
     let s = this.seats.get(k);
     if (s === undefined) {
-      s = { waiting: null, wokenAt: null, freeSince: null };
+      s = { waiting: null, wokenAt: null, freeSince: null, closed: false };
       this.seats.set(k, s);
     }
     return s;
@@ -78,6 +82,7 @@ export class WindowListening {
     };
     s.waiting = done;
     s.wokenAt = null;
+    s.closed = false;
     this.o.began(line, seat);
     this.o.look(line, seat);
     return () => done(null);
@@ -111,9 +116,27 @@ export class WindowListening {
     s.freeSince ??= now;
     const left = Math.max(s.wokenAt ?? 0, s.freeSince) + this.takeIn - now;
     // A clock set back does not hold it up for longer than that.
-    if (left > 0 && left <= this.takeIn) return { ms: left };
+    if (left > 0 && left <= this.takeIn && !s.closed) {
+      this.lookForWindow(line, seat, s);
+      return { ms: left };
+    }
     s.wokenAt = null;
     return "push";
+  }
+
+  /**
+   * Whether the window is there still, looked up beside the while it is given: Delivery cannot
+   * wait for the answer with what it is about to push, which could be taken meanwhile.
+   */
+  private lookForWindow(line: string, seat: string, s: Seat): void {
+    void this.o.gone?.(line, seat).then(
+      (gone) => {
+        if (!gone || s.waiting !== null || this.seats.get(key(line, seat)) !== s) return;
+        s.closed = true;
+        this.o.look(line, seat);
+      },
+      () => {},
+    );
   }
 
   private get takeIn(): number {

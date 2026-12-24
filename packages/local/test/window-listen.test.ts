@@ -30,13 +30,20 @@ async function rig(t: TestContext, o: { takeInMs?: number } = {}) {
   mkdirSync(join(sb.home, "lines", "team"), { recursive: true, mode: 0o700 });
   const config = { version: 1, adapters: { antigravity: { enabled: true } } };
   writeFileSync(join(sb.home, "config.json"), JSON.stringify(config), { mode: 0o600 });
-  const state = { clock: 0, start: "Wed Dec 23 10:00:00 2026", allowed: false, above: 1 };
+  const state = {
+    clock: 0,
+    start: "Wed Dec 23 10:00:00 2026",
+    allowed: false,
+    above: 1,
+    open: true,
+  };
   const row = (pid: number, ppid: number, comm: string, args: string, start = state.start) =>
     `${pid} ${ppid} ${EUID} ${start} ${comm} ${args}`;
   const table = () =>
     [
-      row(200, 1, "agy", "/Users/alice/.local/bin/agy"),
-      row(300, 200, "node", "node batolin"),
+      ...(state.open
+        ? [row(200, 1, "agy", "/Users/alice/.local/bin/agy"), row(300, 200, "node", "node batolin")]
+        : []),
       row(210, 1, "agy", `/Users/alice/.local/bin/agy --print= --conversation=${ID}`),
       row(310, 210, "node", "node batolin"),
       row(process.pid, state.above, "node", "node batolin"),
@@ -241,6 +248,27 @@ describe("a conversation that waits in its window (4.11)", () => {
     assert.equal(await s.pushed(), null);
   });
 
+  // Fails if, the window closed, a message waits all the same for it to be taken there; or, the
+  // window open and only its command gone, it does not.
+  it("the window closed: the adapter's way at once; its command alone gone: not yet", async (t) => {
+    const s = await rig(t);
+    for (const open of [true, false]) {
+      const l = await s.listen();
+      ok(l.reply);
+      s.state.open = open;
+      l.conn.close();
+      await until(() => !s.waits());
+      await s.send(open ? "m1" : "m2");
+      if (open) {
+        assert.equal(await s.pushed(400), null);
+        // A turn that its person starts meanwhile has it, as any turn has what is queued.
+        assert.deepEqual(await s.turn(), [["passive", "m1"]]);
+        await s.ended(0);
+        assert.equal(await s.pushed(50), null, "once");
+      } else assert.equal(await s.pushed(2000), "m2");
+    }
+  });
+
   // Fails if a window is woken, or another process started, while a turn runs in it; if its own
   // wait, still in the background at the turn's end, counts as work; or if work the host reports
   // is taken for idle when nothing waits.
@@ -429,7 +457,10 @@ describe("batolin listen, and --listen", () => {
     await s.down();
     const gone = await two.ended;
     assert.equal(gone.exit, 4);
-    assert.match(gone.out, /no longer waits for messages; there is nothing to do about it now/);
+    assert.match(
+      gone.out,
+      /batolin is not running.* no longer waits for messages; there is nothing to do about it here/,
+    );
   });
 
   // Fails if another host's session, or a terminal, is let wait, or anything is sent for it first.

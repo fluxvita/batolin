@@ -98,6 +98,7 @@ import { ChangeSignal, LocalFollow } from "./local-follow.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
 import { DEFAULT_RULES_SOURCE, Messages, type SeatStateNotice } from "./messages.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
+import { sameStart } from "./process-start.ts";
 import { ProcessSnapshots } from "./proctree.ts";
 import { Queries } from "./queries.ts";
 import { RecordedSessions } from "./recorded.ts";
@@ -382,6 +383,15 @@ export class LocalProcess {
             },
             began: (line, seat) => this.states?.listening(line, seat),
             look: (line, seat) => this.delivery?.pushFor(line, seat),
+            gone: async (line, seat) => {
+              const i = store.identities.seat(line, seat)?.instance ?? null;
+              if (i === null || i.host === null || i.sessionId === null) return false;
+              const window = store.windowListens.of(i.host, i.sessionId);
+              const table = await snapshots.current();
+              // Not to be told: as if it were there.
+              if (window === null || window.start === null || table === null) return false;
+              return !sameStart(table.get(window.pid)?.start ?? null, window.start);
+            },
             ...(extra.takeInMs === undefined ? {} : { takeInMs: extra.takeInMs }),
           });
     this.windows = windows;
