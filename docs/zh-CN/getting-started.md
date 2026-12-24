@@ -185,15 +185,18 @@ btl account add --host antigravity --yes
 batolin join default:dev
 ```
 
-有两点和第 4 节不同。已经有别的会话是那个席位时，对话不排队：加入会失败，过后再让它加入。它也不会被记住：只要 Antigravity 还列着这个对话，开着关着它都是那个席位；从列表里消失后又回来的，要重新加入。
+标题是普通文字的对话，加入之后有三点和第 4 节不同：
+- 消息叫不醒它：要等到它下一轮开始时送到，也就是你下次给它写东西时。
+- 关掉再打开，它还是那个席位，但没有人替它占着：别的会话加入同一个席位，就接走了。
+- 已经有别的会话是那个席位时，它不排队：加入时只说席位被占着，过后再让它加入。
 
-或者在应用里把它的标题改成 `<line>:<席位>`（`agy` 没有设标题的办法）。
+在 Antigravity 应用里把标题改成 `<line>:<席位>` 的对话占得住席位，命令行的对话这样改了，消息也叫得醒它（`agy` 自己没有设标题的办法）。或者用 batolin 启动的席位（下面）。
 
 对话在 batolin 带给它的第一条消息里得知自己是哪个席位，在它下一轮开始时。
 
 **什么送得到对话里，什么时候送到。**
-- 命令行（`agy`）的对话：给它的消息会叫醒它。它空闲时，batolin 带着这条消息在它上面跑一轮 `agy`；它正在一轮里时，消息等这一轮结束。
-- 桌面应用的对话：batolin 叫不醒它。消息等到这个对话下一轮开始时送到，也就是你下次给它写东西时。
+- batolin 启动的、或者标题是 `<line>:<席位>` 的命令行（`agy`）对话：给它的消息会叫醒它。它空闲时，batolin 带着这条消息在它上面跑一轮 `agy`；它正在一轮里时，消息等这一轮结束。
+- 标题是普通文字、加入进来的命令行对话，和桌面应用的所有对话：batolin 叫不醒它。消息等到这个对话下一轮开始时送到，也就是你下次给它写东西时。
 
 **有消息才启动的席位**，同第 6 节，`kind` 写 `"antigravity"`：
 
@@ -433,7 +436,7 @@ this device takes part in team (confirmed)
 
 **另一台电脑上有消息才启动的席位。** 常见的用法：你在一台电脑上工作，另一台上跑一个有消息才由 batolin 拉起的席位（第 6 节，`run: on_message`）。那台电脑上不用开着会话，但 batolin 要在那里跑。电脑开机时 batolin 不会自己起来：每次重启后执行一次 `btl start`，或者任何一条 `btl` 命令。共享的 line 上，这个席位的名字在那台电脑的 batolin 连上中枢时登记，加入 line 或者席位的声明变了时再登记一次。登记之前，发给这个席位的消息立即被拒：发件方的 `batolin send` 以 `unknown_name` 失败（`there is no seat tester on line team`），什么都不为它留着。登记之后，那台电脑可以关机：发给这个席位的消息在中枢上等着，在保留期内它回来时送到。
 
-**Claude Code 和 Antigravity 一起用。** 跨电脑时宿主是什么无所谓：同一条共享的 line 上，box 上的 Claude Code 会话和 laptop 上的 Antigravity 对话按名字互相联系。例如在 box 上把一个 Claude Code 会话起名为 `team:orch`；在 laptop 上接入 Antigravity（第 7 节），让一个命令行的对话成为席位 `team:dev`（它的标题，或者在对话里执行 `batolin join team:dev`）。在 `orch` 里，`batolin send dev -` 送到 laptop 上的对话并叫醒它。有消息才启动的 Antigravity 席位（第 7 节）在另一台电脑上用起来，和 Claude Code 的一样（上面）。
+**Claude Code 和 Antigravity 一起用。** 跨电脑时宿主是什么无所谓：同一条共享的 line 上，box 上的 Claude Code 会话和 laptop 上的 Antigravity 对话按名字互相联系。例如在 box 上把一个 Claude Code 会话起名为 `team:orch`；在 laptop 上接入 Antigravity（第 7 节），在 `team` 这条 line 上声明一个有消息才启动的席位 `dev`（第 7 节）。在 `orch` 里，`batolin send dev -` 启动 laptop 上的对话，和 Claude Code 的席位一样（上面），之后的消息也叫得醒它。
 
 ### 8.6 改规则
 

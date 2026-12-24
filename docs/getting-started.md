@@ -183,15 +183,18 @@ This writes `adapters.antigravity.enabled` into `~/.batolin/config.json` and put
 batolin join default:dev
 ```
 
-Two things differ from section 4. When another session is that seat, the conversation does not wait for it: joining fails, and you ask again later. And it is not remembered: it keeps the seat as long as Antigravity lists it, open or closed, and has to join again if it comes back after that.
+A conversation that joined, with an ordinary title, differs from section 4 in three things:
+- A message does not wake it: it waits until the conversation's next turn starts, when you next write to it.
+- Closed and opened again it is still that seat, but nothing keeps the seat for it: another session that joins the seat takes it.
+- When another session is that seat, it does not wait for it: joining says that the seat is taken, and you ask again later.
 
-Or title it `<line>:<seat>` in the app (`agy` has no way to set a title).
+Titled `<line>:<seat>` in the Antigravity app, a conversation keeps its seat, and one of the command line is woken by messages too (`agy` itself has no way to set a title). Or use a seat batolin starts (below).
 
 A conversation learns which seat it is from the first message batolin brings it, at the start of its next turn.
 
 **What reaches a conversation, and when.**
-- A conversation of the command line (`agy`): a message for it wakes it. When it is idle, batolin runs one `agy` turn on it with the message; when it is in a turn, the message waits for that turn to end.
-- A conversation of the desktop app: batolin cannot wake it. A message waits until the conversation's next turn starts, when you next write to it.
+- A conversation of the command line (`agy`) that batolin started, or whose title is `<line>:<seat>`: a message for it wakes it. When it is idle, batolin runs one `agy` turn on it with the message; when it is in a turn, the message waits for that turn to end.
+- A conversation of the command line that joined with an ordinary title, and any conversation of the desktop app: batolin cannot wake it. A message waits until the conversation's next turn starts, when you next write to it.
 
 **A seat started by a message**, as in section 6, with `"kind": "antigravity"`:
 
@@ -431,7 +434,7 @@ A computer that is off when a message is sent to it gets it once it is back, if 
 
 **A seat on the other computer that a message starts.** A common setup: you work on one computer, and the other runs a seat batolin starts when a message arrives for it (section 6, `run: on_message`). No session needs to be open on that computer, but batolin has to be running there. batolin does not start by itself when the computer starts: run `btl start`, or any `btl` command, once after each restart. On a shared line, the seat's name is registered with the hub when that computer's batolin connects to it, and again when it joins the line or the seat's declaration changes. Until then, a message to that seat is refused at once: the sender's `batolin send` fails with `unknown_name` (`there is no seat tester on line team`), and nothing is kept for it. Right after it is registered, the sending computer learns the name when the hub passes it on, which is usually quick; a send that still fails with `unknown_name` then was not kept either, and sending again a moment later works. Once it is registered, that computer may be off: messages to the seat wait on the hub and arrive when it is back, within the retention period.
 
-**Claude Code and Antigravity together.** Hosts do not matter across computers: a Claude Code session on box and an Antigravity conversation on the laptop on the same shared line reach each other by name. For example, name a Claude Code session `team:orch` on box, and on the laptop take Antigravity in (section 7) and make a command-line conversation the seat `team:dev` (its title, or `batolin join team:dev` in it). In `orch`, `batolin send dev -` reaches the laptop's conversation and wakes it. An Antigravity seat started by a message (section 7) works on the other computer as a Claude Code one does (above).
+**Claude Code and Antigravity together.** Hosts do not matter across computers: a Claude Code session on box and an Antigravity conversation on the laptop on the same shared line reach each other by name. For example, name a Claude Code session `team:orch` on box, and on the laptop take Antigravity in (section 7) and declare a seat `dev` on line `team` that a message starts (section 7). In `orch`, `batolin send dev -` starts the laptop's conversation, as with a Claude Code seat (above), and later messages wake it.
 
 ### 8.6 Change the rules
 
