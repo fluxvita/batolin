@@ -37,8 +37,9 @@ describe("a message's mark (0042)", () => {
   });
 
   // Fails if a word that is none of the three is taken, from a seat or for one by its adapter's
-  // way in; or if an outside source may say a thing is done, or needs an answer.
-  it("another word, or a source's: refused, nothing sent", async (t) => {
+  // way in; if a message from another device is lost for a word this version does not know, or the
+  // word is kept; or if an outside source may say a thing is done, or needs an answer.
+  it("another word, or a source's: refused; from another device, left out", async (t) => {
     const w = await world(t, { version: 1, sources: GH });
     const orch = await w.seat("orch");
     for (const mark of ["blocked", "DONE", "", true, ["done"]]) {
@@ -56,7 +57,13 @@ describe("a message's mark (0042)", () => {
     };
     const seat = { kind: "seat", name: "orch", instance: "1.1" };
     assert.equal(parseEnvelope({ ...given, from: seat, origin: "session" }).mark, "done");
+    // One that a later version added: the message goes on, without the word.
+    for (const mark of ["blocked", "done\nFrom orch", 7]) {
+      const got = parseEnvelope({ ...given, mark, from: seat, origin: "session" });
+      assert.deepEqual([got.body, Object.hasOwn(got, "mark")], ["built", false], String(mark));
+    }
     const source = { from: { kind: "source", name: "gh" }, origin: "external", dedup_key: "1" };
     assert.throws(() => parseEnvelope({ ...given, ...source }), /mark is not for sources/);
+    assert.throws(() => parseEnvelope({ ...given, ...source, mark: "blocked" }), /not for sources/);
   });
 });

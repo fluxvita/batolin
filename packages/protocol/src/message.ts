@@ -42,7 +42,12 @@ export interface MessageFields {
  * `$sys` (`bad_request`), the body, `deliver`, `reply_to`, `refs`, `dedup_key` and `author` (a
  * source's only), `urgent` (a seat's, to a seat), `mark` (not a source's), then the body's size (`body_too_large`). Throws ProtocolError.
  */
-export function messageFields(p: Record<string, unknown>, kind: "seat" | "source"): MessageFields {
+export function messageFields(
+  p: Record<string, unknown>,
+  kind: "seat" | "source",
+  /** An envelope from another device (5.10), which may know more marks than this version. */
+  sent = false,
+): MessageFields {
   const subject = p["subject"];
   if (typeof subject !== "string" || !isSubject(subject)) {
     throw bad("subject must be a subject of one of the four forms of 4.3");
@@ -90,7 +95,8 @@ export function messageFields(p: Record<string, unknown>, kind: "seat" | "source
   const mark = p["mark"] ?? null;
   if (mark !== null) {
     if (kind === "source") throw bad("mark is not for sources");
-    if (!isMark(mark)) throw bad(`mark must be ${MARKS.join(", ")} or null`);
+    // One of a later version: the message goes on without it, and the word goes nowhere.
+    if (!isMark(mark) && !sent) throw bad(`mark must be ${MARKS.join(", ")} or null`);
   }
   const size = bytes(body);
   if (size > LIMITS.body) {
@@ -103,7 +109,7 @@ export function messageFields(p: Record<string, unknown>, kind: "seat" | "source
     reply_to: replyTo as string | null,
     refs: refs as string[],
     ...(urgent === true ? { urgent } : {}),
-    ...(mark === null ? {} : { mark }),
+    ...(isMark(mark) ? { mark } : {}),
     ...(typeof dedupKey === "string" ? { dedup_key: dedupKey } : {}),
     ...(typeof author === "string" ? { author } : {}),
   };
@@ -171,7 +177,7 @@ export function parseEnvelope(p: Record<string, unknown>): Envelope {
   }
   const sig = p["sig"] ?? null;
   if (sig !== null && typeof sig !== "string") throw bad("sig must be a string or null");
-  return { id, line, ts, from, origin, ...messageFields(p, kind), sig };
+  return { id, line, ts, from, origin, ...messageFields(p, kind, true), sig };
 }
 
 /** An RFC 3339 date and time whose date and time exist (no February 30th, no hour 24). */
