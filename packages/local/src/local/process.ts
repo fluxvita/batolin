@@ -813,6 +813,11 @@ export class LocalProcess {
       this.signals?.onChange((line, seat, urgent) =>
         extra.statusReporter?.signalsChanged(line, seat, urgent),
       );
+      this.signals?.onLevel((ref) => {
+        for (const { line, seat } of status.quotaLevelChanged(ref)) {
+          extra.statusReporter?.signalsChanged(line, seat, true);
+        }
+      });
     }
     // A pull landing, or the lines taken part in changing: the names of other devices a
     // whole-line status.follow gives may have changed (4.14).
