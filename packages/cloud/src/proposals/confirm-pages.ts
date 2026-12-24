@@ -418,16 +418,13 @@ function render(c: ProposalContent, userShown: UserShown): string {
           : `<ul>${items.map((i) => `<li>${i}</li>`).join("")}</ul>`;
       data =
         `<dt>Line</dt><dd><code>${shown(k.line)}</code></dd>` +
-        `<dt>Devices taking part</dt><dd>${list(
-          k.devices_shown.map(
-            (d) =>
-              `${device(d.name, d.device)}${d.user === null ? "" : ` of <code>${shown(d.user)}</code>`}`,
-          ),
+        `<dt>Your devices taking part</dt><dd>${list(
+          k.devices_shown.map((d) => device(d.name, d.device)),
         )}</dd>` +
         `<dt>Collaborators</dt><dd>${list(
           k.collaborators_shown.map(
             (x) =>
-              `${x.name === null ? "" : `“${shown(x.name)}” `}<code>${shown(x.user)}</code>, prefix <code>${shown(x.prefix)}</code>`,
+              `${x.name === null ? "" : `“${shown(x.name)}” `}<code>${shown(x.user)}</code>, prefix <code>${shown(x.prefix)}</code>: ${x.devices} ${x.devices === 1 ? "computer" : "computers"}`,
           ),
         )}</dd>` +
         `<dt>Names released</dt><dd><p>As registered when proposed; what is released is decided by the names registered when confirmed.</p>${list(

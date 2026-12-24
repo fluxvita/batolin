@@ -1,10 +1,11 @@
 // line.contents (5.11, decision 0047): what is on a line, for its owner to see before removing
-// it. Read only: the devices that take part in it, with their seats and sources; the
-// collaborators; how many messages wait in the relay, never what they say.
+// it. Read only: the owner's devices that take part in it, with their seats and sources; of each
+// collaborator how many devices, and the names they hold (which devices is theirs to see, 6.2);
+// how many messages wait in the relay, never what they say.
 
 import type { DatabaseSync } from "node:sqlite";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
-import { collaboratorsOf } from "../control/collaborators.ts";
+import { collaboratorsOf, devicesOn } from "../control/collaborators.ts";
 import { ControlError } from "../control/errors.ts";
 import type { DeviceConnection, LanOps } from "../device/server.ts";
 
@@ -14,13 +15,18 @@ export interface LineContents {
   line: string;
   devices: {
     device_name: string;
-    /** Whose it is, by stable identifier. */
-    user: string | null;
     connected: boolean;
     seats: string[];
     sources: string[];
   }[];
-  collaborators: { user: string; name: string | null; prefix: string }[];
+  collaborators: {
+    user: string;
+    name: string | null;
+    prefix: string;
+    devices: number;
+    seats: string[];
+    sources: string[];
+  }[];
   queued: number;
 }
 
@@ -48,29 +54,34 @@ export class LineContentsOps implements LanOps {
       throw new ControlError("not_allowed", `only the owner of ${line} sees what is on it`);
     }
     const names = db
-      .prepare("SELECT name, kind, device FROM names WHERE line = ? ORDER BY name")
-      .all(line) as { name: string; kind: string; device: string }[];
+      .prepare(
+        `SELECT n.name, n.kind, n.device, d.user FROM names n JOIN devices d ON d.id = n.device
+         WHERE n.line = ? ORDER BY n.name`,
+      )
+      .all(line) as { name: string; kind: string; device: string; user: string }[];
     const devices = db
       .prepare(
-        `SELECT d.id, d.name, i.stable FROM device_lines dl JOIN devices d ON d.id = dl.device
-         LEFT JOIN user_ids i ON i.user_id = d.user WHERE dl.line = ? ORDER BY d.name, d.id`,
+        `SELECT d.id, d.name FROM device_lines dl JOIN devices d ON d.id = dl.device
+         WHERE dl.line = ? AND d.user = ? ORDER BY d.name, d.id`,
       )
-      .all(line) as { id: string; name: string; stable: string | null }[];
-    const of = (device: string, kind: string) =>
-      names.filter((n) => n.device === device && n.kind === kind).map((n) => n.name);
+      .all(line, c.user) as { id: string; name: string }[];
+    const held = (by: (n: (typeof names)[number]) => boolean) => ({
+      seats: names.filter((n) => by(n) && n.kind === "seat").map((n) => n.name),
+      sources: names.filter((n) => by(n) && n.kind === "source").map((n) => n.name),
+    });
     return {
       line,
       devices: devices.map((d) => ({
         device_name: d.name,
-        user: d.stable,
         connected: this.o.connected(d.id),
-        seats: of(d.id, "seat"),
-        sources: of(d.id, "source"),
+        ...held((n) => n.device === d.id),
       })),
       collaborators: collaboratorsOf(db, line).map((x) => ({
         user: x.user,
         name: x.name,
         prefix: x.prefix,
+        devices: devicesOn(db, line, x.userId),
+        ...held((n) => n.user === x.userId),
       })),
       queued: this.o.queued(line),
     };

@@ -26,6 +26,7 @@ import { isStableUser, type Rules, validateRules } from "@fluxvita/batolin-proto
 import {
   collaboratorOn,
   collaboratorsOf,
+  devicesOn,
   stableIdOf,
   userOfStableId,
 } from "../control/collaborators.ts";
@@ -194,9 +195,10 @@ export interface CollaboratorRemoveParams {
 /** line.remove as the content holds it: the line, then the cloud's (5.10, decision 0047). */
 export interface LineRemoveParams {
   line: string;
-  /** The devices that take part in it; `user` is whose, by stable identifier. */
-  devices_shown: { device: string; name: string; user: string | null }[];
-  collaborators_shown: { user: string; name: string | null; prefix: string }[];
+  /** The owner's own devices that take part in it. */
+  devices_shown: { device: string; name: string }[];
+  /** `devices`: how many of theirs take part; which ones is not the owner's to see (6.2). */
+  collaborators_shown: { user: string; name: string | null; prefix: string; devices: number }[];
   names_released: NameReleased[];
 }
 
@@ -1204,7 +1206,7 @@ export class Proposals {
       line: p.line,
       shown: {
         devices: p.devices_shown.map((d) => d.device),
-        collaborators: p.collaborators_shown.map((c) => c.user),
+        collaborators: p.collaborators_shown.map((c) => ({ user: c.user, devices: c.devices })),
       },
     });
     const waiting = this.o.db
@@ -1527,16 +1529,16 @@ export class Proposals {
           line,
           devices_shown: this.o.db
             .prepare(
-              `SELECT d.id AS device, d.name, i.stable AS user FROM device_lines dl
-               JOIN devices d ON d.id = dl.device LEFT JOIN user_ids i ON i.user_id = d.user
-               WHERE dl.line = ? ORDER BY d.name, d.id`,
+              `SELECT d.id AS device, d.name FROM device_lines dl JOIN devices d ON d.id = dl.device
+               WHERE dl.line = ? AND d.user = ? ORDER BY d.name, d.id`,
             )
-            .all(line)
+            .all(line, user)
             .map((r) => ({ ...r })) as unknown as LineRemoveParams["devices_shown"],
           collaborators_shown: collaboratorsOf(this.o.db, line).map((c) => ({
             user: c.user,
             name: c.name,
             prefix: c.prefix,
+            devices: devicesOn(this.o.db, line, c.userId),
           })),
           names_released: (
             this.o.db

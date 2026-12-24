@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { ControlError } from "../../src/hub/control/errors.ts";
+import { Proposals } from "../../src/hub/proposals/proposals.ts";
 import { CONTROL_OPS } from "../../src/local/cloud-proposals.ts";
 import { code, result, rig } from "./lan-rig.ts";
 
@@ -64,11 +66,10 @@ describe("line.remove", () => {
     assert.deepEqual(content.params, {
       line: "team",
       devices_shown: [
-        { device: admin.device.id, name: "box", user: "lan:julian" },
-        { device: other.device.id, name: "other", user: "lan:maria" },
-        { device: spare.device.id, name: "spare", user: "lan:julian" },
+        { device: admin.device.id, name: "box" },
+        { device: spare.device.id, name: "spare" },
       ],
-      collaborators_shown: [{ user: "lan:maria", name: "maria", prefix: "maria" }],
+      collaborators_shown: [{ user: "lan:maria", name: "maria", prefix: "maria", devices: 1 }],
       names_released: [
         { name: "ci", kind: "source", device_name: "spare" },
         { name: "dev", kind: "seat", device_name: "spare" },
@@ -116,6 +117,70 @@ describe("line.remove", () => {
     assert.equal(await ask(box, admin, { line: "none" }), "not_allowed");
     assert.equal(await ask(box, admin, { line: "team", devices_shown: [] }), "bad_request");
     assert.equal(await ask(box, admin, { line: "No Such" }), "bad_request");
+  });
+
+  // Fails if one can be made anywhere but on a device (a page of a hub's, which shows none of what
+  // the command shows before it asks).
+  it("from a device only", async (t) => {
+    const r = await team(t);
+    const proposals = new Proposals({ db: r.db, origin: "lan:x", control: r.cp });
+    t.after(() => proposals.close());
+    const make = (device: string | null) =>
+      proposals.create(
+        { kind: "line.remove", params: { line: "team" } },
+        { user: r.julian, device },
+      );
+    assert.throws(
+      () => make(null),
+      (e: unknown) => e instanceof ControlError && e.code === "not_allowed",
+    );
+    assert.equal(
+      proposals.get(make(r.members.admin.device.id).proposal_id)?.content.kind,
+      "line.remove",
+    );
+  });
+
+  // Fails if the owner is told, before or as they confirm, what a collaborator's device is called
+  // or which it is (6.2), rather than how many there are.
+  it("a collaborator's devices: how many, never which", async (t) => {
+    const r = await team(t);
+    const { admin, other } = r.members;
+    r.db.prepare("UPDATE devices SET name = 'marias-secret' WHERE id = ?").run(other.device.id);
+    const box = await r.connect(admin);
+    const made = result(await r.submit(box, admin, "line.remove", { line: "team" }));
+    const id = made["proposal_id"] as string;
+    for (const told of [
+      result(await box.ask("line.contents", { line: "team" })),
+      result(await box.ask("proposal.show", { proposal_id: id })),
+    ]) {
+      const text = JSON.stringify(told);
+      assert.ok(text.includes("lan:maria"), text);
+      assert.ok(!text.includes("marias-secret") && !text.includes(other.device.id), text);
+    }
+  });
+
+  // Fails if one confirmed after a collaborator took part with one device more, or less, goes
+  // through; or not when only which of their devices it is has changed.
+  it("a collaborator's devices, by their number", async (t) => {
+    const r = await team(t);
+    const { admin, other } = r.members;
+    const second = "S".repeat(43);
+    r.cp.addDevice({ id: second, user: r.maria, name: "second" });
+    const box = await r.connect(admin);
+    const outcome = async (change: () => void) => {
+      const made = result(await r.submit(box, admin, "line.remove", { line: "team" }));
+      change();
+      const done = result(await r.decide(box, admin, made["proposal_id"] as string));
+      return [done["state"], done["reason"] ?? null];
+    };
+    const theirs = (a: string[], b: string[]) => {
+      r.cp.setDeviceLines(other.device.id, a);
+      r.cp.setDeviceLines(second, b);
+    };
+    assert.deepEqual(await outcome(() => theirs(["team"], ["team"])), ["failed", "lines_changed"]);
+    assert.deepEqual(await outcome(() => theirs([], [])), ["failed", "lines_changed"]);
+    theirs(["team"], []);
+    assert.deepEqual(await outcome(() => theirs([], ["team"])), ["confirmed", null]);
   });
 
   // Fails if one confirmed after a device joined the line goes through (who confirmed did not
@@ -172,23 +237,19 @@ describe("line.contents", () => {
     assert.deepEqual(result(await box.ask("line.contents", { line: "team" })), {
       line: "team",
       devices: [
-        { device_name: "box", user: "lan:julian", connected: true, seats: [], sources: [] },
+        { device_name: "box", connected: true, seats: [], sources: [] },
+        { device_name: "spare", connected: false, seats: ["dev"], sources: ["ci"] },
+      ],
+      collaborators: [
         {
-          device_name: "other",
           user: "lan:maria",
-          connected: true,
+          name: "maria",
+          prefix: "maria",
+          devices: 1,
           seats: ["maria-1"],
           sources: [],
         },
-        {
-          device_name: "spare",
-          user: "lan:julian",
-          connected: false,
-          seats: ["dev"],
-          sources: ["ci"],
-        },
       ],
-      collaborators: [{ user: "lan:maria", name: "maria", prefix: "maria" }],
       queued: 0,
     });
     assert.equal(code(await hers.ask("line.contents", { line: "team" })), "not_allowed");

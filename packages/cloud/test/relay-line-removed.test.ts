@@ -8,10 +8,14 @@ import { A1, A2, B1, env, rig } from "./relay-rig.ts";
 
 type Rig = ReturnType<typeof rig>;
 
-const remove = (r: Rig, line = "team", collaborators = ["corp:bob"]) =>
-  r.cp.inTransaction((ops) =>
-    ops.removeLine("alice", { line, shown: { devices: r.cp.devicesOf(line), collaborators } }),
+const BOB = [{ user: "corp:bob", devices: 1 }];
+/** `line` removed by alice, who was shown her devices on it now, and `collaborators`. */
+const remove = (r: Rig, line = "team", collaborators = BOB) => {
+  const devices = r.cp.devicesOf(line).filter((d) => d !== "b1");
+  return r.cp.inTransaction((ops) =>
+    ops.removeLine("alice", { line, shown: { devices, collaborators } }),
   );
+};
 const send = (r: Rig, over: Record<string, unknown> = {}) => {
   const e = env(over);
   assert.deepEqual(r.relay.send(A1, e), { accepted: true });
@@ -219,18 +223,20 @@ describe("who and what it is removed against", () => {
   // those shown to who confirmed, or a refusal changes anything.
   it("the owner only, and only as it was shown", (t) => {
     const r = rig(t);
-    const by = (user: string, devices: string[], collaborators: string[]) =>
+    const by = (user: string, devices: string[], collaborators: typeof BOB) =>
       code(() =>
         r.cp.inTransaction((ops) =>
           ops.removeLine(user, { line: "team", shown: { devices, collaborators } }),
         ),
       );
-    assert.equal(by(B1.user, ["a1", "a2", "b1"], ["corp:bob"]), "not_allowed");
-    assert.equal(by("alice", ["a1", "a2"], ["corp:bob"]), "lines_changed", "a device joined");
-    assert.equal(by("alice", ["a1", "a2", "b1", "x"], ["corp:bob"]), "lines_changed", "one left");
-    assert.equal(by("alice", ["a1", "a2", "b1"], []), "lines_changed", "a collaborator joined");
+    assert.equal(by(B1.user, ["a1", "a2"], BOB), "not_allowed");
+    assert.equal(by("alice", ["a1"], BOB), "lines_changed", "a device joined");
+    assert.equal(by("alice", ["a1", "a2", "x"], BOB), "lines_changed", "one left");
+    assert.equal(by("alice", ["a1", "a2"], []), "lines_changed", "a collaborator joined");
+    const two = [{ user: "corp:bob", devices: 2 }];
+    assert.equal(by("alice", ["a1", "a2"], two), "lines_changed", "one of theirs left");
     assert.deepEqual(r.cp.devicesOf("team"), ["a1", "a2", "b1"]);
-    assert.equal(by("alice", ["b1", "a2", "a1"], ["corp:bob"]), null, "in any order");
+    assert.equal(by("alice", ["a2", "a1"], BOB), null, "in any order");
   });
 
   // Fails if a device still following a seat of the line, or its status follow, is left without

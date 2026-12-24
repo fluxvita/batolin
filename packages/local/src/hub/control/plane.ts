@@ -83,18 +83,24 @@ export interface ConfirmedOps {
   removeCollaborator(user: string, p: { line: string; user: string }): void;
   /**
    * `line.remove`, confirmed by `user` (5.10, decision 0047): the line goes, with everything on
-   * it. Only while the devices and collaborators (by id) are those of `shown`: lines_changed
-   * otherwise. Returns what the notices say of it.
+   * it. Only while who takes part is as in `shown`: lines_changed otherwise. Returns what the
+   * notices say of it.
    */
-  removeLine(
-    user: string,
-    p: { line: string; shown: { devices: string[]; collaborators: string[] } },
-  ): RemovedLine;
+  removeLine(user: string, p: { line: string; shown: ShownOfLine }): RemovedLine;
   /**
    * Runs `fn` under a savepoint: if it throws, what it did is rolled back (and announces
    * nothing), the transaction goes on, and the error is thrown on.
    */
   attempt<T>(fn: () => T): T;
+}
+
+/**
+ * Who took part in a line when its removal was proposed, as its owner may know it (5.10, 6.2): the
+ * owner's own devices by id; of each collaborator, by stable identifier, only how many.
+ */
+export interface ShownOfLine {
+  devices: string[];
+  collaborators: { user: string; devices: number }[];
 }
 
 /** A line as it was when it was removed: whom to tell, and the version it had last. */
@@ -923,13 +929,13 @@ export class ControlPlane implements ControlView {
 
   /**
    * `line.remove`, in the confirmation's transaction (5.10, decision 0047): the confirming user
-   * still the owner, the devices and collaborators still those shown. Every row of the line goes
+   * still the owner, who takes part still as shown. Every row of the line goes
    * but its names' last holder numbers (name_holders) and its last version (removed_lines): a
    * line made later under the name goes on from both.
    */
   private removeLineIn(
     user: string,
-    p: { line: string; shown: { devices: string[]; collaborators: string[] } },
+    p: { line: string; shown: ShownOfLine },
   ): { removed: RemovedLine; announce: () => void } {
     this.ownerOnly(user, p.line);
     const devices = this.db
@@ -939,16 +945,19 @@ export class ControlPlane implements ControlView {
       )
       .all(p.line) as { device: string; user: string }[];
     const collaborators = collaboratorsOf(this.db, p.line);
+    const counted = (who: string, n: number) => `${n} ${who}`;
     const same = (now: string[], shown: string[]) =>
       new Set(shown).size === now.length && now.every((x) => shown.includes(x));
     if (
       !same(
-        devices.map((d) => d.device),
+        devices.filter((d) => d.user === user).map((d) => d.device),
         p.shown.devices,
       ) ||
       !same(
-        collaborators.map((c) => c.user),
-        p.shown.collaborators,
+        collaborators.map((c) =>
+          counted(c.user, devices.filter((d) => d.user === c.userId).length),
+        ),
+        p.shown.collaborators.map((c) => counted(c.user, c.devices)),
       )
     ) {
       throw new ControlError(
