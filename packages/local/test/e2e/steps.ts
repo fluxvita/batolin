@@ -40,12 +40,22 @@ export function localsUp(all: Devices, ds: Device[]): Promise<void> {
   });
 }
 
-/** `box` made the hub, on 127.0.0.1:`port` only, and connected to it. */
-export function hubUp(all: Devices, box: Device, port: number): Promise<void> {
-  return all.step("hub start on box, on 127.0.0.1 only", async () => {
+/**
+ * `box` made the hub, on 127.0.0.1:`port` only, and connected to it; with `lan`, on that address of
+ * a network made up (one-lan.ts) too.
+ */
+export function hubUp(all: Devices, box: Device, port: number, lan?: string): Promise<void> {
+  return all.step(`hub start on box, on ${lan ?? "127.0.0.1 only"}`, async () => {
     await box.ok(
       // --allow-idle-sleep: the tests' hub does not hold this computer awake.
-      ["hub", "start", "--listen", `127.0.0.1:${port}`, "--same-user", "--allow-idle-sleep"],
+      [
+        "hub",
+        "start",
+        "--listen",
+        `${lan ?? "127.0.0.1"}:${port}`,
+        "--same-user",
+        "--allow-idle-sleep",
+      ],
       {
         answers: [
           { when: /The administrator's account name: $/, type: "julian" },
@@ -55,7 +65,8 @@ export function hubUp(all: Devices, box: Device, port: number): Promise<void> {
       },
     );
     const { listen } = await box.json<{ listen: string[] }>(["hub", "status"]);
-    if (listen.length !== 1 || listen[0] !== `127.0.0.1:${port}`) {
+    const wanted = ["127.0.0.1", ...(lan === undefined ? [] : [lan])].map((a) => `${a}:${port}`);
+    if (listen.join() !== wanted.join()) {
       await box.cli(["hub", "stop"]);
       assert.fail(`the hub listened on ${listen.join(", ")}: stopped`);
     }
@@ -68,16 +79,22 @@ export function hubUp(all: Devices, box: Device, port: number): Promise<void> {
 export const USER_CODE = /[ :]([0-9A-Z]{4}-[0-9A-Z]{4})\n/;
 export const CHECK_CODE = /[ :]([0-9A-Z]{5}-[0-9A-Z]{5})\n/;
 
-/** `laptop` joined to the hub at `port`, approved on `box`, the check codes compared. */
-export function joined(all: Devices, box: Device, laptop: Device, port: number): Promise<void> {
-  return all.step("laptop joins, box approves, the check codes the same", async () => {
+/** `laptop` joined to the hub at `port` (of `lan`), approved on `box`, the check codes compared. */
+export function joined(
+  all: Devices,
+  box: Device,
+  laptop: Device,
+  port: number,
+  lan = "127.0.0.1",
+): Promise<void> {
+  return all.step(`${laptop.name} joins, box approves, the check codes the same`, async () => {
     const approve = (userCode: string, shown: string) =>
       box.ok(["device", "approve", userCode], {
         answers: [
           {
             when: /Is "(.+)" at hand, and does it show the check code (\S+)\? \[y\/N\] $/,
             type: (m) => {
-              assert.deepEqual([m[1], m[2]], ["laptop", shown], "as laptop shows it");
+              assert.deepEqual([m[1], m[2]], [laptop.name, shown], `as ${laptop.name} shows it`);
               return "y";
             },
           },
@@ -85,7 +102,7 @@ export function joined(all: Devices, box: Device, laptop: Device, port: number):
         ],
       });
     const ran = await laptop.ok(
-      ["device", "join", "--name", "laptop", "--lan", `127.0.0.1:${port}`],
+      ["device", "join", "--name", laptop.name, "--lan", `${lan}:${port}`],
       {
         answers: [
           { when: /A passphrase for this device's confirm key \(.*\): $/, type: PASS },
