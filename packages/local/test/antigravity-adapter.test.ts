@@ -696,6 +696,58 @@ test("while our batch runs, working, whatever the index says", async () => {
   await r.done();
 });
 
+// Fails if the answer to a report, come late, makes the adapter forget what it said since: the idle
+// after the batch would pass for no change, and the seat's messages wait as if its turn went on.
+test("a batch while the scan's idle is not answered yet: its end is reported", async () => {
+  let answer: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  const said: string[] = [];
+  let ended = false;
+  const r = await rig(
+    async (op, params) => {
+      if (op === "adapter.claim") return { instance: "1.1" };
+      if (op !== "seat.report") return {};
+      said.push((params["observed"] as { host_state: string }).host_state);
+      if (said.length === 1) await held;
+      return {};
+    },
+    Date.now,
+    {
+      runBatch: async (o: BatchOptions): Promise<BatchResult> => {
+        o.onInit?.(C1, null);
+        answer();
+        await new Promise((x) => setTimeout(x, 10));
+        ended = true;
+        return {
+          conversationId: C1,
+          status: "SUCCESS",
+          exit: 0,
+          signal: null,
+          timedOut: false,
+          error: null,
+        };
+      },
+    },
+  );
+  try {
+    r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+    await r.adapter.scanOnce();
+    const scan = r.adapter.scanOnce();
+    for (let i = 0; i < 200 && said.length === 0; i++) await new Promise((x) => setTimeout(x, 2));
+    const ref = { line: "default", seat: "fe", instance: "1.1", session_id: C1, pid: 0 };
+    await r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "a" });
+    for (let i = 0; i < 200 && !ended; i++) await new Promise((x) => setTimeout(x, 2));
+    await scan;
+    await r.adapter.scanOnce();
+    assert.deepEqual(said, ["idle", "working", "idle"]);
+  } finally {
+    answer();
+    await r.done();
+  }
+});
+
 // Fails if a failed launch is reported without its class (4.14 adapter.failed `code`, the list
 // shared with Claude Code) or with another one's: an empty start, a resume id not the host's,
 // agy not started (its cwd gone included), a conversation named by an id not shaped as its own.
