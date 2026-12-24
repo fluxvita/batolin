@@ -136,9 +136,12 @@ describe("batolin local status", () => {
         // No adapter is online: no resident process is read.
         resident_processes: [],
         paused_accounts: [],
+        joins_refused: [],
+        unclaimed_names: [],
         // No wildcard seat in the configuration (4.8).
         wildcard_seats: [],
         remote_wildcard_seats: [],
+        declared_elsewhere: [],
         // This connection, an operator's (4.14).
         connections: {
           operator: { open: 1, max: 256, top: [{ pid: process.pid, command, open: 1 }] },
@@ -372,10 +375,9 @@ describe("batolin seat unregister", () => {
     assert.equal(r.code, EXIT.ok, r.stderr);
     assert.equal(r.stdout, "unregistered seat ops\n");
     assert.equal((await run(["seat", "register", "ops"], env)).code, EXIT.ok, "the name is free");
-    assert.deepEqual(
-      JSON.parse((await run(["seat", "unregister", "ops", "--json"], env)).stdout),
-      {},
-    );
+    assert.deepEqual(JSON.parse((await run(["seat", "unregister", "ops", "--json"], env)).stdout), {
+      taken_by: null,
+    });
     const unknown = await run(["seat", "unregister", "nobody", "--json"], env);
     assert.equal(unknown.code, EXIT.error);
     assert.equal(JSON.parse(unknown.stdout).error.code, "not_found");

@@ -140,9 +140,12 @@ describe("local.status (4.14)", () => {
         // No adapter is online: no resident process is read.
         resident_processes: [],
         paused_accounts: [],
+        joins_refused: [],
+        unclaimed_names: [],
         // No wildcard seat in the configuration (4.8).
         wildcard_seats: [],
         remote_wildcard_seats: [],
+        declared_elsewhere: [],
         // This connection, an operator's (4.14).
         connections: {
           operator: { open: 1, max: 256, top: [{ pid: process.pid, command, open: 1 }] },

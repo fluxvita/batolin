@@ -7,7 +7,7 @@
 
 import { readFile } from "node:fs/promises";
 import { BASE_VARIABLES, VARIABLE_NAME } from "../env.ts";
-import { type HostProcess, isResident, type ProcessTable } from "./proctree.ts";
+import { type CommandTable, type HostProcess, isResident } from "./proctree.ts";
 import { runPs } from "./ps.ts";
 
 /** A process's environment as read: the variables, and whether the reading is exact. */
@@ -112,7 +112,7 @@ type ResidentHost = Omit<HostProcess, "exclude_args"> & { resident_args: readonl
  * uid (-1) matches no process.
  */
 export function residentProcesses(
-  table: ProcessTable,
+  table: CommandTable,
   hostProcess: ResidentHost,
   uid: number,
 ): { pid: number; args: string }[] {
@@ -162,7 +162,7 @@ export interface ResidentProcess {
  * other names are kept. An environment that cannot be read gives `env_read: none`.
  */
 export async function residentReport(o: {
-  table: ProcessTable | null;
+  table: CommandTable | null;
   hosts: {
     host: string;
     hostProcess: ResidentHost;

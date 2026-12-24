@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
-import { chmodSync, copyFileSync, linkSync, mkdirSync, realpathSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
@@ -95,20 +95,16 @@ describe("line.list (4.14)", () => {
 });
 
 /**
- * A process that looks like a Claude Code session: node, run under the name `claude`. A hard
- * link (or a copy across volumes), not a symbolic link: macOS names a process after the file a
- * symbolic link points to.
+ * A process that looks like a Claude Code session: node, run under the name `claude`. A copy, not a
+ * symbolic link: macOS names a process after the file one points to; nor a hard link, which would
+ * be the person's own Node.js, open to whatever a test does to it.
  */
 function fakeClaude(t: TestContext, dir: string): ChildProcess {
   const bin = join(dir, "bin");
   mkdirSync(bin, { recursive: true });
   const claude = join(bin, "claude");
-  try {
-    linkSync(realpathSync(process.execPath), claude);
-  } catch {
-    copyFileSync(process.execPath, claude);
-    chmodSync(claude, 0o700);
-  }
+  copyFileSync(process.execPath, claude, constants.COPYFILE_FICLONE);
+  chmodSync(claude, 0o700);
   const child = spawn(claude, ["-e", "setInterval(() => {}, 1e6)"], { stdio: "ignore" });
   t.after(() => child.kill());
   return child;

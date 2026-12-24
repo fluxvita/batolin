@@ -12,8 +12,10 @@ import { shellLine } from "../../ui/shell.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { waitingProposals } from "../doctor-lan.ts";
 import { remoteWildcardLine, wildcardLine } from "../doctor-wildcard.ts";
+import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { visible } from "../picker.ts";
-import { duration, onLine, str } from "../text.ts";
+import { duration, onLine, str, waitingForSession } from "../text.ts";
+import { unclaimedNameLine, unclaimedNames } from "../unclaimed-names.ts";
 import { shown } from "./doctor.ts";
 
 /** A state object (4.14): a seat's, or a source's (no `instance`). */
@@ -75,7 +77,7 @@ function note(o: StateObject): string {
   if (typeof o["name_mismatch"] === "string") {
     parts.push(`its session is named ${shown(o["name_mismatch"])}`);
   }
-  const launcher = launcherText(o["launcher"]);
+  const launcher = waitingForSession(o["launcher"], o.seat, o.line) ?? launcherText(o["launcher"]);
   if (launcher !== null) parts.push(`launcher: ${launcher}`);
   if (typeof o["unconfirmed"] === "number" && o["unconfirmed"] > 0) {
     parts.push(`${o["unconfirmed"]} unconfirmed`);
@@ -151,7 +153,9 @@ export const status: Command = {
     )) as StateObject[];
     // First, in the text only (local.status, nothing asked of the hub for it): the proposals
     // waiting for this device's confirmation (4.13), then this device's wildcard seats (4.8).
-    const head = ctx.json ? [] : await headLines(client, ctx.signal);
+    const { head, tail } = ctx.json
+      ? { head: [], tail: [] }
+      : await localLines(client, objects, ctx.signal);
     ctx.emit(objects, () =>
       [
         ...head,
@@ -159,6 +163,7 @@ export const status: Command = {
           client,
           objects.length === 0 ? "no seats or sources" : table(HEADER, objects.map(row)),
         ),
+        ...tail,
       ].join("\n"),
     );
     return EXIT.ok;
@@ -166,12 +171,19 @@ export const status: Command = {
 };
 
 /**
- * The lines status prints first (text only), from local.status: how many proposals wait for this
- * device's confirmation (cloud.confirmable, 4.13), then this device's wildcard seats (4.8). None
- * when local.status gives neither, or is not this caller's to ask.
+ * What status prints beside the seats (text only), from local.status. First: how many proposals
+ * wait for this device's confirmation (cloud.confirmable, 4.13), then this device's wildcard seats
+ * (4.8). Last: the sessions that joined a seat and are not that seat (4.2). Nothing when
+ * local.status gives none of it, or is not this caller's to ask.
  */
-async function headLines(client: Client, signal: AbortSignal): Promise<string[]> {
+async function localLines(
+  client: Client,
+  seats: readonly StateObject[],
+  signal: AbortSignal,
+): Promise<{ head: string[]; tail: string[] }> {
   let s: {
+    joins_refused?: unknown;
+    unclaimed_names?: unknown;
     cloud?: { confirmable?: unknown };
     wildcard_seats?: unknown;
     remote_wildcard_seats?: unknown;
@@ -179,7 +191,7 @@ async function headLines(client: Client, signal: AbortSignal): Promise<string[]>
   try {
     s = (await client.request("local.status", {}, { signal })) as typeof s;
   } catch (err) {
-    if (err instanceof RequestError) return [];
+    if (err instanceof RequestError) return { head: [], tail: [] };
     throw err;
   }
   const waiting = waitingProposals(s.cloud?.confirmable);
@@ -187,11 +199,16 @@ async function headLines(client: Client, signal: AbortSignal): Promise<string[]>
   const remote = Array.isArray(s.remote_wildcard_seats)
     ? (s.remote_wildcard_seats as { line: string; prefix: string }[])
     : [];
-  return [
+  const head = [
     ...(waiting === null ? [] : [waiting]),
     ...wildcards.map(wildcardLine),
     ...remote.map(remoteWildcardLine),
   ];
+  const tail = joinsRefused(s).map((r) => {
+    const its = seats.find((o) => o["line"] === r.line && o["seat"] === r.seat)?.["session_name"];
+    return joinRefusedLine(r, typeof its === "string" ? its : null);
+  });
+  return { head, tail: [...tail, ...unclaimedNames(s).map(unclaimedNameLine)] };
 }
 
 /** The `reason`s of a `gone` this command knows (4.14); any other is shown as unknown. */
@@ -325,7 +342,7 @@ export function showSeat(o: StateObject): string {
     `waiting for: ${shown(String(o["waiting_for"] ?? "-"))}`,
     `same-name sessions: ${list(sameName.map((s) => `${seen(s.name)} (session ${seen(s.session_id)}${s.pid === null ? "" : `, pid ${s.pid}`})`))}`,
     `session name: ${typeof o["name_mismatch"] === "string" ? `${shown(o["name_mismatch"])} (not this seat's)` : "-"}`,
-    `launcher: ${launcherText(o["launcher"]) ?? "-"}`,
+    `launcher: ${waitingForSession(o["launcher"], o.seat, o.line) ?? launcherText(o["launcher"]) ?? "-"}`,
     `open: ${open === null ? "-" : openText(open)}`,
     ...(attach === undefined ? [] : [`attach: ${attach === null ? "-" : openText(attach)}`]),
   ].join("\n");

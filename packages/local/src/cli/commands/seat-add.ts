@@ -14,7 +14,10 @@ import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { RequestError } from "../../client.ts";
+import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
+import { readOnlyModes } from "../../local/config-guard.ts";
+import { currentHosts } from "../../local/host-exe.ts";
 import {
   DEFAULT_DSH_PROFILE,
   defaultArgv,
@@ -27,7 +30,13 @@ import {
   type SeatHostFacts,
   sessionSeatProblem,
 } from "../../local/seat-session.ts";
-import { type Command, EXIT, UsageError } from "../command.ts";
+import { validateConfig } from "../../protocol/config.ts";
+import { allSeen, seen } from "../../seen.ts";
+import { quoteWord } from "../../ui/shell.ts";
+import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { accountChecks } from "../doctor-accounts.ts";
+import { sandboxChecks } from "../doctor-sandbox.ts";
+import { seatKey, untrustedSeats } from "../doctor-trust.ts";
 import { isSession, SetupRecorder } from "../setup-run.ts";
 import { createDshProfile, findDsh, hasDshProfile } from "./dsh-account.ts";
 import { confirm } from "./hook-setup.ts";
@@ -52,6 +61,34 @@ function realOr(path: string): string {
     return realpathSync(path);
   } catch {
     return path;
+  }
+}
+
+/**
+ * What doctor would say of the seat just declared, which is declared all the same: its account not
+ * taken in (4.8 "账号要先接入"), its directory not trusted yet (4.13 "还没被信任的目录"), its
+ * sandbox no protection for batolin (4.13).
+ */
+function saidOf(ctx: CommandContext, line: string, name: string): string[] {
+  try {
+    const home = resolveHome(ctx.env);
+    const text = readOwnFile(join(home, "config.json"));
+    const config = text === null ? null : (validateConfig(text).config ?? null);
+    const its = [
+      ...accountChecks(config, ctx.env),
+      ...sandboxChecks(config, {
+        dataDir: home,
+        env: ctx.env,
+        dsh: currentHosts(home)["dsh"]?.exe ?? null,
+      }),
+    ]
+      .filter((c) => c.line === line && c.seat === name)
+      .map((c) => c.message);
+    const u = untrustedSeats(config, ctx.env).get(seatKey(line, name));
+    return u === undefined ? its : [...its, `it cannot start yet: ${u.why}; ${u.fix}`];
+  } catch {
+    // Not readable: doctor says why.
+    return [];
   }
 }
 
@@ -150,17 +187,21 @@ export const seatAdd: Command = {
 
     // The account the seat runs in: the one named, else the default (4.11 "dsh").
     const dshHome = account ?? join(ctx.env["HOME"] || homedir(), ".dsh");
+    // local.status does not say default_account: a host of batolin's own keeps its own.
+    const online = status.adapters?.find((a) => a.host === host);
+    const facts =
+      online === undefined ? builtinSeatFacts(host) : { ...builtinSeatFacts(host), ...online };
+    const accounts = status.configured_accounts ?? [];
+    // The host's own directory, which none named means, whatever adapters.<host>.env says.
+    const ownDir = OWN_DIR[host];
+    const own = ownDir === undefined ? null : realOr(join(ctx.env["HOME"] || homedir(), ownDir));
     // Everything that may refuse it, before anything is asked, recorded or made. Held here to a
     // session's limits too: the local process may not see that this is a session's command.
     if (session) {
-      // local.status does not say default_account: a host of batolin's own keeps its own.
-      const online = status.adapters?.find((a) => a.host === host);
-      const facts =
-        online === undefined ? builtinSeatFacts(host) : { ...builtinSeatFacts(host), ...online };
       const why = sessionSeatProblem(params, {
         facts,
-        accounts: status.configured_accounts ?? [],
-        defaultDir: host === "dsh" ? realOr(dshHome) : null,
+        accounts,
+        defaultDir: own,
         wildcards: status.wildcard_seats ?? [],
       });
       if (why !== null) {
@@ -170,17 +211,14 @@ export const seatAdd: Command = {
         });
       }
     }
-    // The local process writes the account as the one taken in that it is (seat.add): shown. None
-    // named is the host's own directory, whatever adapters.<host>.env says.
-    const variable = (status.adapters?.find((a) => a.host === host) ?? builtinSeatFacts(host))
-      ?.account_env[0];
-    const ownDir = OWN_DIR[host];
-    const own = ownDir === undefined ? null : realOr(join(ctx.env["HOME"] || homedir(), ownDir));
+    // The local process writes the account as the one taken in that it is (seat.add): shown.
+    const variable = facts?.account_env[0];
     let accountAs: string | null = null;
     if (account === undefined) {
-      if (own !== null) accountAs = `its account: ${own} (the host's own; --account names another)`;
+      if (own !== null) {
+        accountAs = `its account: ${own} (the host's own; --account names another)`;
+      }
     } else if (variable !== undefined) {
-      const accounts = status.configured_accounts ?? [];
       const { written } = asTakenIn(host, account, variable, accounts, own);
       if (written === null) {
         accountAs = `its account: ${own} (the host's own, which is what none written means)`;
@@ -205,17 +243,26 @@ export const seatAdd: Command = {
 
     // What changes, then asked once (off a terminal, --yes).
     const config = join(resolveHome(ctx.env), "config.json");
-    ctx.stderr.write(
-      `${config}: declare ${line}:${name} (${host}, ${run}), in ${cwd}, starting: ${argv.join(" ")}\n`,
+    // Each a line of its own, whatever a directory given is named.
+    const say = (text: string) => ctx.stderr.write(`${seen(text)}\n`);
+    say(
+      `${config}: declare ${line}:${name} (${host}, ${run}), in ${cwd}, starting: ${argv.join(" ")}`,
     );
     const profileDir = join(dshHome, "profiles", profile);
     const makeProfile = host === "dsh" && argv[0] === "dsh" && !hasDshProfile(dshHome, profile);
     if (accountAs !== null) {
-      ctx.stderr.write(`${accountAs}\n`);
+      say(accountAs);
+    }
+    // Where a person can still choose (4.13): one process per batch, so a command's session is
+    // not told for certain.
+    if (host === "dsh" && readOnlyModes(host, false, undefined).includes(String(mode))) {
+      ctx.stderr.write(
+        `read-only: for as long as this seat has an instance, an idle one too, no ${host} session, your own included, can change batolin's configuration; you can in a terminal of your own\n`,
+      );
     }
     if (makeProfile) {
-      ctx.stderr.write(
-        `and make dsh profile ${profile} in ${dshHome} (dsh --profile ${profile} --from-default-profile sdk)\n`,
+      say(
+        `and make dsh profile ${profile} in ${dshHome} (dsh --profile ${profile} --from-default-profile sdk)`,
       );
     }
     if (!yes) {
@@ -237,8 +284,11 @@ export const seatAdd: Command = {
       if (problem === null) recorder.changed(`dsh profile ${profile} made`);
       else {
         await recorder.failed([profileDir], problem);
-        ctx.stderr.write(
-          `batolin: dsh profile ${profile} was not made: ${problem}\nthe seat cannot start until it is: DSH_HOME=${dshHome} dsh --profile ${profile} --from-default-profile sdk < /dev/null\n`,
+        say(`batolin: dsh profile ${profile} was not made: ${problem}`);
+        say(
+          allSeen(dshHome)
+            ? `the seat cannot start until it is: DSH_HOME=${quoteWord(dshHome)} dsh --profile ${profile} --from-default-profile sdk < /dev/null`
+            : `the seat cannot start until it is, in ${dshHome}, whose name has characters that are not seen (shown as ?)`,
         );
       }
     }
@@ -249,6 +299,7 @@ export const seatAdd: Command = {
       await recorder.failed([config], "config.json was not changed");
       throw e;
     }
+    for (const text of saidOf(ctx, line, name)) say(`batolin: ${text}`);
     ctx.emit(
       {
         seat: `${line}:${name}`,

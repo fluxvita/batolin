@@ -60,6 +60,7 @@ export const CONTROL_OPS: readonly string[] = [
   "proposal.challenge",
   "proposal.confirm",
   "proposal.reject",
+  "line.available",
 ];
 
 /** The operations that answer a challenge: on the connection it was given on only. */

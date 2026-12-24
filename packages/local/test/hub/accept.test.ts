@@ -24,7 +24,8 @@ import { PassThrough, Readable } from "node:stream";
 import { before, describe, it, type TestContext } from "node:test";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { type CommandContext, EXIT, UsageError } from "../../src/cli/command.ts";
-import { hubAccept, hubAcceptHooks, RESUME_WAIT_MS } from "../../src/cli/commands/hub.ts";
+import { hubAccept, hubAcceptHooks } from "../../src/cli/commands/hub.ts";
+import { HUB_LOOK_MS, HUB_WAIT_MS, hubWaitHooks } from "../../src/cli/hub-connection.ts";
 import { COMMANDS, main } from "../../src/cli/main.ts";
 import { type Client, LocalUnavailable, RequestError } from "../../src/client.ts";
 import {
@@ -1435,11 +1436,13 @@ describe("hub accept on the command line (review of #191)", () => {
       });
       const dir = prepareHome(hubDir(c.home), undefined, { socket: false }).path;
       writeRecord(dir, { proposal_id: "h".repeat(22), stage: "committing", fingerprint: "f" });
-      hubAcceptHooks.resumeWaitMs = o.ms ?? 60_000;
+      hubWaitHooks.waitMs = o.ms ?? 60_000;
+      hubWaitHooks.lookMs = 20;
       try {
         await c.run();
       } finally {
-        hubAcceptHooks.resumeWaitMs = RESUME_WAIT_MS;
+        hubWaitHooks.waitMs = HUB_WAIT_MS;
+        hubWaitHooks.lookMs = HUB_LOOK_MS;
       }
       assert.equal(c.sent.at(-1), "hub.accept", "asked in the end");
       const count = (op: string) => c.sent.filter((s) => s === op).length;

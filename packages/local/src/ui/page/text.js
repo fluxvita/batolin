@@ -52,3 +52,93 @@ export function textElement(doc, tag, text, options = {}) {
   el.textContent = visible(text, options);
   return el;
 }
+
+/**
+ * Formats a duration in milliseconds as a concise human string (`42s`, `3m12s`, `1h04m`).
+ * @param {number} ms
+ * @returns {string}
+ */
+export function formatDurationShort(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return "";
+  const totalSec = Math.max(1, Math.round(ms / 1000));
+  if (totalSec < 60) return `${totalSec}s`;
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  if (min < 60) return sec > 0 ? `${min}m${String(sec).padStart(2, "0")}s` : `${min}m`;
+  const hr = Math.floor(min / 60);
+  const remMin = min % 60;
+  return remMin > 0 ? `${hr}h${String(remMin).padStart(2, "0")}m` : `${hr}h`;
+}
+
+/**
+ * Formats an ISO timestamp relative to `nowMs` (`刚刚`, `3分钟前`, `2小时前`, or `HH:MM`).
+ * @param {string} iso
+ * @param {number} [nowMs]
+ * @returns {string}
+ */
+export function formatRelativeShort(iso, nowMs = Date.now()) {
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return "";
+  const diffSec = Math.max(0, Math.round((nowMs - ts) / 1000));
+  if (diffSec < 45) return "just now";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86_400) return `${Math.floor(diffSec / 3600)}h ago`;
+  const d = new Date(ts);
+  const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/**
+ * Strict plain-text renderer for messages, transcripts, and completion bodies (spec §4.13).
+ * Uses pure DOM calls only (zero HTML parsing, zero link rewriting, zero dropped table columns),
+ * and passes every character through `visible(..., { multiline: true })`.
+ *
+ * @param {Document} doc
+ * @param {unknown} rawText
+ * @param {{
+ *   className?: string,
+ *   collapsible?: boolean,
+ *   expanded?: boolean,
+ *   onToggleExpand?: (expanded: boolean) => void,
+ *   collapseChars?: number,
+ *   collapseLines?: number,
+ * }} [options]
+ * @returns {HTMLElement}
+ */
+export function renderPlainText(doc, rawText, options = {}) {
+  const source = String(rawText ?? "").replace(/\r\n?/g, "\n");
+  const root = doc.createElement("div");
+  root.className = options.className ? `md-root ${options.className}` : "md-root";
+
+  const content = textElement(doc, "div", source, {
+    className: "md-content plain-text",
+    multiline: true,
+  });
+  root.appendChild(content);
+
+  if (source === "") return root;
+
+  const lines = source.split("\n");
+  const maxChars = options.collapseChars ?? 1050;
+  const maxLines = options.collapseLines ?? 18;
+  const shouldClamp =
+    options.collapsible === true && (source.length > maxChars || lines.length > maxLines);
+  if (shouldClamp) {
+    const startExpanded = options.expanded === true;
+    if (!startExpanded) content.classList.add("is-clamped");
+    const toggle = doc.createElement("button");
+    toggle.type = "button";
+    toggle.className = "md-expand-btn";
+    toggle.textContent = startExpanded ? "Collapse" : "Show more";
+    toggle.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const nextExpanded = content.classList.contains("is-clamped");
+      content.classList.toggle("is-clamped", !nextExpanded);
+      toggle.textContent = nextExpanded ? "Collapse" : "Show more";
+      options.onToggleExpand?.(nextExpanded);
+    });
+    root.appendChild(toggle);
+  }
+
+  return root;
+}

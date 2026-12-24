@@ -1,0 +1,274 @@
+// A dsh session joins and leaves a seat through its adapter (4.11 "dsh", 4.14 adapter.join and
+// adapter.leave), and takes the seat of a session closed for long (4.2 "接手一个关着的会话的席位").
+
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, it, type TestContext } from "node:test";
+import { declaration as dsh } from "../src/adapters/dsh/declaration.ts";
+import type { CommandContext } from "../src/cli/command.ts";
+import { join as joinCommand } from "../src/cli/commands/join.ts";
+import { ClosedHolders } from "../src/local/closed-holders.ts";
+import { localParts } from "../src/local/process.ts";
+import type { Store } from "../src/local/store/store.ts";
+import { identity, inProcessWithStore, type RawConn, Sandbox } from "./helpers.ts";
+import { code, ok } from "./world.ts";
+
+type Frame = Record<string, unknown>;
+const ENV = { DSH_HOME: "/work" };
+
+async function rig(t: TestContext) {
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "lines", "team"), { recursive: true, mode: 0o700 });
+  const config = { version: 1, adapters: { dsh: { scan: [ENV] } } };
+  writeFileSync(join(sb.home, "config.json"), JSON.stringify(config), { mode: 0o600 });
+  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  await local.start(identity(sb.home));
+  const store = local.store as Store;
+  const conns: RawConn[] = [];
+  t.after(() => {
+    for (const c of conns) c.close();
+  });
+  const open = async (fields: Frame) => {
+    const conn = await sb.raw();
+    conns.push(conn);
+    const reply = await conn.helloReply(fields);
+    assert.equal(reply["ok"], true, JSON.stringify(reply));
+    return conn;
+  };
+  const adapter = async () => {
+    const conn = await open({
+      client: { kind: "adapter", version: "1" },
+      adapter: dsh(),
+    });
+    ok(await conn.request("adapter.attach"));
+    return conn;
+  };
+  const a = { conn: await adapter() };
+  /** Its sessions: open with a title (null: none told), or closed. */
+  const session = (id: string, name: string | null | "closed", more: Frame = {}) => ({
+    ...{ session_id: id, pid: null, name: name === "closed" ? null : name },
+    ...{ status: name === "closed" ? null : "idle", state: null, host_env: ENV, ...more },
+  });
+  const list = async (...sessions: object[]) =>
+    ok(await a.conn.request("adapter.sessions", { listed: [ENV], sessions })) as {
+      not_seats: Frame[];
+    };
+  const ask = (op: "join" | "leave", id: string, to = "team:dev", more: Frame = {}) => {
+    const [line, name] = to.split(":");
+    const params = { session_id: id, host_env: ENV, ...(op === "join" ? { line, name } : {}) };
+    return a.conn.request(`adapter.${op}`, { ...params, ...more });
+  };
+  const held = (to: string) => {
+    const [line, seat] = to.split(":") as [string, string];
+    const i = store.identities.seat(line, seat)?.instance ?? null;
+    return i === null || i.ended !== null ? null : i.sessionId;
+  };
+  const closed = (local.adapters as unknown as { closed: ClosedHolders }).closed;
+  return { sb, store, open, adapter, a, session, list, ask, held, closed };
+}
+
+describe("adapter.join, adapter.leave", () => {
+  // Fails if a session does not join or leave through its adapter as by itself, the adapter's
+  // connection is let go for it, or it is not that seat again after its adapter was away.
+  it("as the session itself", async (t) => {
+    const s = await rig(t);
+    const all = [s.session("a", null), s.session("b", "notes")];
+    await s.list(...all);
+    const r = ok(await s.ask("join", "a")) as Frame;
+    const instance = s.store.identities.seat("team", "dev")?.instance;
+    assert.deepEqual(r, {
+      ...{ joined: true, line: "team", seat: "dev", instance: instance?.instance },
+      ...{ recorded: true, push: ["turn"], seats: [], seats_more: 0 },
+    });
+    assert.equal(s.held("team:dev"), "a");
+    const waits = ok(await s.ask("join", "b")) as Frame;
+    assert.deepEqual([waits["joined"], waits["waiting"]], [false, true]);
+    assert.deepEqual((await s.list(...all)).not_seats, [
+      {
+        ...{ host: "dsh", session_id: "b", name: "notes", line: "team", seat: "dev" },
+        reason: "waiting",
+      },
+    ]);
+    ok(await s.ask("join", "a", "team:qa"));
+    assert.deepEqual([s.held("team:qa"), s.held("team:dev")], ["a", "b"]);
+    assert.deepEqual((ok(await s.ask("join", "b")) as Frame)["seats"], ["qa"]);
+    const person = await s.open({ line: "team" });
+    for (let i = 0; i < 21; i++) {
+      ok(await person.request("seat.register", { name: `x${String(i).padStart(2, "0")}` }));
+    }
+    const many = ok(await s.ask("join", "b")) as { seats: string[]; seats_more: number };
+    assert.deepEqual([many.seats.length, many.seats_more], [20, 2]);
+    assert.deepEqual(ok(await s.ask("leave", "b")), {
+      left: { line: "team", seat: "dev", waiting: false },
+    });
+    assert.equal(s.held("team:dev"), null);
+    s.a.conn.close();
+    await new Promise((x) => setTimeout(x, 50));
+    s.a.conn = await s.adapter();
+    await s.list(...all);
+    assert.equal(s.held("team:qa"), "a");
+  });
+
+  // Fails if an adapter joins for a session it does not list as open, under another account, one
+  // batolin started or its environment declared; or if anyone but an adapter asks.
+  it("not for any other", async (t) => {
+    const s = await rig(t);
+    await s.list(s.session("a", null), s.session("shut", "closed"));
+    for (const [id, more] of [
+      ["nobody", {}],
+      ["shut", {}],
+      ["a", { host_env: { DSH_HOME: "/other" } }],
+      ["a", { host_env: null }],
+    ] as const) {
+      for (const op of ["join", "leave"] as const) {
+        assert.equal(code(await s.ask(op, id, "team:dev", more)), "not_allowed", `${op} ${id}`);
+      }
+    }
+    const person = await s.open({});
+    const params = { session_id: "a", host_env: ENV, line: "team", name: "dev" };
+    assert.equal(code(await person.request("adapter.join", params)), "not_allowed");
+    const started = s.store.identities.startedSession.bind(s.store.identities);
+    s.store.identities.startedSession = (h, id) => id === "a" || started(h, id);
+    assert.equal(code(await s.ask("join", "a")), "not_allowed");
+    assert.equal(s.held("team:dev"), null);
+    assert.equal(code(await s.ask("join", "a", "nowhere:dev")), "not_allowed");
+    s.store.identities.startedSession = started;
+    assert.equal(code(await s.ask("join", "a", "nowhere:dev")), "unknown_name");
+  });
+});
+
+describe("the seat of a session closed for long", () => {
+  // Fails if one that joins does not take it once it has been closed long enough, waiting or
+  // asking then, with its queue; one of the seat's name does; or the run log, the reply, or the
+  // session that had it, opened again, does not say so.
+  it("taken by one that joins, not by one of its name", async (t) => {
+    const s = await rig(t);
+    s.closed.afterMs = 40;
+    const [a, b] = [s.session("a", "mine"), s.session("b", "other")];
+    await s.list(a, b);
+    ok(await s.ask("join", "a"));
+    const shut = s.session("a", "closed");
+    const named = s.session("n", "team:dev");
+    await s.list(shut, b, named);
+    const claim = () =>
+      s.a.conn.request("adapter.claim", {
+        ...{ line: "team", seat: "dev", session_id: "n", pid: null, host_env: ENV },
+        capabilities: { push: ["turn"], confirms: true },
+      });
+    assert.equal(code(await claim()), "taken");
+    const early = ok(await s.ask("join", "b")) as Frame;
+    assert.equal(early["joined"], false, "not yet");
+    await new Promise((x) => setTimeout(x, 60));
+    assert.equal(code(await claim()), "taken", "by its name: never");
+    assert.equal(s.held("team:dev"), "a");
+    await s.list(shut, b, named);
+    assert.equal(s.held("team:dev"), "b", "the one that joined, though it came later");
+    const log = s.store.events().find((e) => e.reason === "taken_over");
+    assert.deepEqual([log?.type, log?.line, log?.seat], ["claimed", "team", "dev"]);
+    assert.match(log?.message ?? "", /^from mine, closed for 0 min/);
+    const { not_seats } = await s.list(a, b);
+    assert.deepEqual(not_seats, [
+      {
+        ...{ host: "dsh", session_id: "a", name: "mine", line: "team", seat: "dev" },
+        reason: "superseded",
+      },
+    ]);
+  });
+
+  // Fails if one that is another seat, or none, has to wait for a seat that it could take; or is
+  // not told whose it was.
+  it("asked for then: at once, from another seat too", async (t) => {
+    const s = await rig(t);
+    s.closed.afterMs = 20;
+    const b = s.session("b", null);
+    await s.list(s.session("a", "mine"), b);
+    ok(await s.ask("join", "a"));
+    ok(await s.ask("join", "b", "team:qa"));
+    await s.list(s.session("a", "closed"), b);
+    assert.equal(code(await s.ask("join", "b")), "taken", "still qa");
+    await new Promise((x) => setTimeout(x, 40));
+    await s.list(s.session("a", "closed"), b);
+    const r = ok(await s.ask("join", "b")) as { joined: boolean; taken_from: Frame };
+    assert.equal(r.joined, true);
+    assert.deepEqual([r.taken_from["session_name"], r.taken_from["queued"]], ["mine", 0]);
+    assert.ok(Date.parse(r.taken_from["closed_since"] as string) <= Date.now());
+    assert.deepEqual([s.held("team:dev"), s.held("team:qa")], ["b", null]);
+  });
+
+  // Fails if the command does not say whose seat it took, and that messages wait.
+  it("batolin join says whose it was", async () => {
+    const text: string[] = [];
+    const taken_from = { session_name: "mine", closed_since: "2026-12-24T01:02:03Z", queued: 1 };
+    const client = {
+      caller: { kind: "unclaimed", line: "default" },
+      request: async (op: string) =>
+        op === "session.join" ? { joined: true, line: "team", seat: "dev", taken_from } : [],
+    };
+    const ctx = {
+      ...{ env: {}, json: false, signal: new AbortController().signal },
+      connect: async () => client,
+      emit: (_r: unknown, say: () => string) => text.push(say()),
+    };
+    const args = { values: {}, positionals: ["team:dev"] };
+    await joinCommand.run(ctx as unknown as CommandContext, args);
+    assert.match(
+      text[0] ?? "",
+      /it was “mine”'s, closed since 2026-12-24T01:02:03Z; 1 message waits/,
+    );
+  });
+
+  // Fails if a seat of one batolin started, one that may be open for all its adapter knows, or one
+  // whose adapter came back only now, is taken.
+  it("not one that batolin started, may be open, or was not watched", async (t) => {
+    const s = await rig(t);
+    s.closed.afterMs = 0;
+    const b = s.session("b", null);
+    await s.list(s.session("a", null), b);
+    ok(await s.ask("join", "a"));
+    const seq = s.store.identities.seat("team", "dev")?.instance?.seq as number;
+    await s.list(s.session("a", "closed", { may_be_open: true }), b);
+    assert.equal(s.closed.longClosed(seq), null);
+    const { identities } = s.store;
+    const started = identities.startedSession.bind(identities);
+    identities.startedSession = (h, id) => id === "a" || started(h, id);
+    await s.list(s.session("a", "closed"), b);
+    assert.equal(s.closed.longClosed(seq), null);
+    identities.startedSession = started;
+    await s.list(s.session("a", "closed"), b);
+    assert.notEqual(s.closed.longClosed(seq), null);
+    s.a.conn.close();
+    await new Promise((x) => setTimeout(x, 50));
+    assert.equal(s.closed.longClosed(seq), null, "its adapter went");
+  });
+
+  // Fails if the time is not counted from when it was first listed closed, without a break: opened
+  // in between, its account not listed, or the lists apart as when the computer slept.
+  it("counted without a break", () => {
+    let now = 1_000_000;
+    const c = new ClosedHolders(() => now);
+    const list = (ms: number, closed = true) => {
+      now += ms;
+      c.listed("dsh");
+      c.saw("dsh", 1, closed);
+    };
+    const watch = (ms: number) => {
+      for (let i = 0; i < ms; i += 5000) list(5000);
+    };
+    list(0);
+    const start = now;
+    watch(175_000);
+    assert.equal(c.longClosed(1), null);
+    watch(5000);
+    assert.equal(c.longClosed(1), start);
+    now += 30_001;
+    assert.equal(c.longClosed(1), null, "no list since");
+    list(0);
+    assert.equal(c.longClosed(1), null, "slept: anew");
+    watch(180_000);
+    assert.notEqual(c.longClosed(1), null);
+    list(5000, false);
+    list(5000);
+    assert.equal(c.longClosed(1), null, "opened in between");
+  });
+});

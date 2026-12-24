@@ -28,6 +28,7 @@ import {
   pendingContent,
   refuseHandoverHere,
 } from "../cli/confirming.ts";
+import { oldHubWithin, onceConnected } from "../cli/hub-connection.ts";
 import { visible } from "../cli/picker.ts";
 import { RequestError } from "../client.ts";
 import { readCloudFile } from "../cloud/cloud-file.ts";
@@ -174,8 +175,12 @@ export class UiInbox {
         message: "a hand-over of another proposal is under way here: nothing sent",
       });
     }
+    // The connection just gone: waited for, as batolin hub accept does, not said at once.
+    if (under !== null) await oldHubWithin(this.o.local, under);
     if (under === null) {
-      const content = await pendingContent(this.o.control, id, "confirm");
+      const control: Control = (operation, p) =>
+        onceConnected(this.o.local, () => this.o.control(operation, p));
+      const content = await pendingContent(control, id, "confirm");
       // Only a hand-over of the hub to this very device: anything else refused, nothing sent.
       const refused =
         content["kind"] !== "hub.handover"
@@ -192,7 +197,7 @@ export class UiInbox {
       if (busy !== null) {
         throw new RequestError({ code: "not_allowed", message: `${busy}: nothing sent` });
       }
-      const decided = await this.signed(id, content, "confirm", passphrase, networkId);
+      const decided = await this.signed(id, content, "confirm", passphrase, networkId, control);
       if (decided["state"] !== "confirmed") {
         throw new RequestError({
           code: "not_allowed",
@@ -320,10 +325,11 @@ export class UiInbox {
     kind: "confirm" | "reject",
     passphrase: string,
     networkId: string,
+    control: Control = this.o.control,
   ): Promise<Record<string, unknown>> {
     const key = await this.o.presence.unlock(this.o.session, this.o.home as string, passphrase);
     const hash = createHash("sha256").update(canonicalize(content)).digest();
-    return answerChallenge({ networkId, control: this.o.control }, { id, kind, hash, key });
+    return answerChallenge({ networkId, control }, { id, kind, hash, key });
   }
 }
 

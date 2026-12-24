@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext, test } from "node:test";
 import { declaration as antigravity } from "../src/adapters/antigravity/declaration.ts";
+import { declaration as claude } from "../src/adapters/claude-code/declaration.ts";
 import type { AdapterDeclaration } from "../src/adapters/claude-code/types.ts";
 import { declaration as dsh } from "../src/adapters/dsh/declaration.ts";
 import { main } from "../src/cli/main.ts";
@@ -270,9 +271,12 @@ test("the process table is the system's ps, whatever the caller's environment", 
   });
   process.env["PATH"] = `${dir}:${before.PATH}`;
   process.env["COLUMNS"] = "20";
-  const table = await new ProcessSnapshots().fresh();
+  const snapshots = new ProcessSnapshots();
+  const table = await snapshots.fresh();
+  assert.ok(table);
+  const commands = await snapshots.commandsOf(table, [process.pid]);
   assert.equal(existsSync(ran), false, "the one on PATH was not run");
-  const me = table?.get(process.pid);
+  const me = commands.get(process.pid);
   assert.ok(me && me.args.length > 40, `cut short: ${me?.args}`);
   // Only Linux's ps cuts lines by COLUMNS: what it is given is looked at as well.
   const show = join(dir, "show");
@@ -286,6 +290,11 @@ test("the process table is the system's ps, whatever the caller's environment", 
   const o = { timeout: 1_000, maxBuffer: 1_000 };
   await assert.rejects(runPs(["-A"], o, [join(dir, "none")]), /ps was not found \(.*none\)/);
   await assert.rejects(runPs(["-A"], o, ["/usr/bin/false", "/bin/ps"]), /ps failed/);
+  // The rest told apart, for the person who reads why.
+  const slow = join(dir, "slow");
+  writeFileSync(slow, "#!/bin/sh\nexec sleep 5\n", { mode: 0o755 });
+  await assert.rejects(runPs([], { ...o, timeout: 200 }, [slow]), /did not finish within 200 ms/);
+  await assert.rejects(runPs(["-A"], { ...o, maxBuffer: 10 }), /gave more than 10 bytes/);
 });
 
 // Fails if a command that cannot read the processes above it goes on as a person's (a session could
@@ -435,6 +444,161 @@ describe("a session of which only the host is known (4.2)", () => {
 describe("the processes an adapter reports (4.14 session_processes)", () => {
   const OTHER = `${NODE} /Users/alice/.dsh/profiles/mine/front-end.js`;
   const report = (pids: unknown) => ({ sessions: [], listed: [], session_processes: pids });
+
+  /** Live seats of dsh sessions: `session` → its line. */
+  const seats = (s: Awaited<ReturnType<typeof serve>>, of: Record<string, string>) => {
+    for (const [session, line] of Object.entries(of)) {
+      s.store.identities.newInstance(
+        line,
+        `seat-${session}`,
+        "session",
+        { push: ["turn"], take: [], confirms: false },
+        { host: "dsh", sessionId: session, hostPid: null, hostStart: null },
+      );
+    }
+  };
+  const chosen = async (s: Awaited<ReturnType<typeof serve>>, fields: Record<string, unknown>) => {
+    const conn = await s.sb.raw();
+    const r = await conn.helloReply(fields);
+    conn.close();
+    return { caller: r["caller"], line: r["line"], from: r["line_from"], lines: r["lines"] };
+  };
+
+  // Fails if a command in a dsh process that names no line does not look at the line the seats in
+  // that process are on; is taken for one of them; or gets that line although it named another,
+  // the seats are on two, none of its sessions is a seat, or the seat's session is elsewhere now.
+  it("line: that of the seats in the same process, when it is one", async (t) => {
+    const s = await serve(t, under("node", OTHER));
+    const a = await s.adapter(dsh());
+    const tell = (sessions: string[]) =>
+      a.request("adapter.sessions", report([{ pid: 200, sessions }]));
+    seats(s, { d1: "team", d2: "team", d3: "other" });
+    await tell(["d1", "d2", "plain"]);
+    const caller = { kind: "unclaimed", line: "team" };
+    assert.deepEqual(await chosen(s, { pid: 300 }), {
+      caller,
+      line: "team",
+      from: "process",
+      lines: undefined,
+    });
+    const named = await chosen(s, { pid: 300, line: "other" });
+    assert.deepEqual([named.line, named.from, named.lines], ["other", "given", undefined]);
+    for (const [why, sessions] of [
+      ["two lines", ["d1", "d3"]],
+      ["no seats", ["plain"]],
+      ["none told", []],
+      ["too many to tell", ["d1", ...Array.from({ length: 64 }, (_, i) => `x${i}`)]],
+    ] as const) {
+      await tell([...sessions]);
+      const c = await chosen(s, { pid: 300 });
+      assert.deepEqual([c.line, c.from, c.lines], ["default", "default", ["other", "team"]], why);
+    }
+    await tell(["d1"]);
+    await a.request("adapter.sessions", report([]));
+    assert.equal((await chosen(s, { pid: 300 })).from, "default", "not in the last report");
+  });
+
+  // Fails if a session that registers itself is not kept as one that joined when its process tells
+  // which it is, or is when only its marker does (anyone can write one) or a hook registered it.
+  it("registered by the command: kept, when its process tells which session it is", async (t) => {
+    const text = [
+      row(200, 1, "claude", "claude --resume x"),
+      row(300, 200, "node", `${NODE} ${CLI} seat register dev`),
+      // Another session, which no adapter lists, with a command in it.
+      row(500, 1, "claude", "claude"),
+      row(600, 500, "node", `${NODE} ${CLI} seat register dev`),
+    ].join("\n");
+    const s = await serve(t, text);
+    const a = await s.adapter(claude(null));
+    const env = { CLAUDE_CONFIG_DIR: "" };
+    const listed = { session_id: "c1", pid: 200, name: "notes", status: "idle", state: null };
+    const r = await a.request("adapter.sessions", {
+      ...{ listed: [env], sessions: [{ ...listed, host_env: env }] },
+    });
+    assert.equal(r["ok"], true, JSON.stringify(r));
+    /** Registers, then ends that instance; the records there are. */
+    const register = async (name: string, via: string, hello: Record<string, unknown>) => {
+      const { conn } = await s.hello(hello);
+      const got = await conn.request("seat.register", { name, via });
+      assert.equal(got["ok"], true, JSON.stringify(got));
+      const live = s.store.identities.seat("default", name)?.instance?.seq as number;
+      s.store.identities.endInstance(live);
+      return s.store.joins
+        .ofHost("claude-code")
+        .map((j) => [j.sessionId, j.seat, j.by, j.name, j.pid]);
+    };
+    const hint = { session_hint: { host: "claude-code", session_id: "c1" } };
+    assert.deepEqual(await register("hooked", "env", { pid: 300 }), []);
+    assert.deepEqual(await register("marked", "command", hint), []);
+    assert.deepEqual(await register("elsewhere", "command", { ...hint, pid: 600 }), []);
+    assert.deepEqual(await register("dev", "command", { pid: 300 }), [
+      ["c1", "dev", "session", "notes", 200],
+    ]);
+    assert.notEqual(s.store.joins.ofHost("claude-code")[0]?.pidStart, null);
+  });
+
+  // Fails if a command with --json in a session that is not known does not say so beside its
+  // output, says it in more than a line, or it gets into the output, whose shape programs read.
+  it("line: with --json, said on standard error", async (t) => {
+    const text = [
+      row(200, 1, "node", `${NODE} ${NPM}/bin/dsh web`),
+      row(process.pid, 200, "node", `${NODE} ${CLI} status`),
+    ].join("\n");
+    const s = await serve(t, text);
+    seats(s, { d1: "team" });
+    const io = { out: "", err: "" };
+    const into = (k: "out" | "err") => {
+      const p = new PassThrough();
+      p.on("data", (d) => {
+        io[k] += String(d);
+      });
+      return p;
+    };
+    await main(["--json", "status"], {
+      env: { BATOLIN_HOME: s.sb.home },
+      stdin: Readable.from([]),
+      stdout: into("out"),
+      stderr: into("err"),
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.match(
+      io.err,
+      /^batolin: batolin cannot tell which session .* seats on this device: team\. .*\n$/,
+    );
+    assert.doesNotMatch(io.out, /cannot tell/);
+    JSON.parse(io.out);
+  });
+
+  // Fails if a session that is known (its marker), or a person, is told what is for one that is
+  // not known, or chosen a line for.
+  it("line: a known session and a person, as before", async (t) => {
+    const s = await serve(t, under("zsh", "-zsh"));
+    seats(s, { d1: "team" });
+    const hint = { host: "claude-code", session_id: "c1" };
+    const known = await chosen(s, { pid: 300, session_hint: hint });
+    assert.deepEqual([known.line, known.from, known.lines], ["default", "default", undefined]);
+    const person = await chosen(s, { pid: 300 });
+    assert.deepEqual(person.caller, { kind: "operator", line: "default" });
+    assert.deepEqual([person.from, person.lines], ["current", undefined]);
+  });
+
+  // Fails if a session that its marker names, in a host process whose seats are on another line, is
+  // put on that line: it is known, whatever process it is in (its connections alone count by the
+  // process, 4.14). Or if it is told what is for one that is not known.
+  it("line: a session its marker names, in a process with seats: never theirs", async (t) => {
+    const s = await serve(t, under("node", OTHER));
+    const a = await s.adapter(dsh());
+    seats(s, { d1: "team", mine: "other" });
+    await a.request("adapter.sessions", report([{ pid: 200, sessions: ["d1", "plain"] }]));
+    // Without one: the line of the seats there. The same process, so the marker alone decides.
+    assert.equal((await chosen(s, { pid: 300 })).line, "team");
+    const named = await chosen(s, { pid: 300, session_hint: { host: "dsh", session_id: "plain" } });
+    assert.deepEqual(named.caller, { kind: "unclaimed", line: "default" });
+    assert.deepEqual([named.line, named.from, named.lines], ["default", "default", undefined]);
+    // One that is a seat is on its own.
+    const seat = await chosen(s, { pid: 300, session_hint: { host: "dsh", session_id: "mine" } });
+    assert.equal((seat.caller as { line: string }).line, "other");
+  });
 
   // Fails if a front end nobody declared makes its sessions operators though the plugin in it is
   // connected, or they become operators again in a gap: the adapter away, or back and not yet
@@ -589,14 +753,17 @@ c.on("exit", () => process.exit(0));
       child.stdout.once("data", (d: Buffer) => ok(Number(d.toString().trim())));
       child.once("error", fail);
     });
-    const table = await new ProcessSnapshots().fresh();
+    const snapshots = new ProcessSnapshots();
+    const table = await snapshots.fresh();
+    const commands = await snapshots.commandsOf(table ?? new Map(), [pid, child.pid ?? 0]);
     child.stdin.end("\n");
     assert.ok(table);
     // Only the part under the fake: this test may itself run inside a host's session.
     const rows = new Map(
       [...table].filter(([p]) => p === pid || p === child.pid).map(([p, e]) => [p, e]),
     );
-    assert.equal(insideHost(rows, pid), true, `${place}: ${table.get(child.pid ?? 0)?.args}`);
+    const said = commands.get(child.pid ?? 0)?.args;
+    assert.equal(insideHost(rows, commands, pid), true, `${place}: ${said}`);
   }
 });
 

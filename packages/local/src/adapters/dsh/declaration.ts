@@ -46,6 +46,9 @@ export const START_OPTIONS = [
 /** The presets that skip asking (4.11 `skip_permission_modes`). */
 export const SKIP_PERMISSION_MODES = ["danger-full-access"] as const;
 
+/** The read-only preset (4.13, 4.14 `read_only_permission_modes`). */
+export const READ_ONLY_PERMISSION_MODES = ["read-only"] as const;
+
 /** The presets a session may declare a seat with (4.13): only the strictest. */
 export const SESSION_PERMISSION_MODES = ["read-only"] as const;
 
@@ -72,6 +75,7 @@ export function declaration(): AdapterDeclaration {
     account_env: [...ACCOUNT_ENV],
     permission_modes: [...PERMISSION_PRESETS],
     skip_permission_modes: [...SKIP_PERMISSION_MODES],
+    read_only_permission_modes: [...READ_ONLY_PERMISSION_MODES],
     session_permission_modes: [...SESSION_PERMISSION_MODES],
     open_command: null,
     host_tags: [],
@@ -83,5 +87,7 @@ export function declaration(): AdapterDeclaration {
     install_dirs: ["~/.local/share/dsh/bin"],
     // The session's own record, read-only (4.11 "dsh", decision 0036).
     transcript: true,
+    // A session on disk alone is listed too, with no status: closed (4.2 "开着").
+    open_by_status: true,
   };
 }

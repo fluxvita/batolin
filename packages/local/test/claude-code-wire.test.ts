@@ -150,7 +150,7 @@ test("the adapter's requests (adapter.sessions, claim, started, exited, inbox.ac
         },
       ],
     }),
-    {},
+    { not_seats: [] },
   );
   const claimed = (await link.request("adapter.claim", {
     line: "default",

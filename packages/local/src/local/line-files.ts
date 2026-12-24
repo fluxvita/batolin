@@ -26,6 +26,7 @@ import { join } from "node:path";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { INITIAL_LIMITS } from "@fluxvita/batolin-protocol/rules.ts";
 import { checkOwnDir, openOwnFile } from "../files.ts";
+import { canonicalize } from "../hub/proposals/jcs.ts";
 import type { AdoptionRecord } from "./rules-store.ts";
 
 /** The directory of the lines, in the data directory. */
@@ -51,6 +52,22 @@ export function defaultRulesText(): string {
     limits: { ...INITIAL_LIMITS },
   };
   return `${JSON.stringify(doc, null, 2)}\n`;
+}
+
+/** Whether `text` is a rules file that says the same as the default one: its `$comment`s aside. */
+export function isDefaultRules(text: string): boolean {
+  const plain = (t: string): string | null => {
+    try {
+      const doc = JSON.parse(t) as Record<string, unknown>;
+      if (doc === null || typeof doc !== "object" || Array.isArray(doc)) return null;
+      const keys = Object.keys(doc).filter((k) => !k.startsWith("$comment"));
+      return canonicalize(Object.fromEntries(keys.map((k) => [k, doc[k]])));
+    } catch {
+      return null;
+    }
+  };
+  const given = plain(text);
+  return given !== null && (given === plain(defaultRulesText()) || given === '{"version":1}');
 }
 
 /** Makes `dir` (owner only) if missing; throws if it is there but not this user's own (4.2). */

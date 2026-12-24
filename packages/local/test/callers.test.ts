@@ -1028,7 +1028,9 @@ describe("the current line (4.13, 4.14 line.use)", () => {
     assert.equal(status["current_line"], "proj");
     assert.equal(errorCode(await ask(sb, {}, "line.use", { line: "Bad Name" })), "bad_request");
     // A setup command (4.13 "接入命令"): a session may set it too.
-    assert.equal((await ask(sb, { pid: 400 }, "line.use", { line: "x" }))["ok"], true);
+    assert.equal((await ask(sb, { pid: 300 }, "line.use", { line: "x" }))["ok"], true);
+    // Not one that nothing tells to be a session.
+    assert.equal(errorCode(await ask(sb, { pid: 400 }, "line.use", { line: "y" })), "not_allowed");
     assert.equal(local.store?.currentLine(), "x");
   });
 });

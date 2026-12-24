@@ -1,0 +1,413 @@
+// Floating multi-decision triage dock (#triage-dock).
+
+import { te } from "./canvas-shared.js";
+import { clip, hostCapabilities, seatTitle } from "./graph.js";
+import { iconEl } from "./icons.js";
+import { visible } from "./text.js";
+import { agoText, attentionItems, formatExpiryShort } from "./threads.js";
+
+/**
+ * Floating Multi-Decision Triage Deck (`#triage-dock`).
+ * @param {{
+ *   doc: Document,
+ *   dockEl: HTMLElement,
+ *   needsPill: HTMLButtonElement,
+ *   objects: Map<string, Record<string, unknown>>,
+ *   threads: Map<string, import("./threads.js").Thread>,
+ *   localDevice: string,
+ *   archivedAlerts: Set<string>,
+ *   otherLineBlockers: { line: string, seat: string, kind: string, detail: string }[],
+ *   inbox?: import("./threads.js").DecisionInbox,
+ *   priorityOverrides?: Map<string, "P0" | "P1" | "P2">,
+ *   triageOpen: boolean,
+ *   suppressDock: boolean,
+ *   activeIndex: number,
+ *   now: number,
+ *   onToggleOpen: () => void,
+ *   onClear: (seat: string) => void,
+ *   onOpenThread: (threadId: string) => void,
+ *   onInspectSeat: (seat: string) => void,
+ *   onEnterSeat?: (seat: string, btn: HTMLButtonElement) => void,
+ *   onJumpOtherLine: (line: string, seat: string) => void,
+ *   onOpenProposal?: (p: import("./threads.js").DecisionProposal) => void,
+ *   onOpenJoin?: (j: import("./threads.js").DecisionJoin) => void,
+ *   onOpenDecision?: (item: import("./threads.js").AttentionItem) => void,
+ *   onCyclePriority?: (key: string, current: "P0" | "P1" | "P2") => void,
+ * }} ctx
+ * @returns {{ count: number, totalAllLines: number }}
+ */
+export function renderTriageDock(ctx) {
+  const { doc, dockEl, needsPill } = ctx;
+  const raw = attentionItems(ctx.objects, ctx.threads, ctx.localDevice, ctx.priorityOverrides);
+  const items = raw.filter((it) => !ctx.archivedAlerts.has(it.key));
+  const other = ctx.otherLineBlockers;
+  const proposals = ctx.inbox?.proposals ?? [];
+  const joins = ctx.inbox?.joins ?? [];
+  const govCount = proposals.length + joins.length;
+  const totalAll = items.length + other.length + govCount;
+
+  needsPill.hidden = totalAll === 0;
+  if (totalAll > 0) {
+    const extCount = other.length + govCount;
+    needsPill.replaceChildren(
+      iconEl(doc, "bell", { size: 13 }),
+      te(
+        doc,
+        "span",
+        extCount > 0 && items.length > 0 ? `${items.length}+${extCount}` : String(totalAll),
+      ),
+    );
+    needsPill.title =
+      govCount > 0
+        ? `${items.length} on this line, ${govCount} proposals/joins, ${other.length} on other lines (T)`
+        : other.length > 0
+          ? `${items.length} on this line, ${other.length} on other lines (T)`
+          : `${items.length} need your decision (T)`;
+  }
+
+  if (totalAll === 0 || ctx.suppressDock) {
+    dockEl.hidden = true;
+    if (totalAll === 0) {
+      dockEl.removeAttribute("data-sig");
+      dockEl.replaceChildren();
+    }
+    return { count: items.length + govCount, totalAllLines: totalAll };
+  }
+
+  dockEl.hidden = false;
+  const hasBad =
+    items.some((it) => it.priority === "P0" || it.kind === "failed" || it.kind === "quota") ||
+    proposals.some((p) => p.kind === "hub.handover");
+  const sig = `${ctx.triageOpen ? "open" : "closed"}|${ctx.activeIndex}|${items.map((i) => `${i.key}:${i.priority}:${i.detail.slice(0, 24)}`).join(",")}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => j.index).join(",")}`;
+
+  if (dockEl.getAttribute("data-sig") === sig) {
+    return { count: items.length + govCount, totalAllLines: totalAll };
+  }
+  dockEl.setAttribute("data-sig", sig);
+
+  const pill = doc.createElement("button");
+  pill.type = "button";
+  pill.className = `triage-pill${hasBad ? " has-bad" : ""}`;
+  pill.title = ctx.triageOpen ? "Collapse inbox (T)" : "Expand inbox (T)";
+  pill.addEventListener("click", ctx.onToggleOpen);
+
+  const cnt = doc.createElement("span");
+  cnt.className = "tr-cnt";
+  cnt.append(iconEl(doc, "bell", { size: 11 }), te(doc, "span", String(totalAll)));
+
+  const chips = doc.createElement("span");
+  chips.className = "tr-chips";
+  const p0Count =
+    items.filter((i) => i.priority === "P0").length +
+    proposals.filter((p) => p.kind === "hub.handover").length;
+  if (p0Count > 0) {
+    chips.append(te(doc, "span", `P0·${p0Count}`, { className: "prio-tag is-p0" }));
+  }
+  for (const it of items.slice(0, 2)) {
+    const seatName = it.seat ?? it.title.split(" · ")[0] ?? it.badge;
+    chips.append(te(doc, "span", `@${seatName}`, { className: "tr-mini" }));
+  }
+  if (items.length > 2) {
+    chips.append(te(doc, "span", `+${items.length - 2}`, { className: "tr-mini" }));
+  }
+  if (govCount > 0) {
+    const govChip = doc.createElement("span");
+    govChip.className = "tr-mini";
+    govChip.title = `${govCount} pending proposals/joins`;
+    govChip.append(iconEl(doc, "shield", { size: 10 }), te(doc, "span", String(govCount)));
+    chips.append(govChip);
+  }
+  if (other.length > 0) {
+    const oChip = doc.createElement("span");
+    oChip.className = "tr-mini is-other-line";
+    oChip.title = `${other.length} pending on other lines`;
+    oChip.append(
+      iconEl(doc, "external-arrow", { size: 10 }),
+      te(doc, "span", String(other.length)),
+    );
+    chips.append(oChip);
+  }
+  pill.append(
+    cnt,
+    chips,
+    iconEl(doc, ctx.triageOpen ? "chevron-up" : "chevron-down", { size: 12 }),
+  );
+
+  if (!ctx.triageOpen) {
+    dockEl.replaceChildren(pill);
+    return { count: items.length + govCount, totalAllLines: totalAll };
+  }
+
+  const stack = doc.createElement("div");
+  stack.className = "triage-stack";
+
+  const head = doc.createElement("div");
+  head.className = "tr-stack-head";
+  head.append(
+    te(
+      doc,
+      "span",
+      items.length > 0
+        ? `Needs you (${items.length})`
+        : `Line clear · other lines (${other.length})`,
+    ),
+  );
+  const closeBtn = doc.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "ic-btn sm";
+  closeBtn.title = "Collapse (T)";
+  closeBtn.append(iconEl(doc, "close", { size: 12 }));
+  closeBtn.addEventListener("click", ctx.onToggleOpen);
+  head.append(closeBtn);
+  stack.append(head);
+
+  const activeIdx =
+    items.length > 0 ? ((ctx.activeIndex % items.length) + items.length) % items.length : 0;
+
+  items.forEach((item, idx) => {
+    const isBad = item.kind === "failed" || item.kind === "quota";
+    const seatName = item.seat ?? item.title.split(" · ")[0] ?? "";
+    const kindIcon =
+      item.kind === "question" || item.kind === "person_msg"
+        ? "question"
+        : item.kind === "permission"
+          ? "permission"
+          : item.kind === "quota"
+            ? "fuel"
+            : "alert";
+
+    const card = doc.createElement("div");
+    card.className = `tr-card${idx === activeIdx ? " is-active" : ""}${isBad ? " is-bad" : ""}`;
+
+    const top = doc.createElement("div");
+    top.className = "tr-card-top";
+    const pBtn = doc.createElement("button");
+    pBtn.type = "button";
+    pBtn.className = `prio-tag is-${item.priority.toLowerCase()}`;
+    pBtn.textContent = item.priority;
+    pBtn.title = "Cycle priority (P0 → P1 → P2)";
+    pBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      ctx.onCyclePriority?.(item.key, item.priority);
+    });
+    const seatObj = seatName ? ctx.objects.get(seatName) : undefined;
+    const displaySeat = seatName ? (seatTitle(seatObj, seatName) ?? `@${seatName}`) : item.badge;
+    const tag = doc.createElement("button");
+    tag.type = "button";
+    tag.className = `tr-seat-tag${isBad ? " is-bad" : ""}`;
+    tag.title = visible(seatName ? `View ${displaySeat} details` : item.badge);
+    tag.append(iconEl(doc, kindIcon, { size: 11 }), te(doc, "span", displaySeat));
+    tag.addEventListener("click", () => {
+      if (seatName && ctx.objects.has(seatName)) ctx.onInspectSeat(seatName);
+      else if (item.threadId !== undefined) ctx.onOpenThread(item.threadId);
+    });
+
+    const msg = te(doc, "span", item.detail || item.title, { className: "tr-card-msg" });
+    msg.title = visible(item.detail || item.title);
+    top.append(pBtn, tag, msg);
+
+    const att = /** @type {{ since?: unknown } | undefined} */ (seatObj?.["attention"]);
+    const sinceTs =
+      typeof att?.since === "string"
+        ? att.since
+        : item.threadId !== undefined
+          ? (ctx.threads.get(item.threadId)?.updated ?? null)
+          : null;
+    if (sinceTs !== null) {
+      top.append(te(doc, "span", agoText(sinceTs, ctx.now), { className: "tr-card-age" }));
+    }
+    card.append(top);
+
+    const optCount = item.question?.optionItems.length ?? 0;
+    if (optCount > 0 && item.question !== undefined && ctx.onOpenDecision !== undefined) {
+      const decRow = doc.createElement("div");
+      decRow.className = "tr-cmd-row";
+      const decBtn = doc.createElement("button");
+      decBtn.type = "button";
+      decBtn.className = "btn-gold sm";
+      decBtn.title = `View question (${optCount} options)`;
+      decBtn.append(iconEl(doc, "layers", { size: 11 }), te(doc, "span", `Question (${optCount})`));
+      decBtn.addEventListener("click", () => ctx.onOpenDecision?.(item));
+      decRow.append(decBtn);
+      if (ctx.onEnterSeat !== undefined && seatName) {
+        const enterBtn = doc.createElement("button");
+        enterBtn.type = "button";
+        enterBtn.className = "btn-subtle sm";
+        enterBtn.append(iconEl(doc, "terminal", { size: 11 }), te(doc, "span", "Enter"));
+        enterBtn.addEventListener("click", () => ctx.onEnterSeat?.(seatName, enterBtn));
+        decRow.append(enterBtn);
+      }
+      if (item.threadId !== undefined) {
+        const thBtn = doc.createElement("button");
+        thBtn.type = "button";
+        thBtn.className = "ic-btn sm";
+        thBtn.title = "Open full thread";
+        thBtn.append(iconEl(doc, "external-arrow", { size: 12 }));
+        const tid = item.threadId;
+        thBtn.addEventListener("click", () => ctx.onOpenThread(tid));
+        decRow.append(thBtn);
+      }
+      card.append(decRow);
+    } else if (item.kind === "question" || item.kind === "person_msg") {
+      const row = doc.createElement("div");
+      row.className = "tr-cmd-row";
+      row.append(
+        te(
+          doc,
+          "span",
+          "Web sending is not supported yet; click Enter to reply in the host terminal.",
+          {
+            className: "hint",
+          },
+        ),
+      );
+      const acts = doc.createElement("div");
+      acts.className = "dec-actions";
+      if (ctx.onEnterSeat !== undefined && seatName) {
+        const enterBtn = doc.createElement("button");
+        enterBtn.type = "button";
+        enterBtn.className = "btn-gold sm";
+        enterBtn.append(iconEl(doc, "terminal", { size: 11 }), te(doc, "span", "Enter"));
+        enterBtn.addEventListener("click", () => ctx.onEnterSeat?.(seatName, enterBtn));
+        acts.append(enterBtn);
+      }
+      const viewBtn = doc.createElement("button");
+      viewBtn.type = "button";
+      viewBtn.className = "btn-subtle sm";
+      viewBtn.append(iconEl(doc, "transcript", { size: 11 }), te(doc, "span", "Details"));
+      viewBtn.addEventListener("click", () => {
+        if (seatName) ctx.onInspectSeat(seatName);
+      });
+      acts.append(viewBtn);
+      row.append(acts);
+      card.append(row);
+    } else {
+      const row = doc.createElement("div");
+      row.className = "tr-cmd-row";
+      const caps = hostCapabilities(seatObj);
+      const acts = doc.createElement("div");
+      acts.className = "dec-actions";
+      if (caps.canAttach && ctx.onEnterSeat !== undefined && seatName) {
+        const enterBtn = doc.createElement("button");
+        enterBtn.type = "button";
+        enterBtn.className = "btn-gold sm";
+        enterBtn.append(iconEl(doc, "terminal", { size: 11 }), te(doc, "span", "Enter"));
+        enterBtn.addEventListener("click", () => ctx.onEnterSeat?.(seatName, enterBtn));
+        acts.append(enterBtn);
+      } else {
+        const viewTx = doc.createElement("button");
+        viewTx.type = "button";
+        viewTx.className = "btn-subtle sm";
+        viewTx.append(iconEl(doc, "transcript", { size: 11 }), te(doc, "span", "Transcript"));
+        viewTx.addEventListener("click", () => {
+          if (seatName) ctx.onInspectSeat(seatName);
+        });
+        acts.append(viewTx);
+      }
+      if (item.kind === "failed" && seatName) {
+        const clearBtn = doc.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "btn-subtle sm";
+        clearBtn.append(iconEl(doc, "refresh", { size: 11 }), te(doc, "span", "Clear & retry"));
+        clearBtn.addEventListener("click", () => ctx.onClear(seatName));
+        acts.append(clearBtn);
+      }
+      row.append(acts);
+      card.append(row);
+    }
+    stack.append(card);
+  });
+
+  // 0034 / #383 Decision Inbox: LAN Hub Governance Proposals & Device Join Requests
+  if (govCount > 0) {
+    const gSec = doc.createElement("div");
+    gSec.className = "tr-gov-sec";
+    gSec.append(
+      te(doc, "div", `Proposals & device joins (${govCount})`, { className: "tr-stack-head" }),
+    );
+    for (const p of proposals) {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "tr-gov-card";
+      btn.dataset["triageProposal"] = p.proposal_id;
+      btn.dataset["triageProposalKind"] = p.kind;
+      const main = doc.createElement("div");
+      main.className = "tr-gov-main";
+      const top = doc.createElement("div");
+      top.className = "tr-gov-top";
+      top.append(
+        iconEl(doc, "key", { size: 11 }),
+        te(doc, "span", p.kind),
+        ...(!p.may_confirm ? [te(doc, "span", "Withdraw only", { className: "badge-muted" })] : []),
+      );
+      main.append(
+        top,
+        te(doc, "span", p.title, { className: "tr-gov-title" }),
+        te(
+          doc,
+          "span",
+          (() => {
+            const exp = formatExpiryShort(p.expires_at_ms);
+            return `${p.may_confirm ? "Open confirmation page (proposal.show)" : "Withdraw only · click for details"}${exp ? ` · exp ${exp}` : ""}`;
+          })(),
+          { className: "tr-gov-sub" },
+        ),
+      );
+      btn.append(
+        main,
+        te(doc, "span", p.may_confirm ? "Review" : "View", { className: "btn-gold sm" }),
+      );
+      btn.addEventListener("click", () => ctx.onOpenProposal?.(p));
+      gSec.append(btn);
+    }
+    for (const j of joins) {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "tr-gov-card is-join";
+      btn.dataset["triageJoin"] = String(j.index);
+      const main = doc.createElement("div");
+      main.className = "tr-gov-main";
+      const top = doc.createElement("div");
+      top.className = "tr-gov-top";
+      top.append(
+        iconEl(doc, "shield", { size: 11 }),
+        te(doc, "span", j.rejoin ? "Device rejoin request" : "New device join request"),
+      );
+      main.append(
+        top,
+        te(doc, "span", `${j.device_name}${j.address ? ` · ${j.address}` : ""}`, {
+          className: "tr-gov-title",
+        }),
+        te(doc, "span", `Request #${j.index} · claim to view code`, { className: "tr-gov-sub" }),
+      );
+      btn.append(main, te(doc, "span", "Claim", { className: "btn-subtle sm" }));
+      btn.addEventListener("click", () => ctx.onOpenJoin?.(j));
+      gSec.append(btn);
+    }
+    stack.append(gSec);
+  }
+
+  if (other.length > 0) {
+    const sec = doc.createElement("div");
+    sec.className = "tr-other-sec";
+    sec.append(te(doc, "div", `Other lines (${other.length})`, { className: "tr-stack-head" }));
+    for (const o of other.slice(0, 5)) {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "tr-other-row";
+      const left = doc.createElement("span");
+      left.className = "tr-card-top";
+      left.append(
+        te(doc, "span", o.line, { className: "tl-line-pill" }),
+        te(doc, "span", `@${o.seat} · ${clip(o.detail, 26)}`, { className: "tr-card-msg" }),
+      );
+      btn.append(left, iconEl(doc, "external-arrow", { size: 12 }));
+      btn.addEventListener("click", () => ctx.onJumpOtherLine(o.line, o.seat));
+      sec.append(btn);
+    }
+    stack.append(sec);
+  }
+
+  dockEl.replaceChildren(pill, stack);
+  return { count: items.length + govCount, totalAllLines: totalAll };
+}

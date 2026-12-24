@@ -203,9 +203,20 @@ describe("the confirm key notices (5.11: confirm_key.added, confirm_key.revoked)
         ) as { by: unknown }
       ).by;
     assert.equal(lastBy(), "phone", "by: the device it was confirmed on");
+    // Which device's, which key, and whether it is the first: what lets that device not warn.
+    const about = () => {
+      const { event } = db
+        .prepare("SELECT event FROM user_notices ORDER BY id DESC LIMIT 1")
+        .get() as { event: string };
+      const { device_id, key, first } = JSON.parse(event) as Record<string, unknown>;
+      return [device_id, key, first];
+    };
+    assert.deepEqual(about(), ["dev-1", currentConfirmKey(db, "dev-1")?.thumbprint, true]);
     from = last(db);
     replaceConfirmKey(db, { device: "dev-1", jwk: confirmJwk() });
     assert.deepEqual(told(db, user, from), ["confirm_key.revoked box", "confirm_key.added box"]);
+    const next = currentConfirmKey(db, "dev-1")?.thumbprint;
+    assert.deepEqual(about(), ["dev-1", next, false], "a reset's is not the first");
     from = last(db);
     revokeConfirmKeysOfDevice(db, "dev-1");
     assert.deepEqual(told(db, user, from), ["confirm_key.revoked box"]);

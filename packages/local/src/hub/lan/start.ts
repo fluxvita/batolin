@@ -57,9 +57,11 @@ import {
   writeHandedOver,
 } from "./handed-over.ts";
 import { HANDOVER_OPS, Handover } from "./handover.ts";
+import { ownStart } from "./holder.ts";
 import { type Listen, readHub, writeHubFile } from "./hub-data.ts";
 import { hubSchema } from "./hub-schema.ts";
 import { Joining } from "./joining.ts";
+import { LinesAvailable } from "./lines-available.ts";
 import { LocalResetRefused, resetAdminLocally } from "./local-reset.ts";
 import { Advertiser, advertisable, type MdnsTransport } from "./mdns/service.ts";
 import type { AddressCheck } from "./moved.ts";
@@ -175,10 +177,12 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
   const now = options.now === undefined ? {} : { now: options.now };
   const checked = prepareHome(dir, undefined, { socket: false });
   const lockPath = join(checked.path, LOCK_FILE);
+  const start = await ownStart();
   // Nothing is written in the data directory before the lock is ours.
   const locked = await acquirePidLock({
     path: lockPath,
     answers: (pid) => holderAnswers(checked.path, pid),
+    ...(start === undefined ? {} : { start }),
   });
   if (!locked) throw new LanHubStartError(`another hub process holds ${lockPath}`);
   const cleanup: (() => void)[] = [() => releasePidLock(lockPath)];
@@ -407,7 +411,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       onAccountsChanged: (listener) => controlPlane.onAccountsChanged(listener),
       control: controlPlane,
       channel: controlPlane,
-      lanOps: lanOpsOf(confirming, joining, {
+      lanOps: lanOpsOf(confirming, joining, new LinesAvailable(db), {
         ops: HANDOVER_OPS,
         handle: (c, op, params, streams) => handOver.handle(c, op, params, streams),
       }),
@@ -495,6 +499,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       }
       sendJson(res, 200, {
         pid: process.pid,
+        // What this process runs: an update of batolin does not change it until it is restarted.
+        version: VERSION,
         // The epoch this process runs at (the hand-over's signing and checks use it).
         epoch: hub.file.epoch,
         online_devices: deviceServer.connectedCount(),
@@ -807,7 +813,11 @@ class Retiring extends Error {
  * file only the hub uses removed, each on its own (one that cannot be does not keep the others).
  * hub.log stays.
  */
-function leaveRecord(dir: string, record: HandedOver | null, log: (line: string) => void): void {
+export function leaveRecord(
+  dir: string,
+  record: HandedOver | null,
+  log: (line: string) => void,
+): void {
   if (record !== null) {
     try {
       writeHandedOver(dir, record);

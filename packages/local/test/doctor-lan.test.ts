@@ -25,6 +25,7 @@ import { Advertiser, discover, type Found, udpTransport } from "../src/hub/lan/m
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { Store } from "../src/local/store/store.ts";
+import { VERSION } from "../src/version.ts";
 import { identity, inProcessWithStore, Sandbox } from "./helpers.ts";
 
 const NET = "KioqKioqKioqKioqKioqKg";
@@ -98,10 +99,13 @@ describe("this device on a LAN hub (5.11)", () => {
 describe("the hub's machine (5.11)", () => {
   const status = (o: Partial<HubStatus>): HubStatus =>
     ({
+      not_answering: null,
+      storage_unread: false,
       running: true,
       pid: 1,
       enabled: true,
       listen: [],
+      version: VERSION,
       port: 7443,
       fingerprint: "f",
       network_id: NET,

@@ -80,6 +80,8 @@ function ageOf(path: string): number | null {
 export interface PidLock {
   path: string;
   answers: (pid: number) => Promise<boolean>;
+  /** A second line for the lock, after the pid: when this process started (hub/lan/holder.ts). */
+  start?: string;
 }
 
 function localLock(paths: Paths): PidLock {
@@ -109,8 +111,8 @@ function takeoverIsStale(path: string): boolean {
  * private file into place so the pid appeared atomically; that leaves the lock with two hard
  * links for a moment, which the open check refuses. An empty lock is handled as unreadable.)
  */
-function createOurs(target: string): boolean {
-  return createOwnFile(target, `${process.pid}\n`);
+function createOurs(target: string, start?: string): boolean {
+  return createOwnFile(target, `${process.pid}\n${start === undefined ? "" : `${start}\n`}`);
 }
 
 /** Takes the single-instance lock; false if another local process holds it. */
@@ -122,7 +124,7 @@ export function acquireLock(paths: Paths): Promise<boolean> {
 export async function acquirePidLock(lock: PidLock): Promise<boolean> {
   const takeover = `${lock.path}.takeover`;
   for (let attempt = 0; attempt < 5; attempt++) {
-    if (createOurs(lock.path)) return true;
+    if (createOurs(lock.path, lock.start)) return true;
     const judged = readPid(lock.path);
     if (judged === null) continue;
     if (!(await lockIsStale(lock, judged))) return false;
@@ -141,7 +143,7 @@ export async function acquirePidLock(lock: PidLock): Promise<boolean> {
         if (!(await lockIsStale(lock, current))) return false;
         tryUnlink(lock.path);
       }
-      return createOurs(lock.path);
+      return createOurs(lock.path, lock.start);
     } finally {
       tryUnlink(takeover);
     }
@@ -170,8 +172,23 @@ export function releaseLock(paths: Paths): void {
 /** Removes the pid lock at `path` if it is still ours. */
 export function releasePidLock(path: string): void {
   try {
-    if (readPid(path)?.trim() === String(process.pid)) unlinkSync(path);
+    if (readPid(path)?.split("\n")[0]?.trim() === String(process.pid)) unlinkSync(path);
   } catch {
     // Already gone.
+  }
+}
+
+/**
+ * Removes the pid lock at `path`, judged stale, while it still reads `judged`; under the takeover
+ * mutex, so that one a starting process has just taken is never removed.
+ */
+export function removeStaleLock(path: string, judged: string): void {
+  const takeover = `${path}.takeover`;
+  // Held: a process is taking the lock over, and settles it itself.
+  if (!createOurs(takeover)) return;
+  try {
+    if (readPid(path) === judged) tryUnlink(path);
+  } finally {
+    tryUnlink(takeover);
   }
 }

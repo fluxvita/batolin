@@ -5,7 +5,8 @@ import { describe, it } from "node:test";
 import { VERSION } from "../../src/version.ts";
 import { freePort } from "../hub/ports.ts";
 import { type Device, devices } from "./devices.ts";
-import { hasTag, released } from "./release.ts";
+import { NOT_AMONG_FEW } from "./few.ts";
+import { released, withoutTag } from "./release.ts";
 import { hubUp, joined, localsUp, seat, seats, teamShared } from "./steps.ts";
 
 // A device and a LAN hub of different versions of batolin (5.10 hello), every part a process of
@@ -13,14 +14,10 @@ import { hubUp, joined, localsUp, seat, seats, teamShared } from "./steps.ts";
 // line, and messages both ways work as between equal ones; what only the later has is left out.
 
 const TAG = "v0.2.0";
-/** Set where the tag must be there (CI): without it the tests fail instead of being skipped. */
-const REQUIRED = process.env["BATOLIN_E2E_TAGS"] === "1";
-const skip =
-  hasTag(TAG) || REQUIRED
-    ? false
-    : `NOT RUN: no tag ${TAG} in this clone: git fetch --depth=1 origin tag ${TAG}`;
 
-describe("batolin 0.2.0 on one end, this version on the other", { skip }, () => {
+describe("batolin 0.2.0 on one end, this version on the other", {
+  skip: NOT_AMONG_FEW || withoutTag(TAG),
+}, () => {
   // Fails if this version's hub does not take 0.2.0's hello, or this version's device does not
   // take 0.2.0's reply to its own (either would end the connection, or keep it from being ready);
   // if a request the hub does not know breaks the connection or keeps messages from passing; or

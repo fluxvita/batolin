@@ -1,0 +1,178 @@
+// Whether the LAN hub in this data directory is still one to run (5.11 "这台设备已经属于别的中枢，
+// 或者留着以前的中枢"): hub start, the hub started along with the local process, batolin start and
+// doctor go by the same answer. A hub left from before, whose network this device is no longer
+// in, would run with nobody connected to it.
+
+import { statSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { readCloudFile } from "../cloud/cloud-file.ts";
+import { readDeviceKey } from "../device-key.ts";
+import { HUB_LOG, hubDir } from "../hub/lan/control.ts";
+import { type Hub, readHub } from "../hub/lan/hub-data.ts";
+import { BUSY_TIMEOUT_MS } from "../sqlite.ts";
+
+/** A network this device is registered in. */
+export interface Membership {
+  /** Where its hub or cloud is, as registered (its origin). */
+  origin: string;
+  /** Null for the public cloud. */
+  network_id: string | null;
+  epoch: number | null;
+}
+
+/** What is in a hub's storage, for telling a person which hub it is. */
+export interface HubContents {
+  /** Devices registered and not revoked, this one included. */
+  devices: number;
+  /** How many of them are others than this device. */
+  others: number;
+  /** When one of the others last began a connection (Unix ms), or null: it may have stayed on. */
+  others_seen: number | null;
+  /** Whether this device's key is registered there and not revoked. */
+  member: boolean;
+  /** Whether it was handed over to another device, or is being. */
+  handed_over: boolean;
+}
+
+export type Standing =
+  /** No hub here. */
+  | { state: "none" }
+  /**
+   * To be run. `member`: this device is one of its devices, so that it may connect to it; null
+   * when that could not be read.
+   */
+  | { state: "ours"; member: boolean | null }
+  /** Of another network than this device's, or an earlier epoch of it: not to be run. */
+  | {
+      state: "left";
+      why: "network" | "epoch";
+      network_id: string;
+      last_run: number | null;
+      contents: HubContents;
+      joined: Membership;
+    };
+
+/**
+ * The networks this device is registered in: one at most today. Only here is the file read for
+ * it, for a device that is registered in several (decision 0043).
+ */
+export function memberships(home: string): Membership[] {
+  const cloud = readCloudFile(home);
+  if (cloud.kind !== "present") return [];
+  const { origin, network_id, epoch } = cloud.file;
+  return [{ origin, network_id: network_id ?? null, epoch: epoch ?? null }];
+}
+
+/** The hub's storage looked into; null when it cannot be read. */
+export function hubContents(home: string): HubContents | null {
+  let db: DatabaseSync | null = null;
+  try {
+    // Only looked at: a key is made by what registers with it.
+    const key = readDeviceKey(home);
+    const me = key.kind === "present" ? key.key.thumbprint : "";
+    db = new DatabaseSync(join(hubDir(home), "control.db"), {
+      readOnly: true,
+      timeout: BUSY_TIMEOUT_MS,
+    });
+    const row = db
+      .prepare(
+        `SELECT count(*) AS devices, count(CASE WHEN id <> ?1 THEN 1 END) AS others,
+                max(CASE WHEN id <> ?1 THEN last_seen END) AS others_seen,
+                coalesce(max(id = ?1), 0) AS member
+         FROM devices WHERE revoked_at IS NULL`,
+      )
+      .get(me) as Omit<HubContents, "member" | "handed_over"> & { member: number };
+    const moved = db
+      .prepare("SELECT 1 FROM lan_handovers WHERE state IN ('moving', 'moved') LIMIT 1")
+      .get();
+    return { ...row, member: row.member === 1, handed_over: moved !== undefined };
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
+/** Which devices take part in which lines, by the hub here; null when it cannot be read. */
+export function linesTaken(home: string): { device: string; name: string; line: string }[] | null {
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(join(hubDir(home), "control.db"), {
+      readOnly: true,
+      timeout: BUSY_TIMEOUT_MS,
+    });
+    return db
+      .prepare(
+        `SELECT d.id AS device, d.name AS name, l.line AS line
+         FROM device_lines l JOIN devices d ON d.id = l.device
+         WHERE d.revoked_at IS NULL ORDER BY d.name, l.line`,
+      )
+      .all() as unknown as { device: string; name: string; line: string }[];
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
+export function hubStanding(home: string): Standing {
+  const dir = hubDir(home);
+  let hub: Hub | null;
+  try {
+    hub = readHub(dir);
+  } catch {
+    // Its files do not agree: its own start says so.
+    return { state: "ours", member: null };
+  }
+  if (hub === null) return { state: "none" };
+  const { network_id, epoch } = hub.file;
+  const joined = memberships(home);
+  const here = joined.find((m) => m.network_id === network_id);
+  if (here !== undefined && epoch >= (here.epoch ?? 0)) return { state: "ours", member: true };
+  const contents = hubContents(home);
+  const [other] = here === undefined ? joined : [here];
+  if (other === undefined) return { state: "ours", member: contents?.member ?? null };
+  // Handed over: it runs on until its hub.moved's exp, to tell the devices still to come. Its
+  // storage not read (locked for a moment): not known to be left, so not kept from running.
+  if (contents === null) return { state: "ours", member: null };
+  if (contents.handed_over) return { state: "ours", member: false };
+  return {
+    state: "left",
+    why: here === undefined ? "network" : "epoch",
+    network_id,
+    last_run: lastRun(dir),
+    contents,
+    joined: other,
+  };
+}
+
+/** When the hub last ran, by what it last wrote (Unix ms); null when it has written nothing. */
+export function lastRun(dir: string): number | null {
+  const at = [HUB_LOG, "control.db", "relay.db"].flatMap((name) => {
+    try {
+      return [statSync(join(dir, name)).mtimeMs];
+    } catch {
+      return [];
+    }
+  });
+  return at.length === 0 ? null : Math.max(...at);
+}
+
+const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+/** "1 device", "3 devices". */
+export const devicesIn = (c: HubContents) => `${c.devices} device${c.devices === 1 ? "" : "s"}`;
+
+/** What `s` is, in words: which hub was left here, and where this device belongs now. */
+export function leftHub(s: Extract<Standing, { state: "left" }>): string {
+  const known = [
+    ...(s.last_run === null ? [] : [`last run ${day(s.last_run)}`]),
+    `${devicesIn(s.contents)} registered in it`,
+  ];
+  const what =
+    s.why === "network"
+      ? `the hub in this data directory is of another network (${s.network_id})`
+      : `the hub in this data directory is an earlier one of this network (${s.network_id}), whose hub has moved since`;
+  return `${what}, ${known.join(", ")}; this device belongs to the hub at ${s.joined.origin}`;
+}

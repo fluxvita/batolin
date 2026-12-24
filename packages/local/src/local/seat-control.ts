@@ -55,6 +55,15 @@ export function seatControlHandlers(o: SeatControlOptions): [string, RequestHand
           `${op} is for operators (and, by 4.9, seats with admin rights, which this version has not)`,
         );
       }
+      // 4.14: gives the seat's last conversation up. A person's to ask for, never a seat's, also
+      // one with admin rights.
+      const fresh = op === "seat.start" ? request.frame["new_session"] : undefined;
+      if (fresh !== undefined && typeof fresh !== "boolean") {
+        throw new ProtocolError("bad_request", "new_session must be true or false");
+      }
+      if (fresh === true && caller.kind !== "operator") {
+        throw new ProtocolError("not_allowed", "seat.start with new_session is for operators");
+      }
       const launcher = o.launcher;
       if (launcher === null) throw new ProtocolError("internal", "no launcher running");
       const line = caller.line;
@@ -73,7 +82,16 @@ export function seatControlHandlers(o: SeatControlOptions): [string, RequestHand
           `${seat} is not declared in config.json: the launcher does not start or stop it`,
         );
       }
-      if (op === "seat.start") launcher.resumeSeat(line, seat);
+      if (fresh === true) {
+        const live = o.identities?.seat(line, seat)?.instance;
+        if (ours || (live != null && live.ended === null)) {
+          throw new ProtocolError(
+            "taken",
+            `${seat} has an instance: stop it first (batolin seat stop ${seat})`,
+          );
+        }
+        launcher.startAfresh(line, seat);
+      } else if (op === "seat.start") launcher.resumeSeat(line, seat);
       else if (op === "seat.stop") launcher.pauseSeat(line, seat);
       else launcher.clearSeat(line, seat);
       return {};

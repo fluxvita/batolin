@@ -193,6 +193,18 @@ export class LauncherRecords {
       .run(line, name, at);
   }
 
+  /** Takes back a launch no process came of: it is no start of the hour (startsSince). */
+  dropLaunch(id: string): void {
+    this.db.prepare("DELETE FROM launcher_launches WHERE launch = ?").run(id);
+  }
+
+  /** Takes back the restart recorded at `at`: that launch counts for nothing. */
+  dropRestart(line: string, name: string, at: number): void {
+    this.db
+      .prepare("DELETE FROM launcher_restarts WHERE line = ? AND name = ? AND at = ?")
+      .run(line, name, at);
+  }
+
   clearRestarts(line: string, name: string): void {
     this.db.prepare("DELETE FROM launcher_restarts WHERE line = ? AND name = ?").run(line, name);
   }

@@ -4,12 +4,29 @@
 // held off, its LAN address lost). The levels are 5.11's; where it names none, as noted below.
 
 import type { Check } from "../checks.ts";
-import { type HubStatus, hubDir, hubStatus } from "../hub/lan/control.ts";
+import { answered, type HubStatus, hubDir, hubStatus } from "../hub/lan/control.ts";
 import { readHub } from "../hub/lan/hub-data.ts";
 import { discover, type Found } from "../hub/lan/mdns/service.ts";
+import { hubStanding, leftHub } from "../local/hub-standing.ts";
+import { VERSION } from "../version.ts";
+import { newerThanThis } from "./hub-renew.ts";
 import { visible } from "./picker.ts";
 
 type Finding = Check & { host: string };
+
+/**
+ * What to say of a hub that runs another version than this command line's (5.11), and what to do;
+ * null when it runs this one, or none runs.
+ */
+export function otherVersion(s: HubStatus): string | null {
+  // One that does not answer says nothing of its version.
+  if (!s.running || !answered(s) || s.version === VERSION) return null;
+  const its = s.version === null ? "an older version" : `version ${visible(s.version)}`;
+  if (newerThanThis(s.version)) {
+    return `it runs ${its}, newer than this batolin (${VERSION}): update batolin here`;
+  }
+  return `it runs ${its}, this batolin is ${VERSION}: batolin start restarts it (the devices connect again by themselves)`;
+}
 
 /** Tests only: how doctor looks for hubs by mDNS (a test never sends to the LAN, 5.11). */
 export const doctorLanHooks = {
@@ -121,13 +138,32 @@ export async function hubMachineChecks(
   if (s === null) return [];
   const out: Finding[] = [];
   const host = "hub";
-  if (s.enabled && !s.running) {
+  const standing = hubStanding(home);
+  if (s.not_answering !== null) {
+    out.push({
+      level: "warning",
+      code: "hub_not_answering",
+      host,
+      message: `the LAN hub's process (pid ${s.not_answering.pid}) is there and does not answer: busy, or stuck. If it stays so: batolin hub stop, then batolin hub start (its log: ${s.log})`,
+    });
+  } else if ((s.enabled || s.running) && standing.state === "left") {
+    out.push({
+      level: "warning",
+      code: "hub_left",
+      host,
+      message: `the LAN hub here is ${s.running ? "running" : "enabled, and not started"}: ${leftHub(standing)}. If it is not wanted: ${s.running ? "batolin hub stop, then " : ""}batolin hub remove`,
+    });
+  } else if (s.enabled && !s.running) {
     out.push({
       level: "error",
       code: "hub_not_running",
       host,
       message: `the LAN hub is enabled on this machine but not running: batolin hub start (its log: ${s.log})`,
     });
+  }
+  const other = otherVersion(s);
+  if (other !== null) {
+    out.push({ level: "warning", code: "hub_version", host, message: `the LAN hub: ${other}` });
   }
   // Unknown (config.json not adopted) is taken as attached, as hub start takes it.
   const attached = !Array.isArray(configuredAccounts) || configuredAccounts.length > 0;

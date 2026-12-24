@@ -1,6 +1,6 @@
 import type { TestContext } from "node:test";
 import type { Client, RequestError } from "../../src/client.ts";
-import { connect, testDeclaration } from "../helpers.ts";
+import { connect, STAND_IN_PID, testDeclaration } from "../helpers.ts";
 import type { Device } from "./devices.ts";
 
 // Sessions of a host on a device of devices.ts, open and claimed as the seats they are named
@@ -37,7 +37,7 @@ export async function sessions(
   });
   t.after(() => adapter.close());
   await adapter.stream("adapter.attach", {}, () => {});
-  const open = seats.map((s, i) => ({ session_id: `s-${s}`, pid: 4242 + i, seat: s }));
+  const open = seats.map((s, i) => ({ session_id: `s-${s}`, pid: STAND_IN_PID + i, seat: s }));
   await adapter.request("adapter.sessions", {
     listed: [{}],
     sessions: open.map(({ seat, ...s }) => ({

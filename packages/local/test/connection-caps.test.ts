@@ -338,15 +338,38 @@ describe("the caps as the local process runs", () => {
   });
 
   // Fails if a session's marker that no process proves counts as that session's: another could use
-  // up its room by naming it. No pid given, and the processes not to be read.
-  it("a session only named: all sessions' room, not that one's", async (t) => {
-    for (const pid of [undefined, process.pid]) {
+  // up its room by naming it. Each way of not telling where a caller comes from (4.2).
+  const uid = process.geteuid?.() ?? 0;
+  const at = "Wed Dec 23 10:00:00 2026";
+  const rows = (full: boolean) =>
+    [
+      [500, 1, "claude", "claude -p hi"],
+      [501, 500, "node", "node x"],
+      [700, 1, "node", "node y"],
+      [701, 700, "node", "node z"],
+    ]
+      .filter(([pid]) => !full || pid !== 700)
+      .map(
+        ([pid, ppid, comm, args]) => `${pid} ${ppid} ${uid} ${at} ${comm}${full ? ` ${args}` : ""}`,
+      )
+      .join("\n");
+  const session_hint = { host: "claude-code", session_id: "someone" };
+  for (const [what, pid, table] of [
+    ["no pid", undefined, true],
+    ["a pid of nobody", 99_999, true],
+    ["a process above not read", 701, true],
+    ["no process table", 501, false],
+  ] as const) {
+    it(`a session only named (${what}): all sessions' room, not that one's`, async (t) => {
       const sb = new Sandbox(t);
       const local = inProcessWithStore(t, sb, () => ({
         snapshots: new ProcessSnapshots({
           read: async () => {
-            throw new Error("ps cannot run");
+            if (!table) throw new Error("ps cannot run");
+            return rows(false);
           },
+          // 700's is never given.
+          readCommands: async () => rows(true),
         }),
         envReader: async () => null,
       }));
@@ -355,17 +378,84 @@ describe("the caps as the local process runs", () => {
       t.after(() => {
         for (const c of conns) c.close();
       });
-      for (let i = 0; i <= CAPS.each; i++) {
+      const hello = async (from: number | undefined) => {
         const c = await sb.raw();
         conns.push(c);
-        const hello = await c.helloReply({
-          session_hint: { host: "claude-code", session_id: "someone" },
-          pid,
-        });
-        const caller = hello["caller"] as { kind?: string } | undefined;
-        assert.equal(caller?.kind, "unclaimed", `${pid} ${i}`);
+        return c.helloReply({ session_hint, pid: from });
+      };
+      for (let i = 0; i <= CAPS.each; i++) {
+        const caller = (await hello(pid))["caller"] as { kind?: string } | undefined;
+        assert.equal(caller?.kind, "unclaimed", String(i));
       }
+      if (!table) return;
+      // The session itself has all of its own room still, and no more.
+      for (let i = 0; i < CAPS.each; i++) {
+        assert.equal((await hello(501))["error"], undefined, `its own ${i}`);
+      }
+      const over = (await hello(501))["error"] as { code?: string } | undefined;
+      assert.equal(over?.code, "limit_reached");
+    });
+  }
+
+  // Fails if a command that only its host's process tells of (4.2) uses up the room of another
+  // session, or of a seat, by writing its marker; or gets more room by naming several.
+  it("in a host's process, naming others: that process's room, not theirs", async (t) => {
+    const sb = new Sandbox(t);
+    const table = [
+      `500 1 ${uid} ${at} claude claude -p hi`,
+      `600 1 ${uid} ${at} claude claude -p hi`,
+      ...Array.from(
+        { length: 2 },
+        (_, i) => `${501 + i * 100} ${500 + i * 100} ${uid} ${at} node x`,
+      ),
+      `701 1 ${uid} ${at} zsh zsh`,
+    ].join("\n");
+    const local = inProcessWithStore(t, sb, () => ({
+      snapshots: new ProcessSnapshots({ read: async () => table }),
+      envReader: async () => null,
+    }));
+    await local.start(identity(sb.home));
+    const caps = { push: [], take: [], confirms: false };
+    const theirs = { host: "claude-code", sessionId: "seat-s", hostPid: null, hostStart: null };
+    local.store?.identities.newInstance("default", "dev", "operator", caps, theirs);
+    const conns: RawConn[] = [];
+    t.after(() => {
+      for (const c of conns) c.close();
+    });
+    const hello = async (pid: number, session_id: string) => {
+      const c = await sb.raw();
+      conns.push(c);
+      const r = await c.helloReply({ pid, session_hint: { host: "claude-code", session_id } });
+      const said = (r["caller"] ?? r["error"]) as Record<string, unknown>;
+      return `${said["kind"] ?? said["code"]}${"message" in said ? ` ${said["message"]}` : ""}`;
+    };
+    // One process, naming a seat's session and others': 32 in all.
+    for (let i = 0; i < CAPS.each; i++) {
+      const named = ["seat-s", "someone", `other-${i}`][i % 3] as string;
+      assert.equal(await hello(501, named), i % 3 === 0 ? "seat" : "unclaimed", String(i));
     }
+    for (const named of ["seat-s", "someone", "new"]) {
+      assert.match(
+        await hello(501, named),
+        /^limit_reached .*claude-code's process 500 \(at most 32\)/,
+      );
+    }
+    // Theirs is whole: the same names from another process.
+    for (let i = 0; i < CAPS.each; i++) {
+      assert.equal(
+        await hello(601, i % 2 === 0 ? "seat-s" : "someone"),
+        i % 2 === 0 ? "seat" : "unclaimed",
+      );
+    }
+    // Who holds the most, for the person: the process's host, not a name it gave.
+    const op = await sb.raw();
+    conns.push(op);
+    await op.helloReply({ pid: 701 });
+    const status = (await op.request("local.status", {}))["result"] as {
+      connections: { sessions: { top: object[] } };
+    };
+    const row = { line: null, name: null, host: "claude-code", session_id: null, open: 32 };
+    assert.deepEqual(status.connections.sessions.top, [row, row]);
   });
 
   // Fails if external adapters, each naming a host of its own, are not bounded, or one refused
