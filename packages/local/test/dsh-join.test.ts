@@ -8,7 +8,7 @@ import { describe, it, type TestContext } from "node:test";
 import { declaration as dsh } from "../src/adapters/dsh/declaration.ts";
 import type { CommandContext } from "../src/cli/command.ts";
 import { join as joinCommand } from "../src/cli/commands/join.ts";
-import { ClosedHolders } from "../src/local/closed-holders.ts";
+import { type Away, ClosedHolders } from "../src/local/closed-holders.ts";
 import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { identity, inProcessWithStore, type RawConn, Sandbox } from "./helpers.ts";
@@ -228,18 +228,18 @@ describe("the seat of a session closed for long", () => {
     ok(await s.ask("join", "a"));
     const seq = s.store.identities.seat("team", "dev")?.instance?.seq as number;
     await s.list(s.session("a", "closed", { may_be_open: true }), b);
-    assert.equal(s.closed.longClosed(seq), null);
+    assert.equal(s.closed.longAway(seq), null);
     const { identities } = s.store;
     const started = identities.startedSession.bind(identities);
     identities.startedSession = (h, id) => id === "a" || started(h, id);
     await s.list(s.session("a", "closed"), b);
-    assert.equal(s.closed.longClosed(seq), null);
+    assert.equal(s.closed.longAway(seq), null);
     identities.startedSession = started;
     await s.list(s.session("a", "closed"), b);
-    assert.notEqual(s.closed.longClosed(seq), null);
+    assert.notEqual(s.closed.longAway(seq), null);
     s.a.conn.close();
     await new Promise((x) => setTimeout(x, 50));
-    assert.equal(s.closed.longClosed(seq), null, "its adapter went");
+    assert.equal(s.closed.longAway(seq), null, "its adapter went");
   });
 
   // Fails if the time is not counted from when it was first listed closed, without a break: opened
@@ -247,10 +247,10 @@ describe("the seat of a session closed for long", () => {
   it("counted without a break", () => {
     let now = 1_000_000;
     const c = new ClosedHolders(() => now);
-    const list = (ms: number, closed = true) => {
+    const list = (ms: number, why: Away | null = "closed") => {
       now += ms;
       c.listed("dsh");
-      c.saw("dsh", 1, closed);
+      c.saw("dsh", 1, why);
     };
     const watch = (ms: number) => {
       for (let i = 0; i < ms; i += 5000) list(5000);
@@ -258,17 +258,83 @@ describe("the seat of a session closed for long", () => {
     list(0);
     const start = now;
     watch(175_000);
-    assert.equal(c.longClosed(1), null);
+    assert.equal(c.longAway(1), null);
     watch(5000);
-    assert.equal(c.longClosed(1), start);
+    assert.deepEqual(c.longAway(1), { since: start, why: "closed" });
     now += 30_001;
-    assert.equal(c.longClosed(1), null, "no list since");
+    assert.equal(c.longAway(1), null, "no list since");
     list(0);
-    assert.equal(c.longClosed(1), null, "slept: anew");
+    assert.equal(c.longAway(1), null, "slept: anew");
     watch(180_000);
-    assert.notEqual(c.longClosed(1), null);
-    list(5000, false);
+    assert.notEqual(c.longAway(1), null);
+    list(5000, null);
     list(5000);
-    assert.equal(c.longClosed(1), null, "opened in between");
+    assert.equal(c.longAway(1), null, "opened in between");
+    watch(175_000);
+    list(5000, "blocked");
+    assert.equal(c.longAway(1), null, "closed, then open and unable to answer: anew");
+  });
+});
+
+describe("a dsh session whose mode has no batolin tool (4.11 dsh)", () => {
+  const blocked = { reply_blocked: "no_tool" };
+  const seatOf = async (s: Awaited<ReturnType<typeof rig>>) => {
+    const person = await s.open({ line: "team" });
+    const all = ok(await person.request("status.get", {})) as unknown as Frame[];
+    const local = ok(await person.request("local.status", {})) as { unclaimed_names: Frame[] };
+    const blocked = all.find((o) => o["seat"] === "dev")?.["reply_blocked"];
+    return { blocked, unclaimed: local.unclaimed_names };
+  };
+
+  // Fails if one titled as a seat is not told of as none for that reason (its adapter does not
+  // claim it), or a value this version does not know does not count.
+  it("titled as a seat: none, and why", async (t) => {
+    const s = await rig(t);
+    await s.list(
+      s.session("a", "team:dev", blocked),
+      s.session("b", "team:qa", { reply_blocked: "new_reason" }),
+      s.session("c", "team:ops", { reply_blocked: 7 }),
+      s.session("d", "team:ok"),
+    );
+    const { unclaimed } = await seatOf(s);
+    assert.deepEqual(
+      unclaimed.map((u) => [u["name"], u["reason"]]),
+      [
+        ["team:dev", "no_tool"],
+        ["team:qa", "new_reason"],
+        ["team:ops", "unknown"],
+      ],
+    );
+  });
+
+  // Fails if a seat whose session lost the tool is let go or not marked; if one that joins does not
+  // take it once that has lasted, or does before; if one of its name does; if the tool, back in
+  // between, does not start the count anew; or if the one that takes it is not told how it was.
+  it("a seat that lost it: kept, marked, taken after a while by one that joins", async (t) => {
+    const s = await rig(t);
+    s.closed.afterMs = 60;
+    const b = s.session("b", null);
+    const named = s.session("n", "team:dev");
+    const has = s.session("a", "mine");
+    const lost = s.session("a", "mine", blocked);
+    const wait = () => new Promise((x) => setTimeout(x, 80));
+    await s.list(has, b);
+    ok(await s.ask("join", "a"));
+    assert.equal((await seatOf(s)).blocked, null);
+    await s.list(lost, b);
+    assert.deepEqual([s.held("team:dev"), (await seatOf(s)).blocked], ["a", "no_tool"]);
+    await wait();
+    await s.list(has, b);
+    await s.list(lost, b, named);
+    assert.equal((ok(await s.ask("join", "b")) as Frame)["joined"], false, "counted anew");
+    ok(await s.ask("leave", "b"));
+    await wait();
+    await s.list(lost, b, named);
+    assert.equal(s.held("team:dev"), "a", "not by its name");
+    const r = ok(await s.ask("join", "b")) as { joined: boolean; taken_from: Frame };
+    assert.deepEqual([r.joined, r.taken_from["reply_blocked"]], [true, true]);
+    assert.equal(s.held("team:dev"), "b");
+    const log = s.store.events().find((e) => e.reason === "taken_over");
+    assert.match(log?.message ?? "", /^from mine, unable to answer for 0 min/);
   });
 });

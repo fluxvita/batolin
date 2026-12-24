@@ -87,6 +87,19 @@ test("seatChecks: an Antigravity seat: its plugin decides, the plugin named", ()
   assert.doesNotMatch(warning?.message ?? "", /hook install/);
 });
 
+// Fails if a seat whose session cannot answer is not warned of, with what to do for that reason, or
+// one for a reason not known here is told what to do for another.
+test("seatChecks: a seat whose session cannot answer, by the reason", () => {
+  const of = (reply_blocked: string | null) =>
+    seatChecks([seat({ instance: "1.1", host: "dsh", open: {}, reply_blocked })]);
+  assert.deepEqual(of(null), []);
+  const [tool, ...more] = of("no_tool");
+  assert.deepEqual([tool?.level, tool?.code, more.length], ["warning", "reply_blocked", 0]);
+  assert.match(tool?.message ?? "", /has no batolin tool.*Standard mode/);
+  assert.doesNotMatch(of("other")[0]?.message ?? "", /Standard/);
+  assert.match(of("other")[0]?.message ?? "", /\(other\): update batolin/);
+});
+
 // Fails if a seat failed with host_untrusted is not told to trust the directory (named) and
 // clear the seat, or a name with control characters is shown as it is.
 test("seatChecks: a seat failed because the host was not trusted", () => {

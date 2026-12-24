@@ -44,7 +44,12 @@ interface Joined {
   /** What it can be pushed; absent from an older local process. */
   push?: string[];
   held_by?: { session_name: string | null; since: string };
-  taken_from?: { session_name: string | null; closed_since: string; queued: number };
+  taken_from?: {
+    session_name: string | null;
+    closed_since: string;
+    reply_blocked?: true;
+    queued: number;
+  };
 }
 
 /**
@@ -58,10 +63,10 @@ const NOT_WOKEN = [
   "to keep the seat, title it <line>:<name> in Antigravity's app (agy itself cannot set a title); messages then wake it too, if it is a conversation of agy, not of the app",
 ];
 
-/** Whose seat it was: a session closed for long (4.2). */
-function takenFrom({ session_name: by, closed_since: at, queued }: Taken): string {
+/** Whose seat it was: a session closed for long (4.2), or unable to answer for as long. */
+function takenFrom({ session_name: by, closed_since: at, reply_blocked, queued }: Taken): string {
   const whose = by === null ? "another session" : `“${visible(by)}”`;
-  return `it was ${whose}'s, closed since ${at}; ${queued} message${queued === 1 ? " waits" : "s wait"} for it`;
+  return `it was ${whose}'s, ${reply_blocked ? "which could not answer" : "closed"} since ${at}; ${queued} message${queued === 1 ? " waits" : "s wait"} for it`;
 }
 
 export const join: Command = {
