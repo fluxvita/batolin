@@ -259,7 +259,10 @@ describe("whether a sandbox could write batolin's own", () => {
         { argv: ["x"], cwd, permission_mode: null },
         { ...elsewhere, own: own.filter((o) => o.path !== process.execPath) },
       );
-    for (const cwd of [here, join(here, "src"), join(here, "src/local"), join(protocol, "src")]) {
+    // Also where the link to the package it is made with is, which such a seat could turn.
+    const inIt = [here, join(here, "src"), join(here, "src/local"), join(protocol, "src")];
+    const links = [join(here, "node_modules"), join(here, "node_modules/@fluxvita")];
+    for (const cwd of [...inIt, ...links]) {
       assert.match(from(cwd) ?? "", /could write batolin's program, /, cwd);
     }
     for (const cwd of [join(here, "test"), join(protocol, "test"), join(here, "../../docs")]) {
