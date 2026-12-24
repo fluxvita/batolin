@@ -248,15 +248,16 @@ export class Delivery {
   }
 
   /** The seat's session read a message with msg.get: its sender may have been told it would not. */
-  read(line: string, seat: string): void {
-    this.tellArrived(line, seat);
+  read(line: string, seat: string, messageId: string): void {
+    this.tellArrived(line, seat, messageId);
   }
 
   /**
    * Tells the senders that were told a message to `seat` had stopped at `failed`, and that has
-   * arrived since (4.14 "结束", not when it is handed over): once.
+   * arrived since (4.14 "结束", not when it is handed over): once. `read`: the one its recipient has
+   * just read itself, said as that.
    */
-  private tellArrived(line: string, seat: string): void {
+  private tellArrived(line: string, seat: string, read?: string): void {
     const { store, messages } = this.o;
     if (this.stopped) return;
     const ids = store.messaging.arrivedAfterAll(line, seat);
@@ -272,6 +273,7 @@ export class Delivery {
           seat: sender,
           id,
           recipient: seat,
+          read: id === read,
         });
         told.push(sender);
       }

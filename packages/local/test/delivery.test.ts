@@ -1672,7 +1672,7 @@ describe("what stopped at failed is tried once more (4.14)", () => {
     assert.equal(r.told().length, 2);
     assert.match(r.told()[1] ?? "", /; it will not be delivered again\n$/);
     r.w.store.messaging.setStage(a, "dev", "confirmed");
-    r.at.d.read("default", "dev");
+    r.at.d.read("default", "dev", a);
     assert.equal(r.told().length, 2, "at most twice");
   });
 
@@ -1689,6 +1689,27 @@ describe("what stopped at failed is tried once more (4.14)", () => {
     assert.match(r.told()[0] ?? "", /; it will not be delivered again\n$/);
   });
 
+  // Fails if a queue full by then keeps it out: it was accepted long ago (4.10).
+  it("the queue full by then: back in it all the same", async (t) => {
+    const r = await rig(t);
+    const a = await r.send("a");
+    await until(() => r.pushed.length === 1);
+    await r.stop(a);
+    for (let i = 0; i < 1000; i++) {
+      const id = `01JDZ3K8Q2V7W5M9T4N6B1${String(i).padStart(4, "0")}`;
+      raw(r.w.store)
+        .prepare(
+          `INSERT INTO deliveries (message_id, line, seat, sender, bytes, ceiling, stage, updated, queued_at)
+           VALUES (?, 'default', 'dev', 'system', 1, 'hold', 'queued', '', '')`,
+        )
+        .run(id);
+    }
+    r.renew();
+    r.at.d.pushFor("default", "dev");
+    await until(() => r.pushed.length === 4);
+    assert.deepEqual(r.pushed[3]?.ids, [a]);
+  });
+
   // Fails if one its session has read itself is sent to it again, or its sender hears nothing.
   it("read with msg.get: its sender is told, and it is not tried again", async (t) => {
     const r = await rig(t);
@@ -1696,8 +1717,8 @@ describe("what stopped at failed is tried once more (4.14)", () => {
     await until(() => r.pushed.length === 1);
     await r.stop(a);
     r.w.store.messaging.setStage(a, "dev", "confirmed");
-    r.at.d.read("default", "dev");
-    assert.match(r.told()[1] ?? "", /has now reached seat dev\n$/);
+    r.at.d.read("default", "dev", a);
+    assert.match(r.told()[1] ?? "", /could not be delivered, but seat dev has read it\n$/);
     r.renew();
     await r.settle();
     assert.equal(r.pushed.length, 3);

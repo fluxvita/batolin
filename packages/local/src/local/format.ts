@@ -513,8 +513,8 @@ export type Notice =
       reason: string | null;
       again: boolean;
     }
-  /** To its sender, told so before: it reached `recipient` after all. */
-  | { kind: "delivered_late"; seat: string; id: string; recipient: string }
+  /** To its sender, told so before: it reached `recipient` after all, or that one read it itself. */
+  | { kind: "delivered_late"; seat: string; id: string; recipient: string; read?: boolean }
   /** The rules no longer allow a subscription, which was removed (4.4). */
   | { kind: "subscription_removed"; seat: string; pattern: string }
   /**
@@ -646,7 +646,10 @@ export function notice(
       if (!isName(n.recipient)) throw new Error(`not a seat name: ${n.recipient}`);
       return {
         subject: inbox,
-        body: `message ${n.id}, which could not be delivered before, has now reached seat ${n.recipient}\n`,
+        body:
+          n.read === true
+            ? `message ${n.id} could not be delivered, but seat ${n.recipient} has read it\n`
+            : `message ${n.id}, which could not be delivered before, has now reached seat ${n.recipient}\n`,
       };
     case "subscription_removed":
       if (!isPattern(n.pattern)) throw new Error(`not a pattern: ${n.pattern}`);
