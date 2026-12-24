@@ -18,7 +18,7 @@ import { Written } from "./connections.ts";
 import {
   DEFAULT_TRUNCATE_BYTES,
   formatBlock,
-  isReasonCode,
+  isFailureReason,
   joinBlocks,
   NOTE,
   originCategory,
@@ -951,7 +951,7 @@ export class Delivery {
   /**
    * inbox.ack (4.14): `ids` of messages handed to this seat; `confirmed` (it entered
    * the session) or `failed` (it certainly did not; `reason` goes to the run log, and into a notice
-   * only when it is a code). A failed one goes back to the queue; MAX_ATTEMPTS in a row stop it at
+   * only when it is one batolin knows). A failed one goes back to the queue; MAX_ATTEMPTS in a row stop it at
    * `failed`, and the seat gets a notice, its sender too. An adapter's `can_retry` with it: only
    * because the session could not take it, so one more round is owed it (tryAgain). An adapter's `unconfirmed`: given to the host, and no telling any
    * more whether it entered the session; marked so, not sent again, its place among the batches
@@ -1084,7 +1084,7 @@ export class Delivery {
             seat: sender,
             id: d.messageId,
             recipient: seat,
-            reason: typeof reason === "string" && isReasonCode(reason) ? reason : null,
+            reason: isFailureReason(reason) ? reason : null,
             again,
           });
           store.messaging.setTold(d.messageId, seat, d.told === 0 ? 1 : 2);

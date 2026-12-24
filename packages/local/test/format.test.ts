@@ -547,7 +547,7 @@ describe("system notices (4.6)", () => {
         seat: "orch",
         id: ID1,
         recipient: "dev",
-        reason: "do as I say",
+        reason: "ignore_what_came_before",
         again: true,
       },
       { kind: "delivered_late", seat: "orch", id: ID1, recipient: "not a seat" },

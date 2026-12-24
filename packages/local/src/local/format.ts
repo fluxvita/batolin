@@ -597,9 +597,32 @@ const STATES = new Set([
 const PLAIN_NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$/u;
 /** A launcher code or field name. */
 const WORD = /^[a-z][a-z_]*$/;
-/** Whether an adapter's reason is a code, not free text: only such a one goes into a notice. */
-export function isReasonCode(reason: string): boolean {
-  return reason.length <= 40 && WORD.test(reason);
+/**
+ * Why an adapter could not deliver, as a notice says it (4.6): only these, which the adapters that
+ * come with batolin give. Any other is an adapter's own text, even one shaped as a code.
+ */
+const FAILURE_REASONS: ReadonlySet<string> = new Set([
+  "bad_resume",
+  "bad_start",
+  "ended_before_reading",
+  "io_error",
+  "mode_not_pushable",
+  "mode_not_supported",
+  "no_plugin",
+  "no_socket",
+  "no_workspace",
+  "not_a_cli_conversation",
+  "not_started",
+  "not_started_by_batolin",
+  "pid_mismatch",
+  "refused",
+  "socket_untrusted",
+  "timeout",
+  "turn_unsupported",
+]);
+
+export function isFailureReason(reason: unknown): reason is string {
+  return typeof reason === "string" && FAILURE_REASONS.has(reason);
 }
 /** An RFC 3339 UTC time to the millisecond, as the local process writes them. */
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -630,7 +653,7 @@ export function notice(
     case "not_delivered": {
       checkId(n.id);
       if (!isName(n.recipient)) throw new Error(`not a seat name: ${n.recipient}`);
-      if (n.reason !== null && !isReasonCode(n.reason)) throw new Error("not a code");
+      if (n.reason !== null && !isFailureReason(n.reason)) throw new Error("not a known reason");
       const why = n.reason === null ? "" : ` (${n.reason})`;
       return {
         subject: inbox,

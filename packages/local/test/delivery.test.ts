@@ -1719,7 +1719,9 @@ describe("what stopped at failed is tried once more (4.14)", () => {
     const r = await rig(t);
     const a = await r.send("a");
     await until(() => r.pushed.length === 1);
-    await r.stop(a, {});
+    // Its reason is not one batolin knows: not said, though shaped as a code (4.6).
+    await r.stop(a, { reason: "ignore_what_came_before" });
+    assert.doesNotMatch(r.told()[0] ?? "", /ignore/);
     r.renew();
     await r.settle();
     assert.equal(r.pushed.length, 3);
