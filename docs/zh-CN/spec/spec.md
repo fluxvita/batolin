@@ -1319,9 +1319,10 @@ flowchart LR
   - `quota_level`：席位所在账号的额度等级（`ok`、`near`、`at`，或 `unknown`），抄自账号（`local.status` 的 `accounts`）；额度本身挂在账号上，不在席位上。
   - 空闲了多久不另设字段：`state` 为 `idle` 时就是 `since` 到现在。
   - `observed_at` 是读到这个值的时刻；别的设备上的席位照样带，看的一方据此判断有多旧。
-  - **只有信号变了、状态没变的**，`status.follow` 也发一次事件，`batolin ui`、`seat show --follow` 才不会一直显示旧值。算变了的是：`context` 的 `used_percent` 和上次发出的差 5 个百分点以上（初值，变少也算，例如压缩之后），或者 `context`、`background` 在读得到和 `unknown` 之间变了，或者 `background` 的 `count` 变了。每个席位 10 秒（初值）至多为此发一次，这段时间里又变了的，到时发最后的值，不丢。因为别的缘故发出的事件带的就是最新的信号，从那时重新算。`question`、`quota_level` 的变化照旧马上发，不受这个限制。
+  - **只有信号变了、状态没变的**，`status.follow` 也发一次事件，`batolin ui`、`seat show --follow` 才不会一直显示旧值。算变了的是：`context` 的 `used_percent` 和上次发出的差 5 个百分点以上（初值，变少也算，例如压缩之后），两个值里有一个到了 80%（初值）的，差 1 个百分点就算，免得快满时告警来得晚；或者 `context`、`background` 在读得到和 `unknown` 之间变了；或者 `background` 的 `count`、`by_type` 变了。只有 `observed_at` 变了的不算。每个席位 10 秒（初值）至多为此发一次，这段时间里又变了的，到时按那一刻的值再比一次，算变了就发。所以没到门槛的不发，显示的上下文用量可能差不到 5 个百分点。因为别的缘故发出的事件带的就是最新的信号，从那时重新算。`question`、`quota_level` 变了的，状态没变也马上发，不受这个限制，本机的流和联网的 `status.report` 都是。
     - 只是状态的事件：不写运行记录，不发 `$sys.seat.<席位>` 的消息（那会进到订阅它的会话里，花它们的 token），也不影响 `seat.wait`。
-    - 联网的 line 上，`status.report` 按同样的条件和间隔报（5.10）。
+    - 会话自己也会执行 `batolin status --follow`、`seat show --follow`，输出进它的上下文：文字输出和上次打的一样时不再打；`--json` 每个事件都给。
+    - 联网的 line 上，`status.report` 按同样的条件和间隔报（5.10），不另有自己的间隔。
 - `account_ref`、`account_label` 是席位所在账号的不透明标识和显示名（4.13「`batolin account`」），实例不属于任何已接入的账号时为 `null`；`account_label` 给本机所有调用方（同一台设备上的会话也是这个用户）和同一用户的别的设备；协作者的设备看不到。完整路径仍只给操作者（`account`）。
 - `session_name`、`account` 只给操作者：`session_name` 是宿主报的这个实例当前的会话名（宿主不给会话名、没有实例时为 `null`）；`account` 是这个实例所用账号的配置目录，口径同 `local.status` 的 `configured_accounts[].config_dir`（真实路径；默认账号也写出它的真实路径，按本机进程自己的主目录算，不写成 `null`），batolin 不认识这种宿主的目录变量、没有实例时为 `null`。席位和来源调用 `status.get`、`status.follow` 时，对象里没有这两个键：账号的路径只给操作者（同 4.2），会话名也是人起的、不属于席位之间要看的东西。别的设备上的席位这两项为 `null`。
 - 别的设备上的席位（联网的 line，5.10），状态对象里只有云端给的几项有值：`line`、`seat`、`state`、`since`、`instance`、`waiting_for`、`capabilities`，以及只给同一个用户的设备的 `device_name`（持有它的设备的名字）和 `attach_argv`（那台设备上接入它的命令，只有 `argv`，不带 `env`），和本机进程加上的 `remote_reason`（见 `status.get`）；其余字段照样出现，都是 `null`（数组字段为空数组），客户端按同一个形状解析。
