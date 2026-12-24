@@ -86,7 +86,7 @@ import { statuslineInstall, statuslineUninstall } from "./commands/statusline-se
 import { subAdd, subLs, subRm } from "./commands/sub.ts";
 import { ui } from "./commands/ui.ts";
 import { uninstall } from "./commands/uninstall.ts";
-import { noticesText, thisDevice, worthTelling } from "./notices.ts";
+import { noticesText, slowStart, thisDevice, worthTelling } from "./notices.ts";
 import { visible } from "./picker.ts";
 import { LeftPending } from "./proposal-wait.ts";
 import { inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
@@ -304,6 +304,7 @@ export async function main(
         autospawn: options.autospawn ?? true,
         stoppingWaitMs: options.stoppingWaitMs ?? LOCAL_STOP_WAIT_MS,
         ...(options.ignoreDisabled === true ? { ignoreDisabled: true } : {}),
+        ...slowStart(io.stderr, globals.json),
         signal,
         ...(hint === null ? {} : { sessionHint: hint }),
         ...(credential === undefined || credential === "" ? {} : { credential }),

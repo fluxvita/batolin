@@ -51,8 +51,13 @@ export function requestFrame(
   return { ...params, id, op };
 }
 
-const SPAWN_WAIT_MS = 5000;
-const STALE_SPAWN_LOCK_MS = 10_000;
+/**
+ * How long a client waits for a local process to come up (4.14): `ms`, and up to `aliveMs` while
+ * one is seen to be starting. Its disk may stand still for seconds.
+ */
+const START_WAIT = { ms: 5_000, aliveMs: 20_000 };
+/** Longer than any wait: a lock taken for left over would have a second process started. */
+const STALE_SPAWN_LOCK_MS = START_WAIT.aliveMs + 5_000;
 
 /** A request (or hello) failed: the local process replied with an error. */
 export class RequestError extends Error {
@@ -181,6 +186,10 @@ export interface ConnectOptions {
    * again.
    */
   stoppingWaitMs?: number;
+  /** Told once when a start takes longer and is waited for on: for how long at most (ms). */
+  onSlowStart?: (ms: number) => void;
+  /** Tests only: in place of START_WAIT. */
+  startWait?: { ms: number; aliveMs: number };
   /** Sent as `pid` (default: this process's pid; `null` to leave it out). */
   pid?: number | null;
   /** Sent as `session_hint`. */
@@ -677,7 +686,7 @@ async function findAndOpen(options: ConnectOptions, signal?: AbortSignal): Promi
   if (options.ignoreDisabled !== true && isDisabled(paths.home)) {
     throw new DisabledError("batolin is disabled");
   }
-  return spawnAndConnect(paths, signal);
+  return spawnAndConnect(paths, options.startWait ?? START_WAIT, signal, options.onSlowStart);
 }
 
 /**
@@ -722,12 +731,32 @@ function refused(path: string, err: Error): Error {
 
 /**
  * Starts a detached local process unless another client is already doing so, then waits
- * until the socket answers. `local.spawn.lock` makes concurrent callers converge on one spawn.
+ * until the socket answers: for `wait.ms`, and up to `wait.aliveMs` while a local process is
+ * alive and has not answered yet. `local.spawn.lock` makes concurrent callers converge on one
+ * spawn.
  */
-async function spawnAndConnect(paths: Paths, signal?: AbortSignal): Promise<Socket> {
-  const deadline = Date.now() + SPAWN_WAIT_MS;
+async function spawnAndConnect(
+  paths: Paths,
+  wait: { ms: number; aliveMs: number },
+  signal?: AbortSignal,
+  onSlow: (ms: number) => void = () => {},
+): Promise<Socket> {
+  const began = Date.now();
+  let child: Spawned | null = null;
+  let slow = false;
+  const goOn = () => {
+    const waited = Date.now() - began;
+    if (waited < wait.ms) return true;
+    if (waited >= wait.aliveMs) return false;
+    // The spawn lock is this client's own once it has started one: it says nothing then.
+    const seen = child === null ? spawnInProgress(paths.spawnLock) : child.alive();
+    if (!seen && !lockHeld(paths)) return false;
+    if (!slow) onSlow(wait.aliveMs - waited);
+    slow = true;
+    return true;
+  };
   let spawned = false;
-  while (Date.now() < deadline) {
+  while (goOn()) {
     if (signal?.aborted) throw new AbortedError("connect", signal.reason);
     try {
       return await openSocket(paths.socket);
@@ -743,13 +772,14 @@ async function spawnAndConnect(paths: Paths, signal?: AbortSignal): Promise<Sock
           if (err instanceof UnsafeHomeError) throw err;
           // Still nobody; we spawn.
         }
-        const child = startDetached(paths.home);
+        const started = startDetached(paths.home);
+        child = started;
         spawned = true;
         try {
-          const socket = await pollSocket(paths.socket, deadline, child, signal);
+          const socket = await pollSocket(paths.socket, goOn, started, signal);
           if (socket !== null) return socket;
         } finally {
-          child.release();
+          started.release();
         }
       } finally {
         tryUnlink(paths.spawnLock);
@@ -759,17 +789,23 @@ async function spawnAndConnect(paths: Paths, signal?: AbortSignal): Promise<Sock
   }
   // Not killed: it goes on starting. Nothing was asked of it yet, so the command may run again.
   throw new LocalUnavailable(
-    `the local process did not come up within ${SPAWN_WAIT_MS} ms; it may still be starting: run the command again`,
+    `the local process did not come up within ${Date.now() - began} ms; it may still be starting: run the command again`,
   );
+}
+
+/** Whether a live process holds the local process's lock, taken before it opens anything. */
+function lockHeld(paths: Paths): boolean {
+  const pid = Number.parseInt(readOwnFile(paths.pid) ?? "", 10);
+  return Number.isInteger(pid) && pid > 0 && processAlive(pid);
 }
 
 async function pollSocket(
   path: string,
-  deadline: number,
+  goOn: () => boolean,
   child: Spawned,
   signal?: AbortSignal,
 ): Promise<Socket | null> {
-  while (Date.now() < deadline) {
+  while (goOn()) {
     if (signal?.aborted) throw new AbortedError("connect", signal.reason);
     const refusal = child.refusal();
     // Started in the same sandbox, it may not listen either.
@@ -822,6 +858,8 @@ export const LOCAL_MAIN = fileURLToPath(
 interface Spawned {
   /** What the process said on stderr if it exited unsuccessfully; null while it runs. */
   refusal(): string | null;
+  /** Whether it has not exited. */
+  alive(): boolean;
   /** Stops listening to the process and lets this one exit without it. */
   release(): void;
 }
@@ -842,14 +880,17 @@ function startDetached(home: string): Spawned {
   });
   let stderr = "";
   let failed: number | null = null;
+  let alive = true;
   child.stderr?.setEncoding("utf8");
   child.stderr?.on("data", (d: string) => {
     if (stderr.length < 4096) stderr += d;
   });
   child.on("error", () => {
     failed = -1;
+    alive = false;
   });
   child.on("exit", (code) => {
+    alive = false;
     if (code !== 0) failed = code ?? -1;
   });
   return {
@@ -858,6 +899,7 @@ function startDetached(home: string): Spawned {
       const text = stderr.trim().replace(/^batolin: (refusing to start: )?/, "");
       return text !== "" ? text : `exited with code ${failed}`;
     },
+    alive: () => alive,
     release: () => {
       child.stderr?.destroy();
       child.unref();
