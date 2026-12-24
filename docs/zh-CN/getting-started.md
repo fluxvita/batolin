@@ -315,7 +315,7 @@ btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provide
 - 在 `box` 上选「Start a hub on this computer」（在这台上起中枢）：它起中枢，共享你选的一条 line 或者新建一条（`team`），然后等另一台电脑来加入，来了就请你批准。
 - 在 `laptop` 上选「Join a hub that is there already」（加入已有的中枢）：它列出在附近找到的中枢，也可以输入地址；等批准之后，让你选要参加的 line。
 
-每个问题、口令和核对码都和下面各节里的一样，一样不少。中途停下时，做完的保留，再执行 `btl start --several` 就从那里接着做。
+每个问题、口令和核对码都和下面各节里的一样，一样不少。中途停下时，做完的保留，并写明还没做什么，再执行 `btl start --several` 就从那里接着做。
 
 ### 8.1 起中枢（在 box 上）
 

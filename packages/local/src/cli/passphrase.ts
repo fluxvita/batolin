@@ -65,8 +65,12 @@ export function passphraseFromFile(path: string): string {
   }
 }
 
+/** Said where one is chosen (0049). */
+const WHY_A_PASSPHRASE =
+  "A passphrase protects this computer's confirm key, which confirms changes to the network. batolin cannot recover it.";
+
 export interface PassphraseAsk {
-  /** What it is for, said in the prompt: "Passphrase of this device's confirm key". */
+  /** What it is for, said in the prompt: "Passphrase of this computer". */
   prompt: string;
   /** A new passphrase: typed twice, both the same. */
   fresh?: boolean;
@@ -109,6 +113,7 @@ export async function askPassphrase(
     }
     return r === "eof" ? null : r;
   };
+  if (ask.fresh === true) ctx.stderr.write(`${WHY_A_PASSPHRASE}\n`);
   const first = await once(ask.prompt);
   if (first === null || ask.fresh !== true) return first;
   const again = await once(`${ask.prompt}, again`);

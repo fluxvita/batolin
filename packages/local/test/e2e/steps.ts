@@ -4,7 +4,8 @@ import { type Device, type Devices, PASS } from "./devices.ts";
 // The steps the tests of several devices share (devices.ts), each as a person takes it: the hub
 // started on box, laptop joined to it, the line team on both, a seat.
 
-const PASSPHRASE = /Passphrase of this device's confirm key, to confirm it: $/;
+// Up to 0.2.3 it is said to be this device's confirm key's: a released batolin may be asking.
+const PASSPHRASE = /Passphrase of this (computer|device's confirm key), to confirm it: $/;
 const CONFIRM_NOW = /Confirm it now with this device's confirm key\?.*\[y\/r\/N\] $/;
 
 /** The line's status as `batolin status` gives it: the seats, by name. */

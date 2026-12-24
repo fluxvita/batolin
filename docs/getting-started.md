@@ -313,7 +313,7 @@ The examples use two computers, `box` (the hub) and `laptop`, on a network where
 - On `box`, choose "Start a hub on this computer". It starts the hub, shares a line you choose or a new one (`team`), and then waits for the other computer, whose approval it asks you for.
 - On `laptop`, choose "Join a hub that is there already". It lists the hubs it finds nearby, or takes an address you type, waits for the approval, and lets you choose the lines to take part in.
 
-Every question, passphrase and check code stays as in the sections below. If you stop halfway, what is done stays, and `btl start --several` goes on from there.
+Every question, passphrase and check code stays as in the sections below. If you stop halfway, what is done stays, it says what is not done yet, and `btl start --several` goes on from there.
 
 ### 8.1 Start the hub (on box)
 

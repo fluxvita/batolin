@@ -13,13 +13,15 @@ import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { hubDir, hubStatus, runningHub } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import { linesTaken } from "../../local/hub-standing.ts";
+import { terminalOf } from "../asking.ts";
 import { cloudLines } from "../cloud-lines.ts";
 import { type Command, type CommandContext, EXIT, type OptionValues } from "../command.ts";
 import { viaHub } from "../hub-connection.ts";
-import type { Question } from "../look.ts";
-import { checklist, chooseOne, enterWithin, type Terminal, typeLine, visible } from "../picker.ts";
+import type { Choice, Question, Steps } from "../look.ts";
+import { enterWithin, visible } from "../picker.ts";
+import { A_LINE } from "../start-questions.ts";
 import { deviceApprove } from "./device-approve.ts";
-import { deviceJoin, nearbyHubs } from "./device-join.ts";
+import { deviceJoin, nearbyHubs, WHICH_HUB } from "./device-join.ts";
 import { deviceLinesAdd } from "./device-lines.ts";
 import { hubStart, joinCommand } from "./hub.ts";
 import { lineUse } from "./line.ts";
@@ -35,17 +37,16 @@ const JOINS_LOOK_MS = 5_000;
 
 /** What the step uses that tests replace: the person's answers, the commands, the network. */
 export interface SeveralDeps {
-  /** One of `options` by its index; null: given up. */
-  choose?: (
-    ctx: CommandContext,
-    title: string,
-    options: string[],
-    about?: Pick<Question, "before" | "after">,
-  ) => Promise<number | null>;
-  /** Any of `options`, none chosen at first; null: given up. */
-  chooseSome?: (ctx: CommandContext, title: string, options: string[]) => Promise<number[] | null>;
-  /** A line typed; null: given up. */
-  type?: (ctx: CommandContext, prompt: string) => Promise<string | null>;
+  /** One of `choices` by its index; null: given up. */
+  choose?: (q: Question, choices: Choice[]) => Promise<number | null>;
+  /** Any of `choices`, none chosen at first; null: given up. */
+  chooseSome?: (q: Question, choices: Choice[], none: string) => Promise<number[] | null>;
+  /** A line typed, `initial` when nothing is; `wrong`: why it is not taken. Null: given up. */
+  type?: (
+    q: Question,
+    initial: string,
+    wrong: (text: string) => string | null,
+  ) => Promise<string | null>;
   /** Waits up to `ms`; whether the person pressed Enter or Ctrl-C meanwhile. */
   pause?: (ctx: CommandContext, ms: number) => Promise<boolean>;
   run?: (
@@ -196,102 +197,112 @@ export async function partOf(client: Client, home: string, signal: AbortSignal):
 /** The person gave the step up (Ctrl-C, nothing typed, a command declined): no failure. */
 class GaveUp extends Error {}
 
-const terminal = (ctx: CommandContext): Terminal => ({
-  input: ctx.stdin as Terminal["input"],
-  output: ctx.stdout,
-  signal: ctx.signal,
-});
-
-const DEFAULTS: Required<SeveralDeps> = {
-  choose: async (ctx, title, options, about) => {
-    for (const line of about?.before ?? []) ctx.stdout.write(`${line}\n`);
-    const r = await chooseOne(terminal(ctx), title, options, about?.after);
-    return typeof r === "number" ? r : null;
+const defaults = (steps: Steps): Required<SeveralDeps> => ({
+  choose: async (q, choices) => {
+    const at = await steps.one(q, choices);
+    return typeof at === "number" ? at : null;
   },
-  chooseSome: async (ctx, title, options) => {
-    const items = options.map((label) => ({ label, selected: false }));
-    const { ending } = await checklist(terminal(ctx), [{ title, items }], "None of them now");
-    if (ending === "extra") return [];
-    return ending === "done" ? items.flatMap((it, i) => (it.selected ? [i] : [])) : null;
+  chooseSome: async (q, choices, none) => {
+    const { ending } = await steps.some(q, choices, { none });
+    return ending === "done" ? choices.flatMap((c, i) => (c.selected ? [i] : [])) : null;
   },
-  type: async (ctx, prompt) => {
-    const r = await typeLine(terminal(ctx), prompt);
-    return r === "eof" || r === "interrupted" || r === "no_raw" ? null : r;
+  type: async (q, initial, wrong) => {
+    const r = await steps.type(q, initial, wrong);
+    return typeof r === "string" ? null : r.text;
   },
-  pause: (ctx, ms) => enterWithin(terminal(ctx), ms),
+  pause: (ctx, ms) => enterWithin(terminalOf(ctx), ms),
   run: async (ctx, command, values, positionals) =>
     (await command.run(ctx, { values, positionals })) ?? undefined,
   nearby: nearbyHubs,
   joinsWaitMs: JOINS_WAIT_MS,
-};
+});
+
+/** What the step is given: where the answers are kept, the default line, and what it draws on. */
+interface Around {
+  home: string;
+  line: string;
+  steps: Steps;
+}
 
 /**
  * The step. Whether something failed (start then exits 1); given up at any point is no failure:
- * what is done stays, and how to go on is said (`stopped`). `line`: the one the computers share.
+ * what is done stays, and `stopped` says so: why, what is done, what is not, and how to go on.
+ * `line`: the one the computers share.
  */
 export async function severalComputers(
   ctx: CommandContext,
-  o: { home: string; line: string; say: (text: string) => void },
+  o: Around,
   deps: SeveralDeps = {},
-): Promise<{ failed: boolean; stopped: boolean; line: string | null }> {
-  const step = new Step(ctx, o, { ...DEFAULTS, ...deps });
+): Promise<{ failed: boolean; stopped: string[] | null; line: string | null }> {
+  const step = new Step(ctx, o, { ...defaults(o.steps), ...deps });
   try {
     await step.go();
-    return { failed: false, stopped: false, line: step.line };
+    return { failed: false, stopped: null, line: step.line };
   } catch (err) {
     const quiet = err instanceof GaveUp || err instanceof AbortedError || ctx.signal.aborted;
-    o.say(
-      quiet
-        ? `stopped here${err instanceof GaveUp && err.message !== "" ? `: ${err.message}` : ""}`
-        : `stopped here: ${err instanceof Error ? err.message : String(err)}`,
-    );
-    // What to do first, a step a line (main.ts does so for the command itself).
-    if (err instanceof AdvisedError) for (const step of err.advice) o.say(step);
-    if (step.done.length > 0) o.say(`done, and kept: ${step.done.join("; ")}`);
-    o.say(`to go on: ${SEVERAL}${step.single === null ? "" : ` (only this: ${step.single})`}`);
-    return { failed: !quiet, stopped: true, line: step.line };
+    const why =
+      quiet && !(err instanceof GaveUp && err.message !== "")
+        ? ""
+        : `: ${err instanceof Error ? err.message : String(err)}`;
+    const stopped = [
+      `Stopped here${why}`,
+      // What to do first, a step a line (main.ts does so for the command itself).
+      ...(err instanceof AdvisedError ? err.advice : []),
+      ...(step.done.length > 0 ? [`Done, and kept: ${step.done.join("; ")}`] : []),
+      ...(step.left.length > 0 ? [`Not done: ${step.left.join("; ")}`] : []),
+      `Go on: ${SEVERAL}${step.single === null ? "" : ` (only this: ${step.single})`}`,
+    ];
+    return { failed: !quiet, stopped, line: step.line };
   }
 }
 
 class Step {
   readonly done: string[] = [];
+  /** What is still to come, the next one first. */
+  left: string[] = [];
   /** The line the computers share, once it is known here; the first of several. */
   line: string | null = null;
   /** The command that does alone what is being done now. */
   single: string | null = null;
   private readonly ctx: CommandContext;
-  private readonly o: { home: string; line: string; say: (text: string) => void };
+  private readonly o: Around;
   private readonly d: Required<SeveralDeps>;
 
-  constructor(
-    ctx: CommandContext,
-    o: { home: string; line: string; say: (text: string) => void },
-    d: Required<SeveralDeps>,
-  ) {
+  constructor(ctx: CommandContext, o: Around, d: Required<SeveralDeps>) {
     this.ctx = ctx;
     this.o = o;
     this.d = d;
   }
 
+  /** The next thing to do is done, or was already (`kept` then false): one line of it. */
+  private did(what: string, kept = true): void {
+    this.left.shift();
+    if (kept) this.done.push(what);
+    this.o.steps.step(what.replace(/^(the|this|a) /, (w) => w[0]?.toUpperCase() + w.slice(1)));
+  }
+
   async go(): Promise<void> {
     let part = await this.part();
     if (part === "cloud") {
-      this.o.say(
+      this.o.steps.step("Several computers", [
         "this computer is registered with a public cloud: this step is for a hub on the local network only, nothing done",
-      );
+      ]);
       return;
     }
     if (part === null) {
       const picked = await this.d.choose(
-        this.ctx,
-        "Several computers used together?",
-        ["Not now (default)", "Start a hub on this computer", "Join a hub that is there already"],
         {
+          title: "Several computers used together?",
           before: [
             "A hub connects your computers, so that sessions on them can message each other: one computer runs it, the others join.",
           ],
           after: [`Later: ${SEVERAL}`],
         },
+        [
+          { label: "Not now", hint: "default" },
+          { label: "Start a hub on this computer" },
+          { label: "Join a hub that is there already" },
+        ],
       );
       if (picked === null) throw new GaveUp();
       if (picked === 0) {
@@ -303,21 +314,29 @@ class Step {
     return part === "hub" ? this.asHub() : this.asMember();
   }
 
-  /** Runs `command`; its last result. A command that fails without a word fails the step. */
+  /**
+   * Runs `command`; its last result. A command that fails without a word fails the step. What it
+   * asks and shows is its own, a code to compare or a passphrase among it: nothing is drawn beside
+   * it, only an empty line before and after (0049).
+   */
   private async run(
     command: Command,
     values: OptionValues,
     positionals: string[],
+    /** Its result is said by the step alone. */
+    quiet = false,
   ): Promise<Record<string, unknown>> {
     let last: unknown = null;
     const ctx: CommandContext = {
       ...this.ctx,
       emit: (result, text) => {
         last = result;
-        this.ctx.emit(result, text);
+        if (!quiet) this.ctx.emit(result, text);
       },
     };
+    if (!quiet) this.o.steps.apart();
     const code = (await this.d.run(ctx, command, values, positionals)) ?? EXIT.ok;
+    if (!quiet) this.o.steps.apart();
     if (this.ctx.signal.aborted) throw new GaveUp();
     if (code !== EXIT.ok) {
       throw new RequestError({
@@ -332,19 +351,21 @@ class Step {
     return partOf(await this.ctx.connect(), this.o.home, this.ctx.signal);
   }
 
-  private async typed(prompt: string): Promise<string> {
-    const answer = await this.d.type(this.ctx, prompt);
+  private async typed(
+    q: Question,
+    initial = "",
+    wrong: (text: string) => string | null = () => null,
+  ): Promise<string> {
+    const answer = await this.d.type(q, initial, wrong);
     if (answer === null) throw new GaveUp();
     return answer;
   }
 
   /** A line's name typed; `empty` for Enter alone. */
-  private async lineName(prompt: string, empty: string): Promise<string> {
-    for (;;) {
-      const name = (await this.typed(prompt)) || empty;
-      if (name === "" || isName(name)) return name;
-      this.o.say("a line name is [a-z0-9_-]+, at most 64 bytes");
-    }
+  private lineName(q: Question, empty: string): Promise<string> {
+    return this.typed(q, empty, (name) =>
+      name === "" || isName(name) ? null : "a line name is [a-z0-9_-]+, at most 64 bytes",
+    );
   }
 
   private async control(operation: string): Promise<unknown> {
@@ -355,27 +376,35 @@ class Step {
   private async useLine(line: string): Promise<void> {
     if (line === this.o.line) return;
     this.single = `batolin line use ${line}`;
-    const answer = await this.typed(
-      `Make ${line} the current line (commands that name no line act on it)? [Y/n] `,
+    const picked = await this.d.choose(
+      {
+        title: `Make ${line} your default line?`,
+        before: ["Commands you type use it when you don't name another."],
+        after: [`Later: batolin line use ${line}`],
+      },
+      [{ label: "Yes", hint: "default" }, { label: `No, keep ${this.o.line}` }],
     );
-    if (!/^(y(es)?)?$/i.test(answer)) return;
-    await this.run(lineUse, {}, [line]);
-    this.done.push(`${line} is the current line`);
-    this.o.say(
+    if (picked === null) throw new GaveUp();
+    if (picked !== 0) return;
+    await this.run(lineUse, {}, [line], true);
+    this.done.push(`${line} is the default line`);
+    this.o.steps.step(`${line} is the default line`, [
       `sessions already on another line stay there: rename each to ${line}:<name> to move it`,
-    );
+    ]);
   }
 
   // ---- the hub's computer ----
 
   private async asHub(): Promise<void> {
     const dir = hubDir(this.o.home);
+    this.left = ["the hub on this computer", "a line to share", "the other computer approved"];
     this.single = "batolin hub start";
-    if ((await runningHub(dir)) === null) {
+    const runs = (await runningHub(dir)) !== null;
+    if (!runs) {
       await this.run(hubStart, {}, []);
       if ((await runningHub(dir)) === null) throw new GaveUp("no hub is set up");
-      this.done.push("the hub runs on this computer");
-    } else this.o.say("the hub is running on this computer");
+    }
+    this.did("the hub runs on this computer", !runs);
 
     this.single = "batolin line share <line>";
     const line = await this.sharedLine();
@@ -387,16 +416,12 @@ class Step {
     const command = status === null ? null : joinCommand(status.listen, status.port);
     if (command === null) {
       // --listen 127.0.0.1 was chosen: nobody to wait for.
-      this.o.say(
-        "the hub listens on 127.0.0.1 only: no other computer can join it (batolin hub stop, then batolin hub start --listen <address>)",
-      );
+      this.o.steps.step("No other computer can join", [
+        "the hub listens on 127.0.0.1 only (batolin hub stop, then batolin hub start --listen <address>)",
+      ]);
       return;
     }
-    this.o.say(
-      "On the other computer: install batolin, run batolin start, and choose “Join a hub that is there already”.",
-    );
-    this.o.say(`If it does not find the hub: ${command}, then batolin device lines add ${line}`);
-    await this.approveJoins();
+    await this.approveJoins(command, line);
   }
 
   /** The line shared: one of this computer's (on the hub already: as it is), or a new one. */
@@ -409,29 +434,48 @@ class Step {
       .filter((l) => l !== "default");
     const shared = (await cloudLines(this.ctx, client)).lines;
     const picked = await this.d.choose(
-      this.ctx,
-      "The line your computers share (each computer has a default of its own, which is not shared):",
-      [...mine.map((l) => (shared.includes(l) ? `${l}  (on the hub already)` : l)), "A new line…"],
+      {
+        title: "Which line do your computers share?",
+        before: [
+          `${A_LINE} Sessions on a shared line reach each other from any of your computers. Each computer has a line default of its own, which is not shared.`,
+        ],
+      },
+      [
+        ...mine.map((label) =>
+          shared.includes(label) ? { label, hint: "on the hub already" } : { label },
+        ),
+        { label: "A new line…" },
+      ],
     );
     if (picked === null) throw new GaveUp();
     let line = mine[picked];
     if (line === undefined) {
-      line = await this.lineName("The new line's name [team]: ", "team");
+      line = await this.lineName({ title: "The new line's name" }, "team");
       if (line === "default") throw new GaveUp("default is each computer's own: not shared");
       // Its default rules file, as line init writes it (one there already is kept).
       await client.request("line.init", { line }, { signal: this.ctx.signal });
     }
-    if (shared.includes(line)) return line;
-    this.single = `batolin line share ${line}`;
-    const r = await this.run(lineShare, {}, [line]);
-    if (r["state"] !== "confirmed") throw new GaveUp(`${line} is not shared`);
-    this.done.push(`${line} is shared`);
+    const there = shared.includes(line);
+    if (!there) {
+      this.single = `batolin line share ${line}`;
+      const r = await this.run(lineShare, {}, [line]);
+      if (r["state"] !== "confirmed") throw new GaveUp(`${line} is not shared`);
+    }
+    this.did(`${line} is shared`, !there);
     return line;
   }
 
   /** Each join that comes, by device approve, until Enter, Ctrl-C or the wait's end. */
-  private async approveJoins(): Promise<void> {
-    this.o.say("waiting for the other computer to join (Enter: stop waiting)");
+  private async approveJoins(command: string, line: string): Promise<void> {
+    const { steps } = this.o;
+    const waits = (title: string, texts: string[]) => {
+      steps.begin(title);
+      for (const text of [...texts, "Enter: stop waiting."]) steps.say(text);
+    };
+    waits("Waiting for the other computer to join", [
+      "There: install batolin, run batolin start, and choose “Join a hub that is there already”. It is asked about here as soon as it joins.",
+      `If it does not find the hub: ${command}, then batolin device lines add ${line}`,
+    ]);
     const taken = () => linesTaken(this.o.home) ?? [];
     const key = (x: { device: string; line: string }) => `${x.device} ${x.line}`;
     const told = new Set(taken().map(key));
@@ -446,13 +490,13 @@ class Step {
         try {
           const r = await this.run(deviceApprove, {}, []);
           if (r["state"] === "confirmed") {
-            this.done.push("a computer is approved");
-            this.o.say("waiting for the next one (Enter: stop waiting)");
+            this.did("a computer is approved");
+            waits("Waiting for it to choose its lines, or for another computer to join", []);
           }
         } catch (err) {
           // Gone meanwhile (withdrawn, expired): the next one is waited for.
           if (!(err instanceof RequestError && err.code === "not_found")) throw err;
-          this.o.say(err.message);
+          steps.say(err.message);
         }
         deadline = Date.now() + this.d.joinsWaitMs;
       }
@@ -460,58 +504,63 @@ class Step {
       const fresh = taken().filter((x) => !told.has(key(x)));
       for (const x of fresh) {
         told.add(key(x));
-        this.o.say(`“${visible(x.name)}” takes part in ${x.line} now`);
+        steps.say(`“${visible(x.name)}” takes part in ${x.line} now`);
       }
       if (fresh.length > 0) {
-        this.o.say("press Enter if no other computer is to join");
+        steps.say("Press Enter if no other computer is to join.");
         deadline = Date.now() + this.d.joinsWaitMs;
       }
       if (await this.d.pause(this.ctx, JOINS_LOOK_MS)) break;
     }
-    this.o.say("not waiting any more: batolin device approve approves one that joins later");
+    steps.pause();
+    steps.step("Not waiting any more", ["batolin device approve approves one that joins later"]);
   }
 
   // ---- another computer ----
 
   private async asMember(): Promise<void> {
-    if ((await this.part()) === null) {
+    this.left = ["this computer joined to the hub", "a line to take part in"];
+    const joined = (await this.part()) !== null;
+    if (!joined) {
       this.single = "batolin device join --lan";
       await this.run(deviceJoin, { lan: true }, [await this.hubAddress()]);
       if ((await this.part()) === null) throw new GaveUp("not joined");
-      this.done.push("this computer has joined the hub");
-    } else this.o.say("this computer has joined a hub");
+    }
+    this.did("this computer has joined the hub", !joined);
 
     this.single = "batolin device lines add <line>";
     const wanted = await this.wantedLines();
     if (wanted.length === 0) {
-      this.o.say("no line added (batolin device lines add <line> any time)");
+      this.o.steps.step("No line added", ["batolin device lines add <line> any time"]);
       return;
     }
     this.single = `batolin device lines add ${wanted.join(" ")}`;
     const r = await this.run(deviceLinesAdd, {}, wanted);
     if (r["state"] !== "confirmed") throw new GaveUp("no line added");
-    this.done.push(`this computer takes part in ${wanted.join(", ")}`);
+    this.did(`this computer takes part in ${wanted.join(", ")}`);
     this.line = wanted[0] as string;
     if (wanted.length === 1) await this.useLine(wanted[0] as string);
   }
 
   /** The hub's address: one found nearby, or typed. */
   private async hubAddress(): Promise<string> {
-    this.o.say("looking for hubs on the local network…");
+    this.o.steps.begin("Looking for hubs on the local network…");
     const hubs = await this.d.nearby(this.ctx);
+    if (hubs.length === 0) this.o.steps.say("none answered");
+    this.o.steps.pause();
     if (hubs.length > 0) {
-      const picked = await this.d.choose(
-        this.ctx,
-        "The hub to join (its check code is compared next):",
-        [...hubs.map((h) => h.label), "Type an address…"],
-      );
+      const picked = await this.d.choose(WHICH_HUB, [
+        ...hubs.map(({ label }) => ({ label })),
+        { label: "Type an address…" },
+      ]);
       if (picked === null) throw new GaveUp();
       const hub = hubs[picked];
       if (hub !== undefined) return hub.address;
-    } else this.o.say("no hub answered nearby");
-    const typed = await this.typed(
-      "The hub's address, as its computer shows it (<address>[:<port>]): ",
-    );
+    }
+    const typed = await this.typed({
+      title: "The hub's address",
+      before: ["As its computer shows it: <address>[:<port>]. A check code is compared next."],
+    });
     if (typed === "") throw new GaveUp("no address");
     return typed;
   }
@@ -531,22 +580,29 @@ class Step {
     } catch (err) {
       if (!(err instanceof RequestError && err.code === "unknown_op")) throw err;
     }
+    const after = ["Later: batolin device lines add <line>"];
     if (listed.length === 0) {
       const name = await this.lineName(
-        "The line to take part in, as the other computer names it (Enter: none now): ",
+        {
+          title: "Which line does this computer take part in?",
+          before: [`${A_LINE} Its name as the other computer has it; Enter alone for none now.`],
+          after,
+        },
         "",
       );
       return name === "" || here.includes(name) ? [] : [name];
     }
     const rest = listed.filter((l) => !here.includes(l));
     if (rest.length === 0) {
-      this.o.say(`this computer takes part in all your lines: ${here.map(visible).join(", ")}`);
+      this.o.steps.step("Lines", [
+        `this computer takes part in all your lines: ${here.map(visible).join(", ")}`,
+      ]);
       return [];
     }
     const picked = await this.d.chooseSome(
-      this.ctx,
-      "The lines this computer takes part in:",
-      rest,
+      { title: "Which lines does this computer take part in?", before: [A_LINE], after },
+      rest.map((label) => ({ label, selected: false })),
+      "none now",
     );
     if (picked === null) throw new GaveUp();
     return picked.map((i) => rest[i] as string);
