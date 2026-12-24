@@ -205,6 +205,12 @@ export function runsSessions(exe: string, args: string, hostProcess: HostProcess
   );
 }
 
+/** Whether a process is one of the host's that run several sessions (`multi_session_args`). */
+export function runsManySessions(exe: string, args: string, hostProcess: HostProcess): boolean {
+  const words = hostWords(exe, args, hostProcess);
+  return words !== null && beginWith(words, hostProcess.multi_session_args ?? []);
+}
+
 /** Whether a process is one of the host's resident ones (4.11 `resident_args`). */
 export function isResident(
   exe: string,
