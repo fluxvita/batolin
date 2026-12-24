@@ -1970,6 +1970,43 @@ describe("what stopped at failed is tried once more (4.14)", () => {
     assert.deepEqual(r.pushed[5]?.ids, [a]);
   });
 
+  // Fails if a push that may not have gone in, one whose host has yet to say so, or a look from
+  // before the session was busy again lets what stopped go: it has that one chance only.
+  for (const how of ["unconfirmed", "awaiting its ack", "busy in between"]) {
+    it(`idle at two looks, but ${how}: what stopped stays`, async (t) => {
+      const r = await rig(t);
+      const a = await r.send("a");
+      await until(() => r.stage(a) === "handed");
+      await r.stop(a);
+      await sleep(5);
+      r.seen.state = "idle";
+      r.seen.observedAt = Date.now();
+      const b = await r.send("b");
+      await until(() => r.stage(b) === "handed");
+      const look = async () => {
+        r.seen.observedAt = Math.max(r.seen.observedAt, Date.now()) + 1;
+        r.at.d.reported("default", "dev");
+        await r.settle();
+      };
+      if (how === "unconfirmed") {
+        await r.ack(r.pushed[3]?.ids ?? [], { stage: "unconfirmed", reason: "write_error" });
+      }
+      if (how === "awaiting its ack") {
+        raw(r.w.store).prepare("UPDATE deliveries SET awaits_ack = 1 WHERE message_id = ?").run(b);
+      }
+      await look();
+      if (how === "busy in between") {
+        for (const state of ["working", "idle"]) {
+          r.seen.state = state;
+          r.at.d.stateChanged("default", "dev", state);
+        }
+      }
+      await look();
+      assert.equal(r.stage(a), "failed");
+      assert.equal(r.pushed.length, 4);
+    });
+  }
+
   // Fails if another instance does not get it, or it gets more than one round: at a further
   // instance, or after a restart; or its sender is not told that it is given up, or told more.
   it("another instance: one round, and no more; its sender told how it ended", async (t) => {

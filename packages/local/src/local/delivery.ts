@@ -654,7 +654,12 @@ export class Delivery {
       const quiet = this.quiet.get(k);
       if (quiet !== undefined && observedAt > quiet.at) {
         this.quiet.delete(k);
-        if (state === "idle") this.hasEntered(k, quiet.pushedAt);
+        // Not when any of it may not have gone in (unconfirmed), or its host says so itself (an ack).
+        const taken = quiet.ids.every((id) => {
+          const d = this.o.store.messaging.delivery(id, seat);
+          return d?.stage === "handed" && !d.awaitsAck;
+        });
+        if (state === "idle" && taken) this.hasEntered(k, quiet.pushedAt);
       }
       const woken = this.woken.get(k);
       if (woken !== undefined && observedAt > woken.at) {
