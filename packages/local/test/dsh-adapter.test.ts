@@ -861,8 +861,8 @@ test("a batch with the plugin away: no push reported first, then failed", async 
   assert.deepEqual(ops, ["seat.report", "inbox.ack"]);
   assert.deepEqual(pushes(p), [""]);
   assert.deepEqual(
-    ["stage", "reason"].map((k) => p.ops("inbox.ack")[0]?.params[k]),
-    ["failed", "no_plugin"],
+    ["stage", "reason", "can_retry"].map((k) => p.ops("inbox.ack")[0]?.params[k]),
+    ["failed", "no_plugin", true],
   );
   await p.adapter.onEvent({ event: "assigned", ...ref, seat: "fe", instance: "3.1" });
   await p.adapter.scanOnce();

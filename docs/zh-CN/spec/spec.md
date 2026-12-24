@@ -367,6 +367,7 @@ From review · reply: batolin reply K7M5
   - **第一行**：`From <发件方>[ on <主题>][ · re: [your ]<短 id>][ · reply: batolin reply <短 id>]`。发件方是席位名（原样）、`person <用户>`、`source <名字>` 或 `system`（来源类别由它推出：席位是 `session`，人是 `person`，来源是 `external`，`system` 是 `system`；`system`、`source`、`person` 不能用作席位名，4.14）。发件方是人时，本机层 `<用户>` 写 `local`，联网层当 `from.user` 完全由 `[A-Za-z0-9._:@+-]` 组成且最长 128 字节时原样放，否则写 `(batolin msg get <短 id>)`。发到 Thread 和 `$sys.` 开头的主题时接 ` on <主题>`（例如订阅了别的席位状态时的 `$sys.seat.review`），发给收件席位自己（`seat.<收件席位>`）时不写。信封里有 `reply_to` 时接 ` · re: <短 id>`，被回复的那条是收件席位自己发的时写 `re: your <短 id>`。发件方是席位或人时接 ` · reply: batolin reply <短 id>`：回复的正文从标准输入给，免得被 shell 展开；这一段只说明怎么回复，不代表规则允许发给那个收件方（4.5）。取回的输出末尾另加 ` (retrieved)`。
   - `mark: <progress|question|done>`：信封里带合法 `mark` 时（决定记录 0042；发件方自报，不是核心验证过的状态）。
   - `redelivered: may have been handled by another instance`：这条消息可能已经在另一个实例处理过时（5.4）。
+  - `late: sent <时刻>, could not be delivered until now`：停在 `failed` 之后再试才送到的（4.14）：它可能已经过时，后来的消息可能已经改了主意。
   - `refs: <条数> (batolin msg get <短 id>)`：信封里有引用时。
   - `author: <作者>`：`external` 且信封里有时。完全由 `[A-Za-z0-9._+-]` 组成，可以带一个 `@` 但它前一个字符必须是字母或数字，最长 64 字节时原样放；否则写 `(batolin msg get <短 id>)`。
   - `zero-width: <固定的一句>`：这条消息的正文里真的插了零宽空格时（下面「按来源类别处理」）：写进文件或代码时去掉，转发进 batolin 消息时保留。
@@ -387,7 +388,7 @@ From review · reply: batolin reply K7M5
   3. **检查标记**：要送出的正文、引用、作者里任何一处出现了这个标记，就换一个重新生成。
 - **取回**（`batolin msg get <id>`，即 4.14 的 `msg.get` 加 `as: text`）：输出一个不截断的消息块，第一行末尾带 ` (retrieved)`；不带批头，所以批头里那句说明（不含条数）单独放在第一行之前。头几行里的 `refs:` 只写条数；`author:` 合法时照常放在头几行，不合法时写 `(see author section)`。引用和不合法的作者放在正文的结束行之后，各用同一个标记包一段：`<<< refs <标记>` 每行一项（项里的换行写成 `\n`），`<<< author <标记>` 一行，各以 `>>> <标记>` 结束，内容按正文的规则处理。取回是确定的「已读」回执。调用方是未认领的会话时（4.14 只给它信封），不输出正文和这两段，换成一行 `body: not available to this caller`；头几行的 `author:` 不合法时写 `(not available to this caller)`，不指向它拿不到的取回命令。程序要原文，用 `msg.get` 的对象形式，那里的正文没有任何改动。标准输出是终端时，命令行把控制字符（保留换行和制表符）、行和段的分隔符、双向控制符这类看不见而终端会照做的字符换成 `?`，免得消息在人的终端上清屏、伪造一行；管道和会话读到的照旧原样，`--json` 也不动。别的命令的文字输出一律这样换，不论是不是终端。这是护栏。
 - **文本里出现的两条命令**（`batolin reply <短 id>`，正文从标准输入读；`batolin msg get <短 id>`）是会话照着执行的，命令行必须提供这两种写法，并且收短 id（上面「短 id」）。`batolin reply` 和 `batolin send` 从标准输入读到的正文为空（零字节，或者只有空白）时，以用法错误退出（退出码 `2`），说明标准输入上的正文是空的，什么都不发：空消息对收件方毫无用处，多半是发件方的命令在 shell 里就出了错。`batolin reply <id> [--mark <progress|question|done>]` 遇到原消息的发件方是席位时回给 `seat.<发件席位>`，原消息的发件方是人时回给对应的 `person.<标识>`（4.3，跨用户回 `not_allowed`），都带 `reply_to`，不论原消息是发给你的还是发在 Thread 上的；要在 Thread 上接话，用 `batolin send <主题>`。原消息的发件方是来源或 `system` 时回 `not_allowed`，说明它们收不到消息。发件方按存下的那条消息查（同 `msg.get`，但不记已读）：查不到（过了保留期，或者调用方看不到它，4.15、6.2）回 `not_found`；发出去时照常按规则检查（4.5，跨用户的席位消息要有反向的 `open`，6.2），不允许的回 `not_allowed`；这时的退路是 `batolin send <席位> --reply-to <id> -`。`batolin send <席位或主题> [--reply-to <id>] [--parent <id>] [--mark <progress|question|done>] -` 照旧可用；`--parent <id>` 是命令行语法糖，把 `<id>`（支持短 id）解析成完整 ULID 后加入 `refs`（决定记录 0042）。操作者用 `batolin send <席位>` 时仅在交互式终端或显式带 flag（如 `--as-person`）下以 `person` 身份发送（脚本应使用来源 `source`），默认 `deliver: turn`，`now` 仍可选。4.13 里其余的命令名仍然只是示例。
-- **`system` 通知**：同样是一个消息块，第一行是 `From system[ on <主题>]`，没有 `reply:`。状态变化的主题是 `$sys.seat.<席位>`；其余给某个席位的通知（送入失败、规则收紧删掉了订阅或排队的消息、消息过期被丢弃（`expired`；中继报的 `msg.expired` 另带没收到的席位）、联网后发出的消息被中继拒收或被收件设备拒收（`message_rejected`，带 `id`、`reason`，收件设备拒收的另带席位）、中继里部分收件席位的队列满了（`limited`）、本机待发出里的消息因为设备离开了云端或者退出了那条 line 而没有发出去（`not_sent`，带 `id` 和 `local`，退出那条 line 而没发出的另带 `line`：`local` 为真时这条消息已经投给了本机的订阅者，只是没送到别的设备，5.10）、4.16 的恢复、会话被认领成了这个席位（`claimed`，写明 line 和席位、用 `batolin guide` 看用法；这条 line 是因为它才刚出现的，另写明「这是刚建的一条新 line」和这台设备上别的 line（差一两个字符的在前，最多 5 个），会话名写错了 line 时人才看得出来；照加入记录恢复的，写明是恢复；适配器声明 `session_start_hint: false` 的宿主（会话开始时注入不进会话，4.14），每个新实例都发一次，不只是按名字认领的：经环境变量或 `seat register` 登记的、batolin 启动的也发，本机进程按实例记，只发一次；按 `$sys` 主题默认的 `passive` 送，不为它单独唤醒：随会话的下一轮一起进会话，装了 hook 的在那一轮开始时被取走（实测记录 §13.5））、联网后排队的订阅改动被控制面拒绝（`subscription_rejected`，带订阅写法、`add` 或 `remove`、错误码，5.0）、参加一条 line 时名字登记出错、正在重试（`registration_retrying`，带名字、错误码，5.0））主题是 `$sys.notice.<席位>`。正文由本机进程按固定模板生成，模板里只代入有固定语法的值（名字、主题、数字、`id`、状态），不代入任何自由文本，包括状态对象里的 `waiting_for`、`same_name` 里的会话名、`open`，以及适配器报来的失败原因；也不写出可以解除限制的命令。`$sys.seat.<席位>` 的状态变化就是这样一个块，正文是一行，可以带上状态对象里 `launcher` 的 `code` 和其中的数字、时间、宿主种类，以及 `attention` 的 `reason`、`error`（4.16），但不带 `path` 和 `cwd`（它们来自本机配置，是人写的自由文本；状态对象、`local.status`、`batolin doctor` 里照常给）和 `host_error`。
+- **`system` 通知**：同样是一个消息块，第一行是 `From system[ on <主题>]`，没有 `reply:`。状态变化的主题是 `$sys.seat.<席位>`；其余给某个席位的通知（送入失败、自己发的消息送不进收件席位的会话和它之后的结果（4.14「停下时告诉发件方」）、规则收紧删掉了订阅或排队的消息、消息过期被丢弃（`expired`；中继报的 `msg.expired` 另带没收到的席位）、联网后发出的消息被中继拒收或被收件设备拒收（`message_rejected`，带 `id`、`reason`，收件设备拒收的另带席位）、中继里部分收件席位的队列满了（`limited`）、本机待发出里的消息因为设备离开了云端或者退出了那条 line 而没有发出去（`not_sent`，带 `id` 和 `local`，退出那条 line 而没发出的另带 `line`：`local` 为真时这条消息已经投给了本机的订阅者，只是没送到别的设备，5.10）、4.16 的恢复、会话被认领成了这个席位（`claimed`，写明 line 和席位、用 `batolin guide` 看用法；这条 line 是因为它才刚出现的，另写明「这是刚建的一条新 line」和这台设备上别的 line（差一两个字符的在前，最多 5 个），会话名写错了 line 时人才看得出来；照加入记录恢复的，写明是恢复；适配器声明 `session_start_hint: false` 的宿主（会话开始时注入不进会话，4.14），每个新实例都发一次，不只是按名字认领的：经环境变量或 `seat register` 登记的、batolin 启动的也发，本机进程按实例记，只发一次；按 `$sys` 主题默认的 `passive` 送，不为它单独唤醒：随会话的下一轮一起进会话，装了 hook 的在那一轮开始时被取走（实测记录 §13.5））、联网后排队的订阅改动被控制面拒绝（`subscription_rejected`，带订阅写法、`add` 或 `remove`、错误码，5.0）、参加一条 line 时名字登记出错、正在重试（`registration_retrying`，带名字、错误码，5.0））主题是 `$sys.notice.<席位>`。正文由本机进程按固定模板生成，模板里只代入有固定语法的值（名字、主题、数字、`id`、状态），不代入任何自由文本，包括状态对象里的 `waiting_for`、`same_name` 里的会话名、`open`，以及适配器报来的失败原因（4.14「停下时告诉发件方」里本机进程认得的固定几种除外）；也不写出可以解除限制的命令。`$sys.seat.<席位>` 的状态变化就是这样一个块，正文是一行，可以带上状态对象里 `launcher` 的 `code` 和其中的数字、时间、宿主种类，以及 `attention` 的 `reason`、`error`（4.16），但不带 `path` 和 `cwd`（它们来自本机配置，是人写的自由文本；状态对象、`local.status`、`batolin doctor` 里照常给）和 `host_error`。
 
 **送达方式**，从最打扰到最不打扰：
 
@@ -422,7 +423,7 @@ From review · reply: batolin reply K7M5
 **投递语义**
 
 - 接受即落盘，之后才向发送方确认。
-- 记录三步：接受、交给适配器、确认已进入会话。第三步多数宿主拿不到，如实缺省。适配器确定送不进去时（例如会话已经不在）记为送入失败，这条消息回到队列，连续失败到上限后不再送并通知收件席位（4.14）。收件方读到一条消息也算确认。
+- 记录三步：接受、交给适配器、确认已进入会话。第三步多数宿主拿不到，如实缺省。适配器确定送不进去时（例如会话已经不在）记为送入失败，这条消息回到队列，连续失败到上限后停下，通知收件席位和发件方；只是会话收不进去的，会话能收了再试一轮（4.14）。收件方读到一条消息也算确认。
 - **交给适配器之后不自动重投。** 交出去但没确认的消息，本机进程重启后不再送一次（否则会话可能把同一件事做两遍），而是标记出来，可以用查询补读。
 
 ### 4.7 状态
@@ -1271,7 +1272,7 @@ flowchart LR
 ```json
 {"line":"default","seat":"dev","state":"working","since":"…","instance":"1.7","host":"claude-code",
  "session_id":"…","last_active":"…","capabilities":{"push":["now","turn"],"take":["passive"],"confirms":false},
- "undelivered":3,"unconfirmed":0,"usage":[{"limit":"seat_hour","left":21,"max":30,"resets_at":"…"}],
+ "undelivered":3,"unconfirmed":0,"failed_deliveries":0,"usage":[{"limit":"seat_hour","left":21,"max":30,"resets_at":"…"}],
  "waiting_for":null,"attention":null,"account_paused":null,"same_name":[],"launcher":null,"open":{"argv":["claude","--resume","…"],"env":{}}}
 ```
 
@@ -1281,6 +1282,7 @@ flowchart LR
 - `reply_blocked`：这个席位的会话连不上 batolin，只能收、不能回时的原因：`sandbox`（宿主的沙箱不让连，4.11「Codex」）、`no_tool`（dsh 会话没有 batolin 的工具，4.11「dsh」）；别的情形为 `null`。
 - `name_mismatch` 是这个实例的会话名和它的席位对不上时的会话名（字符串，4.2「认领之后改名」），对得上、或者宿主不给会话名时为 `null`。
 - `batches_full`：这个实例上交出、还没结束的批到了上限（「送入」的 8 批）、因此暂停送入时，是 `{batches, since, launched}`：这些批的数目，从什么时候起不再送入（最近一批送入的时刻），这个实例是不是 batolin 启动的；没到时为 `null`。`doctor` 对这样的席位报 `warning`：写出席位、批数和起始时刻，说明在其中有批结束之前收不到新消息；宿主一直不报结束的，写明怎么恢复：batolin 启动的用 `seat stop` 再 `seat start`，人自己打开的关掉再打开，等着的消息到时送入，之前交出的标为未确认。
+- `failed_deliveries`：停在 `failed` 的条数（「收件的各步」）。`status` 在它不是 0 时显示；`doctor` 对这样的席位报 `warning`，写出 `batolin queue <席位>`。
 - `signals` 是给管理者判断「要不要换会话、是不是该开始交接」的信号（决定记录 0033），界面和读 `status --json` 的 Agent 共用。每一项都可能读不到：读不到就是 `{state: "unknown", reason}`，从不写成 0；本机进程重启后全部回到 `unknown`，等下一次读到。
   - `question`：等人回答的问题，没有时为 `null`，有时是 `{kind, tool, text, options, since}`：`kind` 是 `permission`（权限询问）或 `question`（向人提的问题），`tool` 是触发它的工具名，`text`、`options` 是读得到的问题和选项（每项最多 200 个字符，多的截掉；含控制字符或看不见的字符（同 5.10 `status.report`）的那一项按读不到处理，本机进程和云端都核对；`options` 最多留 32 项（初值），hook 的输入本身没有上限；两者都是护栏；读不到为 `null`）；有问题的席位进 `batolin ui` 的决策收件箱（4.13）。问题在同一次工具调用结束时清掉：本机进程收到的 `observed.tool_done` 等于这个问题的 `tool_use_id` 才清（4.14）；一轮结束时也清掉（后备）。权限询问（`PermissionRequest`）的输入里没有 `tool_use_id`（`research/seat-state-sources.md` §1.1），这种问题的 `tool_use_id` 为 `null`，由这个会话的下一个 `tool_done` 清掉，没有就等一轮结束（被拒绝的调用没有 `PostToolUse`）。来源：Claude Code 是 `PermissionRequest` 和 `AskUserQuestion` 的 `PreToolUse` hook（`research/seat-state-sources.md`）；Antigravity 读不到（4.11）。
   - `context`：上下文用量，`{state: "known", used_percent, window_tokens, source, observed_at}`。只有分子（token 数）、没有分母时是 `unknown`，不估百分比。
@@ -1342,7 +1344,7 @@ flowchart LR
 | `msg.get` | S、U、O | `message_id`；可选 `as`：`object`（默认）或 `text`；可选 `mark_read`：布尔，默认 `true` | 消息对象，或 `{text}`：按 4.6 包装好的文本。查询方是收件方时记为「已读」（见下面「收件的各步」）；`mark_read` 为 `false` 时不记，投递的状态一概不变（`batolin reply` 查发件方就这样查，4.6） | 4.6、4.12 |
 | `msg.recent` | S、U、O | `subject`；可选 `limit`、`before` | `{messages, next}` | 4.12 |
 | `inbox.take` | S | `at`：`turn_start` 或 `idle`；可选 `max_bytes`（默认和最大都是批的上限）、`wait_ms` | `{batches: [{ids, mode, text}], more}` | 4.6 |
-| `inbox.ack` | S、A | `ids`；`stage`：`confirmed`、`failed`，适配器另有 `unconfirmed`（席位自己的连接用它回 `bad_request`）；`failed`、`unconfirmed` 时带 `reason`；A 另带 `line`、`seat`、`instance`（必填，照抄 `deliver` 事件里的），指明是哪个实例的投递：同一条消息可能同时投给这个适配器负责的几个席位 | `{unknown}`：`ids` 里找不到的（已过期清掉、不存在、不是调用方这个席位收件的投递；适配器调用时，不是它指明的那个实例的投递），其余照常处理；状态怎么转换见「收件的各步」 | 4.6 |
+| `inbox.ack` | S、A | `ids`；`stage`：`confirmed`、`failed`，适配器另有 `unconfirmed`（席位自己的连接用它回 `bad_request`）；`failed`、`unconfirmed` 时带 `reason`；`failed` 时适配器可以带 `can_retry`（布尔，会话这时收不进去、之后可能收得进的为 `true`，见「收件的各步」；席位自己的连接带了不起作用）；A 另带 `line`、`seat`、`instance`（必填，照抄 `deliver` 事件里的），指明是哪个实例的投递：同一条消息可能同时投给这个适配器负责的几个席位 | `{unknown}`：`ids` 里找不到的（已过期清掉、不存在、不是调用方这个席位收件的投递；适配器调用时，不是它指明的那个实例的投递），其余照常处理；状态怎么转换见「收件的各步」 | 4.6 |
 | `sub.add` | S | `subject`；可选 `fallback` | `{seat, subject, fallback, static}` | 4.4 |
 | `sub.remove` | S | `subject` | — | 4.4 |
 | `sub.list` | S、U、O | 可选 `seat` | `[{seat, subject, fallback, static}]` | 4.4 |
@@ -1493,6 +1495,12 @@ flowchart LR
   - 这个席位的推送都等着，后来的消息不越过它，到时按原来的先后一起组批。
   - 有几样不等，当即连它一起送：来了 `urgent` 的消息；会话自己来取（`inbox.take`）；席位换了实例。
   - 只记在内存里：本机进程重启后当即再送，失败的次数照旧算。
+- **停在 `failed` 的，会话能收了再试一轮**：只限因为会话收不进去而失败的：适配器回 `failed` 时带 `can_retry: true`（没有 socket、拒绝连接、写之前超时、宿主的插件没连上；写了一部分的是 `unconfirmed`，不在此列）。最后一次失败不带它的、旧适配器不带的，不再试。
+  - 什么时候：同一个席位之后推送的一批确实进了会话（照下面「结束」的前两条：收到确认，或者看到一轮的开始），或者席位换了实例。会话自己来取的不算：取得到不等于推得进。不另外去探。
+  - 只再试一轮（照上面的间隔，3 次），这一条消息一共就这一次；再停下就留在 `failed`。本机进程重启不多给一轮：试没试过随投递存着。
+  - 它排在这个席位的队首，但比已经送出的消息晚到，所以块里标明（4.6）。
+  - 停着的时候不占队列的名额，排回队列才占；那时队列已经满了也照样排回去，上限只挡新消息：它早就被接受了，不能因为上限丢掉。过了保留期照旧清掉（4.10）。会话自己用 `msg.get` 读过的已经确认，不再试。
+- **停下时告诉发件方**：除了通知收件席位，也给发件方是席位的发一条系统通知（`passive`）：哪一条、给谁、为什么（只写本机进程认得的固定几种原因，例如 `no_socket`；别的不写，4.6）；会再试一轮的写明「能收了会再送，先不要重发」。之后真的到了（按「结束」算，不在交出时说），或者再试一轮仍停下，再告诉它一次结果；收件席位自己用 `msg.get` 读到的，写成那个席位已经读了，不写成送到了。只对告诉过的说，每条消息对每个收件席位至多这两条。跨设备的经中继告诉不了，由 `wait --after` 看。
 - **结束**：一条消息在收件席位上结束，指它不会再被送、也不会再变成未确认。全文说「已经结束」都按这里：
   - 确认了（见上面「确认」）；
   - 给不出确认的宿主上（`confirms` 为 `false`，没有确认这一步），交出之后观察到**一轮的开始**：hook 报的 `turn: start`，或者本机进程合成的状态（4.11）这样变化：交出时是 `idle` 的，之后变成「忙」；交出时不是 `idle` 的，之后先变成 `idle`、再变成「忙」。「忙」指 `working`、`blocked`，以及适配器分不清时报的 `running`（4.7）。`mode` 为 `now` 且交出时是「忙」的（插进了正在进行的那一轮），交出之后变成 `idle`（那一轮结束）也算；那一轮因宿主出错结束的不算，标为未确认（4.16）。交出时是 4.16 里当作 `idle` 的那种 `blocked` 的，按 `idle` 算。`starting`、`unknown`、`stopped`、`failed` 既不算一轮的开始，也不算结束：适配器断开、本机进程重启时席位会变成 `unknown`，那正是要把消息标为未确认的时候。`turn` 和 `passive` 交出时还没进会话，只认一轮的开始。没装 hook 的席位上，空闲时被唤醒照样认得出。已经标为未确认的，不再按这一条结束，只能靠 `msg.get` 读到（见下面一条）；

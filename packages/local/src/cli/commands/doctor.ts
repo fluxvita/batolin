@@ -365,6 +365,7 @@ interface SeatObject {
   name_mismatch?: string | null;
   reply_blocked?: string | null;
   batches_full?: { batches: number; since: string; launched: boolean } | null;
+  failed_deliveries?: number | null;
   /** The instance's account, its configuration directory (an operator's object, 4.14). */
   account?: string | null;
 }
@@ -494,6 +495,16 @@ export function seatChecks(
         code: "batches_full",
         host: o.host ?? o.line,
         message: `${where} was handed ${batches} batches of messages that are not finished, as many as it may have: since ${shown(since)} new messages wait until one is finished (its turn ends, or its host confirms it). If it is not working and this stays, ${again}: the messages waiting are sent then, those handed before are shown as unconfirmed`,
+      });
+    }
+    // 4.14 "送不进去": stopped at failed.
+    if (typeof o.failed_deliveries === "number" && o.failed_deliveries > 0) {
+      const n = o.failed_deliveries;
+      found.push({
+        level: "warning",
+        code: "failed_deliveries",
+        host: o.host ?? o.line,
+        message: `${where} did not get ${n === 1 ? "1 message" : `${n} messages`}: its session could not take ${n === 1 ? "it" : "them"}. See which with batolin queue ${o.seat} --line ${o.line}`,
       });
     }
     // 4.14 start_failed: its launch failed and the launcher does not try again by itself.
