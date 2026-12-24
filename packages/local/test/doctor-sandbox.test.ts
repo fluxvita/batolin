@@ -33,6 +33,9 @@ test("a dsh seat whose sandbox covers batolin's own files", (t) => {
   writeFileSync(join(pkg, "bin.js"), "");
   writeFileSync(join(bin, "node"), "");
   symlinkSync(join(pkg, "bin.js"), join(bin, "dsh"));
+  // The modules batolin runs: in its package, and its protocol package's beside it.
+  const modules = [join(program, "dist"), join(dir, "opt", "protocol", "dist")];
+  for (const d of modules) mkdirSync(join(d, "cli"), { recursive: true });
   /** Where the home directory is: elsewhere, but where a case is about it. */
   let HOME = join(dir, "elsewhere");
   const said = (
@@ -51,7 +54,7 @@ test("a dsh seat whose sandbox covers batolin's own files", (t) => {
     const { config } = validateConfig(JSON.stringify({ version: 1, seats }));
     assert.ok(config);
     const found = sandboxChecks(config, {
-      ...{ dataDir: data, env: { HOME, PATH: bin }, dsh: null, program: [program] },
+      ...{ dataDir: data, env: { HOME, PATH: bin }, dsh: null, program: [program], modules },
     });
     assert.ok(found.every((f) => f.code === "sandbox_covers_batolin" && f.level === "warning"));
     return found.map((f) => f.message).join("\n");
@@ -69,7 +72,11 @@ test("a dsh seat whose sandbox covers batolin's own files", (t) => {
   assert.match(said(pkg), /which contains dsh's own program \(.*bin\.js\).*changing that/);
   assert.match(said(bin), /which contains dsh's own program \(.*bin\/node\)/);
   assert.equal(said(join(pkg, "docs")), "", "inside its package: 0.3.0 does not look");
-  assert.equal(said(join(program, "docs")), "", "inside batolin's: nor there");
+  assert.equal(said(join(program, "docs")), "", "in its package, beside what it runs");
+  for (const d of modules) {
+    assert.match(said(d), /which is batolin's own program/);
+    assert.match(said(join(d, "cli")), /which is inside batolin's own program .* changing batolin/);
+  }
   const acct = { DSH_HOME: join(dir, "acct") };
   const settings = /dsh's settings and sessions \(.*acct\)/;
   assert.match(said(acct.DSH_HOME, undefined, acct), settings);
@@ -129,6 +136,20 @@ test("its own program: this package, and the Node.js that runs it", () => {
   assert.match(sandboxChecks(seat(node), o)[0]?.message ?? "", /contains batolin's own/);
   // dsh as batolin start found it, not on PATH.
   const dsh = join(root, "package.json");
-  const its = sandboxChecks(seat(root), { ...o, dsh, program: [] })[0]?.message ?? "";
+  const its = sandboxChecks(seat(root), { ...o, dsh, program: [], modules: [] })[0]?.message ?? "";
   assert.match(its, /contains dsh's own program/);
+});
+
+// Fails if the running batolin's own modules are not where the check looks: from a checkout, the
+// `src` of both packages, which is what these tests run.
+test("the modules of this batolin: a seat in either package's source", () => {
+  const own = realpathSync(join(import.meta.dirname, "..", "src", "cli"));
+  const protocol = realpathSync(join(import.meta.dirname, "..", "..", "protocol", "src"));
+  for (const cwd of [own, protocol]) {
+    const start = { argv: ["dsh"], cwd, options: { provider: "p", model: "m" } };
+    const seats = [{ line: "team", name: "dev", kind: "dsh", run: "manual", start }];
+    const { config } = validateConfig(JSON.stringify({ version: 1, seats }));
+    const o = { dataDir: "/none/data", env: { HOME: "/none/home" }, dsh: null };
+    assert.match(sandboxChecks(config, o)[0]?.message ?? "", /batolin's own program/, cwd);
+  }
 });
