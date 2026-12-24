@@ -82,6 +82,9 @@ function note(o: StateObject): string {
   if (typeof o["unconfirmed"] === "number" && o["unconfirmed"] > 0) {
     parts.push(`${o["unconfirmed"]} unconfirmed`);
   }
+  if (typeof o["failed_deliveries"] === "number" && o["failed_deliveries"] > 0) {
+    parts.push(`${o["failed_deliveries"]} not delivered`);
+  }
   return parts.join("; ");
 }
 
@@ -338,6 +341,11 @@ export function showSeat(o: StateObject): string {
     }`,
     `undelivered: ${String(o["undelivered"] ?? 0)}`,
     `unconfirmed: ${String(o["unconfirmed"] ?? 0)}`,
+    ...(Number(o["failed_deliveries"] ?? 0) > 0
+      ? [
+          `not delivered: ${String(o["failed_deliveries"])} (batolin queue ${o.seat} --line ${o.line})`,
+        ]
+      : []),
     `usage: ${list(usageText(o["usage"]))}`,
     `waiting for: ${shown(String(o["waiting_for"] ?? "-"))}`,
     `same-name sessions: ${list(sameName.map((s) => `${seen(s.name)} (session ${seen(s.session_id)}${s.pid === null ? "" : `, pid ${s.pid}`})`))}`,

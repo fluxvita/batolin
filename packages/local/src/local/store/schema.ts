@@ -502,6 +502,17 @@ const URGENT = `
   ALTER TABLE events ADD COLUMN urgent_ignored INTEGER;
 `;
 
+// What stopped at `failed` because its session could not take it (4.14 "停在 failed 的"): `again` is
+// 1 while one more round is owed it, 2 once given; `failed_instance` the instance (seq) it stopped
+// at. `told`: its sender was told that it stopped (1), and how it ended (2).
+const FAILED_AGAIN = `
+  ALTER TABLE deliveries ADD COLUMN again INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE deliveries ADD COLUMN failed_instance INTEGER;
+  ALTER TABLE deliveries ADD COLUMN told INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX deliveries_again ON deliveries (line, seat) WHERE again = 1;
+  CREATE INDEX deliveries_told ON deliveries (line, seat) WHERE told = 1;
+`;
+
 // A confirm_key.added notice's key (5.11): JSON {device_id, key, first}, null when the hub did not
 // say (an older one), and for every other notice.
 const CLOUD_NOTICE_KEY = `
@@ -808,6 +819,7 @@ export const MIGRATIONS: readonly string[] = [
   DEPARTED_SEAT,
   DELIVERY_QUEUED_AT,
   URGENT,
+  FAILED_AGAIN,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

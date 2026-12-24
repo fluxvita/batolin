@@ -221,4 +221,10 @@ test("seatChecks: a seat at the limit of unfinished batches", () => {
   assert.match(theirs, /close the session and open it again/);
   assert.doesNotMatch(theirs, /seat stop/);
   assert.equal(said({ open: {}, batches_full: null }), "");
+  // Messages stopped at failed (4.14): counted, with the command that lists them.
+  assert.match(
+    said({ open: {}, batches_full: null, failed_deliveries: 2 }),
+    /^warning failed_deliveries seat orch .* 2 messages: .*batolin queue orch --line default$/,
+  );
+  assert.equal(said({ open: {}, batches_full: null, failed_deliveries: 0 }), "");
 });

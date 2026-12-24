@@ -1059,7 +1059,19 @@ test("deliver: failed is acked failed with the reason; uncertain is unconfirmed"
       ids: ["01JDZ3K8Q2V7W5M9T4N6B1C0XA"],
       stage: "failed",
       reason: "no_socket",
+      can_retry: true,
     });
+    // What the session cannot take now, it may later (4.14); what will not change, it may not.
+    for (const [reason, again] of [
+      ["refused", true],
+      ["timeout", true],
+      ["turn_unsupported", undefined],
+      ["socket_untrusted", undefined],
+    ] as const) {
+      r.host.inbox = async () => ({ status: "failed", reason, detail: "x" });
+      await r.link.emit(deliver());
+      assert.equal(r.link.ops("inbox.ack").at(-1)?.params["can_retry"], again, reason);
+    }
     r.host.inbox = async () => ({ status: "uncertain", reason: "io_error", detail: "EPIPE" });
     await r.link.emit(deliver());
     assert.deepEqual(r.link.ops("inbox.ack").at(-1)?.params, {
@@ -1070,7 +1082,7 @@ test("deliver: failed is acked failed with the reason; uncertain is unconfirmed"
       stage: "unconfirmed",
       reason: "io_error",
     });
-    assert.equal(r.link.ops("inbox.ack").length, 2);
+    assert.equal(r.link.ops("inbox.ack").length, 6);
     assert.ok(r.logs.some((l) => l.includes("uncertain")));
   } finally {
     await r.done();

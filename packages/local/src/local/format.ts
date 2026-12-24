@@ -45,6 +45,8 @@ export interface FormatMessage {
   author?: unknown;
   body: string;
   redelivered?: unknown;
+  /** When it was sent: written on the `late:` line only. */
+  ts?: unknown;
 }
 
 export interface FormatOptions {
@@ -73,6 +75,8 @@ export interface BatchItem {
   message: FormatMessage;
   /** The `deliver:` value: the actual mode (`now` taken on the take path is written `turn`). */
   mode: "now" | "turn" | "passive" | "hold";
+  /** It could not be delivered at first (4.14): it arrives after messages sent later. */
+  late?: boolean;
 }
 
 export interface Batch {
@@ -121,7 +125,7 @@ export function formatBatch(
  */
 export function formatBlock(item: BatchItem, options: FormatOptions): string | null {
   if (!isCanonicalUlid(item.message.id)) return null;
-  return block(item.message, options, false);
+  return block(item.message, options, false, false, item.late === true);
 }
 
 /**
@@ -157,6 +161,7 @@ function block(
   options: FormatOptions,
   retrieved: boolean,
   envelopeOnly = false,
+  late = false,
 ): string {
   const short = options.short ?? ((id: string) => id);
   const id = short(m.id as string);
@@ -164,6 +169,10 @@ function block(
   const external = originCategory(m) === "external";
   const lines: string[] = [firstLine(m, id, options, retrieved)];
   if (m.redelivered === true) lines.push(`redelivered: ${REDELIVERED}`);
+  if (late) {
+    const sent = typeof m.ts === "string" && TIME.test(m.ts) ? `sent ${m.ts}, ` : "";
+    lines.push(`late: ${sent}could not be delivered until now`);
+  }
   const refs = refList(m.refs);
   if (refs === null) lines.push(`refs: ${invalid}`);
   else if (refs.length > 0) {
@@ -493,7 +502,19 @@ function newLineText(others: readonly string[]): string {
 /** The notices the local process sends a seat, with the values their template takes. */
 export type Notice =
   /** A message stopped at `failed` after the attempts limit (4.14 "收件的各步"). */
-  | { kind: "delivery_failed"; seat: string; id: string; attempts: number }
+  /** `again`: it is tried once more when the session can take messages. */
+  | { kind: "delivery_failed"; seat: string; id: string; attempts: number; again?: boolean }
+  /** To its sender: it stopped at `failed` for `recipient`; `reason`, the adapter's code. */
+  | {
+      kind: "not_delivered";
+      seat: string;
+      id: string;
+      recipient: string;
+      reason: string | null;
+      again: boolean;
+    }
+  /** To its sender, told so before: it reached `recipient` after all. */
+  | { kind: "delivered_late"; seat: string; id: string; recipient: string }
   /** The rules no longer allow a subscription, which was removed (4.4). */
   | { kind: "subscription_removed"; seat: string; pattern: string }
   /**
@@ -576,6 +597,10 @@ const STATES = new Set([
 const PLAIN_NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$/u;
 /** A launcher code or field name. */
 const WORD = /^[a-z][a-z_]*$/;
+/** Whether an adapter's reason is a code, not free text: only such a one goes into a notice. */
+export function isReasonCode(reason: string): boolean {
+  return reason.length <= 40 && WORD.test(reason);
+}
 /** An RFC 3339 UTC time to the millisecond, as the local process writes them. */
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
@@ -598,7 +623,30 @@ export function notice(
         subject: inbox,
         body:
           `message ${n.id} could not be put into this session after ${n.attempts} attempts; ` +
-          `it will not be delivered again. Read it with: batolin msg get ${n.id}\n`,
+          (n.again === true
+            ? `it is tried once more when this session can take messages again. To read it now: batolin msg get ${n.id}\n`
+            : `it will not be delivered again. Read it with: batolin msg get ${n.id}\n`),
+      };
+    case "not_delivered": {
+      checkId(n.id);
+      if (!isName(n.recipient)) throw new Error(`not a seat name: ${n.recipient}`);
+      if (n.reason !== null && !isReasonCode(n.reason)) throw new Error("not a code");
+      const why = n.reason === null ? "" : ` (${n.reason})`;
+      return {
+        subject: inbox,
+        body:
+          `message ${n.id} could not be put into the session of seat ${n.recipient}${why}; ` +
+          (n.again
+            ? "it is sent once more when that session can take messages again: do not send it again yet\n"
+            : "it will not be delivered again\n"),
+      };
+    }
+    case "delivered_late":
+      checkId(n.id);
+      if (!isName(n.recipient)) throw new Error(`not a seat name: ${n.recipient}`);
+      return {
+        subject: inbox,
+        body: `message ${n.id}, which could not be delivered before, has now reached seat ${n.recipient}\n`,
       };
     case "subscription_removed":
       if (!isPattern(n.pattern)) throw new Error(`not a pattern: ${n.pattern}`);

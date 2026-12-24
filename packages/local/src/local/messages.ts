@@ -1000,6 +1000,16 @@ export class Messages {
     this.o.store.acceptInTransaction(message, [delivery]);
   }
 
+  /**
+   * The seat here that sent `messageId`, to be told what became of it at `recipient`; null when a
+   * source or the system did, the recipient itself, or a seat of another device.
+   */
+  senderHere(line: string, messageId: string, recipient: string): string | null {
+    const from = this.o.store.getMessage(messageId)?.from;
+    if (from?.kind !== "seat" || from.name === recipient) return null;
+    return this.seatExists(line, from.name) ? from.name : null;
+  }
+
   private noticeMessage(
     line: string,
     rules: Rules,
@@ -1100,12 +1110,11 @@ export class Messages {
   undelivered(line: string, seat: string, ids: readonly string[]): void {
     const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
     for (const id of ids) {
-      const from = this.o.store.getMessage(id)?.from;
-      if (from?.kind !== "seat" || from.name === seat || !this.seatExists(line, from.name))
-        continue;
+      const sender = this.senderHere(line, id, seat);
+      if (sender === null) continue;
       this.sendNotice(line, rules, {
         kind: "message_rejected",
-        seat: from.name,
+        seat: sender,
         id,
         reason: "unregistered",
         recipient: seat,

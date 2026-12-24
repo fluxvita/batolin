@@ -31,6 +31,7 @@ import { AmbiguousRecord, TranscriptStreams } from "../transcript.ts";
 import { ACCOUNT_ENV, declaration, SESSION_ONLY_ENV } from "./declaration.ts";
 import { reconcile } from "./discover.ts";
 import { hookCommand } from "./hook/command.ts";
+import { CAN_RETRY } from "./inbox.ts";
 import {
   buildLaunchCommand,
   commandEnv,
@@ -833,6 +834,8 @@ export class ClaudeCodeAdapter {
         ids: event.ids,
         stage: "failed",
         reason: result.reason,
+        // The session cannot take it now, and may later (4.14).
+        ...(CAN_RETRY.has(result.reason) ? { can_retry: true } : {}),
       });
     } catch (error) {
       // writeInbox never rejects; anything else is unexpected. Without knowing whether bytes

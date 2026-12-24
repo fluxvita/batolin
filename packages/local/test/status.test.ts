@@ -130,6 +130,7 @@ describe("the state object (4.14)", () => {
         same_name: [],
         name_mismatch: null,
         batches_full: null,
+        failed_deliveries: 0,
         launcher: null,
         open: null,
         // An operator's only (4.14): no host session here, so none is known.

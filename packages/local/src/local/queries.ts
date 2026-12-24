@@ -67,6 +67,8 @@ export interface QueriesOptions {
    * one clock). Default `now`.
    */
   turnClock?: () => number;
+  /** A recipient read a message with msg.get, now confirmed (Delivery.read). */
+  read?: (line: string, seat: string) => void;
 }
 
 type Sight = "full" | "envelope" | "foreign" | "none";
@@ -173,6 +175,7 @@ export class Queries {
         reason: "read with msg.get",
       });
     });
+    this.o.read?.(message.line, seat);
   }
 
   // ---- msg.recent ----
