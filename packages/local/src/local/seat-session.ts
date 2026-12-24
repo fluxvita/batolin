@@ -128,20 +128,24 @@ export function ownTakenIn(
   );
 }
 
-/** Why a session may not declare the seat `params` (seat.add's) describe; null when it may. */
+/**
+ * Why a session may not declare the seat `params` (seat.add's) describe; null when it may. `who`:
+ * whom it is said of, the page being held to the same (4.14 `limited`, decision 0051).
+ */
 export function sessionSeatProblem(
   params: Readonly<Record<string, unknown>>,
   { facts, accounts, defaultDir, wildcards }: SeatScope,
+  who = "a session",
 ): string | null {
   const host = params["host"] as string;
   if (facts === undefined) return `no ${host} adapter has said what it allows`;
   const other = Object.keys(params).find((k) => !SESSION_PARAMS.has(k));
-  if (other !== undefined) return `a session may not give ${other}`;
+  if (other !== undefined) return `${who} may not give ${other}`;
   const line = params["line"] ?? "default";
   const name = params["name"] as string;
   const over = wildcards.find((w) => w.line === line && wildcardMatches(w, name));
   if (over !== undefined) {
-    return `${line}:${name} is a seat of the declared ${over.prefix}* already, which a session may not declare otherwise`;
+    return `${line}:${name} is a seat of the declared ${over.prefix}* already, which ${who} may not declare otherwise`;
   }
   const account = params["account"];
   if (account !== undefined) {
@@ -154,13 +158,13 @@ export function sessionSeatProblem(
   }
   const { run, prompt, permission_mode: mode, options, argv } = params;
   if (run !== undefined && run !== "on_message" && run !== "manual") {
-    return "a session's seat runs on_message or manual";
+    return `${who}'s seat runs on_message or manual`;
   }
   if (typeof prompt === "string" && Buffer.byteLength(prompt, "utf8") > PROMPT_MAX_BYTES) {
-    return `a session's seat has a prompt of at most ${PROMPT_MAX_BYTES} bytes`;
+    return `${who}'s seat has a prompt of at most ${PROMPT_MAX_BYTES} bytes`;
   }
   if (mode !== undefined && !(facts.session_permission_modes ?? []).includes(mode as string)) {
-    return `a session may not declare a ${host} seat with the permission mode ${JSON.stringify(mode)}`;
+    return `${who} may not declare a ${host} seat with the permission mode ${JSON.stringify(mode)}`;
   }
   if (options !== undefined) {
     if (typeof options !== "object" || options === null || Array.isArray(options)) {
@@ -168,10 +172,10 @@ export function sessionSeatProblem(
     }
     const allowed = SESSION_OPTIONS[host] ?? [];
     const extra = Object.keys(options).find((k) => !allowed.includes(k));
-    if (extra !== undefined) return `a session may not set the option ${extra}`;
+    if (extra !== undefined) return `${who} may not set the option ${extra}`;
   }
   if (argv !== undefined && !isSessionArgv(host, argv)) {
-    return "a session may not give a seat's command (argv)";
+    return `${who} may not give a seat's command (argv)`;
   }
   return null;
 }

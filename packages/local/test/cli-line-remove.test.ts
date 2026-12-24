@@ -21,6 +21,8 @@ import {
   endingLineText,
   stoppedRemovals,
   stoppedRemovalText,
+  undeclaredSeats,
+  undeclaredSeatText,
 } from "../src/cli/ending-lines.ts";
 import { hubWaitHooks } from "../src/cli/hub-connection.ts";
 import { main } from "../src/cli/main.ts";
@@ -502,6 +504,26 @@ describe("a line removed elsewhere, and what is said of one removed", () => {
     const bad = [null, {}, { ...good, line: "a b" }, { ...good, clears_at: "soon" }];
     assert.deepEqual(endingLines({ ending_lines: [good, ...bad] }), [good]);
     assert.deepEqual(endingLines({}), []);
+  });
+
+  // Fails if a person is not told that a seat is out of config.json, when its messages go and how to
+  // keep them; or is told to put back one with nothing to lose.
+  it("undeclared_seats, in words", () => {
+    const at = new Date(2026, 11, 31, 14, 32).getTime();
+    const dev = { line: "team", seat: "dev", queued: 2, drops_at: at };
+    assert.equal(
+      undeclaredSeatText(dev, at - 1),
+      "seat team:dev is no longer in config.json: its 2 messages are dropped at 14:32; put it back to keep them, or batolin seat rm team:dev to have it done now",
+    );
+    assert.match(undeclaredSeatText({ ...dev, queued: 1 }, at - 1), /its 1 message is dropped at/);
+    assert.match(undeclaredSeatText(dev, at), /are dropped once it has stopped;/);
+    assert.equal(
+      undeclaredSeatText({ ...dev, queued: 0 }, at - 1),
+      "seat team:dev is no longer in config.json",
+    );
+    const bad = [null, { ...dev, seat: "a b" }, { ...dev, queued: "2" }, { ...dev, drops_at: "x" }];
+    assert.deepEqual(undeclaredSeats({ undeclared_seats: [dev, ...bad] }), [dev]);
+    assert.deepEqual(undeclaredSeats({}), []);
   });
 
   // Fails if a removal that stopped half-way is not said, with why and what goes on by itself; or

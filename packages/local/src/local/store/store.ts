@@ -5,6 +5,7 @@ import { type AdapterDeclaration, parseAdapter } from "../../protocol/hello.ts";
 import { openDatabase } from "../../sqlite.ts";
 import { CloudLines } from "./cloud-lines.ts";
 import { CloudNotices } from "./cloud-notices.ts";
+import { DeclaredNames } from "./declared-names.ts";
 import { Identities } from "./identities.ts";
 import { Joins } from "./joins.ts";
 import { LauncherRecords } from "./launcher.ts";
@@ -167,6 +168,8 @@ export class Store {
   readonly cloudNotices: CloudNotices;
   /** The names wildcard seats made seats of (4.8). */
   readonly wildcardNames: WildcardNames;
+  /** The names config.json declares, as last seen (4.8, 0051). */
+  readonly declaredNames: DeclaredNames;
   /** The prefixes this device holds on the cloud (5.10 name.hold). */
   readonly cloudHolds: CloudHolds;
   /** The lines being removed from this device, and those that were (4.13, 0047). */
@@ -200,6 +203,7 @@ export class Store {
     this.cloudLines = new CloudLines(db, now);
     this.cloudNotices = new CloudNotices(db, now);
     this.wildcardNames = new WildcardNames(db, now);
+    this.declaredNames = new DeclaredNames(db);
     this.cloudHolds = new CloudHolds(db);
     this.lineRemovals = new LineRemovals(db, now);
     // Launches an earlier local process left pending can no longer be reported to this one.

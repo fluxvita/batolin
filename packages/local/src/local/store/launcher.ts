@@ -205,6 +205,12 @@ export class LauncherRecords {
       .run(line, name, at);
   }
 
+  /** The seat is no more: one declared by its name later begins anew (4.8, 0051). */
+  forgetSeat(line: string, name: string): void {
+    this.clearRestarts(line, name);
+    this.db.prepare("DELETE FROM launcher_seats WHERE line = ? AND name = ?").run(line, name);
+  }
+
   clearRestarts(line: string, name: string): void {
     this.db.prepare("DELETE FROM launcher_restarts WHERE line = ? AND name = ?").run(line, name);
   }

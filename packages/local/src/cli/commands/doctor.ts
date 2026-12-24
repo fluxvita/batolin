@@ -71,6 +71,8 @@ import {
   endingLineText,
   stoppedRemovals,
   stoppedRemovalText,
+  undeclaredSeats,
+  undeclaredSeatText,
 } from "../ending-lines.ts";
 import { hookChecks } from "../hook-check.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
@@ -1033,6 +1035,11 @@ export async function doctorReport(
   for (const r of stoppedRemovals(local)) {
     const message = stoppedRemovalText(r);
     checks.push({ level: "error", code: "line_removal_stopped", host: "local", message });
+  }
+  // Seats somebody took out of config.json by hand, their messages here for a while (4.8).
+  for (const u of undeclaredSeats(local)) {
+    const message = undeclaredSeatText(u);
+    checks.push({ level: "info", code: "seat_undeclared", host: "local", message });
   }
   // An open dsh that goes on with the plugin of another version (4.13).
   for (const { refused, message } of otherPlugins(local, VERSION)) {
