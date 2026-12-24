@@ -8,6 +8,7 @@ import { describe, it, type TestContext } from "node:test";
 import { declaration as dsh } from "../src/adapters/dsh/declaration.ts";
 import type { CommandContext } from "../src/cli/command.ts";
 import { join as joinCommand } from "../src/cli/commands/join.ts";
+import type { Adapters } from "../src/local/adapters.ts";
 import { type Away, ClosedHolders } from "../src/local/closed-holders.ts";
 import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
@@ -65,7 +66,11 @@ async function rig(t: TestContext) {
     return i === null || i.ended !== null ? null : i.sessionId;
   };
   const closed = (local.adapters as unknown as { closed: ClosedHolders }).closed;
-  return { sb, store, open, adapter, a, session, list, ask, held, closed };
+  const settle = (ms: number) => {
+    (local.adapters as Adapters).settleMs = ms;
+  };
+  const refused = () => local.adapters?.joined.refused().map((r) => [r.session_id, r.reason]);
+  return { sb, store, open, adapter, a, session, list, ask, held, closed, settle, refused };
 }
 
 describe("adapter.join, adapter.leave", () => {
@@ -336,5 +341,67 @@ describe("a dsh session whose mode has no batolin tool (4.11 dsh)", () => {
     assert.equal(s.held("team:dev"), "b");
     const log = s.store.events().find((e) => e.reason === "taken_over");
     assert.match(log?.message ?? "", /^from mine, unable to answer for 0 min/);
+  });
+});
+
+describe("just after the adapter came: what it does not list is not known yet (4.2)", () => {
+  const again = async (s: Awaited<ReturnType<typeof rig>>) => {
+    s.a.conn.close();
+    await new Promise((x) => setTimeout(x, 50));
+    s.a.conn = await s.adapter();
+  };
+
+  const three = async (t: TestContext) => {
+    const s = await rig(t);
+    const [a, b, c] = [s.session("a", null), s.session("b", null), s.session("c", null)];
+    await s.list(a, b, c);
+    for (const id of ["a", "b", "c"]) ok(await s.ask("join", id));
+    s.settle(60_000);
+    await again(s);
+    return { ...s, a1: a, b1: b, c1: c };
+  };
+
+  // Fails if one that waits loses its place for not being in the first lists (#574), or its turn to
+  // one that came after it.
+  it("those that wait keep their place and their order", async (t) => {
+    const s = await three(t);
+    await s.list(s.a1);
+    await s.list(s.a1);
+    assert.deepEqual(s.refused(), []);
+    await s.list(s.a1, s.b1, s.c1);
+    ok(await s.ask("leave", "a"));
+    assert.equal(s.held("team:dev"), "b");
+  });
+
+  // Fails if one that is listed is kept from a free seat by one that is not there yet; or if that
+  // one, its seat another's by then, does not wait for it once it is listed.
+  it("the later one listed first: it goes on; the other then waits", async (t) => {
+    const s = await three(t);
+    await s.list(s.a1, s.c1);
+    ok(await s.ask("leave", "a"));
+    assert.equal(s.held("team:dev"), "c");
+    const { not_seats } = await s.list(s.a1, s.b1, s.c1);
+    assert.deepEqual(
+      not_seats.map((x) => [x["session_id"], x["reason"]]),
+      [["b", "waiting"]],
+    );
+    ok(await s.ask("leave", "c"));
+    assert.equal(s.held("team:dev"), "b");
+  });
+
+  // Fails if one that was closed all the while is never judged so; or is before its time.
+  it("later it is judged by the list, as ever", async (t) => {
+    const s = await rig(t);
+    const [a, b] = [s.session("a", null), s.session("b", null)];
+    await s.list(a, b);
+    for (const id of ["a", "b"]) ok(await s.ask("join", id));
+    const record = () => s.store.joins.ofHost("dsh").find((r) => r.sessionId === "b");
+    s.settle(300);
+    await again(s);
+    await s.list(a);
+    assert.equal(record()?.supersededBy, null);
+    await new Promise((x) => setTimeout(x, 350));
+    await s.list(a);
+    assert.equal(record()?.supersededBy, "a");
   });
 });
