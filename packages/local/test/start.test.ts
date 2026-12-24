@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import type { CommandContext } from "../src/cli/command.ts";
 import { EXIT } from "../src/cli/command.ts";
 import {
@@ -212,7 +213,7 @@ describe("batolin start run by a session on a new computer", () => {
     const env = { ...s.env, CLAUDE_CODE_SESSION_ID: "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c" };
     const r = await cli(["start", "--yes", "--line", "proj"], env);
     assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, `${r.stdout}${r.stderr}`);
-    assert.match(r.stdout, /current line: proj \(its rules file is written with its first seat\)/);
+    assert.match(r.stdout, /default line: proj \(its rules file is written with its first seat\)/);
     assert.doesNotMatch(r.stdout + r.stderr, /not_allowed|could not be written/);
     const file = join(s.sb.home, "lines", "proj", "rules.json");
     assert.equal(existsSync(file), false);
@@ -548,7 +549,7 @@ async function startIn(
   const code = await main(
     ["start", ...(asJson ? ["--json"] : []), ...argv],
     {
-      env: s.env,
+      env: { ...s.env, NO_COLOR: "1" },
       stdin: term.stdin,
       stdout: term.stdout,
       stderr: new PassThrough(),
@@ -582,14 +583,14 @@ describe("batolin start in a terminal: the checklist", () => {
     const s = await serve(t);
     const term = terminal();
     const run = startIn(s, term, []);
-    await term.type("Add a path", KEY.down + KEY.space + KEY.enter);
-    await term.type("The current line", "proj2\r");
+    await term.type("Add a path", KEY.space + KEY.enter);
+    await term.type("Pick a default line", "proj2\r");
     const { code, json } = await run;
     assert.ok(code === EXIT.ok || code === EXIT.problems, String(code));
     assert.ok(dirsOf(json).includes(join(s.home, ".claude-accounts", "work")));
     assert.equal(json?.["line"], "proj2");
     assert.equal(term.modes.at(-1), false, "the terminal restored");
-    assert.match(term.out(), /Claude Code\n/);
+    assert.match(term.out(), /Which Claude Code accounts should batolin work with\?/);
   });
 
   /** `permissions.allow` of an account under the home directory. */
@@ -598,6 +599,67 @@ describe("batolin start in a terminal: the checklist", () => {
   const askedOf = (s: { sb: Sandbox }) =>
     JSON.parse(readFileSync(join(s.sb.home, "start.json"), "utf8")).allow_batolin_asked;
   const ASKS = "Let sessions run batolin's commands without asking you?";
+
+  const pickedOf = (json: Record<string, unknown> | null) =>
+    ((json?.["accounts"] ?? []) as Record<string, unknown>[])
+      .filter((a) => a["selected"])
+      .map((a) => a["config_dir"]);
+  const declinedIn = (s: { sb: Sandbox }) =>
+    JSON.parse(readFileSync(join(s.sb.home, "start.json"), "utf8")).declined;
+
+  // Fails if, with the default account alone, Enter does not go on; if start, gone through once and
+  // nothing new found since, asks of the accounts again; or if one found since is not asked about,
+  // or one that is in already can be unmarked with it (0049).
+  it("nothing new: one line and no question; one found since: asked", async (t) => {
+    const s = await serve(t);
+    rmSync(join(s.home, ".claude-accounts"), { recursive: true });
+    const first = terminal();
+    const run = startIn(s, first, ["--line", "p"]);
+    await first.type("Add a path", KEY.enter);
+    await within(run, "Enter alone did not go on");
+    const second = terminal();
+    await within(startIn(s, second, []), "start asked where nothing is new");
+    assert.match(second.out(), /◇ {2}Claude Code {2}1 account taken in; batolin account add/);
+    mkdirSync(join(s.home, ".claude-more", "projects"), { recursive: true });
+    const third = terminal();
+    const again = startIn(s, third, []);
+    await third.type("Add a path", KEY.up + KEY.space + KEY.enter);
+    assert.deepEqual(pickedOf((await again).json), [join(s.home, ".claude")]);
+  });
+
+  // Fails if an account a person did not mark is asked about at every start, or taken in by --yes
+  // because a session runs in it; if giving up counts as an answer; if it is not listed again,
+  // unmarked, with one found since; or if it is still one not wanted once it is taken in, there or
+  // by account add (0049, start.json's `declined`).
+  it("not wanted: kept, and not asked about again for its own sake", async (t) => {
+    const s = await serve(t);
+    const work = join(s.home, ".claude-accounts", "work");
+    const gone = terminal();
+    const up = startIn(s, gone, ["--line", "p"], undefined, false);
+    await gone.type("Add a path", KEY.ctrlC);
+    await up;
+    assert.equal(declinedIn(s), undefined, "giving up is no answer");
+    const first = terminal();
+    const run = startIn(s, first, ["--line", "p"]);
+    await first.type("Add a path", KEY.enter);
+    await run;
+    assert.deepEqual(declinedIn(s), { "claude-code": [work] });
+    const second = terminal();
+    await within(startIn(s, second, []), "asked about one that was not wanted");
+    assert.match(second.out(), /1 account taken in, 1 found and not taken in; batolin account add/);
+    const more = join(s.home, ".claude-more");
+    mkdirSync(join(more, "projects"), { recursive: true });
+    const third = terminal();
+    const again = startIn(s, third, []);
+    // The first of the two is `more`'s or `work`'s; each is unmarked, and one of them is chosen.
+    await third.type("Add a path", KEY.space + KEY.enter);
+    const [, chosen] = pickedOf((await again).json);
+    const other = chosen === work ? more : work;
+    assert.deepEqual(declinedIn(s), { "claude-code": [other] });
+    const add = await cli(["account", "add", other, "--yes"], s.env);
+    assert.equal(add.code, EXIT.ok, add.stderr);
+    assert.deepEqual(declinedIn(s), {});
+  });
 
   // Fails if whether batolin's commands run unasked is not asked apart from the list of accounts, what
   // it means and helps with is not said, No is not where Enter goes, or it is written anywhere; or if
@@ -614,29 +676,26 @@ describe("batolin start in a terminal: the checklist", () => {
     assert.doesNotMatch(list, /also allow/);
     for (const said of [
       /Claude Code asks you before each of them/,
-      /> No, keep asking \(default\)\n {2}Yes, in \S+\/\.claude\n/,
+      /● No, keep asking \(default\)\n│ {2}○ Yes, in ~\/\.claude\n/,
       /Yes helps when sessions work while you are away/,
-      /batolin's commands: Claude Code keeps asking in 1 account \(change it: batolin account allow-batolin\)/,
+      /Change it at any time: batolin account allow-batolin/,
     ])
       assert.match(term.out(), said);
     assert.equal(allowIn(s.home, ".claude"), undefined);
     assert.deepEqual(askedOf(s), [join(s.home, ".claude")]);
     const again = terminal();
     const second = startIn(s, again, [], undefined, false);
-    await again.type("Add a path", KEY.enter);
     await second;
-    assert.doesNotMatch(again.out(), /without asking you|keeps asking/);
+    const found = join(s.home, ".claude-new");
+    mkdirSync(join(found, "projects"), { recursive: true });
+    assert.doesNotMatch(again.out(), /without asking you/);
     const more = terminal();
     const third = startIn(s, more, [], undefined, false);
     await more.type("Add a path", KEY.down + KEY.space + KEY.enter);
     await more.type(ASKS, KEY.down + KEY.enter);
     await third;
-    assert.match(more.out(), /Yes, in \S+\/\.claude-accounts\/work\n/);
-    assert.match(
-      more.out(),
-      /sessions of 1 account run them without asking \(take it back: .* --undo\)/,
-    );
-    assert.deepEqual(allowIn(s.home, ".claude-accounts/work"), ["Bash(batolin:*)"]);
+    assert.match(more.out(), /Yes, in \S+\/\.claude-new\n/);
+    assert.deepEqual(allowIn(s.home, ".claude-new"), ["Bash(batolin:*)"]);
     assert.equal(allowIn(s.home, ".claude"), undefined);
     assert.deepEqual(askedOf(s), [join(s.home, ".claude")], "Yes is in the settings, not here");
   });
@@ -645,13 +704,13 @@ describe("batolin start in a terminal: the checklist", () => {
   // chosen; one allowed already is not shown so; or the count of the others is said wrong.
   it("batolin's commands: in all; or in those chosen", async (t) => {
     const s = await serve(t, { asks: true });
-    const taken = KEY.down + KEY.space + KEY.enter;
+    const taken = KEY.space + KEY.enter;
     const choose = KEY.down + KEY.down + KEY.enter;
     const term = terminal();
     const run = startIn(s, term, ["--line", "p"]);
     await term.type("Add a path", taken);
     await term.type("Yes, in all 2 accounts", choose);
-    await term.type("None of them", KEY.down + KEY.space + KEY.enter);
+    await term.type("In which accounts?", KEY.down + KEY.space + KEY.enter);
     const { json } = await run;
     const allowed = ((json?.["accounts"] ?? []) as Record<string, unknown>[])
       .filter((a) => a["selected"])
@@ -683,7 +742,7 @@ describe("batolin start in a terminal: the checklist", () => {
     mkdirSync(join(s.home, "mine", "projects"), { recursive: true });
     const term = terminal();
     const run = startIn(s, term, ["--line", "p", "--allow-batolin"]);
-    await term.type("Add a path", KEY.up + KEY.enter);
+    await term.type("Add a path", KEY.down + KEY.enter);
     await term.type("configuration directory", "~/mine\r");
     await term.type("Add a path", KEY.enter);
     const { json } = await run;
@@ -699,14 +758,13 @@ describe("batolin start in a terminal: the checklist", () => {
     mkdirSync(join(s.home, "plain"));
     const term = terminal();
     const run = startIn(s, term, ["--line", "p"]);
-    await term.type("Add a path", KEY.up + KEY.enter);
+    await term.type("Add a path", KEY.down + KEY.enter);
     await term.type("configuration directory", "~/nope\r");
+    await term.type("does not exist", KEY.ctrlC);
     // Back on the list, still on "Add a path".
-    await term.type("does not exist", KEY.enter);
-    await term.type("configuration directory", KEY.ctrlC);
     await term.type("Add a path", KEY.enter);
     await term.type("configuration directory", "~/plain\r");
-    await term.type("take it in anyway", "y\r");
+    await term.type("Take it in anyway?", KEY.down + KEY.enter);
     await term.type("Add a path", KEY.enter);
     const { json } = await run;
     const dirs = dirsOf(json);
@@ -768,7 +826,7 @@ describe("batolin start in a terminal: the checklist", () => {
     const s = await serve(t);
     const term = terminal();
     const run = startIn(s, term, [], undefined, false);
-    await term.type("Add a path", KEY.up + KEY.enter);
+    await term.type("Add a path", KEY.down + KEY.enter);
     await term.type("configuration directory", "");
     term.stdin.end();
     const { code } = await run;
@@ -799,7 +857,7 @@ describe("batolin start in a terminal: the checklist", () => {
     const run = startIn(s, term, []);
     await term.type("Take in", "y\n");
     await term.type("without asking you? Yes, in all 2 accounts? [y/N]", "\n");
-    await term.type("The current line", "\n");
+    await term.type("Pick a default line [default]", "\n");
     const { json } = await run;
     assert.ok(dirsOf(json).includes(join(s.home, ".claude-accounts", "work")));
     assert.equal(json?.["line"], "default");
@@ -819,12 +877,12 @@ describe("batolin start in a terminal: the checklist", () => {
     await term.type("Add a path", KEY.enter);
     const { json } = await within(run, "start asked for a current line that was set already");
     assert.equal(json?.["line"], "default");
-    assert.doesNotMatch(term.out(), /The current line:/);
+    assert.doesNotMatch(term.out(), /Pick a default line/);
     const fresh = await serve(t);
     const yes = terminal();
     const r = await startIn(fresh, yes, ["--yes"]);
     assert.equal(r.json?.["line"], "default");
-    assert.doesNotMatch(yes.out(), /The current line:/);
+    assert.doesNotMatch(yes.out(), /Pick a default line/);
   });
 });
 
@@ -853,9 +911,9 @@ describe("batolin start: dsh (4.11 dsh)", () => {
     mkdirSync(join(s.home, ".dsh"), { recursive: true });
     const term = terminal({ raw: false });
     const run = startIn(s, term, []);
-    await term.type("Take in dsh", "y\n");
     await term.type("Take in", "n\n");
-    await term.type("The current line", "\n");
+    await term.type("Should batolin work with dsh too? [y/N]", "y\n");
+    await term.type("Pick a default line", "\n");
     const { json } = await run;
     assert.equal(dshOf(json)?.["scan"], "added");
     const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
@@ -910,8 +968,7 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
       const term = terminal({ raw });
       const run = startIn(s, term, ["--line", "p"]);
       if (raw) {
-        // Up from the first account: "Add a path", then Antigravity.
-        await term.type("Add a path", KEY.up + KEY.up + KEY.space + KEY.enter);
+        await term.type("Add a path", KEY.enter);
       } else {
         await term.type("Take in /", "n\n");
       }
@@ -936,7 +993,8 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
       else writeFileSync(config, "");
       const term = terminal();
       const run = startIn(s, term, []);
-      await term.type("Add a path", KEY.ctrlC);
+      await term.type("Add a path", KEY.enter);
+      await term.type("Pick a default line", KEY.ctrlC);
       await run;
       assert.match(term.out(), /cannot be taken in: .*config is not a directory/);
       assert.doesNotMatch(term.out(), /open Antigravity/);
@@ -952,9 +1010,9 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
     symlinkSync(join(s.home, "dotfiles"), join(s.home, ".gemini", "config"));
     const term = terminal({ raw: false });
     const run = startIn(s, term, []);
-    await term.type("Take in Antigravity", "y\n");
     await term.type("Take in", "n\n");
-    await term.type("The current line", "\n");
+    await term.type("Should batolin work with Antigravity too? [y/N]", "y\n");
+    await term.type("Pick a default line", "\n");
     const { json } = await run;
     const ag = antigravityOf(json);
     assert.equal(ag?.["scan"], "failed");
@@ -973,9 +1031,9 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
     mkdirSync(join(s.home, ".gemini", "config"), { recursive: true });
     const term = terminal({ raw: false });
     const run = startIn(s, term, []);
-    await term.type("Take in Antigravity", "y\n");
     await term.type("Take in", "n\n");
-    await term.type("The current line", "\n");
+    await term.type("Should batolin work with Antigravity too? [y/N]", "y\n");
+    await term.type("Pick a default line", "\n");
     const { json } = await run;
     const ag = antigravityOf(json);
     assert.equal(ag?.["selected"], true);
@@ -1386,6 +1444,24 @@ describe("start: accounts from the environment and running sessions (4.13 step 2
       { host: at(dshHome)?.host, found_by: at(dshHome)?.found_by, selected: at(dshHome)?.selected },
       { host: "dsh", found_by: "env", selected: false },
     );
+    // One a person did not want is not taken in for the session that runs in it.
+    const config = join(s.sb.home, "config.json");
+    const start = JSON.parse(readFileSync(join(s.sb.home, "start.json"), "utf8"));
+    const again = realpathSync(fromProcess);
+    await cli(["account", "rm", again, "--yes"], s.env);
+    const declined = { "claude-code": [again] };
+    writeFileSync(join(s.sb.home, "start.json"), JSON.stringify({ ...start, declined }));
+    await main(
+      ["start", "--yes", "--json"],
+      {
+        env: s.env,
+        stdin: Readable.from([]),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+      },
+      commands,
+    );
+    assert.doesNotMatch(readFileSync(config, "utf8"), /accounts\/running/);
   });
 });
 
@@ -1484,7 +1560,7 @@ describe("start: what a session may not redirect (8.3)", () => {
     const env = { ...s.env, PATH: `${dirname(d.exe)}:${s.env["PATH"] ?? ""}` };
     const term = terminal();
     const run = startIn({ ...s, env }, term, [], undefined, false);
-    await term.type("Add a path", KEY.up + KEY.enter);
+    await term.type("Add a path", KEY.down + KEY.enter);
     await term.type("configuration directory", "");
     term.stdin.end();
     assert.equal((await run).code, EXIT.ok);
@@ -1550,6 +1626,10 @@ describe("start: what a session may not redirect (8.3)", () => {
   });
 });
 
+/** What was shown, without its colours, the line down the left and the breaks it made. */
+const flat = (out: string) =>
+  stripVTControlCharacters(out).replace(/\r?\n(?:[│└] {2}| {2})(?=\S)/g, " ");
+
 describe("batolin start on a real terminal (a pseudo-terminal)", () => {
   /** A dsh with these profiles, its account taken in; what it was run with. */
   async function withDsh(t: TestContext, profiles: string[]) {
@@ -1602,83 +1682,104 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
 
   // Fails if a question after the list is never answered: the list pauses the terminal's input as
   // it ends, and an input paused does not go on because someone listens to it. Each question start
-  // asks after the list, in one run: batolin's commands (yes), the dsh profiles (yes, then no), the one for batolin's
-  // seats, the current line, and several computers (not now).
+  // asks after the list, in one run: the dsh profiles (the first), batolin's commands (yes), the
+  // default line, and several computers (not now).
   it("the list, then every question after it", async (t) => {
-    const s = await withDsh(t, ["headless", "web"]);
+    const s = await withDsh(t, ["headless", "tui", "web"]);
     rmSync(join(s.sb.home, "start.json"));
     const term = onTerminal(t, ["start", "--exe", `dsh=${s.dsh}`], s.env);
     await term.type("Add a path", "\r");
+    await term.type("Which dsh profiles get", `${KEY.space}${KEY.enter}`);
     await term.type("without asking you?", `${KEY.down}${KEY.enter}`);
-    await term.type("into the dsh profile headless", "y\r");
-    await term.type("into the dsh profile web", "n\r");
-    await term.type("Make the dsh profile batolin", "y\r");
-    await term.type("The current line", "proj\r");
+    await term.type("Pick a default line", "proj\r");
     await term.type("Several computers used together?", "\r");
     const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
     assert.ok(code === EXIT.ok || code === EXIT.problems, `${code}\n${term.out()}`);
-    assert.match(s.calls(), /plugin --profile headless add file:/);
+    assert.match(s.calls(), /plugin --profile tui add file:/);
     assert.doesNotMatch(s.calls(), /--profile web/);
-    assert.match(s.calls(), /--profile batolin --from-default-profile sdk/);
-    assert.match(term.out(), /current line: proj/);
+    // One no window is opened with is not offered, nor batolin's own (seat add does).
+    assert.doesNotMatch(term.out(), /headless|for the seats batolin starts/);
+    assert.doesNotMatch(s.calls(), /--from-default-profile/);
+    assert.match(term.out(), /default line: proj/);
     const settings = readFileSync(join(s.home, ".claude", "settings.json"), "utf8");
     assert.deepEqual(JSON.parse(settings).permissions.allow, ["Bash(batolin:*)"]);
+    // Nothing has changed since: nothing is asked, not of what was not wanted either (0049). A
+    // profile made since is, with the one not wanted beside it.
+    const again = onTerminal(t, ["start", "--exe", `dsh=${s.dsh}`], s.env);
+    const end = await within(again.exit, `it asked:\n${again.out()}`, 15_000);
+    assert.ok(end === EXIT.ok || end === EXIT.problems, `${end}\n${again.out()}`);
+    assert.doesNotMatch(again.out(), /◆/);
+    dshProfile(join(s.home, ".dsh"), "zed");
+    const more = onTerminal(t, ["start", "--exe", `dsh=${s.dsh}`], s.env);
+    await more.type("Which dsh profiles get", `${KEY.down}${KEY.space}${KEY.enter}`);
+    await within(more.exit, `never ended:\n${more.out()}`, 15_000);
+    assert.match(s.calls(), /plugin --profile zed add file:/);
+    assert.doesNotMatch(s.calls(), /--profile web/);
+    const kept = JSON.parse(readFileSync(join(s.sb.home, "start.json"), "utf8"));
+    assert.deepEqual(Object.values(kept.dsh_profiles_declined), [["web"]]);
   });
 
-  // Fails if the profile for batolin's seats, declined once, is asked for again at the next start,
-  // or no line says how to have it made after all; if the answer takes away another kept beside
-  // it; or if Ctrl-D there, no answer, counts as one (#547).
-  it("the profile for batolin's seats: declined once, not asked again", async (t) => {
-    const s = await withDsh(t, ["batolin-other"]);
+  // Fails if start asks for a dsh profile for batolin's seats (seat add does, when one is needed),
+  // or takes an answer about it kept by an earlier batolin away; if one profile alone is a question
+  // of its own though dsh was just asked about; or if a No to dsh is not kept (0049).
+  it("dsh with one profile: one question, its plugin with the Yes; No is kept", async (t) => {
+    const s = await serve(t);
+    dshProfile(join(s.home, ".dsh"), "web");
+    const log = join(s.home, "dsh-calls.log");
+    const dsh = join(s.home, "dsh");
+    const script = `#!/bin/sh\necho "$*" >> ${JSON.stringify(log)}\n[ "$1" = "--version" ] && echo 0.3.0\nexit 0\n`;
+    writeFileSync(dsh, script, { mode: 0o755 });
     const file = join(s.sb.home, "start.json");
-    const asked = JSON.parse(readFileSync(file, "utf8")).allow_batolin_asked;
-    const kept = { version: 1, several: "later", new: [1], allow_batolin_asked: asked };
-    writeFileSync(file, JSON.stringify(kept));
+    const account = realpathSync(join(s.home, ".dsh"));
+    const before = { ...JSON.parse(readFileSync(file, "utf8")), several: "later" };
+    writeFileSync(file, JSON.stringify({ ...before, dsh_seat_profile: ["/d"] }));
     const run = async (...answers: [string, string][]) => {
-      const term = onTerminal(t, ["start", "--exe", `dsh=${s.dsh}`, "--line", "proj"], s.env);
-      await term.type("Add a path", "\r");
-      await term.type("into the dsh profile batolin-other", "n\r");
+      const term = onTerminal(t, ["start", "--exe", `dsh=${dsh}`, "--line", "proj"], s.env);
       for (const [shown, typed] of answers) await term.type(shown, typed);
       const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
       assert.ok(code === EXIT.ok || code === EXIT.problems, `${code}\n${term.out()}`);
-      return term.out();
+      assert.doesNotMatch(term.out(), /for the seats|Put batolin's plugin/);
+      return flat(term.out());
     };
-    const ASKS = "Make the dsh profile batolin";
-    await run([ASKS, KEY.ctrlD]);
-    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), kept);
-    const HOW = /if you want one: batolin start --dsh-seat-profile/;
-    assert.match(await run([ASKS, "\r"]), HOW);
-    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
-      ...kept,
-      dsh_seat_profile: [realpathSync(join(s.home, ".dsh"))],
-    });
-    const again = await run();
-    assert.doesNotMatch(again, /Make the dsh profile/);
-    assert.match(again, HOW);
-    assert.doesNotMatch(s.calls(), /--from-default-profile/);
+    const list: [string, string] = ["Add a path", "\r"];
+    assert.match(await run(list, ["dsh too?", KEY.enter]), /dsh too\? {2}No, not now/);
+    const kept = JSON.parse(readFileSync(file, "utf8"));
+    assert.deepEqual(kept.declined.dsh, [account]);
+    assert.deepEqual(kept.dsh_seat_profile, ["/d"]);
+    assert.match(
+      await run(),
+      /◇ {2}dsh {2}1 found and not taken in; batolin account add --host dsh/,
+    );
+    writeFileSync(file, JSON.stringify({ ...kept, declined: {} }));
+    const yes = await run(list, ["Yes, with batolin's plugin in the profile web", "\u001b[B\r"]);
+    assert.match(yes, /dsh: batolin's plugin is in web/);
+    assert.match(readFileSync(log, "utf8"), /plugin --profile web add file:/);
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).declined.dsh, undefined);
   });
 
-  // Fails if Ctrl-D at a question leaves a later one waiting for an input that has ended, or
-  // asks the rest of the profiles; or Ctrl-C there still puts the plugin into one that was named.
-  it("Ctrl-D or Ctrl-C at a question after the list: the command ends", async (t) => {
-    for (const [key, exit, named] of [
-      [KEY.ctrlD, EXIT.ok, []],
-      [KEY.ctrlC, 130, ["--dsh-profile", "web"]],
+  // Fails if giving up at a question after the list asks on, or anything chosen or named before it
+  // is still done: nothing is written until the last question is answered (0049).
+  it("Ctrl-D or Ctrl-C at a question after the list: nothing done", async (t) => {
+    for (const [key, named] of [
+      [KEY.ctrlD, []],
+      [KEY.ctrlC, ["--dsh-profile", "web"]],
     ] as const) {
-      const s = await withDsh(t, ["headless", "web"]);
+      const s = await withDsh(t, ["tui", "web"]);
       const term = onTerminal(t, ["start", "--exe", `dsh=${s.dsh}`, ...named], s.env);
-      await term.type("Add a path", "\r");
-      await term.type("into the dsh profile headless", key);
+      await term.type("Add a path", `${KEY.space}${KEY.enter}`);
+      await term.type(named.length > 0 ? "into the dsh profile tui" : "Which dsh profiles", key);
       const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
-      assert.equal(code, exit, term.out());
-      assert.doesNotMatch(term.out(), /into the dsh profile web|Make the dsh profile/);
+      assert.equal(code, EXIT.ok, term.out());
+      assert.match(term.out(), /nothing done: you gave up/);
+      assert.doesNotMatch(term.out(), /without asking you|Setting up/);
+      assert.equal(existsSync(join(s.home, ".claude", "settings.json")), false, "no hook");
       assert.doesNotMatch(s.calls(), /plugin --profile/);
     }
   });
 });
 
 describe("batolin start: several computers (4.13, decision 0041)", () => {
-  const ENDS = "batolin guide shows";
+  const ENDS = "More: batolin guide";
   const ASKS = "Several computers used together?";
   /** The first of `texts` that `term` shows; whatever it asks then is given up. */
   const shows = async (term: ReturnType<typeof terminal>, ...texts: string[]) => {
@@ -1699,10 +1800,10 @@ describe("batolin start: several computers (4.13, decision 0041)", () => {
     await first.type("Several computers used together?", KEY.enter);
     const r = await within(run, `not ended: ${first.out()}`, 20_000);
     assert.equal(r.code, EXIT.ok, first.out());
-    assert.match(first.out(), /several computers: not now/);
+    assert.match(flat(first.out()), /A hub connects your computers.*● Not now \(default\)/s);
+    assert.match(first.out(), /◇ {2}Several computers used together\? {2}Not now/);
     const again = terminal();
     const second = startIn(s, again, [], undefined, false);
-    await again.type("Add a path", KEY.enter);
     assert.equal(await shows(again, ASKS, ENDS), ENDS, "not asked again");
     await second;
     assert.match(again.out(), /Several computers used together: batolin start --several/);
@@ -1715,7 +1816,6 @@ describe("batolin start: several computers (4.13, decision 0041)", () => {
     writeFileSync(join(s.sb.home, "lines", "p", "rules.json"), "{ broken");
     const wrong = terminal();
     const third = startIn(s, wrong, [], undefined, false);
-    await wrong.type("Add a path", KEY.enter);
     assert.equal(await shows(wrong, ASKS, ENDS), ENDS, "not asked");
     assert.equal((await third).code, EXIT.problems);
     assert.doesNotMatch(wrong.out(), /everal computers/);
@@ -1728,7 +1828,7 @@ describe("batolin start: several computers (4.13, decision 0041)", () => {
     writeFileSync(join(s.sb.home, "start.json"), '{"version":1,"several":"later"}');
     const term = terminal();
     const run = startIn(s, term, ["--several"], undefined, false);
-    assert.equal(await shows(term, "Add a path", "The current line", ASKS), ASKS);
+    assert.equal(await shows(term, "Add a path", "Pick a default line", ASKS), ASKS);
     const { code } = await run;
     assert.equal(code, EXIT.ok);
     assert.doesNotMatch(term.out(), /Add a path|The current line/);

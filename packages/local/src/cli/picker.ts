@@ -7,6 +7,7 @@
 
 import { emitKeypressEvents } from "node:readline";
 import type { Readable, Writable } from "node:stream";
+import { stripVTControlCharacters } from "node:util";
 import { seen } from "../seen.ts";
 
 /** The terminal the lists are drawn on. */
@@ -36,7 +37,7 @@ export interface PickGroup {
  */
 export type Ending = "done" | "extra" | "aborted" | "eof" | "interrupted" | "no_raw";
 
-interface Key {
+export interface Key {
   name?: string;
   ctrl?: boolean;
   meta?: boolean;
@@ -47,7 +48,7 @@ interface Key {
  * Runs `step` for each key in raw mode until it returns an ending; then the terminal back in
  * the mode it was in, the listeners gone, the input paused. no_raw without touching anything.
  */
-async function rawKeys<T>(
+export async function rawKeys<T>(
   term: Terminal,
   step: (text: string | undefined, key: Key) => T | undefined,
   start: () => void,
@@ -131,14 +132,22 @@ export function width(text: string): number {
 
 /** Writes `lines` (each a line), returning the rows they take at the terminal's width. */
 function writeLines(out: Writable, lines: readonly string[]): number {
-  const cols = (out as { columns?: number }).columns;
   out.write(`${lines.join("\n")}\n`);
+  return rowsOf(out, lines);
+}
+
+/** The rows `lines` take on `out`; their colours take none. */
+export function rowsOf(out: Writable, lines: readonly string[]): number {
+  const cols = (out as { columns?: number }).columns;
   if (cols === undefined || cols <= 0) return lines.length;
-  return lines.reduce((rows, l) => rows + Math.max(1, Math.ceil(width(l) / cols)), 0);
+  return lines.reduce(
+    (rows, l) => rows + Math.max(1, Math.ceil(width(stripVTControlCharacters(l)) / cols)),
+    0,
+  );
 }
 
 /** Ctrl-C or Ctrl-D. */
-const quits = (key: Key) => key.ctrl === true && (key.name === "c" || key.name === "d");
+export const quits = (key: Key) => key.ctrl === true && (key.name === "c" || key.name === "d");
 
 /**
  * A checklist (4.13 start): `groups` drawn under their titles, then `extra` as the last entry

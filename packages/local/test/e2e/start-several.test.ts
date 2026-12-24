@@ -176,10 +176,8 @@ describe("start --several, two computers from nothing", { skip: NOT_AMONG_FEW },
     });
 
     await all.step("a plain start says nothing more of several computers", async () => {
-      const r = await laptop.cli(["start"], {
-        ms: 120_000,
-        answers: [{ when: /Add a path[\s\S]*$/, type: "\r" }],
-      });
+      // Nor asks anything at all: nothing new was found (0049).
+      const r = await laptop.cli(["start"], { ms: 120_000, answers: [] });
       assert.equal(r.code, 0, r.all);
       assert.match(r.all, /Next: in each session/);
       assert.doesNotMatch(r.all, /everal computers/);

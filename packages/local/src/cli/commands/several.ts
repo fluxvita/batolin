@@ -15,6 +15,7 @@ import { linesTaken } from "../../local/hub-standing.ts";
 import { cloudLines } from "../cloud-lines.ts";
 import { type Command, type CommandContext, EXIT, type OptionValues } from "../command.ts";
 import { viaHub } from "../hub-connection.ts";
+import type { Question } from "../look.ts";
 import { checklist, chooseOne, enterWithin, type Terminal, typeLine, visible } from "../picker.ts";
 import { deviceApprove } from "./device-approve.ts";
 import { deviceJoin, nearbyHubs } from "./device-join.ts";
@@ -34,7 +35,12 @@ const JOINS_LOOK_MS = 5_000;
 /** What the step uses that tests replace: the person's answers, the commands, the network. */
 export interface SeveralDeps {
   /** One of `options` by its index; null: given up. */
-  choose?: (ctx: CommandContext, title: string, options: string[]) => Promise<number | null>;
+  choose?: (
+    ctx: CommandContext,
+    title: string,
+    options: string[],
+    about?: Pick<Question, "before" | "after">,
+  ) => Promise<number | null>;
   /** Any of `options`, none chosen at first; null: given up. */
   chooseSome?: (ctx: CommandContext, title: string, options: string[]) => Promise<number[] | null>;
   /** A line typed; null: given up. */
@@ -74,18 +80,65 @@ export function answeredLater(home: string): boolean {
   return startAnswers(home)["several"] === "later";
 }
 
-/** The dsh accounts (DSH_HOME) whose seat profile was declined (4.13 step 2). */
-function declinedProfiles(home: string): string[] {
-  const list = startAnswers(home)["dsh_seat_profile"];
+/** An account found: its host, and its directory (null: a host with one login has none). */
+export interface Found {
+  host: string;
+  dir: string | null;
+}
+
+/** By host, the accounts found that a person did not want (4.13 step 2); true: that of one login. */
+function declinedAccounts(home: string): Record<string, string[] | true> {
+  const doc = startAnswers(home)["declined"];
+  if (doc === null || typeof doc !== "object" || Array.isArray(doc)) return {};
+  const out: Record<string, string[] | true> = {};
+  for (const [host, v] of Object.entries(doc)) {
+    if (v === true) out[host] = true;
+    else if (Array.isArray(v)) out[host] = v.filter((x): x is string => typeof x === "string");
+  }
+  return out;
+}
+
+export function isDeclined(home: string, f: Found): boolean {
+  const v = declinedAccounts(home)[f.host];
+  return f.dir === null ? v === true : Array.isArray(v) && v.includes(f.dir);
+}
+
+/** Found, and not wanted: not asked about again for its own sake. */
+export function decline(home: string, found: readonly Found[]): void {
+  if (found.length === 0) return;
+  const declined = declinedAccounts(home);
+  for (const { host, dir } of found) {
+    const v = declined[host];
+    declined[host] = dir === null ? true : [...new Set([...(Array.isArray(v) ? v : []), dir])];
+  }
+  keepAnswer(home, { declined });
+}
+
+/** Taken in after all: no longer one that was not wanted. */
+export function undecline(home: string, f: Found): void {
+  if (!isDeclined(home, f)) return;
+  const { [f.host]: v, ...others } = declinedAccounts(home);
+  const left = Array.isArray(v) ? v.filter((d) => d !== f.dir) : [];
+  keepAnswer(home, { declined: left.length === 0 ? others : { ...others, [f.host]: left } });
+}
+
+/** By dsh account (DSH_HOME), its profiles that batolin's plugin was not wanted in (4.13 step 2). */
+function unwantedProfiles(home: string): Record<string, unknown> {
+  const doc = startAnswers(home)["dsh_profiles_declined"];
+  return doc !== null && typeof doc === "object" && !Array.isArray(doc)
+    ? (doc as Record<string, unknown>)
+    : {};
+}
+
+export function profilesDeclined(home: string, dshHome: string): string[] {
+  const list = unwantedProfiles(home)[dshHome];
   return Array.isArray(list) ? list.filter((x): x is string => typeof x === "string") : [];
 }
 
-export function seatProfileDeclined(home: string, dshHome: string): boolean {
-  return declinedProfiles(home).includes(dshHome);
-}
-
-export function declineSeatProfile(home: string, dshHome: string): void {
-  keepAnswer(home, { dsh_seat_profile: [...new Set([...declinedProfiles(home), dshHome])] });
+/** Exactly these from now on: those asked about and not chosen, none when all were. */
+export function keepProfilesDeclined(home: string, dshHome: string, names: string[]): void {
+  if (names.length === 0 && profilesDeclined(home, dshHome).length === 0) return;
+  keepAnswer(home, { dsh_profiles_declined: { ...unwantedProfiles(home), [dshHome]: names } });
 }
 
 /** The accounts that No was answered for, or whose permission was taken back (4.13 step 2). */
@@ -138,8 +191,9 @@ const terminal = (ctx: CommandContext): Terminal => ({
 });
 
 const DEFAULTS: Required<SeveralDeps> = {
-  choose: async (ctx, title, options) => {
-    const r = await chooseOne(terminal(ctx), title, options);
+  choose: async (ctx, title, options, about) => {
+    for (const line of about?.before ?? []) ctx.stdout.write(`${line}\n`);
+    const r = await chooseOne(terminal(ctx), title, options, about?.after);
     return typeof r === "number" ? r : null;
   },
   chooseSome: async (ctx, title, options) => {
@@ -216,15 +270,20 @@ class Step {
       return;
     }
     if (part === null) {
-      const picked = await this.d.choose(this.ctx, "Several computers used together?", [
-        "Not now",
-        "Start a hub on this computer",
-        "Join a hub that is there already",
-      ]);
+      const picked = await this.d.choose(
+        this.ctx,
+        "Several computers used together?",
+        ["Not now (default)", "Start a hub on this computer", "Join a hub that is there already"],
+        {
+          before: [
+            "A hub connects your computers, so that sessions on them can message each other: one computer runs it, the others join.",
+          ],
+          after: [`Later: ${SEVERAL}`],
+        },
+      );
       if (picked === null) throw new GaveUp();
       if (picked === 0) {
         keepAnswer(this.o.home, { several: "later" });
-        this.o.say(`several computers: not now (${SEVERAL} any time)`);
         return;
       }
       part = picked === 1 ? "hub" : "member";

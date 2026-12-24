@@ -36,6 +36,7 @@ import { VERSION } from "../../version.ts";
 import { type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseExe, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
 import { confirm } from "./hook-setup.ts";
+import { undecline } from "./several.ts";
 
 /** How long one `dsh` command may take before it is ended. */
 const DSH_TIMEOUT_MS = 120_000;
@@ -380,6 +381,7 @@ export async function dshAccountAdd(
     },
     { signal: ctx.signal },
   )) as { changed: boolean };
+  undecline(resolveHome(ctx.env), { host: "dsh", dir: dshHome });
   out(added.changed ? `batolin takes in ${dshHome} now` : `${dshHome} is taken in already`);
   if (profile === null || exe === null) return EXIT.ok;
   const failure = await putPlugin(ctx, client, recorder, exe, dshHome, profile);

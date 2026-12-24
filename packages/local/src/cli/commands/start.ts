@@ -49,7 +49,6 @@ import { validateConfig } from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { workTreeOf } from "../../work-tree.ts";
-import { askAllow } from "../allow-question.ts";
 import {
   type Command,
   type CommandContext,
@@ -60,7 +59,8 @@ import {
 import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
 import { askWith, connectedWithin } from "../hub-connection.ts";
 import { type Renewed, renewHub } from "../hub-renew.ts";
-import { checklist, type Terminal, typeLine, visible } from "../picker.ts";
+import { Steps } from "../look.ts";
+import type { Terminal } from "../picker.ts";
 import {
   isSession,
   looksLikeAccount,
@@ -69,6 +69,7 @@ import {
   refuseSessionDir,
   SetupRecorder,
 } from "../setup-run.ts";
+import { type Answers, askAll, type DshOffer, GaveUp } from "../start-questions.ts";
 import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.ts";
 import { doctor } from "./doctor.ts";
 import {
@@ -87,13 +88,16 @@ import {
   allowAnswered,
   answeredAllow,
   answeredLater,
-  declineSeatProfile,
+  decline,
+  isDeclined,
+  keepProfilesDeclined,
   partOf,
+  profilesDeclined,
   SEVERAL,
   type SeveralDeps,
-  seatProfileDeclined,
   severalComputers,
   sharesLine,
+  undecline,
 } from "./several.ts";
 
 /** How an account was found (4.13 start --json `found_by`). */
@@ -484,28 +488,10 @@ class Lines {
     }
   }
 
-  /** Whether the input has ended with nothing left of it: nobody is there to answer. */
-  get over(): boolean {
-    return this.ended && this.buffer === "";
-  }
-
   /** Stops reading (so the process can exit). */
   close(): void {
     this.ctx.stdin.pause();
   }
-}
-
-/**
- * A question whose answer is no unless it is y or yes; not asked, and no, once the input has
- * ended (Ctrl-D at an earlier one). Interrupted (Ctrl-C), it ends the command, so nothing chosen
- * otherwise is still done.
- */
-async function askYes(ctx: CommandContext, lines: Lines, question: string): Promise<boolean> {
-  if (lines.over) return false;
-  ctx.stdout.write(seen(question));
-  const answer = (await lines.next())?.toLowerCase();
-  if (ctx.signal.aborted) throw new AbortedError("batolin start", ctx.signal.reason);
-  return answer === "y" || answer === "yes";
 }
 
 /** The connection to a local process of this command line's version (step 1). */
@@ -805,9 +791,20 @@ export function startCommand(deps: StartDeps = {}): Command {
         throw new UsageError("--line takes a line name: [a-z0-9_-]+, at most 64 bytes");
       }
       const lines = new Lines(ctx);
-      const say = (text: string) => {
-        if (!ctx.json) ctx.stdout.write(`${seen(text)}\n`);
+      const term: Terminal = {
+        input: ctx.stdin as Terminal["input"],
+        output: ctx.stdout,
+        signal: ctx.signal,
       };
+      // A person in a terminal: what is said goes along the line that joins the questions (0049).
+      const steps = tty && !yes && !several && !preSession ? new Steps(term, ctx.env) : null;
+      const drawn = ctx.json ? null : steps;
+      const say = (text: string) => {
+        if (drawn !== null) drawn.say(text);
+        else if (!ctx.json) ctx.stdout.write(`${seen(text)}\n`);
+      };
+      drawn?.open("batolin start");
+      drawn?.begin("This computer");
       const warn = (text: string) => ctx.stderr.write(`batolin: ${seen(text)}\n`);
       let failed = false;
 
@@ -849,7 +846,9 @@ export function startCommand(deps: StartDeps = {}): Command {
         resident_processes?: { host: string; host_env: Record<string, string> | null }[];
       };
       say(
-        `local process: pid ${status.pid}, version ${status.version}${replaced ? " (replaced)" : ""}`,
+        drawn !== null
+          ? `batolin ${status.version} is running`
+          : `local process: pid ${status.pid}, version ${status.version}${replaced ? " (replaced)" : ""}`,
       );
 
       // This computer's hub too, whether or not the local process was replaced now: an update of
@@ -866,7 +865,7 @@ export function startCommand(deps: StartDeps = {}): Command {
 
       // 2. The hosts (their executables, hosts.json), then the accounts.
       // Looked for now, recorded only once the person has chosen (below).
-      const hosts = await findHosts(ctx, exeGiven, say, deps.systemDirs);
+      const hosts = await findHosts(ctx, exeGiven, say, deps.systemDirs, drawn !== null);
       // Accounts beyond those taken in: the account variables of start's own environment and of
       // this user's running host processes (only those variables kept, 4.13 step 2).
       const runningHosts =
@@ -906,6 +905,11 @@ export function startCommand(deps: StartDeps = {}): Command {
         ...runningHosts.filter((r) => r.host === "dsh").map((r) => r.env["DSH_HOME"] as string),
       ].filter((d) => !session || workTreeOf(d) === null);
       const { accounts, add } = candidates(status, given, homeDir, claudeFound);
+      // Not wanted at an earlier start: never chosen by default again, a running session or not.
+      for (const a of accounts) {
+        if (a.found_by !== "given" && isDeclined(home, { host: a.host, dir: a.config_dir }))
+          a.selected = false;
+      }
       const allowAll = () => {
         if (allowGiven) for (const a of accounts) a.allow = true;
       };
@@ -940,9 +944,12 @@ export function startCommand(deps: StartDeps = {}): Command {
             { signal: ctx.signal },
           )) as { changed: boolean };
           s.scan = r.changed ? "added" : "unchanged";
+          undecline(home, { host: "dsh", dir: dshHome });
           recorder.changed("dsh taken in");
           say(
-            "dsh: taken in; for the sessions you open, put batolin's plugin into a profile: batolin account add --host dsh --profile <name>",
+            answers?.dsh.has(dshHome)
+              ? "dsh: taken in"
+              : "dsh: taken in; for the sessions you open, put batolin's plugin into a profile: batolin account add --host dsh --profile <name>",
           );
         } catch (err) {
           s.scan = "failed";
@@ -951,48 +958,70 @@ export function startCommand(deps: StartDeps = {}): Command {
           say(`dsh: not taken in: ${(err as Error).message}`);
         }
       };
-      const term: Terminal = {
-        input: ctx.stdin as Terminal["input"],
-        output: ctx.stdout,
-        signal: ctx.signal,
-      };
       if (several) {
         // Only what is taken in already (4.13): nothing new is taken in on the way.
         for (const a of accounts) a.selected = a.found_by === "default" || a.found_by === "scan";
         for (const s of singles) s.selected = s.enabled;
-      } else if (interactive && !yes) {
-        const picked = await pickAccounts(term, lines, accounts, addPath, homeDir, singles);
-        if (picked === "aborted") {
+      }
+      // Whether a person is asked: everything at once, before anything is written (4.13).
+      const asks = interactive && steps !== null ? steps : null;
+      const current = status.current_line ?? null;
+      let answers: Answers | null = null;
+      if (asks !== null) {
+        drawn?.pause();
+        try {
+          answers = await askAll({
+            ...{ steps: asks, term, accounts, singles, add: addPath, isDir },
+            ask: (question) => {
+              ctx.stdout.write(question);
+              return lines.next();
+            },
+            before: current !== null,
+            declined: (f) => isDeclined(home, f),
+            look: (typed) => {
+              const dir = real(expandHome(typed, homeDir));
+              return isDir(dir)
+                ? { dir, like: looksLikeAccount(dir) }
+                : { wrong: `${dir} does not exist: open Claude Code once with this account first` };
+            },
+            allows: allowGiven
+              ? null
+              : () => {
+                  const known = allowAnswered(home);
+                  return accounts
+                    .filter((a) => a.selected && isDir(a.config_dir))
+                    .map(({ config_dir: dir }) => ({
+                      ...{ dir, allowed: allowsBatolin(dir), answered: known.has(dir) },
+                    }));
+                },
+            dsh: (s) =>
+              dshOffer(
+                home,
+                s.config_dir ?? join(homeDir, ".dsh"),
+                hosts["dsh"]?.exe ?? null,
+                dshProfilesGiven,
+              ),
+            line: lineGiven === undefined && current === null,
+          });
+        } catch (err) {
+          if (!(err instanceof GaveUp)) throw err;
           lines.close();
-          say("nothing done: you gave up");
+          const nothing = "nothing done: you gave up";
+          if (drawn !== null) drawn.close([nothing]);
+          else say(nothing);
           return EXIT.ok;
         }
       }
-      // Whether their sessions run batolin's commands unasked (4.13): apart from the list, and only
-      // of those neither allowed nor answered for.
-      let keepsAsking = 0;
-      if (interactive && !yes && !several && !allowGiven) {
-        const answered = allowAnswered(home);
-        const all = accounts
-          .filter((a) => a.selected && isDir(a.config_dir))
-          .map(({ config_dir: dir }) => ({
-            ...{ dir, allowed: allowsBatolin(dir), answered: answered.has(dir) },
-          }));
-        const answer = await askAllow(term, all, async (question) => {
-          ctx.stdout.write(question);
-          return lines.next();
-        });
-        if (answer === "interrupted") throw new AbortedError("batolin start", ctx.signal.reason);
-        if (answer === "aborted") {
-          lines.close();
-          say("nothing done: you gave up");
-          return EXIT.ok;
+      if (answers !== null) {
+        const { allow, dsh, declined } = answers;
+        decline(home, declined);
+        for (const a of accounts) if (allow?.yes.includes(a.config_dir)) a.allow = true;
+        if (allow !== null) answeredAllow(home, allow.no);
+        for (const [dir, chosen] of dsh) {
+          const account = realOrSelf(dir);
+          if (chosen.declined !== null) keepProfilesDeclined(home, account, chosen.declined);
         }
-        if (answer !== null) {
-          for (const a of accounts) if (answer.yes.includes(a.config_dir)) a.allow = true;
-          answeredAllow(home, answer.no);
-          keepsAsking = answer.no.length;
-        }
+        drawn?.begin("Setting up");
       }
       // The executables found, recorded first (4.13: a change that cannot be recorded is not made).
       const exes = Object.entries(hosts).flatMap(([host, h]) =>
@@ -1040,6 +1069,7 @@ export function startCommand(deps: StartDeps = {}): Command {
               { signal: ctx.signal },
             )) as { changed: boolean };
             a.scan = r.changed ? "added" : "unchanged";
+            undecline(home, { host: a.host, dir: a.config_dir });
             recorder.changed(`${a.config_dir} taken in`);
           } catch (err) {
             a.scan = "failed";
@@ -1098,20 +1128,17 @@ export function startCommand(deps: StartDeps = {}): Command {
             dshPlugin = await dshProfiles(ctx, {
               client,
               recorder,
-              lines,
-              ask: interactive && !yes,
               dshHome: s.config_dir ?? join(homeDir, ".dsh"),
               exe: hosts["dsh"]?.exe ?? null,
               version: hosts["dsh"]?.version ?? null,
               named: dshProfilesGiven,
+              chosen: answers?.dsh.get(s.config_dir ?? join(homeDir, ".dsh"))?.profiles ?? [],
               say,
             });
             if (dshPlugin.failed) failed = true;
             s.seat_profile = await dshSeatProfile(ctx, {
               home,
               recorder,
-              lines,
-              ask: interactive && !yes,
               chosen: values["dsh-seat-profile"] === true,
               dshHome: s.config_dir ?? join(homeDir, ".dsh"),
               exe: dshPlugin.dsh?.path ?? null,
@@ -1143,6 +1170,7 @@ export function startCommand(deps: StartDeps = {}): Command {
               { signal: ctx.signal },
             )) as { changed: boolean };
             s.scan = r.changed ? "added" : "unchanged";
+            undecline(home, { host: s.host, dir: null });
             recorder.changed(`${s.host} turned on`);
           } catch (err) {
             s.scan = "failed";
@@ -1162,19 +1190,7 @@ export function startCommand(deps: StartDeps = {}): Command {
 
       // 3. The current line: asked only while it was never set (4.13); --line sets it any time;
       // with --yes or not in a terminal, never set becomes default.
-      const current = status.current_line ?? null;
-      let line: string;
-      if (lineGiven !== undefined) line = lineGiven;
-      else if (current !== null) line = current;
-      else if (interactive && !yes && !several) {
-        const asked = await askLine(term, lines);
-        if (asked === null) {
-          lines.close();
-          say("the current line is not set: you gave up (batolin line use <line> sets it)");
-          return EXIT.ok;
-        }
-        line = asked;
-      } else line = "default";
+      const line = lineGiven ?? current ?? answers?.line ?? "default";
       if (lineGiven !== undefined || current === null) {
         let rulesFile: string | null = null;
         const path = join(home, rulesFileOf(line));
@@ -1211,9 +1227,9 @@ export function startCommand(deps: StartDeps = {}): Command {
             : rulesFile === null
               ? ""
               : ` (rules: ${rulesFile})`;
-        say(`current line: ${line}${rules}`);
+        say(`default line: ${line}${rules}`);
       } else {
-        say(`current line: ${line} (batolin line use <line> changes it)`);
+        say(`default line: ${line} (batolin line use <line> changes it)`);
       }
 
       lines.close();
@@ -1221,8 +1237,14 @@ export function startCommand(deps: StartDeps = {}): Command {
       // 4. doctor.
       const check = await quietly(ctx, doctor, {});
       const found = doctorFindings(check.result);
-      if (found.length === 0) say("check: no problems");
-      else for (const f of found) say(`check: ${f}`);
+      drawn?.pause();
+      if (found.length === 0 && drawn !== null) drawn.step("Check", ["no problems"]);
+      else if (found.length === 0) say("check: no problems");
+      else if (drawn !== null) {
+        drawn.begin("Check");
+        for (const f of found) say(f);
+        drawn.pause();
+      } else for (const f of found) say(`check: ${f}`);
 
       // 5. Several computers: asked once, of a person in a terminal, nothing wrong here.
       let lineNow = line;
@@ -1233,7 +1255,21 @@ export function startCommand(deps: StartDeps = {}): Command {
         const before = (await partOf(client, home, ctx.signal)) !== null || answeredLater(home);
         const wrong = check.code !== EXIT.ok && check.code !== EXIT.problems;
         if (several || (!before && !wrong && check.code !== EXIT.problems)) {
-          const r = await severalComputers(ctx, { home, line, say }, deps.several);
+          const choose: SeveralDeps["choose"] = async (_ctx, title, options, about) => {
+            // The default is said beside it, and not again in what was answered.
+            const choices = options.map((o) => {
+              const label = o.replace(/ \(default\)$/, "");
+              return label === o ? { label } : { label, hint: "default" };
+            });
+            const at = await (drawn as Steps).one({ title, ...about }, choices);
+            if (at === "interrupted") throw new AbortedError("batolin start", ctx.signal.reason);
+            return typeof at === "number" ? at : null;
+          };
+          const r = await severalComputers(
+            ctx,
+            { home, line, say },
+            { ...(drawn === null ? {} : { choose }), ...deps.several },
+          );
           if (r.failed) failed = true;
           const now = (await client.request("local.status", {}, { signal: ctx.signal })) as {
             current_line?: string | null;
@@ -1244,25 +1280,36 @@ export function startCommand(deps: StartDeps = {}): Command {
       }
 
       // 6. What next.
+      const last: string[] = [];
       const unasked = accounts.filter((a) => a.allowed === "added").length;
       const inThese = (n: number) => (n === 1 ? "1 account" : `${n} accounts`);
-      if (unasked > 0)
-        say(
+      // What was asked in this run, with how to change it, is not said again.
+      const asked = answers?.allow != null;
+      if (unasked > 0 && !asked)
+        last.push(
           `batolin's commands: sessions of ${inThese(unasked)} run them without asking (take it back: batolin account allow-batolin --undo)`,
         );
-      if (keepsAsking > 0)
-        say(
-          `batolin's commands: Claude Code keeps asking in ${inThese(keepsAsking)} (change it: batolin account allow-batolin)`,
-        );
-      if (interactive && !yes && singles.some((s) => s.seat_profile === "skipped"))
-        say(
-          "A dsh profile for the seats batolin starts, if you want one: batolin start --dsh-seat-profile",
-        );
-      if (hint) say(`Several computers used together: ${SEVERAL}`);
-      if (!stopped)
-        say(
-          `Next: in each session (other accounts' too), say "join batolin's line ${lineNow} as <name>", or rename it to ${lineNow}:<name> (in Claude Code, /rename ${lineNow}:<name>); in a session, batolin guide shows how to use batolin.`,
-        );
+      if (hint) last.push(`Several computers used together: ${SEVERAL}`);
+      const well = !failed && !stopped && check.code === EXIT.ok;
+      if (drawn !== null) {
+        drawn.close(last, {
+          ready: well ? "batolin is ready." : null,
+          next: stopped
+            ? null
+            : {
+                how: "Next: in each session, say",
+                what: `join batolin's line ${lineNow} as <name>`,
+                more: "More: batolin guide",
+              },
+        });
+      } else {
+        if (!stopped) {
+          last.push(
+            `Next: in each session (other accounts' too), say "join batolin's line ${lineNow} as <name>", or rename it to ${lineNow}:<name> (in Claude Code, /rename ${lineNow}:<name>); in a session, batolin guide shows how to use batolin.`,
+          );
+        }
+        for (const text of last) say(text);
+      }
       const json = {
         local: { pid: status.pid, version: status.version, replaced },
         ...(hub === null || hub.state === "none" ? {} : { hub }),
@@ -1321,150 +1368,6 @@ export function doctorFindings(result: unknown): string[] {
   return shown;
 }
 
-/** How an account was found, in words for the list. */
-const FOUND_BY: Record<FoundBy, string> = {
-  // Locked in the list: the default account is always in (space does nothing on it).
-  default: "the default account, always in",
-  scan: "taken in before",
-  resident: "a running session uses it",
-  env: "set in this environment",
-  home: "found under your home directory",
-  given: "added by you",
-};
-
-/** The host's name as a list's group title. */
-const HOST_TITLE = "Claude Code";
-
-/**
- * Step 2 in a terminal (4.13): the accounts as a checklist grouped by host, with a last entry to
- * add a path; without raw mode, one [Y/n] question each. Selections are changed in place;
- * "aborted" when the person gave up (Ctrl-C, Ctrl-D, the input ending): nothing is written.
- * A signal ends it with AbortedError (the terminal restored first).
- */
-async function pickAccounts(
-  term: Terminal,
-  lines: Lines,
-  accounts: Account[],
-  add: (dir: string, found_by: FoundBy, selected: boolean) => void,
-  homeDir: string,
-  singles: SingleHost[] = [],
-): Promise<"done" | "aborted"> {
-  let cursor = 0;
-  for (;;) {
-    const items = accounts.map((a) => ({
-      label: `${a.config_dir}  (${FOUND_BY[a.found_by]}${isDir(a.config_dir) ? "" : ", not used yet"})`,
-      selected: a.selected,
-      locked: a.found_by === "default",
-    }));
-    // A host with one login: its own group of one item, named by host (4.13).
-    const singleItems = singles.map((s) => ({
-      label: s.blocked === undefined ? s.label : `${s.label}: ${s.blocked}`,
-      selected: s.selected,
-      locked: s.blocked !== undefined,
-    }));
-    const r = await checklist(
-      term,
-      [
-        { title: HOST_TITLE, items },
-        ...singles.map((s, i) => ({
-          title: s.label,
-          items: [singleItems[i] as (typeof singleItems)[number]],
-        })),
-      ],
-      "Add a path…",
-      cursor,
-    );
-    items.forEach((it, i) => {
-      (accounts[i] as Account).selected = it.selected;
-    });
-    singleItems.forEach((it, i) => {
-      (singles[i] as SingleHost).selected = it.selected;
-    });
-    cursor = r.cursor;
-    if (r.ending === "no_raw") return askEach(term, lines, accounts, singles);
-    if (r.ending === "interrupted") throw new AbortedError("batolin start", term.signal.reason);
-    if (r.ending === "aborted" || r.ending === "eof") return "aborted";
-    if (r.ending === "done") return "done";
-    // Add a path: the host first (only one so far: not asked), then the path. Ctrl-C or Ctrl-D
-    // here go back to the list; the input ending gives up.
-    const typed = await typeLine(term, "The account's configuration directory: ");
-    if (typed === "interrupted") throw new AbortedError("batolin start", term.signal.reason);
-    if (typed === "eof") return "aborted";
-    if (typed === null || typed === "no_raw" || typed === "") continue;
-    const dir = real(expandHome(typed, homeDir));
-    if (!isDir(dir)) {
-      term.output.write(
-        `${visible(dir)} does not exist: open Claude Code once with this account first\n`,
-      );
-    } else if (looksLikeAccount(dir)) {
-      add(dir, "given", true);
-    } else {
-      const sure = await typeLine(
-        term,
-        `${dir} does not look like a Claude Code account directory (no projects/ or .claude.json): take it in anyway? [y/N] `,
-      );
-      if (sure === "interrupted") throw new AbortedError("batolin start", term.signal.reason);
-      if (sure === "eof") return "aborted";
-      if (sure === "y" || sure === "yes") add(dir, "given", true);
-    }
-  }
-}
-
-/** Without raw mode: one question each, its default the selection (Enter keeps it). */
-async function askEach(
-  term: Terminal,
-  lines: Lines,
-  accounts: Account[],
-  singles: SingleHost[] = [],
-): Promise<"done" | "aborted"> {
-  for (const s of singles) {
-    if (s.blocked !== undefined) {
-      term.output.write(`${visible(`${s.label}: ${s.blocked}`)}\n`);
-      continue;
-    }
-    term.output.write(`Take in ${s.label}? ${s.selected ? "[Y/n]" : "[y/N]"} `);
-    const answer = await lines.next();
-    if (answer === null) return "aborted";
-    const v = answer.toLowerCase();
-    if (v === "y" || v === "yes") s.selected = true;
-    else if (v === "n" || v === "no") s.selected = false;
-  }
-  for (const a of accounts) {
-    if (a.found_by !== "default") {
-      term.output.write(
-        `Take in ${visible(a.config_dir)} (${FOUND_BY[a.found_by]})? ${a.selected ? "[Y/n]" : "[y/N]"} `,
-      );
-      const answer = await lines.next();
-      if (answer === null) return "aborted";
-      const v = answer.toLowerCase();
-      if (v === "y" || v === "yes") a.selected = true;
-      else if (v === "n" || v === "no") a.selected = false;
-    }
-  }
-  return "done";
-}
-
-/**
- * Step 3's question (4.13), asked once: the current line, which commands that name no line use;
- * not tied to a project or directory. Enter is default. Null when the person gave up.
- */
-async function askLine(term: Terminal, lines: Lines): Promise<string | null> {
-  const prompt =
-    "The current line: commands that do not name a line use it, whatever directory you are in [default]: ";
-  for (;;) {
-    let answer = await typeLine(term, prompt);
-    if (answer === "interrupted") throw new AbortedError("batolin start", term.signal.reason);
-    if (answer === "no_raw") {
-      term.output.write(prompt);
-      answer = await lines.next();
-    }
-    if (answer === null || answer === "eof") return null;
-    if (answer === "") return "default";
-    if (isName(answer)) return answer;
-    term.output.write("a line name is [a-z0-9_-]+, at most 64 bytes\n");
-  }
-}
-
 /** `--exe <host>=auto`: the one chosen before is forgotten, the fixed places looked in again. */
 const AUTO = "auto";
 
@@ -1512,6 +1415,8 @@ async function findHosts(
   given: Record<string, string>,
   say: (text: string) => void,
   systemDirs?: readonly { dir: string; found_by: HostFoundBy }[],
+  /** Not a word of one that is as it was. */
+  brief = false,
 ): Promise<
   Record<
     string,
@@ -1553,15 +1458,19 @@ async function findHosts(
     };
     const wants = lookup.range === null ? "" : ` (batolin needs ${lookup.range})`;
     if (r.host !== null) {
+      const known = recorded[host];
+      if (brief && known?.exe === r.host.exe && known.version === r.host.version) continue;
       const passed = r.tried.filter((x) => x.path !== r.host?.exe);
       const why =
         passed.length === 0
           ? ""
           : `; passed over: ${passed.map((x) => `${x.path} (${x.version ?? "no version"})`).join(", ")}${wants}`;
       const how =
-        r.host.found_by === "given"
+        r.host.found_by === "given" && !brief
           ? `the one you chose; --exe ${host}=auto looks for one again`
-          : r.host.found_by;
+          : r.host.found_by === "given"
+            ? "the one you chose"
+            : r.host.found_by;
       say(`${lookup.command}: ${r.host.exe} (${r.host.version}, ${how})${why}`);
     } else if (r.tried.length > 0) {
       say(
@@ -1588,8 +1497,7 @@ export interface DshPluginStep {
 
 /**
  * The profiles of a dsh account taken in, and batolin's plugin put into those chosen (4.13 step 2,
- * 4.11 "dsh"): asked one by one in a terminal (not chosen unless said), else only those named
- * with --dsh-profile. With no usable dsh, none listed, none put in; failed if some were named.
+ * 4.11 "dsh"): chosen in a terminal (dshOffer; none unless said), or named with --dsh-profile. With no usable dsh, none listed, none put in; failed if some were named.
  * One that has the plugin of an older batolin gets this one's, asked or not: it was chosen once,
  * and nothing else brings it up to date after an upgrade.
  */
@@ -1598,12 +1506,12 @@ async function dshProfiles(
   o: {
     client: Client;
     recorder: SetupRecorder;
-    lines: Lines;
-    ask: boolean;
     dshHome: string;
     exe: string | null;
     version: string | null;
+    /** Those named with --dsh-profile, and those chosen when asked. */
     named: readonly string[];
+    chosen: readonly string[];
     say: (text: string) => void;
   },
 ): Promise<DshPluginStep> {
@@ -1645,14 +1553,7 @@ async function dshProfiles(
       profiles.push({ name, plugin: "installed" });
       continue;
     }
-    let chosen = has || o.named.includes(name);
-    if (!chosen && o.ask) {
-      chosen = await askYes(
-        ctx,
-        o.lines,
-        `Put batolin's plugin into the dsh profile ${name} (for the sessions you open there)? [y/N] `,
-      );
-    }
+    const chosen = has || o.named.includes(name) || o.chosen.includes(name);
     if (!chosen) {
       profiles.push({ name, plugin: "skipped" });
       continue;
@@ -1693,11 +1594,38 @@ async function dshProfiles(
   return { dsh: { path: o.exe, version: o.version }, profiles, failed };
 }
 
+/** The profiles dsh makes from its own templates that no window is opened with. */
+const WINDOWLESS = new Set(["acp", "headless", "sdk", "sdk-preset", "sdk-minimal", "cua-mcp"]);
+
+/**
+ * What a person is asked of a dsh account chosen (4.13 step 2): the profiles without batolin's
+ * plugin. Not dsh's own ones without a window (research/dsh-probes): nobody opens a session with
+ * those. Null when there is no usable dsh to do it with.
+ */
+function dshOffer(
+  home: string,
+  dshHome: string,
+  exe: string | null,
+  named: readonly string[],
+): DshOffer | null {
+  if (exe === null) return null;
+  const account = realOrSelf(dshHome);
+  const installed = new Set(new AccountRefs(home).profilesOf("dsh", account));
+  return {
+    dshHome,
+    profiles: profileNames(dshHome).filter(
+      (n) =>
+        !installed.has(n) && !named.includes(n) && n !== DEFAULT_DSH_PROFILE && !WINDOWLESS.has(n),
+    ),
+    declined: profilesDeclined(home, account),
+  };
+}
+
 /**
  * 4.13 step 2 "dsh 的专用 profile" (decision 0041): for a dsh account taken in whose
  * `profiles/batolin` is not there, that profile made from dsh's `sdk` template for the seats
- * batolin starts, if chosen: asked in a terminal (no by default), else only with
- * --dsh-seat-profile; declined, it is not asked again for that account. One there is never
+ * batolin starts, if chosen: asked in a terminal (dshOffer; no by default), or with
+ * --dsh-seat-profile. One there is never
  * offered nor made again (dsh would replace it, a person's changes lost). Null: not offered.
  */
 async function dshSeatProfile(
@@ -1705,8 +1633,6 @@ async function dshSeatProfile(
   o: {
     home: string;
     recorder: SetupRecorder;
-    lines: Lines;
-    ask: boolean;
     chosen: boolean;
     dshHome: string;
     exe: string | null;
@@ -1720,18 +1646,7 @@ async function dshSeatProfile(
     o.say(`dsh: no usable dsh found, so profile ${name} is not made`);
     return "failed";
   }
-  let chosen = o.chosen;
-  const account = realOrSelf(o.dshHome);
-  if (!chosen && o.ask && !seatProfileDeclined(o.home, account)) {
-    chosen = await askYes(
-      ctx,
-      o.lines,
-      `Make the dsh profile ${name} in ${o.dshHome}, for the seats batolin starts? [y/N] `,
-    );
-    // Asked once for each account (4.13 step 2); an input that ended (Ctrl-D) is no answer.
-    if (!chosen && !o.lines.over) declineSeatProfile(o.home, account);
-  }
-  if (!chosen) return "skipped";
+  if (!o.chosen) return "skipped";
   const dir = join(o.dshHome, "profiles", name);
   await o.recorder.before([dir], [{ host: "dsh", config_dir: o.dshHome, action: "add" }]);
   const problem = await createDshProfile(ctx, o.exe, o.dshHome, name);
