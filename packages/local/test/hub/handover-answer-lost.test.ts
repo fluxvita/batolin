@@ -25,7 +25,7 @@ import { LOOPBACK_TOO } from "./lan-rig.ts";
 // (5.11): two computers on one machine (lan-network.ts), everything as a person runs it. The old
 // hub runs in this process, and its connections are cut at that very moment: once it has taken
 // the commit, before the answer is out; or as the commit comes, not taken. Then the same hand-over
-// done, and the hub handed back.
+// done. (A hub handed back: hub-handed-back.test.ts.)
 
 type Cut = "the answer" | "the commit";
 
@@ -180,60 +180,4 @@ describe("a hand-over whose connection goes at its commit (5.11)", () => {
       assert.deepEqual([box.seeks(), laptop.seeks()], [0, 0], "no hub looked for");
     });
   }
-});
-
-describe("a hub handed over, then back within its hub.moved's life (5.11)", () => {
-  // box keeps its old hub for as long as its hub.moved lives (7 days), to tell the devices still
-  // to come where the network went; until then it takes no hub back.
-  //
-  // Fails if hub accept on box is not refused as a hub already; or if, refused, anything has
-  // changed: laptop's hub not serving, or frozen, its epoch another, box's record of the hand-over
-  // gone, box off laptop's hub, or messages not getting through.
-  it("refused on the computer it came from, and nothing changed", {
-    timeout: 180_000,
-  }, async (t) => {
-    const o = await handedOver(t, null);
-    const { box, laptop, accept } = o;
-    const accepted = await accept();
-    assert.equal(accepted.code, EXIT.ok, accepted.stdout + accepted.stderr);
-    await goesOn(o, "handed over");
-
-    const state = async (c: Computer) => {
-      const s = await hubStatus(hubDir(c.home));
-      return s === null
-        ? null
-        : { running: s.running, epoch: s.epoch, away: s.moved_away, here: s.handover };
-    };
-    const before = [await state(box), await state(laptop), box.cloudFile(), laptop.cloudFile()];
-    // The hub's own device goes by the computer's name.
-    const name = box.cloudFile()?.device_name as string;
-    const handed = await laptop.cli([
-      "hub",
-      "handover",
-      name,
-      "--passphrase-file",
-      laptop.passFile,
-    ]);
-    assert.equal(handed.code, EXIT.ok, handed.stdout + handed.stderr);
-    const place = await newHubPlace();
-    const at = place.address.includes(":") ? `[${place.address}]` : place.address;
-    const refused = await box.cli([
-      "hub",
-      "accept",
-      "--listen",
-      `${at}:${place.port}`,
-      "--same-user",
-      "--passphrase-file",
-      box.passFile,
-    ]);
-    assert.equal(refused.code, EXIT.error, refused.stdout + refused.stderr);
-    assert.match(refused.stderr, /not_allowed: this machine is a hub already/);
-    assert.deepEqual(
-      [await state(box), await state(laptop), box.cloudFile(), laptop.cloudFile()],
-      before,
-      "as before",
-    );
-    assert.equal(await serves(laptop), true);
-    await goesOn(o, "refused");
-  });
 });
