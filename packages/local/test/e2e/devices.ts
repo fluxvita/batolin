@@ -55,6 +55,8 @@ export interface Ran {
 export interface Answer {
   when: RegExp;
   type: string | ((match: RegExpExecArray) => string | Promise<string>);
+  /** Asked by some versions only: passed over once the next one is. */
+  optional?: true;
 }
 
 export interface RunOptions {
@@ -247,7 +249,12 @@ export function devices(t: TestContext): Devices {
     };
     const answer = async () => {
       for (let next = answers[0]; next !== undefined; next = answers[0]) {
-        const m = next.when.exec(out.all.slice(from));
+        let m = next.when.exec(out.all.slice(from));
+        if (m === null && next.optional === true && answers[1] !== undefined) {
+          m = answers[1].when.exec(out.all.slice(from));
+          if (m !== null) next = answers[1];
+          if (m !== null) answers.shift();
+        }
         if (m === null) return;
         from += m.index + m[0].length;
         answers.shift();
@@ -288,7 +295,7 @@ export function devices(t: TestContext): Devices {
     if (wrong !== null) throw wrong;
     assert.ok(!late, `${argv.join(" ")} on ${name}: not done in ${(o.ms ?? COMMAND_MS) / 1000} s`);
     assert.deepEqual(
-      answers.map((a) => String(a.when)),
+      answers.filter((a) => a.optional !== true).map((a) => String(a.when)),
       [],
       `questions ${argv.join(" ")} did not ask on ${name}\n${said}`,
     );

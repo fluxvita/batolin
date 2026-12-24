@@ -75,9 +75,9 @@ async function run(
   });
   const asked: string[] = [];
   lineRemoveHooks.interactive = () => person !== null;
-  lineRemoveHooks.ask = async (_ctx, question) => {
+  lineRemoveHooks.yes = async (_ctx, question) => {
     asked.push(question);
-    return person?.says ?? null;
+    return person?.says === "y";
   };
   let offered: readonly string[] = [];
   lineRemoveHooks.choose = async (_ctx, title, options) => {

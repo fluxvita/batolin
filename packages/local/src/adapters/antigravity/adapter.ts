@@ -909,7 +909,9 @@ export function observedOf(
   if (RUNNING.has(c.status)) return { host_status: "busy", host_state: "working" };
   if (c.status !== "CASCADE_RUN_STATUS_IDLE") return null;
   return c.notFullyIdle
-    ? { host_status: "busy", host_state: "working" }
+    ? // Only something in the background is left: told apart from a turn that runs, for a
+      // conversation that waits for its messages by a command of its own (4.11).
+      { host_status: "busy", host_state: "idle" }
     : { host_status: "idle", host_state: "idle" };
 }
 

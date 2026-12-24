@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { type Device, type Devices, PASS } from "./devices.ts";
+import { type Answer, type Device, type Devices, PASS } from "./devices.ts";
 
 // The steps the tests of several devices share (devices.ts), each as a person takes it: the hub
 // started on box, laptop joined to it, the line team on both, a seat.
 
 // Up to 0.2.3 it is said to be this device's confirm key's: a released batolin may be asking.
-const PASSPHRASE =
-  /(Your batolin passphrase on this computer|Passphrase of this device's confirm key), to confirm it: $/;
+export const PASSPHRASE =
+  /(Your batolin passphrase on this computer|Passphrase of this device's confirm key), to confirm it( \(Enter alone: not now\))?: $/;
+// Up to 0.2.3 a proposal of one's own is asked about first; since then the passphrase alone confirms
+// it.
 const CONFIRM_NOW = /Confirm it now with this device's confirm key\?.*\[y\/r\/N\] $/;
 
 /** The line's status as `batolin status` gives it: the seats, by name. */
@@ -23,8 +25,8 @@ export const cloud = async (d: Device) =>
   (await d.json<{ cloud: Cloud }>(["local", "status"])).cloud;
 
 /** A proposal confirmed on the spot: "y", then the passphrase. */
-export const CONFIRMED = [
-  { when: CONFIRM_NOW, type: "y" },
+export const CONFIRMED: Answer[] = [
+  { when: CONFIRM_NOW, type: "y", optional: true },
   { when: PASSPHRASE, type: PASS },
 ];
 
@@ -100,7 +102,7 @@ export function joined(
       box.ok(["device", "approve", userCode], {
         answers: [
           {
-            when: /Is "(.+)" at hand, and does it show the check code (\S+)\? \[y\/N\] $/,
+            when: /Is "(.+)" at hand, and does it show the check code (\S+)\?[^◇]*$/,
             type: (m) => {
               assert.deepEqual([m[1], m[2]], [laptop.name, shown], `as ${laptop.name} shows it`);
               return "y";
@@ -122,7 +124,7 @@ export function joined(
             type: PASS,
           },
           {
-            when: /This device was approved into the account (\S+)\. Is it yours\? \[y\/N\] $/,
+            when: /This device was approved into the account (\S+)\. Is it yours\?[^◇]*$/,
             type: (m) => {
               assert.equal(m[1], "lan:julian");
               return "y";

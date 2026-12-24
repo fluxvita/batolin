@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
+import { yesNo } from "../src/cli/asking.ts";
 import { type CommandContext, EXIT, UsageError } from "../src/cli/command.ts";
 import {
-  askInTerminal,
   deviceApproveCommand,
   looksLikeCheckCode,
   userCodeOf,
@@ -536,7 +536,13 @@ describe("asking in the terminal (4.13)", () => {
       },
     });
     const stop = new AbortController();
-    const ctx = { stdin: input, stdout: output, signal: stop.signal } as unknown as CommandContext;
+    const ctx = {
+      env: {},
+      stdin: input,
+      stdout: output,
+      stderr: output,
+      signal: stop.signal,
+    } as unknown as CommandContext;
     return { ctx, input, stop };
   }
   const tick = () => new Promise((r) => setImmediate(r));
@@ -552,27 +558,33 @@ describe("asking in the terminal (4.13)", () => {
       ["n\r", false],
       ["nay\r", false],
       ["yess\r", false],
+      // A check code typed in its place, a y in it.
+      ["MY72B-18J9Y\r", false],
+      ["YB72B-18J9Y\r", false],
+      ["yb\x7f\r", true],
+      ["y\x1b[B\r", false],
+      ["\x1b[A\r", true],
     ] as const) {
       const x = tty();
-      const answer = askInTerminal(x.ctx, "Is it?");
+      const answer = yesNo(x.ctx, "Is it?");
       await tick();
       x.input.write(typed);
       assert.equal(await answer, want, JSON.stringify(typed));
     }
     const ended = tty();
-    const eof = askInTerminal(ended.ctx, "Is it?");
+    const eof = yesNo(ended.ctx, "Is it?");
     await tick();
     ended.input.end();
     assert.equal(await eof, false, "the input ended");
     const cut = tty();
-    const interrupted = askInTerminal(cut.ctx, "Is it?");
+    const interrupted = yesNo(cut.ctx, "Is it?");
     await tick();
     cut.stop.abort();
-    assert.equal(await interrupted, false, "interrupted");
+    await assert.rejects(interrupted, { name: "AbortError" });
     const ctrlC = tty();
-    const quit = askInTerminal(ctrlC.ctx, "Is it?");
+    const quit = yesNo(ctrlC.ctx, "Is it?");
     await tick();
     ctrlC.input.write("y\x03");
-    assert.equal(await quit, false, "Ctrl-C");
+    await assert.rejects(quit, { name: "AbortError" });
   });
 });
