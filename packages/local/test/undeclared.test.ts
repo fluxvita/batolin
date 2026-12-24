@@ -314,6 +314,28 @@ describe("a seat gone from config.json (4.8, 0051)", () => {
     }
   });
 
+  // Fails if, with no valid config.json at all, a seat it had declared is taken for gone: what is
+  // declared is not known then, so its messages are taken as before.
+  it("no valid config.json: messages to the seat still taken", async (t) => {
+    const s = await serve(t, [MANUAL]);
+    const first = await s.run();
+    const caps = { push: [], take: [], confirms: false };
+    const session = { host: "claude-code", sessionId: "s1", hostPid: null, hostStart: null };
+    const { identities } = first.store;
+    identities.endInstance(identities.newInstance("default", "dev", "declared", caps, session).seq);
+    await until(() => first.store.declaredNames.get("default", "dev") !== null);
+    first.local.stop();
+    writeFileSync(s.file, "{ not JSON", { mode: 0o600 });
+    const again = await s.run();
+    assert.equal(again.local.undeclared?.withdrawn("default", "dev"), false);
+    ok(await again.send("one"));
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(again.store.messaging.queueOf("default", "dev", ["queued"]).length, 1);
+    s.write([MANUAL]);
+    ok(await again.send("two"));
+    assert.equal(again.expired().length, 0);
+  });
+
   // Fails if a declaration taken out while no local process ran leaves the name behind; or if
   // anything goes while config.json is not valid.
   it("taken out while nothing ran; and nothing while config.json is invalid", async (t) => {
