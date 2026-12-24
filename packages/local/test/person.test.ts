@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { DEFAULT_RULES } from "@fluxvita/batolin-protocol/rules.ts";
+import { declaration as dshDeclaration } from "../src/adapters/dsh/declaration.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { batchKind, NOTE, PERSON_NOTE } from "../src/local/format.ts";
@@ -16,6 +17,26 @@ assertNotRoot();
 // msg.publish to a seat, how it goes into the session, and the seat's answer to person.local.
 
 const TAKES: Capabilities = { push: [], take: ["turn", "passive"], confirms: false };
+
+const cli = async (
+  argv: string[],
+  env: NodeJS.ProcessEnv,
+  o: { tty?: boolean; session?: boolean } = {},
+) => {
+  const got = { out: "", err: "" };
+  const [stdout, stderr] = [new PassThrough(), new PassThrough()];
+  if (o.tty === true) Object.assign(stderr, { isTTY: true });
+  stdout.on("data", (d: Buffer) => {
+    got.out += d.toString();
+  });
+  stderr.on("data", (d: Buffer) => {
+    got.err += d.toString();
+  });
+  const io = { env, stdin: Readable.from(["hello\n"]), stdout, stderr };
+  const exit = await main(argv, { ...io, inHostSession: async () => o.session === true }, COMMANDS);
+  await new Promise((r) => setImmediate(r));
+  return { code: exit, ...got };
+};
 
 async function rig(t: TestContext, rules?: Record<string, unknown>) {
   const w = await world(t, rules, (store) => ({
@@ -52,6 +73,8 @@ describe("an operator's msg.publish (0042)", () => {
     assert.equal(w.store.getMessage(both)?.deliver, "turn", "as written");
     assert.equal(w.store.messaging.delivery(both, "dev")?.urgent, true);
     assert.equal(code(await write({ dedup_key: "k" })), "bad_request");
+    // A seat's only (4.14): nobody would be told, a person having no seat to be told in.
+    assert.equal(code(await write({ notify: true })), "bad_request");
   });
 
   // Fails if a person can write to anything but a seat, or an unclaimed session or an adapter
@@ -152,6 +175,34 @@ describe("the seat's answer (person.local)", () => {
     assert.equal(code(await dev.request("msg.publish", other)), "not_allowed");
   });
 
+  // Fails if batolin reply, or a host's tool that sends for the seat (dsh's), does not find its way to
+  // the person from the message alone.
+  it("by batolin reply, and by a host's tool", async (t) => {
+    const { w, write } = await rig(t);
+    const { id } = ok(await write()) as { id: string };
+    const { credential } = w.store.identities.issueCredential("seat", "default", "dev");
+    const env = { BATOLIN_HOME: w.sb.home, BATOLIN_CREDENTIAL: credential, PATH: "/usr/bin:/bin" };
+    const r = await cli(["reply", id.slice(-8)], env);
+    assert.equal(r.code, EXIT.ok, r.err);
+    const m = w.store.getMessage(r.out.trim());
+    assert.deepEqual([m?.subject, m?.reply_to, m?.body], ["person.local", id, "hello\n"]);
+
+    const session = { host: "dsh", sessionId: "s1", hostPid: null, hostStart: null };
+    const i = w.store.identities.newInstance("default", "dev", "operator", TAKES, session);
+    const again = ok(await write()) as { id: string };
+    const tool = await w.open({
+      client: { kind: "adapter", version: "9.9" },
+      adapter: dshDeclaration(),
+    });
+    const sent = ok(
+      await tool.request("adapter.publish", {
+        ...{ line: "default", seat: "dev", instance: i.instance },
+        ...{ reply_to: again.id, body: "done" },
+      }),
+    );
+    assert.equal(w.store.getMessage(sent["id"] as string)?.subject, "person.local");
+  });
+
   // Fails if rules that name what a seat may publish let it answer its person all the same: the
   // rules are the owner's.
   it("not where the rules do not let it", async (t) => {
@@ -172,30 +223,6 @@ describe("the seat's answer (person.local)", () => {
 });
 
 describe("batolin send by a person", () => {
-  const cli = async (
-    argv: string[],
-    env: NodeJS.ProcessEnv,
-    o: { tty?: boolean; session?: boolean } = {},
-  ) => {
-    const got = { out: "", err: "" };
-    const [stdout, stderr] = [new PassThrough(), new PassThrough()];
-    if (o.tty === true) Object.assign(stderr, { isTTY: true });
-    stdout.on("data", (d: Buffer) => {
-      got.out += d.toString();
-    });
-    stderr.on("data", (d: Buffer) => {
-      got.err += d.toString();
-    });
-    const io = { env, stdin: Readable.from(["hello\n"]), stdout, stderr };
-    const exit = await main(
-      argv,
-      { ...io, inHostSession: async () => o.session === true },
-      COMMANDS,
-    );
-    await new Promise((r) => setImmediate(r));
-    return { code: exit, ...got };
-  };
-
   // Fails if a script sends as the person without being told to, or a person at a terminal cannot;
   // or if their message is not a person's.
   it("in a terminal, or with --as-person; never without either", async (t) => {

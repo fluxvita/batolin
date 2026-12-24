@@ -1387,6 +1387,7 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
       return {
         ...{ id: "01JABCDEFGHJKMNPQRSTVWXYZ0", deliveries },
         ...(to.length === 1 ? { near_limit: near } : {}),
+        ...(params["notify"] === true ? { notify: true } : {}),
       };
     }
     return {};
@@ -1422,15 +1423,22 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
     seat: "review",
     connected: true,
   });
-  const sent = await publish({ session_id: S2, action: "send", to: "orch", text: "hi" });
+  const sent = await publish({
+    ...{ session_id: S2, action: "send", to: "orch", text: "hi", notify: true },
+  });
   assert.equal(sent["id"], "01JABCDEFGHJKMNPQRSTVWXYZ0");
   const several = await publish({ session_id: S2, action: "send", to: "topic.build", text: "hi" });
   const reply = await publish({
-    ...{ session_id: S2, action: "reply", id: "WXYZ0", text: "done", urgent: true },
+    ...{ session_id: S2, action: "reply", id: "WXYZ0", text: "done", urgent: true, notify: true },
   });
   // Whom it went to, for the tool's card: one seat, never a guess among several.
   assert.deepEqual([reply["to"], several["to"]], ["orch", undefined]);
   assert.deepEqual([reply["urgent"], several["urgent"]], [true, undefined]);
+  // Told when it is finished (4.14): a send's, and said only when the local process took it.
+  assert.deepEqual(
+    [sent["notify"], several["notify"], reply["notify"]],
+    [true, undefined, undefined],
+  );
   // What the usage limits do to it (4.10), in words; nothing when there is plenty.
   assert.deepEqual(
     [reply["note"], several["note"]],
@@ -1438,7 +1446,10 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
   );
   const asked = p.ops("adapter.publish").map((o) => o.params);
   assert.deepEqual(asked, [
-    { line: "default", seat: "review", instance: "2.1", subject: "seat.orch", body: "hi" },
+    {
+      ...{ line: "default", seat: "review", instance: "2.1", subject: "seat.orch", body: "hi" },
+      notify: true,
+    },
     { line: "default", seat: "review", instance: "2.1", subject: "topic.build", body: "hi" },
     {
       ...{ line: "default", seat: "review", instance: "2.1", reply_to: "WXYZ0", body: "done" },

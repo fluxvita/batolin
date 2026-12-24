@@ -40,6 +40,7 @@ export const CLEARED: readonly string[] = [
   "deliveries",
   "departures",
   "ending_lines",
+  "finish_waits",
   "former_lines",
   "instances",
   "joins",
