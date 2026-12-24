@@ -25,6 +25,7 @@ import {
 import { discover, type Found } from "../hub/lan/mdns/service.ts";
 import {
   type AddressCheck,
+  checkAnyMoved,
   checkMoved,
   type MovedContent,
   movedAddressProblem,
@@ -681,12 +682,14 @@ export class CloudLink {
   }
 
   /**
-   * 5.11 "地址变了": a LAN hub not reached at its pinned address, looked for by mDNS (at most
-   * once a backoff interval). Each hub found for this network is tried on a connection that only
-   * observes: the certificate pinned, only the address is changed; another, its GET /lan/moved
-   * must be a hub.moved the pinned hub signed, later, unexpired, for this very certificate, and
-   * only then is it pinned. Until one of these holds, nothing else goes on that connection (no
-   * token, no proof). What is followed is written to cloud.json and read again.
+   * 5.11 "地址变了": a LAN hub not reached at its pinned address, looked for (at most once a
+   * backoff interval): first at that very address, where a hub that moved away and came back
+   * presents another certificate, then by mDNS, which not every network lets pass. Each hub
+   * found for this network is tried on a connection that only observes: the certificate
+   * pinned, only the address is changed; another, its GET /lan/moved must be a hub.moved the
+   * pinned hub signed, later, unexpired, for this very certificate, and only then is it
+   * pinned. Until one of these holds, nothing else goes on that connection (no token, no
+   * proof). What is followed is written to cloud.json and read again.
    */
   private async seek(): Promise<void> {
     const file = this.current?.file;
@@ -705,14 +708,20 @@ export class CloudLink {
     this.seeking = true;
     this.nextSeek = now + this.seekGap;
     this.seekGap = Math.min(this.seekGap * 2, SEEK_MAX_MS);
+    const addressCheck = this.o.movedAddress ?? movedAddressProblem;
     try {
+      if (addressCheck(file.origin) === null) {
+        const live = { on: true };
+        const back = await this.within(this.tryFound(file, file.origin, live), SEEK_TRY_MS);
+        live.on = false;
+        if (back === true) return;
+      }
       const found = await this.within(
         (this.o.findHub?.discover ?? (() => discover()))(),
         SEEK_TRY_MS,
       );
       if (found === TIMED_OUT) return;
       const deadline = this.now() + SEEK_DEADLINE_MS;
-      const addressCheck = this.o.movedAddress ?? movedAddressProblem;
       const pinned10 = (file.fingerprint ?? "").slice(0, 10);
       // Those advertising the pinned certificate first (the cheap case), then the others.
       const ordered = [...found].sort(
@@ -724,7 +733,10 @@ export class CloudLink {
         const host = hub.address.includes(":") ? `[${hub.address}]` : hub.address;
         const origin = `https://${host}:${hub.port}`;
         // Only an address a hub may be at (moved.ts: not loopback, multicast, link-local, …).
-        if (origin === file.origin || addressCheck(origin) !== null) continue;
+        if (addressCheck(origin) !== null) continue;
+        // The pinned hub where it was: nothing new there. Another certificate at the same
+        // address is looked at like any other: the hub moved away and came back.
+        if (origin === file.origin && hub.fingerprint10 === pinned10) continue;
         // Each bounded: one that holds the connection, or never answers, gives way to the next;
         // whatever it does after its time is not taken.
         const live = { on: true };
@@ -781,11 +793,13 @@ export class CloudLink {
       const fingerprint = certificateFingerprint(seen.certificate);
       let next: CloudFile;
       if (fingerprint === file.fingerprint) {
+        // The hub pinned, where it was: nothing to follow there.
+        if (origin === file.origin) return false;
         // The hub pinned, at another address: only the address changes.
         next = { ...file, origin };
       } else {
         const moved = await seen.moved();
-        const checked = checkMoved(
+        const checked = checkAnyMoved(
           moved,
           {
             certificate: Buffer.from(file.certificate as string, "base64url"),

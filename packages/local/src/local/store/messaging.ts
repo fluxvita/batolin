@@ -38,6 +38,8 @@ export interface NewDelivery {
   bytes: number;
   /** 4.6 items 1–3, fixed at accept. */
   ceiling: DeliveryMode;
+  /** It does not wait to go along with others (4.6 `urgent`, taken so here). */
+  urgent?: boolean;
 }
 
 export interface Delivery extends NewDelivery {
@@ -45,6 +47,8 @@ export interface Delivery extends NewDelivery {
   line: string;
   stage: Stage;
   attempts: number;
+  /** When it was first queued here (4.6 "攒一下再送"); a failed attempt does not change it. */
+  queuedAt: string;
   /** The mode it was handed over with; null until handed. */
   modeUsed: DeliveryMode | null;
   /** Handed to a host that confirms: an inbox.ack decides it. */
@@ -58,6 +62,23 @@ export interface Delivery extends NewDelivery {
    * can confirm too), or null.
    */
   turnStartedAt: string | null;
+  /** Its one more round after it stopped at `failed` (4.14): 1 owed, 2 given; 0 neither. */
+  again: number;
+  /** Its sender was told that it stopped at `failed` (1), and how it ended (2). */
+  told: number;
+}
+
+/**
+ * Whether the sender was told not to send it again yet (it stopped, and is tried once more) and has
+ * not heard how it ended: it is told, whatever way it ends (4.14).
+ */
+export function owesOutcome(d: Pick<Delivery, "told" | "again">): boolean {
+  return d.told === 1 && d.again !== 0;
+}
+
+/** Whether it stopped at `failed`, and its sender was told that it will not be delivered (4.14). */
+export function knownUndelivered(d: Pick<Delivery, "stage" | "told" | "again">): boolean {
+  return d.stage === "failed" && d.told > 0 && d.again !== 1;
 }
 
 /** One delivery handed over: which, and with what mode. */
@@ -86,6 +107,8 @@ const UNFINISHED_SQL =
 const COUNTED_SQL = COUNTED.map((s) => `'${s}'`).join(", ");
 
 export class Messaging {
+  /** Deliveries were marked unconfirmed (4.14); maybe inside a transaction not committed yet. */
+  onUnconfirmed: () => void = () => {};
   private readonly db: DatabaseSync;
   private readonly now: () => number;
 
@@ -290,11 +313,21 @@ export class Messaging {
   insertDeliveries(messageId: string, line: string, deliveries: readonly NewDelivery[]): void {
     const ts = this.ts();
     const put = this.db.prepare(
-      `INSERT INTO deliveries (message_id, line, seat, sender, bytes, ceiling, stage, updated)
-       VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)`,
+      `INSERT INTO deliveries (message_id, line, seat, sender, bytes, ceiling, stage, updated, queued_at, urgent)
+       VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
     );
     for (const d of deliveries) {
-      put.run(messageId, line, d.seat, d.sender, d.bytes, d.ceiling, ts);
+      put.run(
+        messageId,
+        line,
+        d.seat,
+        d.sender,
+        d.bytes,
+        d.ceiling,
+        ts,
+        ts,
+        d.urgent === true ? 1 : 0,
+      );
     }
   }
 
@@ -341,6 +374,17 @@ export class Messaging {
     return rows;
   }
 
+  /** How many messages on `line` have a delivery not finished (line.remove's `queued`). */
+  unfinishedOn(line: string): number {
+    const r = this.db
+      .prepare(
+        `SELECT count(DISTINCT message_id) AS n FROM deliveries
+         WHERE line = ? AND stage IN ('queued', 'handed', 'unconfirmed', 'failed')`,
+      )
+      .get(line) as { n: number };
+    return Number(r.n);
+  }
+
   /** Removes deliveries (the rules no longer allow them, 4.4); inside the caller's transaction. */
   dropDeliveries(rows: readonly { messageId: string; seat: string }[]): void {
     const del = this.db.prepare("DELETE FROM deliveries WHERE message_id = ? AND seat = ?");
@@ -348,18 +392,24 @@ export class Messaging {
   }
 
   /**
-   * A seat's counts for its state object (4.7): `undelivered` (queued, held ones included) and
-   * `unconfirmed`.
+   * A seat's counts for its state object (4.7): `undelivered` (queued, held ones included),
+   * `unconfirmed`, and `failed` (stopped there).
    */
-  counts(line: string, seat: string): { undelivered: number; unconfirmed: number } {
+  counts(line: string, seat: string): { undelivered: number; unconfirmed: number; failed: number } {
     const r = this.db
       .prepare(
         `SELECT coalesce(sum(stage = 'queued'), 0) AS undelivered,
-           coalesce(sum(stage = 'unconfirmed'), 0) AS unconfirmed
-         FROM deliveries WHERE line = ? AND seat = ? AND stage IN ('queued', 'unconfirmed')`,
+           coalesce(sum(stage = 'unconfirmed'), 0) AS unconfirmed,
+           coalesce(sum(stage = 'failed'), 0) AS failed
+         FROM deliveries
+         WHERE line = ? AND seat = ? AND stage IN ('queued', 'unconfirmed', 'failed')`,
       )
-      .get(line, seat) as { undelivered: number; unconfirmed: number };
-    return { undelivered: Number(r.undelivered), unconfirmed: Number(r.unconfirmed) };
+      .get(line, seat) as { undelivered: number; unconfirmed: number; failed: number };
+    return {
+      undelivered: Number(r.undelivered),
+      unconfirmed: Number(r.unconfirmed),
+      failed: Number(r.failed),
+    };
   }
 
   /** One delivery, or null. */
@@ -432,12 +482,26 @@ export class Messaging {
     );
   }
 
+  /** Each seat's turn starts since this process began (line\0seat): how many, the last one's time. */
+  private readonly turns = new Map<string, { n: number; at: string }>();
+
+  private noteTurn(line: string, seat: string, at: string): void {
+    const k = `${line}\u0000${seat}`;
+    this.turns.set(k, { n: (this.turns.get(k)?.n ?? 0) + 1, at });
+  }
+
+  /** The seat's turn starts seen so far, to be compared with a later look; the last one's time. */
+  turnsSeen(line: string, seat: string): { n: number; at: string } {
+    return this.turns.get(`${line}\u0000${seat}`) ?? { n: 0, at: "" };
+  }
+
   /**
    * A turn started for the seat (4.14), at `at`: its deliveries handed before now to a host that
    * cannot confirm are finished; for every delivery handed and not yet past a turn start (one
    * awaiting an ack too), this is its turn start. Returns how many were finished.
    */
   markTurnSeen(line: string, seat: string, at: string = this.ts()): number {
+    this.noteTurn(line, seat, at);
     this.db
       .prepare(
         `UPDATE deliveries SET turn_started_at = ? WHERE line = ? AND seat = ?
@@ -498,14 +562,22 @@ export class Messaging {
         : scope.only.flatMap(
             (k) => put.all(ts, ...args, k.messageId, k.seat) as Record<string, string | number>[],
           );
+    if (rows.length > 0) this.onUnconfirmed();
     return rows.map(toDelivery);
   }
 
   /**
    * An inbox.ack of `failed` (4.14): back to the queue with one more attempt, or stopped at
-   * `failed` once `limit` attempts in a row have failed. Returns the new stage.
+   * `failed` once `limit` attempts in a row have failed. `instance` (its seq) when it stops because
+   * that instance could not take it: one more round is owed it, unless it had it. Returns the new
+   * stage.
    */
-  failAttempt(messageId: string, seat: string, limit: number): "queued" | "failed" {
+  failAttempt(
+    messageId: string,
+    seat: string,
+    limit: number,
+    instance: number | null = null,
+  ): "queued" | "failed" {
     const d = this.delivery(messageId, seat);
     const attempts = (d?.attempts ?? 0) + 1;
     const stage = attempts >= limit ? "failed" : "queued";
@@ -515,7 +587,64 @@ export class Messaging {
            awaits_ack = 0, updated = ? WHERE message_id = ? AND seat = ?`,
       )
       .run(stage, attempts, this.ts(), messageId, seat);
+    if (stage === "failed") {
+      this.db
+        .prepare(
+          `UPDATE deliveries SET failed_instance = ?1,
+             again = CASE WHEN again = 2 THEN 2 WHEN ?1 IS NULL THEN 0 ELSE 1 END
+           WHERE message_id = ?2 AND seat = ?3`,
+        )
+        .run(instance, messageId, seat);
+    }
     return stage;
+  }
+
+  /**
+   * Back to the queue for their one more round (4.14): the seat's deliveries that are owed it, when
+   * its instance (`instance`, a seq) is not the one they stopped at, or they stopped before
+   * `entered`, when a batch that entered its session was pushed. Returns how many.
+   */
+  tryAgain(line: string, seat: string, instance: number, entered: string | null): number {
+    return Number(
+      this.db
+        .prepare(
+          `UPDATE deliveries SET stage = 'queued', attempts = 0, again = 2, updated = ?1
+           WHERE line = ?2 AND seat = ?3 AND again = 1 AND stage = 'failed'
+             AND (failed_instance IS NOT ?4 OR updated <= ?5)`,
+        )
+        .run(this.ts(), line, seat, instance, entered).changes,
+    );
+  }
+
+  /** The seat's deliveries that arrived after their sender was told they had not (4.14). */
+  arrivedAfterAll(line: string, seat: string): string[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT message_id FROM deliveries d WHERE line = ? AND seat = ? AND told = 1
+             AND NOT (${UNFINISHED_SQL}) ORDER BY message_id`,
+        )
+        .all(line, seat) as { message_id: string }[]
+    ).map((r) => r.message_id);
+  }
+
+  /** Deliveries now unconfirmed whose senders are owed how they ended (owesOutcome), any seat's. */
+  unconfirmedOwed(): Delivery[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT * FROM deliveries WHERE told = 1 AND again <> 0 AND stage = 'unconfirmed'
+           ORDER BY message_id, seat`,
+        )
+        .all() as Record<string, string | number>[]
+    ).map(toDelivery);
+  }
+
+  /** The delivery's sender was told that it stopped (1), or how it ended (2). */
+  setTold(messageId: string, seat: string, told: 1 | 2): void {
+    this.db
+      .prepare("UPDATE deliveries SET told = ? WHERE message_id = ? AND seat = ?")
+      .run(told, messageId, seat);
   }
 
   /**
@@ -607,6 +736,7 @@ export class Messaging {
    * cannot confirm is finished.
    */
   markBusyAfterIdle(line: string, seat: string, at: string = this.ts()): void {
+    this.noteTurn(line, seat, at);
     this.db
       .prepare(
         `UPDATE deliveries SET turn_started_at = ?1,
@@ -617,6 +747,31 @@ export class Messaging {
            AND (handed_busy = 0 OR idle_after = 1)`,
       )
       .run(at, line, seat);
+  }
+
+  /**
+   * The host said that these entered the session (4.14 "结束", `entered`), in a turn that `at` is in:
+   * on a host that cannot confirm they are finished. Unconfirmed ones do not change.
+   */
+  markEntered(ids: readonly string[], seat: string, at: string): void {
+    const put = this.db.prepare(
+      `UPDATE deliveries SET turn_started_at = COALESCE(turn_started_at, ?1),
+         turn_seen = CASE WHEN stage = 'handed' AND awaits_ack = 0 THEN 1 ELSE turn_seen END,
+         updated = ?1
+       WHERE message_id = ?2 AND seat = ?3 AND stage IN ('handed', 'confirmed')`,
+    );
+    for (const id of ids) put.run(at, id, seat);
+  }
+
+  /** As markEntered, for one marked unconfirmed only because nothing said so in time. */
+  markEnteredLate(id: string, seat: string, at: string): void {
+    this.db
+      .prepare(
+        `UPDATE deliveries SET stage = 'handed', turn_seen = 1,
+           turn_started_at = COALESCE(turn_started_at, ?1), updated = ?1
+         WHERE message_id = ?2 AND seat = ?3 AND stage = 'unconfirmed' AND awaits_ack = 0`,
+      )
+      .run(at, id, seat);
   }
 
   /**
@@ -662,5 +817,9 @@ function toDelivery(r: Record<string, string | number | null>): Delivery {
     ceiling: r["ceiling"] as DeliveryMode,
     stage: r["stage"] as Stage,
     attempts: Number(r["attempts"]),
+    queuedAt: r["queued_at"] as string,
+    urgent: r["urgent"] === 1,
+    again: Number(r["again"]),
+    told: Number(r["told"]),
   };
 }

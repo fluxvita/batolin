@@ -42,12 +42,12 @@ btl start
 Installing starts nothing; `btl start` does the rest, and running it again comes to the same (after an upgrade, after adding a Claude account):
 
 1. It starts batolin's local process, or replaces one of another version.
-2. It lists your Claude accounts: the default one (`~/.claude`), those you took in before, the accounts your running Claude Code sessions use, and directories under your home directory that look like accounts (listed, not selected). Move with the arrow keys, toggle with Space, and press Enter; the last item adds the path of an account it did not find. Ctrl-C or Ctrl-D cancels without changing anything. Each account taken in is written into batolin's configuration (`~/.batolin/config.json`, `adapters.claude-code.scan`) and gets batolin's hook in its `settings.json` (backed up first). The hook tells a session at its start how to use batolin, and lets messages wait for the start of its next turn instead of interrupting it. Each account also gets a batolin skill (`skills/batolin/SKILL.md` in its configuration directory): Claude Code reads it when a task is about handing work to other sessions, and it points the session to `batolin guide`.
-3. The first time only, it asks for the current line, the line that your commands act on when you name none (Enter for `default`; a session's commands without a line act on `default`, so an agent names the line, for example `btl status <line>`); it does not depend on the directory you run it in. It writes that line's default rules file (`~/.batolin/lines/<line>/rules.json`). Later runs just show the current line; `btl line use <line>` changes it.
+2. It lists your Claude accounts: the default one (`~/.claude`), those you took in before, the accounts your running Claude Code sessions use, and directories under your home directory that look like accounts (listed, not selected). Move with the arrow keys, choose with Space, and press Enter; the last item adds the path of an account it did not find. The default one and those taken in before stay in (`btl account rm` takes one out). Other hosts it finds, Antigravity and dsh, are a question each, No unless you say otherwise. It asks all of this, and step 3, before it writes anything: Ctrl-C or Ctrl-D at any of these questions gives up without changing anything. What is in already is not asked about again. Each account taken in is written into batolin's configuration (`~/.batolin/config.json`, `adapters.claude-code.scan`) and gets batolin's hook in its `settings.json` (backed up first). The hook tells a session at its start how to use batolin, and lets messages wait for the start of its next turn instead of interrupting it. Each account also gets a batolin skill (`skills/batolin/SKILL.md` in its configuration directory): Claude Code reads it when a task is about handing work to other sessions, and it points the session to `batolin guide`.
+3. The first time only, it asks you to pick a default line, the current line: the one your commands act on when you name none (Enter for `default`; a session's commands without a line act on `default`, so an agent names the line, for example `btl status <line>`); it does not depend on the directory you run it in. It writes that line's default rules file (`~/.batolin/lines/<line>/rules.json`). Later runs just show the current line; `btl line use <line>` changes it.
 4. It checks everything (`btl doctor`), lists errors and warnings, counts the notes (`btl doctor` shows them), and says what to do next.
 5. In your own terminal, once and only if the check found no errors, it asks whether you use several computers together. Enter is "Not now"; section 8 is about the other answers, and `btl start --several` comes back to them any time.
 
-If Antigravity's data directory (`~/.gemini/antigravity` or `~/.gemini/antigravity-cli`) exists, the list also has one item `Antigravity (one login: the app and agy)`, not selected unless you took it in before; section 7 says what selecting it does. Until you have opened Antigravity once (there is no `~/.gemini/config` yet), it is listed with that reason and cannot be selected.
+If Antigravity's data directory (`~/.gemini/antigravity` or `~/.gemini/antigravity-cli`) exists, it also asks "Should batolin work with Antigravity too?", unless you took it in before; section 7 says what Yes does. Until you have opened Antigravity once (there is no `~/.gemini/config` yet), it says so instead of asking.
 
 Not in a terminal (for example when a Claude Code session runs it for you), it asks nothing: `btl start --yes` takes in what it would select (the default account, those taken in before, and the accounts running Claude Code sessions use), `--account <config directory>` (repeated) names the accounts, `--line <line>` the line. Off a terminal it never takes Antigravity in; `btl account add --host antigravity --yes` does (section 7).
 
@@ -59,7 +59,7 @@ Later: `btl account add <config directory>` and `btl account rm <config director
 
 **Trust.** Claude Code refuses to start a session in a directory nobody has accepted yet, and remembers this per project (a git repository counts as its own project, even inside one you trusted) and per configuration directory. In each directory your sessions will work in, run `claude` once with each account you will use there, and accept the trust prompt.
 
-**Permissions.** A background session has nobody to approve a command, so allow batolin's commands beforehand. `btl start` offers it for each account it takes in ("also allow batolin's commands", off by default; `--allow-batolin` when not in a terminal): every session of that account can then run any batolin command without asking, including to send messages to other seats (which can set them to work) and to declare new seats. It writes this into that account's `settings.json`, which you can also do yourself, and `btl uninstall` takes out what it wrote:
+**Permissions.** A background session has nobody to approve a command, so allow batolin's commands beforehand. `btl start` asks once, after the accounts, "Let sessions run batolin's commands without asking you?", and No is the default: Claude Code then asks you before each batolin command a session runs. With Yes, every session of that account can run any batolin command without asking, including to send messages to other seats (which can set them to work) and to declare new seats. You can change it at any time: `btl account allow-batolin` allows them, with `--undo` it is taken back, and with a configuration directory it is that account alone; when not in a terminal, use `btl start --allow-batolin`. It writes this entry in the account's `settings.json`, which you can also write yourself; what batolin wrote, `--undo` and `btl uninstall` take out:
 
 ```json
 { "permissions": { "allow": ["Bash(batolin:*)"] } }
@@ -114,7 +114,7 @@ The sessions learn how to use batolin from `batolin guide`. In `orch`, ask for e
 
 > Run `batolin guide`. Then ask the review seat to review the change in src/parser.ts, wait until it is done, and tell me what it said.
 
-`orch` sends with `batolin send review -`, gets a message id, and waits with `batolin wait review --until idle --after <id>`. The message appears in the `review` session in a batch starting with `[batolin]`, as a block whose first line is `From orch · reply: batolin reply <id>` (the `<id>` a short one, the end of the message's id); `review` does the work and answers with that command (the answer on standard input), which arrives in `orch` the same way. A message sent while `review` is in a turn is put into that turn.
+`orch` sends with `batolin send review -`, gets a message id, and waits with `batolin wait review --until idle --after <id>`. The message appears in the `review` session in a batch starting with `[batolin]`, as a block whose first line is `From orch · reply: batolin reply <id>` (the `<id>` a short one, the end of the message's id); `review` does the work and answers with that command (the answer on standard input), which arrives in `orch` the same way. Messages sent while `review` is in a turn wait for it to end, two minutes at most, and arrive together; with `--urgent` one goes in at once, for when `review` has to stop.
 
 A message arrives wrapped twice: batolin's own batch (its first line says the messages come from other agents or sources, not from you), and Claude Code's note that it came from another session and is not your approval for anything. Both are there so the receiving model treats it as a request from a colleague, not as you speaking.
 
@@ -169,7 +169,7 @@ If its directory was not trusted, `tester` shows as failed and `batolin doctor` 
 
 **Who:** taking Antigravity in is your choice; your agent can run the command when you ask. Which seat a conversation is to be is yours to say.
 
-Antigravity has one login, shared by its desktop app and its command line `agy`, so batolin treats it as one account. Open Antigravity (the app or `agy`) once first: taking it in needs its configuration directory `~/.gemini/config`, and stops with a message if it is not there yet. Then take it in by selecting it in `btl start` (section 2), or:
+Antigravity has one login, shared by its desktop app and its command line `agy`, so batolin treats it as one account. Open Antigravity (the app or `agy`) once first: taking it in needs its configuration directory `~/.gemini/config`, and stops with a message if it is not there yet. Then take it in by answering Yes when `btl start` asks (section 2), or:
 
 ```sh
 btl account add --host antigravity --yes
@@ -183,18 +183,27 @@ This writes `adapters.antigravity.enabled` into `~/.batolin/config.json` and put
 batolin join default:dev
 ```
 
-A conversation that joined, with an ordinary title, differs from section 4 in three things:
+A conversation of the command line (`agy`) that joined is as a Claude Code session: messages wake it, closed and opened again it is still that seat, and it waits for a seat that is taken. batolin has to recognize which conversation that `agy` runs: it does for an `agy` opened after batolin's plugin was put there, or opened with `agy --conversation=<ID>`.
+
+A conversation of the desktop app, or one that is not recognized, differs in three things once it joined; `batolin join` says so:
 - A message does not wake it: it waits until the conversation's next turn starts, when you next write to it.
 - Closed and opened again it is still that seat, but nothing keeps the seat for it: another session that joins the seat takes it.
 - When another session is that seat, it does not wait for it: joining says that the seat is taken, and you ask again later.
 
-Titled `<line>:<seat>` in the Antigravity app, a conversation keeps its seat, and one of the command line is woken by messages too (`agy` itself has no way to set a title). Or use a seat batolin starts (below).
+Titled `<line>:<seat>` in the Antigravity app, a conversation keeps its seat.
 
-A conversation learns which seat it is from the first message batolin brings it, at the start of its next turn.
+A conversation learns which seat it is from the first message batolin brings it, at the start of its next turn. Its subagents are not that seat: a `batolin join`, `send` or `reply` is for the conversation itself to run.
 
 **What reaches a conversation, and when.**
-- A conversation of the command line (`agy`) that batolin started, or whose title is `<line>:<seat>`: a message for it wakes it. When it is idle, batolin runs one `agy` turn on it with the message; when it is in a turn, the message waits for that turn to end.
-- A conversation of the command line that joined with an ordinary title, and any conversation of the desktop app: batolin cannot wake it. A message waits until the conversation's next turn starts, when you next write to it.
+- A conversation of the command line (`agy`), whether batolin started it, it joined, or its title is `<line>:<seat>`: a message for it wakes it. When it is idle, batolin runs one `agy` turn of its own on it with the message; when it is in a turn, the message waits for that turn to end. A window you have open on the conversation does not show that turn until you enter the conversation again, unless it waits there (below).
+- Any conversation of the desktop app, and one that is not recognized as above: batolin cannot wake it. A message waits until the conversation's next turn starts, when you next write to it.
+
+**Messages in the window you have open.** Tell the conversation: "Join batolin's line default as dev, and wait for messages in this window" (or, once it is a seat: "Wait for batolin's messages in this window"). It leaves `batolin listen` running in the background; a message then starts its next turn in that window, where you see it. What you type is handled as before.
+- It is off until you ask for it: each message that needs no answer costs one more model call.
+- If the message is not taken in the window within 15 seconds (the window is closed, say), batolin handles it in a turn of its own, as without this.
+- `agy` may ask you before it runs a batolin command. With nobody there, an answer waits for that. In `agy`'s sandbox a command may also fail once before `agy` runs it outside, which costs another model call.
+- To stop: tell it to run `batolin listen --off`, or to leave the seat.
+- It is for the command line in a terminal only, not for the desktop app, nor for the seats batolin starts. It was tried on macOS.
 
 **A seat started by a message**, as in section 6, with `"kind": "antigravity"`:
 
@@ -250,7 +259,7 @@ btl account add --host dsh --profile web
 
 This takes in the dsh account at `~/.dsh` and, with dsh's own `dsh plugin` command, puts batolin's dsh plugin into the profile you name: the one you open dsh's web with (`web` here). The plugin is how batolin sees the sessions you open there. It lists what it will change and asks once. For another `DSH_HOME`, give its directory: `btl account add --host dsh <DSH_HOME> --profile web`. Without `--profile` it takes the account in only: the seats batolin starts work, but the sessions you open are not seen. `btl account rm --host dsh` takes it out again, plugin included; so does `btl uninstall`.
 
-`~/.dsh` is your everyday dsh, so it counts as an account only when you take it in yourself. `btl start` lists dsh, not selected, and taking in another `DSH_HOME` does not take `~/.dsh` in with it.
+`~/.dsh` is your everyday dsh, so it counts as an account only when you take it in yourself. `btl start` asks whether to take in dsh, No by default, and taking in another `DSH_HOME` does not take `~/.dsh` in with it.
 
 **A seat started by a message**, as in section 6, with the provider and model dsh is to use:
 
@@ -282,11 +291,11 @@ It runs in the profile `batolin` unless `--profile` names another; `--account <D
 
 **Approvals.** No one is there to approve a tool call in such a turn, so dsh refuses at once what it would have asked you about; the agent gets the error and goes on, and you can see it in the seat's conversation (below). Allow what the seat needs in the `batolin` profile, or set `"permission_mode"` in `start` to one of dsh's presets, `read-only` or `workspace-write`.
 
-**What a writing seat finds on `PATH`.** A seat in `workspace-write`, which is also what it is in when `start` names no `permission_mode`, gets your `PATH` without the directories its session can write (its working directory, the temporary directories) and without relative entries. A project's own tools are run by their path or with `pnpm exec` or `npx`. `btl doctor` lists what was left out. Do not give such a seat your home directory as its working directory: it may then not find batolin itself, and cannot answer; `btl doctor` warns of that.
+**What a writing seat finds on `PATH`.** A seat in `workspace-write`, which is also what it is in when `start` names no `permission_mode`, gets your `PATH` without the directories its session can write (its working directory, the temporary directories) and without relative entries. A project's own tools are run by their path or with `pnpm exec` or `npx`. `btl doctor` lists what was left out. Do not make your home directory such a seat's working directory: a seat whose session could write batolin's own files or dsh's program is not started, and `btl doctor` and `btl status` say which of them it is.
 
 **Before you run git yourself in a repository a seat has worked in,** look at `.git/hooks` and `.git/config`: dsh's sandbox lets a session change them, and your git runs what they name, outside the sandbox.
 
-**Sessions you open in dsh.** With batolin's plugin in the profile you open dsh with (after upgrading batolin, run `btl start` once and start dsh again: a session has the plugin dsh started with), ask a session to join, as in section 4 ("Join batolin's line default as dev"): it does so with its `batolin` tool, and sends and replies as that seat with the same tool. Use dsh's Standard mode: in Chat mode (from dsh 0.3.0-rc.3 on) a session does not have batolin's tool, and can neither join nor send nor reply. Closed and opened again, it is that seat again. While it is closed, its messages wait for it; once it has been closed for three minutes, another session that joins the seat takes it, with those messages. Titled `<line>:<seat>`, a session is taken for that seat as well. A message for it joins the turn after the current step while it is working, and starts a new turn when it is idle. One limit: dsh's web runs all its sessions in one process, so a `batolin` command run there cannot tell which session it is in. The tool can; for looking around by command, name the line (`batolin status <line>`).
+**Sessions you open in dsh.** With batolin's plugin in the profile you open dsh with (after upgrading batolin, run `btl start` once), ask a session to join, as in section 4 ("Join batolin's line default as dev"): it does so with its `batolin` tool, and sends and replies as that seat with the same tool. Use dsh's Standard mode: in Chat mode (from dsh 0.3.0-rc.3 on) a session does not have batolin's tool, and can neither join nor send nor reply. Closed and opened again, it is that seat again. While it is closed, its messages wait for it; once it has been closed for three minutes, another session that joins the seat takes it, with those messages. Titled `<line>:<seat>`, a session is taken for that seat as well. A message for it joins the turn after the current step while it is working, and starts a new turn when it is idle. One limit: dsh's web runs all its sessions in one process, so a `batolin` command run there cannot tell which session it is in. The tool can; for looking around by command, name the line (`batolin status <line>`). An open dsh goes on with the plugin it has loaded, until you restart it or it loads its plugins anew (when you change one in it). Restarting always works. `btl doctor` says which dsh still has an old one.
 
 **Watch a seat's conversation:** `btl seat show coder --follow --transcript` (read-only, on this computer, and only for you). No command enters a dsh session; open it in dsh's web.
 
@@ -311,7 +320,7 @@ The examples use two computers, `box` (the hub) and `laptop`, on a network where
 - On `box`, choose "Start a hub on this computer". It starts the hub, shares a line you choose or a new one (`team`), and then waits for the other computer, whose approval it asks you for.
 - On `laptop`, choose "Join a hub that is there already". It lists the hubs it finds nearby, or takes an address you type, waits for the approval, and lets you choose the lines to take part in.
 
-Every question, passphrase and check code stays as in the sections below. If you stop halfway, what is done stays, and `btl start --several` goes on from there.
+Every question, passphrase and check code stays as in the sections below. If you stop halfway, what is done stays, it says what is not done yet, and `btl start --several` goes on from there.
 
 ### 8.1 Start the hub (on box)
 
@@ -319,7 +328,7 @@ Every question, passphrase and check code stays as in the sections below. If you
 btl hub start
 ```
 
-The first start sets the hub up. It asks for the administrator's account name (`The administrator's account name:`) and a passphrase for this device's confirm key, twice. Off a terminal, give them with `--admin <name>` and `--passphrase-file <path>`, a file only you can read. It listens on this computer's private address on its Ethernet or wireless interface, port 7443; with several, it asks which, and `--listen <address>[:<port>]` names one.
+The first start sets the hub up. It asks for the administrator's account name (`The administrator's account name:`) and a batolin passphrase for this computer, twice: one you choose, not the one you log in with. It locks this device's confirm key. Off a terminal, give them with `--admin <name>` and `--passphrase-file <path>`, a file only you can read. It listens on this computer's private address on its Ethernet or wireless interface, port 7443; with several, it asks which, and `--listen <address>[:<port>]` names one.
 
 ```
 the hub is running (pid 4039), listening on 127.0.0.1:7443, 192.168.1.20:7443
@@ -332,7 +341,7 @@ The hub announces itself on the local network by mDNS, which is how `device join
 
 While the hub runs, it asks the computer not to sleep when idle (closing the lid still does); where that cannot be asked, `btl hub status` shows idle sleep as unavailable and the hub runs anyway. `--allow-idle-sleep` lets the computer sleep. `btl hub status` shows the hub, `btl hub stop` stops it, and `btl hub start` starts it again as it was.
 
-**The same user.** If the user running the hub also has Claude accounts taken in by batolin (section 2), the sessions of those accounts could change the hub's data directly: approve devices, change rules. `hub start` says so and asks before going on (`Go on? [y/N]`); off a terminal, `--same-user` says yes. For a hub others rely on, run it as a separate operating system user who has no Claude accounts.
+**The same user.** If the user running the hub also has Claude accounts taken in by batolin (section 2), the sessions of those accounts could change the hub's data directly: approve devices, change rules. `hub start` says so and asks before going on (`Go on?`); off a terminal, `--same-user` says yes. For a hub others rely on, run it as a separate operating system user who has no Claude accounts.
 
 ### 8.2 Join another computer (on laptop)
 
@@ -342,7 +351,7 @@ Install batolin there and run `btl start` (sections 1 and 2): its sessions take 
 btl device join --lan 192.168.1.20
 ```
 
-Without an address, it looks for hubs on the network and lists them to choose from. It asks for a new passphrase for this device's confirm key, twice; if this computer has a confirm key already, it asks for that key's passphrase instead. Off a terminal, give `--passphrase-file <path>` and `--account lan:<name>`, the account you expect it to be approved into. Then:
+Without an address, it looks for hubs on the network and lists them to choose from. It asks for a new batolin passphrase for this computer, twice; if this computer has a confirm key already, it asks for that key's passphrase instead. Off a terminal, give `--passphrase-file <path>` and `--account lan:<name>`, the account you expect it to be approved into. Then:
 
 ```
 Check code (compare it there, do not type it): V6PEC-1MKA2
@@ -363,15 +372,21 @@ With one join waiting, it takes that one; with several, it lists them (index, de
 
 ```
 Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
-  a new device that calls itself "laptop" asks to join lan:julian; compare the check code (at 2026-12-13T05:24:11.000Z, expires 2026-12-13T05:29:11.000Z)
+  a new device that calls itself "laptop" asks to join lan:julian; compare the check code (asked for at 13:24, open until 13:29)
   approve device "laptop" into your account
   its key: o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo
   its confirm key: h5IAI0sW0pByARZVSilCwIZ6B0CG0Zqdj_VpJ-F6wTM
   check code: V6PEC-1MKA2 (refuse if the device is not at hand)
-Is "laptop" at hand, and does it show the check code V6PEC-1MKA2? [y/N]
+
+◆  Is "laptop" at hand, and does it show the check code V6PEC-1MKA2?
+│  ○ Yes
+│  ● No
+│
+│  ↑↓ or y/n move · enter choose
+└
 ```
 
-Answer `y` only if the laptop is in front of you and shows the same check code. Then type box's passphrase. The approval answers `approved: "laptop" joins your account`. On the laptop, `device join` asks `This device was approved into the account lan:julian. Is it yours? [y/N]`, and once you answer `y`:
+Choose Yes (press `y`, then Enter) only if the laptop is in front of you and shows the same check code. Then type box's passphrase. The approval answers `approved: "laptop" joins your account`. On the laptop, `device join` asks `This device was approved into the account lan:julian. Is it yours?`, and once you answer `y`:
 
 ```
 joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo); connected
@@ -385,7 +400,7 @@ While proposals wait for this device's confirmation (this approval, a line to sh
 1 proposal waits for this device's confirmation: batolin confirm
 ```
 
-The next command you run on each of your devices shows what happened to your account:
+The next command you run on each of your other devices shows what happened to your account (box says nothing of it: you approved the laptop there):
 
 ```
 batolin: !! notices from the hub about your account:
@@ -406,7 +421,7 @@ On box, put the line `team` on the hub:
 btl line share team
 ```
 
-It shows the proposal and asks `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`, and box's passphrase:
+It shows the proposal and asks for box's batolin passphrase, which confirms it (Enter alone: not now):
 
 ```
 team is on the hub, and this device takes part in it (confirmed); lines/team/rules.json is now the draft of its rules
@@ -423,6 +438,13 @@ this device takes part in team (confirmed)
 ```
 
 `btl device lines` lists the lines a device takes part in; `btl device lines remove <line>` leaves one.
+
+**Remove a line.** `btl line remove <line>` takes a line away whole: its seats, their messages and its declarations in `config.json`. It lists what goes, how many messages still wait among it, and asks once; it cannot be undone. The rules file is moved to `~/.batolin/removed/`, not deleted. Sessions you have open go on, without a seat.
+
+- A line you shared goes from the hub as well, confirmed with your passphrase. Your other computers say in `btl status` which line was removed and when they clear their part, 7 days after they hear of it. `btl line keep <line>` there keeps it, as a line of that computer alone; `btl line remove <line>` there clears it at once.
+- Computers of other people only leave the line. Nothing on them is cleared.
+- A line another person shared with you goes from this computer only.
+- A line of yours on the hub that this computer takes no part in: `btl line remove <line> --on-hub`.
 
 ### 8.5 Sessions on both computers
 
@@ -444,7 +466,7 @@ On a shared line, `~/.batolin/lines/team/rules.json` is a draft: the rules in ef
 btl rules push team
 ```
 
-It shows the proposal and asks `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`, and your passphrase:
+It shows the proposal and asks for your batolin passphrase, which confirms it (Enter alone: not now):
 
 ```
 Proposal FR-MvKb_caNMIPV6lObxYA: line.rules
@@ -461,7 +483,7 @@ the rules of team are changed (confirmed); they take effect here once pulled
 
 The page lists first what may give more than before. On another device, `btl rules pull team` writes the hub's rules into its draft before you change them there.
 
-A proposal not confirmed on the spot (you answered with anything but `y`, or ran the command off a terminal without `--passphrase-file`) waits. `btl confirm` lists what waits for your account and lets you pick one. `btl confirm <proposal id>` confirms one, and `btl confirm --reject <proposal id>` rejects it.
+A proposal not confirmed on the spot (you pressed Enter alone, or ran the command off a terminal without `--passphrase-file`) waits. `btl confirm` lists what waits for your account and lets you pick one. `btl confirm <proposal id>` confirms one, and `btl confirm --reject <proposal id>` rejects it.
 
 ### 8.7 Hand the hub over to another computer
 
@@ -499,6 +521,8 @@ If `hub accept` stops half-way, `btl hub status` on the laptop says where it sta
 
 ### 8.8 A computer that was away
 
+To move the hub back, do the same from the laptop: `btl hub handover box` there, then `btl hub accept` on box; there is no need to wait. `hub accept` then names the devices not seen since the hub left.
+
 A device that was off during the hand-over follows the hub once it is back, for 7 days. A device that cannot reach its hub shows it in `btl doctor`, and when it has not connected for more than 7 days (or never has), doctor also says how to join again:
 
 1. On one of your devices that is connected, mark it to join again (for 24 hours):
@@ -517,7 +541,7 @@ A device that was off during the hand-over follows the hub once it is back, for 
    btl device join --lan 192.168.1.21 --rejoin
    ```
 
-   It asks for this device's passphrase (its confirm key stays the same), then shows a check code, which you compare and approve with `btl device approve` as in 8.3. Its name and lines stay as they were.
+   It asks for your batolin passphrase on this computer (its confirm key stays the same), then shows a check code, which you compare and approve with `btl device approve` as in 8.3. Its name and lines stay as they were.
 
 ### 8.9 The hub's address changed
 
@@ -595,7 +619,7 @@ btl device revoke desk
 
 ```
 Proposal mZX7aO6t35fRAX7gkw8zcg: device.revoke
-  proposed by lan:julian on device "laptop" at 2026-12-13T07:01:57.000Z, expires 2026-12-13T07:16:57.000Z
+  proposed by lan:julian on device "laptop", asked for at 15:01, open until 15:16
   revoke device "desk" (0CrwbDQnftcYBkP_4HN_mpxXla1VN8uzOlMJIgc_oAE), for good:
   its names on every line released, what the relay holds for it dropped, its token and its confirm key void
   to be used again, it joins anew

@@ -23,8 +23,9 @@ import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext, test } from "node:test";
 import { HOOK_EVENTS, MARKED_EVENTS } from "../src/adapters/claude-code/launch.ts";
 import { entryHookSettings } from "../src/adapters/claude-code/user-settings.ts";
+import { yesNo } from "../src/cli/asking.ts";
 import { EXIT } from "../src/cli/command.ts";
-import { confirm, writeDirForTests } from "../src/cli/commands/hook-setup.ts";
+import { writeDirForTests } from "../src/cli/commands/hook-setup.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { CLI_ENTRY, hookEntryPath, readHookEntry } from "../src/hook-entry.ts";
 import { localParts } from "../src/local/process.ts";
@@ -795,13 +796,19 @@ describe("the fixed entry the local process writes (4.13)", () => {
 });
 
 // Fails if a second question on the same input is never answered: the first pauses it.
-test("confirm: asked twice", async () => {
+test("yesNo, without raw mode: asked twice", async () => {
   const stdin = new PassThrough();
   const stderr = new PassThrough();
-  const ctx = { stdin, stderr, signal: new AbortController().signal } as never;
+  const ctx = {
+    env: {},
+    stdin,
+    stdout: stderr,
+    stderr,
+    signal: new AbortController().signal,
+  } as never;
   const answers: boolean[] = [];
   for (const typed of ["y\n", "n\n"]) {
-    const asked = confirm(ctx, "Go on?");
+    const asked = yesNo(ctx, "Go on?");
     setImmediate(() => stdin.write(typed));
     answers.push(await within(asked, "never answered"));
   }
@@ -970,5 +977,123 @@ describe("batolin hook install: batolin's commands allowed", () => {
     }
     assert.deepEqual(readdirSync(s.dir), []);
     assert.equal(existsSync(recordIn(s.sb.home)), false);
+  });
+});
+
+// 4.13 "放行 batolin 的命令", after batolin start's question: changed at any time.
+describe("batolin account allow-batolin", () => {
+  const ALLOW = ["account", "allow-batolin"];
+  const results = (stdout: string) =>
+    (JSON.parse(stdout) as { result: string }[]).map((r) => r.result);
+  const file = (home: string, name: string) => {
+    try {
+      return JSON.parse(readFileSync(join(home, name), "utf8")) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  };
+
+  // Fails if it does not go to every account taken in, or to those given alone; changes anything
+  // else of the settings, the hooks among it; is not recorded; or --undo does not take out just
+  // that, forget the record, and keep batolin start from asking again.
+  it("every account, or those given; --undo takes back only that", async (t) => {
+    const s = await serve(t, (home) => ({
+      version: 1,
+      adapters: { "claude-code": { scan: [{ CLAUDE_CONFIG_DIR: join(home, "work") }] } },
+    }));
+    const work = join(s.home, "work");
+    mkdirSync(work, { recursive: true });
+    await run(["hook", "install", "--yes"], s.env);
+    const hooks = JSON.parse(readFileSync(s.file, "utf8"));
+    const one = await run([...ALLOW, work, "--yes", "--json"], s.env);
+    assert.deepEqual(results(one.stdout), ["allowed"], one.stderr);
+    assert.equal(allowIn(s.file), undefined);
+    const all = await run([...ALLOW, "--yes", "--json"], s.env);
+    assert.deepEqual(results(all.stdout).sort(), ["allowed", "unchanged"]);
+    assert.deepEqual(JSON.parse(readFileSync(s.file, "utf8")), {
+      ...hooks,
+      permissions: { allow: [RULE] },
+    });
+    assert.deepEqual(file(s.sb.home, "allowed.json")?.["dirs"], [s.dir, work].sort());
+    const back = await run([...ALLOW, "--undo", "--yes", "--json"], s.env);
+    assert.deepEqual(results(back.stdout), ["taken_back", "taken_back"], back.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(s.file, "utf8")), hooks);
+    assert.deepEqual(file(s.sb.home, "allowed.json")?.["dirs"], []);
+    const asked = file(s.sb.home, "start.json")?.["allow_batolin_asked"] as string[];
+    assert.deepEqual([...asked].sort(), [s.dir, work].sort());
+  });
+
+  // Fails if --undo takes out an entry the person put there, or does not say where it is; or if
+  // settings behind a link are replaced, or a directory that is not there is made.
+  it("the person's own entry kept, and said; a link and no directory left alone", async (t) => {
+    const s = await serve(t);
+    writeFileSync(s.file, JSON.stringify({ permissions: { allow: [RULE] } }));
+    const kept = await run([...ALLOW, "--undo", "--yes"], s.env);
+    assert.equal(kept.code, EXIT.ok);
+    assert.match(
+      kept.stdout,
+      /settings\.json: .*batolin did not put it there: take it out yourself/,
+    );
+    assert.deepEqual(allowIn(s.file), [RULE]);
+    const linked = join(s.home, "linked");
+    mkdirSync(linked);
+    writeFileSync(join(s.home, "real.json"), "{}");
+    symlinkSync(join(s.home, "real.json"), join(linked, "settings.json"));
+    const none = join(s.home, "none");
+    const r = await run([...ALLOW, linked, none, "--yes", "--json"], s.env);
+    assert.equal(r.code, EXIT.error);
+    assert.deepEqual(results(r.stdout), ["skipped", "skipped"]);
+    assert.equal(readFileSync(join(s.home, "real.json"), "utf8"), "{}");
+    assert.equal(existsSync(none), false);
+  });
+
+  // Fails if a session allows itself batolin's commands, or may not take it back; if anything is
+  // written without a yes; or if a record that cannot be read lets it be added or taken out.
+  it("a session only takes it back; asked in a terminal; a broken record: nothing", async (t) => {
+    const s = await serve(t);
+    const session = { ...s.env, CLAUDE_CODE_SESSION_ID: "x" };
+    const refused = await run([...ALLOW, "--yes"], session);
+    assert.match(refused.stderr, /not_allowed: .*does not widen its own permissions/);
+    assert.equal((await run(ALLOW, s.env)).code, EXIT.usage, "no terminal, no --yes");
+    const no = await run(ALLOW, s.env, { tty: true, text: "n\n" });
+    assert.match(no.stderr, /message other sessions and set them to work before you see it/);
+    assert.equal(existsSync(s.file), false);
+    await run(ALLOW, s.env, { tty: true, text: "\n" });
+    assert.deepEqual(allowIn(s.file), [RULE]);
+    assert.equal((await run([...ALLOW, "--undo"], session)).code, EXIT.usage);
+    writeFileSync(join(s.sb.home, "allowed.json"), "{broken", { mode: 0o600 });
+    const broken = await run([...ALLOW, "--undo", "--yes"], s.env);
+    assert.equal(broken.code, EXIT.error);
+    assert.match(broken.stderr, /allowed\.json cannot be read/);
+    assert.deepEqual(allowIn(s.file), [RULE]);
+    const record = JSON.stringify({ version: 1, dirs: [s.dir] });
+    writeFileSync(join(s.sb.home, "allowed.json"), record, { mode: 0o600 });
+    const back = await run([...ALLOW, "--undo", "--yes", "--json"], session);
+    assert.equal(back.code, EXIT.ok, back.stderr + back.stdout);
+    assert.deepEqual(results(back.stdout), ["taken_back"], back.stderr);
+    assert.equal(allowIn(s.file), undefined);
+  });
+
+  // Fails if the entry is written although it could not be recorded (--undo would then leave it as
+  // the person's); or if a record stays of one that was not written: the same entry, added by the
+  // person later, would be taken out as batolin's.
+  it("recorded first; no entry without its record, no record without its entry", async (t) => {
+    const s = await serve(t);
+    t.after(() => {
+      delete writeDirForTests.beforeWrite;
+    });
+    writeDirForTests.beforeWrite = () => writeFileSync(s.file, '{"model": "opus"}');
+    const changed = await run([...ALLOW, "--yes", "--json"], s.env);
+    assert.deepEqual([changed.code, results(changed.stdout)], [EXIT.error, ["failed"]]);
+    assert.deepEqual(file(s.sb.home, "allowed.json")?.["dirs"], []);
+    assert.equal(allowIn(s.file), undefined);
+    delete writeDirForTests.beforeWrite;
+    // Not to be written: its temporary file cannot be made in the data directory.
+    chmodSync(s.sb.home, 0o500);
+    const unrecorded = await run([...ALLOW, "--yes", "--json"], s.env);
+    chmodSync(s.sb.home, 0o700);
+    assert.deepEqual([unrecorded.code, results(unrecorded.stdout)], [EXIT.error, ["failed"]]);
+    assert.match(unrecorded.stdout, /could not be written first/);
+    assert.equal(allowIn(s.file), undefined);
   });
 });

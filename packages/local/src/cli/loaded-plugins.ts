@@ -1,0 +1,76 @@
+// batolin's plugin as an open dsh has it loaded, when that is not this batolin's (4.13 doctor, start;
+// 4.14 local.status `host_plugins`). dsh goes on with the one it has loaded until it is restarted,
+// or loads its plugins anew: which it does by itself only when something in its profile changes.
+
+import type { HostPlugin } from "../local/adapters.ts";
+import { type CommandTable, looksLikeHostProcess } from "../local/proctree.ts";
+
+/** What local.status says of them; an older local process leaves it out. */
+type Loaded = { host_plugins?: (HostPlugin & { host: string })[] };
+
+/** How long after an upgrade an open dsh is given to connect again: its plugin tries after 1 s, then
+ * 2 and 4 (initial value). */
+export const OPEN_AGAIN_MS = 8_000;
+const LOOK_MS = 200;
+
+export interface LoadedPluginNote {
+  /** Turned away for its version: its sessions are out of reach. */
+  refused: boolean;
+  message: string;
+}
+
+/** One for each dsh that runs with another version than `version`; the same said once. */
+export function otherPlugins(local: Loaded, version: string): LoadedPluginNote[] {
+  const notes = (local.host_plugins ?? [])
+    .filter((p) => p.version !== version)
+    .map((p) => {
+      const which =
+        p.profile === null ? `a ${p.host} with ${p.home}` : `${p.host} (profile ${p.profile})`;
+      const runs = `${which} still runs batolin's plugin ${p.version}`;
+      return {
+        refused: p.refused,
+        message: p.refused
+          ? `${runs}, which does not work with batolin ${version}: no message reaches its sessions until you restart it`
+          : `${runs}: restart it to load ${version}`,
+      };
+    });
+  return notes.filter((n, i) => notes.findIndex((m) => m.message === n.message) === i);
+}
+
+/** How many of this user's processes in `table` are a dsh's. */
+export function openDshs(
+  table: CommandTable | null,
+  uid: number,
+  hostProcess: Parameters<typeof looksLikeHostProcess>[2],
+): number {
+  return [...(table?.values() ?? [])].filter(
+    (p) => p.uid === uid && looksLikeHostProcess(p.exe, p.args, hostProcess),
+  ).length;
+}
+
+/**
+ * What start says at its end of the dsh that are open (4.13 step 2). `upgraded`: the plugin in a
+ * profile, or the local process, was replaced in this run. The `open` ones are connecting again
+ * then, so they are waited for, until `until`; if not all have come back and none of those that did
+ * is old, that one may be is said all the same: silence would pass for the new one being in use.
+ */
+export async function pluginsAtEnd(o: {
+  ask: () => Promise<Loaded>;
+  version: string;
+  upgraded: boolean;
+  open: number;
+  until: number;
+}): Promise<string[]> {
+  let local = await o.ask();
+  const back = () => (local.host_plugins ?? []).filter((p) => p.host === "dsh").length;
+  const missing = () => o.upgraded && back() < o.open;
+  while (missing() && Date.now() < o.until) {
+    await new Promise((r) => setTimeout(r, LOOK_MS));
+    local = await o.ask();
+  }
+  const said = otherPlugins(local, o.version).map((n) => n.message);
+  if (said.length > 0 || !missing()) return said;
+  return [
+    `a dsh that is open may still run batolin's older plugin: restart it to load ${o.version}`,
+  ];
+}

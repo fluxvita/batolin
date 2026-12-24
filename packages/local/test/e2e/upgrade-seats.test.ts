@@ -98,11 +98,19 @@ async function old(t: TestContext, sb: Sandbox, src: string) {
   };
 }
 
-for (const tag of ["v0.2.1"]) {
+/** The seats each release remembers a session by (0045): from 0.2.2 on, those an operator gave. */
+const REMEMBERED: Readonly<Record<string, readonly string[]>> = {
+  "v0.2.3": ["rebound"],
+  "v0.2.2": ["rebound"],
+  "v0.2.1": [],
+};
+
+for (const [tag, remembered] of Object.entries(REMEMBERED)) {
   // Fails if a seat of the release is lost to the upgrade, or its session another instance than
   // it was: claimed by its name, registered by the command or by the hook, given by an operator;
-  // if a message that waited is not there; if one of them, gone, is taken for one that joined; or
-  // if a session claimed by its name no longer follows it.
+  // if a message that waited is not there; if one the release does not remember, gone, is taken for
+  // one that joined, or one it does remember is not that seat again when opened again; or if a
+  // session claimed by its name no longer follows it.
   it(`the seats made under ${tag} go on under this version`, {
     skip: withoutTag(tag),
     timeout: 60_000,
@@ -183,21 +191,35 @@ for (const tag of ["v0.2.1"]) {
     const queued = store.messaging.queueOf("default", "named", ["queued"]);
     const bodies = queued.map((d) => store.getMessage(d.messageId)?.body);
     assert.equal(bodies.filter((b) => b === "waited").length, 1, JSON.stringify(bodies));
-    assert.deepEqual(store.joins.ofHost(HOST), [], "none joined explicitly");
-    // All closed and opened again: as in that release, only the one of a seat's name is a seat.
+    assert.deepEqual(
+      store.joins.ofHost(HOST).map((j) => j.seat),
+      remembered,
+      "as the release remembers them",
+    );
+    // All closed and opened again: those remembered are seats at once, one of a seat's name once
+    // it is claimed, the others no more.
     for (let i = 0; i < 2; i++) await lists(now.conn, []);
     await lists(now.conn, ALL);
-    assert.deepEqual(store.identities.liveInstancesOf(HOST), []);
+    assert.deepEqual(
+      store.identities.liveInstancesOf(HOST).map((x) => [x.seat, x.instance.sessionId]),
+      remembered.map((seat) => [seat, `s-${seat}`]),
+    );
     ok(
       await now.conn.request("adapter.claim", {
         ...{ line: "default", seat: "named", session_id: "s-named", pid: PID, host_env: ACCOUNT },
         capabilities: { push: ["now", "turn"], confirms: false },
       }),
     );
-    await lists(now.conn, [session("named", "default:moved", 0)]);
+    await lists(now.conn, [
+      session("named", "default:moved", 0),
+      ...ALL.filter((s) => remembered.some((seat) => s.session_id === `s-${seat}`)),
+    ]);
     assert.deepEqual(
-      store.identities.liveInstancesOf(HOST).map((x) => x.seat),
-      ["moved"],
+      store.identities
+        .liveInstancesOf(HOST)
+        .map((x) => x.seat)
+        .sort(),
+      ["moved", ...remembered].sort(),
     );
     for (const c of [person, now.conn]) c.close();
   });

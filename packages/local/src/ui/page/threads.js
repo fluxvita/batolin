@@ -14,7 +14,13 @@
 //
 // Plain data, no DOM: runs directly in Node tests.
 
-import { context, isSeat, normalizePriority, seatQuestion } from "./graph.js";
+import {
+  context,
+  floorSubHundredPercent,
+  isSeat,
+  normalizePriority,
+  seatQuestion,
+} from "./graph.js";
 
 /** Fast deterministic lexicographic comparator (1000x faster than ICU localeCompare on ISO/ASCII).
  * @param {string} a @param {string} b */
@@ -451,13 +457,14 @@ export function campaigns(threads, states) {
 }
 
 /**
- * Extracts seat quota level (`ok | near | at`) from signals when reported.
+ * Extracts seat quota level (`ok | near | at`) strictly from `signals.quota_level` (spec 4.7 / 4.14).
+ * Returns `null` when `"unknown"` or unreported.
  * @param {Record<string, unknown>} o
  * @returns {"ok" | "near" | "at" | null}
  */
 export function quotaLevel(o) {
-  const signals = /** @type {{ quota?: { level?: unknown } } | undefined} */ (o["signals"]);
-  const raw = signals?.quota?.level ?? o["quota_level"];
+  const signals = /** @type {{ quota_level?: unknown } | undefined} */ (o["signals"]);
+  const raw = signals?.quota_level;
   if (raw === "ok" || raw === "near" || raw === "at") return raw;
   return null;
 }
@@ -651,9 +658,16 @@ export function seatAttentionKey(seat, o) {
  * @param {Map<string, Thread>} threads
  * @param {string} localDevice
  * @param {Map<string, "P0" | "P1" | "P2">} [priorityOverrides]
+ * @param {readonly Record<string, unknown>[]} [localAccounts]
  * @returns {AttentionItem[]}
  */
-export function attentionItems(states, threads, localDevice, priorityOverrides = new Map()) {
+export function attentionItems(
+  states,
+  threads,
+  localDevice,
+  priorityOverrides = new Map(),
+  localAccounts = [],
+) {
   /** @type {AttentionItem[]} */
   const items = [];
   /** @type {Set<string>} */
@@ -794,12 +808,19 @@ export function attentionItems(states, threads, localDevice, priorityOverrides =
     }
     if (quotaLevel(o) === "at") {
       const key = `quota:${seat}`;
+      const resolved = resolveSeatAccount(o, localAccounts);
+      const acctDisplay =
+        resolved.label !== "unknown"
+          ? resolved.label
+          : resolved.host !== "unknown"
+            ? resolved.host
+            : "-";
       items.push({
         key,
         kind: "quota",
         priority: deriveDecisionPriority({ kind: "quota" }, priorityOverrides.get(key) ?? null),
         badge: "Quota reached",
-        title: `${seat} · ${String(o["account"] ?? o["host"] ?? "-")}`,
+        title: `${seat} · ${acctDisplay}`,
         detail: "Account quota reached; check quota before dispatching.",
         where,
         seat,
@@ -1169,36 +1190,104 @@ export function buildDieTiles(objects, localDevice) {
   return tiles;
 }
 
+/** Maximum URL length accepted for clickable links (spec §4.13 "链接", decision 0048). */
+export const MAX_SAFE_LINK_LENGTH = 2048;
+
 /**
- * Offline link parser for structured link chips (GitHub, GitLab, Feishu/Lark, Figma, Linear)
- * with zero network egress.
+ * Validates and canonicalizes a single untrusted URL string per spec §4.13 "链接" (decision 0048):
+ *   - `https:` scheme only
+ *   - at most 2048 characters (both raw input and canonical ASCII href)
+ *   - no username or password (including bare `@` authority)
+ *   - no ASCII control characters or whitespace
+ *   - dotted public hostname only: rejects single-label hosts, IPv4/IPv6 literals,
+ *     `localhost`, `*.localhost`, `*.local`, and `*.internal` (with or without trailing dot)
+ *   - returns canonical ASCII punycode `host` and `url`
+ *
+ * @param {unknown} raw
+ * @returns {{ url: string, host: string } | null}
+ */
+export function parseSafeLinkUrl(raw) {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_SAFE_LINK_LENGTH) {
+    return null;
+  }
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return null;
+  }
+  if (/\s/.test(raw)) return null;
+  if (!/^https:\/\//i.test(raw)) return null;
+  if (/^https:\/\/[^/?#]*@/i.test(raw)) return null;
+
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:") return null;
+  if (u.username !== "" || u.password !== "") return null;
+  if (u.href.length > MAX_SAFE_LINK_LENGTH) return null;
+
+  const rawHost = u.hostname.toLowerCase();
+  if (
+    rawHost === "" ||
+    rawHost.includes("[") ||
+    rawHost.includes("]") ||
+    rawHost.includes(":") ||
+    rawHost.startsWith(".") ||
+    rawHost.includes("..")
+  ) {
+    return null;
+  }
+
+  const stripped = rawHost.endsWith(".") ? rawHost.slice(0, -1) : rawHost;
+  if (stripped === "" || stripped.endsWith(".") || !stripped.includes(".")) {
+    return null;
+  }
+
+  const labels = stripped.split(".");
+  const lastLabel = labels[labels.length - 1] ?? "";
+  if (/^\d+(?:\.\d+){1,3}$/.test(stripped) || /^(?:\d+|0x[0-9a-f]+)$/i.test(lastLabel)) {
+    return null;
+  }
+  if (
+    stripped === "localhost" ||
+    stripped.endsWith(".localhost") ||
+    stripped.endsWith(".local") ||
+    stripped.endsWith(".internal")
+  ) {
+    return null;
+  }
+
+  return { url: u.href, host: rawHost };
+}
+
+/**
+ * Extracts safe clickable https:// links offline (zero network calls) per spec §4.13 "链接".
  *
  * @typedef {{ url: string, host: string, provider: string, label: string }} ParsedLink
  * @param {string} text
  * @returns {ParsedLink[]}
  */
 export function parseLinks(text) {
-  const re = /https?:\/\/[^\s<>()[\]"']+/g;
+  const re = /https:\/\/[^\s<>()[\]"']+/gi;
   /** @type {ParsedLink[]} */
   const out = [];
   /** @type {Set<string>} */
   const seen = new Set();
   for (const match of text.matchAll(re)) {
     const raw = match[0].replace(/[.,;:!?。，；：！？）)]+$/, "");
-    if (seen.has(raw)) continue;
-    let u;
-    try {
-      u = new URL(raw);
-    } catch {
-      continue;
-    }
-    seen.add(raw);
-    const host = u.hostname.toLowerCase();
+    const safe = parseSafeLinkUrl(raw);
+    if (safe === null || seen.has(safe.url)) continue;
+    seen.add(safe.url);
+    const u = new URL(safe.url);
+    const host = safe.host;
+    const strippedHost = host.endsWith(".") ? host.slice(0, -1) : host;
     const segs = u.pathname.split("/").filter((s) => s !== "");
-    let provider = host.replace(/^www\./, "");
+    let provider = strippedHost.replace(/^www\./, "");
     let label = segs.slice(0, 3).join("/") || host;
 
-    if (host === "github.com" && segs.length >= 2) {
+    if (strippedHost === "github.com" && segs.length >= 2) {
       provider = "GitHub";
       const repo = `${segs[0]}/${segs[1]}`;
       if ((segs[2] === "pull" || segs[2] === "issues") && segs[3] !== undefined) {
@@ -1206,7 +1295,7 @@ export function parseLinks(text) {
       } else {
         label = repo;
       }
-    } else if (host.includes("gitlab") && segs.length >= 2) {
+    } else if (strippedHost.includes("gitlab") && segs.length >= 2) {
       provider = "GitLab";
       const mrIdx = segs.indexOf("merge_requests");
       const issIdx = segs.indexOf("issues");
@@ -1217,7 +1306,7 @@ export function parseLinks(text) {
       } else {
         label = `${segs[0]}/${segs[1]}`;
       }
-    } else if (host.includes("feishu.cn") || host.includes("larkoffice.com")) {
+    } else if (strippedHost.includes("feishu.cn") || strippedHost.includes("larkoffice.com")) {
       provider = "Feishu";
       const kindMap = {
         docx: "Doc",
@@ -1229,17 +1318,24 @@ export function parseLinks(text) {
       const k = segs[0] ?? "";
       const kLabel = kindMap[/** @type {keyof typeof kindMap} */ (k)] ?? "Link";
       label = `${kLabel} ${(segs[1] ?? "").slice(0, 12)}`;
-    } else if (host === "figma.com" || host.endsWith(".figma.com")) {
+    } else if (strippedHost === "figma.com" || strippedHost.endsWith(".figma.com")) {
       provider = "Figma";
-      label = decodeURIComponent(segs[2] ?? segs[1] ?? "Design").slice(0, 28);
-    } else if (host === "linear.app") {
+      const rawSeg = segs[2] ?? segs[1] ?? "Design";
+      let decoded = rawSeg;
+      try {
+        decoded = decodeURIComponent(rawSeg);
+      } catch {
+        // Keep raw segment if percent-encoding is malformed.
+      }
+      label = decoded.slice(0, 28);
+    } else if (strippedHost === "linear.app") {
       provider = "Linear";
       const iss = segs.find((s) => /^[A-Z]+-\d+$/.test(s));
       label = iss ?? segs.slice(0, 2).join("/");
     } else if (label.length > 32) {
       label = `${label.slice(0, 31)}…`;
     }
-    out.push({ url: raw, host, provider, label });
+    out.push({ url: safe.url, host, provider, label });
   }
   return out;
 }
@@ -1289,14 +1385,346 @@ export function clock(ts) {
 /**
  * Groups owned seats into shared account quota pools (strictly excludes foreign users' accounts
  * to honor spec §6.2 privacy boundaries).
+ * Only reports measured utilization percentages when supplied by `local.status.accounts[].quota`
+ * or `local.status.remote_accounts[].quota` (`state === "known"` with `windows[].used_percent`);
+ * never fabricates numbers or host paths.
  *
- * @typedef {{ id: string, label: string, host: string, level: "ok" | "near" | "at",
- *   usedPct: number, seats: string[] }} AccountPool
+ * @typedef {{ id: string, label: string, accountPath: string | null, host: string,
+ *   level: "ok" | "near" | "at", usedPct: number | null, sub: string, observedLabel: string,
+ *   detail: string, seats: string[] }} AccountPool
+ */
+
+/** @param {unknown} v @returns {string | null} */
+function trimText(v) {
+  return typeof v === "string" && v.trim() !== "" ? v.trim() : null;
+}
+
+/**
+ * Formats an ISO quota observation/limit timestamp into an absolute local wall-clock time
+ * (`HH:MM` on the same calendar day; `MM-DD HH:MM` or `YYYY-MM-DD HH:MM` across days)
+ * so cached views never drift stale on a relative label like "just now".
+ * @param {string | null | undefined} iso
+ * @param {number} [nowMs]
+ */
+export function formatQuotaObservedAt(iso, nowMs = Date.now()) {
+  if (typeof iso !== "string" || iso.trim() === "") return "";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  const d = new Date(ms);
+  const ref = new Date(nowMs);
+  const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (
+    d.getFullYear() === ref.getFullYear() &&
+    d.getMonth() === ref.getMonth() &&
+    d.getDate() === ref.getDate()
+  ) {
+    return hm;
+  }
+  if (d.getFullYear() === ref.getFullYear()) {
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
+  }
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
+}
+
+/**
+ * Formats an ISO quota reset timestamp into a concise relative countdown (`resets in 2h15m`),
+ * or `"from before reset"` when `resets_at` is already in the past.
+ * @param {string | null | undefined} iso
+ * @param {number} [nowMs]
+ */
+export function formatQuotaResetShort(iso, nowMs = Date.now()) {
+  if (typeof iso !== "string" || iso.trim() === "") return "";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  const diffMs = ms - nowMs;
+  if (diffMs <= 0) return "from before reset";
+  const diffMin = Math.ceil(diffMs / 60_000);
+  if (diffMin < 60) return `resets in ${diffMin}m`;
+  const hrs = Math.floor(diffMin / 60);
+  const mins = diffMin % 60;
+  if (hrs < 48) return mins > 0 ? `resets in ${hrs}h${mins}m` : `resets in ${hrs}h`;
+  return `resets in ${Math.round(hrs / 24)}d`;
+}
+
+/**
+ * Maps a seat-only `quota_level` (when no account percentage is known) into plain words.
+ * Returns `"unreported"` only when `quota_level` is `"unknown"` or absent.
+ * @param {"ok" | "near" | "at" | null} sigLvl
+ */
+function quotaLevelWords(sigLvl) {
+  if (sigLvl === "at") return "quota reached";
+  if (sigLvl === "near") return "near limit";
+  if (sigLvl === "ok") return "ok";
+  return "unreported";
+}
+
+/** @param {string} sub */
+function quotaWordRank(sub) {
+  if (sub === "quota reached") return 3;
+  if (sub === "near limit") return 2;
+  if (sub === "ok") return 1;
+  return 0;
+}
+
+/**
+ * Normalizes one 4.14 `AccountQuota` object from `local.status.accounts[].quota` or
+ * `remote_accounts[].quota`. Takes the local process's `level` as-is (never overrides it
+ * from rounded display values) and never displays `100%` for raw values `< 100`.
+ *
+ * @typedef {{ group: string | null, name: string, rawUsedPercent: number, usedPercent: number, resetsAt: string | null }} QuotaWindowInfo
+ * @typedef {{
+ *   state: "known" | "limited" | "unknown",
+ *   level: "ok" | "near" | "at",
+ *   usedPct: number | null,
+ *   windows: QuotaWindowInfo[],
+ *   observedAt: string | null,
+ *   observedLabel: string,
+ *   summary: string,
+ *   detail: string,
+ *   reason: string | null,
+ * }} NormalizedAccountQuota
+ * @param {unknown} raw
+ * @param {number} [nowMs]
+ * @returns {NormalizedAccountQuota | null}
+ */
+export function normalizeAccountQuota(raw, nowMs = Date.now()) {
+  if (raw === null || typeof raw !== "object") return null;
+  const q = /** @type {Record<string, unknown>} */ (raw);
+  const st = q["state"];
+  if (st === "limited") {
+    const since = typeof q["since"] === "string" && q["since"].trim() !== "" ? q["since"] : null;
+    const observedLabel = formatQuotaObservedAt(since, nowMs);
+    return {
+      state: "limited",
+      level: "at",
+      usedPct: null,
+      windows: [],
+      observedAt: since,
+      observedLabel,
+      summary: "limited",
+      detail: observedLabel ? `Rate-limited since ${observedLabel}` : "Rate-limited",
+      reason: null,
+    };
+  }
+  if (st === "known" && Array.isArray(q["windows"])) {
+    /** @type {QuotaWindowInfo[]} */
+    const windows = [];
+    for (const rw of q["windows"]) {
+      if (rw === null || typeof rw !== "object") continue;
+      const w = /** @type {Record<string, unknown>} */ (rw);
+      const used = w["used_percent"];
+      if (typeof used !== "number" || !Number.isFinite(used)) continue;
+      const clamped = Math.max(0, Math.min(100, used));
+      // Never round a sub-100 reading (e.g. 99.6) up to 100%.
+      const displayPercent = floorSubHundredPercent(clamped);
+      windows.push({
+        group: typeof w["group"] === "string" && w["group"] !== "" ? w["group"] : null,
+        name: typeof w["name"] === "string" && w["name"] !== "" ? w["name"] : "quota",
+        rawUsedPercent: clamped,
+        usedPercent: displayPercent,
+        resetsAt: typeof w["resets_at"] === "string" ? w["resets_at"] : null,
+      });
+    }
+    if (windows.length > 0) {
+      const sorted = [...windows].sort((a, b) => b.rawUsedPercent - a.rawUsedPercent);
+      const peak = /** @type {QuotaWindowInfo} */ (sorted[0]);
+      const rawLvl = q["level"];
+      // Trust the local process's reported level as-is; only derive from raw (unrounded) peak if absent.
+      const level =
+        rawLvl === "ok" || rawLvl === "near" || rawLvl === "at"
+          ? rawLvl
+          : peak.rawUsedPercent >= 100
+            ? "at"
+            : peak.rawUsedPercent > 80
+              ? "near"
+              : "ok";
+      const observedAt =
+        typeof q["observed_at"] === "string" && q["observed_at"].trim() !== ""
+          ? q["observed_at"]
+          : null;
+      const observedLabel = formatQuotaObservedAt(observedAt, nowMs);
+      const detailParts = sorted.slice(0, 3).map((w) => {
+        const wName = w.group ? `${w.group}/${w.name}` : w.name;
+        const rst = formatQuotaResetShort(w.resetsAt, nowMs);
+        return `${wName} ${w.usedPercent}%${rst ? ` (${rst})` : ""}`;
+      });
+      if (observedLabel !== "") detailParts.push(`as of ${observedLabel}`);
+      return {
+        state: "known",
+        level,
+        usedPct: peak.usedPercent,
+        windows: sorted,
+        observedAt,
+        observedLabel,
+        summary: `${peak.usedPercent}%`,
+        detail: detailParts.join(" · "),
+        reason: null,
+      };
+    }
+  }
+  const reason = typeof q["reason"] === "string" ? q["reason"] : null;
+  return {
+    state: "unknown",
+    level: "ok",
+    usedPct: null,
+    windows: [],
+    observedAt: null,
+    observedLabel: "",
+    summary: "unreported",
+    detail: reason ? `Quota unreported (${reason})` : "Quota unreported",
+    reason,
+  };
+}
+
+/**
+ * Matches a seat or account row against `local.status.accounts[]` (and `remote_accounts[]`, spec 4.14),
+ * returning the matched account record so callers can read both `account_label` / `config_dir` and `quota`.
+ * Never guesses an account for a seat whose account identity is unknown.
+ * @param {string} host
+ * @param {string | null} acct
+ * @param {string | null} accountRef
+ * @param {readonly Record<string, unknown>[] | undefined} localAccounts
+ * @param {{ allowSingleLogin?: boolean, deviceName?: string | null, accountLabel?: string | null }} [opts]
+ * @returns {Record<string, unknown> | null}
+ */
+export function matchLocalAccountRecord(host, acct, accountRef, localAccounts, opts = {}) {
+  if (!Array.isArray(localAccounts) || localAccounts.length === 0) return null;
+  const norm = (/** @type {unknown} */ v) => (typeof v === "string" ? v.trim() : "");
+  const h = norm(host);
+  const a = norm(acct);
+  const lbl = norm(opts.accountLabel);
+  const ref = norm(accountRef);
+  const dev = norm(opts.deviceName);
+  /** @param {readonly Record<string, unknown>[]} cands */
+  const pickDevice = (cands) => {
+    if (cands.length <= 1) return cands[0];
+    if (dev !== "") {
+      const exactDev = cands.find((x) => norm(x["device_name"]) === dev);
+      if (exactDev !== undefined) return exactDev;
+    }
+    return cands.find((x) => norm(x["device_name"]) === "") ?? cands[0];
+  };
+  /** @type {Record<string, unknown> | undefined} */
+  let found;
+  if (ref !== "") {
+    // When account_ref is present, never fall back to matching by account_label or config_dir,
+    // which could silently borrow another account (e.g. same label on another computer).
+    return pickDevice(localAccounts.filter((x) => norm(x["account_ref"]) === ref)) ?? null;
+  }
+  if (a !== "" && a !== "unknown") {
+    found = pickDevice(
+      localAccounts.filter(
+        (x) =>
+          norm(x["host"]) === h &&
+          (norm(x["config_dir"]) === a ||
+            norm(x["account_label"]) === a ||
+            norm(x["account_ref"]) === a),
+      ),
+    );
+  }
+  if (found === undefined && lbl !== "" && lbl !== "unknown" && lbl !== a) {
+    found = pickDevice(
+      localAccounts.filter(
+        (x) =>
+          norm(x["host"]) === h &&
+          (norm(x["account_label"]) === lbl || norm(x["config_dir"]) === lbl),
+      ),
+    );
+  }
+  if (found === undefined && opts.allowSingleLogin === true && h !== "" && a === "") {
+    const singleMatches = localAccounts.filter(
+      (x) => norm(x["host"]) === h && norm(x["config_dir"]) === "" && norm(x["device_name"]) === "",
+    );
+    if (singleMatches.length === 1) found = singleMatches[0];
+  }
+  return found ?? null;
+}
+
+/**
+ * Matches a seat or account row against `local.status.accounts[]` (and `remote_accounts[]`, spec 4.14).
+ * Never guesses an account for a seat whose account identity is unknown.
+ * @param {string} host
+ * @param {string | null} acct
+ * @param {string | null} accountRef
+ * @param {readonly Record<string, unknown>[] | undefined} localAccounts
+ * @param {number} [nowMs]
+ * @param {{ allowSingleLogin?: boolean, deviceName?: string | null, accountLabel?: string | null }} [opts]
+ * @returns {NormalizedAccountQuota | null}
+ */
+export function matchLocalAccountQuota(
+  host,
+  acct,
+  accountRef,
+  localAccounts,
+  nowMs = Date.now(),
+  opts = {},
+) {
+  const found = matchLocalAccountRecord(host, acct, accountRef, localAccounts, opts);
+  return found !== null ? normalizeAccountQuota(found["quota"], nowMs) : null;
+}
+
+/**
+ * Resolves a seat's host, display label, optional local path, grouping key, and matched
+ * `local.status.accounts[]` / `remote_accounts[]` record.
+ * - Local accounts prefer `account_label` over raw `account` path (preserving `accountPath`).
+ * - Remote accounts (`remote_accounts[]` carrying `device_name`) format as
+ *   `<account_label> · <device_name>` (e.g. `"work · laptop"`), degrading gracefully if one side
+ *   is missing.
+ * - When `account_ref` is present but matches nothing, never borrows a same-named account.
+ * @param {Record<string, unknown>} o
+ * @param {readonly Record<string, unknown>[]} localAccounts
+ */
+function resolveSeatAccount(o, localAccounts) {
+  const rawHost = trimText(o["host"]);
+  const rawPath = trimText(o["account"]);
+  const rawLabel = trimText(o["account_label"]);
+  const acctRef = trimText(o["account_ref"]);
+  const seatDev = trimText(o["device_name"]);
+  const matchedRec = matchLocalAccountRecord(rawHost ?? "", rawPath, acctRef, localAccounts, {
+    deviceName: seatDev,
+    accountLabel: rawLabel,
+  });
+  const recHost = trimText(matchedRec?.["host"]);
+  const recLabel = trimText(matchedRec?.["account_label"]);
+  const recPath = trimText(matchedRec?.["config_dir"]);
+  const recDev = trimText(matchedRec?.["device_name"]);
+  const host = rawHost ?? recHost ?? "unknown";
+  const baseLabel = rawLabel ?? recLabel;
+  let label;
+  if (recDev !== null) {
+    if (baseLabel !== null) {
+      label = baseLabel === recDev ? baseLabel : `${baseLabel} · ${recDev}`;
+    } else {
+      label = recDev;
+    }
+  } else {
+    label = baseLabel ?? rawPath ?? "unknown";
+  }
+  const preferredLabel = recDev !== null ? label : baseLabel;
+  const accountPath = rawPath ?? recPath ?? null;
+  const key = `${host}|${acctRef ?? rawPath ?? label}`;
+  return {
+    host,
+    label,
+    preferredLabel,
+    accountPath,
+    rawPath,
+    rawLabel,
+    acctRef,
+    key,
+    matchedRec,
+  };
+}
+
+/**
  * @param {Iterable<Record<string, unknown>>} objects
  * @param {string} me current operator user name
+ * @param {readonly Record<string, unknown>[]} [localAccounts]
+ * @param {number} [nowMs]
  * @returns {AccountPool[]}
  */
-export function accountQuotaPools(objects, me) {
+export function accountQuotaPools(objects, me, localAccounts = [], nowMs = Date.now()) {
   /** @type {Map<string, AccountPool>} */
   const pools = new Map();
   const levelRank = { ok: 0, near: 1, at: 2 };
@@ -1305,42 +1733,70 @@ export function accountQuotaPools(objects, me) {
     const owner = typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : null;
     // Never reveal or aggregate foreign collaborators' private accounts (§6.2).
     if (owner !== null && owner !== me) continue;
-    const host = typeof o["host"] === "string" && o["host"] !== "" ? o["host"] : "unknown";
-    const acct =
-      typeof o["account"] === "string" && o["account"] !== ""
-        ? o["account"]
-        : host === "claude-code"
-          ? "~/.claude"
-          : host === "codex"
-            ? "~/.codex"
-            : host === "antigravity"
-              ? "antigravity"
-              : host === "dsh"
-                ? "~/.dsh"
-                : "unknown";
-    const key = `${host}|${acct}`;
-    const signals = /** @type {{ quota?: { level?: unknown, used?: unknown } } | undefined} */ (
-      o["signals"]
+    const { host, label, preferredLabel, accountPath, key, matchedRec } = resolveSeatAccount(
+      o,
+      localAccounts,
     );
-    const rawLevel = signals?.quota?.level;
-    const lvl = rawLevel === "at" || rawLevel === "near" ? rawLevel : "ok";
-    const rawUsed = signals?.quota?.used;
-    const pct =
-      typeof rawUsed === "number"
-        ? Math.max(0, Math.min(100, Math.round(rawUsed * 100)))
-        : lvl === "at"
-          ? 100
-          : lvl === "near"
-            ? 84
-            : 36;
+    const matched = matchedRec !== null ? normalizeAccountQuota(matchedRec["quota"], nowMs) : null;
+    const sigLvl = quotaLevel(o);
+    const hasMeasured =
+      matched !== null && (matched.state === "known" || matched.state === "limited");
+    const lvl = hasMeasured ? matched.level : (sigLvl ?? "ok");
+    const pct = matched !== null && matched.state === "known" ? matched.usedPct : null;
+    const sub = hasMeasured ? matched.summary : quotaLevelWords(sigLvl);
+    const observedLabel = hasMeasured ? matched.observedLabel : "";
+    const detail = hasMeasured
+      ? matched.detail
+      : sigLvl === "at"
+        ? "Quota reached (level only)"
+        : sigLvl === "near"
+          ? "Near quota limit (level only)"
+          : sigLvl === "ok"
+            ? "Within quota limit (level only)"
+            : (matched?.detail ?? "Quota unreported");
     let pool = pools.get(key);
     if (pool === undefined) {
-      pool = { id: key, label: acct, host, level: lvl, usedPct: pct, seats: [] };
+      pool = {
+        id: key,
+        label,
+        accountPath,
+        host,
+        level: lvl,
+        usedPct: pct,
+        sub,
+        observedLabel,
+        detail,
+        seats: [],
+      };
       pools.set(key, pool);
+    } else {
+      if (pool.accountPath === null && accountPath !== null) pool.accountPath = accountPath;
+      if (
+        preferredLabel !== null &&
+        (pool.label === "unknown" || (pool.accountPath !== null && pool.label === pool.accountPath))
+      ) {
+        pool.label = preferredLabel;
+      }
     }
     pool.seats.push(String(o["seat"]));
     if (levelRank[lvl] > levelRank[pool.level]) pool.level = lvl;
-    if (pct > pool.usedPct) pool.usedPct = pct;
+    if (pct !== null && (pool.usedPct === null || pct > pool.usedPct)) {
+      pool.usedPct = pct;
+      pool.sub = sub;
+      pool.observedLabel = observedLabel;
+      pool.detail = detail;
+    } else if (pool.usedPct === null && sub === "limited" && pool.sub !== "limited") {
+      pool.sub = sub;
+      pool.observedLabel = observedLabel;
+      pool.detail = detail;
+    } else if (
+      pool.usedPct === null &&
+      pool.sub !== "limited" &&
+      quotaWordRank(sub) > quotaWordRank(pool.sub)
+    ) {
+      pool.sub = sub;
+      pool.detail = detail;
+    }
   }
   return [...pools.values()].sort(
     (a, b) => levelRank[b.level] - levelRank[a.level] || a.label.localeCompare(b.label),
@@ -2050,10 +2506,13 @@ export function dryRunDispatch(rules, states, me, fromActor, toSeat, deliver) {
  *   id: string,
  *   kind: "device" | "quota",
  *   label: string,
+ *   accountPath?: string,
  *   sub: string,
  *   local?: boolean,
  *   host?: string,
  *   usedPct?: number,
+ *   observedLabel?: string,
+ *   quotaDetail?: string,
  *   level: "ok" | "near" | "at",
  *   lines: { line: string, seats: number, working: number, blocked: number }[],
  *   totalSeats: number,
@@ -2065,12 +2524,20 @@ export function dryRunDispatch(rules, states, me, fromActor, toSeat, deliver) {
  * }[]} lineSnapshots
  * @param {string} localDevice
  * @param {string} me
+ * @param {readonly Record<string, unknown>[]} [localAccounts]
+ * @param {number} [nowMs]
  * @returns {{ devices: SharedResourceNode[], quotas: SharedResourceNode[] }}
  */
-export function sharedResourceGraph(lineSnapshots, localDevice, me) {
+export function sharedResourceGraph(
+  lineSnapshots,
+  localDevice,
+  me,
+  localAccounts = [],
+  nowMs = Date.now(),
+) {
   /** @type {Map<string, { name: string, local: boolean, perLine: Map<string, { seats: number, working: number, blocked: number }> }>} */
   const devMap = new Map();
-  /** @type {Map<string, { label: string, host: string, usedPct: number, level: "ok" | "near" | "at", perLine: Map<string, { seats: number, working: number, blocked: number }> }>} */
+  /** @type {Map<string, { label: string, accountPath: string | null, host: string, usedPct: number | null, sub: string, observedLabel: string, quotaDetail: string, level: "ok" | "near" | "at", perLine: Map<string, { seats: number, working: number, blocked: number }> }>} */
   const quotaMap = new Map();
 
   for (const snap of lineSnapshots) {
@@ -2098,30 +2565,68 @@ export function sharedResourceGraph(lineSnapshots, localDevice, me) {
       dl.blocked += blocked;
       dEntry.perLine.set(snap.line, dl);
 
-      // Account quota pool aggregation
-      const acct = typeof o["account"] === "string" && o["account"] !== "" ? o["account"] : null;
-      if (acct !== null) {
-        const host = typeof o["host"] === "string" && o["host"] !== "" ? o["host"] : "unknown";
-        const qKey = `${host}|${acct}`;
-        const signals = /** @type {{ quota?: { level?: unknown, used?: unknown } } | undefined} */ (
-          o["signals"]
-        );
-        const rawLevel = signals?.quota?.level;
-        const level = rawLevel === "at" ? "at" : rawLevel === "near" ? "near" : "ok";
-        const usedPct =
-          typeof signals?.quota?.used === "number"
-            ? Math.round(Math.min(1, Math.max(0, signals.quota.used)) * 100)
-            : level === "at"
-              ? 100
-              : level === "near"
-                ? 82
-                : 38;
+      // Account quota pool aggregation (percentages strictly from local.status accounts/remote_accounts)
+      const resolved = resolveSeatAccount(o, localAccounts);
+      if (resolved.rawPath !== null || resolved.rawLabel !== null || resolved.acctRef !== null) {
+        const { host, label, preferredLabel, accountPath, key: qKey, matchedRec } = resolved;
+        const matched =
+          matchedRec !== null ? normalizeAccountQuota(matchedRec["quota"], nowMs) : null;
+        const sigLvl = quotaLevel(o);
+        const hasMeasured =
+          matched !== null && (matched.state === "known" || matched.state === "limited");
+        const level = hasMeasured ? matched.level : (sigLvl ?? "ok");
+        const usedPct = matched !== null && matched.state === "known" ? matched.usedPct : null;
+        const sub = hasMeasured ? matched.summary : quotaLevelWords(sigLvl);
+        const observedLabel = hasMeasured ? matched.observedLabel : "";
+        const quotaDetail = hasMeasured
+          ? matched.detail
+          : sigLvl === "at"
+            ? "Quota reached (level only)"
+            : sigLvl === "near"
+              ? "Near quota limit (level only)"
+              : sigLvl === "ok"
+                ? "Within quota limit (level only)"
+                : (matched?.detail ?? "Quota unreported");
         let qEntry = quotaMap.get(qKey);
         if (qEntry === undefined) {
-          qEntry = { label: acct, host, usedPct, level, perLine: new Map() };
+          qEntry = {
+            label,
+            accountPath,
+            host,
+            usedPct,
+            sub,
+            observedLabel,
+            quotaDetail,
+            level,
+            perLine: new Map(),
+          };
           quotaMap.set(qKey, qEntry);
         } else {
-          if (usedPct > qEntry.usedPct) qEntry.usedPct = usedPct;
+          if (qEntry.accountPath === null && accountPath !== null) qEntry.accountPath = accountPath;
+          if (
+            preferredLabel !== null &&
+            (qEntry.label === "unknown" ||
+              (qEntry.accountPath !== null && qEntry.label === qEntry.accountPath))
+          ) {
+            qEntry.label = preferredLabel;
+          }
+          if (usedPct !== null && (qEntry.usedPct === null || usedPct > qEntry.usedPct)) {
+            qEntry.usedPct = usedPct;
+            qEntry.sub = sub;
+            qEntry.observedLabel = observedLabel;
+            qEntry.quotaDetail = quotaDetail;
+          } else if (qEntry.usedPct === null && sub === "limited" && qEntry.sub !== "limited") {
+            qEntry.sub = sub;
+            qEntry.observedLabel = observedLabel;
+            qEntry.quotaDetail = quotaDetail;
+          } else if (
+            qEntry.usedPct === null &&
+            qEntry.sub !== "limited" &&
+            quotaWordRank(sub) > quotaWordRank(qEntry.sub)
+          ) {
+            qEntry.sub = sub;
+            qEntry.quotaDetail = quotaDetail;
+          }
           if (level === "at" || (level === "near" && qEntry.level === "ok")) qEntry.level = level;
         }
         const ql = qEntry.perLine.get(snap.line) ?? { seats: 0, working: 0, blocked: 0 };
@@ -2180,16 +2685,19 @@ export function sharedResourceGraph(lineSnapshots, localDevice, me) {
         id: `quota:${key}`,
         kind: /** @type {const} */ ("quota"),
         label: disambig,
-        sub: `${q.usedPct}%`,
+        ...(q.accountPath !== null && q.accountPath !== "" ? { accountPath: q.accountPath } : {}),
+        sub: q.sub,
         host: q.host,
-        usedPct: q.usedPct,
+        ...(q.usedPct !== null ? { usedPct: q.usedPct } : {}),
+        ...(q.observedLabel !== "" ? { observedLabel: q.observedLabel } : {}),
+        ...(q.quotaDetail !== "" ? { quotaDetail: q.quotaDetail } : {}),
         level: q.level,
         lines,
         totalSeats,
         contended: q.level !== "ok" || lines.length >= 2,
       };
     })
-    .sort((a, b) => (b.usedPct ?? 0) - (a.usedPct ?? 0));
+    .sort((a, b) => (b.usedPct ?? -1) - (a.usedPct ?? -1));
 
   return { devices, quotas };
 }

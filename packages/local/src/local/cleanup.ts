@@ -5,7 +5,8 @@
 // - Expiry: a delivery not finished once dedup_days (4.6; initial 14) have passed since its
 //   message was accepted is removed, whatever its stage, with an `expired` run log entry whose
 //   reason is that stage. A queued one (held ones included) also gets its seat an `expired`
-//   notice; an unconfirmed or stopped-failed one, or one still awaiting an ack, does not. A
+//   notice; an unconfirmed or stopped-failed one, or one still awaiting an ack, does not. A sender
+//   told before to wait for it (4.14) is told how it ended. A
 //   system notice that expires gets no notice about itself.
 // - History: a message is finished when every delivery of it is (confirmed, or handed to a host
 //   that cannot confirm with a turn seen after it), or it has none. A finished message is
@@ -15,6 +16,7 @@
 import type { DeliveryMode } from "@fluxvita/batolin-protocol/rules.ts";
 import { CONFIG_DEFAULTS } from "../protocol/config.ts";
 import { currentMode, type Messages } from "./messages.ts";
+import { owesOutcome } from "./store/messaging.ts";
 import type { Store } from "./store/store.ts";
 
 /** One day in milliseconds (retention settings are in days). */
@@ -143,6 +145,19 @@ export class Cleanup {
           const seats = noticed.get(d.line) ?? new Set<string>();
           seats.add(d.seat);
           noticed.set(d.line, seats);
+        }
+        // Its sender was told to wait for it: how it ended (4.14).
+        const sender = owesOutcome(d)
+          ? this.o.messages.senderHere(d.line, d.messageId, d.seat)
+          : null;
+        if (sender !== null) {
+          const never = d.stage === "queued" || d.stage === "failed";
+          this.o.messages.noticeInTransaction(d.line, {
+            ...{ kind: "outcome", seat: sender, id: d.messageId, recipient: d.seat },
+            how: never ? "expired" : "unknown",
+          });
+          countNotices++;
+          noticed.set(d.line, (noticed.get(d.line) ?? new Set<string>()).add(sender));
         }
       }
     });

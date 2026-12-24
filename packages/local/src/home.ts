@@ -93,7 +93,14 @@ export function pathsFor(home: string): Paths {
 }
 
 /** The data directory fails the startup check; `message` says why and how to fix it. */
-export class UnsafeHomeError extends Error {}
+export class UnsafeHomeError extends Error {
+  /** The system's error code, when it was the system that refused (a sandbox: `EPERM`). */
+  readonly code: string | undefined;
+  constructor(message: string, code?: string) {
+    super(message);
+    this.code = code;
+  }
+}
 
 /** A data directory that passed the check: its resolved path and its identity. */
 export interface CheckedHome {
@@ -159,8 +166,10 @@ export function prepareHome(
   try {
     mkdirSync(path.real, { mode: 0o700 });
   } catch (err) {
+    const { code } = err as NodeJS.ErrnoException;
     throw new UnsafeHomeError(
-      `cannot create the data directory ${path.real}: ${(err as NodeJS.ErrnoException).code ?? err}`,
+      `cannot create the data directory ${path.real}: ${code ?? err}`,
+      code,
     );
   }
   // Linux needs nothing here: created 0700, a directory's ACL mask is zero.
@@ -253,7 +262,7 @@ function realHome(home: string): string {
 }
 
 function cannotResolve(path: string, why: string): UnsafeHomeError {
-  return new UnsafeHomeError(`cannot resolve the data directory ${path}: ${why}`);
+  return new UnsafeHomeError(`cannot resolve the data directory ${path}: ${why}`, why);
 }
 
 /** Refuses a data directory whose socket path the platform cannot bind or connect to. */

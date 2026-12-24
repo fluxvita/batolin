@@ -8,10 +8,13 @@ import { CloudNotices } from "./cloud-notices.ts";
 import { Identities } from "./identities.ts";
 import { Joins } from "./joins.ts";
 import { LauncherRecords } from "./launcher.ts";
+import { LineGoneNotes } from "./line-gone.ts";
+import { LineRemovals } from "./line-removals.ts";
 import { Messaging, type NewDelivery } from "./messaging.ts";
 import { MIGRATIONS } from "./schema.ts";
 import { UsageRecords, WAKES_KEPT_MS } from "./usage.ts";
 import { CloudHolds, WildcardNames } from "./wildcard-names.ts";
+import { WindowListens } from "./window-listens.ts";
 
 export { StoreError } from "../../sqlite.ts";
 
@@ -39,6 +42,8 @@ export interface StoredMessage {
     | { kind: "system" };
   origin: string;
   deliver: string;
+  /** Only when true (4.6): not to wait to go along with others. */
+  urgent?: true;
   reply_to: string | null;
   refs: string[];
   author?: string;
@@ -64,6 +69,9 @@ export interface RunEvent {
   message_id?: string;
   from?: StoredMessage["from"];
   mode?: string;
+  /** `accepted`, `handed`: the message is marked so (4.6), and it was not taken so here. */
+  urgent?: true;
+  urgent_ignored?: true;
   limited_by?: string;
   reason?: string;
   /** `files` events: the file, relative to the data directory (4.14). */
@@ -131,7 +139,9 @@ export const storeFaults: {
   afterCheck: (() => void) | null;
   /** Runs inside a migration's transaction, after its statements, before COMMIT. */
   midMigration: ((version: number) => void) | null;
-} = { midAccept: null, afterCommit: null, afterCheck: null, midMigration: null };
+  /** Runs inside clearLine's transaction after its writes, before COMMIT. */
+  midClear: (() => void) | null;
+} = { midAccept: null, afterCommit: null, afterCheck: null, midMigration: null, midClear: null };
 
 /** The shortest short id (4.6). */
 export const SHORT_ID_MIN = 4;
@@ -141,6 +151,10 @@ export class Store {
   readonly identities: Identities;
   /** The sessions that joined a seat, and those that left one (4.2). */
   readonly joins: Joins;
+  /** The sessions a line was removed under, and whether they were told (4.13). */
+  readonly lineGone: LineGoneNotes;
+  /** The conversations that wait for their messages in their window (4.11). */
+  readonly windowListens: WindowListens;
   /** The launcher's records (4.8). */
   readonly launcher: LauncherRecords;
   /** Subscriptions, caps, deliveries and host tags (4.4, 4.6, 4.10). */
@@ -155,6 +169,8 @@ export class Store {
   readonly wildcardNames: WildcardNames;
   /** The prefixes this device holds on the cloud (5.10 name.hold). */
   readonly cloudHolds: CloudHolds;
+  /** The lines being removed from this device, and those that were (4.13, 0047). */
+  readonly lineRemovals: LineRemovals;
   private readonly db: DatabaseSync;
   private readonly now: () => number;
   private readonly stmt: Record<string, StatementSync>;
@@ -177,12 +193,15 @@ export class Store {
     this.identities = new Identities(db, now);
     this.launcher = new LauncherRecords(db);
     this.joins = new Joins(db);
+    this.lineGone = new LineGoneNotes(db);
+    this.windowListens = new WindowListens(db);
     this.messaging = new Messaging(db, now);
     this.usage = new UsageRecords(db, now);
     this.cloudLines = new CloudLines(db, now);
     this.cloudNotices = new CloudNotices(db, now);
     this.wildcardNames = new WildcardNames(db, now);
     this.cloudHolds = new CloudHolds(db);
+    this.lineRemovals = new LineRemovals(db, now);
     // Launches an earlier local process left pending can no longer be reported to this one.
     this.identities.orphanLeftoverLaunches();
     this.stmt = {
@@ -197,16 +216,16 @@ export class Store {
       ),
       insertMessage: db.prepare(
         `INSERT INTO messages (id, line, ts, subject, from_kind, from_name, from_instance, origin,
-           deliver, reply_to, refs, author, dedup_key, body, redelivered, sig)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           deliver, reply_to, refs, author, dedup_key, body, redelivered, sig, urgent)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ),
       upsertDedup: db.prepare(
         `INSERT INTO dedup (line, source, subject, dedup_key, message_id, ts) VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT (line, source, subject, dedup_key) DO UPDATE SET message_id = excluded.message_id, ts = excluded.ts`,
       ),
       insertEvent: db.prepare(
-        `INSERT INTO events (ts, type, line, seat, subject, message_id, from_json, mode, limited_by, reason, file, device, action, instance, setup_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO events (ts, type, line, seat, subject, message_id, from_json, mode, limited_by, reason, file, device, action, instance, setup_json, urgent, urgent_ignored)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ),
       history: db.prepare(
         `SELECT * FROM messages WHERE line = ? AND subject = ? AND (ts, id) < (?, ?)
@@ -299,6 +318,7 @@ export class Store {
       message.body,
       message.redelivered === true ? 1 : 0,
       message.sig,
+      message.urgent === true ? 1 : 0,
     );
     // Arrival time, not the message's ts: a sender's slow clock cannot shorten the window.
     if (dedup !== null) this.stmt["upsertDedup"]?.run(...dedup, message.id, arrived);
@@ -310,6 +330,7 @@ export class Store {
       subject: message.subject,
       message_id: message.id,
       from: message.from,
+      ...urgentFields(message, deliveries),
     });
     this.messaging.insertDeliveries(message.id, message.line, deliveries);
     for (const e of events) this.insertEvent(e);
@@ -577,6 +598,57 @@ export class Store {
     ).map((r) => r.name);
   }
 
+  /**
+   * Takes away everything the store has of `line`, whose removal is under way (4.13 "清掉什么",
+   * step 3), in one transaction with the record that it did, and with an `expired` entry in the
+   * run log for each message that will not be delivered (as seat.unregister's).
+   */
+  clearLine(line: string): void {
+    const live = (
+      this.db.prepare("SELECT seq FROM instances WHERE line = ? AND ended IS NULL").all(line) as {
+        seq: number;
+      }[]
+    ).map((r) => Number(r.seq));
+    this.transaction(() => {
+      const ts = new Date(this.now()).toISOString();
+      const dropped = this.lineRemovals.clear(line);
+      for (const d of dropped) {
+        this.insertEvent({
+          ts,
+          type: "expired",
+          line,
+          seat: d.seat,
+          subject: d.subject,
+          message_id: d.messageId,
+          reason: "unregistered",
+        });
+      }
+      storeFaults.midClear?.();
+    });
+    this.identities.lineCleared(line, this.lineRemovals.get(line)?.seats ?? [], live);
+  }
+
+  /**
+   * The removal of `line` is complete (4.13, step 6): remembered, told in the run log; if it is
+   * the current line, the one named when it was begun is now, or `default` when none was.
+   * Returns the new current line, or null when that did not change.
+   */
+  finishRemoval(line: string): string | null {
+    return this.transaction(() => {
+      const use = this.lineRemovals.get(line)?.use ?? "default";
+      this.lineRemovals.finish(line);
+      this.insertEvent({
+        ts: new Date(this.now()).toISOString(),
+        type: "line",
+        line,
+        action: "removed",
+      });
+      if (this.currentLine() !== line) return null;
+      this.setCurrentLine(use);
+      return use;
+    });
+  }
+
   /** The current line (4.13 "当前 line"): set by line.use; null while never set. */
   currentLine(): string | null {
     const r = this.db
@@ -721,6 +793,8 @@ export class Store {
       e.action ?? null,
       e.instance ?? null,
       setupJson(e),
+      e.urgent === true ? 1 : null,
+      e.urgent_ignored === true ? 1 : null,
     );
     if (this.inTransaction) this.pendingEvents.push(e);
     else this.notify(e);
@@ -744,12 +818,26 @@ function toEvent(r: Record<string, unknown>): RunEvent {
   ] as const) {
     if (r[k] !== null) e[k] = r[k] as string;
   }
+  for (const k of ["urgent", "urgent_ignored"] as const) if (r[k] === 1) e[k] = true;
   if (r["from_json"] !== null)
     e.from = JSON.parse(r["from_json"] as string) as StoredMessage["from"];
   if (r["setup_json"] !== null && r["setup_json"] !== undefined) {
     Object.assign(e, JSON.parse(r["setup_json"] as string) as Partial<RunEvent>);
   }
   return e;
+}
+
+/**
+ * What a run log event says of `urgent` (4.6): that the message is, and, for `deliveries` of it,
+ * when it was not taken so.
+ */
+export function urgentFields(
+  message: StoredMessage | null,
+  deliveries: readonly { urgent?: boolean }[],
+): Pick<RunEvent, "urgent" | "urgent_ignored"> {
+  if (message?.urgent !== true) return {};
+  const ignored = deliveries.some((d) => d.urgent !== true);
+  return { urgent: true, ...(ignored ? { urgent_ignored: true } : {}) };
 }
 
 /** A setup event's own fields as one JSON object, or null for any other event. */
@@ -785,5 +873,6 @@ function toMessage(r: Row): StoredMessage {
   if (r["author"] !== null) m.author = r["author"] as string;
   if (r["dedup_key"] !== null) m.dedup_key = r["dedup_key"] as string;
   if (r["redelivered"] === 1) m.redelivered = true;
+  if (r["urgent"] === 1) m.urgent = true;
   return m;
 }

@@ -104,6 +104,33 @@ describe("a dsh seat on another device, every part a process of its own", {
       assert.equal(sessions.size, 1, [...sessions].join(", "));
       await idle();
     });
+    // Fails if a passive message, a system notice as well, is held for ever (dsh has no hook that
+    // takes them, #566), wakes the seat by itself, or does not come with what wakes it next.
+    await all.step("passive ones: they wake nothing, and come with the next", async () => {
+      const prompts = () => did().filter((x) => "prompt" in x).length;
+      const before = prompts();
+      await box.ok(["send", "helper", "--deliver", "passive", "-"], {
+        ...dev,
+        input: "by the way",
+      });
+      await all.wait("by the way at helper's", async () => {
+        const s = (
+          await laptop.json<{ seat: string; undelivered: number }[]>(["status", "team"])
+        ).find((x) => x.seat === "helper");
+        return s !== undefined && s.undelivered > 0 ? true : null;
+      });
+      await new Promise((r) => setTimeout(r, 2000));
+      assert.equal(prompts(), before, "nothing ran for it");
+      await asks("and once more");
+      const last = JSON.stringify(
+        did()
+          .filter((x) => "prompt" in x)
+          .at(-1),
+      );
+      assert.match(last, /by the way/);
+      assert.match(last, /and once more/);
+      await idle();
+    });
     all.done();
   });
 });

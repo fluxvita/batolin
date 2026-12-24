@@ -400,7 +400,6 @@ describe("batolin device reset-key", () => {
       const warned = f.errors.join("");
       assert.match(warned, /not revoked/, how);
       assert.match(warned, /old private key can still connect/, how);
-      assert.match(warned, /8\.2/, how);
     }
   });
 
@@ -444,7 +443,7 @@ describe("batolin device reset-key", () => {
     assert.notEqual(r.files().key, keyBefore, "the key replaced");
     assert.ok(!r.asked.some((a) => a.op === "cloud.proposal"), "not polled");
     assert.ok(r.texts[0]?.includes(URL));
-    assert.match(r.errors.join(""), /8\.2/);
+    assert.match(r.errors.join(""), /old private key can still connect/);
     assert.equal(r.files().cloud, null);
   });
 

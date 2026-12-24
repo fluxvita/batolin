@@ -25,12 +25,12 @@ import { SettingsShapeError } from "../../adapters/claude-code/user-settings.ts"
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
 import { seen } from "../../seen.ts";
+import { yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseSessionDir, SetupRecorder, setupConnection } from "../setup-run.ts";
 import {
   backupName,
   type ConfiguredAccounts,
-  confirm,
   type DirPlan,
   distinct,
   entryNote,
@@ -210,7 +210,7 @@ async function run(ctx: CommandContext, mode: Mode, values: Record<string, unkno
     const n = toWrite.length === 1 ? "1 file" : `${toWrite.length} files`;
     const question =
       mode === "install" ? `Put batolin's status line in (${n})?` : `Take it out (${n})?`;
-    if (!(await confirm(ctx, question))) {
+    if (!(await yesNo(ctx, question, true))) {
       for (const p of toWrite) {
         p.write = null;
         p.out.result = "declined";

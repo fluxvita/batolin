@@ -1059,7 +1059,19 @@ test("deliver: failed is acked failed with the reason; uncertain is unconfirmed"
       ids: ["01JDZ3K8Q2V7W5M9T4N6B1C0XA"],
       stage: "failed",
       reason: "no_socket",
+      can_retry: true,
     });
+    // What the session cannot take now, it may later (4.14); what will not change, it may not.
+    for (const [reason, again] of [
+      ["refused", true],
+      ["timeout", true],
+      ["turn_unsupported", undefined],
+      ["socket_untrusted", undefined],
+    ] as const) {
+      r.host.inbox = async () => ({ status: "failed", reason, detail: "x" });
+      await r.link.emit(deliver());
+      assert.equal(r.link.ops("inbox.ack").at(-1)?.params["can_retry"], again, reason);
+    }
     r.host.inbox = async () => ({ status: "uncertain", reason: "io_error", detail: "EPIPE" });
     await r.link.emit(deliver());
     assert.deepEqual(r.link.ops("inbox.ack").at(-1)?.params, {
@@ -1070,7 +1082,7 @@ test("deliver: failed is acked failed with the reason; uncertain is unconfirmed"
       stage: "unconfirmed",
       reason: "io_error",
     });
-    assert.equal(r.link.ops("inbox.ack").length, 2);
+    assert.equal(r.link.ops("inbox.ack").length, 6);
     assert.ok(r.logs.some((l) => l.includes("uncertain")));
   } finally {
     await r.done();
@@ -2014,6 +2026,38 @@ test("a record found in two projects ends the stream unreadable", async () => {
       r.link.ops("adapter.transcript").map((x) => x.params),
       [{ tid: "a", entries: [], end: { reason: "unreadable" } }],
     );
+  } finally {
+    await r.done();
+  }
+});
+
+// Fails if a delivery written while a report waits for its answer does not have the next one sent,
+// its status the same: the local process takes the session for busy until it hears idle again.
+test("written while a report is not answered yet: the next scan reports all the same", async () => {
+  const host = new FakeHost();
+  host.sessions = [bg(S1, 88327, "default:dev")];
+  const r = await rig({}, host);
+  try {
+    let answer: () => void = () => {};
+    const held = new Promise<null>((resolve) => {
+      answer = () => resolve(null);
+    });
+    r.link.responders.set("seat.report", () => held);
+    const assigned = r.link.emit({
+      event: "instances",
+      instances: [DEV],
+      scan: [{}],
+    } as AdapterEvent);
+    const scan = r.adapter.scanOnce();
+    await until(() => r.link.ops("seat.report").length === 1);
+    await r.link.emit(deliver());
+    answer();
+    await Promise.all([assigned, scan]);
+    const n = r.link.ops("seat.report").length;
+    await r.adapter.scanOnce();
+    assert.equal(r.link.ops("seat.report").length, n + 1);
+    await r.adapter.scanOnce();
+    assert.equal(r.link.ops("seat.report").length, n + 1, "and not at every scan");
   } finally {
     await r.done();
   }

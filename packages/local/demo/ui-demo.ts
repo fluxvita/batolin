@@ -93,6 +93,16 @@ function reqErr(code: string, message: string): Error & { code: string } {
   return Object.assign(new Error(message), { code });
 }
 
+function knownCtx(usedPercent: number, windowTokens = 200_000): Obj {
+  return {
+    state: "known",
+    used_percent: usedPercent,
+    window_tokens: windowTokens,
+    source: "statusline",
+    observed_at: new Date(Date.now() - 45_000).toISOString(),
+  };
+}
+
 function seat(name: string, o: Obj = {}): Obj {
   return {
     seat: name,
@@ -107,7 +117,10 @@ function seat(name: string, o: Obj = {}): Obj {
     undelivered: 0,
     unconfirmed: 0,
     launcher: null,
-    signals: { context: { used: Math.round(10 + Math.random() * 40) / 100 } },
+    signals: {
+      context: knownCtx(Math.round(10 + Math.random() * 40)),
+      quota_level: "ok",
+    },
     ...o,
   };
 }
@@ -145,7 +158,7 @@ function line(name: string, rules: Obj, objs: Obj[]): Line {
 const starter = line("starter", { version: 1 }, [
   seat("claude", {
     account: "~/.claude",
-    signals: { context: { used: 0.04 }, quota: { level: "ok", used: 0.38 } },
+    signals: { context: knownCtx(4), quota_level: "ok" },
   }),
 ]);
 const fresh = line("fresh", { version: 1 }, []);
@@ -164,12 +177,12 @@ const def = line(
   [
     seat("alpha", {
       account: "~/.claude",
-      signals: { context: { used: 0.34 }, quota: { level: "ok", used: 0.38 } },
+      signals: { context: knownCtx(34), quota_level: "ok" },
     }),
     seat("beta", {
       host: "antigravity",
       account: "antigravity",
-      signals: { context: { used: 0.22 }, quota: { level: "ok", used: 0.38 } },
+      signals: { context: knownCtx(22), quota_level: "near" },
     }),
     seat("gamma", {
       host: "codex",
@@ -186,7 +199,10 @@ const solo = line(
   "solo-desk",
   { version: 1, star: { hub: "lead" }, manage: [{ seat: "lead", start_stop: ["tests", "docs"] }] },
   [
-    seat("lead", { account: "~/.claude-work", signals: { context: { used: 0.62 } } }),
+    seat("lead", {
+      account: "~/.claude-work",
+      signals: { context: knownCtx(62), quota_level: "at" },
+    }),
     seat("frontend", { host: "antigravity", account: "antigravity" }),
     seat("backend", { account: "~/.claude" }),
     seat("tests", { host: "codex", account: "~/.codex" }),
@@ -207,7 +223,8 @@ const fleet = line(
       host: "antigravity",
       account: "antigravity",
       signals: {
-        context: { used: 0.86 },
+        context: knownCtx(86),
+        quota_level: "near",
         activity: { last_tool: "edit_file", steps_this_turn: 4 },
         steps: {
           done: 3,
@@ -250,6 +267,11 @@ const fleet = line(
             text: "src/auth/session-clone.ts — 替换为安全深拷贝回退函数",
           },
           {
+            at: new Date(Date.now() - 60_000).toISOString(),
+            kind: "assistant",
+            text: "Replaced structuredClone transfer fallback; running final Safari 17 verification.",
+          },
+          {
             at: new Date(Date.now() - 42_000).toISOString(),
             kind: "assistant",
             text: "已替换 structuredClone transfer 选项并补齐 Safari 17 兼容单元测试，正在做登录页最终截图校验。",
@@ -262,8 +284,8 @@ const fleet = line(
       account: "~/.dsh",
       state: "working",
       signals: {
-        context_window: { used_percentage: 47, context_window_size: 131072 },
-        quota: { level: "ok", used: 0.29 },
+        context: knownCtx(47, 131_072),
+        quota_level: "unknown",
         activity: { last_tool: "shell_exec", steps_this_turn: 3 },
         steps: {
           done: 2,
@@ -304,8 +326,8 @@ const fleet = line(
     seat("copy", {
       account: "~/.claude",
       signals: {
-        context: { used: 0.28 },
-        quota: { level: "ok", used: 0.34 },
+        context: knownCtx(28),
+        quota_level: "ok",
         question: {
           kind: "question",
           priority: "P2",
@@ -331,12 +353,46 @@ const fleet = line(
           {
             at: new Date(Date.now() - 6 * 60_000).toISOString(),
             kind: "batolin",
-            text: "[batch 01JF · from alice] 改落地页首屏文案，突出「多台设备上一起干活」。",
+            text: "[batch 01JF · from alice] Refine the landing-page hero copy to highlight multi-device collaboration.",
+          },
+          {
+            at: new Date(Date.now() - 5 * 60_000).toISOString(),
+            kind: "assistant",
+            text: "Checking the current hero layout and headline variants.",
+          },
+          {
+            at: new Date(Date.now() - 4 * 60_000).toISOString(),
+            kind: "tool_call",
+            tool: "read_file",
+            text: "docs/landing/hero.md",
+          },
+          {
+            at: new Date(Date.now() - 3.5 * 60_000).toISOString(),
+            kind: "tool_result",
+            tool: "read_file",
+            text: "Loaded 2 hero headline variants (42 lines).",
+          },
+          {
+            at: new Date(Date.now() - 3 * 60_000).toISOString(),
+            kind: "assistant",
+            text: "Drafted two headline candidates and verified responsive line breaks across desktop and 390px mobile viewports.",
+          },
+          {
+            at: new Date(Date.now() - 2.5 * 60_000).toISOString(),
+            kind: "tool_call",
+            tool: "run_command",
+            text: "pnpm check:copy",
+          },
+          {
+            at: new Date(Date.now() - 2.2 * 60_000).toISOString(),
+            kind: "tool_result",
+            tool: "run_command",
+            text: "ok",
           },
           {
             at: new Date(Date.now() - 2 * 60_000).toISOString(),
             kind: "assistant",
-            text: "已产出两版首屏文案初稿，等待你拍板方向。",
+            text: "Done.",
           },
         ],
       },
@@ -345,8 +401,8 @@ const fleet = line(
       device_name: "alice-desktop",
       account: "~/.claude-work",
       signals: {
-        context: { used: 0.41 },
-        quota: { level: "near", used: 0.84 },
+        context: knownCtx(41),
+        quota_level: "near",
         background: {
           state: "known",
           count: 1,
@@ -368,8 +424,8 @@ const fleet = line(
       device_name: "alice-desktop",
       account: "~/.claude-work",
       signals: {
-        context: { used: 0.71 },
-        quota: { level: "near", used: 0.84 },
+        context: knownCtx(71),
+        quota_level: "near",
         question: {
           kind: "question",
           priority: "P1",
@@ -407,10 +463,11 @@ const fleet = line(
       account: "~/.codex",
       state: "blocked",
       attention: { kind: "question", since: new Date(Date.now() - 11 * 60_000).toISOString() },
-      waiting_for: "问你：网关限流缓存策略 3 选 1",
+      waiting_for:
+        "问你：网关限流缓存策略 3 选 1 — https://github.com/example/batolin/pull/380?tab=files https://münchen.de/docs http://insecure.example.com/a https://127.0.0.1/admin https://printer.local/status https://user:pass@github.com/secret",
       signals: {
-        context: { used: 0.44 },
-        quota: { level: "ok", used: 0.46 },
+        context: knownCtx(44),
+        quota_level: "ok",
         question: {
           kind: "question",
           priority: "P1",
@@ -447,8 +504,8 @@ const fleet = line(
       host: "codex",
       account: "~/.codex",
       signals: {
-        context: { used: 0.83 },
-        quota: { level: "ok", used: 0.46 },
+        context: knownCtx(83),
+        quota_level: "ok",
         activity: { last_tool: "bash", steps_this_turn: 7 },
         steps: {
           done: 4,
@@ -469,8 +526,8 @@ const fleet = line(
       device_name: "linux-box",
       account: "~/.claude",
       signals: {
-        context: { used: 0.22 },
-        quota: { level: "ok", used: 0.34 },
+        context: knownCtx(22),
+        quota_level: "ok",
         background: {
           state: "known",
           count: 2,
@@ -518,7 +575,7 @@ const scale = line(
   [
     seat("dispatch", {
       account: "~/.claude-work",
-      signals: { context: { used: 0.48 }, quota: { level: "ok", used: 0.42 } },
+      signals: { context: knownCtx(48), quota_level: "at" },
     }),
     seat("ops", {
       account: "~/.claude-work",
@@ -526,8 +583,8 @@ const scale = line(
       attention: { kind: "permission", since: new Date(Date.now() - 8 * 60_000).toISOString() },
       waiting_for: "批准命令：kubectl rollout restart deploy/relay",
       signals: {
-        context: { used: 0.52 },
-        quota: { level: "ok", used: 0.42 },
+        context: knownCtx(52),
+        quota_level: "at",
         question: {
           kind: "permission",
           tool: "Bash",
@@ -542,7 +599,7 @@ const scale = line(
       account: "~/.claude-work",
       state: "failed",
       waiting_for: "OOM 连续重启 3 次，已停止自动拉起",
-      signals: { quota: { level: "at", used: 1.0 } },
+      signals: { context: { state: "unknown", reason: "not_read" }, quota_level: "at" },
     }),
     ...Array.from({ length: 8 }, (_, i) =>
       seat(`worker-${i + 1}`, {
@@ -554,7 +611,8 @@ const scale = line(
         signals:
           i < 5
             ? {
-                context: { used: 0.25 + i * 0.1 },
+                context: knownCtx(25 + i * 10),
+                quota_level: "ok",
                 activity: { last_tool: "bash", steps_this_turn: i + 2 },
                 ...(i === 0
                   ? {
@@ -573,7 +631,7 @@ const scale = line(
                   : {}),
               }
             : i < 7
-              ? { context: { used: 0.18 } }
+              ? { context: knownCtx(18), quota_level: "ok" }
               : {},
       }),
     ),
@@ -584,8 +642,8 @@ const scale = line(
         account: "antigravity",
         state: i < 3 ? "working" : "idle",
         signals: {
-          context: { used: 0.2 + i * 0.08 },
-          ...(i === 0 ? { quota: { level: "near", used: 0.82 } } : {}),
+          context: knownCtx(20 + i * 8),
+          quota_level: "near",
         },
       }),
     ),
@@ -616,7 +674,7 @@ const team = line(
       user: ME,
       device_name: "alice-desktop",
       account: "~/.claude-work",
-      signals: { context: { used: 0.78 }, quota: { level: "near", used: 0.81 } },
+      signals: { context: knownCtx(78), quota_level: "at" },
     }),
     seat("api", { user: ME, device_name: "alice-desktop", host: "codex", account: "~/.codex" }),
     // §6.2 Privacy boundary: foreign collaborators expose NO device_name or account by default.
@@ -626,6 +684,7 @@ const team = line(
       device_name: null,
       account: null,
       host: "claude-code",
+      waiting_for: "Check https://github.com/example/batolin/pull/999",
       transparent_preview: {
         device_name: "sam-laptop",
         host: "claude-code",
@@ -1449,12 +1508,95 @@ const demoRemoteWildcards: DemoRemoteWildcard[] = [
 ];
 
 function localStatusSnapshot(): Obj {
+  const now = Date.now();
   return {
     current_line: current,
     device_name: LOCAL,
     user: ME,
     version: "0.2.1-demo",
     configured_accounts: demoAccounts.map((a) => ({ host: a.host, config_dir: a.config_dir })),
+    accounts: [
+      {
+        account_ref: "acct_claude_default",
+        host: "claude-code",
+        account_label: "~/.claude",
+        config_dir: "~/.claude",
+        quota: {
+          state: "known",
+          level: "ok",
+          source: "statusline",
+          observed_at: new Date(now - 3 * 60_000).toISOString(),
+          windows: [
+            {
+              group: null,
+              name: "five_hour",
+              used_percent: 38,
+              resets_at: new Date(now + 2 * 3600_000).toISOString(),
+            },
+          ],
+        },
+      },
+      {
+        account_ref: "acct_claude_work",
+        host: "claude-code",
+        account_label: "~/.claude-work",
+        config_dir: "~/.claude-work",
+        quota: {
+          state: "known",
+          level: "at",
+          source: "statusline",
+          observed_at: new Date(now - 2 * 60_000).toISOString(),
+          windows: [
+            {
+              group: null,
+              name: "five_hour",
+              used_percent: 100,
+              resets_at: new Date(now + 45 * 60_000).toISOString(),
+            },
+          ],
+        },
+      },
+      {
+        account_ref: "acct_antigravity",
+        host: "antigravity",
+        account_label: "antigravity",
+        config_dir: "~/.gemini/antigravity",
+        quota: {
+          state: "known",
+          level: "near",
+          source: "adapter",
+          observed_at: new Date(now - 5 * 60_000).toISOString(),
+          windows: [
+            {
+              group: "Gemini Pro",
+              name: "five_hour",
+              used_percent: 82,
+              resets_at: new Date(now + 90 * 60_000).toISOString(),
+            },
+          ],
+        },
+      },
+      {
+        account_ref: "acct_codex",
+        host: "codex",
+        account_label: "~/.codex",
+        config_dir: "~/.codex",
+        quota: {
+          state: "known",
+          level: "ok",
+          source: "statusline",
+          observed_at: new Date(now - 4 * 60_000).toISOString(),
+          windows: [{ group: null, name: "five_hour", used_percent: 46, resets_at: null }],
+        },
+      },
+      {
+        account_ref: "acct_dsh",
+        host: "dsh",
+        account_label: "~/.dsh",
+        config_dir: "~/.dsh",
+        quota: { state: "unknown", reason: "unsupported_host" },
+      },
+    ],
     cloud: {
       status: "connected",
       mode: "lan",

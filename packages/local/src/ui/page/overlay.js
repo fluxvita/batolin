@@ -73,6 +73,25 @@ export const isOverlaySurface =
   nativeOverlayBridge() !== null;
 
 /**
+ * Prunes stale overlay dedupe keys once a live snapshot confirms the blocker is no longer active.
+ * `seenKeys` tracks visible blockers (so snooze expiry or re-occurrence re-nudges);
+ * `resolvedKeys` tracks raw backend blockers (so optimistic hides persist until backend clears).
+ *
+ * @param {Set<string>} seenKeys
+ * @param {Set<string>} resolvedKeys
+ * @param {ReadonlySet<string>} activeVisibleKeys
+ * @param {ReadonlySet<string>} rawBlockerKeys
+ */
+export function pruneOverlayDedupeKeys(seenKeys, resolvedKeys, activeVisibleKeys, rawBlockerKeys) {
+  for (const k of seenKeys) {
+    if (!activeVisibleKeys.has(k)) seenKeys.delete(k);
+  }
+  for (const k of resolvedKeys) {
+    if (!rawBlockerKeys.has(k)) resolvedKeys.delete(k);
+  }
+}
+
+/**
  * @param {{
  *   page: any,
  *   el: (id: string) => HTMLElement,
@@ -357,12 +376,15 @@ export function createOverlayController(deps) {
     const nowMs = Date.now();
     /** @type {OverlayBlocker[]} */
     const blockers = [];
+    /** @type {Set<string>} */
+    const rawBlockerKeys = new Set();
     /** @type {{ key: string, line: string, seat: string, title: string | null, host: string | null, state: string, ctx: number | null, isHub: boolean, device: string, obj: Record<string, unknown> }[]} */
     const seats = [];
 
     const gov = deps.visibleDecisionInbox();
     for (const p of gov.proposals) {
       const key = `proposal|${p.proposal_id}`;
+      rawBlockerKeys.add(key);
       if (state.resolvedKeys.has(key) || isSnoozed(page.snoozedUntil, key, nowMs)) continue;
       const priority = deriveDecisionPriority(
         { kind: "proposal", title: p.title, widensCount: p.kind === "hub.handover" ? 1 : 0 },
@@ -381,6 +403,7 @@ export function createOverlayController(deps) {
     }
     for (const j of gov.joins) {
       const key = `join|${j.index}`;
+      rawBlockerKeys.add(key);
       if (state.resolvedKeys.has(key) || isSnoozed(page.snoozedUntil, key, nowMs)) continue;
       blockers.push({
         key,
@@ -394,9 +417,23 @@ export function createOverlayController(deps) {
       });
     }
 
+    const liveQuotaAccounts = [
+      ...(Array.isArray(page.localRawStatus?.["accounts"])
+        ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["accounts"])
+        : []),
+      ...(Array.isArray(page.localRawStatus?.["remote_accounts"])
+        ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["remote_accounts"])
+        : []),
+    ];
     for (const s of snaps) {
       const hub = deps.hubOfRules(s.rules);
-      const items = attentionItems(s.objects, s.threads, page.localDevice, page.priorityOverrides);
+      const items = attentionItems(
+        s.objects,
+        s.threads,
+        page.localDevice,
+        page.priorityOverrides,
+        liveQuotaAccounts,
+      );
       for (const it of items) {
         const thObj = it.threadId !== undefined ? s.threads.get(it.threadId) : undefined;
         let seatName = it.seat ?? "";
@@ -408,10 +445,13 @@ export function createOverlayController(deps) {
             "";
         }
         if (seatName === "") seatName = it.title.split(" · ")[0] ?? "";
-        const key = `${s.line}|${seatName}|${it.kind}|${it.detail || it.title}`;
+        const uniqueTag = it.question?.toolUseId ?? "";
+        const key = `${s.line}|${seatName}|${it.kind}|${uniqueTag || it.detail || it.title}`;
+        rawBlockerKeys.add(key);
         if (
           state.resolvedKeys.has(key) ||
           page.archivedAlerts.has(it.key) ||
+          page.archivedAlerts.has(key) ||
           isSnoozed(page.snoozedUntil, key, nowMs) ||
           isSnoozed(page.snoozedUntil, it.key, nowMs)
         ) {
@@ -474,7 +514,7 @@ export function createOverlayController(deps) {
         st === "failed" ? 0 : st === "blocked" ? 1 : isHub ? 2 : st === "working" ? 3 : 4;
       return rank(a.state, a.isHub) - rank(b.state, b.isHub) || a.seat.localeCompare(b.seat);
     });
-    return { blockers, seats, lineCount: snaps.length, snaps };
+    return { blockers, rawBlockerKeys, seats, lineCount: snaps.length, snaps };
   }
 
   /** Lightweight native geometry sync for toasts & ResizeObserver without rebuilding `#ov-list`. */
@@ -1623,7 +1663,7 @@ export function createOverlayController(deps) {
       ovSearch.placeholder = "Filter seats, lines, or items…";
     }
 
-    const { blockers, seats, lineCount, snaps } = collectData();
+    const { blockers, rawBlockerKeys, seats, lineCount, snaps } = collectData();
     const workingSeats = seats.filter(
       (s) => s.state === "working" || s.state === "blocked" || s.state === "failed",
     );
@@ -1709,6 +1749,14 @@ export function createOverlayController(deps) {
         }
       }
     } else if (state.bootNudged) {
+      if (hasLiveState) {
+        pruneOverlayDedupeKeys(
+          state.seenKeys,
+          state.resolvedKeys,
+          new Set(blockers.map((b) => b.key)),
+          rawBlockerKeys,
+        );
+      }
       for (const b of blockers) {
         if (!state.seenKeys.has(b.key)) {
           state.seenKeys.add(b.key);

@@ -104,7 +104,8 @@ describe("the confirm key file (4.15)", () => {
       ["another nonce", { ...good, nonce: fileOf(other).nonce }],
       ["the ciphertext", { ...good, ciphertext: flip(good.ciphertext) }],
     ];
-    const message = /the passphrase is not this device's, or the confirm key file was changed/;
+    const message =
+      /that is not the batolin passphrase of this computer, or the confirm key file was changed/;
     assert.throws(() => unlockConfirmKey(good, OTHER), message);
     for (const [what, doc] of changed) {
       write(h, doc);
@@ -304,7 +305,7 @@ describe("the confirm key file (4.15)", () => {
     assert.ok(f);
     assert.throws(
       () => unlockConfirmKey(f, PASS),
-      /not this device's, or the confirm key file was changed/,
+      /not the batolin passphrase of this computer, or the confirm key file was changed/,
     );
   });
 
@@ -478,7 +479,7 @@ describe("batolin device passphrase (4.13)", () => {
     writeFileSync(wrongFile, `${OTHER}\n`, { mode: 0o600 });
     const wrong = await cli(["device", "passphrase", "--passphrase-file", wrongFile], env);
     assert.equal(wrong.code, EXIT.error, wrong.stderr);
-    assert.match(wrong.stderr, /not this device's/);
+    assert.match(wrong.stderr, /not the batolin passphrase of this computer/);
     // A new passphrase too short: a usage error, nothing changed.
     const shortFile = join(dir, "short");
     writeFileSync(shortFile, "short\n", { mode: 0o600 });

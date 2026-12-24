@@ -296,6 +296,17 @@ describe("batolin doctor: the adapters", () => {
     );
   });
 
+  // Fails if doctor does not look at Antigravity's settings under its own HOME, or puts what it
+  // found anywhere but among the warnings.
+  it("Antigravity's settings allow all of batolin's commands: a warning", async (t) => {
+    const { sb, env } = await serve(t, []);
+    const dir = join(sb.home, "h", ".gemini", "antigravity-cli");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "settings.json"), '{"permissions":{"allow":["command(batolin)"]}}');
+    const r = await cli(["doctor"], { ...env, HOME: join(sb.home, "h") });
+    assert.match(r.stdout, /^warning: .*command\(batolin\) is allowed in .*To take it out/m);
+  });
+
   // Fails if the variables a resident process carries that change an instance's network or
   // account (proxies, the way to the model, account_env, BATOLIN_*) are not a warning saying
   // what to do, the others are more than a note with --verbose (4.11 as of !268), the

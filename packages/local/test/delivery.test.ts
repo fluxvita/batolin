@@ -1,14 +1,27 @@
 import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
-import { Written } from "../src/local/connections.ts";
-import { type Batch, Delivery, type DeliveryPort, MAX_ATTEMPTS } from "../src/local/delivery.ts";
+import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
+import { parseEnvelope } from "@fluxvita/batolin-protocol/message.ts";
+import { envelopeOf } from "../src/cloud/outbox.ts";
+import { type RequestContext, Written } from "../src/local/connections.ts";
+import {
+  type Batch,
+  Delivery,
+  type DeliveryOptions,
+  type DeliveryPort,
+  type GatherMs,
+  MAX_ATTEMPTS,
+  MAX_PENDING_BATCHES,
+  RETRY_MS,
+} from "../src/local/delivery.ts";
 import { LocalProcess } from "../src/local/process.ts";
-import type { Store } from "../src/local/store/store.ts";
+import type { Store, StoredMessage } from "../src/local/store/store.ts";
 import { NO_USAGE_LIMITS, type UsageLimits } from "../src/local/usage.ts";
 import { LocalLog } from "../src/log.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
 import {
+  AT_ONCE,
   assertNotRoot,
   identity,
   inProcessWithStore,
@@ -818,7 +831,14 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
     };
     const messages = w.local.messages;
     assert.ok(messages);
-    const d = new Delivery({ store: w.store, messages, usage, port, stateOf: () => "idle" });
+    const d = new Delivery({
+      store: w.store,
+      messages,
+      usage,
+      port,
+      stateOf: () => "idle",
+      gather: AT_ONCE,
+    });
     t.after(() => d.stop());
     const a = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "a" }))["id"];
     d.pushFor("default", "dev");
@@ -839,6 +859,9 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
     push: DeliveryPort["push"],
     log?: (l: string) => void,
     caps: Capabilities = { push: ["now", "turn"], take: [], confirms: false },
+    stateOf: () => string = () => "idle",
+    /** When its adapter last observed it, as States has it. */
+    observedAt: () => number | null = () => null,
   ) {
     const w = await world(t);
     await w.seat("dev", caps);
@@ -857,7 +880,9 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
       messages,
       usage,
       port: { push },
-      stateOf: () => "idle",
+      stateOf,
+      adapterObservedAt: observedAt,
+      gather: AT_ONCE,
       pushed: (_l, seat) => pushedTo.push(seat),
       truncateBytes: () => 300_000,
       ...(log === undefined ? {} : { log }),
@@ -942,6 +967,157 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
     assert.equal(stageOf(r.w.store, id, "dev"), "queued");
   });
 
+  // Fails if passive messages, for a host whose push has them (dsh, 4.14), are pushed by themselves
+  // (they would wake the session), come into a turn that runs, or do not come with what wakes it;
+  // or if a hundred that waited are not kept to a batch's limit, the rest left for the next.
+  it("push with passive: only along with what wakes; a hundred, a batch at a time", async (t) => {
+    const pushes: Batch[] = [];
+    let state: "idle" | "working" = "idle";
+    let observed = 0;
+    const r = await rig(
+      t,
+      (_l, _s, b) => {
+        pushes.push(b);
+        return Promise.resolve(true);
+      },
+      undefined,
+      { push: ["now", "turn", "passive"], take: [], confirms: false },
+      () => state,
+      () => observed,
+    );
+    const ids = async (n: number) => {
+      r.d.pushFor("default", "dev");
+      await until(() => pushes.length === n);
+      await sleep(30);
+      assert.equal(pushes.length, n, "one push, and nothing after it by itself");
+      return (pushes[n - 1] as Batch).ids;
+    };
+    const held: string[] = [];
+    for (let i = 0; i < 100; i++) held.push(await r.send(`${i} ${"x".repeat(20_000)}`, "passive"));
+    r.d.pushFor("default", "dev");
+    await sleep(50);
+    assert.equal(pushes.length, 0, "nothing for them alone");
+    state = "working";
+    const now = await r.send("into the turn", "now");
+    assert.deepEqual(await ids(1), [now], "not into a turn that runs");
+    state = "idle";
+    const came: string[] = [];
+    for (let n = 2; came.length < 100 && n < 9; n++) {
+      // Seen idle again: before that, what the last push woke is not over.
+      observed = Date.now() + 1000;
+      const wakes = await r.send(`wake ${n}`, "turn");
+      const [first, ...along] = await ids(n);
+      assert.equal(first, wakes);
+      assert.ok(along.length > 0);
+      assert.ok(Buffer.byteLength(JSON.stringify((pushes[n - 1] as Batch).text)) <= LIMITS.batch);
+      came.push(...along);
+    }
+    assert.deepEqual(came, held, "each once, in order");
+    assert.ok(pushes.length > 2, "more than one batch");
+  });
+
+  // Fails if what waits from a source stays behind when something else wakes the session (it
+  // hardly ever came, #578), is mixed into the batch that wakes, comes before it, counts as a
+  // wake, takes the push past a batch's limit, comes into a turn that runs, or goes along for a host with a hook for it; or if
+  // a seat's passive message does not come along when a source wakes the session.
+  it("passive ones of the other kind: a batch of their own in the same push", async (t) => {
+    const setup = async (caps: Capabilities) => {
+      const w = await world(t, { version: 1, sources: GH });
+      const dev = await w.seat("dev", caps);
+      const [orch, gh] = [await w.seat("orch"), await w.source("gh")];
+      ok(await dev.request("sub.add", { subject: "t.gh.>" }));
+      const pushes: Batch[] = [];
+      const wakes: string[][] = [];
+      let observed = 0;
+      const at = { state: "idle" };
+      const messages = w.local.messages;
+      assert.ok(messages);
+      const d = new Delivery({
+        ...{ store: w.store, messages, gather: AT_ONCE, truncateBytes: () => 300_000 },
+        usage: { ...NO_USAGE_LIMITS, wake: (_l, _s, senders) => wakes.push([...senders]) },
+        port: { push: (_l, _s, b) => Promise.resolve(pushes.push(b) > 0) },
+        stateOf: () => at.state,
+        adapterObservedAt: () => observed,
+      });
+      t.after(() => d.stop());
+      let n = 0;
+      const id = (r: Record<string, unknown>) => ok(r)["id"] as string;
+      return {
+        ...{ w, dev, wakes, at },
+        seat: async (body: string, deliver: string) =>
+          id(await orch.request("msg.publish", { subject: "seat.dev", body, deliver })),
+        source: async (body: string, deliver = "passive") =>
+          id(
+            await gh.request("msg.publish", {
+              ...{ subject: "t.gh.a.b", body, deliver, dedup_key: String(++n) },
+            }),
+          ),
+        /** The next push, and that nothing follows it by itself. */
+        push: async () => {
+          observed = Date.now() + 1000;
+          const before = pushes.length;
+          d.pushFor("default", "dev");
+          await until(() => pushes.length > before);
+          await sleep(30);
+          assert.equal(pushes.length, before + 1);
+          return pushes[before] as Batch;
+        },
+      };
+    };
+    const dsh: Capabilities = { push: ["now", "turn", "passive"], take: [], confirms: false };
+    const r = await setup(dsh);
+    const [ci, own] = [await r.source("build failed"), await r.seat("fyi", "passive")];
+    const wake = await r.seat("do it", "turn");
+    const first = await r.push();
+    assert.deepEqual([first.mode, first.ids], ["turn", [wake, own, ci]]);
+    // Two batches, each with its head, an empty line between them, the source's by itself.
+    const parts = first.text.split(/\n(?=\[batolin\] )/);
+    assert.equal(parts.length, 2, first.text);
+    assert.match(parts[0] ?? "", /^\[batolin\] 2 messages [\s\S]*do it[\s\S]*fyi[\s\S]*\n$/);
+    assert.doesNotMatch(parts[0] ?? "", /From source|build failed/);
+    assert.match(parts[1] ?? "", /^\[batolin\] 1 message [\s\S]*From source gh[\s\S]*build failed/);
+    assert.deepEqual(r.wakes, [["seat:orch"]], "the source woke nothing");
+    assert.equal(r.w.store.messaging.delivery(ci, "dev")?.modeUsed, "passive");
+    assert.equal(r.w.store.messaging.delivery(wake, "dev")?.modeUsed, "turn");
+
+    // The other way round: a source's wakes it.
+    ok(await r.dev.request("cap.set", { subject: "t.gh.>", deliver: "turn" }));
+    const later = await r.seat("fyi again", "passive");
+    const woke = await r.source("wake up", "turn");
+    assert.deepEqual((await r.push()).ids, [woke, later]);
+
+    // Into a turn that runs nothing goes along; it comes with what wakes the session next.
+    ok(await r.dev.request("cap.set", { subject: "t.gh.>", deliver: "passive" }));
+    r.at.state = "working";
+    const waits = await r.source("while it works");
+    const now = await r.seat("into the turn", "now");
+    assert.deepEqual((await r.push()).ids, [now]);
+    r.at.state = "idle";
+    const next = await r.seat("next", "turn");
+    assert.deepEqual((await r.push()).ids, [next, waits]);
+
+    // One batch's limit for both together: what wakes comes first, the rest waits.
+    const big = "x".repeat(250_000);
+    const many: string[] = [];
+    for (let i = 0; i < 5; i++) many.push(await r.source(`${i}${big}`));
+    const ids: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      const w = await r.seat(`${i}${big}`, "turn");
+      const b = await r.push();
+      assert.equal(b.ids[0], w);
+      assert.ok(Buffer.byteLength(JSON.stringify({ ...b, shown: undefined })) <= LIMITS.batch);
+      ids.push(...b.ids.slice(1));
+    }
+    assert.ok(ids.length > 2, "more than one went along each time");
+    assert.deepEqual(ids, many.slice(0, ids.length), "in order");
+
+    // A hook takes them at the turn's start, in batches: not pushed.
+    const hook = await setup({ push: ["now", "turn"], take: ["passive"], confirms: false });
+    await hook.source("build failed");
+    const only = await hook.seat("do it", "turn");
+    assert.deepEqual((await hook.push()).ids, [only]);
+  });
+
   // Fails if a turn message is pushed when only the taker can do turn (push now, take turn).
   it("what only the taker can do is left to it", async (t) => {
     const pushes: Batch[] = [];
@@ -1013,6 +1189,7 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
         },
       },
       stateOf: () => "idle",
+      gather: AT_ONCE,
     });
     t.after(() => d.stop());
     const low = ok(await limited.request("msg.publish", { subject: "seat.dev", body: "l" }))["id"];
@@ -1042,6 +1219,7 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
       messages,
       port: { push: () => Promise.resolve(true) },
       stateOf: () => "idle",
+      gather: AT_ONCE,
       // The states' clock is far behind the wall clock; the adapter observed after the push.
       turnClock: () => 1_000,
       adapterObservedAt: () => 2_000,
@@ -1056,5 +1234,880 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
     d.pushFor("default", "dev");
     await until(() => stageOf(w.store, second, "dev") === "handed");
     assert.equal(handedBusy(w.store, second), 0, "idle again: observed after the push");
+  });
+});
+
+describe("gathering what is pushed (4.6)", () => {
+  const LONG = 60_000;
+
+  /** dev pushable, in the state `at.state`, with what was pushed to it, by its messages' texts. */
+  async function rig(t: TestContext, gather: GatherMs) {
+    const w = await world(t);
+    const caps: Capabilities = { push: ["now", "turn"], take: ["passive"], confirms: false };
+    const dev = await w.seat("dev", caps);
+    const orch = await w.seat("orch");
+    const messages = w.local.messages;
+    assert.ok(messages);
+    const at = { state: "idle", observed: null as number | null };
+    const pushed: { mode: string; ids: string[]; at: number }[] = [];
+    const make = (more: Partial<DeliveryOptions> = {}) => {
+      const d = new Delivery({
+        store: w.store,
+        messages,
+        gather,
+        port: {
+          push: async (_l, _s, b) => {
+            pushed.push({ mode: b.mode, ids: b.ids, at: Date.now() });
+            return true;
+          },
+        },
+        stateOf: () => at.state,
+        adapterObservedAt: () => at.observed,
+        ...more,
+      });
+      t.after(() => d.stop());
+      return d;
+    };
+    const d = make();
+    /** Published, and the push path told, as the process does. */
+    const send = async (body: string, deliver = "now", to = d) => {
+      const r = ok(await orch.request("msg.publish", { subject: "seat.dev", body, deliver }));
+      to.queued("default", ["dev"]);
+      return r["id"] as string;
+    };
+    const become = (state: string) => {
+      at.state = state;
+      d.stateChanged("default", "dev", state);
+    };
+    return { w, d, dev, at, pushed, make, send, become };
+  }
+
+  // Fails if a message to an idle seat goes at once, or a later one puts the first off.
+  it("idle: what comes within the wait goes along; later ones do not put it off", async (t) => {
+    const r = await rig(t, { idle: 400, busy: LONG });
+    const start = Date.now();
+    const ids = [await r.send("a")];
+    while (r.pushed.length === 0 && Date.now() - start < 5000) {
+      await sleep(50);
+      if (r.pushed.length === 0) ids.push(await r.send("more"));
+    }
+    const first = r.pushed[0];
+    assert.ok(first);
+    assert.ok(first.ids.length > 1, "several in one batch");
+    assert.deepEqual(first.ids, ids.slice(0, first.ids.length));
+    assert.ok(first.at - start >= 390, `after ${first.at - start} ms`);
+  });
+
+  // Fails if messages to a seat in a turn go one by one, or wait past the turn's end.
+  it("in a turn: kept, and together when it ends", async (t) => {
+    const r = await rig(t, { idle: 0, busy: LONG });
+    for (const state of ["working", "blocked", "running", "unknown"]) {
+      r.at.state = state;
+      const ids = [await r.send("a"), await r.send("b")];
+      await sleep(50);
+      assert.equal(r.pushed.length, 0, `${state}: kept`);
+      r.become("idle");
+      await until(() => r.pushed.length > 0);
+      assert.deepEqual(
+        r.pushed.splice(0).map((p) => p.ids),
+        [ids],
+        state,
+      );
+      r.become("working");
+    }
+  });
+
+  // Fails if a turn that does not end (someone is waited for) keeps the messages for good, or
+  // only the first kind goes when the time is up.
+  it("a turn that does not end: they go when the time is up, every kind", async (t) => {
+    const r = await rig(t, { idle: 0, busy: LONG });
+    r.at.state = "blocked";
+    const now = await r.send("n", "now");
+    const turn = await r.send("t", "turn");
+    await sleep(50);
+    assert.equal(r.pushed.length, 0);
+    // The first one's time is up in a moment; the second's own a minute later, so that it goes only
+    // along with the first, however slow the computer is.
+    raw(r.w.store)
+      .prepare("UPDATE deliveries SET queued_at = ? WHERE message_id = ?")
+      .run(new Date(Date.now() - LONG + 200).toISOString(), now);
+    r.d.pushFor("default", "dev");
+    assert.equal(r.pushed.length, 0, "not before");
+    await until(() => r.pushed.length === 2);
+    assert.deepEqual(
+      r.pushed.map((p) => [p.mode, p.ids]),
+      [
+        ["now", [now]],
+        ["turn", [turn]],
+      ],
+    );
+  });
+
+  // Fails if a restart, or a failed attempt, starts the wait anew.
+  it("the wait counts from the first queueing: across a restart and a failure", async (t) => {
+    const r = await rig(t, { idle: 0, busy: LONG });
+    r.at.state = "working";
+    const id = await r.send("a");
+    await sleep(50);
+    assert.equal(r.pushed.length, 0);
+    r.d.stop();
+    const d = r.make({ now: () => Date.now() + LONG });
+    d.pushFor("default", "dev");
+    await until(() => r.pushed.length === 1);
+    assert.deepEqual(r.pushed[0]?.ids, [id]);
+    await until(() => stageOf(r.w.store, id, "dev") === "handed");
+    const before = r.w.store.messaging.delivery(id, "dev")?.queuedAt;
+    await sleep(5);
+    assert.equal(r.w.store.messaging.failAttempt(id, "dev", MAX_ATTEMPTS), "queued");
+    assert.equal(r.w.store.messaging.delivery(id, "dev")?.queuedAt, before);
+  });
+
+  // Fails if a turn that began and ended between two looks of the adapter leaves the next
+  // message waiting as if the turn went on.
+  it("a turn too short to be seen: the next report sends what waited", async (t) => {
+    const r = await rig(t, { idle: 0, busy: LONG });
+    await r.send("a");
+    await until(() => r.pushed.length === 1);
+    const b = await r.send("b");
+    await sleep(50);
+    assert.equal(r.pushed.length, 1, "in the turn the first starts");
+    r.at.observed = Date.now() + 1;
+    r.d.reported("default", "dev");
+    await until(() => r.pushed.length === 2);
+    assert.deepEqual(r.pushed[1]?.ids, [b]);
+  });
+
+  // Fails if the reports taken do not reach the push path in a real local process.
+  it("the process tells it of each report, the state changed or not", async (t) => {
+    const w = await world(t);
+    const told: string[] = [];
+    const delivery = w.local.delivery;
+    assert.ok(delivery);
+    delivery.reported = (line, seat) => void told.push(`${line}:${seat}`);
+    const dev = await w.seat("dev");
+    for (const seq of [1, 2]) ok(await dev.request("seat.report", { seq, state: "idle" }));
+    assert.deepEqual(told, ["default:dev", "default:dev"]);
+  });
+
+  // Fails if what a session takes itself waits as well: a notice (claimed, the seat taken) goes
+  // with the next turn, and what is being gathered goes along (4.14: all that can go now).
+  it("what is taken does not wait", async (t) => {
+    const r = await rig(t, { idle: LONG, busy: LONG });
+    r.at.state = "working";
+    const kept = await r.send("kept");
+    const notice = await r.send("notice", "passive");
+    const got = await take(r.dev, { at: "turn_start" });
+    assert.deepEqual(
+      got.batches.flatMap((b) => b.ids),
+      [kept, notice],
+    );
+    assert.equal(r.pushed.length, 0);
+  });
+
+  const urgent = async (conn: RawConn, body: string, more: Record<string, unknown> = {}) =>
+    ok(await conn.request("msg.publish", { subject: "seat.dev", body, urgent: true, ...more }))[
+      "id"
+    ] as string;
+
+  // Fails if an urgent message waits, arrives before what its sender sent earlier, or takes along
+  // what need not go: another sender's, or what goes in another way.
+  it("urgent: at once, after its sender's earlier ones; the others wait on", async (t) => {
+    const r = await rig(t, { idle: LONG, busy: LONG });
+    const orch = await r.w.seat("lead");
+    const from = async (body: string, deliver = "now") =>
+      ok(await orch.request("msg.publish", { subject: "seat.dev", body, deliver }))["id"] as string;
+    for (const state of ["working", "idle"]) {
+      r.at.state = state;
+      const other = await r.send("another's");
+      const turn = await from("later", "turn");
+      const go = await from("do it");
+      const stop = await urgent(orch, "stop");
+      const after = await from("then this");
+      r.d.queued("default", ["dev"]);
+      await until(() => r.pushed.length > 0);
+      await sleep(50);
+      assert.deepEqual(
+        r.pushed.splice(0).map((p) => p.ids),
+        [[go, stop]],
+        state,
+      );
+      const handed = r.w.store.events().filter((e) => e.type === "handed" && e.message_id === stop);
+      assert.deepEqual(
+        handed.map((e) => [e.urgent, e.urgent_ignored]),
+        [[true, undefined]],
+      );
+      for (const id of [other, turn, after]) {
+        assert.equal(stageOf(r.w.store, id, "dev"), "queued", state);
+        r.w.store.messaging.setStage(id, "dev", "confirmed");
+      }
+    }
+  });
+
+  // Fails if an urgent message of one mode takes along its sender's earlier one of another.
+  it("urgent: what was sent in another mode waits on", async (t) => {
+    const r = await rig(t, { idle: LONG, busy: LONG });
+    r.at.state = "working";
+    const orch = await r.w.seat("lead");
+    const body = { subject: "seat.dev", body: "now", deliver: "now" };
+    ok(await orch.request("msg.publish", body));
+    const turn = await urgent(orch, "turn", { deliver: "turn" });
+    r.d.queued("default", ["dev"]);
+    await until(() => r.pushed.length > 0);
+    await sleep(50);
+    assert.deepEqual(
+      r.pushed.map((p) => p.ids),
+      [[turn]],
+    );
+  });
+
+  // Fails if urgent passes a cap: the recipient's, or the limit on unfinished batches.
+  it("urgent passes no limit", async (t) => {
+    const r = await rig(t, { idle: LONG, busy: LONG });
+    r.at.state = "working";
+    const orch = await r.w.seat("lead");
+    for (let i = 0; i < MAX_PENDING_BATCHES; i++) {
+      await urgent(orch, `${i}`);
+      r.d.queued("default", ["dev"]);
+      await until(() => r.pushed.length === i + 1);
+    }
+    const ninth = await urgent(orch, "9");
+    r.d.queued("default", ["dev"]);
+    await sleep(50);
+    assert.equal(r.pushed.length, MAX_PENDING_BATCHES);
+    r.d.turnStarted("default", "dev");
+    r.d.pushFor("default", "dev");
+    await until(() => r.pushed.length === MAX_PENDING_BATCHES + 1);
+    assert.deepEqual(r.pushed.at(-1)?.ids, [ninth]);
+    r.w.store.messaging.setCap("default", "dev", "seat.dev", "passive");
+    const capped = await urgent(orch, "capped");
+    r.d.queued("default", ["dev"]);
+    await sleep(50);
+    assert.equal(r.pushed.length, MAX_PENDING_BATCHES + 1);
+    assert.equal(stageOf(r.w.store, capped, "dev"), "queued");
+  });
+
+  // Fails if urgent is lost on the way (the message, the run log, the envelope for the relay),
+  // is said of a message without it, or is taken from who may not say it.
+  it("urgent: kept and logged; for a seat, to a seat, true or false", async (t) => {
+    const w = await world(t, { version: 1, sources: GH });
+    await w.seat("dev", TAKE_ALL);
+    const orch = await w.seat("orch");
+    const id = await urgent(orch, "stop");
+    const plain = await urgent(orch, "no hurry", { urgent: false });
+    const m = w.store.getMessage(id);
+    assert.equal(m?.urgent, true);
+    assert.equal(parseEnvelope(envelopeOf(m)).urgent, true);
+    assert.equal(w.store.getMessage(plain)?.urgent, undefined);
+    w.local.delivery?.takeBatches("default", "dev", "turn_start", 1 << 20);
+    const says = (of: string) =>
+      w.store
+        .events()
+        .filter((e) => e.message_id === of)
+        .map((e) => [e.type, e.urgent, e.urgent_ignored]);
+    assert.deepEqual(says(id), [["accepted", true, undefined]]);
+    assert.deepEqual(says(plain), [["accepted", undefined, undefined]]);
+    const gh = await w.source("gh");
+    const refused: [RawConn, Record<string, unknown>][] = [
+      [gh, { subject: "t.gh.x", dedup_key: "k", urgent: false }],
+      [orch, { subject: "t.gh.x", urgent: true }],
+      [orch, { subject: "seat.dev", urgent: "yes" }],
+    ];
+    for (const [conn, p] of refused) {
+      assert.equal(code(await conn.request("msg.publish", { body: "x", ...p })), "bad_request");
+    }
+  });
+
+  // Fails if urgent on a source's message counts: a source cannot say it (bad_request where it is
+  // published); one that comes from the relay with it all the same waits as any other.
+  it("urgent: a source's is ignored", async (t) => {
+    const w = await world(t, { version: 1, sources: GH });
+    await w.seat("dev");
+    w.store.messaging.putSubscription("default", "dev", "t.gh.>", false);
+    const from = { kind: "source", name: "gh" } as const;
+    const m: StoredMessage = {
+      id: "01JK0000000000000000000034",
+      line: "default",
+      ts: new Date().toISOString(),
+      subject: "t.gh.push",
+      from,
+      origin: "external",
+      deliver: "now",
+      reply_to: null,
+      refs: [],
+      body: "x",
+      sig: null,
+      urgent: true,
+    };
+    const refused = w.local.messages?.receiveRelayed(m, ["dev"], Date.now(), () => true);
+    assert.deepEqual(refused, []);
+    assert.equal(w.store.messaging.delivery(m.id, "dev")?.urgent, false);
+  });
+});
+
+describe("what cannot be put in is tried again after a while (4.14)", () => {
+  /** dev pushed to through a port, its attempts acknowledged by the test. */
+  async function rig(
+    t: TestContext,
+    retryMs?: readonly number[],
+    gather: GatherMs = AT_ONCE,
+    state = "working",
+  ) {
+    const w = await world(t);
+    const caps: Capabilities = { push: ["now"], take: ["passive"], confirms: false };
+    const dev = await w.seat("dev", caps);
+    const orch = await w.seat("orch");
+    const messages = w.local.messages;
+    assert.ok(messages);
+    const pushed: { ids: string[]; at: number }[] = [];
+    const d = new Delivery({
+      store: w.store,
+      messages,
+      port: {
+        push: async (_l, _s, b) => {
+          pushed.push({ ids: b.ids, at: Date.now() });
+          return true;
+        },
+      },
+      stateOf: () => state,
+      gather,
+      ...(retryMs === undefined ? {} : { retryMs }),
+    });
+    t.after(() => d.stop());
+    const send = async (body: string) => {
+      const r = ok(await orch.request("msg.publish", { subject: "seat.dev", body }));
+      d.queued("default", ["dev"]);
+      return r["id"] as string;
+    };
+    /** The latest push failed, or `only` these of it, as its adapter says. */
+    const fail = async (only?: string[]) => {
+      const n = pushed.length;
+      const ids = only ?? pushed.at(-1)?.ids ?? [];
+      await until(() => ids.every((id) => stageOf(w.store, id, "dev") === "handed"));
+      const caller = { kind: "seat", line: "default", name: "dev" };
+      const request = { frame: { ids, stage: "failed", reason: "no_socket" } };
+      const ack = d.handlers().find(([op]) => op === "inbox.ack")?.[1];
+      ack?.({ caller, request } as unknown as RequestContext);
+      return n;
+    };
+    const next = (n: number) => until(() => pushed.length === n + 1);
+    return { w, d, dev, pushed, send, fail, next };
+  }
+
+  // Fails if the attempts follow one another at once, the waits are swapped, or the third
+  // failure does not stop it.
+  it("5 seconds, then 30; the third failure stops it", async (t) => {
+    assert.deepEqual(RETRY_MS, [5_000, 30_000]);
+    const r = await rig(t, [100, 400]);
+    const id = await r.send("a");
+    await until(() => r.pushed.length === 1);
+    for (const ms of [100, 400]) {
+      const failed = Date.now();
+      await r.next(await r.fail());
+      const waited = (r.pushed.at(-1)?.at ?? 0) - failed;
+      assert.ok(waited >= ms - 5 && waited < ms + 250, `${waited} ms, not ${ms}`);
+    }
+    await r.fail();
+    assert.equal(stageOf(r.w.store, id, "dev"), "failed");
+    // A later message is not held up by the one given up.
+    const b = await r.send("b");
+    await until(() => r.pushed.length === 4);
+    assert.ok(r.pushed.at(-1)?.ids.includes(b));
+  });
+
+  // Fails if a session that a failed push did not reach counts as woken by it: the next attempt, or
+  // the next message once one was given up, would wait as for the end of a turn.
+  it("an idle session stays idle for what comes after a failure", async (t) => {
+    const r = await rig(t, [100, 200], { idle: 50, busy: 60_000 }, "idle");
+    await r.send("a");
+    await until(() => r.pushed.length === 1);
+    for (const ms of [100, 200]) {
+      const failed = Date.now();
+      await r.next(await r.fail());
+      const waited = (r.pushed.at(-1)?.at ?? 0) - failed;
+      assert.ok(waited >= ms - 5 && waited < ms + 250, `${waited} ms, not ${ms}`);
+    }
+    await r.fail();
+    const b = await r.send("b");
+    await until(() => r.pushed.length === 4);
+    assert.ok(r.pushed.at(-1)?.ids.includes(b));
+  });
+
+  // Fails if a session that a push did wake counts as idle once a later push fails, or one message
+  // of the push that woke it: what comes next would not wait for its turn.
+  for (const [what, partly] of [
+    ["a later push", false],
+    ["a part of that one", true],
+  ] as const) {
+    it(`one that was woken stays so when ${what} fails`, async (t) => {
+      const r = await rig(t, [20, 20], { idle: 300, busy: 1200 }, "idle");
+      const first = [await r.send("a"), await r.send("b")];
+      await until(() => r.pushed.length === 1);
+      assert.deepEqual(r.pushed[0]?.ids, first);
+      if (!partly) {
+        await r.send("in its turn");
+        await until(() => r.pushed.length === 2);
+      }
+      for (let n = 0; n < 3; n++) {
+        const at = r.pushed.length;
+        await r.fail(partly ? [first[1] as string] : undefined);
+        if (n < 2) await until(() => r.pushed.length === at + 1);
+      }
+      const sent = Date.now();
+      const later = await r.send("later");
+      await until(() => r.pushed.some((p) => p.ids.includes(later)));
+      const waited = (r.pushed.at(-1)?.at ?? 0) - sent;
+      assert.ok(waited >= 1100, `${waited} ms: as for an idle one`);
+    });
+  }
+
+  // Fails if stop() leaves the wait after a failed attempt, or that for more messages, behind.
+  it("stopped: nothing waits any more", async (t) => {
+    const r = await rig(t, [60_000]);
+    const waits = r.d as unknown as Record<"retrying" | "gathering", Map<string, unknown>>;
+    await r.send("a");
+    await until(() => r.pushed.length === 1);
+    await r.fail();
+    assert.equal(waits.retrying.size, 1);
+    r.d.stop();
+    assert.equal(waits.retrying.size + waits.gathering.size, 0);
+  });
+
+  // Fails if a later message goes ahead of the one that waits to be tried again.
+  it("the order is kept: a later one waits too, and goes along", async (t) => {
+    const r = await rig(t, [300, 300]);
+    const a = await r.send("a");
+    await until(() => r.pushed.length === 1);
+    const n = await r.fail();
+    const b = await r.send("b");
+    await sleep(100);
+    assert.equal(r.pushed.length, 1);
+    await r.next(n);
+    assert.deepEqual(r.pushed.at(-1)?.ids, [a, b]);
+  });
+
+  // Fails if an urgent message waits for what failed, goes without it, or, failed itself, is tried
+  // again without a wait (its attempts used up at once).
+  it("an urgent message: at once, with what failed; failed itself, it waits", async (t) => {
+    const r = await rig(t, [3_000, 60_000], { idle: 60_000, busy: 60_000 });
+    const lead = await r.w.seat("lead");
+    const urgent = async () => {
+      const p = { subject: "seat.dev", body: "stop", urgent: true };
+      const id = ok(await lead.request("msg.publish", p))["id"] as string;
+      r.d.queued("default", ["dev"]);
+      return id;
+    };
+    const first = await urgent();
+    await until(() => r.pushed.length === 1);
+    const n = await r.fail();
+    await sleep(100);
+    assert.equal(r.pushed.length, 1, "it waits as any other");
+    const plain = await r.send("plain");
+    const second = await urgent();
+    await r.next(n);
+    assert.deepEqual(r.pushed.at(-1)?.ids, [first, second]);
+    assert.equal(stageOf(r.w.store, plain, "dev"), "queued");
+  });
+
+  // Fails if a new instance, or a session that takes what there is, waits for the old one's sake.
+  it("another instance, or the session taking it: at once", async (t) => {
+    const r = await rig(t, [60_000, 60_000]);
+    const a = await r.send("a");
+    await until(() => r.pushed.length === 1);
+    await r.fail();
+    const got = await r.d
+      .handlers()
+      .find(([op]) => op === "inbox.take")?.[1]({
+        caller: {
+          kind: "seat",
+          line: "default",
+          name: "dev",
+          instance: r.w.store.identities.seat("default", "dev")?.instance?.instance,
+        },
+        conn: { retiring: false },
+        request: { frame: { at: "turn_start" } },
+      } as unknown as RequestContext);
+    assert.ok(got instanceof Written);
+    got.written(true);
+    assert.equal(stageOf(r.w.store, a, "dev"), "handed");
+    const b = await r.send("b");
+    await until(() => r.pushed.length === 2);
+    await r.fail();
+    r.w.store.identities.newInstance(
+      "default",
+      "dev",
+      "operator",
+      { push: ["now"], take: [], confirms: false },
+      { host: null, sessionId: null, hostPid: null, hostStart: null },
+    );
+    r.d.pushFor("default", "dev");
+    await until(() => r.pushed.length === 3);
+    assert.deepEqual(r.pushed.at(-1)?.ids, [b]);
+  });
+});
+
+describe("what stopped at failed is tried once more (4.14)", () => {
+  const HOST = "claude-code";
+
+  /** dev on a host, pushed to through a port; its adapter's acks and turns given by the test. */
+  async function rig(t: TestContext) {
+    const w = await world(t);
+    const caps: Capabilities = { push: ["now"], take: ["passive"], confirms: false };
+    await w.seat("dev", caps);
+    const orch = await w.seat("orch");
+    const messages = w.local.messages;
+    assert.ok(messages);
+    const renew = () => {
+      w.store.identities.newInstance("default", "dev", "operator", caps, {
+        host: HOST,
+        sessionId: "s-dev",
+        hostPid: null,
+        hostStart: null,
+      });
+    };
+    renew();
+    const pushed: { ids: string[]; text: string }[] = [];
+    /** What the states say; and what happens while a push is being written. */
+    const seen = { state: "working", observedAt: -1, writing: () => {} };
+    const make = () => {
+      const d = new Delivery({
+        store: w.store,
+        messages,
+        port: {
+          push: async (_l, _s, b) => {
+            pushed.push({ ids: b.ids, text: b.text });
+            seen.writing();
+            return true;
+          },
+        },
+        stateOf: () => seen.state,
+        adapterObservedAt: () => seen.observedAt,
+        gather: AT_ONCE,
+        retryMs: [5, 5],
+      });
+      t.after(() => d.stop());
+      return d;
+    };
+    const at = { d: make() };
+    const send = async (body: string) => {
+      const r = ok(await orch.request("msg.publish", { subject: "seat.dev", body }));
+      at.d.queued("default", ["dev"]);
+      return r["id"] as string;
+    };
+    const stage = (id: string) => stageOf(w.store, id, "dev");
+    const ack = async (ids: string[], more: Record<string, unknown>) => {
+      await until(() => ids.every((id) => stage(id) === "handed"));
+      const instance = w.store.identities.seat("default", "dev")?.instance?.instance;
+      const frame = { line: "default", seat: "dev", instance, ids, ...more };
+      const op = at.d.handlers().find(([name]) => name === "inbox.ack")?.[1];
+      op?.({
+        caller: { kind: "adapter", host: HOST },
+        request: { frame },
+      } as unknown as RequestContext);
+    };
+    /** `id` pushed and failed three times: stopped. `last`: what the last failure says. */
+    const stop = async (id: string, last: Record<string, unknown> = { can_retry: true }) => {
+      for (let i = 0; i < 3; i++) {
+        const n = pushed.length;
+        const failed = { stage: "failed", reason: "no_socket", can_retry: true };
+        await ack([id], i < 2 ? failed : { stage: "failed", reason: "no_socket", ...last });
+        if (i < 2) await until(() => pushed.length === n + 1);
+      }
+      assert.equal(stage(id), "failed");
+    };
+    /** What orch was told, in order. */
+    const told = () =>
+      w.store.messaging
+        .queueOf("default", "orch", ["queued"])
+        .map((x) => w.store.getMessage(x.messageId)?.body ?? "");
+    /** Some time for what must not happen. */
+    const settle = async () => {
+      at.d.pushFor("default", "dev");
+      await sleep(40);
+    };
+    return { w, at, seen, make, renew, pushed, send, stage, ack, stop, told, settle };
+  }
+
+  // Fails if it is tried on a push that has only been handed over (it may fail yet), goes after
+  // what waits, does not say it is late, or its sender is not told, or told before it arrived.
+  it("once a later batch has entered the session: first, marked late, its sender told", async (t) => {
+    const r = await rig(t);
+    const a = await r.send("a");
+    await until(() => r.pushed.length === 1);
+    await r.stop(a);
+    assert.equal(r.told().length, 1);
+    assert.match(
+      r.told()[0] ?? "",
+      new RegExp(`^message ${a} .* seat dev \\(no_socket\\); .*do not send it again yet\\n$`),
+    );
+    assert.equal(r.w.store.messaging.counts("default", "dev").failed, 1);
+    const b = await r.send("b");
+    await until(() => r.pushed.length === 4 && r.stage(b) === "handed");
+    await r.settle();
+    assert.equal(r.stage(a), "failed", "handed over is not arrived");
+    await r.ack([b], { stage: "confirmed" });
+    await until(() => r.pushed.length === 5);
+    assert.deepEqual(r.pushed[4]?.ids, [a]);
+    const sent = r.w.store.getMessage(a)?.ts;
+    assert.ok(
+      r.pushed[4]?.text.includes(`\nlate: sent ${sent}, could not be delivered until now\n`),
+    );
+    assert.ok(r.pushed.slice(0, 4).every((p) => !p.text.includes("\nlate:")));
+    await until(() => r.stage(a) === "handed");
+    await r.settle();
+    assert.equal(r.told().length, 1, "not told at handing over");
+    // The turn after it: arrived.
+    r.w.store.messaging.markTurnSeen("default", "dev");
+    r.at.d.reported("default", "dev");
+    await r.settle();
+    assert.equal(r.told().length, 2);
+    assert.match(r.told()[1] ?? "", new RegExp(`^message ${a},.* has now reached seat dev\\n$`));
+    assert.equal(r.w.store.messaging.counts("default", "dev").failed, 0);
+  });
+
+  // Fails if a turn seen after a later push does not count, or one pushed before it stopped, or
+  // what the session took itself, does.
+  it("a turn after a later push counts; an earlier push, and a take, do not", async (t) => {
+    const r = await rig(t);
+    const before = await r.send("before");
+    await until(() => r.stage(before) === "handed");
+    await sleep(5);
+    const a = await r.send("a");
+    await until(() => r.stage(a) === "handed");
+    await r.stop(a);
+    await r.ack([before], { stage: "confirmed" });
+    await r.settle();
+    assert.equal(r.stage(a), "failed", "pushed before it stopped");
+    const take = r.at.d.handlers().find(([op]) => op === "inbox.take")?.[1];
+    const instance = r.w.store.identities.seat("default", "dev")?.instance?.instance;
+    const got = await take?.({
+      caller: { kind: "seat", line: "default", name: "dev", instance },
+      conn: { retiring: false },
+      request: { frame: { at: "turn_start" } },
+    } as unknown as RequestContext);
+    assert.ok(got instanceof Written);
+    assert.ok((got.result as { batches: unknown[] }).batches.length > 0, "its notice taken");
+    got.written(true);
+    await r.settle();
+    assert.equal(r.stage(a), "failed", "taken, not pushed");
+    await r.send("b");
+    await until(() => r.pushed.length === 5);
+    await sleep(5);
+    r.w.store.messaging.markTurnSeen("default", "dev");
+    r.at.d.reported("default", "dev");
+    await until(() => r.pushed.length === 6);
+    assert.deepEqual(r.pushed[5]?.ids, [a]);
+  });
+
+  // Fails if a turn that started before the push was noted as handed over is missed: the message
+  // would not count as arrived, nor the one that stopped go again, until some later turn (#605).
+  for (const how of ["the hook's", "the state's"]) {
+    it(`a turn that starts while its push is being written: ${how}`, async (t) => {
+      const r = await rig(t);
+      const a = await r.send("a");
+      await until(() => r.stage(a) === "handed");
+      await r.stop(a);
+      await sleep(5);
+      r.seen.state = "idle";
+      r.seen.writing = () => {
+        r.seen.writing = () => {};
+        r.seen.state = "working";
+        const { messaging } = r.w.store;
+        if (how === "the hook's") messaging.markTurnSeen("default", "dev");
+        else messaging.markBusyAfterIdle("default", "dev");
+        r.at.d.stateChanged("default", "dev", "working");
+      };
+      const b = await r.send("b");
+      await until(() => r.pushed.length === 5);
+      assert.deepEqual([r.pushed[3]?.ids[0], r.pushed[4]?.ids], [b, [a]]);
+      assert.equal(r.w.store.messaging.delivery(b, "dev")?.turnSeen, true);
+      const { woken } = r.at.d as unknown as { woken: Map<string, unknown> };
+      assert.equal(woken.size, 0, "once that turn ends, idle at once");
+    });
+  }
+
+  // Fails if a push that may have gone in (unconfirmed) counts as one that did not.
+  it("not known whether it arrived: the session counts as woken", async (t) => {
+    const r = await rig(t);
+    r.seen.state = "idle";
+    const a = await r.send("a");
+    await r.ack([a], { stage: "unconfirmed", reason: "write_error" });
+    assert.equal(r.stage(a), "unconfirmed");
+    const { woken } = r.at.d as unknown as { woken: Map<string, unknown> };
+    assert.equal(woken.size, 1);
+  });
+
+  // Fails if a turn nobody saw, too short for the adapter's looks, leaves what stopped waiting; or
+  // if a look from before the push counts, one look is enough, or a push that then failed counts.
+  it("idle still when looked at after a push that woke it: it went in", async (t) => {
+    const r = await rig(t);
+    const a = await r.send("a");
+    await until(() => r.stage(a) === "handed");
+    await r.stop(a);
+    await sleep(5);
+    r.seen.state = "idle";
+    r.seen.observedAt = Date.now();
+    const b = await r.send("b");
+    await until(() => r.stage(b) === "handed");
+    r.at.d.reported("default", "dev");
+    await r.settle();
+    assert.equal(r.stage(a), "failed", "looked at before the push");
+    const look = () => {
+      r.seen.observedAt = Math.max(r.seen.observedAt, Date.now()) + 1;
+      r.at.d.reported("default", "dev");
+    };
+    look();
+    await r.settle();
+    assert.equal(r.stage(a), "failed", "it may fail yet");
+    // The whole batch, the notice that went along too, as the adapters say it.
+    const failed = { stage: "failed", reason: "no_socket", can_retry: true };
+    await r.ack(r.pushed[3]?.ids ?? [], failed);
+    await until(() => r.pushed.length === 5);
+    assert.ok(r.pushed[4]?.ids.includes(b));
+    await until(() => r.stage(b) === "handed");
+    look();
+    await r.settle();
+    assert.equal(r.stage(a), "failed", "the first look at the next attempt");
+    look();
+    await until(() => r.pushed.length === 6);
+    assert.deepEqual(r.pushed[5]?.ids, [a]);
+  });
+
+  // Fails if a push that may not have gone in, one whose host has yet to say so, or a look from
+  // before the session was busy again lets what stopped go: it has that one chance only.
+  for (const how of ["unconfirmed", "awaiting its ack", "busy in between"]) {
+    it(`idle at two looks, but ${how}: what stopped stays`, async (t) => {
+      const r = await rig(t);
+      const a = await r.send("a");
+      await until(() => r.stage(a) === "handed");
+      await r.stop(a);
+      await sleep(5);
+      r.seen.state = "idle";
+      r.seen.observedAt = Date.now();
+      const b = await r.send("b");
+      await until(() => r.stage(b) === "handed");
+      const look = async () => {
+        r.seen.observedAt = Math.max(r.seen.observedAt, Date.now()) + 1;
+        r.at.d.reported("default", "dev");
+        await r.settle();
+      };
+      if (how === "unconfirmed") {
+        await r.ack(r.pushed[3]?.ids ?? [], { stage: "unconfirmed", reason: "write_error" });
+      }
+      if (how === "awaiting its ack") {
+        raw(r.w.store).prepare("UPDATE deliveries SET awaits_ack = 1 WHERE message_id = ?").run(b);
+      }
+      await look();
+      if (how === "busy in between") {
+        for (const state of ["working", "idle"]) {
+          r.seen.state = state;
+          r.at.d.stateChanged("default", "dev", state);
+        }
+      }
+      await look();
+      assert.equal(r.stage(a), "failed");
+      assert.equal(r.pushed.length, 4);
+    });
+  }
+
+  // Fails if another instance does not get it, or it gets more than one round: at a further
+  // instance, or after a restart; or its sender is not told that it is given up, or told more.
+  it("another instance: one round, and no more; its sender told how it ended", async (t) => {
+    const r = await rig(t);
+    const a = await r.send("a");
+    await until(() => r.pushed.length === 1);
+    await r.stop(a);
+    r.at.d.stop();
+    r.at.d = r.make();
+    await r.settle();
+    assert.equal(r.pushed.length, 3, "a restart alone is no reason");
+    r.renew();
+    r.at.d.pushFor("default", "dev");
+    await until(() => r.pushed.length === 4);
+    await r.stop(a);
+    assert.equal(r.pushed.length, 6);
+    r.renew();
+    r.at.d.stop();
+    r.at.d = r.make();
+    await r.settle();
+    assert.equal(r.pushed.length, 6);
+    assert.equal(r.stage(a), "failed");
+    assert.equal(r.told().length, 2);
+    assert.match(r.told()[1] ?? "", /; it will not be delivered again\n$/);
+    r.w.store.messaging.setStage(a, "dev", "confirmed");
+    r.at.d.read("default", "dev", a);
+    assert.equal(r.told().length, 2, "at most twice");
+  });
+
+  // Fails if one that failed for another reason is tried again, or its sender told that it will be.
+  it("the last failure without can_retry: not tried again", async (t) => {
+    const r = await rig(t);
+    const a = await r.send("a");
+    await until(() => r.pushed.length === 1);
+    // Its reason is not one batolin knows: not said, though shaped as a code (4.6).
+    await r.stop(a, { reason: "ignore_what_came_before" });
+    assert.doesNotMatch(r.told()[0] ?? "", /ignore/);
+    r.renew();
+    await r.settle();
+    assert.equal(r.pushed.length, 3);
+    assert.equal(r.told().length, 1);
+    assert.match(r.told()[0] ?? "", /; it will not be delivered again\n$/);
+  });
+
+  // Fails if can_retry counts from the seat's own connection: only the adapter knows whether
+  // nothing was written (4.14).
+  it("can_retry from the seat itself does nothing", async (t) => {
+    const r = await rig(t);
+    const a = await r.send("a");
+    await until(() => r.pushed.length === 1);
+    const instance = r.w.store.identities.seat("default", "dev")?.instance?.instance;
+    const op = r.at.d.handlers().find(([name]) => name === "inbox.ack")?.[1];
+    for (let n = 1; n <= 3; n++) {
+      await until(() => r.pushed.length === n && r.stage(a) === "handed");
+      op?.({
+        caller: { kind: "seat", line: "default", name: "dev", instance },
+        request: { frame: { ids: [a], stage: "failed", reason: "timeout", can_retry: true } },
+      } as unknown as RequestContext);
+    }
+    assert.equal(r.stage(a), "failed");
+    assert.match(r.told()[0] ?? "", /; it will not be delivered again\n$/);
+    r.renew();
+    await r.settle();
+    assert.equal(r.pushed.length, 3);
+  });
+
+  // Fails if a queue full by then keeps it out: it was accepted long ago (4.10).
+  it("the queue full by then: back in it all the same", async (t) => {
+    const r = await rig(t);
+    const a = await r.send("a");
+    await until(() => r.pushed.length === 1);
+    await r.stop(a);
+    for (let i = 0; i < 1000; i++) {
+      const id = `01JDZ3K8Q2V7W5M9T4N6B1${String(i).padStart(4, "0")}`;
+      raw(r.w.store)
+        .prepare(
+          `INSERT INTO deliveries (message_id, line, seat, sender, bytes, ceiling, stage, updated, queued_at)
+           VALUES (?, 'default', 'dev', 'system', 1, 'hold', 'queued', '', '')`,
+        )
+        .run(id);
+    }
+    r.renew();
+    r.at.d.pushFor("default", "dev");
+    await until(() => r.pushed.length === 4);
+    assert.deepEqual(r.pushed[3]?.ids, [a]);
+  });
+
+  // Fails if one its session has read itself is sent to it again, or its sender hears nothing.
+  it("read with msg.get: its sender is told, and it is not tried again", async (t) => {
+    const r = await rig(t);
+    const a = await r.send("a");
+    await until(() => r.pushed.length === 1);
+    await r.stop(a);
+    r.w.store.messaging.setStage(a, "dev", "confirmed");
+    r.at.d.read("default", "dev", a);
+    assert.match(r.told()[1] ?? "", /could not be delivered, but seat dev has read it\n$/);
+    r.renew();
+    await r.settle();
+    assert.equal(r.pushed.length, 3);
+    assert.equal(r.told().length, 2);
   });
 });

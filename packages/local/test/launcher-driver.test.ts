@@ -1444,6 +1444,46 @@ test("disabled: nothing started; started once the mark is gone", (t) => {
   assert.equal(w.adapters.launches.length, 1);
 });
 
+describe("a line being removed (4.13)", () => {
+  const TWO = { version: 1, seats: [seat("dev", { line: "old" }), seat("dev")] };
+
+  // Fails if a seat declared on it is started, at once or later, or another line's is not.
+  it("nothing is started on it", (t) => {
+    const w = world(t, TWO);
+    const l = w.launcher({ closed: (line) => line === "old" });
+    l.poke();
+    w.clock.advance(60 * 60_000);
+    assert.deepEqual([...new Set(w.adapters.launches.map((e) => e.line))], ["default"]);
+  });
+
+  // Fails if its instance is not asked to stop, one still starting is not once it has, any is
+  // asked twice, one of another line is asked, or one that has stopped is still counted.
+  it("ours on it are stopped, nobody else's", (t) => {
+    const w = world(t, TWO);
+    let closed = false;
+    const l = w.launcher({ closed: (line) => closed && line === "old" });
+    const of = (line: string) => w.adapters.launches.find((e) => e.line === line) as LaunchEvent;
+    l.started({ launch: of("default").launch, session_id: "s-default" } as never);
+    closed = true;
+    assert.equal(l.stopLine("old"), 1, "still starting: counted, nothing to stop yet");
+    assert.deepEqual(w.adapters.stops, []);
+    const { instance } = l.started({ launch: of("old").launch, session_id: "s-old" } as never);
+    // Not asked for again: it is stopped because it was asked while it started.
+    l.poke();
+    assert.deepEqual(w.adapters.stops, [{ line: "old", seat: "dev", instance }]);
+    assert.equal(l.stopLine("old"), 1);
+    l.exited({ line: "old", seat: "dev", instance });
+    assert.equal(l.stopLine("old"), 0);
+    w.clock.advance(60 * 60_000);
+    assert.equal(
+      w.adapters.launches.filter((e) => e.line === "old").length,
+      1,
+      "not started again",
+    );
+    assert.equal(w.adapters.stops.length, 1);
+  });
+});
+
 describe("a launch that failed: start_failed (4.14 launcher)", () => {
   const TEMPORARY = { version: 1, seats: [seat("dev", { restart: "temporary" })] };
 
