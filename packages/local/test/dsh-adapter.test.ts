@@ -302,6 +302,47 @@ test("an account taken out while an instance ends: read and listed no more", asy
   assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params, { sessions: [], listed: [] });
 });
 
+// Fails if the adapter lists before the local process has said which accounts to read: that list
+// names no environment, and doctor says of a dsh that is well that it cannot be listed, after
+// each update (#547).
+test("nothing is listed before the first instances came; then every account", async (t) => {
+  let say: () => void = () => {};
+  const accounts = new Promise<void>((resolve) => {
+    say = resolve;
+  });
+  const lists: unknown[] = [];
+  const closed = Promise.withResolvers<void>();
+  const adapter = new DshAdapter({
+    connect: async () => ({
+      request: async (op, params) => {
+        if (op === "adapter.sessions") lists.push(params["listed"]);
+        return null;
+      },
+      // As the real link: answered first, the events after.
+      attach: async (onEvent) => {
+        void accounts.then(() => onEvent({ event: "instances", instances: [], scan: [{}] }));
+      },
+      closed: closed.promise,
+      close: () => closed.resolve(),
+    }),
+    version: "0.0.0",
+    pid: 1,
+    log: () => {},
+    env: { DSH_HOME: home(t), HOME: "/nonexistent" },
+    scanIntervalMs: 5,
+  });
+  const running = adapter.run();
+  t.after(async () => {
+    adapter.stop();
+    await running;
+  });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(lists, []);
+  say();
+  for (let i = 0; i < 200 && lists.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(lists[0], [{}]);
+});
+
 test("the scan lists sessions still on disk, and a working then idle state", async (t) => {
   const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
   mkdirSync(join(r.dshHome, "sessions"));

@@ -87,6 +87,21 @@ test("seatChecks: an Antigravity seat: its plugin decides, the plugin named", ()
   assert.doesNotMatch(warning?.message ?? "", /hook install/);
 });
 
+// Fails if a dsh seat, which never takes, is told of a hook (dsh has none), or warned of while
+// batolin's plugin reaches its session or batolin runs it itself; or if one that is not reached
+// is not told what its messages wait for.
+test("seatChecks: a dsh seat: only one its plugin does not reach, and no hook", () => {
+  const dsh = { instance: "1.1", host: "dsh", open: null };
+  for (const push of [["now", "turn"], ["turn"]]) {
+    assert.deepEqual(seatChecks([seat({ ...dsh, capabilities: { push, take: [] } })]), []);
+  }
+  const [found, ...more] = seatChecks([seat({ ...dsh, capabilities: { push: [], take: [] } })]);
+  assert.deepEqual([found?.level, found?.code, more.length], ["info", "not_reached", 0]);
+  assert.match(found?.message ?? "", /orch on line default: its dsh session is closed/);
+  assert.match(found?.message ?? "", /restart that dsh/);
+  assert.doesNotMatch(found?.message ?? "", /hook/);
+});
+
 // Fails if a seat failed with host_untrusted is not told to trust the directory (named) and
 // clear the seat, or a name with control characters is shown as it is.
 test("seatChecks: a seat failed because the host was not trusted", () => {

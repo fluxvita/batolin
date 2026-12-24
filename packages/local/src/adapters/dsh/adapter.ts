@@ -136,6 +136,12 @@ export class DshAdapter {
   private wake: (() => void) | null = null;
   private scanTimer: ReturnType<typeof setInterval> | null = null;
   private scanning: Promise<void> | null = null;
+  /**
+   * Whether this connection's first `instances` came. Before it, neither the accounts to read nor
+   * the instances are known: a list then would say no account could be listed (4.14 `listed`).
+   */
+  private told = false;
+  private onTold: () => void = () => {};
   /** The instances the adapter is responsible for, by session id. */
   private readonly owned = new Map<string, Instance>();
   /** How each batolin-started session runs, by session id. */
@@ -282,11 +288,15 @@ export class DshAdapter {
       return;
     }
     this.link = link;
+    this.told = false;
+    const told = new Promise<void>((resolve) => {
+      this.onTold = resolve;
+    });
     try {
       await link.attach((event) => this.onEvent(event));
       if (this.stopped) return;
       this.scanTimer = setInterval(() => void this.scanOnce(), this.o.scanIntervalMs);
-      void this.scanOnce();
+      void told.then(() => this.scanOnce());
       await link.closed;
     } finally {
       if (this.scanTimer !== null) clearInterval(this.scanTimer);
@@ -322,6 +332,8 @@ export class DshAdapter {
           }
         }
         this.dropEnded();
+        this.told = true;
+        this.onTold();
         this.channel?.recheck();
         return this.listenForPlugins();
       case "assigned":
@@ -583,7 +595,7 @@ export class DshAdapter {
   /** One scan; scans do not overlap. */
   scanOnce(): Promise<void> {
     if (this.scanning !== null) return this.scanning;
-    if (this.link === null) return Promise.resolve();
+    if (this.link === null || !this.told) return Promise.resolve();
     const link = this.link;
     this.scanning = this.scan(link).finally(() => {
       this.scanning = null;
