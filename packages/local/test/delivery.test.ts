@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
-import { Written } from "../src/local/connections.ts";
+import { type RequestContext, Written } from "../src/local/connections.ts";
 import {
   type Batch,
   Delivery,
@@ -9,6 +9,7 @@ import {
   type DeliveryPort,
   type GatherMs,
   MAX_ATTEMPTS,
+  RETRY_MS,
 } from "../src/local/delivery.ts";
 import { LocalProcess } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
@@ -1240,5 +1241,120 @@ describe("gathering what is pushed (4.6)", () => {
       [kept, notice],
     );
     assert.equal(r.pushed.length, 0);
+  });
+});
+
+describe("what cannot be put in is tried again after a while (4.14)", () => {
+  /** dev pushed to through a port, its attempts acknowledged by the test. */
+  async function rig(t: TestContext, retryMs?: readonly number[], gather: GatherMs = AT_ONCE) {
+    const w = await world(t);
+    const caps: Capabilities = { push: ["now"], take: ["passive"], confirms: false };
+    const dev = await w.seat("dev", caps);
+    const orch = await w.seat("orch");
+    const messages = w.local.messages;
+    assert.ok(messages);
+    const pushed: { ids: string[]; at: number }[] = [];
+    const d = new Delivery({
+      store: w.store,
+      messages,
+      port: {
+        push: async (_l, _s, b) => {
+          pushed.push({ ids: b.ids, at: Date.now() });
+          return true;
+        },
+      },
+      stateOf: () => "working",
+      gather,
+      ...(retryMs === undefined ? {} : { retryMs }),
+    });
+    t.after(() => d.stop());
+    const send = async (body: string) => {
+      const r = ok(await orch.request("msg.publish", { subject: "seat.dev", body }));
+      d.queued("default", ["dev"]);
+      return r["id"] as string;
+    };
+    /** The latest push failed, as its adapter says. */
+    const fail = async () => {
+      const n = pushed.length;
+      const ids = pushed.at(-1)?.ids ?? [];
+      await until(() => ids.every((id) => stageOf(w.store, id, "dev") === "handed"));
+      const caller = { kind: "seat", line: "default", name: "dev" };
+      const request = { frame: { ids, stage: "failed", reason: "no_socket" } };
+      const ack = d.handlers().find(([op]) => op === "inbox.ack")?.[1];
+      ack?.({ caller, request } as unknown as RequestContext);
+      return n;
+    };
+    const next = (n: number) => until(() => pushed.length === n + 1);
+    return { w, d, dev, pushed, send, fail, next };
+  }
+
+  // Fails if the attempts follow one another at once, the waits are swapped, or the third
+  // failure does not stop it.
+  it("5 seconds, then 30; the third failure stops it", async (t) => {
+    assert.deepEqual(RETRY_MS, [5_000, 30_000]);
+    const r = await rig(t, [100, 400]);
+    const id = await r.send("a");
+    await until(() => r.pushed.length === 1);
+    for (const ms of [100, 400]) {
+      const failed = Date.now();
+      await r.next(await r.fail());
+      const waited = (r.pushed.at(-1)?.at ?? 0) - failed;
+      assert.ok(waited >= ms - 5 && waited < ms + 250, `${waited} ms, not ${ms}`);
+    }
+    await r.fail();
+    assert.equal(stageOf(r.w.store, id, "dev"), "failed");
+    // A later message is not held up by the one given up.
+    const b = await r.send("b");
+    await until(() => r.pushed.length === 4);
+    assert.ok(r.pushed.at(-1)?.ids.includes(b));
+  });
+
+  // Fails if a later message goes ahead of the one that waits to be tried again.
+  it("the order is kept: a later one waits too, and goes along", async (t) => {
+    const r = await rig(t, [300, 300]);
+    const a = await r.send("a");
+    await until(() => r.pushed.length === 1);
+    const n = await r.fail();
+    const b = await r.send("b");
+    await sleep(100);
+    assert.equal(r.pushed.length, 1);
+    await r.next(n);
+    assert.deepEqual(r.pushed.at(-1)?.ids, [a, b]);
+  });
+
+  // Fails if a new instance, or a session that takes what there is, waits for the old one's sake.
+  it("another instance, or the session taking it: at once", async (t) => {
+    const r = await rig(t, [60_000, 60_000]);
+    const a = await r.send("a");
+    await until(() => r.pushed.length === 1);
+    await r.fail();
+    const got = await r.d
+      .handlers()
+      .find(([op]) => op === "inbox.take")?.[1]({
+        caller: {
+          kind: "seat",
+          line: "default",
+          name: "dev",
+          instance: r.w.store.identities.seat("default", "dev")?.instance?.instance,
+        },
+        conn: { retiring: false },
+        request: { frame: { at: "turn_start" } },
+      } as unknown as RequestContext);
+    assert.ok(got instanceof Written);
+    got.written(true);
+    assert.equal(stageOf(r.w.store, a, "dev"), "handed");
+    const b = await r.send("b");
+    await until(() => r.pushed.length === 2);
+    await r.fail();
+    r.w.store.identities.newInstance(
+      "default",
+      "dev",
+      "operator",
+      { push: ["now"], take: [], confirms: false },
+      { host: null, sessionId: null, hostPid: null, hostStart: null },
+    );
+    r.d.pushFor("default", "dev");
+    await until(() => r.pushed.length === 3);
+    assert.deepEqual(r.pushed.at(-1)?.ids, [b]);
   });
 });
