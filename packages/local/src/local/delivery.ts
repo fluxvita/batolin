@@ -212,6 +212,8 @@ export class Delivery {
     this.now = options.now ?? Date.now;
     this.usage = options.usage ?? NO_USAGE_LIMITS;
     this.gather = options.gather ?? GATHER_MS;
+    // Once the transaction it may be in is committed.
+    options.store.messaging.onUnconfirmed = () => this.tellUnknownSoon();
   }
 
   handlers(): [string, (ctx: RequestContext) => unknown][] {
@@ -223,9 +225,11 @@ export class Delivery {
 
   /**
    * At start-up: deliveries handed by an earlier local process to a host that cannot confirm,
-   * with no turn seen after them, become unconfirmed (4.14). Returns how many.
+   * with no turn seen after them, become unconfirmed (4.14). Returns how many. The senders owed how
+   * one ended are told, also when an earlier process did not get to it.
    */
   restarted(): number {
+    this.tellUnknownSoon();
     return this.o.store.messaging.markUnconfirmed().length;
   }
 
@@ -279,6 +283,46 @@ export class Delivery {
       }
     });
     messages.wake(line, told);
+  }
+
+  /** tellUnknown, once what runs now (a transaction, the start) is done. */
+  private tellUnknownSoon(): void {
+    setImmediate(() => {
+      try {
+        this.tellUnknown();
+      } catch (err) {
+        // The store failed (busy, closed): said the next time, the process goes on.
+        this.o.log?.(`senders not told of unconfirmed messages: ${String(err)}`);
+      }
+    });
+  }
+
+  /**
+   * Tells the senders that were told to wait for a message, tried once more since, that it is not
+   * known whether it arrived: it became unconfirmed (4.14). Once: nothing more is said of it.
+   */
+  private tellUnknown(): void {
+    const { store, messages } = this.o;
+    if (this.stopped) return;
+    const rows = store.messaging.unconfirmedOwed();
+    if (rows.length === 0) return;
+    const told = new Map<string, string[]>();
+    store.transaction(() => {
+      for (const { line, seat: recipient, messageId: id } of rows) {
+        store.messaging.setTold(id, recipient, 2);
+        const seat = messages.senderHere(line, id, recipient);
+        if (seat === null) continue;
+        messages.noticeInTransaction(line, {
+          kind: "outcome",
+          seat,
+          id,
+          recipient,
+          how: "unknown",
+        });
+        told.set(line, [...(told.get(line) ?? []), seat]);
+      }
+    });
+    for (const [line, seats] of told) messages.wake(line, seats);
   }
 
   /**

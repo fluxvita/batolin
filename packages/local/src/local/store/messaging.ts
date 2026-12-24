@@ -68,6 +68,19 @@ export interface Delivery extends NewDelivery {
   told: number;
 }
 
+/**
+ * Whether the sender was told not to send it again yet (it stopped, and is tried once more) and has
+ * not heard how it ended: it is told, whatever way it ends (4.14).
+ */
+export function owesOutcome(d: Pick<Delivery, "told" | "again">): boolean {
+  return d.told === 1 && d.again !== 0;
+}
+
+/** Whether it stopped at `failed`, and its sender was told that it will not be delivered (4.14). */
+export function knownUndelivered(d: Pick<Delivery, "stage" | "told" | "again">): boolean {
+  return d.stage === "failed" && d.told > 0 && d.again !== 1;
+}
+
 /** One delivery handed over: which, and with what mode. */
 export interface Handed {
   messageId: string;
@@ -94,6 +107,8 @@ const UNFINISHED_SQL =
 const COUNTED_SQL = COUNTED.map((s) => `'${s}'`).join(", ");
 
 export class Messaging {
+  /** Deliveries were marked unconfirmed (4.14); maybe inside a transaction not committed yet. */
+  onUnconfirmed: () => void = () => {};
   private readonly db: DatabaseSync;
   private readonly now: () => number;
 
@@ -522,6 +537,7 @@ export class Messaging {
         : scope.only.flatMap(
             (k) => put.all(ts, ...args, k.messageId, k.seat) as Record<string, string | number>[],
           );
+    if (rows.length > 0) this.onUnconfirmed();
     return rows.map(toDelivery);
   }
 
@@ -585,6 +601,18 @@ export class Messaging {
         )
         .all(line, seat) as { message_id: string }[]
     ).map((r) => r.message_id);
+  }
+
+  /** Deliveries now unconfirmed whose senders are owed how they ended (owesOutcome), any seat's. */
+  unconfirmedOwed(): Delivery[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT * FROM deliveries WHERE told = 1 AND again <> 0 AND stage = 'unconfirmed'
+           ORDER BY message_id, seat`,
+        )
+        .all() as Record<string, string | number>[]
+    ).map(toDelivery);
   }
 
   /** The delivery's sender was told that it stopped (1), or how it ended (2). */
