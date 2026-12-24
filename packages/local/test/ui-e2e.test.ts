@@ -481,26 +481,49 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       const confirmInfo = await cdp.eval<{
         fullUrl: string;
-        sheetText: string;
+        fromSeat: string;
+        noteText: string;
         openHref: string;
         openTarget: string;
         openRel: string;
+        initiallyDisabled: string | null;
       }>(`(() => {
         const s = document.getElementById("link-confirm-sheet");
         const a = s.querySelector('[data-link-open="1"]');
         return {
           fullUrl: s.querySelector(".link-confirm-url")?.textContent ?? "",
-          sheetText: s.textContent ?? "",
+          fromSeat: s.querySelector(".link-confirm-meta dd")?.textContent ?? "",
+          noteText: s.querySelector(".link-confirm-note")?.textContent ?? "",
           openHref: a?.getAttribute("href") ?? "",
           openTarget: a?.getAttribute("target") ?? "",
           openRel: a?.getAttribute("rel") ?? "",
+          initiallyDisabled: a?.getAttribute("aria-disabled") ?? null,
         };
       })()`);
       assert.equal(confirmInfo.fullUrl, "https://xn--mnchen-3ya.de/docs");
-      assert.ok(confirmInfo.sheetText.includes("@api"), "confirmation must name the source seat");
+      assert.equal(confirmInfo.fromSeat, "@api · my-fleet", "From seat leads with @seat · line");
+      assert.ok(
+        confirmInfo.noteText.includes("carry what the session has read"),
+        "note warns about URL exfiltration risk",
+      );
       assert.equal(confirmInfo.openHref, "https://xn--mnchen-3ya.de/docs");
       assert.equal(confirmInfo.openTarget, "_blank");
       assert.equal(confirmInfo.openRel, "noopener noreferrer");
+      assert.equal(
+        confirmInfo.initiallyDisabled,
+        "true",
+        "Open in new tab must be guarded against double-click for the first 400ms",
+      );
+      // Immediate second click on Open during 400ms arming window must not close or navigate
+      await cdp.click('#link-confirm-sheet [data-link-open="1"]');
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("link-confirm-sheet").hidden'),
+        false,
+        "early click on Open in new tab must be ignored during arming window",
+      );
+      await cdp.waitFor(
+        'document.querySelector(\'#link-confirm-sheet [data-link-open="1"]\')?.getAttribute("aria-disabled") === null',
+      );
 
       await cdp.click('#link-confirm-sheet [data-link-copy="1"]');
       await cdp.waitFor(

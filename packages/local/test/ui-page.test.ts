@@ -2215,9 +2215,16 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const sheet = dom.el("link-confirm-sheet");
       const urlEl = dom.findAll(sheet, (n) => n.className === "link-confirm-url mono")[0];
       assert.equal(urlEl?.textContent, fullUrl);
+      const metaTerms = dom.findAll(sheet, (n) => n.tag === "dt").map((n) => n.textContent);
       const metaValues = dom.findAll(sheet, (n) => n.tag === "dd").map((n) => n.textContent);
-      assert.ok(metaValues.some((v) => v.includes("API Worker (@dev)") && v.includes("line-a")));
-      assert.ok(metaValues.includes("github.com"));
+      // Authoritative seat + line comes first and alone; session-chosen title is marked separately below.
+      assert.deepEqual(metaTerms, ["From seat", "Session title", "Host"]);
+      assert.deepEqual(metaValues, ["@dev · line-a", "API Worker", "github.com"]);
+
+      // Warning mentions both signed-in browser risk and URL exfiltration risk.
+      const noteEl = dom.findAll(sheet, (n) => n.className === "link-confirm-note")[0];
+      assert.ok(noteEl?.textContent.includes("signed-in browser"));
+      assert.ok(noteEl?.textContent.includes("carry what the session has read"));
 
       const openAnchor = dom.findAll(
         sheet,
@@ -2228,21 +2235,79 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(openAnchor.target, "_blank");
       assert.equal(openAnchor.rel, "noopener noreferrer");
 
-      // Copy button copies exact canonical URL and posts receipt without closing dialog.
-      const copyBtn = dom.findAll(
-        sheet,
-        (n) => n.tag === "button" && n.attrs["data-link-copy"] === "1",
-      )[0];
-      copyBtn?.listeners["click"]?.[0]?.({});
-      assert.deepEqual(copied, [fullUrl]);
-      assert.ok(receipts.some((r) => r.includes("Copied")));
+      // Double-click guard: Open in new tab is disabled during the initial 400ms arming delay.
+      assert.equal(openAnchor.attrs["aria-disabled"], "true");
+      let earlyPrevented = false;
+      openAnchor.listeners["click"]?.[0]?.({
+        preventDefault: () => {
+          earlyPrevented = true;
+        },
+        stopPropagation: () => {},
+      });
+      assert.equal(earlyPrevented, true, "click during 400ms arming window must be blocked");
+      assert.equal(drawerCtrl.isLinkConfirmOpen(), true, "blocked early click keeps dialog open");
 
-      // Cancel closes the confirmation sheet while keeping the seat drawer open.
+      // Modal focus trap: Tab and Shift+Tab wrap inside #link-confirm-sheet.
       const cancelBtn = dom.findAll(
         sheet,
         (n) => n.tag === "button" && n.attrs["data-link-cancel"] === "1",
       )[0];
-      cancelBtn?.listeners["click"]?.[0]?.({});
+      const copyBtn = dom.findAll(
+        sheet,
+        (n) => n.tag === "button" && n.attrs["data-link-copy"] === "1",
+      )[0];
+      const closeBtn = dom.findAll(sheet, (n) => n.tag === "button" && n.className === "ic-btn")[0];
+      assert.ok(cancelBtn !== undefined && copyBtn !== undefined && closeBtn !== undefined);
+      openAnchor.focus();
+      let tabPrevented = false;
+      sheet.listeners["keydown"]?.[0]?.({
+        key: "Tab",
+        shiftKey: false,
+        preventDefault: () => {
+          tabPrevented = true;
+        },
+      } as never);
+      assert.equal(tabPrevented, true);
+      assert.equal(dom.doc.activeElement, closeBtn, "Tab from last control wraps to close button");
+      sheet.listeners["keydown"]?.[0]?.({
+        key: "Tab",
+        shiftKey: true,
+        preventDefault: () => {},
+      } as never);
+      assert.equal(
+        dom.doc.activeElement,
+        openAnchor,
+        "Shift+Tab from first control wraps to Open button",
+      );
+
+      // Copy button copies exact canonical URL and posts receipt without closing dialog.
+      copyBtn.listeners["click"]?.[0]?.({});
+      assert.deepEqual(copied, [fullUrl]);
+      assert.ok(receipts.some((r) => r.includes("Copied")));
+
+      // After 400ms arming completes, Open in new tab becomes active and allows navigation.
+      await new Promise((r) => setTimeout(r, 430));
+      assert.equal(openAnchor.attrs["aria-disabled"], undefined);
+      let armedPrevented = false;
+      openAnchor.listeners["click"]?.[0]?.({
+        preventDefault: () => {
+          armedPrevented = true;
+        },
+        stopPropagation: () => {},
+      });
+      assert.equal(armedPrevented, false, "click after 400ms arming window must proceed");
+      assert.equal(drawerCtrl.isLinkConfirmOpen(), false);
+      assert.equal(dom.el("link-confirm-sheet").hidden, true);
+      assert.equal(dom.el("seat-drawer").hidden, false);
+
+      // Re-open and cancel immediately: clears pending arming timer cleanly.
+      btn0.listeners["click"]?.[0]?.({});
+      assert.equal(drawerCtrl.isLinkConfirmOpen(), true);
+      const cancelAgain = dom.findAll(
+        sheet,
+        (n) => n.tag === "button" && n.attrs["data-link-cancel"] === "1",
+      )[0];
+      cancelAgain?.listeners["click"]?.[0]?.({});
       assert.equal(drawerCtrl.isLinkConfirmOpen(), false);
       assert.equal(dom.el("link-confirm-sheet").hidden, true);
       assert.equal(dom.el("seat-drawer").hidden, false);

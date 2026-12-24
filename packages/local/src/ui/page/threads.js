@@ -1169,10 +1169,6 @@ export function buildDieTiles(objects, localDevice) {
   return tiles;
 }
 
-/**
- * Offline link parser for structured link chips (GitHub, GitLab, Feishu/Lark, Figma, Linear)
- * with zero network egress.
- *
 /** Maximum URL length accepted for clickable links (spec §4.13 "链接", decision 0048). */
 export const MAX_SAFE_LINK_LENGTH = 2048;
 

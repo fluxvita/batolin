@@ -35,6 +35,8 @@ function t(tag, text, o) {
   return textElement(document, tag, text, o);
 }
 
+const LINK_CONFIRM_ARM_MS = 400;
+
 /**
  * @param {{
  *   page: any,
@@ -48,6 +50,7 @@ function t(tag, text, o) {
  *   showReceipt: (msg: string, isError?: boolean) => void,
  *   recordHistory: (entry: { kind: "gov" | "seat" | "snooze", line: string, seat: string, summary: string }) => void,
  *   draw: () => void,
+ *   linkConfirmArmMs?: number,
  * }} deps
  */
 export function createSeatDrawerController(deps) {
@@ -57,12 +60,17 @@ export function createSeatDrawerController(deps) {
   /** @type {HTMLElement | null} */
   let lastFocusBeforeLinkConfirm = null;
   let linkConfirmOpen = false;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let linkConfirmArmTimer = null;
+  /** @type {((ev: KeyboardEvent) => void) | null} */
+  let linkConfirmKeyHandler = null;
 
   /**
    * Opens the in-page external link confirmation dialog (spec §4.13 "链接", decision 0048).
-   * Never fetches or previews the link and never navigates until the user clicks "Open in new tab".
+   * Never fetches or previews the link and never navigates until the user clicks "Open in new tab"
+   * after the double-click arming delay (`LINK_CONFIRM_ARM_MS`).
    * @param {{ url: string, host: string, label: string }} lk
-   * @param {{ seat: string, line: string, sourceLabel: string }} src
+   * @param {{ seat: string, line: string, title: string | null }} src
    */
   function openLinkConfirm(lk, src) {
     const safe = parseSafeLinkUrl(lk.url);
@@ -70,6 +78,15 @@ export function createSeatDrawerController(deps) {
     const sheet = document.getElementById("link-confirm-sheet");
     const backdrop = document.getElementById("link-confirm-backdrop");
     if (sheet === null || backdrop === null) return;
+
+    if (linkConfirmArmTimer !== null) {
+      clearTimeout(linkConfirmArmTimer);
+      linkConfirmArmTimer = null;
+    }
+    if (linkConfirmKeyHandler !== null && typeof sheet.removeEventListener === "function") {
+      sheet.removeEventListener("keydown", linkConfirmKeyHandler);
+      linkConfirmKeyHandler = null;
+    }
 
     lastFocusBeforeLinkConfirm = deps.captureFocusTarget();
     linkConfirmOpen = true;
@@ -90,15 +107,18 @@ export function createSeatDrawerController(deps) {
     closeBtn.addEventListener("click", () => closeLinkConfirm());
     head.append(headInfo, closeBtn);
 
+    // Put authoritative seat + line first and alone; mark any session-chosen title separately below.
     const meta = document.createElement("dl");
     meta.className = "link-confirm-meta";
-    const sourceText = src.line ? `${src.sourceLabel} · ${src.line}` : src.sourceLabel;
-    meta.append(
-      t("dt", "From seat"),
-      t("dd", sourceText),
-      t("dt", "Host"),
-      t("dd", safe.host, { className: "mono" }),
-    );
+    const seatIdentity = src.line ? `@${src.seat} · ${src.line}` : `@${src.seat}`;
+    meta.append(t("dt", "From seat"), t("dd", seatIdentity, { className: "mono" }));
+    if (src.title !== null && src.title !== "") {
+      meta.append(
+        t("dt", "Session title"),
+        t("dd", src.title, { className: "link-confirm-session-title" }),
+      );
+    }
+    meta.append(t("dt", "Host"), t("dd", safe.host, { className: "mono" }));
 
     const urlBox = document.createElement("div");
     urlBox.className = "link-confirm-url-box";
@@ -109,7 +129,7 @@ export function createSeatDrawerController(deps) {
 
     const note = t(
       "p",
-      "A session wrote this address. Opening it uses your browser session and cookies. Verify the host and full address before continuing.",
+      "A session wrote this address. Opening it uses your signed-in browser, and the address itself can carry what the session has read. Verify the host and full address before continuing.",
       { className: "link-confirm-note" },
     );
 
@@ -132,17 +152,55 @@ export function createSeatDrawerController(deps) {
       deps.showReceipt("Copied link address");
     });
 
+    const armMs =
+      typeof deps.linkConfirmArmMs === "number" && deps.linkConfirmArmMs >= 0
+        ? deps.linkConfirmArmMs
+        : LINK_CONFIRM_ARM_MS;
+    let openArmed = armMs === 0;
+
     const openLink = document.createElement("a");
-    openLink.className = "btn-gold sm link-confirm-open";
+    openLink.className = `btn-gold sm link-confirm-open${openArmed ? "" : " is-arming"}`;
     openLink.setAttribute("data-link-open", "1");
     openLink.href = safe.url;
     openLink.target = "_blank";
     openLink.rel = "noopener noreferrer";
+    if (!openArmed) {
+      openLink.setAttribute("aria-disabled", "true");
+      linkConfirmArmTimer = setTimeout(() => {
+        linkConfirmArmTimer = null;
+        openArmed = true;
+        openLink.removeAttribute("aria-disabled");
+        openLink.classList.remove("is-arming");
+      }, armMs);
+    }
     openLink.append(iconEl(document, "external-arrow", { size: 11 }), t("span", "Open in new tab"));
-    openLink.addEventListener("click", () => closeLinkConfirm());
+    openLink.addEventListener("click", (ev) => {
+      if (!openArmed) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
+      closeLinkConfirm();
+    });
 
     foot.append(cancelBtn, copyBtn, openLink);
+    sheet.tabIndex = -1;
     sheet.replaceChildren(head, meta, urlBox, note, foot);
+
+    // Keep Tab / Shift+Tab focus trapped inside the modal dialog (`aria-modal="true"`).
+    const focusables = /** @type {HTMLElement[]} */ ([closeBtn, cancelBtn, copyBtn, openLink]);
+    linkConfirmKeyHandler = (ev) => {
+      if (!linkConfirmOpen || ev.key !== "Tab") return;
+      ev.preventDefault();
+      const active = /** @type {HTMLElement | null} */ (document.activeElement);
+      const idx = active !== null ? focusables.indexOf(active) : -1;
+      const target = ev.shiftKey
+        ? focusables[idx <= 0 ? focusables.length - 1 : idx - 1]
+        : focusables[idx < 0 || idx >= focusables.length - 1 ? 0 : idx + 1];
+      target?.focus();
+    };
+    sheet.addEventListener("keydown", linkConfirmKeyHandler);
+
     showOverlaySurface(sheet, backdrop);
     if (typeof cancelBtn.focus === "function") {
       requestAnimationFrame(() => cancelBtn.focus());
@@ -151,8 +209,20 @@ export function createSeatDrawerController(deps) {
 
   /** @param {boolean} [restoreFocus] */
   function closeLinkConfirm(restoreFocus = true) {
+    if (linkConfirmArmTimer !== null) {
+      clearTimeout(linkConfirmArmTimer);
+      linkConfirmArmTimer = null;
+    }
     const sheet = document.getElementById("link-confirm-sheet");
     const backdrop = document.getElementById("link-confirm-backdrop");
+    if (
+      sheet !== null &&
+      linkConfirmKeyHandler !== null &&
+      typeof sheet.removeEventListener === "function"
+    ) {
+      sheet.removeEventListener("keydown", linkConfirmKeyHandler);
+    }
+    linkConfirmKeyHandler = null;
     const wasOpen = linkConfirmOpen;
     linkConfirmOpen = false;
     if (sheet !== null) {
@@ -615,9 +685,8 @@ export function createSeatDrawerController(deps) {
             ? [t("span", lk.label, { className: "safe-link-label" })]
             : []),
         );
-        const sourceLabel = title ? `${title} (@${seat})` : `@${seat}`;
         btn.addEventListener("click", () => {
-          openLinkConfirm(lk, { seat, line: line ?? "", sourceLabel });
+          openLinkConfirm(lk, { seat, line: line ?? "", title });
         });
         healthSec.append(btn);
       }

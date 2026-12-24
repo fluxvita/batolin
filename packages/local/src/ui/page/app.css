@@ -6887,8 +6887,23 @@ button.prio-tag:hover {
   line-height: 1.48;
   color: var(--ink-2);
 }
+.link-confirm-session-title {
+  color: var(--ink-2);
+}
 .link-confirm-open {
   text-decoration: none;
+}
+.link-confirm-open.is-arming,
+.link-confirm-open[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+  transform: none;
+  box-shadow: none;
+}
+.link-confirm-open.is-arming:hover {
+  background: var(--ink-strong);
+  transform: none;
+  box-shadow: none;
 }
 .dec-opt-list {
   flex: none;
