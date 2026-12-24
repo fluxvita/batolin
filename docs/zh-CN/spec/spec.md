@@ -1316,7 +1316,7 @@ flowchart LR
   - `question`：等人回答的问题，没有时为 `null`，有时是 `{kind, tool, text, options, since}`：`kind` 是 `permission`（权限询问）或 `question`（向人提的问题），`tool` 是触发它的工具名，`text`、`options` 是读得到的问题和选项（每项最多 200 个字符，多的截掉；含控制字符或看不见的字符（同 5.10 `status.report`）的那一项按读不到处理，本机进程和云端都核对；`options` 最多留 32 项（初值），hook 的输入本身没有上限；两者都是护栏；读不到为 `null`）；有问题的席位进 `batolin ui` 的决策收件箱（4.13）。问题在同一次工具调用结束时清掉：本机进程收到的 `observed.tool_done` 等于这个问题的 `tool_use_id` 才清（4.14）；一轮结束时也清掉（后备）。权限询问（`PermissionRequest`）的输入里没有 `tool_use_id`（`research/seat-state-sources.md` §1.1），这种问题的 `tool_use_id` 为 `null`，由这个会话的下一个 `tool_done` 清掉，没有就等一轮结束（被拒绝的调用没有 `PostToolUse`）。来源：Claude Code 是 `PermissionRequest` 和 `AskUserQuestion` 的 `PreToolUse` hook（`research/seat-state-sources.md`）；Antigravity 读不到（4.11）。
   - `context`：上下文用量，`{state: "known", used_percent, window_tokens, source, observed_at}`。只有分子（token 数）、没有分母时是 `unknown`，不估百分比。
   - `background`：在跑的后台任务，`{state: "known", count, by_type: {shell, subagent, other}, source, observed_at}`。
-  - `quota_level`：席位所在账号的额度等级（`ok`、`near`、`at`，或 `unknown`），抄自账号（`local.status` 的 `accounts`）；额度本身挂在账号上，不在席位上。账号的等级变了，这个账号里每个有实例的席位都算变了，不论它自己报没报过信号：状态没变也发 `status.follow` 的事件，联网的 line 上照 5.10 `status.report` 上报。
+  - `quota_level`：席位所在账号的额度等级（`ok`、`near`、`at`，或 `unknown`），抄自账号（`local.status` 的 `accounts`）；额度本身挂在账号上，不在席位上。账号的等级变了，这个账号里每个有实例的席位都算变了，不论它自己报没报过信号：状态没变也发 `status.follow` 的事件，联网的 line 上照 5.10 `status.report` 上报。只发状态的事件，不因此发 `$sys.seat` 的消息：那会进到订阅它的会话里，花它们的 token。
   - 空闲了多久不另设字段：`state` 为 `idle` 时就是 `since` 到现在。
   - `observed_at` 是读到这个值的时刻；别的设备上的席位照样带，看的一方据此判断有多旧。
 - `account_ref`、`account_label` 是席位所在账号的不透明标识和显示名（4.13「`batolin account`」），实例不属于任何已接入的账号时为 `null`；`account_label` 给本机所有调用方（同一台设备上的会话也是这个用户）和同一用户的别的设备；协作者的设备看不到。完整路径仍只给操作者（`account`）。

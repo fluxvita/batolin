@@ -313,6 +313,14 @@ it("localParts: an account's quota level changes: every seat in it is told and r
     const f = await op.next((x) => x["stream"] === opened["id"]);
     return f["event"] === "state" ? (f["status"] as Shown) : null;
   };
+  // "other" is told of w-1's state by messages: those are for its state only.
+  const { credential } = store.identities.issueCredential("seat", "ops", "other");
+  const watcher = await sb.raw();
+  t.after(() => watcher.close());
+  assert.equal((await watcher.helloReply({ credential, line: "ops" }))["ok"], true);
+  assert.equal((await watcher.request("sub.add", { subject: "$sys.seat.w-1" }))["ok"], true);
+  const notices = () => store.messaging.queueOf("ops", "other", ["queued", "handed"]).length;
+  const noticed = notices();
   let ref = "";
   for (let s = await event(); s !== null; s = await event()) {
     if (s.seat === "w-1") ref = s.account_ref;
@@ -336,4 +344,5 @@ it("localParts: an account's quota level changes: every seat in it is told and r
     if (want === "at") await until(() => level("w-1") === want && level("w-2") === want, 10_000);
   }
   assert.equal(level("other"), "unknown", "not in that account");
+  assert.equal(notices(), noticed, "no message of it, which would cost a session its tokens");
 });
