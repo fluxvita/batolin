@@ -65,6 +65,52 @@ test("the session is told before the prompt, which waits for it", async (t) => {
   assert.equal(f.turns().length, 1);
 });
 
+// Fails if a batch whose session is told to batolin, and never answered for, holds its seat for ever:
+// the agent gone meanwhile, the time run out (its own, or that before a turn), or the batch stopped.
+test("waiting for onSession ends with the batch", { timeout: 20_000 }, async (t) => {
+  const never = () => new Promise<void>(() => {});
+  const hung = async (scenario: Scenario, over: Partial<BatchOptions>, error: string) => {
+    const { f, batch } = rig(t, scenario);
+    const r = await batch({ onSession: never, ...over });
+    assert.deepEqual([r.entered, r.failure, r.error], ["no", "not_started", error]);
+    assert.deepEqual(f.turns(), []);
+    return r;
+  };
+  await hung({ exits: "opened" }, {}, "the agent exited");
+  assert.equal((await hung({}, { timeoutMs: 1_000 }, "timed out")).timedOut, true);
+  const limits = { setupMs: 1_000 };
+  assert.equal((await hung({}, { limits }, "timed out before its turn")).timedOut, true);
+  const c = new AbortController();
+  const onSession = () => {
+    setTimeout(() => c.abort(), 50);
+    return never();
+  };
+  await hung({}, { signal: c.signal, onSession }, "stopped");
+  // Answered for once the agent has gone: no prompt is sent to nobody.
+  const slow = () => new Promise<void>((done) => setTimeout(done, 500));
+  await hung({ exits: "opened" }, { onSession: slow }, "the agent exited");
+});
+
+// Fails if opening a session has no time limit of its own.
+test("a session that never opens: ended", { timeout: 15_000 }, async (t) => {
+  const r = await rig(t, { mute: true }).batch({ limits: { setupMs: 1_000 } });
+  assert.deepEqual([r.entered, r.failure, r.timedOut], ["no", "not_started", true]);
+  assert.equal(r.error, "timed out before its turn");
+});
+
+// Fails if what a callback throws, at once or later, gets out: it would end the local process.
+test("a callback that throws: told, and the turn goes on", async (t) => {
+  const busy = () => {
+    throw new Error("the store is busy");
+  };
+  const asks = { asks: ["reject_once"] };
+  for (const over of [{ onRead: busy }, { onRefused: busy }, { onRead: async () => busy() }]) {
+    const r = await rig(t, asks).batch(over);
+    assert.deepEqual([r.entered, r.stop, r.refused], ["yes", "end_turn", 1]);
+    assert.equal(r.error, "the store is busy");
+  }
+});
+
 // Fails if a later batch begins anew, or what is replayed passes for its turn.
 test("a later batch goes on with the session, resumed or loaded", async (t) => {
   for (const goesOn of ["resume", "load"] as const) {
@@ -146,6 +192,17 @@ test("whether the batch is in the session: yes, no, or not known", async (t) => 
     onRead: (id) => read.push(id),
   });
   assert.deepEqual([b.entered, b.failure, b.stop, read], ["unknown", null, null, []]);
+  // Nor for what it says of another session.
+  const other = rig(t, { exits: "silent", elsewhere: true });
+  assert.equal((await other.batch()).entered, "unknown");
+  // Stopped before anything was seen of the turn: the answer to that tells nothing.
+  const still = rig(t, { hangs: "heeds", silent: true });
+  const c = new AbortController();
+  const stopping = still.batch({ signal: c.signal });
+  await until(() => still.f.turns().length === 1);
+  c.abort();
+  const d = await stopping;
+  assert.deepEqual([d.entered, d.failure, d.stop], ["unknown", null, "cancelled"]);
   // Its answer tells, where nothing before it did.
   const quiet = rig(t, { silent: true });
   assert.equal((await quiet.batch()).entered, "yes");
@@ -254,6 +311,10 @@ test("limits on what the agent writes", async (t) => {
   assert.deepEqual([big.failure, big.entered], ["not_started", "no"]);
   assert.match(String(big.error), /replays too much/);
   assert.equal((await rig(t, { raw: "a plain line" }).batch()).stop, "end_turn");
+  // Too much once its turn has ended: the turn is not told as one that went wrong.
+  const parting = rig(t, { parting: "x".repeat(5_000) });
+  const r = await parting.batch({ limits: { lineBytes: 4_096 } });
+  assert.deepEqual([r.stop, r.error], ["end_turn", null]);
 });
 
 test("how deep JSON is", () => {

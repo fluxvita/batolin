@@ -25,8 +25,15 @@ export interface Scenario {
   asksAgain?: boolean;
   /** Calls a method of the client's that it has not declared. */
   calls?: string;
-  /** Exits in the middle of the turn: before anything is told of it, or after. */
-  exits?: "silent" | "seen";
+  /** Exits once its session is open, or in the middle of the turn: before anything is told of it, or
+   * after. */
+  exits?: "opened" | "silent" | "seen";
+  /** Never answers session/new. */
+  mute?: boolean;
+  /** Says something of another session in the turn. */
+  elsewhere?: boolean;
+  /** Written once its stdin is closed, before it exits. */
+  parting?: string;
   /** The turn never ends; `heeds`: but for session/cancel. */
   hangs?: "heeds" | "ignores";
   /** Says nothing of the turn before its answer; what is not of the turn (the message sent, sent
@@ -110,10 +117,12 @@ const on = (m) => {
       break;
     }
     case "session/new": {
+      if (s.mute) break;
       const sessionId = "ses_" + randomUUID();
       writeFileSync(file(sessionId), "");
       ok({ sessionId });
       if (s.early) says(sessionId, "welcome");
+      if (s.exits === "opened") setTimeout(() => process.exit(0), 20);
       update(sessionId, "available_commands_update", { availableCommands: [] });
       break;
     }
@@ -138,13 +147,14 @@ const on = (m) => {
       turn = { id: m.id };
       update(id, "user_message_chunk", { content: p.prompt[0] });
       update(id, "current_mode_update", { currentModeId: "build" });
+      if (s.elsewhere) says("ses_other", "not here");
       if (s.exits === "silent") { setTimeout(() => process.exit(0), 20); break; }
       if (s.runs) {
         const [exe, ...args] = s.runs.argv;
         const c = spawnSync(exe, args, { encoding: "utf8", input: s.runs.input });
         rec({ ran: { status: c.status, stdout: c.stdout, stderr: c.stderr } });
       }
-      if (s.hangs !== undefined || s.exits || !s.silent) says(id, "on it");
+      if (!s.silent) says(id, "on it");
       if (s.exits) { setTimeout(() => process.exit(0), 20); break; }
       if (s.raw) { process.stdout.write(s.raw + "\\n"); }
       if (s.updates && s.goesOn !== "load") for (let i = 0; i < s.updates; i++) says(id, "x");
@@ -167,7 +177,10 @@ process.stdin.on("data", (d) => {
   buf = lines.pop();
   for (const line of lines) { const m = JSON.parse(line); rec({ in: m }); on(m); }
 });
-process.stdin.on("end", () => { if (!s.stays) process.exit(0); });
+process.stdin.on("end", () => {
+  if (s.parting) process.stdout.write(s.parting + "\\n", () => process.exit(0));
+  else if (!s.stays) process.exit(0);
+});
 // Never outlives a test run that was cut short: no test waits this long.
 setTimeout(() => process.exit(3), 60000);
 `;

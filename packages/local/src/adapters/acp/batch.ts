@@ -65,10 +65,14 @@ export interface BatchOptions {
   version: string;
   /**
    * Called once with the session's id, new or gone on with, before the prompt is sent, which waits
-   * for it: a command the session runs may ask who it is at once. Throws: no prompt is sent.
+   * for it: a command the session runs may ask who it is at once. Throws: no prompt is sent. Not
+   * waited for once the batch is stopped or the process has gone.
    */
   onSession?: (sessionId: string) => void | Promise<void>;
-  /** Called once when the turn is seen to have begun with the batch, with the session's id. */
+  /**
+   * Called once when the turn is seen to have begun with the batch, with the session's id. What
+   * this or onRefused throws goes into `error`, and the batch goes on.
+   */
   onRead?: (sessionId: string) => void;
   /** Called for each permission request refused, with the tool's kind (ACP's list). */
   onRefused?: (kind: string) => void;
@@ -246,18 +250,24 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
       }
     };
     let ending = false;
+    let halt: () => void = () => {};
+    /** The process has gone, by itself or ended: nothing more is waited for. */
+    const halted = new Promise<void>((done) => {
+      halt = done;
+    });
     const end = () => {
       if (ending) return;
       ending = true;
       kill("SIGTERM");
       after(graceMs, () => kill("SIGKILL"));
     };
+    let left: Error | null = null;
     let gone: (why: Error) => void = () => {};
     const exited = new Promise<void>((done) => {
-      let over = false;
       gone = (why) => {
-        if (over) return;
-        over = true;
+        if (left !== null) return;
+        left = why;
+        halt();
         for (const w of waiting.values()) w.fail(why);
         waiting.clear();
         done();
@@ -270,6 +280,7 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
     child.on("exit", (code, sig) => {
       result.exit = code;
       result.signal = sig;
+      halt();
       // Stopped: what is left of its group goes too, whatever it does with SIGTERM.
       if (ending && child.pid !== undefined) {
         try {
@@ -297,6 +308,11 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
     };
     const request = (method: string, params: Json) =>
       new Promise<unknown>((ok, fail) => {
+        // Nobody is left to answer, nor to tell what waits.
+        if (left !== null) {
+          fail(left);
+          return;
+        }
         nextId += 1;
         waiting.set(nextId, { ok, fail });
         write({ id: nextId, method, params });
@@ -319,20 +335,27 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
       if (phase === "prompt") cancel();
       else end();
     };
+    /** Calls back: what that throws must not end the process batolin runs in. */
+    const tell = async (call: () => unknown) => {
+      try {
+        await call();
+      } catch (error) {
+        result.error ??= (error as Error).message;
+      }
+    };
     const read = () => {
       // Only once the prompt is sent, and not known already.
       if (result.entered !== "unknown" || result.sessionId === null) return;
       result.entered = "yes";
-      o.onRead?.(result.sessionId);
+      const id = result.sessionId;
+      void tell(() => o.onRead?.(id));
     };
-    after(o.timeoutMs, () => {
+    const late = (why: string) => () => {
       if (phase !== "over") result.timedOut = true;
-      stop("timed out");
-    });
-    const setup = after(limits.setupMs, () => {
-      result.timedOut = true;
-      stop("timed out before its turn");
-    });
+      stop(why);
+    };
+    after(o.timeoutMs, late("timed out"));
+    const setup = after(limits.setupMs, late("timed out before its turn"));
     const onAbort = () => stop("stopped");
     o.signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -375,7 +398,7 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
         read();
         const kind = isObject(params["toolCall"]) ? params["toolCall"]["kind"] : undefined;
         result.refused += 1;
-        o.onRefused?.(TOOL_KINDS.has(kind) ? (kind as string) : "other");
+        void tell(() => o.onRefused?.(TOOL_KINDS.has(kind) ? (kind as string) : "other"));
         const optionId = cancelled ? null : refusal(params["options"]);
         if (optionId === null && phase === "prompt") cancel();
         // After a cancel, one that still waits is answered so (ACP).
@@ -399,7 +422,8 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
     let over = false;
     const overrun = (what: string) => {
       over = true;
-      result.error = `the agent was ended: ${what}`;
+      // Its turn has ended by itself: only the process is ended.
+      if (phase !== "over") result.error = `the agent was ended: ${what}`;
       end();
     };
     let parts: Buffer[] = [];
@@ -499,19 +523,19 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
         result.error ??= (error as Error).message;
         return;
       }
-      clearTimeout(setup);
       phase = "setup";
       try {
-        await o.onSession?.(result.sessionId);
+        await Promise.race([o.onSession?.(result.sessionId), halted]);
       } catch (error) {
         result.failure = "not_started";
         result.error ??= (error as Error).message;
         return;
       }
-      if (ending) {
-        // Stopped, or past a limit, before the prompt.
+      clearTimeout(setup);
+      if (ending || left !== null || child.exitCode !== null || child.signalCode !== null) {
+        // Stopped, past a limit, or gone, before the prompt.
         result.failure = "not_started";
-        result.error ??= "stopped";
+        result.error ??= ending ? "stopped" : "the agent exited";
         return;
       }
       phase = "prompt";
