@@ -145,6 +145,11 @@ async function rig(t: TestContext, adapterConfig: object = {}, declared = agy())
       return store;
     },
     /** batolin stopped and started again: what it had in memory is gone. */
+    /** What config.json says of antigravity from the next start on. */
+    configure: (adapter: object) => {
+      const next = { version: 1, adapters: { antigravity: { enabled: true, ...adapter } } };
+      writeFileSync(join(sb.home, "config.json"), JSON.stringify(next), { mode: 0o600 });
+    },
     restart: async () => {
       a.conn.close();
       await local.stop();
@@ -305,6 +310,22 @@ for (const what of ["batolin", "its adapter"]) {
     assert.equal(s.held(), OTHER);
   });
 }
+
+// Fails if a conversation that joined before `claim` was set to launched is asked for by its record:
+// batolin is to have only what it started then.
+test("joined before, claim launched since: not asked for by its record", async (t) => {
+  const s = await rig(t);
+  await s.list();
+  const joined = s.join(300, ID);
+  await s.asked();
+  await s.list(ID);
+  ok(await joined);
+  assert.equal(s.record(ID)?.supersededBy, null);
+  s.configure({ claim: "launched" });
+  await s.restart();
+  s.a.conn = await s.attach();
+  assert.equal(await s.asked(100), null);
+});
 
 // Fails if what batolin's hook said in a process is taken for another that has its pid by now; or if
 // a session batolin started is asked for (its adapter has it, and it stays the seat it is).
