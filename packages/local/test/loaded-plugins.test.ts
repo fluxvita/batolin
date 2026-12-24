@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { declaration as dsh } from "../src/adapters/dsh/declaration.ts";
-import { otherPlugins } from "../src/cli/loaded-plugins.ts";
+import { declaration as dsh, HOST_PROCESS } from "../src/adapters/dsh/declaration.ts";
+import { openDshs, otherPlugins, pluginsAtEnd } from "../src/cli/loaded-plugins.ts";
 import { localParts } from "../src/local/process.ts";
 import { assertNotRoot, connect, identity, inProcessWithStore, Sandbox } from "./helpers.ts";
 
@@ -88,5 +88,58 @@ describe("an open dsh with another version of batolin's plugin", () => {
       await new Promise((r) => setTimeout(r, 10));
     }
     assert.deepEqual(await status(), []);
+  });
+});
+
+describe("start's word on an open dsh after an upgrade", () => {
+  /** local.status, asked again and again: nobody back until the `n`th time, then `plugins`. */
+  const after = (n: number, ...plugins: ReturnType<typeof plugin>[]) => {
+    let asked = 0;
+    return async () => ({ host_plugins: ++asked >= n ? plugins : [] });
+  };
+  const at = (o: Partial<Parameters<typeof pluginsAtEnd>[0]>) =>
+    pluginsAtEnd({
+      ...{ ask: after(1), version: "0.2.4", upgraded: true, open: 1, until: Date.now() + 5_000 },
+      ...o,
+    });
+  const OLD = "dsh (profile web) still runs batolin's plugin 0.2.1: restart it to load 0.2.4";
+  const MAY = "a dsh that is open may still run batolin's older plugin: restart it to load 0.2.4";
+
+  // Fails if a dsh that is still connecting again, as after every upgrade, is taken for none: the
+  // person would believe the new plugin to be in use.
+  it("one that comes back late: waited for", async () => {
+    assert.deepEqual(await at({ ask: after(4, plugin()) }), [OLD]);
+    assert.deepEqual(await at({ ask: after(4, plugin({ version: "0.2.4" })) }), []);
+  });
+
+  // Fails if one that does not come back in time is passed over in silence; also beside one that
+  // did, and has the new plugin.
+  it("one that never comes back: said that it may be old", async () => {
+    const until = Date.now() + 300;
+    assert.deepEqual(await at({ ask: after(1_000), until }), [MAY]);
+    const one = after(1, plugin({ version: "0.2.4" }));
+    assert.deepEqual(await at({ ask: one, open: 2, until }), [MAY]);
+  });
+
+  // Fails if start waits, or speaks of restarting, with no dsh open or nothing upgraded.
+  it("none open, or nothing upgraded: no wait and no word", async () => {
+    const from = Date.now();
+    assert.deepEqual(await at({ open: 0 }), []);
+    assert.deepEqual(await at({ upgraded: false }), []);
+    assert.deepEqual(await at({ upgraded: false, ask: after(1, plugin()) }), [OLD]);
+    assert.ok(Date.now() - from < 2_000);
+  });
+
+  // Fails if another person's dsh, or a program of another name, counts as one that is open.
+  it("the dsh that are open, by the process table", () => {
+    const row = (uid: number, args: string) => ({ ppid: 1, uid, start: null, exe: "node", args });
+    const dshs = "node /x/node_modules/@deepseek-ai/dsh/lib/bin.js --profile web";
+    const table = new Map([
+      [11, row(501, dshs)],
+      [12, row(502, dshs)],
+      [13, row(501, "node server.js")],
+    ]);
+    assert.equal(openDshs(table, 501, HOST_PROCESS), 1);
+    assert.equal(openDshs(null, 501, HOST_PROCESS), 0);
   });
 });

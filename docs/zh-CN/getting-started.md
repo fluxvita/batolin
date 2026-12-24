@@ -290,7 +290,7 @@ btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provide
 
 **席位干过活的仓库，你自己在里面跑 git 之前**，先看一眼 `.git/hooks` 和 `.git/config`：dsh 的沙箱允许会话改它们，而你的 git 会在沙箱外面执行它们指明的程序。
 
-**你在 dsh 里开的会话。** 你打开 dsh 用的 profile 里装了 batolin 的插件时（升级 batolin 之后，先执行一次 `btl start`。开着的 dsh 接着用它已经装载的那份插件，直到你重启它，或者它重新装载插件，也就是你在它里面改动了某个插件时；重启总是管用。`btl doctor` 会说哪个 dsh 还在用旧的），照第 4 节让会话加入（「加入 batolin 的 default 这条 line，当 dev」）：它用自己的 `batolin` 工具加入，之后也用这个工具以席位的身份发消息、回复。会话要用 dsh 的 Standard 模式：Chat 模式（dsh 0.3.0-rc.3 起）里没有 batolin 的工具，加入、发消息、回复都不行。关掉再打开，还是那个席位。它关着的时候，消息等着它；关满三分钟之后，别的会话加入这个席位就会接手，连同那些消息。标题是 `<line>:<席位>` 的会话也会被认领。给它的消息：它在干活时，在当前这一步之后进入这一轮；它空闲时，开始新的一轮。有一个限制：dsh 的 web 在一个进程里跑它所有的会话，所以在那里执行的 `batolin` 命令认不出自己在哪个会话里。工具认得出；用命令查看时写明 line（`batolin status <line>`）。
+**你在 dsh 里开的会话。** 你打开 dsh 用的 profile 里装了 batolin 的插件时（升级 batolin 之后，先执行一次 `btl start`），照第 4 节让会话加入（「加入 batolin 的 default 这条 line，当 dev」）：它用自己的 `batolin` 工具加入，之后也用这个工具以席位的身份发消息、回复。会话要用 dsh 的 Standard 模式：Chat 模式（dsh 0.3.0-rc.3 起）里没有 batolin 的工具，加入、发消息、回复都不行。关掉再打开，还是那个席位。它关着的时候，消息等着它；关满三分钟之后，别的会话加入这个席位就会接手，连同那些消息。标题是 `<line>:<席位>` 的会话也会被认领。给它的消息：它在干活时，在当前这一步之后进入这一轮；它空闲时，开始新的一轮。有一个限制：dsh 的 web 在一个进程里跑它所有的会话，所以在那里执行的 `batolin` 命令认不出自己在哪个会话里。工具认得出；用命令查看时写明 line（`batolin status <line>`）。开着的 dsh 接着用它已经装载的那份插件，直到你重启它，或者它重新装载插件（你在它里面改动了某个插件时）。重启总是管用。`btl doctor` 会说哪个 dsh 还在用旧的。
 
 **看席位的会话**：`btl seat show coder --follow --transcript`（只读，只在这台电脑上，只给你本人）。没有命令能进入一个 dsh 会话；在 dsh 的 web 里打开它。
 

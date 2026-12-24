@@ -21,6 +21,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, statSync, unlinkSync 
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { HOST_PROCESS as DSH_PROCESS } from "../../adapters/dsh/declaration.ts";
 import { type Check, checkText, countLevels } from "../../checks.ts";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import { readOwnFile } from "../../files.ts";
@@ -59,7 +60,7 @@ import {
 import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
 import { askWith, connectedWithin } from "../hub-connection.ts";
 import { type Renewed, renewHub } from "../hub-renew.ts";
-import { otherPlugins } from "../loaded-plugins.ts";
+import { OPEN_AGAIN_MS, openDshs, pluginsAtEnd } from "../loaded-plugins.ts";
 import { Steps } from "../look.ts";
 import type { Terminal } from "../picker.ts";
 import {
@@ -129,6 +130,8 @@ export interface StartDeps {
   /** The process table and an environment reader, for the running hosts' accounts (tests). */
   processes?: () => Promise<CommandTable | null>;
   readEnv?: EnvReader;
+  /** How long an open dsh is waited for after an upgrade (ms). */
+  openAgainMs?: number;
   /** Reads the process table once, for whether there is a ps at all (tests). */
   snapshots?: () => ProcessSnapshots;
   /** Homebrew's and the system's bin directories to look in for the hosts (tests: none). */
@@ -869,11 +872,12 @@ export function startCommand(deps: StartDeps = {}): Command {
       const hosts = await findHosts(ctx, exeGiven, say, deps.systemDirs, drawn !== null);
       // Accounts beyond those taken in: the account variables of start's own environment and of
       // this user's running host processes (only those variables kept, 4.13 step 2).
+      const table = await (deps.processes ?? (() => new ProcessSnapshots().full()))();
       const runningHosts =
         given.length > 0
           ? []
           : await runningAccounts(
-              await (deps.processes ?? (() => new ProcessSnapshots().full()))(),
+              table,
               process.getuid?.() ?? -1,
               deps.readEnv ?? platformEnvReader(),
             );
@@ -1191,6 +1195,8 @@ export function startCommand(deps: StartDeps = {}): Command {
 
       // 3. The current line: asked only while it was never set (4.13); --line sets it any time;
       // with --yes or not in a terminal, never set becomes default.
+      // From here on an open dsh has its new plugin and the local process to come back to.
+      const setUpAt = Date.now();
       const line = lineGiven ?? current ?? answers?.line ?? "default";
       if (lineGiven !== undefined || current === null) {
         let rulesFile: string | null = null;
@@ -1290,10 +1296,18 @@ export function startCommand(deps: StartDeps = {}): Command {
         last.push(
           `batolin's commands: sessions of ${inThese(unasked)} run them without asking (take it back: batolin account allow-batolin --undo)`,
         );
-      const open = (await client.request("local.status", {}, { signal: ctx.signal })) as Parameters<
-        typeof otherPlugins
-      >[0];
-      last.push(...otherPlugins(open, VERSION).map((n) => n.message));
+      const { profiles = [] } = dshPlugin ?? {};
+      const updated = profiles.some((p) => p.plugin === "updated");
+      last.push(
+        ...(await pluginsAtEnd({
+          ask: async () =>
+            (await client.request("local.status", {}, { signal: ctx.signal })) as object,
+          version: VERSION,
+          upgraded: updated || (replaced && profiles.some((p) => p.plugin === "installed")),
+          open: openDshs(table, process.getuid?.() ?? -1, DSH_PROCESS),
+          until: setUpAt + (deps.openAgainMs ?? OPEN_AGAIN_MS),
+        })),
+      );
       if (hint) last.push(`Several computers used together: ${SEVERAL}`);
       const well = !failed && !stopped && check.code === EXIT.ok;
       if (drawn !== null) {
@@ -1578,8 +1592,9 @@ async function dshProfiles(
         !has || typeof before !== "string"
           ? `is in ${name}`
           : `in ${name} is updated from ${before} to ${VERSION}`;
-      // Whether an open dsh goes on with an older one is looked at, and said at the end.
-      o.say(`dsh: batolin's plugin ${what}`);
+      // One put in for the first time: an open dsh is not connected, so nothing tells of it.
+      const load = has ? "" : ": a dsh that is open with it loads it once you restart it";
+      o.say(`dsh: batolin's plugin ${what}${load}`);
       profiles.push({ name, plugin: has ? "updated" : "added" });
     } else {
       failed = true;

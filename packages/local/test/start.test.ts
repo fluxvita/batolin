@@ -1256,6 +1256,24 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
     version("0.1.0");
     const said = (await cli(["start", "--yes", "--exe", `dsh=${dsh}`], s.env)).stdout;
     assert.match(said, /plugin in web is updated from 0\.1\.0 to \S+\n/);
+    // One is open, and has not come back when start ends: it may go on with the old one (#630).
+    version("0.1.0");
+    const row = {
+      ...{ ppid: 1, uid: process.getuid?.() ?? 0, start: null, exe: "node" },
+      args: "node /x/node_modules/@deepseek-ai/dsh/lib/bin.js --profile web",
+    };
+    const seen: string[] = [];
+    const stdout = new PassThrough();
+    stdout.on("data", (d: Buffer) => seen.push(d.toString()));
+    const deps = {
+      ...NO_PROCESSES,
+      processes: async () => new Map([[101, row]]),
+      openAgainMs: 300,
+    };
+    const io = { env: s.env, stdin: Readable.from([]), stdout, stderr: new PassThrough() };
+    const commands = TEST_COMMANDS.map((c) => (c.name === "start" ? startCommand(deps) : c));
+    await main(["start", "--yes", "--exe", `dsh=${dsh}`], io, commands);
+    assert.match(seen.join(""), /a dsh that is open may still run batolin's older plugin: restart/);
     // No dsh is open: nothing of restarting one. With one that goes on with the old plugin, a line.
     assert.doesNotMatch(said, /restart/);
     const conn = await s.sb.raw();
@@ -1728,6 +1746,11 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
     assert.ok(code === EXIT.ok || code === EXIT.problems, `${code}\n${term.out()}`);
     assert.match(s.calls(), /plugin --profile tui add file:/);
+    // Put in for the first time: an open dsh is not connected yet, so it is said right there.
+    assert.match(
+      flat(term.out()),
+      /plugin is in tui: a dsh that is open with it loads it once you/,
+    );
     assert.doesNotMatch(s.calls(), /--profile web/);
     // One no window is opened with is not offered, nor batolin's own (seat add does).
     assert.doesNotMatch(term.out(), /headless|for the seats batolin starts/);
