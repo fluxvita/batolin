@@ -173,14 +173,22 @@ batolin 按事先写好的清单回答权限请求。清单写在本机配置里
 - [`policies`](https://opencode.ai/docs/policies/) 反过来，范围大的压过范围小的，而且只能收紧：全局的 `tool.use` 禁掉 `shell:*`、再放开 `shell:batolin *`，仓库改不回来。仓库里的插件是不经权限检查的代码，要用 `plugin.use` 禁掉（2.2.3 起），MCP 用 `mcp.use`。
 - 每次启动时怎么给一份自己的配置，读过的几页（配置、权限、策略、ACP、命令行）都没写。不用 `XDG_CONFIG_HOME`：会话里的 git 等也读它。
 
+v2.6.7 的源码里有（读的，没有跑）：
+
+- `OPENCODE_CONFIG_PROJECT_DISABLE`：不读仓库和它上层目录里的 `opencode.json`、`.opencode`、`.claude`、`.agents`，插件和 MCP 的配置也就不读。这是首选的堵法；代价是仓库自己配的 Agent、技能用不上。
+- `OPENCODE_CONFIG_DIR`：换掉全局配置目录，只影响 OpenCode 自己。batolin 的规则放在这里；用户自己的全局配置这一次就不读，要用的模型由席位写明。
+- `OPENCODE_CONFIG_CONTENT`：普通的设置排在项目的后面，压得过仓库；`policies` 是反着算的，写在这里的最弱，仓库的一条 `allow` 就解开。所以不单靠它。
+- `opencode acp` 另起一个 `opencode serve` 子进程，会话的命令由它执行。
+
 在实测证明仓库放宽不了之前，不登记 `opencode` 这个 `kind`；驱动先做，用替身测。
 
-**要先实测的**（要装 OpenCode，装之前先由用户同意；都用临时的目录，1 到 6 不需要登录，也不花额度）：
+**要先实测的**（要装 OpenCode，装之前先由用户同意；全程在隔离的临时目录里，模型用本机的假服务，按剧本要求执行命令，所以不登录、不花额度）：
 
-1. 有没有环境变量能给这一次启动一份配置（例如 `OPENCODE_CONFIG_CONTENT`，凭记忆，没有核实），它里面的 `policies` 排在项目的前面还是后面。
-2. 仓库里放一份什么都放行的 `opencode.json`、一份 `.opencode/opencode.json`、一个自带规则的 Agent，batolin 的规则还在不在。
-3. 仓库里的插件和 MCP 会不会被装上、执行；上面的策略禁不禁得掉。
-4. `batolin x; rm y`、管道、`$(…)`、换行、`eval`，是不是只放行得了 `batolin` 那一段。
-5. 进程长什么样：`host_process` 怎么写，执行命令的是不是同一个进程的子进程。
+0. 只启动一次，写了哪些文件、写在哪里。
+1. 上面三个环境变量是不是像源码读到的那样。
+2. 仓库里放一份什么都放行的 `opencode.json`、一份 `.opencode/opencode.json`、一个自带规则的 Agent，batolin 的规则还在不在；关掉和不关掉项目配置各一遍。
+3. 仓库里的插件和 MCP 会不会被装上、执行。
+4. `batolin x; rm y`、管道、`$(…)`、换行、`eval`、结束标记没加引号的 heredoc，是不是只放行得了 `batolin` 那一段；`batolin msg get <id> > <外面的文件>` 会不会被 `batolin *` 一起放行。agy 正是这样漏的（0050）：漏的话这条规则就不能这样用。
+5. 进程长什么样，`host_process` 怎么写。
 6. 换一个新进程 `session/resume`，还是不是那个会话。
-7. 要登录、会花额度的：命令拿不拿得到进程的环境（`BATOLIN_SOCKET`）；一轮出错时回什么；被拒绝之后这一轮是不是接着走。
+7. 命令拿不拿得到进程的环境（`BATOLIN_SOCKET`）；被拒绝之后这一轮是不是接着走；一轮出错时回什么。真的模型出错的样子要登录才看得到，另问。
