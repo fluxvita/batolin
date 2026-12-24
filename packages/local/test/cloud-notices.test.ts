@@ -40,6 +40,8 @@ function keeper(t: TestContext, answers: (Record<string, unknown> | Error)[] = [
   const acks: number[] = [];
   const kept: [string, Notice][] = [];
   const logs: string[] = [];
+  const wentBack: string[][] = [];
+  const on = { fails: false };
   const k = new NoticeKeeper({
     notices: s.store.cloudNotices,
     deviceId: () => device,
@@ -51,9 +53,15 @@ function keeper(t: TestContext, answers: (Record<string, unknown> | Error)[] = [
     },
     log: (l) => logs.push(l),
     kept: (d, n) => kept.push([d, n]),
+    wentBack: (lines) => {
+      if (on.fails) throw new Error("not written");
+      wentBack.push(lines);
+    },
   });
   return {
     k,
+    on,
+    wentBack,
     ...s,
     acks,
     kept,
@@ -183,6 +191,33 @@ describe("NoticeKeeper", () => {
     r.setDevice(OTHER);
     await hello([notice(2)]);
     assert.deepEqual([store.acked(OTHER), store.unshown(OTHER).length], [2, 1]);
+  });
+
+  // Fails if what a hub gone back says of the lines is not acted on, or again at every hello; or if,
+  // when it could not be, the new numbering is kept (it would never be tried again) or a notice of
+  // it is taken for one of the earlier.
+  it("a hub gone back: its lines acted on first, tried again until done", async (t) => {
+    const r = keeper(t);
+    const hello = (notices_id: string, seq: number) => {
+      const reply = { v: 1, notices_id, lines: ["team", "not a name", 7], notices: [notice(seq)] };
+      r.k.first.hello(reply);
+      r.k.hello(reply);
+      return r.k.settled();
+    };
+    const [one, two] = ["1".repeat(22), "2".repeat(22)];
+    await hello(one, 3);
+    await hello(one, 3);
+    assert.deepEqual(r.wentBack, [["team"]]);
+    r.on.fails = true;
+    await hello(two, 1);
+    assert.equal(r.k.event(notice(2)), true);
+    await r.k.settled();
+    assert.equal(r.store.cloudNotices.numbering(DEVICE), one);
+    assert.deepEqual([r.acks, r.kept.length], [[3], 1]);
+    r.on.fails = false;
+    await hello(two, 1);
+    assert.deepEqual([r.acks, r.kept.length, r.wentBack.length], [[3, 1], 2, 2]);
+    assert.equal(r.store.cloudNotices.numbering(DEVICE), two);
   });
 
   // Fails if an ack with no answer (offline) or refused is recorded as acknowledged, or the

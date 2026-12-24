@@ -151,6 +151,14 @@ export class CloudNotices {
     return Number(r.changes) > 0;
   }
 
+  /** What the hub called the numbering of its notices last (renumbered); null when never said. */
+  numbering(deviceId: string): string | null {
+    const r = this.db
+      .prepare("SELECT notices_id AS id FROM cloud_notice_numbering WHERE device_id = ?")
+      .get(deviceId) as { id: string } | undefined;
+    return r?.id ?? null;
+  }
+
   /**
    * The hub calls the numbering of its notices `id` (5.10 `notices_id`). Another than it said last:
    * what is kept here is of the earlier one, and no new notice is taken for it, nor waited for
@@ -159,10 +167,7 @@ export class CloudNotices {
   renumbered(deviceId: string, id: string): boolean {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const said = this.db
-        .prepare("SELECT notices_id AS id FROM cloud_notice_numbering WHERE device_id = ?")
-        .get(deviceId) as { id: string } | undefined;
-      const other = said?.id !== id;
+      const other = this.numbering(deviceId) !== id;
       if (other) {
         // Counted anew as -n to -1, in their order: by way of numbers far below any other, so that
         // no two meet. Done in SQL: a seq near 2^53, which a hub may give, is past what JS reads.

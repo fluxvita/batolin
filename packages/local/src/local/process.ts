@@ -2707,12 +2707,21 @@ export function localParts(
       throw new Error("the local process is not ready");
     },
   };
-  const notices = makeNoticeKeeper(
-    store,
-    () => cloud,
-    log,
-    (n) => lineRemovedSink.take(n),
-  );
+  const notices = makeNoticeKeeper(store, () => cloud, log, {
+    lineRemoved: (n) => lineRemovedSink.take(n),
+    // A hub restored from a backup has the lines removed since again (0052): one that is gone
+    // here is left, as a person leaves one (0035), and does not come back by itself. One taken
+    // part in now was made anew under the name, and stays.
+    wentBack: (lines) => {
+      for (const line of lines) {
+        const { lineRemovals, cloudLines } = store;
+        const gone = lineRemovals.wasRemoved(line) || lineRemovals.get(line) !== null;
+        if (!gone || cloudLines.isJoined(line)) continue;
+        leaving.add(line);
+        log(`cloud: line ${line} was removed, and the hub has it again: left`);
+      }
+    },
+  });
   // This device's seat states (5.10 status.report): each change while ready, and every seat
   // held here once after sync.ready (step 6, a ready hook). The state objects come from the
   // local process's Status, made later (useStatus).
