@@ -2,6 +2,7 @@
 // config.json enables Antigravity. A pure function; the states are cli/antigravity-plugin.ts's.
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,17 +53,27 @@ test("agyRuleCheck: a rule that lets batolin's commands through", (t) => {
   };
   assert.equal(agyRuleCheck(join(dir, "none.json")), null, "no such file");
   const allowed = (...allow: unknown[]) => ({ model: "secret-model", permissions: { allow } });
-  for (const rule of ["command(batolin)", "unsandboxed(batolin)"]) {
+  for (const rule of [
+    "command(batolin)",
+    "unsandboxed(batolin)",
+    "command(btl)",
+    "unsandboxed(btl)",
+  ]) {
     const f = check(allowed("command(git push)", rule));
     assert.deepEqual([f?.level, f?.code, f?.host], ["warning", "agy_allow_rule", "antigravity"]);
     assert.ok(f?.message.startsWith(`${rule} is allowed in ${file}: it also lets`), f?.message);
-    assert.match(f?.message ?? "", /To take it out: in agy, \/permissions, Global/);
+    assert.match(
+      f?.message ?? "",
+      /To take it out: \/permissions in agy, or delete that entry from this file\./,
+    );
     assert.doesNotMatch(f?.message ?? "", /git push|secret-model/);
   }
   const both = check(allowed("unsandboxed(batolin)", "command(batolin)"));
   assert.match(both?.message ?? "", /^command\(batolin\) and unsandboxed\(batolin\) are allowed/);
   for (const other of [
     allowed("command(batolin status)", "command(git)", 7, null),
+    // A person's own wide rule is not about batolin.
+    allowed("command(*)", "command(regex:b.*)"),
     allowed(),
     { permissions: { allow: "command(batolin)", ask: ["command(batolin)"] } },
     { permissions: { deny: ["command(batolin)"] } },
@@ -73,4 +84,22 @@ test("agyRuleCheck: a rule that lets batolin's commands through", (t) => {
   ]) {
     assert.equal(check(other), null, JSON.stringify(other));
   }
+  const rule = JSON.stringify(allowed("command(batolin)"));
+  assert.equal(check(`${rule}${" ".repeat(4 * 1024 * 1024)}`), null, "too large to be settings");
+});
+
+// Fails if settings.json being a FIFO, nobody writing to it, keeps doctor waiting for ever. In a
+// process of its own: a read that waits would keep this one from ever failing.
+test("agyRuleCheck: a settings.json that is no file is not waited for", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bl-agy-fifo-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fifo = join(dir, "settings.json");
+  execFileSync("/usr/bin/mkfifo", [fifo]);
+  const doctor = new URL("../src/cli/commands/doctor.ts", import.meta.url).href;
+  const code = `const { agyRuleCheck } = await import(${JSON.stringify(doctor)});
+    process.stdout.write(String(agyRuleCheck(${JSON.stringify(fifo)})));`;
+  const argv = ["--input-type=module", "-e", code];
+  const o = { encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL" } as const;
+  assert.equal(execFileSync(process.execPath, argv, o), "null");
+  assert.equal(agyRuleCheck(dir), null, "a directory");
 });

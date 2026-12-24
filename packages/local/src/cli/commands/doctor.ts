@@ -19,7 +19,7 @@
 // Every finding has a level (4.13, checks.ts): error, warning or info; --json lists them all in
 // `checks`, each {level, code, message, …}. Only errors change the exit code (5).
 
-import { readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
@@ -685,19 +685,41 @@ export interface DoctorJson {
   device_key: ReturnType<typeof deviceKeyJson>;
 }
 
-/** The rules of Antigravity's command line that let anything beginning with `batolin` through. */
-const AGY_RULES = ["command(batolin)", "unsandboxed(batolin)"];
+/** The rules of Antigravity's command line that let all of batolin's commands through. */
+const AGY_RULES = ["batolin", "btl"].flatMap((n) => [`command(${n})`, `unsandboxed(${n})`]);
+/** Antigravity's settings are read up to this. */
+const AGY_SETTINGS_MAX = 4 * 1024 * 1024;
+
+/** The text of `file` when it is an ordinary file of a likely size; else null, never waited for. */
+function ordinaryText(file: string): string | null {
+  let fd: number;
+  try {
+    // A FIFO would keep a plain open waiting for somebody to write to it.
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  try {
+    const st = fstatSync(fd);
+    return st.isFile() && st.size <= AGY_SETTINGS_MAX ? readFileSync(fd, "utf8") : null;
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
 
 /**
- * doctor's warning where a person has allowed batolin's commands in Antigravity's own settings (its
- * command line's settings.json, `file`; 4.13, 8.2): such a rule lets a redirection through as well.
- * Only whether `permissions.allow` has one of the two is taken from the file, and nothing is changed
- * in it. Null when it has none, or cannot be read or understood: Antigravity says so itself.
+ * doctor's warning where a person has allowed all of batolin's commands in Antigravity's own
+ * settings (its command line's settings.json, `file`; 4.13, 8.2): such a rule lets a redirection
+ * through as well. Only whether `permissions.allow` has one of them is taken from the file, and
+ * nothing is changed in it. Null when it has none, or cannot be read or understood: Antigravity
+ * says so itself. Rules added in its other scopes are not looked at.
  */
 export function agyRuleCheck(file: string): Finding | null {
   let allow: unknown;
   try {
-    const { permissions } = JSON.parse(readFileSync(file, "utf8")) as {
+    const { permissions } = JSON.parse(ordinaryText(file) ?? "{}") as {
       permissions?: { allow?: unknown };
     };
     allow = permissions?.allow;
@@ -707,12 +729,12 @@ export function agyRuleCheck(file: string): Finding | null {
   if (!Array.isArray(allow)) return null;
   const found = AGY_RULES.filter((r) => allow.some((x) => typeof x === "string" && x.trim() === r));
   if (found.length === 0) return null;
-  const [them, are] = found.length === 1 ? ["it", "is"] : ["each", "are"];
+  const one = found.length === 1;
   return {
     level: "warning",
     code: "agy_allow_rule",
     host: "antigravity",
-    message: `${found.join(" and ")} ${are} allowed in ${file}: ${them} also lets a session write what batolin prints, other sessions' messages in it, into any file, outside the sandbox and without asking you. To take ${found.length === 1 ? "it" : "them"} out: in agy, /permissions, Global, the allow list, then D on the rule. Antigravity then decides about batolin's commands as about any other`,
+    message: `${found.join(" and ")} ${one ? "is" : "are"} allowed in ${file}: ${one ? "it" : "each"} also lets a session write what batolin prints, other sessions' messages in it, into any file, outside the sandbox and without asking you. To take ${one ? "it" : "them"} out: /permissions in agy, or delete ${one ? "that entry" : "those entries"} from this file. Antigravity then decides about batolin's commands as about any other. Rules added under Project or Shared are not looked at here`,
   };
 }
 
