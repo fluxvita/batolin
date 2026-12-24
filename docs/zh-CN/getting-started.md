@@ -503,6 +503,8 @@ the other devices follow it on their own (hub.moved)
 
 ### 8.8 离开过的电脑
 
+要把中枢移回来，从 laptop 上照样做一遍：在 laptop 上执行 `btl hub handover box`，再在 box 上执行 `btl hub accept`，不用等。`hub accept` 会列出中枢离开之后还没见过的设备。
+
 移交时关着机的设备，回来之后 7 天内会跟上中枢。连不上自己中枢的设备，`btl doctor` 会显示；超过 7 天没连上过（或者从来没连上过）时，doctor 还会说怎么重新加入：
 
 1. 在你一台连着的设备上，把它标成重新加入（24 小时内有效）：

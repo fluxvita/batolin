@@ -55,12 +55,18 @@ export function signSame(keyPem: string, moved: Moved): Moved {
 }
 
 /** The content's exp (Unix seconds); 0 when it has none to read. */
-export function expOf(moved: Moved): number {
+export const expOf = (moved: Moved): number => timeOf(moved, "exp");
+/** The content's at (Unix seconds), when the network moved; 0 when it has none to read. */
+export const atOf = (moved: Moved): number => timeOf(moved, "at");
+
+function timeOf(moved: Moved, name: "at" | "exp"): number {
   try {
-    const c = JSON.parse(Buffer.from(moved.content, "base64url").toString("utf8")) as {
-      exp?: unknown;
-    };
-    return typeof c.exp === "number" ? c.exp : 0;
+    const c = JSON.parse(Buffer.from(moved.content, "base64url").toString("utf8")) as Record<
+      string,
+      unknown
+    >;
+    const v = c[name];
+    return typeof v === "number" ? v : 0;
   } catch {
     return 0;
   }

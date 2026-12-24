@@ -19,7 +19,15 @@ import { HANDOVER_FILE, readAcceptRecord } from "./accept-record.ts";
 import { hubDir, lockPid, runningHub, stopHubProcess } from "./control.ts";
 import { type HandedOver, handedOverRecord } from "./handed-over.ts";
 import { HUB_FILE, KEY_FILE, readHub } from "./hub-data.ts";
-import { type KeptMoved, keepMoved, MOVED_FILE, readKeptMoved, signSame } from "./kept-moved.ts";
+import {
+  atOf,
+  expOf,
+  type KeptMoved,
+  keepMoved,
+  MOVED_FILE,
+  readKeptMoved,
+  signSame,
+} from "./kept-moved.ts";
 import type { Moved } from "./moved.ts";
 import { leaveRecord } from "./start.ts";
 
@@ -44,6 +52,36 @@ export function handedOverHub(dir: string): HandedOver | null {
   } finally {
     db.close();
   }
+}
+
+/** The devices the hub in `dir` has registered and not seen since `since` (Unix ms). */
+export function notSeenSince(dir: string, since: number): { id: string; name: string }[] {
+  const db = new DatabaseSync(join(dir, "control.db"), { readOnly: true, timeout: 5_000 });
+  try {
+    return db
+      .prepare(
+        `SELECT id, name FROM devices WHERE revoked_at IS NULL AND coalesce(last_seen, 0) < ?
+         ORDER BY name, id`,
+      )
+      .all(since) as unknown as { id: string; name: string }[];
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * The hub handed over from here, and coming back for the second time in its hub.moved's life: the
+ * devices off since before it first came back. They pin a certificate whose key is gone, and only
+ * the record that goes with this hub brings them on: once it is gone, they join again.
+ */
+export function leftBehind(
+  dir: string,
+  now: number = Date.now(),
+): { id: string; name: string; since: number }[] {
+  const kept = readKeptMoved(dir);
+  if (kept?.also === undefined || expOf(kept) * 1000 <= now) return [];
+  const since = atOf(kept) * 1000;
+  return notSeenSince(dir, since).map((d) => ({ ...d, since }));
 }
 
 /**

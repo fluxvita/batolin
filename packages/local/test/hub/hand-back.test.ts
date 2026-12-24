@@ -13,11 +13,13 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
+import { sayLeftBehind } from "../../src/cli/commands/hub.ts";
 import {
   type AcceptStage,
   readAcceptRecord,
@@ -27,6 +29,7 @@ import { hubDir } from "../../src/hub/lan/control.ts";
 import {
   heldByHandedOver,
   isSetAside,
+  leftBehind,
   setAside,
   setAsideDir,
   settle,
@@ -42,6 +45,7 @@ import {
   signMoved,
 } from "../../src/hub/lan/moved.ts";
 import { openLanStores } from "../../src/hub/lan/start.ts";
+import { lastRun } from "../../src/local/hub-standing.ts";
 
 const NET = "KioqKioqKioqKioqKioqKg";
 const NOW = Math.floor(Date.now() / 1000);
@@ -119,7 +123,21 @@ function machine(t: TestContext, exp = NOW + MOVED_S) {
     });
     return { hub, moved: m };
   };
-  return { home, dir: hubDir(home), aside: setAsideDir(home), first, away, taking };
+  /** Devices registered in the hub here, by name: when each was last seen (Unix ms). */
+  const devices = (seen: Record<string, number | null>) => {
+    const { control, relay } = openLanStores(hubDir(home));
+    control.exec("PRAGMA foreign_keys = OFF");
+    for (const [name, at] of Object.entries(seen)) {
+      control
+        .prepare(
+          "INSERT INTO devices (id, user, name, created, last_seen) VALUES (?, 'u', ?, 'x', ?)",
+        )
+        .run(`id-${name}`, name, at);
+    }
+    relay.close();
+    control.close();
+  };
+  return { home, dir: hubDir(home), aside: setAsideDir(home), first, away, taking, devices };
 }
 
 /**
@@ -262,6 +280,44 @@ describe("the network back here: the hub set aside signs the move, and goes (5.1
     assert.equal(existsSync(join(given.dir, "key.pem")), false);
     assert.equal(readHandedOver(given.dir)?.epoch, 2, "what it was is still told");
   });
+});
+
+// Fails if, the hub coming back here for the second time, a device off since before the first is
+// not named; if one seen since, by this hub or by the current one, is; or if any is the first time,
+// or once the record that would bring it on has expired.
+it("coming back a second time: who is left behind is said", async (t) => {
+  const m = machine(t);
+  const at = NOW * 1000;
+  m.devices({ never: null, before: at - 1, "seen here": at, "seen there": at - 1 });
+  const said = async (now?: number) => {
+    let text = "";
+    const stderr = { write: (s: string) => (text += s) };
+    const listed = [
+      { device: "id-before", last_seen: at - 1 },
+      { device: "id-seen there", last_seen: at + 1 },
+    ];
+    await sayLeftBehind({ stderr } as never, async () => ({ devices: listed }), m.dir);
+    return now === undefined ? text : leftBehind(m.dir, now).length;
+  };
+  assert.equal(await said(), "", "the first time");
+  const kept = moved(keyOf(m.dir), m.first, 1);
+  const file = join(m.dir, "moved.json");
+  writeFileSync(file, JSON.stringify({ ...kept, also: [kept] }), { mode: 0o600 });
+  assert.match((await said()) as string, /came back here: before, never\. /);
+  assert.equal(await said((NOW + MOVED_S) * 1000), 0, "expired");
+});
+
+// Fails if a hub that ran lately, what it wrote in its storage's -wal still, is taken for one not
+// run for long; or if only looking into it counts as its running.
+it("when a hub last ran: its storage's -wal counts, an empty one does not", (t) => {
+  const m = machine(t);
+  const old = new Date("2026-01-01T00:00:00Z");
+  for (const n of readdirSync(m.dir)) utimesSync(join(m.dir, n), old, old);
+  const wal = join(m.dir, "control.db-wal");
+  writeFileSync(wal, "");
+  assert.equal(lastRun(m.dir), old.getTime());
+  writeFileSync(wal, "x");
+  assert.equal(lastRun(m.dir), statSync(wal).mtimeMs);
 });
 
 // Fails if a port is taken for the old hub's when that hub does not run: something else has it.
