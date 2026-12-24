@@ -35,6 +35,7 @@ import {
   stopHub,
   userResetViaHub,
 } from "../../hub/lan/control.ts";
+import { heldByHandedOver } from "../../hub/lan/hand-back.ts";
 import { HANDED_OVER_FILE, type HandedOver, readHandedOver } from "../../hub/lan/handed-over.ts";
 import { type Listen, readHub, setAllowIdleSleep, writeHubFile } from "../../hub/lan/hub-data.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
@@ -796,7 +797,9 @@ export const hubAccept: Command = {
     const left = readAcceptRecord(dir);
     if (left === null || left.stage === "initialized") {
       const busy = await hubAcceptHooks.probe(where.listen.address, where.port);
-      if (busy !== null) throw new UsageError(`${busy}: give another with --listen`);
+      // The hub handed over from here lets go of it when the network comes back (5.11).
+      const own = busy !== null && (await heldByHandedOver(home, where.listen.address, where.port));
+      if (busy !== null && !own) throw new UsageError(`${busy}: give another with --listen`);
     }
     const client = await ctx.connect();
     const control = async (op: string, params: Record<string, unknown> = {}) =>

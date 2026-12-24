@@ -25,6 +25,7 @@ import {
 import { discover, type Found } from "../hub/lan/mdns/service.ts";
 import {
   type AddressCheck,
+  checkAnyMoved,
   checkMoved,
   type MovedContent,
   movedAddressProblem,
@@ -724,7 +725,10 @@ export class CloudLink {
         const host = hub.address.includes(":") ? `[${hub.address}]` : hub.address;
         const origin = `https://${host}:${hub.port}`;
         // Only an address a hub may be at (moved.ts: not loopback, multicast, link-local, …).
-        if (origin === file.origin || addressCheck(origin) !== null) continue;
+        if (addressCheck(origin) !== null) continue;
+        // The pinned hub where it was: nothing new there. Another certificate at the same
+        // address is looked at like any other: the hub moved away and came back.
+        if (origin === file.origin && hub.fingerprint10 === pinned10) continue;
         // Each bounded: one that holds the connection, or never answers, gives way to the next;
         // whatever it does after its time is not taken.
         const live = { on: true };
@@ -785,7 +789,7 @@ export class CloudLink {
         next = { ...file, origin };
       } else {
         const moved = await seen.moved();
-        const checked = checkMoved(
+        const checked = checkAnyMoved(
           moved,
           {
             certificate: Buffer.from(file.certificate as string, "base64url"),

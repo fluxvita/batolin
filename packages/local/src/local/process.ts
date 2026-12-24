@@ -37,6 +37,7 @@ import {
   UnsafeHomeError,
 } from "../home.ts";
 import { CLI_ENTRY, writeHookEntry } from "../hook-entry.ts";
+import { settle } from "../hub/lan/hand-back.ts";
 import { type AddressCheck, movedAddressProblem } from "../hub/lan/moved.ts";
 import { startHubAlong } from "../hub/lan/start-along.ts";
 import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
@@ -2554,6 +2555,13 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     releaseLock(paths);
     if (err instanceof UnsafeHomeError) log.write(`refusing to start: ${err.message}`);
     throw err;
+  }
+  // A hand-over back to this machine cut short (5.11 "移回来"): gone on with, before the hub is
+  // looked for.
+  try {
+    settle(paths.home, (l) => log.write(l));
+  } catch (err) {
+    log.write(`hub: the hub handed over from here not settled: ${String(err)}`);
   }
   // 5.11: an enabled LAN hub not running is started along (never awaited: it holds nothing up).
   void startHubAlong(paths.home, {
