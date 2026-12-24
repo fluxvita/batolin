@@ -9,13 +9,16 @@
 //     turn/end {session_id, reason}
 //     approval/asked, approval/decided {session_id, tool, call_id}
 //     delivered {delivery_id, ok, error}                 the answer to a deliver
-//     publish {request_id, session_id, action, to, id, text}   the tool `batolin` (decision 0039)
+//     publish {request_id, session_id, action, to, id, text, seat, new_line}   the tool `batolin`
+//                                                        (decisions 0039 and 0045)
 //     problem {message}                                  what the plugin could not do (its tool not
 //                                                        registered, say): logged for doctor
 //   adapter → plugin
 //     hello {ok, version} | {ok: false, error}
 //     deliver {session_id, mode, text, delivery_id, shown?}   steer (now) or followup (turn), flush
-//     published {request_id, ok, id, status, error: {code, message}}   the answer to a publish
+//     published {request_id, ok, id, to?, status, error: {code, message, lines?}}   the answer to
+//                                                        a publish; of join and leave also what
+//                                                        adapter.join, adapter.leave answered
 //
 // Sessions are keyed by (DSH_HOME, session id): several processes may serve one DSH_HOME. The
 // socket is a guardrail, not a boundary (8.1 premise 1): a process of the same user can connect
@@ -23,6 +26,7 @@
 
 import { chmodSync, lstatSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
+import { sameStart } from "../../local/process-start.ts";
 import { namedAsHost, ProcessSnapshots } from "../../local/proctree.ts";
 import type { Shown } from "../claude-code/types.ts";
 import { SESSION_ID } from "./batch.ts";
@@ -50,14 +54,20 @@ export const PUBLISH_IN_FLIGHT_MAX = 8;
 /** A request id's longest form: the plugin's, echoed back. */
 const REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
+const ACTIONS = ["send", "reply", "status", "join", "leave"] as const;
+type PublishAction = (typeof ACTIONS)[number];
+
 /** A publish from the tool `batolin`, for the session it came from (decision 0039). */
 export interface PluginPublish {
   dshHome: string;
   sessionId: string;
-  action: "send" | "reply" | "status";
+  action: PublishAction;
   to: string | null;
   id: string | null;
   text: string | null;
+  /** join: `<line>:<name>`, and whether a line that is not there is made. */
+  seat: string | null;
+  newLine: boolean;
 }
 
 /** The adapter's answer to a publish. */
@@ -65,9 +75,13 @@ export type PublishAnswer =
   | {
       ok: true;
       id: string | null;
+      /** reply: the seat it went to, when it is one. */
+      to?: string | null;
       status: { line: string; seat: string; connected: boolean } | null;
+      /** join, leave: the local process's reply as it is. */
+      more?: Record<string, unknown>;
     }
-  | { ok: false; code: string; message: string };
+  | { ok: false; code: string; message: string; lines?: unknown };
 
 export interface PluginSession {
   dshHome: string;
@@ -207,6 +221,7 @@ export class PluginChannel {
    * sessions go with them. Called when the accounts change.
    */
   recheck(): void {
+    this.said.clear();
     for (const c of [...this.conns]) {
       if (c.hello !== null && !this.o.isAccount(c.hello.dshHome)) {
         this.o.log(`dsh plugin of ${c.hello.dshHome}: no longer an account; disconnected`);
@@ -407,11 +422,11 @@ export class PluginChannel {
       void this.checkProcess(conn, m["pid"]);
       const plugins = [...this.conns].filter((c) => c.hello !== null).length;
       if (plugins >= CONNECTIONS_MAX) {
-        this.refuse(conn, `more than ${CONNECTIONS_MAX} dsh processes connected`);
+        this.putOff(conn, `more than ${CONNECTIONS_MAX} dsh processes connected`);
         return;
       }
       if (!this.o.isAccount(dshHome)) {
-        this.refuse(
+        this.putOff(
           conn,
           `${dshHome} is not a dsh account taken in (batolin account add --host dsh)`,
         );
@@ -419,6 +434,7 @@ export class PluginChannel {
       }
       if (major(version) !== major(this.o.version)) {
         this.refuse(conn, `plugin ${version}, adapter ${this.o.version}: reinstall the plugin`);
+        this.outOfReach(dshHome, m["pid"]);
         return;
       }
       conn.hello = {
@@ -527,12 +543,19 @@ export class PluginChannel {
       send(
         conn.socket,
         a.ok
-          ? { type: "published", request_id: requestId, ok: true, id: a.id, status: a.status }
+          ? {
+              ...{ ...a.more, type: "published", request_id: requestId },
+              ...{ ok: true, id: a.id, status: a.status },
+              ...(a.to == null ? {} : { to: a.to }),
+            }
           : {
               type: "published",
               request_id: requestId,
               ok: false,
-              error: { code: a.code, message: a.message },
+              error: {
+                ...{ code: a.code, message: a.message },
+                ...(a.lines === undefined ? {} : { lines: a.lines }),
+              },
             },
       );
     };
@@ -543,8 +566,8 @@ export class PluginChannel {
       answer({ ok: false, code: "bad_request", message: "publish needs a session_id" });
       return;
     }
-    if (action !== "send" && action !== "reply" && action !== "status") {
-      answer({ ok: false, code: "bad_request", message: "action is send, reply or status" });
+    if (!ACTIONS.some((a) => a === action)) {
+      answer({ ok: false, code: "bad_request", message: `action is one of ${ACTIONS.join(", ")}` });
       return;
     }
     // Only the connection holding the session: another cannot send as its seat.
@@ -570,10 +593,9 @@ export class PluginChannel {
         await this.o.onPublish({
           dshHome: home,
           sessionId,
-          action,
-          to: text("to"),
-          id: text("id"),
-          text: text("text"),
+          action: action as PublishAction,
+          ...{ to: text("to"), id: text("id"), text: text("text"), seat: text("seat") },
+          newLine: m["new_line"] === true,
         }),
       );
     } catch (error) {
@@ -581,6 +603,58 @@ export class PluginChannel {
     } finally {
       conn.publishing -= 1;
     }
+  }
+
+  /** The dsh processes whose plugin was refused for its version, with their DSH_HOME. */
+  private readonly unheard = new Map<number, { dshHome: string; process: DshProcess | null }>();
+
+  private outOfReach(dshHome: string, pid: unknown): void {
+    if (typeof pid !== "number" || this.unheard.size >= GONE_PIDS_MAX) return;
+    // From now on, also until it is checked: a plugin refused does not connect again.
+    this.unheard.set(pid, { dshHome, process: null });
+    void this.lookUnheard();
+  }
+
+  /** Forgets those that have ended, by the process table: another may have the id by now. */
+  async lookUnheard(): Promise<void> {
+    if (this.unheard.size === 0) return;
+    const table = await this.snapshots.current();
+    if (table === null) return;
+    for (const [pid, { dshHome, process }] of this.unheard) {
+      if (process === null) {
+        const its = await dshProcess(pid, this.snapshots);
+        if (its !== null) this.unheard.set(pid, { dshHome, process: its });
+        // Not a dsh's; when the table could not be read just now, looked at again.
+        else if ((await this.snapshots.current()) !== null) this.unheard.delete(pid);
+      } else if (!sameStart(table.get(pid)?.start ?? null, process.started_at))
+        this.unheard.delete(pid);
+    }
+  }
+
+  /**
+   * Whether a dsh of this DSH_HOME runs whose plugin was refused for its version: which sessions
+   * it has open is not known, so none of that home's is said to be closed (4.2).
+   */
+  mayBeOpen(dshHome: string): boolean {
+    return [...this.unheard.values()].some((u) => u.dshHome === dshHome);
+  }
+
+  /** What was put off, each logged once until the accounts change. */
+  private readonly said = new Set<string>();
+
+  /**
+   * Not now, for what may change while that dsh runs (an account taken in, another dsh closed):
+   * disconnected without an answer, so that the plugin tries again. One told `ok: false` never
+   * does, until its dsh starts again.
+   */
+  private putOff(conn: Conn, why: string): void {
+    if (!this.said.has(why)) {
+      this.said.add(why);
+      this.o.log(`dsh plugin not taken now: ${why}`);
+      this.refusals.push(why);
+      if (this.refusals.length > 10) this.refusals.shift();
+    }
+    conn.socket.destroy();
   }
 
   private refuse(conn: Conn, why: string): void {

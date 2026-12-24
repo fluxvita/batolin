@@ -15,6 +15,7 @@ import { connectAdapter } from "../src/adapters/claude-code/wire.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { main } from "../src/cli/main.ts";
 import { DEVICE_KEY_FILE, deviceKey, readDeviceKey } from "../src/device-key.ts";
+import type { Adapters } from "../src/local/adapters.ts";
 import { localParts, type Registry } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import type { AdapterDeclaration } from "../src/protocol/hello.ts";
@@ -69,6 +70,24 @@ const seat = (name: string, run: string, line = "default", kind = "claude-code")
   kind,
   run,
   start: { argv: ["claude"], cwd: "/srv" },
+});
+
+describe("batolin doctor: sessions not back in the seat they joined (4.2)", () => {
+  // Fails if doctor does not say them: a warning, one whose seat went to another only a note.
+  it("each, by its reason", async (t) => {
+    const s = await serve(t, []);
+    const { joined } = s.local.adapters as Adapters;
+    const of = (reason: "admin" | "superseded") => ({
+      ...{ host: "claude-code", session_id: reason, name: null, line: "team", seat: "dev", reason },
+    });
+    joined.refused = () => [of("admin"), of("superseded")];
+    const r = await cli(["doctor", "--json"], s.env);
+    const checks = JSON.parse(r.stdout).checks as { code: string; level: string }[];
+    assert.deepEqual(
+      checks.filter((c) => c.code === "join_refused").map((c) => c.level),
+      ["warning", "info"],
+    );
+  });
 });
 
 describe("batolin doctor: the declared dsh seats", () => {

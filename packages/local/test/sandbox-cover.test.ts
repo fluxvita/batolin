@@ -272,16 +272,21 @@ describe("batolin's own hosts", () => {
   // the person is not told where to write it; or is with nothing there, or a mode written.
   it("a mode in the host's own variable: not read, but said", (t) => {
     const p = place(t);
-    const judge = (env: Record<string, string>, permission_mode: string | null = null) =>
+    const judge = (
+      env: Record<string, string>,
+      permission_mode: string | null = null,
+      env_pass: string[] = [],
+    ) =>
       sandboxCovers(
         "dsh",
         builtinSeatFacts("dsh"),
-        { argv: ["dsh"], cwd: p.at("home"), permission_mode, env },
+        { argv: ["dsh"], cwd: p.at("home"), permission_mode, env, env_pass },
         p.guarded,
       ) ?? "";
     const hint =
       /takes this seat as workspace-write\. If .* write that mode as start\.permission_mode$/;
     assert.match(judge({ DSH_PERMISSION_MODE: "read-only" }), hint);
+    assert.match(judge({}, null, ["DSH_PERMISSION_MODE"]), hint, "handed on: whatever its value");
     for (const none of [
       judge({}),
       judge({ DSH_PERMISSION_MODE: "read-only" }, "workspace-write"),

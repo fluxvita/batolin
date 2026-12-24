@@ -98,5 +98,7 @@ export function declaration(): AdapterDeclaration {
     install_dirs: ["~/.local/share/dsh/bin"],
     // The session's own record, read-only (4.11 "dsh", decision 0036).
     transcript: true,
+    // A session on disk alone is listed too, with no status: closed (4.2 "开着").
+    open_by_status: true,
   };
 }

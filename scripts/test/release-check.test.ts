@@ -21,6 +21,7 @@ import {
   changesetProblems,
   importProblems,
   type Manifest,
+  minorProblems,
   moduleSpecifiers,
   releaseProblems,
 } from "../release-check.ts";
@@ -32,6 +33,7 @@ const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 // Fails if the repository as it is has anything a release would trip on.
 test("the repository: no problem", () => {
   assert.deepEqual(releaseProblems(ROOT), []);
+  assert.deepEqual(minorProblems(ROOT), []);
 });
 
 /** A copy of what the check reads; `edit` changes one package's manifest. */
@@ -541,6 +543,31 @@ test("changesets on a release branch: fixes only", (t) => {
   const bare = changesetRoot(t, "0.2.0", {});
   writeFileSync(join(bare, ".changeset/bare.md"), "No front matter.\n");
   assert.match(changesetProblems(bare, "release/0.2")[0] ?? "", /bare\.md: no front matter/);
+});
+
+// Fails if a minor passes while the next release is a patch (it would make 0.3.0 of 0.2.2), is
+// refused once the page of the next minor version is there, or if the page of a later or an
+// earlier one lets it pass; or if a major ever passes.
+test("a minor changeset only once the next release is a new minor version", (t) => {
+  const pkg = "@fluxvita/batolin";
+  const root = changesetRoot(t, "0.2.1", { fix: { [pkg]: "patch" }, feature: { [pkg]: "minor" } });
+  const refused = /^\.changeset\/feature\.md: .* minor, but the next release is a patch of 0\.2\.1/;
+  const only = (problems: string[]) => {
+    assert.equal(problems.length, 1);
+    assert.match(problems[0] ?? "", refused);
+  };
+  only(minorProblems(root));
+  const pages = join(root, "docs/releases");
+  mkdirSync(pages, { recursive: true });
+  for (const page of ["0.2.0.md", "0.2.2.md", "0.4.0.md"]) writeFileSync(join(pages, page), "x\n");
+  only(minorProblems(root));
+  writeFileSync(join(pages, "0.3.0-rc.0.md"), "x\n");
+  assert.deepEqual(minorProblems(root), []);
+  rmSync(join(pages, "0.3.0-rc.0.md"));
+  writeFileSync(join(pages, "0.3.0.md"), "x\n");
+  assert.deepEqual(minorProblems(root), []);
+  const big = changesetRoot(t, "0.2.1", { big: { [pkg]: "major" } });
+  assert.match(minorProblems(big)[0] ?? "", /big\.md: .* major: before 1\.0/);
 });
 
 // Fails if `pnpm release:version` versions anything on a release branch with a changeset that

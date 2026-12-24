@@ -73,24 +73,21 @@ In the JSON:
 - `line` is the line now in use.
 - `doctor` is the check's result.
 
-**5. Tell your user how sessions join.** A Claude Code session becomes a *seat* (a named member of a line) in either of two ways:
-
-- your user renames it: `/rename <line>:<name>`;
-- the agent in that session registers itself: `btl seat register <line>:<name>`.
+**5. Tell your user how sessions join.** A session becomes a *seat* (a named member of a line) when your user asks it to join: "Join batolin's line `<line>` as `<name>`". The agent in it then runs `btl join <line>:<name>`. Closed and opened again, the session is that seat again. A shortcut in Claude Code: your user renames the session, `/rename <line>:<name>`.
 
 Ask your user whether this session should become a seat, and under what name.
 
-If you register this session:
+If they want that, run `btl join <line>:<name>` and tell them what it says:
 
-- After `btl seat register`, batolin knows this session as that seat. The `batolin` commands you run in this session afterwards need nothing more, and you do not rename the session.
+- batolin then knows this session as that seat. The `batolin` commands you run in this session afterwards need nothing more, and you do not rename the session.
+- If another session is that seat, this one waits, and takes it once that one closes.
 - Its state may show as `unknown` at first. That is normal until the session reports its next turn.
-- The command also prints a **credential**, once. Processes of this session, including child processes that still have this session's variables in their environment, do not need it. It is only for a process without those variables, for example a script or service this session starts with a cleaned environment, which then passes it as `BATOLIN_CREDENTIAL`. You do not need to keep it. Do not send it to other sessions, and do not put it in files, commits or messages.
 
 Then run `btl guide` to learn how to send work to other seats and wait for them.
 
 Name the line in the commands you run, for example `btl status <line>` and `btl rules show <line>`: a session's commands without a line act on `default`, not on the current line your user chose.
 
-**Several computers (a LAN hub).** Starting a hub, joining a device, approving one and confirming a proposal are your user's to do, in their own terminal: they type a passphrase and compare check codes. batolin refuses most of these commands from a session, as a guardrail, not a security boundary. If your user wants several computers, ask them to do it and point them to [Several computers: a LAN hub](docs/getting-started.md#8-several-computers-a-lan-hub) in the getting-started guide.
+**Several computers (a LAN hub).** Starting a hub, joining a device, approving one and confirming a proposal are your user's to do, in their own terminal: they type a passphrase and compare check codes. batolin refuses most of these commands from a session, as a guardrail, not a security boundary. If your user wants several computers, ask them to do it and point them to [Several computers: a LAN hub](https://github.com/fluxvita/batolin/blob/v0.2.2/docs/getting-started.md#8-several-computers-a-lan-hub) in the getting-started guide.
 
 **Always ask your user before you:**
 
@@ -135,7 +132,7 @@ npm install --global @fluxvita/batolin
 btl start          # btl is batolin's short name
 ```
 
-`btl start` starts batolin's local process, finds your Claude accounts and asks once which to take in (it installs batolin's hook into each), asks which line this project is on (here `default`), and checks everything. It also puts a batolin skill into each account, so that sessions read batolin's usage when a task needs it. Then open two Claude Code sessions, in two terminals, and name them: in the first run `/rename default:orch`, in the second `/rename default:review`. A few seconds later `btl status` lists both as seats. Then, in `orch`, ask:
+`btl start` starts batolin's local process, finds your Claude accounts and asks once which to take in (it installs batolin's hook into each), asks which line this project is on (here `default`), and checks everything. It also puts a batolin skill into each account, so that sessions read batolin's usage when a task needs it. Then open two Claude Code sessions, in two terminals, and tell the first "Join batolin's line default as orch", the second the same as `review`. `btl status` then lists both as seats. Then, in `orch`, ask:
 
 > Run `batolin guide`. Then ask the review seat to review the change in src/parser.ts, wait until it is done, and tell me what it said.
 
@@ -143,11 +140,11 @@ btl start          # btl is batolin's short name
 
 The line's rules, with the defaults, are in `~/.batolin/lines/<line>/rules.json`; `btl rules show` prints what is in effect.
 
-The full walkthrough, with a second Claude account, a seat batolin starts when a message arrives for it, several computers through a LAN hub, and what to do when something does not work: [`docs/getting-started.md`](docs/getting-started.md) (in Chinese: [`docs/zh-CN/getting-started.md`](docs/zh-CN/getting-started.md)).
+The full walkthrough, with a second Claude account, a seat batolin starts when a message arrives for it, several computers through a LAN hub, and what to do when something does not work: [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.2/docs/getting-started.md) (in Chinese: [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.2/docs/zh-CN/getting-started.md)).
 
 ## Status and limits
 
-- **Claude Code and Antigravity, for now.** dsh comes in 0.2.1 and Codex in 0.3.0.
+- **Claude Code, Antigravity and dsh, for now.** Codex comes in 0.3.0.
 - **Tested on macOS.** Linux should work by design but has not been tried end to end.
 - **One local network.** Several computers join through a LAN hub one of them runs (0.2). The public cloud (colleagues, computers on different networks) is in the code but not ready for use.
 - Within one operating-system user on one computer, batolin's limits are guardrails against a session that goes wrong, not a security boundary: see [`SECURITY.md`](SECURITY.md).
@@ -184,7 +181,7 @@ npm uninstall --global @fluxvita/batolin
 
 ## Documents
 
-- Getting started, on one computer and then on several through a LAN hub: [`docs/getting-started.md`](docs/getting-started.md); in Chinese, [`docs/zh-CN/getting-started.md`](docs/zh-CN/getting-started.md)
+- Getting started, on one computer and then on several through a LAN hub: [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.2/docs/getting-started.md); in Chinese, [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.2/docs/zh-CN/getting-started.md)
 - Specification (Chinese): [`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
 - Scope of the first version and its milestones: [`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
 - All documents: [`docs/zh-CN/README.md`](docs/zh-CN/README.md)

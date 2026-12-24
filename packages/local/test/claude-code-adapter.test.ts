@@ -890,7 +890,9 @@ test("a scan whose every list fails reports an empty list with nothing listed, a
       sent.map((q) => q.op),
       ["adapter.sessions"],
     );
-    assert.deepEqual(sent[0]?.params, { sessions: [], listed: [] });
+    const { scan_started_at: at, ...params } = (sent[0]?.params ?? {}) as Record<string, unknown>;
+    assert.deepEqual(params, { sessions: [], listed: [] });
+    assert.ok(Number.isSafeInteger(at), "when it was read (session.cleared)");
     assert.deepEqual(r.adapter.instances().map(plain), [plain(DEV)]);
   } finally {
     await r.done();

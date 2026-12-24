@@ -143,6 +143,11 @@ export interface AdapterDeclaration {
    * directory), looked at by `batolin start`. Kept absent when the declaration leaves it out.
    */
   install_dirs?: string[];
+  /**
+   * 4.14 `open_by_status`: whether a session of this host with no process of its own is open is
+   * told by its `status` (null: not open); absent, being listed is all there is (4.2 "开着").
+   */
+  open_by_status?: boolean;
 }
 
 /** Whether instances of the host this declaration is for are known by their session id alone. */
@@ -455,6 +460,10 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   if (transcript !== undefined && typeof transcript !== "boolean") {
     throw bad(`adapter.transcript must be true or false, not ${echo(transcript)}`);
   }
+  const openByStatus = value["open_by_status"];
+  if (openByStatus !== undefined && typeof openByStatus !== "boolean") {
+    throw bad(`adapter.open_by_status must be true or false, not ${echo(openByStatus)}`);
+  }
   // One login (4.14): no variable chooses an account, so every instance's host_env is {}.
   if (accounts === "single" && lists.account_env.length > 0) {
     throw bad(`adapter.account_env must be empty when adapter.accounts is single`);
@@ -485,6 +494,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     ...(sessionModes === undefined ? {} : { session_permission_modes: sessionModes }),
     ...(defaultAccount === undefined ? {} : { default_account: defaultAccount }),
     ...(installDirs === undefined ? {} : { install_dirs: installDirs }),
+    ...(openByStatus === undefined ? {} : { open_by_status: openByStatus }),
   };
 }
 

@@ -199,7 +199,9 @@ export function sandboxCovers(
   if (hit === undefined) return null;
   // The remedy first: a state object keeps 256 characters of it.
   const why = `give it another working directory, or a mode without a sandbox: from ${start.cwd} its sandbox (${runsIn}) could write ${hit.what}, ${hit.path}`;
-  const elsewhere = start.permission_mode === null && MODE_VARIABLES.some((k) => start.env?.[k]);
+  const elsewhere =
+    start.permission_mode === null &&
+    MODE_VARIABLES.some((k) => start.env?.[k] || start.env_pass?.includes(k));
   return elsewhere
     ? `${why}. start.permission_mode is not set, so batolin takes this seat as ${runsIn}. If it runs in another mode, write that mode as start.permission_mode`
     : why;

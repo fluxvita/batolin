@@ -25,9 +25,12 @@ export interface AdapterHello {
 /** An error reply to a request, with the protocol's error code. */
 export class RequestError extends Error {
   readonly code: string;
-  constructor(code: string, message = code) {
+  /** The error's other fields (`lines` of unknown_name, say). */
+  readonly details: Readonly<Record<string, unknown>>;
+  constructor(code: string, message = code, details: Record<string, unknown> = {}) {
     super(message);
     this.code = code;
+    this.details = details;
   }
 }
 
