@@ -144,12 +144,12 @@ async function rig(t: TestContext, adapterConfig: object = {}, declared = agy())
     get store() {
       return store;
     },
-    /** batolin stopped and started again: what it had in memory is gone. */
     /** What config.json says of antigravity from the next start on. */
     configure: (adapter: object) => {
       const next = { version: 1, adapters: { antigravity: { enabled: true, ...adapter } } };
       writeFileSync(join(sb.home, "config.json"), JSON.stringify(next), { mode: 0o600 });
     },
+    /** batolin stopped and started again: what it had in memory is gone. */
     restart: async () => {
       a.conn.close();
       await local.stop();
@@ -308,6 +308,48 @@ for (const what of ["batolin", "its adapter"]) {
     await s.list(ID, OTHER);
     ok(await (await s.inside(300, ID)).request("session.leave"));
     assert.equal(s.held(), OTHER);
+  });
+}
+
+// A subagent's command has a conversation id of its own, in the process of the conversation it works
+// for (research/antigravity-probes §13). Fails if it can join, or takes the main one's seat or its
+// record; or if the main one is refused after it. Also when batolin was started again since, and
+// has not heard which conversation the process runs.
+for (const again of [false, true]) {
+  test(`a subagent's commands leave the main one's seat alone${again ? ", batolin restarted" : ""}`, async (t) => {
+    const s = await rig(t);
+    await s.list();
+    await s.hook(300, ID);
+    const joined = s.join(300, ID);
+    await s.asked();
+    await s.list(ID);
+    ok(await joined);
+    if (again) {
+      await s.restart();
+      s.a.conn = await s.attach();
+      await s.asked();
+      await s.list(ID);
+    }
+    const seen = [];
+    for (const name of ["dev", "qa"]) {
+      const sub = s.join(300, OTHER, name);
+      if (again) {
+        await s.asked(50);
+        await s.list(ID);
+        await s.list(ID);
+      }
+      const r = await sub;
+      seen.push(r["ok"] === true ? null : code(r));
+      if (!again) assert.match(JSON.stringify(r), /a subagent's is one of its own/);
+    }
+    // Not heard yet what the process runs: another seat it gets, by its marker alone (never pushed
+    // to, not recorded), as any conversation its adapter does not list.
+    assert.deepEqual(seen, again ? ["taken", null] : ["not_allowed", "not_allowed"]);
+    assert.equal(s.record(OTHER), undefined);
+    ok(await (await s.inside(300, OTHER)).request("session.leave"));
+    assert.deepEqual([s.record(ID)?.seat, s.record(ID)?.supersededBy, s.held()], ["dev", null, ID]);
+    ok(await s.join(300, ID));
+    assert.equal(s.held(), ID);
   });
 }
 

@@ -1245,7 +1245,7 @@ export class Callers {
     if (ran !== null && ran !== sessionId) {
       throw new ProtocolError(
         "not_allowed",
-        "this command says it is in another conversation than the one its process runs: run it in the conversation that is to be the seat",
+        "this command says it is in another conversation than the one its process runs (a subagent's is one of its own): run it in the conversation that is to be the seat, not in a subagent",
       );
     }
     const { looking } = this.o;
