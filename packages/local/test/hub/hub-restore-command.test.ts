@@ -161,13 +161,47 @@ describe("batolin hub restore, before anything is changed", () => {
     assert.match((await q.run()).err, /is a collaborator's/);
   });
 
-  it("refuses while the old hub answers, whatever is said", async (t) => {
+  // Fails if a hub that runs is restored beside by options that say something else, or by a no; or
+  // if its owner is kept from it when the hub is in somebody else's hands.
+  it("while the old hub answers: only when it is out of the person's hands", async (t) => {
     const p = place(t);
     p.net.set("https://192.0.2.7:7443", { certificate: p.backup.der });
-    p.terminal({ "": true });
-    const r = await p.run(["--stale", "--old-hub-gone"]);
-    assert.notEqual(r.code, 0);
-    assert.match(r.err, /the hub is still there, at https:\/\/192\.0\.2\.7:7443/);
+    const off = await p.run(["--stale", "--old-hub-gone"]);
+    assert.notEqual(off.code, 0);
+    assert.match(off.err, /the hub is still there, at https:\/\/192\.0\.2\.7:7443/);
+    assert.match(off.err, /--old-hub-taken/);
+    p.terminal({ "out of your hands": false, "": true });
+    const no = await p.run(["--stale", "--old-hub-gone"]);
+    assert.notEqual(no.code, 0);
+    assert.match(no.err, /nothing is to be restored/);
+    assert.equal(p.asked.length, 1);
+    // Yes: told what it means, not asked whether it is stopped, and on to the next question.
+    p.asked.length = 0;
+    p.terminal({ "out of your hands": true });
+    const yes = await p.run();
+    assert.equal(yes.code, 0, yes.err);
+    assert.match(yes.err, /does not come to yours by itself/);
+    assert.match(yes.err, /What it sends meanwhile can be read there/);
+    assert.deepEqual(
+      p.asked.map((q) => /out of your hands|stopped for good|by number/.exec(q)?.[0]),
+      ["out of your hands", "by number"],
+    );
+    // Off a terminal, by the option alone; one made from the backup too is still asked about.
+    p.asked.length = 0;
+    Object.assign(hubRestoreHooks, { interactive: () => false });
+    const said = await p.run(["--old-hub-taken"]);
+    assert.match(said.err, /give --same-user/);
+    for (const other of [["--old-hub-gone"], ["--old-computer", "kept"]]) {
+      const both = await p.run(["--old-hub-taken", ...other]);
+      assert.match(both.err, /usage: --old-hub-taken is for/);
+    }
+    another(t, p);
+    p.net.set("https://127.0.0.1:7443", { certificate: p.backup.der });
+    member(p, { origin: "https://127.0.0.1:7443" });
+    assert.match(
+      (await p.run(["--old-hub-taken"])).err,
+      /another hub of this network is running: nothing changed/,
+    );
   });
 
   it("one made from the backup already: shows its code, and asks whose it is", async (t) => {

@@ -67,12 +67,13 @@ export const hubRestore: Command = {
   name: "hub restore",
   summary: "make a LAN hub again from its backup, on this computer",
   usage:
-    "batolin hub restore <file> [--listen <address>[:<port>]] [--revoke <device>]... [--old-computer lost|kept] [--old-hub-gone] [--stale] [--same-user] [--backup-passphrase-file <path>] [--passphrase-file <path>]",
+    "batolin hub restore <file> [--listen <address>[:<port>]] [--revoke <device>]... [--old-computer lost|kept] [--old-hub-gone | --old-hub-taken] [--stale] [--same-user] [--backup-passphrase-file <path>] [--passphrase-file <path>]",
   options: {
     listen: { type: "string" },
     revoke: { type: "string", multiple: true },
     "old-computer": { type: "string" },
     "old-hub-gone": { type: "boolean" },
+    "old-hub-taken": { type: "boolean" },
     stale: { type: "boolean" },
     "same-user": { type: "boolean" },
     "backup-passphrase-file": { type: "string" },
@@ -85,6 +86,11 @@ export const hubRestore: Command = {
     const lost = values["old-computer"];
     if (lost !== undefined && lost !== "lost" && lost !== "kept") {
       throw new UsageError("--old-computer is lost or kept");
+    }
+    if (values["old-hub-taken"] === true && (lost === "kept" || values["old-hub-gone"] === true)) {
+      throw new UsageError(
+        "--old-hub-taken is for a hub that runs in somebody else's hands: not with --old-hub-gone or --old-computer kept",
+      );
     }
     const dir = await operatorHubDir(ctx, "hub restore");
     const home = prepareHome(resolveHome(ctx.env)).path;
@@ -137,14 +143,17 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
       null,
     );
   }
-  await lookForOld(ctx, backup, cloud, values["stale"] === true);
-  await agreed(
-    ctx,
-    "Two hubs of one network at once lose messages: the old one must not run any more, and not come back.",
-    "Is the old hub stopped for good, or gone?",
-    values["old-hub-gone"] === true ? "" : "--old-hub-gone",
-  );
-  const revoke = await toRevoke(ctx, backup, devices, key.thumbprint, values);
+  const taken = await lookForOld(ctx, backup, cloud, values);
+  // One that runs in somebody else's hands cannot be stopped: that was said, and answered.
+  if (!taken) {
+    await agreed(
+      ctx,
+      "Two hubs of one network at once lose messages: the old one must not run any more, and not come back.",
+      "Is the old hub stopped for good, or gone?",
+      values["old-hub-gone"] === true ? "" : "--old-hub-gone",
+    );
+  }
+  const revoke = await toRevoke(ctx, backup, devices, { me: key.thumbprint, taken, values });
   if (!(await sameUserConfirmed(ctx, values))) return EXIT.ok;
   const where = await listenOn(ctx, backup, values["listen"] as string | undefined);
 
@@ -207,7 +216,10 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
         ? []
         : [
             `Yet to come: ${others.map((d) => visible(d.name)).join(", ")}. They follow by themselves within 30 days, once they are on and find it on the network.`,
-            `One that does not: batolin device join --lan ${address.includes(":") ? `[${address}]` : address}:${file.port} --rejoin, on it.`,
+            ...(taken
+              ? ["One still connected to the other hub does not, and what it sends is read there."]
+              : []),
+            `One that does not: batolin device rejoin <device> here, then batolin device join --lan ${address.includes(":") ? `[${address}]` : address}:${file.port} --rejoin, on it.`,
           ]),
       "Backups made before are of no use any more. Make a new one now: batolin hub backup <file>",
     ].join("\n"),
@@ -272,7 +284,7 @@ function memberOf(home: string, backup: Backup, stale: boolean): CloudFile | nul
       `the network has had another hub since this backup was made (epoch ${file.epoch}; the backup's is ${backup.hub.epoch})`,
       [
         "Use a backup made since, if there is one",
-        "If this is the only one left: --stale. Accounts, lines and rules come back, and every device that went with the later hub joins again (batolin device join --lan <address> --rejoin)",
+        "If this is the only one left: --stale. Accounts, lines and rules come back, and every device that went with the later hub joins again: batolin device rejoin <device> here, then batolin device join --lan <address> --rejoin on it",
       ],
     );
   }
@@ -374,15 +386,17 @@ async function agreed(
 
 /**
  * The hubs of this network that answer now: where the backup's was, where this computer had it,
- * and those that advertise. The backup's own certificate: the old hub lives, refused. One signed by
- * its key: moved or restored since, or an impostor's; only a person can say which.
+ * and those that advertise. The backup's own certificate: the old hub lives, refused unless the
+ * person says it is in somebody else's hands (its computer stolen and turned on, or a hub opened
+ * with this backup); true then. One signed by its key: moved or restored since, or an impostor's;
+ * only a person can say which.
  */
 async function lookForOld(
   ctx: CommandContext,
   backup: Backup,
   cloud: CloudFile | null,
-  stale: boolean,
-): Promise<void> {
+  values: Record<string, unknown>,
+): Promise<boolean> {
   const { hub, der } = backup;
   const at = (address: string, port: number) =>
     `https://${address.includes(":") ? `[${address}]` : address}:${port}`;
@@ -393,6 +407,7 @@ async function lookForOld(
     ...found.filter((f) => f.networkId === hub.network_id).map((f) => at(f.address, f.port)),
   ]);
   const pinned = { certificate: der, network_id: hub.network_id, epoch: hub.epoch };
+  const alive: string[] = [];
   const later: { origin: string; code: string; at: number }[] = [];
   await Promise.all(
     [...origins].map(async (origin) => {
@@ -400,9 +415,8 @@ async function lookForOld(
       if (seen === null) return;
       try {
         if (seen.certificate.equals(der)) {
-          throw refused(`the hub is still there, at ${origin}: nothing is to be restored`, [
-            "To move it to this computer: batolin hub handover <this device>, there. Nothing is lost then",
-          ]);
+          alive.push(origin);
+          return;
         }
         const moved = madeFrom(
           await seen.moved().catch(() => null),
@@ -418,7 +432,9 @@ async function lookForOld(
       }
     }),
   );
-  if (later.length === 0) return;
+  const taken = alive.length > 0;
+  if (taken) await outOfTheirHands(ctx, alive.sort(), values["old-hub-taken"] === true);
+  if (later.length === 0) return taken;
   ctx.stderr.write(
     [
       "Another hub of this network is running, made with the key in this backup:",
@@ -430,7 +446,7 @@ async function lookForOld(
       "",
     ].join("\n"),
   );
-  if (stale) return;
+  if (values["stale"] === true) return taken;
   if (!hubRestoreHooks.interactive(ctx)) {
     throw refused("another hub of this network is running: nothing changed", [
       "If it is not yours: --stale restores beside it, and the devices that went with it join again",
@@ -443,10 +459,43 @@ async function lookForOld(
   }
   await agreed(
     ctx,
-    "Devices that went with the other one have to join again (batolin device join --lan <address> --rejoin). The others follow yours.",
+    "Devices that went with the other one have to join again: batolin device rejoin <device> here, then batolin device join --lan <address> --rejoin on it. The others follow yours.",
     "Restore yours all the same?",
     null,
   );
+  return taken;
+}
+
+/**
+ * The hub answers with the backup's own certificate: refused, unless the person says that it is not
+ * theirs any more. Not by --stale, which says something else.
+ */
+async function outOfTheirHands(
+  ctx: CommandContext,
+  origins: string[],
+  said: boolean,
+): Promise<void> {
+  const there = `the hub is still there, at ${origins.join(" and ")}`;
+  const no = refused(`${there}: nothing is to be restored`, [
+    "To move it to this computer: batolin hub handover <this device>, there. Nothing is lost then",
+    "If it is yours, and somebody may have a backup of it: batolin hub rekey, on a device of the administrator",
+    "If it is in somebody else's hands: --old-hub-taken",
+  ]);
+  if (!said && !hubRestoreHooks.interactive(ctx)) throw no;
+  ctx.stderr.write(
+    [
+      `${there[0]?.toUpperCase()}${there.slice(1)}. While it runs:`,
+      "- a device connected to it stays with it, and does not come to yours by itself. What it sends meanwhile can be read there",
+      "- for each of them, once yours runs: batolin device rejoin <device> here, then batolin device join --lan <address of yours> --rejoin on it. They are listed at the end",
+      "- the device of the computer it was on is revoked, before yours starts",
+      "If it is still yours, do not restore: hand it over (batolin hub handover), or renew its certificate (batolin hub rekey).",
+      "",
+    ].join("\n"),
+  );
+  if (said) return;
+  const question =
+    "Is that computer, or the hub's key, out of your hands (stolen, or somebody has this backup)?";
+  if (!(await hubRestoreHooks.yes(ctx, question))) throw no;
 }
 
 /** The devices revoked before the hub starts: the old computer's, asked by itself, and others. */
@@ -454,9 +503,9 @@ async function toRevoke(
   ctx: CommandContext,
   backup: Backup,
   devices: Registered[],
-  me: string,
-  values: Record<string, unknown>,
+  o: { me: string; taken: boolean; values: Record<string, unknown> },
 ): Promise<string[]> {
+  const { me, taken, values } = o;
   const there = devices.filter((d) => !d.revoked && d.id !== me);
   const chosen = new Set<string>();
   for (const given of (values["revoke"] as string[] | undefined) ?? []) {
@@ -464,7 +513,10 @@ async function toRevoke(
   }
   const old = there.find((d) => d.id === backup.own);
   const interactiveHere = hubRestoreHooks.interactive(ctx);
-  if (old !== undefined && !chosen.has(old.id)) {
+  if (taken && old !== undefined) {
+    // Out of the person's hands: said already, and not asked again.
+    chosen.add(old.id);
+  } else if (old !== undefined && !chosen.has(old.id)) {
     const said = values["old-computer"];
     if (said === undefined && !interactiveHere) {
       throw new UsageError(

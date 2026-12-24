@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
@@ -14,6 +14,7 @@ import {
 } from "../../src/hub/lan/hub-data.ts";
 import { readKeptMoved } from "../../src/hub/lan/kept-moved.ts";
 import { checkMoved } from "../../src/hub/lan/moved.ts";
+import { settleRekey } from "../../src/hub/lan/rekey.ts";
 import { startLanHub } from "../../src/hub/lan/start.ts";
 import { writeFileSync } from "../helpers.ts";
 import { newHubPlace } from "./lan-network.ts";
@@ -134,6 +135,24 @@ describe("a hub's certificate renewed", () => {
       assert.deepEqual(r.oldKeyLeft(), []);
     }
   });
+});
+
+// Fails if another process (hub status) reads the hub as damaged while its files are replaced: that
+// it goes on with the new one is written down before the first of them.
+it("a rekey that stops half way: the hub is read as the new one", async (t) => {
+  const made = record();
+  const r = await hub(t);
+  const id = await r.submitted();
+  await r.cloud.close();
+  const db = new DatabaseSync(join(r.dir, "control.db"));
+  db.prepare("UPDATE proposals SET state = 'confirmed' WHERE id = ?").run(id);
+  db.close();
+  writeRekeyed(r.dir, { ...made, proposal_id: id });
+  // The certificate cannot be replaced, so it stops after the key.
+  rmSync(join(r.dir, CERT_FILE));
+  mkdirSync(join(r.dir, CERT_FILE));
+  assert.throws(() => settleRekey(r.dir, () => {}));
+  assert.equal(readHub(r.dir)?.file.certificate.fingerprint, made.fingerprint);
 });
 
 /** A rekey's record, of a certificate made here. */

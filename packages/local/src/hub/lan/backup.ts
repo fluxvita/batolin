@@ -23,6 +23,7 @@ import { VERSION } from "../../version.ts";
 import { canonicalize } from "../proposals/jcs.ts";
 import { readAcceptRecord } from "./accept-record.ts";
 import { lanAdmin } from "./accounts.ts";
+import { listenProblem } from "./addresses.ts";
 import { certificateProblem, fingerprintOf } from "./certificate.ts";
 import { type HubFile, readHub } from "./hub-data.ts";
 import { type HubSchema, hubSchema, parseHubSchema } from "./hub-schema.ts";
@@ -290,6 +291,11 @@ function checked(c: unknown): Backup {
   // One more than this is the restored hub's.
   if (!Number.isSafeInteger(hub.epoch) || hub.epoch < 1 || !Number.isSafeInteger(hub.epoch + 1)) {
     throw bad("its epoch is not one");
+  }
+  const listen: unknown = hub.listen;
+  const address = isObject(listen) ? listen["address"] : undefined;
+  if (address !== null && (typeof address !== "string" || listenProblem(address) !== null)) {
+    throw bad("it does not say where the hub listened");
   }
   const problem = der === null ? "there is none" : certificateProblem(der);
   if (der === null || problem !== null) throw bad(`its certificate: ${problem}`);

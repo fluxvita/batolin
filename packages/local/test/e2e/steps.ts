@@ -91,6 +91,38 @@ export function hubUp(all: Devices, box: Device, port: number, lan?: string): Pr
 export const USER_CODE = /[ :]([0-9A-Z]{4}-[0-9A-Z]{4})\n/;
 export const CHECK_CODE = /[ :]([0-9A-Z]{5}-[0-9A-Z]{5})\n/;
 
+/** The join of `d` approved on `on`, the check code compared with the one `d` shows. */
+const approved = (on: Device, d: Device, userCode: string, shown: string) =>
+  on.ok(["device", "approve", userCode], {
+    answers: [
+      {
+        when: /Is "(.+)" at hand, and does it show the check code (\S+)\?[^◇]*$/,
+        type: (m) => {
+          assert.deepEqual([m[1], m[2]], [d.name, shown], `as ${d.name} shows it`);
+          return "y";
+        },
+      },
+      { when: PASSPHRASE, type: PASS },
+    ],
+  });
+
+const onceShown = (on: Device, d: Device) => (text: string) => {
+  const [user, check] = [USER_CODE.exec(text)?.[1], CHECK_CODE.exec(text)?.[1]];
+  return user === undefined || check === undefined ? null : approved(on, d, user, check);
+};
+
+/** `d`, in the network already, brought to the hub at `address` by hand, approved on `on`. */
+export function rejoined(all: Devices, on: Device, d: Device, address: string): Promise<void> {
+  return all.step(`${d.name} rejoins at ${address}, ${on.name} approves`, async () => {
+    await on.ok(["device", "rejoin", d.name], { answers: CONFIRMED });
+    await d.ok(["device", "join", "--lan", address, "--rejoin"], {
+      answers: [{ when: /Your batolin passphrase on this computer: $/, type: PASS }],
+      onOutput: onceShown(on, d),
+    });
+    await connected(all, d);
+  });
+}
+
 /** `laptop` joined to the hub at `port` (of `lan`), approved on `box`, the check codes compared. */
 export function joined(
   all: Devices,
@@ -100,19 +132,6 @@ export function joined(
   lan = "127.0.0.1",
 ): Promise<void> {
   return all.step(`${laptop.name} joins, box approves, the check codes the same`, async () => {
-    const approve = (userCode: string, shown: string) =>
-      box.ok(["device", "approve", userCode], {
-        answers: [
-          {
-            when: /Is "(.+)" at hand, and does it show the check code (\S+)\?[^◇]*$/,
-            type: (m) => {
-              assert.deepEqual([m[1], m[2]], [laptop.name, shown], `as ${laptop.name} shows it`);
-              return "y";
-            },
-          },
-          { when: PASSPHRASE, type: PASS },
-        ],
-      });
     const ran = await laptop.ok(
       ["device", "join", "--name", laptop.name, "--lan", `${lan}:${port}`],
       {
@@ -133,10 +152,7 @@ export function joined(
             },
           },
         ],
-        onOutput: (text) => {
-          const [user, check] = [USER_CODE.exec(text)?.[1], CHECK_CODE.exec(text)?.[1]];
-          return user === undefined || check === undefined ? null : approve(user, check);
-        },
+        onOutput: onceShown(box, laptop),
       },
     );
     assert.match(ran.stdout, /joined the LAN hub .* connected/);

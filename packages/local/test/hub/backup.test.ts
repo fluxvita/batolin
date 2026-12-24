@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { createCipheriv, createDecipheriv } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
@@ -13,6 +14,8 @@ import {
   openBackup,
   ownPassphraseProblem,
 } from "../../src/hub/lan/backup.ts";
+import { deriveKey, type Kdf } from "../../src/hub/lan/passphrase-kdf.ts";
+import { canonicalize } from "../../src/hub/proposals/jcs.ts";
 import { NETWORK, rig } from "./lan-rig.ts";
 
 const PASS = "correct horse battery staple";
@@ -25,6 +28,21 @@ function onControl<T>(dir: string, f: (db: DatabaseSync) => T): T {
   } finally {
     db.close();
   }
+}
+
+/** The backup with what is inside it changed, sealed again by the same key and nonce. */
+function resealed(text: string, change: (c: Record<string, unknown>) => unknown): string {
+  const f = JSON.parse(text) as { kdf: Kdf; nonce: string; ciphertext: string };
+  const [key, nonce] = [deriveKey(PASS, f.kdf), Buffer.from(f.nonce, "base64url")];
+  const aad = Buffer.from(canonicalize({ version: 1, kdf: f.kdf }), "utf8");
+  const data = Buffer.from(f.ciphertext, "base64url");
+  const open = createDecipheriv("aes-256-gcm", key, nonce).setAAD(aad);
+  open.setAuthTag(data.subarray(-16));
+  const plain = Buffer.concat([open.update(data.subarray(0, -16)), open.final()]);
+  const seal = createCipheriv("aes-256-gcm", key, nonce).setAAD(aad);
+  const again = JSON.stringify(change(JSON.parse(plain.toString("utf8"))));
+  const parts = [seal.update(again, "utf8"), seal.final(), seal.getAuthTag()];
+  return JSON.stringify({ ...f, ciphertext: Buffer.concat(parts).toString("base64url") });
 }
 
 /** The rows of `table` in a backup's state. */
@@ -109,6 +127,26 @@ describe("a hub's backup", () => {
     // Refused before scrypt runs: a file cannot ask for any amount of memory.
     refused(JSON.stringify({ ...f, kdf: { ...f.kdf, N: 2 ** 40 } }), PASS, /not a backup/);
     for (const other of ["", "{}", "[]", "null", "not json"]) refused(other, PASS, /not a backup/);
+  });
+
+  // Fails if a backup that does not say where the hub listened fails later, as a fault inside.
+  it("refuses one that holds no address, or not one", async (t) => {
+    const { dir } = await rig(t);
+    const hubFile = join(dir, "hub.json");
+    const was = JSON.parse(readFileSync(hubFile, "utf8")) as Record<string, unknown>;
+    const text = makeBackup(dir, PASS, null);
+    for (const listen of [undefined, null, {}, { address: 7 }, { address: "nowhere" }]) {
+      const changed = resealed(text, (c) => ({ ...c, hub: { ...was, listen } }));
+      assert.throws(
+        () => openBackup(changed, PASS),
+        (e: Error) => e instanceof BackupError && /where the hub listened/.test(e.message),
+        JSON.stringify(listen),
+      );
+    }
+    openBackup(
+      resealed(text, (c) => c),
+      PASS,
+    );
   });
 
   it("takes the passphrase batolin made however it is typed", async (t) => {
