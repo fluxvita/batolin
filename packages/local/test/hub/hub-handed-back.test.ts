@@ -70,8 +70,9 @@ const follows = async (c: Computer, hub: Computer) =>
 
 // Fails if box does not take its hub back at the very address and port it had, its old hub still
 // listening there; if that old hub, or its key, is left; if the epoch is not one more each time;
-// if accept does not say that tablet is yet to come; or if tablet, off through both hand-overs and pinning box's first certificate at that same
-// address, does not come back by itself, with what was sent to it meanwhile.
+// if accept does not say that tablet is yet to come; or if tablet, off through both hand-overs
+// and pinning box's first certificate at that same address, does not come back by itself, with
+// what was sent to it meanwhile.
 it("handed back at once: the device that was off all along comes back by itself", {
   timeout: 240_000,
 }, async (t) => {
