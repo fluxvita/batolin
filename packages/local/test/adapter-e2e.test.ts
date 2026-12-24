@@ -211,6 +211,34 @@ describe("a real adapter loop against the local process (4.8, 4.14)", () => {
     });
   });
 
+  // Fails if a session that takes nothing for two seconds uses up a message's attempts (#550: the
+  // three went within 20 ms), or gets it twice.
+  it("the session's socket away for two seconds: the message gets there, once", async (t) => {
+    const r = await rig(t);
+    const away = Date.now() + 2_000;
+    const tries: string[] = [];
+    const write = r.host.writeInbox.bind(r.host);
+    r.host.writeInbox = async (o) => {
+      const gone = Date.now() < away;
+      tries.push(gone ? "gone" : "there");
+      return gone ? { status: "failed", reason: "no_socket", detail: "gone" } : write(o);
+    };
+    const { a } = r.adapter();
+    await until(() => r.store.identities.seat("default", "dev")?.instance?.sessionId === "s-dev");
+    await until(async () => {
+      await a.scanOnce();
+      return (await r.state()) === "idle";
+    });
+    const orch = await r.orch();
+    const id = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "once" }))[
+      "id"
+    ] as string;
+    await until(() => r.host.writes.length > 0, 10_000);
+    await until(() => r.store.messaging.delivery(id, "dev")?.stage === "handed");
+    assert.deepEqual(tries, ["gone", "there"]);
+    assert.equal(r.host.writes.length, 1);
+  });
+
   // Fails if a message handed to an idle seat is not unconfirmed once the adapter goes away, or
   // stops being so when another adapter comes and the seat turns working.
   it("handed while idle, the adapter gone: unconfirmed, and so it stays", async (t) => {
