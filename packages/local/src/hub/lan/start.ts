@@ -61,6 +61,7 @@ import { ownStart } from "./holder.ts";
 import { type Listen, readHub, writeHubFile } from "./hub-data.ts";
 import { hubSchema } from "./hub-schema.ts";
 import { Joining } from "./joining.ts";
+import { expOf, readKeptMoved } from "./kept-moved.ts";
 import { LinesAvailable } from "./lines-available.ts";
 import { LocalResetRefused, resetAdminLocally } from "./local-reset.ts";
 import { Advertiser, advertisable, type MdnsTransport } from "./mdns/service.ts";
@@ -454,25 +455,15 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         sendJson(res, 405, { error: "method_not_allowed" });
         return true;
       }
-      const moved = ((): { content?: unknown; signature?: unknown } | null => {
-        try {
-          const text = readOwnFile(join(checked.path, "moved.json"));
-          return text === null
-            ? null
-            : (JSON.parse(text) as { content?: unknown; signature?: unknown });
-        } catch {
-          return null;
-        }
-      })();
-      if (
-        moved === null ||
-        typeof moved.content !== "string" ||
-        typeof moved.signature !== "string"
-      ) {
+      const moved = readKeptMoved(checked.path);
+      if (moved === null) {
         sendJson(res, 404, { error: "not_found" });
         return true;
       }
-      sendJson(res, 200, { content: moved.content, signature: moved.signature });
+      // Signed by an earlier certificate too (handed back here), until the content's exp.
+      const { also, ...own } = moved;
+      const live = also !== undefined && expOf(moved) * 1000 > (options.now?.() ?? Date.now());
+      sendJson(res, 200, live ? moved : own);
       return true;
     };
     const routes: Route[] = [
