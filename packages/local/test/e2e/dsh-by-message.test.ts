@@ -129,6 +129,7 @@ describe("a dsh seat on another device, every part a process of its own", {
       );
       assert.match(last, /by the way/);
       assert.match(last, /and once more/);
+      await idle();
     });
     all.done();
   });
