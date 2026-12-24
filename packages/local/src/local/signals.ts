@@ -310,7 +310,6 @@ export class Signals {
       s.seat = seat.seat;
     }
     const before = JSON.stringify([s.question, s.context, s.background]);
-    const questionBefore = s.question;
     if ("question" in raw) {
       const q = parseQuestion(raw.question);
       if (q === "invalid") {
@@ -349,12 +348,11 @@ export class Signals {
     if (turnEnd) s.question = null;
     this.markerFromQuestions();
     if (JSON.stringify([s.question, s.context, s.background]) !== before) {
-      // A question appearing or going is told at once (5.10 status.report); the rest may wait.
-      this.tell(s, s.question !== questionBefore);
+      this.tell(s);
     }
   }
 
-  private readonly listeners = new Set<(line: string, seat: string, urgent: boolean) => void>();
+  private readonly listeners = new Set<(line: string, seat: string) => void>();
   private readonly quotaListeners = new Set<() => void>();
   private readonly levelListeners = new Set<(accountRef: string) => void>();
 
@@ -373,17 +371,17 @@ export class Signals {
     return () => this.levelListeners.delete(listener);
   }
 
-  /** Called when a seat's own signals change (urgent: its question). Returns what removes it. */
-  onChange(listener: (line: string, seat: string, urgent: boolean) => void): () => void {
+  /** Called when a seat's own signals change, or are read again. Returns what removes it. */
+  onChange(listener: (line: string, seat: string) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
 
-  private tell(s: InstanceSignals, urgent: boolean): void {
+  private tell(s: InstanceSignals): void {
     if (s.line === null || s.seat === null) return;
     for (const l of [...this.listeners]) {
       try {
-        l(s.line, s.seat, urgent);
+        l(s.line, s.seat);
       } catch {
         // A listener's failure is its own.
       }

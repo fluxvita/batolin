@@ -9,6 +9,7 @@ import { deviceKey } from "../src/device-key.ts";
 import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
+import type { SeatSignals } from "../src/local/signals.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { identity, inProcessWithStore, Sandbox, until, writeFileSync } from "./helpers.ts";
 import { world } from "./world.ts";
@@ -21,7 +22,8 @@ const ORIGIN = "https://cloud.example.test";
 
 // Fails if the local process does not hand its state objects to the reporter (step 6 reports
 // nothing), or a seat's change is not told to it (no report after the first), or a report does
-// not go on the cloud link with 5.10's fields.
+// not go on the cloud link with 5.10's fields, the signals among them at a change of state too:
+// the other computers would lose sight of them at every turn.
 it("localParts: step 6 and a change reported on the cloud link", async (t) => {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
@@ -98,6 +100,7 @@ it("localParts: step 6 and a change reported on the cloud link", async (t) => {
     "instance",
     "line",
     "seat",
+    "signals",
     "since",
     "state",
     "waiting_for",
@@ -113,6 +116,21 @@ it("localParts: step 6 and a change reported on the cloud link", async (t) => {
   assert.equal((await conn.helloReply({ credential, line: "ops" }))["ok"], true);
   await until(() => reports.length >= 2, 10_000);
   assert.notEqual(reports.at(-1)?.["state"], before);
+  // Its signals changing with the state as it was is reported (4.14), and the hub keeps the last
+  // report alone: one of a state carries them too.
+  const context_window = { used_percentage: 42, context_window_size: 200_000 };
+  let seq = Date.now();
+  const has42 = () => {
+    const signals = reports.at(-1)?.["signals"] as SeatSignals | undefined;
+    return signals?.context.state === "known" && signals.context.used_percent === 42;
+  };
+  for (const told of [{ observed: { context_window } }, { state: "working" }]) {
+    const n = reports.length;
+    assert.equal((await conn.request("seat.report", { seq: ++seq, ...told }))["ok"], true);
+    await until(() => reports.length > n, 10_000);
+    assert.ok(has42(), JSON.stringify(told));
+  }
+  assert.equal(reports.at(-1)?.["state"], "working");
   // The connection leaves connected (the link's handlers hear it): nothing more is reported.
   for (const h of handlers) h.state?.("offline");
   const sent = reports.length;
@@ -340,7 +358,7 @@ it("localParts: an account's quota level changes: every seat in it is told and r
       ["w-1", want],
       ["w-2", want],
     ]);
-    // Each at once: the second does not wait for SIGNALS_REPORT_MS, as other signals would.
+    // Each at once: the second does not wait for SIGNALS_EVENT_MS, as other signals would.
     await until(() => level("w-1") === want && level("w-2") === want, 10_000);
   }
   assert.equal(level("other"), "unknown", "not in that account");
