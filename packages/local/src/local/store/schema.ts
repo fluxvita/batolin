@@ -531,6 +531,19 @@ const LINE_GONE = `
   CREATE INDEX line_gone_by_pid ON line_gone (host_pid);
 `;
 
+// The conversations that wait for their messages in their window (4.11, decision 0050), with the
+// window's process when they first did.
+const WINDOW_LISTENS = `
+  CREATE TABLE window_listens (
+    host       TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    pid        INTEGER NOT NULL,
+    start      TEXT,
+    used       INTEGER NOT NULL,
+    PRIMARY KEY (host, session_id)
+  ) STRICT;
+`;
+
 // A confirm_key.added notice's key (5.11): JSON {device_id, key, first}, null when the hub did not
 // say (an older one), and for every other notice.
 const CLOUD_NOTICE_KEY = `
@@ -897,6 +910,7 @@ export const MIGRATIONS: readonly string[] = [
   FAILED_AGAIN,
   LINE_GONE,
   LINE_REMOVALS,
+  WINDOW_LISTENS,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

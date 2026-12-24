@@ -119,11 +119,9 @@ describe("refused by the system", () => {
       const agy = run(rules, { ANTIGRAVITY_CONVERSATION_ID: "c1" });
       assert.equal(agy.status, 4, `${rules}: ${agy.stderr}`);
       assert.match(agy.stderr, /unreachable: .*\(EPERM\).*sandbox/, rules);
-      assert.match(
-        agy.stderr,
-        /own check allows it.*\/permissions, command\(batolin\) \(business.*unsandboxed\(batolin\)\)/,
-        rules,
-      );
+      assert.match(agy.stderr, /own check allows it\. Do not open the sandbox/, rules);
+      // Such a rule lets a redirection through too: what batolin prints, written into any file.
+      assert.doesNotMatch(agy.stderr, /command\(|unsandboxed\(|\/permissions/, rules);
       // Its socket named by BATOLIN_SOCKET: it is in there on purpose.
       const own = run(rules, {
         ANTIGRAVITY_CONVERSATION_ID: "c1",

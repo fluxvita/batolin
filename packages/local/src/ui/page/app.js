@@ -261,7 +261,7 @@ const page = {
   rulesRawJson: "",
   rulesEditText: "",
   rulesEditing: false,
-  /** @type {{ host?: string, config_dir?: string, default?: boolean, hook?: string, sessions?: string | number }[]} */
+  /** @type {{ host?: string, config_dir?: string, default?: boolean, hook?: string, sessions?: string | number, label?: string | null, account_label?: string | null, account_ref?: string | null, quota?: unknown }[]} */
   rawAccountsList: [],
   /** @type {{ host: string, config_dir?: string, hook?: string }[]} */
   localAccounts: [],
@@ -1191,7 +1191,7 @@ function onPush(m) {
         drawerCtrl.renderSeatTranscript();
       }
     } else if (ev["event"] === "synced") {
-      drawerCtrl.renderSeatTranscript({ forceScrollBottom: true });
+      drawerCtrl.renderSeatTranscript({ forceScrollBottom: true, replaySynced: true });
     }
   }
 }
@@ -1204,6 +1204,7 @@ function applyLocalStatus(raw) {
   if (typeof raw["device_name"] === "string" && raw["device_name"] !== "") {
     page.localDevice = raw["device_name"];
   }
+  if (page.rawAccountsList.length > 0) opsCtrl.renderAccountsRack();
   draw();
 }
 
@@ -1667,9 +1668,17 @@ function renderAll() {
       el("attention-swimlane").hidden = true;
     }
 
+    const liveQuotaAccounts = [
+      ...(Array.isArray(page.localRawStatus?.["accounts"])
+        ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["accounts"])
+        : []),
+      ...(Array.isArray(page.localRawStatus?.["remote_accounts"])
+        ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["remote_accounts"])
+        : []),
+    ];
     if (page.constellationMode) {
       const snaps = collectAllLineSnapshots();
-      const resources = sharedResourceGraph(snaps, page.localDevice, page.me);
+      const resources = sharedResourceGraph(snaps, page.localDevice, page.me, liveQuotaAccounts);
       const islands = snaps.map((s) => {
         const objs = [...s.objects.values()];
         const seats = objs.filter(isSeat);
@@ -1748,6 +1757,7 @@ function renderAll() {
         seenPairs: page.seenPairs,
         localDevice: page.localDevice,
         me: page.me,
+        localAccounts: liveQuotaAccounts,
         lens: page.canvasLens,
         permActor: page.permActor,
         permDryTarget: page.permDryTarget,

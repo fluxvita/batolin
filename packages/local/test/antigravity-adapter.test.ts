@@ -282,7 +282,7 @@ test("a refused claim: tried again each scan, logged once", async () => {
 });
 
 // Fails if a conversation's row is not mapped as 4.11 says: running, busy or canceling working;
-// idle with work left in the background (not_fully_idle) working too; idle with none idle; and a
+// idle with work left in the background (not_fully_idle) busy, no turn running; idle with none idle; and a
 // status batolin does not know not reported at all (no guess).
 test("observedOf: the host's run status to the observed one", () => {
   const busy = { host_status: "busy", host_state: "working" };
@@ -293,7 +293,11 @@ test("observedOf: the host's run status to the observed one", () => {
   ]) {
     assert.deepEqual(observedOf({ status, notFullyIdle: false }), busy, status);
   }
-  assert.deepEqual(observedOf({ status: "CASCADE_RUN_STATUS_IDLE", notFullyIdle: true }), busy);
+  // Told apart from a turn that runs: it may be the conversation's own wait for its messages.
+  assert.deepEqual(observedOf({ status: "CASCADE_RUN_STATUS_IDLE", notFullyIdle: true }), {
+    host_status: "busy",
+    host_state: "idle",
+  });
   assert.deepEqual(observedOf({ status: "CASCADE_RUN_STATUS_IDLE", notFullyIdle: false }), {
     host_status: "idle",
     host_state: "idle",
