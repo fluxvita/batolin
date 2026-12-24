@@ -647,6 +647,11 @@ stateDiagram-v2
   - **会话开始时的提示**：`SessionStart` 的 `injectSteps` 进不了对话（命令行 `-p` 实测：hook 跑了、对话也登记了，第一轮里却没有这一步），所以这个宿主上不靠它，适配器声明 `session_start_hint: false`（4.14）。提示改由已有的 `claimed` 通知带到（4.6）：每个新实例，不论是按标题认领的、经 `BATOLIN_SEAT` 登记的、还是 batolin 启动的，本机进程都给它的席位排一条 `claimed` 通知（「这个会话现在是 line 上的某个席位，用法见 `batolin guide`」），随第一次 `PreInvocation`（`invocationNum` 为 0）的那一批消息进对话。「每个实例一次」由本机进程记，hook 不记任何状态。桌面应用上没有实测（它好像只在启动时读插件目录）。
   - 应用的对话只有发现、状态和 `passive`：消息在一轮开始时由 `PreInvocation` 的 `injectSteps` 带入，但 batolin 叫不醒空闲的应用对话，按 4.6 的定义它不是 `turn`（`turn` 要在会话空闲时唤醒它）。应用另有一个本机接口能给对话送消息，但要读应用记下的 CSRF 令牌，等于适配器读宿主的凭据，batolin 不用它。
   - 命令行的对话另有 `turn`（不是 `now`：一轮中间插不进去）。本机进程照常经 `deliver` 把这一批交给适配器（4.14，含义不变）；对话空闲时，适配器为它起一批 `agy --print= --conversation=<对话 ID>`（下面「启动」），把这一批原样写进标准输入的一行：本机进程生成的文本，已经按 4.6 包好、中和了宿主的标签。写完标准输入就算交出（`handed`），和 Claude Code 的适配器写完 socket 一样；一轮正在跑时，等它结束再起下一批。`agy` 没起来，或者没读标准输入就退出了，这一批按 Claude Code 那边相应的情形算送入失败或未确认（4.14）。`passive` 的消息仍由一轮开头的 `PreInvocation` hook 取走。这一行在对话里是那一轮的用户输入，和用 `userMessage` 注入是同一种权威（上面，8.2）。不把消息放进命令行参数：参数在进程列表里看得到，以 `-` 开头的正文会被当成选项，参数还有长度上限。对话被人在终端里开着时也照样可以，记录按先后是一条（实测记录 §5）。
+  - **在开着的窗口里等**（决定记录 0050，默认不开）：对话执行过 `batolin listen`（4.13）的，消息不另起一批，在那个窗口里处理。会话把 `batolin listen` 放在后台执行，它有消息时结束，宿主因此在同一个窗口里开始新的一轮，消息由这一轮开头的 `PreInvocation` hook 经 `inbox.take` 取走：对正在这样等、或者刚被这样叫醒的对话，`turn` 的消息也随它交出，不只是 `passive` 的。
+    - 什么时候结束：有了按上限和攒批（4.6、4.10）此刻可以唤醒这个席位的消息。结束一次算一次唤醒。只有 `passive`、`hold` 的消息时不结束。
+    - 结束后 15 秒（初值）内没有被取走的，照上一条另起一批。两条路用同一个队列和同一把锁，一条消息只交出一次。
+    - `Stop` hook：对话开着「等」、此刻没有命令在等时，回 `{"decision": "continue", "reason": …}` 提醒一次，叫会话执行 `batolin listen`；每一轮至多一次（`continuationActive` 为真时不提醒），人中断的一轮不提醒。
+    - 状态：在等的时候，宿主报的「还有后台的事」（`Stop` 的 `fullyIdle` 为假、`not_fully_idle` 为真）按空闲算。这时会话另外还有的后台的事看不出来，是已知的不足。
 - **启动**：每一批都用 `agy --print= --input-format stream-json --output-format stream-json`（`--print=` 写成一个词、值为空：`-p` 要带一个值，分开写时它会把后面的 `--input-format` 当成提示词吞掉，`agy` 1.5.31 实测以退出码 `2` 失败；提示照旧从标准输入给），标准输入写一行后关掉（关掉之后进程跑完这一轮就退出）；命令行参数里只有选项和 `--conversation=<对话 ID>`，没有任何正文。batolin 启动的席位，第一批不带 `--conversation`，标准输入那一行是 `start.prompt`（本机配置里人写的，也不进参数；没写时用一句固定的文字 `You are a batolin seat. Run batolin guide.`，一轮要有输入才跑得起来），输出开头的 `init` 事件里就有对话 ID，记下它并立即报 `adapter.started`，不等这一批跑完；之后可以送的消息随下一批送（或者作为 `passive` 在第一轮开头被 hook 取走）。此后每批续接它，标准输入那一行是那一批的文本（上面）。`init` 之后进程异常退出，照 4.7 一批异常退出处理。
 - **起一批的环境**：
   - batolin 启动的实例按启动它时的那份 `start` 起（`argv`、`cwd`、`env`，4.11、4.14 `launch`），整个实例里的每一批都用它：实例是这个对话，4.8「`start` 改了，下次启动时生效」指的是下一个实例。适配器重启后不能丢：本机进程在启动时存下这份 `start`，但不存凭据，也不存 `env_pass` 的值：存的是 `argv`、`cwd`、`permission_mode`、`prompt`、本机配置里写明的 `env` 字面值（它们在 `config.json` 里本来就是明文），以及 `env_pass` 的变量名；在 `adapter.attach` 的 `instances` 事件里，给 `per_batch` 宿主上 batolin 启动的每个实例附上它。`env_pass` 的值从本机进程的环境里取，从不存下。凭据不重发：hook 靠会话标记认出席位（4.2）。这样不多存任何密钥。
@@ -1106,6 +1111,11 @@ flowchart LR
 - **退出码**：会话会在自己的一轮里调用命令行、按退出码分支（例如 `batolin wait`），所以退出码是对外的约定：`0` 成功；`1` 本机进程回了错误（错误码见 4.14，`--json` 时原样输出）；`2` 命令行用法不对；`3` 等待超时（4.14 的 `timeout`）；`4` 连不上本机进程，也拉不起来（包括数据目录里有 `disabled` 标记、不自动拉起，见 `uninstall`），或者系统不让它碰数据目录或 socket（见下），或者 4.2 的核对不通过，或者跟随类的命令（`--follow`）连上之后连接被断开（本机进程退出，或者 `caller_changed`），不重连；`5` 检查类命令（`rules check`、`doctor`）发现了 `error` 级的问题（只有 `warning` 时仍是 `0`），`start` 最后的自检同样。`local status` 和 `local stop` 不拉起本机进程：本机进程没在跑时，`local status` 返回 `4`，`local stop` 返回 `0`（要的结果已经是这样）。读输出的一方先关掉了（例如 `batolin log | head`）：命令自己已经正常结束的，保留它的退出码；因此被中止的（例如 `--follow`），退出码 `0`，不用 `141`（它不在这张表里，读的一方主动不读了这边也没有失败）；别的写出错（例如磁盘满）是 `1`，打一行说明。文字输出的格式由实现定；加 `--json` 时输出 4.14 的结果原样（`doctor --probe` 没有 4.14 的结果，形状见 4.11）。
 - **在宿主的沙箱里**：系统不让命令碰数据目录或 socket 时（`EPERM`，或者没有权限的 `EACCES`），命令行不当成本机进程没在跑：不去拉起，`local stop`、`uninstall` 也不往下做，退出码 `4`。`EPERM` 时说明像是在沙箱里、从那里连不上 batolin；`EACCES` 是平常的权限问题，写明是哪个路径。不叫会话到沙箱外去执行：把它放进沙箱的可能是人，或者 batolin，是有意的；出不出去由宿主自己的检查和人决定。会话是 Antigravity 的，另写明宿主自己的检查允许时命令会在沙箱外执行，人可以用 `/permissions` 长期放行 `command(batolin)`（企业账号是 `unsandboxed(batolin)`），不要把 socket 或数据目录向沙箱放行（8.2）；设了 `BATOLIN_SOCKET` 时不写这些。batolin 不自己写这条规则。
 - **等待的默认上限**：`batolin wait` 默认最多等 10 分钟（初值），可以用选项改（例如 `--timeout 30m`，`0` 表示一直等）；命令行把它换算成 `seat.wait` 的 `timeout_ms`，为 `0` 时不传。超时的退出码是 `3`。
+- **`batolin listen`**（决定记录 0050）：会话执行，只用于 Antigravity 的命令行，要放在后台。它等到有消息可以唤醒这个席位就结束，退出码 `0`，只打印一行固定的话，不打印消息：消息随接着开始的那一轮进来。别的宿主的会话执行时说明不需要，退出码 `2`。
+  - 执行过一次就算打开，跟着加入记录（4.2）；`batolin listen --off`、`batolin leave` 关掉，正在等的那条命令随之结束。
+  - `batolin reply <id> --listen`、`batolin send <席位|主题> --listen -`：先发，发成了接着等，同样放在后台。没发成的立刻结束，退出码照平常。`batolin guide` 对打开了的会话写这一种写法，因为它不多花一次模型调用。
+  - 本机进程重启、连接断开时不出声地重连，最多 10 分钟（初值），过了以退出码 `4` 结束。
+  - 第一次打开时说明：每条不用回复的消息多花一次模型调用；`agy` 可能在回复之前问人，没人在时回复会等着。
 
 - 规则和声明仍然是文件，用编辑器改，改了立即生效。命令行不提供另一套修改入口，只负责检查和解释；例外是账号列表（本机配置的 `adapters.<宿主>.scan`），由 `start` 和 `account add`、`account rm` 替人改（见下）。
 - **调用者是会话时收紧**（护栏）。本机进程认得出调用来自哪个会话（4.2）。这时：
@@ -1347,6 +1357,7 @@ flowchart LR
 | `msg.get` | S、U、O | `message_id`；可选 `as`：`object`（默认）或 `text`；可选 `mark_read`：布尔，默认 `true` | 消息对象，或 `{text}`：按 4.6 包装好的文本。查询方是收件方时记为「已读」（见下面「收件的各步」）；`mark_read` 为 `false` 时不记，投递的状态一概不变（`batolin reply` 查发件方就这样查，4.6） | 4.6、4.12 |
 | `msg.recent` | S、U、O | `subject`；可选 `limit`、`before` | `{messages, next}` | 4.12 |
 | `inbox.take` | S | `at`：`turn_start` 或 `idle`；可选 `max_bytes`（默认和最大都是批的上限）、`wait_ms` | `{batches: [{ids, mode, text}], more}` | 4.6 |
+| `seat.listen` | S | 可选 `off`（布尔） | 等到有消息可以唤醒这个席位才回 `{reason: "messages"}`，不带消息（决定记录 0050）；同时打开这个对话的「在窗口里等」。`off` 为 `true` 时关掉，立刻回 `{off: true}`，正在等的那一条回 `{reason: "off"}`。只收 Antigravity 命令行的主对话：调用方的会话标记要是 batolin 的 hook 从那个 `agy` 进程报过的对话，而且此刻就是这个席位；别的宿主、子代理、认不准的回 `not_allowed`。一个席位同时只有一条在等，再来的回 `taken` | 4.11、4.13 |
 | `inbox.ack` | S、A | `ids`；`stage`：`confirmed`、`failed`，适配器另有 `unconfirmed`（席位自己的连接用它回 `bad_request`）；`failed`、`unconfirmed` 时带 `reason`；`failed` 时适配器可以带 `can_retry`（布尔，会话这时收不进去、之后可能收得进的为 `true`，见「收件的各步」；席位自己的连接带了不起作用）；A 另带 `line`、`seat`、`instance`（必填，照抄 `deliver` 事件里的），指明是哪个实例的投递：同一条消息可能同时投给这个适配器负责的几个席位 | `{unknown}`：`ids` 里找不到的（已过期清掉、不存在、不是调用方这个席位收件的投递；适配器调用时，不是它指明的那个实例的投递），其余照常处理；状态怎么转换见「收件的各步」 | 4.6 |
 | `sub.add` | S | `subject`；可选 `fallback` | `{seat, subject, fallback, static}` | 4.4 |
 | `sub.remove` | S | `subject` | — | 4.4 |
