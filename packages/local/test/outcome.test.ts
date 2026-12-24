@@ -139,4 +139,19 @@ describe("a seat unregistered with messages to it", () => {
     assert.match(about(tried), unknown(tried));
     assert.match(about(arrived), / has now reached seat dev/);
   });
+
+  // Fails if a seat let go here (the hub refused its name, 5.0) goes without a word to its senders,
+  // or a wait after a message to it does not end.
+  it("a seat let go: the same", async (t) => {
+    const s = await setup(t);
+    const id = await s.send();
+    const wait = s.orch.request("seat.wait", {
+      ...{ seat: "dev", until: ["idle"], after: id, timeout_ms: 5000 },
+    });
+    await sleep(100);
+    s.w.local.callers.retireName("default", "dev");
+    assert.equal(code(await wait), "delivery_failed");
+    assert.equal(s.told().length, 1, s.told().join("; "));
+    assert.match(s.told()[0] ?? "", refused(id, "unregistered"));
+  });
 });
