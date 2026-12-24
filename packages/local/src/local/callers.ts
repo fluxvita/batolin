@@ -186,8 +186,6 @@ const IDENTIFY_ATTEMPTS = 3;
 export interface CallersOptions {
   /** The conversations that wait for their messages in their window (4.11, seat.listen). */
   windows?: Pick<WindowListening, "waits" | "wait" | "end">;
-  /** Whether a person lets that host's conversations run batolin's commands unasked (4.13). */
-  batolinAllowed?: () => boolean;
   /** Which conversations have that on, and their window's process. */
   windowListens?: WindowListens;
   /** What a session that is no seat is told of its line removed (LineGone.take). */
@@ -1655,7 +1653,7 @@ export class Callers {
     });
     if (windows.waits(line, seat)) this.listening.set(conn, gone);
     stream.onClose(gone);
-    return { allowed: this.o.batolinAllowed?.() === true, first };
+    return { first };
   }
 
   /** A connection started retiring: its wait ends (seat.listen). */

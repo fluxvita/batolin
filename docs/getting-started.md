@@ -201,7 +201,7 @@ A conversation learns which seat it is from the first message batolin brings it,
 **Messages in the window you have open.** Tell the conversation: "Join batolin's line default as dev, and wait for messages in this window" (or, once it is a seat: "Wait for batolin's messages in this window"). It leaves `batolin listen` running in the background; a message then starts its next turn in that window, where you see it. What you type is handled as before.
 - It is off until you ask for it: each message that needs no answer costs one more model call.
 - If the message is not taken in the window within 15 seconds (the window is closed, say), batolin handles it in a turn of its own, as without this.
-- `agy` may ask you before it runs a batolin command. With nobody there, an answer waits for that.
+- `agy` may ask you before it runs a batolin command. With nobody there, an answer waits for that. In `agy`'s sandbox a command may also fail once before `agy` runs it outside, which costs another model call.
 - To stop: tell it to run `batolin listen --off`, or to leave the seat.
 - It is for the command line in a terminal only, not for the desktop app, nor for the seats batolin starts. It was tried on macOS.
 

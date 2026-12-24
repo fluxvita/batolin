@@ -15,17 +15,11 @@ export const listenHooks = { reconnectMs: 10 * 60_000, everyMs: 1_000 };
 const NOTHING = "there is nothing to do about it";
 
 /** What the first wait of a conversation says: what it costs, and what can hold a reply up. */
-export function firstLines(allowed: boolean): string[] {
-  return [
-    "this conversation waits in this window for its messages from now on: each wakes it here. Turn it off with: batolin listen --off",
-    "after a message that needs no answer, run batolin listen again, in the background; that is one more model call for each. An answer takes none: batolin reply <id> --listen, in the background, sends it and waits again",
-    ...(allowed
-      ? []
-      : [
-          "agy may ask before each batolin command, and with nobody there an answer waits for that",
-        ]),
-  ];
-}
+export const FIRST_LINES = [
+  "this conversation waits in this window for its messages from now on: each wakes it here. Turn it off with: batolin listen --off",
+  "after a message that needs no answer, run batolin listen again, in the background; that is one more model call for each. An answer takes none: batolin reply <id> --listen, in the background, sends it and waits again",
+  "agy may ask before a batolin command, and with nobody there an answer waits for that; in its sandbox, a command may fail once before agy runs it outside",
+];
 
 /** Refused before anything is done: only a conversation of agy has anything to wait for so. */
 export function onlyAgy(ctx: CommandContext, what: string): void {
@@ -43,7 +37,7 @@ type End = "messages" | "off";
 /** One wait on one connection: what ended it; null when the connection went. */
 async function waitOn(
   client: Client,
-  opened: (result: { allowed?: unknown; first?: unknown }) => void,
+  opened: (result: { first?: unknown }) => void,
   signal: AbortSignal,
 ): Promise<End | null> {
   let end: End | null = null;
@@ -62,7 +56,7 @@ async function waitOn(
     },
     { signal },
   );
-  opened(s.result as { allowed?: unknown; first?: unknown });
+  opened(s.result as { first?: unknown });
   const aborted = new Promise<void>((r) =>
     signal.addEventListener("abort", () => r(), { once: true }),
   );
@@ -103,7 +97,7 @@ export async function listenHere(ctx: CommandContext, sent = false): Promise<num
           lost = null;
           // On standard error, apart from the one line a wait ends with.
           if (r.first !== true) return;
-          ctx.stderr.write(`${firstLines(r.allowed === true).join("\n")}\n`);
+          ctx.stderr.write(`${FIRST_LINES.join("\n")}\n`);
         },
         ctx.signal,
       );

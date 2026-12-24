@@ -3,12 +3,10 @@
 // connections, the processes a made-up table.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
-import { batolinAllowed } from "../src/adapters/antigravity/allowed.ts";
 import { declaration as agy, runsHeadless } from "../src/adapters/antigravity/declaration.ts";
 import { runAntigravityHook } from "../src/adapters/antigravity/hook.ts";
 import { clientExchange } from "../src/adapters/claude-code/wire.ts";
@@ -33,7 +31,6 @@ async function rig(t: TestContext, o: { takeInMs?: number } = {}) {
   const state = {
     clock: 0,
     start: "Wed Dec 23 10:00:00 2026",
-    allowed: false,
     above: 1,
     open: true,
   };
@@ -59,7 +56,6 @@ async function rig(t: TestContext, o: { takeInMs?: number } = {}) {
     const local = inProcessWithStore(t, sb, (store) => ({
       ...localParts(sb.paths, store, () => {}),
       ...{ snapshots, gather: { idle: 0, busy: 0 }, takeInMs: o.takeInMs ?? 10_000 },
-      batolinAllowed: () => state.allowed,
     }));
     await local.start(identity(sb.home));
     return local;
@@ -218,14 +214,13 @@ async function rig(t: TestContext, o: { takeInMs?: number } = {}) {
 
 describe("a conversation that waits in its window (4.11)", () => {
   // Fails if a message does not end the wait, or its text comes with it; if it goes to the adapter
-  // as well, or the turn that starts in the window is not given it, once; or if a person's leave
-  // to run batolin's commands is not passed on as it is.
+  // as well, or the turn that starts in the window is not given it, once; or if it is
+  // not told that the first wait is the first, and the next is not.
   it("woken there, and the message taken there", async (t) => {
     const s = await rig(t);
-    for (const allowed of [false, true]) {
-      s.state.allowed = allowed;
+    for (const first of [true, false]) {
       const l = await s.listen();
-      assert.deepEqual(ok(l.reply), { allowed, first: !allowed });
+      assert.deepEqual(ok(l.reply), { first });
       await s.send("m1");
       assert.equal(await l.woken(), "messages");
       assert.equal(l.conn.pendingFrames() <= 1, true, "nothing but the stream's end");
@@ -403,13 +398,9 @@ describe("batolin listen, and --listen", () => {
       r.out,
       "batolin: there are messages for this seat; they come with the turn that starts now\n",
     );
-    assert.match(
-      r.err,
-      /one more model call for each[\s\S]*agy may ask before each batolin command/,
-    );
+    assert.match(r.err, /one more model call for each[\s\S]*agy may ask before a batolin command/);
     await s.turn();
     await s.ended(0);
-    s.state.allowed = true;
     const two = s.btl(["listen"]);
     await until(s.waits);
     assert.equal(two.text().err, "", "said once");
@@ -541,28 +532,6 @@ it("the Stop hook: reminds once, and only then", async (t) => {
   assert.deepEqual(await s.stop({}, 210), stop, "no window");
   ok(await (await s.inside(300)).request("seat.listen", { off: true }));
   assert.deepEqual(await s.stop(), stop, "off");
-});
-
-// Fails if any rule but the two that allow batolin counts, a file that is not there or broken
-// does, or one denied is taken for allowed by its text alone.
-it("whether a person allows batolin's commands: settings.json's allow list alone", (t) => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-agy-")));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const path = join(dir, "settings.json");
-  assert.equal(batolinAllowed(path), false, "none there");
-  const says = (settings: unknown) => {
-    writeFileSync(path, typeof settings === "string" ? settings : JSON.stringify(settings));
-    return batolinAllowed(path);
-  };
-  assert.equal(says({ permissions: { allow: ["command(git)", "command(batolin)"] } }), true);
-  assert.equal(says({ permissions: { allow: ["unsandboxed(batolin)"] } }), true);
-  for (const no of [
-    { permissions: { allow: ["command(batolinx)", "command(git)"], deny: ["command(batolin)"] } },
-    ...[{ permissions: { allow: "command(batolin)" } }, {}, null, "{ broken", "[]"],
-  ]) {
-    assert.equal(says(no), false, JSON.stringify(no));
-  }
-  assert.equal(batolinAllowed(dir), false, "a directory");
 });
 
 // Fails if an agy without a window is taken for one with, or `-i` and a window's options for none.

@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import type { SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
-import { batolinAllowed } from "../adapters/antigravity/allowed.ts";
 import { AccountLink } from "../cloud/account-link.ts";
 import { CloudLink, type CloudLinkOptions } from "../cloud/cloud-link.ts";
 import { Confirmable } from "../cloud/confirmable.ts";
@@ -405,7 +404,6 @@ export class LocalProcess {
         : {
             windows,
             windowListens: store.windowListens,
-            batolinAllowed: extra.batolinAllowed ?? (() => batolinAllowed()),
           }),
       upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
       hostOff: hostOffWith(() => extra.config?.view().config ?? null, this.declarations),
@@ -1774,8 +1772,6 @@ export interface Registry {
   gather: GatherMs;
   /** How long what woke a window may take to be taken there (default TAKE_IN_MS; tests). */
   takeInMs: number;
-  /** Whether agy lets batolin's commands run unasked (default: its settings.json; tests). */
-  batolinAllowed: () => boolean;
   /** The timers the line events' periodic check runs on (tests; null: none). */
   lineCheckTimers: LineEventsOptions["timers"];
   /** The frame a page of msg.recent or log.query fits in (default LIMITS.frame; tests). */
