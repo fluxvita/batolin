@@ -243,7 +243,11 @@ describe("batolin ui", () => {
 
   // Fails if a line that is not on this device gets a connection (every name asked would add
   // one), or the connections for lines are not capped.
-  it("line connections: only for lines there, at most MAX_LINE_CONNECTIONS", async (t) => {
+  // It starts one connection after another: some 6 s, and on a computer five times slower all of the
+  // time a test has by default.
+  it("line connections: only for lines there, at most MAX_LINE_CONNECTIONS", {
+    timeout: 120_000,
+  }, async (t) => {
     const { sb, env } = await serve(t);
     const names = Array.from({ length: MAX_LINE_CONNECTIONS + 3 }, (_, i) => `l${i}`);
     for (const n of names) mkdirSync(join(sb.home, "lines", n), { recursive: true, mode: 0o700 });
