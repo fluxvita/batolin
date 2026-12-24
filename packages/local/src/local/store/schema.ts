@@ -421,6 +421,77 @@ const CLOUD_LINES_INSTANCES_BEFORE = `
   ALTER TABLE cloud_lines ADD COLUMN instances_before INTEGER NOT NULL DEFAULT 0;
 `;
 
+// How an instance came to its seat, when not by its session's name (4.2): `rebound` (seat rebind)
+// or `registered` (the session itself, by the command); and the session's name then, null until
+// the host gives one. Renamed to another seat's name since, it follows. Both null for any other,
+// and for one from before this was recorded: it does not follow.
+const INSTANCE_BECAME = `
+  ALTER TABLE instances ADD COLUMN became TEXT;
+  ALTER TABLE instances ADD COLUMN became_name TEXT;
+`;
+
+// Sessions that joined a seat explicitly (4.2, 0045), by session id: a session opened again is that
+// seat again. `account` is its account environment as the host's adapter lists it (canonical JSON).
+// `since` orders those that wait for the same seat: when it was first seen open since it was last
+// closed; null while it is closed. `superseded_by`: the seat went to that session since ('' when
+// not known), and this one does not come back to it; kept until it has been opened once, to be told.
+// And those that left: not taken by their name again.
+const JOINS = `
+  CREATE TABLE joins (
+    host       TEXT NOT NULL,
+    account    TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    line       TEXT NOT NULL,
+    seat       TEXT NOT NULL,
+    joined_by  TEXT NOT NULL CHECK (joined_by IN ('session', 'operator')),
+    name       TEXT,
+    pid        INTEGER,
+    pid_start  TEXT,
+    since      INTEGER,
+    seen       INTEGER NOT NULL,
+    superseded_by TEXT,
+    PRIMARY KEY (host, account, session_id)
+  ) STRICT;
+  CREATE INDEX joins_by_seat ON joins (line, seat);
+  CREATE TABLE departures (
+    host       TEXT NOT NULL,
+    account    TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    name       TEXT,
+    pid        INTEGER,
+    pid_start  TEXT,
+    seen       INTEGER NOT NULL,
+    PRIMARY KEY (host, account, session_id)
+  ) STRICT;
+`;
+
+// The processes whose session left its seat (4.2 "离开"): the seat that their environment says
+// (BATOLIN_SEAT) is theirs no more, whatever they join since; another process's is.
+const LEFT_PROCESSES = `
+  CREATE TABLE left_processes (
+    host       TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    pid        INTEGER,
+    pid_start  TEXT,
+    seen       INTEGER NOT NULL,
+    PRIMARY KEY (host, session_id)
+  ) STRICT;
+`;
+
+// Which seat a session left, and why (`left`: by itself; `rebound`: an operator gave the seat to
+// another), to tell a person why one still named for it is not that seat. Null: not recorded.
+const DEPARTED_SEAT = `
+  ALTER TABLE departures ADD COLUMN line TEXT;
+  ALTER TABLE departures ADD COLUMN seat TEXT;
+  ALTER TABLE departures ADD COLUMN why TEXT;
+`;
+
+// A confirm_key.added notice's key (5.11): JSON {device_id, key, first}, null when the hub did not
+// say (an older one), and for every other notice.
+const CLOUD_NOTICE_KEY = `
+  ALTER TABLE cloud_notices ADD COLUMN key_json TEXT;
+`;
+
 // What a launch started with, for the later batches of a per_batch host's instance (4.8, 4.14
 // \`instances\`): JSON {argv, cwd, permission_mode, prompt, env, env_pass}, env as config.json
 // writes it and env_pass by name only: no credential, no value taken from the environment.
@@ -714,6 +785,11 @@ export const MIGRATIONS: readonly string[] = [
   LAUNCH_RUN_SPEC,
   LAUNCHER_START_FAILED,
   CLOUD_LINES_INSTANCES_BEFORE,
+  INSTANCE_BECAME,
+  CLOUD_NOTICE_KEY,
+  JOINS,
+  LEFT_PROCESSES,
+  DEPARTED_SEAT,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

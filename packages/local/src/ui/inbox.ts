@@ -28,6 +28,7 @@ import {
   pendingContent,
   refuseHandoverHere,
 } from "../cli/confirming.ts";
+import { oldHubWithin, onceConnected } from "../cli/hub-connection.ts";
 import { visible } from "../cli/picker.ts";
 import { RequestError } from "../client.ts";
 import { readCloudFile } from "../cloud/cloud-file.ts";
@@ -174,8 +175,12 @@ export class UiInbox {
         message: "a hand-over of another proposal is under way here: nothing sent",
       });
     }
+    // The connection just gone: waited for, as batolin hub accept does, not said at once.
+    if (under !== null) await oldHubWithin(this.o.local, under);
     if (under === null) {
-      const content = await pendingContent(this.o.control, id, "confirm");
+      const control: Control = (operation, p) =>
+        onceConnected(this.o.local, () => this.o.control(operation, p));
+      const content = await pendingContent(control, id, "confirm");
       // Only a hand-over of the hub to this very device: anything else refused, nothing sent.
       const refused =
         content["kind"] !== "hub.handover"
@@ -192,7 +197,7 @@ export class UiInbox {
       if (busy !== null) {
         throw new RequestError({ code: "not_allowed", message: `${busy}: nothing sent` });
       }
-      const decided = await this.signed(id, content, "confirm", passphrase, networkId);
+      const decided = await this.signed(id, content, "confirm", passphrase, networkId, control);
       if (decided["state"] !== "confirmed") {
         throw new RequestError({
           code: "not_allowed",
@@ -267,6 +272,7 @@ export class UiInbox {
       proposal_id: id,
       kind: shown(content["kind"]),
       may_confirm: listed.find((p) => p.proposal_id === id)?.may_confirm === true,
+      target_here: this.targetHere(content),
       expires_at: content["exp"] ?? null,
       content_sha256: contentHash(content),
       page: {
@@ -275,6 +281,15 @@ export class UiInbox {
         lines: confirmPage(content).filter((l) => !apart.has(l)),
       },
     };
+  }
+
+  /**
+   * hub.handover: whether its target is this device, which confirms by hub.accept (another by
+   * proposal.confirm, 5.11); null for another kind (4.13 `target_here`).
+   */
+  private targetHere(content: Record<string, unknown>): boolean | null {
+    if (content["kind"] !== "hub.handover") return null;
+    return (content["params"] as { device?: unknown } | undefined)?.device === this.deviceId();
   }
 
   /**
@@ -310,10 +325,11 @@ export class UiInbox {
     kind: "confirm" | "reject",
     passphrase: string,
     networkId: string,
+    control: Control = this.o.control,
   ): Promise<Record<string, unknown>> {
     const key = await this.o.presence.unlock(this.o.session, this.o.home as string, passphrase);
     const hash = createHash("sha256").update(canonicalize(content)).digest();
-    return answerChallenge({ networkId, control: this.o.control }, { id, kind, hash, key });
+    return answerChallenge({ networkId, control }, { id, kind, hash, key });
   }
 }
 

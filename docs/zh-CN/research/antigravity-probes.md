@@ -143,11 +143,41 @@
   - 显示什么：会话的内容也显示（截断、只读、只在本机），不只步骤的类型和状态；`batolin ui` 的席位详情同理。见决定记录 0036。
   - 现在能告诉人的：后台那一批跑完后，重新进入这个对话（`attach_command`，4.14），或在 `agy agentview` 里点进去，就能看到。
 
-## 11. 没有测的
+## 11. `agy acp` 续接桌面对话与 `agentapi` 唤醒空闲对话（真机实测）
+
+2026-12-18，macOS Apple Silicon，`agy` 1.6.0，桌面应用运行中。经用户当面同意，在桌面应用里新建一个临时测试对话并写入测试轮次，没有碰用户的既有对话，测完即归档（`archived: true`）。
+
+- **第 1 轮（桌面应用）**：经本地 `ConversationService` 建对话并由桌面语言服务执行第 1 轮（记住代码词 `BLUE_CEDAR_42`），完成后 `runState` 为 `RUN_STATE_IDLE`，`step_count` 为 2，`transcript.jsonl` 有 `step_index` 0、1。
+- **第 2 轮（`agy acp --app-data-dir antigravity`）**：通过 `initialize` → `session/resume` → `session/prompt` 直接续接同一个对话 ID，不需要读桌面应用的 CSRF 令牌。
+  - **上下文能接上**：ACP 成功复述了第 1 轮的代码词并记下了新代码词 `AMBER_PINE_99`，耗时约 8.2 秒，往 `~/.gemini/antigravity/brain/<ID>/.system_generated/logs/transcript.jsonl` 写了 `step_index` 2、3、4，并把 `conversation_summaries.db` 更新为 `step_count=5`。
+  - **桌面界面不会实时刷新**：第 2 轮全程及结束后，桌面应用自己的 `ConversationService/GetConversation` 一直停在 `RUN_STATE_IDLE` 和第 1 轮的 `updateTime`，没有感知到 ACP 的执行。
+  - **存在双写覆盖与轨迹分叉**：第 2 轮进行到第 2.6 秒时 `conversation_summaries.db` 曾更新为 `RUNNING / step_count=3`，到第 3.6 秒就被运行中的桌面 `language_server` 倒写回 `IDLE / step_count=2`；ACP 完成后对桌面调用 `UpdateConversation`，`conversation_summaries.db` 立刻再次从 `step_count=5` 倒退回 `2`。
+- **第 3 轮（`$ANTIGRAVITY_AGENTAPI_EXE agentapi send-message`）**：对话处于空闲态时，经用户同意，从外部调用 `language_server agentapi send-message <ID> "..."`（注意二进制本身是 `language_server`，需要显式带 `agentapi` 子命令）。
+  - **能够唤醒空闲桌面对话并实时刷新**：退出码 0，桌面 `GetConversation` 立刻切到 `RUN_STATE_RUNNING`，完成后回到 `RUN_STATE_IDLE` 并更新 `updateTime`。
+  - **证实分叉丢失第 2 轮**：桌面语言服务并不知道 ACP 写过第 2 轮，它在 `transcript.jsonl` 里复用了 `step_index` 2、3（与 ACP 写的 2、3、4 冲突），`step_count` 变成 4，且模型回答里看不到第 2 轮的代码词 `AMBER_PINE_99`。
+- **对适配器的判断**：
+  - **不能**用 `agy acp --app-data-dir antigravity` 续接桌面应用正在持有的对话（会导致元数据倒写与轨迹分叉）。
+  - 默认无头唤醒继续限制在命令行数据目录（`agy -p --conversation`）。
+  - **待决（pending）**：是否以显式 opt-in 方式通过 `agentapi send-message` 唤醒桌面应用里的空闲对话。该路径需要从外部读取桌面应用的 CSRF 令牌，属于读取另一程序的凭据，需先经决定记录拍板，本实测记录只记能力边界、不替适配器决定（与 §7 一致）。
+
+## 12. 常驻的共享服务器进程（只读查看）
+
+2026-12-23，macOS Apple Silicon，磁盘上的 `agy` 是 1.6.3。对象是 §10 实测时窗口带起来的那个共享服务器，已经跑了 5 天。只看了进程表、打开的文件名、`agy server status` 和它的日志；没有停它，没有连它，没有打开令牌文件，没有起轮次，没耗额度。
+
+- **命令行**：`<安装路径>/agy --log-file=<主目录>/.gemini/antigravity-cli/daemon/cli-server.log server run`。选项在 `server` 前面。
+- **不随窗口退出**：父进程是 1，当时开它的窗口早已关了。工作目录还是当时那个临时工作区。`server status` 报 `Active turns: 0`，查看时没有客户端连着它。帮助里停它的办法是 `agy server stop`。
+- **不随升级换**：它还是 1.6.0，磁盘上已是 1.6.3（旧的可执行文件改名为 `agy.<时间>.old`，由它占着）。`server status` 会提示执行 `agy server restart`。
+- **在哪登记**：`~/.gemini/antigravity-cli/daemon/` 下的 `cli-server.json`（`pid`、`port`、`version`、`mode`、`csrfToken` 等，只看了字段名和不敏感的值）、`cli-server.lock`、`cli-server.log`，只听 `127.0.0.1` 的一个随机端口。独立运行的 `agy` 也在这个目录留 `cli_<端口>.json`。
+- **空闲时也联网**：5 天里约每 6 分钟一次 `fetchAvailableModels` 和 `loadCodeAssist`，日志里没有起轮次的请求。
+- **对 batolin 的影响（判断）**：
+  - 认调用方：适配器声明的 `exclude_args` 只有 `--standalone`，而且只和可执行文件之后紧跟着的词比，所以这个进程按「会话的进程」算（用 `proctree.ts` 的判断函数核对过）。在它下面执行的命令因此不会被当成操作者，是偏严的一侧，不用改。
+  - 它可以同时跑几个对话，所以不能拿它的 pid 当某一个对话的进程；认对话仍靠 `ANTIGRAVITY_CONVERSATION_ID`。
+  - `Shared Server` 设为 `attach`、`auto-start` 时，对话里的命令是不是它的子进程、环境里有没有这个标记，没有测。
+  - batolin 的批次（`--print=`）不经过它（§10）。
+
+## 13. 没有测的
 
 - 命令行里的 `PreToolUse`、`PostToolUse`；hook 的改写（PreInvocation 的注入见 §8）。
-- `agentapi send-message` 唤醒一个空闲的对话；从对话外部用 `agentapi`（要读中枢的令牌，没做）。
-- 交互界面开着时，界面里那一轮的模型上下文里有没有另一边写进去的那一轮（记录是一条，界面没有显示）。
 - 全局、插件级 hook 与工作区 hook 怎么合并。
 - 桌面应用是否只在启动时加载插件；应用界面上注入的 `userMessage` 怎么显示；交互的 `agy` 里 SessionStart 能不能注入。
 - Linux。

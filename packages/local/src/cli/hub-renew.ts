@@ -5,16 +5,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDisabled } from "../home.ts";
 import { LAN_CHAIN } from "../hub/lan/accounts.ts";
-import {
-  answered,
-  hubDir,
-  hubStatus,
-  lockPid,
-  spawnHub,
-  stopHubProcess,
-} from "../hub/lan/control.ts";
+import { answered, hubDir, hubStatus, spawnHub, stopHubProcess } from "../hub/lan/control.ts";
 import { hubSchema } from "../hub/lan/hub-schema.ts";
-import { processAlive } from "../local/lock.ts";
+import { hubStanding } from "../local/hub-standing.ts";
 import { compareVersions } from "../semver.ts";
 import { BUSY_TIMEOUT_MS } from "../sqlite.ts";
 import { VERSION } from "../version.ts";
@@ -69,7 +62,7 @@ export type Renewed =
    */
   | { state: "newer"; version: string | null }
   /** A hand-over from here, or a take-over to here, is under way: left until it is done. */
-  | { state: "busy"; version: string | null; what: "moving" | "accepting" }
+  | { state: "busy"; version: string | null; what: "moving" | "accepting" | "unread" }
   | { state: "restarted"; version: string | null; pid: number }
   /** Not stopped in time: it runs on as it was. */
   | { state: "not_stopped"; version: string | null; pid: number }
@@ -93,20 +86,27 @@ export async function renewHub(
   const dir = hubDir(home);
   const s = await hubStatus(dir);
   if (s === null) return { state: "none" };
+  // There, and not answering: it is neither started again nor taken for stopped.
+  if (s.not_answering !== null) return { state: "unanswered", pid: s.not_answering.pid };
   if (!s.running || s.pid === null) {
     // As what starts the local process does (start-along.ts); a take-over under way is its own.
     if (!s.enabled || isDisabled(home) || s.handover !== null) return { state: "none" };
+    // One left from before (5.11): doctor says so.
+    if (hubStanding(home).state === "left") return { state: "none" };
     return started(home, env, dir, null);
   }
   // Not known what it runs: neither restarted for nothing, nor a newer one put back.
   if (!answered(s)) return { state: "unanswered", pid: s.pid };
   const { version } = s;
   if (version === VERSION) return { state: "current" };
+  // Whether it is being handed over is not known: left, as one that is.
+  if (s.storage_unread) return { state: "busy", version: version, what: "unread" };
   if (newerThanThis(version) || !opensStorage(dir)) return { state: "newer", version };
   if (s.moved_away?.state === "moving") return { state: "busy", version, what: "moving" };
   if (s.handover !== null) return { state: "busy", version, what: "accepting" };
   const stopped = await stopHubProcess(dir, waitMs);
-  if (stopped.state === "timeout") return { state: "not_stopped", version, pid: stopped.pid };
+  if (stopped.state === "timeout" || stopped.state === "unsure")
+    return { state: "not_stopped", version, pid: stopped.pid };
   return started(home, env, dir, { version });
 }
 
@@ -126,8 +126,7 @@ async function started(
   if (now?.running === true && now.pid !== null && now.version === VERSION) return up(now.pid);
   if (r.pid !== undefined) return { state: "not_answering", pid: r.pid };
   // Refused for one that has the directory still and does not answer: it is not stopped.
-  const holder = lockPid(dir);
-  return holder !== null && processAlive(holder)
-    ? { state: "unanswered", pid: holder }
+  return now?.not_answering != null
+    ? { state: "unanswered", pid: now.not_answering.pid }
     : { state: "not_started", reason: r.reason };
 }

@@ -254,7 +254,7 @@ describe("batolin seat register [<line>:]<name> (4.13)", () => {
     }
     const viaEnv = await cli(["seat", "register", "proj:dev2"], { ...env, BATOLIN_LINE: "other" });
     assert.equal(viaEnv.code, EXIT.usage);
-    const r = await cli(["seat", "register", "proj:dev2", "--json"], {
+    const r = await cli(["seat", "register", "proj:dev2", "--new-line", "--json"], {
       ...env,
       BATOLIN_LINE: "proj",
     });

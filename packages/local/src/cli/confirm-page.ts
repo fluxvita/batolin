@@ -10,6 +10,7 @@
 import { boundDevice, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { checkCode } from "../hub/device/register.ts";
 import { type RulesChange, rulesChanges } from "../hub/proposals/rules-diff.ts";
+import { isDefaultRules } from "../local/line-files.ts";
 import { visible } from "./picker.ts";
 
 interface Shown {
@@ -126,6 +127,15 @@ export function confirmPage(content: Record<string, unknown>): string[] {
       );
       break;
     case "line.create":
+      // The default ones in a line: whole, they push what matters off the screen. Told by comparing
+      // them with this batolin's own, never by what the proposer says; signed whole all the same.
+      if (isDefaultRules(String(params["rules"] ?? ""))) {
+        lines.push(
+          `  create line "${text(params["name"])}" with the default rules (this batolin's): any device may register any seat name, seats may write to each other, no source publishes`,
+          ...joiningLines(params["joining"]),
+        );
+        break;
+      }
       lines.push(
         `  create line "${text(params["name"])}"; what its rules give by name:`,
         ...givenByName(String(params["rules"] ?? ""), String(params["name"] ?? ""), params),
@@ -235,6 +245,19 @@ function changeLine(params: Record<string, unknown>): (c: RulesChange) => string
     if (c.users !== undefined) about = `: ${c.users.map(who).join(" -> ")}`;
     return `    ${visible(c.what)}${about}: ${json(c.before)} -> ${json(c.after)}`;
   };
+}
+
+/**
+ * What changes from the rules text `previous` to `next`, as the page's lines: those that may give
+ * more than before (5.10), and the others. Both must be valid rules (4.15).
+ */
+export function rulesChangeLines(
+  previous: string,
+  next: string,
+): { widens: string[]; lines: string[] } {
+  const changes = rulesChanges(previous, next);
+  const show = changeLine({});
+  return { widens: changes.raising.map(show), lines: changes.other.map(show) };
 }
 
 /**

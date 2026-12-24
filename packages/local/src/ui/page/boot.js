@@ -14,7 +14,7 @@
  * @typedef {{ status: number, json(): Promise<unknown> }} Reply
  * @typedef {(url: string, init: Record<string, unknown>) => Promise<Reply>} Fetch
  * @typedef {{ ok: true, result: unknown }
- *   | { ok: false, status: number, error: { code: string, message?: string } }} Called
+ *   | { ok: false, status: number, error: { code: string, message?: string, widens?: string[], widens_sha256?: string } }} Called
  */
 
 /** Where this tab keeps its credential (sessionStorage: this tab, this origin, port included). */
@@ -116,13 +116,27 @@ export async function call(fetch, credential, op, params = {}, line = null) {
   }
   const body = /** @type {Record<string, unknown>} */ (await res.json().catch(() => ({})));
   if (res.status === 200 && body["ok"] === true) return { ok: true, result: body["result"] };
-  const error = /** @type {{ code?: unknown, message?: unknown } | undefined} */ (body["error"]);
+  const error =
+    /** @type {{ code?: unknown, message?: unknown, widens?: unknown, widens_sha256?: unknown } | undefined} */ (
+      body["error"]
+    );
+  const code = typeof error?.code === "string" ? error.code : "error";
+  const widens =
+    code === "widens_unseen" && Array.isArray(error?.widens)
+      ? error.widens.filter((x) => typeof x === "string")
+      : undefined;
+  const widensSha =
+    code === "widens_unseen" && typeof error?.widens_sha256 === "string"
+      ? error.widens_sha256
+      : undefined;
   return {
     ok: false,
     status: res.status,
     error: {
-      code: typeof error?.code === "string" ? error.code : "error",
+      code,
       ...(typeof error?.message === "string" ? { message: error.message } : {}),
+      ...(widens !== undefined ? { widens } : {}),
+      ...(widensSha !== undefined ? { widens_sha256: widensSha } : {}),
     },
   };
 }

@@ -5,7 +5,11 @@
 // unclaimed session lands on default (the current line is an operator's only).
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { RequestError } from "../../client.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
+import { inTerminal } from "../confirming.ts";
+import { noSuchLine } from "../new-line.ts";
+import { type Terminal, typeLine } from "../picker.ts";
 
 /** The line and name of `[<line>:]<name>`; the line null when not written. */
 export function seatTarget(arg: string): { line: string | null; name: string } {
@@ -22,8 +26,9 @@ export function seatTarget(arg: string): { line: string | null; name: string } {
 export const seatRegister: Command = {
   name: "seat register",
   summary: "register a seat and show its credential (shown only once)",
-  usage: "batolin seat register [<line>:]<name> [--line <line>]",
-  async run(ctx, { positionals }) {
+  usage: "batolin seat register [<line>:]<name> [--new-line] [--line <line>]",
+  options: { "new-line": { type: "boolean" } },
+  async run(ctx, { values, positionals }) {
     if (positionals.length !== 1) throw new UsageError("takes one name");
     const { line, name } = seatTarget(positionals[0] as string);
     const envLine = ctx.env["BATOLIN_LINE"];
@@ -36,16 +41,45 @@ export const seatRegister: Command = {
       }
     }
     const client = await ctx.connect(line === null ? {} : { line });
-    const r = (await client.request("seat.register", { name })) as {
+    type Registered = {
       seat: string;
       instance: string;
       credential?: string;
+      recorded?: boolean;
     };
+    const register = (create: boolean) =>
+      client.request("seat.register", {
+        ...{ name, via: "command" },
+        ...(create ? { new_line: true } : {}),
+      }) as Promise<Registered>;
+    let r: Registered;
+    try {
+      r = await register(values["new-line"] === true);
+    } catch (err) {
+      const on = client.caller.kind === "adapter" ? "" : client.caller.line;
+      const none = noSuchLine(err, on, `batolin seat register ${on}:${name}`);
+      const missing = err instanceof RequestError && err.code === "unknown_name";
+      if (!missing || client.caller.kind !== "operator" || !inTerminal(ctx)) throw none;
+      const term: Terminal = {
+        input: ctx.stdin as Terminal["input"],
+        output: ctx.stdout,
+        signal: ctx.signal,
+      };
+      const answer = await typeLine(
+        term,
+        `There is no line ${on} on this computer. Make it? [y/N] `,
+      );
+      if (typeof answer !== "string" || !/^y(es)?$/i.test(answer)) throw none;
+      r = await register(true);
+    }
     ctx.emit(r, () =>
       [
         `seat: ${r.seat}`,
         `instance: ${r.instance}`,
         ...(r.credential ? [`credential: ${r.credential}`] : []),
+        ...(r.recorded === false
+          ? ["closed and opened again, this session has to register again"]
+          : []),
         // 4.13 "会话怎么知道 batolin": one fixed line pointing at the guide, with only the seat's
         // name put in (4.6); --json stays seat.register's result as it is.
         `see \`batolin guide\` for how seat ${r.seat} works with batolin`,

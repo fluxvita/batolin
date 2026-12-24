@@ -6,6 +6,7 @@
 #   typecheck, lint:  on the oldest supported Node line (24)
 #   test:             on Node 24 and Node 26, on Linux, as the runner's unprivileged user (root
 #                     skips permission checks, so the permission tests refuse to run as root)
+#                     on Node 26 also the web page in Chrome (pnpm test:browser)
 #   dco:              pull requests only: every commit signed off by its author (CONTRIBUTING.md);
 #                     merge commits and commits already on main left out (scripts/check-dco.ts)
 #
@@ -89,7 +90,33 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Not root (the permission tests refuse to run as root)
         run: test "$(id -u)" != 0
+      # The released batolins the end-to-end tests run beside this one (packages/local/test/e2e/
+      # release.ts): the checkout is shallow, without tags. Without credentials: a public repository.
+      # Tried again a few times; BATOLIN_E2E_TAGS fails those tests, not skips them, without it.
+      - name: The tags of earlier releases
+        run: |
+          for n in 1 2 3 4 5; do
+            git fetch --depth=1 https://github.com/fluxvita/batolin.git \
+              tag v0.2.0 tag v0.2.1-rc.3 tag v0.2.1-rc.4 tag v0.2.1 && exit 0
+            sleep $((n * 5))
+          done
+          echo "::error::the tags v0.2.0, v0.2.1-rc.3, v0.2.1-rc.4 and v0.2.1 could not be fetched"
+          exit 1
       - run: pnpm test
+        env:
+          BATOLIN_E2E_TAGS: "1"
+          # The end-to-end tests of several devices: all of them on Node 26, one on Node 24 (the
+          # others say they are skipped); on a release branch all of them on both.
+          BATOLIN_E2E_FEW: ${{ matrix.node == '24' && !startsWith(github.ref, 'refs/heads/release/') && '1' || '' }}
+      # The web page in a real browser, the Chrome the runner image comes with: alone, after the other
+      # tests, whose load its waits would not stand. No Chrome fails it, so it is never skipped here.
+      - name: The page in Chrome
+        if: matrix.node == '26'
+        run: |
+          google-chrome --version
+          pnpm test:browser
+        env:
+          BATOLIN_E2E_CHROME: /usr/bin/google-chrome
 
   dco:
     if: github.event_name == 'pull_request'

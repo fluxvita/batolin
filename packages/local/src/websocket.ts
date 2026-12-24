@@ -24,6 +24,8 @@ import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
 /** RFC 6455 1.3: appended to the key for Sec-WebSocket-Accept. */
 const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 export const CLOSE_TIMEOUT_MS = 5_000;
+/** How long a failed connection's last bytes, its close frame with them, may take to go out. */
+export const FAIL_FLUSH_MS = 1_000;
 /** The write buffer a send may not take the socket over (like the cloud's send buffer). */
 export const MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
 /** The most frames one message may come in; more fail the connection (1009). */
@@ -403,9 +405,12 @@ export class WebSocketConnection {
       if (!this.closeSent && code !== CLOSE.abnormal) this.sendClose(code, reason);
       this.over = true;
       clearTimeout(this.closeTimer);
+      // The other side need not answer a failure. What is written before, the close frame last,
+      // still goes out, unless it does not read. Without a close frame there is nothing it would
+      // learn.
+      if (code === CLOSE.abnormal) setImmediate(() => this.socket.destroy());
+      else this.closeTimer = setTimeout(() => this.socket.destroy(), FAIL_FLUSH_MS);
       this.socket.end();
-      // The other side need not answer a failure: do not wait for it.
-      setImmediate(() => this.socket.destroy());
     }
     this.report({ code, reason, byPeer: false });
     return false;

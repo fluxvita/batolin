@@ -1,6 +1,6 @@
 # 0038 dsh 作为宿主：每批一个进程，审批默认当场被拒
 
-> 0.3.0 接 dsh（`v1-scope.md`）。
+> 0.2.1 接 dsh（`v1-scope.md`）。
 > - batolin 启动的席位：每批起一个 `dsh --profile <席位用的 profile>` 的 sdk 进程，接续会话、送这一批、等这一轮结束、退出。和 Antigravity 一样是 `per_batch`，batolin 不持有 Agent 的常驻进程。
 > - 人自己开的会话：经插件认领、送消息。
 > - 审批：默认不开，dsh 自己当场答「不可用」，什么都不等。席位可以开（`start.options.approvals` 为 `ask`），这时适配器绝不批准，挂着没人答，超时（初值 10 分钟）后答「拒绝」。
@@ -35,7 +35,7 @@ adapter 的实测（`dsh-probes.md` §8）确认了 dsh 0.3.0 的两条路都走
   - 实测：`initialize` 不带 `approvalRequests` 时，dsh 自己当场答「不可用」，工具拿到失败的结果，模型接着做，这一轮照常结束，没有任何请求到适配器。人在会话记录（0036）里看得到被拒的那一次。
   - 要不被拒，在 batolin 专用的 profile 里事先放开要用的权限，或者选 `start.permission_mode`。新会话由适配器用 `session/query` 发 `/permission <预设>` 套上它（一条命令，不调模型）。
   - 开审批（`start.options.approvals` 为 `ask`）是席位可以选的：sdk 进程收到的审批只有适配器能答（会话被这个进程锁着），适配器绝不批准。挂着时席位是 `blocked`，带 `signals.question`（`kind: "permission"`）。超过 `approval_timeout_seconds`（初值 600）没人答，适配器答「拒绝」，写明没有人能批准。
-  - 能从 batolin 替人答一个会话的审批（收件箱 → 适配器），留到 0.3.0 之后；到那时 `ask` 才有用。
+  - 能从 batolin 替人答一个会话的审批（收件箱 → 适配器），留到以后；到那时 `ask` 才有用。
 - **人开的会话：经插件，认得出是 dsh 的会话，认不出是哪一个。**
   - npm 装的 dsh 以 `node …/@deepseek-ai/dsh/lib/bin.js` 运行，`host_process` 要按参数认（新增 `include_args`）。
   - dsh 的 web 一个进程服务它开着的所有会话，dsh 的命令执行工具也不设会话变量。所以这种会话里的命令只认得出「某个 dsh 会话」，按 4.2 当作未认领的会话，绝不当成操作者。

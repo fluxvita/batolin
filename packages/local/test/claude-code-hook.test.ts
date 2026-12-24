@@ -20,7 +20,7 @@ import {
   renderPromptContext,
   TAKE_MAX_BYTES,
 } from "../src/adapters/claude-code/hook/output.ts";
-import { hookIdentity, planHook } from "../src/adapters/claude-code/hook/plan.ts";
+import { type HookPlan, hookIdentity, planHook } from "../src/adapters/claude-code/hook/plan.ts";
 import { type HookDeps, type Reply, runHook } from "../src/adapters/claude-code/hook/run.ts";
 import {
   hookSettings,
@@ -384,7 +384,7 @@ test("SessionStart registers only a seat declared through environment variables;
         session_hint: { host: "claude-code", session_id: SESSION },
         line: "ops",
       },
-      requests: [{ op: "seat.register", name: "dev" }],
+      requests: [{ op: "seat.register", name: "dev", via: "env" }],
     },
   );
   // No BATOLIN_LINE: the default line, so no `line` in hello.
@@ -518,6 +518,78 @@ test("Stop prints nothing", async () => {
   );
 });
 
+// Fails if a session opened again is not told that its seat went to another while it was closed; if
+// any other start asks the local process for it, or waits for one that does not answer; or words
+// that are no names get into the prompt.
+test("SessionStart: opened again, its seat another session's now", async () => {
+  const start = async (source: string, exchange: HookDeps["exchange"]) => {
+    const out = await runHook(
+      deps({
+        ...{ event: "SessionStart", env: { CLAUDE_CODE_SESSION_ID: SESSION }, exchange },
+        input: { ...SESSION_START, source },
+      }),
+    );
+    return JSON.parse(out).hookSpecificOutput.additionalContext as string;
+  };
+  let asked = 0;
+  const saying = (superseded: unknown) => async () => {
+    asked++;
+    return Object.assign([], { caller: { kind: "unclaimed", line: "default" }, superseded });
+  };
+  const seat = { line: "team", seat: "dev" };
+  const told = await start("resume", saying(seat));
+  assert.match(told, /^batolin: this session was seat dev on line team; another session took/);
+  assert.match(told, /batolin guide/);
+  for (const source of ["startup", "compact"])
+    assert.doesNotMatch(await start(source, saying(seat)), /another session took/, source);
+  assert.equal(asked, 1);
+  const generic = await start("startup", saying(null));
+  for (const none of [null, undefined, "x", { line: "team" }, { line: "a b", seat: "dev" }])
+    assert.equal(await start("resume", saying(none)), generic, JSON.stringify(none));
+  const failing = async () => {
+    throw new Error("no local process");
+  };
+  assert.equal(await start("resume", failing), generic);
+});
+
+// Fails if a cleared session's hook does not say so, with the new id; if the session, which no longer
+// remembers it, is not told the seat that goes on; if one declared by its environment registers
+// although its seat goes on, or does not when none does; or one batolin started says it.
+test("SessionStart: a conversation cleared (4.2)", async () => {
+  const start = async (env: Record<string, string>, results: Reply[]) => {
+    const plans: HookPlan[] = [];
+    const exchange: HookDeps["exchange"] = async (plan) => {
+      plans.push(plan);
+      const replies = plan.requests.map(() => results.shift() as Reply);
+      return Object.assign(replies, { caller: { kind: "unclaimed", line: "team" } });
+    };
+    const input = { ...SESSION_START, source: "clear" };
+    const out = await runHook(deps({ event: "SessionStart", env, exchange, input }));
+    const said = JSON.parse(out).hookSpecificOutput.additionalContext as string;
+    return { said, ops: plans.flatMap((p) => p.requests.map((r) => r.op)), plans };
+  };
+  const moved = (...m: object[]): Reply => ({ ok: true, result: { moved: m } });
+  const dev = { line: "team", seat: "dev", instance: "1.2" };
+  const plain = { CLAUDE_CODE_SESSION_ID: SESSION };
+  const a = await start(plain, [moved(dev)]);
+  assert.match(a.said, /^batolin: this session is seat dev on line team/);
+  assert.deepEqual(a.ops, ["session.cleared"]);
+  assert.equal(a.plans[0]?.hello.session_hint?.session_id, SESSION_START.session_id);
+  for (const none of [moved(), { ok: false, code: "bad_request" } as Reply]) {
+    const { said, ops } = await start(plain, [none]);
+    assert.match(said, /if this session's name has the form/);
+    assert.deepEqual(ops, ["session.cleared"]);
+  }
+  const declared = { ...plain, BATOLIN_LINE: "team", BATOLIN_SEAT: "dev" };
+  assert.deepEqual((await start(declared, [moved(dev)])).ops, ["session.cleared"]);
+  const registered: Reply = { ok: true, result: { seat: "dev" } };
+  assert.deepEqual((await start(declared, [moved(), registered])).ops, [
+    "session.cleared",
+    "seat.register",
+  ]);
+  assert.deepEqual((await start({ ...plain, BATOLIN: "1" }, [])).ops, []);
+});
+
 /** What a SessionStart hook prints as the session's context, or null for nothing. */
 async function sessionStart(
   env: Record<string, string>,
@@ -598,10 +670,7 @@ test("SessionStart without a declaration: the generic hint, without connecting",
   for (const env of [{ CLAUDE_CODE_SESSION_ID: SESSION }, {}]) {
     const hint = await sessionContext({ env, exchange });
     assert.equal(hint, `${genericHint()}\n`, JSON.stringify(env));
-    assert.match(
-      hint,
-      /<line>:<seat>.*batolin status.*batolin seat register <name>.*batolin guide/,
-    );
+    assert.match(hint, /<line>:<seat>.*batolin status.*batolin join <line>:<name>.*batolin guide/);
   }
   assert.equal(connected, false);
   for (const event of ["UserPromptSubmit", "Stop", "StopFailure"]) {

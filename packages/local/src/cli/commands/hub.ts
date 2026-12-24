@@ -5,7 +5,7 @@
 import { existsSync, rmSync, unlinkSync } from "node:fs";
 import { hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
-import { type Client, RequestError } from "../../client.ts";
+import { AdvisedError, type Client, RequestError } from "../../client.ts";
 import {
   certificateFingerprint,
   MAX_DEVICE_NAME_BYTES,
@@ -28,6 +28,7 @@ import {
   hubDir,
   hubStatus,
   initializeHub,
+  killHubProcess,
   runningHub,
   STOP_WAIT_MS,
   spawnHub,
@@ -37,20 +38,23 @@ import {
 import { HANDED_OVER_FILE, type HandedOver, readHandedOver } from "../../hub/lan/handed-over.ts";
 import { type Listen, readHub, setAllowIdleSleep, writeHubFile } from "../../hub/lan/hub-data.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
+import { hubStanding, leftHub } from "../../local/hub-standing.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
-import { decide, pendingContent } from "../confirming.ts";
+import { decide, inTerminal, pendingContent } from "../confirming.ts";
 import { otherVersion } from "../doctor-lan.ts";
+import { askWith, connectedWithin, oldHubWithin, viaHub, waitText } from "../hub-connection.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
+import { askInTerminal } from "./device-approve.ts";
 
 function noArguments(positionals: string[]): void {
   if (positionals.length > 0) throw new UsageError(`unexpected argument ${positionals[0]}`);
 }
 
 /** The hub's directory, once the caller is known to be an operator. */
-async function operatorHubDir(ctx: CommandContext, what: string): Promise<string> {
+export async function operatorHubDir(ctx: CommandContext, what: string): Promise<string> {
   if (await isSession(ctx, null)) {
     throw new RequestError({
       code: "not_allowed",
@@ -60,13 +64,27 @@ async function operatorHubDir(ctx: CommandContext, what: string): Promise<string
   return hubDir(prepareHome(resolveHome(ctx.env)).path);
 }
 
+/** What hub stop asks; replaced by tests. */
+export const hubStopHooks = { ask: askInTerminal, waitMs: STOP_WAIT_MS };
+
 export const hubStop: Command = {
   name: "hub stop",
   summary: "stop the LAN hub on this machine; it is not started again until hub start",
-  usage: "batolin hub stop",
-  async run(ctx, { positionals }) {
+  usage: "batolin hub stop [--force]",
+  options: { force: { type: "boolean" } },
+  async run(ctx, { values, positionals }) {
     noArguments(positionals);
-    const r = await stopHub(await operatorHubDir(ctx, "hub stop"));
+    const dir = await operatorHubDir(ctx, "hub stop");
+    const { ask, waitMs } = hubStopHooks;
+    let r = await stopHub(dir, waitMs);
+    if (r.state === "unsure" && r.is === "hub" && !ctx.json && inTerminal(ctx)) {
+      // An older batolin's lock, or a changed clock: a person looks, whatever was given (5.11).
+      const yes = await ask(
+        ctx,
+        `process ${r.pid} does not answer. It runs a batolin hub, but its lock does not show for certain that it is this one (ps -p ${r.pid} -o lstart=,command= shows it). Stop it?`,
+      );
+      if (yes) r = await stopHub(dir, waitMs, r.pid);
+    }
     switch (r.state) {
       case "not_running":
         ctx.emit(r, () => "the hub is not running; it will not be started again until hub start");
@@ -74,9 +92,37 @@ export const hubStop: Command = {
       case "stopped":
         ctx.emit(r, () => `stopped the hub (pid ${r.pid})`);
         return EXIT.ok;
-      case "timeout":
-        ctx.emit(r, () => `the hub (pid ${r.pid}) has not exited within ${STOP_WAIT_MS / 1000} s`);
+      case "unsure": {
+        const { pid } = r;
+        ctx.emit(
+          r,
+          () =>
+            `process ${pid} holds the hub's lock and does not answer, and it is not certain that it is this hub: nothing was sent to it. See what it is (ps -p ${pid} -o lstart=,command=), and if it is the hub: kill ${pid}`,
+        );
         return EXIT.error;
+      }
+      case "timeout": {
+        const { pid, sure } = r;
+        const waited = `the hub (pid ${pid}) has not exited within ${waitMs / 1000} s`;
+        const end =
+          (sure && values["force"] === true) ||
+          (!ctx.json &&
+            inTerminal(ctx) &&
+            (await ask(
+              ctx,
+              `${waited}: it does not react. End it by force? Its data is safe, and the devices send again what was on its way.`,
+            )));
+        if (end && (await killHubProcess(dir, pid))) {
+          ctx.emit({ state: "killed", pid }, () => `ended the hub by force (pid ${pid})`);
+          return EXIT.ok;
+        }
+        ctx.emit(r, () =>
+          end
+            ? `the hub (pid ${pid}) could not be ended by force: see ps -p ${pid} -o lstart=,command=`
+            : `${waited}; to end it by force: batolin hub stop${sure ? " --force" : ", in your own terminal"}`,
+        );
+        return EXIT.error;
+      }
     }
   },
 };
@@ -116,38 +162,6 @@ export const hubStatusCommand: Command = {
 
 /** How long hub start waits for this machine's local process to be connected to the hub. */
 const CONNECT_WAIT_MS = 5_000;
-/** How long hub accept, going on with a hand-over, waits for the connection to the old hub. */
-export const RESUME_WAIT_MS = 15_000;
-const CONNECT_LOOK_MS = 100;
-
-/**
- * Has this computer's local process connect to its hub now (device.connect), instead of after
- * its back-off, and waits up to `ms` for it, or until `enough` says there is no more need to.
- * `waiting` is called once when it is not connected yet. Whether it is connected at the end.
- */
-export async function connectedWithin(
-  ctx: CommandContext,
-  client: Client,
-  ms: number,
-  o: { waiting?: () => void; enough?: () => Promise<boolean> } = {},
-): Promise<boolean> {
-  const connected = async () => {
-    const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
-      cloud?: { state?: unknown } | null;
-    };
-    return status.cloud?.state === "connected";
-  };
-  if (await connected()) return true;
-  o.waiting?.();
-  await client.request("device.connect", {}, { signal: ctx.signal });
-  const deadline = Date.now() + ms;
-  while (Date.now() < deadline) {
-    if (await connected()) return true;
-    if ((await o.enough?.()) === true) return false;
-    await new Promise((r) => setTimeout(r, CONNECT_LOOK_MS));
-  }
-  return false;
-}
 
 /**
  * The hub runs here: this machine's own local process, started if it is not running, connects to
@@ -156,7 +170,10 @@ export async function connectedWithin(
  */
 async function connectHere(ctx: CommandContext): Promise<void> {
   try {
-    if (await connectedWithin(ctx, await ctx.connect(), CONNECT_WAIT_MS)) return;
+    if (
+      await connectedWithin(askWith(ctx, await ctx.connect()), CONNECT_WAIT_MS, { stopped: true })
+    )
+      return;
     ctx.stderr.write(
       "batolin: this computer has not connected to its hub yet; batolin status shows when it has\n",
     );
@@ -171,13 +188,20 @@ export function hubStatusLines(s: HubStatus): string[] {
   return [
     s.running
       ? `running (pid ${s.pid}), version ${s.version !== null ? visible(s.version) : answered(s) ? "not known (an older batolin's)" : "not known (it does not answer now)"}`
-      : `not running${s.enabled ? "" : " (stopped)"}`,
+      : s.not_answering !== null
+        ? `not answering (pid ${s.not_answering.pid}): its process is there, busy or stuck. If it stays so: batolin hub stop, then batolin hub start`
+        : `not running${s.enabled ? "" : " (stopped)"}`,
     ...(otherVersion(s) === null ? [] : [`  ${otherVersion(s)}`]),
     ...movedAwayLines(s.moved_away),
     `listening on: ${s.listen.join(", ")}`,
     `certificate fingerprint: ${s.fingerprint}`,
     `network: ${s.network_id}, epoch ${s.epoch}`,
-    `administrator: ${s.admin ?? "none yet"}`,
+    `administrator: ${s.admin ?? (s.storage_unread ? "not known" : "none yet")}`,
+    ...(s.storage_unread
+      ? [
+          "its storage could not be read (another process has it locked, or it is damaged): whether it is being handed over is not known",
+        ]
+      : []),
     `idle sleep: ${idleSleep(s.allow_idle_sleep, s.idle_sleep)}`,
     ...(s.online_devices === null ? [] : [`devices connected: ${s.online_devices}`]),
     ...(s.pending_joins === null
@@ -277,7 +301,7 @@ export const hubUserReset: Command = {
 };
 
 /** A line typed on the terminal after `question` (on stderr); null at the input's end. */
-async function readLine(ctx: CommandContext, question: string): Promise<string | null> {
+export async function readLine(ctx: CommandContext, question: string): Promise<string | null> {
   ctx.stderr.write(question);
   return new Promise<string | null>((done) => {
     let text = "";
@@ -301,7 +325,7 @@ async function readLine(ctx: CommandContext, question: string): Promise<string |
   });
 }
 
-function interactive(ctx: CommandContext): boolean {
+export function interactive(ctx: CommandContext): boolean {
   return (
     (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
     (ctx.stderr as { isTTY?: boolean }).isTTY === true
@@ -412,9 +436,15 @@ export const hubStart: Command = {
     const dir = await operatorHubDir(ctx, "hub start");
     const home = prepareHome(resolveHome(ctx.env)).path;
     if (readHub(prepareHome(dir, undefined, { socket: false }).path) === null) {
-      const r = await firstStart(ctx, home, values);
-      if (r !== EXIT.ok) return r;
+      // Declined: nothing set up, so nothing to start.
+      if (!(await firstStart(ctx, home, values))) return EXIT.ok;
     } else {
+      const standing = hubStanding(home);
+      if (standing.state === "left") {
+        throw new AdvisedError("not_allowed", `not started: ${leftHub(standing)}`, [
+          "A hub nobody is connected to would run. If the old one is not wanted: batolin hub remove",
+        ]);
+      }
       // Set at the first start: never ignored silently.
       for (const option of ["admin", "passphrase-file"]) {
         if (values[option] !== undefined) {
@@ -452,6 +482,13 @@ export const hubStart: Command = {
     setAllowIdleSleep(dir, allow);
     const started = await spawnHub(home, ctx.env);
     if (!started.ok) {
+      const there = (await hubStatus(dir))?.not_answering;
+      if (there != null && there.pid !== started.pid) {
+        throw new RequestError({
+          code: "internal",
+          message: `the hub did not start: its process from before (pid ${there.pid}) is there still and does not answer. batolin hub stop ends it; then batolin hub start`,
+        });
+      }
       throw new RequestError({
         code: "internal",
         message: `the hub did not start: ${started.reason}`,
@@ -465,7 +502,10 @@ export const hubStart: Command = {
     const hub = readHub(dir);
     const key = deviceKey(home);
     const cloud = readCloudFile(home);
-    if (hub !== null && cloud.kind === "absent") {
+    // Only for a device the hub knows: with a new key since (device reset-key) it is none.
+    const standing = hubStanding(home);
+    const member = standing.state === "ours" ? standing.member : null;
+    if (hub !== null && cloud.kind === "absent" && member === true) {
       writeCloudFile(home, {
         origin: `https://127.0.0.1:${s.port}`,
         device_id: key.thumbprint,
@@ -477,7 +517,7 @@ export const hubStart: Command = {
         epoch: hub.file.epoch,
       });
     }
-    await connectHere(ctx);
+    if (cloud.kind !== "absent" || member === true) await connectHere(ctx);
     const join = joinCommand(s.listen, s.port);
     ctx.emit({ state: "started", ...s, join_command: join }, () =>
       [
@@ -487,6 +527,15 @@ export const hubStart: Command = {
         join === null
           ? "it listens on 127.0.0.1 only: no other device can join (use --listen to give an address)"
           : `other devices join with: ${join}`,
+        ...(cloud.kind !== "absent" || member === true
+          ? []
+          : member === false
+            ? [
+                `this computer itself is not one of its devices any more: batolin device join --lan 127.0.0.1:${s.port}, approved on one that still is`,
+              ]
+            : [
+                "whether this computer is one of its devices could not be read: run batolin hub start again",
+              ]),
       ].join("\n"),
     );
     return EXIT.ok;
@@ -507,7 +556,7 @@ async function relisten(
   dir: string,
   given: string,
 ): Promise<void> {
-  const pid = await runningHub(dir);
+  const pid = (await runningHub(dir)) ?? (await hubStatus(dir))?.not_answering?.pid ?? null;
   if (pid !== null) {
     throw new RequestError({
       code: "not_allowed",
@@ -548,14 +597,22 @@ async function firstStart(
   ctx: CommandContext,
   home: string,
   values: Record<string, unknown>,
-): Promise<number> {
+): Promise<boolean> {
   // One cloud per device (5.10): a device already joined elsewhere does not become a hub.
   const cloud = readCloudFile(home);
   if (cloud.kind === "present") {
-    throw new RequestError({
-      code: "not_allowed",
-      message: `this device is joined to ${cloud.file.origin}: batolin device reset-key first, then hub start`,
-    });
+    throw new AdvisedError(
+      "not_allowed",
+      `this device belongs to ${cloud.file.mode === "lan" ? "the hub" : "the cloud"} at ${cloud.file.origin}, and a device belongs to one: no hub is set up`,
+      [
+        ...(cloud.file.mode === "lan"
+          ? [
+              "To move that network's hub to this computer: its administrator runs, on their device, batolin hub handover <this device>; then here batolin hub accept. No device has to join again.",
+            ]
+          : []),
+        "To set up another network here: batolin device reset-key first. This device then leaves the one it is in: its seats' names there are let go, it is out of the shared lines, and to come back it has to join again. Its own seats and sessions stay.",
+      ],
+    );
   }
   // Any file there, usable or not: this device's key is not replaced here (a reset does that).
   if (existsSync(join(home, CONFIRM_KEY_FILE))) {
@@ -565,7 +622,7 @@ async function firstStart(
         "this device has a confirm key already (it joined a LAN hub before): batolin device reset-key first",
     });
   }
-  if (!(await sameUserConfirmed(ctx, values))) return EXIT.ok;
+  if (!(await sameUserConfirmed(ctx, values))) return false;
   const where = await chooseListen(ctx, values["listen"] as string | undefined);
   let admin = values["admin"] as string | undefined;
   if (admin === undefined) {
@@ -573,7 +630,7 @@ async function firstStart(
     admin = (await readLine(ctx, "The administrator's account name: ")) ?? undefined;
     if (admin === undefined) {
       ctx.stderr.write("batolin: nothing changed\n");
-      return EXIT.ok;
+      return false;
     }
   }
   if (!LAN_NAME.test(admin)) {
@@ -589,7 +646,7 @@ async function firstStart(
   });
   if (passphrase === null) {
     ctx.stderr.write("batolin: nothing changed\n");
-    return EXIT.ok;
+    return false;
   }
   const key = deviceKey(home);
   let confirmKey: unknown;
@@ -612,7 +669,7 @@ async function firstStart(
     removeConfirmKey(home);
     throw err;
   }
-  return EXIT.ok;
+  return true;
 }
 
 /** Removes a confirm key just made and registered nowhere (a first start that failed). */
@@ -683,10 +740,7 @@ function idleSleep(allow: boolean, live: AwakeState | null): string {
 }
 
 /** Test-only: how hub accept finds the new hub's address and port free (listenProblemNow). */
-export const hubAcceptHooks = { probe: listenProblemNow, resumeWaitMs: RESUME_WAIT_MS };
-
-/** Whether a hand-over at `stage` (5.11) still asks the old hub for something. */
-const needsOldHub = (stage: string) => stage !== "committed" && stage !== "started";
+export const hubAcceptHooks = { probe: listenProblemNow };
 
 export const hubAccept: Command = {
   name: "hub accept",
@@ -746,11 +800,10 @@ export const hubAccept: Command = {
     }
     const client = await ctx.connect();
     const control = async (op: string, params: Record<string, unknown> = {}) =>
-      (await client.request(
-        "cloud.control",
-        { operation: op, params },
-        { signal: ctx.signal },
-      )) as Record<string, unknown>;
+      (await viaHub(ctx, client, "cloud.control", { operation: op, params })) as Record<
+        string,
+        unknown
+      >;
     // Checked by the local process before anything is confirmed (the old hub freezes then): a
     // hub here already, a hand-over running or under way for another proposal, refused. One
     // under way for this proposal (its answer lost, say) goes on without confirming again.
@@ -760,24 +813,12 @@ export const hubAccept: Command = {
       { signal: ctx.signal },
     )) as { under_way: { proposal_id: string; stage: string } | null };
     let id = given ?? under?.proposal_id;
-    if (under !== null && needsOldHub(under.stage)) {
-      // Run again right after the connection went, as its error says to: the local process
-      // connects again only after its back-off. Not there in time: hub.accept says offline. No
-      // more need of the old hub once its hub.moved came meanwhile (it may be gone for good).
-      await connectedWithin(ctx, client, hubAcceptHooks.resumeWaitMs, {
-        waiting: () =>
-          ctx.stderr.write(
-            `batolin: a hand-over is under way here (${visible(under.stage)}): waiting for the connection to the old hub, up to ${Math.ceil(hubAcceptHooks.resumeWaitMs / 1000)} s\n`,
-          ),
-        enough: async () => {
-          const now = (await client.request(
-            "hub.accept",
-            { check: true, proposal_id: under.proposal_id },
-            { signal: ctx.signal },
-          )) as { under_way: { stage: string } | null };
-          return now.under_way === null || !needsOldHub(now.under_way.stage);
-        },
-      });
+    if (under !== null) {
+      await oldHubWithin(askWith(ctx, client), under, () =>
+        ctx.stderr.write(
+          `batolin: a hand-over is under way here (${visible(under.stage)}): waiting for the connection to the old hub, ${waitText()}\n`,
+        ),
+      );
     }
     if (under === null) {
       id ??= await handoverToMe(control, me);

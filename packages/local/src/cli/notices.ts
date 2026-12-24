@@ -3,8 +3,11 @@
 // an operator. A guardrail: a session on this device can suppress it. Said as the deployment is:
 // a LAN hub has no pages, passkeys or device code flow.
 
+import type { Client } from "../client.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import { UNSEEN } from "../cloud/join.ts";
+import { readConfirmKey } from "../confirm-key.ts";
+import { thumbprint } from "../hub/jws.ts";
 
 /** What each notice says. */
 const SAYS: Record<string, (device: string, how: string, by: string) => string> = {
@@ -45,6 +48,34 @@ function when(at: unknown): string {
   return Number.isNaN(d.getTime()) ? "?" : d.toISOString();
 }
 
+/**
+ * `notices` without the confirm key this device has just registered itself (5.11): warning a
+ * person of what they did here a moment ago would only alarm them. All three must hold: it is
+ * this device's, its first, and the very key in this data directory; anything else is told. A
+ * guardrail: a program of the same user could put another confirm-key.json there. `deviceId`,
+ * the local process's word on which device this is, is asked only when there is such a notice.
+ */
+export async function worthTelling(
+  notices: readonly Record<string, unknown>[],
+  home: string,
+  deviceId: () => Promise<string | null>,
+): Promise<readonly Record<string, unknown>[]> {
+  const first = (n: Record<string, unknown>) =>
+    n["action"] === "confirm_key.added" && n["first"] === true;
+  if (!notices.some(first)) return notices;
+  let device: string | null = null;
+  let key: string | null = null;
+  try {
+    device = await deviceId();
+    const file = readConfirmKey(home);
+    if (file !== null) key = thumbprint(file.public_jwk);
+  } catch {
+    // Not there, or not to be read: every notice told.
+  }
+  if (device === null || key === null) return notices;
+  return notices.filter((n) => !(first(n) && n["device_id"] === device && n["key"] === key));
+}
+
 /** The notices as the lines written to standard error. */
 export function noticesText(
   notices: readonly Record<string, unknown>[],
@@ -76,4 +107,19 @@ export function noticesText(
       : "batolin: !! if this was not you, check your passkeys and devices on the cloud's pages",
     "",
   ].join("\n");
+}
+
+/**
+ * This device's id where it is registered, from the local process; null when it is not, or on a
+ * reserved connection: that takes one local.status, the command's own (4.14).
+ */
+export async function thisDevice(
+  client: Pick<Client, "reserved" | "request">,
+  signal: AbortSignal,
+): Promise<string | null> {
+  if (client.reserved) return null;
+  const s = (await client.request("local.status", {}, { signal })) as {
+    cloud?: { device_id?: string | null };
+  };
+  return s.cloud?.device_id ?? null;
 }

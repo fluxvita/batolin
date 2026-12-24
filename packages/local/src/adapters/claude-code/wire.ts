@@ -42,7 +42,9 @@ function endpointOptions(endpoint: Endpoint): {
 }
 
 function toLinkError(error: unknown): unknown {
-  return error instanceof ClientRequestError ? new RequestError(error.code, error.message) : error;
+  return error instanceof ClientRequestError
+    ? new RequestError(error.code, error.message, error.details)
+    : error;
 }
 
 /**
@@ -138,7 +140,7 @@ export function clientExchange(endpoint: Endpoint = {}): Exchange {
           replies.push({ ok: false, code: error.code });
         }
       }
-      return Object.assign(replies, { caller: client.caller });
+      return Object.assign(replies, { caller: client.caller, superseded: client.superseded });
     } catch (error) {
       throw signal.aborted ? signal.reason : error;
     } finally {

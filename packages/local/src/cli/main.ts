@@ -17,7 +17,7 @@ import {
   RequestError,
 } from "../client.ts";
 import { upstreamForEnv } from "../cloud/deployment.ts";
-import { UnsafeHomeError } from "../home.ts";
+import { resolveHome, UnsafeHomeError } from "../home.ts";
 import { ProcessSnapshots } from "../local/proctree.ts";
 import { LOCAL_STOP_WAIT_MS } from "../local/stop.ts";
 import { seenText } from "../seen.ts";
@@ -47,6 +47,8 @@ import { hookAntigravity, hookClaudeCode } from "./commands/hook.ts";
 import { hookInstall, hookPrint, hookUninstall } from "./commands/hook-setup.ts";
 import { hubAccept, hubStart, hubStatusCommand, hubStop, hubUserReset } from "./commands/hub.ts";
 import { hubHandoverCommand } from "./commands/hub-handover.ts";
+import { hubRemove } from "./commands/hub-remove.ts";
+import { join, leave } from "./commands/join.ts";
 import { lineInit, lineLs, lineUse } from "./commands/line.ts";
 import { lineShare } from "./commands/line-share.ts";
 import { localStatus, localStop } from "./commands/local.ts";
@@ -65,6 +67,7 @@ import {
   rulesPush,
   rulesShow,
 } from "./commands/rules.ts";
+import { seatAdd } from "./commands/seat-add.ts";
 import { seatClear, seatStart, seatStop } from "./commands/seat-control.ts";
 import { seatRebind } from "./commands/seat-rebind.ts";
 import { seatRegister } from "./commands/seat-register.ts";
@@ -77,10 +80,11 @@ import { statuslineInstall, statuslineUninstall } from "./commands/statusline-se
 import { subAdd, subLs, subRm } from "./commands/sub.ts";
 import { ui } from "./commands/ui.ts";
 import { uninstall } from "./commands/uninstall.ts";
-import { noticesText } from "./notices.ts";
+import { noticesText, thisDevice, worthTelling } from "./notices.ts";
 import { visible } from "./picker.ts";
 import { LeftPending } from "./proposal-wait.ts";
 import { inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
+import { unknownSession } from "./text.ts";
 
 export { sessionHint };
 
@@ -110,12 +114,15 @@ export const COMMANDS: readonly Command[] = [
   hookInstall,
   hookPrint,
   hookUninstall,
+  join,
+  leave,
   lineInit,
   lineLs,
   lineUse,
   lineShare,
   localStatus,
   localStop,
+  hubRemove,
   hubStart,
   hubStop,
   hubStatusCommand,
@@ -137,6 +144,7 @@ export const COMMANDS: readonly Command[] = [
   seatClear,
   seatRebind,
   seatRegister,
+  seatAdd,
   seatUnregister,
   seatShow,
   seatStart,
@@ -292,8 +300,14 @@ export async function main(
       });
       clients.push(client);
       // 4.14: the cloud's notices, shown prominently on standard error (also with --json).
-      if (client.cloudNotices.length > 0) {
-        io.stderr.write(noticesText(client.cloudNotices, upstreamForEnv(io.env)));
+      const told = await worthTelling(client.cloudNotices, resolveHome(io.env), () =>
+        thisDevice(client, signal),
+      );
+      if (told.length > 0) io.stderr.write(noticesText(told, upstreamForEnv(io.env)));
+      // With --json, whose output keeps its shape, beside it (4.13); in the text by onLine.
+      if (globals.json) {
+        const unknown = unknownSession(client);
+        if (unknown !== null) io.stderr.write(`batolin: ${unknown.replaceAll("\n", " ")}\n`);
       }
       return client;
     },
@@ -371,6 +385,8 @@ function usageOf(e: Error): string {
  */
 async function explainRefusal(e: unknown, io: Io): Promise<void> {
   if (!(e instanceof RequestError) || e.code !== "not_allowed") return;
+  // The local process has said so, with how it was when this command connected.
+  if (/processes (?:cannot|could not) be read/.test(e.message)) return;
   const processes = io.processes ?? new ProcessSnapshots();
   if ((await processes.fresh()) !== null) return;
   io.stderr.write(

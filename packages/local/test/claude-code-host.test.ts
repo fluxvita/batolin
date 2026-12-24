@@ -129,6 +129,8 @@ test("the hello declaration", () => {
     ],
     permission_modes: ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"],
     skip_permission_modes: ["bypassPermissions"],
+    read_only_permission_modes: ["plan"],
+    session_permission_modes: ["plan", "manual"],
     open_command: ["claude", "attach", "{host_id}"],
     attach_command: ["claude", "attach", "{host_id}"],
     transcript: true,
@@ -173,7 +175,7 @@ test("the open_command check rejects what 4.14 rules out", () => {
 // Fails if the declaration leaves out a field 4.14 lists for hello.adapter (the ten required:
 // the local process refuses a hello missing one; and attach_command, optional, which this host
 // has; transcript, optional, which this adapter reads), or carries one it does not list.
-test("the hello declaration has the ten required fields 4.14 lists, attach_command, transcript", () => {
+test("the hello declaration has the ten required fields 4.14 lists, and three optional ones", () => {
   assert.deepEqual(Object.keys(declaration("2.1.330")).sort(), [
     "account_env",
     "attach_command",
@@ -183,14 +185,17 @@ test("the hello declaration has the ten required fields 4.14 lists, attach_comma
     "host_tags",
     "open_command",
     "permission_modes",
+    "read_only_permission_modes",
     "session_env",
     "session_only_env",
+    "session_permission_modes",
     "skip_permission_modes",
     "transcript",
   ]);
   // Every mode that skips confirmation is one of the modes the host knows.
   const d = declaration(null);
   for (const m of d.skip_permission_modes) assert.ok(d.permission_modes.includes(m), m);
+  for (const m of d.read_only_permission_modes ?? []) assert.ok(d.permission_modes.includes(m), m);
   assert.equal(openCommandProblem(d.open_command), null);
 });
 

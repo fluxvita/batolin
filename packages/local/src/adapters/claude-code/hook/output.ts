@@ -116,8 +116,29 @@ export function sessionHint(caller: unknown, command = "batolin"): string {
 export function genericHint(command = "batolin"): string {
   return (
     "batolin: if this session's name has the form <line>:<seat>, it is that seat on that line " +
-    `(check with: ${command} status); otherwise it can register as one with: ` +
-    `${command} seat register <name>. For how to use batolin, run: ${command} guide`
+    `(check with: ${command} status); when the user asks it to join a line as a seat, run: ` +
+    `${command} join <line>:<name>. For how to use batolin, run: ${command} guide`
+  );
+}
+
+/**
+ * The generic hint, before it that the seat this session joined went to another while it was
+ * closed (4.2, hello's `superseded`). The seat only: the other session's name is free text, which
+ * does not go into a prompt.
+ */
+export function supersededHint(superseded: unknown, command = "batolin"): string {
+  const s = (typeof superseded === "object" && superseded !== null ? superseded : {}) as Record<
+    string,
+    unknown
+  >;
+  const { line, seat } = s;
+  const generic = genericHint(command);
+  if (typeof line !== "string" || typeof seat !== "string") return generic;
+  if (!NAME.test(line) || !NAME.test(seat)) return generic;
+  return (
+    `batolin: this session was seat ${seat} on line ${line}; another session took that seat ` +
+    "while this one was closed, so it is no seat now, and gets no messages. If the person wants " +
+    `it back here, they run in a terminal: batolin seat rebind. ${generic}`
   );
 }
 

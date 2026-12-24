@@ -366,21 +366,18 @@ describe("hub start", () => {
       home,
     );
     assert.equal(first.code, EXIT.ok, first.stderr);
-    // The hub's notice that this device has a confirm key now is shown by whichever command runs
-    // once it has come (4.14 cloud_notices): this one, now and then. Nothing else is said.
-    const said = first.stderr.split("\n").filter((l) => l !== "");
-    const notice =
-      /^batolin: !! (notices from the hub about your account:$|\S+: a confirm key was registered for your device |if this was not you, )/;
-    assert.deepEqual(
-      said.filter((l) => !notice.test(l)),
-      [],
-    );
+    // Nor is the key it has just registered warned of, now or by the next command.
+    assert.equal(first.stderr, "");
     assert.equal(localPids(home).length, 1, "started");
     assert.equal((await hubStatus(hubDir(home)))?.online_devices, 1, "connected already");
     await stopLocal(home);
     assert.equal(localPids(home).length, 0);
     const again = await cli(["hub", "start"], home);
     assert.match(again.stdout, /running already/);
+    assert.equal(again.stderr, "");
+    const logged = await cli(["log", "--json"], home);
+    assert.equal(logged.stderr, "");
+    assert.match(logged.stdout, /confirm_key\.added/, "in the run log all the same");
     assert.equal((await hubStatus(hubDir(home)))?.online_devices, 1, "the hub running already");
     await stopLocal(home);
     writeFileSync(join(home, DISABLED_FILE), "");
@@ -467,6 +464,33 @@ describe("hub start", () => {
       assert.match(r.stderr, /set up already/);
     }
     assert.equal((await hubStatus(dir))?.admin, "lan:julian");
+  });
+
+  // Fails if "no" to going on starts a hub that was never set up (it said the hub did not start:
+  // no hub here), fails, or leaves anything made.
+  it("declined: nothing set up, nothing started", async (t) => {
+    const home = emptyHome(t);
+    const tty = { isTTY: true };
+    const said: string[] = [];
+    const out = () => {
+      const s = Object.assign(new PassThrough(), tty);
+      s.on("data", (d: Buffer) => said.push(d.toString()));
+      return s;
+    };
+    const argv = ["hub", "start", "--listen", "127.0.0.1:0", "--admin", "julian"];
+    const io = {
+      env: { [HOME_ENV]: home, PATH: process.env["PATH"] ?? "" },
+      stdin: Object.assign(Readable.from(["n\n"]), tty),
+      stdout: out(),
+      stderr: out(),
+      inHostSession: async () => false,
+    };
+    const code = await main(argv, io, COMMANDS);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(code, EXIT.ok, said.join(""));
+    assert.match(said.join(""), /Go on\? \[y\/N\] .*nothing changed/s);
+    assert.doesNotMatch(said.join(""), /did not start|no hub/);
+    assert.equal(existsSync(join(hubDir(home), "hub.json")), false);
   });
 
   // Fails if a first start goes ahead without what it needs off a terminal (--admin, the
@@ -570,7 +594,10 @@ describe("hub start", () => {
     );
     const joined = await cli([...base, "--admin", "julian", "--passphrase-file", file], home);
     assert.equal(joined.code, EXIT.error);
-    assert.match(joined.stderr, /joined to https:\/\/batolin\.example\.com/);
+    assert.match(
+      joined.stderr,
+      /belongs to the cloud at https:\/\/batolin\.example\.com.*\n.*reset-key/,
+    );
     assert.equal(existsSync(join(hubDir(home), "hub.json")), false);
   });
 });

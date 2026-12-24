@@ -63,6 +63,8 @@ function rig(
     /** hub.accept check's under_way. */
     underWay?: unknown;
     busy?: string;
+    /** The connection to the hub gone until device.connect is asked. */
+    down?: boolean;
     /** The state proposal.confirm answers (confirmed by default). */
     state?: string;
   } = {},
@@ -100,6 +102,7 @@ function rig(
   const ops: { op: string; params: Record<string, unknown> }[] = [];
   const local: { op: string; params: Record<string, unknown> }[] = [];
   const probed: string[] = [];
+  const isDown = () => o.down === true && !local.some((l) => l.op === "device.connect");
   const content = o.content ?? (() => contentOf());
   const inboxFor = (session: string) =>
     new UiInbox({
@@ -124,12 +127,15 @@ function rig(
         local.push({ op, params });
         if (op === "local.status") {
           if (o.accounts === "fails") throw new RequestError({ code: "internal", message: "x" });
-          return { configured_accounts: o.accounts ?? [] };
+          const cloud = { state: isDown() ? "offline" : "connected" };
+          return { configured_accounts: o.accounts ?? [], cloud };
         }
+        if (op === "device.connect") return {};
         if (params["check"] === true) return { under_way: o.underWay ?? null };
         return { address: "192.168.1.20:7443", fingerprint: "F", epoch: 2, pid: 99 };
       },
       control: async (op, params = {}) => {
+        if (isDown()) throw new RequestError({ code: "offline", message: "gone", sent: false });
         ops.push({ op, params });
         if (op === "proposal.list") {
           return [
@@ -212,6 +218,25 @@ describe("the decision inbox (4.13)", () => {
     assert.match(page.title, /device\.revoke/);
     assert.ok(page.lines.some((l) => l.includes("laptop")));
     assert.deepEqual(page.widens, []);
+  });
+
+  // Fails if the page is not told whether a hand-over's target is this device (hub.accept is the
+  // way then, 5.11), or is told anything for another kind.
+  it("proposal.show: target_here, for a hand-over of the hub only", async (t) => {
+    let content = contentOf();
+    const { inbox, device } = rig(t, { content: () => content });
+    const here = async () => {
+      const shown = await inbox.request("proposal.show", { proposal_id: ID });
+      return (shown as Record<string, unknown>)["target_here"];
+    };
+    assert.equal(await here(), null);
+    content = contentOf({ kind: "hub.handover", params: { device, device_name: "box" } });
+    assert.equal(await here(), true);
+    content = contentOf({ kind: "hub.handover", params: { device: "Z".repeat(43) } });
+    assert.equal(await here(), false);
+    // A device.revoke names a device too: not a hand-over.
+    content = contentOf({ params: { device, device_name: "box" } });
+    assert.equal(await here(), null);
   });
 
   // Fails if a line.rules proposal's changes that may give more than before are not given apart
@@ -422,6 +447,33 @@ describe("hub.accept from the page (4.13, 5.11)", () => {
     assert.equal(t1?.params["port"], 7443);
     const listen = t1?.params["listen"] as { address: string } | undefined;
     assert.equal(listen?.address, "192.168.1.20");
+  });
+
+  // Fails if, the connection just gone, taking over fails with offline at once instead of having
+  // the device connect and going on: the hand-over confirmed or under way; if it waits when the
+  // old hub is needed no more; or if the page's other requests, asked again and again, wait too.
+  it("the connection just gone: connected again, then taken over", async (t) => {
+    let content: Record<string, unknown> = {};
+    const connects = (r: ReturnType<typeof rig>) =>
+      r.local.filter((l) => l.op === "device.connect").length;
+    const first = rig(t, { content: () => content, down: true });
+    content = handover(first.device);
+    assert.equal(await code(first.inbox.request("hub.accept", accept(content))), null);
+    assert.deepEqual([connects(first), taken(first.local).length], [1, 1]);
+    for (const [stage, asked] of [
+      ["committing", 1],
+      ["committed", 0],
+    ] as const) {
+      const underWay = { proposal_id: ID, stage };
+      const r = rig(t, { content: () => content, down: true, underWay });
+      assert.equal(await code(r.inbox.request("hub.accept", accept(content))), null, stage);
+      assert.deepEqual([connects(r), taken(r.local).length], [asked, 1], stage);
+      const at = (op: string) => r.local.findIndex((l) => l.op === op && !l.params["check"]);
+      assert.ok(asked === 0 || at("device.connect") < at("hub.accept"), "waited for first");
+    }
+    const list = rig(t, { down: true });
+    assert.equal(await code(list.inbox.request("proposals.list", {})), "offline");
+    assert.equal(connects(list), 0);
   });
 
   // Fails if a hand-over to another device, or a proposal of another kind, is confirmed or taken

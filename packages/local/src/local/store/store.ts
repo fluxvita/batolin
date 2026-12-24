@@ -6,6 +6,7 @@ import { openDatabase } from "../../sqlite.ts";
 import { CloudLines } from "./cloud-lines.ts";
 import { CloudNotices } from "./cloud-notices.ts";
 import { Identities } from "./identities.ts";
+import { Joins } from "./joins.ts";
 import { LauncherRecords } from "./launcher.ts";
 import { Messaging, type NewDelivery } from "./messaging.ts";
 import { MIGRATIONS } from "./schema.ts";
@@ -138,6 +139,8 @@ export const SHORT_ID_MIN = 4;
 export class Store {
   /** Seats, instances, sources and credentials. */
   readonly identities: Identities;
+  /** The sessions that joined a seat, and those that left one (4.2). */
+  readonly joins: Joins;
   /** The launcher's records (4.8). */
   readonly launcher: LauncherRecords;
   /** Subscriptions, caps, deliveries and host tags (4.4, 4.6, 4.10). */
@@ -173,6 +176,7 @@ export class Store {
     this.now = now;
     this.identities = new Identities(db, now);
     this.launcher = new LauncherRecords(db);
+    this.joins = new Joins(db);
     this.messaging = new Messaging(db, now);
     this.usage = new UsageRecords(db, now);
     this.cloudLines = new CloudLines(db, now);

@@ -15,8 +15,9 @@ import {
 import { HOST as DSH, HOST_PROCESS as DSH_PROCESS } from "../adapters/dsh/declaration.ts";
 import {
   ancestors,
+  type CommandProcess,
+  type CommandTable,
   type HostProcess,
-  type ProcessEntry,
   type ProcessTable,
   runsSessions,
 } from "./proctree.ts";
@@ -38,21 +39,22 @@ export const BUILTIN_HOST_PROCESS: readonly KnownHost[] = [
 
 /** The host whose sessions run in the process `e`, by its features (4.2); null for none. */
 export function hostByFeatures(
-  e: ProcessEntry,
+  e: CommandProcess,
   hosts: readonly KnownHost[] = BUILTIN_HOST_PROCESS,
 ): string | null {
   return hosts.find((h) => runsSessions(e.exe, e.args, h.hostProcess))?.host ?? null;
 }
 
 /**
- * Whether a process above `pid` runs some builtin host's sessions. `pid` itself is the command
- * that asks, not one.
+ * Whether a process above `pid` runs some builtin host's sessions, `commands` being theirs. One
+ * whose command line could not be read counts as one that does. `pid` itself is the command that
+ * asks, not one.
  */
-export function insideHost(table: ProcessTable, pid: number): boolean {
+export function insideHost(table: ProcessTable, commands: CommandTable, pid: number): boolean {
   return ancestors(table, pid)
     .slice(1)
     .some((p) => {
-      const e = table.get(p);
-      return e !== undefined && hostByFeatures(e) !== null;
+      const e = commands.get(p);
+      return e === undefined || hostByFeatures(e) !== null;
     });
 }

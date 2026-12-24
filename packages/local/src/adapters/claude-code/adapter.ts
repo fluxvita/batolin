@@ -599,7 +599,10 @@ export class ClaudeCodeAdapter {
       ...entry,
       host_env: read.source.get(entry.session_id) ?? {},
     }));
-    await this.tryRequest("adapter.sessions", { sessions, listed: read.listedEnvs });
+    await this.tryRequest("adapter.sessions", {
+      ...{ sessions, listed: read.listedEnvs },
+      scan_started_at: Math.floor(seq),
+    });
     this.learnEnvironments(read);
 
     const current = [...before.values()].filter((o) => this.owned.get(key(o.ref)) === o);
@@ -809,8 +812,17 @@ export class ClaudeCodeAdapter {
         return; // handed over at the socket (4.14)
       }
       if (result.status === "uncertain") {
-        // Some bytes may have reached the host: not a definite failure, so no ack.
+        // Some bytes may have reached the host: not a definite failure (it would be sent again),
+        // and never to be known: unconfirmed (4.14), so the sender hears and its place is free.
         this.o.log(`${what}: uncertain (${result.reason}: ${result.detail})`);
+        await this.tryRequest("inbox.ack", {
+          line: event.line,
+          seat: event.seat,
+          instance: event.instance,
+          ids: event.ids,
+          stage: "unconfirmed",
+          reason: result.reason,
+        });
         return;
       }
       this.o.log(`${what}: failed (${result.reason}: ${result.detail})`);

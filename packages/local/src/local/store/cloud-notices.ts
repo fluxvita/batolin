@@ -29,6 +29,18 @@ export interface Notice {
    * user.reset: the device it was confirmed on (`by`), or null.
    */
   method: string | null;
+  /** confirm_key.added: which key, when the hub said (an older one does not). */
+  key?: NoticeKey;
+}
+
+/** The confirm key a confirm_key.added notice is of (5.11). */
+export interface NoticeKey {
+  /** The device it is, by its id. */
+  device_id: string;
+  /** The public key's RFC 7638 thumbprint. */
+  key: string;
+  /** Whether it is the first the hub has of that device. */
+  first: boolean;
 }
 
 /** A notice as kept: when it came, and when the command line showed it. */
@@ -49,8 +61,8 @@ export class CloudNotices {
     this.stmt = {
       insert: db.prepare(
         `INSERT OR IGNORE INTO cloud_notices
-           (device_id, seq, event, at, device_name, method, received_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+           (device_id, seq, event, at, device_name, method, received_at, key_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       ),
       seqsFrom: db.prepare(
         "SELECT seq FROM cloud_notices WHERE device_id = ? AND seq > ? ORDER BY seq",
@@ -95,6 +107,7 @@ export class CloudNotices {
       n.device_name,
       n.method,
       this.now(),
+      n.key === undefined ? null : JSON.stringify(n.key),
     );
     return Number(r.changes) > 0;
   }
@@ -163,6 +176,7 @@ export class CloudNotices {
       at: r["at"] as number,
       device_name: (r["device_name"] as string | null) ?? null,
       method: (r["method"] as Notice["method"]) ?? null,
+      ...(typeof r["key_json"] === "string" ? { key: JSON.parse(r["key_json"]) as NoticeKey } : {}),
       received_at: r["received_at"] as number,
       shown_at: null,
     }));

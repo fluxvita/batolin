@@ -92,6 +92,9 @@ describe("batolin local status", () => {
     // A random identifier (accounts.json, 4.13).
     const ref = s.configured_accounts[0]?.account_ref;
     assert.match(ref ?? "", /^[A-Za-z0-9_-]{22}$/);
+    // This process's name as the system gives it (node, or its thread's on some).
+    const { command } = s.connections.operator.top[0];
+    assert.ok(typeof command === "string" && command !== "" && !command.includes("/"), command);
     assert.deepEqual(
       { ...s, started_at: undefined },
       {
@@ -133,9 +136,19 @@ describe("batolin local status", () => {
         // No adapter is online: no resident process is read.
         resident_processes: [],
         paused_accounts: [],
+        joins_refused: [],
+        unclaimed_names: [],
         // No wildcard seat in the configuration (4.8).
         wildcard_seats: [],
         remote_wildcard_seats: [],
+        declared_elsewhere: [],
+        // This connection, an operator's (4.14).
+        connections: {
+          operator: { open: 1, max: 256, top: [{ pid: process.pid, command, open: 1 }] },
+          sessions: { open: 0, max: 256, top: [] },
+          adapters: { open: 0, max: 32, top: [] },
+          waiting: { open: 0, max: 64, top: [] },
+        },
         // No cloud.json: not joined to a cloud.
         cloud: {
           state: "none",
@@ -362,10 +375,9 @@ describe("batolin seat unregister", () => {
     assert.equal(r.code, EXIT.ok, r.stderr);
     assert.equal(r.stdout, "unregistered seat ops\n");
     assert.equal((await run(["seat", "register", "ops"], env)).code, EXIT.ok, "the name is free");
-    assert.deepEqual(
-      JSON.parse((await run(["seat", "unregister", "ops", "--json"], env)).stdout),
-      {},
-    );
+    assert.deepEqual(JSON.parse((await run(["seat", "unregister", "ops", "--json"], env)).stdout), {
+      taken_by: null,
+    });
     const unknown = await run(["seat", "unregister", "nobody", "--json"], env);
     assert.equal(unknown.code, EXIT.error);
     assert.equal(JSON.parse(unknown.stdout).error.code, "not_found");
