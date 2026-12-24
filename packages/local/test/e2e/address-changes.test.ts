@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { freePort } from "../hub/ports.ts";
@@ -26,7 +26,11 @@ describe("a computer's addresses change, every part a process of its own", {
     const box = all.device("box");
     const laptop = all.device("laptop");
     const file = join(all.root, "laptop-network.json");
-    const network = (o: Record<string, string>) => writeFileSync(file, JSON.stringify(o));
+    const network = (o: Record<string, string>) => {
+      // Put in place whole: half a list read by a process would be no address at all.
+      writeFileSync(`${file}.new`, JSON.stringify(o));
+      renameSync(`${file}.new`, file);
+    };
     network({ en0: "192.168.77.2", awdl0: "fe80::1" });
     laptop.also("./own-network.ts", { BL_E2E_NETWORK: file });
     const port = await freePort("127.0.0.1");
