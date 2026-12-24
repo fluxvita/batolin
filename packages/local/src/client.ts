@@ -757,7 +757,10 @@ async function spawnAndConnect(paths: Paths, signal?: AbortSignal): Promise<Sock
     }
     await sleep(20);
   }
-  throw new LocalUnavailable(`the local process did not come up within ${SPAWN_WAIT_MS} ms`);
+  // Not killed: it goes on starting. Nothing was asked of it yet, so the command may run again.
+  throw new LocalUnavailable(
+    `the local process did not come up within ${SPAWN_WAIT_MS} ms; it may still be starting: run the command again`,
+  );
 }
 
 async function pollSocket(
