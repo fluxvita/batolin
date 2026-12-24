@@ -17,12 +17,13 @@ import { declaration as claudeCode } from "../adapters/claude-code/declaration.t
 import { declaration as dsh } from "../adapters/dsh/declaration.ts";
 import { type WildcardSeat, wildcardMatches } from "../protocol/config.ts";
 import { isSessionArgv } from "./seat-defaults.ts";
+import type { SandboxFacts } from "./writable.ts";
 
 /** The longest prompt a session's seat may have (bytes, UTF-8; guardrail). */
 export const PROMPT_MAX_BYTES = 8 * 1024;
 
 /** What a seat is judged by: its host adapter's declaration (4.14 `hello`). */
-export interface SeatHostFacts {
+export interface SeatHostFacts extends SandboxFacts {
   account_env: readonly string[];
   session_permission_modes?: readonly string[];
   default_account?: "implicit" | "explicit";
@@ -59,6 +60,23 @@ export function builtinSeatFacts(host: string): SeatHostFacts | undefined {
     default:
       return undefined;
   }
+}
+
+/**
+ * How a host's seats are sandboxed (4.8, 4.11): what its adapter declared, and for one batolin has
+ * an adapter for, what batolin knows itself. A declaration that says less, an external adapter's or
+ * one kept from an older version, does not loosen it.
+ */
+export function sandboxFacts(host: string, declared: SandboxFacts | undefined): SandboxFacts {
+  const known = builtinSeatFacts(host);
+  const mode = known?.default_permission_mode ?? declared?.default_permission_mode;
+  return {
+    sandbox_write_modes: [
+      ...(known?.sandbox_write_modes ?? []),
+      ...(declared?.sandbox_write_modes ?? []),
+    ],
+    ...(mode === undefined ? {} : { default_permission_mode: mode }),
+  };
 }
 
 /** The start.options a session may set, by host. */

@@ -49,6 +49,15 @@ export const SKIP_PERMISSION_MODES = ["danger-full-access"] as const;
 /** The read-only preset (4.13, 4.14 `read_only_permission_modes`). */
 export const READ_ONLY_PERMISSION_MODES = ["read-only"] as const;
 
+/** The preset that is a sandbox which can write the working directory (4.8). */
+export const SANDBOX_WRITE_MODES = ["workspace-write"] as const;
+
+/** dsh's own variable for it, which some profiles read. */
+export const MODE_VARIABLE = "DSH_PERMISSION_MODE";
+
+/** dsh's own when a seat names none: its `sdk` template's, which batolin's profile is made from. */
+export const DEFAULT_PERMISSION_MODE = "workspace-write";
+
 /** The presets a session may declare a seat with (4.13): only the strictest. */
 export const SESSION_PERMISSION_MODES = ["read-only"] as const;
 
@@ -78,6 +87,8 @@ export function declaration(): AdapterDeclaration {
     skip_permission_modes: [...SKIP_PERMISSION_MODES],
     read_only_permission_modes: [...READ_ONLY_PERMISSION_MODES],
     session_permission_modes: [...SESSION_PERMISSION_MODES],
+    sandbox_write_modes: [...SANDBOX_WRITE_MODES],
+    default_permission_mode: DEFAULT_PERMISSION_MODE,
     open_command: null,
     host_tags: [],
     instances: "per_batch",

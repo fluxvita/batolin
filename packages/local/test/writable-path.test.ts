@@ -15,8 +15,11 @@ import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { shortenedChecks } from "../src/cli/commands/doctor.ts";
 import { builtinEnv } from "../src/local/builtin-adapters.ts";
+import { builtinSeatFacts } from "../src/local/seat-session.ts";
 import { absolutePath, NO_BATOLIN, seatEnv } from "../src/local/writable.ts";
 import { writeFileSync } from "./helpers.ts";
+
+const facts = builtinSeatFacts("dsh");
 
 function place(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "bl-path-")));
@@ -30,7 +33,7 @@ function place(t: TestContext) {
       "dsh",
       { argv: ["/x/dsh"], cwd: at("work"), permission_mode: mode },
       { TMPDIR: at("scratch"), PATH: entries.join(":"), ...more },
-      { entryDir: at("work/data"), hostExe: null, tmp: at("tmp") },
+      { facts, entryDir: at("work/data"), hostExe: null, tmp: at("tmp") },
     );
   return { at, seat };
 }
@@ -102,9 +105,10 @@ describe("PATH of a seat whose sandbox writes", () => {
     }
     assert.equal(seat(entries, {}, "workspace-write").env["PATH"], "/bin");
     const start = { argv: ["x"], cwd: at("work"), permission_mode: null };
-    const o = { entryDir: at("tools"), hostExe: null, tmp: at("tmp") };
+    const o = { facts, entryDir: at("tools"), hostExe: null, tmp: at("tmp") };
     const path = { PATH: entries.join(":") };
-    assert.deepEqual(seatEnv("claude-code", start, path, o), { env: path, left: "" });
+    const other = { ...o, facts: builtinSeatFacts("claude-code") };
+    assert.deepEqual(seatEnv("claude-code", start, path, other), { env: path, left: "" });
     assert.deepEqual(seatEnv("dsh", start, { A: "1" }, o), { env: { A: "1" }, left: "" });
   });
 
@@ -150,7 +154,12 @@ describe("PATH of a seat whose sandbox writes", () => {
     const got = (entries: string[], entryDir = entry, argv0 = "dsh", hostExe?: string) => {
       const start = { argv: [argv0], cwd: at("work"), permission_mode: null };
       const env = { PATH: entries.join(":") };
-      const r = seatEnv("dsh", start, env, { entryDir, hostExe: hostExe ?? null, tmp: at("tmp") });
+      const r = seatEnv("dsh", start, env, {
+        facts,
+        entryDir,
+        hostExe: hostExe ?? null,
+        tmp: at("tmp"),
+      });
       return [r.env["PATH"], r.left];
     };
     assert.deepEqual(got(["/nowhere"]), ["/nowhere", ""], "nothing left out: as it was");
