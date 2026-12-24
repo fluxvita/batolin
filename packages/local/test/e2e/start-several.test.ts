@@ -13,7 +13,7 @@ import { CHECK_CODE, cloud, seat, seats } from "./steps.ts";
 const DOWN = "\x1b[B";
 /** The first question, answered with its `n`th choice (0: not now). */
 const several = (n: number): Answer => ({
-  when: /Several computers used together\?\n(.*\n){3}$/,
+  when: /Several computers used together\?\n(.*\n){4}$/,
   type: DOWN.repeat(n),
 });
 /** A passphrase asked; what is said beside the prompt may come after it. */
@@ -176,10 +176,8 @@ describe("start --several, two computers from nothing", { skip: NOT_AMONG_FEW },
     });
 
     await all.step("a plain start says nothing more of several computers", async () => {
-      const r = await laptop.cli(["start"], {
-        ms: 120_000,
-        answers: [{ when: /Add a path[\s\S]*$/, type: "\r" }],
-      });
+      // Nor asks anything at all: nothing new was found (0049).
+      const r = await laptop.cli(["start"], { ms: 120_000, answers: [] });
       assert.equal(r.code, 0, r.all);
       assert.match(r.all, /Next: in each session/);
       assert.doesNotMatch(r.all, /everal computers/);

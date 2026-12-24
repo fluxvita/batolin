@@ -44,12 +44,12 @@ btl start
 装上之后什么都不会自己起来；其余的由 `btl start` 来做，重复执行结果一样（升级之后、加了 Claude 账号之后都再执行一次）：
 
 1. 拉起 batolin 的本机进程，或者把另一个版本的本机进程换掉。
-2. 列出你的 Claude 账号：默认账号（`~/.claude`）、之前接入过的、正在跑的 Claude Code 会话用的账号，以及主目录下看起来像账号的目录（列出来，但不勾选）。用方向键移动、空格切换勾选、回车确定；最后一项用来加上它没找到的账号的路径。按 Ctrl-C 或 Ctrl-D 放弃，什么都不改。每个接入的账号都写进 batolin 的配置（`~/.batolin/config.json` 的 `adapters.claude-code.scan`），并在它的 `settings.json` 里装上 batolin 的 hook（先备份）。hook 在会话开始时告诉会话怎么用 batolin，并让消息等到它下一轮开始时再送进去，不打断它。每个账号还会放一份 batolin 的 skill（在它配置目录里的 `skills/batolin/SKILL.md`）：任务和把活交给别的会话有关时，Claude Code 会读它，它再让会话去看 `batolin guide`。
-3. 只在第一次问当前 line：你不写 line 时你的命令作用于它（回车就是 `default`；会话里的命令不写 line 时作用于 `default`，所以 Agent 要写明 line，例如 `btl status <line>`）；它和你在哪个目录里执行无关。并为这条 line 写出默认的规则文件（`~/.batolin/lines/<line>/rules.json`）。以后再执行只显示当前 line；用 `btl line use <line>` 换。
+2. 列出你的 Claude 账号：默认账号（`~/.claude`）、之前接入过的、正在跑的 Claude Code 会话用的账号，以及主目录下看起来像账号的目录（列出来，但不勾选）。用方向键移动、空格勾选、回车确定；最后一项用来加上它没找到的账号的路径。默认账号和以前接入过的不能在这里取消（拿掉用 `btl account rm`）。找到的别的宿主（Antigravity、dsh）各问一次，默认是 No。这些和第 3 步都问完才开始写：在其中哪一问按 Ctrl-C 或 Ctrl-D 都是放弃，什么都不改。已经接入的不再问。每个接入的账号都写进 batolin 的配置（`~/.batolin/config.json` 的 `adapters.claude-code.scan`），并在它的 `settings.json` 里装上 batolin 的 hook（先备份）。hook 在会话开始时告诉会话怎么用 batolin，并让消息等到它下一轮开始时再送进去，不打断它。每个账号还会放一份 batolin 的 skill（在它配置目录里的 `skills/batolin/SKILL.md`）：任务和把活交给别的会话有关时，Claude Code 会读它，它再让会话去看 `batolin guide`。
+3. 只在第一次请你选一条默认的 line（Pick a default line），也就是当前 line：你不写 line 时你的命令作用于它（回车就是 `default`；会话里的命令不写 line 时作用于 `default`，所以 Agent 要写明 line，例如 `btl status <line>`）；它和你在哪个目录里执行无关。并为这条 line 写出默认的规则文件（`~/.batolin/lines/<line>/rules.json`）。以后再执行只显示当前 line；用 `btl line use <line>` 换。
 4. 检查一切（`btl doctor`），列出错误和警告，提示有几条说明（用 `btl doctor` 看），并说下一步做什么。
 5. 在你自己的终端里、检查没有发现错误时，问一次你是不是几台电脑一起用。回车是「Not now」（现在不用）；别的选项见第 8 节，以后随时用 `btl start --several` 回到这一步。
 
-如果有 Antigravity 的数据目录（`~/.gemini/antigravity` 或 `~/.gemini/antigravity-cli`），列表里还有一项 `Antigravity (one login: the app and agy)`，除非以前接入过，否则不勾选；选中它做什么见第 7 节。还没打开过 Antigravity（没有 `~/.gemini/config`）时，它照样列出并写明原因，但不能勾选。
+如果有 Antigravity 的数据目录（`~/.gemini/antigravity` 或 `~/.gemini/antigravity-cli`），还会问一次「Should batolin work with Antigravity too?」，以前接入过的不问；答 Yes 会做什么见第 7 节。还没打开过 Antigravity（没有 `~/.gemini/config`）时，它不问，只写明原因。
 
 不在终端里时（例如 Claude Code 会话替你执行时），它什么都不问：`btl start --yes` 接入它本来会勾选的那些（默认账号、之前接入过的、正在跑的 Claude Code 会话用的账号），`--account <配置目录>`（可以重复）指定账号，`--line <line>` 指定 line。不在终端里时它从不接入 Antigravity；要接入用 `btl account add --host antigravity --yes`（第 7 节）。
 
@@ -171,7 +171,7 @@ btl seat add tester --host claude-code --cwd /home/alice/projects/app
 
 **谁来做**：接不接入 Antigravity 由你选；你吩咐了，Agent 可以替你执行命令。对话当哪个席位由你说。
 
-Antigravity 只有一个登录，桌面应用和命令行 `agy` 共用，所以 batolin 把它当成一个账号。先打开一次 Antigravity（应用或 `agy`）：接入要用到它的配置目录 `~/.gemini/config`，还没有时会停下并说明。然后在 `btl start` 里选中它（第 2 节）就接入了，或者：
+Antigravity 只有一个登录，桌面应用和命令行 `agy` 共用，所以 batolin 把它当成一个账号。先打开一次 Antigravity（应用或 `agy`）：接入要用到它的配置目录 `~/.gemini/config`，还没有时会停下并说明。然后在 `btl start` 问到它时答 Yes（第 2 节）就接入了，或者：
 
 ```sh
 btl account add --host antigravity --yes
@@ -254,7 +254,7 @@ btl account add --host dsh --profile web
 
 它接入 `~/.dsh` 这个 dsh 账号，并用 dsh 自己的 `dsh plugin` 命令把 batolin 的 dsh 插件装进你指定的 profile：你打开 dsh 的 web 用的那一个（这里是 `web`）。batolin 靠这个插件看到你在那里开的会话。它先列出要改什么，问一次。别的 `DSH_HOME` 就写出它的目录：`btl account add --host dsh <DSH_HOME> --profile web`。不带 `--profile` 时只接入账号：batolin 启动的席位能用，你自己开的会话看不到。`btl account rm --host dsh` 把它拿掉，插件一起拿掉；`btl uninstall` 也会。
 
-`~/.dsh` 是你日常用的 dsh，所以只有你自己接入它，它才算一个账号。`btl start` 会列出 dsh，不勾选；接入别的 `DSH_HOME` 也不会顺带接入 `~/.dsh`。
+`~/.dsh` 是你日常用的 dsh，所以只有你自己接入它，它才算一个账号。`btl start` 会问要不要接入 dsh，默认是 No；接入别的 `DSH_HOME` 也不会顺带接入 `~/.dsh`。
 
 **有消息才启动的席位**，同第 6 节，写明 dsh 要用的提供方和模型：
 
