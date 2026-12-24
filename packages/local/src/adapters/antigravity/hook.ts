@@ -36,6 +36,8 @@ export const HOOK_BUDGET_MS = 1500;
 /** The fields of the host's hook input the hook uses (Antigravity's hooks reference). */
 export interface AntigravityInput {
   conversationId: string | null;
+  /** The top-level conversation's; another than `conversationId` in a subagent's. */
+  rootConversationId: string | null;
   invocationNum: number | null;
   fullyIdle: boolean | null;
 }
@@ -44,10 +46,12 @@ export function parseInput(raw: unknown): AntigravityInput | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
   const id = r["conversationId"];
+  const root = r["rootConversationId"];
   const n = r["invocationNum"];
   const idle = r["fullyIdle"];
   return {
     conversationId: typeof id === "string" && id !== "" ? id : null,
+    rootConversationId: typeof root === "string" && root !== "" ? root : null,
     invocationNum: typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : null,
     fullyIdle: typeof idle === "boolean" ? idle : null,
   };
@@ -92,6 +96,12 @@ export async function runAntigravityHook(deps: AntigravityHookDeps): Promise<str
     if (identity.kind === "none") return nothingFor(event);
     const input = parseInput(await readHookInput(deps.stdin, left()));
     if (input === null) return nothingFor(event);
+    // A subagent's conversation is no seat, and its process is that of the one it works for: its
+    // turns are not said to be that process's (4.11). Not told before agy 1.5.22.
+    const { conversationId, rootConversationId: root } = input;
+    if (conversationId !== null && root !== null && root !== conversationId) {
+      return nothingFor(event);
+    }
     const sessionId =
       input.conversationId ??
       SESSION_ENV.map((n) => deps.env[n]).find((v) => v !== undefined && v !== "") ??
