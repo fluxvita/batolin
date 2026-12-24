@@ -3942,8 +3942,10 @@ describe("adapter.publish (4.14, decision 0039)", () => {
         instance: orch,
         subject: "seat.dev",
         body: "please look",
+        notify: true,
       }),
-    ) as { id: string };
+    ) as { id: string; notify?: boolean };
+    assert.equal(sent.notify, true, "told when dev has finished (4.14)");
     const stored = s.store.getMessage(sent.id);
     assert.deepEqual(stored?.from, { kind: "seat", name: "orch", instance: orch });
     assert.equal(stored?.origin, "session");

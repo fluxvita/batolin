@@ -39,7 +39,7 @@ describe("what a seat's own endpoint takes", () => {
     assert.deepEqual(
       Object.entries(ALLOWED).map(([op, params]) => `${op}: ${params.join(" ")}`),
       [
-        "msg.publish: subject body deliver reply_to refs mark",
+        "msg.publish: subject body deliver reply_to refs mark notify",
         "msg.get: message_id as mark_read",
         "msg.recent: subject limit before",
         "inbox.take: at max_bytes wait_ms",

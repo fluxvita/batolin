@@ -52,7 +52,16 @@ Finding the seat to hand work to
   seat's prefix there, do not register that name and do not declare a seat yourself: tell your
   user. It may need to be declared on another device.
 
-Wait for that seat to finish
+Hear when that seat has finished
+  batolin send <seat> --notify - <<'E'
+  <the message>
+  E
+  Then end your turn, or go on with other work: a message from system tells you when the seat has
+  finished the turn your message went into, or that it did not get there, and before that if the
+  seat is stuck. If the seat replies to you, that is all you get. Only for a seat on this device.
+  That a turn is finished does not say the work is right: look at it.
+
+Wait for that seat to finish, when you need the result in this turn
   batolin wait <seat> --until idle --after <message id>
   With --after, only the states after the seat has started on that message count (it began a
   turn with it, or read it), so a seat that is idle before taking your message up does not end
