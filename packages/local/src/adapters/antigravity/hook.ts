@@ -40,6 +40,10 @@ export interface AntigravityInput {
   rootConversationId: string | null;
   invocationNum: number | null;
   fullyIdle: boolean | null;
+  /** Stop: this turn goes on already because a hook asked for it. */
+  continuationActive: boolean;
+  /** Stop: why the turn ended. */
+  terminationReason: string | null;
 }
 
 export function parseInput(raw: unknown): AntigravityInput | null {
@@ -49,11 +53,14 @@ export function parseInput(raw: unknown): AntigravityInput | null {
   const root = r["rootConversationId"];
   const n = r["invocationNum"];
   const idle = r["fullyIdle"];
+  const why = r["terminationReason"];
   return {
     conversationId: typeof id === "string" && id !== "" ? id : null,
     rootConversationId: typeof root === "string" && root !== "" ? root : null,
     invocationNum: typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : null,
     fullyIdle: typeof idle === "boolean" ? idle : null,
+    continuationActive: r["continuationActive"] === true,
+    terminationReason: typeof why === "string" ? why : null,
   };
 }
 
@@ -67,6 +74,10 @@ export function renderInject(text: string | null): string {
 
 /** Output for Stop: stopping allowed, said explicitly. */
 export const STOP_OUTPUT = `${JSON.stringify({ decision: "stop" })}\n`;
+
+/** What a conversation that waits in its window for its messages is told when nothing waits (4.11). */
+export const WAIT_AGAIN =
+  "batolin: nothing waits for this conversation's messages in this window now. Run batolin listen, in the background (do not wait for it), then end your turn. To wait here no more: batolin listen --off";
 
 /** The output that changes nothing for `event`. */
 export function nothingFor(event: string): string {
@@ -160,7 +171,22 @@ export async function runAntigravityHook(deps: AntigravityHookDeps): Promise<str
     if (left() > 0) {
       const observed: { turn: "end"; background_tasks?: number } = { turn: "end" };
       if (input.fullyIdle !== null) observed.background_tasks = input.fullyIdle ? 0 : 1;
-      await deps.exchange({ hello, requests: [{ op: "seat.report", seq, observed }] }, left());
+      // Reminded once a turn, and not in one a person broke off.
+      const asks = !input.continuationActive && input.terminationReason !== "USER_CANCELED";
+      const replies = await deps.exchange(
+        {
+          hello,
+          requests: [
+            { op: "seat.report", seq, observed },
+            ...(asks ? [{ op: "seat.listen" as const, due: true as const }] : []),
+          ],
+        },
+        left(),
+      );
+      const due = replies[1];
+      if (due?.ok === true && (due.result as { due?: unknown } | null)?.due === true) {
+        return `${JSON.stringify({ decision: "continue", reason: WAIT_AGAIN })}\n`;
+      }
     }
     return STOP_OUTPUT;
   } catch {

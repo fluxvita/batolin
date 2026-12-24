@@ -4,6 +4,7 @@
 
 import type { Client } from "../../client.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { listenHere, onlyAgy } from "../listening.ts";
 import { noSuchLine } from "../new-line.ts";
 import { visible } from "../picker.ts";
 import { sessionHint } from "../session-env.ts";
@@ -54,14 +55,16 @@ interface Joined {
 }
 
 /** What an Antigravity conversation has to know of its messages, now that it is a seat (4.11). */
-function antigravityLines(r: Joined): string[] {
+function antigravityLines(r: Joined, listens: boolean): string[] {
   if (r.push === undefined) return [];
-  if (r.push.length > 0) return [WOKEN_APART];
+  if (r.push.length > 0) return listens ? [] : WOKEN_APART;
   return r.recorded === null ? [LOOKED_FOR, ...NOT_WOKEN] : NOT_WOKEN;
 }
 /** batolin wakes it with an agy of its own: research/antigravity-probes §5, §10. */
-const WOKEN_APART =
-  "a message wakes this conversation in an agy of its own: a window that is open on it shows that turn only when you enter the conversation again";
+const WOKEN_APART = [
+  "a message wakes this conversation in an agy of its own: a window that is open on it shows that turn only when you enter the conversation again",
+  "to have messages handled in this window instead, run batolin listen in the background, once your user wants that: tell them; it costs a model call more for each message that needs no answer",
+];
 const LOOKED_FOR =
   "batolin still looks for this conversation in Antigravity's lists: batolin status shows later whether messages wake it; until then:";
 /**
@@ -82,14 +85,16 @@ function takenFrom({ session_name: by, closed_since: at, reply_blocked, queued }
 export const join: Command = {
   name: "join",
   summary: "make this session a seat on a line (run by the session itself)",
-  usage: "batolin join <line>:<name> [--new-line]",
-  options: { "new-line": { type: "boolean" } },
+  usage: "batolin join <line>:<name> [--new-line] [--listen]",
+  options: { "new-line": { type: "boolean" }, listen: { type: "boolean" } },
   async run(ctx, { values, positionals }) {
     if (positionals.length !== 1) throw new UsageError("give <line>:<name>");
     const { line, name } = seatTarget(positionals[0] as string);
     if (line === null || ctx.line !== undefined) {
       throw new UsageError("give the line with the name, <line>:<name>, not by --line");
     }
+    const listens = values["listen"] === true;
+    if (listens) onlyAgy(ctx, "--listen");
     const client = await ctx.connect();
     forSessions(client, "join");
     let r: Joined;
@@ -127,14 +132,14 @@ export const join: Command = {
                     others.length > OTHERS_MAX ? `, and ${others.length - OTHERS_MAX} more` : ""
                   }`,
             ]),
-        ...(agy ? antigravityLines(r) : []),
+        ...(agy ? antigravityLines(r, listens) : []),
         ...(r.recorded === false && !(agy && r.push?.length === 0)
           ? ["closed and opened again, it has to join again: it is not remembered as this seat"]
           : []),
         "how to work with batolin: batolin guide",
       ].join("\n"),
     );
-    return EXIT.ok;
+    return listens ? listenHere(ctx) : EXIT.ok;
   },
 };
 

@@ -53,7 +53,9 @@ import { hubHandoverCommand } from "./commands/hub-handover.ts";
 import { hubRemove } from "./commands/hub-remove.ts";
 import { join, leave } from "./commands/join.ts";
 import { lineInit, lineLs, lineUse } from "./commands/line.ts";
+import { lineKeep, lineRemove } from "./commands/line-remove.ts";
 import { lineShare } from "./commands/line-share.ts";
+import { listen } from "./commands/listen.ts";
 import { localStatus, localStop } from "./commands/local.ts";
 import { log } from "./commands/log.ts";
 import { msgGet } from "./commands/msg.ts";
@@ -121,7 +123,10 @@ export const COMMANDS: readonly Command[] = [
   join,
   leave,
   lineInit,
+  lineKeep,
   lineLs,
+  lineRemove,
+  listen,
   lineUse,
   lineShare,
   localStatus,

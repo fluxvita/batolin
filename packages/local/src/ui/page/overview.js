@@ -85,6 +85,7 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  *   seenPairs: Set<string>,
  *   localDevice: string,
  *   me: string,
+ *   localAccounts?: readonly Record<string, unknown>[],
  *   lens: "flow" | "perm",
  *   permActor: string,
  *   permAnimateDraw?: boolean,
@@ -207,7 +208,7 @@ export function renderTerritoryCanvas(ctx) {
         item.reason === "failed"
           ? "fail"
           : item.reason === "blocked"
-            ? (item.priority ?? "P1")
+            ? item.priority
             : item.reason === "ask"
               ? "waiting"
               : item.pct !== null
@@ -216,7 +217,9 @@ export function renderTerritoryCanvas(ctx) {
       topRow.append(
         avEl,
         te(doc, "span", item.title, { className: "attn-card-name" }),
-        te(doc, "span", tagText, { className: "attn-tag" }),
+        ...(tagText !== null && tagText !== ""
+          ? [te(doc, "span", tagText, { className: "attn-tag" })]
+          : []),
       );
       card.append(topRow, te(doc, "div", clip(item.subtitle, 76), { className: "attn-card-sub" }));
 
@@ -270,6 +273,17 @@ export function renderTerritoryCanvas(ctx) {
         .join(","),
       ctx.primarySeats ? [...ctx.primarySeats].sort().join(",") : "",
       ctx.wildcardDevices ? [...ctx.wildcardDevices].sort().join(",") : "",
+      Array.isArray(ctx.localAccounts)
+        ? ctx.localAccounts
+            .map((a) => {
+              const q = /** @type {Record<string, unknown> | undefined} */ (a["quota"]);
+              const wins = Array.isArray(q?.["windows"])
+                ? q["windows"].map((w) => String(w?.["used_percent"] ?? "")).join("/")
+                : "";
+              return `${String(a["account_ref"] ?? a["config_dir"] ?? "")}:${String(a["account_label"] ?? "")}:${String(q?.["state"] ?? "")}:${String(q?.["observed_at"] ?? q?.["since"] ?? "")}:${wins}`;
+            })
+            .join(",")
+        : "",
     ].join("|");
     const hit = TERRITORY_RENDER_CACHE.get(graphHost);
     if (hit !== undefined && hit.sig === sig && graphHost.firstChild !== null) {
@@ -296,7 +310,7 @@ export function renderTerritoryCanvas(ctx) {
     ctx.me,
     ctx.localDevice,
   );
-  const acctPools = accountQuotaPools(allObjs, ctx.me);
+  const acctPools = accountQuotaPools(allObjs, ctx.me, ctx.localAccounts);
   const permMatrix = isPerm
     ? evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.permActor)
     : null;
@@ -2234,19 +2248,26 @@ export function renderTerritoryCanvas(ctx) {
       ]
         .filter(Boolean)
         .join(" ");
+      const pathNote =
+        pool.accountPath !== null && pool.accountPath !== pool.label
+          ? ` (${pool.accountPath})`
+          : "";
       chip.title = visible(
-        `${pool.label} · seats: ${pool.seats.join(", ")} (click to lock highlight)`,
+        `${pool.label}${pathNote} · ${pool.detail} · seats: ${pool.seats.join(", ")} (click to lock highlight)`,
       );
-      const meter = doc.createElement("span");
-      meter.className = "ar-meter";
-      const fill = doc.createElement("i");
-      fill.style.width = `${pool.usedPct}%`;
-      meter.append(fill);
       const shortLbl = pool.label.replace(/^~\/\.?/, "").replace(/^gemini\//, "");
+      const quotaText = pool.observedLabel ? `${pool.sub} · ${pool.observedLabel}` : pool.sub;
+      chip.append(iconEl(doc, hostIconName(pool.host), { size: 12 }), te(doc, "span", shortLbl));
+      if (pool.usedPct !== null) {
+        const meter = doc.createElement("span");
+        meter.className = "ar-meter";
+        const fill = doc.createElement("i");
+        fill.style.width = `${pool.usedPct}%`;
+        meter.append(fill);
+        chip.append(meter);
+      }
       chip.append(
-        iconEl(doc, hostIconName(pool.host), { size: 12 }),
-        te(doc, "span", shortLbl),
-        meter,
+        te(doc, "span", quotaText, { className: "ar-quota" }),
         te(doc, "span", `×${pool.seats.length}`, { className: "ar-cnt" }),
       );
       chip.addEventListener("mouseenter", () => ctx.onHoverAccount(pool.id));
