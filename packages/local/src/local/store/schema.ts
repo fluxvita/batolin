@@ -719,10 +719,19 @@ const LINE_REMOVALS = `
   ) STRICT;
   -- The line's version when the message was queued (JSON), to tell it from one made again.
   ALTER TABLE cloud_outbox ADD COLUMN line_version TEXT;
+  -- done: when this computer had cleared the line by it; it is good for no other after that.
   CREATE TABLE removal_proposals (
     proposal_id TEXT PRIMARY KEY,
     line        TEXT NOT NULL,
-    at          INTEGER NOT NULL
+    at          INTEGER NOT NULL,
+    done        INTEGER
+  ) STRICT;
+  -- The lines here that were shared once and are not any more, each with its last version (JSON):
+  -- only such a one can be what a hub's line.removed is about. Gone with the line, so that one
+  -- made since under its name is not taken for it.
+  CREATE TABLE former_lines (
+    line    TEXT PRIMARY KEY,
+    version TEXT
   ) STRICT;
 `;
 

@@ -858,6 +858,8 @@ export class LocalProcess {
             // Only what is asked for makes a removed line again (4.2): once there, it is a line
             // like any other.
             there: (line) => store.lineRemovals.madeAgain(line),
+            // One made later under its name is not what was shared once (5.0).
+            gone: (line) => store.lineRemovals.notFormer(line),
             ...(extra.lineCheckTimers === undefined ? {} : { timers: extra.lineCheckTimers }),
           });
     const lineEvents = this.lineEvents;
@@ -1817,7 +1819,10 @@ export class LocalProcess {
       joined: (line) =>
         store.cloudLines.isJoined(line) ? { view: store.cloudLines.get(line)?.view ?? null } : null,
       currentLine: () => store.currentLine() ?? "default",
-      proposedFor: (proposal) => store.lineRemovals.proposalOf(proposal)?.line ?? null,
+      proposedFor: (proposal) => {
+        const p = store.lineRemovals.proposalOf(proposal);
+        return p === null || p.done ? null : p.line;
+      },
       proposalState: (proposal) => {
         const cloud = this.cloud;
         const channel =

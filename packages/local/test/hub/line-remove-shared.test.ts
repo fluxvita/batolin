@@ -87,7 +87,8 @@ it("only once the hub removed that very line; never one made again", {
     "nobody takes part in team",
   );
   assert.ok((await lines(laptop)).includes("team"));
-  assert.deepEqual(await laptop.queuedFor("team", "ops"), ["hello"]);
+  // What it had, beside batolin's word that the line was removed (which may be there already).
+  assert.ok((await laptop.queuedFor("team", "ops")).includes("hello"));
 
   // The name again, for another line: the old proposal is good for nothing.
   await run(box, ["line", "init", "team"]);

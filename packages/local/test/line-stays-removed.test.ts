@@ -90,6 +90,22 @@ describe("a line removed from this computer", () => {
   }
 });
 
+// Fails if a line deleted by hand is not forgotten as one that was shared (one made since under the
+// name would be cleared for it), or one still there is.
+it("a line that went some other way is told of", () => {
+  let lines = ["team", "ops"];
+  const gone: string[] = [];
+  const e = new LineEvents({
+    lines: () => lines,
+    append: () => {},
+    gone: (line) => void gone.push(line),
+    timers: null,
+  });
+  lines = ["ops"];
+  e.check();
+  assert.deepEqual(gone, ["team"]);
+});
+
 // Fails if what a person wrote while batolin was not running (a line in config.json, its directory)
 // still counts as removed once it runs.
 it("there already when batolin starts: a line like any other", () => {

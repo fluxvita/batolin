@@ -19,7 +19,10 @@ export interface LineRemoveOptions {
   currentLine: () => string;
   /** Throws why the line cannot be removed as things are (config.json, its directory). */
   preflight: (line: string) => void;
-  /** The line that `proposal`, submitted on this device, asks to remove; null for any other. */
+  /**
+   * The line that `proposal`, submitted on this device, asks to remove; null for any other, and
+   * for one the line has been cleared by already.
+   */
   proposedFor: (proposal: string) => string | null;
   /** What became of it, asked of the hub now; offline when the hub cannot be asked. */
   proposalState: (proposal: string) => Promise<{ state: string; reason?: string }>;
