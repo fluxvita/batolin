@@ -63,7 +63,7 @@ function mayPair(db: DatabaseSync, name: string): string | null {
   if (user !== null && hadDevice(db, user)) {
     throw new ControlError(
       "not_allowed",
-      `lan:${name} has had a device: another one joins by the check code, approved on one of theirs`,
+      `lan:${name} has had a device: another one joins by the check code, approved on one of theirs. A new pairing code, when none of theirs is left, is not possible yet`,
     );
   }
   return user;
