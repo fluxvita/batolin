@@ -30,6 +30,8 @@ export function unclaimedNameLine({ host, name, reason }: UnclaimedName): string
     }
     case "not_allowed":
       return `${who}: the line's rules, or this computer's configuration, do not allow it (batolin rules show --line ${seen(line)}, batolin doctor)`;
+    case "no_tool":
+      return `${who}: its mode has no batolin tool (dsh's Chat mode has none), so it could not answer; open a session in Standard mode`;
     case "name_taken":
       return `${who}: another computer on the line has that seat`;
     case "offline":
