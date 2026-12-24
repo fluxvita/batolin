@@ -56,7 +56,14 @@ describe("a hub made again from its backup, every part a process of its own", {
 
     const file = join(all.root, "kept.backup");
     const passphrase = await all.step("box backs its hub up", async () => {
-      const r = await box.ok(["hub", "backup", file], { answers: [] });
+      const r = await box.ok(["hub", "backup", file], {
+        answers: [
+          {
+            when: /^ {2}([0-9A-Z-]{31})$[\s\S]*from what you wrote down: $/m,
+            type: (m) => m[1]?.slice(-7) ?? "",
+          },
+        ],
+      });
       const shown = /^ {2}([0-9A-Z]{5}(-[0-9A-Z]{5}){4}-[0-9A-Z])$/m.exec(r.all)?.[1];
       assert.ok(shown !== undefined, r.all);
       return shown;
@@ -95,7 +102,9 @@ describe("a hub made again from its backup, every part a process of its own", {
       assert.ok((await spare.ok(["hub", "status"])).all.includes(code));
     });
     await all.step("the others follow; what waited arrives", async () => {
-      for (const d of [spare, laptop, tablet]) await connected(all, d);
+      // Looked for just before the hub is there, it is looked for again 30 s later at the soonest,
+      // when a connection is tried (up to 60 s apart).
+      for (const d of [spare, laptop, tablet]) await connected(all, d, 120_000);
       await has("while there was no hub");
       await send("after");
       await has("after");

@@ -84,13 +84,21 @@ export function ownPassphraseProblem(passphrase: string): string | null {
   return n > PASSPHRASE_MAX ? `a passphrase is at most ${PASSPHRASE_MAX} characters` : null;
 }
 
+const plain = (typed: string): string =>
+  typed.replace(/[\s-]/g, "").toUpperCase().replace(/O/g, "0").replace(/[IL]/g, "1");
+
+/** How much of a passphrase made here is asked back: its last group alone is one character. */
+export const ASKED_BACK = 6;
+
+/** Whether `typed` is the end of `passphrase`, one made here, or the whole of it. */
+export function writtenDown(typed: string, passphrase: string): boolean {
+  const [t, p] = [plain(typed), plain(passphrase)];
+  return t === p || t === p.slice(-ASKED_BACK);
+}
+
 /** One made by batolin is taken however it is typed: any case, its hyphens or not, O for 0. */
 function asMeant(passphrase: string): string {
-  const code = passphrase
-    .replace(/[\s-]/g, "")
-    .toUpperCase()
-    .replace(/O/g, "0")
-    .replace(/[IL]/g, "1");
+  const code = plain(passphrase);
   return code.length === CODE_LENGTH && [...code].every((c) => CROCKFORD.includes(c))
     ? code
     : passphrase;

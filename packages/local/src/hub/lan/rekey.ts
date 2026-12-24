@@ -141,7 +141,7 @@ export class Rekey {
     if (address === null) {
       throw new ControlError(
         "not_allowed",
-        "the hub listens on this computer only now: no other device could follow it",
+        "the hub listens on this computer only, so the other devices could not follow its new certificate. Give it an address they reach first (batolin hub stop, then batolin hub start --listen <address>). If no other device was ever in this network, there is nothing to do",
       );
     }
     const origin = `https://${address.includes(":") ? `[${address}]` : address}:${port}`;

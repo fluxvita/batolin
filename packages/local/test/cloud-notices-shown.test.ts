@@ -40,6 +40,7 @@ function link(device: string | null = DEVICE): CloudLink {
     start() {},
     stop() {},
     deviceId: () => device,
+    linkName: () => null,
     status: () => ({ state: "connected", origin: ORIGIN, device_id: device }),
     connect: () => "not_joined",
     request: async () => {

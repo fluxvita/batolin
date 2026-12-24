@@ -124,7 +124,7 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
   }
   if (known?.admins === false) {
     throw refused("this computer's device is a collaborator's: the hub is the administrator's", [
-      "Restore on one of the administrator's computers, or on one the network does not have",
+      "Restore on one of the administrator's computers, or on one that is not in this network yet",
     ]);
   }
   ctx.stderr.write(`${summary(backup, devices, key.thumbprint).join("\n")}\n`);

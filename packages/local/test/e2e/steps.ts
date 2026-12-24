@@ -31,9 +31,11 @@ export const CONFIRMED: Answer[] = [
 ];
 
 /** Waits until `d`'s local process is connected to the hub. */
-export const connected = (all: Devices, d: Device) =>
-  all.wait(`${d.name} connected`, async () =>
-    (await cloud(d)).state === "connected" ? true : null,
+export const connected = (all: Devices, d: Device, ms?: number) =>
+  all.wait(
+    `${d.name} connected`,
+    async () => ((await cloud(d)).state === "connected" ? true : null),
+    ms,
   );
 
 /** Each device's local process started, as batolin start leaves it. */

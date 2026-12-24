@@ -114,7 +114,7 @@ export interface Devices {
   /** Said at the end of the test: without it, the last commands and the logs are shown. */
   done(): void;
   /** Waits until `f` gives something other than null; else fails, saying `what`. */
-  wait<T>(what: string, f: () => Promise<T | null>): Promise<T>;
+  wait<T>(what: string, f: () => Promise<T | null>, ms?: number): Promise<T>;
 }
 
 /** The devices of one test, with everything they start gone after it. */
@@ -364,12 +364,12 @@ export function devices(t: TestContext): Devices {
     done() {
       done = true;
     },
-    async wait(what, f) {
-      const end = Date.now() + 30_000;
+    async wait(what, f, ms = 30_000) {
+      const end = Date.now() + ms;
       for (;;) {
         const r = await f();
         if (r !== null) return r;
-        assert.ok(Date.now() < end, `${what}: not within 30 s`);
+        assert.ok(Date.now() < end, `${what}: not within ${ms / 1000} s`);
         await sleep(200);
       }
     },

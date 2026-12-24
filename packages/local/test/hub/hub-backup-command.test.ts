@@ -16,6 +16,16 @@ import { confirmJwk } from "./confirm-jwk.ts";
 
 // `batolin hub backup` (5.11, decision 0052), on a hub made here and not running.
 
+/** Types back the end of the passphrase shown on this command's standard error, as `how` puts it. */
+function typesBack(how: (end: string) => string = (end) => end): typeof hubBackupHooks.line {
+  return async (ctx) => {
+    const screen = ctx.stderr as PassThrough;
+    const shown = String(screen.read() ?? "");
+    screen.unshift(shown);
+    return how(/^ {2}([0-9A-Z-]{31})$/m.exec(shown)?.[1]?.slice(-7) ?? "nothing shown");
+  };
+}
+
 function place(t: TestContext, o: { hub?: boolean } = {}) {
   const sb = new Sandbox(t);
   if (o.hub !== false) {
@@ -51,6 +61,7 @@ function place(t: TestContext, o: { hub?: boolean } = {}) {
 it("in a terminal: a passphrase made, shown there once, and on no disk", async (t) => {
   const p = place(t);
   hubBackupHooks.interactive = () => true;
+  hubBackupHooks.line = typesBack();
   const r = await p.run([p.to]);
   assert.equal(r.code, EXIT.ok, r.err);
   const shown = /^ {2}([0-9A-Z-]{31})$/m.exec(r.err)?.[1] ?? "";
@@ -65,6 +76,31 @@ it("in a terminal: a passphrase made, shown there once, and on no disk", async (
     at: b.at.toISOString(),
     fingerprint: b.hub.certificate.fingerprint,
   });
+});
+
+// Fails if a backup is written though nobody showed they have its passphrase; if a wrong answer or
+// an empty one is taken, or ends it; or if it must be typed exactly as it was shown.
+it("the end of the passphrase asked back, before anything is written", async (t) => {
+  const p = place(t);
+  hubBackupHooks.interactive = () => true;
+  hubBackupHooks.line = async () => null;
+  const left = await p.run([p.to]);
+  assert.match(left.err, /nothing was backed up/);
+  assert.deepEqual([existsSync(p.to), readLastBackup(p.dir)], [false, null]);
+  const asked: string[] = [];
+  const right = typesBack((end) => end.toLowerCase().replace("-", " ").replace("0", "o"));
+  hubBackupHooks.line = async (ctx, q) => {
+    assert.equal(existsSync(p.to), false);
+    asked.push(q);
+    // The last group alone, one character, is not enough.
+    const lastGroup = typesBack((end) => end.slice(-1));
+    if (asked.length < 3) return ["", "wrong"][asked.length - 1] ?? "";
+    return asked.length === 3 ? lastGroup(ctx, q) : right(ctx, q);
+  };
+  const r = await p.run([p.to]);
+  assert.equal(r.code, EXIT.ok, r.err);
+  assert.equal(asked.length, 4);
+  assert.equal(existsSync(p.to), true);
 });
 
 // Fails if a backup is made without a terminal with a passphrase nobody sees; if a short one is
@@ -92,7 +128,7 @@ it("a passphrase of one's own: from a file, or typed; 20 characters", async (t) 
   assert.match((await p.run([`${p.to}3`, "--own-passphrase"])).err, /nothing was backed up/);
   assert.equal(existsSync(`${p.to}3`), false);
   assert.equal(
-    (await p.run([p.to, "--own-passphrase", "--passphrase-file", file])).code,
+    (await p.run([`${p.to}4`, "--own-passphrase", "--passphrase-file", file])).code,
     EXIT.usage,
   );
 });
@@ -102,6 +138,8 @@ it("never over a file, never for a session, never of nothing", async (t) => {
   const p = place(t);
   hubBackupHooks.interactive = () => true;
   writeFileSync(p.to, "mine", { mode: 0o600 });
+  // Not asked to write a passphrase down for nothing either.
+  hubBackupHooks.line = async () => assert.fail("asked");
   const there = await p.run([p.to]);
   assert.notEqual(there.code, EXIT.ok);
   assert.match(there.err, /there already/);
@@ -113,6 +151,7 @@ it("never over a file, never for a session, never of nothing", async (t) => {
   assert.equal(existsSync(`${p.to}2`), false);
   const empty = place(t, { hub: false });
   hubBackupHooks.interactive = () => true;
+  hubBackupHooks.line = async () => assert.fail("asked");
   const r = await empty.run([empty.to]);
   assert.match(r.err, /no hub on this computer/);
   assert.deepEqual([r.code === EXIT.ok, existsSync(empty.to)], [false, false]);

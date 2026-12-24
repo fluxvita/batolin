@@ -891,6 +891,7 @@ export const hubAccept: Command = {
         `this device is the hub now (pid ${r.pid}), at ${r.address}`,
         `certificate fingerprint: ${r.fingerprint}, epoch ${r.epoch}`,
         "the other devices follow it on their own (hub.moved)",
+        "Backups made before are of no use any more. Make a new one now: batolin hub backup <file>",
         ...(off.length === 0
           ? []
           : [
