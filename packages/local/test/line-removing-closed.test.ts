@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { sessionsRig } from "./sessions-rig.ts";
 import { code, ok, world } from "./world.ts";
 
 // While a line is being removed from this device nothing new comes to it (4.13 "清掉什么", step 1):
@@ -39,6 +40,17 @@ describe("a line being removed", () => {
     await refused("a source", op.request("source.register", { name: "ci" }));
     assert.equal(w.store.identities.seat("default", "qa"), null);
     assert.equal(w.store.counts().messages, 0);
+  });
+
+  // Fails if a session named for a seat on it is still taken for that seat (by its adapter, which
+  // is another way in than registering).
+  it("no seat by a session's name either", async (t) => {
+    const s = await sessionsRig(t);
+    s.store.lineRemovals.begin("team", null);
+    const { a, b, c } = s.sessions;
+    await s.list({ ...a, name: "team:dev" }, b, c);
+    assert.equal(code(await s.claim("a", 200, "dev")), "not_allowed");
+    assert.equal(s.store.identities.seat("team", "dev"), null);
   });
 
   // Fails if another line is closed with it.

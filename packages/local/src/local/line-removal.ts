@@ -10,7 +10,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { checkOwnDir, syncDirectory } from "../files.ts";
 import type { configEditor } from "./accounts.ts";
 import { LINES_DIR } from "./line-files.ts";
-import type { RemovalResult } from "./store/line-removals.ts";
+import type { RemovalResult, RemovalStep } from "./store/line-removals.ts";
 import type { Store } from "./store/store.ts";
 
 /** How long a line removed on another device stays on this one (5.0, initial value 7 days). */
@@ -19,6 +19,15 @@ export const ENDING_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 export const HAND_OVER_MS = 10_000;
 /** Where the directories of removed lines go, in the data directory (4.13). */
 export const REMOVED_DIR = "removed";
+
+/** Why a removal stops after a step: what the next one could not do. */
+const NOT_DONE: Record<RemovalStep, string> = {
+  begun: "its sessions could not be stopped",
+  let_go: "what the store has of it could not be cleared",
+  cleared: "config.json cannot be changed as it is now (batolin rules check says what is wrong)",
+  undeclared: "its directory under lines/ could not be moved to removed/",
+  moved: "the store could not record that it is done",
+};
 
 export interface LineRemovalOptions {
   home: string;
@@ -60,12 +69,16 @@ export class LineRemoval {
     return this.o.store.lineRemovals.get(line) !== null;
   }
 
-  /** The removals that stopped, with the step not done and why (doctor). */
-  stopped(): { line: string; after: string; why: string }[] {
+  /**
+   * The removals that stopped (4.14 local.status `stopped_removals`): the last step done, and why
+   * the next was not, in a sentence of batolin's own. The error itself can quote what is in a
+   * file, so it goes to the log alone.
+   */
+  stopped(): { line: string; after: RemovalStep; why: string }[] {
     return this.o.store.lineRemovals
       .underWay()
       .flatMap(({ line, step }) =>
-        this.stuck.has(line) ? [{ line, after: step, why: this.stuck.get(line) as string }] : [],
+        this.stuck.has(line) ? [{ line, after: step, why: NOT_DONE[step] }] : [],
       );
   }
 

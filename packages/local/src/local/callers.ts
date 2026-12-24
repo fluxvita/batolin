@@ -1120,7 +1120,10 @@ export class Callers {
       throw new ProtocolError("bad_request", "via must be command or env");
     }
     const line = caller.line;
-    if (via === "command") this.lineThere(line, frame["new_line"]);
+    // One removed here is not made anew by an environment that still says it (4.2).
+    if (via === "command" || this.o.policy.removed?.(line) === true) {
+      this.lineThere(line, frame["new_line"]);
+    }
     // 4.2 "离开": its environment says a seat for this run, which it left since.
     if (
       via === "env" &&

@@ -172,19 +172,23 @@ describe("a line removed from this device", () => {
   }
 
   // Fails if config.json broken half way is written over, the removal goes past it, doctor has
-  // nothing to say, or it does not go on once the file is mended.
+  // nothing to say (or quotes the file), or it does not go on once the file is mended.
   it("config.json broken half way: waits there, then goes on", async (t) => {
     const s = setUp(t);
     const p = s.process({ after: "clear" });
     await assert.rejects(p.removal.remove("old", null));
-    writeFileSync(join(s.home, "config.json"), "{ broken", { mode: 0o600 });
+    // A seat with a key batolin does not know: its text is in the error a check gives.
+    const broken = s.configText.replace('"kind"', '"my-secret": 1, "kind"');
+    writeFileSync(join(s.home, "config.json"), broken, { mode: 0o600 });
     const { removal } = s.process();
     await assert.rejects(removal.remove("old", null), /config\.json/);
-    assert.equal(readFileSync(join(s.home, "config.json"), "utf8"), "{ broken");
+    assert.equal(readFileSync(join(s.home, "config.json"), "utf8"), broken);
     assert.deepEqual(
       removal.stopped().map((x) => [x.line, x.after]),
       [["old", "cleared"]],
     );
+    assert.match(removal.stopped()[0]?.why ?? "", /^config\.json cannot be changed as it is now/);
+    assert.doesNotMatch(JSON.stringify(removal.stopped()), /my-secret/, "nothing of the file");
     assert.ok(existsSync(join(s.home, "lines", "old", "rules.json")), "not past it");
     writeFileSync(join(s.home, "config.json"), s.configText, { mode: 0o600 });
     const r = await removal.remove("old", null);
