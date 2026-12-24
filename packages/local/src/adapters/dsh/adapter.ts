@@ -150,6 +150,8 @@ export class DshAdapter {
   private readonly transcripts: TranscriptStreams;
   /** The plugin channel, once listening. */
   private channel: PluginChannel | null = null;
+  /** Whether it listens, or has tried to: once. */
+  private listening = false;
   /**
    * The sessions a person opened that can be sent to now: their plugin had them at the last scan,
    * and has not been found gone since. Another's instance is reported to take no push (4.14):
@@ -219,7 +221,6 @@ export class DshAdapter {
 
   /** Runs until stop(): connects, attaches, and reconnects with backoff. */
   async run(): Promise<void> {
-    await this.listenForPlugins();
     let backoff = this.o.backoffMinMs;
     while (!this.stopped) {
       const startedAt = this.o.now();
@@ -306,7 +307,7 @@ export class DshAdapter {
         this.scanEnvs = event.scan.map((e) => ({ ...e }));
         // An account taken out: its plugins are no longer heard.
         this.channel?.recheck();
-        return Promise.resolve();
+        return this.listenForPlugins();
       case "instances":
         if (event.scan) this.scanEnvs = event.scan.map((e) => ({ ...e }));
         // Reported anew after a reconnect (4.14); a batolin-started one runs on as launched.
@@ -321,7 +322,8 @@ export class DshAdapter {
           }
         }
         this.dropEnded();
-        return Promise.resolve();
+        this.channel?.recheck();
+        return this.listenForPlugins();
       case "assigned":
         this.own(event);
         return Promise.resolve();
@@ -844,9 +846,13 @@ export class DshAdapter {
     return this.held.get(id)?.dshHome || this.instanceHomes.get(id) || this.dshHome();
   }
 
-  /** Listens for batolin's dsh plugin (4.11 "dsh"); a failure is logged, the adapter goes on. */
+  /**
+   * Listens for batolin's dsh plugin (4.11 "dsh"), once the accounts are known: which plugins are
+   * heard goes by them. A failure is logged, the adapter goes on.
+   */
   private async listenForPlugins(): Promise<void> {
-    if (this.o.pluginSocket === null || this.channel !== null) return;
+    if (this.o.pluginSocket === null || this.channel !== null || this.listening) return;
+    this.listening = true;
     const channel = new PluginChannel({
       ...(this.o.snapshots === null ? {} : { snapshots: this.o.snapshots }),
       path: this.o.pluginSocket,
@@ -860,7 +866,8 @@ export class DshAdapter {
     });
     try {
       await channel.listen();
-      this.channel = channel;
+      if (this.stopped) channel.close();
+      else this.channel = channel;
     } catch (error) {
       this.o.log(`dsh plugin channel not listening: ${(error as Error).message}`);
     }
