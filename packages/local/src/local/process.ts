@@ -85,7 +85,7 @@ import {
 import { Delivery, type GatherMs, wakeSource } from "./delivery.ts";
 import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
-import { hubAcceptHandlers, ownMoved } from "./hub-accept.ts";
+import { hubAcceptHandlers, keepSettled, ownMoved } from "./hub-accept.ts";
 import { hubStanding, leftHub } from "./hub-standing.ts";
 import { REFUSED_MAX } from "./joined-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
@@ -197,6 +197,7 @@ export class LocalProcess {
   readonly stopped: Promise<void>;
   private resolveStopped: () => void = () => {};
   private stopping: Promise<void> | null = null;
+  private readonly ends: (() => void)[] = [];
   private startedAt: string | null = null;
   private isStopped = false;
   /** The adapters that come with batolin, started and stopped with this process (4.13). */
@@ -413,6 +414,9 @@ export class LocalProcess {
       // seat.unregister (4.14): what the seat leaves in the store goes, each unfinished message
       // with an `expired` run log entry whose reason is unregistered.
       // Inside the transaction that removes the seat's record (transaction, below).
+      seatGoing: (line, name) => {
+        if (store !== null) this.status?.letGo(line, name, store.messaging.leftTo(line, name));
+      },
       seatUnregistered: (line, name) => {
         if (store === null) return;
         // No session that joined it comes back to it (4.2), but those that wait for it take it.
@@ -423,7 +427,15 @@ export class LocalProcess {
           waiting.map((w) => w.sessionId),
         );
         const ts = new Date().toISOString();
-        for (const d of store.messaging.forgetSeat(line, name)) {
+        const left = store.messaging.forgetSeat(line, name);
+        const told = this.messages?.goneWithSeat(line, left) ?? [];
+        // Once this transaction is committed.
+        if (told.length > 0) {
+          setImmediate(() => {
+            if (!this.isStopped) this.messages?.wake(line, told);
+          });
+        }
+        for (const d of left) {
           store.appendEvent({
             ts,
             type: "expired",
@@ -542,10 +554,7 @@ export class LocalProcess {
         await cloudNames.locks.run(line, seat, async () => {
           // Stopping, the line left meanwhile, or the name got after all: it stays.
           if (this.isStopped || !existing.pending(line, seat)) return;
-          const left = store.messaging.leftTo(line, seat);
-          this.status?.letGo(line, seat, left);
           this.callers.retireName(line, seat);
-          messages.undelivered(line, seat, left.never);
           this.log.write(`seat ${seat} let go on line ${line}: ${why.code}`);
         });
       };
@@ -1643,9 +1652,15 @@ export class LocalProcess {
     }
   }
 
+  /** `end` is called when this stops. */
+  endWith(end: () => void): void {
+    this.ends.push(end);
+  }
+
   stop(): void {
     if (this.isStopped) return;
     this.isStopped = true;
+    for (const end of this.ends) end();
     // SIGTERM to the adapters started here (sent at once: the entry point may exit next).
     void this.builtin?.stop();
     this.cloud?.stop();
@@ -2556,13 +2571,21 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     throw err;
   }
   // 5.11: an enabled LAN hub not running is started along (never awaited: it holds nothing up).
-  void startHubAlong(paths.home, {
-    log: (l) => log.write(l),
-    left: () => {
-      const s = hubStanding(paths.home);
-      return s.state === "left" ? leftHub(s) : null;
-    },
-  });
+  const along = () =>
+    void startHubAlong(paths.home, {
+      log: (l) => log.write(l),
+      left: () => {
+        const s = hubStanding(paths.home);
+        return s.state === "left" ? leftHub(s) : null;
+      },
+    });
+  // A hand-over back to this machine cut short (5.11 "移回来"): gone on with first.
+  let started = false;
+  local.endWith(
+    keepSettled(paths.home, { log: (l) => log.write(l), back: () => started && along() }),
+  );
+  started = true;
+  along();
   return local;
 }
 

@@ -14,6 +14,8 @@ import {
   constellationLayout,
   context,
   contextHealth,
+  formatTranscriptTime,
+  groupTranscriptTurns,
   hostCapabilities,
   layout,
   normalizePriority,
@@ -55,6 +57,7 @@ import {
   isStaleQuiet,
   isThreadRelevantToMe,
   isValidSeatName,
+  MAX_SAFE_LINK_LENGTH,
   nextPriority,
   nextWildcardSeatName,
   normalizeDecisionInbox,
@@ -63,6 +66,7 @@ import {
   overdueAttentionItems,
   parseInlineTarget,
   parseLinks,
+  parseSafeLinkUrl,
   participantsExcludingHub,
   priorityRank,
   recipient,
@@ -634,6 +638,92 @@ describe("batolin ui: die-face fleet tiles, offline link parser, and scope filte
         ["GitHub", "fluxvita/batolin #307"],
         ["GitLab", "example/core !19"],
         ["Feishu", "Doc AbCdEf123456"],
+      ],
+    );
+  });
+
+  it("enforces spec §4.13 safe link guardrails (https only, <=2048 chars, no userinfo/IP/local/internal, punycode host)", () => {
+    // Public HTTPS URLs and punycode IDNs are accepted and normalized to ASCII punycode.
+    const idn = parseSafeLinkUrl("https://münchen.de/docs?a=1#sec");
+    assert.deepEqual(idn, {
+      url: "https://xn--mnchen-3ya.de/docs?a=1#sec",
+      host: "xn--mnchen-3ya.de",
+    });
+
+    // Exact 2048-char URL passes; 2049-char raw URL or canonical href > 2048 is rejected.
+    const base = "https://example.com/";
+    assert.ok(
+      parseSafeLinkUrl(`${base}${"a".repeat(MAX_SAFE_LINK_LENGTH - base.length)}`) !== null,
+    );
+    assert.equal(
+      parseSafeLinkUrl(`${base}${"a".repeat(MAX_SAFE_LINK_LENGTH - base.length + 1)}`),
+      null,
+    );
+    const idnPrefix = "https://münchen.de/";
+    assert.equal(
+      parseSafeLinkUrl(`${idnPrefix}${"a".repeat(MAX_SAFE_LINK_LENGTH - idnPrefix.length)}`),
+      null,
+      "canonical punycode href exceeding 2048 chars must be rejected",
+    );
+
+    // Every disallowed scheme, credential form, control char, single-label, IP literal, and local/internal host is rejected.
+    const rejected = [
+      "http://github.com/fluxvita/batolin",
+      "javascript:alert(1)",
+      "file:///etc/passwd",
+      "ftp://example.com/file",
+      "https://user:pass@github.com/a",
+      "https://user@github.com/a",
+      "https://@github.com/a",
+      "https://github.com/a\tb",
+      "https://github.com/a\nb",
+      "https://github.com/a\u0000b",
+      "https://intranet/docs",
+      "https://localhost/admin",
+      "https://localhost./admin",
+      "https://api.localhost/v1",
+      "https://api.localhost./v1",
+      "https://printer.local/status",
+      "https://printer.local./status",
+      "https://metadata.internal/token",
+      "https://metadata.internal./token",
+      "https://127.0.0.1/admin",
+      "https://127.0.0.1./admin",
+      "https://10.0.0.1/admin",
+      "https://192.168.1.1/admin",
+      "https://169.254.169.254/latest",
+      "https://8.8.8.8/dns",
+      "https://2130706433/",
+      "https://0x7f000001/",
+      "https://0177.0.0.1/",
+      "https://127.1/",
+      "https://[::1]/",
+      "https://[::ffff:127.0.0.1]/",
+      "https://[2001:db8::1]/",
+      "https://.example.com/",
+      "https://a..example.com/",
+    ];
+    for (const bad of rejected) {
+      assert.equal(parseSafeLinkUrl(bad), null, `must reject unsafe URL: ${bad}`);
+    }
+
+    // parseLinks filters mixed text down to safe public HTTPS links only and survives malformed % sequences.
+    const extracted = parseLinks(
+      [
+        "See http://insecure.example.com/a",
+        "https://127.0.0.1/secret",
+        "https://printer.local/x",
+        "https://user:pass@github.com/a/b",
+        "https://münchen.de/docs.",
+        "https://xn--mnchen-3ya.de/docs",
+        "https://www.figma.com/design/abc/%ZZ-bad-escape",
+      ].join(" "),
+    );
+    assert.deepEqual(
+      extracted.map((l) => [l.host, l.url]),
+      [
+        ["xn--mnchen-3ya.de", "https://xn--mnchen-3ya.de/docs"],
+        ["www.figma.com", "https://www.figma.com/design/abc/%ZZ-bad-escape"],
       ],
     );
   });
@@ -1289,7 +1379,76 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
     assert.ok(entries[1]?.text.endsWith("…"));
     assert.equal(entries[2]?.kind, "assistant");
     assert.equal(entries[2]?.text.length, 3200);
+    assert.equal("phase" in (entries[2] ?? {}), false, "protocol entries do not carry phase");
     assert.equal(entries[3]?.kind, "unknown");
+  });
+
+  it("formats same-day transcript timestamps as HH:MM:SS and cross-day timestamps with YYYY-MM-DD", () => {
+    const now = new Date(2026, 11, 24, 15, 30, 0);
+    const sameDay = new Date(2026, 11, 24, 9, 5, 7).toISOString();
+    const prevDay = new Date(2026, 11, 23, 21, 14, 3).toISOString();
+    assert.equal(formatTranscriptTime(sameDay, now), "09:05:07");
+    assert.equal(formatTranscriptTime(prevDay, now), "2026-12-23 21:14:03");
+  });
+
+  it("groups 0036 transcript turns: keeps unknown gaps inline, counts messages and tools, and promotes substantive mid-turn answers before brief closings", () => {
+    const substantiveAnswer =
+      "Found the token refresh loop bug in auth.ts: expired refresh tokens retried synchronously without backoff. Patched retry state and verified all 14 unit tests pass.";
+    const entries = normalizeTranscript([
+      { at: "2026-12-24T10:00:00Z", kind: "user", text: "Fix the auth loop and verify." },
+      { at: "2026-12-24T10:00:02Z", kind: "assistant", text: "Checking auth.ts first." },
+      { at: "2026-12-24T10:00:03Z", kind: "tool_call", tool: "read_file", text: "auth.ts" },
+      { at: "2026-12-24T10:00:04Z", kind: "tool_result", tool: "read_file", text: "ok" },
+      { at: "2026-12-24T10:00:05Z", kind: "unknown", text: "Skipped 1 host frame" },
+      { at: "2026-12-24T10:00:08Z", kind: "assistant", text: substantiveAnswer },
+      { at: "2026-12-24T10:00:09Z", kind: "tool_call", tool: "run_command", text: "git status" },
+      { at: "2026-12-24T10:00:10Z", kind: "tool_result", tool: "run_command", text: "clean" },
+      { at: "2026-12-24T10:00:12Z", kind: "assistant", text: "Done." },
+    ]);
+
+    const turns = groupTranscriptTurns(entries, { isWorking: false });
+    assert.equal(turns.length, 1);
+    const t0 = turns[0];
+    assert.ok(t0 !== undefined);
+    assert.equal(t0.prompt?.text, "Fix the auth loop and verify.");
+    assert.equal(t0.finalReply?.text, "Done.");
+    assert.equal(
+      t0.promotedReply?.text,
+      substantiveAnswer,
+      "real answer before trailing tool + 'Done.' must surface visibly",
+    );
+    assert.equal(t0.gaps.length, 1, "unknown gap marker stays outside folds");
+    assert.deepEqual(
+      t0.segments.map((s) => s.type),
+      ["fold", "gap", "promoted", "fold", "final"],
+      "segments preserve exact chronological placement of gaps and promoted replies",
+    );
+    const firstFold = t0.segments[0];
+    assert.ok(firstFold?.type === "fold");
+    assert.equal(firstFold.messageCount, 1);
+    assert.equal(firstFold.toolCount, 1);
+    assert.deepEqual(firstFold.toolNames, ["read_file"]);
+    const secondFold = t0.segments[3];
+    assert.ok(secondFold?.type === "fold");
+    assert.equal(secondFold.messageCount, 0);
+    assert.equal(secondFold.toolCount, 1);
+    assert.deepEqual(secondFold.toolNames, ["run_command"]);
+    assert.equal(t0.active, false);
+
+    // While the last turn is still running, trailing assistant stays folded and gap stays inline
+    const liveTurns = groupTranscriptTurns(entries, { isWorking: true });
+    assert.equal(liveTurns[0]?.finalReply, null);
+    assert.equal(liveTurns[0]?.promotedReply, null);
+    assert.equal(liveTurns[0]?.active, true);
+    assert.deepEqual(
+      liveTurns[0]?.segments.map((s) => s.type),
+      ["fold", "gap", "fold"],
+    );
+    const liveTailFold = liveTurns[0]?.segments[2];
+    assert.ok(liveTailFold?.type === "fold");
+    assert.equal(liveTailFold.active, true);
+    assert.equal(liveTailFold.messageCount, 2);
+    assert.equal(liveTailFold.toolCount, 1);
   });
 
   it("normalizes and prioritizes 0034 decision inbox list entries (confirmable + soonest expires_at first, no unshown details)", () => {

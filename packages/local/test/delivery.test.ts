@@ -1016,6 +1016,108 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
     assert.ok(pushes.length > 2, "more than one batch");
   });
 
+  // Fails if what waits from a source stays behind when something else wakes the session (it
+  // hardly ever came, #578), is mixed into the batch that wakes, comes before it, counts as a
+  // wake, takes the push past a batch's limit, comes into a turn that runs, or goes along for a host with a hook for it; or if
+  // a seat's passive message does not come along when a source wakes the session.
+  it("passive ones of the other kind: a batch of their own in the same push", async (t) => {
+    const setup = async (caps: Capabilities) => {
+      const w = await world(t, { version: 1, sources: GH });
+      const dev = await w.seat("dev", caps);
+      const [orch, gh] = [await w.seat("orch"), await w.source("gh")];
+      ok(await dev.request("sub.add", { subject: "t.gh.>" }));
+      const pushes: Batch[] = [];
+      const wakes: string[][] = [];
+      let observed = 0;
+      const at = { state: "idle" };
+      const messages = w.local.messages;
+      assert.ok(messages);
+      const d = new Delivery({
+        ...{ store: w.store, messages, gather: AT_ONCE, truncateBytes: () => 300_000 },
+        usage: { ...NO_USAGE_LIMITS, wake: (_l, _s, senders) => wakes.push([...senders]) },
+        port: { push: (_l, _s, b) => Promise.resolve(pushes.push(b) > 0) },
+        stateOf: () => at.state,
+        adapterObservedAt: () => observed,
+      });
+      t.after(() => d.stop());
+      let n = 0;
+      const id = (r: Record<string, unknown>) => ok(r)["id"] as string;
+      return {
+        ...{ w, dev, wakes, at },
+        seat: async (body: string, deliver: string) =>
+          id(await orch.request("msg.publish", { subject: "seat.dev", body, deliver })),
+        source: async (body: string, deliver = "passive") =>
+          id(
+            await gh.request("msg.publish", {
+              ...{ subject: "t.gh.a.b", body, deliver, dedup_key: String(++n) },
+            }),
+          ),
+        /** The next push, and that nothing follows it by itself. */
+        push: async () => {
+          observed = Date.now() + 1000;
+          const before = pushes.length;
+          d.pushFor("default", "dev");
+          await until(() => pushes.length > before);
+          await sleep(30);
+          assert.equal(pushes.length, before + 1);
+          return pushes[before] as Batch;
+        },
+      };
+    };
+    const dsh: Capabilities = { push: ["now", "turn", "passive"], take: [], confirms: false };
+    const r = await setup(dsh);
+    const [ci, own] = [await r.source("build failed"), await r.seat("fyi", "passive")];
+    const wake = await r.seat("do it", "turn");
+    const first = await r.push();
+    assert.deepEqual([first.mode, first.ids], ["turn", [wake, own, ci]]);
+    // Two batches, each with its head, an empty line between them, the source's by itself.
+    const parts = first.text.split(/\n(?=\[batolin\] )/);
+    assert.equal(parts.length, 2, first.text);
+    assert.match(parts[0] ?? "", /^\[batolin\] 2 messages [\s\S]*do it[\s\S]*fyi[\s\S]*\n$/);
+    assert.doesNotMatch(parts[0] ?? "", /From source|build failed/);
+    assert.match(parts[1] ?? "", /^\[batolin\] 1 message [\s\S]*From source gh[\s\S]*build failed/);
+    assert.deepEqual(r.wakes, [["seat:orch"]], "the source woke nothing");
+    assert.equal(r.w.store.messaging.delivery(ci, "dev")?.modeUsed, "passive");
+    assert.equal(r.w.store.messaging.delivery(wake, "dev")?.modeUsed, "turn");
+
+    // The other way round: a source's wakes it.
+    ok(await r.dev.request("cap.set", { subject: "t.gh.>", deliver: "turn" }));
+    const later = await r.seat("fyi again", "passive");
+    const woke = await r.source("wake up", "turn");
+    assert.deepEqual((await r.push()).ids, [woke, later]);
+
+    // Into a turn that runs nothing goes along; it comes with what wakes the session next.
+    ok(await r.dev.request("cap.set", { subject: "t.gh.>", deliver: "passive" }));
+    r.at.state = "working";
+    const waits = await r.source("while it works");
+    const now = await r.seat("into the turn", "now");
+    assert.deepEqual((await r.push()).ids, [now]);
+    r.at.state = "idle";
+    const next = await r.seat("next", "turn");
+    assert.deepEqual((await r.push()).ids, [next, waits]);
+
+    // One batch's limit for both together: what wakes comes first, the rest waits.
+    const big = "x".repeat(250_000);
+    const many: string[] = [];
+    for (let i = 0; i < 5; i++) many.push(await r.source(`${i}${big}`));
+    const ids: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      const w = await r.seat(`${i}${big}`, "turn");
+      const b = await r.push();
+      assert.equal(b.ids[0], w);
+      assert.ok(Buffer.byteLength(JSON.stringify({ ...b, shown: undefined })) <= LIMITS.batch);
+      ids.push(...b.ids.slice(1));
+    }
+    assert.ok(ids.length > 2, "more than one went along each time");
+    assert.deepEqual(ids, many.slice(0, ids.length), "in order");
+
+    // A hook takes them at the turn's start, in batches: not pushed.
+    const hook = await setup({ push: ["now", "turn"], take: ["passive"], confirms: false });
+    await hook.source("build failed");
+    const only = await hook.seat("do it", "turn");
+    assert.deepEqual((await hook.push()).ids, [only]);
+  });
+
   // Fails if a turn message is pushed when only the taker can do turn (push now, take turn).
   it("what only the taker can do is left to it", async (t) => {
     const pushes: Batch[] = [];
@@ -1442,7 +1544,12 @@ describe("gathering what is pushed (4.6)", () => {
 
 describe("what cannot be put in is tried again after a while (4.14)", () => {
   /** dev pushed to through a port, its attempts acknowledged by the test. */
-  async function rig(t: TestContext, retryMs?: readonly number[], gather: GatherMs = AT_ONCE) {
+  async function rig(
+    t: TestContext,
+    retryMs?: readonly number[],
+    gather: GatherMs = AT_ONCE,
+    state = "working",
+  ) {
     const w = await world(t);
     const caps: Capabilities = { push: ["now"], take: ["passive"], confirms: false };
     const dev = await w.seat("dev", caps);
@@ -1459,7 +1566,7 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
           return true;
         },
       },
-      stateOf: () => "working",
+      stateOf: () => state,
       gather,
       ...(retryMs === undefined ? {} : { retryMs }),
     });
@@ -1469,10 +1576,10 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
       d.queued("default", ["dev"]);
       return r["id"] as string;
     };
-    /** The latest push failed, as its adapter says. */
-    const fail = async () => {
+    /** The latest push failed, or `only` these of it, as its adapter says. */
+    const fail = async (only?: string[]) => {
       const n = pushed.length;
-      const ids = pushed.at(-1)?.ids ?? [];
+      const ids = only ?? pushed.at(-1)?.ids ?? [];
       await until(() => ids.every((id) => stageOf(w.store, id, "dev") === "handed"));
       const caller = { kind: "seat", line: "default", name: "dev" };
       const request = { frame: { ids, stage: "failed", reason: "no_socket" } };
@@ -1504,6 +1611,52 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
     await until(() => r.pushed.length === 4);
     assert.ok(r.pushed.at(-1)?.ids.includes(b));
   });
+
+  // Fails if a session that a failed push did not reach counts as woken by it: the next attempt, or
+  // the next message once one was given up, would wait as for the end of a turn.
+  it("an idle session stays idle for what comes after a failure", async (t) => {
+    const r = await rig(t, [100, 200], { idle: 50, busy: 60_000 }, "idle");
+    await r.send("a");
+    await until(() => r.pushed.length === 1);
+    for (const ms of [100, 200]) {
+      const failed = Date.now();
+      await r.next(await r.fail());
+      const waited = (r.pushed.at(-1)?.at ?? 0) - failed;
+      assert.ok(waited >= ms - 5 && waited < ms + 250, `${waited} ms, not ${ms}`);
+    }
+    await r.fail();
+    const b = await r.send("b");
+    await until(() => r.pushed.length === 4);
+    assert.ok(r.pushed.at(-1)?.ids.includes(b));
+  });
+
+  // Fails if a session that a push did wake counts as idle once a later push fails, or one message
+  // of the push that woke it: what comes next would not wait for its turn.
+  for (const [what, partly] of [
+    ["a later push", false],
+    ["a part of that one", true],
+  ] as const) {
+    it(`one that was woken stays so when ${what} fails`, async (t) => {
+      const r = await rig(t, [20, 20], { idle: 50, busy: 700 }, "idle");
+      const first = [await r.send("a"), await r.send("b")];
+      await until(() => r.pushed.length === 1);
+      assert.deepEqual(r.pushed[0]?.ids, first);
+      if (!partly) {
+        await r.send("in its turn");
+        await until(() => r.pushed.length === 2);
+      }
+      for (let n = 0; n < 3; n++) {
+        const at = r.pushed.length;
+        await r.fail(partly ? [first[1] as string] : undefined);
+        if (n < 2) await until(() => r.pushed.length === at + 1);
+      }
+      const sent = Date.now();
+      const later = await r.send("later");
+      await until(() => r.pushed.some((p) => p.ids.includes(later)));
+      const waited = (r.pushed.at(-1)?.at ?? 0) - sent;
+      assert.ok(waited >= 650, `${waited} ms: as for an idle one`);
+    });
+  }
 
   // Fails if stop() leaves the wait after a failed attempt, or that for more messages, behind.
   it("stopped: nothing waits any more", async (t) => {

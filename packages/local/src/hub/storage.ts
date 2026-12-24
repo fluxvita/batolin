@@ -394,6 +394,29 @@ export const NAME_HOLDS = `
 `;
 
 /**
+ * The lines that were removed (5.10 line.remove, decision 0047): the version each had last, so
+ * that a line made later under the same name goes on from it, and a device long offline does not
+ * take the new line for the one in its cache. Nothing else of the line is kept here; its names'
+ * last holder numbers stay in name_holders.
+ */
+export const REMOVED_LINES = `
+  CREATE TABLE removed_lines (
+    line    TEXT PRIMARY KEY,
+    version INTEGER NOT NULL,
+    removed TEXT NOT NULL
+  ) STRICT;
+`;
+
+/**
+ * Changes no table: name_holds goes with a hand-over from here on (5.11, HANDED_OVER). An older
+ * batolin refuses a table it does not expect, so this counts as a storage version of its own, and
+ * a hand-over between the two is refused before anything freezes (decision 0040).
+ */
+export const NAME_HOLDS_HANDED_OVER = `
+  SELECT 1;
+`;
+
+/**
  * control.db's core chain (decision 0028): what the hub needs, LAN or public; counted in
  * user_version. Its third step marks the database as having two chains.
  */
@@ -412,6 +435,8 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   USER_IDS,
   DEVICE_LAST_SEEN,
   NAME_HOLDS,
+  REMOVED_LINES,
+  NAME_HOLDS_HANDED_OVER,
 ];
 
 /**

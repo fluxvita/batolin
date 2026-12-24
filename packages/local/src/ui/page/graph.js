@@ -995,9 +995,15 @@ export function analyzeDecisionOption(opt, cardSeat, objectsBySeat) {
 /**
  * Normalizes read-only host session transcript entries (`0036-seeing-the-session`, `#388`).
  * Tool frames stay capped at 2048 chars; human/assistant replies keep up to 16000 chars so
- * long structured Markdown answers are not truncated mid-sentence.
+ * long structured answers are not truncated mid-sentence.
+ * Matches protocol entry shape `{ at, kind, tool, text }` strictly.
  * @param {unknown} raw
- * @returns {{ at: string, kind: "batolin" | "user" | "assistant" | "tool_call" | "tool_result" | "unknown", tool: string | null, text: string }[]}
+ * @returns {{
+ *   at: string,
+ *   kind: "batolin" | "user" | "assistant" | "tool_call" | "tool_result" | "unknown",
+ *   tool: string | null,
+ *   text: string,
+ * }[]}
  */
 export function normalizeTranscript(raw) {
   if (!Array.isArray(raw)) return [];
@@ -1023,6 +1029,247 @@ export function normalizeTranscript(raw) {
     out.push({ at, kind, tool, text });
   }
   return out;
+}
+
+/**
+ * Formats an ISO timestamp for transcript entries.
+ * Same local calendar day renders `HH:MM:SS`; any other day includes `YYYY-MM-DD`.
+ * @param {string} rawAt
+ * @param {Date} [now]
+ */
+export function formatTranscriptTime(rawAt, now = new Date()) {
+  if (!rawAt) return "";
+  const ms = Date.parse(rawAt);
+  if (Number.isFinite(ms)) {
+    const d = new Date(ms);
+    const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
+    const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    const sameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    if (sameDay) return time;
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`;
+  }
+  return rawAt.slice(11, 19) || rawAt;
+}
+
+/**
+ * @typedef {{
+ *   at: string,
+ *   kind: "batolin" | "user" | "assistant" | "tool_call" | "tool_result" | "unknown",
+ *   tool: string | null,
+ *   text: string,
+ * }} TranscriptItem
+ *
+ * @typedef {{
+ *   entry: TranscriptItem,
+ *   stepKind: "tool_call" | "tool_result" | "progress",
+ * }} TranscriptActivityStep
+ *
+ * @typedef {{
+ *   type: "fold",
+ *   id: string,
+ *   steps: TranscriptActivityStep[],
+ *   toolCount: number,
+ *   messageCount: number,
+ *   toolNames: string[],
+ *   active: boolean,
+ * }} TranscriptFoldSegment
+ *
+ * @typedef {{
+ *   type: "gap" | "promoted" | "final",
+ *   entry: TranscriptItem,
+ * }} TranscriptEntrySegment
+ *
+ * @typedef {TranscriptFoldSegment | TranscriptEntrySegment} TranscriptSegment
+ *
+ * @typedef {{
+ *   id: string,
+ *   prompt: TranscriptItem | null,
+ *   raw: TranscriptItem[],
+ *   segments: TranscriptSegment[],
+ *   activities: TranscriptActivityStep[],
+ *   gaps: TranscriptItem[],
+ *   promotedReply: TranscriptItem | null,
+ *   finalReply: TranscriptItem | null,
+ *   toolCount: number,
+ *   messageCount: number,
+ *   toolNames: string[],
+ *   active: boolean,
+ * }} TranscriptTurn
+ */
+
+/**
+ * Returns whether an earlier assistant message is substantive enough to surface directly in Chat
+ * instead of being buried behind a brief closing reply (e.g. "Done.") or a stalled tool call.
+ * @param {string} text
+ * @param {string | null} finalText
+ */
+function isSubstantiveEarlierMessage(text, finalText) {
+  const trimmed = text.trim();
+  const substantive = trimmed.length >= 80 || (trimmed.includes("\n") && trimmed.length >= 40);
+  if (!substantive) return false;
+  if (finalText === null) return true;
+  return trimmed.length > finalText.trim().length;
+}
+
+/**
+ * Groups flat 0036 read-only transcript entries into chronological conversation turns.
+ *
+ * - `user` and `batolin` entries open a new turn.
+ * - `unknown` gap markers always stay inline as `gap` segments in their exact chronological place
+ *   so skipped parts are never hidden inside collapsed folds.
+ * - Intermediate tool calls, tool results, and short mid-turn assistant notes collapse into `fold`
+ *   segments with explicit `messageCount` and `toolCount` counts.
+ * - On completed/non-working turns, the trailing assistant reply after the last tool becomes
+ *   `finalReply`, and if an earlier mid-turn assistant message is longer and substantive (for
+ *   example, a real answer followed by a tool call and a brief "Done."), the last such message is
+ *   promoted inline as `promotedReply`.
+ *
+ * @param {TranscriptItem[]} entries
+ * @param {{ isWorking?: boolean }} [opts]
+ * @returns {TranscriptTurn[]}
+ */
+export function groupTranscriptTurns(entries, opts = {}) {
+  const isWorking = Boolean(opts.isWorking);
+  /** @type {{ prompt: TranscriptItem | null, raw: TranscriptItem[] }[]} */
+  const buckets = [];
+  for (const e of entries) {
+    if (e.kind === "user" || e.kind === "batolin") {
+      buckets.push({ prompt: e, raw: [] });
+      continue;
+    }
+    if (buckets.length === 0) buckets.push({ prompt: null, raw: [] });
+    /** @type {{ prompt: TranscriptItem | null, raw: TranscriptItem[] }} */ (
+      buckets[buckets.length - 1]
+    ).raw.push(e);
+  }
+
+  /** @type {TranscriptTurn[]} */
+  const turns = [];
+  for (let bi = 0; bi < buckets.length; bi++) {
+    const b = /** @type {{ prompt: TranscriptItem | null, raw: TranscriptItem[] }} */ (buckets[bi]);
+    const isLastTurn = bi === buckets.length - 1;
+    const turnActive = isLastTurn && isWorking;
+    const turnId = `turn-${bi}-${b.prompt?.at ?? b.raw[0]?.at ?? "head"}`;
+
+    let lastToolIdx = -1;
+    let lastAssistantIdx = -1;
+    for (let i = 0; i < b.raw.length; i++) {
+      const it = /** @type {TranscriptItem} */ (b.raw[i]);
+      if (it.kind === "tool_call" || it.kind === "tool_result") lastToolIdx = i;
+      if (it.kind === "assistant") lastAssistantIdx = i;
+    }
+
+    const finalIdx =
+      lastAssistantIdx >= 0 && lastAssistantIdx > lastToolIdx && !turnActive
+        ? lastAssistantIdx
+        : -1;
+
+    let promotedIdx = -1;
+    if (!turnActive) {
+      const finalText = finalIdx >= 0 ? /** @type {TranscriptItem} */ (b.raw[finalIdx]).text : null;
+      const scanEnd = finalIdx >= 0 ? finalIdx - 1 : b.raw.length - 1;
+      for (let i = scanEnd; i >= 0; i--) {
+        const it = /** @type {TranscriptItem} */ (b.raw[i]);
+        if (it.kind !== "assistant") continue;
+        if (isSubstantiveEarlierMessage(it.text, finalText)) {
+          promotedIdx = i;
+          break;
+        }
+      }
+    }
+
+    /** @type {TranscriptSegment[]} */
+    const segments = [];
+    /** @type {TranscriptActivityStep[]} */
+    const activities = [];
+    /** @type {TranscriptItem[]} */
+    const gaps = [];
+    /** @type {Set<string>} */
+    const turnToolNameSet = new Set();
+    /** @type {TranscriptActivityStep[]} */
+    let pendingSteps = [];
+    let foldOrdinal = 0;
+    let totalToolCount = 0;
+    let totalMessageCount = 0;
+
+    /** @param {boolean} activeFlag */
+    const flushFold = (activeFlag) => {
+      if (pendingSteps.length === 0 && !activeFlag) return;
+      /** @type {Set<string>} */
+      const segToolSet = new Set();
+      let segToolCalls = 0;
+      let segToolResults = 0;
+      let segMessageCount = 0;
+      for (const st of pendingSteps) {
+        if (st.stepKind === "progress") {
+          segMessageCount++;
+        } else {
+          if (st.stepKind === "tool_call") segToolCalls++;
+          else segToolResults++;
+          if (st.entry.tool !== null && st.entry.tool !== "") {
+            segToolSet.add(st.entry.tool);
+            turnToolNameSet.add(st.entry.tool);
+          }
+        }
+        activities.push(st);
+      }
+      const segToolCount = segToolCalls > 0 ? segToolCalls : segToolResults;
+      totalToolCount += segToolCount;
+      totalMessageCount += segMessageCount;
+      segments.push({
+        type: "fold",
+        id: `${turnId}:fold-${foldOrdinal++}`,
+        steps: pendingSteps,
+        toolCount: segToolCount,
+        messageCount: segMessageCount,
+        toolNames: [...segToolSet].slice(0, 4),
+        active: activeFlag,
+      });
+      pendingSteps = [];
+    };
+
+    for (let i = 0; i < b.raw.length; i++) {
+      const it = /** @type {TranscriptItem} */ (b.raw[i]);
+      if (i === finalIdx) {
+        flushFold(false);
+        segments.push({ type: "final", entry: it });
+      } else if (i === promotedIdx) {
+        flushFold(false);
+        segments.push({ type: "promoted", entry: it });
+      } else if (it.kind === "unknown") {
+        flushFold(false);
+        gaps.push(it);
+        segments.push({ type: "gap", entry: it });
+      } else if (it.kind === "assistant") {
+        pendingSteps.push({ entry: it, stepKind: "progress" });
+      } else {
+        pendingSteps.push({ entry: it, stepKind: it.kind });
+      }
+    }
+
+    if (pendingSteps.length > 0 || (turnActive && finalIdx < 0)) {
+      flushFold(turnActive && finalIdx < 0);
+    }
+
+    turns.push({
+      id: turnId,
+      prompt: b.prompt,
+      raw: b.raw,
+      segments,
+      activities,
+      gaps,
+      promotedReply: promotedIdx >= 0 ? /** @type {TranscriptItem} */ (b.raw[promotedIdx]) : null,
+      finalReply: finalIdx >= 0 ? /** @type {TranscriptItem} */ (b.raw[finalIdx]) : null,
+      toolCount: totalToolCount,
+      messageCount: totalMessageCount,
+      toolNames: [...turnToolNameSet].slice(0, 4),
+      active: turnActive && finalIdx < 0,
+    });
+  }
+  return turns;
 }
 
 /**

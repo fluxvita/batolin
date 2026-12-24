@@ -501,6 +501,8 @@ If `hub accept` stops half-way, `btl hub status` on the laptop says where it sta
 
 ### 8.8 A computer that was away
 
+To move the hub back, do the same from the laptop: `btl hub handover box` there, then `btl hub accept` on box; there is no need to wait. `hub accept` then names the devices not seen since the hub left.
+
 A device that was off during the hand-over follows the hub once it is back, for 7 days. A device that cannot reach its hub shows it in `btl doctor`, and when it has not connected for more than 7 days (or never has), doctor also says how to join again:
 
 1. On one of your devices that is connected, mark it to join again (for 24 hours):

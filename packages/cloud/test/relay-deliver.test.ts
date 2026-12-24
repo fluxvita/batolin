@@ -387,6 +387,7 @@ describe("a push or a check that fails (5.10: nothing skipped)", () => {
       onReleased: (f) => cp.onReleased(f),
       onRevoked: (f) => cp.onRevoked(f),
       onCollaboratorRemoved: (f) => cp.onCollaboratorRemoved(f),
+      onLineRemoved: (f) => cp.onLineRemoved(f),
     });
     const r = rig(t, { version: 1 }, { view: flaky });
     sendMany(r, 2);

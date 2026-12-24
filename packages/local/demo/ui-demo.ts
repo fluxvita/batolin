@@ -250,6 +250,11 @@ const fleet = line(
             text: "src/auth/session-clone.ts — 替换为安全深拷贝回退函数",
           },
           {
+            at: new Date(Date.now() - 60_000).toISOString(),
+            kind: "assistant",
+            text: "Replaced structuredClone transfer fallback; running final Safari 17 verification.",
+          },
+          {
             at: new Date(Date.now() - 42_000).toISOString(),
             kind: "assistant",
             text: "已替换 structuredClone transfer 选项并补齐 Safari 17 兼容单元测试，正在做登录页最终截图校验。",
@@ -331,12 +336,46 @@ const fleet = line(
           {
             at: new Date(Date.now() - 6 * 60_000).toISOString(),
             kind: "batolin",
-            text: "[batch 01JF · from alice] 改落地页首屏文案，突出「多台设备上一起干活」。",
+            text: "[batch 01JF · from alice] Refine the landing-page hero copy to highlight multi-device collaboration.",
+          },
+          {
+            at: new Date(Date.now() - 5 * 60_000).toISOString(),
+            kind: "assistant",
+            text: "Checking the current hero layout and headline variants.",
+          },
+          {
+            at: new Date(Date.now() - 4 * 60_000).toISOString(),
+            kind: "tool_call",
+            tool: "read_file",
+            text: "docs/landing/hero.md",
+          },
+          {
+            at: new Date(Date.now() - 3.5 * 60_000).toISOString(),
+            kind: "tool_result",
+            tool: "read_file",
+            text: "Loaded 2 hero headline variants (42 lines).",
+          },
+          {
+            at: new Date(Date.now() - 3 * 60_000).toISOString(),
+            kind: "assistant",
+            text: "Drafted two headline candidates and verified responsive line breaks across desktop and 390px mobile viewports.",
+          },
+          {
+            at: new Date(Date.now() - 2.5 * 60_000).toISOString(),
+            kind: "tool_call",
+            tool: "run_command",
+            text: "pnpm check:copy",
+          },
+          {
+            at: new Date(Date.now() - 2.2 * 60_000).toISOString(),
+            kind: "tool_result",
+            tool: "run_command",
+            text: "ok",
           },
           {
             at: new Date(Date.now() - 2 * 60_000).toISOString(),
             kind: "assistant",
-            text: "已产出两版首屏文案初稿，等待你拍板方向。",
+            text: "Done.",
           },
         ],
       },
@@ -407,7 +446,8 @@ const fleet = line(
       account: "~/.codex",
       state: "blocked",
       attention: { kind: "question", since: new Date(Date.now() - 11 * 60_000).toISOString() },
-      waiting_for: "问你：网关限流缓存策略 3 选 1",
+      waiting_for:
+        "问你：网关限流缓存策略 3 选 1 — https://github.com/example/batolin/pull/380?tab=files https://münchen.de/docs http://insecure.example.com/a https://127.0.0.1/admin https://printer.local/status https://user:pass@github.com/secret",
       signals: {
         context: { used: 0.44 },
         quota: { level: "ok", used: 0.46 },
@@ -626,6 +666,7 @@ const team = line(
       device_name: null,
       account: null,
       host: "claude-code",
+      waiting_for: "Check https://github.com/example/batolin/pull/999",
       transparent_preview: {
         device_name: "sam-laptop",
         host: "claude-code",

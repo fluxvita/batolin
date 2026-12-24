@@ -59,6 +59,7 @@ import { COMMANDS, main } from "../../src/cli/main.ts";
 import type { Client } from "../../src/client.ts";
 import { type CloudFile, readCloudFile } from "../../src/cloud/cloud-file.ts";
 import { HUB_LOG, hubDir, runningHub } from "../../src/hub/lan/control.ts";
+import type { Found } from "../../src/hub/lan/mdns/service.ts";
 import type { AddressCheck } from "../../src/hub/lan/moved.ts";
 import { processAlive } from "../../src/local/lock.ts";
 import { localParts } from "../../src/local/process.ts";
@@ -198,7 +199,11 @@ function onFailure(t: TestContext, name: string, scene: () => Promise<string>): 
 export async function computer(
   t: TestContext,
   name: string,
-  o: { addressCheck?: AddressCheck } = {},
+  o: {
+    addressCheck?: AddressCheck;
+    /** What its look for the hub finds (mDNS stood in for); nothing by default. */
+    discover?: () => Promise<Found[]>;
+  } = {},
 ): Promise<Computer> {
   // Its local process's log, and what its commands came to.
   const logged: string[] = [];
@@ -257,7 +262,7 @@ export async function computer(
         {
           discover: async () => {
             seeks += 1;
-            return [];
+            return o.discover?.() ?? [];
           },
         },
       ),

@@ -10,6 +10,8 @@ import { parseSeatEnterResult, SENDING_UNAVAILABLE_MESSAGE } from "./capabilitie
 import {
   context,
   contextHealth,
+  formatTranscriptTime,
+  groupTranscriptTurns,
   hostCapabilities,
   normalizeTranscript,
   seatBackground,
@@ -27,13 +29,15 @@ import {
   updateSegmentedSlider,
 } from "./motion.js";
 import { postNativeOverlay } from "./overlay.js";
-import { formatRelativeShort, renderPlainText, textElement, visible } from "./text.js";
-import { parseLinks } from "./threads.js";
+import { renderPlainText, textElement, visible } from "./text.js";
+import { parseLinks, parseSafeLinkUrl } from "./threads.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
   return textElement(document, tag, text, o);
 }
+
+const LINK_CONFIRM_ARM_MS = 400;
 
 /**
  * @param {{
@@ -48,12 +52,210 @@ function t(tag, text, o) {
  *   showReceipt: (msg: string, isError?: boolean) => void,
  *   recordHistory: (entry: { kind: "gov" | "seat" | "snooze", line: string, seat: string, summary: string }) => void,
  *   draw: () => void,
+ *   linkConfirmArmMs?: number,
  * }} deps
  */
 export function createSeatDrawerController(deps) {
   const { page, el } = deps;
   /** @type {HTMLElement | null} */
   let lastFocusBeforeDrawer = null;
+  let lastTxSig = "";
+  /** @type {string | null} */
+  let lastTxSeat = null;
+  /** @type {import("./graph.js").TranscriptItem | null} */
+  let lastFirstEntry = null;
+  /** @type {import("./graph.js").TranscriptItem | null} */
+  let lastTailEntry = null;
+  /** @type {Set<import("./graph.js").TranscriptItem>} */
+  const expandedStepEntries = new Set();
+  /** @type {Set<string>} */
+  const expandedFallbackKeys = new Set();
+  /** @type {Map<HTMLDetailsElement, import("./graph.js").TranscriptItem[]>} */
+  let renderedFoldSteps = new Map();
+  /** @type {HTMLElement | null} */
+  let lastFocusBeforeLinkConfirm = null;
+  let linkConfirmOpen = false;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let linkConfirmArmTimer = null;
+  /** @type {((ev: KeyboardEvent) => void) | null} */
+  let linkConfirmKeyHandler = null;
+
+  /**
+   * Opens the in-page external link confirmation dialog (spec §4.13 "链接", decision 0048).
+   * Never fetches or previews the link and never navigates until the user clicks "Open in new tab"
+   * after the double-click arming delay (`LINK_CONFIRM_ARM_MS`).
+   * @param {{ url: string, host: string, label: string }} lk
+   * @param {{ seat: string, line: string, title: string | null }} src
+   */
+  function openLinkConfirm(lk, src) {
+    const safe = parseSafeLinkUrl(lk.url);
+    if (safe === null) return;
+    const sheet = document.getElementById("link-confirm-sheet");
+    const backdrop = document.getElementById("link-confirm-backdrop");
+    if (sheet === null || backdrop === null) return;
+
+    if (linkConfirmArmTimer !== null) {
+      clearTimeout(linkConfirmArmTimer);
+      linkConfirmArmTimer = null;
+    }
+    if (linkConfirmKeyHandler !== null && typeof sheet.removeEventListener === "function") {
+      sheet.removeEventListener("keydown", linkConfirmKeyHandler);
+      linkConfirmKeyHandler = null;
+    }
+
+    lastFocusBeforeLinkConfirm = deps.captureFocusTarget();
+    linkConfirmOpen = true;
+
+    const head = document.createElement("div");
+    head.className = "prop-head";
+    const headInfo = document.createElement("div");
+    headInfo.append(
+      t("p", "EXTERNAL LINK", { className: "eyebrow" }),
+      t("h2", "Open external link?", { className: "prop-title" }),
+    );
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "ic-btn";
+    closeBtn.title = "Close (Esc)";
+    closeBtn.setAttribute("aria-label", "Close external link confirmation");
+    closeBtn.append(iconEl(document, "close", { size: 14 }));
+    closeBtn.addEventListener("click", () => closeLinkConfirm());
+    head.append(headInfo, closeBtn);
+
+    // Put authoritative seat + line first and alone; mark any session-chosen title separately below.
+    const meta = document.createElement("dl");
+    meta.className = "link-confirm-meta";
+    const seatIdentity = src.line ? `@${src.seat} · ${src.line}` : `@${src.seat}`;
+    meta.append(t("dt", "From seat"), t("dd", seatIdentity, { className: "mono" }));
+    if (src.title !== null && src.title !== "") {
+      meta.append(
+        t("dt", "Session title"),
+        t("dd", src.title, { className: "link-confirm-session-title" }),
+      );
+    }
+    meta.append(t("dt", "Host"), t("dd", safe.host, { className: "mono" }));
+
+    const urlBox = document.createElement("div");
+    urlBox.className = "link-confirm-url-box";
+    urlBox.append(
+      t("span", "Full address", { className: "link-confirm-url-lbl" }),
+      t("div", safe.url, { className: "link-confirm-url mono" }),
+    );
+
+    const note = t(
+      "p",
+      "A session wrote this address. Opening it uses your signed-in browser, and the address itself can carry what the session has read. Verify the host and full address before continuing.",
+      { className: "link-confirm-note" },
+    );
+
+    const foot = document.createElement("div");
+    foot.className = "prop-foot";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn-subtle sm";
+    cancelBtn.setAttribute("data-link-cancel", "1");
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", () => closeLinkConfirm());
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "btn-subtle sm";
+    copyBtn.setAttribute("data-link-copy", "1");
+    copyBtn.append(iconEl(document, "copy", { size: 11 }), t("span", "Copy"));
+    copyBtn.addEventListener("click", () => {
+      deps.copyText(safe.url, copyBtn);
+      deps.showReceipt("Copied link address");
+    });
+
+    const armMs =
+      typeof deps.linkConfirmArmMs === "number" && deps.linkConfirmArmMs >= 0
+        ? deps.linkConfirmArmMs
+        : LINK_CONFIRM_ARM_MS;
+    let openArmed = armMs === 0;
+
+    const openLink = document.createElement("a");
+    openLink.className = `btn-gold sm link-confirm-open${openArmed ? "" : " is-arming"}`;
+    openLink.setAttribute("data-link-open", "1");
+    openLink.href = safe.url;
+    openLink.target = "_blank";
+    openLink.rel = "noopener noreferrer";
+    if (!openArmed) {
+      openLink.setAttribute("aria-disabled", "true");
+      linkConfirmArmTimer = setTimeout(() => {
+        linkConfirmArmTimer = null;
+        openArmed = true;
+        openLink.removeAttribute("aria-disabled");
+        openLink.classList.remove("is-arming");
+      }, armMs);
+    }
+    openLink.append(iconEl(document, "external-arrow", { size: 11 }), t("span", "Open in new tab"));
+    openLink.addEventListener("click", (ev) => {
+      if (!openArmed) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
+      closeLinkConfirm();
+    });
+
+    foot.append(cancelBtn, copyBtn, openLink);
+    sheet.tabIndex = -1;
+    sheet.replaceChildren(head, meta, urlBox, note, foot);
+
+    // Keep Tab / Shift+Tab focus trapped inside the modal dialog (`aria-modal="true"`).
+    const focusables = /** @type {HTMLElement[]} */ ([closeBtn, cancelBtn, copyBtn, openLink]);
+    linkConfirmKeyHandler = (ev) => {
+      if (!linkConfirmOpen || ev.key !== "Tab") return;
+      ev.preventDefault();
+      const active = /** @type {HTMLElement | null} */ (document.activeElement);
+      const idx = active !== null ? focusables.indexOf(active) : -1;
+      const target = ev.shiftKey
+        ? focusables[idx <= 0 ? focusables.length - 1 : idx - 1]
+        : focusables[idx < 0 || idx >= focusables.length - 1 ? 0 : idx + 1];
+      target?.focus();
+    };
+    sheet.addEventListener("keydown", linkConfirmKeyHandler);
+
+    showOverlaySurface(sheet, backdrop);
+    if (typeof cancelBtn.focus === "function") {
+      requestAnimationFrame(() => cancelBtn.focus());
+    }
+  }
+
+  /** @param {boolean} [restoreFocus] */
+  function closeLinkConfirm(restoreFocus = true) {
+    if (linkConfirmArmTimer !== null) {
+      clearTimeout(linkConfirmArmTimer);
+      linkConfirmArmTimer = null;
+    }
+    const sheet = document.getElementById("link-confirm-sheet");
+    const backdrop = document.getElementById("link-confirm-backdrop");
+    if (
+      sheet !== null &&
+      linkConfirmKeyHandler !== null &&
+      typeof sheet.removeEventListener === "function"
+    ) {
+      sheet.removeEventListener("keydown", linkConfirmKeyHandler);
+    }
+    linkConfirmKeyHandler = null;
+    const wasOpen = linkConfirmOpen;
+    linkConfirmOpen = false;
+    if (sheet !== null) {
+      hideOverlaySurface(sheet, backdrop, { immediate: true });
+      sheet.replaceChildren();
+    } else if (backdrop !== null) {
+      backdrop.hidden = true;
+    }
+    const prev = lastFocusBeforeLinkConfirm;
+    lastFocusBeforeLinkConfirm = null;
+    if (wasOpen && restoreFocus) {
+      deps.restoreFocusTarget(prev);
+    }
+  }
+
+  function isLinkConfirmOpen() {
+    return linkConfirmOpen;
+  }
 
   function stopSeatTranscript() {
     if (page.transcriptId !== null) {
@@ -63,6 +265,13 @@ export function createSeatDrawerController(deps) {
     page.transcriptSeat = null;
     page.transcriptEntries = [];
     page.transcriptError = null;
+    lastTxSig = "";
+    lastTxSeat = null;
+    lastFirstEntry = null;
+    lastTailEntry = null;
+    expandedStepEntries.clear();
+    expandedFallbackKeys.clear();
+    renderedFoldSteps.clear();
   }
 
   /** Resolves the line currently held by the drawer (defaults to the active canvas line). */
@@ -110,7 +319,7 @@ export function createSeatDrawerController(deps) {
     requestAnimationFrame(() =>
       updateSegmentedSlider("drawer-tab-slider", `#drawer-tab-${tab}`, ""),
     );
-    if (wide || tab === "transcript") renderSeatTranscript();
+    if (wide || tab === "transcript") renderSeatTranscript({ forceScrollBottom: true });
   }
 
   /**
@@ -203,6 +412,7 @@ export function createSeatDrawerController(deps) {
 
   /** @param {string} seat @param {{ line?: string, tab?: "overview" | "transcript" }} [opts] */
   function openSeatDrawer(seat, opts = {}) {
+    closeLinkConfirm(false);
     lastFocusBeforeDrawer = deps.captureFocusTarget();
     deps.closeMenus();
     if (page.triageOpen) {
@@ -222,6 +432,7 @@ export function createSeatDrawerController(deps) {
   }
 
   function closeDrawer() {
+    closeLinkConfirm(false);
     stopSeatTranscript();
     page.queueSeat = null;
     page.queueLine = null;
@@ -270,7 +481,23 @@ export function createSeatDrawerController(deps) {
     );
   }
 
-  function renderSeatTranscript() {
+  /** @param {{ messageCount: number, toolCount: number, active: boolean }} seg */
+  function formatFoldLabel(seg) {
+    /** @type {string[]} */
+    const parts = [];
+    if (seg.messageCount > 0) {
+      parts.push(seg.messageCount === 1 ? "1 message" : `${seg.messageCount} messages`);
+    }
+    if (seg.toolCount > 0) {
+      parts.push(seg.toolCount === 1 ? "1 tool call" : `${seg.toolCount} tool calls`);
+    }
+    const detail = parts.join(" · ");
+    if (seg.active) return detail ? `Working · ${detail}` : "Working";
+    return detail || "Steps";
+  }
+
+  /** @param {{ forceScrollBottom?: boolean }} [renderOpts] */
+  function renderSeatTranscript(renderOpts = {}) {
     const seat = page.queueSeat;
     const list = el("drawer-tx-list");
     const notice = el("drawer-tx-notice");
@@ -278,25 +505,33 @@ export function createSeatDrawerController(deps) {
     const scopeEl = el("drawer-tx-scope");
     if (seat === null) return;
 
-    const o = drawerObject(drawerLine(), seat);
+    const line = drawerLine();
+    const o = drawerObject(line, seat);
     const isRemote =
       typeof o?.["device_name"] === "string" &&
       o["device_name"] !== "" &&
       o["device_name"] !== page.localDevice;
     const isForeign = typeof o?.["user"] === "string" && o["user"] !== "" && o["user"] !== page.me;
     const sig = /** @type {Record<string, unknown> | undefined} */ (o?.["signals"]);
-    const rawEntries =
-      page.transcriptEntries.length > 0
-        ? page.transcriptEntries
-        : normalizeTranscript(sig?.["transcript"]);
+    const usingLiveEntries = page.transcriptEntries.length > 0;
+    const rawEntries = usingLiveEntries
+      ? page.transcriptEntries
+      : normalizeTranscript(sig?.["transcript"]);
 
     badge.hidden = rawEntries.length === 0;
     badge.textContent = String(rawEntries.length);
 
     const caps = hostCapabilities(o);
-    scopeEl.textContent = `${caps.host} · read-only`;
+    scopeEl.textContent =
+      rawEntries.length > 0
+        ? `${caps.host} · read-only (${rawEntries.length})`
+        : `${caps.host} · read-only`;
 
     if (isForeign) {
+      const nextSig = `foreign|${line ?? ""}|${seat}`;
+      if (nextSig === lastTxSig) return;
+      lastTxSig = nextSig;
+      lastTxSeat = seat;
       notice.hidden = false;
       notice.className = "tx-notice is-warn";
       notice.replaceChildren(
@@ -308,70 +543,348 @@ export function createSeatDrawerController(deps) {
     }
 
     if (page.transcriptError !== null || (isRemote && rawEntries.length === 0)) {
+      const errCode = page.transcriptError?.code ?? "not_local";
+      const errMsg = page.transcriptError?.message ?? "";
+      const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : "remote device";
+      const nextSig = `err|${line ?? ""}|${seat}|${errCode}|${errMsg}|${dev}`;
+      if (nextSig === lastTxSig) return;
+      lastTxSig = nextSig;
+      lastTxSeat = seat;
       notice.hidden = false;
       notice.className = "tx-notice";
-      const errCode = page.transcriptError?.code ?? "not_local";
-      const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : "remote device";
       const msg =
         errCode === "not_local"
           ? `Runs on ${dev} (not_local): transcripts are readable locally only. Click Enter to copy the attach command.`
-          : `Unable to read transcript (${errCode}${page.transcriptError?.message ? `: ${page.transcriptError.message}` : ""}).`;
+          : `Unable to read transcript (${errCode}${errMsg ? `: ${errMsg}` : ""}).`;
       const enterBtn = document.createElement("button");
       enterBtn.type = "button";
       enterBtn.className = "btn-subtle sm";
       enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Get attach command"));
       enterBtn.addEventListener("click", () => {
-        void enterSeatAction(seat, page.line ?? "", enterBtn);
+        void enterSeatAction(seat, line ?? "", enterBtn);
       });
       notice.replaceChildren(iconEl(document, "server", { size: 12 }), t("span", msg), enterBtn);
       list.replaceChildren();
       return;
     }
 
-    notice.hidden = true;
-    notice.replaceChildren();
-
     const filter = page.transcriptFilter;
-    const shown = rawEntries.filter((e) => {
-      if (filter === "chat")
-        return e.kind === "user" || e.kind === "assistant" || e.kind === "batolin";
-      if (filter === "tools") return e.kind === "tool_call" || e.kind === "tool_result";
-      return true;
-    });
+    const isWorking = stateClass(o?.["state"]) === "working";
+    const waitingFor = typeof o?.["waiting_for"] === "string" ? o["waiting_for"].trim() : "";
+    const firstEntry = rawEntries[0] ?? null;
+    const lastEntry = rawEntries[rawEntries.length - 1] ?? null;
+    const nextSig = `${line ?? ""}|${seat}|${filter}|${isWorking ? 1 : 0}|${waitingFor}|${rawEntries.length}|${lastEntry?.at ?? ""}|${lastEntry?.kind ?? ""}|${lastEntry?.tool ?? ""}|${lastEntry?.text.length ?? 0}`;
+    const sameEndpoints = firstEntry === lastFirstEntry && lastEntry === lastTailEntry;
+    if (!renderOpts.forceScrollBottom && nextSig === lastTxSig && sameEndpoints) return;
 
-    if (shown.length === 0) {
-      list.replaceChildren(t("li", "No transcript entries yet.", { className: "hint" }));
+    const scrollH = typeof list.scrollHeight === "number" ? list.scrollHeight : 0;
+    const clientH = typeof list.clientHeight === "number" ? list.clientHeight : 0;
+    const prevScrollTop = typeof list.scrollTop === "number" ? list.scrollTop : 0;
+    const wasNearBottom =
+      Boolean(renderOpts.forceScrollBottom) ||
+      lastTxSeat !== seat ||
+      scrollH - prevScrollTop - clientH < 56;
+    lastTxSig = nextSig;
+    lastTxSeat = seat;
+    lastFirstEntry = firstEntry;
+    lastTailEntry = lastEntry;
+
+    /** @param {import("./graph.js").TranscriptItem} entry */
+    const fallbackKeyOf = (entry) => `${entry.at}|${entry.kind}|${entry.tool ?? ""}|${entry.text}`;
+
+    // Snapshot live <details> open states before rebuilding DOM (guards against Chromium's async toggle task).
+    for (const [detEl, foldEntries] of renderedFoldSteps) {
+      if (detEl.open) {
+        for (const e of foldEntries) {
+          expandedStepEntries.add(e);
+          if (!usingLiveEntries) expandedFallbackKeys.add(fallbackKeyOf(e));
+        }
+      } else {
+        for (const e of foldEntries) {
+          expandedStepEntries.delete(e);
+          expandedFallbackKeys.delete(fallbackKeyOf(e));
+        }
+      }
+    }
+    if (usingLiveEntries && expandedStepEntries.size > 0) {
+      const liveSet = new Set(rawEntries);
+      for (const e of expandedStepEntries) {
+        if (!liveSet.has(e)) expandedStepEntries.delete(e);
+      }
+    }
+    renderedFoldSteps = new Map();
+
+    const turns = groupTranscriptTurns(rawEntries, { isWorking });
+    const kindLabel = {
+      batolin: "Message via batolin",
+      user: "You",
+      assistant: "Agent",
+      tool_call: "Tool",
+      tool_result: "Output",
+      progress: "Agent",
+      unknown: "Skipped",
+    };
+
+    /**
+     * @param {import("./graph.js").TranscriptItem} entry
+     * @param {string} [overrideKind]
+     * @param {string} [extraCls]
+     */
+    const buildEntryNode = (entry, overrideKind, extraCls = "") => {
+      const k = overrideKind ?? entry.kind;
+      const isUser = k === "user";
+      const isBatolin = k === "batolin";
+      const isAgent = k === "assistant";
+      const row = document.createElement("div");
+      row.className = `tx-row tx-${k}${
+        isUser ? " is-user" : isBatolin ? " is-batolin" : isAgent ? " is-agent" : " is-step"
+      }${extraCls ? ` ${extraCls}` : ""}`;
+      if (k === "unknown") {
+        const head = document.createElement("div");
+        head.className = "tx-head";
+        head.append(t("span", kindLabel.unknown, { className: "tx-role" }));
+        if (entry.tool !== null) {
+          head.append(t("span", entry.tool, { className: "tx-tool" }));
+        }
+        if (entry.at !== "") {
+          head.append(t("span", formatTranscriptTime(entry.at), { className: "tx-at" }));
+        }
+        row.append(
+          head,
+          t("span", entry.text || `Skipped host frame${entry.tool ? ` (${entry.tool})` : ""}`, {
+            className: "tx-step-text",
+          }),
+        );
+        return row;
+      }
+      const head = document.createElement("div");
+      head.className = "tx-head";
+      head.append(
+        t("span", kindLabel[/** @type {keyof typeof kindLabel} */ (k)] ?? k, {
+          className: "tx-role",
+        }),
+      );
+      if (entry.tool !== null) {
+        head.append(t("span", entry.tool, { className: "tx-tool" }));
+      }
+      if (entry.at !== "") {
+        head.append(t("span", formatTranscriptTime(entry.at), { className: "tx-at" }));
+      }
+      if (isAgent && (extraCls.includes("is-final") || extraCls.includes("is-promoted"))) {
+        const cpBtn = document.createElement("button");
+        cpBtn.type = "button";
+        cpBtn.className = "tx-copy-btn";
+        cpBtn.title = "Copy reply";
+        cpBtn.setAttribute("aria-label", "Copy reply");
+        cpBtn.append(iconEl(document, "copy", { size: 11 }));
+        cpBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          deps.copyText(entry.text, cpBtn);
+        });
+        head.append(cpBtn);
+      }
+      if (entry.kind === "assistant") {
+        row.append(head, renderPlainText(document, entry.text, { className: "tx-body" }));
+      } else {
+        row.append(head, t("p", entry.text, { multiline: true, className: "tx-body" }));
+      }
+      return row;
+    };
+
+    /** @param {string} waitText */
+    const buildWaitingRow = (waitText) => {
+      const row = document.createElement("div");
+      row.className = "tx-row tx-waiting";
+      row.append(
+        t("span", "Waiting for you", { className: "tx-waiting-lbl" }),
+        renderPlainText(document, waitText, { className: "tx-waiting-text" }),
+      );
+      return row;
+    };
+
+    /** @param {import("./graph.js").TranscriptFoldSegment} seg */
+    const buildActivityFold = (seg) => {
+      const det = document.createElement("details");
+      det.className = `tx-fold${seg.active ? " is-live" : ""}`;
+      det.setAttribute("data-fold-id", seg.id);
+      const foldEntries = seg.steps.map((act) => act.entry);
+      const shouldOpen = foldEntries.some(
+        (e) =>
+          expandedStepEntries.has(e) ||
+          (expandedFallbackKeys.size > 0 && expandedFallbackKeys.has(fallbackKeyOf(e))),
+      );
+      if (shouldOpen) {
+        det.open = true;
+        // Relay newly appended steps into expandedStepEntries so single turns past the 200-entry cap stay open.
+        for (const e of foldEntries) {
+          expandedStepEntries.add(e);
+          if (!usingLiveEntries) expandedFallbackKeys.add(fallbackKeyOf(e));
+        }
+      }
+      renderedFoldSteps.set(det, foldEntries);
+      det.addEventListener("toggle", () => {
+        if (det.open) {
+          for (const e of foldEntries) {
+            expandedStepEntries.add(e);
+            if (!usingLiveEntries) expandedFallbackKeys.add(fallbackKeyOf(e));
+          }
+        } else {
+          for (const e of foldEntries) {
+            expandedStepEntries.delete(e);
+            expandedFallbackKeys.delete(fallbackKeyOf(e));
+          }
+        }
+      });
+      const sum = document.createElement("summary");
+      sum.className = "tx-fold-sum";
+      if (seg.active) {
+        const dot = document.createElement("span");
+        dot.className = "tx-live-dot";
+        sum.append(dot);
+      }
+      sum.append(t("span", formatFoldLabel(seg), { className: "tx-fold-lbl" }));
+      if (seg.toolNames.length > 0) {
+        sum.append(t("span", seg.toolNames.join(" / "), { className: "tx-fold-tools" }));
+      }
+      det.append(sum);
+
+      if (seg.steps.length > 0) {
+        const inner = document.createElement("div");
+        inner.className = "tx-fold-list";
+        for (const act of seg.steps) {
+          inner.append(
+            buildEntryNode(
+              act.entry,
+              act.stepKind === "progress" ? "progress" : act.entry.kind,
+              "is-nested",
+            ),
+          );
+        }
+        det.append(inner);
+      }
+      return det;
+    };
+
+    /** @type {HTMLLIElement[]} */
+    const items = [];
+
+    if (filter === "chat") {
+      for (let ti = 0; ti < turns.length; ti++) {
+        const turn = /** @type {import("./graph.js").TranscriptTurn} */ (turns[ti]);
+        const turnLi = document.createElement("li");
+        turnLi.className = "tx-turn";
+        let hasItems = false;
+        if (turn.prompt !== null) {
+          turnLi.append(buildEntryNode(turn.prompt));
+          hasItems = true;
+        }
+        for (const seg of turn.segments) {
+          if (seg.type === "fold") {
+            turnLi.append(buildActivityFold(seg));
+            hasItems = true;
+          } else if (seg.type === "gap") {
+            turnLi.append(buildEntryNode(seg.entry, "unknown"));
+            hasItems = true;
+          } else if (seg.type === "promoted") {
+            turnLi.append(buildEntryNode(seg.entry, "assistant", "is-promoted"));
+            hasItems = true;
+          } else {
+            turnLi.append(buildEntryNode(seg.entry, "assistant", "is-final"));
+            hasItems = true;
+          }
+        }
+        if (
+          ti === turns.length - 1 &&
+          !turn.active &&
+          turn.finalReply === null &&
+          waitingFor !== ""
+        ) {
+          turnLi.append(buildWaitingRow(waitingFor));
+          hasItems = true;
+        }
+        if (hasItems) items.push(turnLi);
+      }
+    } else if (filter === "tools") {
+      for (const turn of turns) {
+        for (const entry of turn.raw) {
+          if (entry === turn.finalReply || entry === turn.promotedReply) continue;
+          const li = document.createElement("li");
+          li.className = "tx-turn is-flat";
+          const override =
+            entry.kind === "assistant"
+              ? "progress"
+              : entry.kind === "unknown"
+                ? "unknown"
+                : entry.kind;
+          li.append(buildEntryNode(entry, override));
+          items.push(li);
+        }
+      }
+    } else {
+      for (let ti = 0; ti < turns.length; ti++) {
+        const turn = /** @type {import("./graph.js").TranscriptTurn} */ (turns[ti]);
+        const turnLi = document.createElement("li");
+        turnLi.className = "tx-turn";
+        let hasItems = false;
+        if (turn.prompt !== null) {
+          turnLi.append(buildEntryNode(turn.prompt));
+          hasItems = true;
+        }
+        for (const entry of turn.raw) {
+          if (entry === turn.finalReply) {
+            turnLi.append(buildEntryNode(entry, "assistant", "is-final"));
+          } else if (entry === turn.promotedReply) {
+            turnLi.append(buildEntryNode(entry, "assistant", "is-promoted"));
+          } else if (entry.kind === "unknown") {
+            turnLi.append(buildEntryNode(entry, "unknown"));
+          } else if (entry.kind === "assistant") {
+            turnLi.append(buildEntryNode(entry, "progress", "is-nested"));
+          } else {
+            turnLi.append(buildEntryNode(entry, entry.kind, "is-nested"));
+          }
+          hasItems = true;
+        }
+        if (
+          ti === turns.length - 1 &&
+          !turn.active &&
+          turn.finalReply === null &&
+          waitingFor !== ""
+        ) {
+          turnLi.append(buildWaitingRow(waitingFor));
+          hasItems = true;
+        }
+        if (hasItems) items.push(turnLi);
+      }
+    }
+
+    if (items.length === 0) {
+      notice.hidden = false;
+      notice.className = "tx-notice";
+      notice.replaceChildren(
+        t(
+          "span",
+          rawEntries.length === 0
+            ? "No transcript entries yet."
+            : "No transcript entries match this filter.",
+        ),
+      );
+      list.replaceChildren();
       return;
     }
 
-    const items = shown.map((entry) => {
-      const li = document.createElement("li");
-      li.className = `tx-item is-${entry.kind}`;
-      const meta = document.createElement("div");
-      meta.className = "tx-meta";
-      const roleLbl =
-        entry.kind === "user"
-          ? "Operator"
-          : entry.kind === "assistant"
-            ? (seatTitle(o, seat) ?? `@${seat}`)
-            : entry.kind === "unknown"
-              ? `unknown${entry.tool ? ` (${entry.tool})` : ""}`
-              : entry.tool || entry.kind;
-      meta.append(
-        t("span", roleLbl, { className: "tx-role" }),
-        ...(entry.at
-          ? [t("span", formatRelativeShort(entry.at), { className: "tx-at mono" })]
-          : []),
-      );
-      li.append(meta);
-      if (entry.kind === "assistant") {
-        li.append(renderPlainText(document, entry.text, { className: "tx-body" }));
-      } else {
-        li.append(t("div", entry.text, { className: "tx-body", multiline: true }));
-      }
-      return li;
-    });
+    notice.hidden = true;
+    notice.replaceChildren();
     list.replaceChildren(...items);
+
+    if (renderOpts.forceScrollBottom || wasNearBottom) {
+      requestAnimationFrame(() => {
+        if (typeof list.scrollHeight === "number") {
+          list.scrollTop = list.scrollHeight;
+        }
+      });
+    } else if (prevScrollTop > 0) {
+      list.scrollTop = prevScrollTop;
+    }
   }
 
   function renderSeatDrawer() {
@@ -484,14 +997,22 @@ export function createSeatDrawerController(deps) {
         healthSec.append(bar);
       }
       for (const lk of refLinks.slice(0, 4)) {
-        const a = document.createElement("a");
-        a.className = "dec-ref-chip";
-        a.href = lk.url;
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-        a.title = visible(lk.url);
-        a.append(iconEl(document, "link", { size: 10 }), t("span", lk.url));
-        healthSec.append(a);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "dec-ref-chip safe-link-btn";
+        btn.title = visible(lk.url);
+        btn.setAttribute("data-safe-link-host", lk.host);
+        btn.append(
+          iconEl(document, "link", { size: 10 }),
+          t("span", lk.host, { className: "safe-link-host" }),
+          ...(lk.label !== "" && lk.label !== lk.host
+            ? [t("span", lk.label, { className: "safe-link-label" })]
+            : []),
+        );
+        btn.addEventListener("click", () => {
+          openLinkConfirm(lk, { seat, line: line ?? "", title });
+        });
+        healthSec.append(btn);
       }
     } else {
       healthSec.hidden = true;
@@ -577,6 +1098,8 @@ export function createSeatDrawerController(deps) {
   return {
     openSeatDrawer,
     closeDrawer,
+    closeLinkConfirm,
+    isLinkConfirmOpen,
     setDrawerTab,
     renderSeatDrawer,
     renderSeatTranscript,
