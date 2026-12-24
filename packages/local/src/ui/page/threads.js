@@ -14,7 +14,13 @@
 //
 // Plain data, no DOM: runs directly in Node tests.
 
-import { context, isSeat, normalizePriority, seatQuestion } from "./graph.js";
+import {
+  context,
+  floorSubHundredPercent,
+  isSeat,
+  normalizePriority,
+  seatQuestion,
+} from "./graph.js";
 
 /** Fast deterministic lexicographic comparator (1000x faster than ICU localeCompare on ISO/ASCII).
  * @param {string} a @param {string} b */
@@ -652,9 +658,16 @@ export function seatAttentionKey(seat, o) {
  * @param {Map<string, Thread>} threads
  * @param {string} localDevice
  * @param {Map<string, "P0" | "P1" | "P2">} [priorityOverrides]
+ * @param {readonly Record<string, unknown>[]} [localAccounts]
  * @returns {AttentionItem[]}
  */
-export function attentionItems(states, threads, localDevice, priorityOverrides = new Map()) {
+export function attentionItems(
+  states,
+  threads,
+  localDevice,
+  priorityOverrides = new Map(),
+  localAccounts = [],
+) {
   /** @type {AttentionItem[]} */
   const items = [];
   /** @type {Set<string>} */
@@ -795,8 +808,13 @@ export function attentionItems(states, threads, localDevice, priorityOverrides =
     }
     if (quotaLevel(o) === "at") {
       const key = `quota:${seat}`;
+      const resolved = resolveSeatAccount(o, localAccounts);
       const acctDisplay =
-        trimText(o["account_label"]) ?? trimText(o["account"]) ?? trimText(o["host"]) ?? "-";
+        resolved.label !== "unknown"
+          ? resolved.label
+          : resolved.host !== "unknown"
+            ? resolved.host
+            : "-";
       items.push({
         key,
         kind: "quota",
@@ -1499,7 +1517,7 @@ export function normalizeAccountQuota(raw, nowMs = Date.now()) {
       if (typeof used !== "number" || !Number.isFinite(used)) continue;
       const clamped = Math.max(0, Math.min(100, used));
       // Never round a sub-100 reading (e.g. 99.6) up to 100%.
-      const displayPercent = clamped >= 100 ? 100 : Math.min(99, Math.round(clamped));
+      const displayPercent = floorSubHundredPercent(clamped);
       windows.push({
         group: typeof w["group"] === "string" && w["group"] !== "" ? w["group"] : null,
         name: typeof w["name"] === "string" && w["name"] !== "" ? w["name"] : "quota",
@@ -1590,9 +1608,11 @@ export function matchLocalAccountRecord(host, acct, accountRef, localAccounts, o
   /** @type {Record<string, unknown> | undefined} */
   let found;
   if (ref !== "") {
-    found = pickDevice(localAccounts.filter((x) => norm(x["account_ref"]) === ref));
+    // When account_ref is present, never fall back to matching by account_label or config_dir,
+    // which could silently borrow another account (e.g. same label on another computer).
+    return pickDevice(localAccounts.filter((x) => norm(x["account_ref"]) === ref)) ?? null;
   }
-  if (found === undefined && a !== "" && a !== "unknown") {
+  if (a !== "" && a !== "unknown") {
     found = pickDevice(
       localAccounts.filter(
         (x) =>
@@ -1645,6 +1665,59 @@ export function matchLocalAccountQuota(
 }
 
 /**
+ * Resolves a seat's host, display label, optional local path, grouping key, and matched
+ * `local.status.accounts[]` / `remote_accounts[]` record.
+ * - Local accounts prefer `account_label` over raw `account` path (preserving `accountPath`).
+ * - Remote accounts (`remote_accounts[]` carrying `device_name`) format as
+ *   `<account_label> · <device_name>` (e.g. `"work · laptop"`), degrading gracefully if one side
+ *   is missing.
+ * - When `account_ref` is present but matches nothing, never borrows a same-named account.
+ * @param {Record<string, unknown>} o
+ * @param {readonly Record<string, unknown>[]} localAccounts
+ */
+function resolveSeatAccount(o, localAccounts) {
+  const rawHost = trimText(o["host"]);
+  const rawPath = trimText(o["account"]);
+  const rawLabel = trimText(o["account_label"]);
+  const acctRef = trimText(o["account_ref"]);
+  const seatDev = trimText(o["device_name"]);
+  const matchedRec = matchLocalAccountRecord(rawHost ?? "", rawPath, acctRef, localAccounts, {
+    deviceName: seatDev,
+    accountLabel: rawLabel,
+  });
+  const recHost = trimText(matchedRec?.["host"]);
+  const recLabel = trimText(matchedRec?.["account_label"]);
+  const recPath = trimText(matchedRec?.["config_dir"]);
+  const recDev = trimText(matchedRec?.["device_name"]);
+  const host = rawHost ?? recHost ?? "unknown";
+  const baseLabel = rawLabel ?? recLabel;
+  let label;
+  if (recDev !== null) {
+    if (baseLabel !== null) {
+      label = baseLabel === recDev ? baseLabel : `${baseLabel} · ${recDev}`;
+    } else {
+      label = recDev;
+    }
+  } else {
+    label = baseLabel ?? rawPath ?? "unknown";
+  }
+  const preferredLabel = recDev !== null ? label : baseLabel;
+  const accountPath = rawPath ?? recPath ?? null;
+  const key = `${host}|${acctRef ?? rawPath ?? label}`;
+  return {
+    host,
+    label,
+    preferredLabel,
+    accountPath,
+    rawPath,
+    rawLabel,
+    acctRef,
+    key,
+    matchedRec,
+  };
+}
+
+/**
  * @param {Iterable<Record<string, unknown>>} objects
  * @param {string} me current operator user name
  * @param {readonly Record<string, unknown>[]} [localAccounts]
@@ -1660,22 +1733,11 @@ export function accountQuotaPools(objects, me, localAccounts = [], nowMs = Date.
     const owner = typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : null;
     // Never reveal or aggregate foreign collaborators' private accounts (§6.2).
     if (owner !== null && owner !== me) continue;
-    const host = typeof o["host"] === "string" && o["host"] !== "" ? o["host"] : "unknown";
-    const rawPath = trimText(o["account"]);
-    const rawLabel = trimText(o["account_label"]);
-    const acctRef = trimText(o["account_ref"]);
-    const devName = trimText(o["device_name"]);
-    const matchedRec = matchLocalAccountRecord(host, rawPath, acctRef, localAccounts, {
-      deviceName: devName,
-      accountLabel: rawLabel,
-    });
+    const { host, label, preferredLabel, accountPath, key, matchedRec } = resolveSeatAccount(
+      o,
+      localAccounts,
+    );
     const matched = matchedRec !== null ? normalizeAccountQuota(matchedRec["quota"], nowMs) : null;
-    const recLabel = trimText(matchedRec?.["account_label"]);
-    const recPath = trimText(matchedRec?.["config_dir"]);
-    const preferredLabel = rawLabel ?? recLabel;
-    const label = preferredLabel ?? rawPath ?? "unknown";
-    const accountPath = rawPath ?? recPath ?? null;
-    const key = `${host}|${acctRef ?? rawPath ?? label}`;
     const sigLvl = quotaLevel(o);
     const hasMeasured =
       matched !== null && (matched.state === "known" || matched.state === "limited");
@@ -2504,23 +2566,11 @@ export function sharedResourceGraph(
       dEntry.perLine.set(snap.line, dl);
 
       // Account quota pool aggregation (percentages strictly from local.status accounts/remote_accounts)
-      const rawPath = trimText(o["account"]);
-      const rawLabel = trimText(o["account_label"]);
-      const acctRef = trimText(o["account_ref"]);
-      if (rawPath !== null || rawLabel !== null || acctRef !== null) {
-        const host = typeof o["host"] === "string" && o["host"] !== "" ? o["host"] : "unknown";
-        const matchedRec = matchLocalAccountRecord(host, rawPath, acctRef, localAccounts, {
-          deviceName: rawDev,
-          accountLabel: rawLabel,
-        });
+      const resolved = resolveSeatAccount(o, localAccounts);
+      if (resolved.rawPath !== null || resolved.rawLabel !== null || resolved.acctRef !== null) {
+        const { host, label, preferredLabel, accountPath, key: qKey, matchedRec } = resolved;
         const matched =
           matchedRec !== null ? normalizeAccountQuota(matchedRec["quota"], nowMs) : null;
-        const recLabel = trimText(matchedRec?.["account_label"]);
-        const recPath = trimText(matchedRec?.["config_dir"]);
-        const preferredLabel = rawLabel ?? recLabel;
-        const label = preferredLabel ?? rawPath ?? "unknown";
-        const accountPath = rawPath ?? recPath ?? null;
-        const qKey = `${host}|${acctRef ?? rawPath ?? label}`;
         const sigLvl = quotaLevel(o);
         const hasMeasured =
           matched !== null && (matched.state === "known" || matched.state === "limited");

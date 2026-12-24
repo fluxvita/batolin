@@ -23,9 +23,14 @@ See the seats and their states
 Hand work to another seat
   batolin send <seat> -               the message body is read from standard input
   For example:
-    printf '%s\\n' "Please review the change in src/parser.ts" | batolin send <seat> -
-  It prints the message id. Pass the body on standard input, never as an argument, so the
-  shell does not expand it.
+    batolin send <seat> - <<'E'
+    Please review the change in src/parser.ts
+    E
+  It prints the message id. Write the body this way, for reply too, with the quotes around the
+  mark (E here): without them, or in double quotes, the shell runs any $(...) or backticks in
+  your text, which may be code somebody else wrote. The last line is the mark alone, with nothing
+  before it; if a line of the text is the mark itself, take another. Never pass the body as an
+  argument.
   To a seat in a turn, messages wait for the turn to end, two minutes at most, and arrive
   together. When it must stop, or is doing the wrong thing right now, add --urgent (to send or
   reply). It goes into the turn at once, with what you sent it before and it does not have yet,
@@ -80,9 +85,9 @@ Read what is sent to you, and reply
   The <id> in a block is short: the end of the message's id, as long as it needs to be told
   apart. Commands take it, or the whole id, or its beginning.
   batolin msg get <id>                a message in full (also one a block only refers to)
-  batolin reply <id>                  a reply to the message's sending seat, the reply on
-                                      standard input; for a message from a seat, its block
-                                      shows this line
+  batolin reply <id> <<'E'            a reply to the message's sending seat, the reply on
+                                      standard input as above; for a message from a seat,
+                                      its block shows this command
   batolin send <subject> -             answer on a Thread instead, everyone subscribed to it
                                       getting it (the subject the message came on)
 

@@ -237,6 +237,26 @@ describe("Signals (4.7)", () => {
     assert.ok(!marker(d));
   });
 
+  // Fails if a new level is told only when an adapter reads it, not a session's status line; or if
+  // each reading is told as one, the level being the same.
+  it("the level of an account's quota: told when it changes, whoever read it", () => {
+    const s = new Signals({ home: null });
+    const told: string[] = [];
+    s.onLevel((ref) => told.push(ref));
+    const line = (used: number, ref: string | null) =>
+      s.report(1, { rate_limits: { five_hour: { used_percentage: used } } }, false, ref);
+    line(5, "REF1");
+    line(6, "REF1");
+    assert.deepEqual(told, ["REF1"]);
+    line(100, "REF1");
+    s.adapterQuota("REF1", { state: "limited", source: "agy_usage" });
+    assert.deepEqual(told, ["REF1", "REF1"], "limited is at, too");
+    s.adapterQuota("REF1", { state: "unknown", reason: "reset" });
+    s.adapterQuota("REF2", { state: "unknown", reason: "not read" });
+    line(100, null);
+    assert.deepEqual(told, ["REF1", "REF1", "REF1"]);
+  });
+
   // Fails if the context and background read are not shown, the quota not kept under the
   // instance's account (and its level not the seat's quota_level), one under no account kept, or
   // a new Signals (a restart) not unknown throughout.

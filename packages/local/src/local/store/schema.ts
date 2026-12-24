@@ -1,6 +1,7 @@
 // The local store's schema, as an ordered list of migrations (PRAGMA user_version counts the
 // ones applied). Each later step adds its tables by appending a migration; existing ones are
-// never edited once released.
+// never edited once released. Those not yet applied run in one transaction (sqlite.ts runSteps,
+// which says what a step may therefore not hold).
 
 /**
  * The run log's `file` field, and `line` made optional (4.14): `files` events name the

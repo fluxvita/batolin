@@ -1095,7 +1095,7 @@ export function renderConstellationCosmos(ctx) {
       "t-encl-ic",
     );
     const nm = svgEl(doc, "text", { x: res.x + 27, y: res.y + 21, class: "c-res-name" });
-    nm.textContent = visible(clip(res.label, 16));
+    nm.textContent = visible(clip(res.label, 19));
     rg.append(nm);
 
     const lineUnit = res.lines.length === 1 ? "line" : "lines";
