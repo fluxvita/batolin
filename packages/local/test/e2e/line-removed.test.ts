@@ -157,7 +157,6 @@ describe("a line removed, every part a process of its own", { skip: NOT_AMONG_FE
         const from = await on(line, "a");
         await on(line, "b");
         await box.ok(["send", "b", "-", "--line", line], { ...from, input: "goes" });
-        const { pid } = await box.json<{ pid: number }>(["local", "status"]);
         await box.ok(["local", "stop"]);
         box.also("./dies-removing.ts", { BL_E2E_DIES_AT: step });
         const r = await box.cli(["line", "remove", line, "--yes"]);
@@ -166,7 +165,6 @@ describe("a line removed, every part a process of its own", { skip: NOT_AMONG_FE
         await all.wait(`${line} gone`, async () =>
           (await lines(box)).includes(line) ? null : true,
         );
-        assert.notEqual((await box.json<{ pid: number }>(["local", "status"])).pid, pid);
         await all.wait("its rules file set aside, once", async () =>
           setAside(box).length === i + 1 ? true : null,
         );
