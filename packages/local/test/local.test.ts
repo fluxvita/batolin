@@ -13,7 +13,8 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
+import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
 import { LocalUnavailable } from "../src/client.ts";
 import { checkOwnSocket, UnsafeFileError } from "../src/files.ts";
 import { stopLocalProcess } from "../src/local/stop.ts";
@@ -149,12 +150,62 @@ describe("local process and client", () => {
     // Another client is at starting one.
     writeFileSync(sb.paths.spawnLock, `${process.pid}\n`, { mode: 0o600 });
     await assert.rejects(
-      connect(sb.home),
+      connect(sb.home, { startWait: { ms: 20, aliveMs: 100 } }),
       (err: Error) =>
         err instanceof LocalUnavailable &&
         err.message.endsWith("it may still be starting: run the command again"),
     );
   });
+
+  /** Has every process started from here on run `code` first, if it is a local process. */
+  const first = (t: TestContext, sb: Sandbox, code: string) => {
+    const file = join(sb.home, "first.cjs");
+    writeFileSync(file, `if (process.argv[1] === ${JSON.stringify(LOCAL_MAIN)}) { ${code} }`);
+    const saved = process.env["NODE_OPTIONS"];
+    process.env["NODE_OPTIONS"] = `${saved ?? ""} --require=${file}`;
+    t.after(() => {
+      if (saved === undefined) delete process.env["NODE_OPTIONS"];
+      else process.env["NODE_OPTIONS"] = saved;
+    });
+  };
+  /** Far past `ms` in each test below; a test that waits for `aliveMs` runs out of time. */
+  const startWait = { ms: 50, aliveMs: 600_000 };
+
+  // Fails if a client gives up on the process it started while that one is alive and starting.
+  it("waits longer while the process it started is alive", async (t) => {
+    const sb = new Sandbox(t);
+    first(t, sb, "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);");
+    const client = await connect(sb.home, { startWait });
+    client.close();
+  });
+
+  // Fails if a client waits on for a process it started that is gone without a word: its own
+  // spawn lock, or anything else, taken for a start under way.
+  // Sooner than the spawn lock counts as left over, which would end the wait as well.
+  it("does not wait longer once the process it started is gone", { timeout: 15_000 }, async (t) => {
+    const sb = new Sandbox(t);
+    first(t, sb, "process.exit(0);");
+    await assert.rejects(connect(sb.home, { startWait }), /did not come up within/);
+  });
+
+  // Fails if a client gives up while another client is at starting one (its lock), or while a
+  // process holds the local process's lock and does not answer yet.
+  for (const lock of ["spawnLock", "pid"] as const) {
+    it(`waits longer while another start is seen (${lock})`, async (t) => {
+      const sb = new Sandbox(t);
+      writeFileSync(sb.paths[lock], `${process.pid}\n`, { mode: 0o600 });
+      // The process that start is of, answering hello once it is up.
+      const reply = { id: null, ok: true, v: 1, caller: { kind: "operator" }, limits: LIMITS };
+      const up = createServer((c) => {
+        c.on("error", () => {});
+        c.once("data", () => c.write(`${JSON.stringify(reply)}\n`));
+      });
+      t.after(() => up.close());
+      const later = setTimeout(() => up.listen(sb.paths.socket), 1000);
+      t.after(() => clearTimeout(later));
+      (await connect(sb.home, { startWait })).close();
+    });
+  }
 
   // Fails if a client connects through a symbolic link at batolin.sock (left by someone else
   // while the directory was looser), or the local process gives way to what answers there.
