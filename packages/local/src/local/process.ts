@@ -82,7 +82,7 @@ import {
   type RequestHandler,
   type StreamHandler,
 } from "./connections.ts";
-import { Delivery, wakeSource } from "./delivery.ts";
+import { Delivery, type GatherMs, wakeSource } from "./delivery.ts";
 import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { hubAcceptHandlers, ownMoved } from "./hub-accept.ts";
@@ -609,12 +609,14 @@ export class LocalProcess {
             stateOf: (line, seat) => this.states?.deliveryState(line, seat) ?? null,
             pushed: (line, seat) => this.states?.pushed(line, seat),
             adapterObservedAt: (line, seat) => this.states?.adapterObservedAt(line, seat) ?? null,
+            ...(extra.gather === undefined ? {} : { gather: extra.gather }),
             log: (line) => log.write(line),
           });
     const delivery = this.delivery;
     // What can be pushed may change with a seat's state or its capabilities (4.14).
     if (delivery !== null) {
       this.states?.onChange((v) => delivery.stateChanged(v.line, v.seat, v.state));
+      this.states?.onReport((line, seat) => delivery.reported(line, seat));
       store?.identities.onSeatChange((line, seat) => delivery.pushFor(line, seat));
     }
     const states = this.states;
@@ -1171,6 +1173,9 @@ export class LocalProcess {
                 log: (l) => this.log.write(l),
               })),
           ...proposalHandlers({
+            ...(store === null
+              ? {}
+              : { approved: (p, a) => store.cloudNotices.recordApproval(p, a) }),
             home: this.paths.home,
             channel:
               cloud === null
@@ -1676,6 +1681,8 @@ export interface Registry {
   launchTimeoutMs: () => number;
   /** config.json's delivery.truncate_bytes (4.6). */
   truncateBytes: () => number;
+  /** How long messages wait to go together (4.6; default GATHER_MS; tests). */
+  gather: GatherMs;
   /** The timers the line events' periodic check runs on (tests; null: none). */
   lineCheckTimers: LineEventsOptions["timers"];
   /** The frame a page of msg.recent or log.query fits in (default LIMITS.frame; tests). */

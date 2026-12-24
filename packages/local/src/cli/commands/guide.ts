@@ -26,6 +26,11 @@ Hand work to another seat
     printf '%s\\n' "Please review the change in src/parser.ts" | batolin send <seat> -
   It prints the message id. Pass the body on standard input, never as an argument, so the
   shell does not expand it.
+  To a seat in a turn, messages wait for the turn to end, two minutes at most, and arrive
+  together. When it must stop, or is doing the wrong thing right now, add --urgent (to send or
+  reply): the message goes in at once, with what you sent it before and it does not have yet.
+  Only for that: it interrupts. Say in full what is to stop (which task, the short id of which
+  message), not just "stop": it may not have read your earlier message.
 
 Finding the seat to hand work to
   A seat can be on any device of the line: send to it by name, and batolin delivers it to the

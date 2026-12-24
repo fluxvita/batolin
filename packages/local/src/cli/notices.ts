@@ -49,13 +49,27 @@ function when(at: unknown): string {
 }
 
 /**
- * `notices` without the confirm key this device has just registered itself (5.11): warning a
+ * `notices` without a device approved on this one, and without the confirm key this device has just
+ * registered itself (5.11): warning a
  * person of what they did here a moment ago would only alarm them. All three must hold: it is
  * this device's, its first, and the very key in this data directory; anything else is told. A
  * guardrail: a program of the same user could put another confirm-key.json there. `deviceId`,
  * the local process's word on which device this is, is asked only when there is such a notice.
  */
 export async function worthTelling(
+  notices: readonly Record<string, unknown>[],
+  home: string,
+  deviceId: () => Promise<string | null>,
+): Promise<readonly Record<string, unknown>[]> {
+  return withoutOwnKey(
+    // A device approved right here, and its confirm key (5.11), by the local process's own record.
+    notices.filter((n) => n["approved_here"] !== true),
+    home,
+    deviceId,
+  );
+}
+
+async function withoutOwnKey(
   notices: readonly Record<string, unknown>[],
   home: string,
   deviceId: () => Promise<string | null>,
