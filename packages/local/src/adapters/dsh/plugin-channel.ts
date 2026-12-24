@@ -5,7 +5,8 @@
 //
 //   plugin → adapter
 //     hello {version, dsh_home, profile, pid}           first; another major version is refused
-//     sessions {sessions: [{session_id, title, status, cwd}]}   the process's sessions, in full
+//     sessions {sessions: [{session_id, title, status, cwd, tool}]}   the process's sessions,
+//                                                                     in full
 //     turn/end {session_id, reason}
 //     approval/asked, approval/decided {session_id, tool, call_id}
 //     delivered {delivery_id, ok, error}                 the answer to a deliver
@@ -89,6 +90,8 @@ export interface PluginSession {
   title: string | null;
   status: "running" | "idle" | null;
   cwd: string | null;
+  /** Whether it has batolin's tool (4.11 "dsh"): null when not known, or from an older plugin. */
+  tool: boolean | null;
 }
 
 export type PluginEvent =
@@ -474,6 +477,7 @@ export class PluginChannel {
               title: typeof s["title"] === "string" ? s["title"] : null,
               status: status === "running" || status === "idle" ? status : null,
               cwd: typeof s["cwd"] === "string" ? s["cwd"] : null,
+              tool: typeof s["tool"] === "boolean" ? s["tool"] : null,
             },
           ];
         });

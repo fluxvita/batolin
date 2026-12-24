@@ -60,6 +60,7 @@ import { seatKey, type UntrustedSeat, untrustedSeats } from "../doctor-trust.ts"
 import { wildcardChecks } from "../doctor-wildcard.ts";
 import { hookChecks } from "../hook-check.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
+import { blockedFinding } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
 import { waitingForSession } from "../text.ts";
@@ -361,6 +362,7 @@ interface SeatObject {
     message?: string;
   } | null;
   name_mismatch?: string | null;
+  reply_blocked?: string | null;
   batches_full?: { batches: number; since: string; launched: boolean } | null;
   /** The instance's account, its configuration directory (an operator's object, 4.14). */
   account?: string | null;
@@ -428,6 +430,14 @@ export function seatChecks(
         code: "no_hook",
         host: o.host,
         message: `${where} is a session you opened without ${what} (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; ${fix}`,
+      });
+    }
+    if (typeof o.reply_blocked === "string") {
+      found.push({
+        level: "warning",
+        code: "reply_blocked",
+        host: o.host ?? o.line,
+        message: `${where}: ${blockedFinding(o.reply_blocked)}`,
       });
     }
     // 4.2: named as another seat, and still this one. Any other name is no mistake (a session
