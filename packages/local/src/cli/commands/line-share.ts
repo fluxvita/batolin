@@ -43,7 +43,7 @@ export function checkShared(line: string, text: string): void {
   if (validated.rules === null || errors.length > 0) {
     throw new RequestError({
       code: "bad_request",
-      message: `the rules file of ${line} is not valid (4.15): nothing submitted`,
+      message: `the rules file of ${line} is not valid: nothing submitted`,
       problems: validated.problems,
     });
   }
@@ -51,7 +51,7 @@ export function checkShared(line: string, text: string): void {
   if (star !== null && boundDevice(validated.rules, star.hub) === null) {
     throw new RequestError({
       code: "bad_request",
-      message: `/star/hub: the hub ${star.hub} must be bound to a device in devices (5.0)`,
+      message: `/star/hub: the hub ${star.hub} must be bound to a device in devices`,
     });
   }
 }

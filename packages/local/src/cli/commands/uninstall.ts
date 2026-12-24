@@ -81,7 +81,7 @@ export const REACH_MS = 10_000;
 
 /** The warning --force gives (as device reset-key's): the device stays known to the cloud. */
 const unrevokedWarning = (upstream: string) =>
-  `batolin: WARNING: this device is not revoked. ${upstream === "the hub" ? "The hub" : "The cloud"} keeps it, its names stay taken, and whoever has its private key can still connect as it, until the revocation is confirmed (8.2).`;
+  `batolin: WARNING: this device is not revoked. ${upstream === "the hub" ? "The hub" : "The cloud"} keeps it, its names stay taken, and whoever has its private key can still connect as it, until the revocation is confirmed.`;
 
 /** Asks on the terminal; Enter is `byDefault`. */
 async function confirm(

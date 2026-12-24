@@ -112,12 +112,12 @@ export class Presence {
     this.failures.set(session, { count, next: this.now() + wait });
     if (count % FAILURE_HINT === 0) {
       this.o.say(
-        `batolin ui: ${count} wrong passphrases in a row for this device's confirm key from one page; if that was not you, something else may be trying this address`,
+        `batolin ui: ${count} wrong batolin passphrases in a row from one page; if that was not you, something else may be trying this address`,
       );
     }
     return new RequestError({
       code: "bad_passphrase",
-      message: "the passphrase is not this device's confirm key's: nothing signed",
+      message: "that is not the batolin passphrase of this computer: nothing signed",
     });
   }
 }

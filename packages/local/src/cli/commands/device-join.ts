@@ -33,9 +33,11 @@ import { readDeviceKey } from "../../device-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { DEFAULT_PORT } from "../../hub/lan/addresses.ts";
 import { discover, type Found } from "../../hub/lan/mdns/service.ts";
+import { CHECK_CODE, pickOne } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import type { Question } from "../look.ts";
 import { askPassphrase } from "../passphrase.ts";
-import { chooseOne, type Terminal, typeLine, visible } from "../picker.ts";
+import { type Terminal, typeLine, visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
 
 /** How long to wait for the local process to connect, by default (seconds). */
@@ -205,6 +207,12 @@ async function waitConnected(ctx: CommandContext, ms: number, deps: JoinDeps): P
   }
 }
 
+/** The question which hub to join, here and in batolin start --several. */
+export const WHICH_HUB: Question = {
+  title: "Which hub do you want to join?",
+  before: ["These answered on the local network. A check code is compared next."],
+};
+
 /** The LAN hubs found nearby (mDNS): each one's address and what a person is shown of it. */
 export async function nearbyHubs(
   ctx: CommandContext,
@@ -241,15 +249,12 @@ async function chooseHub(ctx: CommandContext, deps: JoinDeps): Promise<string | 
   }
   const choose =
     deps.choose ??
-    (async (c: CommandContext, l: string[]) => {
-      const term: Terminal = {
-        input: c.stdin as Terminal["input"],
-        output: c.stdout,
-        signal: c.signal,
-      };
-      const picked = await chooseOne(term, "LAN hub to join (its check code is compared next):", l);
-      return typeof picked === "number" ? picked : null;
-    });
+    ((c: CommandContext, l: string[]) =>
+      pickOne(
+        c,
+        WHICH_HUB,
+        l.map((label) => ({ label })),
+      ));
   const picked = await choose(
     ctx,
     hubs.map((h) => h.label),
@@ -463,7 +468,7 @@ async function confirmKeyFor(
   }
   if (had !== null) {
     const passphrase = await askPassphrase(ctx, {
-      prompt: "Passphrase of this device's confirm key",
+      prompt: "Your batolin passphrase on this computer",
       file,
       option: "--passphrase-file",
     });
@@ -486,7 +491,7 @@ async function confirmKeyFor(
     return { jwk: had.public_jwk, made: false };
   }
   const passphrase = await askPassphrase(ctx, {
-    prompt: "A passphrase for this device's confirm key (it confirms what you approve)",
+    prompt: "New batolin passphrase for this computer",
     fresh: true,
     file,
     option: "--passphrase-file",
@@ -526,6 +531,8 @@ function removeConfirmKey(home: string, jwk: PublicJwk): void {
 /** What the person reads: the hub's user code shown as data (checked by joinLan too). */
 export function lanPendingText(p: Pending): string {
   return [
+    CHECK_CODE,
+    "",
     `Check code (compare it there, do not type it): ${visible(p.check_code)}`,
     "Look at the hub's computer: if batolin start waits there, it asks about this device now. If nothing asks there, run on that computer, or on another device of yours:",
     `  batolin device approve ${visible(p.user_code)}`,
