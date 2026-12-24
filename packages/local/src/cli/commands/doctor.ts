@@ -19,8 +19,11 @@
 // Every finding has a level (4.13, checks.ts): error, warning or info; --json lists them all in
 // `checks`, each {level, code, message, …}. Only errors change the exit code (5).
 
-import { join } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { DEFAULT_PERMISSION_MODE } from "../../adapters/codex/declaration.ts";
+import { optionProblem, sandboxOption } from "../../adapters/codex/sandbox.ts";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
 import { type Client, RequestError } from "../../client.ts";
 import { readCloudFile } from "../../cloud/cloud-file.ts";
@@ -68,7 +71,7 @@ import { hookChecks } from "../hook-check.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
-import { waitingForSession } from "../text.ts";
+import { replyBlockedText, waitingForSession } from "../text.ts";
 import { hookState } from "./account.ts";
 import { geminiConfigDir } from "./antigravity-setup.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
@@ -367,6 +370,7 @@ interface SeatObject {
     message?: string;
   } | null;
   name_mismatch?: string | null;
+  reply_blocked?: string | null;
   batches_full?: { batches: number; since: string; launched: boolean } | null;
   /** The instance's account, its configuration directory (an operator's object, 4.14). */
   account?: string | null;
@@ -394,6 +398,8 @@ export function seatChecks(
   hookInstalled: (host: string, configDir: string | null) => boolean = () => false,
   /** The seats in a directory not trusted yet (doctor-trust.ts); those said here are taken out. */
   untrusted: Map<string, UntrustedSeat> = new Map(),
+  /** Why the endpoint of a seat could not be made (4.14 `socket_failed`), from the run log. */
+  causes: ReadonlyMap<string, string> = new Map(),
 ): Finding[] {
   const found: Finding[] = [];
   for (const o of objects) {
@@ -444,6 +450,19 @@ export function seatChecks(
         code: "name_mismatch",
         host: o.host ?? o.line,
         message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or ${upstream} do not allow it, it has management rights, it is under a wildcard seat, or it is declared and this session registered itself), or this session does not follow renames (batolin started it, it was declared by BATOLIN_SEAT, or it became the seat under an older batolin); to move it, use batolin seat rebind or batolin seat unregister`,
+      });
+    }
+    // 4.11 "Codex": it receives and cannot answer; who writes to it would wait for nothing.
+    if (typeof o.reply_blocked === "string") {
+      const { why, fix, passes } = replyBlockedText(o.reply_blocked);
+      const cause = causes.get(seatKey(o.line, o.seat));
+      found.push({
+        level: passes ? "info" : "warning",
+        code: "reply_blocked",
+        host: o.host ?? o.line,
+        line: o.line,
+        seat: o.seat,
+        message: `${where} receives messages and cannot answer them: ${why}${cause === undefined ? "" : ` (${shown(cause)})`}${fix === "" ? "" : `; ${fix}`}`,
       });
     }
     // 4.14 "送入": at the limit of batches handed and not finished, so nothing more is pushed.
@@ -504,6 +523,104 @@ export function seatChecks(
     }
   }
   return found;
+}
+
+/** The options of `codex exec` with which it does not ask for a git repository. */
+const CODEX_NO_REPO = [
+  "--skip-git-repo-check",
+  "--dangerously-bypass-approvals-and-sandbox",
+  "--yolo",
+];
+
+/** What codexRepoChecks reads of a declared seat. */
+interface RepoSeat {
+  line: string;
+  name: string;
+  kind: string;
+  start: {
+    argv: readonly string[];
+    cwd: string;
+    permission_mode?: string | null;
+    env?: Readonly<Record<string, string>>;
+  } | null;
+}
+
+/**
+ * A declared Codex seat whose start.cwd is in no git repository: `codex exec` refuses it, and
+ * accepting Codex's trust prompt there does not change that (research/codex-probes). Told before
+ * the seat is started; batolin does not add the option by itself. A directory that is not there
+ * is not this check's.
+ */
+export function codexRepoChecks(config: {
+  seats: readonly RepoSeat[];
+  wildcards: readonly (Omit<RepoSeat, "name"> & { prefix: string })[];
+}): Finding[] {
+  const seats = [
+    ...config.seats.map((s) => ({ ...s, named: s.name })),
+    ...config.wildcards.map((w) => ({ ...w, named: `${w.prefix}…` })),
+  ];
+  return seats.flatMap((s) => {
+    if (s.kind !== "codex" || s.start === null) return [];
+    const { argv, cwd } = s.start;
+    if (argv.some((a) => CODEX_NO_REPO.includes(a)) || !existsSync(cwd)) return [];
+    for (let at = realpathSync(cwd); ; at = dirname(at)) {
+      if (existsSync(join(at, ".git"))) return [];
+      if (dirname(at) === at) break;
+    }
+    return [
+      {
+        level: "warning" as const,
+        code: "codex_no_repository",
+        host: "codex",
+        message: `seat ${s.named} on line ${s.line} cannot start: Codex runs only in a git repository, and ${shown(cwd)} is in none; run git init there, or add --skip-git-repo-check to the seat's start.argv in config.json`,
+      },
+    ];
+  });
+}
+
+/**
+ * The sandbox of the declared Codex seats (4.11): why one is not started (sandbox options in
+ * start.argv), and what a sandboxed one does without.
+ */
+export function codexSandboxChecks(seats: readonly RepoSeat[]): Finding[] {
+  return seats.flatMap(({ line, name, kind, start }) => {
+    if (kind !== "codex" || start === null) return [];
+    const mode = start.permission_mode ?? DEFAULT_PERMISSION_MODE;
+    const where = `seat ${name} on line ${line}`;
+    const say = (level: "warning" | "info", code: string, message: string) => [
+      { level, code, host: "codex", message: `${where} ${message}` },
+    ];
+    const option = sandboxOption(start.argv.slice(1));
+    if (option !== null) {
+      return say("warning", "codex_sandbox_option", `cannot start: ${optionProblem(option)}`);
+    }
+    if (mode === "danger-full-access") return [];
+    return [
+      ...(mode === "workspace-write"
+        ? say(
+            "info",
+            "codex_no_network",
+            "has no network, whatever your own Codex settings say: what it needs from there is to be fetched beforehand",
+          )
+        : []),
+      ...(projectConfig(start.cwd)
+        ? say(
+            "info",
+            "codex_project_config",
+            "does not read its repository's .codex (its MCP servers, hooks and rules among it)",
+          )
+        : []),
+    ];
+  });
+}
+
+/** Whether the directory, or one above it up to its repository's, has a `.codex/config.toml`. */
+function projectConfig(cwd: string): boolean {
+  if (!existsSync(cwd)) return false;
+  for (let at = realpathSync(cwd); ; at = dirname(at)) {
+    if (existsSync(join(at, ".codex", "config.toml"))) return true;
+    if (existsSync(join(at, ".git")) || dirname(at) === at) return false;
+  }
 }
 
 /**
@@ -620,14 +737,14 @@ export function shortenedChecks(events: readonly RunEvent[]): Finding[] {
   });
 }
 
-/** A seat's last such record since `from`, however much it has done since: newest first. */
-async function lastShortened(on: Client, seat: string, from: string): Promise<RunEvent[]> {
+/** A seat's last record of `reason` since `from`, however much it has done since: newest first. */
+async function lastOf(on: Client, seat: string, reason: string, from: string): Promise<RunEvent[]> {
   for (let before: string | null | undefined; before !== null; ) {
     const page = (await on.request("log.query", {
       ...{ seat, from, limit: 1000 },
       ...(before === undefined ? {} : { before }),
     })) as { events: RunEvent[]; next: string | null };
-    const found = page.events.filter((e) => e.reason === "path_shortened");
+    const found = page.events.filter((e) => e.reason === reason);
     if (found.length > 0) return found;
     before = page.next ?? null;
   }
@@ -947,6 +1064,8 @@ export async function doctorReport(
       const text = readOwnFile(join(own.home, "config.json"));
       config = text === null ? null : (validateConfig(text).config ?? null);
       enabled = config?.adapters.get("antigravity")?.enabled === true;
+      if (config !== null) checks.push(...codexRepoChecks(config));
+      if (config !== null) checks.push(...codexSandboxChecks(config.seats));
       checks.push(...accountChecks(config, ctx.env));
       checks.push(...modeInArgvChecks(config?.seats ?? []));
     } catch {
@@ -982,6 +1101,7 @@ export async function doctorReport(
   // Declared seats in a directory nobody trusted yet (4.13), before they fail for it: one that
   // has failed is said once, by seatChecks.
   const untrusted = untrustedSeats(config, ctx.env);
+  const causes = new Map<string, string>();
   for (const { line } of seated) {
     const there = await ctx.connect({ line });
     await failedOn(there);
@@ -997,7 +1117,15 @@ export async function doctorReport(
         config?.seats.some((d) => d.name === seat && mine(d)) ||
         config?.wildcards.some((d) => seat.startsWith(d.prefix) && mine(d));
       if (!declared) continue;
-      checks.push(...shortenedChecks(await lastShortened(there, seat, String(local.started_at))));
+      checks.push(
+        ...shortenedChecks(await lastOf(there, seat, "path_shortened", String(local.started_at))),
+      );
+    }
+    // Why an endpoint could not be made (4.14): the cause is in the run log only.
+    for (const o of objects) {
+      if (o.reply_blocked !== "socket_failed") continue;
+      const [e] = await lastOf(there, o.seat, "reply_blocked", String(local.started_at));
+      if (e?.message !== undefined) causes.set(seatKey(line, o.seat), e.message);
     }
     checks.push(
       ...seatChecks(
@@ -1008,6 +1136,7 @@ export async function doctorReport(
             ? pluginCurrent
             : dir !== null && hookState(ctx, dir) === "installed",
         untrusted,
+        causes,
       ),
     );
     if (cloud === undefined || cloud.state === "none") continue;

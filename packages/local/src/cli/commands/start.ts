@@ -140,11 +140,11 @@ export interface SingleHost {
   /** What taking it in did to config.json, and to its plugin; null when not selected. */
   scan: string | null;
   hook: string | null;
-  /** dsh: the account's directory (its DSH_HOME); null for a host with one login. */
+  /** dsh, Codex: the account's directory (DSH_HOME, CODEX_HOME); null for one login. */
   config_dir?: string | null;
   /** dsh: what became of the profile batolin's seats run in (0041); null when not offered. */
   seat_profile?: "made" | "skipped" | "failed" | null;
-  /** dsh: how it was found (the default ~/.dsh, the environment, a running dsh). */
+  /** dsh, Codex: how it was found (the default one, the environment, a running process). */
   found_by?: FoundBy;
 }
 
@@ -170,13 +170,18 @@ function noConfigDir(config: string): string {
     : "cannot be taken in yet, as it has no ~/.gemini/config: open Antigravity (the app or agy) once, then run batolin start again";
 }
 
-/** The hosts with one login start lists (4.13): Antigravity, when found or enabled. */
+/**
+ * The hosts start lists that a person chooses (4.13): Antigravity, with one login, when found or
+ * enabled; the accounts of those taken in explicitly, dsh and Codex.
+ */
 export function singleHosts(
   home: string,
   homeDir: string,
   path: string | undefined = undefined,
   dshHomes: readonly string[] = [],
   dshExe: string | null = null,
+  codexHomes: readonly string[] = [],
+  codexExe: string | null = null,
 ): SingleHost[] {
   let enabled = false;
   try {
@@ -206,17 +211,38 @@ export function singleHosts(
             hook: null,
           },
         ];
-  return [...out, ...dshHost(home, homeDir, path, dshHomes, dshExe)];
+  return [
+    ...out,
+    ...explicitHost(EXPLICIT_HOSTS.dsh, home, homeDir, path, dshHomes, dshExe),
+    ...explicitHost(EXPLICIT_HOSTS.codex, home, homeDir, path, codexHomes, codexExe),
+  ];
 }
 
+/** A host whose default account is taken in explicitly, as step 2 needs it (4.14). */
+interface ExplicitHost {
+  host: string;
+  /** Its name as shown, and its command's. */
+  label: string;
+  command: string;
+  /** The variable naming an account's directory, and the default one under the home directory. */
+  variable: string;
+  dir: string;
+}
+
+const EXPLICIT_HOSTS = {
+  dsh: { host: "dsh", label: "dsh", command: "dsh", variable: "DSH_HOME", dir: ".dsh" },
+  codex: { host: "codex", label: "Codex", command: "codex", variable: "CODEX_HOME", dir: ".codex" },
+} as const satisfies Record<string, ExplicitHost>;
+
 /**
- * dsh in step 2 (4.11 "dsh", 4.13): its default account (~/.dsh) when it is there or a dsh was
- * found, and each other DSH_HOME set in this environment or used by a running dsh; each selected
- * only when taken in already (adapters.dsh: env for the default, scan for the others). Its
- * default account is taken in only when a person says so (4.14 `default_account: explicit`), so
- * none is selected otherwise, --yes neither.
+ * Such a host in step 2 (4.13): its default account (~/.dsh, ~/.codex) when it is there or its
+ * command was found, and each other directory set in this environment or used by a running
+ * process; each selected only when taken in already (adapters.<host>: env for the default, scan
+ * for the others). The default one is taken in only when a person says so (4.14
+ * `default_account: explicit`), so none is selected otherwise, --yes neither.
  */
-function dshHost(
+function explicitHost(
+  h: ExplicitHost,
   home: string,
   homeDir: string,
   path: string | undefined,
@@ -228,17 +254,17 @@ function dshHost(
     | undefined;
   try {
     const text = readOwnFile(join(home, "config.json"));
-    settings = text === null ? undefined : validateConfig(text).config?.adapters.get("dsh");
+    settings = text === null ? undefined : validateConfig(text).config?.adapters.get(h.host);
   } catch {
     // Not readable: not taken in, as far as start can tell.
   }
-  const defaultHome = homeDir === "" ? "" : join(homeDir, ".dsh");
+  const defaultHome = homeDir === "" ? "" : join(homeDir, h.dir);
   const taken = (dir: string) =>
     settings !== undefined &&
     (dir === defaultHome
       ? settings.envGiven === true
       : settings.scan.some(
-          (e) => e["DSH_HOME"] !== undefined && real(e["DSH_HOME"]) === real(dir),
+          (e) => e[h.variable] !== undefined && real(e[h.variable] as string) === real(dir),
         ));
   const out: SingleHost[] = [];
   const seen = new Set<string>();
@@ -247,7 +273,7 @@ function dshHost(
     seen.add(real(dir));
     const enabled = taken(dir);
     out.push({
-      host: "dsh",
+      host: h.host,
       label,
       enabled,
       selected: enabled,
@@ -257,12 +283,13 @@ function dshHost(
       found_by,
     });
   };
-  const found = (defaultHome !== "" && isDir(defaultHome)) || exe !== null || onPath("dsh", path);
+  const found =
+    (defaultHome !== "" && isDir(defaultHome)) || exe !== null || onPath(h.command, path);
   if (found || taken(defaultHome))
-    item(defaultHome, "default", "dsh (its default account, ~/.dsh)");
+    item(defaultHome, "default", `${h.label} (its default account, ~/${h.dir})`);
   for (const dir of others) {
     if (isDir(dir))
-      item(dir, dir === defaultHome ? "default" : "env", `dsh (the account at ${dir})`);
+      item(dir, dir === defaultHome ? "default" : "env", `${h.label} (the account at ${dir})`);
   }
   return out;
 }
@@ -887,12 +914,11 @@ export function startCommand(deps: StartDeps = {}): Command {
             selected: r.certain && !session,
           })),
       ].filter((f) => !session || workTreeOf(f.dir) === null);
-      const dshFound = [
-        ...[accountEnvOf(ctx.env, ["DSH_HOME"])].flatMap((e) =>
-          e === null ? [] : [e["DSH_HOME"] as string],
-        ),
-        ...runningHosts.filter((r) => r.host === "dsh").map((r) => r.env["DSH_HOME"] as string),
-      ].filter((d) => !session || workTreeOf(d) === null);
+      const explicitFound = (h: ExplicitHost) =>
+        [accountEnvOf(ctx.env, [h.variable])]
+          .concat(runningHosts.filter((r) => r.host === h.host).map((r) => r.env))
+          .flatMap((e) => (e === null ? [] : [e[h.variable] as string]))
+          .filter((d) => !session || workTreeOf(d) === null);
       const { accounts, add } = candidates(status, given, homeDir, claudeFound);
       const allowAll = () => {
         if (allowGiven) for (const a of accounts) a.allow = true;
@@ -908,35 +934,35 @@ export function startCommand(deps: StartDeps = {}): Command {
         home,
         homeDir,
         ctx.env["PATH"],
-        dshFound,
+        explicitFound(EXPLICIT_HOSTS.dsh),
         hosts["dsh"]?.exe ?? null,
+        explicitFound(EXPLICIT_HOSTS.codex),
+        hosts["codex"]?.exe ?? null,
       ).filter((s) => given.length === 0 || s.enabled);
-      // dsh chosen: its default account taken in (recorded first), as account add --host dsh.
-      const takeInDsh = async (s: SingleHost) => {
+      // dsh or Codex chosen: the account taken in (recorded first), as account add --host does.
+      const takeIn = async (h: ExplicitHost, s: SingleHost, next: string) => {
         if (s.enabled) {
           s.scan = "unchanged";
-          say("dsh: in");
+          say(`${h.host}: in`);
           return;
         }
         const config = join(home, "config.json");
-        const dshHome = s.config_dir ?? join(homeDir, ".dsh");
-        await recorder.before([config], [{ host: "dsh", config_dir: dshHome, action: "add" }]);
+        const dir = s.config_dir ?? join(homeDir, h.dir);
+        await recorder.before([config], [{ host: h.host, config_dir: dir, action: "add" }]);
         try {
           const r = (await client.request(
             "account.add",
-            { host: "dsh", env: { DSH_HOME: dshHome } },
+            { host: h.host, env: { [h.variable]: dir } },
             { signal: ctx.signal },
           )) as { changed: boolean };
           s.scan = r.changed ? "added" : "unchanged";
-          recorder.changed("dsh taken in");
-          say(
-            "dsh: taken in; for the sessions you open, put batolin's plugin into a profile: batolin account add --host dsh --profile <name>",
-          );
+          recorder.changed(`${h.host} taken in`);
+          say(`${h.host}: taken in; ${next}`);
         } catch (err) {
           s.scan = "failed";
           failed = true;
           await recorder.failed([config], "config.json was not changed");
-          say(`dsh: not taken in: ${(err as Error).message}`);
+          say(`${h.host}: not taken in: ${(err as Error).message}`);
         }
       };
       const term: Terminal = {
@@ -1054,8 +1080,20 @@ export function startCommand(deps: StartDeps = {}): Command {
       // A host with one login chosen (4.13): as account add --host, turned on (recorded first),
       // then its plugin put there or updated.
       for (const s of singles.filter((x) => x.selected)) {
+        if (s.host === "codex") {
+          await takeIn(
+            EXPLICIT_HOSTS.codex,
+            s,
+            "for the seats batolin starts; the sessions you open are not seen yet",
+          );
+          continue;
+        }
         if (s.host === "dsh") {
-          await takeInDsh(s);
+          await takeIn(
+            EXPLICIT_HOSTS.dsh,
+            s,
+            "for the sessions you open, put batolin's plugin into a profile: batolin account add --host dsh --profile <name>",
+          );
           if (s.scan !== "failed") {
             dshPlugin = await dshProfiles(ctx, {
               client,

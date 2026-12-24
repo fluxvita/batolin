@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { seatChecks, turnChecks } from "../src/cli/commands/doctor.ts";
+import { seatKey } from "../src/cli/doctor-trust.ts";
 
 // doctor's onboarding hints (4.11, 4.13): a session a person opened without the hook and a seat
 // failed because the host was not trusted in its directory (warnings), and turn not available on
@@ -198,6 +199,30 @@ test("seatChecks: a seat named source is warned about; a source so named is not"
   );
   assert.match(String(found[0]?.message), /give it another name/);
   assert.deepEqual(seatChecks([seat({ seat: "source", state: "unknown", since: null })]), []);
+});
+
+// Fails if doctor does not say that a seat cannot answer, or says so of one that can;
+// or gives a way out that is another reason's; or warns of what passes by itself.
+test("a seat whose sandbox keeps it from answering: why, and what to do", () => {
+  const said = (reply_blocked: string, causes?: Map<string, string>) => {
+    const o = [seat({ reply_blocked, host: "codex" })];
+    const [found, ...more] = seatChecks(o, "the cloud", undefined, undefined, causes);
+    assert.deepEqual([found?.code, more], ["reply_blocked", []]);
+    assert.match(found?.message ?? "", /receives messages and cannot answer them: /);
+    return `${found?.level}: ${found?.message}`;
+  };
+  assert.match(said("declared"), /^warning: .*batolin_socket is deny; take that out/);
+  assert.match(said("collaborators"), /^warning: .*other people.*batolin_socket to "allow"/);
+  assert.match(said("line_pending"), /^info: .*not known yet; it can answer again once/);
+  assert.match(said("platform"), /^warning: .*macOS only.*danger-full-access/);
+  assert.match(said("socket_path"), /^warning: .*BATOLIN_HOME\) at a shorter path/);
+  const one = seat({}) as { line: string; seat: string };
+  const key = seatKey(one.line, one.seat);
+  const why = said("socket_failed", new Map([[key, "/d/s has mode 755, not 700"]]));
+  assert.match(why, /^warning: .*could not be made \(\/d\/s has mode 755, not 700\); it is tried/);
+  // One of a later version: its code, and no way out made up.
+  assert.match(said("later_one"), /^warning: .*cannot answer them: later_one$/);
+  assert.deepEqual(seatChecks([seat({ reply_blocked: null })]), []);
 });
 
 // Fails if a seat that gets nothing new is not named with since when, or the way out does not fit

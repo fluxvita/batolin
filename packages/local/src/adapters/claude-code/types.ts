@@ -116,6 +116,7 @@ export type LaunchFailureCode =
   | "still_running"
   | "resume_copy"
   | "bad_resume"
+  | "not_logged_in"
   | "settings_unwritable";
 
 export interface InstanceRef {
@@ -153,6 +154,8 @@ export interface LaunchEvent {
   resume: string | null;
   /** The launch that first started this session (4.14); names its settings file. */
   first_launch: string;
+  /** Its own endpoint, for a seat in one of `seat_socket_modes` (4.14); null when it has none. */
+  seat_socket?: string | null;
 }
 
 /** A `deliver` event, without the envelope fields. `text` is already wrapped and batched. */

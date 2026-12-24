@@ -400,6 +400,26 @@ test("builtinActive: dsh only once an account of it is taken in", async () => {
   assert.equal(with_({ dsh: { claim: "launched" } })("dsh"), false, "other settings only");
   assert.equal(with_({ dsh: { env: {} } })("dsh"), true, "the default account taken in");
   assert.equal(with_({ dsh: { scan: [{ DSH_HOME: "/home/alice/.dsh-work" }] } })("dsh"), true);
+  // Codex the same: ~/.codex is a person's own until they take it in.
+  assert.equal(with_({ dsh: { env: {} } })("codex"), false);
+  assert.equal(with_({ codex: { claim: "launched" } })("codex"), false);
+  assert.equal(with_({ codex: { env: {} } })("codex"), true);
+});
+
+// Fails if a host whose default account is a person's to take in has its version read in it: a run
+// for the version alone may write there (codex does).
+test("explicit hosts: the version is read with an account directory of its own", async () => {
+  const { BUILTIN_HOST_LOOKUP, BUILTIN_HOSTS, explicitDefault } = await import(
+    "../src/local/builtin-adapters.ts"
+  );
+  const explicit = BUILTIN_HOSTS.filter((h) => explicitDefault(h));
+  assert.deepEqual(
+    explicit.map((h) => [h, BUILTIN_HOST_LOOKUP[h]?.scratchEnv]),
+    [
+      ["dsh", "DSH_HOME"],
+      ["codex", "CODEX_HOME"],
+    ],
+  );
 });
 
 // Fails if a host with one login (Antigravity) counts as an account taken in while it is not

@@ -408,7 +408,7 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
         result.hooks.dsh = [];
         for (const d of dshPlugins) {
           // --dsh, else the dsh recorded for the account, hosts.json's, the fixed places (4.13).
-          const found = await findDsh(ctx, values["dsh"], d.dshHome, d.dsh);
+          const found = await findDsh(ctx, values["dsh"], d.dsh);
           const message =
             "exe" in found
               ? await removePlugin(ctx, found.exe, d.dshHome, d.profile)

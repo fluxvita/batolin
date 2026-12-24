@@ -742,6 +742,84 @@ describe("batolin seat add as a session", () => {
     assert.deepEqual(written?.start.argv, ["claude"]);
   });
 
+  // Fails if a Codex seat is not written with its defaults and the model given, or the person is not
+  // told that it cannot answer, or that its directory is in no git repository; or a session may
+  // declare one that is not held to the sandbox, or in ~/.codex nobody took in.
+  it("a Codex seat: its defaults, and what to know of it", async (t) => {
+    const sb = await serve(t);
+    const home = realpathSync(sb.home);
+    const codex = join(home, "codex-taken");
+    mkdirSync(join(home, ".codex"));
+    mkdirSync(codex);
+    mkdirSync(join(home, "repo", ".git"), { recursive: true });
+    const scan = { version: 1, adapters: { codex: { scan: [{ CODEX_HOME: codex }] } } };
+    writeFileSync(join(home, "config.json"), JSON.stringify(scan), { mode: 0o600 });
+    const env = { BATOLIN_HOME: home, HOME: home, PATH: "/usr/bin:/bin" };
+    const add = (session: boolean, name: string, cwd: string, ...more: string[]) =>
+      cli(
+        ["seat", "add", `team:${name}`, "--host", "codex", "--cwd", cwd, "--yes", ...more],
+        env,
+        "",
+        session,
+      );
+    const plain = await add(false, "one", home, "--model", "m", "--account", codex);
+    assert.equal(plain.code, EXIT.ok, plain.stderr);
+    // What its sandbox lets it do, and with whom (4.11); elsewhere than on macOS, that it cannot.
+    assert.match(
+      plain.stderr,
+      process.platform === "darwin"
+        ? /reaches batolin and nothing else.*your files included.*other people.*batolin_socket/
+        : /receive messages and cannot answer them: .*macOS only/,
+    );
+    assert.match(
+      plain.stderr,
+      /read-only: for as long as this seat has an instance.* no codex session/,
+    );
+    assert.match(plain.stderr, /Codex runs only in a git repository.*--skip-git-repo-check/);
+    const [one] = seatsOf(home) as { kind: string; start: Record<string, unknown> }[];
+    assert.equal(one?.kind, "codex");
+    assert.deepEqual(one?.start["argv"], ["codex"]);
+    assert.deepEqual(one?.start["options"], { model: "m" });
+    assert.deepEqual(one?.start["env"], { CODEX_HOME: codex });
+    const free = await add(
+      false,
+      "two",
+      join(home, "repo"),
+      ...["--account", codex, "--permission-mode", "danger-full-access"],
+    );
+    assert.equal(free.code, EXIT.ok, free.stderr);
+    assert.doesNotMatch(free.stderr, /cannot answer|reaches batolin|git repository|read-only/);
+    const two = seatsOf(home)?.[1] as { start: Record<string, unknown> };
+    assert.equal(two.start["options"], undefined);
+    assert.match(plain.stderr, /not what your own Codex settings say: no network.*rules files/);
+    assert.doesNotMatch(free.stderr, /your own Codex settings/);
+    // One that would not start is not written.
+    const count = seatsOf(home)?.length;
+    const yolo = await add(false, "yolo", home, "--account", codex, "--", "codex", "--yolo");
+    assert.equal(yolo.code, EXIT.usage);
+    assert.match(yolo.stderr, /--yolo.*write start\.permission_mode/);
+    assert.equal(seatsOf(home)?.length, count);
+    // A session's.
+    const mine = ["--account", codex, "--permission-mode"];
+    assert.equal((await add(true, "three", home, ...mine, "read-only")).code, EXIT.ok);
+    for (const mode of ["workspace-write", "danger-full-access"]) {
+      assert.match((await add(true, "four", home, ...mine, mode)).stderr, /may not declare/);
+    }
+    assert.match(
+      (await add(true, "four", home)).stderr,
+      /the default account \(.*\/\.codex\) is not a codex/,
+    );
+    assert.equal(seatsOf(home)?.length, 3);
+    // A person's in ~/.codex, not taken in: written, and told the command that takes that one in.
+    const own = await add(false, "six", home);
+    assert.match(
+      own.stderr,
+      /not taken in, so it is not started.*batolin account add --host codex/,
+    );
+    const usage = await add(false, "five", home, "--provider", "p", "--account", codex);
+    assert.equal(usage.code, EXIT.usage);
+  });
+
   // Fails if a dsh seat that would never start, its sandbox writing batolin's data directory, is
   // written, a profile made for it, or a person's is let through; or one elsewhere is refused.
   it("a sandbox that could write batolin's own: not declared", async (t) => {

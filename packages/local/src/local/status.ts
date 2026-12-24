@@ -23,6 +23,7 @@ import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.
 import type { BatchesFull } from "./delivery.ts";
 import { resolveMessageId } from "./message-ids.ts";
 import type { RulesState } from "./rules-store.ts";
+import type { ReplyBlocked } from "./seat-access.ts";
 import type { SeatSignals } from "./signals.ts";
 import type { SeatState, States } from "./states.ts";
 import type { InstanceRecord, SeatRecord } from "./store/identities.ts";
@@ -89,6 +90,11 @@ export interface SeatStatus {
   same_name: { session_id: string; pid: number | null; name: string | null }[];
   /** Its instance's session name when it does not match the seat (4.2, 4.14), or null. */
   name_mismatch: string | null;
+  /**
+   * Why its session cannot reach batolin, so that it receives and does not answer (4.14): the
+   * host's sandbox; null otherwise, and when it is not known here (another device's).
+   */
+  reply_blocked: ReplyBlocked | null;
   /** Its batches not finished, once at the limit and nothing more is pushed (4.14), or null. */
   batches_full: BatchesFull | null;
   launcher: LauncherView | null;
@@ -174,6 +180,8 @@ export interface StatusOptions {
     line: string,
     seat: string,
   ) => { session_id: string; pid: number | null; name: string | null }[];
+  /** Why the seat's sessions cannot answer (4.14): its instance's mode, or its declaration's. */
+  replyBlocked?: (line: string, seat: string, instance: string | null) => ReplyBlocked | null;
   /** The session name its host lists for its live instance (Adapters.sessionName). */
   sessionName?: (line: string, seat: string) => string | null;
   /** A seat's signals: its live instance's (by seq, or null) and its account's (4.7). */
@@ -328,6 +336,7 @@ function unknownObject(line: string, seat: string, kind: "seat" | "source"): unk
     waiting_for: null,
     same_name: null,
     name_mismatch: null,
+    reply_blocked: null,
     batches_full: null,
     launcher: null,
     open: null,
@@ -633,6 +642,7 @@ export class Status {
       waiting_for: state === "blocked" ? (view?.waitingFor ?? null) : null,
       same_name: this.o.sameName?.(line, seat) ?? [],
       name_mismatch: this.o.nameMismatch?.(line, seat) ?? null,
+      reply_blocked: this.o.replyBlocked?.(line, seat, instance?.instance ?? null) ?? null,
       batches_full: this.o.batchesFull?.(line, seat) ?? null,
       launcher,
       open: instance === null ? null : this.openOf(instance),

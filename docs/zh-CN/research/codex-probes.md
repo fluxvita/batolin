@@ -197,11 +197,13 @@
 8. `turn.failed` 在额度用完、网络错误、登录过期时的 `error.message`，用来按 4.16 归类。
 9. 0.177.3 和 0.179.0 在 §8 这些点上有没有不同。
 10. 终端界面的会话交给常驻服务托管时，会话里执行的命令的父进程是不是 `codex app-server`（§8 读源码是）。
-11. **最要紧，先做**：真的 `codex exec` 会话里，模型执行的 `batolin` 命令按 §11 的设置能不能连上 batolin；0.179.0 和 Linux 上是不是一样。连不上，Codex 席位就只能收、不能回。
+11. **最要紧，先做**：真的 `codex exec` 会话里，模型执行的 `batolin` 命令按 §11 的设置能不能连上 batolin（`codex sandbox` 上 0.179.0 已和 0.177.3 一样）；Linux 上是不是一样。连不上，Codex 席位就只能收、不能回。
 
 ## 11. 沙箱和 batolin 的本机 socket（实测，2026-12-23）
 
-macOS，`codex-cli` 0.177.3。用 Codex 自带的 `codex sandbox` 在沙箱里执行一条命令，不登录、不耗额度；`CODEX_HOME`、batolin 的数据目录、工作目录都是临时的。每种各跑一次。没有测：`codex exec` 的会话里、0.179.0、Linux。
+macOS，`codex-cli` 0.177.3。用 Codex 自带的 `codex sandbox` 在沙箱里执行一条命令，不登录、不耗额度；`CODEX_HOME`、batolin 的数据目录、工作目录都是临时的。每种各跑一次。没有测：`codex exec` 的会话里、Linux。
+
+0.179.0（macOS）上另外跑过两种，各一次，结果和 0.177.3 一样：默认的沙箱里连不上 batolin；按下面的三个 `-c` 放行之后连得上。下表是 0.177.3 的。
 
 | 沙箱 | 连 unix socket | `batolin status` | 外网 |
 |---|---|---|---|
@@ -222,3 +224,58 @@ macOS，`codex-cli` 0.177.3。用 Codex 自带的 `codex sandbox` 在沙箱里�
 - `:read-only` 的那份写不了工作目录里的文件，`:workspace` 的那份可以。
 - 源码（0.179.0）和这些一致：macOS 断网的沙箱只放行清单里的 unix socket（`sandboxing/src/seatbelt.rs`）；Linux 断网时 seccomp 禁掉 `connect`，`AF_UNIX` 也算（`linux-sandbox/src/seccomp.rs`）。
 - 被沙箱拒掉的命令，exec 没有当场放行的办法（§8 的审批）。`rules` 里判为允许的命令不进沙箱（`core/src/exec_policy.rs`），但那是用户自己的规则文件。
+
+## 12. 一批没开始就退出时的样子（实测，2026-12-23）
+
+macOS，`codex-cli` 0.179.0，临时的 `CODEX_HOME`，没有登录，不耗额度，各一次。正文写在命令行参数里，标准输入是空的；适配器用的是 `-`、正文从标准输入送，那种写法没有单独看过。
+
+| 情形 | 退出码 | 标准错误 |
+|---|---|---|
+| 没有登录 | 1 | 第二行 ``Error: Not logged in. Run `codex login` or set CODEX_API_KEY.`` |
+| 不在 git 版本库里 | 1 | 第二行 `Not inside a trusted directory and --skip-git-repo-check was not specified.` |
+
+- 两种的第一行都是 `Reading additional input from stdin. Close stdin to start the turn.`，和原因无关：要逐行找，不能只看第一行。
+- 原因的文字和 §8 从源码读到的一致。
+
+## 13. 更早一轮调研里上面没有的（2026-12-12）
+
+更早做过一轮只读的调研（0.177.3，`rust-v0.177.3` 的源码、`--help`，加上不登录就能跑的几条命令），没有合并。和上面重复的不再写；它写带 `--enable`、`--disable` 时终端界面不用常驻服务，0.179.0 里已不是这样，以 §8 为准。余下仍有用的如下。
+
+**对照 0.179.0 的源码核对过的**：
+
+- **会话名不要求唯一**：按名字找到几个时报「Multiple sessions match …; use a session UUID to disambiguate.」（`tui/src/named_session_lookup.rs`），不会挑一个。batolin 按名字认领遇到同名的，同样不能替人挑。
+- **按会话给命令设环境变量**：`thread/start`、`thread/resume` 都有 `config`（键值形式的配置覆盖，`app-server-protocol/src/protocol/v2/thread.rs`），环境策略里有 `set`（`config/src/shell_environment_policy.rs`）。所以常驻服务托管的某一个会话，也许能用 `{"shell_environment_policy.set": {…}}` 带上自己的变量，不受常驻服务的环境影响。没有实测：生不生效，常驻服务重启后恢复的会话还带不带。
+- **常驻服务继承启动它的那个进程的环境**：起它时 `setsid`，只去掉个别变量（`app-server-daemon/src/backend/pid_start.rs`）。推论：它托管的会话，用的都是第一个把它拉起来的那条命令的环境，后来从别的终端打开的界面带不进自己的环境，和 Claude Code 的后台服务一样。没有实测。
+- **`codex queue` 不能带 `--no-daemon`**：报「Queuing must discover the shared server …」（`tui/src/session_queue_commands.rs`）。
+- **`CODEX_SQLITE_HOME`**（或配置里的 `sqlite_home`）只把 SQLite 数据库挪走，别的还在 `CODEX_HOME`（`config/src/config_toml.rs`）。会话名在那个数据库里，按 `CODEX_HOME` 找数据库的做法遇到它会找空。
+
+**只有 0.177.3 的依据，没有对照 0.179.0 重核的**：
+
+- 多账号：
+  - `CODEX_HOME` 必须已经存在并且是目录；空值当作没设（`utils/home-dir/src/lib.rs`）。
+  - 凭据设成存进系统钥匙串时，条目的键里有 `CODEX_HOME` 真实路径的哈希，所以也按 `CODEX_HOME` 分开（`login/src/auth/storage.rs`）；MCP 服务器的 OAuth 条目不按它分（`rmcp-client/src/oauth/credential_store.rs`，没有细查）。
+  - 凭据也可以来自环境变量 `OPENAI_API_KEY`、`CODEX_API_KEY`。
+- 排队：
+  - 消息存在 `CODEX_HOME` 下共用的 `queue_1.sqlite` 里。托管会话的进程每 10 秒查一次，会话空闲时用队首的消息开新一轮；一轮正常结束时马上查，被打断的不查（`ext/queue/src/service.rs`）。归档的、临时的会话不收。
+  - 界面用自己进程内的服务时，外面连不上它，但排队仍送得到：它查的是同一个数据库。
+  - 对这样一个开着的会话执行 `codex queue --resume`，会让常驻服务再加载同一个会话，两个进程同时持有它，后果没有查。
+- 常驻服务把加载过的会话记在 `app-server-daemon/loaded-threads.json`，重启后照它恢复。
+- 等人批准的请求不写进会话记录（`rollout/src/policy.rs`）：只看记录文件分不出「在跑」和「在等批准」，要连常驻服务。
+- hook：默认超时 600 秒，`SessionEnd`、`Interrupt` 是 1 秒（最多 3 秒）；`SessionStart`、`UserPromptSubmit`、`SubagentStart` 退出码为 0 时，不是 JSON 的标准输出也加进上下文（`hooks/src/engine/`）。
+- 旧的 `notify`（`config.toml`）：一轮结束后执行一次给定的程序，最后一个参数是 JSON，只有 `agent-turn-complete` 一种。
+
+**安装**（实测）：用 fnm 时，`PATH` 上的 `codex` 属于当时那个 Node 版本，换了 Node 版本就没有了，要重装。
+
+## 14. 席位专用端点的选项，真的 Codex 认不认（实测，2026-12-24）
+
+macOS，`codex-cli` 0.179.0，真的 `codex exec`，模型是回环地址上的假服务：不登录、不耗额度。选项由适配器拼出（`sandboxArgs`）：每个席位一个随机名字的权限档案，加上审批、可写目录、不读规则和 `.codex` 那几项。每种一次。
+
+| 用户自己的配置 | 席位的模式 | 新会话 | 续接 | 端点没了、改用 `-s` 续接 |
+|---|---|---|---|---|
+| 没有相关的 | `read-only`、`workspace-write` | 认 | 认，同一个会话 | 认，同一个会话 |
+| `sandbox_mode = "danger-full-access"` | 同上 | 认，按席位的模式 | 同左 | 同左 |
+
+- 模式从 Codex 发给模型的请求里看：都和席位声明的一致，用户配置里的 `danger-full-access` 压不过它。
+- 不认的档案：退出码 1，标准错误是 ``Error: permissions profile `<名字>` cannot extend …``，会话没有开始。管理员策略不许时是什么样子，没有测。
+- Codex 每次启动自己在后台执行 `git ls-remote https://github.com/openai/plugins.git`，会话结束时它可能还在跑。和席位的沙箱无关，是 Codex 自己连的。没有找到只关这一项的开关：`features.plugins=false` 会把用户装的插件一起停用，所以不替人关。
+- **没有测**：这样起的会话里，命令够不够得着那个 socket、够不够得着别的。测试用的隔离外壳本身是 macOS 的沙箱，里面不能再起一层，Codex 执行不了沙箱里的命令。固定名字、不带其余几项的写法在 `codex exec` 里测过，够得着放行的那个，够不着平常的端点。

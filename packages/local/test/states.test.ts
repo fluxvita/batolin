@@ -147,7 +147,7 @@ describe("seat.report (4.14)", () => {
       /either state or observed/,
     );
     refused(() => s.report(s.own, { seq: -1, observed: {} }), "bad_request", /seq/);
-    refused(() => s.fromAdapter("idle", { turn: "start" }), "not_allowed", /observed\.turn/);
+    refused(() => s.fromAdapter("idle", { turn: "start" }), "bad_request", /observed\.turn/);
     refused(
       () =>
         s.report(
@@ -956,7 +956,61 @@ describe("a turn a host error ended (4.11, 4.16)", () => {
     refused(() => s.fromHook({ turn: "end", host_error: 3 }), "bad_request", /host_error/);
     refused(() => s.fromHook({ host_status: "idle" }), "not_allowed", /observed\.host_status/);
     refused(() => s.fromHook({ host_state: "idle" }), "not_allowed", /observed\.host_state/);
-    refused(() => s.fromAdapter("idle", { error: "transient" }), "not_allowed", /observed\.error/);
+    // An adapter's follows the same shape: an error only with the end of a turn.
+    refused(() => s.fromAdapter("idle", { error: "transient" }), "bad_request", /turn: end/);
+    refused(() => s.fromAdapter("idle", { turn: "end", error: 3 }), "bad_request", /error/);
+  });
+
+  // Fails if a turn only the adapter sees the end of (a host run a process per batch) is taken for
+  // done when an error ended it, or the seat stays blocked once a later turn began or ended well.
+  it("an adapter's turn end: blocked on its error, until a later turn", async (t) => {
+    const s = await setup(t);
+    const idle = { host_state: "idle" };
+    s.fromAdapter("busy", { host_state: "working" });
+    s.fromAdapter("idle", { ...idle, turn: "end", error: "quota" });
+    assert.equal(s.state(), "blocked");
+    assert.equal(view(s)?.hostError, true);
+    assert.equal(s.states.deliveryState("default", "dev"), "idle", "it takes a new turn");
+    s.advance(5);
+    s.fromAdapter("idle", idle);
+    assert.equal(s.state(), "blocked", "the same state again clears nothing");
+    s.advance(5);
+    s.fromAdapter("busy", { host_state: "working" });
+    assert.equal(s.state(), "working");
+    s.advance(5);
+    s.fromAdapter("idle", { ...idle, turn: "end" });
+    assert.equal(s.state(), "idle");
+    // A turn that ended well clears the error before it, also when its start was not seen.
+    s.advance(5);
+    s.fromAdapter("idle", { ...idle, turn: "end", error: "transient" });
+    assert.equal(s.state(), "blocked");
+    s.advance(5);
+    s.fromAdapter("idle", { ...idle, turn: "end" });
+    assert.equal(s.state(), "idle");
+  });
+
+  // Fails if a report of the turn's end alone, as an external adapter sends it, is read as the
+  // host giving no status.
+  it("an adapter's turn end in a report of its own keeps the status", async (t) => {
+    const s = await setup(t);
+    s.fromAdapter("idle", { host_state: "idle" });
+    s.advance(5);
+    s.report(s.adapter, {
+      seq: 1_000_100,
+      line: "default",
+      seat: "dev",
+      instance: s.instance.instance,
+      observed: { turn: "end", error: "account" },
+    });
+    assert.equal(s.state(), "blocked");
+    s.report(s.adapter, {
+      seq: 1_000_101,
+      line: "default",
+      seat: "dev",
+      instance: s.instance.instance,
+      observed: { turn: "end" },
+    });
+    assert.equal(s.state(), "idle");
   });
 
   // Fails if a field the seat's own connection reports that this process does not know refuses
