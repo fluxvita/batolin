@@ -340,8 +340,8 @@ it("localParts: an account's quota level changes: every seat in it is told and r
       ["w-1", want],
       ["w-2", want],
     ]);
-    // Later changes are reported at most every SIGNALS_REPORT_MS: only the first is waited for.
-    if (want === "at") await until(() => level("w-1") === want && level("w-2") === want, 10_000);
+    // Each at once: the second does not wait for SIGNALS_REPORT_MS, as other signals would.
+    await until(() => level("w-1") === want && level("w-2") === want, 10_000);
   }
   assert.equal(level("other"), "unknown", "not in that account");
   assert.equal(notices(), noticed, "no message of it, which would cost a session its tokens");

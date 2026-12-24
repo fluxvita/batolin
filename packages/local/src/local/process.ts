@@ -771,7 +771,7 @@ export class LocalProcess {
       );
       this.signals?.onLevel((ref) => {
         for (const { line, seat } of status.quotaLevelChanged(ref)) {
-          extra.statusReporter?.signalsChanged(line, seat, false);
+          extra.statusReporter?.signalsChanged(line, seat, true);
         }
       });
     }
