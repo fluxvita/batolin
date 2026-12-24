@@ -120,6 +120,20 @@ export class DisabledError extends LocalUnavailable {
   override readonly name = "DisabledError";
 }
 
+/**
+ * The system does not let this program reach the data directory or the socket, though they are this
+ * user's: it runs in a sandbox (a host's, around the commands of its sessions). Nothing is started.
+ */
+export class NotLetThroughError extends LocalUnavailable {
+  override readonly name = "NotLetThroughError";
+}
+
+/** The code of a refusal by the system, null for anything else. */
+function refusedBySystem(err: unknown): string | null {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === "EPERM" || code === "EACCES" ? code : null;
+}
+
 /** An event on a stream, as sent: `{event, stream, …fields}`. */
 export type StreamEvent = Record<string, unknown> & { event: string; stream: string };
 
@@ -609,6 +623,18 @@ function readLimits(value: unknown): Limits | null {
  * first if allowed and needed.
  */
 async function openEndpoint(options: ConnectOptions, signal?: AbortSignal): Promise<Socket> {
+  try {
+    return await findAndOpen(options, signal);
+  } catch (err) {
+    const code = refusedBySystem(err);
+    if (code === null) throw err;
+    throw new NotLetThroughError(
+      `the system does not let this command reach batolin (${code}): it seems to run in a sandbox, and has to run outside it`,
+    );
+  }
+}
+
+async function findAndOpen(options: ConnectOptions, signal?: AbortSignal): Promise<Socket> {
   const autospawn = options.autospawn !== false;
   let home: string | null;
   let socketPath: string;
@@ -624,7 +650,7 @@ async function openEndpoint(options: ConnectOptions, signal?: AbortSignal): Prom
     try {
       return await openSocket(real);
     } catch (err) {
-      if (err instanceof UnsafeFileError) throw err;
+      if (err instanceof UnsafeFileError || refusedBySystem(err) !== null) throw err;
       throw new LocalUnavailable(`the local process is not running (no answer on ${real})`);
     }
   }
@@ -635,7 +661,8 @@ async function openEndpoint(options: ConnectOptions, signal?: AbortSignal): Prom
   try {
     return await openSocket(paths.socket);
   } catch (err) {
-    if (err instanceof UnsafeFileError) throw err;
+    // Refused by the system: it may well be running, and another could not be reached either.
+    if (err instanceof UnsafeFileError || refusedBySystem(err) !== null) throw err;
     if (!autospawn) {
       throw new LocalUnavailable(`the local process is not running (no answer on ${paths.socket})`);
     }

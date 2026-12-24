@@ -14,6 +14,7 @@ import {
   Client,
   DisabledError,
   LocalUnavailable,
+  NotLetThroughError,
   RequestError,
 } from "../client.ts";
 import { upstreamForEnv } from "../cloud/deployment.ts";
@@ -432,7 +433,14 @@ function report(e: unknown, command: Command, json: boolean, io: Io): number {
   }
   if (e instanceof LocalUnavailable || e instanceof UnsafeHomeError) {
     if (json) asJson("unreachable", e.message);
-    else err(`batolin: unreachable: ${e.message}`);
+    else {
+      err(`batolin: unreachable: ${e.message}`);
+      if (e instanceof NotLetThroughError && sessionHint(io.env)?.host === "antigravity") {
+        err(
+          "In Antigravity: run it again outside the sandbox. So that it runs there at once, the person can allow command(batolin) with /permissions; do not open the sandbox to batolin's socket or data directory",
+        );
+      }
+    }
     return EXIT.unreachable;
   }
   if (e instanceof LeftPending) {
