@@ -550,6 +550,26 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
     }
   });
 
+  // Fails if a session may let a Codex seat, its own to be, send what it reads to other people's
+  // seats (batolin_socket), give it another sandbox than read-only, or set it any other option.
+  it("codex: a model only; whether it reaches batolin is a person's to say", async (t) => {
+    const account = join(realpathSync(new Sandbox(t).home), "codex");
+    mkdirSync(account);
+    const on = rig(t, { adapters: { codex: { scan: [{ CODEX_HOME: account }] } } });
+    const params = { ...PLAIN, host: "codex", account, options: { model: "m" } };
+    assert.equal(on("unclaimed", params).code, null);
+    for (const more of [
+      { options: { batolin_socket: "allow" } },
+      { options: { model: "m", batolin_socket: "deny" } },
+      { permission_mode: "workspace-write" },
+      { permission_mode: "danger-full-access" },
+      { argv: ["codex", "--yolo"] },
+    ]) {
+      const r = on("unclaimed", { ...params, name: "other", ...more });
+      assert.equal(r.code, "not_allowed", JSON.stringify(more));
+    }
+  });
+
   // Fails if what the host's adapter declared is not what a session's seat is judged by, or an
   // external host that has declared nothing is taken from a session.
   it("judged by the adapter's declaration; an external host without one refused", async (t) => {
