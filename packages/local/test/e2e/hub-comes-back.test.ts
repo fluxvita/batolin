@@ -8,9 +8,9 @@ import { NOT_AMONG_FEW } from "./few.ts";
 import { CONFIRMED, connected, hubUp, joined, localsUp, seat, teamShared } from "./steps.ts";
 
 // A LAN hub handed over from box to laptop and back the same day (5.11 "移回来"), every part a
-// process of its own (devices.ts), on the network of one-lan.ts, as in hub-moves.test.ts; mDNS is
-// stood in for (finds-hub.ts). What is on the disk at each step is in ../hub/hand-back.test.ts and
-// ../hub/hand-back-fails.test.ts.
+// process of its own (devices.ts), on the network of one-lan.ts, as in hub-moves.test.ts. There is
+// no mDNS on it: a device finds the hub back at the address it has. What is on the disk at each
+// step is in ../hub/hand-back.test.ts and ../hub/hand-back-fails.test.ts.
 
 const LAN = "192.168.77.1";
 
@@ -145,8 +145,6 @@ describe("a hub handed over and back, every part a process of its own", {
       assert.deepEqual(kept, [], "the first hub's key");
     });
     await all.step("tablet on again: it follows by itself", async () => {
-      // Its certificate another one, a device looks for the hub by mDNS, at the same address too.
-      tablet.also("./finds-hub.ts", { ...r.lan, BL_E2E_HUB_FOUND: join(box.home, "hub") });
       await localsUp(all, [tablet]);
       for (const d of [box, laptop, tablet]) await r.at(d, ports[0]);
       await r.passesOn("after", [box, laptop, tablet]);
