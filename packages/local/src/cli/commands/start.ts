@@ -13,7 +13,7 @@
 // 3. The current line: asked for, its default rules file written when it is a line here without
 //    one (line init), set as the current line (line use).
 // 4. doctor.
-// 5. What next: rename each session to <line>:<name>.
+// 5. What next: each session joins the line, or is renamed to <line>:<name>.
 //
 // Not in a terminal it asks nothing: --yes, --account, --line instead. Operators only.
 
@@ -1207,7 +1207,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       if (hint) say(`Several computers used together: ${SEVERAL}`);
       if (!stopped)
         say(
-          `Next: in each session (other accounts' too), rename it to ${lineNow}:<name> (in Claude Code, /rename ${lineNow}:<name>); in a session, batolin guide shows how to use batolin.`,
+          `Next: in each session (other accounts' too), say "join batolin's line ${lineNow} as <name>", or rename it to ${lineNow}:<name> (in Claude Code, /rename ${lineNow}:<name>); in a session, batolin guide shows how to use batolin.`,
         );
       const json = {
         local: { pid: status.pid, version: status.version, replaced },
