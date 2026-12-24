@@ -1,4 +1,4 @@
-// `batolin send <seat|subject> [--reply-to <id>] [--deliver <mode>] -` (4.6, 4.13): publishes
+// `batolin send <seat|subject> [--reply-to <id>] [--deliver <mode>] [--urgent] -` (4.6, 4.13): publishes
 // the standard input to seat.<seat>, or to a subject (a Thread's: 4.6 says to answer on a
 // Thread with batolin send <subject>). A seat's name has no dot, a subject has: no ambiguity.
 // The body from standard input, so the shell expands nothing in it.
@@ -24,10 +24,12 @@ export function bodyOrRefused(body: string): string {
 export const send: Command = {
   name: "send",
   summary: "send standard input to a seat, or to a subject (a Thread)",
-  usage: "batolin send <seat|subject> [--reply-to <id>] [--deliver now|turn|passive|hold] -",
+  usage:
+    "batolin send <seat|subject> [--reply-to <id>] [--deliver now|turn|passive|hold] [--urgent] -",
   options: {
     "reply-to": { type: "string" },
     deliver: { type: "string" },
+    urgent: { type: "boolean" },
   },
   async run(ctx, { values, positionals }) {
     const [seat, dash, ...rest] = positionals;
@@ -48,6 +50,7 @@ export const send: Command = {
         body,
         ...(typeof replyTo === "string" ? { reply_to: replyTo } : {}),
         ...(typeof deliver === "string" ? { deliver } : {}),
+        ...(values["urgent"] === true ? { urgent: true } : {}),
       },
       { signal: ctx.signal },
     )) as { id: string; duplicate: boolean; deliveries: Delivery[] };

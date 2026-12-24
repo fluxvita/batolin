@@ -64,8 +64,8 @@ if (test > 1 && test !== process.pid) {
   setInterval(() => {
     try {
       process.kill(test, 0);
-    } catch {
-      process.kill(process.pid, "SIGKILL");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ESRCH") process.kill(process.pid, "SIGKILL");
     }
   }, 2_000).unref();
 }

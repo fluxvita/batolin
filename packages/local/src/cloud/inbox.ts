@@ -433,6 +433,7 @@ function envelope(
         refs: env.refs,
         body: env.body,
         sig: env.sig,
+        ...(env.urgent === undefined ? {} : { urgent: env.urgent }),
         ...(env.author === undefined ? {} : { author: env.author }),
         ...(env.dedup_key === undefined ? {} : { dedup_key: env.dedup_key }),
         ...(e["redelivered"] === true ? { redelivered: true } : {}),

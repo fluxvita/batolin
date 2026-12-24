@@ -40,7 +40,7 @@ btl start          # btl 是 batolin 的短名
 
 这个 line 的规则（默认值）在 `~/.batolin/lines/<line>/rules.json`；`btl rules show` 打出实际生效的规则。
 
-完整的走一遍（第二个 Claude 账号、有消息时才由 batolin 拉起的席位、出问题时怎么查）见 [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.1/docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.1/docs/getting-started.md)）。
+完整的走一遍（第二个 Claude 账号、有消息时才由 batolin 拉起的席位、出问题时怎么查）见 [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.2/docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.2/docs/getting-started.md)）。
 
 ## 状态和限制
 
@@ -81,7 +81,7 @@ npm uninstall --global @fluxvita/batolin
 
 ## 文档
 
-- 上手（一台电脑，再经局域网中枢连几台）：[`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.1/docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.1/docs/getting-started.md)）
+- 上手（一台电脑，再经局域网中枢连几台）：[`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.2/docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.2/docs/getting-started.md)）
 - 规格：[`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
 - 第一版范围和里程碑：[`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
 - 全部文档：[`docs/zh-CN/README.md`](docs/zh-CN/README.md)

@@ -1337,7 +1337,10 @@ function syncCanvasModeVisibility() {
 /** @param {boolean} on */
 function setEntryMode(on) {
   page.entryMode = on;
-  if (on) page.constellationMode = false;
+  if (on) {
+    page.constellationMode = false;
+    page.cosmosFocusKey = null;
+  }
   syncCanvasModeVisibility();
   renderEntryDesk();
   draw();
@@ -1347,6 +1350,7 @@ function setEntryMode(on) {
 function setConstellationMode(on) {
   page.constellationMode = on;
   if (on) page.entryMode = false;
+  else page.cosmosFocusKey = null;
   syncCanvasModeVisibility();
   draw();
 }
@@ -1660,7 +1664,6 @@ function renderAll() {
         focusKey: page.cosmosFocusKey,
         onFocusChange: (k) => {
           page.cosmosFocusKey = k;
-          draw();
         },
         onSelectLine: (ln) => {
           selectLine(ln);

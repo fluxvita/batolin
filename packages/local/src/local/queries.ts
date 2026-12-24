@@ -469,6 +469,7 @@ export const ENVELOPE_FIELDS = [
   "from",
   "origin",
   "deliver",
+  "urgent",
   "reply_to",
   "sig",
   "redelivered",

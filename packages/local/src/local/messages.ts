@@ -296,6 +296,7 @@ export class Messages {
       refs,
       dedup_key: dedupKey,
       author,
+      urgent,
     } = messageFields(frame, caller.kind);
     const size = bytes(body);
 
@@ -428,6 +429,7 @@ export class Messages {
       // 4.14: filled by the sending device's local process (5.6), never taken from the caller
       // (an unknown parameter, ignored as 4.14 says); null on the local layer.
       sig: null,
+      ...(urgent === undefined ? {} : { urgent }),
       ...(typeof author === "string" ? { author } : {}),
       ...(typeof dedupKey === "string" ? { dedup_key: dedupKey } : {}),
     };
@@ -508,7 +510,8 @@ export class Messages {
         caller.name,
         seat,
       );
-      deliveries.push({ seat, sender, bytes: size, ceiling: top });
+      const hurry = urgentHere(message, seat, parties);
+      deliveries.push({ seat, sender, bytes: size, ceiling: top, urgent: hurry });
       reports.push({ seat, ...this.estimate(line, seat, top, sender) });
     }
     // 4.10: every recipient full is queue_full; for a Thread routed here while offline, unless
@@ -1207,7 +1210,8 @@ export class Messages {
         message.from.kind === "system" ? seat : message.from.name,
         seat,
       );
-      deliveries.push({ seat, sender, bytes: bytes(message.body), ceiling: top });
+      const urgent = urgentHere(message, seat, parties);
+      deliveries.push({ seat, sender, bytes: bytes(message.body), ceiling: top, urgent });
       records.push(seat);
     }
     store.transaction(() => {
@@ -1605,4 +1609,14 @@ function fromOf(caller: {
 
 function bad(message: string): ProtocolError {
   return new ProtocolError("bad_request", message);
+}
+
+/**
+ * Whether `seat` here takes the message as urgent (4.6): marked so, and from a seat of the same
+ * user. Whether a person's session is interrupted at once is not another user's to say (6.2).
+ */
+function urgentHere(message: StoredMessage, seat: string, parties: Parties): boolean {
+  const { from } = message;
+  if (message.urgent !== true || from.kind !== "seat") return false;
+  return partyOf(from.name, parties) === partyOf(seat, parties);
 }

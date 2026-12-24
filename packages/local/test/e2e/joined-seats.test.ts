@@ -331,6 +331,28 @@ describe("batolin join and leave, in a session of its own process", { skip: NOT_
     all.done();
   });
 
+  // Fails if a session that joined a seat does not go to another it is named for since, open or
+  // closed at that time; or if it leaves its seat for a name that is only a title.
+  it("named for another seat: that one from now on; a plain title: as it was", {
+    timeout: 120_000,
+  }, async (t) => {
+    const { all, h, held, listed } = await oneComputer(t);
+    let dev = await h.open("s-dev", "fixing the login");
+    await join(dev, "dev");
+    await dev.rename("team:docs");
+    await held("docs", "s-dev");
+    await held("dev", null);
+    await dev.rename("the login, still");
+    await listed();
+    await held("docs", "s-dev");
+    await dev.close();
+    await held("docs", null);
+    dev = await h.open("s-dev", "team:qa");
+    await held("qa", "s-dev");
+    await held("docs", null);
+    all.done();
+  });
+
   // Fails if a session that is a seat and joins another keeps the first, or loses it for one it
   // cannot have now; or if, closed and resumed, it is the first again.
   it("another seat joined: the first one free; one that is taken: nothing changed", {
@@ -392,18 +414,7 @@ describe("a dsh session joins a seat, batolin's plugin in it", { skip: NOT_AMONG
       string,
     ];
     const ops = await seat(box, "ops");
-    /**
-     * dsh opened once batolin's adapter listens to it and knows its account: one that connects in
-     * the moment before is refused, and does not try again until it is started again.
-     */
-    const window = async () => {
-      await all.wait("the dsh adapter attached", async () => {
-        const { adapters } = await box.json<{ adapters: { host: string }[] }>(["local", "status"]);
-        return adapters.some((x) => x.host === "dsh") ? true : null;
-      });
-      return dshWindow(box, dshHome, "web");
-    };
-    let w = await window();
+    let w = await dshWindow(box, dshHome, "web");
     const arrives = (session: string, body: string) =>
       all.wait(`"${body}" in ${session}`, async () =>
         (await w.got(session)).some((x) => x.includes(body)) ? true : null,
@@ -429,7 +440,7 @@ describe("a dsh session joins a seat, batolin's plugin in it", { skip: NOT_AMONG
       await box.ok(["send", "dev", "-"], { ...ops, input: "while closed" });
       await box.ok(["local", "stop"]);
       await box.ok(["line", "ls"]);
-      w = await window();
+      w = await dshWindow(box, dshHome, "web");
     };
     await all.step(
       "dsh and batolin started again: still its seat, the other still waits",
@@ -445,6 +456,12 @@ describe("a dsh session joins a seat, batolin's plugin in it", { skip: NOT_AMONG
         await arrives(A, "while closed");
       },
     );
+    await all.step("batolin alone started again, dsh open all along", async () => {
+      await box.ok(["local", "stop"]);
+      await box.ok(["send", "dev", "-"], { ...ops, input: "dsh was open" });
+      await arrives(A, "dsh was open");
+      await held(A);
+    });
     await all.step("left: the one that waits has it", async () => {
       assert.match((await tool(w, A, { action: "leave" })).summary, /left team:dev/);
       await held(B);
