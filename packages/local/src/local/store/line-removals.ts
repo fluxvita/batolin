@@ -35,6 +35,7 @@ export const CLEARED: readonly string[] = [
   "cloud_holds",
   "cloud_outbox",
   "cloud_sub_queue",
+  "declared_names",
   "dedup",
   "deliveries",
   "departures",

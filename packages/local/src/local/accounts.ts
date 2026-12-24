@@ -466,8 +466,8 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
    *
    * `limited: true`, an operator's connection that asks for a session's limits (batolin ui, decision
    * 0051): the same check, and besides, a permission mode written out for a host that has one that
-   * asks (none written is the account's own, which may skip the asking), the dsh profile there at
-   * the check already, and `sha256` given to write.
+   * asks (none written is the account's own, which may skip the asking), a directory that is there,
+   * the dsh profile there at the check already, and `sha256` given to write.
    */
   const seatAdd = (ctx: RequestContext) => {
     setupCallerOnly(ctx.caller, "seat.add");
@@ -514,6 +514,10 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       const asks = facts?.session_permission_modes?.includes("manual") === true;
       if (asks && f["permission_mode"] === undefined) {
         throw bad(`permission_mode must be given for ${host}: none is the account's own default`);
+      }
+      const cwd = f["cwd"];
+      if (typeof cwd !== "string" || !isAbsolute(cwd) || !isDirectory(cwd)) {
+        throw bad(`cwd must be a directory that is there: ${JSON.stringify(cwd ?? null)}`);
       }
     }
     // The account: the host's account variable in start.env, and nothing else (4.15).

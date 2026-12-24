@@ -98,6 +98,8 @@ export interface DeliveryOptions {
   /** config.json's delivery.truncate_bytes (4.6). */
   truncateBytes?: () => number;
   now?: () => number;
+  /** A seat no longer declared, on its way out (4.8): nothing of its queue is handed over. */
+  withdrawn?: (line: string, seat: string) => boolean;
   /**
    * The clock turn starts are recorded by: the seats' states' (States.clock), so seat.wait's
    * `after` compares one clock. Default `now`.
@@ -414,6 +416,9 @@ export class Delivery {
     at: "turn_start" | "idle",
     maxBytes: number,
   ): { batches: Batch[]; handed: Handed[]; more: boolean; wakes: string[] } {
+    if (this.o.withdrawn?.(line, seat) === true) {
+      return { batches: [], handed: [], more: false, wakes: [] };
+    }
     this.o.messages.sync(line);
     const store = this.o.store;
     const instance = store.identities.seat(line, seat)?.instance;
@@ -820,6 +825,7 @@ export class Delivery {
       if (state === null || state === "starting") return;
       const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
       if (instance === null || instance.ended !== null) return;
+      if (this.o.withdrawn?.(line, seat) === true) return;
       // 4.14 "送不进去": what failed goes first, after a while; to another instance, or with an
       // urgent message, at once.
       const retry = this.retrying.get(k);

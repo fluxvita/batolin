@@ -596,7 +596,8 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
   // what a session may not; is not made to write the permission mode out where the host has one
   // that asks; writes without what the check gave; or if a session's is held to more by it.
   it("limited: as a session, the mode written out, what was seen", async (t) => {
-    const page = { ...PLAIN, limited: true, permission_mode: "manual" };
+    const cwd = realpathSync(new Sandbox(t).home);
+    const page = { ...PLAIN, cwd, limited: true, permission_mode: "manual" };
     const no = async (params: Record<string, unknown>, code: string) => {
       const r = await add(t, "operator", { ...page, check: true, ...params });
       assert.deepEqual([r.code, r.seats], [code, undefined], JSON.stringify(params));
@@ -615,6 +616,13 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
     }
     await no({ permission_mode: undefined }, "bad_request");
     await no({ limited: "yes" }, "bad_request");
+    writeFileSync(join(cwd, "file"), "");
+    for (const bad of [join(cwd, "none"), join(cwd, "file"), "relative", undefined]) {
+      await no({ cwd: bad }, "bad_request");
+    }
+    symlinkSync(cwd, join(cwd, "link"));
+    const link = { ...page, cwd: join(cwd, "link"), check: true };
+    assert.equal((await add(t, "operator", link)).code, null, "a link to one");
     await no({ sha256: "x" }, "bad_request");
     await no({ check: false }, "bad_request");
     const on = rig(t);
@@ -645,7 +653,15 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
     const adapters = { dsh: { scan: [{ DSH_HOME: account }] } };
     mkdirSync(join(account, "profiles"), { recursive: true });
     const options = { provider: "p", model: "m" };
-    const params = { ...PLAIN, host: "dsh", account, options, limited: true, check: true };
+    const params = {
+      ...PLAIN,
+      cwd: account,
+      host: "dsh",
+      account,
+      options,
+      limited: true,
+      check: true,
+    };
     const none = await add(t, "operator", params, { adapters });
     assert.deepEqual([none.code, none.seats], ["not_allowed", undefined]);
     mkdirSync(join(account, "profiles", "batolin"));

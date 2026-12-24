@@ -718,6 +718,19 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   }
 
   /**
+   * Whether a session became the seat by itself (`batolin join`, seat.register), and has it now or
+   * comes back to it when it is opened again (4.2): the seat is then more than its declaration.
+   */
+  joinedByItself(line: string, seat: string): boolean {
+    const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
+    if (instance !== null && instance.ended === null) {
+      return instance.became?.by === "registered";
+    }
+    const waiting = this.joined.waitingFor(line, seat).map((w) => w.sessionId);
+    return this.o.store.joins.comesBack(line, seat).some((id) => !waiting.includes(id));
+  }
+
+  /**
    * The seat's name is free (unregistered): the first of the sessions that wait for it, having
    * joined it, takes it, and is returned; null when none does now.
    */

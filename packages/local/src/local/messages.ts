@@ -106,6 +106,8 @@ export interface MessagesOptions {
   rules: RulesSource;
   /** Whether a seat is declared in the local configuration (4.1: such a name exists). */
   policy: Pick<NamePolicy, "isDeclared">;
+  /** A seat no longer declared, on its way out (4.8): no message is taken for it. */
+  withdrawn?: (line: string, seat: string) => boolean;
   /** The usage limits, for what msg.publish estimates (4.6 item 5). */
   usage?: Pick<UsageLimits, "limitedBy" | "nearDay">;
   /**
@@ -637,9 +639,12 @@ export class Messages {
     return relay?.isJoined(line) === true && relay.named(line, seat) && !relay.holds(line, seat);
   }
 
-  /** Whether `seat` is a seat here: not one another device holds, though a record is here. */
+  /**
+   * Whether `seat` is a seat here: not one another device holds, though a record is here, nor one
+   * gone from config.json that ends its last turn (4.8, 0051).
+   */
   private seatExists(line: string, seat: string): boolean {
-    if (this.heldElsewhere(line, seat)) return false;
+    if (this.heldElsewhere(line, seat) || this.o.withdrawn?.(line, seat) === true) return false;
     return (
       this.o.store.identities.seat(line, seat) !== null || this.o.policy.isDeclared(line, seat)
     );
@@ -1207,7 +1212,8 @@ export class Messages {
    * within the longer of the dedup window and the line's retention) is skipped, or, refused
    * before, refused again. Otherwise refused (5.3 as of !242) when this device does not hold the
    * seat or has no such seat, or the rules here do not let it receive the subject or the sender
-   * send it (not_allowed); when the relay accepted it longer ago than that window (expired); or
+   * send it (not_allowed); when the seat is on its way out, no longer declared (unregistered, 4.8);
+   * when the relay accepted it longer ago than that window (expired); or
    * when its queue is full (queue_full, 4.10). The others are delivered, with their records, in one
    * transaction with `also` (the queue cursor, when nothing is refused). Returns the refused,
    * for msg.reject; the caller records them (markRefused) once the relay has them.
@@ -1311,6 +1317,8 @@ export class Messages {
     parties: Parties,
   ): string | null {
     if (!holds(seat)) return "not_allowed";
+    // No rule forbids it: its declaration is gone, its name on the hub only until it has stopped.
+    if (this.o.withdrawn?.(message.line, seat) === true) return "unregistered";
     if (!this.seatExists(message.line, seat)) return "not_allowed";
     // The rules here, as the device's own check (5.3): no rules (invalid, not pulled) refuse.
     if (rules === null || !mayReceive(rules, seat, message.subject, parties)) return "not_allowed";

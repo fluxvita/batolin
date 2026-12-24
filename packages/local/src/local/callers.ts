@@ -2347,11 +2347,13 @@ export class Callers {
    * A seat of a wildcard seat's name let go here (4.8: idle, its wildcard seat gone, or its name
    * no longer allowed): its record, credentials and what was queued go as seat.unregister's do,
    * and every connection identified as it is retired. A wildcard's has no instance and nothing
-   * queued by then; one whose name the hub refused (5.0) may have both.
+   * queued by then; one whose name the hub refused (5.0) may have both. `neverHeld`: also one with
+   * no record, declared and never started (0051), which may have a queue all the same.
    */
-  retireName(line: string, name: string): void {
+  retireName(line: string, name: string, neverHeld = false): void {
     const identities = this.o.identities;
-    if (identities === null || identities.seat(line, name) === null) return;
+    if (identities === null) return;
+    if (!neverHeld && identities.seat(line, name) === null) return;
     const revoked = identities.revokeSeatCredentials(line, name);
     this.o.seatGoing?.(line, name);
     const transaction = this.o.transaction ?? (<T>(fn: () => T) => fn());

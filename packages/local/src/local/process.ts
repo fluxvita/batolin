@@ -133,6 +133,7 @@ import { instanceSeqOf } from "./store/identities.ts";
 import { type RunEvent, Store } from "./store/store.ts";
 import { notTakenIn, spelledDefault } from "./taken-in.ts";
 import { Transcripts } from "./transcripts.ts";
+import { Undeclared } from "./undeclared.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
 import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
 import { WindowListening } from "./window-listening.ts";
@@ -190,6 +191,8 @@ export class LocalProcess {
   readonly cleanup: Cleanup | null;
   /** The wildcard seats of the lines not on the cloud (4.8); null without a store. */
   readonly wildcards: LocalWildcards | null;
+  /** The seats gone from config.json (4.8, 0051); null without a store or a configuration. */
+  readonly undeclared: Undeclared | null;
   /** What the adapters declared in their hello, by host kind. */
   readonly declarations: AdapterDeclarations;
   /** The accounts' identifiers and display names (accounts.json, 4.13); null without a store. */
@@ -376,6 +379,53 @@ export class LocalProcess {
             log: (line) => log.write(line),
           });
     this.wildcards = wildcards;
+    this.undeclared =
+      store === null || config === undefined
+        ? null
+        : new Undeclared({
+            declared: () =>
+              config.view().config?.seats.map((s) => ({
+                line: s.line,
+                name: s.name,
+                plain: s.wildcard === undefined,
+              })) ?? null,
+            names: store.declaredNames,
+            registeredBy: (line, name) => {
+              const by = store.identities.seat(line, name)?.registeredBy ?? null;
+              return by === "declared" ? null : by;
+            },
+            removed: isRemoving,
+            joined: (line, name) => this.adapters?.joinedByItself(line, name) === true,
+            current: (line, name) => {
+              // One about to start, or to be stopped, is the launcher's to end first.
+              const ours = store.launcher
+                .active()
+                .some((l) => !l.detached && l.line === line && l.seat === name);
+              if (ours) return "ours";
+              const i = store.identities.seat(line, name)?.instance ?? null;
+              if (i === null || i.ended !== null) return "none";
+              return this.states?.isIdle(line, name) === true ? "idle" : "busy";
+            },
+            keep: (line, name, by) => store.identities.setRegisteredBy(line, name, by),
+            retire: (line, name) => {
+              this.callers.retireName(line, name, true);
+              store.launcher.forgetSeat(line, name);
+              // On the cloud its name goes too; here, who waited for it takes it (4.14).
+              void extra.declaredSeats?.reconcile();
+              this.adapters?.nextFor(line, name);
+            },
+            stopIdle: () => this.launcher?.poke(),
+            log: (line) => log.write(line),
+          });
+    const undeclared = this.undeclared;
+    if (undeclared !== null && config !== undefined) {
+      config.onDeclared = () => undeclared.lookSoon();
+      if (extra.declaredSeats !== undefined) {
+        extra.declaredSeats.endingHere = (line, name) => undeclared.pending(line, name);
+      }
+      // Its instance ended, or a session came to it or left it.
+      store?.identities.onSeatChange(() => undeclared.lookSoon());
+    }
     // config.json adopted (a wildcard seat removed, say): its names are looked over at once.
     if (store !== null && wildcards !== null) {
       store.onEvent((e) => {
@@ -558,6 +608,7 @@ export class LocalProcess {
                 }),
             ...(extra.cloudSubs === undefined ? {} : { cloudSubs: extra.cloudSubs }),
             ...(wildcards === null ? {} : { wildcards }),
+            withdrawn: (line, seat) => this.undeclared?.withdrawn(line, seat) === true,
             ...(extra.outbox === undefined || cloudNames === undefined || cloud === null
               ? {}
               : {
@@ -695,6 +746,7 @@ export class LocalProcess {
             adapterObservedAt: (line, seat) => this.states?.adapterObservedAt(line, seat) ?? null,
             lineGone: (conn) => this.lineGone?.take(this.callers.hostSessionOf(conn)) ?? null,
             ...(windows === null ? {} : { windows }),
+            withdrawn: (line, seat) => this.undeclared?.withdrawn(line, seat) === true,
             ...(extra.gather === undefined ? {} : { gather: extra.gather }),
             ...(extra.fullMs === undefined ? {} : { fullMs: extra.fullMs }),
             log: (line) => log.write(line),
@@ -702,7 +754,10 @@ export class LocalProcess {
     const delivery = this.delivery;
     // What can be pushed may change with a seat's state or its capabilities (4.14).
     if (delivery !== null) {
-      this.states?.onChange((v) => delivery.stateChanged(v.line, v.seat, v.state));
+      this.states?.onChange((v) => {
+        delivery.stateChanged(v.line, v.seat, v.state);
+        if (v.state === "idle") this.undeclared?.lookSoon();
+      });
       this.states?.onReport((line, seat) => delivery.reported(line, seat));
       if (this.states !== null) this.states.onEntered = (e) => delivery.enteredSession(e);
       store?.identities.onSeatChange((line, seat) => delivery.pushFor(line, seat));
@@ -1638,6 +1693,7 @@ export class LocalProcess {
     // Expiry and history now, then every hour (4.10, 4.12).
     this.cleanup?.start();
     this.wildcards?.start();
+    this.undeclared?.start();
     this.recorded?.start();
     this.cloud?.start();
     this.builtin?.start();
@@ -1945,6 +2001,7 @@ export class LocalProcess {
     this.launcher?.stop();
     this.cleanup?.stop();
     this.wildcards?.stop();
+    this.undeclared?.stop();
     this.recorded?.stop();
     this.lineEvents?.stop();
     this.endingLines?.stop();

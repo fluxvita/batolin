@@ -748,6 +748,17 @@ const LINE_REMOVALS = `
   ) STRICT;
 `;
 
+// The names config.json declares as seats, as last seen adopted, and who had registered the seat
+// before (null: nobody): one gone from the file since is let go (4.8, decision 0051).
+const DECLARED_NAMES = `
+  CREATE TABLE declared_names (
+    line          TEXT NOT NULL,
+    name          TEXT NOT NULL,
+    registered_by TEXT CHECK (registered_by IN ('operator', 'session')),
+    PRIMARY KEY (line, name)
+  ) STRICT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -911,6 +922,7 @@ export const MIGRATIONS: readonly string[] = [
   LINE_GONE,
   LINE_REMOVALS,
   WINDOW_LISTENS,
+  DECLARED_NAMES,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */
