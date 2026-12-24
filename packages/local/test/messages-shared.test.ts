@@ -676,7 +676,7 @@ describe("a person on a shared line (0042)", () => {
     const dev = await s.seat("b-dev");
     const r = await s.op.request("msg.publish", { subject: "seat.b-two", body: "x" });
     assert.equal(code(r), "not_allowed");
-    assert.match(JSON.stringify(r), /update batolin there/);
+    assert.match(JSON.stringify(r), /upgrade batolin there/);
     ok(await s.op.request("msg.publish", { subject: "seat.b-dev", body: "x" }));
     const answer = ok(await dev.request("msg.publish", { subject: ME, body: "green" }));
     assert.equal(answer["relayed"], false);

@@ -114,10 +114,17 @@ describe("a person's messages, with a computer that knows none", { skip: NOT_AMO
     });
     const refused = await laptop.cli(asPerson("far"), { input: "x" });
     assert.notEqual(refused.code, 0);
-    assert.match(refused.stderr, /update batolin there/);
+    assert.match(refused.stderr, /upgrade batolin there/);
     await laptop.ok(asPerson("near"), { input: "for near" });
     assert.deepEqual(await waiting(laptop, "near"), [["for near", "person"]]);
-    await laptop.ok(["send", ME, "-", "--line", "team"], { ...near, input: "done" });
+    const asked = (
+      await laptop.json<{ message: Message }[]>(["queue", "near", "--line", "team"])
+    )[0];
+    const answered = await laptop.ok(["reply", asked?.message.id ?? ""], {
+      ...near,
+      input: "done",
+    });
+    assert.match(answered.stderr, /kept on this computer only/);
     assert.deepEqual(await answers(laptop), ["done"]);
     assert.deepEqual(await refusals(laptop), [], "nothing sent for the hub to throw away");
     all.done();

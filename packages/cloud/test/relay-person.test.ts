@@ -122,6 +122,19 @@ describe("a person's message", () => {
     assert.equal(s.to("a2").length, 2);
   });
 
+  // Fails if a name a wildcard seat would take is registered for a device that then cannot be given
+  // the message, or is not where it can.
+  it("a new name of a wildcard seat: registered only where it can be taken", (t) => {
+    const s = rig(t, { a1: NEW, a2: [1] });
+    s.r.cp.nameHold(A2, { line: "team", prefix: "wk", max_names: 4 });
+    const send = () => reason(s.r.relay.send(A1, s.person("corp:alice", { subject: "seat.wk1" })));
+    const named = () => s.r.cp.snapshot("team")?.names.some((n) => n.name === "wk1");
+    assert.deepEqual([send(), named()], ["unsupported_target", false]);
+    s.connect("a2", NEW);
+    assert.deepEqual([send(), named()], ["accepted", true]);
+    assert.deepEqual(s.to("a2"), [["wk1"]]);
+  });
+
   // Fails if one queued is pushed to a device whose batolin went back to an earlier one since.
   it("checked again before the push", (t) => {
     const s = rig(t, { a1: NEW, a2: NEW });

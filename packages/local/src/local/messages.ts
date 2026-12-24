@@ -474,7 +474,7 @@ export class Messages {
     if (person && !here && oldHub) {
       throw new ProtocolError(
         "not_allowed",
-        `${inbox} is on another computer, and the batolin on the hub does not carry a person's messages yet: update batolin there`,
+        `${inbox} is on another computer, and the batolin on the hub's computer does not carry a person's messages yet: upgrade batolin there`,
       );
     }
     const relayed = relay !== null && !here && !(toPerson && oldHub);
@@ -670,7 +670,7 @@ export class Messages {
     if (user !== null) return user;
     throw new ProtocolError(
       "offline",
-      `line ${line} is shared with other computers, and ${this.o.upstream?.() ?? "the cloud"} has not said yet whose this one is: try again once it can be reached`,
+      `line ${line} is shared with other computers, and ${this.o.upstream?.() ?? "the cloud"} has not said yet whose this one is, which a person's message needs: try again once it is connected`,
     );
   }
 

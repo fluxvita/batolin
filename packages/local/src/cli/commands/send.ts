@@ -33,6 +33,8 @@ export function bodyOrRefused(body: string): string {
 export interface SentResult extends Sent {
   id: string;
   duplicate: boolean;
+  /** Given to the hub for other computers (4.14). */
+  relayed?: boolean;
   deliveries: Delivery[];
   /** Its sender will be told how it ended (4.14). Absent from a batolin that does not know it. */
   notify?: true;

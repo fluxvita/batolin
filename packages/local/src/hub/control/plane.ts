@@ -273,11 +273,13 @@ export interface ControlView {
    * A message is sent to seat `name` of `line`, registered by no device (5.10 "发给持有前缀下的
    * 新名字"): registered now for the device holding a prefix it falls under, as name.register
    * would (its checks, and that device's names under the prefix below its max_names). Null when
-   * no prefix is held over it; the refusal's code otherwise (nothing registered).
+   * no prefix is held over it; the refusal's code otherwise (nothing registered). `takes`: whether
+   * the holding device can take the message at all (unsupported_target when not, 0042).
    */
   registerHeld?(
     line: string,
     name: string,
+    takes?: (device: string) => boolean,
   ): { holder: number } | { refused: string; message: string } | null;
   /**
    * A collaborator was removed from a line, or left it (5.10 collaborator.remove): what their
@@ -2126,6 +2128,7 @@ export class ControlPlane implements ControlView {
   registerHeld(
     line: string,
     name: string,
+    takes?: (device: string) => boolean,
   ): { holder: number } | { refused: string; message: string } | null {
     if (!isName(name)) return null;
     let result: { holder: number } | { refused: string; message: string } | null = null;
@@ -2171,6 +2174,13 @@ export class ControlPlane implements ControlView {
         .get(line, hold.device, hold.prefix.length, hold.prefix, hold.prefix.length) as {
         n: number;
       };
+      if (takes?.(hold.device) === false) {
+        result = {
+          refused: "unsupported_target",
+          message: `the batolin on the device of ${name} does not take this message yet`,
+        };
+        return;
+      }
       if (Number(under.n) >= Number(hold.max_names)) {
         result = {
           refused: "limit_reached",

@@ -393,15 +393,18 @@ export class Relay {
   }
 
   /** `seat` of no device registered for the device holding its prefix, if one does (name.hold). */
-  private registerHeld(snap: LineSnapshot, seat: string): LineSnapshot {
-    const held = this.view.registerHeld?.(snap.line, seat) ?? null;
+  private registerHeld(
+    snap: LineSnapshot,
+    seat: string,
+    takes?: (device: string) => boolean,
+  ): LineSnapshot {
+    const held = this.view.registerHeld?.(snap.line, seat, takes) ?? null;
     if (held === null) return snap;
     if ("refused" in held) {
       // As a message to a name registered nowhere: not_allowed, or limit_reached (5.10).
-      throw new Refused(
-        held.refused === "limit_reached" ? "limit_reached" : "not_allowed",
-        held.message,
-      );
+      const { refused, message } = held;
+      const said = refused === "limit_reached" || refused === "unsupported_target";
+      throw new Refused(said ? refused : "not_allowed", message);
     }
     return this.view.snapshot(snap.line) ?? snap;
   }
@@ -426,7 +429,7 @@ export class Relay {
     const none = new Refused("not_allowed", `no seat ${seat} this sender may reach`);
     if (partyOf(seat, parties) !== partyOfUser(user, parties)) throw none;
     const seatIn = (s: LineSnapshot) => s.names.find((n) => n.kind === "seat" && n.name === seat);
-    const to = seatIn(snap) ?? seatIn(this.registerHeld(snap, seat));
+    const to = seatIn(snap) ?? seatIn(this.registerHeld(snap, seat, (d) => this.readsPeople(d)));
     if (to === undefined) throw none;
     if (!this.readsPeople(to.device)) {
       throw new Refused(

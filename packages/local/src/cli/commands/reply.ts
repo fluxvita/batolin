@@ -84,6 +84,12 @@ export const reply: Command = {
     }
     emitSent(ctx, client, result);
     await whereAnswered(ctx, client, result.id);
+    // A person on a line shared with other computers may be at another of them (0042).
+    if (from?.kind === "person" && typeof from.user === "string" && result.relayed === false) {
+      ctx.stderr.write(
+        "batolin: kept on this computer only, where your user can read it: the batolin on the hub's computer is of an earlier version and does not carry it to their others\n",
+      );
+    }
     return values["listen"] === true ? listenHere(ctx, true) : undefined;
   },
 };
