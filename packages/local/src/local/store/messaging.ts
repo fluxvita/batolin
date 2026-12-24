@@ -45,6 +45,8 @@ export interface Delivery extends NewDelivery {
   line: string;
   stage: Stage;
   attempts: number;
+  /** When it was first queued here (4.6 "攒一下再送"); a failed attempt does not change it. */
+  queuedAt: string;
   /** The mode it was handed over with; null until handed. */
   modeUsed: DeliveryMode | null;
   /** Handed to a host that confirms: an inbox.ack decides it. */
@@ -290,11 +292,11 @@ export class Messaging {
   insertDeliveries(messageId: string, line: string, deliveries: readonly NewDelivery[]): void {
     const ts = this.ts();
     const put = this.db.prepare(
-      `INSERT INTO deliveries (message_id, line, seat, sender, bytes, ceiling, stage, updated)
-       VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)`,
+      `INSERT INTO deliveries (message_id, line, seat, sender, bytes, ceiling, stage, updated, queued_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
     );
     for (const d of deliveries) {
-      put.run(messageId, line, d.seat, d.sender, d.bytes, d.ceiling, ts);
+      put.run(messageId, line, d.seat, d.sender, d.bytes, d.ceiling, ts, ts);
     }
   }
 
@@ -662,5 +664,6 @@ function toDelivery(r: Record<string, string | number | null>): Delivery {
     ceiling: r["ceiling"] as DeliveryMode,
     stage: r["stage"] as Stage,
     attempts: Number(r["attempts"]),
+    queuedAt: r["queued_at"] as string,
   };
 }
