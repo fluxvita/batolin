@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { messageFields } from "@fluxvita/batolin-protocol/message.ts";
 import { ALLOWED, gate, shownEvent, shownResult } from "../src/local/seat-gate.ts";
 
 const ME = { line: "team", name: "coder" };
@@ -95,6 +96,32 @@ describe("what a seat's own endpoint takes", () => {
     ] as const) {
       assert.equal(ask(op, params), "not_allowed", JSON.stringify([op, params]));
     }
+  });
+
+  // Fails if a field a seat may publish with is neither taken here nor said here not to be: one
+  // added to msg.publish later would be refused to a sandboxed seat without anybody having meant it.
+  it("every field of a publish: taken, or left out on purpose", () => {
+    const leftOut = {
+      urgent: "interrupting others is not for a session in a sandbox (4.6)",
+      dedup_key: "a source's",
+      author: "a source's",
+    };
+    const read = new Set<string>();
+    const message: Record<string, unknown> = { subject: "seat.a", body: "b" };
+    messageFields(
+      new Proxy(message, {
+        get(of, field) {
+          read.add(String(field));
+          return of[String(field)];
+        },
+      }),
+      "seat",
+    );
+    const taken = ALLOWED["msg.publish"] ?? [];
+    for (const field of read) {
+      assert.notEqual(taken.includes(field), Object.hasOwn(leftOut, field), field);
+    }
+    for (const field of Object.keys(leftOut)) assert.ok(read.has(field), `${field} is still one`);
   });
 
   // Fails if another seat's queue, subscriptions or rules are given, another line's rules, or,
