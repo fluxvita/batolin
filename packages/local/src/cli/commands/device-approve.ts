@@ -12,10 +12,11 @@
 // checked here against 5.10's form first, so a typo of the form is not one of them.
 
 import { RequestError } from "../../client.ts";
+import { CHECK_CODE, pickOne } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, lanDevice, pendingContent } from "../confirming.ts";
-import { chooseOne, type Terminal, typeLine, visible } from "../picker.ts";
+import { type Terminal, typeLine, visible } from "../picker.ts";
 
 /** A user code's letters (5.10): consonants only. */
 const LETTERS = /^[BCDFGHJKLMNPQRSTVWXZ]{8}$/;
@@ -176,7 +177,7 @@ async function decideApproval(
 ): Promise<number> {
   // What is shown and asked about is the proposal's content: what is signed.
   const content = await pendingContent(d.control, id, "approve", "device.approve");
-  ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
+  ctx.stderr.write(`${confirmPage(content).join("\n")}\n\n${CHECK_CODE}\n\n`);
   const params = (content["params"] ?? {}) as Record<string, unknown>;
   let yes = false;
   try {
@@ -269,20 +270,13 @@ async function pickJoin(
   if (joins.length === 1) return pick(joins[0]);
   const choose =
     deps.choose ??
-    (async (c: CommandContext, title: string, options: readonly string[]) => {
-      const term: Terminal = {
-        input: c.stdin as Terminal["input"],
-        output: c.stdout,
-        signal: c.signal,
-      };
-      const picked = await chooseOne(term, title, options);
-      return typeof picked === "number" ? picked : null;
-    });
-  const picked = await choose(
-    ctx,
-    "Join to approve (its check code is compared next):",
-    joins.map(joinLine),
-  );
+    ((c: CommandContext, title: string, options: readonly string[]) =>
+      pickOne(
+        c,
+        { title, before: ["Its check code is compared next."] },
+        options.map((label) => ({ label })),
+      ));
+  const picked = await choose(ctx, "Which device do you want to approve?", joins.map(joinLine));
   return picked === null ? null : pick(joins[picked]);
 }
 

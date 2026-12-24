@@ -116,7 +116,7 @@ export function deviceConfirmKeyResetCommand(deps: ResetDeps = {}): Command {
         }
       }
       const passphrase = await askPassphrase(ctx, {
-        prompt: "A new passphrase for this device's confirm key",
+        prompt: "New batolin passphrase for this computer",
         fresh: true,
         file: typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
         option: "--passphrase-file",

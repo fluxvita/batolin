@@ -355,11 +355,17 @@ export class CloudLines {
       .map((i) => i.messageId);
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      // Which line it was, for the hub's word that it was removed, which may come later (5.0).
+      const former = this.db.prepare(
+        `INSERT OR REPLACE INTO former_lines (line, version)
+         SELECT line, version FROM cloud_lines WHERE line = ?`,
+      );
       const del = this.db.prepare("DELETE FROM cloud_lines WHERE line = ?");
       const undeclare = this.db.prepare("DELETE FROM cloud_declared WHERE line = ?");
       const unqueue = this.db.prepare("DELETE FROM cloud_sub_queue WHERE line = ?");
       const unsend = this.db.prepare("DELETE FROM cloud_outbox WHERE message_id = ?");
       for (const l of removed) {
+        former.run(l);
         del.run(l);
         undeclare.run(l);
         unqueue.run(l);
@@ -370,7 +376,11 @@ export class CloudLines {
         `INSERT INTO cloud_lines (line, instances_before)
          VALUES (?, (SELECT coalesce(max(seq), 0) FROM instances))`,
       );
-      for (const l of added) ins.run(l);
+      const shared = this.db.prepare("DELETE FROM former_lines WHERE line = ?");
+      for (const l of added) {
+        ins.run(l);
+        shared.run(l);
+      }
       this.db.exec("COMMIT");
       this.changed();
       this.tell([...added, ...removed]);
@@ -407,7 +417,7 @@ export class CloudLines {
     try {
       this.db.exec(
         `DELETE FROM cloud_lines; DELETE FROM cloud_cache_owner; DELETE FROM cloud_declared;
-         DELETE FROM cloud_sub_queue; DELETE FROM cloud_outbox;`,
+         DELETE FROM cloud_sub_queue; DELETE FROM cloud_outbox; DELETE FROM former_lines;`,
       );
       this.db.exec("COMMIT");
       this.landed.clear();
@@ -436,7 +446,7 @@ export class CloudLines {
     try {
       this.db.exec(
         `DELETE FROM cloud_lines; DELETE FROM cloud_declared; DELETE FROM cloud_sub_queue;
-         DELETE FROM cloud_outbox;`,
+         DELETE FROM cloud_outbox; DELETE FROM former_lines;`,
       );
       this.db
         .prepare(
@@ -541,9 +551,37 @@ export class CloudLines {
   outboxAdd(messageId: string, line: string, ts: string): void {
     this.db
       .prepare(
-        "INSERT INTO cloud_outbox (message_id, line, ts) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+        `INSERT INTO cloud_outbox (message_id, line, ts, line_version)
+         VALUES (?1, ?2, ?3, (SELECT version FROM cloud_lines WHERE line = ?2))
+         ON CONFLICT DO NOTHING`,
       )
       .run(messageId, line, ts);
+  }
+
+  /**
+   * The line `line` as it was up to `version` is no more (5.0): what waits for it goes unsent,
+   * their senders told; also what does not say which version it was for (queued by an earlier
+   * batolin). What was queued for one made since under the name stays.
+   */
+  dropOutboxUpTo(line: string, version: number): void {
+    const old = (
+      this.db
+        .prepare("SELECT message_id, line_version FROM cloud_outbox WHERE line = ?")
+        .all(line) as {
+        message_id: string;
+        line_version: string | null;
+      }[]
+    )
+      .filter((r) => {
+        const v: unknown = r.line_version === null ? null : JSON.parse(r.line_version);
+        return typeof v !== "number" || v <= version;
+      })
+      .map((r) => r.message_id)
+      .filter((id) => !this.sending(id));
+    if (old.length === 0) return;
+    const unsend = this.db.prepare("DELETE FROM cloud_outbox WHERE message_id = ?");
+    for (const id of old) unsend.run(id);
+    this.dropped(old, "left_line");
   }
 
   /** The messages out for the relay, in the order of their ts. */

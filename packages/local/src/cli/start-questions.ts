@@ -74,11 +74,13 @@ const ACCOUNTS: Question = {
 };
 const ADD_PATH = "Add a path…";
 
+/** What a line is, said where the word first comes up. */
+export const A_LINE =
+  "A line is a group of sessions that message each other, for example one per project.";
+
 const LINE: Question = {
   title: "Pick a default line",
-  before: [
-    "A line is a group of sessions that message each other, for example one per project. Commands you type use this one when you don't name another.",
-  ],
+  before: [`${A_LINE} Commands you type use this one when you don't name another.`],
   after: [
     'Enter keeps "default". It applies to this whole computer, whatever directory you are in. Change it later: batolin line use <line>',
   ],

@@ -185,6 +185,11 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   });
   /** Whether a line is on this device (4.15; set by the local process): none is made anew. */
   lineExists: (line: string) => boolean = () => true;
+  /**
+   * What names may be taken: the local process's own from when it is made, with what it closes (a
+   * line being removed, one that was: 4.13, 4.2), so that a claim is judged as a registration is.
+   */
+  policy: NamePolicy;
 
   /** The lines a session may be on without making one (4.13): a name of another makes it. */
   knownLines: (() => string[]) | null = null;
@@ -238,7 +243,9 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   ) {
     const k = `${host}\u0000${String(sessionId)}`;
     const code = err instanceof ProtocolError ? err.code : null;
-    const reason = UNCLAIMED_REASONS.find((r) => r === code);
+    const known = UNCLAIMED_REASONS.find((r) => r === code);
+    const gone = typeof line === "string" && this.policy.removed?.(line) === true;
+    const reason = known !== undefined && gone ? "line_removed" : known;
     if (reason === undefined) this.notTaken.delete(k);
     else this.notTaken.set(k, { name: `${String(line)}:${String(seat)}`, reason });
   }
@@ -290,6 +297,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   private readonly sameNames = new Map<string, NotedSameName[]>();
 
   constructor(options: AdaptersOptions) {
+    this.policy = options.policy;
     this.o = options;
     this.now = options.now ?? Date.now;
     this.clearings = new ClearedSessions(this.now);
@@ -528,7 +536,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       },
       refusal: (line, seat, { host, account, by }) => {
         if (!this.lineExists(line)) return "line_missing";
-        if (this.o.policy.hasAdmin(line, seat)) return "admin";
+        if (this.policy.hasAdmin(line, seat)) return "admin";
         // As a claim (4.13, 4.14): of a host that is on, in an account taken in.
         if (this.o.hostOff?.(host) === true) return "not_allowed";
         if (
@@ -1992,13 +2000,19 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
 
   /** Names a session may not take by its name (4.2), or config.json invalid: not_allowed. */
   private mayTake(line: string, seat: string): void {
+    if (this.policy.removed?.(line) === true) {
+      throw new ProtocolError(
+        "not_allowed",
+        `the line ${line} was removed from this computer: a session's name does not make it again`,
+      );
+    }
     // 4.3: never a seat by the name system or source (0037). A seat named source from before
     // (its record still here) goes on working until it is released or unregistered.
     const kept = seat === "source" && this.o.store.identities.seat(line, seat) !== null;
     if (isReservedSeatName(seat) && !kept) {
       throw new ProtocolError("not_allowed", RESERVED_SEAT_REASON);
     }
-    const policy = this.o.policy;
+    const policy = this.policy;
     if (policy.hasAdmin(line, seat)) {
       throw new ProtocolError("not_allowed", `${seat} has management rights: it is not claimed`);
     }
@@ -2029,7 +2043,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    */
   private mayRegister(line: string, seat: string): void {
     const operators = this.o.store.identities.seat(line, seat)?.registeredBy === "operator";
-    if (this.o.policy.isDeclared(line, seat) || operators) {
+    if (this.policy.isDeclared(line, seat) || operators) {
       throw new ProtocolError("not_allowed", `a session cannot register ${seat}`);
     }
   }
@@ -2064,7 +2078,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const instance = identities.newInstance(
       line,
       seat,
-      this.o.policy.isDeclared(line, seat) ? "declared" : "session",
+      this.policy.isDeclared(line, seat) ? "declared" : "session",
       { push: s.caps.push, take: [], confirms: s.caps.confirms },
       { host, sessionId: s.sessionId, hostPid: s.pid, hostStart: null },
     );

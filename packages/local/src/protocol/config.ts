@@ -390,7 +390,7 @@ function start(c: Checker, value: JsonValue | undefined, path: Path): Start | nu
   }
   for (const k of Object.keys(out.env)) {
     if (k.startsWith("BATOLIN_"))
-      c.error([...path, "env", k], "BATOLIN_ variables are set by batolin (4.14)");
+      c.error([...path, "env", k], "BATOLIN_ variables are set by batolin");
   }
   // Variables that belong to one host session never reach an instance (4.11): a child-session
   // marker would hide it from the host's session list, a session id would forge the hint.
@@ -405,7 +405,7 @@ function start(c: Checker, value: JsonValue | undefined, path: Path): Start | nu
   }
   for (const [i, k] of out.env_pass.entries()) {
     if (k.startsWith("BATOLIN_"))
-      c.error([...path, "env_pass", i], "BATOLIN_ variables are set by batolin (4.14)");
+      c.error([...path, "env_pass", i], "BATOLIN_ variables are set by batolin");
     if (Object.hasOwn(out.env, k)) c.error([...path, "env_pass", i], `${k} is also in env`);
   }
   if (o["requires"] !== undefined) {
@@ -454,7 +454,7 @@ export function validateConfig(text: string, file = "config.json"): ValidatedCon
   const top = c.object(parsed.value, [], TOP_KEYS, ["version"]);
   if (top === null) return { config: null, problems: c.problems };
   if (top["templates"] !== undefined) {
-    c.error(["templates"], "templates (4.9) are not supported by this version");
+    c.error(["templates"], "templates are not supported by this version");
   }
   const config = defaultConfig();
 

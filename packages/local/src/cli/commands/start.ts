@@ -797,7 +797,7 @@ export function startCommand(deps: StartDeps = {}): Command {
         signal: ctx.signal,
       };
       // A person in a terminal: what is said goes along the line that joins the questions (0049).
-      const steps = tty && !yes && !several && !preSession ? new Steps(term, ctx.env) : null;
+      const steps = tty && !yes && !preSession ? new Steps(term, ctx.env) : null;
       const drawn = ctx.json ? null : steps;
       const say = (text: string) => {
         if (drawn !== null) drawn.say(text);
@@ -964,7 +964,7 @@ export function startCommand(deps: StartDeps = {}): Command {
         for (const s of singles) s.selected = s.enabled;
       }
       // Whether a person is asked: everything at once, before anything is written (4.13).
-      const asks = interactive && steps !== null ? steps : null;
+      const asks = interactive && !several ? steps : null;
       const current = status.current_line ?? null;
       let answers: Answers | null = null;
       if (asks !== null) {
@@ -1021,8 +1021,8 @@ export function startCommand(deps: StartDeps = {}): Command {
           const account = realOrSelf(dir);
           if (chosen.declined !== null) keepProfilesDeclined(home, account, chosen.declined);
         }
-        drawn?.begin("Setting up");
-      }
+      } else drawn?.pause();
+      drawn?.begin("Setting up");
       // The executables found, recorded first (4.13: a change that cannot be recorded is not made).
       const exes = Object.entries(hosts).flatMap(([host, h]) =>
         h.exe === null || h.version === null || h.found_by === null
@@ -1250,27 +1250,20 @@ export function startCommand(deps: StartDeps = {}): Command {
       let lineNow = line;
       let hint = false;
       // Stopped before it was done: what goes on is said there, and nothing is next here.
-      let stopped = false;
+      let stopped: string[] | null = null;
       if (interactive && !yes && !ctx.json) {
         const before = (await partOf(client, home, ctx.signal)) !== null || answeredLater(home);
         const wrong = check.code !== EXIT.ok && check.code !== EXIT.problems;
         if (several || (!before && !wrong && check.code !== EXIT.problems)) {
-          const choose: SeveralDeps["choose"] = async (_ctx, title, options, about) => {
-            // The default is said beside it, and not again in what was answered.
-            const choices = options.map((o) => {
-              const label = o.replace(/ \(default\)$/, "");
-              return label === o ? { label } : { label, hint: "default" };
-            });
-            const at = await (drawn as Steps).one({ title, ...about }, choices);
-            if (at === "interrupted") throw new AbortedError("batolin start", ctx.signal.reason);
-            return typeof at === "number" ? at : null;
-          };
-          const r = await severalComputers(
-            ctx,
-            { home, line, say },
-            { ...(drawn === null ? {} : { choose }), ...deps.several },
-          );
+          const at = { home, line, steps: steps ?? new Steps(term, ctx.env) };
+          const r = await severalComputers(ctx, at, deps.several);
           if (r.failed) failed = true;
+          // Interrupted (Ctrl-C at a line typed): nothing more is asked of anyone, but what is done
+          // and how to go on is said first.
+          if (r.stopped !== null && ctx.signal.aborted) {
+            at.steps.close(r.stopped);
+            throw new AbortedError("batolin start", ctx.signal.reason);
+          }
           const now = (await client.request("local.status", {}, { signal: ctx.signal })) as {
             current_line?: string | null;
           };
@@ -1290,20 +1283,22 @@ export function startCommand(deps: StartDeps = {}): Command {
           `batolin's commands: sessions of ${inThese(unasked)} run them without asking (take it back: batolin account allow-batolin --undo)`,
         );
       if (hint) last.push(`Several computers used together: ${SEVERAL}`);
-      const well = !failed && !stopped && check.code === EXIT.ok;
+      if (stopped !== null) last.push(...stopped);
+      const well = !failed && stopped === null && check.code === EXIT.ok;
       if (drawn !== null) {
         drawn.close(last, {
           ready: well ? "batolin is ready." : null,
-          next: stopped
-            ? null
-            : {
-                how: "Next: in each session, say",
-                what: `join batolin's line ${lineNow} as <name>`,
-                more: "More: batolin guide",
-              },
+          next:
+            stopped !== null
+              ? null
+              : {
+                  how: "Next: in each session, say",
+                  what: `join batolin's line ${lineNow} as <name>`,
+                  more: "More: batolin guide",
+                },
         });
       } else {
-        if (!stopped) {
+        if (stopped === null) {
           last.push(
             `Next: in each session (other accounts' too), say "join batolin's line ${lineNow} as <name>", or rename it to ${lineNow}:<name> (in Claude Code, /rename ${lineNow}:<name>); in a session, batolin guide shows how to use batolin.`,
           );

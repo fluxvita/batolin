@@ -197,6 +197,8 @@ export interface LauncherOptions {
    * uninstall stopped). Checked at each launch; the plan is rechecked regularly.
    */
   disabled?: () => boolean;
+  /** A line being removed from this device (4.13): nothing is started there. */
+  closed?: (line: string) => boolean;
   /** The local configuration (ConfigStore). */
   config: { view(): { config: Config | null }; configInvalid(): boolean };
   /** A declared seat on a line on the cloud not registered there yet (5.0): not started. */
@@ -440,6 +442,20 @@ export class Launcher implements AdapterListener {
       out.push({ launch: l.launch, line: l.line, seat: l.seat, instance: l.instance, online });
     }
     return out;
+  }
+
+  /**
+   * A line being removed (4.13 "清掉什么", step 2): every instance of ours on it is asked to stop,
+   * as seat.stop does, one still starting as soon as it has; nobody's else. Returns how many are
+   * not over yet: asked again, it asks no instance twice.
+   */
+  stopLine(line: string): number {
+    const mine = this.o.records.active().filter((l) => l.line === line);
+    for (const l of mine) {
+      if (!l.stoppedByUs) this.o.records.markStopping(l.launch);
+      if (l.result === "started") this.requestStop({ ...l, stoppedByUs: true });
+    }
+    return mine.length;
   }
 
   /**
@@ -733,7 +749,10 @@ export class Launcher implements AdapterListener {
       return;
     }
     const declared = new Map<string, DeclaredSeat>();
-    for (const s of config.seats) declared.set(seatKey(s.line, s.name), s);
+    for (const s of config.seats) {
+      // On a line being removed nothing starts (4.13); what runs there is stopped as asked.
+      if (this.o.closed?.(s.line) !== true) declared.set(seatKey(s.line, s.name), s);
+    }
     const active = new Map<string, LaunchRow>();
     /** Seats whose previous instance (ours) was ended for a stale holder and still runs. */
     const stale = new Set<string>();
