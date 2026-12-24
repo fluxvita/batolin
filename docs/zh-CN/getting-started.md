@@ -293,7 +293,7 @@ btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provide
 
 **审批。** 这样的一轮里没有人来批准工具调用，所以本来会问你的，dsh 当场拒绝；Agent 拿到错误接着做，你在席位的会话记录里看得到（见下）。在 `batolin` 这个 profile 里放开席位要用的权限，或者在 `start` 里把 `"permission_mode"` 设成 dsh 的预设之一：`read-only` 或 `workspace-write`。
 
-**可写的席位在 `PATH` 上找得到什么。** 在 `workspace-write` 里的席位（`start` 没写 `permission_mode` 时也是它），拿到的是你的 `PATH` 去掉会话写得到的目录（它的工作目录、临时目录）和相对路径的项。项目自己的工具写路径执行，或者用 `pnpm exec`、`npx`。去掉了哪些，`btl doctor` 会列出来。不要拿主目录当这种席位的工作目录：它可能连 batolin 都找不到，回不了消息；这时 `btl doctor` 会提醒。
+**可写的席位在 `PATH` 上找得到什么。** 在 `workspace-write` 里的席位（`start` 没写 `permission_mode` 时也是它），拿到的是你的 `PATH` 去掉会话写得到的目录（它的工作目录、临时目录）和相对路径的项。项目自己的工具写路径执行，或者用 `pnpm exec`、`npx`。去掉了哪些，`btl doctor` 会列出来。不要拿主目录当这种席位的工作目录：会话写得到 batolin 自己的文件或 dsh 的程序的，batolin 不启动它，`btl doctor` 和 `btl status` 会写明是哪一样。
 
 **席位干过活的仓库，你自己在里面跑 git 之前**，先看一眼 `.git/hooks` 和 `.git/config`：dsh 的沙箱允许会话改它们，而你的 git 会在沙箱外面执行它们指明的程序。
 
