@@ -3706,7 +3706,7 @@ body.has-depth-layer main {
   overflow: visible;
 }
 
-/* Noise-reduced resource tethers: invisible at rest, crisp dashed highlight on hover/select/drag */
+/* Resource tethers: normal connections hidden at rest; near/at quota tethers stay visible at rest */
 .c-tether {
   fill: none;
   stroke: rgba(96, 126, 162, 0.52);
@@ -3723,21 +3723,40 @@ body.has-depth-layer main {
   stroke: rgba(196, 146, 56, 0.62);
   stroke-dasharray: 4 3;
 }
+.c-tether.is-dim {
+  opacity: 0.12;
+}
 .c-tether.is-hi {
-  opacity: 0.92;
+  opacity: 0.94;
   stroke: #4d82aa;
   stroke-width: 1.9;
 }
+.c-tether.is-quota.is-hot {
+  opacity: 0.72;
+  stroke: var(--gold-on);
+  stroke-width: 1.75;
+}
+.c-tether.is-quota.is-crit {
+  opacity: 0.88;
+  stroke: var(--bad);
+  stroke-width: 2;
+}
+.c-tether.is-quota.is-dim {
+  opacity: 0.12;
+}
 .c-tether.is-quota.is-hi {
+  opacity: 0.94;
   stroke: #c48822;
 }
 .c-tether.is-hot.is-hi {
+  opacity: 1;
   stroke: var(--gold-on);
-  stroke-width: 2;
+  stroke-width: 2.1;
 }
 .c-tether.is-crit.is-hi {
+  opacity: 1;
   stroke: var(--bad);
-  stroke-width: 2.2;
+  stroke-width: 2.3;
 }
 
 @keyframes c-sat-breathe {
@@ -3857,13 +3876,18 @@ body.has-depth-layer main {
   font: 600 9.5px var(--mono);
   fill: #3c4657;
 }
+.c-seat-overflow {
+  font: 700 8.5px var(--mono);
+  fill: #3c4657;
+  pointer-events: none;
+}
 .c-isl-badge rect {
   fill: #fef0cc;
   stroke: rgba(217, 119, 6, 0.34);
   stroke-width: 1;
 }
 .c-isl-badge text {
-  font: 700 9px var(--mono);
+  font: 700 8.5px var(--mono);
   fill: var(--gold-ink);
 }
 .c-isl-quick {

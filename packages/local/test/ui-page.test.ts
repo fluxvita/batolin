@@ -3757,4 +3757,186 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       dom.restore();
     }
   });
+
+  it("constellation sorts seats by urgency with +N overflow, encodes 4 distinct shapes, splits failed/blocked badges, omits fake progress arcs, respects prefers-reduced-motion, and keeps near/at tethers styled at rest", () => {
+    const dom = installFakeDom(["cosmos-viewport", "cosmos-stage", "cosmos-tooltip"]);
+    const g = globalThis as Record<string, unknown>;
+    const prevMatchMedia = g["window"]
+      ? (g["window"] as Record<string, unknown>)["matchMedia"]
+      : undefined;
+    const prevRaf = g["requestAnimationFrame"];
+    try {
+      const vp = dom.el("cosmos-viewport") as unknown as Record<string, unknown>;
+      const stage = dom.el("cosmos-stage");
+      const tip = dom.el("cosmos-tooltip") as unknown as Record<string, unknown>;
+      vp["clientWidth"] = 1470;
+      vp["clientHeight"] = 760;
+      vp["getBoundingClientRect"] = () => ({ left: 0, top: 0, width: 1470, height: 760 });
+      tip["style"] = {};
+      tip["offsetWidth"] = 220;
+      tip["offsetHeight"] = 52;
+
+      // 17 non-hub seats where late entries are failed & blocked -> urgency sort must promote them first + render "+7"
+      const manySeats = [
+        { seat: "hub", state: "working" },
+        ...Array.from({ length: 13 }, (_, i) => ({
+          seat: `idle-${String(i).padStart(2, "0")}`,
+          state: "idle",
+        })),
+        { seat: "work-01", state: "working" },
+        { seat: "late-blk-1", state: "blocked" },
+        { seat: "late-blk-2", state: "blocked" },
+        { seat: "late-fail-1", state: "failed" },
+      ];
+
+      let rafCount = 0;
+      (globalThis as Record<string, unknown>)["requestAnimationFrame"] = () => {
+        rafCount += 1;
+        return rafCount;
+      };
+      const win = (globalThis as Record<string, unknown>)["window"] as Record<string, unknown>;
+      win["matchMedia"] = (q: string) => ({
+        matches: q.includes("prefers-reduced-motion"),
+        media: q,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      });
+
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: vp as never,
+        stageEl: stage as never,
+        tooltipEl: tip as never,
+        currentLine: "fleet",
+        islands: [
+          {
+            line: "fleet",
+            mode: "star",
+            team: false,
+            hubName: "hub",
+            seats: manySeats,
+            blockedCount: 3,
+            workingCount: 2,
+            waitCount: 0,
+            doneTasks: 2,
+            totalTasks: 5,
+          },
+          {
+            line: "quiet",
+            mode: "mesh",
+            team: false,
+            hubName: null,
+            seats: [{ seat: "a", state: "idle" }],
+            blockedCount: 0,
+            workingCount: 0,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: {
+          devices: [],
+          quotas: [
+            {
+              id: "quota:claude",
+              kind: "quota",
+              label: "claude",
+              sub: "100%",
+              level: "at",
+              usedPct: 100,
+              host: "claude-code",
+              contended: true,
+              totalSeats: 18,
+              lines: [
+                { line: "fleet", seats: 17, working: 2, blocked: 3 },
+                { line: "quiet", seats: 1, working: 0, blocked: 0 },
+              ],
+            },
+          ],
+        },
+        offsets: new Map(),
+        focusKey: null,
+        animateEnter: true,
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+
+      assert.equal(
+        rafCount,
+        0,
+        "prefers-reduced-motion must settle synchronously without scheduling rAF drift",
+      );
+
+      const svg = stage.children[0];
+      assert.ok(svg !== undefined);
+      const fleetIsl = dom.findAll(svg, (n) => n.attrs["data-const-line"] === "fleet")[0];
+      assert.ok(fleetIsl !== undefined);
+
+      // Urgency-sorted seat shapes (failed cross, blocked exclamation, working filled, idle hollow) + "+7"
+      const shapes = dom.findAll(fleetIsl, (n) => n.attrs["data-seat-shape"] !== undefined);
+      assert.equal(shapes.length, 10, "at most 10 seat shapes render around the core");
+      assert.equal(
+        shapes[0]?.attrs["data-seat-shape"],
+        "cross",
+        "failed seat sorts first as cross",
+      );
+      assert.equal(
+        shapes[1]?.attrs["data-seat-shape"],
+        "exclamation",
+        "blocked seats follow failed as exclamation marks",
+      );
+      assert.equal(shapes[2]?.attrs["data-seat-shape"], "exclamation");
+      assert.equal(
+        shapes[3]?.attrs["data-seat-shape"],
+        "filled",
+        "working seat renders as filled circle",
+      );
+      assert.equal(
+        shapes[4]?.attrs["data-seat-shape"],
+        "hollow",
+        "idle seats render as hollow rings",
+      );
+      const overflowEl = dom.findAll(
+        fleetIsl,
+        (n) => n.attrs["data-seat-overflow"] !== undefined,
+      )[0];
+      assert.equal(overflowEl?.textContent, "+7", "17 non-hub seats show +7 overflow");
+
+      // Split failed vs blocked badge
+      const badgeEl = dom.findAll(fleetIsl, (n) => n.attrs["data-isl-badge"] !== undefined)[0];
+      assert.equal(badgeEl?.attrs["data-isl-badge"], "1 failed · 2 blocked");
+
+      // Real progress arc renders when totalTasks > 0, and is omitted when totalTasks === 0
+      const fleetOrbit = dom.findAll(svg, (n) => n.attrs["data-pebble-orbit"] === "fleet")[0];
+      const quietOrbit = dom.findAll(svg, (n) => n.attrs["data-pebble-orbit"] === "quiet")[0];
+      assert.equal(fleetOrbit?.attrs["data-has-progress"], "1");
+      assert.equal(fleetOrbit?.attrs["visibility"], undefined);
+      assert.equal(quietOrbit?.attrs["data-has-progress"], "0");
+      assert.equal(quietOrbit?.attrs["visibility"], "hidden");
+      const quietHi = quietOrbit
+        ? dom.findAll(quietOrbit, (n) => n.attrs["class"] === "c-orbit-hi")[0]
+        : undefined;
+      assert.equal(quietHi?.attrs["d"], "", "no fake progress arc path when totalTasks === 0");
+
+      // Hover under reduced motion must not wake rAF breathing
+      fleetIsl.listeners["mouseenter"]?.[0]?.({} as never);
+      fleetIsl.listeners["mouseleave"]?.[0]?.({} as never);
+      assert.equal(rafCount, 0, "hover under prefers-reduced-motion must not schedule rAF");
+
+      // Critical quota tethers carry is-crit class for rest visibility
+      const critTethers = dom.findAll(
+        svg,
+        (n) =>
+          (n.attrs["class"] ?? "").includes("c-tether") &&
+          (n.attrs["class"] ?? "").includes("is-crit"),
+      );
+      assert.equal(critTethers.length, 2);
+    } finally {
+      const win = g["window"] as Record<string, unknown> | undefined;
+      if (win !== undefined && prevMatchMedia !== undefined) win["matchMedia"] = prevMatchMedia;
+      g["requestAnimationFrame"] = prevRaf;
+      dom.restore();
+    }
+  });
 });

@@ -2524,19 +2524,28 @@ export function pebbleRadiusForSeats(seatCount) {
 }
 
 /**
- * Fits a line label cleanly inside a pebble of radius `r` (accounting for wide CJK glyphs)
- * so compact 0-seat pebbles never overflow text into neighboring islands.
+ * Fits a line label cleanly inside a pebble of radius `r` (accounting for wide CJK and bold Latin
+ * glyphs) or an explicit `maxWidthPx` budget so text never overflows into neighboring pebbles.
  * @param {string} raw
  * @param {number} r
  * @param {number} fontPx
+ * @param {number} [maxWidthPx]
  */
-export function fitPebbleLabel(raw, r, fontPx) {
-  const maxPx = Math.max(66, r * 1.62);
+export function fitPebbleLabel(raw, r, fontPx, maxWidthPx) {
+  const maxPx = maxWidthPx ?? Math.max(54, r * 1.32);
   let acc = 0;
   let cutIdx = raw.length;
   for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i] ?? "";
     const code = raw.charCodeAt(i);
-    const w = code > 0x2e7f ? fontPx * 0.98 : fontPx * 0.57;
+    const w =
+      code > 0x2e7f
+        ? fontPx * 1.04
+        : ch === "m" || ch === "w" || ch === "M" || ch === "W" || ch === "@"
+          ? fontPx * 0.88
+          : ch === "i" || ch === "l" || ch === "I" || ch === "." || ch === "-" || ch === " "
+            ? fontPx * 0.38
+            : fontPx * 0.64;
     if (acc + w > maxPx) {
       cutIdx = i;
       break;
@@ -2546,6 +2555,39 @@ export function fitPebbleLabel(raw, r, fontPx) {
   if (cutIdx >= raw.length) return raw;
   const safe = Math.max(2, cutIdx - 1);
   return `${raw.slice(0, safe).trimEnd()}…`;
+}
+
+/**
+ * Computes the horizontal chord `[left, right]` of a convex polygon at vertical coordinate `y`.
+ * Returns `null` if `y` lies outside the polygon's vertical span.
+ * @param {readonly { x: number, y: number }[]} poly
+ * @param {number} y
+ */
+export function polygonChordAtY(poly, y) {
+  const n = poly.length;
+  if (n < 3) return null;
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < n; i++) {
+    const a = /** @type {{ x: number, y: number }} */ (poly[i]);
+    const b = /** @type {{ x: number, y: number }} */ (poly[(i + 1) % n]);
+    if ((a.y <= y && b.y >= y) || (b.y <= y && a.y >= y)) {
+      const dy = b.y - a.y;
+      if (Math.abs(dy) < 1e-6) {
+        if (a.x < minX) minX = a.x;
+        if (a.x > maxX) maxX = a.x;
+        if (b.x < minX) minX = b.x;
+        if (b.x > maxX) maxX = b.x;
+      } else {
+        const t = (y - a.y) / dy;
+        const ix = a.x + (b.x - a.x) * t;
+        if (ix < minX) minX = ix;
+        if (ix > maxX) maxX = ix;
+      }
+    }
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(maxX) || maxX <= minX) return null;
+  return { left: minX, right: maxX, width: maxX - minX };
 }
 
 /**
@@ -2601,28 +2643,36 @@ export function constellationLayout(opts) {
   const totalResW = devW + (devW > 0 && quotaW > 0 ? wingGap : 0) + quotaW;
   const finalW = Math.max(960, Math.round(opts.width), totalResW + 64);
 
+  // 1. Seat-scaled base radii + viewport bounds with full radius clearance so pebbles never shear flat
+  const radii = opts.islands.map((item) => pebbleRadiusForSeats(item.seats.length));
+  const maxR = radii.reduce((acc, r) => Math.max(acc, r), 64);
+
   // Fill the full viewport height (reserving bottom space for resource spine + floating Cmd+K pill)
   const minH = count >= 5 ? 520 : 480;
-  const finalH = Math.max(minH, Math.round(opts.height ?? minH));
-  const bottomPillReserve = 62;
+  const bottomPillReserve = 82;
+  const minBoundsSpanY = maxR * 2 + 44;
+  const topMargin = 18;
+  const spineGap = 24;
+  const minSpineY = topMargin + minBoundsSpanY + spineGap;
+  const rawFinalH = Math.max(minH, Math.round(opts.height ?? minH));
   const spineY = hasResources
-    ? Math.max(330, finalH - resH - 26 - bottomPillReserve)
-    : Math.max(340, finalH - bottomPillReserve);
+    ? Math.max(minSpineY, rawFinalH - resH - 28 - bottomPillReserve)
+    : Math.max(minSpineY, rawFinalH - bottomPillReserve);
+  const finalH = hasResources
+    ? Math.max(rawFinalH, spineY + resH + 28 + bottomPillReserve)
+    : Math.max(rawFinalH, spineY + bottomPillReserve);
 
   /** @type {CosmosBounds} */
   const bounds = {
-    left: 16,
-    right: finalW - 16,
-    top: 14,
-    bottom: hasResources ? spineY - 22 : finalH - bottomPillReserve - 10,
+    left: 18,
+    right: finalW - 18,
+    top: topMargin,
+    bottom: hasResources ? spineY - spineGap : finalH - bottomPillReserve - 12,
   };
   const centerX = Math.round(finalW / 2);
   const centerY = Math.round((bounds.top + bounds.bottom) / 2);
   const offsets = opts.offsets ?? new Map();
   const saved = opts.savedPositions ?? new Map();
-
-  // 1. Seat-scaled base radii + organic clustered initial placement so pebbles softly kiss on load
-  const radii = opts.islands.map((item) => pebbleRadiusForSeats(item.seats.length));
   const packed = 0.94;
   /** @type {{ cx: number, cy: number }[]} */
   const seeds = opts.islands.map((_, idx) => {
@@ -2641,14 +2691,26 @@ export function constellationLayout(opts) {
       const dx = (r0 + (idx === 1 ? r1 : r2)) * packed * 0.96;
       return { cx: Math.round(centerX + side * dx), cy: centerY + 14 };
     }
-    // 4+ islands: anchor largest/first island near center and nestle neighbors in a ring cluster
+    // 4+ islands: anchor largest/first island near center; for 5+ spread along a golden-angle spiral
+    // so large fleets start neatly packed across the viewport instead of piled onto a single ring.
     if (idx === 0) return { cx: centerX, cy: centerY };
-    const ringTotal = count - 1;
-    const ang = ((idx - 1) / ringTotal) * Math.PI * 2 - Math.PI * 0.72;
-    const dist = ((radii[0] ?? 76) + r) * packed;
+    if (count <= 4) {
+      const ringTotal = count - 1;
+      const ang = ((idx - 1) / ringTotal) * Math.PI * 2 - Math.PI * 0.72;
+      const dist = ((radii[0] ?? 76) + r) * packed;
+      return {
+        cx: Math.round(centerX + Math.cos(ang) * dist * 1.12),
+        cy: Math.round(centerY + Math.sin(ang) * dist * 0.88),
+      };
+    }
+    const golden = 2.399963229728653;
+    const ang = idx * golden;
+    const spanX = Math.max(120, bounds.right - bounds.left - r * 2);
+    const spanY = Math.max(120, bounds.bottom - bounds.top - r * 2);
+    const frac = Math.sqrt(idx / count);
     return {
-      cx: Math.round(centerX + Math.cos(ang) * dist * 1.12),
-      cy: Math.round(centerY + Math.sin(ang) * dist * 0.88),
+      cx: Math.round(centerX + Math.cos(ang) * frac * (spanX * 0.46)),
+      cy: Math.round(centerY + Math.sin(ang) * frac * (spanY * 0.46)),
     };
   });
 
@@ -2665,12 +2727,10 @@ export function constellationLayout(opts) {
     const off = offsets.get(`island:${item.line}`) ?? { dx: 0, dy: 0 };
     const rawX = persisted !== undefined ? persisted.x : seed.cx + off.dx;
     const rawY = persisted !== undefined ? persisted.y : seed.cy + off.dy;
-    const cx = Math.round(
-      Math.max(bounds.left + r * 0.65, Math.min(bounds.right - r * 0.65, rawX)),
-    );
-    const cy = Math.round(
-      Math.max(bounds.top + r * 0.65, Math.min(bounds.bottom - r * 0.65, rawY)),
-    );
+    const padX = Math.min(r + 4, (bounds.right - bounds.left) * 0.45);
+    const padY = Math.min(r + 4, (bounds.bottom - bounds.top) * 0.45);
+    const cx = Math.round(Math.max(bounds.left + padX, Math.min(bounds.right - padX, rawX)));
+    const cy = Math.round(Math.max(bounds.top + padY, Math.min(bounds.bottom - padY, rawY)));
     if (cx + r > maxRightX) maxRightX = cx + r;
     const isl = { ...item, cx, cy, r };
     islands.push(isl);
@@ -2802,9 +2862,10 @@ export const SOFT_COSMOS_CONFIG = {
   CENTER_PULL: 0.8,
   NEAR_ATTRACT_K: 0.55,
   NEAR_ATTRACT_MULT: 1.4,
-  DAMPING_RATE: 7.5,
+  DAMPING_RATE: 9.5,
   VEL_SCALE: 12,
-  SLEEP_VEL: 0.12,
+  SLEEP_VEL: 0.16,
+  MAX_SETTLE_SEC: 3.0,
   HOVER_BREATHE_PX: 14,
   OUTER_ORBIT_OFFSET: 10,
   MIN_OUTER_ARC_DEG: 45,
@@ -3146,7 +3207,15 @@ export function arcPathD(cx, cy, r, startRad, endRad) {
  * Advances the spring-damped soft-body physics simulation by one clamped frame step `dt`.
  * Mutates `nodes` in place and returns `{ maxSpeed, settled }`.
  *
- * @param {{ x: number, y: number, vx: number, vy: number, r: number }[]} nodes
+ * - Nodes marked `pinned: true` (user-dragged or restored from saved positions) receive neither
+ *   `CENTER_PULL` nor `NEAR_ATTRACT_K`; they move only to resolve genuine neighbor overlap or
+ *   stay inside bounds.
+ * - Under dense packing (e.g. 20–40 lines in a compact box), effective packing scales down and
+ *   boundary clamps are strictly inelastic (zero bounce) so crowded clusters converge cleanly.
+ * - When `opts.elapsedSec >= cfg.MAX_SETTLE_SEC` without an active drag, all velocities zero and
+ *   the loop sleeps immediately.
+ *
+ * @param {{ x: number, y: number, vx: number, vy: number, r: number, pinned?: boolean }[]} nodes
  * @param {number} rawDtSec
  * @param {{ x: number, y: number }} center
  * @param {{ left: number, right: number, top: number, bottom: number }} bounds
@@ -3154,6 +3223,7 @@ export function arcPathD(cx, cy, r, startRad, endRad) {
  *   draggedIdx?: number,
  *   breatheIdx?: number,
  *   packFactor?: number,
+ *   elapsedSec?: number,
  *   cfg?: typeof SOFT_COSMOS_CONFIG,
  * }} [opts]
  */
@@ -3162,9 +3232,31 @@ export function stepSoftCosmosPhysics(nodes, rawDtSec, center, bounds, opts = {}
   const dt = Math.min(0.05, Math.max(0.001, rawDtSec));
   const draggedIdx = opts.draggedIdx ?? -1;
   const breatheIdx = opts.breatheIdx ?? -1;
-  const packFactor = opts.packFactor ?? cfg.PACK_FACTOR;
-  const damp = Math.exp(-cfg.DAMPING_RATE * dt);
+  const basePack = opts.packFactor ?? cfg.PACK_FACTOR;
+  const maxSettleSec = cfg.MAX_SETTLE_SEC ?? 3.0;
+
+  if (draggedIdx < 0 && typeof opts.elapsedSec === "number" && opts.elapsedSec >= maxSettleSec) {
+    for (const node of nodes) {
+      node.vx = 0;
+      node.vy = 0;
+    }
+    return { maxSpeed: 0, settled: true };
+  }
+
   const n = nodes.length;
+  const spanX = Math.max(1, bounds.right - bounds.left);
+  const spanY = Math.max(1, bounds.bottom - bounds.top);
+  const boxArea = spanX * spanY;
+  let diskArea = 0;
+  for (let i = 0; i < n; i++) {
+    const r = /** @type {{ r: number }} */ (nodes[i]).r;
+    diskArea += Math.PI * r * r;
+  }
+  const crowding = diskArea > boxArea * 0.36 ? Math.sqrt((boxArea * 0.36) / diskArea) : 1;
+  const packFactor = Math.max(0.42, basePack * crowding);
+  const effDampRate = crowding < 1 ? cfg.DAMPING_RATE + (1 - crowding) * 6 : cfg.DAMPING_RATE;
+  const damp = Math.exp(-effDampRate * dt);
+  const effRepulsionK = cfg.REPULSION_K * (crowding < 1 ? Math.max(0.45, crowding) : 1);
 
   /** @type {number[]} */
   const fx = new Array(n).fill(0);
@@ -3172,15 +3264,19 @@ export function stepSoftCosmosPhysics(nodes, rawDtSec, center, bounds, opts = {}
   const fy = new Array(n).fill(0);
 
   for (let i = 0; i < n; i++) {
-    const a = /** @type {{ x: number, y: number, vx: number, vy: number, r: number }} */ (nodes[i]);
-    if (i !== draggedIdx) {
+    const a =
+      /** @type {{ x: number, y: number, vx: number, vy: number, r: number, pinned?: boolean }} */ (
+        nodes[i]
+      );
+    if (i !== draggedIdx && !a.pinned && crowding >= 1) {
       fx[i] += (center.x - a.x) * cfg.CENTER_PULL;
       fy[i] += (center.y - a.y) * cfg.CENTER_PULL;
     }
     for (let j = i + 1; j < n; j++) {
-      const b = /** @type {{ x: number, y: number, vx: number, vy: number, r: number }} */ (
-        nodes[j]
-      );
+      const b =
+        /** @type {{ x: number, y: number, vx: number, vy: number, r: number, pinned?: boolean }} */ (
+          nodes[j]
+        );
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const rawD = Math.hypot(dx, dy);
@@ -3191,7 +3287,7 @@ export function stepSoftCosmosPhysics(nodes, rawDtSec, center, bounds, opts = {}
         breatheIdx >= 0 && (i === breatheIdx || j === breatheIdx) ? cfg.HOVER_BREATHE_PX : 0;
       const target = (a.r + b.r) * packFactor + breatheExtra;
       if (d < target) {
-        const push = (target - d) * cfg.REPULSION_K;
+        const push = (target - d) * effRepulsionK;
         if (i !== draggedIdx) {
           fx[i] -= nx * push;
           fy[i] -= ny * push;
@@ -3204,6 +3300,9 @@ export function stepSoftCosmosPhysics(nodes, rawDtSec, center, bounds, opts = {}
         breatheExtra === 0 &&
         i !== draggedIdx &&
         j !== draggedIdx &&
+        !a.pinned &&
+        !b.pinned &&
+        crowding >= 0.98 &&
         d < target * cfg.NEAR_ATTRACT_MULT
       ) {
         const pull = (d - target) * cfg.NEAR_ATTRACT_K;
@@ -3217,41 +3316,58 @@ export function stepSoftCosmosPhysics(nodes, rawDtSec, center, bounds, opts = {}
 
   let maxSpeed = 0;
   for (let i = 0; i < n; i++) {
-    const node = /** @type {{ x: number, y: number, vx: number, vy: number, r: number }} */ (
-      nodes[i]
-    );
+    const node =
+      /** @type {{ x: number, y: number, vx: number, vy: number, r: number, pinned?: boolean }} */ (
+        nodes[i]
+      );
     if (i === draggedIdx) {
       node.vx = 0;
       node.vy = 0;
       continue;
     }
+    const prevX = node.x;
+    const prevY = node.y;
     node.vx = (node.vx + /** @type {number} */ (fx[i]) * dt) * damp;
     node.vy = (node.vy + /** @type {number} */ (fy[i]) * dt) * damp;
+    // Clamp step speed to prevent high-density oscillation spikes
+    const rawSpd = Math.hypot(node.vx, node.vy);
+    if (rawSpd > 120) {
+      const s = 120 / rawSpd;
+      node.vx *= s;
+      node.vy *= s;
+    }
     node.x += node.vx * dt * cfg.VEL_SCALE;
     node.y += node.vy * dt * cfg.VEL_SCALE;
 
-    const pad = node.r * 0.65;
-    const minX = bounds.left + pad;
-    const maxX = bounds.right - pad;
-    const minY = bounds.top + pad;
-    const maxY = bounds.bottom - pad;
-    if (node.x < minX) {
+    const padX = Math.min(node.r + 4, spanX * 0.45);
+    const padY = Math.min(node.r + 4, spanY * 0.45);
+    const minX = bounds.left + padX;
+    const maxX = bounds.right - padX;
+    const minY = bounds.top + padY;
+    const maxY = bounds.bottom - padY;
+    // Strictly inelastic boundary clamping (no wall bounce)
+    if (node.x <= minX) {
       node.x = minX;
-      if (node.vx < 0) node.vx *= -0.25;
-    } else if (node.x > maxX) {
+      if (node.vx < 0) node.vx = 0;
+    } else if (node.x >= maxX) {
       node.x = maxX;
-      if (node.vx > 0) node.vx *= -0.25;
+      if (node.vx > 0) node.vx = 0;
     }
-    if (node.y < minY) {
+    if (node.y <= minY) {
       node.y = minY;
-      if (node.vy < 0) node.vy *= -0.25;
-    } else if (node.y > maxY) {
+      if (node.vy < 0) node.vy = 0;
+    } else if (node.y >= maxY) {
       node.y = maxY;
-      if (node.vy > 0) node.vy *= -0.25;
+      if (node.vy > 0) node.vy = 0;
     }
 
-    const spd = Math.hypot(node.vx, node.vy);
-    if (spd > maxSpeed) maxSpeed = spd;
+    const actualSpd = Math.hypot(node.x - prevX, node.y - prevY) / (dt * cfg.VEL_SCALE);
+    const effSpd = Math.min(Math.hypot(node.vx, node.vy), actualSpd);
+    if (effSpd < cfg.SLEEP_VEL * 0.5) {
+      node.vx = 0;
+      node.vy = 0;
+    }
+    if (effSpd > maxSpeed) maxSpeed = effSpd;
   }
 
   const settled = draggedIdx < 0 && maxSpeed < cfg.SLEEP_VEL;

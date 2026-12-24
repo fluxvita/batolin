@@ -2237,5 +2237,67 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
     assert.equal(restored.islands[0]?.cy, 185);
     assert.equal(restored.devices[0]?.x, 240);
     assert.equal(restored.devices[0]?.y, 360);
+
+    // 7. Crowded 20- and 40-line layouts settle cleanly (and elapsedSec caps non-drag physics <= 3s)
+    for (const [w, h, count] of [
+      [960, 480, 20],
+      [960, 480, 40],
+      [1440, 800, 40],
+    ] as const) {
+      const crowdedIslands = Array.from({ length: count }, (_, idx) => ({
+        line: `line-${idx}`,
+        mode: "star" as const,
+        team: false,
+        hubName: "hub",
+        seats: Array.from({ length: (idx % 5) + 1 }, (_, j) => ({
+          seat: `s${j}`,
+          state: "idle",
+        })),
+        workingCount: 0,
+        blockedCount: 0,
+        waitCount: 0,
+        doneTasks: 0,
+        totalTasks: 0,
+      }));
+      const lay = constellationLayout({
+        width: w,
+        height: h,
+        islands: crowdedIslands,
+        devices: [],
+        quotas: [],
+      });
+      const nodes = lay.islands.map((isl) => ({ x: isl.cx, y: isl.cy, vx: 0, vy: 0, r: isl.r }));
+      let settledAt = -1;
+      for (let step = 1; step <= 240; step++) {
+        const res = stepSoftCosmosPhysics(
+          nodes,
+          1 / 60,
+          { x: lay.centerX, y: lay.centerY },
+          lay.bounds,
+          { elapsedSec: step / 60 },
+        );
+        if (res.settled) {
+          settledAt = step;
+          break;
+        }
+      }
+      assert.ok(
+        settledAt > 0 && settledAt <= 185,
+        `${w}x${h} with ${count} lines must settle within 3s (got step ${settledAt})`,
+      );
+      assert.ok(
+        nodes.every((nd) => nd.vx === 0 && nd.vy === 0),
+        "all velocities zero on settle",
+      );
+    }
+
+    // 8. A dragged/pinned lone island stays where dropped instead of drifting back to center
+    const dropped = [{ x: 100, y: 100, vx: 0, vy: 0, r: 52, pinned: true }];
+    const dropBounds = { left: 18, right: 942, top: 18, bottom: 420 };
+    for (let step = 0; step < 360; step++) {
+      stepSoftCosmosPhysics(dropped, 1 / 60, { x: 480, y: 219 }, dropBounds);
+    }
+    assert.equal(dropped[0]?.x, 100, "pinned lone island must stay at dropped X");
+    assert.equal(dropped[0]?.y, 100, "pinned lone island must stay at dropped Y");
   });
 });

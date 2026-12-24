@@ -768,7 +768,17 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await assertNoVisibleHidden("overview");
       await cdp.waitFor('document.querySelectorAll("#cosmos-stage [data-const-line]").length >= 3');
 
-      // Verify Power-Voronoi Morandi pebbles, cached grain, full-viewport bounds, #568 hover recovery, and drag
+      // Resize to 1470x860 (real desktop width) and verify full Power-Voronoi geometry, zero flat cuts,
+      // zero label/badge/dot overlaps, rest-visible near/at tethers, obstacle-free hover card, and pinned drag!
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1470,
+        height: 860,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await new Promise((r) => setTimeout(r, 180));
+      await cdp.waitFor('document.querySelectorAll("#cosmos-stage [data-const-line]").length >= 3');
+
       const pebbleCheck = await cdp.eval<{
         islandCount: number;
         surfaceCount: number;
@@ -778,11 +788,97 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         vpH: number;
         svgW: number;
         svgH: number;
+        nearOrAtRestVisible: number;
+        okRestHidden: number;
+        geometryIssues: string[];
       }>(`(() => {
         const vp = document.getElementById("cosmos-viewport").getBoundingClientRect();
         const svg = document.querySelector("#cosmos-stage svg");
         const sr = svg.getBoundingClientRect();
         const fill = svg.querySelector(".c-pebble-fill");
+        const overlaps = (a, b, pad = 0) =>
+          a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+          a.left < b.right - pad && a.right > b.left + pad &&
+          a.top < b.bottom - pad && a.bottom > b.top + pad;
+
+        const geometryIssues = [];
+        for (const isl of svg.querySelectorAll("[data-const-line]")) {
+          const line = isl.getAttribute("data-const-line");
+          const hit = isl.querySelector(".c-pebble-hit");
+          const pr = hit.getBoundingClientRect();
+          const nameEl = isl.querySelector(".c-isl-name");
+          const metaEl = isl.querySelector(".c-isl-meta");
+          const badgeEl = isl.querySelector(".c-isl-badge rect");
+          const dotsEl = isl.querySelector(".c-isl-dots");
+          const ovEl = isl.querySelector(".c-seat-overflow");
+          const jumpEl = isl.querySelector(".cc-quick-btn rect");
+
+          // 1. No flat bottom/top cut against the pebble's bounding radius or resource spine
+          for (const res of svg.querySelectorAll(".c-res")) {
+            const rr = res.getBoundingClientRect();
+            if (overlaps(pr, rr, 1)) {
+              geometryIssues.push(line + ": pebble overlaps resource card");
+            }
+          }
+          // Verify hit path stays round at the bottom (last vertices don't form a long flat horizontal chord)
+          const dStr = hit.getAttribute("d") || "";
+          const pts = [];
+          const re = /[ML]\\s*([0-9.-]+)\\s+([0-9.-]+)/g;
+          let m;
+          while ((m = re.exec(dStr)) !== null) pts.push({ x: Number(m[1]), y: Number(m[2]) });
+          if (pts.length >= 6) {
+            const maxY = Math.max(...pts.map((p) => p.y));
+            const flatBottomPts = pts.filter((p) => Math.abs(p.y - maxY) < 0.8);
+            if (flatBottomPts.length >= 2) {
+              const span = Math.max(...flatBottomPts.map((p) => p.x)) - Math.min(...flatBottomPts.map((p) => p.x));
+              if (span > 55) geometryIssues.push(line + ": flat bottom cut span=" + span.toFixed(1));
+            }
+          }
+
+          // 2. Line name and meta stay strictly inside the pebble's horizontal & vertical bounds
+          if (nameEl) {
+            const nr = nameEl.getBoundingClientRect();
+            if (nr.left < pr.left + 2 || nr.right > pr.right - 2) {
+              geometryIssues.push(line + ": name overflows pebble (" + nr.left.toFixed(1) + ".." + nr.right.toFixed(1) + " vs " + pr.left.toFixed(1) + ".." + pr.right.toFixed(1) + ")");
+            }
+            if (dotsEl && overlaps(dotsEl.getBoundingClientRect(), nr, 0.5)) {
+              geometryIssues.push(line + ": seat dots overlap line name");
+            }
+          }
+          if (metaEl) {
+            const mr = metaEl.getBoundingClientRect();
+            if (mr.left < pr.left + 1 || mr.right > pr.right - 1) {
+              geometryIssues.push(line + ": meta overflows pebble");
+            }
+          }
+          // 3. Badge must never overlap seat dots, line name, or jump button
+          if (badgeEl) {
+            const br = badgeEl.getBoundingClientRect();
+            if (dotsEl && overlaps(dotsEl.getBoundingClientRect(), br, 0.5)) {
+              geometryIssues.push(line + ": badge covers seat dots");
+            }
+            if (nameEl && overlaps(nameEl.getBoundingClientRect(), br, 0.5)) {
+              geometryIssues.push(line + ": badge covers line name");
+            }
+            if (jumpEl && overlaps(jumpEl.getBoundingClientRect(), br, 0.5)) {
+              geometryIssues.push(line + ": badge covers Jump button");
+            }
+          }
+          if (ovEl && dotsEl && overlaps(dotsEl.getBoundingClientRect(), ovEl.getBoundingClientRect(), 0.5)) {
+            geometryIssues.push(line + ": +N overflow overlaps seat dots");
+          }
+        }
+
+        let nearOrAtRestVisible = 0;
+        let okRestHidden = 0;
+        for (const t of svg.querySelectorAll(".c-tether")) {
+          const op = Number.parseFloat(getComputedStyle(t).opacity || "0");
+          if (t.classList.contains("is-quota") && (t.classList.contains("is-hot") || t.classList.contains("is-crit"))) {
+            if (op >= 0.5) nearOrAtRestVisible += 1;
+          } else if (op <= 0.05) {
+            okRestHidden += 1;
+          }
+        }
         return {
           islandCount: svg.querySelectorAll("[data-const-line]").length,
           surfaceCount: svg.querySelectorAll(".c-pebble-surface[clip-path]").length,
@@ -792,6 +888,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           vpH: Math.round(vp.height),
           svgW: Math.round(sr.width),
           svgH: Math.round(sr.height),
+          nearOrAtRestVisible,
+          okRestHidden,
+          geometryIssues,
         };
       })()`);
       assert.ok(pebbleCheck.islandCount >= 3, "overview must render multi-line pebble islands");
@@ -806,29 +905,93 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         pebbleCheck.svgW >= pebbleCheck.vpW - 8 && pebbleCheck.svgH >= pebbleCheck.vpH - 8,
         `pebble cosmos SVG must fill viewport: ${JSON.stringify(pebbleCheck)}`,
       );
+      assert.deepEqual(
+        pebbleCheck.geometryIssues,
+        [],
+        `1470px pebble drawing must have zero flat cuts, label overflows, or badge/dot collisions: ${pebbleCheck.geometryIssues.join("; ")}`,
+      );
+      assert.ok(
+        pebbleCheck.nearOrAtRestVisible >= 1,
+        "near/at shared quota tethers must remain visible at rest",
+      );
+      assert.ok(pebbleCheck.okRestHidden >= 1, "normal ok tethers stay hidden at rest");
+      await cdp.screenshot("04-overview-1470");
 
-      // PR #568 anti-regression: hovering an island highlights tethers & dims siblings; leaving restores all
-      const hoverPts = await cdp.eval<{ ix: number; iy: number; bx: number; by: number }>(`(() => {
+      // PR #568 anti-regression + hover card obstacle avoidance (must never cover resource cards or highlighted tethers)
+      const hoverTargets = await cdp.eval<{
+        ix: number;
+        iy: number;
+        bx: number;
+        by: number;
+        resPts: { id: string; x: number; y: number }[];
+      }>(`(() => {
         const isl = document.querySelector("#cosmos-stage [data-const-line]");
         const ir = isl.getBoundingClientRect();
         const vr = document.getElementById("cosmos-viewport").getBoundingClientRect();
+        const resPts = Array.from(document.querySelectorAll("#cosmos-stage .c-res")).map((r) => {
+          const b = r.getBoundingClientRect();
+          return { id: r.getAttribute("data-cosmos-res") ?? "", x: b.left + b.width / 2, y: b.top + b.height / 2 };
+        });
         return {
           ix: ir.left + ir.width / 2,
           iy: ir.top + ir.height / 2,
           bx: vr.left + 12,
           by: vr.top + 12,
+          resPts,
         };
       })()`);
       await cdp.send("Input.dispatchMouseEvent", {
         type: "mouseMoved",
-        x: hoverPts.ix,
-        y: hoverPts.iy,
+        x: hoverTargets.ix,
+        y: hoverTargets.iy,
       });
       await cdp.waitFor('document.querySelectorAll("#cosmos-stage .c-island.is-dim").length >= 1');
+
+      // Hover each resource card and verify tooltip covers zero neighboring resource cards and zero highlighted tethers
+      for (const rp of hoverTargets.resPts) {
+        await cdp.send("Input.dispatchMouseEvent", {
+          type: "mouseMoved",
+          x: rp.x,
+          y: rp.y,
+        });
+        await cdp.waitFor('!document.getElementById("cosmos-tooltip").hidden');
+        const tipCollisions = await cdp.eval<string[]>(`(() => {
+          const tip = document.getElementById("cosmos-tooltip").getBoundingClientRect();
+          const svg = document.querySelector("#cosmos-stage svg");
+          const ctm = svg.getScreenCTM();
+          const issues = [];
+          const overlaps = (a, b) =>
+            a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+          for (const card of svg.querySelectorAll(".c-res")) {
+            if (overlaps(tip, card.getBoundingClientRect())) {
+              issues.push("covers card " + card.getAttribute("data-cosmos-res"));
+            }
+          }
+          for (const t of svg.querySelectorAll(".c-tether.is-hi")) {
+            const len = t.getTotalLength();
+            for (let k = 0; k <= 16; k++) {
+              const p = t.getPointAtLength((len * k) / 16);
+              const sx = p.x * ctm.a + ctm.e;
+              const sy = p.y * ctm.d + ctm.f;
+              if (sx >= tip.left && sx <= tip.right && sy >= tip.top && sy <= tip.bottom) {
+                issues.push("covers highlighted tether");
+                break;
+              }
+            }
+          }
+          return issues;
+        })()`);
+        assert.deepEqual(
+          tipCollisions,
+          [],
+          `hovering resource ${rp.id} must not cover cards or dashed tethers: ${tipCollisions.join(", ")}`,
+        );
+      }
+
       await cdp.send("Input.dispatchMouseEvent", {
         type: "mouseMoved",
-        x: hoverPts.bx,
-        y: hoverPts.by,
+        x: hoverTargets.bx,
+        y: hoverTargets.by,
       });
       await cdp.waitFor('document.querySelectorAll("#cosmos-stage .c-island.is-dim").length === 0');
       const dimAfterLeave = await cdp.eval<number>(
@@ -836,48 +999,60 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       assert.equal(dimAfterLeave, 0, "leaving a pebble island must clear every dimmed node (#568)");
 
-      // Real pointer drag on a pebble island moves it smoothly and persists to sessionStorage
-      const beforeTx = await cdp.eval<string>(
-        'document.querySelector("#cosmos-stage [data-const-line] .c-isl-content").getAttribute("transform") ?? ""',
-      );
+      // Real pointer drag 270px to the left: must STAY where dropped (not pulled back to center!) and persist
+      const dragBefore = await cdp.eval<{ line: string; x: number; y: number }>(`(() => {
+        const isl = document.querySelector("#cosmos-stage [data-const-line]");
+        const b = isl.querySelector(".c-pebble-hit").getBoundingClientRect();
+        return {
+          line: isl.getAttribute("data-const-line") ?? "",
+          x: b.left + b.width / 2,
+          y: b.top + b.height / 2,
+        };
+      })()`);
       await cdp.send("Input.dispatchMouseEvent", {
         type: "mouseMoved",
-        x: hoverPts.ix,
-        y: hoverPts.iy,
+        x: dragBefore.x,
+        y: dragBefore.y,
       });
       await cdp.send("Input.dispatchMouseEvent", {
         type: "mousePressed",
-        x: hoverPts.ix,
-        y: hoverPts.iy,
+        x: dragBefore.x,
+        y: dragBefore.y,
         button: "left",
         clickCount: 1,
       });
-      for (let s = 1; s <= 5; s++) {
+      for (let s = 1; s <= 6; s++) {
         await cdp.send("Input.dispatchMouseEvent", {
           type: "mouseMoved",
-          x: hoverPts.ix + s * 18,
-          y: hoverPts.iy - s * 8,
+          x: dragBefore.x - s * 45,
+          y: dragBefore.y - s * 4,
           buttons: 1,
         });
       }
       await cdp.send("Input.dispatchMouseEvent", {
         type: "mouseReleased",
-        x: hoverPts.ix + 90,
-        y: hoverPts.iy - 40,
+        x: dragBefore.x - 270,
+        y: dragBefore.y - 24,
         button: "left",
         clickCount: 1,
       });
-      await new Promise((r) => setTimeout(r, 120));
-      const afterDrag = await cdp.eval<{ tx: string; persisted: boolean }>(`({
-        tx: document.querySelector("#cosmos-stage [data-const-line] .c-isl-content").getAttribute("transform") ?? "",
-        persisted: Boolean(sessionStorage.getItem("batolin.ui.cosmos.pos.v1")),
-      })`);
-      assert.notEqual(
-        afterDrag.tx,
-        beforeTx,
-        "dragging a pebble island must update its live geometry",
+      // Wait 550ms to verify physics does NOT pull the dropped island back toward center
+      await new Promise((r) => setTimeout(r, 550));
+      const afterDrag = await cdp.eval<{ cx: number; persisted: boolean }>(`(() => {
+        const isl = document.querySelector('#cosmos-stage [data-const-line="' + ${JSON.stringify(dragBefore.line)} + '"]');
+        const b = isl.querySelector(".c-pebble-hit").getBoundingClientRect();
+        return {
+          cx: b.left + b.width / 2,
+          persisted: Boolean(sessionStorage.getItem("batolin.ui.cosmos.pos.v1")),
+        };
+      })()`);
+      const movedLeftPx = dragBefore.x - afterDrag.cx;
+      assert.ok(
+        movedLeftPx >= 230,
+        `dragged pebble island (${dragBefore.line}) must stay near its drop point instead of springing back (movedLeft=${movedLeftPx.toFixed(1)}px)`,
       );
       assert.equal(afterDrag.persisted, true, "dragged pebble positions persist in sessionStorage");
+      await cdp.send("Emulation.clearDeviceMetricsOverride");
 
       await cdp.click("#const-exit-btn");
       await cdp.waitFor('document.getElementById("constellation-view").hidden');
