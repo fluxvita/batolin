@@ -86,7 +86,7 @@ In the first session, ask:
 
 > Join batolin's line default as orch.
 
-In the second, the same with `review`. The agent runs `batolin join default:orch`, and tells you which seat it is and who else is on the line. Then:
+In the second, the same with `review`. The agent runs `batolin join default:orch`, and tells you which seat it is and who else is on the line. Claude Code may ask you to approve the command the first time (section 3 says how to allow it beforehand). Then:
 
 ```sh
 batolin status
@@ -97,9 +97,10 @@ lists `orch` and `review` with their state (`idle` while waiting for you).
 - **Closed and opened again** (`claude --resume`), the session is that seat again, and after `/clear` it stays that seat (with batolin's hook in its account, section 2).
 - **When another session is that seat already,** this one waits, and takes the seat by itself once that one closes. A session that is another seat already does not wait: ask it to leave that one first. Opened again after another session took its seat, a session is told so, and does not take it back: ask it to join again.
 - **To stop being a seat,** ask it to leave the line (`batolin leave`): the session goes on without a seat. The seat's name stays, with the messages that wait for it.
-- **When a session is not the seat you expect,** `batolin status` says why at its end, and what to do.
+- **When the line is not there,** a slip of the keyboard say, joining makes no new one: it lists the lines there are. To make one, say so; the agent then adds `--new-line`.
+- **When a session is not the seat you expect,** `batolin status` says why at its end, and what to do. It also lists sessions whose name looks like a seat's and is not one, `Team:Dev` for example: a line's and a seat's name have only lowercase letters, digits, `-` and `_`.
 
-A shortcut is the session's name: a session named `<line>:<seat>`, by `/rename default:orch` for example, is taken for that seat within a few seconds; a name without the colon is not. Renamed to another seat's name later, it becomes that seat, also when it joined.
+A shortcut is the session's name: a session named `<line>:<seat>`, by `/rename default:orch` for example, is taken for that seat within a few seconds; a name without the colon is not. Renamed to another seat's name later, it becomes that seat, also when it joined. Unlike joining, a name with a line that is not there makes that line: look at `batolin status` after renaming.
 
 A session is told which seat it is at the start of the turn its first message begins (with the hook installed, section 2).
 
@@ -282,7 +283,7 @@ It runs in the profile `batolin` unless `--profile` names another; `--account <D
 
 **Before you run git yourself in a repository a seat has worked in,** look at `.git/hooks` and `.git/config`: dsh's sandbox lets a session change them, and your git runs what they name, outside the sandbox.
 
-**Sessions you open in dsh.** With batolin's plugin in the profile you open dsh with, ask a session to join, as in section 4 ("Join batolin's line default as dev"): it does so with its `batolin` tool, and sends and replies as that seat with the same tool. Closed and opened again, it is that seat again. While it is closed, its messages wait for it; once it has been closed for three minutes, another session that joins the seat takes it, with those messages. Titled `<line>:<seat>`, a session is taken for that seat as well. A message for it joins the turn after the current step while it is working, and starts a new turn when it is idle. One limit: dsh's web runs all its sessions in one process, so a `batolin` command run there cannot tell which session it is in. The tool can; for looking around by command, name the line (`batolin status <line>`).
+**Sessions you open in dsh.** With batolin's plugin in the profile you open dsh with (after upgrading batolin, run `btl start` once and start dsh again: a session has the plugin dsh started with), ask a session to join, as in section 4 ("Join batolin's line default as dev"): it does so with its `batolin` tool, and sends and replies as that seat with the same tool. Closed and opened again, it is that seat again. While it is closed, its messages wait for it; once it has been closed for three minutes, another session that joins the seat takes it, with those messages. Titled `<line>:<seat>`, a session is taken for that seat as well. A message for it joins the turn after the current step while it is working, and starts a new turn when it is idle. One limit: dsh's web runs all its sessions in one process, so a `batolin` command run there cannot tell which session it is in. The tool can; for looking around by command, name the line (`batolin status <line>`).
 
 **Watch a seat's conversation:** `btl seat show coder --follow --transcript` (read-only, on this computer, and only for you). No command enters a dsh session; open it in dsh's web.
 
@@ -424,7 +425,7 @@ this device takes part in team (confirmed)
 
 Have sessions join as in section 4, on each computer: for example "Join batolin's line team as dev" in a session on box, and as `ops` in one on the laptop. Sessions on a shared line reach each other across computers just as on one: in `dev`, `batolin send ops -` sends to the laptop's `ops`, and `ops` answers with `batolin reply <id>` (section 5).
 
-On a shared line, a session's name is registered with the hub before the session is taken for that seat. If the hub refuses it (another device has the name, or the line's rules do not allow it), or cannot be reached, the session is not taken: `batolin status` does not list it, and the name is asked for again 30 seconds later, or as soon as the line's names or rules change. A session renamed onto such a name stays the seat it was, and `btl doctor` says it is still that seat.
+On a shared line, a session's name is registered with the hub before the session is taken for that seat. If the hub refuses it (another device has the name, or the line's rules do not allow it), or cannot be reached, the session is not taken: `batolin status` lists it at its end, with the reason, and the name is asked for again 30 seconds later, or as soon as the line's names or rules change. A session renamed onto such a name stays the seat it was, and `btl doctor` says it is still that seat.
 
 A computer that is off when a message is sent to it gets it once it is back, if that is within the line's retention period (14 days unless the line says otherwise).
 

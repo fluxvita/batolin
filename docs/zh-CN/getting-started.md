@@ -88,7 +88,7 @@ CLAUDE_CONFIG_DIR=/home/alice/.claude-work claude   # the second account
 
 > 加入 batolin 的 default 这条 line，当 orch。
 
-第二个里说同样的话，换成 `review`。Agent 执行 `batolin join default:orch`，然后告诉你它现在是哪个席位、这条 line 上还有谁。然后：
+第二个里说同样的话，换成 `review`。Agent 执行 `batolin join default:orch`，然后告诉你它现在是哪个席位、这条 line 上还有谁。Claude Code 第一次可能要你批准这条命令（怎么事先放开见第 3 节）。然后：
 
 ```sh
 batolin status
@@ -99,9 +99,10 @@ batolin status
 - **关掉再打开**（`claude --resume`），会话还是那个席位；`/clear` 之后也还是（它的账号里装了 batolin 的 hook 时，见第 2 节）。
 - **已经有别的会话是那个席位时**，这个会话排队，那个一关就自动接手。已经是别的席位的会话不排队，先让它离开原来的。会话关着的时候席位被别的会话接走了的，再打开时会告诉它，它不会自己抢回来：让它重新加入。
 - **不想再当席位**，让它离开这条 line（`batolin leave`）：会话照常继续，只是没有席位。席位的名字和在等它的消息都留着。
-- **会话不是你以为的那个席位时**，`batolin status` 在末尾说明原因和怎么办。
+- **line 不存在时**，例如写错了，加入不会新建它，而是列出已有的 line。要新建就说明白，Agent 会加上 `--new-line`。
+- **会话不是你以为的那个席位时**，`batolin status` 在末尾说明原因和怎么办。名字看着像席位、其实不是的会话也列在那里，例如 `Team:Dev`：line 和席位的名字只能用小写字母、数字、`-` 和 `_`。
 
-会话名是个快捷方式：名字是 `<line>:<席位>` 的会话（例如执行了 `/rename default:orch`），几秒内就被认领成那个席位；不带冒号的名字不算。之后改成另一个席位的名字，它就成为那个席位，加入过的也一样。
+会话名是个快捷方式：名字是 `<line>:<席位>` 的会话（例如执行了 `/rename default:orch`），几秒内就被认领成那个席位；不带冒号的名字不算。之后改成另一个席位的名字，它就成为那个席位，加入过的也一样。和加入不同，名字里写了一条没有的 line 时会新建那条 line：改完名看一眼 `batolin status`。
 
 会话在它第一条消息开始的那一轮开头，会收到自己是哪个席位（装了 hook 时，见第 2 节）。
 
@@ -284,7 +285,7 @@ btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provide
 
 **席位干过活的仓库，你自己在里面跑 git 之前**，先看一眼 `.git/hooks` 和 `.git/config`：dsh 的沙箱允许会话改它们，而你的 git 会在沙箱外面执行它们指明的程序。
 
-**你在 dsh 里开的会话。** 你打开 dsh 用的 profile 里装了 batolin 的插件时，照第 4 节让会话加入（「加入 batolin 的 default 这条 line，当 dev」）：它用自己的 `batolin` 工具加入，之后也用这个工具以席位的身份发消息、回复。关掉再打开，还是那个席位。它关着的时候，消息等着它；关满三分钟之后，别的会话加入这个席位就会接手，连同那些消息。标题是 `<line>:<席位>` 的会话也会被认领。给它的消息：它在干活时，在当前这一步之后进入这一轮；它空闲时，开始新的一轮。有一个限制：dsh 的 web 在一个进程里跑它所有的会话，所以在那里执行的 `batolin` 命令认不出自己在哪个会话里。工具认得出；用命令查看时写明 line（`batolin status <line>`）。
+**你在 dsh 里开的会话。** 你打开 dsh 用的 profile 里装了 batolin 的插件时（升级 batolin 之后，先执行一次 `btl start`，再重启 dsh：会话用的是 dsh 启动时的那份插件），照第 4 节让会话加入（「加入 batolin 的 default 这条 line，当 dev」）：它用自己的 `batolin` 工具加入，之后也用这个工具以席位的身份发消息、回复。关掉再打开，还是那个席位。它关着的时候，消息等着它；关满三分钟之后，别的会话加入这个席位就会接手，连同那些消息。标题是 `<line>:<席位>` 的会话也会被认领。给它的消息：它在干活时，在当前这一步之后进入这一轮；它空闲时，开始新的一轮。有一个限制：dsh 的 web 在一个进程里跑它所有的会话，所以在那里执行的 `batolin` 命令认不出自己在哪个会话里。工具认得出；用命令查看时写明 line（`batolin status <line>`）。
 
 **看席位的会话**：`btl seat show coder --follow --transcript`（只读，只在这台电脑上，只给你本人）。没有命令能进入一个 dsh 会话；在 dsh 的 web 里打开它。
 
@@ -426,7 +427,7 @@ this device takes part in team (confirmed)
 
 照第 4 节，在每台电脑上让会话加入：例如在 box 上的一个会话里说「加入 batolin 的 team 这条 line，当 dev」，在 laptop 上的一个会话里说同样的话，当 `ops`。共享的 line 上，会话跨电脑互相联系，和在一台电脑上一样：在 `dev` 里，`batolin send ops -` 发给 laptop 的 `ops`，`ops` 用 `batolin reply <id>` 回复（第 5 节）。
 
-共享的 line 上，会话被认领成某个席位之前，它的名字要先在中枢上登记。中枢拒绝（另一台设备占着这个名字，或者 line 的规则不允许），或者连不上中枢时，会话不会被认领：`batolin status` 不列出它，30 秒后、或者这条 line 的名字或规则一变就再去问。会话改名改到这样的名字上时，它仍是原来那个席位，`btl doctor` 会说它还是那个席位。
+共享的 line 上，会话被认领成某个席位之前，它的名字要先在中枢上登记。中枢拒绝（另一台设备占着这个名字，或者 line 的规则不允许），或者连不上中枢时，会话不会被认领：`batolin status` 在末尾列出它和原因，30 秒后、或者这条 line 的名字或规则一变就再去问。会话改名改到这样的名字上时，它仍是原来那个席位，`btl doctor` 会说它还是那个席位。
 
 消息发出时关着机的电脑，回来之后会收到它，前提是在这条 line 的保留期内（除非 line 另有规定，是 14 天）。
 
