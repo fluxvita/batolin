@@ -16,6 +16,7 @@ function rig(over: { platform?: NodeJS.Platform; start?: NoEndpoint } = {}) {
   const shared = new Set<string>();
   const unsure = new Set<string>();
   const closed: string[] = [];
+  const changed: string[] = [];
   const failed: string[] = [];
   let n = 0;
   const access = new SeatAccess({
@@ -32,13 +33,14 @@ function rig(over: { platform?: NodeJS.Platform; start?: NoEndpoint } = {}) {
     others: (line) => (unsure.has(line) ? null : shared.has(line)),
     platform: over.platform ?? "darwin",
     onClosed: (l, why) => closed.push(`${l.line}/${l.seat} ${why}`),
+    onChanged: (host) => changed.push(host),
     onFailed: (l, cause) => failed.push(`${l.line}/${l.seat} ${cause}`),
   });
   const l = (launch: string, more: Partial<SandboxedLaunch> = {}): SandboxedLaunch => ({
     ...{ launch, line: "own", seat: "coder", kind: "codex", permission_mode: null, options: {} },
     ...more,
   });
-  return { access, open, shared, unsure, closed, failed, l };
+  return { access, open, shared, unsure, closed, changed, failed, l };
 }
 const option = (batolin_socket: string) => ({ options: { batolin_socket } });
 
@@ -137,7 +139,7 @@ test("which seats need one: by the modes the host declares", () => {
 // Fails if a line shared with one's own other computer is taken for one with other people on it: the
 // session told so, or cut off for good; or, while it is not known, one is open.
 test("a line joined and not pulled yet: none meanwhile, nothing said, and back when one's own", () => {
-  const { access, open, unsure, shared, closed, l } = rig();
+  const { access, open, unsure, shared, closed, changed, l } = rig();
   access.open(l("L1", { line: "team" }));
   unsure.add("team");
   access.recheck("team");
@@ -158,6 +160,8 @@ test("a line joined and not pulled yet: none meanwhile, nothing said, and back w
   access.recheck("team");
   assert.deepEqual(closed, ["team/coder collaborators"]);
   assert.equal(access.blocked("L2"), "collaborators");
+  // Its host's adapter is told anew at each change, and only then: gone, back, gone, for good.
+  assert.deepEqual(changed, ["codex", "codex", "codex", "codex"]);
 });
 
 // Fails if a line on the cloud not pulled yet, or one that does not say whose it is, passes for

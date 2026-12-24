@@ -37,6 +37,11 @@ export interface SeatAccessOptions {
   platform?: NodeJS.Platform;
   /** One that was open is closed: other people are on its line now. */
   onClosed(l: SandboxedLaunch, why: ReplyBlocked): void;
+  /**
+   * Whether seats of this host reach batolin is not what it was: its adapter, which starts a
+   * session's next batch as it was told last, is to be told anew.
+   */
+  onChanged(host: string): void;
   /** One could not be made (`socket_failed`), and why. */
   onFailed(l: SandboxedLaunch, cause: string): void;
 }
@@ -127,13 +132,17 @@ export class SeatAccess {
    * own after all, there is an endpoint again from the next batch on.
    */
   recheck(line: string): void {
+    const changed = new Set<string>();
     for (const k of this.known.values()) {
       if (k.l.line !== line || (k.blocked !== null && !k.unsure)) continue;
+      const before = k.blocked;
       this.judge(k);
+      if (k.blocked !== before) changed.add(k.l.kind);
       if (k.blocked === null) continue;
       this.o.endpoints.stop(k.l.launch);
       if (!k.unsure && k.had) this.o.onClosed(k.l, k.blocked);
     }
+    for (const host of changed) this.o.onChanged(host);
   }
 
   private judge(k: Known): void {

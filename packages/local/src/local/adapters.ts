@@ -1214,12 +1214,18 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       this.attached.get(host)?.stream.emit("assigned", this.ref(to.line, to.seat, next));
       changed = true;
     }
-    if (changed) {
-      this.attached.get(host)?.stream.emit("instances", {
-        instances: this.servedBy(host),
-        scan: this.scanSet(host),
-      });
-    }
+    if (changed) this.instancesAnew(host);
+  }
+
+  /**
+   * Its `instances` once more: what its sessions' next batches are started with is not what it was
+   * told (4.14), or which seats they are.
+   */
+  instancesAnew(host: string): void {
+    this.attached.get(host)?.stream.emit("instances", {
+      instances: this.servedBy(host),
+      scan: this.scanSet(host),
+    });
   }
 
   /**

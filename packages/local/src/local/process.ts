@@ -1347,6 +1347,7 @@ export class LocalProcess {
         record(l, why);
         messages?.replyClosedNotice(l.line, l.seat);
       },
+      onChanged: (host) => this.adapters?.instancesAnew(host),
       onFailed: record,
     });
   }

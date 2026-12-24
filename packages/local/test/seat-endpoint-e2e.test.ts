@@ -225,6 +225,7 @@ test("a seat batolin starts: its launch's endpoint, until somebody joins the lin
   const client = { kind: "adapter", version: "0" };
   assert.equal((await conn.helloReply({ client, adapter: declaration }))["ok"], true);
   ok(await conn.request("adapter.attach"));
+  await conn.next((f) => f["event"] === "instances");
   const launch = (await conn.next((f) => f["event"] === "launch")) as unknown as {
     launch: string;
     seat_socket: string | null;
@@ -252,6 +253,14 @@ test("a seat batolin starts: its launch's endpoint, until somebody joins the lin
   const batch = () => local.launcher?.perBatchLaunch("default", "coder", instance);
   assert.equal(batch()?.seat_socket, path);
 
+  // What the adapter, which starts the batches, was told last: not only what would be told.
+  const told = async () => {
+    const e = await conn.next((f) => f["event"] === "instances");
+    const [i] = e["instances"] as {
+      launch?: { seat_socket: string | null; reply_blocked: string | null };
+    }[];
+    return [i?.launch?.seat_socket, i?.launch?.reply_blocked];
+  };
   const pulled = (collaborators: { user: string; name: string; prefix: string }[]) =>
     store.cloudLines.put({
       ...{ line: "default", version: 1, retention_days: 14, rulesProblem: null },
@@ -262,9 +271,11 @@ test("a seat batolin starts: its launch's endpoint, until somebody joins the lin
   store.cloudLines.setJoined(["default"]);
   await until(() => session.closed && !existsSync(path));
   assert.equal(local.launcher?.replyBlocked("default", "coder", instance), "line_pending");
+  assert.deepEqual(await told(), [null, "line_pending"]);
   pulled([]);
   const now = batch()?.seat_socket as string;
   assert.ok(existsSync(now) && now !== path);
+  assert.deepEqual(await told(), [now, null]);
   assert.deepEqual(
     store.events().filter((e) => e.reason === "reply_blocked"),
     [],
@@ -274,6 +285,7 @@ test("a seat batolin starts: its launch's endpoint, until somebody joins the lin
   assert.equal(((await later.helloReply())["caller"] as { name: string }).name, "coder");
   pulled([{ user: "corp:bob", name: "Bob", prefix: "b-" }]);
   await until(() => later.closed && !existsSync(now));
+  assert.deepEqual(await told(), [null, "collaborators"]);
   assert.deepEqual([batch()?.seat_socket, batch()?.reply_blocked], [null, "collaborators"]);
   assert.equal(local.launcher?.replyBlocked("default", "coder", instance), "collaborators");
   // Said to the session, and recorded; not who joined, nor how it is allowed again.
@@ -288,13 +300,13 @@ test("a seat batolin starts: its launch's endpoint, until somebody joins the lin
   const queued = ok(await person.request("queue.list", { seat: "coder" })) as unknown as {
     message: { body: string };
   }[];
-  const told = queued.map((q) => q.message.body).filter((b) => b.includes("sandbox"));
-  assert.equal(told.length, 1);
+  const notices = queued.map((q) => q.message.body).filter((b) => b.includes("sandbox"));
+  assert.equal(notices.length, 1);
   assert.match(
-    told[0] ?? "",
+    notices[0] ?? "",
     /^other people take part in line default now\. .*allow it again\.\n$/,
   );
-  assert.doesNotMatch(told[0] ?? "", /bob|batolin_socket|corp:/i);
+  assert.doesNotMatch(notices[0] ?? "", /bob|batolin_socket|corp:/i);
 });
 
 // Fails if another seat's state is had one message at a time, or is marked as read by the refusal;

@@ -364,6 +364,7 @@ function withAccess(w: World, over: { shared?: () => boolean } = {}) {
     others: () => over.shared?.() === true,
     platform: "darwin",
     onClosed: () => {},
+    onChanged: () => {},
     onFailed: () => {},
   });
   const l = w.launcher();
