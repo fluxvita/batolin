@@ -10,7 +10,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { keyedList } from "../src/ui/page/dom.js";
 import {
+  analyzeCoastlineExposure,
   analyzeDecisionOption,
+  computePowerVoronoiPebble,
   constellationLayout,
   context,
   contextHealth,
@@ -20,8 +22,12 @@ import {
   layout,
   normalizePriority,
   normalizeTranscript,
+  pebbleRadiusForSeats,
+  polygonToFilletedPath,
+  SOFT_COSMOS_CONFIG,
   seatQuestion,
   seatTitle,
+  stepSoftCosmosPhysics,
   territoryLayout,
   topology,
 } from "../src/ui/page/graph.js";
@@ -2254,5 +2260,203 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
         ["person_msg", "ops_q"],
       ],
     );
+  });
+
+  it("computes bounded Power-Voronoi pebbles, quadratic fillets, adaptive orbit exposure, persisted layout, and damped physics auto-sleep", () => {
+    // 1. Seat count -> smooth base radius mapping
+    assert.equal(pebbleRadiusForSeats(0), 52);
+    const r5 = pebbleRadiusForSeats(5);
+    const r14 = pebbleRadiusForSeats(14);
+    assert.ok(r5 >= 66 && r5 <= 72, `5-seat radius ≈ 68 (got ${r5})`);
+    assert.ok(r14 >= 89 && r14 <= 95, `14-seat radius ≈ 92 (got ${r14})`);
+    assert.ok(pebbleRadiusForSeats(40) <= 104);
+
+    // 2. Power-Voronoi clipping with gap=10 & clamp protection (14-seat island never engulfs 0-seat pebble)
+    const bounds = { left: 20, right: 1100, top: 20, bottom: 420 };
+    const pair = [
+      { x: 400, y: 200, r: r14 },
+      { x: 525, y: 200, r: 52 },
+    ];
+    const polyBig = computePowerVoronoiPebble(0, pair, bounds);
+    const polySmall = computePowerVoronoiPebble(1, pair, bounds);
+    assert.ok(polyBig.length >= 6);
+    assert.ok(polySmall.length >= 6);
+    const maxBigX = Math.max(...polyBig.map((p) => p.x));
+    const minSmallX = Math.min(...polySmall.map((p) => p.x));
+    assert.ok(
+      minSmallX - maxBigX >= SOFT_COSMOS_CONFIG.GAP - 1,
+      `water channel gap >= 10px (got ${(minSmallX - maxBigX).toFixed(2)})`,
+    );
+    const smallSpanX = Math.max(...polySmall.map((p) => p.x)) - minSmallX;
+    assert.ok(smallSpanX >= 52 * 1.2, `small island protected from engulfment (${smallSpanX})`);
+
+    // 3. Quadratic Bézier filleting generates smooth closed SVG path
+    const d = polygonToFilletedPath(polyBig);
+    assert.ok(d.startsWith("M ") && d.includes(" Q ") && d.endsWith(" Z"));
+
+    // 4. Adaptive coastline exposure grading: isolated (open) -> 2-side pinched (semi) -> 4-side surrounded (enclosed)
+    const solo = analyzeCoastlineExposure(0, [{ x: 500, y: 210, r: 72 }], bounds);
+    assert.equal(solo.mode, "open");
+    assert.equal(solo.maxFreeDeg, 360);
+
+    const pinched = analyzeCoastlineExposure(
+      0,
+      [
+        { x: 500, y: 210, r: 72 },
+        { x: 382, y: 210, r: 64 },
+        { x: 618, y: 210, r: 64 },
+      ],
+      bounds,
+    );
+    assert.equal(
+      pinched.mode,
+      "semi",
+      `expected semi, got ${pinched.mode} (${pinched.maxFreeDeg}°)`,
+    );
+    assert.ok(pinched.maxFreeDeg >= 45 && pinched.maxFreeDeg <= 130);
+
+    const enclosed = analyzeCoastlineExposure(
+      0,
+      [
+        { x: 500, y: 210, r: 72 },
+        { x: 404, y: 120, r: 66 },
+        { x: 596, y: 120, r: 66 },
+        { x: 404, y: 300, r: 66 },
+        { x: 596, y: 300, r: 66 },
+      ],
+      bounds,
+    );
+    assert.equal(
+      enclosed.mode,
+      "enclosed",
+      `expected enclosed, got ${enclosed.mode} (${enclosed.maxFreeDeg}°)`,
+    );
+    assert.ok(enclosed.maxFreeDeg < 45);
+
+    // 5. Spring-damped physics: dragged stays pinned, overlapping neighbor repels, converges & auto-sleeps
+    const sim = [
+      { x: 500, y: 200, vx: 0, vy: 0, r: 80 },
+      { x: 560, y: 200, vx: 0, vy: 0, r: 60 },
+    ];
+    stepSoftCosmosPhysics(sim, 1 / 60, { x: 530, y: 200 }, bounds, { draggedIdx: 0 });
+    assert.equal(sim[0]?.x, 500, "dragged node receives zero physics force");
+    assert.ok((sim[1]?.x ?? 0) > 560, "overlapping neighbor repels outward");
+
+    let settled = false;
+    for (let step = 0; step < 300; step++) {
+      const res = stepSoftCosmosPhysics(sim, 1 / 60, { x: 530, y: 200 }, bounds);
+      if (res.settled) {
+        settled = true;
+        break;
+      }
+    }
+    assert.equal(settled, true, "soft-body physics converges and auto-sleeps");
+    assert.equal(sim[0]?.vx, 0);
+    assert.equal(sim[1]?.vy, 0);
+
+    // 6. constellationLayout restores persisted island and draggable resource card positions
+    const saved = new Map([
+      ["alpha", { x: 310, y: 185 }],
+      ["res:dev:mac", { x: 240, y: 360 }],
+    ]);
+    const restored = constellationLayout({
+      width: 1200,
+      height: 600,
+      islands: [
+        {
+          line: "alpha",
+          mode: "star",
+          team: false,
+          hubName: "hub",
+          seats: [{ seat: "hub", state: "idle" }],
+          workingCount: 0,
+          blockedCount: 0,
+          waitCount: 0,
+          doneTasks: 0,
+          totalTasks: 0,
+        },
+      ],
+      devices: [
+        {
+          id: "dev:mac",
+          kind: "device",
+          label: "mac-studio",
+          sub: "LOCAL",
+          level: "ok",
+          local: true,
+          contended: false,
+          totalSeats: 1,
+          lines: [{ line: "alpha", seats: 1, working: 0, blocked: 0 }],
+        },
+      ],
+      quotas: [],
+      savedPositions: saved,
+    });
+    assert.equal(restored.islands[0]?.cx, 310);
+    assert.equal(restored.islands[0]?.cy, 185);
+    assert.equal(restored.devices[0]?.x, 240);
+    assert.equal(restored.devices[0]?.y, 360);
+
+    // 7. Crowded 20- and 40-line layouts settle cleanly (and elapsedSec caps non-drag physics <= 3s)
+    for (const [w, h, count] of [
+      [960, 480, 20],
+      [960, 480, 40],
+      [1440, 800, 40],
+    ] as const) {
+      const crowdedIslands = Array.from({ length: count }, (_, idx) => ({
+        line: `line-${idx}`,
+        mode: "star" as const,
+        team: false,
+        hubName: "hub",
+        seats: Array.from({ length: (idx % 5) + 1 }, (_, j) => ({
+          seat: `s${j}`,
+          state: "idle",
+        })),
+        workingCount: 0,
+        blockedCount: 0,
+        waitCount: 0,
+        doneTasks: 0,
+        totalTasks: 0,
+      }));
+      const lay = constellationLayout({
+        width: w,
+        height: h,
+        islands: crowdedIslands,
+        devices: [],
+        quotas: [],
+      });
+      const nodes = lay.islands.map((isl) => ({ x: isl.cx, y: isl.cy, vx: 0, vy: 0, r: isl.r }));
+      let settledAt = -1;
+      for (let step = 1; step <= 240; step++) {
+        const res = stepSoftCosmosPhysics(
+          nodes,
+          1 / 60,
+          { x: lay.centerX, y: lay.centerY },
+          lay.bounds,
+          { elapsedSec: step / 60 },
+        );
+        if (res.settled) {
+          settledAt = step;
+          break;
+        }
+      }
+      assert.ok(
+        settledAt > 0 && settledAt <= 185,
+        `${w}x${h} with ${count} lines must settle within 3s (got step ${settledAt})`,
+      );
+      assert.ok(
+        nodes.every((nd) => nd.vx === 0 && nd.vy === 0),
+        "all velocities zero on settle",
+      );
+    }
+
+    // 8. A dragged/pinned lone island stays where dropped instead of drifting back to center
+    const dropped = [{ x: 100, y: 100, vx: 0, vy: 0, r: 52, pinned: true }];
+    const dropBounds = { left: 18, right: 942, top: 18, bottom: 420 };
+    for (let step = 0; step < 360; step++) {
+      stepSoftCosmosPhysics(dropped, 1 / 60, { x: 480, y: 219 }, dropBounds);
+    }
+    assert.equal(dropped[0]?.x, 100, "pinned lone island must stay at dropped X");
+    assert.equal(dropped[0]?.y, 100, "pinned lone island must stay at dropped Y");
   });
 });
