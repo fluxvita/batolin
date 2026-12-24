@@ -1281,7 +1281,10 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
       if (params["subject"] === "seat.nobody") {
         throw new RequestError("unknown_name", "no seat nobody on line default");
       }
-      return { id: "01JABCDEFGHJKMNPQRSTVWXYZ0" };
+      // As msg.publish answers: each seat it goes to.
+      const to = params["reply_to"] === undefined ? ["orch", "dev"] : ["orch"];
+      const deliveries = to.map((seat) => ({ seat, mode: "turn" }));
+      return { id: "01JABCDEFGHJKMNPQRSTVWXYZ0", deliveries };
     }
     return {};
   });
@@ -1318,8 +1321,10 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
   });
   const sent = await publish({ session_id: S2, action: "send", to: "orch", text: "hi" });
   assert.equal(sent["id"], "01JABCDEFGHJKMNPQRSTVWXYZ0");
-  await publish({ session_id: S2, action: "send", to: "topic.build", text: "hi" });
-  await publish({ session_id: S2, action: "reply", id: "WXYZ0", text: "done" });
+  const several = await publish({ session_id: S2, action: "send", to: "topic.build", text: "hi" });
+  const reply = await publish({ session_id: S2, action: "reply", id: "WXYZ0", text: "done" });
+  // Whom it went to, for the tool's card: one seat, never a guess among several.
+  assert.deepEqual([reply["to"], several["to"]], ["orch", undefined]);
   const asked = p.ops("adapter.publish").map((o) => o.params);
   assert.deepEqual(asked, [
     { line: "default", seat: "review", instance: "2.1", subject: "seat.orch", body: "hi" },
