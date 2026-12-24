@@ -118,6 +118,8 @@ batolin status
 
 `orch` 用 `batolin send review -` 发出去，拿到一个消息 id，再用 `batolin wait review --until idle --after <id>` 等。消息在 `review` 会话里出现在一个以 `[batolin]` 开头的批里，是一个第一行为 `From orch · reply: batolin reply <id>` 的块（`<id>` 是短的，取消息 id 的末尾几位）；`review` 做完后用这条命令回复（回复的内容从标准输入给），回复同样送到 `orch`。`review` 正在一轮里时发给它的消息，等这一轮结束再一起送到，最多等两分钟；要它停下时加 `--urgent`，那一条马上送。
 
+`orch` 不必占着自己的一轮等。用 `batolin send review --notify -` 发，它就可以结束这一轮：`review` 做完了，或者没收到这条消息，batolin 发一条消息叫醒它；`review` 卡住了，例如在等你批准，之前也会说一次。`review` 回复了的，只收到回复。这只能用在同一台电脑上的席位。
+
 一条消息送到时包了两层：batolin 自己的一批（第一行说明消息来自别的 Agent 或来源，不是你），以及 Claude Code 的说明（它来自另一个会话，不是你对任何事的批准）。两层都是为了让收到它的模型把它当成同事的请求，而不是你在说话。
 
 `batolin log` 显示每一步（接受、交给会话、读了）。`batolin queue <席位>` 显示一个席位还没处理完的消息。

@@ -29,6 +29,8 @@ export interface SentResult extends Sent {
   id: string;
   duplicate: boolean;
   deliveries: Delivery[];
+  /** Its sender will be told how it ended (4.14). Absent from a batolin that does not know it. */
+  notify?: true;
 }
 
 /** What send and reply print: the result, and on standard error what the limits do to it (4.10). */
@@ -48,12 +50,13 @@ export const send: Command = {
   name: "send",
   summary: "send standard input to a seat, or to a subject (a Thread)",
   usage:
-    "batolin send <seat|subject> [--reply-to <id>] [--deliver now|turn|passive|hold] [--urgent] [--listen] -",
+    "batolin send <seat|subject> [--reply-to <id>] [--deliver now|turn|passive|hold] [--urgent] [--notify] [--listen] -",
   options: {
     listen: { type: "boolean" },
     "reply-to": { type: "string" },
     deliver: { type: "string" },
     urgent: { type: "boolean" },
+    notify: { type: "boolean" },
   },
   async run(ctx, { values, positionals }) {
     const [seat, dash, ...rest] = positionals;
@@ -76,12 +79,18 @@ export const send: Command = {
         ...(typeof replyTo === "string" ? { reply_to: replyTo } : {}),
         ...(typeof deliver === "string" ? { deliver } : {}),
         ...(values["urgent"] === true ? { urgent: true } : {}),
+        ...(values["notify"] === true ? { notify: true } : {}),
       },
       { signal: ctx.signal },
     )) as SentResult;
     // One recipient: it either gets the message (with the mode estimated at accept) or the
     // publish fails with queue_full. A message to oneself has no delivery.
     emitSent(ctx, client, result);
+    if (values["notify"] === true && result.notify !== true) {
+      ctx.stderr.write(
+        "batolin: sent, but you will not be told when it is finished: the batolin that runs is older than this command; batolin start replaces it\n",
+      );
+    }
     return values["listen"] === true ? listenHere(ctx, true) : undefined;
   },
 };

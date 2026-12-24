@@ -91,6 +91,7 @@ import {
 } from "./connections.ts";
 import { Delivery, type GatherMs, wakeSource } from "./delivery.ts";
 import { EndingLines } from "./ending-lines.ts";
+import { FinishWaits } from "./finish.ts";
 import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { hubAcceptHandlers, keepSettled, ownMoved } from "./hub-accept.ts";
@@ -496,7 +497,7 @@ export class LocalProcess {
         );
         const ts = new Date().toISOString();
         const left = store.messaging.forgetSeat(line, name);
-        const told = this.messages?.goneWithSeat(line, left) ?? [];
+        const told = this.messages?.goneWithSeat(line, name, left) ?? [];
         // Once this transaction is committed.
         if (told.length > 0) {
           setImmediate(() => {
@@ -708,6 +709,28 @@ export class LocalProcess {
       store?.identities.onSeatChange((line, seat) => delivery.pushFor(line, seat));
     }
     const states = this.states;
+    if (store !== null && messages !== null && states !== null) {
+      const finish = new FinishWaits({
+        store,
+        messages,
+        view: (line, seat) => states.view(line, seat),
+        ...(extra.stuckMs === undefined ? {} : { stuckMs: extra.stuckMs }),
+        ...(extra.finishWaitMs === undefined ? {} : { waitMs: extra.finishWaitMs }),
+        log: (line) => log.write(line),
+      });
+      messages.finish = finish;
+      states.onChange((v) => finish.lookAt(v.line, v.seat));
+      states.onReport((line, seat) => finish.lookAt(line, seat));
+      // These may be inside a transaction.
+      store.identities.onSeatChange(() => finish.soon());
+      const unconfirmed = store.messaging.onUnconfirmed;
+      store.messaging.onUnconfirmed = () => {
+        unconfirmed();
+        finish.soon();
+      };
+      // What an earlier local process waited for.
+      finish.soon();
+    }
     this.status =
       store === null || states === null
         ? null
@@ -1958,6 +1981,7 @@ export class LocalProcess {
     this.adapters?.shutdown();
     // Late connection-close callbacks must not write once the store is closed.
     this.delivery?.stop();
+    this.messages?.finish?.stop();
     // The store closes first: a client finding no socket starts another local process, which
     // must not open the store while this one has it open. The socket is removed while this
     // process still listens on it, so until then it answers and no other process can take the
@@ -1999,6 +2023,10 @@ export interface Registry {
   fullMs: number;
   /** How long what woke a window may take to be taken there (default TAKE_IN_MS; tests). */
   takeInMs: number;
+  /** 4.14 `notify`: when a recipient counts as stuck (default STUCK_MS; tests). */
+  stuckMs: number;
+  /** 4.14 `notify`: how long a result is waited for (default FINISH_WAIT_MS; tests). */
+  finishWaitMs: number;
   /** The timers the line events' periodic check runs on (tests; null: none). */
   lineCheckTimers: LineEventsOptions["timers"];
   /** The frame a page of msg.recent or log.query fits in (default LIMITS.frame; tests). */

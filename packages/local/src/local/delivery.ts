@@ -1422,8 +1422,10 @@ export class Delivery {
           attempts: MAX_ATTEMPTS,
           again,
         });
-        // Its sender, at most twice: that it stopped, then how it ended (stopped again: here).
-        const sender = d.told === 2 ? null : this.o.messages.senderHere(line, d.messageId, seat);
+        // Its sender, at most twice: that it stopped, then how it ended (stopped again: here; but
+        // one that sent it with `notify` is told that by its own notice).
+        const sender =
+          d.told === 2 ? null : this.o.messages.senderHere(line, d.messageId, seat, again);
         if (sender !== null) {
           this.o.messages.noticeInTransaction(line, {
             kind: "not_delivered",
@@ -1446,6 +1448,7 @@ export class Delivery {
       this.queued(line, [seat]);
     }
     this.o.messages.wake(target.line, told);
+    this.o.messages.finish?.soon();
     // An acknowledged batch is no longer pending on the instance: the next may go (4.14).
     if (rows.length > 0) this.pushFor(target.line, target.seat);
     return { unknown };

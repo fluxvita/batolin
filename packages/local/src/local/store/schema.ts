@@ -545,6 +545,26 @@ const WINDOW_LISTENS = `
   ) STRICT;
 `;
 
+/**
+ * Messages whose sender is to be told when the recipient has finished (4.14 `notify`, 0046): until
+ * when that is waited for (Unix ms); when the turn it went into started, and in which instance (its
+ * seq), null until then: kept here, as a finished delivery may be pruned while that turn goes on;
+ * and whether the sender was told that the recipient is stuck.
+ */
+const FINISH_WAITS = `
+  CREATE TABLE finish_waits (
+    message_id TEXT PRIMARY KEY,
+    line       TEXT NOT NULL,
+    sender     TEXT NOT NULL,
+    recipient  TEXT NOT NULL,
+    until      INTEGER NOT NULL,
+    started    TEXT,
+    instance   INTEGER,
+    stuck_told INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  CREATE INDEX finish_waits_by_recipient ON finish_waits (line, recipient);
+`;
+
 // A confirm_key.added notice's key (5.11): JSON {device_id, key, first}, null when the hub did not
 // say (an older one), and for every other notice.
 const CLOUD_NOTICE_KEY = `
@@ -912,6 +932,7 @@ export const MIGRATIONS: readonly string[] = [
   LINE_GONE,
   LINE_REMOVALS,
   WINDOW_LISTENS,
+  FINISH_WAITS,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */
