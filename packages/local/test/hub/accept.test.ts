@@ -37,6 +37,7 @@ import type { CloudHandler, Link, LinkParams } from "../../src/cloud/cloud-link.
 import type { StreamHandlers } from "../../src/cloud/streams.ts";
 import { deviceKey } from "../../src/device-key.ts";
 import { HOME_ENV, prepareHome } from "../../src/home.ts";
+import { Notices, renumberNotices } from "../../src/hub/device/notices.ts";
 import { readAcceptRecord, writeAcceptRecord } from "../../src/hub/lan/accept-record.ts";
 import { makeCertificate } from "../../src/hub/lan/certificate.ts";
 import { hubDir, hubStatus, runningHubAt } from "../../src/hub/lan/control.ts";
@@ -222,8 +223,9 @@ describe("hub accept: the target's half (5.11)", () => {
   });
 
   // Fails if the prefix a device holds for a wildcard seat does not go with the hub: until that
-  // device connects again, another could take it, and a message to a name under it finds nobody.
-  it("the prefixes held go with the hub, whoever is off meanwhile", async (t) => {
+  // device connects again, another could take it, and a message to a name under it finds nobody; or if a restored hub's notices_id
+  // (5.10) stays behind: restored devices would take the next restore's for the one they know.
+  it("the prefixes held and the notices' numbering go with the hub, whoever is off meanwhile", async (t) => {
     const r = await rig(t, { addressCheck: LOOPBACK_TOO });
     const holder = r.members.admin.device.id;
     const old = r.reopen();
@@ -238,6 +240,8 @@ describe("hub accept: the target's half (5.11)", () => {
         "INSERT INTO name_holds (line, prefix, device, max_names, held_at) VALUES ('team', 'job-', ?, 5, 'x')",
       )
       .run(holder);
+    renumberNotices(old);
+    const numbering = new Notices(old).numbering();
     const m = await moving(r);
     const home = targetHome(t, r);
     await acceptHandover(
@@ -253,6 +257,7 @@ describe("hub accept: the target's half (5.11)", () => {
     );
     const fresh = openLanStores(hubDir(home));
     try {
+      assert.equal(new Notices(fresh.control).numbering(), numbering);
       const held = fresh.control.prepare("SELECT * FROM name_holds").all();
       assert.deepEqual(
         held.map((h) => ({ ...h })),
