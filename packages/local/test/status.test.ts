@@ -368,12 +368,12 @@ async function lineFollow(
       lost = h;
     },
   } as unknown as Stream & { closed: boolean };
-  const open = () =>
+  const open = (seats?: string[]) =>
     status.streams()[0]?.[1].open(
       {
         conn: {} as Conn,
         caller: { kind: "operator", line: "default" },
-        request: { id: "f", op: "status.follow", frame: {} },
+        request: { id: "f", op: "status.follow", frame: seats === undefined ? {} : { seats } },
       } as unknown as RequestContext,
       stream,
     );
@@ -552,17 +552,20 @@ describe("events for signals alone (4.14)", () => {
 
   // Fails if one who began to follow later is left with what it was first given: 9 points off,
   // while the others, told an older value, are not.
-  it("the first value of a later follow counts too", async (t) => {
-    const f = await following(t);
-    await f.set(used(20));
-    await f.pass(SIGNALS_EVENT_MS);
-    await f.set(used(24));
-    await f.open();
-    await f.settled();
-    const before = f.told().length;
-    await f.set(used(19));
-    assert.ok(f.told().length > before, "5 from the 24 given to the second");
-  });
+  for (const seats of [undefined, ["dev"]]) {
+    const of = seats === undefined ? "the line" : "a seat by name";
+    it(`the first value of a later follow of ${of} counts too`, async (t) => {
+      const f = await following(t);
+      await f.set(used(20));
+      await f.pass(SIGNALS_EVENT_MS);
+      await f.set(used(24));
+      await f.open(seats);
+      await f.settled();
+      const before = f.told().length;
+      await f.set(used(19));
+      assert.ok(f.told().length > before, "5 from the 24 given to the second");
+    });
+  }
 
   // Fails if what the reporter took by itself (at a new connection, 5.10) does not count: other
   // devices would be left with it.
