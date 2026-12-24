@@ -2710,4 +2710,174 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       dom.restore();
     }
   });
+
+  it("keeps exact focused option node across updatePorcelainMenu refresh and falls back when removed", () => {
+    const dom = installFakeDom(["ui-menu", "line-picker-btn"]);
+    const prevWin = (globalThis as Record<string, unknown>)["window"];
+    try {
+      const trigger = dom.el("line-picker-btn") as unknown as Record<string, unknown> & {
+        focus: () => void;
+      };
+      const menu = dom.el("ui-menu") as unknown as Record<string, unknown> & {
+        hidden: boolean;
+        children: Record<string, unknown>[];
+        contains: (n: unknown) => boolean;
+      };
+      trigger["getBoundingClientRect"] = () => ({ left: 20, bottom: 44 });
+      trigger.focus = () => {
+        (dom.doc as unknown as Record<string, unknown>)["activeElement"] = trigger;
+      };
+      menu["style"] = {};
+      menu.hidden = true;
+      menu.contains = (n: unknown) => menu.children.includes(n as Record<string, unknown>);
+      (globalThis as Record<string, unknown>)["window"] = { innerWidth: 1280, innerHeight: 800 };
+      const ctrl = createPopoversController({
+        page: { line: "my-fleet" },
+        el: dom.el as never,
+        isOverlaySurface: false,
+        saveNotifyPrefs: () => {},
+        playNotificationChime: () => {},
+        showLiveNudge: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        renderSeatDrawer: () => {},
+        setQuietMode: () => {},
+      });
+
+      ctrl.openPorcelainMenu(trigger as never, [
+        { value: "my-fleet", label: "my-fleet", onSelect: () => {} },
+        { value: "starter", label: "starter", onSelect: () => {} },
+      ]);
+      const starterBtn = menu.children.find(
+        (c) => (c["dataset"] as Record<string, string>)?.["value"] === "starter",
+      );
+      assert.ok(starterBtn !== undefined);
+      for (const ch of menu.children) {
+        ch["focus"] = () => {
+          (dom.doc as unknown as Record<string, unknown>)["activeElement"] = ch;
+        };
+      }
+      (starterBtn["focus"] as () => void)();
+      assert.equal(dom.doc.activeElement, starterBtn);
+
+      // Refresh adds a new line -> exact starterBtn instance stays mounted and focused
+      ctrl.updatePorcelainMenu(trigger as never, [
+        { value: "alpha", label: "alpha", onSelect: () => {} },
+        { value: "my-fleet", label: "my-fleet", onSelect: () => {} },
+        { value: "starter", label: "starter", onSelect: () => {} },
+      ]);
+      assert.equal(dom.doc.activeElement, starterBtn);
+      assert.ok(menu.children.includes(starterBtn));
+
+      // Refresh removes focused line -> falls back cleanly to first remaining option
+      ctrl.updatePorcelainMenu(trigger as never, [
+        { value: "alpha", label: "alpha", onSelect: () => {} },
+        { value: "my-fleet", label: "my-fleet", onSelect: () => {} },
+      ]);
+      assert.equal(dom.doc.activeElement, menu.children[0]);
+    } finally {
+      if (prevWin === undefined) delete (globalThis as Record<string, unknown>)["window"];
+      else (globalThis as Record<string, unknown>)["window"] = prevWin;
+      dom.restore();
+    }
+  });
+
+  it("treats in-flight rules.check during Save as saving until text changes or finishes", async () => {
+    const dom = installFakeDom([
+      "rules",
+      "rules-verdict",
+      "rules-edit-btn",
+      "rules-save-btn",
+      "rules-cancel-btn",
+    ]);
+    try {
+      let releaseCheck!: () => void;
+      const checkGate = new Promise<void>((r) => {
+        releaseCheck = r;
+      });
+      const page = {
+        line: "line-a",
+        rules: { version: 3 },
+        rulesRev: 1,
+        rulesEditing: false,
+        rulesEditText: "",
+        rulesSourceHeading: "",
+        rulesRawJson: '{"version":3}',
+        rawAccountsList: [],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const ctrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string) => {
+          if (op === "rules.read") {
+            return {
+              ok: true as const,
+              result: {
+                path: "lines/line-a/rules.json",
+                text: '{"version":3}',
+                hash: "a".repeat(64),
+              },
+            };
+          }
+          if (op === "rules.check") {
+            await checkGate;
+            return {
+              ok: true as const,
+              result: {
+                ok: true,
+                problems: [],
+                widens: [],
+                lines: [],
+                takes_effect: true,
+                widens_sha256: null,
+              },
+            };
+          }
+          if (op === "rules.write") {
+            return { ok: true as const, result: { hash: "b".repeat(64) } };
+          }
+          if (op === "rules.show") {
+            return {
+              ok: true as const,
+              result: {
+                line: "line-a",
+                source: "rules.json",
+                rules: { version: 3 },
+                defaulted: [],
+              },
+            };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        showError: () => {},
+        showReceipt: () => {},
+        draw: () => {},
+      });
+
+      await ctrl.startRulesEdit();
+      const ed = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed !== null);
+      ed.value = '{"version":3,"note":"saving"}';
+      assert.equal(ctrl.hasInFlightRulesWrite(), false);
+      const saveP = ctrl.saveEditedRules();
+      assert.equal(ctrl.hasInFlightRulesWrite(), true);
+
+      // Modifying text after clicking Save makes it dirty again so line switch confirms
+      ed.value = '{"version":3,"note":"changed-again"}';
+      assert.equal(ctrl.hasInFlightRulesWrite(), false);
+      ed.value = '{"version":3,"note":"saving"}';
+      assert.equal(ctrl.hasInFlightRulesWrite(), true);
+
+      releaseCheck();
+      await saveP;
+      assert.equal(ctrl.hasInFlightRulesWrite(), false);
+    } finally {
+      dom.restore();
+    }
+  });
 });

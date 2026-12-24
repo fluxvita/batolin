@@ -1333,10 +1333,20 @@ function renderEntryDesk() {
   );
 }
 
+function syncCanvasModeVisibility() {
+  const cosmos = page.constellationMode;
+  el("constellation-view").hidden = !cosmos;
+  el("territory-viewport").hidden = cosmos;
+  el("overview-toggle-btn").classList.toggle("is-on", cosmos);
+  el("zoom-const-btn").classList.toggle("is-on", cosmos);
+  document.body.classList.toggle("is-constellation-mode", cosmos);
+}
+
 /** @param {boolean} on */
 function setEntryMode(on) {
   page.entryMode = on;
   if (on) page.constellationMode = false;
+  syncCanvasModeVisibility();
   renderEntryDesk();
   draw();
 }
@@ -1345,8 +1355,7 @@ function setEntryMode(on) {
 function setConstellationMode(on) {
   page.constellationMode = on;
   if (on) page.entryMode = false;
-  el("constellation-view").hidden = !on;
-  el("overview-toggle-btn").classList.toggle("is-on", on);
+  syncCanvasModeVisibility();
   draw();
 }
 

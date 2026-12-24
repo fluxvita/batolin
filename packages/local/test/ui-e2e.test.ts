@@ -448,6 +448,55 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.ok(threadBodyLen > 0, "Threads view must render message body content");
       await assertNoVisibleHidden("threads");
 
+      // Narrow viewports on Threads: message timeline stays readable above composer; no horizontal overflow at 420px
+      for (const vp of [
+        { width: 900, height: 700 },
+        { width: 420, height: 800 },
+      ]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width: vp.width,
+          height: vp.height,
+          deviceScaleFactor: 2,
+          mobile: false,
+        });
+        await new Promise((r) => setTimeout(r, 120));
+        const thLayout = await cdp.eval<{
+          scrollW: number;
+          innerW: number;
+          bodyH: number;
+          bodyBottom: number;
+          composerTop: number;
+        }>(`(() => {
+          const tb = document.getElementById("thread-body").getBoundingClientRect();
+          const cp = document.getElementById("composer").getBoundingClientRect();
+          return {
+            scrollW: document.documentElement.scrollWidth,
+            innerW: window.innerWidth,
+            bodyH: tb.height,
+            bodyBottom: tb.bottom,
+            composerTop: cp.top,
+          };
+        })()`);
+        assert.ok(
+          thLayout.bodyH >= 180,
+          `Threads message body must stay >=180px tall at ${vp.width}x${vp.height}: ${JSON.stringify(thLayout)}`,
+        );
+        assert.ok(
+          thLayout.bodyBottom <= thLayout.composerTop + 1,
+          `Composer must not overlap thread body at ${vp.width}x${vp.height}: ${JSON.stringify(thLayout)}`,
+        );
+        assert.ok(
+          thLayout.scrollW <= thLayout.innerW + 1,
+          `Threads must not overflow horizontally at ${vp.width}x${vp.height}: ${JSON.stringify(thLayout)}`,
+        );
+      }
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1360,
+        height: 860,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+
       // Open Operations view (rules / accounts / doctor) and verify [hidden] + log.query backfill
       await cdp.click('button[data-view="dev"]');
       await cdp.waitFor('!document.getElementById("view-dev").hidden');
@@ -578,10 +627,24 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#line-picker-btn");
       await cdp.waitFor('document.getElementById("ui-menu").hidden');
 
-      // Re-open, wait for async refresh, click starter option to switch lines
-      await cdp.click("#line-picker-btn");
-      await cdp.waitFor('!document.getElementById("ui-menu").hidden');
-      await new Promise((r) => setTimeout(r, 200));
+      // Re-open, focus `starter` immediately (before async line.list returns), and assert exact node keeps focus
+      const focusPreserved = await cdp.eval<boolean>(`(async () => {
+        document.getElementById("line-picker-btn").click();
+        const m = document.getElementById("ui-menu");
+        if (!m || m.hidden) return false;
+        const opt = Array.from(m.querySelectorAll('[role="option"]'))
+          .find((el) => el.dataset.value === "starter");
+        if (!opt) return false;
+        opt.focus();
+        if (document.activeElement !== opt) return false;
+        await new Promise((r) => setTimeout(r, 250));
+        return !m.hidden && document.activeElement === opt && opt.dataset.value === "starter";
+      })()`);
+      assert.equal(
+        focusPreserved,
+        true,
+        "focused line menu option must keep exact DOM node and focus across async line.list refresh",
+      );
       const switched = await cdp.eval<boolean>(`(() => {
         const opt = Array.from(document.querySelectorAll('#ui-menu [role="option"]'))
           .find((el) => el.querySelector(".ui-menu-lbl")?.textContent === "starter");
@@ -606,7 +669,39 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#lens-flow-btn");
       await cdp.click("#overview-toggle-btn");
       await cdp.waitFor('!document.getElementById("constellation-view").hidden');
+      const cosmosCheck = await cdp.eval<{
+        territoryHidden: boolean;
+        territoryDisplay: string;
+        hudDisplay: string;
+        toolsDisplay: string;
+        minimapDisplay: string;
+      }>(`({
+        territoryHidden: document.getElementById("territory-viewport").hidden,
+        territoryDisplay: getComputedStyle(document.getElementById("territory-viewport")).display,
+        hudDisplay: getComputedStyle(document.getElementById("zoom-hud")).display,
+        toolsDisplay: getComputedStyle(document.getElementById("canvas-left-dock")).display,
+        minimapDisplay: getComputedStyle(document.getElementById("canvas-minimap")).display,
+      })`);
+      assert.equal(
+        cosmosCheck.territoryHidden,
+        true,
+        "single-line board must be hidden in Overview",
+      );
+      assert.equal(cosmosCheck.territoryDisplay, "none");
+      assert.equal(cosmosCheck.hudDisplay, "none");
+      assert.equal(cosmosCheck.toolsDisplay, "none");
+      assert.equal(cosmosCheck.minimapDisplay, "none");
+      await assertNoVisibleHidden("overview");
       await cdp.click("#const-exit-btn");
+      await cdp.waitFor('document.getElementById("constellation-view").hidden');
+      const backDisplay = await cdp.eval<string>(
+        'getComputedStyle(document.getElementById("territory-viewport")).display',
+      );
+      assert.notEqual(
+        backDisplay,
+        "none",
+        "single-line board must be restored on exiting Overview",
+      );
 
       assert.deepEqual(cdp.pageErrors, [], `Uncaught page errors: ${cdp.pageErrors.join("; ")}`);
       assert.deepEqual(
