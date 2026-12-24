@@ -95,7 +95,7 @@ batolin status
 lists `orch` and `review` with their state (`idle` while waiting for you).
 
 - **Closed and opened again** (`claude --resume`), the session is that seat again, and after `/clear` it stays that seat (with batolin's hook in its account, section 2).
-- **When another session is that seat already,** this one waits, and takes the seat by itself once that one closes. Opened again after another session took its seat, a session is told so, and does not take it back: ask it to join again.
+- **When another session is that seat already,** this one waits, and takes the seat by itself once that one closes. A session that is another seat already does not wait: ask it to leave that one first. Opened again after another session took its seat, a session is told so, and does not take it back: ask it to join again.
 - **To stop being a seat,** ask it to leave the line (`batolin leave`): the session goes on without a seat. The seat's name stays, with the messages that wait for it.
 - **When a session is not the seat you expect,** `batolin status` says why at its end, and what to do.
 
@@ -181,6 +181,8 @@ This writes `adapters.antigravity.enabled` into `~/.batolin/config.json` and put
 ```sh
 batolin join default:dev
 ```
+
+Two things differ from section 4. When another session is that seat, the conversation does not wait for it: joining fails, and you ask again later. And it is not remembered: it keeps the seat as long as Antigravity lists it, open or closed, and has to join again if it comes back after that.
 
 Or title it `<line>:<seat>` in the app (`agy` has no way to set a title).
 
