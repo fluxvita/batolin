@@ -577,6 +577,21 @@ export class Identities {
     }));
   }
 
+  /** The seats whose last instance was of `host` and has ended, with it. */
+  endedSeatsOf(host: string): { line: string; seat: string; instance: InstanceRecord }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT line, name FROM seats s WHERE EXISTS
+           (SELECT 1 FROM instances i WHERE i.line = s.line AND i.seat = s.name AND i.host = ?)`,
+      )
+      .all(host) as { line: string; name: string }[];
+    return rows.flatMap(({ line, name }) => {
+      const instance = this.seat(line, name)?.instance ?? null;
+      const its = instance !== null && instance.ended !== null && instance.host === host;
+      return its ? [{ line, seat: name, instance }] : [];
+    });
+  }
+
   /** Whether the instance was started by the launcher (a launch bound to it, 4.14). */
   launched(seq: number): boolean {
     return (

@@ -374,10 +374,9 @@ describe("batolin seat unregister", () => {
     assert.equal(r.code, EXIT.ok, r.stderr);
     assert.equal(r.stdout, "unregistered seat ops\n");
     assert.equal((await run(["seat", "register", "ops"], env)).code, EXIT.ok, "the name is free");
-    assert.deepEqual(
-      JSON.parse((await run(["seat", "unregister", "ops", "--json"], env)).stdout),
-      {},
-    );
+    assert.deepEqual(JSON.parse((await run(["seat", "unregister", "ops", "--json"], env)).stdout), {
+      taken_by: null,
+    });
     const unknown = await run(["seat", "unregister", "nobody", "--json"], env);
     assert.equal(unknown.code, EXIT.error);
     assert.equal(JSON.parse(unknown.stdout).error.code, "not_found");

@@ -296,3 +296,12 @@ macOS，dsh 0.3.0-rc.2。没有起 dsh 会话：照 `@deepseek-ai/dsh-sandbox-lo
 
 - 和它自己的说明一致：`dsh-sandbox` 的 README 写明策略只表达对文件的影响，不表达网络、进程、系统调用上的限制（0.2.2-rc.1 的也一样）。
 - 没有测：真的 dsh 会话里、`workspace-write`、Linux。Linux 的代码里没有看到断开网络的选项。
+
+## 13. 会话 ID 什么时候变，分叉的会话写不写来源（2026-12-24）
+
+macOS，dsh 0.3.0-rc.2。要回答的是：加入席位的记录能不能记在会话 ID 上，怎么认出子 Agent（决定记录 0045）。
+
+- **关掉再续接，会话 ID 不变**（实测，一次）：临时的 `DSH_HOME`，模型换成本机的假服务。`sdk` 的 profile 里送一轮，dsh 退出；另起一个进程，`session/resume`，再送一轮。插件在 `agent/created` 里两次看到的 ID 相同，会话头的 `createdAt` 也相同。
+- **人分叉出来的会话**（读代码）：ID 是新的，都没有 `origin`；带不带 `parentSession` 看在哪里分叉。dsh 自己的会话接口（web 用的）不带；dsh-tui 0.21.3 的分叉和回退带。
+- 会话旁边的一问一答，`origin` 是 `side`，带 `parentSession`；子 Agent 的 `origin` 是 `subagent`。所以认子 Agent 只看 `origin`。类型里另有 `rewind`，没有看到哪里写它。
+- **插件的 `join`、`leave`**（实测，一次）：同样的临时环境，加上 batolin 的插件和一个临时的本机进程，模型的工具调用由假服务给出。加入、line 写错时列出已有的、席位被占着时排上、离开、新建 line，工具的回复都对；dsh 退出后另起进程续接，还是那个席位。没有在 web 和 dsh-tui 的界面里试，也没有用真的模型。

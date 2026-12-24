@@ -152,6 +152,7 @@ test("left: until its name is another, 90 days at most", () => {
     name: "team:dev",
     pid: 1,
     pidStart: "s",
+    ...({ line: "team", seat: "dev", why: "left" } as const),
   };
   const seen = NOW - JOIN_KEPT_MS - 1;
   assert.equal(stillLeft({ ...d, seen }, "team:dev"), true);
@@ -191,6 +192,7 @@ test("kept: one record a session; gone with its seat and line", (t) => {
     name: "n",
     pid: 1,
     pidStart: "s",
+    ...({ line: "team", seat: "dev", why: "left" } as const),
   };
   j.leave({ ...d, seen: NOW });
   assert.equal(j.get(a), null);

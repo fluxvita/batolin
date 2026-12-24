@@ -33,6 +33,10 @@ export function joinRefusedLine(r: JoinRefused, holder: string | null = null): s
       return `${who} is ${at} no more: ${
         holder === null ? "another session" : `“${seen(holder)}”`
       } took the seat while it was closed; ${again}`;
+    case "rebound":
+      return `${who} is not ${at}: the seat was given to another session (seat rebind); to have it back: batolin join ${at} in it, or ${give}`;
+    case "left":
+      return `${who} is not ${at}: it left the seat itself (batolin leave); batolin join ${at} in it, or a new name, brings it back`;
     case "admin":
       return `${who} is not ${at} again by itself, a seat with management rights; ${again}`;
     case "line_missing":

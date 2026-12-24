@@ -33,12 +33,21 @@ async function otherSeats(ctx: CommandContext, seat: string): Promise<string[] |
   }
 }
 
+type Taken = NonNullable<Joined["taken_from"]>;
+
 interface Joined {
   joined: boolean;
   line: string;
   seat: string;
   recorded?: boolean;
   held_by?: { session_name: string | null; since: string };
+  taken_from?: { session_name: string | null; closed_since: string; queued: number };
+}
+
+/** Whose seat it was: a session closed for long (4.2). */
+function takenFrom({ session_name: by, closed_since: at, queued }: Taken): string {
+  const whose = by === null ? "another session" : `“${visible(by)}”`;
+  return `it was ${whose}'s, closed since ${at}; ${queued} message${queued === 1 ? " waits" : "s wait"} for it`;
 }
 
 export const join: Command = {
@@ -78,6 +87,7 @@ export const join: Command = {
     ctx.emit(r, () =>
       [
         `this session is now seat ${name} on line ${line}`,
+        ...(r.taken_from === undefined ? [] : [takenFrom(r.taken_from)]),
         ...(others === null
           ? []
           : [
@@ -106,10 +116,13 @@ export const leave: Command = {
     const client = await ctx.connect();
     forSessions(client, "leave");
     const r = (await client.request("session.leave", {}, { signal: ctx.signal })) as {
-      left: { line: string; seat: string } | null;
+      left: { line: string; seat: string; waiting?: boolean } | null;
     };
     ctx.emit(r, () => {
       if (r.left === null) return "this session is no seat, and waits for none";
+      if (r.left.waiting === true) {
+        return `this session no longer waits for ${r.left.line}:${r.left.seat}`;
+      }
       const declared = (ctx.env["BATOLIN_SEAT"] ?? "") !== "";
       return [
         `this session left ${r.left.line}:${r.left.seat}, and goes on without a seat; the name and what is queued for it stay`,
