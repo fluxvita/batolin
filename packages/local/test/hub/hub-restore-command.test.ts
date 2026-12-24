@@ -245,6 +245,29 @@ describe("batolin hub restore, before anything is changed", () => {
     assert.deepEqual(p.asked, ["Go on with this clock?"]);
   });
 
+  // Fails if a person who removed an account since the backup is not told that it is back, or cannot
+  // tell its devices from their own when asked which to revoke.
+  it("says that an account removed is back, and whose each device is", async (t) => {
+    const p = place(t, (db) => {
+      db.prepare("INSERT INTO users (id, created) VALUES ('u-bob', '2026-01-01')").run();
+      db.prepare(
+        "INSERT INTO lan_accounts (user_id, name, created) VALUES ('u-bob', 'bob', '2026-01-01')",
+      ).run();
+      for (const [id, name, user] of [
+        ["B".repeat(43), "bobs", "u-bob"],
+        ["C".repeat(43), "mine", admin(db)],
+      ] as const) {
+        device(db, id, user);
+        db.prepare("UPDATE devices SET name = ? WHERE id = ?").run(name, id);
+      }
+    });
+    p.terminal({ "stopped for good": true });
+    const { err } = await p.run();
+    assert.match(err, /- an account removed: valid again, and its devices with it/);
+    assert.match(err, /\d\. bobs, of lan:bob \(last seen never\)/);
+    assert.match(err, /\d\. mine \(last seen never\)/);
+  });
+
   it("names a device with a batolin that takes part again in a line removed", async (t) => {
     const p = place(t, (db) => {
       for (const [id, name, version] of [

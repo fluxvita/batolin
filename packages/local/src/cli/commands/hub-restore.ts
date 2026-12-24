@@ -295,6 +295,8 @@ interface Registered {
   id: string;
   name: string;
   revoked: boolean;
+  /** Whose it is: the account's name. */
+  account: string | null;
   /** Whether it is one of the administrator's. */
   admins: boolean;
   last_seen: number | null;
@@ -308,9 +310,11 @@ function devicesOf(backup: Backup): Registered[] {
     db.deserialize(backup.control);
     const rows = db
       .prepare(
-        `SELECT d.id, d.name, d.revoked_at, d.last_seen, s.version,
+        `SELECT d.id, d.name, d.revoked_at, d.last_seen, s.version, a.name AS account,
            d.user = (SELECT value FROM meta WHERE key = 'lan_admin') AS admins
-         FROM devices d LEFT JOIN lan_device_schemas s ON s.device = d.id ORDER BY d.name, d.id`,
+         FROM devices d LEFT JOIN lan_device_schemas s ON s.device = d.id
+           LEFT JOIN lan_accounts a ON a.user_id = d.user
+         ORDER BY d.name, d.id`,
       )
       .all() as unknown as (Omit<Registered, "revoked" | "admins"> & {
       revoked_at: string | null;
@@ -352,6 +356,7 @@ function summary(backup: Backup, devices: Registered[], me: string): string[] {
     `The backup is of network ${backup.hub.network_id}, made at ${backup.at.toISOString()} by batolin ${visible(backup.batolin)}: administrator ${visible(admin)}, ${n(there.length, "device")}, ${n(lines, "line")}.`,
     "The network goes back to then. What was changed since is not in it, and is to be done again:",
     "- a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again",
+    "- an account removed: valid again, and its devices with it: have those revoked when asked, and remove it again",
     "- a line removed: there again, until its owner removes it again",
     "- a line, an account or a device added: not there; the line stays on its computers and can be shared again",
     "- a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused",
@@ -536,10 +541,10 @@ async function toRevoke(
   if (values["revoke"] === undefined && interactiveHere && rest.length > 0) {
     ctx.stderr.write(
       [
-        "The other devices in the backup, with when each was last seen:",
+        "The other devices in the backup; those of other accounts say whose:",
         ...rest.map(
           (d, i) =>
-            `  ${i + 1}. ${visible(d.name)} (${d.last_seen === null ? "never" : new Date(d.last_seen).toISOString().slice(0, 10)})`,
+            `  ${i + 1}. ${visible(d.name)}${d.admins ? "" : `, of ${d.account === null ? "another account" : `lan:${visible(d.account)}`}`} (last seen ${d.last_seen === null ? "never" : new Date(d.last_seen).toISOString().slice(0, 10)})`,
         ),
         "",
       ].join("\n"),
