@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import type { SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
+import { batolinAllowed } from "../adapters/antigravity/allowed.ts";
 import { AccountLink } from "../cloud/account-link.ts";
 import { CloudLink, type CloudLinkOptions } from "../cloud/cloud-link.ts";
 import { Confirmable } from "../cloud/confirmable.ts";
@@ -119,6 +120,7 @@ import { notTakenIn, spelledDefault } from "./taken-in.ts";
 import { Transcripts } from "./transcripts.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
 import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
+import { WindowListening } from "./window-listening.ts";
 import { seatEnv } from "./writable.ts";
 
 /** local.stop with instances: how long the instances batolin started get to stop (4.14). */
@@ -165,6 +167,8 @@ export class LocalProcess {
   readonly delivery: Delivery | null;
   /** What sessions are told of a line removed under them (4.13): `note(line)` as it goes. */
   readonly lineGone: LineGone | null;
+  /** The conversations that wait for their messages in their window (4.11). */
+  readonly windows: WindowListening | null;
   /** Sessions recorded for seats with no adapter serving them (4.14); null without adapters. */
   readonly recorded: RecordedSessions | null;
   /** Expiry and history cleanup; null without a store. */
@@ -364,8 +368,35 @@ export class LocalProcess {
       });
     }
     this.lineGone = store === null ? null : new LineGone(store);
+    // The conversations that wait for their messages in their window (4.11, decision 0050).
+    const windows =
+      store === null
+        ? null
+        : new WindowListening({
+            on: (line, seat) => {
+              const i = store.identities.seat(line, seat)?.instance ?? null;
+              if (i === null || i.ended !== null || i.host === null || i.sessionId === null) {
+                return false;
+              }
+              return store.windowListens.of(i.host, i.sessionId) !== null;
+            },
+            began: (line, seat) => this.states?.listening(line, seat),
+            look: (line, seat) => this.delivery?.pushFor(line, seat),
+            ...(extra.takeInMs === undefined ? {} : { takeInMs: extra.takeInMs }),
+          });
+    this.windows = windows;
+    if (this.states !== null && windows !== null) {
+      this.states.listens = (line, seat) => windows.waits(line, seat);
+    }
     this.callers = new Callers({
       lineGone: (session) => this.lineGone?.take(session) ?? null,
+      ...(windows === null || store === null
+        ? {}
+        : {
+            windows,
+            windowListens: store.windowListens,
+            batolinAllowed: extra.batolinAllowed ?? (() => batolinAllowed()),
+          }),
       upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
       hostOff: hostOffWith(() => extra.config?.view().config ?? null, this.declarations),
       hintless: hintlessWith(this.declarations),
@@ -628,6 +659,7 @@ export class LocalProcess {
             pushed: (line, seat) => this.states?.pushed(line, seat),
             adapterObservedAt: (line, seat) => this.states?.adapterObservedAt(line, seat) ?? null,
             lineGone: (conn) => this.lineGone?.take(this.callers.hostSessionOf(conn)) ?? null,
+            ...(windows === null ? {} : { windows }),
             ...(extra.gather === undefined ? {} : { gather: extra.gather }),
             log: (line) => log.write(line),
           });
@@ -1165,6 +1197,7 @@ export class LocalProcess {
         reservedRefusal: () => this.callers.reservedRefusal(),
         retiring: (conn) => {
           this.delivery?.connRetiring(conn);
+          this.callers.connRetiring(conn);
           this.status?.connRetiring(conn);
         },
         requests: new Map([
@@ -1346,6 +1379,7 @@ export class LocalProcess {
           ...(this.adapters?.streams() ?? []),
           ...(this.transcripts?.streams() ?? []),
           ...(this.localFollow?.streams() ?? []),
+          ...this.callers.streams(),
           ...(extra.streams ?? []),
         ]),
       },
@@ -1606,6 +1640,7 @@ export class LocalProcess {
         // Takes waiting at idle answer now (empty), so they do not hold the shutdown up; what
         // is written meanwhile is still handed over.
         this.delivery?.endWaits();
+        this.windows?.stop();
         // 4.13: nothing builtin is started from here on; the streams end, then the builtin
         // adapters are stopped (SIGTERM, SIGKILL after 10 s) while their connections are still
         // up, then the connections and the endpoint close and the store is written.
@@ -1727,6 +1762,10 @@ export interface Registry {
   truncateBytes: () => number;
   /** How long messages wait to go together (4.6; default GATHER_MS; tests). */
   gather: GatherMs;
+  /** How long what woke a window may take to be taken there (default TAKE_IN_MS; tests). */
+  takeInMs: number;
+  /** Whether agy lets batolin's commands run unasked (default: its settings.json; tests). */
+  batolinAllowed: () => boolean;
   /** The timers the line events' periodic check runs on (tests; null: none). */
   lineCheckTimers: LineEventsOptions["timers"];
   /** The frame a page of msg.recent or log.query fits in (default LIMITS.frame; tests). */

@@ -13,6 +13,7 @@ import { Messaging, type NewDelivery } from "./messaging.ts";
 import { MIGRATIONS } from "./schema.ts";
 import { UsageRecords, WAKES_KEPT_MS } from "./usage.ts";
 import { CloudHolds, WildcardNames } from "./wildcard-names.ts";
+import { WindowListens } from "./window-listens.ts";
 
 export { StoreError } from "../../sqlite.ts";
 
@@ -149,6 +150,8 @@ export class Store {
   readonly joins: Joins;
   /** The sessions a line was removed under, and whether they were told (4.13). */
   readonly lineGone: LineGoneNotes;
+  /** The conversations that wait for their messages in their window (4.11). */
+  readonly windowListens: WindowListens;
   /** The launcher's records (4.8). */
   readonly launcher: LauncherRecords;
   /** Subscriptions, caps, deliveries and host tags (4.4, 4.6, 4.10). */
@@ -186,6 +189,7 @@ export class Store {
     this.launcher = new LauncherRecords(db);
     this.joins = new Joins(db);
     this.lineGone = new LineGoneNotes(db);
+    this.windowListens = new WindowListens(db);
     this.messaging = new Messaging(db, now);
     this.usage = new UsageRecords(db, now);
     this.cloudLines = new CloudLines(db, now);

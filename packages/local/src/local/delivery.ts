@@ -32,6 +32,7 @@ import { BUSY } from "./states.ts";
 import type { Handed, Delivery as Row } from "./store/messaging.ts";
 import { type RunEvent, type Store, type StoredMessage, urgentFields } from "./store/store.ts";
 import { NO_USAGE_LIMITS, type UsageLimits, wakes } from "./usage.ts";
+import type { WindowListening } from "./window-listening.ts";
 
 /** inbox.ack: this many failures in a row stop a delivery at `failed` (4.14, initial value). */
 export const MAX_ATTEMPTS = 3;
@@ -114,6 +115,8 @@ export interface DeliveryOptions {
    * or null: a report observed after a push shows whether the state has caught up with it.
    */
   adapterObservedAt?: (line: string, seat: string) => number | null;
+  /** The seats whose conversation waits for its messages in its window (4.11, 0050). */
+  windows?: Pick<WindowListening, "gate" | "takesTurns" | "turn">;
   /** How long messages wait for each other (default GATHER_MS; tests). */
   gather?: GatherMs;
   /** How long a seat's pushes wait after a failed attempt (default RETRY_MS; tests). */
@@ -401,6 +404,8 @@ export class Delivery {
     const caps = instance?.capabilities;
     // The take path cannot insert in the middle of a turn: now goes as turn (4.14).
     const can = new Set<DeliveryMode>((caps?.take ?? []).map((m) => (m === "now" ? "turn" : m)));
+    // 4.11: a window that waits, or was woken for them, takes at its turn's start what wakes it.
+    if (at === "turn_start" && this.o.windows?.takesTurns(line, seat) === true) can.add("turn");
     const candidates: Candidate[] = [];
     // One answer per sender while the batch is formed (4.6 item 5).
     const cache = new Map<string, LimitName | null>();
@@ -539,7 +544,7 @@ export class Delivery {
     if (state !== "idle") {
       this.woken.delete(`${line}\u0000${seat}`);
       this.quiet.delete(`${line}\u0000${seat}`);
-    }
+    } else this.o.windows?.turn(line, seat, "ended");
     this.pushFor(line, seat);
   }
 
@@ -680,6 +685,14 @@ export class Delivery {
       if (next === undefined) return;
       if (typeof next === "number") {
         this.lookLater(k, next);
+        return;
+      }
+      // 4.11: open in a window that waits, the window is woken for it, and takes it itself.
+      const gate =
+        this.o.windows?.gate(line, seat, idle, () => this.usage.wake(line, seat, next.senders)) ??
+        "push";
+      if (gate !== "push") {
+        if (gate !== "leave") this.lookLater(k, gate.ms);
         return;
       }
       // An urgent one goes ahead of what waits; the rest waits on.
@@ -970,6 +983,7 @@ export class Delivery {
     const awaitsAck =
       this.o.store.identities.seat(line, seat)?.instance?.capabilities.confirms === true;
     for (const h of r.handed) this.reserved.add(key(h.messageId, h.seat));
+    if (at === "turn_start") this.o.windows?.turn(line, seat, "taken");
     return new Written({ batches: r.batches, more: r.more }, (ok) => {
       for (const h of r.handed) this.reserved.delete(key(h.messageId, h.seat));
       // Not written: everything stays queued. Written: handed over at that moment (4.14), even

@@ -92,6 +92,11 @@ interface Tracked {
   own: OwnReport | null;
   /** A hook reports turns for this instance: it has sent a turn start or end. */
   hookTurns: boolean;
+  /**
+   * Its conversation waits for its messages in its window (4.11): that command is what the host
+   * says is still in the background. Until the next turn starts.
+   */
+  listened: boolean;
   /** Background tasks the hook reported at the end of the last turn (null: in a turn, or none). */
   tasksAtTurnEnd: number | null;
   /** When the host started reporting idle without a hook to confirm it. */
@@ -188,6 +193,9 @@ export class States {
   private stopped = false;
   private readonly listeners = new Set<(view: StateView) => void>();
   private readonly reportListeners = new Set<(line: string, seat: string) => void>();
+
+  /** Whether a command of the seat's waits in its window now (WindowListening.waits, 4.11). */
+  listens: ((line: string, seat: string) => boolean) | null = null;
 
   constructor(options: StatesOptions) {
     this.o = options;
@@ -291,6 +299,15 @@ export class States {
       t.cycle = "none";
       this.set(t, "unknown");
     }
+  }
+
+  /** A command of the seat's waits in its window from now on (4.11): that is not work of its. */
+  listening(line: string, seat: string): void {
+    const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
+    if (instance === null || instance.ended !== null) return;
+    const t = this.track(line, seat, instance);
+    t.listened = true;
+    this.synthesize(t);
   }
 
   /**
@@ -431,7 +448,11 @@ export class States {
         this.turnStart(t);
         t.lastTurnStart = seq;
       }
-      if (own.turn === "end") t.lastTurnEnd = seq;
+      if (own.turn === "end") {
+        t.lastTurnEnd = seq;
+        // Told by whether the command waits now, at the turn's end: no other end corrects it.
+        t.listened = this.listens?.(line, seat) === true;
+      }
       // 4.16: a turn a host error ended; cleared by a newer turn start, or a newer turn end
       // without an error (a turn happened, even if its start was not reported).
       if (own.turn === "end" && own.error !== null) {
@@ -523,6 +544,9 @@ export class States {
     }
     switch (a.hostStatus) {
       case "busy":
+        // Only something in the background, and that is its own wait (4.11).
+        if (t.listened && a.hostState === "idle" && t.hostError === null)
+          return this.idleOrRunning(t);
         this.clearIdleTimer(t);
         // A busy report from before the turn ended with a host error is behind it.
         return t.hostError !== null ? "blocked" : "working";
@@ -577,7 +601,7 @@ export class States {
     }
     if (t.hookTurns) {
       this.clearIdleTimer(t);
-      return t.tasksAtTurnEnd === 0 ? "idle" : "running";
+      return t.tasksAtTurnEnd === 0 || t.listened ? "idle" : "running";
     }
     const now = this.now();
     if (t.idleSince === null) t.idleSince = now;
@@ -661,6 +685,7 @@ export class States {
    */
   private turnStart(t: Tracked): void {
     t.tasksAtTurnEnd = null;
+    t.listened = false;
     this.o.store.messaging.markTurnSeen(t.line, t.seat, new Date(this.now()).toISOString());
     t.hookTurnInCycle = true;
   }
@@ -731,6 +756,7 @@ export class States {
       adapter: null,
       own: null,
       hookTurns: false,
+      listened: false,
       tasksAtTurnEnd: null,
       idleSince: null,
       idleTimer: null,
