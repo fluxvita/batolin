@@ -630,15 +630,20 @@ export class ControlPlane implements ControlView {
     const taken = this.db.prepare("SELECT 1 FROM lines WHERE name = ?").get(line.name);
     // In use: whose is not said (5.10).
     if (taken !== undefined) throw new ControlError("line_taken", "the line name is in use");
-    // A name used before goes on from the removed line's version (decision 0047).
+    // A name used before goes on from the removed line's version (decision 0047); on a hub restored
+    // from a backup, any line from where the restore put it (0052).
     const before = this.db
-      .prepare("SELECT version FROM removed_lines WHERE line = ?")
-      .get(line.name) as { version: number } | undefined;
+      .prepare(
+        `SELECT max(version) AS version FROM (
+           SELECT version FROM removed_lines WHERE line = ?
+           UNION ALL SELECT version FROM versions_floor)`,
+      )
+      .get(line.name) as { version: number | null };
     this.db
       .prepare(
         "INSERT INTO lines (name, owner, version, rules_version, created) VALUES (?, ?, ?, ?, ?)",
       )
-      .run(line.name, user, Number(before?.version ?? 0) + 1, newRulesVersion(), ts);
+      .run(line.name, user, Number(before.version ?? 0) + 1, newRulesVersion(), ts);
     this.db
       .prepare("INSERT INTO line_rules (line, text, adopted) VALUES (?, ?, ?)")
       .run(line.name, line.rules, ts);

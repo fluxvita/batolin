@@ -62,7 +62,7 @@ it("every table of a hub is handed over, or left behind by name", async (t) => {
  * is refused before (decision 0040). So when the list changes, a migration goes with it, one that
  * changes no table if need be (storage.ts NAME_HOLDS_HANDED_OVER), and both are written here.
  */
-const SINCE = { core: 17, lan: 6, relay: 5 };
+const SINCE = { core: 18, lan: 6, relay: 5 };
 const LIST: readonly string[] = [
   "control.users",
   "control.user_ids",
@@ -78,6 +78,7 @@ const LIST: readonly string[] = [
   "control.name_holders",
   "control.name_holds",
   "control.removed_lines",
+  "control.versions_floor",
   "control.subscriptions",
   "control.user_notices",
   "control.notice_counters",

@@ -43,7 +43,7 @@ export class BackupError extends Error {}
 /** The tables of control.db a backup keeps; every other one is emptied in it. */
 export const BACKED_UP: ReadonlySet<string> = new Set([
   ...["meta", "users", "user_ids", "lan_accounts", "devices", "confirm_keys"],
-  ...["lines", "line_rules", "collaborators", "device_lines", "removed_lines"],
+  ...["lines", "line_rules", "collaborators", "device_lines", "removed_lines", "versions_floor"],
   ...["names", "name_holders", "name_holds", "subscriptions"],
   ...["user_notices", "notice_counters", "device_notice_cursors", "notices_numbering"],
 ]);
