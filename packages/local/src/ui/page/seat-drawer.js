@@ -72,6 +72,8 @@ export function createSeatDrawerController(deps) {
   const expandedFallbackKeys = new Set();
   /** @type {Map<HTMLDetailsElement, import("./graph.js").TranscriptItem[]>} */
   let renderedFoldSteps = new Map();
+  let lastRenderWasLive = false;
+  let txRenderGen = 0;
   /** @type {HTMLElement | null} */
   let lastFocusBeforeLinkConfirm = null;
   let linkConfirmOpen = false;
@@ -272,6 +274,8 @@ export function createSeatDrawerController(deps) {
     expandedStepEntries.clear();
     expandedFallbackKeys.clear();
     renderedFoldSteps.clear();
+    lastRenderWasLive = false;
+    txRenderGen += 1;
   }
 
   /** Resolves the line currently held by the drawer (defaults to the active canvas line). */
@@ -532,6 +536,9 @@ export function createSeatDrawerController(deps) {
       if (nextSig === lastTxSig) return;
       lastTxSig = nextSig;
       lastTxSeat = seat;
+      renderedFoldSteps.clear();
+      lastRenderWasLive = false;
+      txRenderGen += 1;
       notice.hidden = false;
       notice.className = "tx-notice is-warn";
       notice.replaceChildren(
@@ -550,6 +557,9 @@ export function createSeatDrawerController(deps) {
       if (nextSig === lastTxSig) return;
       lastTxSig = nextSig;
       lastTxSeat = seat;
+      renderedFoldSteps.clear();
+      lastRenderWasLive = false;
+      txRenderGen += 1;
       notice.hidden = false;
       notice.className = "tx-notice";
       const msg =
@@ -593,11 +603,15 @@ export function createSeatDrawerController(deps) {
     const fallbackKeyOf = (entry) => `${entry.at}|${entry.kind}|${entry.tool ?? ""}|${entry.text}`;
 
     // Snapshot live <details> open states before rebuilding DOM (guards against Chromium's async toggle task).
+    // Use `lastRenderWasLive` (the source that produced `renderedFoldSteps`), not only the upcoming
+    // `usingLiveEntries`, so a pre-toggle click on a fallback fold is captured into `expandedFallbackKeys`
+    // before a fallback->live redraw (or a live->fallback redraw) replaces the entry object references (#622).
+    const snapshotUsesFallbackKeys = !lastRenderWasLive || !usingLiveEntries;
     for (const [detEl, foldEntries] of renderedFoldSteps) {
       if (detEl.open) {
         for (const e of foldEntries) {
           expandedStepEntries.add(e);
-          if (!usingLiveEntries) expandedFallbackKeys.add(fallbackKeyOf(e));
+          if (snapshotUsesFallbackKeys) expandedFallbackKeys.add(fallbackKeyOf(e));
         }
       } else {
         for (const e of foldEntries) {
@@ -613,6 +627,8 @@ export function createSeatDrawerController(deps) {
       }
     }
     renderedFoldSteps = new Map();
+    lastRenderWasLive = usingLiveEntries;
+    const renderGen = ++txRenderGen;
 
     const turns = groupTranscriptTurns(rawEntries, { isWorking });
     const kindLabel = {
@@ -723,6 +739,7 @@ export function createSeatDrawerController(deps) {
       }
       renderedFoldSteps.set(det, foldEntries);
       det.addEventListener("toggle", () => {
+        if (renderGen !== txRenderGen) return;
         if (det.open) {
           for (const e of foldEntries) {
             expandedStepEntries.add(e);
@@ -803,6 +820,9 @@ export function createSeatDrawerController(deps) {
           hasItems = true;
         }
         if (hasItems) items.push(turnLi);
+      }
+      if (usingLiveEntries && expandedFallbackKeys.size > 0) {
+        expandedFallbackKeys.clear();
       }
     } else if (filter === "tools") {
       for (const turn of turns) {

@@ -2835,6 +2835,148 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
+  it("preserves pre-toggle fold open/close state across fallback-to-live and live-to-fallback source transitions (#622)", async () => {
+    const dom = installFakeDom([
+      "drawer-tx-list",
+      "drawer-tx-notice",
+      "drawer-tx-scope",
+      "drawer-tx-badge",
+    ]);
+    try {
+      const { createSeatDrawerController } = await import("../src/ui/page/seat-drawer.js");
+      const rawFallback = [
+        { at: "2026-12-24T10:00:00Z", kind: "user", text: "Check build" },
+        { at: "2026-12-24T10:00:05Z", kind: "tool_call", tool: "run_command", text: "pnpm build" },
+        { at: "2026-12-24T10:00:08Z", kind: "tool_result", tool: "run_command", text: "ok" },
+        { at: "2026-12-24T10:00:10Z", kind: "assistant", text: "Build succeeded." },
+      ];
+      /** @type {Array<{ at: string, kind: string, tool: string | null, text: string }>} */
+      const liveEntries: Array<{ at: string; kind: string; tool: string | null; text: string }> =
+        [];
+      const seatObj = {
+        seat: "coder",
+        state: "working",
+        device_name: "mac",
+        user: "alice",
+        signals: { transcript: rawFallback },
+      };
+      const page = {
+        line: "line-a",
+        queueLine: "line-a",
+        queueSeat: "coder",
+        localDevice: "mac",
+        me: "alice",
+        transcriptFilter: "chat",
+        transcriptEntries: liveEntries,
+        transcriptError: null,
+        transcriptId: null,
+        transcriptSeat: "coder",
+        nextId: 1,
+        connected: true,
+        status: { objects: new Map([["coder", seatObj]]) },
+        allLines: new Map(),
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        sendWs: () => true,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      const list = dom.el("drawer-tx-list");
+      // 1. Initial render from non-live status fallback (`page.transcriptEntries` is empty).
+      drawerCtrl.renderSeatTranscript();
+      const fallbackFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.ok(fallbackFold !== undefined);
+      assert.equal(fallbackFold.open, false);
+
+      // 2. Simulate a user click opening the fold BEFORE Chromium fires the async `toggle` event.
+      fallbackFold.open = true;
+
+      // 3. First live batch arrives from `seat.transcript.follow` with fresh object references.
+      liveEntries.push(
+        { at: "2026-12-24T10:00:00Z", kind: "user", tool: null, text: "Check build" },
+        { at: "2026-12-24T10:00:05Z", kind: "tool_call", tool: "run_command", text: "pnpm build" },
+        { at: "2026-12-24T10:00:08Z", kind: "tool_result", tool: "run_command", text: "ok" },
+        { at: "2026-12-24T10:00:10Z", kind: "assistant", tool: null, text: "Build succeeded." },
+      );
+      drawerCtrl.renderSeatTranscript();
+
+      const liveFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.ok(liveFold !== undefined);
+      assert.equal(
+        liveFold.open,
+        true,
+        "pre-toggle fallback click must survive fallback-to-live redraw with fresh live entry objects",
+      );
+
+      // 4. Stale delayed `toggle` firing on the detached fallback <details> must not overwrite live state.
+      fallbackFold.open = false;
+      fallbackFold.listeners["toggle"]?.[0]?.({});
+
+      // 5. Subsequent live append must still keep the fold open.
+      liveEntries.push({ at: "2026-12-24T10:00:15Z", kind: "user", tool: null, text: "Run tests" });
+      drawerCtrl.renderSeatTranscript();
+      const liveFoldAfterAppend = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(
+        liveFoldAfterAppend?.open,
+        true,
+        "fold relayed from fallback to live must stay open across subsequent live appends",
+      );
+
+      // 6. Live-to-fallback transition (e.g. reconnect clearing live entries) also preserves open state.
+      liveEntries.length = 0;
+      drawerCtrl.renderSeatTranscript();
+      const backToFallbackFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(
+        backToFallbackFold?.open,
+        true,
+        "open live fold must stay open when source falls back to status transcript",
+      );
+
+      // 7. Pre-toggle collapse on fallback survives returning to live again.
+      assert.ok(backToFallbackFold !== undefined);
+      backToFallbackFold.open = false;
+      liveEntries.push(
+        { at: "2026-12-24T10:00:00Z", kind: "user", tool: null, text: "Check build" },
+        { at: "2026-12-24T10:00:05Z", kind: "tool_call", tool: "run_command", text: "pnpm build" },
+        { at: "2026-12-24T10:00:08Z", kind: "tool_result", tool: "run_command", text: "ok" },
+        { at: "2026-12-24T10:00:10Z", kind: "assistant", tool: null, text: "Build succeeded." },
+      );
+      drawerCtrl.renderSeatTranscript();
+      const closedLiveFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(
+        closedLiveFold?.open,
+        false,
+        "pre-toggle collapse on fallback must stay closed after returning to live",
+      );
+    } finally {
+      dom.restore();
+    }
+  });
+
   it("escapes control and bidi characters in dynamic titles across views", async () => {
     const dom = installFakeDom(["accounts", "triage-dock", "needs-pill"]);
     try {
