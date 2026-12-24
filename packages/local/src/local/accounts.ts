@@ -16,6 +16,7 @@
 // Only the adapter's `account_env` variables are taken, as the rest of config.json's checks: a
 // guardrail (4.15).
 
+import { createHash } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -126,6 +127,8 @@ const SEAT_ADD_PARAMS: ReadonlySet<string> = new Set([
   "env_pass",
   "replace",
   "check",
+  "limited",
+  "sha256",
 ]);
 
 function isDirectory(path: string): boolean {
@@ -188,7 +191,12 @@ function bad(message: string): ProtocolError {
 }
 
 /** Creates `name` in `dir` with `text` only if nothing is there (a hard link from a temp file). */
-function createNew(dir: string, name: string, text: string): void {
+function createNew(
+  dir: string,
+  name: string,
+  text: string,
+  meanwhile: (what: string) => ProtocolError,
+): void {
   const temp = join(dir, `.${name}.${process.pid}.${Date.now()}.tmp`);
   const fd = openOwnFile(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL);
   try {
@@ -201,7 +209,7 @@ function createNew(dir: string, name: string, text: string): void {
       linkSync(temp, join(dir, name));
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "EEXIST") {
-        throw bad(`${name} appeared meanwhile: try again`);
+        throw meanwhile(`${name} appeared meanwhile`);
       }
       throw err;
     }
@@ -212,6 +220,31 @@ function createNew(dir: string, name: string, text: string): void {
       // Gone already.
     }
   }
+}
+
+/**
+ * What a declaration was looked at with (4.14 seat.add, seat.remove): it and config.json as it is
+ * (null: none there), so that what a person agreed to is what is written.
+ */
+function seenHash(declaration: unknown, file: string | null): string {
+  return createHash("sha256")
+    .update(JSON.stringify([declaration, file]))
+    .digest("hex");
+}
+
+/** A request's `sha256` (seenHash's), or undefined; any other than one is refused. */
+function sha256Of(value: unknown): string | undefined {
+  if (value === undefined || (typeof value === "string" && /^[0-9a-f]{64}$/.test(value))) {
+    return value;
+  }
+  throw bad("sha256 must be the one the check gave");
+}
+
+function changedSince(): ProtocolError {
+  return new ProtocolError(
+    "file_changed",
+    `${FILE} is not as it was when this was shown: look at it again`,
+  );
 }
 
 /** What config.json is changed with (configEditor). */
@@ -237,13 +270,15 @@ export function configEditor(o: ConfigEditOptions) {
    * for none); the result checked whole, written only if the file is still as read, the old one
    * backed up, adopted at once. `onMissing`: the document of a new file (null: none written).
    * Refused (bad_request) when the file is not adopted as it is, or would not be valid. `dry`:
-   * all of that but the writing.
+   * all of that but the writing. `meanwhile`: what is thrown when the file changed since it was
+   * read.
    */
   const editDoc = (
-    change: (read: Config) => ((doc: Record<string, unknown>) => void) | null,
+    change: (read: Config, text: string) => ((doc: Record<string, unknown>) => void) | null,
     onMissing: () => Record<string, unknown> | null,
     check: (config: Config) => string | null = () => null,
     dry = false,
+    meanwhile = (what: string) => bad(`${what}: try again`),
   ): { changed: boolean; backup: string | null } => {
     if (!present() && !o.adoption.wasAdopted(FILE)) {
       const doc = onMissing();
@@ -256,7 +291,7 @@ export function configEditor(o: ConfigEditOptions) {
       const why = check(fresh.config);
       if (why !== null) throw bad(why);
       if (dry) return { changed: false, backup: null };
-      createNew(o.home, FILE, text);
+      createNew(o.home, FILE, text, meanwhile);
       o.config.view();
       return { changed: true, backup: null };
     }
@@ -267,14 +302,14 @@ export function configEditor(o: ConfigEditOptions) {
       );
     }
     const before = readOwnFile(join(o.home, FILE));
-    if (before === null) throw bad(`${FILE} went meanwhile: try again`);
+    if (before === null) throw meanwhile(`${FILE} went meanwhile`);
     // The list changed is the file's as read now, not the adopted one: an entry someone added
     // since it was adopted is kept.
     const read = validateConfig(before, FILE).config;
     if (read === null) {
       throw bad(`${FILE} is not valid as it is now (batolin rules check says why): fix it first`);
     }
-    const apply = change(read);
+    const apply = change(read, before);
     if (apply === null) return { changed: false, backup: null };
     const doc = JSON.parse(before) as Record<string, unknown>;
     apply(doc);
@@ -288,8 +323,7 @@ export function configEditor(o: ConfigEditOptions) {
     if (dry) return { changed: false, backup: null };
     o.beforeWrite?.();
     // Changed by someone else since it was read: not written over.
-    if (readOwnFile(join(o.home, FILE)) !== before)
-      throw bad(`${FILE} changed meanwhile: try again`);
+    if (readOwnFile(join(o.home, FILE)) !== before) throw meanwhile(`${FILE} changed meanwhile`);
     replaceOwnFile(o.home, BACKUP, before);
     replaceOwnFile(o.home, FILE, text);
     o.config.view();
@@ -429,14 +463,23 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
    * caller but an operator: only what sessionSeatProblem allows, its dsh profile one that is
    * there; else not_allowed. `check: true`: every check but that of the profile (which the
    * command line makes next), and nothing written.
+   *
+   * `limited: true`, an operator's connection that asks for a session's limits (batolin ui, decision
+   * 0051): the same check, and besides, a permission mode written out for a host that has one that
+   * asks (none written is the account's own, which may skip the asking), the dsh profile there at
+   * the check already, and `sha256` given to write.
    */
   const seatAdd = (ctx: RequestContext) => {
     setupCallerOnly(ctx.caller, "seat.add");
     const { id: _id, op: _op, ...fields } = ctx.request.frame as Record<string, unknown>;
     const unknown = Object.keys(fields).find((k) => !SEAT_ADD_PARAMS.has(k));
     if (unknown !== undefined) throw bad(`seat.add takes no ${unknown}`);
-    const { check, ...f } = fields;
+    const { check, limited, sha256, ...f } = fields;
     if (check !== undefined && typeof check !== "boolean") throw bad("check must be true or false");
+    if (limited !== undefined && typeof limited !== "boolean") {
+      throw bad("limited must be true or false");
+    }
+    const seen = sha256Of(sha256);
     const dry = check === true;
     const { name, host, account } = f;
     const line = f["line"] ?? "default";
@@ -446,20 +489,32 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     if (account !== undefined && (typeof account !== "string" || !isAbsolute(account))) {
       throw bad("account must be an absolute path");
     }
-    const session = ctx.caller.kind !== "operator";
+    const page = ctx.caller.kind === "operator" && limited === true;
+    const session = ctx.caller.kind !== "operator" || page;
     const refuse = (why: string) =>
       new ProtocolError("not_allowed", `${why}: run batolin seat add in your own terminal`);
     const facts = o.seatFacts?.(host) ?? builtinSeatFacts(host);
     const taken = o.configured?.() ?? [];
     if (session) {
       const config = o.config.view().config;
-      const why = sessionSeatProblem(f, {
-        facts,
-        accounts: taken,
-        defaultDir: accountDir(host, {}),
-        wildcards: config?.wildcards ?? [],
-      });
+      const why = sessionSeatProblem(
+        f,
+        {
+          facts,
+          accounts: taken,
+          defaultDir: accountDir(host, {}),
+          wildcards: config?.wildcards ?? [],
+        },
+        page ? "the page" : undefined,
+      );
       if (why !== null) throw refuse(why);
+    }
+    if (page) {
+      if (!dry && seen === undefined) throw bad("limited: give the sha256 the check gave");
+      const asks = facts?.session_permission_modes?.includes("manual") === true;
+      if (asks && f["permission_mode"] === undefined) {
+        throw bad(`permission_mode must be given for ${host}: none is the account's own default`);
+      }
     }
     // The account: the host's account variable in start.env, and nothing else (4.15).
     const accountEnv: Env = {};
@@ -476,7 +531,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     }
     const argv = f["argv"] ?? defaultArgv(host, undefined, session);
     if (argv === null) throw bad(`${host} has no default command: argv must be given`);
-    if (session && host === "dsh" && !dry) {
+    if (session && host === "dsh" && (!dry || page)) {
       const dir = join(accountDir(host, accountEnv) ?? "", "profiles", (argv as string[])[2] ?? "");
       if (!isDirectory(dir)) throw refuse(`there is no dsh profile at ${dir}`);
     }
@@ -501,19 +556,34 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       const s = (e ?? {}) as Record<string, unknown>;
       return s["name"] === name && (s["line"] ?? "default") === line;
     };
-    return editDoc(
-      () => (doc) => {
-        const seats = [...((doc["seats"] ?? []) as unknown[])];
-        const at = seats.findIndex(same);
-        if (at < 0) seats.push(seat);
-        else if (f["replace"] === true) seats[at] = seat;
-        else throw bad(`${line}:${name} is declared already (--replace writes over it)`);
-        doc["seats"] = seats;
+    let hash = "";
+    const look = (file: string | null) => {
+      hash = seenHash(seat, file);
+      if (seen !== undefined && seen !== hash) throw changedSince();
+    };
+    const done = editDoc(
+      (_read, text) => {
+        look(text);
+        return add;
       },
-      () => ({ version: 1, seats: [seat] }),
+      () => {
+        look(null);
+        return { version: 1, seats: [seat] };
+      },
       (config) => o.hostCheck?.(config, host) ?? null,
       dry,
+      seen === undefined ? undefined : changedSince,
     );
+    return { ...done, declaration: seat, sha256: hash };
+
+    function add(doc: Record<string, unknown>): void {
+      const seats = [...((doc["seats"] ?? []) as unknown[])];
+      const at = seats.findIndex(same);
+      if (at < 0) seats.push(seat);
+      else if (f["replace"] === true) seats[at] = seat;
+      else throw bad(`${line}:${name} is declared already (--replace writes over it)`);
+      doc["seats"] = seats;
+    }
   };
 
   return [
