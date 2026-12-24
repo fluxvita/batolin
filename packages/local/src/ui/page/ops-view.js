@@ -12,6 +12,7 @@ import { hostIconName, iconEl } from "./icons.js";
 import { doctorGroups, lineChange, logRow, queueStale, rulesView } from "./model.js";
 import { triggerShake } from "./motion.js";
 import { textElement, visible } from "./text.js";
+import { matchLocalAccountQuota } from "./threads.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -1025,6 +1026,9 @@ export function createOpsViewController(deps) {
     const adapters = Array.isArray(page.localRawStatus?.["adapters"])
       ? page.localRawStatus["adapters"]
       : [];
+    const liveAccounts = Array.isArray(page.localRawStatus?.["accounts"])
+      ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["accounts"])
+      : [];
 
     const nodes = [];
     for (const [host, items] of byHost) {
@@ -1036,11 +1040,19 @@ export function createOpsViewController(deps) {
         const hookStr = typeof acc.hook === "string" ? acc.hook : "";
         const hookOk = hookStr.includes("installed") && !hookStr.includes("not");
         const sessRaw = acc.sessions !== undefined ? String(acc.sessions) : "";
+        const quotaInfo = matchLocalAccountQuota(
+          host,
+          dir !== "" ? dir : null,
+          null,
+          liveAccounts,
+          Date.now(),
+          { allowSingleLogin: dir === "" },
+        );
 
         const row = document.createElement("div");
         row.className = "acct-row-item";
         row.title = visible(
-          `${host} · ${dir || "single"} · ${hookStr || "unknown"} · ${sessRaw || "none"}`,
+          `${host} · ${dir || "single"} · ${hookStr || "unknown"} · ${sessRaw || "none"}${quotaInfo ? ` · ${quotaInfo.detail}` : " · Quota unreported"}`,
         );
 
         const left = document.createElement("div");
@@ -1069,6 +1081,24 @@ export function createOpsViewController(deps) {
           warnTag.append(iconEl(document, "alert", { size: 9 }));
           right.append(warnTag);
         }
+        const qCls =
+          quotaInfo !== null && (quotaInfo.state === "limited" || quotaInfo.level === "at")
+            ? "acct-tag is-bad"
+            : quotaInfo !== null && quotaInfo.level === "near"
+              ? "acct-tag is-warn"
+              : quotaInfo !== null && quotaInfo.state === "known"
+                ? "acct-tag is-ok"
+                : "acct-tag is-muted";
+        const qText =
+          quotaInfo !== null && (quotaInfo.state === "known" || quotaInfo.state === "limited")
+            ? quotaInfo.age
+              ? `${quotaInfo.summary} · ${quotaInfo.age}`
+              : quotaInfo.summary
+            : "unreported";
+        const qTag = t("span", qText, { className: qCls });
+        qTag.setAttribute("data-acct-quota", "1");
+        qTag.title = visible(quotaInfo?.detail ?? "Quota unreported");
+        right.append(qTag);
         right.append(t("span", sessRaw || "—", { className: "acct-tag" }));
 
         const rmBtn = document.createElement("button");

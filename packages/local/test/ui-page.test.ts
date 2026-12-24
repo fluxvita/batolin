@@ -8,6 +8,8 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import type { AccountStatus } from "../src/local/admin.ts";
+import type { SeatSignals } from "../src/local/signals.ts";
 import { uiAssets } from "../src/ui/assets.ts";
 import {
   call,
@@ -46,10 +48,11 @@ import {
   parseRulesCheckJudged,
 } from "../src/ui/page/ops-view.js";
 import { pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
+import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
 import { createPopoversController } from "../src/ui/page/popovers.js";
 import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
 import { formatDurationShort, renderPlainText, visible } from "../src/ui/page/text.js";
-import { normalizeDecisionInbox } from "../src/ui/page/threads.js";
+import { normalizeDecisionInbox, sharedResourceGraph } from "../src/ui/page/threads.js";
 import { renderTimelineRail } from "../src/ui/page/timeline-rail.js";
 import { renderTriageDock } from "../src/ui/page/triage-dock.js";
 
@@ -899,6 +902,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       toggle: (c: string, force?: boolean) => void;
     };
     parentNode: FakeEl | null;
+    style: Record<string, string>;
     readonly nextElementSibling: FakeEl | null;
     appendChild: (n: FakeEl) => FakeEl;
     append: (...ns: FakeEl[]) => void;
@@ -942,6 +946,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         tabIndex: 0,
         scrollTop: 0,
         dataset: {},
+        style: {},
         attrs: {},
         children: [],
         get childNodes() {
@@ -4607,6 +4612,522 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const win = g["window"] as Record<string, unknown> | undefined;
       if (win !== undefined && prevMatchMedia !== undefined) win["matchMedia"] = prevMatchMedia;
       g["requestAnimationFrame"] = prevRaf;
+      dom.restore();
+    }
+  });
+
+  it("shows unreported with zero percentages and zero bars across overview, resource cards, and Ops when no quota source exists, and omits P1 on unprioritized blocked seats (#646)", () => {
+    const dom = installFakeDom([
+      "territory-viewport",
+      "territory-graph",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "attention-swimlane",
+      "canvas-stage",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+      "cosmos-viewport",
+      "cosmos-stage",
+      "cosmos-tooltip",
+      "accounts",
+    ]);
+    try {
+      const tvp = dom.el("territory-viewport") as unknown as Record<string, unknown>;
+      tvp["clientWidth"] = 1200;
+      tvp["getBoundingClientRect"] = () => ({ left: 0, top: 0, width: 1200, height: 600 });
+      const cvp = dom.el("cosmos-viewport") as unknown as Record<string, unknown>;
+      cvp["clientWidth"] = 1200;
+      cvp["clientHeight"] = 600;
+      cvp["getBoundingClientRect"] = () => ({ left: 0, top: 0, width: 1200, height: 600 });
+      const tip = dom.el("cosmos-tooltip") as unknown as Record<string, unknown>;
+      tip["style"] = {};
+      tip["offsetWidth"] = 200;
+      tip["offsetHeight"] = 48;
+
+      const atSig: SeatSignals = {
+        question: null,
+        context: { state: "unknown", reason: "not_read" },
+        background: { state: "unknown", reason: "not_read" },
+        quota_level: "at",
+      };
+      const blockedSig: SeatSignals = {
+        question: {
+          kind: "permission",
+          tool: "Bash",
+          text: "Run command?",
+          options: null,
+          since: "2026-12-24T11:59:00Z",
+        },
+        context: { state: "unknown", reason: "not_read" },
+        background: { state: "unknown", reason: "not_read" },
+        quota_level: "ok",
+      };
+      const unknownSig: SeatSignals = {
+        question: null,
+        context: { state: "unknown", reason: "not_read" },
+        background: { state: "unknown", reason: "not_read" },
+        quota_level: "unknown",
+      };
+
+      const objs = new Map<string, Record<string, unknown>>([
+        [
+          "hub",
+          {
+            seat: "hub",
+            user: "alice",
+            host: "claude-code",
+            account: "~/.claude-work",
+            state: "working",
+            instance: "i0",
+            signals: atSig,
+          },
+        ],
+        [
+          "s1",
+          {
+            seat: "s1",
+            user: "alice",
+            host: "claude-code",
+            account: "~/.claude-work",
+            state: "blocked",
+            instance: "i1",
+            signals: blockedSig,
+          },
+        ],
+        [
+          "s2",
+          {
+            seat: "s2",
+            user: "alice",
+            host: "dsh",
+            account: "~/.dsh",
+            state: "idle",
+            instance: "i2",
+            signals: unknownSig,
+          },
+        ],
+        [
+          "s3",
+          {
+            seat: "s3",
+            user: "alice",
+            host: "codex",
+            account: null,
+            state: "idle",
+            instance: "i3",
+            signals: unknownSig,
+          },
+        ],
+        [
+          "s4",
+          {
+            seat: "s4",
+            user: "alice",
+            host: "claude-code",
+            account: "~/.claude-work",
+            state: "idle",
+            instance: "i4",
+            signals: unknownSig,
+          },
+        ],
+        [
+          "s5",
+          {
+            seat: "s5",
+            user: "alice",
+            host: "claude-code",
+            account: "~/.claude-work",
+            state: "idle",
+            instance: "i5",
+            signals: unknownSig,
+          },
+        ],
+      ]);
+
+      // --- A. Without any local.status.accounts[].quota source ---
+      renderTerritoryCanvas({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: tvp as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        swimlaneEl: dom.el("attention-swimlane") as never,
+        stageEl: dom.el("canvas-stage") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        objects: objs,
+        line: "alpha",
+        rules: { version: 2, star: { hub: "hub" } },
+        messages: new Map(),
+        threads: new Map(),
+        seenPairs: new Set(),
+        localDevice: "mac-mini",
+        me: "alice",
+        localAccounts: [],
+        lens: "flow",
+        permActor: "__person__",
+        permDryVerdict: null,
+        showRules: false,
+        activeOnly: false,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Set(),
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+
+      const rail = dom.el("account-rail");
+      const railText = dom
+        .findAll(rail, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        railText.includes("unreported"),
+        `overview rail must say unreported, got: ${railText}`,
+      );
+      assert.equal(
+        /\d+%/.test(railText),
+        false,
+        `overview rail must show zero percentage digits without a source, got: ${railText}`,
+      );
+      assert.equal(
+        dom.findAll(rail, (n) => n.className.includes("ar-meter")).length,
+        0,
+        "overview rail must render zero bars when unreported",
+      );
+      assert.equal(
+        railText.includes("~/.codex"),
+        false,
+        "overview rail must not fabricate ~/.codex for unknown account",
+      );
+
+      // Blocked seat with no priority must not show a P1 tag in attention swimlane
+      const lane = dom.el("attention-swimlane");
+      const laneTags = dom
+        .findAll(lane, (n) => n.className.includes("attn-tag"))
+        .map((n) => n.textContent);
+      assert.equal(
+        laneTags.includes("P1"),
+        false,
+        `unprioritized blocked seat must not render P1 tag, got: ${JSON.stringify(laneTags)}`,
+      );
+
+      // Star-Island resource cards with no quota source
+      const resNoSource = sharedResourceGraph(
+        [{ line: "alpha", objects: objs }],
+        "mac-mini",
+        "alice",
+        [],
+      );
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: cvp as never,
+        stageEl: dom.el("cosmos-stage") as never,
+        tooltipEl: tip as never,
+        currentLine: "alpha",
+        islands: [
+          {
+            line: "alpha",
+            mode: "star",
+            team: false,
+            hubName: "hub",
+            seats: [...objs.values()],
+            blockedCount: 1,
+            workingCount: 1,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: resNoSource,
+        offsets: new Map(),
+        focusKey: null,
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+      const cosmosSvg = dom.el("cosmos-stage").children[0];
+      assert.ok(cosmosSvg !== undefined);
+      const quotaCards = dom.findAll(cosmosSvg, (n) =>
+        (n.attrs["data-cosmos-res"] ?? "").startsWith("quota:"),
+      );
+      assert.ok(quotaCards.length >= 1);
+      for (const qc of quotaCards) {
+        const cardText = dom
+          .findAll(qc, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(
+          cardText.includes("unreported"),
+          `resource card must say unreported, got: ${cardText}`,
+        );
+        assert.equal(
+          /\d+%/.test(cardText),
+          false,
+          `resource card must show zero percentages without source, got: ${cardText}`,
+        );
+        assert.equal(
+          dom.findAll(
+            qc,
+            (n) =>
+              (n.attrs["class"] ?? "").includes("t-ctx-track") ||
+              (n.attrs["class"] ?? "").includes("t-ctx-fill"),
+          ).length,
+          0,
+          "resource card must render zero bars when unreported",
+        );
+      }
+
+      // Ops accounts rack with no quota source
+      const opsPage = {
+        line: "alpha",
+        rawAccountsList: [
+          {
+            host: "claude-code",
+            config_dir: "~/.claude-work",
+            default: true,
+            hook: "installed",
+            sessions: "2",
+          },
+          {
+            host: "codex",
+            config_dir: "~/.codex",
+            default: false,
+            hook: "installed",
+            sessions: "1",
+          },
+          { host: "dsh", config_dir: "~/.dsh", default: false, hook: "installed", sessions: "1" },
+        ],
+        localRawStatus: { adapters: [], accounts: [] as AccountStatus[] },
+      };
+      const ops = createOpsViewController({
+        page: opsPage as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        showError: () => {},
+        showReceipt: () => {},
+        draw: () => {},
+      });
+      ops.renderAccountsRack();
+      const opsQuotaTags = dom.findAll(
+        dom.el("accounts"),
+        (n) => n.attrs["data-acct-quota"] === "1",
+      );
+      assert.equal(opsQuotaTags.length, 3);
+      for (const tag of opsQuotaTags) {
+        assert.equal(tag.textContent, "unreported");
+        assert.equal(/\d+%/.test(tag.textContent), false);
+      }
+
+      // --- B. With real local.status.accounts[].quota telemetry (known + age, limited + age, unknown) ---
+      const now = Date.now();
+      const liveAccounts: AccountStatus[] = [
+        {
+          account_ref: "ref_work",
+          host: "claude-code",
+          account_label: "~/.claude-work",
+          config_dir: "~/.claude-work",
+          quota: {
+            state: "known",
+            level: "ok",
+            source: "statusline",
+            observed_at: new Date(now - 5 * 60_000).toISOString(),
+            windows: [{ group: null, name: "five_hour", used_percent: 62, resets_at: null }],
+          },
+        },
+        {
+          account_ref: "ref_codex",
+          host: "codex",
+          account_label: "~/.codex",
+          config_dir: "~/.codex",
+          quota: {
+            state: "limited",
+            since: new Date(now - 12 * 60_000).toISOString(),
+            source: "hook",
+          },
+        },
+        {
+          account_ref: "ref_dsh",
+          host: "dsh",
+          account_label: "~/.dsh",
+          config_dir: "~/.dsh",
+          quota: { state: "unknown", reason: "unsupported_host" },
+        },
+      ];
+
+      opsPage.localRawStatus = { adapters: [], accounts: liveAccounts };
+      ops.renderAccountsRack();
+      const liveOpsTexts = dom
+        .findAll(dom.el("accounts"), (n) => n.attrs["data-acct-quota"] === "1")
+        .map((n) => n.textContent);
+      assert.ok(
+        liveOpsTexts.includes("62% · 5m ago"),
+        `Ops must show real % and age, got: ${JSON.stringify(liveOpsTexts)}`,
+      );
+      assert.ok(
+        liveOpsTexts.includes("limited · 12m ago"),
+        `Ops must show limited + age without fake 100%, got: ${JSON.stringify(liveOpsTexts)}`,
+      );
+      assert.ok(
+        liveOpsTexts.includes("unreported"),
+        `Ops must show unreported for unknown host, got: ${JSON.stringify(liveOpsTexts)}`,
+      );
+
+      renderTerritoryCanvas({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: tvp as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        swimlaneEl: dom.el("attention-swimlane") as never,
+        stageEl: dom.el("canvas-stage") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        objects: objs,
+        line: "alpha",
+        rules: { version: 2, star: { hub: "hub" } },
+        messages: new Map(),
+        threads: new Map(),
+        seenPairs: new Set(),
+        localDevice: "mac-mini",
+        me: "alice",
+        localAccounts: liveAccounts as never,
+        lens: "flow",
+        permActor: "__person__",
+        permDryVerdict: null,
+        showRules: false,
+        activeOnly: false,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Set(),
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+      const liveRailText = dom
+        .findAll(rail, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        liveRailText.includes("62% · 5m ago"),
+        `overview rail must render live 62% · 5m ago, got: ${liveRailText}`,
+      );
+      assert.equal(
+        dom.findAll(rail, (n) => n.className.includes("ar-meter")).length,
+        1,
+        "only the known account renders a bar",
+      );
+
+      // Star-Island resource cards with live AccountStatus[]: known renders 62% · 5m ago + bar, unknown renders unreported + 0 bars
+      const resLive = sharedResourceGraph(
+        [{ line: "alpha", objects: objs }],
+        "mac-mini",
+        "alice",
+        liveAccounts as never,
+        now,
+      );
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: cvp as never,
+        stageEl: dom.el("cosmos-stage") as never,
+        tooltipEl: tip as never,
+        currentLine: "alpha",
+        islands: [
+          {
+            line: "alpha",
+            mode: "star",
+            team: false,
+            hubName: "hub",
+            seats: [...objs.values()],
+            blockedCount: 1,
+            workingCount: 1,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: resLive,
+        offsets: new Map(),
+        focusKey: null,
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+      const liveCosmosSvg = dom.el("cosmos-stage").children[0];
+      assert.ok(liveCosmosSvg !== undefined);
+      const knownCard = dom.findAll(
+        liveCosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:claude-code|~/.claude-work",
+      )[0];
+      const unknownCard = dom.findAll(
+        liveCosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:dsh|~/.dsh",
+      )[0];
+      assert.ok(knownCard !== undefined && unknownCard !== undefined);
+      const knownCardText = dom
+        .findAll(knownCard, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        knownCardText.includes("62% · 5m ago"),
+        `known resource card must show 62% · 5m ago, got: ${knownCardText}`,
+      );
+      assert.ok(
+        dom.findAll(knownCard, (n) => (n.attrs["class"] ?? "").includes("t-ctx-fill")).length === 1,
+        "known resource card renders its quota bar",
+      );
+      const unknownCardText = dom
+        .findAll(unknownCard, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(unknownCardText.includes("unreported"));
+      assert.equal(/\d+%/.test(unknownCardText), false);
+      assert.equal(
+        dom.findAll(unknownCard, (n) => (n.attrs["class"] ?? "").includes("t-ctx-fill")).length,
+        0,
+        "unknown resource card renders zero bar",
+      );
+    } finally {
       dom.restore();
     }
   });

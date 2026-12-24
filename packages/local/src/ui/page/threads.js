@@ -451,13 +451,20 @@ export function campaigns(threads, states) {
 }
 
 /**
- * Extracts seat quota level (`ok | near | at`) from signals when reported.
+ * Extracts seat quota level (`ok | near | at`) from `signals.quota_level` (spec 4.7 / 4.14).
+ * Returns `null` when `"unknown"` or unreported.
  * @param {Record<string, unknown>} o
  * @returns {"ok" | "near" | "at" | null}
  */
 export function quotaLevel(o) {
-  const signals = /** @type {{ quota?: { level?: unknown } } | undefined} */ (o["signals"]);
-  const raw = signals?.quota?.level ?? o["quota_level"];
+  const signals =
+    /** @type {{ quota_level?: unknown, quota?: { level?: unknown } } | undefined} */ (
+      o["signals"]
+    );
+  const raw =
+    signals !== undefined && signals !== null && "quota_level" in signals
+      ? signals.quota_level
+      : (o["quota_level"] ?? signals?.quota?.level);
   if (raw === "ok" || raw === "near" || raw === "at") return raw;
   return null;
 }
@@ -1364,14 +1371,204 @@ export function clock(ts) {
 /**
  * Groups owned seats into shared account quota pools (strictly excludes foreign users' accounts
  * to honor spec §6.2 privacy boundaries).
+ * Only reports measured utilization percentages when supplied by `local.status.accounts[].quota`
+ * (`state === "known"` with `windows[].used_percent`); never fabricates numbers or host paths.
  *
  * @typedef {{ id: string, label: string, host: string, level: "ok" | "near" | "at",
- *   usedPct: number, seats: string[] }} AccountPool
+ *   usedPct: number | null, sub: string, age: string, detail: string, seats: string[] }} AccountPool
+ */
+
+/**
+ * Formats an ISO quota observation/limit timestamp into a short relative age (`just now`, `5m ago`, `2h ago`).
+ * @param {string | null | undefined} iso
+ * @param {number} [nowMs]
+ */
+export function formatQuotaAgeShort(iso, nowMs = Date.now()) {
+  if (typeof iso !== "string" || iso.trim() === "") return "";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  const diffSec = Math.max(0, Math.round((nowMs - ms) / 1000));
+  if (diffSec < 60) return "just now";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 48) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
+}
+
+/**
+ * Formats an ISO quota reset timestamp into a concise relative countdown (`resets in 2h15m`).
+ * @param {string | null | undefined} iso
+ * @param {number} [nowMs]
+ */
+export function formatQuotaResetShort(iso, nowMs = Date.now()) {
+  if (typeof iso !== "string" || iso.trim() === "") return "";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  const diffMin = Math.round((ms - nowMs) / 60_000);
+  if (diffMin <= 0) return "resets soon";
+  if (diffMin < 60) return `resets in ${diffMin}m`;
+  const hrs = Math.floor(diffMin / 60);
+  const mins = diffMin % 60;
+  if (hrs < 48) return mins > 0 ? `resets in ${hrs}h${mins}m` : `resets in ${hrs}h`;
+  return `resets in ${Math.round(hrs / 24)}d`;
+}
+
+/**
+ * Normalizes one 4.14 `AccountQuota` object from `local.status.accounts[].quota`.
+ * Never invents percentages for `limited` or `unknown` states.
+ *
+ * @typedef {{ group: string | null, name: string, usedPercent: number, resetsAt: string | null }} QuotaWindowInfo
+ * @typedef {{
+ *   state: "known" | "limited" | "unknown",
+ *   level: "ok" | "near" | "at",
+ *   usedPct: number | null,
+ *   windows: QuotaWindowInfo[],
+ *   observedAt: string | null,
+ *   age: string,
+ *   summary: string,
+ *   detail: string,
+ *   reason: string | null,
+ * }} NormalizedAccountQuota
+ * @param {unknown} raw
+ * @param {number} [nowMs]
+ * @returns {NormalizedAccountQuota | null}
+ */
+export function normalizeAccountQuota(raw, nowMs = Date.now()) {
+  if (raw === null || typeof raw !== "object") return null;
+  const q = /** @type {Record<string, unknown>} */ (raw);
+  const st = q["state"];
+  if (st === "limited") {
+    const since = typeof q["since"] === "string" && q["since"].trim() !== "" ? q["since"] : null;
+    const age = formatQuotaAgeShort(since, nowMs);
+    return {
+      state: "limited",
+      level: "at",
+      usedPct: null,
+      windows: [],
+      observedAt: since,
+      age,
+      summary: "limited",
+      detail: age ? `Rate-limited (${age})` : "Rate-limited",
+      reason: null,
+    };
+  }
+  if (st === "known" && Array.isArray(q["windows"])) {
+    /** @type {QuotaWindowInfo[]} */
+    const windows = [];
+    for (const rw of q["windows"]) {
+      if (rw === null || typeof rw !== "object") continue;
+      const w = /** @type {Record<string, unknown>} */ (rw);
+      const used = w["used_percent"];
+      if (typeof used !== "number" || !Number.isFinite(used)) continue;
+      windows.push({
+        group: typeof w["group"] === "string" && w["group"] !== "" ? w["group"] : null,
+        name: typeof w["name"] === "string" && w["name"] !== "" ? w["name"] : "quota",
+        usedPercent: Math.max(0, Math.min(100, Math.round(used))),
+        resetsAt: typeof w["resets_at"] === "string" ? w["resets_at"] : null,
+      });
+    }
+    if (windows.length > 0) {
+      const sorted = [...windows].sort((a, b) => b.usedPercent - a.usedPercent);
+      const peak = /** @type {QuotaWindowInfo} */ (sorted[0]);
+      const rawLvl = q["level"];
+      const level =
+        rawLvl === "at" || peak.usedPercent >= 100
+          ? "at"
+          : rawLvl === "near" || peak.usedPercent > 80
+            ? "near"
+            : "ok";
+      const observedAt =
+        typeof q["observed_at"] === "string" && q["observed_at"].trim() !== ""
+          ? q["observed_at"]
+          : null;
+      const age = formatQuotaAgeShort(observedAt, nowMs);
+      const detailParts = sorted.slice(0, 3).map((w) => {
+        const wName = w.group ? `${w.group}/${w.name}` : w.name;
+        const rst = formatQuotaResetShort(w.resetsAt, nowMs);
+        return `${wName} ${w.usedPercent}%${rst ? ` (${rst})` : ""}`;
+      });
+      if (age !== "") detailParts.push(`updated ${age}`);
+      return {
+        state: "known",
+        level,
+        usedPct: peak.usedPercent,
+        windows: sorted,
+        observedAt,
+        age,
+        summary: `${peak.usedPercent}%`,
+        detail: detailParts.join(" · "),
+        reason: null,
+      };
+    }
+  }
+  const reason = typeof q["reason"] === "string" ? q["reason"] : null;
+  return {
+    state: "unknown",
+    level: "ok",
+    usedPct: null,
+    windows: [],
+    observedAt: null,
+    age: "",
+    summary: "unreported",
+    detail: reason ? `Quota unreported (${reason})` : "Quota unreported",
+    reason,
+  };
+}
+
+/**
+ * Matches a seat or account row against `local.status.accounts[]` (spec 4.14).
+ * Never guesses an account for a seat whose account identity is unknown.
+ * @param {string} host
+ * @param {string | null} acct
+ * @param {string | null} accountRef
+ * @param {readonly Record<string, unknown>[] | undefined} localAccounts
+ * @param {number} [nowMs]
+ * @param {{ allowSingleLogin?: boolean }} [opts]
+ * @returns {NormalizedAccountQuota | null}
+ */
+export function matchLocalAccountQuota(
+  host,
+  acct,
+  accountRef,
+  localAccounts,
+  nowMs = Date.now(),
+  opts = {},
+) {
+  if (!Array.isArray(localAccounts) || localAccounts.length === 0) return null;
+  const norm = (/** @type {unknown} */ v) => (typeof v === "string" ? v.trim() : "");
+  const h = norm(host);
+  const a = norm(acct);
+  const ref = norm(accountRef);
+  /** @type {Record<string, unknown> | undefined} */
+  let found;
+  if (ref !== "") found = localAccounts.find((x) => norm(x["account_ref"]) === ref);
+  if (found === undefined && a !== "" && a !== "unknown") {
+    found = localAccounts.find(
+      (x) =>
+        norm(x["host"]) === h &&
+        (norm(x["config_dir"]) === a ||
+          norm(x["account_label"]) === a ||
+          norm(x["account_ref"]) === a),
+    );
+  }
+  if (found === undefined && opts.allowSingleLogin === true && h !== "" && a === "") {
+    const singleMatches = localAccounts.filter(
+      (x) => norm(x["host"]) === h && norm(x["config_dir"]) === "",
+    );
+    if (singleMatches.length === 1) found = singleMatches[0];
+  }
+  return found !== undefined ? normalizeAccountQuota(found["quota"], nowMs) : null;
+}
+
+/**
  * @param {Iterable<Record<string, unknown>>} objects
  * @param {string} me current operator user name
+ * @param {readonly Record<string, unknown>[]} [localAccounts]
+ * @param {number} [nowMs]
  * @returns {AccountPool[]}
  */
-export function accountQuotaPools(objects, me) {
+export function accountQuotaPools(objects, me, localAccounts = [], nowMs = Date.now()) {
   /** @type {Map<string, AccountPool>} */
   const pools = new Map();
   const levelRank = { ok: 0, near: 1, at: 2 };
@@ -1381,41 +1578,48 @@ export function accountQuotaPools(objects, me) {
     // Never reveal or aggregate foreign collaborators' private accounts (§6.2).
     if (owner !== null && owner !== me) continue;
     const host = typeof o["host"] === "string" && o["host"] !== "" ? o["host"] : "unknown";
-    const acct =
-      typeof o["account"] === "string" && o["account"] !== ""
-        ? o["account"]
-        : host === "claude-code"
-          ? "~/.claude"
-          : host === "codex"
-            ? "~/.codex"
-            : host === "antigravity"
-              ? "antigravity"
-              : host === "dsh"
-                ? "~/.dsh"
-                : "unknown";
-    const key = `${host}|${acct}`;
-    const signals = /** @type {{ quota?: { level?: unknown, used?: unknown } } | undefined} */ (
-      o["signals"]
-    );
-    const rawLevel = signals?.quota?.level;
-    const lvl = rawLevel === "at" || rawLevel === "near" ? rawLevel : "ok";
-    const rawUsed = signals?.quota?.used;
-    const pct =
-      typeof rawUsed === "number"
-        ? Math.max(0, Math.min(100, Math.round(rawUsed * 100)))
-        : lvl === "at"
-          ? 100
-          : lvl === "near"
-            ? 84
-            : 36;
+    const rawAcct =
+      typeof o["account"] === "string" && o["account"].trim() !== ""
+        ? o["account"].trim()
+        : typeof o["account_label"] === "string" && o["account_label"].trim() !== ""
+          ? o["account_label"].trim()
+          : null;
+    const acctRef =
+      typeof o["account_ref"] === "string" && o["account_ref"].trim() !== ""
+        ? o["account_ref"].trim()
+        : null;
+    const label = rawAcct ?? "unknown";
+    const key = `${host}|${acctRef ?? label}`;
+    const matched = matchLocalAccountQuota(host, rawAcct, acctRef, localAccounts, nowMs);
+    const sigLvl = quotaLevel(o);
+    const lvl =
+      matched !== null && (matched.state === "known" || matched.state === "limited")
+        ? matched.level
+        : (sigLvl ?? "ok");
+    const pct = matched !== null && matched.state === "known" ? matched.usedPct : null;
+    const sub =
+      matched !== null && (matched.state === "known" || matched.state === "limited")
+        ? matched.summary
+        : "unreported";
+    const age = matched?.age ?? "";
+    const detail = matched?.detail ?? "Quota unreported";
     let pool = pools.get(key);
     if (pool === undefined) {
-      pool = { id: key, label: acct, host, level: lvl, usedPct: pct, seats: [] };
+      pool = { id: key, label, host, level: lvl, usedPct: pct, sub, age, detail, seats: [] };
       pools.set(key, pool);
     }
     pool.seats.push(String(o["seat"]));
     if (levelRank[lvl] > levelRank[pool.level]) pool.level = lvl;
-    if (pct > pool.usedPct) pool.usedPct = pct;
+    if (pct !== null && (pool.usedPct === null || pct > pool.usedPct)) {
+      pool.usedPct = pct;
+      pool.sub = sub;
+      pool.age = age;
+      pool.detail = detail;
+    } else if (pool.usedPct === null && sub === "limited" && pool.sub !== "limited") {
+      pool.sub = sub;
+      pool.age = age;
+      pool.detail = detail;
+    }
   }
   return [...pools.values()].sort(
     (a, b) => levelRank[b.level] - levelRank[a.level] || a.label.localeCompare(b.label),
@@ -2129,6 +2333,8 @@ export function dryRunDispatch(rules, states, me, fromActor, toSeat, deliver) {
  *   local?: boolean,
  *   host?: string,
  *   usedPct?: number,
+ *   age?: string,
+ *   quotaDetail?: string,
  *   level: "ok" | "near" | "at",
  *   lines: { line: string, seats: number, working: number, blocked: number }[],
  *   totalSeats: number,
@@ -2140,12 +2346,20 @@ export function dryRunDispatch(rules, states, me, fromActor, toSeat, deliver) {
  * }[]} lineSnapshots
  * @param {string} localDevice
  * @param {string} me
+ * @param {readonly Record<string, unknown>[]} [localAccounts]
+ * @param {number} [nowMs]
  * @returns {{ devices: SharedResourceNode[], quotas: SharedResourceNode[] }}
  */
-export function sharedResourceGraph(lineSnapshots, localDevice, me) {
+export function sharedResourceGraph(
+  lineSnapshots,
+  localDevice,
+  me,
+  localAccounts = [],
+  nowMs = Date.now(),
+) {
   /** @type {Map<string, { name: string, local: boolean, perLine: Map<string, { seats: number, working: number, blocked: number }> }>} */
   const devMap = new Map();
-  /** @type {Map<string, { label: string, host: string, usedPct: number, level: "ok" | "near" | "at", perLine: Map<string, { seats: number, working: number, blocked: number }> }>} */
+  /** @type {Map<string, { label: string, host: string, usedPct: number | null, sub: string, age: string, quotaDetail: string, level: "ok" | "near" | "at", perLine: Map<string, { seats: number, working: number, blocked: number }> }>} */
   const quotaMap = new Map();
 
   for (const snap of lineSnapshots) {
@@ -2173,30 +2387,58 @@ export function sharedResourceGraph(lineSnapshots, localDevice, me) {
       dl.blocked += blocked;
       dEntry.perLine.set(snap.line, dl);
 
-      // Account quota pool aggregation
-      const acct = typeof o["account"] === "string" && o["account"] !== "" ? o["account"] : null;
-      if (acct !== null) {
+      // Account quota pool aggregation (percentages strictly from local.status.accounts[].quota)
+      const acct =
+        typeof o["account"] === "string" && o["account"].trim() !== ""
+          ? o["account"].trim()
+          : typeof o["account_label"] === "string" && o["account_label"].trim() !== ""
+            ? o["account_label"].trim()
+            : null;
+      const acctRef =
+        typeof o["account_ref"] === "string" && o["account_ref"].trim() !== ""
+          ? o["account_ref"].trim()
+          : null;
+      if (acct !== null || acctRef !== null) {
         const host = typeof o["host"] === "string" && o["host"] !== "" ? o["host"] : "unknown";
-        const qKey = `${host}|${acct}`;
-        const signals = /** @type {{ quota?: { level?: unknown, used?: unknown } } | undefined} */ (
-          o["signals"]
-        );
-        const rawLevel = signals?.quota?.level;
-        const level = rawLevel === "at" ? "at" : rawLevel === "near" ? "near" : "ok";
-        const usedPct =
-          typeof signals?.quota?.used === "number"
-            ? Math.round(Math.min(1, Math.max(0, signals.quota.used)) * 100)
-            : level === "at"
-              ? 100
-              : level === "near"
-                ? 82
-                : 38;
+        const label = acct ?? "unknown";
+        const qKey = `${host}|${acctRef ?? label}`;
+        const matched = matchLocalAccountQuota(host, acct, acctRef, localAccounts, nowMs);
+        const sigLvl = quotaLevel(o);
+        const level =
+          matched !== null && (matched.state === "known" || matched.state === "limited")
+            ? matched.level
+            : (sigLvl ?? "ok");
+        const usedPct = matched !== null && matched.state === "known" ? matched.usedPct : null;
+        const sub =
+          matched !== null && (matched.state === "known" || matched.state === "limited")
+            ? matched.summary
+            : "unreported";
+        const age = matched?.age ?? "";
+        const quotaDetail = matched?.detail ?? "Quota unreported";
         let qEntry = quotaMap.get(qKey);
         if (qEntry === undefined) {
-          qEntry = { label: acct, host, usedPct, level, perLine: new Map() };
+          qEntry = {
+            label,
+            host,
+            usedPct,
+            sub,
+            age,
+            quotaDetail,
+            level,
+            perLine: new Map(),
+          };
           quotaMap.set(qKey, qEntry);
         } else {
-          if (usedPct > qEntry.usedPct) qEntry.usedPct = usedPct;
+          if (usedPct !== null && (qEntry.usedPct === null || usedPct > qEntry.usedPct)) {
+            qEntry.usedPct = usedPct;
+            qEntry.sub = sub;
+            qEntry.age = age;
+            qEntry.quotaDetail = quotaDetail;
+          } else if (qEntry.usedPct === null && sub === "limited" && qEntry.sub !== "limited") {
+            qEntry.sub = sub;
+            qEntry.age = age;
+            qEntry.quotaDetail = quotaDetail;
+          }
           if (level === "at" || (level === "near" && qEntry.level === "ok")) qEntry.level = level;
         }
         const ql = qEntry.perLine.get(snap.line) ?? { seats: 0, working: 0, blocked: 0 };
@@ -2255,16 +2497,18 @@ export function sharedResourceGraph(lineSnapshots, localDevice, me) {
         id: `quota:${key}`,
         kind: /** @type {const} */ ("quota"),
         label: disambig,
-        sub: `${q.usedPct}%`,
+        sub: q.sub,
         host: q.host,
-        usedPct: q.usedPct,
+        ...(q.usedPct !== null ? { usedPct: q.usedPct } : {}),
+        ...(q.age !== "" ? { age: q.age } : {}),
+        ...(q.quotaDetail !== "" ? { quotaDetail: q.quotaDetail } : {}),
         level: q.level,
         lines,
         totalSeats,
         contended: q.level !== "ok" || lines.length >= 2,
       };
     })
-    .sort((a, b) => (b.usedPct ?? 0) - (a.usedPct ?? 0));
+    .sort((a, b) => (b.usedPct ?? -1) - (a.usedPct ?? -1));
 
   return { devices, quotas };
 }

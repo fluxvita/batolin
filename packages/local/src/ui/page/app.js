@@ -1204,6 +1204,7 @@ function applyLocalStatus(raw) {
   if (typeof raw["device_name"] === "string" && raw["device_name"] !== "") {
     page.localDevice = raw["device_name"];
   }
+  if (page.rawAccountsList.length > 0) opsCtrl.renderAccountsRack();
   draw();
 }
 
@@ -1667,9 +1668,12 @@ function renderAll() {
       el("attention-swimlane").hidden = true;
     }
 
+    const liveQuotaAccounts = Array.isArray(page.localRawStatus?.["accounts"])
+      ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["accounts"])
+      : [];
     if (page.constellationMode) {
       const snaps = collectAllLineSnapshots();
-      const resources = sharedResourceGraph(snaps, page.localDevice, page.me);
+      const resources = sharedResourceGraph(snaps, page.localDevice, page.me, liveQuotaAccounts);
       const islands = snaps.map((s) => {
         const objs = [...s.objects.values()];
         const seats = objs.filter(isSeat);
@@ -1748,6 +1752,7 @@ function renderAll() {
         seenPairs: page.seenPairs,
         localDevice: page.localDevice,
         me: page.me,
+        localAccounts: liveQuotaAccounts,
         lens: page.canvasLens,
         permActor: page.permActor,
         permDryTarget: page.permDryTarget,

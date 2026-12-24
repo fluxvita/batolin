@@ -676,15 +676,39 @@ export function seatLines(o) {
 }
 
 /**
- * How much of its context the seat has used (0..1), supporting both legacy `signals.context.used`
- * and 0.3.0 adapter `signals.context_window.used_percentage` (`#379`, `#389`, `#391`).
+ * How much of its context the seat has used (0..1).
+ * Primarily reads the local process's `SeatSignals.context` (`state === "known"` -> `used_percent`);
+ * when `context.state` is present and not `"known"`, strictly returns `null` without guessing.
+ * Falls back to legacy `signals.context_window.used_percentage` / `signals.context.used` only when
+ * `context.state` is absent.
  * @param {StateObject} o
  */
 export function context(o) {
   const signals =
-    /** @type {{ context?: { used?: unknown, used_percentage?: unknown }, context_window?: { used_percentage?: unknown } } | undefined} */ (
+    /** @type {{ context?: { state?: unknown, used_percent?: unknown, used?: unknown, used_percentage?: unknown }, context_window?: { used_percentage?: unknown } } | undefined} */ (
       o["signals"]
     );
+  const ctxObj = signals?.context;
+  if (ctxObj !== undefined && ctxObj !== null && typeof ctxObj === "object") {
+    if (typeof ctxObj.state === "string") {
+      if (ctxObj.state !== "known") return null;
+      if (
+        typeof ctxObj.used_percent === "number" &&
+        Number.isFinite(ctxObj.used_percent) &&
+        ctxObj.used_percent >= 0
+      ) {
+        return Math.min(ctxObj.used_percent / 100, 1);
+      }
+      return null;
+    }
+    if (
+      typeof ctxObj.used_percent === "number" &&
+      Number.isFinite(ctxObj.used_percent) &&
+      ctxObj.used_percent >= 0
+    ) {
+      return Math.min(ctxObj.used_percent / 100, 1);
+    }
+  }
   const direct = signals?.context?.used ?? o["context_used"];
   if (typeof direct === "number" && Number.isFinite(direct) && direct >= 0) {
     return Math.min(direct > 1 ? direct / 100 : direct, 1);
@@ -2328,8 +2352,8 @@ export function territoryLayout(opts) {
         return { rank: 0, reason: "failed", priority: "P0", subtitle: err || "Stopped with error" };
       }
       if (st === "blocked") {
-        const p = sq?.priority ?? "P1";
-        const r = p === "P0" ? 0 : p === "P1" ? 1 : 2;
+        const p = sq?.priority ?? null;
+        const r = p === "P0" ? 0 : p === "P1" ? 1 : p === "P2" ? 2 : 1;
         const prompt = (sq?.text ?? sq?.title ?? "").trim();
         return {
           rank: r,
@@ -2576,7 +2600,7 @@ export function territoryLayout(opts) {
  * @typedef {{
  *   id: string, kind: "device" | "quota", label: string, sub: string,
  *   x: number, y: number, w: number, h: number, level: "ok" | "near" | "at",
- *   usedPct?: number, host?: string, local?: boolean, contended: boolean,
+ *   usedPct?: number, age?: string, quotaDetail?: string, host?: string, local?: boolean, contended: boolean,
  *   lines: { line: string, seats: number, working: number, blocked: number }[],
  * }} CosmosResource
  * @typedef {{
@@ -3052,7 +3076,9 @@ export function constellationLayout(opts) {
       w: resW,
       h: resH,
       level: q.level,
-      usedPct: q.usedPct,
+      ...(typeof q.usedPct === "number" ? { usedPct: q.usedPct } : {}),
+      ...(q.age ? { age: q.age } : {}),
+      ...(q.quotaDetail ? { quotaDetail: q.quotaDetail } : {}),
       host: q.host,
       contended: q.contended,
       lines: q.lines,
