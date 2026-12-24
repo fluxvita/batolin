@@ -61,6 +61,7 @@ import {
   isStaleQuiet,
   isThreadRelevantToMe,
   isValidSeatName,
+  MAX_SAFE_LINK_LENGTH,
   nextPriority,
   nextWildcardSeatName,
   normalizeDecisionInbox,
@@ -69,6 +70,7 @@ import {
   overdueAttentionItems,
   parseInlineTarget,
   parseLinks,
+  parseSafeLinkUrl,
   participantsExcludingHub,
   priorityRank,
   recipient,
@@ -640,6 +642,92 @@ describe("batolin ui: die-face fleet tiles, offline link parser, and scope filte
         ["GitHub", "fluxvita/batolin #307"],
         ["GitLab", "example/core !19"],
         ["Feishu", "Doc AbCdEf123456"],
+      ],
+    );
+  });
+
+  it("enforces spec §4.13 safe link guardrails (https only, <=2048 chars, no userinfo/IP/local/internal, punycode host)", () => {
+    // Public HTTPS URLs and punycode IDNs are accepted and normalized to ASCII punycode.
+    const idn = parseSafeLinkUrl("https://münchen.de/docs?a=1#sec");
+    assert.deepEqual(idn, {
+      url: "https://xn--mnchen-3ya.de/docs?a=1#sec",
+      host: "xn--mnchen-3ya.de",
+    });
+
+    // Exact 2048-char URL passes; 2049-char raw URL or canonical href > 2048 is rejected.
+    const base = "https://example.com/";
+    assert.ok(
+      parseSafeLinkUrl(`${base}${"a".repeat(MAX_SAFE_LINK_LENGTH - base.length)}`) !== null,
+    );
+    assert.equal(
+      parseSafeLinkUrl(`${base}${"a".repeat(MAX_SAFE_LINK_LENGTH - base.length + 1)}`),
+      null,
+    );
+    const idnPrefix = "https://münchen.de/";
+    assert.equal(
+      parseSafeLinkUrl(`${idnPrefix}${"a".repeat(MAX_SAFE_LINK_LENGTH - idnPrefix.length)}`),
+      null,
+      "canonical punycode href exceeding 2048 chars must be rejected",
+    );
+
+    // Every disallowed scheme, credential form, control char, single-label, IP literal, and local/internal host is rejected.
+    const rejected = [
+      "http://github.com/fluxvita/batolin",
+      "javascript:alert(1)",
+      "file:///etc/passwd",
+      "ftp://example.com/file",
+      "https://user:pass@github.com/a",
+      "https://user@github.com/a",
+      "https://@github.com/a",
+      "https://github.com/a\tb",
+      "https://github.com/a\nb",
+      "https://github.com/a\u0000b",
+      "https://intranet/docs",
+      "https://localhost/admin",
+      "https://localhost./admin",
+      "https://api.localhost/v1",
+      "https://api.localhost./v1",
+      "https://printer.local/status",
+      "https://printer.local./status",
+      "https://metadata.internal/token",
+      "https://metadata.internal./token",
+      "https://127.0.0.1/admin",
+      "https://127.0.0.1./admin",
+      "https://10.0.0.1/admin",
+      "https://192.168.1.1/admin",
+      "https://169.254.169.254/latest",
+      "https://8.8.8.8/dns",
+      "https://2130706433/",
+      "https://0x7f000001/",
+      "https://0177.0.0.1/",
+      "https://127.1/",
+      "https://[::1]/",
+      "https://[::ffff:127.0.0.1]/",
+      "https://[2001:db8::1]/",
+      "https://.example.com/",
+      "https://a..example.com/",
+    ];
+    for (const bad of rejected) {
+      assert.equal(parseSafeLinkUrl(bad), null, `must reject unsafe URL: ${bad}`);
+    }
+
+    // parseLinks filters mixed text down to safe public HTTPS links only and survives malformed % sequences.
+    const extracted = parseLinks(
+      [
+        "See http://insecure.example.com/a",
+        "https://127.0.0.1/secret",
+        "https://printer.local/x",
+        "https://user:pass@github.com/a/b",
+        "https://münchen.de/docs.",
+        "https://xn--mnchen-3ya.de/docs",
+        "https://www.figma.com/design/abc/%ZZ-bad-escape",
+      ].join(" "),
+    );
+    assert.deepEqual(
+      extracted.map((l) => [l.host, l.url]),
+      [
+        ["xn--mnchen-3ya.de", "https://xn--mnchen-3ya.de/docs"],
+        ["www.figma.com", "https://www.figma.com/design/abc/%ZZ-bad-escape"],
       ],
     );
   });

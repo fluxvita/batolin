@@ -2172,8 +2172,9 @@ function wire() {
     showReceipt(SENDING_UNAVAILABLE_MESSAGE, true);
   });
 
-  // Decision Inbox modal backdrop
+  // Decision Inbox & External Link confirmation backdrops
   el("proposal-backdrop").addEventListener("click", () => inboxCtrl.closeProposalSheet());
+  el("link-confirm-backdrop").addEventListener("click", () => drawerCtrl.closeLinkConfirm());
 
   // Collab view search & disabled composer
   el("tasks-search").addEventListener("input", (e) => {
@@ -2254,7 +2255,10 @@ function wire() {
       return;
     }
     if (e.key === "Escape") {
-      if (
+      if (drawerCtrl.isLinkConfirmOpen()) {
+        e.preventDefault();
+        drawerCtrl.closeLinkConfirm();
+      } else if (
         page.activeProposal !== null ||
         page.activeJoin !== null ||
         page.activeDecision !== null

@@ -7,7 +7,7 @@
 - **重写，不搬。** batolin 从空仓库开始写；agentline 里几块与规格无关的底层件按原样或小改搬过来，其余只作参考。
 - **TypeScript，Node 24 起**，pnpm 工作区、biome、`node --test`。与 agentline 和 saveslot 是同一套。
 - **本机的数据放 SQLite**（Node 自带的 `node:sqlite`），不再用 agentline 的追加日志。
-- **本机这一侧没有运行时依赖。** 云端（第 3 步起）可以有。
+- **本机这一侧没有运行时依赖。** 云端（第 3 步起）可以有。打包进 `dist` 的外部代码也算（决定记录 0049）。
 - 合并请求的流水线跑 typecheck、lint、test；test 在 Node 24 和 26 上各跑一次。
 
 ## 为什么重写
