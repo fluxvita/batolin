@@ -805,6 +805,14 @@ export function renderConstellationCosmos(ctx) {
       svg.append(gg);
     }
 
+    svg.addEventListener("mouseleave", () => {
+      hideTip();
+      if (localFocus !== null) {
+        applySpotlight(null);
+        ctx.onFocusChange(null);
+      }
+    });
+
     stageEl.replaceChildren(svg);
     applySpotlight(localFocus);
   };

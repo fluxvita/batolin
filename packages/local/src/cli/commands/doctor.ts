@@ -351,7 +351,7 @@ interface SeatObject {
   instance?: string | null;
   host?: string | null;
   open?: unknown;
-  capabilities?: { take?: string[] } | null;
+  capabilities?: { push?: string[]; take?: string[] } | null;
   launcher?: {
     code?: string;
     last_error?: string | null;
@@ -408,7 +408,19 @@ export function seatChecks(
       });
     }
     const take = o.capabilities?.take ?? [];
-    if (o.instance && o.host && (o.open ?? null) === null && take.length === 0) {
+    // dsh has no hook, and its seats never take (4.11 "dsh"): batolin's plugin in the dsh that has
+    // the session brings the messages. Not reached: closed, as any may be, or open without it.
+    if (o.instance && o.host === "dsh") {
+      // One that cannot answer is sent nothing either: said for that reason, below.
+      if (o.capabilities?.push?.length === 0 && typeof o.reply_blocked !== "string") {
+        found.push({
+          level: "info",
+          code: "not_reached",
+          host: o.host,
+          message: `${where}: its dsh session is closed, or open in a dsh without batolin's plugin: its messages wait until it is open. If it is open now, run batolin start, then restart that dsh`,
+        });
+      }
+    } else if (o.instance && o.host && (o.open ?? null) === null && take.length === 0) {
       // Its account has the hook (Antigravity: the plugin): a session just taken has not had a
       // turn yet, nothing to fix.
       if (hookInstalled(o.host, typeof o.account === "string" ? o.account : null)) {

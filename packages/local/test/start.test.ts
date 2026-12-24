@@ -1559,6 +1559,43 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     assert.deepEqual(JSON.parse(settings).permissions.allow, ["Bash(batolin:*)"]);
   });
 
+  // Fails if the profile for batolin's seats, declined once, is asked for again at the next start,
+  // or no line says how to have it made after all; if the answer takes away another kept beside
+  // it; or if Ctrl-D there, no answer, counts as one (#547).
+  it("the profile for batolin's seats: declined once, not asked again", async (t) => {
+    const s = await withDsh(t, ["batolin-other"]);
+    const file = join(s.sb.home, "start.json");
+    writeFileSync(file, '{"version":1,"several":"later","new":[1]}');
+    const run = async (...answers: [string, string][]) => {
+      const term = onTerminal(t, ["start", "--exe", `dsh=${s.dsh}`, "--line", "proj"], s.env);
+      await term.type("Add a path", "\r");
+      await term.type("into the dsh profile batolin-other", "n\r");
+      for (const [shown, typed] of answers) await term.type(shown, typed);
+      const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
+      assert.ok(code === EXIT.ok || code === EXIT.problems, `${code}\n${term.out()}`);
+      return term.out();
+    };
+    const ASKS = "Make the dsh profile batolin";
+    await run([ASKS, KEY.ctrlD]);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
+      version: 1,
+      several: "later",
+      new: [1],
+    });
+    const HOW = /if you want one: batolin start --dsh-seat-profile/;
+    assert.match(await run([ASKS, "\r"]), HOW);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
+      version: 1,
+      several: "later",
+      new: [1],
+      dsh_seat_profile: [realpathSync(join(s.home, ".dsh"))],
+    });
+    const again = await run();
+    assert.doesNotMatch(again, /Make the dsh profile/);
+    assert.match(again, HOW);
+    assert.doesNotMatch(s.calls(), /--from-default-profile/);
+  });
+
   // Fails if Ctrl-D at a question leaves a later one waiting for an input that has ended, or
   // asks the rest of the profiles; or Ctrl-C there still puts the plugin into one that was named.
   it("Ctrl-D or Ctrl-C at a question after the list: the command ends", async (t) => {

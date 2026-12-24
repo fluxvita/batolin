@@ -51,14 +51,49 @@ export interface SeveralDeps {
   joinsWaitMs?: number;
 }
 
-/** Whether "not now" was answered before; a file that cannot be read counts as not. */
-export function answeredLater(home: string): boolean {
+/** What start.json says (4.13 step 5): empty when it is not there or cannot be read. */
+function startAnswers(home: string): Record<string, unknown> {
   try {
     const doc = JSON.parse(readOwnFile(join(home, START_FILE)) ?? "null") as unknown;
-    return (doc as { several?: unknown } | null)?.several === "later";
+    return doc !== null && typeof doc === "object" && !Array.isArray(doc)
+      ? (doc as Record<string, unknown>)
+      : {};
   } catch {
-    return false;
+    return {};
   }
+}
+
+/** Keeps an answer there; every other key stays, those not known here too. */
+function keepAnswer(home: string, answer: Record<string, unknown>): void {
+  const doc = { ...startAnswers(home), version: 1, ...answer };
+  replaceOwnFile(home, START_FILE, `${JSON.stringify(doc)}\n`);
+}
+
+/** Whether "not now" was answered before; a file that cannot be read counts as not. */
+export function answeredLater(home: string): boolean {
+  return startAnswers(home)["several"] === "later";
+}
+
+/** The dsh accounts (DSH_HOME) whose seat profile was declined (4.13 step 2). */
+function declinedProfiles(home: string): string[] {
+  const list = startAnswers(home)["dsh_seat_profile"];
+  return Array.isArray(list) ? list.filter((x): x is string => typeof x === "string") : [];
+}
+
+export function seatProfileDeclined(home: string, dshHome: string): boolean {
+  return declinedProfiles(home).includes(dshHome);
+}
+
+export function declineSeatProfile(home: string, dshHome: string): void {
+  keepAnswer(home, { dsh_seat_profile: [...new Set([...declinedProfiles(home), dshHome])] });
+}
+
+/** Whether this computer takes part in a line with others already (4.13 step 5). */
+export async function sharesLine(client: Client, signal: AbortSignal): Promise<boolean> {
+  const { cloud } = (await client.request("local.status", {}, { signal })) as {
+    cloud?: { state?: unknown; lines?: unknown } | null;
+  };
+  return cloud?.state !== "none" && Array.isArray(cloud?.lines) && cloud.lines.length > 0;
 }
 
 /** This computer's part: a hub's own computer, a member of one, a public cloud's, none. */
@@ -176,11 +211,7 @@ class Step {
       ]);
       if (picked === null) throw new GaveUp();
       if (picked === 0) {
-        replaceOwnFile(
-          this.o.home,
-          START_FILE,
-          `${JSON.stringify({ version: 1, several: "later" })}\n`,
-        );
+        keepAnswer(this.o.home, { several: "later" });
         this.o.say(`several computers: not now (${SEVERAL} any time)`);
         return;
       }
