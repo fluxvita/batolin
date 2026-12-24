@@ -48,6 +48,8 @@ export interface Choice {
   hint?: string;
   selected?: boolean;
   locked?: boolean;
+  /** The word that moves to it, typed whole or its first letters (one). */
+  word?: string;
 }
 
 /** How a question ended without an answer: given up, the input's end, a signal, no raw mode. */
@@ -118,17 +120,22 @@ export class Steps {
   }
 
   /** A step that was not asked about, or what an answered one came to. */
-  step(title: string, answers: readonly string[] = [], how: "done" | "off" = "done"): void {
+  step(
+    title: string,
+    answers: readonly string[] = [],
+    how: "done" | "off" = "done",
+    after = this.gap(),
+  ): void {
     const mark = this.style(how === "done" ? "green" : "red", this.sign[how]);
     const said = answers.map((a) => this.shown(a));
     const heading = this.heading(mark, title);
     const one = said[0] ?? "";
     if (said.length === 1 && heading.length === 1 && this.room() >= width(title) + 2 + width(one)) {
-      this.write([`${heading[0]}  ${this.style("dim", one)}`, this.gap()]);
+      this.write([`${heading[0]}  ${this.style("dim", one)}`, after]);
       return;
     }
     const rows = said.flatMap((s) => wrap(s, this.room()).map((l) => this.style("dim", l)));
-    this.write([...heading, ...rows.map((l) => this.row(l)), this.gap()]);
+    this.write([...heading, ...rows.map((l) => this.row(l)), after]);
   }
 
   /** The heading of what is done now; what is said of it follows with say(). */
@@ -234,15 +241,19 @@ export class Steps {
   }
 
   /**
-   * One of `choices`, the first unless moved; its index. `fleeting`: a question within another,
-   * nothing of it stays.
+   * One of `choices`, the first (or `cursor`) unless moved; its index. A choice's word moves to it,
+   * and anything else typed to `otherwise`: a check code with a y in it is no yes. Enter chooses.
+   * `fleeting`: a question within another, nothing of it stays. `alone`: no line goes on from it.
    */
   async one(
     q: Question,
     choices: readonly Choice[],
-    o: { fleeting?: boolean } = {},
+    o: { fleeting?: boolean; cursor?: number; otherwise?: number; alone?: boolean } = {},
   ): Promise<number | Unanswered> {
-    let at = 0;
+    const after = o.alone === true ? "" : this.gap();
+    let at = o.cursor ?? 0;
+    const letters = choices.flatMap((c) => (c.word === undefined ? [] : [c.word.slice(0, 1)]));
+    let word = "";
     const entries = () =>
       choices.map((c, i) =>
         this.entry(
@@ -255,19 +266,27 @@ export class Steps {
       q,
       entries,
       () => at,
-      ["move", "enter choose"],
-      (key) => {
+      [letters.length === 0 ? "move" : `or ${letters.join("/")} move`, "enter choose"],
+      (key, typed) => {
+        const back = key.name === "backspace";
         if (key.name === "up") at = (at + choices.length - 1) % choices.length;
         else if (key.name === "down") at = (at + 1) % choices.length;
         else if (key.name === "return" || key.name === "enter") return { at };
+        else if (letters.length > 0 && (back || (typed !== undefined && !/\p{Cc}/u.test(typed)))) {
+          word = back ? [...word].slice(0, -1).join("") : word + (typed ?? "").toLowerCase();
+          const to = choices.findIndex((c) => c.word?.startsWith(word.trim()) === true);
+          at = word.trim() === "" ? (o.cursor ?? 0) : to >= 0 ? to : (o.otherwise ?? at);
+          return undefined;
+        }
+        word = "";
         return undefined;
       },
     );
     if (typeof r === "string") {
-      if (o.fleeting !== true || r !== "aborted") this.ended(q, r);
+      if (o.fleeting !== true || r !== "aborted") this.ended(q, r, after);
       return r;
     }
-    if (o.fleeting !== true) this.step(q.title, [(choices[r.at] as Choice).label]);
+    if (o.fleeting !== true) this.step(q.title, [(choices[r.at] as Choice).label], "done", after);
     return r.at;
   }
 
@@ -399,9 +418,9 @@ export class Steps {
   }
 
   /** A question that got no answer: said so where it stood (not without raw mode: nothing was). */
-  private ended(q: Question, how: "extra" | Unanswered): void {
+  private ended(q: Question, how: "extra" | Unanswered, after = this.gap()): void {
     if (how === "aborted" || how === "eof" || how === "interrupted")
-      this.step(q.title, ["given up"], "off");
+      this.step(q.title, ["given up"], "off", after);
   }
 
   private entry(mark: string, c: Choice, here: boolean): string {

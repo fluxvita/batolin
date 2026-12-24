@@ -185,6 +185,11 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   });
   /** Whether a line is on this device (4.15; set by the local process): none is made anew. */
   lineExists: (line: string) => boolean = () => true;
+  /**
+   * What names may be taken: the local process's own from when it is made, with what it closes (a
+   * line being removed, one that was: 4.13, 4.2), so that a claim is judged as a registration is.
+   */
+  policy: NamePolicy;
 
   /** The lines a session may be on without making one (4.13): a name of another makes it. */
   knownLines: (() => string[]) | null = null;
@@ -238,7 +243,9 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   ) {
     const k = `${host}\u0000${String(sessionId)}`;
     const code = err instanceof ProtocolError ? err.code : null;
-    const reason = UNCLAIMED_REASONS.find((r) => r === code);
+    const known = UNCLAIMED_REASONS.find((r) => r === code);
+    const gone = typeof line === "string" && this.policy.removed?.(line) === true;
+    const reason = known !== undefined && gone ? "line_removed" : known;
     if (reason === undefined) this.notTaken.delete(k);
     else this.notTaken.set(k, { name: `${String(line)}:${String(seat)}`, reason });
   }
@@ -272,6 +279,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    * connection must not make a session an operator.
    */
   private readonly running = new Map<string, Map<number, RunningProcess>>();
+  /** By host: batolin's plugins in its processes, as the adapter last reported. */
+  private readonly plugins = new Map<string, HostPlugin[]>();
   /** The reports of them, taken one after another. */
   private taking: Promise<void> = Promise.resolve();
   /** The hosts told of in the log for having too many of them; until one is taken again. */
@@ -290,6 +299,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   private readonly sameNames = new Map<string, NotedSameName[]>();
 
   constructor(options: AdaptersOptions) {
+    this.policy = options.policy;
     this.o = options;
     this.now = options.now ?? Date.now;
     this.clearings = new ClearedSessions(this.now);
@@ -528,7 +538,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       },
       refusal: (line, seat, { host, account, by }) => {
         if (!this.lineExists(line)) return "line_missing";
-        if (this.o.policy.hasAdmin(line, seat)) return "admin";
+        if (this.policy.hasAdmin(line, seat)) return "admin";
         // As a claim (4.13, 4.14): of a host that is on, in an account taken in.
         if (this.o.hostOff?.(host) === true) return "not_allowed";
         if (
@@ -1468,8 +1478,11 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   /** 4.14 adapter.sessions; answered once the processes reported with it are checked. */
   private async sessions(ctx: RequestContext): Promise<unknown> {
     const processes = parseProcesses(ctx.request.frame["session_processes"]);
+    const plugins = parsePlugins(ctx.request.frame["host_plugins"]);
     const result = this.takeSessions(ctx);
-    await this.takeProcesses(adapterHost(ctx.caller), processes);
+    const host = adapterHost(ctx.caller);
+    this.plugins.set(host, plugins);
+    await this.takeProcesses(host, processes);
     return result;
   }
 
@@ -1535,6 +1548,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         `${host}: ${SESSION_PROCESSES_MAX} processes running its sessions are known; ${left} more left out`,
       );
     }
+  }
+
+  /** 4.14 local.status `host_plugins`: of the adapters attached now, as each last reported. */
+  hostPlugins(): (HostPlugin & { host: string })[] {
+    return [...this.plugins].flatMap(([host, list]) =>
+      this.attached.has(host) ? list.map((p) => ({ host, ...p })) : [],
+    );
   }
 
   /** HostSessions: the host whose sessions this process runs, as its adapter reported. */
@@ -1992,13 +2012,19 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
 
   /** Names a session may not take by its name (4.2), or config.json invalid: not_allowed. */
   private mayTake(line: string, seat: string): void {
+    if (this.policy.removed?.(line) === true) {
+      throw new ProtocolError(
+        "not_allowed",
+        `the line ${line} was removed from this computer: a session's name does not make it again`,
+      );
+    }
     // 4.3: never a seat by the name system or source (0037). A seat named source from before
     // (its record still here) goes on working until it is released or unregistered.
     const kept = seat === "source" && this.o.store.identities.seat(line, seat) !== null;
     if (isReservedSeatName(seat) && !kept) {
       throw new ProtocolError("not_allowed", RESERVED_SEAT_REASON);
     }
-    const policy = this.o.policy;
+    const policy = this.policy;
     if (policy.hasAdmin(line, seat)) {
       throw new ProtocolError("not_allowed", `${seat} has management rights: it is not claimed`);
     }
@@ -2029,7 +2055,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    */
   private mayRegister(line: string, seat: string): void {
     const operators = this.o.store.identities.seat(line, seat)?.registeredBy === "operator";
-    if (this.o.policy.isDeclared(line, seat) || operators) {
+    if (this.policy.isDeclared(line, seat) || operators) {
       throw new ProtocolError("not_allowed", `a session cannot register ${seat}`);
     }
   }
@@ -2064,7 +2090,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const instance = identities.newInstance(
       line,
       seat,
-      this.o.policy.isDeclared(line, seat) ? "declared" : "session",
+      this.policy.isDeclared(line, seat) ? "declared" : "session",
       { push: s.caps.push, take: [], confirms: s.caps.confirms },
       { host, sessionId: s.sessionId, hostPid: s.pid, hostStart: null },
     );
@@ -2362,6 +2388,35 @@ function adapterHost(caller: Caller): string {
     throw new ProtocolError("not_allowed", "only an adapter can use this request");
   }
   return caller.host;
+}
+
+/** The most plugins of a host that are kept (guardrail). */
+const PLUGINS_MAX = 50;
+
+/** batolin's plugin as loaded in a host's process that runs (4.14 `host_plugins`). */
+export interface HostPlugin {
+  version: string;
+  profile: string | null;
+  home: string;
+  refused: boolean;
+}
+
+/** adapter.sessions `host_plugins` (4.14), optional: what is not of its shape is left out. */
+function parsePlugins(value: unknown): HostPlugin[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, PLUGINS_MAX).flatMap((p: unknown) => {
+    if (typeof p !== "object" || p === null) return [];
+    const { version, profile, home, refused } = p as Record<string, unknown>;
+    if (typeof version !== "string" || typeof home !== "string") return [];
+    return [
+      {
+        version,
+        profile: typeof profile === "string" ? profile : null,
+        home,
+        refused: refused === true,
+      },
+    ];
+  });
 }
 
 /** A listed session's `reply_blocked` (4.14): a value not known here still says that it is. */

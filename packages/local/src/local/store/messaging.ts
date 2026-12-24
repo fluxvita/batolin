@@ -374,6 +374,17 @@ export class Messaging {
     return rows;
   }
 
+  /** How many messages on `line` have a delivery not finished (line.remove's `queued`). */
+  unfinishedOn(line: string): number {
+    const r = this.db
+      .prepare(
+        `SELECT count(DISTINCT message_id) AS n FROM deliveries
+         WHERE line = ? AND stage IN ('queued', 'handed', 'unconfirmed', 'failed')`,
+      )
+      .get(line) as { n: number };
+    return Number(r.n);
+  }
+
   /** Removes deliveries (the rules no longer allow them, 4.4); inside the caller's transaction. */
   dropDeliveries(rows: readonly { messageId: string; seat: string }[]): void {
     const del = this.db.prepare("DELETE FROM deliveries WHERE message_id = ? AND seat = ?");
@@ -736,6 +747,31 @@ export class Messaging {
            AND (handed_busy = 0 OR idle_after = 1)`,
       )
       .run(at, line, seat);
+  }
+
+  /**
+   * The host said that these entered the session (4.14 "结束", `entered`), in a turn that `at` is in:
+   * on a host that cannot confirm they are finished. Unconfirmed ones do not change.
+   */
+  markEntered(ids: readonly string[], seat: string, at: string): void {
+    const put = this.db.prepare(
+      `UPDATE deliveries SET turn_started_at = COALESCE(turn_started_at, ?1),
+         turn_seen = CASE WHEN stage = 'handed' AND awaits_ack = 0 THEN 1 ELSE turn_seen END,
+         updated = ?1
+       WHERE message_id = ?2 AND seat = ?3 AND stage IN ('handed', 'confirmed')`,
+    );
+    for (const id of ids) put.run(at, id, seat);
+  }
+
+  /** As markEntered, for one marked unconfirmed only because nothing said so in time. */
+  markEnteredLate(id: string, seat: string, at: string): void {
+    this.db
+      .prepare(
+        `UPDATE deliveries SET stage = 'handed', turn_seen = 1,
+           turn_started_at = COALESCE(turn_started_at, ?1), updated = ?1
+         WHERE message_id = ?2 AND seat = ?3 AND stage = 'unconfirmed' AND awaits_ack = 0`,
+      )
+      .run(at, id, seat);
   }
 
   /**

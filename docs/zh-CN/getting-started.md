@@ -197,8 +197,15 @@ batolin join default:dev
 对话在 batolin 带给它的第一条消息里得知自己是哪个席位，在它下一轮开始时。它的子代理不算这个席位：`batolin join`、`send`、`reply` 都由对话自己来执行。
 
 **什么送得到对话里，什么时候送到。**
-- 命令行（`agy`）的对话，不论是 batolin 启动的、加入的，还是标题是 `<line>:<席位>` 的：给它的消息会叫醒它。它空闲时，batolin 带着这条消息在它上面另跑一轮 `agy`；它正在一轮里时，消息等这一轮结束。你正开着这个对话的窗口时，窗口不显示那一轮，重新进入对话才看得到。
+- 命令行（`agy`）的对话，不论是 batolin 启动的、加入的，还是标题是 `<line>:<席位>` 的：给它的消息会叫醒它。它空闲时，batolin 带着这条消息在它上面另跑一轮 `agy`；它正在一轮里时，消息等这一轮结束。你正开着这个对话的窗口时，窗口不显示那一轮，重新进入对话才看得到，除非让它在窗口里等（见下）。
 - 桌面应用的所有对话，和上面说的认不出来的：batolin 叫不醒它。消息等到这个对话下一轮开始时送到，也就是你下次给它写东西时。
+
+**让消息在你开着的窗口里处理。** 跟对话说：「加入 batolin 的 line default，当 dev，并在这个窗口里等消息」（已经是席位的就说「在这个窗口里等 batolin 的消息」）。它会把 `batolin listen` 放在后台；消息来了，它的下一轮就在那个窗口里开始，你看得到。你自己打的字照常处理。
+- 你不说就不开：每条不用回复的消息要多花一次模型调用。
+- 消息 15 秒内没有在窗口里被取走的（例如窗口关了），batolin 照原来的办法另跑一轮。
+- `agy` 执行 batolin 的命令之前可能会问你，没人在的话，回复就等在那里。在 `agy` 的沙箱里，命令还可能先失败一次，再由 `agy` 放到外面执行，多花一次模型调用。
+- 不要了：让它执行 `batolin listen --off`，或者离开席位。
+- 只用于终端里的命令行，不用于桌面应用，也不用于 batolin 启动的席位。在 macOS 上试过。
 
 **有消息才启动的席位**，同第 6 节，`kind` 写 `"antigravity"`：
 
@@ -290,7 +297,7 @@ btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provide
 
 **席位干过活的仓库，你自己在里面跑 git 之前**，先看一眼 `.git/hooks` 和 `.git/config`：dsh 的沙箱允许会话改它们，而你的 git 会在沙箱外面执行它们指明的程序。
 
-**你在 dsh 里开的会话。** 你打开 dsh 用的 profile 里装了 batolin 的插件时（升级 batolin 之后，先执行一次 `btl start`，再重启 dsh：会话用的是 dsh 启动时的那份插件），照第 4 节让会话加入（「加入 batolin 的 default 这条 line，当 dev」）：它用自己的 `batolin` 工具加入，之后也用这个工具以席位的身份发消息、回复。会话要用 dsh 的 Standard 模式：Chat 模式（dsh 0.3.0-rc.3 起）里没有 batolin 的工具，加入、发消息、回复都不行。关掉再打开，还是那个席位。它关着的时候，消息等着它；关满三分钟之后，别的会话加入这个席位就会接手，连同那些消息。标题是 `<line>:<席位>` 的会话也会被认领。给它的消息：它在干活时，在当前这一步之后进入这一轮；它空闲时，开始新的一轮。有一个限制：dsh 的 web 在一个进程里跑它所有的会话，所以在那里执行的 `batolin` 命令认不出自己在哪个会话里。工具认得出；用命令查看时写明 line（`batolin status <line>`）。
+**你在 dsh 里开的会话。** 你打开 dsh 用的 profile 里装了 batolin 的插件时（升级 batolin 之后，先执行一次 `btl start`），照第 4 节让会话加入（「加入 batolin 的 default 这条 line，当 dev」）：它用自己的 `batolin` 工具加入，之后也用这个工具以席位的身份发消息、回复。会话要用 dsh 的 Standard 模式：Chat 模式（dsh 0.3.0-rc.3 起）里没有 batolin 的工具，加入、发消息、回复都不行。关掉再打开，还是那个席位。它关着的时候，消息等着它；关满三分钟之后，别的会话加入这个席位就会接手，连同那些消息。标题是 `<line>:<席位>` 的会话也会被认领。给它的消息：它在干活时，在当前这一步之后进入这一轮；它空闲时，开始新的一轮。有一个限制：dsh 的 web 在一个进程里跑它所有的会话，所以在那里执行的 `batolin` 命令认不出自己在哪个会话里。工具认得出；用命令查看时写明 line（`batolin status <line>`）。开着的 dsh 接着用它已经装载的那份插件，直到你重启它，或者它重新装载插件（你在它里面改动了某个插件时）。重启总是管用。`btl doctor` 会说哪个 dsh 还在用旧的。
 
 **看席位的会话**：`btl seat show coder --follow --transcript`（只读，只在这台电脑上，只给你本人）。没有命令能进入一个 dsh 会话；在 dsh 的 web 里打开它。
 
@@ -336,7 +343,7 @@ other devices join with: batolin device join --lan 192.168.1.20
 
 中枢运行时，请求电脑不要因为空闲而睡眠（合上盖子照样睡）；请求不了的地方，`btl hub status` 把空闲睡眠显示为不可用，中枢照样跑。`--allow-idle-sleep` 让电脑可以睡眠。`btl hub status` 显示中枢的情况，`btl hub stop` 停掉它，`btl hub start` 按原样再起来。
 
-**同一个用户。** 如果跑中枢的用户还有被 batolin 接入的 Claude 账号（第 2 节），这些账号的会话能直接改中枢的数据：批准设备、改规则。`hub start` 会说明这一点，并在继续之前问（`Go on? [y/N]`）；不在终端里时，`--same-user` 就是答「是」。别人要依靠的中枢，用一个没有 Claude 账号的单独的操作系统用户来跑。
+**同一个用户。** 如果跑中枢的用户还有被 batolin 接入的 Claude 账号（第 2 节），这些账号的会话能直接改中枢的数据：批准设备、改规则。`hub start` 会说明这一点，并在继续之前问（`Go on?`）；不在终端里时，`--same-user` 就是答「是」。别人要依靠的中枢，用一个没有 Claude 账号的单独的操作系统用户来跑。
 
 ### 8.2 让另一台电脑加入（在 laptop 上）
 
@@ -367,15 +374,21 @@ btl device approve
 
 ```
 Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
-  a new device that calls itself "laptop" asks to join lan:julian; compare the check code (at 2026-12-13T05:24:11.000Z, expires 2026-12-13T05:29:11.000Z)
+  a new device that calls itself "laptop" asks to join lan:julian; compare the check code (asked for at 13:24, open until 13:29)
   approve device "laptop" into your account
   its key: o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo
   its confirm key: h5IAI0sW0pByARZVSilCwIZ6B0CG0Zqdj_VpJ-F6wTM
   check code: V6PEC-1MKA2 (refuse if the device is not at hand)
-Is "laptop" at hand, and does it show the check code V6PEC-1MKA2? [y/N]
+
+◆  Is "laptop" at hand, and does it show the check code V6PEC-1MKA2?
+│  ○ Yes
+│  ● No
+│
+│  ↑↓ or y/n move · enter choose
+└
 ```
 
-只有 laptop 就在你面前、而且显示的是同一个核对码时，才答 `y`。然后输入 box 的口令。批准的回答是 `approved: "laptop" joins your account`。在 laptop 上，`device join` 问 `This device was approved into the account lan:julian. Is it yours? [y/N]`，你答 `y` 之后：
+只有 laptop 就在你面前、而且显示的是同一个核对码时，才选 Yes（按 `y` 再回车）。然后输入 box 的口令。批准的回答是 `approved: "laptop" joins your account`。在 laptop 上，`device join` 问 `This device was approved into the account lan:julian. Is it yours?`，你答 `y` 之后：
 
 ```
 joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo); connected
@@ -410,7 +423,7 @@ batolin: !! if this was not you, look at your devices (batolin device list) and 
 btl line share team
 ```
 
-它显示这份提案，问 `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`，再问 box 的口令：
+它显示这份提案，问 box 的 batolin 口令；输了口令就是确认（空着回车是先不确认）：
 
 ```
 team is on the hub, and this device takes part in it (confirmed); lines/team/rules.json is now the draft of its rules
@@ -427,6 +440,13 @@ this device takes part in team (confirmed)
 ```
 
 `btl device lines` 列出一台设备参加的 line；`btl device lines remove <line>` 退出一条。
+
+**删除一条 line。** `btl line remove <line>` 把一条 line 整个删掉：它的席位、席位的消息，还有 `config.json` 里的声明。它先列出会没的东西，包括还有几条消息在等，问一次；删了撤不回来。规则文件挪到 `~/.batolin/removed/`，不删。你开着的会话照常继续，只是没有席位了。
+
+- 你共享过的 line，中枢上的也一起删，用你的口令确认。你别的电脑会在 `btl status` 里说哪条 line 删掉了、什么时候清掉它们自己的部分：从得知起 7 天。在那台电脑上，`btl line keep <line>` 把它留下来，只当那台电脑自己的 line；`btl line remove <line>` 马上清。
+- 别人的电脑只是退出这条 line，上面什么都不清。
+- 别人共享给你的 line，只从这台电脑上删。
+- 中枢上有一条你的、这台电脑没有参加的 line：`btl line remove <line> --on-hub`。
 
 ### 8.5 两台电脑上的会话
 
@@ -448,7 +468,7 @@ this device takes part in team (confirmed)
 btl rules push team
 ```
 
-它显示这份提案，问 `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`，再问你的口令：
+它显示这份提案，问你的 batolin 口令；输了口令就是确认（空着回车是先不确认）：
 
 ```
 Proposal FR-MvKb_caNMIPV6lObxYA: line.rules
@@ -465,7 +485,7 @@ the rules of team are changed (confirmed); they take effect here once pulled
 
 确认页先列出可能比以前放得更宽的改动。在另一台设备上改之前，先用 `btl rules pull team` 把中枢的规则写进那里的草稿。
 
-没有当场确认的提案（你答的不是 `y`，或者不在终端里执行、又没给 `--passphrase-file`）会等着。`btl confirm` 列出等你的账号确认的提案，让你选一个。`btl confirm <proposal id>` 确认一个，`btl confirm --reject <proposal id>` 拒绝它。
+没有当场确认的提案（你空着回车，或者不在终端里执行、又没给 `--passphrase-file`）会等着。`btl confirm` 列出等你的账号确认的提案，让你选一个。`btl confirm <proposal id>` 确认一个，`btl confirm --reject <proposal id>` 拒绝它。
 
 ### 8.7 把中枢移交给另一台电脑
 
@@ -601,7 +621,7 @@ btl device revoke desk
 
 ```
 Proposal mZX7aO6t35fRAX7gkw8zcg: device.revoke
-  proposed by lan:julian on device "laptop" at 2026-12-13T07:01:57.000Z, expires 2026-12-13T07:16:57.000Z
+  proposed by lan:julian on device "laptop", asked for at 15:01, open until 15:16
   revoke device "desk" (0CrwbDQnftcYBkP_4HN_mpxXla1VN8uzOlMJIgc_oAE), for good:
   its names on every line released, what the relay holds for it dropped, its token and its confirm key void
   to be used again, it joins anew

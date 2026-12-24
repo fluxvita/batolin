@@ -9,16 +9,18 @@
 
 import { RequestError } from "../../client.ts";
 import { type Command, UsageError } from "../command.ts";
+import { listenHere, onlyAgy } from "../listening.ts";
 import { bodyOrRefused, emitSent, type SentResult } from "./send.ts";
 
 export const reply: Command = {
   name: "reply",
   summary: "reply to a message's sending seat, the reply read from standard input",
-  usage: "batolin reply <id> [--urgent]",
-  options: { urgent: { type: "boolean" } },
+  usage: "batolin reply <id> [--urgent] [--listen]",
+  options: { urgent: { type: "boolean" }, listen: { type: "boolean" } },
   async run(ctx, { values, positionals }) {
     const [id, ...rest] = positionals;
     if (id === undefined || rest.length > 0) throw new UsageError("give one message id");
+    if (values["listen"] === true) onlyAgy(ctx, "--listen");
     const client = await ctx.connect();
     let message: { id?: string; from?: { kind?: string; name?: string } };
     try {
@@ -65,6 +67,6 @@ export const reply: Command = {
       throw err;
     }
     emitSent(ctx, client, result);
-    return undefined;
+    return values["listen"] === true ? listenHere(ctx, true) : undefined;
   },
 };
