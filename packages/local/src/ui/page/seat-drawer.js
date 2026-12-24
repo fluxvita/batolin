@@ -10,6 +10,7 @@ import { parseSeatEnterResult, SENDING_UNAVAILABLE_MESSAGE } from "./capabilitie
 import {
   context,
   contextHealth,
+  groupTranscriptTurns,
   hostCapabilities,
   normalizeTranscript,
   seatBackground,
@@ -27,7 +28,7 @@ import {
   updateSegmentedSlider,
 } from "./motion.js";
 import { postNativeOverlay } from "./overlay.js";
-import { formatRelativeShort, renderPlainText, textElement, visible } from "./text.js";
+import { renderPlainText, textElement, visible } from "./text.js";
 import { parseLinks } from "./threads.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
@@ -54,6 +55,9 @@ export function createSeatDrawerController(deps) {
   const { page, el } = deps;
   /** @type {HTMLElement | null} */
   let lastFocusBeforeDrawer = null;
+  let lastTxSig = "";
+  /** @type {string | null} */
+  let lastTxSeat = null;
 
   function stopSeatTranscript() {
     if (page.transcriptId !== null) {
@@ -63,6 +67,8 @@ export function createSeatDrawerController(deps) {
     page.transcriptSeat = null;
     page.transcriptEntries = [];
     page.transcriptError = null;
+    lastTxSig = "";
+    lastTxSeat = null;
   }
 
   /** Resolves the line currently held by the drawer (defaults to the active canvas line). */
@@ -110,7 +116,7 @@ export function createSeatDrawerController(deps) {
     requestAnimationFrame(() =>
       updateSegmentedSlider("drawer-tab-slider", `#drawer-tab-${tab}`, ""),
     );
-    if (wide || tab === "transcript") renderSeatTranscript();
+    if (wide || tab === "transcript") renderSeatTranscript({ forceScrollBottom: true });
   }
 
   /**
@@ -270,7 +276,22 @@ export function createSeatDrawerController(deps) {
     );
   }
 
-  function renderSeatTranscript() {
+  /** Formats an ISO timestamp into local `HH:MM:SS` for transcript lines.
+   * @param {string} rawAt
+   */
+  function fmtTxTime(rawAt) {
+    if (!rawAt) return "";
+    const ms = Date.parse(rawAt);
+    if (Number.isFinite(ms)) {
+      const d = new Date(ms);
+      const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
+      return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    }
+    return rawAt.slice(11, 19) || rawAt;
+  }
+
+  /** @param {{ forceScrollBottom?: boolean }} [renderOpts] */
+  function renderSeatTranscript(renderOpts = {}) {
     const seat = page.queueSeat;
     const list = el("drawer-tx-list");
     const notice = el("drawer-tx-notice");
@@ -278,7 +299,8 @@ export function createSeatDrawerController(deps) {
     const scopeEl = el("drawer-tx-scope");
     if (seat === null) return;
 
-    const o = drawerObject(drawerLine(), seat);
+    const line = drawerLine();
+    const o = drawerObject(line, seat);
     const isRemote =
       typeof o?.["device_name"] === "string" &&
       o["device_name"] !== "" &&
@@ -294,9 +316,16 @@ export function createSeatDrawerController(deps) {
     badge.textContent = String(rawEntries.length);
 
     const caps = hostCapabilities(o);
-    scopeEl.textContent = `${caps.host} · read-only`;
+    scopeEl.textContent =
+      rawEntries.length > 0
+        ? `${caps.host} · read-only (${rawEntries.length})`
+        : `${caps.host} · read-only`;
 
     if (isForeign) {
+      const nextSig = `foreign|${line ?? ""}|${seat}`;
+      if (nextSig === lastTxSig) return;
+      lastTxSig = nextSig;
+      lastTxSeat = seat;
       notice.hidden = false;
       notice.className = "tx-notice is-warn";
       notice.replaceChildren(
@@ -308,70 +337,247 @@ export function createSeatDrawerController(deps) {
     }
 
     if (page.transcriptError !== null || (isRemote && rawEntries.length === 0)) {
+      const errCode = page.transcriptError?.code ?? "not_local";
+      const errMsg = page.transcriptError?.message ?? "";
+      const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : "remote device";
+      const nextSig = `err|${line ?? ""}|${seat}|${errCode}|${errMsg}|${dev}`;
+      if (nextSig === lastTxSig) return;
+      lastTxSig = nextSig;
+      lastTxSeat = seat;
       notice.hidden = false;
       notice.className = "tx-notice";
-      const errCode = page.transcriptError?.code ?? "not_local";
-      const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : "remote device";
       const msg =
         errCode === "not_local"
           ? `Runs on ${dev} (not_local): transcripts are readable locally only. Click Enter to copy the attach command.`
-          : `Unable to read transcript (${errCode}${page.transcriptError?.message ? `: ${page.transcriptError.message}` : ""}).`;
+          : `Unable to read transcript (${errCode}${errMsg ? `: ${errMsg}` : ""}).`;
       const enterBtn = document.createElement("button");
       enterBtn.type = "button";
       enterBtn.className = "btn-subtle sm";
       enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Get attach command"));
       enterBtn.addEventListener("click", () => {
-        void enterSeatAction(seat, page.line ?? "", enterBtn);
+        void enterSeatAction(seat, line ?? "", enterBtn);
       });
       notice.replaceChildren(iconEl(document, "server", { size: 12 }), t("span", msg), enterBtn);
       list.replaceChildren();
       return;
     }
 
-    notice.hidden = true;
-    notice.replaceChildren();
-
     const filter = page.transcriptFilter;
-    const shown = rawEntries.filter((e) => {
-      if (filter === "chat")
-        return e.kind === "user" || e.kind === "assistant" || e.kind === "batolin";
-      if (filter === "tools") return e.kind === "tool_call" || e.kind === "tool_result";
-      return true;
-    });
+    const isWorking = stateClass(o?.["state"]) === "working";
+    const lastEntry = rawEntries[rawEntries.length - 1];
+    const nextSig = `${line ?? ""}|${seat}|${filter}|${isWorking ? 1 : 0}|${rawEntries.length}|${lastEntry?.at ?? ""}|${lastEntry?.kind ?? ""}|${lastEntry?.tool ?? ""}|${lastEntry?.phase ?? ""}|${lastEntry?.text.length ?? 0}`;
+    if (!renderOpts.forceScrollBottom && nextSig === lastTxSig) return;
 
-    if (shown.length === 0) {
-      list.replaceChildren(t("li", "No transcript entries yet.", { className: "hint" }));
+    const scrollH = typeof list.scrollHeight === "number" ? list.scrollHeight : 0;
+    const clientH = typeof list.clientHeight === "number" ? list.clientHeight : 0;
+    const prevScrollTop = typeof list.scrollTop === "number" ? list.scrollTop : 0;
+    const wasNearBottom =
+      Boolean(renderOpts.forceScrollBottom) ||
+      lastTxSeat !== seat ||
+      scrollH - prevScrollTop - clientH < 56;
+    lastTxSig = nextSig;
+    lastTxSeat = seat;
+
+    const turns = groupTranscriptTurns(rawEntries, { isWorking });
+    const kindLabel = {
+      batolin: "You",
+      user: "You",
+      assistant: "Agent",
+      tool_call: "Tool",
+      tool_result: "Output",
+      progress: "Progress",
+      unknown: "System",
+    };
+
+    /**
+     * @param {import("./graph.js").TranscriptItem} entry
+     * @param {string} [overrideKind]
+     * @param {string} [extraCls]
+     */
+    const buildEntryNode = (entry, overrideKind, extraCls = "") => {
+      const k = overrideKind ?? entry.kind;
+      const isUser = k === "user" || k === "batolin";
+      const isAgent = k === "assistant";
+      const row = document.createElement("div");
+      row.className = `tx-row tx-${k}${isUser ? " is-user" : isAgent ? " is-agent" : " is-step"}${extraCls ? ` ${extraCls}` : ""}`;
+      if (k === "unknown") {
+        row.append(
+          t("span", entry.text || `Skipped host frame${entry.tool ? ` (${entry.tool})` : ""}`, {
+            className: "tx-step-text",
+          }),
+        );
+        return row;
+      }
+      const head = document.createElement("div");
+      head.className = "tx-head";
+      head.append(
+        t("span", kindLabel[/** @type {keyof typeof kindLabel} */ (k)] ?? k, {
+          className: "tx-role",
+        }),
+      );
+      if (entry.tool !== null) {
+        head.append(t("span", entry.tool, { className: "tx-tool" }));
+      }
+      if (entry.at !== "") {
+        head.append(t("span", fmtTxTime(entry.at), { className: "tx-at" }));
+      }
+      if (isAgent && extraCls.includes("is-final")) {
+        const cpBtn = document.createElement("button");
+        cpBtn.type = "button";
+        cpBtn.className = "tx-copy-btn";
+        cpBtn.title = "Copy reply";
+        cpBtn.setAttribute("aria-label", "Copy reply");
+        cpBtn.append(iconEl(document, "copy", { size: 11 }));
+        cpBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          deps.copyText(entry.text, cpBtn);
+        });
+        head.append(cpBtn);
+      }
+      if (entry.kind === "assistant") {
+        row.append(head, renderPlainText(document, entry.text, { className: "tx-body" }));
+      } else {
+        row.append(head, t("p", entry.text, { multiline: true, className: "tx-body" }));
+      }
+      return row;
+    };
+
+    /** @param {import("./graph.js").TranscriptTurn} turn */
+    const buildActivityFold = (turn) => {
+      const det = document.createElement("details");
+      det.className = `tx-fold${turn.active ? " is-live" : ""}`;
+      const sum = document.createElement("summary");
+      sum.className = "tx-fold-sum";
+      const totalSteps = turn.toolCount + turn.progressCount || turn.activities.length;
+      const stepUnit = totalSteps === 1 ? "step" : "steps";
+      const label = turn.active
+        ? totalSteps > 0
+          ? `Working · ${totalSteps} ${stepUnit}`
+          : "Working"
+        : `${totalSteps} ${stepUnit}`;
+      if (turn.active) {
+        const dot = document.createElement("span");
+        dot.className = "tx-live-dot";
+        sum.append(dot);
+      }
+      sum.append(t("span", label, { className: "tx-fold-lbl" }));
+      if (turn.toolNames.length > 0) {
+        sum.append(t("span", turn.toolNames.join(" / "), { className: "tx-fold-tools" }));
+      }
+      det.append(sum);
+
+      if (turn.activities.length > 0) {
+        const inner = document.createElement("div");
+        inner.className = "tx-fold-list";
+        for (const act of turn.activities) {
+          inner.append(
+            buildEntryNode(
+              act.entry,
+              act.stepKind === "progress" ? "progress" : act.entry.kind,
+              "is-nested",
+            ),
+          );
+        }
+        det.append(inner);
+      }
+      return det;
+    };
+
+    /** @type {HTMLLIElement[]} */
+    const items = [];
+
+    if (filter === "chat") {
+      for (const turn of turns) {
+        const turnLi = document.createElement("li");
+        turnLi.className = "tx-turn";
+        let hasItems = false;
+        if (turn.prompt !== null) {
+          turnLi.append(buildEntryNode(turn.prompt));
+          hasItems = true;
+        }
+        if (turn.activities.length > 0 || turn.active) {
+          turnLi.append(buildActivityFold(turn));
+          hasItems = true;
+        }
+        for (const note of turn.publicNotes) {
+          const pNote = document.createElement("div");
+          pNote.className = "tx-public-line";
+          pNote.append(renderPlainText(document, note.text, { className: "tx-body" }));
+          turnLi.append(pNote);
+          hasItems = true;
+        }
+        if (turn.finalReply !== null) {
+          turnLi.append(buildEntryNode(turn.finalReply, "assistant", "is-final"));
+          hasItems = true;
+        }
+        if (hasItems) items.push(turnLi);
+      }
+    } else if (filter === "tools") {
+      for (const turn of turns) {
+        for (const act of turn.activities) {
+          const li = document.createElement("li");
+          li.className = "tx-turn is-flat";
+          li.append(
+            buildEntryNode(act.entry, act.stepKind === "progress" ? "progress" : act.entry.kind),
+          );
+          items.push(li);
+        }
+      }
+    } else {
+      for (const turn of turns) {
+        const turnLi = document.createElement("li");
+        turnLi.className = "tx-turn";
+        let hasItems = false;
+        if (turn.prompt !== null) {
+          turnLi.append(buildEntryNode(turn.prompt));
+          hasItems = true;
+        }
+        for (const act of turn.activities) {
+          turnLi.append(
+            buildEntryNode(
+              act.entry,
+              act.stepKind === "progress" ? "progress" : act.entry.kind,
+              "is-nested",
+            ),
+          );
+          hasItems = true;
+        }
+        if (turn.finalReply !== null) {
+          turnLi.append(buildEntryNode(turn.finalReply, "assistant", "is-final"));
+          hasItems = true;
+        }
+        if (hasItems) items.push(turnLi);
+      }
+    }
+
+    if (items.length === 0) {
+      notice.hidden = false;
+      notice.className = "tx-notice";
+      notice.replaceChildren(
+        t(
+          "span",
+          rawEntries.length === 0
+            ? "No transcript entries yet."
+            : "No transcript entries match this filter.",
+        ),
+      );
+      list.replaceChildren();
       return;
     }
 
-    const items = shown.map((entry) => {
-      const li = document.createElement("li");
-      li.className = `tx-item is-${entry.kind}`;
-      const meta = document.createElement("div");
-      meta.className = "tx-meta";
-      const roleLbl =
-        entry.kind === "user"
-          ? "Operator"
-          : entry.kind === "assistant"
-            ? (seatTitle(o, seat) ?? `@${seat}`)
-            : entry.kind === "unknown"
-              ? `unknown${entry.tool ? ` (${entry.tool})` : ""}`
-              : entry.tool || entry.kind;
-      meta.append(
-        t("span", roleLbl, { className: "tx-role" }),
-        ...(entry.at
-          ? [t("span", formatRelativeShort(entry.at), { className: "tx-at mono" })]
-          : []),
-      );
-      li.append(meta);
-      if (entry.kind === "assistant") {
-        li.append(renderPlainText(document, entry.text, { className: "tx-body" }));
-      } else {
-        li.append(t("div", entry.text, { className: "tx-body", multiline: true }));
-      }
-      return li;
-    });
+    notice.hidden = true;
+    notice.replaceChildren();
     list.replaceChildren(...items);
+
+    if (renderOpts.forceScrollBottom || wasNearBottom) {
+      requestAnimationFrame(() => {
+        if (typeof list.scrollHeight === "number") {
+          list.scrollTop = list.scrollHeight;
+        }
+      });
+    } else if (prevScrollTop > 0) {
+      list.scrollTop = prevScrollTop;
+    }
   }
 
   function renderSeatDrawer() {

@@ -14,6 +14,7 @@ import {
   constellationLayout,
   context,
   contextHealth,
+  groupTranscriptTurns,
   hostCapabilities,
   layout,
   normalizePriority,
@@ -1289,7 +1290,68 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
     assert.ok(entries[1]?.text.endsWith("…"));
     assert.equal(entries[2]?.kind, "assistant");
     assert.equal(entries[2]?.text.length, 3200);
+    assert.equal(entries[2]?.phase, null);
     assert.equal(entries[3]?.kind, "unknown");
+  });
+
+  it("groups 0036 transcript turns: folds mid-turn progress with tools, surfaces commentary, and isolates final replies", () => {
+    const entries = normalizeTranscript([
+      { at: "2026-12-24T10:00:00Z", kind: "user", text: "Rebase and run full verification." },
+      { at: "2026-12-24T10:00:02Z", kind: "assistant", text: "Checking git status first." },
+      { at: "2026-12-24T10:00:03Z", kind: "tool_call", tool: "run_command", text: "git status" },
+      { at: "2026-12-24T10:00:04Z", kind: "tool_result", tool: "run_command", text: "clean" },
+      {
+        at: "2026-12-24T10:00:08Z",
+        kind: "assistant",
+        phase: "commentary",
+        text: "Rebase finished; running the final test pass.",
+      },
+      { at: "2026-12-24T10:00:09Z", kind: "tool_call", tool: "run_command", text: "pnpm test" },
+      { at: "2026-12-24T10:00:14Z", kind: "tool_result", tool: "run_command", text: "153 pass" },
+      {
+        at: "2026-12-24T10:00:16Z",
+        kind: "assistant",
+        text: "Rebase and full verification passed; ready to merge.",
+      },
+    ]);
+    assert.equal(entries[4]?.phase, "commentary");
+
+    const turns = groupTranscriptTurns(entries, { isWorking: false });
+    assert.equal(turns.length, 1);
+    const t0 = turns[0];
+    assert.ok(t0 !== undefined);
+    assert.equal(t0.prompt?.text, "Rebase and run full verification.");
+    assert.equal(t0.finalReply?.text, "Rebase and full verification passed; ready to merge.");
+    assert.equal(t0.toolCount, 2);
+    assert.equal(
+      t0.progressCount,
+      2,
+      "both unmarked mid-turn text and commentary count as progress steps",
+    );
+    assert.equal(t0.publicNotes.length, 1, "only explicit commentary surfaces as public progress");
+    assert.equal(t0.publicNotes[0]?.text, "Rebase finished; running the final test pass.");
+    assert.deepEqual(t0.toolNames, ["run_command"]);
+    assert.equal(t0.active, false);
+
+    // While the last turn is still running without explicit final_answer, trailing assistant stays folded
+    const liveTurns = groupTranscriptTurns(entries, { isWorking: true });
+    assert.equal(liveTurns[0]?.finalReply, null);
+    assert.equal(liveTurns[0]?.active, true);
+    assert.equal(liveTurns[0]?.progressCount, 3);
+
+    // Explicit phase="final_answer" promotes the reply even if host state is still reporting working
+    const explicitFinal = normalizeTranscript([
+      { at: "2026-12-24T10:01:00Z", kind: "user", text: "Ship it." },
+      {
+        at: "2026-12-24T10:01:05Z",
+        kind: "assistant",
+        phase: "final_answer",
+        text: "Shipped cleanly.",
+      },
+    ]);
+    const liveExplicit = groupTranscriptTurns(explicitFinal, { isWorking: true });
+    assert.equal(liveExplicit[0]?.finalReply?.text, "Shipped cleanly.");
+    assert.equal(liveExplicit[0]?.active, false);
   });
 
   it("normalizes and prioritizes 0034 decision inbox list entries (confirmable + soonest expires_at first, no unshown details)", () => {

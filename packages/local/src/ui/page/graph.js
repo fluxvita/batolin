@@ -995,13 +995,20 @@ export function analyzeDecisionOption(opt, cardSeat, objectsBySeat) {
 /**
  * Normalizes read-only host session transcript entries (`0036-seeing-the-session`, `#388`).
  * Tool frames stay capped at 2048 chars; human/assistant replies keep up to 16000 chars so
- * long structured Markdown answers are not truncated mid-sentence.
+ * long structured answers are not truncated mid-sentence.
+ * Preserves Codex-style `phase` (`"commentary" | "final_answer"`) when provided by the host.
  * @param {unknown} raw
- * @returns {{ at: string, kind: "batolin" | "user" | "assistant" | "tool_call" | "tool_result" | "unknown", tool: string | null, text: string }[]}
+ * @returns {{
+ *   at: string,
+ *   kind: "batolin" | "user" | "assistant" | "tool_call" | "tool_result" | "unknown",
+ *   tool: string | null,
+ *   text: string,
+ *   phase: "commentary" | "final_answer" | null,
+ * }[]}
  */
 export function normalizeTranscript(raw) {
   if (!Array.isArray(raw)) return [];
-  /** @type {{ at: string, kind: "batolin" | "user" | "assistant" | "tool_call" | "tool_result" | "unknown", tool: string | null, text: string }[]} */
+  /** @type {{ at: string, kind: "batolin" | "user" | "assistant" | "tool_call" | "tool_result" | "unknown", tool: string | null, text: string, phase: "commentary" | "final_answer" | null }[]} */
   const out = [];
   for (const item of raw) {
     if (item === null || typeof item !== "object") continue;
@@ -1020,9 +1027,144 @@ export function normalizeTranscript(raw) {
     const rawText = typeof e["text"] === "string" ? e["text"] : "";
     const cap = kind === "assistant" || kind === "user" || kind === "batolin" ? 16_000 : 2048;
     const text = rawText.length > cap ? `${rawText.slice(0, cap - 1)}…` : rawText;
-    out.push({ at, kind, tool, text });
+    const phRaw = e["phase"];
+    const phase = phRaw === "commentary" || phRaw === "final_answer" ? phRaw : null;
+    out.push({ at, kind, tool, text, phase });
   }
   return out;
+}
+
+/**
+ * @typedef {{
+ *   at: string,
+ *   kind: "batolin" | "user" | "assistant" | "tool_call" | "tool_result" | "unknown",
+ *   tool: string | null,
+ *   text: string,
+ *   phase?: "commentary" | "final_answer" | null,
+ * }} TranscriptItem
+ *
+ * @typedef {{
+ *   entry: TranscriptItem,
+ *   stepKind: "tool_call" | "tool_result" | "progress" | "unknown",
+ *   publicNote: boolean,
+ * }} TranscriptActivityStep
+ *
+ * @typedef {{
+ *   id: string,
+ *   prompt: TranscriptItem | null,
+ *   activities: TranscriptActivityStep[],
+ *   publicNotes: TranscriptItem[],
+ *   finalReply: TranscriptItem | null,
+ *   toolCount: number,
+ *   progressCount: number,
+ *   toolNames: string[],
+ *   active: boolean,
+ * }} TranscriptTurn
+ */
+
+/**
+ * Groups flat 0036 read-only transcript entries into Codex-style conversation turns, separating
+ * intermediate execution progress (`tool_call`, `tool_result`, and mid-turn `assistant` notes)
+ * from each turn's `finalReply` (`final_answer`).
+ *
+ * - User / Batolin prompts open a new turn.
+ * - Tool calls, tool results, and assistant messages followed by further tools (or marked
+ *   `phase: "commentary"`, or emitted while the last turn is still running without `final_answer`)
+ *   are folded into the turn's collapsible `activities` list.
+ * - Only explicit `phase: "commentary"` (public progress narration) surfaces in `publicNotes`;
+ *   unmarked mid-turn progress stays folded with tool steps until expanded.
+ * - Only the turn-concluding assistant message (or explicit `phase: "final_answer"`) becomes `finalReply`.
+ *
+ * @param {TranscriptItem[]} entries
+ * @param {{ isWorking?: boolean }} [opts]
+ * @returns {TranscriptTurn[]}
+ */
+export function groupTranscriptTurns(entries, opts = {}) {
+  const isWorking = Boolean(opts.isWorking);
+  /** @type {{ prompt: TranscriptItem | null, raw: TranscriptItem[] }[]} */
+  const buckets = [];
+  for (const e of entries) {
+    if (e.kind === "user" || e.kind === "batolin") {
+      buckets.push({ prompt: e, raw: [] });
+      continue;
+    }
+    if (buckets.length === 0) buckets.push({ prompt: null, raw: [] });
+    /** @type {{ prompt: TranscriptItem | null, raw: TranscriptItem[] }} */ (
+      buckets[buckets.length - 1]
+    ).raw.push(e);
+  }
+
+  /** @type {TranscriptTurn[]} */
+  const turns = [];
+  for (let bi = 0; bi < buckets.length; bi++) {
+    const b = /** @type {{ prompt: TranscriptItem | null, raw: TranscriptItem[] }} */ (buckets[bi]);
+    const isLastTurn = bi === buckets.length - 1;
+    const turnActive = isLastTurn && isWorking;
+
+    let lastToolIdx = -1;
+    let lastAssistantIdx = -1;
+    let explicitFinalIdx = -1;
+    for (let i = 0; i < b.raw.length; i++) {
+      const it = /** @type {TranscriptItem} */ (b.raw[i]);
+      if (it.kind === "tool_call" || it.kind === "tool_result") lastToolIdx = i;
+      if (it.kind === "assistant") {
+        lastAssistantIdx = i;
+        if (it.phase === "final_answer") explicitFinalIdx = i;
+      }
+    }
+
+    const finalIdx =
+      explicitFinalIdx >= 0
+        ? explicitFinalIdx
+        : lastAssistantIdx >= 0 &&
+            lastAssistantIdx > lastToolIdx &&
+            !turnActive &&
+            b.raw[lastAssistantIdx]?.phase !== "commentary"
+          ? lastAssistantIdx
+          : -1;
+
+    /** @type {TranscriptActivityStep[]} */
+    const activities = [];
+    /** @type {TranscriptItem[]} */
+    const publicNotes = [];
+    /** @type {Set<string>} */
+    const toolNameSet = new Set();
+    let progressCount = 0;
+
+    for (let i = 0; i < b.raw.length; i++) {
+      if (i === finalIdx) continue;
+      const it = /** @type {TranscriptItem} */ (b.raw[i]);
+      if (it.kind === "assistant") {
+        const isPublic = it.phase === "commentary";
+        progressCount++;
+        activities.push({ entry: it, stepKind: "progress", publicNote: isPublic });
+        if (isPublic) publicNotes.push(it);
+      } else if (it.kind === "tool_call" || it.kind === "tool_result") {
+        if (it.tool !== null && it.tool !== "") toolNameSet.add(it.tool);
+        activities.push({ entry: it, stepKind: it.kind, publicNote: false });
+      } else {
+        activities.push({ entry: it, stepKind: "unknown", publicNote: false });
+      }
+    }
+
+    // Count distinct tool invocations cleanly when only tool_result frames appear in a tail slice.
+    const rawToolCalls = activities.filter((a) => a.stepKind === "tool_call").length;
+    const rawToolResults = activities.filter((a) => a.stepKind === "tool_result").length;
+    const effToolCount = rawToolCalls > 0 ? rawToolCalls : rawToolResults;
+
+    turns.push({
+      id: `turn-${bi}-${b.prompt?.at ?? b.raw[0]?.at ?? "head"}`,
+      prompt: b.prompt,
+      activities,
+      publicNotes,
+      finalReply: finalIdx >= 0 ? /** @type {TranscriptItem} */ (b.raw[finalIdx]) : null,
+      toolCount: effToolCount,
+      progressCount,
+      toolNames: [...toolNameSet].slice(0, 4),
+      active: turnActive && finalIdx < 0,
+    });
+  }
+  return turns;
 }
 
 /**

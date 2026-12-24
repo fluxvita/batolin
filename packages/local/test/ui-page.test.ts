@@ -2164,6 +2164,169 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
+  it("renders read-only drafting-line transcript turns with collapsible steps, commentary, copy button, and filter switching", async () => {
+    const dom = installFakeDom([
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-bg-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-now",
+      "drawer-compose-hint",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-notice",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "triage-dock",
+    ]);
+    try {
+      const copied: string[] = [];
+      const page: Record<string, unknown> = {
+        line: "line-a",
+        connected: false,
+        nextId: 1,
+        me: "alice",
+        localDevice: "laptop-a",
+        status: {
+          objects: new Map([
+            [
+              "dev",
+              {
+                seat: "dev",
+                state: "idle",
+                host: "codex",
+                user: "alice",
+                device_name: "laptop-a",
+                signals: {
+                  transcript: [
+                    { at: "2026-12-24T10:00:00Z", kind: "user", text: "Fix the transcript view." },
+                    {
+                      at: "2026-12-24T10:00:02Z",
+                      kind: "assistant",
+                      text: "Inspecting CSS first.",
+                    },
+                    {
+                      at: "2026-12-24T10:00:03Z",
+                      kind: "tool_call",
+                      tool: "read_file",
+                      text: "app.css",
+                    },
+                    {
+                      at: "2026-12-24T10:00:04Z",
+                      kind: "tool_result",
+                      tool: "read_file",
+                      text: "ok",
+                    },
+                    {
+                      at: "2026-12-24T10:00:06Z",
+                      kind: "assistant",
+                      phase: "commentary",
+                      text: "Updated the drafting-line styles; running tests.",
+                    },
+                    {
+                      at: "2026-12-24T10:00:10Z",
+                      kind: "assistant",
+                      text: "Transcript updated and verified.",
+                    },
+                  ],
+                },
+              },
+            ],
+          ]),
+        },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "transcript",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "chat",
+        queueTickets: { begin: () => 1, current: () => true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        sendWs: () => false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: (text: string) => copied.push(text),
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      await flush();
+
+      assert.equal(dom.el("drawer-result-sec").hidden, true);
+      assert.equal(dom.el("drawer-compose-input").disabled, true);
+      assert.equal(dom.el("drawer-compose-send").disabled, true);
+
+      const list = dom.el("drawer-tx-list");
+      const turns = dom.findAll(list, (n) => n.tag === "li" && n.className === "tx-turn");
+      assert.equal(turns.length, 1);
+
+      const fold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.ok(fold !== undefined, "chat mode folds intermediate tool & progress steps");
+      const foldLbl = dom.findAll(fold, (n) => n.className === "tx-fold-lbl")[0];
+      assert.equal(foldLbl?.textContent, "3 steps");
+      const foldTools = dom.findAll(fold, (n) => n.className === "tx-fold-tools")[0];
+      assert.equal(foldTools?.textContent, "read_file");
+
+      const pubLines = dom.findAll(list, (n) => n.className === "tx-public-line");
+      assert.equal(pubLines.length, 1);
+
+      const copyBtn = dom.findAll(list, (n) => n.className === "tx-copy-btn")[0];
+      assert.ok(copyBtn !== undefined, "final reply includes a hover copy button");
+      copyBtn.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      assert.deepEqual(copied, ["Transcript updated and verified."]);
+
+      // Switch to tools filter: renders flat progress/tool entries without final reply
+      page["transcriptFilter"] = "tools";
+      drawerCtrl.renderSeatTranscript();
+      const flatRows = dom.findAll(
+        list,
+        (n) => n.tag === "li" && n.className === "tx-turn is-flat",
+      );
+      assert.equal(flatRows.length, 4);
+
+      // Switch to all filter: renders turn chronologically without collapsed <details>
+      page["transcriptFilter"] = "all";
+      drawerCtrl.renderSeatTranscript();
+      assert.equal(dom.findAll(list, (n) => n.tag === "details").length, 0);
+      assert.equal(dom.findAll(list, (n) => n.className.includes("is-final")).length, 1);
+    } finally {
+      dom.restore();
+    }
+  });
+
   it("escapes control and bidi characters in dynamic titles across views", async () => {
     const dom = installFakeDom(["accounts", "triage-dock", "needs-pill"]);
     try {

@@ -250,6 +250,12 @@ const fleet = line(
             text: "src/auth/session-clone.ts — 替换为安全深拷贝回退函数",
           },
           {
+            at: new Date(Date.now() - 60_000).toISOString(),
+            kind: "assistant",
+            phase: "commentary",
+            text: "Replaced structuredClone transfer fallback; running final Safari 17 verification.",
+          },
+          {
             at: new Date(Date.now() - 42_000).toISOString(),
             kind: "assistant",
             text: "已替换 structuredClone transfer 选项并补齐 Safari 17 兼容单元测试，正在做登录页最终截图校验。",
@@ -331,12 +337,35 @@ const fleet = line(
           {
             at: new Date(Date.now() - 6 * 60_000).toISOString(),
             kind: "batolin",
-            text: "[batch 01JF · from alice] 改落地页首屏文案，突出「多台设备上一起干活」。",
+            text: "[batch 01JF · from alice] Refine the landing-page hero copy to highlight multi-device collaboration.",
+          },
+          {
+            at: new Date(Date.now() - 5 * 60_000).toISOString(),
+            kind: "assistant",
+            text: "Checking the current hero layout and headline variants.",
+          },
+          {
+            at: new Date(Date.now() - 4 * 60_000).toISOString(),
+            kind: "tool_call",
+            tool: "read_file",
+            text: "docs/landing/hero.md",
+          },
+          {
+            at: new Date(Date.now() - 3.5 * 60_000).toISOString(),
+            kind: "tool_result",
+            tool: "read_file",
+            text: "Loaded 2 hero headline variants (42 lines).",
+          },
+          {
+            at: new Date(Date.now() - 3 * 60_000).toISOString(),
+            kind: "assistant",
+            phase: "commentary",
+            text: "Drafted two headline candidates and verified responsive line breaks.",
           },
           {
             at: new Date(Date.now() - 2 * 60_000).toISOString(),
             kind: "assistant",
-            text: "已产出两版首屏文案初稿，等待你拍板方向。",
+            text: "Prepared two hero copy options and sent a decision prompt for your pick.",
           },
         ],
       },

@@ -434,6 +434,100 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       await cdp.click("#drawer-tab-transcript");
       await cdp.waitFor('!document.getElementById("drawer-transcript-pane").hidden');
+      await cdp.waitFor(
+        'document.querySelectorAll("#drawer-tx-list details.tx-fold").length === 1',
+      );
+      // @ui is currently `working`: live progress fold + explicit commentary, no premature final reply
+      const workingTx = await cdp.eval<{
+        activeFilter: string;
+        resultHidden: boolean;
+        paneOverflowY: string;
+        listOverflowY: string;
+        turnCount: number;
+        isLiveFold: boolean;
+        hasLiveDot: boolean;
+        foldInitiallyOpen: boolean;
+        publicNotes: number;
+        hasFinalReply: boolean;
+      }>(`(() => {
+        const pane = document.getElementById("drawer-transcript-pane");
+        const list = document.getElementById("drawer-tx-list");
+        const activeBtn = document.querySelector("#drawer-tx-filters .tx-filter.is-on");
+        const fold = list.querySelector("details.tx-fold");
+        return {
+          activeFilter: activeBtn?.getAttribute("data-tx-filter") ?? "",
+          resultHidden: Boolean(document.getElementById("drawer-result-sec")?.hidden),
+          paneOverflowY: getComputedStyle(pane).overflowY,
+          listOverflowY: getComputedStyle(list).overflowY,
+          turnCount: list.querySelectorAll("li.tx-turn").length,
+          isLiveFold: Boolean(fold?.classList.contains("is-live")),
+          hasLiveDot: list.querySelector(".tx-live-dot") !== null,
+          foldInitiallyOpen: Boolean(fold?.open),
+          publicNotes: list.querySelectorAll(".tx-public-line").length,
+          hasFinalReply: list.querySelector(".tx-row.is-agent.is-final") !== null,
+        };
+      })()`);
+      assert.equal(workingTx.activeFilter, "chat", "default transcript filter must be chat");
+      assert.equal(workingTx.resultHidden, true, "duplicate result card must stay hidden");
+      assert.equal(workingTx.paneOverflowY, "hidden", "right pane must keep toolbar pinned");
+      assert.equal(workingTx.listOverflowY, "auto", "tx-list must own vertical scrolling");
+      assert.equal(workingTx.turnCount, 1);
+      assert.equal(workingTx.isLiveFold, true, "working seat shows live progress fold");
+      assert.equal(workingTx.hasLiveDot, true, "working fold renders live indicator dot");
+      assert.equal(
+        workingTx.foldInitiallyOpen,
+        false,
+        "intermediate steps stay folded until clicked",
+      );
+      assert.equal(
+        workingTx.publicNotes,
+        1,
+        "explicit commentary surfaces as a public progress line",
+      );
+      assert.equal(
+        workingTx.hasFinalReply,
+        false,
+        "working seat must not promote unmarked trailing assistant message as final reply",
+      );
+
+      // Expanding the progress fold reveals nested tool/progress rows; switching filters works cleanly
+      await cdp.click("#drawer-tx-list details.tx-fold summary");
+      await cdp.waitFor('Boolean(document.querySelector("#drawer-tx-list details.tx-fold")?.open)');
+      await cdp.click('#drawer-tx-filters button[data-tx-filter="tools"]');
+      await cdp.waitFor(
+        'document.querySelectorAll("#drawer-tx-list li.tx-turn.is-flat").length >= 3',
+      );
+      await cdp.click('#drawer-tx-filters button[data-tx-filter="chat"]');
+      await cdp.waitFor(
+        'document.querySelectorAll("#drawer-tx-list details.tx-fold").length === 1',
+      );
+
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // Open completed @copy seat drawer: verifies isolated final reply + hover copy button
+      await cdp.clickReal('#territory-graph [data-seat="copy"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      await cdp.click("#drawer-tab-transcript");
+      await cdp.waitFor(
+        'document.querySelector("#drawer-tx-list .tx-row.is-agent.is-final .tx-copy-btn") !== null',
+      );
+      const idleTx = await cdp.eval<{
+        isLiveFold: boolean;
+        publicNotes: number;
+        hasCopyBtn: boolean;
+      }>(`(() => {
+        const list = document.getElementById("drawer-tx-list");
+        const fold = list.querySelector("details.tx-fold");
+        return {
+          isLiveFold: Boolean(fold?.classList.contains("is-live")),
+          publicNotes: list.querySelectorAll(".tx-public-line").length,
+          hasCopyBtn: list.querySelector(".tx-row.is-agent.is-final .tx-copy-btn") !== null,
+        };
+      })()`);
+      assert.equal(idleTx.isLiveFold, false, "completed seat fold must not be marked live");
+      assert.equal(idleTx.publicNotes, 1, "completed turn retains explicit commentary line");
+      assert.equal(idleTx.hasCopyBtn, true, "completed final reply exposes hover copy button");
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
 
