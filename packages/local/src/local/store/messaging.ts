@@ -76,6 +76,11 @@ export function owesOutcome(d: Pick<Delivery, "told" | "again">): boolean {
   return d.told === 1 && d.again !== 0;
 }
 
+/** Whether it stopped at `failed`, and its sender was told that it will not be delivered (4.14). */
+export function knownUndelivered(d: Pick<Delivery, "stage" | "told" | "again">): boolean {
+  return d.stage === "failed" && d.told > 0 && d.again !== 1;
+}
+
 /** One delivery handed over: which, and with what mode. */
 export interface Handed {
   messageId: string;

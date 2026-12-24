@@ -515,6 +515,8 @@ export type Notice =
     }
   /** To its sender, told so before: it reached `recipient` after all, or that one read it itself. */
   | { kind: "delivered_late"; seat: string; id: string; recipient: string; read?: boolean }
+  /** To the sender of messages the rules no longer let through, which were dropped (4.4). */
+  | { kind: "sent_dropped"; seat: string; messages: { id: string; recipient: string }[] }
   /** To the sender of one said to be tried once more: how else it ended (4.14). */
   | { kind: "outcome"; seat: string; id: string; recipient: string; how: "unknown" | "expired" }
   /** The rules no longer allow a subscription, which was removed (4.4). */
@@ -629,6 +631,9 @@ export function isFailureReason(reason: unknown): reason is string {
 /** An RFC 3339 UTC time to the millisecond, as the local process writes them. */
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
+/** The most messages one notice names (initial value). */
+const NAMED_MAX = 20;
+
 /**
  * A notice's subject and body. Every value is checked against its syntax: the templates never
  * carry free text (no failure reasons, session names, `waiting_for`) and never a command that
@@ -676,6 +681,20 @@ export function notice(
             ? `message ${n.id} could not be delivered, but seat ${n.recipient} has read it\n`
             : `message ${n.id}, which could not be delivered before, has now reached seat ${n.recipient}\n`,
       };
+    case "sent_dropped": {
+      const named = n.messages.slice(0, NAMED_MAX).map((m) => {
+        checkId(m.id);
+        if (!isName(m.recipient)) throw new Error(`not a seat name: ${m.recipient}`);
+        return `${m.id} to seat ${m.recipient}`;
+      });
+      const more = n.messages.length - named.length;
+      return {
+        subject: inbox,
+        body:
+          `the rules no longer let through what you sent, and it was dropped before it was delivered: ` +
+          `${named.join(", ")}${more > 0 ? `, and ${more} more` : ""}\n`,
+      };
+    }
     case "outcome":
       checkId(n.id);
       if (!isName(n.recipient)) throw new Error(`not a seat name: ${n.recipient}`);

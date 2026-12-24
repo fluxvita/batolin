@@ -47,7 +47,7 @@ import type { NamePolicy } from "./policy.ts";
 import type { SeatState } from "./states.ts";
 import type { SubChange } from "./store/cloud-lines.ts";
 import type { Delivery, NewDelivery, Sender, StoredSubscription } from "./store/messaging.ts";
-import { owesOutcome } from "./store/messaging.ts";
+import { knownUndelivered, owesOutcome } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
 import { type UsageLimits, wakes } from "./usage.ts";
 
@@ -895,13 +895,15 @@ export class Messages {
         });
       }
       for (const c of counts.values()) notices.push({ kind: "queued_dropped", ...c });
-      // The sender that was told to wait for one hears that it does not come (4.14).
-      for (const d of dropped.filter(owesOutcome)) {
+      // Their senders too, each once, but for what they know already will not be delivered (4.4).
+      const gone = new Map<string, { id: string; recipient: string }[]>();
+      for (const d of dropped) {
+        if (knownUndelivered(d)) continue;
         const seat = this.senderHere(line, d.messageId, d.seat);
         if (seat === null) continue;
-        const refused = { id: d.messageId, reason: "not_allowed", recipient: d.seat };
-        notices.push({ kind: "message_rejected", seat, ...refused });
+        gone.set(seat, [...(gone.get(seat) ?? []), { id: d.messageId, recipient: d.seat }]);
       }
+      for (const [seat, messages] of gone) notices.push({ kind: "sent_dropped", seat, messages });
       for (const n of notices) {
         const { message, delivery } = this.noticeMessage(line, rules, n);
         store.acceptInTransaction(message, [delivery]);
@@ -1127,7 +1129,7 @@ export class Messages {
       const seat = this.senderHere(line, id, recipient);
       if (seat === null) continue;
       const never = d.stage === "queued" || d.stage === "failed";
-      if (never ? d.stage === "failed" && d.told > 0 && d.again !== 1 : !owesOutcome(d)) continue;
+      if (never ? knownUndelivered(d) : !owesOutcome(d)) continue;
       const arrived = d.stage === "handed" && !d.awaitsAck && d.turnSeen;
       this.noticeInTransaction(
         line,

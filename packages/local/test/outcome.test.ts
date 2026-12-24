@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { Cleanup } from "../src/local/cleanup.ts";
+import { notice } from "../src/local/format.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { assertNotRoot, sleep, until } from "./helpers.ts";
 import { code, ok, world } from "./world.ts";
@@ -86,17 +87,29 @@ describe("a sender told to wait hears how it ended", () => {
     assert.match(about(waits), / could not be delivered to seat dev in time and was dropped/);
     assert.match(about(handed), unknown(handed));
   });
+});
 
-  // Fails if the rules taking the recipient's messages away tells only the recipient.
-  it("the rules no longer let it through: refused", async (t) => {
+describe("the rules drop messages that wait (4.4)", () => {
+  // Fails if their sender is not told, whether it was told to wait or not, is told once for each
+  // message, or of one it knows already will not be delivered; or if the notice grows without end.
+  it("one notice for each sender, naming them", async (t) => {
     const s = await setup(t);
     ok(await s.dev.request("sub.add", { subject: "t.team.a" }));
-    const id = await s.send(OWED, "t.team.a");
-    await s.send("", "t.team.a");
+    const ids = [await s.send(OWED, "t.team.a"), await s.send("", "t.team.a")];
+    await s.send("stage = 'failed', told = 1, again = 0", "t.team.a");
+    const kept = await s.send();
     s.w.writeRules({ version: 1, seats: [{ match: ["dev"], subscribe: { deny: ["t.team.>"] } }] });
     s.w.local.messages?.sync("default");
-    assert.equal(s.told().length, 1, s.told().join("; "));
-    assert.match(s.told()[0] ?? "", refused(id, "not_allowed"));
+    const named = ids.map((id) => `${id} to seat dev`).join(", ");
+    assert.deepEqual(s.told(), [
+      `the rules no longer let through what you sent, and it was dropped before it was delivered: ${named}\n`,
+    ]);
+    assert.equal(s.w.store.messaging.delivery(kept, "dev")?.stage, "queued");
+    const many = Array.from({ length: 23 }, () => ({ id: kept, recipient: "dev" }));
+    assert.match(
+      notice({ kind: "sent_dropped", seat: "orch", messages: many }).body,
+      / to seat dev, and 3 more\n$/,
+    );
   });
 });
 
