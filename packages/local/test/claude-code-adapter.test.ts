@@ -2030,3 +2030,35 @@ test("a record found in two projects ends the stream unreadable", async () => {
     await r.done();
   }
 });
+
+// Fails if a delivery written while a report waits for its answer does not have the next one sent,
+// its status the same: the local process takes the session for busy until it hears idle again.
+test("written while a report is not answered yet: the next scan reports all the same", async () => {
+  const host = new FakeHost();
+  host.sessions = [bg(S1, 88327, "default:dev")];
+  const r = await rig({}, host);
+  try {
+    let answer: () => void = () => {};
+    const held = new Promise<null>((resolve) => {
+      answer = () => resolve(null);
+    });
+    r.link.responders.set("seat.report", () => held);
+    const assigned = r.link.emit({
+      event: "instances",
+      instances: [DEV],
+      scan: [{}],
+    } as AdapterEvent);
+    const scan = r.adapter.scanOnce();
+    await until(() => r.link.ops("seat.report").length === 1);
+    await r.link.emit(deliver());
+    answer();
+    await Promise.all([assigned, scan]);
+    const n = r.link.ops("seat.report").length;
+    await r.adapter.scanOnce();
+    assert.equal(r.link.ops("seat.report").length, n + 1);
+    await r.adapter.scanOnce();
+    assert.equal(r.link.ops("seat.report").length, n + 1, "and not at every scan");
+  } finally {
+    await r.done();
+  }
+});

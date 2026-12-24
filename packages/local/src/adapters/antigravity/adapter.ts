@@ -651,6 +651,8 @@ export class AntigravityAdapter {
     if (i === undefined) return;
     const observed = { host_status: "busy", host_state: "working" };
     const seq = this.o.now();
+    const sent = { state: JSON.stringify(observed), at: seq };
+    this.reported.set(id, sent);
     try {
       await this.link?.request("seat.report", {
         line: i.line,
@@ -659,8 +661,8 @@ export class AntigravityAdapter {
         seq,
         observed,
       });
-      this.reported.set(id, { state: JSON.stringify(observed), at: seq });
     } catch (error) {
+      if (this.reported.get(id) === sent) this.reported.delete(id);
       this.o.log(`seat.report ${i.seat}: ${(error as Error).message}`);
     }
   }
@@ -774,6 +776,10 @@ export class AntigravityAdapter {
     const state = JSON.stringify(observed);
     const last = this.reported.get(i.session_id);
     if (last !== undefined && last.state === state && seq - last.at < this.o.fullReportMs) return;
+    // Kept as it is sent, not once answered: a state that changes before the answer is to be
+    // compared with this one, or it would pass for no change and not be sent.
+    const sent = { state, at: seq };
+    this.reported.set(i.session_id, sent);
     try {
       await link.request("seat.report", {
         line: i.line,
@@ -782,8 +788,8 @@ export class AntigravityAdapter {
         seq,
         observed,
       });
-      this.reported.set(i.session_id, { state, at: seq });
     } catch (error) {
+      if (this.reported.get(i.session_id) === sent) this.reported.delete(i.session_id);
       // Ended meanwhile (another instance took the seat): forgotten; else tried next scan.
       if (error instanceof RequestError && error.code === "not_found") {
         this.owned.delete(i.session_id);
