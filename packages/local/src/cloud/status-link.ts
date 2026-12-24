@@ -36,9 +36,6 @@ export interface StatusReport {
   account_ref?: string;
 }
 
-/** A change of signals alone is reported at most this often per seat (a question at once). */
-export const SIGNALS_REPORT_MS = 15_000;
-
 /** The cache of the cloud's lines, as far as which seats are this device's. */
 export interface OwnedLines {
   joined(): string[];
@@ -117,9 +114,6 @@ export class StatusReporter {
   /** Per seat: how many changes were told (step 6 does not report a state older than one). */
   private readonly changes = new Map<string, number>();
   private current: ((line: string, seat: string) => Promise<SeatStatus | null>) | null;
-  /** Per seat: when signals were last reported, and a later report of them waiting. */
-  private readonly signalsAt = new Map<string, number>();
-  private readonly signalTimers = new Map<string, NodeJS.Timeout>();
 
   constructor(o: StatusReporterOptions) {
     this.o = o;
@@ -155,6 +149,7 @@ export class StatusReporter {
   /**
    * A state object changed (status.follow's trigger): reported if it is this device's. The
    * trigger does not count a change of since alone; since moves with the state, which does.
+   * Of its signals alone, the trigger has the conditions and the interval (4.14): none here.
    */
   changed(object: StatusObject): void {
     if (!("instance" in object)) return;
@@ -163,40 +158,6 @@ export class StatusReporter {
     if (!this.isReady) return;
     if (!heldHere(this.o.lines, this.o.deviceId(), object.line, object.seat)) return;
     this.enqueue(object);
-  }
-
-  /**
-   * A seat's signals changed (4.7): reported if it is this device's, a question's change at once,
-   * any other at most every SIGNALS_REPORT_MS (the context moves with every status line run).
-   */
-  signalsChanged(line: string, seat: string, urgent: boolean): void {
-    if (!this.isReady || !heldHere(this.o.lines, this.o.deviceId(), line, seat)) return;
-    const key = keyOf(line, seat);
-    if (this.signalTimers.has(key)) {
-      if (!urgent) return;
-      clearTimeout(this.signalTimers.get(key));
-      this.signalTimers.delete(key);
-    }
-    const go = () => {
-      this.signalTimers.delete(key);
-      if (!this.isReady || this.current === null) return;
-      this.current(line, seat).then(
-        (s) => {
-          if (s !== null) this.enqueue(s);
-        },
-        (err: Error) => this.o.log(`cloud: status.report ${seat} on ${line}: ${err.message}`),
-      );
-    };
-    const last = this.signalsAt.get(key) ?? 0;
-    const wait = urgent ? 0 : Math.max(0, last + SIGNALS_REPORT_MS - Date.now());
-    this.signalsAt.set(key, Date.now() + wait);
-    if (wait === 0) {
-      go();
-      return;
-    }
-    const timer = setTimeout(go, wait);
-    timer.unref?.();
-    this.signalTimers.set(key, timer);
   }
 
   /** Step 6: the connection is ready; every seat held here is reported once. */
@@ -237,8 +198,6 @@ export class StatusReporter {
   /** The connection is gone: nothing is reported until it is ready again. */
   disconnected(): void {
     this.isReady = false;
-    for (const t of this.signalTimers.values()) clearTimeout(t);
-    this.signalTimers.clear();
   }
 
   /** The connection's state changed (a CloudLink handler): anything but connected stops reports. */

@@ -378,6 +378,50 @@ describe("status --follow's output after lost", () => {
       ["b  gone (unknown)\n"],
     );
     assert.match(err.join(""), /3 updates were dropped/);
+    assert.ok(out[0]?.startsWith("2026-12-08T10:00:00.000Z  a  idle"), "the state again, as said");
+  });
+
+  // Fails if an event whose line would read the same as the last printed is printed (a session
+  // following pays for each, 4.14); one that differs, or comes after a gone, is not; or --json
+  // leaves one out.
+  it("a line that would read the same is not printed again; --json gives every event", () => {
+    const out: string[] = [];
+    const events: unknown[] = [];
+    const printer = (json: boolean) =>
+      followPrinter(
+        {
+          json,
+          emit: (e: unknown) => events.push(e),
+          stdout: { write: (s: string) => out.push(s) } as never,
+          stderr: { write: () => true } as never,
+        },
+        "default",
+      );
+    const state = (seat: string, state: string, used: number) => ({
+      event: "state",
+      status: {
+        ...{ line: "default", seat, state, since: "2026-12-08T10:00:00.000Z", instance: "1.1" },
+        signals: { context: { state: "known", used_percent: used } },
+      },
+    });
+    const all = [
+      state("a", "idle", 10),
+      state("b", "idle", 10),
+      state("a", "idle", 20),
+      state("a", "working", 20),
+      state("a", "idle", 20),
+      { event: "gone", seat: "a", reason: "released" },
+      state("a", "idle", 20),
+    ];
+    const text = printer(false);
+    for (const e of all) text(e);
+    assert.deepEqual(
+      out.map((l) => l.trim().split(/ +/).slice(1, 3).join(" ")),
+      ["a idle", "b idle", "a working", "a idle", "gone (released)", "a idle"],
+    );
+    const json = printer(true);
+    for (const e of all) json(e);
+    assert.equal(events.length, all.length);
   });
 });
 
