@@ -95,8 +95,13 @@ import { LineGone } from "./line-gone.ts";
 import { lineRequestHandlers } from "./line-requests.ts";
 import { ChangeSignal, LocalFollow } from "./local-follow.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
-import { DEFAULT_RULES_SOURCE, Messages, type SeatStateNotice } from "./messages.ts";
-import { DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
+import {
+  DEFAULT_RULES_SOURCE,
+  Messages,
+  refuseWhileRemoving,
+  type SeatStateNotice,
+} from "./messages.ts";
+import { closedWhileRemoving, DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
 import { ProcessSnapshots } from "./proctree.ts";
 import { Queries } from "./queries.ts";
 import { RecordedSessions } from "./recorded.ts";
@@ -229,6 +234,9 @@ export class LocalProcess {
     this.signals = extra.signals ?? null;
     this.rules = extra.rules ?? null;
     this.extraConfig = extra.config ?? null;
+    /** A line being removed from this device (4.13): nothing new comes to it. */
+    const isRemoving = (line: string) => (store?.lineRemovals.get(line) ?? null) !== null;
+    const policy = closedWhileRemoving(extra.policy ?? DEFAULT_POLICY, isRemoving);
     const rulesStore = this.rules;
     this.defaultRules =
       rulesStore === null || store === null
@@ -296,7 +304,6 @@ export class LocalProcess {
       store.cloudLines.onLineChanged((line) => this.adapters?.lineChanged(line));
       // 6.2: whose the names on a line on the cloud are, for every decision on its rules. This
       // device's own names (held, or declared and not in the cache yet) are its user's.
-      const policy = extra.policy ?? DEFAULT_POLICY;
       this.rules?.setParties((line) =>
         partiesFor(
           {
@@ -312,7 +319,6 @@ export class LocalProcess {
     }
     // The wildcard seats of the lines not on the cloud (4.8): names registered under them.
     const config = extra.config;
-    const policy = extra.policy ?? DEFAULT_POLICY;
     const wildcards =
       store === null || config === undefined
         ? null
@@ -379,7 +385,7 @@ export class LocalProcess {
       hostSessions: extra.hostSessions ?? this.adapters ?? NO_HOST_SESSIONS,
       ...(this.builtin === null ? {} : { builtin: this.builtin }),
       snapshots,
-      policy: extra.policy ?? DEFAULT_POLICY,
+      policy,
       configInvalid: extra.configInvalid ?? (() => false),
       ...(extra.launchTimeoutMs === undefined ? {} : { launchTimeoutMs: extra.launchTimeoutMs }),
       record: (event) => store?.appendEvent(event),
@@ -463,8 +469,8 @@ export class LocalProcess {
         : new Messages({
             upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
             store,
-            rules: extra.rules ?? DEFAULT_RULES_SOURCE,
-            policy: extra.policy ?? DEFAULT_POLICY,
+            rules: refuseWhileRemoving(extra.rules ?? DEFAULT_RULES_SOURCE, isRemoving),
+            policy,
             ...(extra.usage === undefined ? {} : { usage: extra.usage }),
             ...(extra.declaredSeats === undefined
               ? {}
@@ -472,7 +478,7 @@ export class LocalProcess {
                   notRegistered: (line: string, seat: string) => {
                     if (cloudNames?.holds(line, "seat", seat) === true) return null;
                     const ds = extra.declaredSeats as DeclaredSeats;
-                    const declared = (extra.policy ?? DEFAULT_POLICY).isDeclared(line, seat);
+                    const declared = policy.isDeclared(line, seat);
                     // Tried already and refused: a declared one is not in a moment.
                     const refused = declared && ds.lastError(line, seat) !== null;
                     if (!refused && extra.existingSeats?.pending(line, seat) === true) {
@@ -1331,7 +1337,7 @@ export class LocalProcess {
             config: extra.config ?? null,
             records: store?.launcher ?? null,
             identities: store?.identities ?? null,
-            policy: extra.policy ?? DEFAULT_POLICY,
+            policy,
           }),
           ...(this.delivery?.handlers() ?? []),
           ...(this.states?.handlers() ?? []),
@@ -1969,6 +1975,7 @@ export function openLauncher(
 ): Launcher {
   return new Launcher({
     disabled: () => isDisabled(paths.home),
+    closed: (line) => store.lineRemovals.get(line) !== null,
     config: stores.config,
     rules: stores.rules,
     ...(shared.notRegistered === undefined ? {} : { notRegistered: shared.notRegistered }),

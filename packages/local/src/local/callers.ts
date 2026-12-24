@@ -2127,6 +2127,8 @@ export class Callers {
         `line ${caller.line} is on ${this.o.upstream?.() ?? "the cloud"}, whose rules list no sources yet`,
       );
     }
+    const closed = this.o.policy.closed?.(caller.line) ?? null;
+    if (closed !== null) throw new ProtocolError("not_allowed", closed);
     if (!this.o.policy.sourceListed(caller.line, name)) {
       throw new ProtocolError(
         "not_allowed",
@@ -2141,6 +2143,8 @@ export class Callers {
   /** 4.1, 4.2 "names sessions cannot take", 4.14 declared seats and source names. */
   private checkName(line: string, name: string, bySession: boolean): void {
     const p = this.o.policy;
+    const closed = p.closed?.(line) ?? null;
+    if (closed !== null) throw new ProtocolError("not_allowed", closed);
     if (p.isDeclared(line, name)) {
       throw new ProtocolError(
         "not_allowed",

@@ -43,7 +43,7 @@ import { ulid } from "../ulid.ts";
 import type { RequestContext } from "./connections.ts";
 import { type ClaimedHow, type Notice, notice } from "./format.ts";
 import { resolveMessageId } from "./message-ids.ts";
-import type { NamePolicy } from "./policy.ts";
+import { type NamePolicy, removingRefusal } from "./policy.ts";
 import type { SeatState } from "./states.ts";
 import type { SubChange } from "./store/cloud-lines.ts";
 import type { Delivery, NewDelivery, Sender, StoredSubscription } from "./store/messaging.ts";
@@ -70,6 +70,20 @@ const bytes = (text: string) => ENCODER.encode(text).length;
 export interface RulesSource {
   /** `parties`: whose the names are (6.2); none (NO_PARTIES) when not given. */
   rules(line: string): { rules: Rules | null; refusal: string; parties?: Parties };
+}
+
+/**
+ * `rules` with the lines being removed closed (4.13): nothing is sent or subscribed to there, as
+ * on a line whose rules cannot be read. Only for what comes new; what waits is judged by `rules`.
+ */
+export function refuseWhileRemoving(
+  rules: RulesSource,
+  isRemoving: (line: string) => boolean,
+): RulesSource {
+  return {
+    rules: (line) =>
+      isRemoving(line) ? { rules: null, refusal: removingRefusal(line) } : rules.rules(line),
+  };
 }
 
 /** No rules file loaded (in-process tests): every line has the defaults. */
