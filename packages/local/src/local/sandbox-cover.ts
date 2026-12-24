@@ -45,20 +45,18 @@ export interface Guarded {
   tmp?: string;
 }
 
-/** Where the package at `url` (a file of it) is: the nearest directory above named for it. */
-const packageDir = (url: string, up: string) => fileURLToPath(new URL(up, url));
-
 /**
- * batolin's own on this computer: `home`, the data directory; the program this process runs, with
- * the package it is made with; the Node.js that runs it.
+ * batolin's own on this computer: `home`, the data directory; the directories that hold the modules
+ * this process runs, its own and those of the package it is made with (`src` in a checkout, `dist`
+ * as installed), not what else is beside them; the Node.js that runs it.
  */
 export function ownPaths(home: string): Own[] {
   return [
     { what: "batolin's data directory", path: home },
-    { what: "batolin's program", path: packageDir(import.meta.url, "../..") },
+    { what: "batolin's program", path: fileURLToPath(new URL("..", import.meta.url)) },
     {
       what: "batolin's program",
-      path: packageDir(import.meta.resolve("@fluxvita/batolin-protocol/names.ts"), ".."),
+      path: fileURLToPath(new URL(".", import.meta.resolve("@fluxvita/batolin-protocol/names.ts"))),
     },
     { what: "the Node.js that runs batolin", path: process.execPath },
   ];
