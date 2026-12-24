@@ -64,7 +64,6 @@ describe("refused by the system", () => {
       Client.connect({ client: { kind: "cli" }, home, autospawn: false }).catch((x: unknown) => x);
     assert.match(String(await asked()), /the local process is not running/);
     chmodSync(above, 0o000);
-    t.after(() => chmodSync(above, 0o700));
     const e = await asked();
     chmodSync(above, 0o700);
     assert.match(String(e), /cannot resolve the data directory .*EACCES/);
