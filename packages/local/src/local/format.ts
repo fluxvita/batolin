@@ -13,6 +13,7 @@ import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import { isPattern, isSubject } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import { lineGoneText } from "../line-gone.ts";
+import { MARKER } from "../markers.ts";
 import type { SeatState } from "./states.ts";
 
 /** The truncation threshold when the local configuration sets none (4.6, 4.15). */
@@ -89,7 +90,6 @@ export interface Batch {
   invalid: unknown[];
 }
 
-const MARKER = /^[0-9a-f]{8}$/;
 const ZWSP = "\u200b";
 const REDELIVERED = "may have been handled by another instance";
 const ENCODER = new TextEncoder();
