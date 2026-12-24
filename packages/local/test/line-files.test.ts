@@ -44,11 +44,8 @@ describe("the default rules file", () => {
     assert.deepEqual(v.problems, []);
     const { person_seat_hour, ...limits } = INITIAL_LIMITS;
     assert.deepEqual(v.rules?.limits, limits);
-    assert.ok(
-      text.includes(
-        `person_seat_hour (your own messages to each seat an hour), ${person_seat_hour} `,
-      ),
-    );
+    const said = /person_seat_hour \(your own messages to each seat an hour\), (\d+)\b/.exec(text);
+    assert.equal(said?.[1], String(person_seat_hour));
     const doc = JSON.parse(text) as Record<string, unknown>;
     assert.deepEqual(
       Object.keys(doc).filter((k) => !k.startsWith("$comment")),
