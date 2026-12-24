@@ -14,3 +14,5 @@ export const E2E_SRC_ENV = "BL_E2E_SRC";
 export const E2E_CONFINED = Symbol.for("batolin.e2e.loopback");
 /** A file in it, saying these tests made it. */
 export const E2E_MARKER = "e2e-root";
+/** The stand-in host whose sessions are processes of their own (host.ts, host-session.ts). */
+export const HOST = "testhost";
