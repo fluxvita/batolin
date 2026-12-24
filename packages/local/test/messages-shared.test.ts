@@ -253,6 +253,32 @@ describe("a shared line on a collaborator's device", () => {
     );
     assert.deepEqual(own, []);
   });
+
+  // Fails if a person's message from the relay is delivered before this device says it takes
+  // envelope version 2 (0042), or is dropped without the relay being told.
+  it("receive from the relay: a person's refused, nothing delivered", async (t) => {
+    const s = await serve(t);
+    await s.seat("b-dev");
+    const messages = s.local.messages as NonNullable<LocalProcess["messages"]>;
+    const id = "01JK0000000000000000000004";
+    const m: StoredMessage = {
+      ...relayed("b-two", id),
+      from: { kind: "person", user: null },
+      origin: "person",
+    };
+    const told: unknown[] = [];
+    const refused = messages.receiveRelayed(
+      m,
+      ["b-dev"],
+      Date.now(),
+      () => true,
+      (r) => told.push(r),
+    );
+    assert.deepEqual(refused, [{ seat: "b-dev", reason: "bad_request" }]);
+    assert.deepEqual(told, [refused]);
+    assert.equal(s.store.messaging.delivery(id, "b-dev"), null);
+    assert.equal(s.store.getMessage(id), null);
+  });
 });
 
 describe("a line on the cloud not shared", () => {

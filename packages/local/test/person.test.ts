@@ -251,4 +251,38 @@ describe("batolin send by a person", () => {
       assert.match(shown.out, /it is green/, "as it says");
     }
   });
+
+  // Fails if batolin reply sends as the person where send would not (a script, or a session batolin
+  // cannot place), a person cannot answer by it, or a session's own reply is held to it.
+  it("batolin reply: the same check; a seat's as before", async (t) => {
+    const { w, dev } = await rig(t);
+    const env = { BATOLIN_HOME: w.sb.home, HOME: w.sb.home, PATH: "/usr/bin:/bin" };
+    const orch = await w.seat("orch");
+    const asked = ok(await dev.request("msg.publish", { subject: "seat.orch", body: "?" }));
+    const id = asked["id"] as string;
+    const queued = () => w.store.messaging.queueOf("default", "dev", ["queued"]).length;
+    const script = await cli(["reply", id.slice(-8)], env);
+    assert.equal(script.code, EXIT.usage);
+    assert.match(script.err, /an agent must not send it/);
+    assert.equal(queued(), 0, "nothing sent");
+    for (const [argv, tty] of [
+      [["reply", id.slice(-8)], true],
+      [["reply", id.slice(-8), "--as-person"], false],
+      // By a short id in send too, as a person is shown them.
+      [["send", "dev", "--reply-to", id.slice(-8), "-"], true],
+    ] as const) {
+      const r = await cli([...argv], env, { tty });
+      assert.equal(r.code, EXIT.ok, r.err);
+      const m = w.store.getMessage(r.out.split("\n")[0] ?? "");
+      assert.deepEqual([m?.from, m?.reply_to], [{ kind: "person", user: null }, id]);
+      assert.equal(/msg recent person\.local/.test(r.err), tty);
+    }
+    const { credential } = w.store.identities.issueCredential("seat", "default", "orch");
+    const seat = { ...env, BATOLIN_CREDENTIAL: credential };
+    const own = await cli(["reply", id], seat);
+    assert.equal(own.code, EXIT.ok, own.err);
+    assert.equal(w.store.getMessage(own.out.split("\n")[0] ?? "")?.from.kind, "seat");
+    assert.equal((await cli(["reply", id, "--as-person"], seat)).code, EXIT.usage);
+    assert.ok(orch);
+  });
 });

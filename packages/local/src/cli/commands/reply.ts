@@ -1,17 +1,17 @@
-// `batolin reply <id> [--urgent]` (4.6, 4.13): the reply line of a delivered message. The body is read from
+// `batolin reply <id> [--urgent] [--as-person]` (4.6, 4.13): the reply line of a delivered message. The body is read from
 // standard input (so the shell expands nothing in it), and goes to the message's sending seat,
 // seat.<sender>, or to the person who sent it, person.<id> (0042), with reply_to: whether the message was sent to you or on a Thread (to answer on
 // the Thread, batolin send <subject>). The sender is read from the stored message (msg.get with
 // mark_read false: looking it up is not reading it, nothing about its delivery changes): not
 // found when it is gone or not visible to the caller (another seat's, which msg.get refuses,
 // included, without its subject); a source or system cannot receive messages. Publishing is
-// checked as any (4.5, 6.2).
+// checked as any (4.5, 6.2). By an operator it is a person's message, under send's check (0042).
 
 import { encodeSegment, LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
 import { RequestError } from "../../client.ts";
 import { type Command, UsageError } from "../command.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
-import { bodyOrRefused, emitSent, type SentResult } from "./send.ts";
+import { asWhom, bodyOrRefused, emitSent, type SentResult, whereAnswered } from "./send.ts";
 
 /** Where an answer goes: the sending seat's inbox, or the person's subject; null: it takes none. */
 function answered(
@@ -25,13 +25,18 @@ function answered(
 export const reply: Command = {
   name: "reply",
   summary: "reply to a message's sending seat, or to the person who sent it, from standard input",
-  usage: "batolin reply <id> [--urgent] [--listen]",
-  options: { urgent: { type: "boolean" }, listen: { type: "boolean" } },
+  usage: "batolin reply <id> [--urgent] [--as-person] [--listen]",
+  options: {
+    "as-person": { type: "boolean" },
+    urgent: { type: "boolean" },
+    listen: { type: "boolean" },
+  },
   async run(ctx, { values, positionals }) {
     const [id, ...rest] = positionals;
     if (id === undefined || rest.length > 0) throw new UsageError("give one message id");
     if (values["listen"] === true) onlyAgy(ctx, "--listen");
     const client = await ctx.connect();
+    asWhom(ctx, client, values["as-person"] === true);
     let message: { id?: string; from?: { kind?: string; name?: string; user?: string | null } };
     try {
       message = (await client.request(
@@ -78,6 +83,7 @@ export const reply: Command = {
       throw err;
     }
     emitSent(ctx, client, result);
+    whereAnswered(ctx, client);
     return values["listen"] === true ? listenHere(ctx, true) : undefined;
   },
 };

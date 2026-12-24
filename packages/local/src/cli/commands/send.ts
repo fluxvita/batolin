@@ -51,8 +51,11 @@ export function emitSent(
   for (const note of sentNotes(result, line)) ctx.stderr.write(`batolin: ${note}\n`);
 }
 
-/** Refuses to send as a person what nobody at a terminal, or --as-person, says is one's. */
-function asWhom(
+/**
+ * Refuses to send as a person what nobody at a terminal, or --as-person, says is one's: a script's,
+ * or a session's whose process batolin cannot place (8.2), which is taken for the operator.
+ */
+export function asWhom(
   ctx: Pick<CommandContext, "stderr">,
   client: Pick<Client, "caller">,
   asPerson: boolean,
@@ -65,12 +68,12 @@ function asWhom(
   // The body is often piped in: it is where the command reports to that tells a person is there.
   if (asPerson || (ctx.stderr as { isTTY?: boolean }).isTTY === true) return;
   throw new UsageError(
-    "this would be sent as your own message (from your user): say --as-person where there is no terminal; a script sends as a source",
+    "this would be sent as the user's own message, as batolin sees no session here: an agent must not send it, and tells its user instead; a person without a terminal says --as-person; a script sends as a source",
   );
 }
 
 /** Tells a person at a terminal where the answer will be: no session of theirs is told of it. */
-function whereAnswered(
+export function whereAnswered(
   ctx: Pick<CommandContext, "stderr" | "json">,
   client: Pick<Client, "caller">,
 ): void {

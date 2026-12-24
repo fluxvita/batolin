@@ -451,6 +451,10 @@ function entryOf(
         if (which === "publish" && firstSegment(p) === "$sys") {
           c.error(where, "only the local process publishes to $sys subjects");
         }
+        // An earlier batolin refuses a file that names them: written from version 4 on (4.15, 0042).
+        if (which === "publish" && firstSegment(p) === "person") {
+          c.error(where, "person.… cannot be written in a publish list in this version");
+        }
         if (which === "subscribe") {
           const segs = p.split(".");
           if (segs[0] === "person") c.error(where, "no seat subscribes to person.… (4.3)");
