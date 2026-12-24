@@ -646,7 +646,7 @@ async function firstStart(
     );
   }
   const passphrase = await askPassphrase(ctx, {
-    prompt: "Passphrase for this device's confirm key",
+    prompt: "New batolin passphrase for this computer",
     fresh: true,
     file: values["passphrase-file"] as string | undefined,
     option: "--passphrase-file",

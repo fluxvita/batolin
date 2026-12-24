@@ -468,7 +468,7 @@ async function confirmKeyFor(
   }
   if (had !== null) {
     const passphrase = await askPassphrase(ctx, {
-      prompt: "Passphrase of this computer",
+      prompt: "Your batolin passphrase on this computer",
       file,
       option: "--passphrase-file",
     });
@@ -491,7 +491,7 @@ async function confirmKeyFor(
     return { jwk: had.public_jwk, made: false };
   }
   const passphrase = await askPassphrase(ctx, {
-    prompt: "A passphrase for this device's confirm key (it confirms what you approve)",
+    prompt: "New batolin passphrase for this computer",
     fresh: true,
     file,
     option: "--passphrase-file",

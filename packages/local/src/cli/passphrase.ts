@@ -67,10 +67,10 @@ export function passphraseFromFile(path: string): string {
 
 /** Said where one is chosen (0049). */
 const WHY_A_PASSPHRASE =
-  "A passphrase protects this computer's confirm key, which confirms changes to the network. batolin cannot recover it.";
+  "Choose a passphrase for batolin on this computer, not the one you log in with. It protects the confirm key, which confirms changes to the network. batolin cannot recover it.";
 
 export interface PassphraseAsk {
-  /** What it is for, said in the prompt: "Passphrase of this computer". */
+  /** What it is for, said in the prompt: "Your batolin passphrase on this computer". */
   prompt: string;
   /** A new passphrase: typed twice, both the same. */
   fresh?: boolean;

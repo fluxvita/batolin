@@ -23,7 +23,7 @@ const pass = (what: string): Answer => ({
 });
 const CONFIRM: Answer[] = [
   { when: /Confirm it now with this device's confirm key\?.*\[y\/r\/N\] $/, type: "y" },
-  pass("Passphrase of this computer, to confirm it"),
+  pass("Your batolin passphrase on this computer, to confirm it"),
 ];
 const CURRENT: Answer = {
   when: /Make team your default line\?\n[^◇]*enter choose\n.*\n$/,
@@ -61,8 +61,8 @@ async function two(t: TestContext) {
       step(laptop, [
         several(2),
         { when: /The hub's address\n[^◇]*$/, type: address },
-        pass("A passphrase for this device's confirm key"),
-        pass("A passphrase for this device's confirm key .*, again"),
+        pass("New batolin passphrase for this computer"),
+        pass("New batolin passphrase for this computer, again"),
         {
           when: /[\s\S]*account (\S+)\. Is it yours\? \[y\/N\] $/,
           type: (m) => {
@@ -86,8 +86,8 @@ async function two(t: TestContext) {
         several(1),
         { when: /Go on\? \[y\/N\] $/, type: "y" },
         { when: /The administrator's account name: $/, type: "julian" },
-        pass("Passphrase for this device's confirm key"),
-        pass("Passphrase for this device's confirm key, again"),
+        pass("New batolin passphrase for this computer"),
+        pass("New batolin passphrase for this computer, again"),
         { when: /Which line do your computers share\?\n[^◇]*● .*A new line…[^◇]*$/, type: "" },
         { when: /The new line's name\n[^◇]*$/, type: "" },
         ...CONFIRM,
@@ -99,7 +99,7 @@ async function two(t: TestContext) {
             return "y";
           },
         },
-        pass("Passphrase of this computer, to confirm it"),
+        pass("Your batolin passphrase on this computer, to confirm it"),
         {
           when: /Waiting for it to choose its lines[\s\S]*Enter: stop waiting; what is done stays\.\n$/,
           type: async () => {

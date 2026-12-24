@@ -1676,7 +1676,7 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
       [
         ["Go on?", "y\r"],
         ["administrator's account name", "julian\r"],
-        ["Passphrase", "\u0003"],
+        ["New batolin passphrase", "\u0003"],
       ],
     ],
   ] as [string, [string, string][]][]) {

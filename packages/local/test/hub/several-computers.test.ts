@@ -100,8 +100,9 @@ function rig(t: TestContext, script: [RegExp, unknown][], o: { cloud?: Cloud; as
       return r;
     },
   } as unknown as Client;
+  const stop = new AbortController();
   const ctx = {
-    signal: new AbortController().signal,
+    signal: stop.signal,
     connect: async () => client,
     emit: (_r: unknown, text: () => string) => void emitted.push(text()),
   } as unknown as CommandContext;
@@ -120,7 +121,7 @@ function rig(t: TestContext, script: [RegExp, unknown][], o: { cloud?: Cloud; as
       },
     );
   const part = () => partOf(client, sb.home, ctx.signal);
-  return { sb, said: paper.text, emitted, ran, go, now, part, ...a };
+  return { sb, stop, said: paper.text, emitted, ran, go, now, part, ...a };
 }
 
 describe("start's several-computers step", () => {
@@ -254,6 +255,74 @@ describe("what the step draws", () => {
   });
 });
 
+/** This computer registered, as its cloud.json says. */
+const cloudFile = (home: string) =>
+  writeFileSync(
+    join(home, "cloud.json"),
+    JSON.stringify({
+      version: 1,
+      origin: "https://cloud.example.test",
+      device_id: Buffer.alloc(32, 7).toString("base64url"),
+      device_name: "desk",
+    }),
+    { mode: 0o600 },
+  );
+
+describe("stopped in what a command waits for, its part done", () => {
+  // Fails if a computer that has joined, the command stopped while it waited to be connected (by a
+  // person, or by its time running out), is said not to have, and to have to join again.
+  for (const how of ["interrupted", "timeout"] as const) {
+    it(`joined, not connected yet: ${how}`, async (t) => {
+      const r = rig(t, [
+        [/Several/, "Join"],
+        [/address/, "192.0.2.7"],
+      ]);
+      const { stopped, failed } = await r.go(async () => {
+        cloudFile(r.sb.home);
+        if (how === "timeout")
+          throw new RequestError({ code: "timeout", message: "not connected" });
+        r.stop.abort(new Error("SIGINT"));
+        return 0;
+      });
+      assert.equal(failed, how === "timeout");
+      assert.deepEqual(stopped, [
+        how === "timeout" ? "Stopped here: not connected" : "Stopped here",
+        "Done, and kept: this computer has joined the hub",
+        "Not done: a line to take part in",
+        "Go on: batolin start --several (only this: batolin device lines add <line>)",
+      ]);
+    });
+  }
+});
+
+describe("stopped after a part was gone through", () => {
+  // Fails if what is done is told twice, or taken off what is left twice, when the person stops at
+  // the next question.
+  it("joined, then no line chosen: said once", async (t) => {
+    const ask: Ask = (op) => (op === "line.available" ? [{ line: "team" }] : {});
+    const r = rig(
+      t,
+      [
+        [/Several/, "Join"],
+        [/address/, "192.0.2.7"],
+        [/take part in/, null],
+      ],
+      { ask },
+    );
+    const { stopped } = await r.go(async () => {
+      cloudFile(r.sb.home);
+      r.now.cloud = { ...MEMBER, lines: [] };
+      return 0;
+    });
+    assert.deepEqual(stopped, [
+      "Stopped here",
+      "Done, and kept: this computer has joined the hub",
+      "Not done: a line to take part in",
+      "Go on: batolin start --several (only this: batolin device lines add <line>)",
+    ]);
+  });
+});
+
 describe("a command of the step refused with what to do first", () => {
   // Fails if the steps out of one's own hub (or any refusal's) are left out, or run together on one
   // line, when the refused command was run by batolin start --several.
@@ -348,6 +417,8 @@ describe("two computers, start to end", () => {
     o: SeveralDeps,
     listen?: string,
     drops: Record<string, unknown>[] = [],
+    /** The command that fails once it has done its part, as one whose time runs out does. */
+    fails: string | null = null,
   ) {
     const paper = drawn();
     const a = answers(script);
@@ -388,6 +459,7 @@ describe("two computers, start to end", () => {
       const all = { ...values, ...extra[cmd.name], ...pass };
       const code = await cmd.run(x, { values: all, positionals });
       await c.noteHub();
+      if (cmd.name === fails) throw new RequestError({ code: "timeout", message: "not in time" });
       return code ?? undefined;
     };
     const done = severalComputers(
@@ -397,6 +469,39 @@ describe("two computers, start to end", () => {
     );
     return { done, said: paper.text, left: a.left };
   }
+
+  // Fails if a hub that runs, or a line shared, is said not to be done because the command that did
+  // it failed afterwards.
+  it("the hub started, the line shared, and stopped after: said to be done", async (t) => {
+    const port = await freePort("127.0.0.1", "::1").catch(() => null);
+    if (port === null) return t.skip("no ::1 here");
+    const box = await computer(t, "box");
+    const hub = await step(
+      box,
+      [[/Several computers/, "Start a hub"]],
+      {},
+      `[::1]:${port}`,
+      [],
+      "hub start",
+    ).done;
+    assert.deepEqual(hub.stopped, [
+      "Stopped here: not in time",
+      "Done, and kept: the hub runs on this computer",
+      "Not done: a line to share; the other computer approved",
+      "Go on: batolin start --several (only this: batolin line share <line>)",
+    ]);
+    const shares: [RegExp, unknown][] = [
+      [/computers share/, "A new line"],
+      [/new line's name/, ""],
+    ];
+    const line = await step(box, shares, {}, undefined, [], "line share").done;
+    assert.deepEqual(line.stopped, [
+      "Stopped here: not in time",
+      "Done, and kept: team is shared",
+      "Not done: the other computer approved",
+      "Go on: batolin start --several (only this: batolin device approve)",
+    ]);
+  });
 
   // Fails if the two halves do not meet: the hub started, a new line shared and current; the
   // other computer joining it, approved by the one waiting, shown the line and taking part in it;

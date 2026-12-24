@@ -8,7 +8,8 @@
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
-import { AbortedError, AdvisedError, type Client, RequestError } from "../../client.ts";
+import { AbortedError, AdvisedError, Client, RequestError } from "../../client.ts";
+import { readCloudFile } from "../../cloud/cloud-file.ts";
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { hubDir, hubStatus, runningHub } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
@@ -34,6 +35,8 @@ export const SEVERAL = "batolin start --several";
 /** How long the hub's computer waits for the others, and how often it looks (initial values). */
 const JOINS_WAIT_MS = 15 * 60_000;
 const JOINS_LOOK_MS = 5_000;
+/** How long a stopped step looks for what was done all the same (initial value). */
+const SETTLE_MS = 2_000;
 
 /** What the step uses that tests replace: the person's answers, the commands, the network. */
 export interface SeveralDeps {
@@ -240,6 +243,7 @@ export async function severalComputers(
     return { failed: false, stopped: null, line: step.line };
   } catch (err) {
     const quiet = err instanceof GaveUp || err instanceof AbortedError || ctx.signal.aborted;
+    await step.settle();
     const why =
       quiet && !(err instanceof GaveUp && err.message !== "")
         ? ""
@@ -274,8 +278,27 @@ class Step {
     this.d = d;
   }
 
+  /**
+   * What is being done now, as `left` has it first: what it is once done, how to see that it is,
+   * and the command that goes on from there.
+   */
+  private doing: { what: string; done: () => Promise<boolean>; next: string } | null = null;
+
+  /**
+   * Stopped: a command may have done its part all the same, and been stopped in what it waited for
+   * after it (a hub that runs, a computer joined, neither connected yet). Looked at, not assumed.
+   */
+  async settle(): Promise<void> {
+    const now = this.doing;
+    if (now === null || !(await now.done().catch(() => false))) return;
+    this.left.shift();
+    this.done.push(now.what);
+    this.single = now.next;
+  }
+
   /** The next thing to do is done, or was already (`kept` then false): one line of it. */
   private did(what: string, kept = true): void {
+    this.doing = null;
     this.left.shift();
     if (kept) this.done.push(what);
     this.o.steps.step(what.replace(/^(the|this|a) /, (w) => w[0]?.toUpperCase() + w.slice(1)));
@@ -347,6 +370,23 @@ class Step {
     return (last ?? {}) as Record<string, unknown>;
   }
 
+  /** Whether this computer takes part in `lines`; asked anew, as the run's own signal may be over. */
+  private async takesPart(lines: string[]): Promise<boolean> {
+    const client = await Client.connect({
+      client: { kind: "cli" },
+      home: this.o.home,
+      autospawn: false,
+      signal: AbortSignal.timeout(SETTLE_MS),
+    });
+    try {
+      const { cloud } = (await client.request("local.status")) as { cloud?: { lines?: unknown } };
+      const here = cloud?.lines;
+      return Array.isArray(here) && lines.every((l) => here.includes(l));
+    } finally {
+      client.close();
+    }
+  }
+
   private async part(): Promise<Part> {
     return partOf(await this.ctx.connect(), this.o.home, this.ctx.signal);
   }
@@ -401,6 +441,11 @@ class Step {
     this.single = "batolin hub start";
     const runs = (await runningHub(dir)) !== null;
     if (!runs) {
+      this.doing = {
+        what: "the hub runs on this computer",
+        done: async () => (await runningHub(dir)) !== null,
+        next: "batolin line share <line>",
+      };
       await this.run(hubStart, {}, []);
       if ((await runningHub(dir)) === null) throw new GaveUp("no hub is set up");
     }
@@ -458,6 +503,11 @@ class Step {
     const there = shared.includes(line);
     if (!there) {
       this.single = `batolin line share ${line}`;
+      this.doing = {
+        what: `${line} is shared`,
+        done: () => this.takesPart([line]),
+        next: "batolin device approve",
+      };
       const r = await this.run(lineShare, {}, [line]);
       if (r["state"] !== "confirmed") throw new GaveUp(`${line} is not shared`);
     }
@@ -523,7 +573,13 @@ class Step {
     const joined = (await this.part()) !== null;
     if (!joined) {
       this.single = "batolin device join --lan";
-      await this.run(deviceJoin, { lan: true }, [await this.hubAddress()]);
+      const address = await this.hubAddress();
+      this.doing = {
+        what: "this computer has joined the hub",
+        done: async () => readCloudFile(this.o.home).kind === "present",
+        next: "batolin device lines add <line>",
+      };
+      await this.run(deviceJoin, { lan: true }, [address]);
       if ((await this.part()) === null) throw new GaveUp("not joined");
     }
     this.did("this computer has joined the hub", !joined);
@@ -535,6 +591,11 @@ class Step {
       return;
     }
     this.single = `batolin device lines add ${wanted.join(" ")}`;
+    this.doing = {
+      what: `this computer takes part in ${wanted.join(", ")}`,
+      done: () => this.takesPart(wanted),
+      next: `batolin line use ${wanted[0]}`,
+    };
     const r = await this.run(deviceLinesAdd, {}, wanted);
     if (r["state"] !== "confirmed") throw new GaveUp("no line added");
     this.did(`this computer takes part in ${wanted.join(", ")}`);
