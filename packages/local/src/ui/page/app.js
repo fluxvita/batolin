@@ -1191,7 +1191,7 @@ function onPush(m) {
         drawerCtrl.renderSeatTranscript();
       }
     } else if (ev["event"] === "synced") {
-      drawerCtrl.renderSeatTranscript({ forceScrollBottom: true });
+      drawerCtrl.renderSeatTranscript({ forceScrollBottom: true, replaySynced: true });
     }
   }
 }

@@ -67,6 +67,7 @@ import {
 } from "../ending-lines.ts";
 import { hookChecks } from "../hook-check.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
+import { otherPlugins } from "../loaded-plugins.ts";
 import { blockedFinding } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
@@ -939,6 +940,15 @@ export async function doctorReport(
   for (const r of stoppedRemovals(local)) {
     const message = stoppedRemovalText(r);
     checks.push({ level: "error", code: "line_removal_stopped", host: "local", message });
+  }
+  // An open dsh that goes on with the plugin of another version (4.13).
+  for (const { refused, message } of otherPlugins(local, VERSION)) {
+    checks.push({
+      level: refused ? "warning" : "info",
+      code: refused ? "plugin_refused" : "plugin_not_reloaded",
+      host: "dsh",
+      message,
+    });
   }
 
   // Sessions that joined a seat and are not that seat (4.2): one whose seat went to another is
