@@ -195,4 +195,21 @@ describe("line.remove", () => {
     }
     assert.deepEqual(w.of(w.store, "old"), GONE);
   });
+
+  // Fails if a session is shown the lines that end here (what the user does on their other
+  // computers is not its business), or may keep or remove one; or if keep takes one that does not
+  // end.
+  it("lines that end here: a person's to see and to keep", async (t) => {
+    const w = await setUp(t);
+    const e = { line: "other", by: "box", at: 1, learned_at: 2, clears_at: Date.now() + 1e9 };
+    assert.equal(w.store.lineRemovals.ending(e), true);
+    const dev = w.seats["other:dev"] as RawConn;
+    assert.equal("ending_lines" in ok(await dev.request("local.status")), false);
+    assert.deepEqual(ok(await w.op.request("local.status"))["ending_lines"], [e]);
+    assert.equal(code(await dev.request("line.keep", { line: "other" })), "not_allowed");
+    assert.equal(code(await w.op.request("line.keep", { line: "old" })), "not_found");
+    ok(await w.op.request("line.keep", { line: "other" }));
+    assert.deepEqual(ok(await w.op.request("local.status"))["ending_lines"], []);
+    assert.equal(w.of(w.store, "other").waiting, 1, "as it was");
+  });
 });

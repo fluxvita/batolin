@@ -137,6 +137,7 @@ describe("batolin local status", () => {
         resident_processes: [],
         paused_accounts: [],
         joins_refused: [],
+        ending_lines: [],
         unclaimed_names: [],
         // No wildcard seat in the configuration (4.8).
         wildcard_seats: [],
