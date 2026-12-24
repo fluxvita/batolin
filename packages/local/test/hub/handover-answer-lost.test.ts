@@ -58,7 +58,12 @@ function cutAtCommit(t: TestContext, port: number, cut: Cut): () => number {
 
 /** Whether `c` runs a hub that serves: running, and not handed over to another. */
 async function serves(c: Computer): Promise<boolean> {
-  const s = await hubStatus(hubDir(c.home));
+  let s = await hubStatus(hubDir(c.home));
+  // Busy, it may not answer in time: asked again, for a while.
+  for (let i = 0; i < 20 && s !== null && s.not_answering !== null; i++) {
+    await new Promise((r) => setTimeout(r, 250));
+    s = await hubStatus(hubDir(c.home));
+  }
   return s?.running === true && s.moved_away?.state !== "moved";
 }
 

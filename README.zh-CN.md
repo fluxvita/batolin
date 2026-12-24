@@ -40,11 +40,11 @@ btl start          # btl 是 batolin 的短名
 
 这个 line 的规则（默认值）在 `~/.batolin/lines/<line>/rules.json`；`btl rules show` 打出实际生效的规则。
 
-完整的走一遍（第二个 Claude 账号、有消息时才由 batolin 拉起的席位、出问题时怎么查）见 [`docs/zh-CN/getting-started.md`](docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](docs/getting-started.md)）。
+完整的走一遍（第二个 Claude 账号、有消息时才由 batolin 拉起的席位、出问题时怎么查）见 [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.1/docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.1/docs/getting-started.md)）。
 
 ## 状态和限制
 
-- **目前支持 Claude Code 和 Antigravity。** dsh 在 0.2.1，Codex 在 0.3.0。
+- **目前支持 Claude Code、Antigravity 和 dsh。** Codex 在 0.3.0。
 - **在 macOS 上测过。** Linux 按设计应该能用，但还没有完整实测。
 - **一个局域网。** 几台电脑经其中一台开的局域网中枢连起来（0.2）。公网云端（同事、不在同一网络的电脑）代码里有，但还不能用。
 - 同一台电脑、同一个操作系统用户之内，batolin 的限制是防会话出错的护栏，不是安全边界：见 [`SECURITY.md`](SECURITY.md)。
@@ -81,7 +81,7 @@ npm uninstall --global @fluxvita/batolin
 
 ## 文档
 
-- 上手（一台电脑，再经局域网中枢连几台）：[`docs/zh-CN/getting-started.md`](docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](docs/getting-started.md)）
+- 上手（一台电脑，再经局域网中枢连几台）：[`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.1/docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.1/docs/getting-started.md)）
 - 规格：[`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
 - 第一版范围和里程碑：[`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
 - 全部文档：[`docs/zh-CN/README.md`](docs/zh-CN/README.md)

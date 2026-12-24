@@ -28,13 +28,20 @@ export interface SeatHostFacts {
   default_account?: "implicit" | "explicit";
 }
 
+/** An account taken in, as local.status has it (4.14 `configured_accounts`). */
+export interface TakenIn {
+  host: string;
+  config_dir: string | null;
+  env?: Record<string, string>;
+}
+
 /** What is set up here that a session's seat is judged by, besides its own parameters. */
 export interface SeatScope {
   /** Its host adapter's declaration; undefined: none known, and nothing is taken. */
   facts: SeatHostFacts | undefined;
   /** The accounts taken in (4.14 `configured_accounts`): of each host, its real directory. */
-  accounts: readonly { host: string; config_dir: string | null }[];
-  /** The real directory of the host's default account, where a seat without one runs. */
+  accounts: readonly TakenIn[];
+  /** The real directory of the host's own account, where a seat without one runs; null: unknown. */
   defaultDir: string | null;
   /** The wildcard seats declared (4.8). */
   wildcards: readonly Pick<WildcardSeat, "line" | "prefix">[];
@@ -82,6 +89,27 @@ function real(path: string): string | null {
   }
 }
 
+/**
+ * Whether the host's own directory, where a seat with no account written runs, is taken in: an
+ * account taken in is it, by real path or by naming none (its account variables not there or
+ * empty); with no account of the host taken in at all, only where it counts without (4.14
+ * `default_account`).
+ */
+export function ownTakenIn(
+  host: string,
+  facts: SeatHostFacts,
+  accounts: readonly TakenIn[],
+  ownDir: string | null,
+): boolean {
+  const mine = accounts.filter((a) => a.host === host);
+  if (mine.length === 0) return facts.default_account !== "explicit";
+  return mine.some(
+    (a) =>
+      (ownDir !== null && a.config_dir === ownDir) ||
+      (a.env !== undefined && facts.account_env.every((k) => (a.env?.[k] ?? "") === "")),
+  );
+}
+
 /** Why a session may not declare the seat `params` (seat.add's) describe; null when it may. */
 export function sessionSeatProblem(
   params: Readonly<Record<string, unknown>>,
@@ -98,12 +126,13 @@ export function sessionSeatProblem(
     return `${line}:${name} is a seat of the declared ${over.prefix}* already, which a session may not declare otherwise`;
   }
   const account = params["account"];
-  // None given: the default account, which on some hosts counts only once taken in (4.14).
-  if (account !== undefined || facts.default_account === "explicit") {
-    const dir = account === undefined ? defaultDir : real(account as string);
+  if (account !== undefined) {
+    const dir = real(account as string);
     if (dir === null || !accounts.some((a) => a.host === host && a.config_dir === dir)) {
-      return `${account ?? `the default account (${defaultDir ?? "unknown"})`} is not a ${host} account batolin has taken in`;
+      return `${account} is not a ${host} account batolin has taken in`;
     }
+  } else if (!ownTakenIn(host, facts, accounts, defaultDir)) {
+    return `the default account (${defaultDir ?? "unknown"}) is not a ${host} account batolin has taken in`;
   }
   const { run, prompt, permission_mode: mode, options, argv } = params;
   if (run !== undefined && run !== "on_message" && run !== "manual") {
@@ -134,19 +163,19 @@ export function sessionSeatProblem(
  * is one taken in, by real path. As the account taken in is written itself (its scan entry's, or
  * `env`'s, `variable`), the launcher comparing the two as they are; one not taken in as it is
  * named. Null: no variable, which always means the host's own directory (`ownDir`), never the
- * one adapters.<host>.env names: so only for that one.
+ * one adapters.<host>.env names: so only for that one. An empty value there is none (4.11).
  */
 export function asTakenIn(
   host: string,
   account: string,
   variable: string,
-  accounts: readonly { host: string; config_dir: string | null; env?: Record<string, string> }[],
+  accounts: readonly TakenIn[],
   ownDir: string | null,
 ): { taken: boolean; written: string | null } {
   const dir = real(account);
   const entry = accounts.find((a) => a.host === host && dir !== null && a.config_dir === dir);
   const written = entry?.env?.[variable];
-  if (written !== undefined) return { taken: true, written };
+  if (written !== undefined && written !== "") return { taken: true, written };
   const own = dir !== null && dir === ownDir;
   return { taken: entry !== undefined, written: own ? null : account };
 }

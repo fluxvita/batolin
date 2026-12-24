@@ -68,6 +68,8 @@ export interface RunOptions {
    */
   onOutput?: (text: string) => Promise<unknown> | null;
   env?: NodeJS.ProcessEnv;
+  /** The most it may take, when longer than any command here should (COMMAND_MS). */
+  ms?: number;
 }
 
 export interface Device {
@@ -77,14 +79,14 @@ export interface Device {
   userHome: string;
   /**
    * A module of this directory its processes started from now on load too (null: none): the
-   * device made another in some way, a later batolin's say (newer.ts).
+   * device made another in some way, a later batolin's say (newer.ts). `env`: what it is told by.
    */
-  also(module: string | null): void;
+  also(module: string | null, env?: Record<string, string>): void;
   /**
    * The batolin it runs from now on: the sources at this URL (`…/src/`, a release's: release.ts);
-   * this checkout's until then.
+   * this checkout's until then, or again with null.
    */
-  runs(src: string): void;
+  runs(src: string | null): void;
   /** What its commands have in their environment, for one run by something else (a host's). */
   environment(): Record<string, string>;
   /** config.json written: `o` beside the adapters, all off but those `adapters` names. */
@@ -116,7 +118,7 @@ export function devices(t: TestContext): Devices {
   const root = realpathSync(mkdtempSync(join(tmpdir(), E2E_PREFIX)));
   writeFileSync(join(root, E2E_MARKER), "");
   const homes = new Map<string, string>();
-  const also = new Map<string, string>();
+  const also = new Map<string, { module: string; env: Record<string, string> }>();
   const sources = new Map<string, string>();
   const commands = new Set<ChildProcess>();
   /** Local processes and hubs seen running, by pid. */
@@ -194,20 +196,23 @@ export function devices(t: TestContext): Devices {
   });
 
   /** What a command on `name` has in its environment, made from nothing. */
-  const environment = (name: string, home: string): Record<string, string> => ({
-    // Its own bin first, for a program of a host's (fake-dsh.ts); never the user's PATH.
-    PATH: `${join(root, name, "h", "bin")}:/usr/bin:/bin`,
-    TMPDIR: tmpdir(),
-    HOME: join(root, name, "h"),
-    BATOLIN_HOME: home,
-    [E2E_ROOT_ENV]: root,
-    NODE_OPTIONS,
-    BL_TEST_ROOT_PID: String(process.pid),
-    // Each command loads all of batolin from source: compiled once for this test's processes.
-    NODE_COMPILE_CACHE: join(root, "cache"),
-    ...(sources.has(name) ? { [E2E_SRC_ENV]: sources.get(name) as string } : {}),
-    ...(also.has(name) ? { [E2E_ALSO_ENV]: also.get(name) as string } : {}),
-  });
+  const environment = (name: string, home: string): Record<string, string> => {
+    const made = also.get(name);
+    return {
+      // Its own bin first, for a program of a host's (fake-dsh.ts); never the user's PATH.
+      PATH: `${join(root, name, "h", "bin")}:/usr/bin:/bin`,
+      TMPDIR: tmpdir(),
+      HOME: join(root, name, "h"),
+      BATOLIN_HOME: home,
+      [E2E_ROOT_ENV]: root,
+      NODE_OPTIONS,
+      BL_TEST_ROOT_PID: String(process.pid),
+      // Each command loads all of batolin from source: compiled once for this test's processes.
+      NODE_COMPILE_CACHE: join(root, "cache"),
+      ...(sources.has(name) ? { [E2E_SRC_ENV]: sources.get(name) as string } : {}),
+      ...(made === undefined ? {} : { ...made.env, [E2E_ALSO_ENV]: made.module }),
+    };
+  };
 
   const run = async (name: string, home: string, argv: string[], o: RunOptions): Promise<Ran> => {
     assert.ok(!t.signal.aborted, "the test is over: nothing more is started");
@@ -261,7 +266,7 @@ export function devices(t: TestContext): Devices {
     const timer = setTimeout(() => {
       late = true;
       child.kill("SIGKILL");
-    }, COMMAND_MS);
+    }, o.ms ?? COMMAND_MS);
     const code = await new Promise<number | null>((resolve, reject) => {
       child.once("error", reject);
       child.once("close", (c) => resolve(c));
@@ -274,7 +279,7 @@ export function devices(t: TestContext): Devices {
     const said = `${name}$ batolin ${argv.join(" ")}\n${out.all.trimEnd()}\n[exit ${code}]`;
     history.push(said);
     if (wrong !== null) throw wrong;
-    assert.ok(!late, `${argv.join(" ")} on ${name}: not done in ${COMMAND_MS / 1000} s`);
+    assert.ok(!late, `${argv.join(" ")} on ${name}: not done in ${(o.ms ?? COMMAND_MS) / 1000} s`);
     assert.deepEqual(
       answers.map((a) => String(a.when)),
       [],
@@ -310,11 +315,12 @@ export function devices(t: TestContext): Devices {
         configure,
         environment: () => environment(name, home),
         runs(src) {
-          sources.set(name, src);
+          if (src === null) sources.delete(name);
+          else sources.set(name, src);
         },
-        also(module) {
+        also(module, env = {}) {
           if (module === null) also.delete(name);
-          else also.set(name, new URL(module, import.meta.url).href);
+          else also.set(name, { module: new URL(module, import.meta.url).href, env });
         },
         renew,
         cli: (argv, o = {}) => run(name, home, argv, o),

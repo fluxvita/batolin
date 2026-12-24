@@ -22,6 +22,11 @@ export function instanceName(seq: number, holder = 1): string {
   return `${holder}.${seq}`;
 }
 
+/** The local sequence of an instance number, by which the store has it (NaN for none). */
+export function instanceSeqOf(name: string): number {
+  return Number(name.split(".")[1]);
+}
+
 /**
  * A seat on a line on the cloud whose name this device does not hold there (not registered,
  * or not yet): no instance is made for it (4.14 `from` as of !234).
@@ -572,6 +577,21 @@ export class Identities {
     }));
   }
 
+  /** The seats whose last instance was of `host` and has ended, with it. */
+  endedSeatsOf(host: string): { line: string; seat: string; instance: InstanceRecord }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT line, name FROM seats s WHERE EXISTS
+           (SELECT 1 FROM instances i WHERE i.line = s.line AND i.seat = s.name AND i.host = ?)`,
+      )
+      .all(host) as { line: string; name: string }[];
+    return rows.flatMap(({ line, name }) => {
+      const instance = this.seat(line, name)?.instance ?? null;
+      const its = instance !== null && instance.ended !== null && instance.host === host;
+      return its ? [{ line, seat: name, instance }] : [];
+    });
+  }
+
   /** Whether the instance was started by the launcher (a launch bound to it, 4.14). */
   launched(seq: number): boolean {
     return (
@@ -579,6 +599,17 @@ export class Identities {
         .prepare("SELECT 1 FROM launches WHERE instance_seq = ? AND state = 'started'")
         .get(seq) !== undefined
     );
+  }
+
+  /** Whether batolin started this session, for whatever seat it was or is. */
+  startedSession(host: string, sessionId: string): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT 1 FROM launches l JOIN instances i ON i.seq = l.instance_seq
+           WHERE i.host = ? AND i.session_id = ? AND l.state = 'started' LIMIT 1`,
+      )
+      .get(host, sessionId);
+    return row !== undefined;
   }
 
   /** Records a session id an instance reports for itself (a harness, for resuming), if it has none. */

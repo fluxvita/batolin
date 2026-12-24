@@ -2,9 +2,10 @@
 // header. What the local process leaves out (a session caller sees envelopes only, 4.14) is
 // simply not printed; the CLI filters nothing itself.
 
-import type { Client } from "../client.ts";
+import type { Client, LineChoice } from "../client.ts";
 import { seen } from "../seen.ts";
 import { UsageError } from "./command.ts";
+import { visible } from "./picker.ts";
 
 export type From =
   | { kind: "seat"; name: string; instance?: string }
@@ -112,7 +113,55 @@ export function duration(value: unknown, name: string): number {
  * A command's text output on a line, its first line naming that line (4.13 "当前 line": an
  * operator without --line looks at the current line, which must not be taken for another).
  */
-export function onLine(client: Pick<Client, "caller">, text: string): string {
+export function onLine(
+  client: Pick<Client, "caller"> & { lineChoice?: LineChoice },
+  text: string,
+): string {
   const c = client.caller;
-  return "line" in c ? `line ${c.line}\n${text}` : text;
+  if (!("line" in c)) return text;
+  const why =
+    client.lineChoice?.from === "process"
+      ? " (that of the seats in the host process this runs in: which session this is cannot be told)"
+      : "";
+  const unknown = unknownSession(client);
+  return `line ${c.line}${why}\n${unknown === null ? "" : `${unknown}\n`}${text}`;
+}
+
+/**
+ * Said when a command names no line and its session cannot be told (in dsh, 4.13), so the default
+ * line is looked at: an empty one must not be taken for nobody there. Null otherwise.
+ */
+export function unknownSession(client: {
+  caller: Client["caller"];
+  lineChoice?: LineChoice;
+}): string | null {
+  const lines = client.lineChoice?.lines ?? null;
+  if (lines === null || !("line" in client.caller)) return null;
+  const others = lines.filter((l) => l !== (client.caller as { line: string }).line);
+  return [
+    `batolin cannot tell which session this command runs in, so it looks at line ${client.caller.line}.`,
+    others.length === 0
+      ? "No other line on this device has a seat."
+      : `Lines with seats on this device: ${others.join(", ")}. See one with: batolin status <line>`,
+    "In dsh, the batolin tool knows which seat its session is: use its status action.",
+  ].join("\n");
+}
+
+/**
+ * A seat whose session is open elsewhere (4.8, launcher `waiting_for_session`): which, since when,
+ * when it is tried again, and what a person can do; null for any other launcher account.
+ */
+export function waitingForSession(launcher: unknown, seat: string, line: string): string | null {
+  if (typeof launcher !== "object" || launcher === null) return null;
+  const l = launcher as Record<string, unknown>;
+  if (l["code"] !== "waiting_for_session") return null;
+  const [session, since, next] = [l["session_id"], l["since"], l["next_at"]].map((v) =>
+    typeof v === "string" ? visible(v) : "?",
+  );
+  const at = `${seat} --line ${line}`;
+  return (
+    `waiting since ${since} for its session ${session}, which is open elsewhere (looked at again at ${next}): ` +
+    `close it there and the seat goes on in it; or give that session the seat with batolin seat rebind; ` +
+    `or give its conversation up and start a new one with batolin seat start ${at} --new-session`
+  );
 }

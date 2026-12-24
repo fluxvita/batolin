@@ -890,7 +890,9 @@ test("a scan whose every list fails reports an empty list with nothing listed, a
       sent.map((q) => q.op),
       ["adapter.sessions"],
     );
-    assert.deepEqual(sent[0]?.params, { sessions: [], listed: [] });
+    const { scan_started_at: at, ...params } = (sent[0]?.params ?? {}) as Record<string, unknown>;
+    assert.deepEqual(params, { sessions: [], listed: [] });
+    assert.ok(Number.isSafeInteger(at), "when it was read (session.cleared)");
     assert.deepEqual(r.adapter.instances().map(plain), [plain(DEV)]);
   } finally {
     await r.done();
@@ -1043,7 +1045,9 @@ test("deliver: a version recorded by doctor --probe allows turn, read again each
   }
 });
 
-test("deliver: failed is acked failed with the reason; uncertain is not acked", async () => {
+// Fails if a write that may have reached the host is acked failed (it would be sent twice), or not
+// at all (its sender waits for good, and it keeps one of the seat's eight places).
+test("deliver: failed is acked failed with the reason; uncertain is unconfirmed", async () => {
   const r = await rig();
   try {
     r.host.inbox = async () => ({ status: "failed", reason: "no_socket", detail: "gone" });
@@ -1058,7 +1062,15 @@ test("deliver: failed is acked failed with the reason; uncertain is not acked", 
     });
     r.host.inbox = async () => ({ status: "uncertain", reason: "io_error", detail: "EPIPE" });
     await r.link.emit(deliver());
-    assert.equal(r.link.ops("inbox.ack").length, 1);
+    assert.deepEqual(r.link.ops("inbox.ack").at(-1)?.params, {
+      line: "default",
+      seat: "dev",
+      instance: "1.1",
+      ids: ["01JDZ3K8Q2V7W5M9T4N6B1C0XA"],
+      stage: "unconfirmed",
+      reason: "io_error",
+    });
+    assert.equal(r.link.ops("inbox.ack").length, 2);
     assert.ok(r.logs.some((l) => l.includes("uncertain")));
   } finally {
     await r.done();

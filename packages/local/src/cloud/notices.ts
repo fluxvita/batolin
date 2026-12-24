@@ -14,7 +14,7 @@
 // Guardrails, not boundaries: a session injected on this device can suppress what the command
 // line shows (it can run the command line, or change the data directory).
 
-import type { CloudNotices, Notice, NoticeEvent } from "../local/store/cloud-notices.ts";
+import type { CloudNotices, Notice, NoticeEvent, NoticeKey } from "../local/store/cloud-notices.ts";
 import type { RunEvent, Store } from "../local/store/store.ts";
 import { deviceNameProblem } from "./join.ts";
 
@@ -47,6 +47,15 @@ function unknownNotice(f: Record<string, unknown>): boolean {
   );
 }
 
+/** A confirm_key.added notice's key, or null when the hub did not say all of it, or not so. */
+function noticeKey(f: Record<string, unknown>): NoticeKey | null {
+  const { device_id: device, key, first } = f;
+  const thumbprint = (v: unknown): v is string =>
+    typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
+  if (!thumbprint(device) || !thumbprint(key) || typeof first !== "boolean") return null;
+  return { device_id: device, key, first };
+}
+
 /** A notice from its frame (an event, or an item of hello's notices), or why it is not one. */
 export function parseNotice(f: Record<string, unknown>): Notice | string {
   const event = f["event"];
@@ -73,7 +82,8 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     if (typeof name !== "string" || deviceNameProblem(name) !== null) {
       return `${event} ${seq}: device_name is not a device name`;
     }
-    return { seq, event, at, device_name: name, method: by };
+    const key = event === "confirm_key.added" ? noticeKey(f) : null;
+    return { seq, event, at, device_name: name, method: by, ...(key === null ? {} : { key }) };
   }
   if (event !== "device.added") {
     return { seq, event: event as NoticeEvent, at, device_name: null, method: null };
@@ -220,6 +230,10 @@ export interface HelloNotice {
   at: number;
   device: string | null;
   reason: string | null;
+  /** confirm_key.added: which key (5.11), for the device that has just made it not to warn. */
+  device_id?: string;
+  key?: string;
+  first?: boolean;
 }
 
 /**
@@ -240,6 +254,7 @@ export function helloNotices(
         at: n.at,
         device: n.device_name,
         reason: n.method,
+        ...n.key,
       })),
     },
     written: (ok) => {

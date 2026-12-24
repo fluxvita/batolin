@@ -205,6 +205,21 @@ async function waitConnected(ctx: CommandContext, ms: number, deps: JoinDeps): P
   }
 }
 
+/** The LAN hubs found nearby (mDNS): each one's address and what a person is shown of it. */
+export async function nearbyHubs(
+  ctx: CommandContext,
+  deps: Pick<JoinDeps, "discover"> = {},
+): Promise<{ address: string; label: string }[]> {
+  const hubs = await (deps.discover ?? (() => discover({ signal: ctx.signal })))();
+  return hubs.map((h) => {
+    const address = h.address.includes(":") ? `[${h.address}]:${h.port}` : `${h.address}:${h.port}`;
+    return {
+      address,
+      label: `${visible(address)}  certificate ${visible(h.fingerprint10)}…  network ${visible(h.networkId.slice(0, 10))}…`,
+    };
+  });
+}
+
 /**
  * The hub to join, found nearby (5.11 "发现"): listed by address and the first 10 characters of
  * the certificate fingerprint for the person to choose; a wrong choice shows up as a check code
@@ -216,7 +231,7 @@ async function chooseHub(ctx: CommandContext, deps: JoinDeps): Promise<string | 
       "not in a terminal: give the hub's address: batolin device join --lan <address>[:<port>]",
     );
   }
-  const hubs = await (deps.discover ?? (() => discover({ signal: ctx.signal })))();
+  const hubs = await nearbyHubs(ctx, deps);
   if (hubs.length === 0) {
     throw new RequestError({
       code: "not_found",
@@ -224,12 +239,6 @@ async function chooseHub(ctx: CommandContext, deps: JoinDeps): Promise<string | 
         "no LAN hub answered nearby: give its address (batolin device join --lan <address>[:<port>])",
     });
   }
-  const at = (h: Found) =>
-    h.address.includes(":") ? `[${h.address}]:${h.port}` : `${h.address}:${h.port}`;
-  const lines = hubs.map(
-    (h) =>
-      `${visible(at(h))}  certificate ${visible(h.fingerprint10)}…  network ${visible(h.networkId.slice(0, 10))}…`,
-  );
   const choose =
     deps.choose ??
     (async (c: CommandContext, l: string[]) => {
@@ -241,9 +250,12 @@ async function chooseHub(ctx: CommandContext, deps: JoinDeps): Promise<string | 
       const picked = await chooseOne(term, "LAN hub to join (its check code is compared next):", l);
       return typeof picked === "number" ? picked : null;
     });
-  const picked = await choose(ctx, lines);
+  const picked = await choose(
+    ctx,
+    hubs.map((h) => h.label),
+  );
   const hub = picked === null ? undefined : hubs[picked];
-  return hub === undefined ? null : `https://${at(hub)}`;
+  return hub === undefined ? null : `https://${hub.address}`;
 }
 
 /** A local account (5.11 "人"), as --account names it. */
@@ -514,9 +526,9 @@ function removeConfirmKey(home: string, jwk: PublicJwk): void {
 /** What the person reads: the hub's user code shown as data (checked by joinLan too). */
 export function lanPendingText(p: Pending): string {
   return [
-    `To approve this device, run on another device of yours: batolin device approve ${visible(p.user_code)}`,
-    `  user code (type it on your other device):        ${visible(p.user_code)}`,
-    `  check code (compare it there, do not type it):  ${visible(p.check_code)}`,
-    "If it shows another check code, refuse there. Waiting for the approval…",
+    `Check code (compare it there, do not type it): ${visible(p.check_code)}`,
+    "Look at the hub's computer: if batolin start waits there, it asks about this device now. If nothing asks there, run on that computer, or on another device of yours:",
+    `  batolin device approve ${visible(p.user_code)}`,
+    "Approve it only if the check code shown there is this one. Waiting for the approval…",
   ].join("\n");
 }

@@ -5,13 +5,16 @@ import { describe, it } from "node:test";
 import { freePort } from "../hub/ports.ts";
 import { devices } from "./devices.ts";
 import { fakeDsh } from "./fake-dsh.ts";
+import { NOT_AMONG_FEW } from "./few.ts";
 import { hubUp, joined, localsUp, seat, seats, teamShared } from "./steps.ts";
 
 // A dsh seat on laptop, started by a message from box (4.8, 4.11 "dsh"), every part a process of
 // its own (devices.ts), the dsh adapter that comes with batolin included. dsh itself is a
 // stand-in (fake-dsh.ts): what a real one or a model does is not covered here.
 
-describe("a dsh seat on another device, every part a process of its own", () => {
+describe("a dsh seat on another device, every part a process of its own", {
+  skip: NOT_AMONG_FEW,
+}, () => {
   // Fails if a message from box does not start laptop's dsh seat (its declaration not registered
   // on the hub, the launch or its first batch failing); if the message does not reach dsh, or the
   // seat's credential does not let what dsh runs reply; if the reply does not reach box; if the
@@ -38,6 +41,9 @@ describe("a dsh seat on another device, every part a process of its own", () => 
           start: {
             argv: ["dsh", "--profile", "batolin"],
             cwd: laptop.userHome,
+            // The stand-in is below its working directory, and all of this in a temporary one: a
+            // seat whose sandbox writes there does not find it on PATH (4.11).
+            permission_mode: "danger-full-access",
             options: { provider: "example", model: "example-model" },
           },
         },

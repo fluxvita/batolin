@@ -16,6 +16,7 @@ import { table } from "../../render.ts";
 import { allSeen, seen } from "../../seen.ts";
 import { quoteWord } from "../../ui/shell.ts";
 import { VERSION } from "../../version.ts";
+import { recordAllowed } from "../allowed-record.ts";
 import { pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { installedHooks } from "../hook-check.ts";
@@ -509,8 +510,15 @@ export const accountRm: Command = {
       );
     }
     // The other half of taking it out: its hook (as hook uninstall --config-dir); no use left.
-    // A directory that is not there has no hook to take out.
-    if (!isDirectory(dir)) return EXIT.ok;
+    // A directory that is not there has no hook to take out: only its record goes (4.13).
+    if (!isDirectory(dir)) {
+      try {
+        recordAllowed(resolveHome(ctx.env), dir, false);
+      } catch {
+        // Not readable: nothing counts as recorded (doctor and uninstall read it the same).
+      }
+      return EXIT.ok;
+    }
     const hook = await hookUninstall.run(ctx, {
       values: {
         "config-dir": [dir],

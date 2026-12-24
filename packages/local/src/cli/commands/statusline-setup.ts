@@ -62,6 +62,7 @@ function planDir(dir: string, mode: Mode, home: string, record: StatusLineRecord
       message: "",
       backup: null,
       skill: "unchanged",
+      allowed: null,
     },
     changes: [],
     write: null,
@@ -251,7 +252,7 @@ async function run(ctx: CommandContext, mode: Mode, values: Record<string, unkno
 
   const results = plans.map((p) => p.out);
   ctx.emit(
-    results.map(({ skill: _skill, ...r }) => r),
+    results.map(({ skill: _skill, allowed: _allowed, ...r }) => r),
     () =>
       results
         .map((r) =>

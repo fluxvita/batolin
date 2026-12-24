@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -25,6 +26,7 @@ import type { BatchOptions, BatchResult } from "../src/adapters/dsh/batch.ts";
 import { declaration } from "../src/adapters/dsh/declaration.ts";
 import { dshProcess } from "../src/adapters/dsh/plugin-channel.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
+import { until } from "./helpers.ts";
 
 const S1 = "session-0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
 const S2 = "session-7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3";
@@ -137,6 +139,7 @@ test("the declaration: per_batch, DSH_HOME, start_options, node running dsh, no 
   assert.equal("attach_command" in d, false);
   assert.deepEqual(d.session_env, []);
   assert.deepEqual(d.skip_permission_modes, ["danger-full-access"]);
+  assert.deepEqual(d.read_only_permission_modes, ["read-only"]);
   assert.deepEqual(d.session_permission_modes, ["read-only"]);
   assert.deepEqual(d.default_capabilities.push, ["turn"]);
 });
@@ -250,6 +253,51 @@ test("a session someone has open waits and is tried again; a batch at a time per
   release();
   for (let i = 0; i < 100 && calls < 4; i++) await new Promise((x) => setTimeout(x, 2));
   assert.equal(calls, 4);
+});
+
+// Fails if a batch that waited for an instance is started after the adapter came back and the
+// instance is no longer there (4.8: ended meanwhile, what it was handed unconfirmed), or one of
+// an instance still there is not.
+test("back after a gap: what waited for an instance that ended is not sent", async (t) => {
+  for (const ended of [true, false]) {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((res) => {
+      release = res;
+    });
+    const prompts: string[] = [];
+    const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
+      runBatch: async (o) => {
+        prompts.push(o.prompt);
+        o.onRead?.();
+        if (o.prompt === "running") await gate;
+        return ok();
+      },
+    });
+    await r.adapter.onEvent({ event: "launch", ...launch() });
+    const ref = { line: "default", seat: "review", instance: "1.1", session_id: S1, pid: 0 };
+    void r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["1"], text: "running" });
+    void r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["2"], text: "waiting" });
+    const instances = ended ? [] : [{ ...ref, launch: launch() }];
+    await r.adapter.onEvent({ event: "instances", instances });
+    release();
+    await new Promise((x) => setTimeout(x, 30));
+    await r.adapter.scanOnce();
+    await new Promise((x) => setTimeout(x, 30));
+    assert.deepEqual(prompts, ["begin", "running", ...(ended ? [] : ["waiting"])]);
+  }
+});
+
+// Fails if the data directory of an account taken out is still read or listed because an
+// instance of batolin's there has yet to end (4.8).
+test("an account taken out while an instance ends: read and listed no more", async (t) => {
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
+  mkdirSync(join(r.dshHome, "sessions", "-w-", S1), { recursive: true });
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  await r.adapter.scanOnce();
+  assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params["listed"], [{}]);
+  await r.adapter.onEvent({ event: "scan", scan: [] });
+  await r.adapter.scanOnce();
+  assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params, { sessions: [], listed: [] });
 });
 
 test("the scan lists sessions still on disk, and a working then idle state", async (t) => {
@@ -462,7 +510,10 @@ test("a plugin session titled <line>:<seat> is listed and claimed, now and turn,
   }[];
   assert.deepEqual(
     listed.map((s) => [s.session_id, s.name]),
-    [[S2, "default:review"]],
+    [
+      [S2, "default:review"],
+      [S1, null],
+    ],
     "other titles stay here",
   );
   assert.deepEqual(p.ops("adapter.claim")[0]?.params, {
@@ -948,6 +999,19 @@ test("the processes plugins connect from: checked, each once, gone with the conn
     [{ pid: process.pid, started_at: own }],
     "with no session yet",
   );
+  // The sessions in it (4.14): all of them, or, past what is told, none: a list cut short would
+  // leave out a seat, and a command there be shown another line.
+  const has = async (n: number) => {
+    const sessions = Array.from({ length: n }, () => ({ session_id: `session-${randomUUID()}` }));
+    one.write(`${JSON.stringify({ type: "sessions", sessions })}\n`);
+    const told = () =>
+      (last()?.["session_processes"] as { sessions?: string[] }[] | undefined)?.[0]?.sessions;
+    await until(() => (told()?.length ?? 0) === (n > 64 ? 0 : n));
+    return told();
+  };
+  assert.equal((await has(64))?.length, 64);
+  assert.equal(await has(65), undefined);
+  await has(0);
   const two = await plugin(process.pid);
   // A shell, a process that has ended, another user's, and what is no process id.
   const shell = spawn("/bin/sh", ["-c", "read x"], { stdio: ["pipe", "ignore", "ignore"] });
@@ -1285,6 +1349,140 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
     seat: "review",
     connected: false,
   });
+});
+
+// Fails if the tool's join and leave are not asked for the session that called, once the local
+// process knows of it; if one that joined is not reached as that seat at once, or one that left
+// still is; or if what the local process answers, a refusal's lines too, is not passed on; or a
+// session that waits, or lost its seat, is not told so by status.
+test("join and leave: through adapter.join and adapter.leave", async (t) => {
+  let answer: () => unknown = () => ({});
+  let notSeats: object[] = [];
+  let taken = () => {};
+  let listed: Promise<void> = Promise.resolve();
+  const p = await pluginRig(t, (op) => {
+    if (op === "adapter.sessions") return listed.then(() => ({ not_seats: notSeats }));
+    if (op === "adapter.join" || op === "adapter.leave") return answer();
+    return op === "adapter.publish" ? { id: "01JABCDEFGHJKMNPQRSTVWXYZ0" } : {};
+  });
+  let n = 0;
+  const ask = async (m: object) => {
+    const id = `j${++n}`;
+    p.send({ type: "publish", request_id: id, session_id: S1, ...m });
+    await until(() => p.got.some((g) => g["request_id"] === id));
+    return p.got.find((g) => g["request_id"] === id) as Record<string, unknown>;
+  };
+  const code = (r: Record<string, unknown>) => (r["error"] as { code?: string } | undefined)?.code;
+  p.send({ type: "sessions", sessions: [{ session_id: S1, title: "notes", status: "idle" }] });
+  const joined = {
+    ...{ joined: true, line: "team", seat: "dev", instance: "3.1", recorded: true },
+    seats: ["qa"],
+  };
+  answer = () => joined;
+  // The local process is slow to take the list: not asked before it has.
+  listed = new Promise((x) => {
+    taken = x;
+  });
+  const asking = ask({ action: "join", seat: "team:dev", new_line: true });
+  await new Promise((x) => setTimeout(x, 30));
+  assert.equal(p.ops("adapter.join").length, 0);
+  taken();
+  const r = await asking;
+  assert.deepEqual(
+    { ...r, type: undefined, request_id: undefined },
+    { ...joined, ok: true, id: null, status: null, type: undefined, request_id: undefined },
+  );
+  const ops = p.sent;
+  const at = ops.findIndex((o) => o.op === "adapter.join");
+  const env = (ops[at]?.params ?? {})["host_env"];
+  assert.deepEqual(ops[at]?.params, {
+    ...{ session_id: S1, host_env: env, line: "team", name: "dev", new_line: true },
+  });
+  const before = ops.slice(0, at).filter((o) => o.op === "adapter.sessions");
+  const known = before.at(-1)?.params["sessions"] as { session_id: string; host_env: unknown }[];
+  assert.deepEqual([known[0]?.session_id, known[0]?.host_env], [S1, env], "reported first");
+  await until(() => p.ops("seat.report").length > 0);
+  const report = p.ops("seat.report").at(-1)?.params;
+  assert.deepEqual(report?.["capabilities"], { push: ["now", "turn"], confirms: true });
+  assert.equal((await ask({ action: "send", to: "qa", text: "hi" }))["ok"], true);
+  answer = () => ({ left: { line: "team", seat: "dev" } });
+  assert.deepEqual((await ask({ action: "leave" }))["left"], { line: "team", seat: "dev" });
+  assert.equal(code(await ask({ action: "send", to: "qa", text: "hi" })), "not_seat");
+  answer = () => {
+    throw new RequestError("unknown_name", "there is no line taem", { lines: ["team"] });
+  };
+  assert.deepEqual((await ask({ action: "join", seat: "taem:dev" }))["error"], {
+    ...{ code: "unknown_name", message: "there is no line taem", lines: ["team"] },
+  });
+  assert.equal(code(await ask({ action: "join", seat: "dev" })), "bad_request");
+  assert.equal(p.ops("adapter.join").length, 2, "no line given: not asked");
+  for (const [why, said] of [
+    ["waiting", /waits for team:dev/],
+    ["superseded", /is team:dev no more.*join it again/],
+  ] as const) {
+    notSeats = [{ session_id: S1, line: "team", seat: "dev", reason: why }];
+    await p.adapter.scanOnce();
+    const { error } = (await ask({ action: "status" })) as { error: { message: string } };
+    assert.match(error.message, said);
+  }
+});
+
+// Fails if a session is said to be closed while a dsh runs whose plugin was refused for its version
+// (it may have it open), goes on being doubted once that dsh has ended, also when another program
+// has its process id; or one that waits for its seat is not told why.
+test("a plugin of another version: its sessions may be open, while its dsh runs", async (t) => {
+  let start = "Wed Dec 23 10:00:00 2026";
+  let clock = 0;
+  let unreadable = false;
+  const snapshots = new ProcessSnapshots({
+    now: () => (clock += 5000),
+    read: async () => {
+      if (unreadable) throw new Error("ps: no");
+      return `4999999 1 ${process.geteuid?.()} ${start} dsh dsh --profile web`;
+    },
+  });
+  let notSeats: object[] = [];
+  const answers = (op: string) => {
+    if (op === "adapter.sessions") return { not_seats: notSeats };
+    return op === "adapter.join" ? { joined: false, waiting: true, held_by: null } : {};
+  };
+  const p = await pluginRig(t, answers, { snapshots });
+  await p.adapter.onEvent({
+    event: "assigned",
+    ...{ line: "team", seat: "dev", instance: "1.1", session_id: S2, pid: null },
+  } as never);
+  p.send({ type: "sessions", sessions: [{ session_id: S1, title: "notes", status: "idle" }] });
+  const doubted = async () => {
+    await p.adapter.scanOnce();
+    await p.adapter.scanOnce();
+    const list = p.ops("adapter.sessions").at(-1)?.params["sessions"] as Record<string, unknown>[];
+    return list.find((s) => s["session_id"] === S2)?.["may_be_open"];
+  };
+  assert.equal(await doubted(), undefined);
+  const { connect } = await import("node:net");
+  const other = connect(p.sock);
+  other.on("error", () => {});
+  const closed = new Promise<void>((res) => other.once("close", () => res()));
+  const hello = { type: "hello", version: "9.0.0", dsh_home: p.dshHome, pid: 4999999 };
+  other.write(`${JSON.stringify(hello)}\n`);
+  other.resume();
+  unreadable = true;
+  await closed;
+  assert.equal(await doubted(), true, "also while the processes cannot be read");
+  unreadable = false;
+  assert.equal(await doubted(), true);
+  notSeats = [{ session_id: S1, line: "team", seat: "dev", reason: "waiting" }];
+  await p.adapter.scanOnce();
+  const ask = async (id: string, m: object) => {
+    p.send({ type: "publish", request_id: id, session_id: S1, ...m });
+    await until(() => p.got.some((g) => g["request_id"] === id));
+    return p.got.find((g) => g["request_id"] === id) as Record<string, unknown>;
+  };
+  const { error } = (await ask("u1", { action: "status" })) as { error: { message: string } };
+  assert.match(error.message, /team:dev's session may still be open: .* restart that dsh/);
+  assert.equal((await ask("u2", { action: "join", seat: "team:dev" }))["may_be_open"], true);
+  start = "Wed Dec 23 11:00:00 2026";
+  assert.equal(await doubted(), undefined, "ended, its id another's");
 });
 
 // Fails if a session batolin launched, reported by the plugin as well, may publish through the

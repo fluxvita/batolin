@@ -99,6 +99,8 @@ describe("this device on a LAN hub (5.11)", () => {
 describe("the hub's machine (5.11)", () => {
   const status = (o: Partial<HubStatus>): HubStatus =>
     ({
+      not_answering: null,
+      storage_unread: false,
       running: true,
       pid: 1,
       enabled: true,

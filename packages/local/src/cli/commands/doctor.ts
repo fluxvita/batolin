@@ -33,14 +33,21 @@ import { hookEntryProblems } from "../../hook-entry.ts";
 import { hubDir } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
-import { goneHost } from "../../local/host-exe.ts";
+import { currentHosts, goneHost } from "../../local/host-exe.ts";
 import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
-import { type Config, validateConfig } from "../../protocol/config.ts";
+import { NO_BATOLIN, sandboxWrites } from "../../local/writable.ts";
+import {
+  type Config,
+  type DeclaredSeat,
+  type Start,
+  validateConfig,
+} from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { accountChecks } from "../doctor-accounts.ts";
 import { connectionChecks, refusedCheck, reservedCheck } from "../doctor-connections.ts";
 import {
   duplicateHubChecks,
@@ -48,11 +55,14 @@ import {
   type LanCloud,
   lanCloudChecks,
 } from "../doctor-lan.ts";
+import { sandboxChecks } from "../doctor-sandbox.ts";
 import { seatKey, type UntrustedSeat, untrustedSeats } from "../doctor-trust.ts";
 import { wildcardChecks } from "../doctor-wildcard.ts";
 import { hookChecks } from "../hook-check.ts";
+import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
+import { waitingForSession } from "../text.ts";
 import { hookState } from "./account.ts";
 import { geminiConfigDir } from "./antigravity-setup.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
@@ -351,6 +361,7 @@ interface SeatObject {
     message?: string;
   } | null;
   name_mismatch?: string | null;
+  batches_full?: { batches: number; since: string; launched: boolean } | null;
   /** The instance's account, its configuration directory (an operator's object, 4.14). */
   account?: string | null;
 }
@@ -429,6 +440,21 @@ export function seatChecks(
         message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or ${upstream} do not allow it, it has management rights, it is under a wildcard seat, or it is declared and this session registered itself), or this session does not follow renames (batolin started it, it was declared by BATOLIN_SEAT, or it became the seat under an older batolin); to move it, use batolin seat rebind or batolin seat unregister`,
       });
     }
+    // 4.14 "送入": at the limit of batches handed and not finished, so nothing more is pushed.
+    if (o.batches_full) {
+      const { batches, since, launched } = o.batches_full;
+      const at = `${o.seat} --line ${o.line}`;
+      // Not by `open`: a host without an open command (dsh) has none for those batolin starts.
+      const again = launched
+        ? `run batolin seat stop ${at}, then batolin seat start ${at}`
+        : "close the session and open it again";
+      found.push({
+        level: "warning",
+        code: "batches_full",
+        host: o.host ?? o.line,
+        message: `${where} was handed ${batches} batches of messages that are not finished, as many as it may have: since ${shown(since)} new messages wait until one is finished (its turn ends, or its host confirms it). If it is not working and this stays, ${again}: the messages waiting are sent then, those handed before are shown as unconfirmed`,
+      });
+    }
     // 4.14 start_failed: its launch failed and the launcher does not try again by itself.
     if (o.launcher?.code === "start_failed") {
       const l = o.launcher;
@@ -441,6 +467,16 @@ export function seatChecks(
           l.retry === "on_message"
             ? `${where} could not be started at ${shown(l.at ?? "-")} (${why}); it is tried again when a message can wake it, or now with batolin seat clear ${o.seat} --line ${o.line}`
             : `${where} failed: it could not be started at ${shown(l.at ?? "-")} (${why}) and is not tried again; once the cause is dealt with, run batolin seat clear ${o.seat} --line ${o.line}`,
+      });
+    }
+    // 4.8: no failure, but nobody else ends it, and its messages wait.
+    const waiting = waitingForSession(o.launcher, o.seat, o.line);
+    if (waiting !== null) {
+      found.push({
+        level: "warning",
+        code: "waiting_for_session",
+        host: o.line,
+        message: `${where} is ${waiting}`,
       });
     }
     if (o.launcher?.code === "host_untrusted") {
@@ -458,6 +494,29 @@ export function seatChecks(
     }
   }
   return found;
+}
+
+/**
+ * Seats whose start.argv gives Claude Code a permission mode that start.permission_mode does not
+ * say (4.13): batolin does not read a host's options, so it does not know a read-only one.
+ */
+export function modeInArgvChecks(
+  seats: readonly Pick<DeclaredSeat, "line" | "name" | "kind" | "start">[],
+): Finding[] {
+  return seats
+    .filter(
+      ({ kind, start }) =>
+        kind === "claude-code" &&
+        start !== null &&
+        start.permission_mode === null &&
+        start.argv.some((a) => a === "--permission-mode" || a.startsWith("--permission-mode=")),
+    )
+    .map(({ line, name }) => ({
+      level: "warning",
+      code: "permission_mode_in_argv",
+      host: "claude-code",
+      message: `the seat ${line}:${name} gives --permission-mode in start.argv, which batolin does not read: write it as start.permission_mode, or a read-only seat is not kept from changing batolin's configuration`,
+    }));
 }
 
 /** How far back doctor looks for callers whose processes could not be read. */
@@ -492,6 +551,48 @@ export function lookupChecks(events: readonly RunEvent[], started: string): Find
       message: `in the last hour the processes of ${events.length} caller(s) could not be read, last at ${last.ts}: ${why}; without a credential such a caller counts as an agent session's, your own commands too, until they can be read again`,
     },
   ];
+}
+
+/**
+ * Seats run without some entries of PATH, as their session can write there (4.11), by what was
+ * recorded last. Said with what
+ * to do in the session; a warning when it does not find batolin, and so cannot answer.
+ */
+export function shortenedChecks(events: readonly RunEvent[]): Finding[] {
+  const last = new Map<string, RunEvent>();
+  for (const e of [...events].sort((a, b) => (a.ts < b.ts ? -1 : 1))) {
+    if (e.reason === "path_shortened") last.set(seatKey(e.line ?? "", e.seat ?? ""), e);
+  }
+  return [...last.values()].flatMap((e) => {
+    const left = e.message ?? "";
+    if (left === "") return [];
+    const mute = left.endsWith(NO_BATOLIN);
+    const what = `seat ${e.seat} on line ${e.line} runs, since ${e.ts}, without these entries of PATH, which its session could write or which depend on the directory it is in: ${shown(left)}`;
+    return [
+      {
+        level: mute ? ("warning" as const) : ("info" as const),
+        code: "path_shortened",
+        host: e.line ?? "default",
+        message: mute
+          ? `${what}; it gets messages and cannot answer them: give it a working directory that does not hold batolin (not your home directory), or install batolin elsewhere`
+          : `${what}; in the session, run a command from there by its full path, or a project's own with pnpm exec or npx`,
+      },
+    ];
+  });
+}
+
+/** A seat's last such record since `from`, however much it has done since: newest first. */
+async function lastShortened(on: Client, seat: string, from: string): Promise<RunEvent[]> {
+  for (let before: string | null | undefined; before !== null; ) {
+    const page = (await on.request("log.query", {
+      ...{ seat, from, limit: 1000 },
+      ...(before === undefined ? {} : { before }),
+    })) as { events: RunEvent[]; next: string | null };
+    const found = page.events.filter((e) => e.reason === "path_shortened");
+    if (found.length > 0) return found;
+    before = page.next ?? null;
+  }
+  return [];
 }
 
 /**
@@ -767,6 +868,17 @@ export async function doctorReport(
   // turn not available on the host's version (4.11).
   checks.push(...turnChecks(adapters));
 
+  // Sessions that joined a seat and are not that seat (4.2): one whose seat went to another is
+  // nothing wrong.
+  for (const r of joinsRefused(local)) {
+    checks.push({
+      level: ["superseded", "rebound", "left"].includes(r.reason) ? "info" : "warning",
+      code: "join_refused",
+      host: r.host,
+      message: joinRefusedLine(r),
+    });
+  }
+
   // The hooks in the person's Claude Code settings (4.13): in each directory hook install
   // writes by default, there and runnable. Directories that are not there are not reported.
   const accounts = (local as { configured_accounts?: ConfiguredAccounts }).configured_accounts;
@@ -796,6 +908,14 @@ export async function doctorReport(
       const text = readOwnFile(join(own.home, "config.json"));
       config = text === null ? null : (validateConfig(text).config ?? null);
       enabled = config?.adapters.get("antigravity")?.enabled === true;
+      checks.push(...accountChecks(config, ctx.env));
+      checks.push(
+        ...sandboxChecks(config, {
+          ...{ dataDir: own.home, env: ctx.env },
+          dsh: currentHosts(own.home)["dsh"]?.exe ?? null,
+        }),
+      );
+      checks.push(...modeInArgvChecks(config?.seats ?? []));
     } catch {
       // Not readable: the rules checks say why.
     }
@@ -833,6 +953,17 @@ export async function doctorReport(
     const there = await ctx.connect({ line });
     await failedOn(there);
     const objects = (await there.request("status.get")) as SeatObject[];
+    // What was left out of the PATH of its seats whose sandbox writes (4.11), each from its own
+    // last events.
+    for (const { seat } of objects) {
+      const mine = (d: { line: string; start: Start | null; kind: string }) =>
+        d.line === line && d.start !== null && sandboxWrites(d.kind, d.start.permission_mode);
+      const declared =
+        config?.seats.some((d) => d.name === seat && mine(d)) ||
+        config?.wildcards.some((d) => seat.startsWith(d.prefix) && mine(d));
+      if (!declared) continue;
+      checks.push(...shortenedChecks(await lastShortened(there, seat, String(local.started_at))));
+    }
     checks.push(
       ...seatChecks(
         objects,
@@ -855,6 +986,23 @@ export async function doctorReport(
         message: `seat ${o.seat} on line ${line} is declared but not registered on ${upstreamOf(cloud.mode)}: ${shown(l.last_error)}`,
       });
     }
+  }
+
+  // Declared here, the name another device's: the seat's state is that device's, so this is
+  // told apart from the lines' state objects (4.14 declared_elsewhere).
+  const elsewhere = (
+    local as {
+      declared_elsewhere?: { line: string; seat: string; device_name?: string | null }[];
+    }
+  ).declared_elsewhere;
+  for (const { line, seat, device_name } of elsewhere ?? []) {
+    const holder = device_name == null ? "another device" : `your device ${shown(device_name)}`;
+    checks.push({
+      level: "warning",
+      code: "not_registered",
+      host: line,
+      message: `seat ${seat} on line ${line} is declared here, but ${holder} holds the name: it does not start here. Take it out of config.json here, or let the name go there: batolin seat unregister ${seat} --line ${line}`,
+    });
   }
 
   for (const u of untrusted.values()) {

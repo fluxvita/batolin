@@ -6,7 +6,7 @@ import { RequestError } from "../../client.ts";
 import { upstreamForEnv } from "../../cloud/deployment.ts";
 import { seen } from "../../seen.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
-import { askInTerminal, confirmHere, inTerminal } from "../confirming.ts";
+import { askInTerminal, confirmHere, inTerminal, tellPending } from "../confirming.ts";
 import {
   confirmWhere,
   LeftPending,
@@ -143,7 +143,10 @@ export function rulesPushCommand(deps: WaitDeps = {}): Command {
           message: "the local process's answer to rules.push cannot be shown",
         });
       }
-      ctx.emit({ state: "pending", ...submitted }, () =>
+      const file = values["passphrase-file"];
+      const passphraseFile = typeof file === "string" ? file : undefined;
+      const ask = deps.ask ?? (inTerminal(ctx) ? (q: string) => askInTerminal(ctx, q) : null);
+      tellPending(ctx, submitted, { ask, passphraseFile }, () =>
         [
           `To change the rules of ${line}, confirm at:`,
           `  ${confirmWhere(submitted)}`,
@@ -156,9 +159,8 @@ export function rulesPushCommand(deps: WaitDeps = {}): Command {
         command: "batolin rules push",
         submitted,
         kind: "line.rules",
-        passphraseFile:
-          typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
-        ask: deps.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q) : null),
+        passphraseFile,
+        ask,
       });
       if (done === "leave" || done === "left") throw new LeftPending(submitted);
       await waitForProposal(

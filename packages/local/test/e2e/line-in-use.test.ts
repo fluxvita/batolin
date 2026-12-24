@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { freePort } from "../hub/ports.ts";
 import { type Device, devices } from "./devices.ts";
+import { NOT_AMONG_FEW } from "./few.ts";
 import { type Session, sessions } from "./sessions.ts";
 import { CONFIRMED, hubUp, joined, localsUp } from "./steps.ts";
 
@@ -9,12 +10,15 @@ import { CONFIRMED, hubUp, joined, localsUp } from "./steps.ts";
 // "参加时已经在的席位和来源"), every part but the sessions a process of its own (devices.ts,
 // sessions.ts). For the cases one by one, see ../hub/share-live-seats.test.ts.
 
-describe("a line in use shared, joined, left and joined again", () => {
+/** How long a message may be refused for a name on its way to the hub, or a session's new one. */
+const SOON_MS = 5_000;
+
+describe("a line in use shared, joined, left and joined again", { skip: NOT_AMONG_FEW }, () => {
   // Fails if, team put on the hub with sessions open on it on both computers, any of them is
-  // closed (but laptop's once, on joining again) or has to be named again; if two on one computer, or on the two, cannot send to each
-  // other; if what waited in a queue before is lost, or a subscription made before gets nothing
-  // from the other computer; or if any of this does not hold again once laptop has left team and
-  // joined it again.
+  // closed (but laptop's once, on joining again) or has to be named again; if two on one computer,
+  // or on the two, cannot send to each other, or are refused for longer than SOON_MS; if what
+  // waited in a queue before is lost, or a subscription made before gets nothing from the other
+  // computer; or if any of this does not hold again once laptop has left team and joined it again.
   it("the sessions go on, with each other and across the two; again after leaving", {
     timeout: 240_000,
   }, async (t) => {
@@ -45,18 +49,26 @@ describe("a line in use shared, joined, left and joined again", () => {
       )
         .filter((e) => e.message.from.kind === "seat")
         .map((e) => e.message.body);
-    /** Sent once its names are in: until then refused, and nothing made of it. */
-    const sent = (from: Session, to: string, body: string) => {
-      const seen = new Set<string>();
-      return all
+    /**
+     * Sent once its names are in: until then refused, and nothing made of it. That is over soon
+     * after the command that put the line on the hub: it waits for the names itself.
+     */
+    const sent = async (from: Session, to: string, body: string) => {
+      const began = Date.now();
+      const refused: string[] = [];
+      await all
         .wait(`"${body}" to ${to} taken`, async () => {
           const r = await from.send(to, body);
-          seen.add(r);
+          if (r !== "ok") refused.push(r);
           return r === "ok" ? true : null;
         })
         .catch((e: Error) => {
-          throw new Error(`${e.message} (${[...seen].join(", ")})`);
+          throw new Error(`${e.message} (${[...new Set(refused)].join(", ")})`);
         });
+      if (refused.length === 0) return;
+      const took = Date.now() - began;
+      t.diagnostic(`"${body}": ${[...new Set(refused)].join(", ")} for ${took} ms`);
+      assert.ok(took < SOON_MS, `"${body}" to ${to}: refused for ${took} ms`);
     };
     const arrives = (d: Device, seat: string, body: string) =>
       all.wait(`"${body}" for ${seat} on ${d.name}`, async () => {

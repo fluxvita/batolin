@@ -6,6 +6,7 @@ import type { Client } from "../../client.ts";
 import { RequestError } from "../../client.ts";
 import { proposeAndWait, timeoutOf } from "../cloud-lines.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { viaHub } from "../hub-connection.ts";
 import { visible } from "../picker.ts";
 import type { WaitDeps } from "../proposal-wait.ts";
 import { operator } from "./account.ts";
@@ -24,7 +25,7 @@ const DEVICE_ID = /^[A-Za-z0-9_-]{43}$/;
 
 /** This account's devices (cloud.devices), each as device.list gives it. */
 async function devices(ctx: CommandContext, client: Client): Promise<Listed[]> {
-  const listed = await client.request("cloud.devices", {}, { signal: ctx.signal });
+  const listed = await viaHub(ctx, client, "cloud.devices");
   if (!Array.isArray(listed)) {
     throw new RequestError({ code: "internal", message: "cloud.devices gave no list" });
   }

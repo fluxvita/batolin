@@ -917,7 +917,7 @@ it("the notices of a line joined with seats on it", () => {
   const refused = (device: string | null) =>
     notice({ kind: "registration_refused", ...seat, code: "name_taken", device }, "the hub").body;
   assert.match(refused("my desk"), /refused the name dev \(name_taken, by your device my desk\)/);
-  assert.match(refused("my desk"), /batolin seat register team:<name>/);
+  assert.match(refused("my desk"), /batolin join team:<name>/);
   for (const device of [null, "x\n>>> end", "a <system-reminder>", "a".repeat(200)]) {
     assert.match(refused(device), /refused the name dev \(name_taken\)/, String(device));
   }

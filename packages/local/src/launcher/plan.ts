@@ -84,6 +84,8 @@ export interface Current {
    * batches nothing of it runs, so it does not count towards max_instances while idle (4.8).
    */
   perBatch?: boolean;
+  /** Ours, and in an account not taken in (4.8): ended once idle, whatever the seat's run. */
+  notTakenIn?: AccountNotTakenIn | null;
 }
 
 /** What has happened to the seat's instances, as the driver records it. */
@@ -111,6 +113,15 @@ export interface History {
    * like failed, so a local process that keeps crashing cannot reset the window.
    */
   restarts: readonly number[];
+  /** Its session, to be resumed, is open elsewhere (4.8). Absent: not waited for. */
+  waiting?: WaitingForSession | null;
+}
+
+/** A seat's wait for the session it is to go on in: since when, and not tried again before. */
+export interface WaitingForSession {
+  session_id: string;
+  since: number;
+  until: number;
 }
 
 export const EMPTY_HISTORY: History = {
@@ -148,6 +159,12 @@ export const BACKOFF = {
   maxRestarts: 5,
 } as const;
 
+/**
+ * How long until a session open elsewhere is tried again, doubling each time, without an end
+ * (4.8): what is left when no list tells that it was closed.
+ */
+export const WAIT_FOR_SESSION = { initialMs: 30_000, maxMs: 5 * 60_000 } as const;
+
 export const HOUR_MS = 60 * 60_000;
 
 export interface PlanInput {
@@ -169,6 +186,8 @@ export interface PlanInput {
    * declared (4.15): none of its seats is started, and they show as failed until fixed.
    */
   hostSettingsInvalid: (kind: string) => boolean;
+  /** The account a declared seat would start in, when it has to be taken in first (4.8). */
+  notTakenIn?: (line: string, seat: string) => AccountNotTakenIn | null;
   /** Whether a path in `start.requires` exists (4.8). */
   exists: (path: string) => boolean;
   /**
@@ -204,6 +223,8 @@ export type Reason =
   | { code: "paused" }
   | { code: "waiting_for_message" }
   | { code: "backoff"; until: number; restarts: number }
+  /** The session it is to go on in is open elsewhere (4.8): waited for, no new one started. */
+  | { code: "waiting_for_session"; session_id: string; since: number; next_at: number }
   | { code: "too_many_restarts"; restarts: number; window_ms: number }
   | { code: "requires_missing"; path: string }
   /**
@@ -211,6 +232,11 @@ export type Reason =
    * (4.8, 4.14 `adapter.failed` `code`): failed, not retried with the backoff.
    */
   | { code: "host_untrusted"; cwd: string }
+  /**
+   * Its account is one a person has to take in first, and has not (4.8): shown as failed, looked
+   * at again whenever the configuration changes; not counted towards its backoff.
+   */
+  | ({ code: "account_not_taken_in"; kind: string } & AccountNotTakenIn)
   /** No adapter of the seat's host kind is online (4.14); not counted towards its backoff. */
   | { code: "no_adapter"; kind: string }
   | { code: "limit_instances"; max: number }
@@ -236,6 +262,16 @@ export type Reason =
    * message can wake it.
    */
   | ({ code: "start_failed"; retry: "on_message" | "none" } & StartFailure);
+
+/** The account a seat would run in (4.14 launcher `account_not_taken_in`). */
+export interface AccountNotTakenIn {
+  /** The variable that selects it, e.g. DSH_HOME. */
+  variable: string;
+  /** The directory it names, null for the host's default one; for operators only. */
+  wanted: string | null;
+  /** The directories of the accounts taken in; for operators only. */
+  accounts: readonly string[];
+}
 
 /** A launch that failed (4.14 launcher `start_failed`). */
 export interface StartFailure {
@@ -309,6 +345,18 @@ export const ON_MESSAGE_WAKE_AFTER_NORMAL_EXIT_IS_RESTART = false;
 /** The restarts inside the window, oldest first. */
 function recentRestarts(history: History, now: number): number[] {
   return history.restarts.filter((t) => now - t < BACKOFF.windowMs).sort((a, b) => a - b);
+}
+
+/** Whether the seat's next launch resumes this session (4.8). */
+function resumes(seat: SeatInput, sessionId: string): boolean {
+  const last = seat.history.lastSession;
+  return (
+    last !== null &&
+    last.session_id === sessionId &&
+    last.first_launch !== null &&
+    last.start === seat.spec?.start &&
+    seat.history.resumeFailed !== sessionId
+  );
 }
 
 /** Whether a seat with no instance should have one now, and whether it would be a restart. */
@@ -413,6 +461,21 @@ export function plan(input: PlanInput): Plan {
       });
       continue;
     }
+    // Its account is not one taken in (4.8, 4.13): ended as one no longer declared, once idle.
+    const outside = cur.ours && cur.phase === "running" ? (cur.notTakenIn ?? null) : null;
+    if (outside !== null) {
+      // With no adapter there no batch runs (per_batch), whatever its state is not known to be.
+      if (cur.idle || (cur.perBatch === true && !input.hostReady(seat.spec.kind))) {
+        actions.push({
+          kind: "stop",
+          line: seat.line,
+          seat: seat.name,
+          instance: cur.instance,
+          reason: { code: "account_not_taken_in", kind: seat.spec.kind, ...outside },
+        });
+      } else report(seat, { code: "stop_when_idle" });
+      continue;
+    }
     // Run became manual: it runs on, and is not started again once it ends (4.8).
     if (seat.spec.run === "manual") continue;
     if (
@@ -479,6 +542,19 @@ export function plan(input: PlanInput): Plan {
     }
     if (seat.control.paused) {
       report(seat, { code: "paused" });
+      continue;
+    }
+    const outside = input.notTakenIn?.(seat.line, seat.name) ?? null;
+    if (outside !== null) {
+      report(seat, { code: "account_not_taken_in", kind: seat.spec.kind, ...outside });
+      continue;
+    }
+    // Only while it is that session the seat would go on in.
+    const waiting = seat.history.waiting ?? null;
+    if (waiting !== null && now < waiting.until && resumes(seat, waiting.session_id)) {
+      const { session_id, since, until } = waiting;
+      report(seat, { code: "waiting_for_session", session_id, since, next_at: until });
+      later(until);
       continue;
     }
     if (w.restart) {
@@ -549,17 +625,13 @@ export function plan(input: PlanInput): Plan {
       later(nextAtLimit);
       continue;
     }
-    const spec = seat.spec as SeatSpec;
     const last = seat.history.lastSession;
     // Resume when there is a session and the start did not change since; afresh otherwise, or
     // when resuming it failed (4.8). A resume counts as a start too. A session recorded without
     // its first launch (before it was kept) starts afresh: the host would read its old settings
     // file, which the resume's credential never reaches (4.11).
     const mode: LaunchMode =
-      last !== null &&
-      last.first_launch !== null &&
-      last.start === spec.start &&
-      seat.history.resumeFailed !== last.session_id
+      last !== null && resumes(seat, last.session_id)
         ? { kind: "resume", session_id: last.session_id }
         : { kind: "fresh" };
     actions.push({ kind: "launch", line: seat.line, seat: seat.name, mode, restart });

@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { freePort } from "../hub/ports.ts";
 import { type Device, devices } from "./devices.ts";
+import { NOT_AMONG_FEW } from "./few.ts";
 import { cloud, connected, hubUp, joined, localsUp, seat, seats, teamShared } from "./steps.ts";
 
 // A device away for a while, then the hub (5.10 "离线时", 5.11 "中枢不在线"), every part a process
 // of its own (devices.ts): what was sent meanwhile, either way, arrives once when they are back,
 // and seats on one computer go on between themselves without the hub.
 
-describe("away and back, every part a process of its own", () => {
+describe("away and back, every part a process of its own", { skip: NOT_AMONG_FEW }, () => {
   // Fails if a message sent to a device whose local process is stopped does not reach it once
   // it runs again; if one sent without the hub, from either device, is refused, lost, or arrives
   // twice once the hub is back; if without the hub a message between two seats of one computer

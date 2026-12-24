@@ -74,6 +74,7 @@ import { Callers } from "./callers.ts";
 import { Cleanup, DAY_MS, type Retention } from "./cleanup.ts";
 import { cloudLeaveHandlers } from "./cloud-leave.ts";
 import { proposalHandlers } from "./cloud-proposals.ts";
+import { guardConfig, readOnlyModes } from "./config-guard.ts";
 import { ConfigStore, type DeclaredPart } from "./config-store.ts";
 import {
   type ConnectionStats,
@@ -85,6 +86,8 @@ import { Delivery, wakeSource } from "./delivery.ts";
 import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { hubAcceptHandlers, ownMoved } from "./hub-accept.ts";
+import { hubStanding, leftHub } from "./hub-standing.ts";
+import { REFUSED_MAX } from "./joined-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
 import { LineEvents, type LineEventsOptions } from "./line-events.ts";
 import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
@@ -109,17 +112,22 @@ import { setupHandlers } from "./setup.ts";
 import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
 import { Status, type StatusObject, type StatusOptions } from "./status.ts";
+import { instanceSeqOf } from "./store/identities.ts";
 import { type RunEvent, Store } from "./store/store.ts";
+import { notTakenIn, spelledDefault } from "./taken-in.ts";
 import { Transcripts } from "./transcripts.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
 import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
+import { seatEnv } from "./writable.ts";
 
 /** local.stop with instances: how long the instances batolin started get to stop (4.14). */
 export const STOP_INSTANCES_MS = 30_000;
 /** How long a seat whose name the hub refused is kept for its session to be told (5.0). */
 const LET_GO_MS = 10_000;
 
-/** The local process: owns the socket and the lock of one data directory. */
+/** The most lines with seats a hello reply names (4.14 `lines`, initial value). */
+const HELLO_LINES_MAX = 5;
+
 /** The run log's events after which local.follow looks again (what they change it shows). */
 const FOLLOW_EVENTS: ReadonlySet<string> = new Set([
   "files",
@@ -130,6 +138,7 @@ const FOLLOW_EVENTS: ReadonlySet<string> = new Set([
   "line",
 ]);
 
+/** The local process: owns the socket and the lock of one data directory. */
 export class LocalProcess {
   private readonly paths: Paths;
   private readonly log: LocalLog;
@@ -374,6 +383,36 @@ export class LocalProcess {
       beforeNewInstance: (line, seat) => this.adapters?.beforeNewInstance(line, seat),
       detach: (line, seat, instance) => this.launcher?.detach(line, seat, instance),
       assign: (line, seat, instance) => this.adapters?.assign(line, seat, instance),
+      isJoined: (line, seat) => this.adapters?.isJoined(line, seat) ?? false,
+      leaveJoined: (line, seat) => this.adapters?.leaveJoined(line, seat),
+      dropJoins: (host, sessionId) => store?.joins.dropSession(host, sessionId),
+      takenFrom: (seat, instance, why, start) =>
+        this.adapters?.takenFrom(seat, instance, why, start),
+      seatNames: (line) => this.status?.seatNames(line) ?? [],
+      closedHolder: (line, seat) => this.adapters?.closedHolder(line, seat) ?? null,
+      takeOver: (line, seat) => this.adapters?.takeOver(line, seat) ?? null,
+      openSession: (host, sessionId, env) =>
+        this.adapters?.openSession(host, sessionId, env) ?? null,
+      nextFor: (line, seat) => this.adapters?.nextFor(line, seat) ?? null,
+      waitToJoin: (session, line, seat) =>
+        this.adapters === null ? "unlisted" : this.adapters.waitToJoin(session, line, seat),
+      stopWaiting: (session) => this.adapters?.stopWaiting(session) ?? null,
+      hasLeft: (session) => this.adapters?.hasLeft(session) ?? false,
+      cleared: (host, sessionId, above) => this.adapters?.cleared(host, sessionId, above) ?? [],
+      judgeJoined: (host) => this.adapters?.joined.freed(host),
+      // The current line too: a person chose it, though nothing may be on it yet (4.13).
+      ...(store === null
+        ? {}
+        : {
+            knownLines: () => [
+              ...new Set([
+                ...(this.status?.listedLines() ?? []),
+                ...["default", store.currentLine() ?? "default"],
+              ]),
+            ],
+          }),
+      recordJoin: (line, seat, by, pidStart) =>
+        this.adapters?.recordJoin(line, seat, by, pidStart) ?? false,
       sessionName: (line, seat) => this.adapters?.sessionName(line, seat) ?? null,
       markUnconfirmed: (line, seat, since) =>
         store?.messaging.markUnconfirmed({ line, seat, since }),
@@ -383,6 +422,13 @@ export class LocalProcess {
       // Inside the transaction that removes the seat's record (transaction, below).
       seatUnregistered: (line, name) => {
         if (store === null) return;
+        // No session that joined it comes back to it (4.2), but those that wait for it take it.
+        const waiting = this.adapters?.joined.waitingFor(line, name) ?? [];
+        store.joins.dropSeat(
+          line,
+          name,
+          waiting.map((w) => w.sessionId),
+        );
         const ts = new Date().toISOString();
         for (const d of store.messaging.forgetSeat(line, name)) {
           store.appendEvent({
@@ -460,6 +506,7 @@ export class LocalProcess {
     // A session taken for a seat by its name is told which seat it now is (4.13 as of !270).
     if (this.adapters !== null && messages !== null) {
       this.adapters.onClaimed = (line, seat) => messages.claimedNotice(line, seat);
+      this.adapters.lineExists = (line) => line === "default" || this.lineExists(line);
     }
     // A session of a host that cannot hint at its start, registering itself (4.6, 4.14).
     if (messages !== null) {
@@ -528,7 +575,10 @@ export class LocalProcess {
         };
         // Left: by the local rules from now on, the seats told at once of what they do not allow.
         store.cloudLines.onLineChanged((line) => {
-          if (!store.cloudLines.isJoined(line)) messages.lineLeft(line);
+          if (store.cloudLines.isJoined(line)) return;
+          messages.lineLeft(line);
+          // The device left the line: nobody comes back to a seat there by itself (4.2).
+          store.joins.dropLine(line);
         });
       }
       // A rule change on the cloud deleted dynamic subscriptions: the seats here told (5.10).
@@ -584,6 +634,7 @@ export class LocalProcess {
             states,
             live: (seat) => this.callers.live(seat),
             ...(extra.usage === undefined ? {} : { usage: extra.usage }),
+            batchesFull: (line, seat) => delivery?.batchesFull(line, seat) ?? null,
             connected: (kind, line, name) => this.callers.connected(kind, line, name),
             launcher: (line, seat) => this.launcher?.view(line, seat) ?? null,
             declared: (line) =>
@@ -778,6 +829,7 @@ export class LocalProcess {
       // the sessions of an account taken out of the configuration (`account rm <配置目录>`).
       this.adapters?.endTurnedOff();
       this.adapters?.endRemovedAccounts();
+      this.adapters?.endOutsideAccounts();
       // The configuration may have changed: the adapters' scan sets with it (4.14).
       this.adapters?.rescan();
     });
@@ -869,6 +921,9 @@ export class LocalProcess {
         resident_processes: resident ? await this.residentProcesses() : [],
         // The accounts paused (4.16): none until pausing is built (the field is there, empty).
         paused_accounts: [],
+        ...(caller.kind === "operator"
+          ? { joins_refused: this.adapters?.joined.refused().slice(0, REFUSED_MAX) ?? [] }
+          : {}),
         cloud: {
           ...(this.cloud?.status() ?? {
             state: "none",
@@ -912,6 +967,15 @@ export class LocalProcess {
                 .map((h) => ({ line, prefix: h.prefix })),
             );
         })(),
+        // Declared here, their names another device's (5.0): the state objects are that
+        // device's (4.14), so this is where it is told that they do not start here.
+        declared_elsewhere: (extra.config?.view().config?.seats ?? [])
+          .filter((s) => extra.remote?.seats.isRemote(s.line, s.name) === true)
+          .map((s) => {
+            const l = this.launcher?.view(s.line, s.name) ?? null;
+            const device = l?.code === "not_registered" ? l.device : null;
+            return { line: s.line, seat: s.name, device_name: device };
+          }),
         // The wildcard seats of the configuration in effect (4.8).
         wildcard_seats:
           this.wildcards?.status(
@@ -994,12 +1058,58 @@ export class LocalProcess {
           return caller;
         },
         explain: (conn, error) => this.callers.explain(conn, error),
+        // 4.13: who may not change batolin's configuration.
+        guard: ({ conn, caller, request }) =>
+          guardConfig(
+            {
+              home: this.paths.home,
+              psFailure: () => this.snapshots.failure,
+              psProblem: () => this.snapshots.problem,
+              readOnlyModes: (host) =>
+                readOnlyModes(
+                  host,
+                  this.adapters?.online(host) === true,
+                  this.declarations.get(host),
+                ),
+              launches: store?.launcher ?? null,
+              instance: (name) => {
+                const seq = instanceSeqOf(name);
+                return Number.isInteger(seq) ? (store?.identities.instance(seq) ?? null) : null;
+              },
+            },
+            request.op,
+            caller,
+            this.callers.origin(conn),
+          ),
         // 4.14: an operator's hello reply carries the cloud's notices not shown yet (5.10);
         // a session's does not, so that they are left for the person. A guardrail.
-        helloExtra: (caller) =>
-          caller.kind !== "operator" || store === null
-            ? null
-            : helloNotices(store.cloudNotices, this.cloud?.deviceId() ?? null),
+        helloExtra: (caller, conn) => {
+          const extra =
+            caller.kind !== "operator" || store === null
+              ? null
+              : helloNotices(store.cloudNotices, this.cloud?.deviceId() ?? null);
+          // 4.14 `line`, `line_from`; `lines` when it is the default one for want of knowing the
+          // session: where there are seats, so an empty line is not taken for nobody there.
+          const choice = this.callers.lineChoice(conn);
+          if (choice === null || !("line" in caller)) return extra;
+          const fields = {
+            line: caller.line,
+            line_from: choice.from,
+            ...(choice.from === "default" && choice.unknownSession
+              ? { lines: this.status?.linesWithSeats(HELLO_LINES_MAX) ?? [] }
+              : {}),
+          };
+          // 4.2: a session whose seat went to another while it was closed is told so at its start.
+          const id = caller.kind === "unclaimed" ? this.callers.sessionIdOf(conn) : null;
+          const superseded = id === null ? null : (store?.joins.supersededSeat(id) ?? null);
+          return {
+            ...extra,
+            fields: {
+              ...{ ...extra?.fields, ...fields },
+              ...(superseded === null ? {} : { superseded }),
+            },
+          };
+        },
         closed: (conn) => {
           // An adapter going away: its seats' reported states are void (4.14).
           if (conn.caller?.kind === "adapter") {
@@ -1817,6 +1927,9 @@ export function openLauncher(
         checkAgainstAdapter(config, kind, hostFacts(d, store.sessionOnlyEnv())).length > 0
       );
     },
+    notTakenIn: (kind, env, config) => notTakenIn(config, kind, shared.declarations.get(kind), env),
+    accountName: (kind, env, config) =>
+      spelledDefault(config, kind, shared.declarations.get(kind), env),
     records: store.launcher,
     credentials: store.identities,
     adapters,
@@ -1837,6 +1950,12 @@ export function openLauncher(
     socket: paths.socket,
     env: process.env,
     sessionOnlyEnv: () => store.sessionOnlyEnv(),
+    accountEnv: (host) => shared.declarations.get(host)?.account_env ?? [],
+    seatEnv: (host, start, env) =>
+      seatEnv(host, start, env, {
+        entryDir: join(paths.home, "bin"),
+        hostExe: currentHosts(paths.home)[host]?.exe ?? null,
+      }),
     log,
     // A seat's instance batolin did not start (claimed, registered): not ours (4.8).
     claimed: {
@@ -2223,6 +2342,7 @@ export function localParts(
     seats: new RemoteSeats({
       lines: store.cloudLines,
       deviceId: () => cloud.deviceId(),
+      holds: (line, seat) => cloudNames.holds(line, "seat", seat),
       channel: cloud,
     }),
     follows: remoteFollows,
@@ -2385,6 +2505,7 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
   let local: LocalProcess | null = null;
   const builtin = builtinAdapters(paths.home, parts.config, log, {
     externalConnected: (host) => (local === null ? false : local.externalAdapter(host)),
+    finishing: (host) => explicitDefault(host) && parts.adapters.hasLaunched(host),
     adopt: (host, connection) => local?.adoptBuiltin(host, connection),
     busy: (host) => local?.adapterBusy(host) === true,
     refind: (host) => refinder.looking(host),
@@ -2409,7 +2530,13 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     throw err;
   }
   // 5.11: an enabled LAN hub not running is started along (never awaited: it holds nothing up).
-  void startHubAlong(paths.home, { log: (l) => log.write(l) });
+  void startHubAlong(paths.home, {
+    log: (l) => log.write(l),
+    left: () => {
+      const s = hubStanding(paths.home);
+      return s.state === "left" ? leftHub(s) : null;
+    },
+  });
   return local;
 }
 
@@ -2569,7 +2696,7 @@ function builtinAdapters(
   home: string,
   config: ConfigStore,
   log: LocalLog,
-  late: Pick<BuiltinOptions, "externalConnected" | "adopt" | "busy"> & {
+  late: Pick<BuiltinOptions, "externalConnected" | "adopt" | "busy" | "finishing"> & {
     /** Whether the host's recorded executable is gone and is being looked for now. */
     refind: (host: string) => boolean;
   },
@@ -2590,6 +2717,7 @@ function builtinAdapters(
     externalConnected: late.externalConnected,
     adopt: late.adopt,
     ...(late.busy === undefined ? {} : { busy: late.busy }),
+    ...(late.finishing === undefined ? {} : { finishing: late.finishing }),
     start: (host) =>
       spawnBuiltin(host, {
         home,

@@ -426,6 +426,7 @@ export function remoteObject(
     waiting_for: waitingFor === null ? null : cutBytes(waitingFor, REPORT_WAITING_FOR_BYTES),
     same_name: [],
     name_mismatch: null,
+    batches_full: null,
     launcher: null,
     open: null,
     device_name: typeof deviceName === "string" ? deviceName : null,
@@ -572,6 +573,7 @@ function offlineSeat(line: string, seat: string): RemoteSeatStatus {
     waiting_for: null,
     same_name: [],
     name_mismatch: null,
+    batches_full: null,
     launcher: null,
     open: null,
     device_name: null,
@@ -598,6 +600,11 @@ export interface RemoteChannel {
 export interface RemoteSeatsOptions {
   lines: OwnedLines;
   deviceId(): string | null;
+  /**
+   * Whether this device holds the name: what the control plane answered counts before the names
+   * are pulled again. Absent: the cached names alone.
+   */
+  holds?(line: string, seat: string): boolean;
   channel: RemoteChannel;
   /** Tests only: in place of STATUS_LIST_TIMEOUT_MS. */
   listTimeoutMs?: number;
@@ -630,6 +637,7 @@ export class RemoteSeats {
 
   /** Whether `seat` on `line` is held by another device (the cache). */
   isRemote(line: string, seat: string): boolean {
+    if (this.o.holds?.(line, seat) === true) return false;
     return heldElsewhere(this.o.lines, this.o.deviceId(), line, seat);
   }
 

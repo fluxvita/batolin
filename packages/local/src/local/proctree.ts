@@ -14,6 +14,8 @@ import { PsError, runPs } from "./ps.ts";
 
 export const SNAPSHOT_TTL_MS = 1000;
 const PS_TIMEOUT_MS = 2000;
+/** A reading not done in time is asked for again at most once in this long (initial value). */
+const REREAD_GAP_MS = 5_000;
 const PS_MAX_BUFFER = 8 * 1024 * 1024;
 
 export interface ProcessEntry {
@@ -289,6 +291,29 @@ export class ProcessSnapshots {
 
   /** Why the last reading gave no table, for a person; null when it gave one. */
   problem: string | null = null;
+  /** The same as one of ps.ts's reasons. */
+  failure: PsError["why"] | null = null;
+
+  /** When a reading was last asked for again (`now`). */
+  private askedAgain: number | null = null;
+
+  /**
+   * `read`, and once more when `ps` did not finish in time: a computer that stalls for a moment is
+   * no reason to refuse a person (4.2). Any other failure would come again. Telling who one caller
+   * is takes several readings: they have one more between them, or a computer that goes on stalling
+   * would keep a person waiting for each.
+   */
+  private async onceMore(read: () => Promise<string>): Promise<string> {
+    try {
+      return await read();
+    } catch (error) {
+      if (!(error instanceof PsError) || error.why !== "timed_out") throw error;
+      const now = this.now();
+      if (this.askedAgain !== null && now - this.askedAgain < REREAD_GAP_MS) throw error;
+      this.askedAgain = now;
+      return read();
+    }
+  }
 
   private rooted<T extends ProcessEntry>(table: ReadonlyMap<number, T>): ReadonlyMap<number, T> {
     const { root } = processTableForTests;
@@ -317,14 +342,16 @@ export class ProcessSnapshots {
    * shared one.
    */
   fresh(): Promise<ProcessTable | null> {
-    const table = (this.o.read ?? (() => readPs(TABLE_FIELDS)))().then(
+    const table = this.onceMore(this.o.read ?? (() => readPs(TABLE_FIELDS))).then(
       (out): ProcessTable => {
         this.problem = null;
+        this.failure = null;
         const parsed = parseProcessTable(out);
         return this.rooted(this.commandsApart() ? withoutCommands(parsed) : parsed);
       },
       (error: Error) => {
         this.problem = error.message;
+        this.failure = error instanceof PsError ? error.why : "failed";
         return null;
       },
     );
@@ -342,6 +369,7 @@ export class ProcessSnapshots {
     if (cachedFull !== null && this.now() - cachedFull.at < SNAPSHOT_TTL_MS) {
       return cachedFull.table;
     }
+    // Not once more: it tells nobody who a caller is, and would use that up.
     const table = (this.o.read ?? (() => readPs(COMMAND_FIELDS)))().then(
       (out) => this.rooted(parseProcessTable(out)),
       () => null,
@@ -389,7 +417,11 @@ export class ProcessSnapshots {
     const read =
       this.o.readCommands ??
       ((some: readonly number[]) => readPs(COMMAND_FIELDS, ["-p", some.join(",")]));
-    const one = async (some: readonly number[]) => [...parseProcessTable(await read(some))];
+    // Once more here too: the whole table is read again for a caller only once, and that may have
+    // been for its being newer than the table.
+    const one = async (some: readonly number[]) => [
+      ...parseProcessTable(await this.onceMore(() => read(some))),
+    ];
     let rows: [number, CommandProcess][];
     try {
       rows = await one(pids);

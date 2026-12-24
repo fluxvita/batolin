@@ -1,8 +1,9 @@
 // `pnpm release:version`: the version commit's content on a release branch (RELEASING.md,
 // decision record 0017). `changeset version` sets the fixed group's version and writes the
 // changelogs from the changesets; then `VERSION` in packages/local/src/version.ts, which the
-// command line reports and a test keeps equal to package.json, follows it. The maintainer
-// reviews the result and commits it as `chore(release): <version>`.
+// command line reports and a test keeps equal to package.json, follows it; for a release (not a
+// prerelease), so do the READMEs' links to the getting-started guide. The maintainer reviews the
+// result and commits it as `chore(release): <version>`.
 
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -28,6 +29,30 @@ export function syncVersion(root: string): string {
   return version;
 }
 
+export const READMES = ["README.md", "README.zh-CN.md"] as const;
+const GUIDE_LINK =
+  /(https:\/\/github\.com\/fluxvita\/batolin\/blob\/)v[^/)\s]+(\/docs\/(?:zh-CN\/)?getting-started\.md)/g;
+
+/**
+ * Points the READMEs' links to the getting-started guide at the guide of `version`, by its tag:
+ * main's guide already tells of what the next version will have. A prerelease changes nothing,
+ * as `npm install` does not give it. A README without such a link is refused.
+ */
+export function syncGuideLinks(root: string, version: string): void {
+  if (version.includes("-")) return;
+  const texts = READMES.map((name) => {
+    const text = readFileSync(join(root, name), "utf8");
+    if (text.match(GUIDE_LINK) === null) {
+      throw new Error(`${name} has no link to a released version's getting-started guide`);
+    }
+    return { name, text };
+  });
+  for (const { name, text } of texts) {
+    const next = text.replace(GUIDE_LINK, `$1v${version}$2`);
+    if (next !== text) writeFileSync(join(root, name), next);
+  }
+}
+
 if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.argv[1]) {
   const root = fileURLToPath(new URL("..", import.meta.url));
   // A release branch versions fixes only (RELEASING.md): refused before anything is written.
@@ -42,6 +67,7 @@ if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.
     process.exitCode = r.status ?? 1;
   } else {
     const version = syncVersion(root);
+    syncGuideLinks(root, version);
     process.stdout.write(`version ${version}; commit it as chore(release): ${version}\n`);
   }
 }

@@ -8,7 +8,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { type ChannelOptions, PluginChannel } from "../src/adapters/dsh/plugin-channel.ts";
+import {
+  type ChannelOptions,
+  PluginChannel,
+  type PluginPublish,
+  type PublishAnswer,
+} from "../src/adapters/dsh/plugin-channel.ts";
 import { PLUGIN_PACKAGE, pluginFiles } from "../src/adapters/dsh/plugin-files.ts";
 
 /** What a tool has the UI show (dsh's generic card). */
@@ -463,6 +468,76 @@ test("the tool: the calling agent's session, a subagent's root; never the argume
   assert.equal(seen.length, 2, "no caller: nothing sent");
 });
 
+// Fails if a subagent, a question asked beside a session, or a session of a kind not known here
+// joins or leaves by the tool, or a person's fork cannot; if the call goes for another session than
+// its own; or what came of it is not what the model is told.
+test("the tool: join and leave, by the session itself only", async (t) => {
+  const seen: { sessionId: string; seat: string | null; newLine: boolean }[] = [];
+  let answer: object = {};
+  const of = (header: unknown) => ({ ...agent(S1), session: { id: S1, cwd: "/work", header } });
+  const s = await setup(t, {
+    onPublish: async (p) => {
+      seen.push(p);
+      return answer as never;
+    },
+  });
+  await s.channel.listen();
+  s.start();
+  s.emit("agent/created", { agent: agent(S1) });
+  await until(() => s.channel.sessions().size === 1);
+  const tool = s.tools.find((x) => x.name === "batolin");
+  assert.ok(tool);
+  const call = async (args: Record<string, unknown>, header: unknown = {}) =>
+    (await tool.execute(args, { agent: of(header) }))["summary"] as string;
+  const join = { action: "join", seat: "team:dev" };
+  for (const [header, why] of [
+    [{ origin: "subagent", parentSession: S2 }, /Only the main session/],
+    [{ origin: "side", parentSession: S2 }, /Only the main session/],
+    [{ origin: "rewind" }, /title it <line>:<seat>/],
+    [null, /cannot tell/],
+  ] as const) {
+    assert.match(await call(join, header), why);
+    assert.match(await call({ action: "leave" }, header), why);
+  }
+  assert.equal(seen.length, 0, "none of them asked");
+  const ok = (more: object) => ({ ok: true, id: null, status: null, more });
+  const now = { joined: true, line: "team", seat: "dev", instance: "1.1", seats: ["qa", "web"] };
+  answer = ok(now);
+  assert.equal(
+    await call({ ...join, new_line: true }, { parentSession: S2 }),
+    "This session is now seat dev on line team. Other seats on this line: qa, web.",
+    "a person's fork",
+  );
+  assert.deepEqual([seen[0]?.sessionId, seen[0]?.seat, seen[0]?.newLine], [S1, "team:dev", true]);
+  const closed_since = "2026-12-24T01:02:03.000Z";
+  answer = ok({ ...now, seats: [], taken_from: { session_name: "old", closed_since, queued: 2 } });
+  assert.match(
+    await call(join),
+    /It was "old"'s, closed since .*; 2 message\(s\) wait.*No other seats/,
+  );
+  answer = ok({ joined: false, waiting: true, held_by: { session_name: "b", since: "x" } });
+  assert.match(await call(join), /^team:dev is another session's now \("b"\): this session waits/);
+  answer = ok({ left: { line: "team", seat: "dev" } });
+  assert.match(await call({ action: "leave" }), /^This session left team:dev, and goes on/);
+  answer = ok({ left: { line: "team", seat: "dev", waiting: true } });
+  assert.equal(await call({ action: "leave" }), "This session no longer waits for team:dev.");
+  answer = ok({ ...now, seats: ["qa"], seats_more: 3 });
+  assert.match(await call(join), /Other seats on this line: qa, and 3 more\./);
+  answer = ok({ joined: false, waiting: true, held_by: null, may_be_open: true });
+  assert.match(await call(join), /may still be open: .* restart that dsh/);
+  answer = ok({ left: null });
+  assert.match(await call({ action: "leave" }), /no seat, and waits for none/);
+  answer = { ok: false, code: "unknown_name", message: "no line", lines: ["team", "ops"] };
+  assert.match(
+    await call({ action: "join", seat: "taem:dev" }),
+    /no line taem on this computer \(its lines: team, ops\).*new_line true/,
+  );
+  answer = { ok: false, code: "bad_request", message: "action is send, reply or status" };
+  assert.match(await call(join), /older than this plugin.*batolin start/);
+  answer = { ok: false, code: "not_seat", message: "this session waits for team:dev" };
+  assert.match(await call({ action: "status" }), /waits for team:dev/);
+});
+
 // Fails if a subagent whose parent is not known, or more than 16 levels deep, is counted as some
 // session instead of refused.
 test("rootSessionOf: up the parents, at most 16; unknown: none", async () => {
@@ -533,9 +608,25 @@ test("the tool: timeout, cancel, a late answer dropped; unregistered on dispose"
 // was not sent left out; or what the model gets changed for it. Or if text of the model's or of
 // another's acts on the terminal, or breaks the card's one-line head.
 test("the tool's card: what was sent to whom; the model's result as before", async (t) => {
+  /** Of join and leave, and of a session that is no seat. */
+  const answers = (p: PluginPublish): PublishAnswer | null => {
+    const ok = (more: Record<string, unknown>) =>
+      ({ ok: true, id: null, status: null, more }) as const;
+    const its = { line: "team", seat: "dev" };
+    if (p.action === "leave") return ok({ left: { ...its, waiting: false } });
+    if (p.text === "no seat") {
+      return { ok: false, code: "not_seat", message: "this session is not a seat" };
+    }
+    if (p.action !== "join") return null;
+    // Longer than a card's one line.
+    const seats = Array.from({ length: 40 }, (_, i) => `seat${i}`);
+    if (p.seat === "team:dev") return ok({ joined: true, ...its, seats });
+    return { ok: false, code: "unknown_name", message: "no line", lines: ["team"] };
+  };
   const s = await setup(t, {
     onPublish: async (p) =>
-      p.text === "refused"
+      answers(p) ??
+      (p.text === "refused"
         ? { ok: false, code: "not_allowed", message: "the rules\nsay no\x1b[2J" }
         : p.action === "status"
           ? { ok: true, id: null, status: { line: "team", seat: "dev", connected: true } }
@@ -544,7 +635,7 @@ test("the tool's card: what was sent to whom; the model's result as before", asy
               id: p.action === "reply" && p.id !== "9T4N" ? `01${p.id}` : "01MID",
               to: p.action === "reply" ? "orch" : null,
               status: null,
-            },
+            }),
   });
   await s.channel.listen();
   s.start();
@@ -553,7 +644,8 @@ test("the tool's card: what was sent to whom; the model's result as before", asy
   const tool = s.tools[0] as Tool;
   /** The call and its result as dsh keeps and replays them: JSON, the presenters asked anew. */
   const shown = async (args: Record<string, unknown>) => {
-    const value = await tool.execute(args, { agent: agent(S1) });
+    const own = { ...agent(S1), session: { id: S1, cwd: "/work", header: {} } };
+    const value = await tool.execute(args, { agent: own });
     const content = tool.output.render(args, value);
     const meta = tool.output.presentationMeta(args, value);
     const kept = JSON.parse(JSON.stringify({ content, isError: false, meta }));
@@ -579,6 +671,26 @@ test("the tool's card: what was sent to whom; the model's result as before", asy
   const status = await shown({ action: "status" });
   assert.deepEqual([status.call.title, status.call.content], ["batolin · status", undefined]);
   assert.match(text(status.done), /^This session is seat dev on line team; .*$/);
+  for (const [args, title, said] of [
+    [
+      { action: "join", seat: "team:dev" },
+      "batolin · join → team:dev",
+      /^This session is now seat/,
+    ],
+    [
+      { action: "join", seat: "taem:x\x1b" },
+      "batolin · join → taem:x?",
+      /no line taem .*\(its lines/,
+    ],
+    [{ action: "leave" }, "batolin · leave", /^This session left team:dev/],
+  ] as const) {
+    const c = await shown(args);
+    assert.deepEqual([c.call.title, c.call.content, c.done.title], [title, undefined, title]);
+    assert.match(text(c.done), said);
+    assert.equal(text(c.done), c.model, "what the model is told, whole");
+  }
+  const none = await shown({ action: "send", to: "orch", text: "no seat" });
+  assert.equal(text(none.done), "not sent: this session is not a seat.\n\nno seat");
   const refused = await shown({ action: "send", to: "a\x1b[2J\nb", text: "refused" });
   assert.equal(refused.done.title, "batolin · send → a?[2J?b");
   assert.equal(text(refused.done), "not sent: not_allowed: the rules?say no?[2J\n\nrefused");
