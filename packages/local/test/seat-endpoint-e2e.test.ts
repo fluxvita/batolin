@@ -189,3 +189,65 @@ test("gone with the local process", async (t) => {
   await until(() => !existsSync(path));
   assert.deepEqual(readdirSync(join(r.sb.home, "s")), []);
 });
+
+// Fails if the declaration, the launch and the endpoint do not come together: the session of a seat
+// batolin starts reaches it on the path the launch gave, the same at a later batch; and if somebody
+// joins the line, it still can. On another system than macOS none is opened (4.11).
+test("a seat batolin starts: its launch's endpoint, until somebody joins the line", async (t) => {
+  const sb = new Sandbox(t);
+  const start = { argv: ["x"], cwd: sb.home, prompt: "p", permission_mode: "look" };
+  writeFileSync(
+    join(sb.home, "config.json"),
+    JSON.stringify({
+      version: 1,
+      seats: [{ line: "default", name: "coder", kind: "x", run: "always", start }],
+    }),
+    { mode: 0o600 },
+  );
+  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  await local.start(identity(sb.home));
+  const conn = await sb.raw();
+  t.after(() => conn.close());
+  const modes = { permission_modes: ["look", "open"], seat_socket_modes: ["look"] };
+  const declaration = { ...testDeclaration("x", { instances: "per_batch" }), ...modes };
+  const client = { kind: "adapter", version: "0" };
+  assert.equal((await conn.helloReply({ client, adapter: declaration }))["ok"], true);
+  ok(await conn.request("adapter.attach"));
+  const launch = (await conn.next((f) => f["event"] === "launch")) as unknown as {
+    launch: string;
+    seat_socket: string | null;
+    reply_blocked: string | null;
+    start: { env: Record<string, string> };
+  };
+  if (process.platform !== "darwin") {
+    assert.deepEqual([launch.seat_socket, launch.reply_blocked], [null, "platform"]);
+    return;
+  }
+  const path = launch.seat_socket as string;
+  assert.equal(launch.reply_blocked, null);
+  assert.equal(launch.start.env["BATOLIN_SOCKET"], path);
+  ok(
+    await conn.request("adapter.started", {
+      ...{ launch: launch.launch, session_id: "s-1", pid: null },
+      capabilities: { push: ["turn"], confirms: false },
+    }),
+  );
+  const session = await RawConn.open(path);
+  t.after(() => session.close());
+  assert.equal(((await session.helloReply())["caller"] as { name: string }).name, "coder");
+  const store = local.store as Store;
+  const instance = store.identities.seat("default", "coder")?.instance?.instance as string;
+  const batch = () => local.launcher?.perBatchLaunch("default", "coder", instance);
+  assert.equal(batch()?.seat_socket, path);
+
+  store.cloudLines.setJoined(["default"]);
+  store.cloudLines.put({
+    ...{ line: "default", version: 1, retention_days: 14, rulesProblem: null },
+    ...{ rulesText: JSON.stringify({ version: 1 }), names: [], subscriptions: [] },
+    ...{ view: "owner", owner: "corp:alice" },
+    collaborators: [{ user: "corp:bob", name: "Bob", prefix: "b-" }],
+  });
+  await until(() => session.closed && !existsSync(path));
+  assert.deepEqual([batch()?.seat_socket, batch()?.reply_blocked], [null, "collaborators"]);
+  assert.equal(local.launcher?.replyBlocked("default", "coder", instance), "collaborators");
+});

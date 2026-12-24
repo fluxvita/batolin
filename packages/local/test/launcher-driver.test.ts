@@ -20,6 +20,7 @@ import {
 } from "../src/launcher/driver.ts";
 import { BACKOFF, WAIT_FOR_SESSION } from "../src/launcher/plan.ts";
 import { localParts, openFileStores } from "../src/local/process.ts";
+import { SeatAccess } from "../src/local/seat-access.ts";
 import { type RunEvent, Store } from "../src/local/store/store.ts";
 import { NO_BATOLIN, seatEnv } from "../src/local/writable.ts";
 import { identity, inProcessWithStore, removeTree, Sandbox, writeFileSync } from "./helpers.ts";
@@ -347,6 +348,84 @@ test("a sandbox that writes: recorded for an instance that runs on, once", (t) =
     said.map((e) => [e.line, e.seat, e.message]),
     [["default", "dev", `/tmp/z; ${NO_BATOLIN}`]],
   );
+});
+
+/** A launcher whose seats of claude-code all need an endpoint of their own (4.14). */
+function withAccess(w: World, over: { shared?: () => boolean } = {}) {
+  const open = new Map<string, string>();
+  let n = 0;
+  const access = new SeatAccess({
+    endpoints: {
+      start: (launch) => ({ path: open.set(launch, `/s/${++n}`).get(launch) as string }),
+      stop: (launch) => void open.delete(launch),
+      path: (launch) => open.get(launch) ?? null,
+    },
+    needs: (host) => host === "claude-code",
+    ownOnly: () => over.shared?.() !== true,
+    platform: "darwin",
+    onClosed: () => {},
+  });
+  const l = w.launcher();
+  l.useSeatAccess(access);
+  return { l, open, access };
+}
+
+// Fails if a sandboxed seat is launched, or its later batches run, with batolin's own endpoint or
+// another launch's; if its endpoint outlives it, or a launch that failed; or if another seat's
+// launch says anything of one.
+test("a sandboxed seat: an endpoint for each launch, gone with it", (t) => {
+  const w = world(t, { version: 1, seats: [] });
+  const { l, open } = withAccess(w);
+  writeConfig(w.dir, ONE);
+  w.clock.advance(60_000);
+  l.poke();
+  const first = w.adapters.last();
+  assert.deepEqual([first.seat_socket, first.reply_blocked], ["/s/1", null]);
+  assert.equal(first.start.env["BATOLIN_SOCKET"], "/s/1");
+  const { instance } = startLast(w, l) as { instance: string };
+  const later = l.perBatchLaunch("default", "dev", instance);
+  assert.deepEqual([later?.seat_socket, later?.start.env["BATOLIN_SOCKET"]], ["/s/1", "/s/1"]);
+  l.exited({ line: "default", seat: "dev", instance });
+  assert.equal(open.has(first.launch), false, "over");
+  w.clock.advance(120_000);
+  const second = w.adapters.last();
+  assert.notEqual(second.launch, first.launch);
+  assert.equal(second.seat_socket, open.get(second.launch));
+  l.failed({ launch: second.launch, reason: "no" });
+  assert.equal(open.has(second.launch), false, "failed");
+
+  const plain = world(t, ONE);
+  plain.launcher();
+  assert.equal("seat_socket" in plain.adapters.last(), false);
+});
+
+// Fails if a seat that may not have one is not started, told nothing of why, or handed one; or its
+// state does not say why.
+test("a sandboxed seat with other people on its line: started, and cannot answer", (t) => {
+  const w = world(t, { version: 1, seats: [] });
+  const { l, open } = withAccess(w, { shared: () => true });
+  writeConfig(w.dir, ONE);
+  w.clock.advance(60_000);
+  l.poke();
+  const e = w.adapters.last();
+  assert.deepEqual([e.seat_socket, e.reply_blocked, open.size], [null, "collaborators", 0]);
+  const { instance } = startLast(w, l) as { instance: string };
+  assert.equal(l.replyBlocked("default", "dev", instance), "collaborators");
+  assert.equal(l.replyBlocked("default", "dev", null), null);
+  assert.equal(l.replyBlocked("default", "dev", "9.9"), null);
+});
+
+// Fails if one that runs on past a restart of the local process gets no endpoint of its own then.
+test("a sandboxed seat that runs on past a restart: a new endpoint", (t) => {
+  const w = world(t, ONE);
+  const before = w.launcher();
+  const { instance } = startLast(w, before) as { instance: string };
+  before.stop();
+  const { l, open } = withAccess(w);
+  const later = l.perBatchLaunch("default", "dev", instance);
+  assert.equal(later?.seat_socket, "/s/1");
+  l.poke();
+  assert.equal(open.size, 1, "kept while it runs");
 });
 
 // Fails if a crash is not abnormal, the restart ignores the backoff, does not resume, or is

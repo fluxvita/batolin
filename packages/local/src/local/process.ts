@@ -107,6 +107,7 @@ import {
 } from "./resident.ts";
 import { rulesDraftHandlers } from "./rules-draft.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
+import { needsEndpoint, ownOnly, SeatAccess } from "./seat-access.ts";
 import { seatControlHandlers } from "./seat-control.ts";
 import { SeatEndpoints } from "./seat-endpoints.ts";
 import { setupHandlers } from "./setup.ts";
@@ -1306,6 +1307,24 @@ export class LocalProcess {
       home: paths.home,
       accept: (socket, launch) => net.acceptSeat(socket, launch),
       log: (line) => log.write(line),
+    });
+    if (store !== null && this.launcher != null) {
+      const access = this.seatAccess(store);
+      this.launcher.useSeatAccess(access);
+      // Somebody joins a line: what a sandboxed session there could send, it no longer can (4.11).
+      store.cloudLines.onLineChanged((line) => access.recheck(line));
+    }
+  }
+
+  /** When a sandboxed seat's session may reach batolin (4.11, decision 0044). */
+  private seatAccess(store: Store): SeatAccess {
+    const lines = store.cloudLines;
+    return new SeatAccess({
+      endpoints: this.seatEndpoints,
+      needs: (host, mode) => needsEndpoint(this.declarations.get(host)?.seat_socket_modes, mode),
+      ownOnly: (line) => ownOnly(lines, line),
+      onClosed: (l, why) =>
+        this.log.write(`${l.line}/${l.seat}: its session no longer reaches batolin: ${why}`),
     });
   }
 

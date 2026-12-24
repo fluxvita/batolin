@@ -9,6 +9,7 @@
 // re-entered: a trigger while planning plans once more afterwards.
 
 import { UNSEEN } from "../cloud/join.ts";
+import type { Access, SeatAccess } from "../local/seat-access.ts";
 import type { LauncherRecords, LaunchRow } from "../local/store/launcher.ts";
 import type { RunEvent } from "../local/store/store.ts";
 import type { Config, DeclaredSeat } from "../protocol/config.ts";
@@ -52,6 +53,12 @@ export interface LaunchEvent {
   resume: string | null;
   /** The launch that first started this session (4.14): this one for a fresh start. */
   first_launch: string;
+  /**
+   * For a seat whose sandbox keeps it from batolin's endpoint (4.14 `seat_socket_modes`): its own,
+   * which BATOLIN_SOCKET names too, or null, with why. Absent for any other seat.
+   */
+  seat_socket?: string | null;
+  reply_blocked?: string | null;
 }
 
 /** An instance to stop; the adapters' side adds session_id, pid and host_env (4.14 `stop`). */
@@ -718,8 +725,23 @@ export class Launcher implements AdapterListener {
 
   // ---- planning ----
 
+  /** The endpoints of sandboxed seats (4.14): given once the local process has them. */
+  private access: Pick<SeatAccess, "open" | "keep" | "blocked"> | null = null;
+
+  useSeatAccess(access: Pick<SeatAccess, "open" | "keep" | "blocked">): void {
+    this.access = access;
+  }
+
+  /** Why the seat's instance of ours cannot reach batolin (4.14 `reply_blocked`), or null. */
+  replyBlocked(line: string, seat: string, instance: string | null): string | null {
+    const l = instance === null ? null : this.o.records.running(line, seat, instance);
+    return l === null ? null : (this.access?.blocked(l.launch) ?? null);
+  }
+
   private planOnce(): void {
     const now = this.o.now();
+    // Before anything is started: the endpoints of what is over go.
+    this.access?.keep(this.o.records.active().map((l) => l.launch));
     if (now - this.lastPrune >= HOUR_MS / 6) {
       this.o.records.prune(now);
       this.lastPrune = now;
@@ -1049,6 +1071,7 @@ export class Launcher implements AdapterListener {
     const l = this.o.records.running(line, seat, instance);
     const spec = l === null ? null : parseRunSpec(l.runSpec);
     if (l === null || spec === null) return null;
+    const access = this.access?.open({ ...spec, launch: l.launch, line, seat, kind: l.kind });
     return {
       launch: l.launch,
       line,
@@ -1065,7 +1088,7 @@ export class Launcher implements AdapterListener {
           instanceEnv(
             { ...spec, requires: [] },
             this.o.env,
-            { line, seat, socket: this.o.socket },
+            { line, seat, socket: access?.socket ?? this.o.socket },
             this.o.sessionOnlyEnv?.() ?? [],
             this.o.accountEnv?.(l.kind) ?? [],
           ),
@@ -1073,6 +1096,7 @@ export class Launcher implements AdapterListener {
       },
       resume: null,
       first_launch: l.firstLaunch ?? l.launch,
+      ...accessFields(access),
     };
   }
 
@@ -1127,6 +1151,11 @@ export class Launcher implements AdapterListener {
       this.again = true;
       return;
     }
+    const { launch } = issued;
+    const access = this.access?.open({
+      ...{ launch, line: d.line, seat: d.name, kind: d.kind },
+      ...{ permission_mode: start.permission_mode, options: start.options },
+    });
     const env = this.outsideWritable(
       { kind: d.kind, line: d.line, seat: d.name },
       start,
@@ -1136,7 +1165,7 @@ export class Launcher implements AdapterListener {
         {
           line: d.line,
           seat: d.name,
-          socket: this.o.socket,
+          socket: access?.socket ?? this.o.socket,
           credential: issued.credential,
         },
         this.o.sessionOnlyEnv?.() ?? [],
@@ -1195,6 +1224,7 @@ export class Launcher implements AdapterListener {
       },
       resume,
       first_launch: firstLaunch,
+      ...accessFields(access),
     });
   }
 
@@ -1359,6 +1389,11 @@ export function runSpecOf(start: NonNullable<DeclaredSeat["start"]>): RunSpec {
     env_pass: [...start.env_pass],
     options: { ...start.options },
   };
+}
+
+/** What a launch says of a sandboxed seat's own endpoint (4.14); nothing for any other seat. */
+function accessFields(a: Access | null | undefined): Partial<LaunchEvent> {
+  return a ? { seat_socket: a.socket, reply_blocked: a.blocked } : {};
 }
 
 /** A stored RunSpec, or null when there is none or it is not one. */
