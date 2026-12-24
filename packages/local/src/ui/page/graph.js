@@ -2794,10 +2794,21 @@ export function fitPebbleLabel(raw, r, fontPx, maxWidthPx) {
       code > 0x2e7f
         ? fontPx * 1.04
         : ch === "m" || ch === "w" || ch === "M" || ch === "W" || ch === "@"
-          ? fontPx * 0.88
-          : ch === "i" || ch === "l" || ch === "I" || ch === "." || ch === "-" || ch === " "
-            ? fontPx * 0.38
-            : fontPx * 0.64;
+          ? fontPx * 0.86
+          : ch === "i" ||
+              ch === "l" ||
+              ch === "I" ||
+              ch === "t" ||
+              ch === "r" ||
+              ch === "f" ||
+              ch === "j" ||
+              ch === "1" ||
+              ch === "." ||
+              ch === "-" ||
+              ch === " " ||
+              ch === "·"
+            ? fontPx * 0.36
+            : fontPx * 0.58;
     if (acc + w > maxPx) {
       cutIdx = i;
       break;
@@ -2865,8 +2876,6 @@ export function cosmosTetherPath(sx, sy, tx, ty, kind) {
  *   height?: number,
  *   islands: {
  *     line: string, displayName?: string, color?: string,
- *     groups?: { id: string, name: string }[],
- *     activePairs?: ReadonlySet<string>,
  *     mode: "star" | "mesh", team: boolean, hubName: string | null,
  *     seats: StateObject[], workingCount: number, blockedCount: number, waitCount: number,
  *     doneTasks: number, totalTasks: number,
@@ -2885,17 +2894,17 @@ export function constellationLayout(opts) {
   const showGhost = opts.showAddGhost === true;
   const count = opts.islands.length;
   const hasResources = opts.devices.length > 0 || opts.quotas.length > 0;
-  const resW = 152;
+  const resW = 168;
   const resH = 46;
-  const resGap = 14;
-  const wingGap = 42;
+  const resGap = 10;
+  const wingGap = 28;
 
   const devW =
     opts.devices.length > 0 ? opts.devices.length * resW + (opts.devices.length - 1) * resGap : 0;
   const quotaW =
     opts.quotas.length > 0 ? opts.quotas.length * resW + (opts.quotas.length - 1) * resGap : 0;
   const totalResW = devW + (devW > 0 && quotaW > 0 ? wingGap : 0) + quotaW;
-  const finalW = Math.max(960, Math.round(opts.width), totalResW + 64);
+  const finalW = Math.max(960, Math.round(opts.width), totalResW + 36);
 
   // 1. Seat-scaled base radii + viewport bounds with full radius clearance so pebbles never shear flat
   const radii = opts.islands.map((item) => pebbleRadiusForSeats(item.seats.length));

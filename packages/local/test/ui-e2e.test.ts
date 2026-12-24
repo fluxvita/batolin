@@ -1092,7 +1092,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           const celestialEl = isl.querySelector(".c-isl-celestial");
           const jumpEl = isl.querySelector(".cc-quick-btn rect");
 
-          // Verify 3-tier celestial interior: at least one 4-point star glyph and zero solid circle seat dots
+          // Verify seat-arc interior: 4-point center emblem, zero solid circle seat dots, legible !/× shapes, and busy-count parity
           if (!celestialEl) {
             geometryIssues.push(line + ": missing .c-isl-celestial interior");
           } else {
@@ -1108,10 +1108,35 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
                 }
               }
             }
+            for (const ex of celestialEl.querySelectorAll('[data-seat-shape="exclamation"]')) {
+              const er = ex.getBoundingClientRect();
+              if (er.height < 9 || er.width < 3) {
+                geometryIssues.push(line + ": exclamation glyph too small (" + er.width.toFixed(1) + "x" + er.height.toFixed(1) + "px)");
+              }
+            }
             for (const c of celestialEl.querySelectorAll("circle")) {
-              if (!c.classList.contains("c-const-nebula") && !c.classList.contains("c-nebula-veil") && !c.classList.contains("c-star-halo")) {
+              if (!c.classList.contains("c-nebula-veil")) {
                 geometryIssues.push(line + ": unexpected solid circle inside celestial interior");
               }
+            }
+            // Verify working solid-arc count matches "N busy" count on every island (including team-line)
+            const workingArcCount = celestialEl.querySelectorAll('[data-seat-shape="solid-arc"]').length;
+            const metaText = metaEl?.textContent ?? "";
+            const busyMatch = /(\\d+)\\s+busy/.exec(metaText);
+            const busyTextCount = busyMatch ? Number(busyMatch[1]) : 0;
+            if (workingArcCount !== busyTextCount) {
+              geometryIssues.push(line + ": working arcs (" + workingArcCount + ") !== meta busy (" + busyTextCount + " in '" + metaText + "')");
+            }
+          }
+
+          // Verify no premature truncation on starter and my-fleet
+          if (line === "starter" && (nameEl?.textContent ?? "") !== "starter") {
+            geometryIssues.push("starter: name truncated to '" + (nameEl?.textContent ?? "") + "'");
+          }
+          if (line === "my-fleet") {
+            const mt = metaEl?.textContent ?? "";
+            if (!mt.includes("3 busy") || mt.includes("…")) {
+              geometryIssues.push("my-fleet: meta truncated to '" + mt + "'");
             }
           }
 
@@ -1164,6 +1189,21 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
             }
             if (jumpEl && overlaps(jumpEl.getBoundingClientRect(), br, 0.5)) {
               geometryIssues.push(line + ": badge covers Jump button");
+            }
+          }
+        }
+
+        // Verify every resource card's name & subtitle keep >= 6px margin from the right card border
+        for (const res of svg.querySelectorAll(".c-res")) {
+          const box = res.querySelector(".c-res-box")?.getBoundingClientRect();
+          if (!box) continue;
+          const rid = res.getAttribute("data-cosmos-res") ?? "";
+          for (const cls of [".c-res-name", ".c-res-sub"]) {
+            const te = res.querySelector(cls);
+            if (!te) continue;
+            const tr = te.getBoundingClientRect();
+            if (tr.right > box.right - 6) {
+              geometryIssues.push(rid + " " + cls + " ('" + (te.textContent ?? "") + "') too close to right border (gap=" + (box.right - tr.right).toFixed(1) + "px)");
             }
           }
         }

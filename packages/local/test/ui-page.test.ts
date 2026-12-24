@@ -4698,7 +4698,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
-  it("constellation renders 3-tier celestial interiors (zero circle seat dots, named linked constellations, active silk, escort arcs), splits failed/blocked badges, omits fake progress arcs, respects prefers-reduced-motion, and keeps near/at tethers styled at rest", () => {
+  it("constellation renders 3-tier seat-arc interiors (zero circle seat dots, distinct non-color state shapes, busy-count parity with working arcs), splits failed/blocked badges, omits fake progress arcs, respects prefers-reduced-motion, and keeps near/at tethers styled at rest", () => {
     const dom = installFakeDom(["cosmos-viewport", "cosmos-stage", "cosmos-tooltip"]);
     const g = globalThis as Record<string, unknown>;
     const prevMatchMedia = g["window"]
@@ -4716,20 +4716,19 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       tip["offsetWidth"] = 220;
       tip["offsetHeight"] = 52;
 
-      // Tier 3 island: 4-seat Lyra group + 8 loose escort seats (with 1 failed + 2 blocked)
+      // Tier 3 island (12 seats -> dual concentric rings): 1 failed, 2 blocked, 1 working, 1 starting (waiting), 7 idle
       const fleetSeats = [
-        { seat: "hub", state: "working", signals: { group: "core" } },
-        { seat: "ui", state: "working", signals: { group: "core" } },
-        { seat: "api", state: "idle", signals: { group: "core" } },
-        { seat: "qa", state: "blocked", waiting_for: "review", signals: { group: "core" } },
-        ...Array.from({ length: 6 }, (_, i) => ({
-          seat: `loose-${String(i).padStart(2, "0")}`,
+        { seat: "hub", state: "working" },
+        { seat: "mia-docs", state: "starting" },
+        { seat: "qa", state: "blocked", waiting_for: "review" },
+        ...Array.from({ length: 7 }, (_, i) => ({
+          seat: `idle-${String(i).padStart(2, "0")}`,
           state: "idle",
         })),
         { seat: "late-blk-1", state: "blocked" },
         { seat: "late-fail-1", state: "failed" },
       ];
-      // Tier 2 island: 5 ungrouped seats (single glowing arc ring)
+      // Tier 2 island: 5 seats (single glowing arc ring)
       const midSeats = [
         { seat: "lead", state: "working" },
         { seat: "a", state: "idle" },
@@ -4764,10 +4763,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             team: false,
             hubName: "hub",
             seats: fleetSeats,
-            groups: [{ id: "core", name: "Core Squad" }],
-            activePairs: new Set(["hub<->ui"]),
             blockedCount: 3,
-            workingCount: 2,
+            workingCount: 1,
             waitCount: 0,
             doneTasks: 2,
             totalTasks: 5,
@@ -4785,7 +4782,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             totalTasks: 0,
           },
           {
-            line: "quiet",
+            line: "starter",
             mode: "mesh",
             team: false,
             hubName: null,
@@ -4805,14 +4802,15 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
               kind: "quota",
               label: "claude",
               sub: "100%",
+              observedLabel: "01:18",
               level: "at",
               usedPct: 100,
               host: "claude-code",
               contended: true,
               totalSeats: 18,
               lines: [
-                { line: "fleet", seats: 12, working: 2, blocked: 3 },
-                { line: "quiet", seats: 1, working: 0, blocked: 0 },
+                { line: "fleet", seats: 12, working: 1, blocked: 3 },
+                { line: "starter", seats: 1, working: 0, blocked: 0 },
               ],
             },
           ],
@@ -4835,27 +4833,32 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.ok(svg !== undefined);
       const fleetIsl = dom.findAll(svg, (n) => n.attrs["data-const-line"] === "fleet")[0];
       const midIsl = dom.findAll(svg, (n) => n.attrs["data-const-line"] === "mid")[0];
-      const quietIsl = dom.findAll(svg, (n) => n.attrs["data-const-line"] === "quiet")[0];
+      const quietIsl = dom.findAll(svg, (n) => n.attrs["data-const-line"] === "starter")[0];
       assert.ok(fleetIsl !== undefined && midIsl !== undefined && quietIsl !== undefined);
 
-      // Verify 3-tier classification and zero solid circle seat dots across all islands
+      // Verify 3-tier seat-count classification and zero solid circle seat dots across all islands
       assert.equal(
         dom.findAll(fleetIsl, (n) => n.attrs["data-interior-tier"] === "3").length,
         1,
-        "grouped island renders Tier 3 linked constellation + escort arcs",
+        "12-seat island renders Tier 3 dual concentric arc rings",
       );
       assert.equal(
         dom.findAll(midIsl, (n) => n.attrs["data-interior-tier"] === "2").length,
         1,
-        "5-seat ungrouped island renders Tier 2 single glowing arc ring",
+        "5-seat island renders Tier 2 single glowing arc ring",
       );
       assert.equal(
         dom.findAll(quietIsl, (n) => n.attrs["data-interior-tier"] === "1").length,
         1,
-        "1-seat ungrouped island renders Tier 1 airy star + crescent arc",
+        "1-seat island renders Tier 1 airy star + crescent arc",
+      );
+      assert.equal(
+        dom.findAll(svg, (n) => (n.attrs["class"] ?? "").includes("c-const-group")).length,
+        0,
+        "no unspec'd linked constellation groups are rendered",
       );
 
-      // Zero solid circle seat dots inside any celestial interior (circles are nebula/veil/halo only)
+      // Zero solid circle seat dots inside any celestial interior (only center depth veil circle)
       for (const isl of [fleetIsl, midIsl, quietIsl]) {
         const celestial = dom.findAll(isl, (n) =>
           (n.attrs["class"] ?? "").includes("c-isl-celestial"),
@@ -4863,11 +4866,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.ok(celestial !== undefined);
         const strayCircles = dom.findAll(
           celestial,
-          (n) =>
-            n.tag === "circle" &&
-            !(n.attrs["class"] ?? "").includes("c-const-nebula") &&
-            !(n.attrs["class"] ?? "").includes("c-nebula-veil") &&
-            !(n.attrs["class"] ?? "").includes("c-star-halo"),
+          (n) => n.tag === "circle" && !(n.attrs["class"] ?? "").includes("c-nebula-veil"),
         );
         assert.equal(
           strayCircles.length,
@@ -4877,85 +4876,53 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.ok(
           dom.findAll(celestial, (n) => (n.attrs["class"] ?? "").includes("c-star-glyph")).length >=
             1,
-          "every island renders at least one 4-point sparkle star glyph",
+          "every island renders a 4-point sparkle star emblem",
         );
       }
 
-      // Tier 3 details: Lyra constellation, alpha lead star, active silk, non-color shapes, 8 escort arcs, hover tooltip
-      const constGrp = dom.findAll(fleetIsl, (n) => n.attrs["data-const-squad"] === "core")[0];
-      assert.ok(constGrp !== undefined);
-      assert.equal(constGrp.attrs["data-const-name"], "Lyra");
-      assert.equal(
-        dom.findAll(
-          constGrp,
-          (n) =>
-            (n.attrs["class"] ?? "").includes("c-star-glyph") &&
-            (n.attrs["class"] ?? "").includes("is-lead"),
-        ).length,
-        1,
-        "alpha lead star is marked with 1.4x prominence",
-      );
-      assert.ok(
-        dom.findAll(
-          constGrp,
-          (n) =>
-            (n.attrs["class"] ?? "").includes("c-const-silk") &&
-            (n.attrs["class"] ?? "").includes("is-live"),
-        ).length >= 1,
-        "active inter-seat pair lights up its constellation silk",
-      );
-      // Constellation vertices distinguish states by non-color shape (filled-star working, hollow-star idle, exclamation blocked)
-      const squadShapes = dom
-        .findAll(constGrp, (n) => n.attrs["data-seat-shape"] !== undefined)
-        .map((n) => n.attrs["data-seat-shape"]);
-      assert.ok(
-        squadShapes.includes("filled-star"),
-        `expected working filled-star in squad, got ${JSON.stringify(squadShapes)}`,
-      );
-      assert.ok(
-        squadShapes.includes("hollow-star"),
-        `expected idle hollow-star in squad, got ${JSON.stringify(squadShapes)}`,
-      );
-      assert.ok(
-        squadShapes.includes("exclamation"),
-        `expected blocked exclamation in squad, got ${JSON.stringify(squadShapes)}`,
-      );
-
-      const escortArcs = dom.findAll(fleetIsl, (n) =>
+      // Tier 3 (12 seats): urgency-sorted non-color shapes + starting rendered as dashed-arc (NOT solid-arc),
+      // so working solid-arc count (1) matches "1 busy" in meta text 1:1
+      const fleetArcs = dom.findAll(fleetIsl, (n) =>
         (n.attrs["class"] ?? "").includes("c-seat-arc"),
       );
+      assert.equal(fleetArcs.length, 12, "all 12 seats render as arc/glyph slots");
+      assert.equal(fleetArcs[0]?.attrs["data-seat-shape"], "cross", "failed seat sorts first as ×");
       assert.equal(
-        escortArcs.length,
-        8,
-        "all 8 ungrouped seats render as escort slots around the constellation",
-      );
-      // Urgency-sorted loose seats encode distinct non-color shapes: failed cross first, blocked exclamation next, idle open-arc after
-      assert.equal(
-        escortArcs[0]?.attrs["data-seat-shape"],
-        "cross",
-        "failed loose seat renders as cross",
-      );
-      assert.equal(
-        escortArcs[1]?.attrs["data-seat-shape"],
+        fleetArcs[1]?.attrs["data-seat-shape"],
         "exclamation",
-        "blocked loose seat renders as exclamation",
+        "blocked seat sorts next as !",
       );
       assert.equal(
-        escortArcs[2]?.attrs["data-seat-shape"],
-        "open-arc",
-        "idle loose seat renders as open-arc",
+        fleetArcs[2]?.attrs["data-seat-shape"],
+        "exclamation",
+        "second blocked seat sorts next as !",
       );
-
-      constGrp.listeners["mouseenter"]?.[0]?.({
-        clientX: 400,
-        clientY: 200,
-        stopPropagation: () => {},
-      } as never);
-      assert.equal(tip["hidden"], false, "hovering constellation group surfaces star-map tooltip");
+      assert.equal(
+        fleetArcs[3]?.attrs["data-seat-shape"],
+        "solid-arc",
+        "working seat renders as bold solid-arc with spark",
+      );
+      assert.equal(
+        fleetArcs[4]?.attrs["data-seat-shape"],
+        "dashed-arc",
+        "starting seat renders as dashed-arc (waiting), never working",
+      );
+      assert.equal(
+        fleetArcs.filter((n) => n.attrs["data-seat-shape"] === "solid-arc").length,
+        1,
+        "working arc count matches exactly 1 busy seat",
+      );
+      const fleetMetaText = dom.findAll(fleetIsl, (n) =>
+        (n.attrs["class"] ?? "").includes("c-isl-meta"),
+      )[0]?.textContent;
+      assert.ok(
+        fleetMetaText?.includes("1 busy"),
+        `fleet meta must report 1 busy matching its 1 working arc, got: ${fleetMetaText}`,
+      );
 
       // Tier 2 & Tier 1 arc counts + distinct working solid-arc vs blocked exclamation vs idle open-arc shapes
       const midArcs = dom.findAll(midIsl, (n) => (n.attrs["class"] ?? "").includes("c-seat-arc"));
-      assert.equal(midArcs.length, 5, "Tier 2 renders 1 slot per loose seat");
+      assert.equal(midArcs.length, 5, "Tier 2 renders 1 slot per seat");
       assert.equal(
         midArcs[0]?.attrs["data-seat-shape"],
         "exclamation",
@@ -4976,6 +4943,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         1,
         "Tier 1 renders 1 side crescent arc for a 1-seat island",
       );
+      const starterNameText = dom.findAll(quietIsl, (n) =>
+        (n.attrs["class"] ?? "").includes("c-isl-name"),
+      )[0]?.textContent;
+      assert.equal(starterNameText, "starter", "starter name must not truncate to star…");
 
       // Split failed vs blocked badge
       const badgeEl = dom.findAll(fleetIsl, (n) => n.attrs["data-isl-badge"] !== undefined)[0];
@@ -4983,7 +4954,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
 
       // Real progress arc renders when totalTasks > 0, and is omitted when totalTasks === 0
       const fleetOrbit = dom.findAll(svg, (n) => n.attrs["data-pebble-orbit"] === "fleet")[0];
-      const quietOrbit = dom.findAll(svg, (n) => n.attrs["data-pebble-orbit"] === "quiet")[0];
+      const quietOrbit = dom.findAll(svg, (n) => n.attrs["data-pebble-orbit"] === "starter")[0];
       assert.equal(fleetOrbit?.attrs["data-has-progress"], "1");
       assert.equal(fleetOrbit?.attrs["visibility"], undefined);
       assert.equal(quietOrbit?.attrs["data-has-progress"], "0");

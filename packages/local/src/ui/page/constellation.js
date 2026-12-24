@@ -54,27 +54,36 @@ function hueOf(c) {
  * @param {number} maxWidthPx
  */
 function applyFittedSvgText(textEl, raw, r, fontPx, maxWidthPx) {
-  let fitted = visible(fitPebbleLabel(raw, r, fontPx, maxWidthPx));
-  textEl.textContent = fitted;
+  const full = visible(raw);
   const measure = /** @type {{ getComputedTextLength?: () => number }} */ (
     /** @type {unknown} */ (textEl)
   ).getComputedTextLength;
   if (typeof measure === "function") {
     try {
-      let curLen = measure.call(textEl);
-      if (curLen > maxWidthPx && raw.length > 2) {
-        let cut = Math.min(raw.length - 1, Math.max(2, fitted.length - 1));
-        while (cut >= 2 && curLen > maxWidthPx) {
-          fitted = `${visible(raw.slice(0, cut).trimEnd())}…`;
-          textEl.textContent = fitted;
-          curLen = measure.call(textEl);
-          cut -= 1;
+      textEl.textContent = full;
+      if (measure.call(textEl) <= maxWidthPx) return;
+      if (raw.length <= 2) return;
+      let lo = 2;
+      let hi = raw.length - 1;
+      let best = `${visible(raw.slice(0, 2).trimEnd())}…`;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const cand = `${visible(raw.slice(0, mid).trimEnd())}…`;
+        textEl.textContent = cand;
+        if (measure.call(textEl) <= maxWidthPx) {
+          best = cand;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
         }
       }
+      textEl.textContent = best;
+      return;
     } catch {
       // Unattached or synthetic SVG nodes may throw on getComputedTextLength.
     }
   }
+  textEl.textContent = visible(fitPebbleLabel(raw, r, fontPx, maxWidthPx));
 }
 
 /**
@@ -272,8 +281,7 @@ function destroyCosmosRuntime(rt) {
  *   islands: {
  *     line: string, displayName?: string, color?: string,
  *     mode: "star" | "mesh", team: boolean, hubName: string | null,
- *     seats: Record<string, unknown>[], groups?: { id: string, name: string }[],
- *     activePairs?: ReadonlySet<string>,
+ *     seats: Record<string, unknown>[],
  *     blockedCount: number, workingCount: number, waitCount: number,
  *     doneTasks: number, totalTasks: number,
  *   }[],
@@ -668,23 +676,23 @@ export function renderConstellationCosmos(ctx) {
       nd.contentGroup.setAttribute("transform", contentTx);
 
       if (!nd.isGhost) {
-        // Fit line label and meta strictly inside the live polygon chord at each baseline
+        // Fit line label and meta strictly inside the live polygon chord at each text band's midpoint
         if (nd.nameTxt !== null) {
-          const chord = polygonChordAtY(poly, contentCy + nd.nameY);
+          const chord = polygonChordAtY(poly, contentCy + nd.nameY - nd.labelFontPx * 0.32);
           const safeHalf =
             chord !== null
-              ? Math.min(contentCx - chord.left, chord.right - contentCx) - 10
-              : nd.r * 0.72;
-          const maxW = Math.max(38, safeHalf * 2);
+              ? Math.min(contentCx - chord.left, chord.right - contentCx) - 6
+              : nd.r * 0.78;
+          const maxW = Math.max(40, safeHalf * 2);
           applyFittedSvgText(nd.nameTxt, nd.fullLabel, nd.r, nd.labelFontPx, maxW);
         }
         if (nd.metaTxt !== null) {
-          const chord = polygonChordAtY(poly, contentCy + nd.metaY);
+          const chord = polygonChordAtY(poly, contentCy + nd.metaY - 3);
           const safeHalf =
             chord !== null
-              ? Math.min(contentCx - chord.left, chord.right - contentCx) - 8
-              : nd.r * 0.74;
-          const maxW = Math.max(38, safeHalf * 2);
+              ? Math.min(contentCx - chord.left, chord.right - contentCx) - 5
+              : nd.r * 0.8;
+          const maxW = Math.max(40, safeHalf * 2);
           applyFittedSvgText(nd.metaTxt, nd.fullMeta, nd.r, 8.8, maxW);
         }
 
@@ -867,6 +875,8 @@ export function renderConstellationCosmos(ctx) {
 
   // 3. Lower Shared Physical Machines & Quota Pools Spine (freely draggable cards with live tethers)
   const resLayer = svgEl(doc, "g", { class: "c-layer-resources" });
+  /** @type {{ nm: SVGElement, fullName: string, sub: SVGElement, fullSub: string, maxW: number }[]} */
+  const resTextJobs = [];
   if (lay.devices.length > 0) {
     const d0 = /** @type {import("./graph.js").CosmosResource} */ (lay.devices[0]);
     const dLast = /** @type {import("./graph.js").CosmosResource} */ (
@@ -925,17 +935,19 @@ export function renderConstellationCosmos(ctx) {
       "t-encl-ic",
     );
     const nm = svgEl(doc, "text", { x: res.x + 27, y: res.y + 21, class: "c-res-name" });
-    nm.textContent = visible(clip(res.label, 16));
+    nm.textContent = visible(clip(res.label, 19));
     rg.append(nm);
 
     const lineUnit = res.lines.length === 1 ? "line" : "lines";
     const sub = svgEl(doc, "text", { x: res.x + 27, y: res.y + 35, class: "c-res-sub" });
     const quotaSub = res.observedLabel ? `${res.sub} · ${res.observedLabel}` : res.sub;
-    sub.textContent =
+    const fullSub =
       res.kind === "device"
         ? `${res.lines.length} ${lineUnit} · ${res.sub}`
         : `${quotaSub} · ${res.lines.length} ${lineUnit}`;
+    sub.textContent = visible(fullSub);
     rg.append(sub);
+    resTextJobs.push({ nm, fullName: res.label, sub, fullSub, maxW: Math.max(72, res.w - 37) });
 
     if (res.kind === "quota" && typeof res.usedPct === "number") {
       const bx = res.x + 10;
@@ -1278,7 +1290,7 @@ export function renderConstellationCosmos(ctx) {
     const hitPath = svgEl(doc, "path", { class: "c-pebble-hit" });
     ig.append(hitPath);
 
-    // 4c. Island Interior ("Loose Seats as Arcs · Groups as Linked Constellations")
+    // 4c. Island Interior (glowing seat arcs + non-color geometric state cues)
     const contentGroup = svgEl(doc, "g", { class: "c-isl-content" });
     const displayLabel = isl.displayName && isl.displayName !== "" ? isl.displayName : isl.line;
     const {
@@ -1305,19 +1317,10 @@ export function renderConstellationCosmos(ctx) {
       hasBadge,
       failedCount,
       blockedOnlyCount,
-      reducedMotion,
       canEditProj: typeof ctx.onEditProject === "function",
       onQuickDispatchLine: ctx.onQuickDispatchLine,
       onEditProject: ctx.onEditProject,
-      showTipForGroup: (tipTitle, tipSub) => {
-        showTipForTarget(
-          { x: nd.x - nd.r, y: nd.y - nd.r, w: nd.r * 2, h: nd.r * 2 },
-          tipTitle,
-          tipSub,
-        );
-      },
       hideTip,
-      isDragging: () => runtime.draggedIdx >= 0,
     });
 
     ig.append(contentGroup);
@@ -1686,6 +1689,10 @@ export function renderConstellationCosmos(ctx) {
 
   COSMOS_RUNTIMES.set(stageEl, runtime);
   stageEl.replaceChildren(svg);
+  for (const job of resTextJobs) {
+    applyFittedSvgText(job.nm, job.fullName, 0, 10.5, job.maxW);
+    applyFittedSvgText(job.sub, job.fullSub, 0, 9, job.maxW);
+  }
   syncGeometryFrame();
   applySpotlight();
 

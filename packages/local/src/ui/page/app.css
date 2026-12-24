@@ -3812,66 +3812,14 @@ body.has-depth-layer main {
 .c-isl-content {
   pointer-events: auto;
 }
-/* Star-Island Interior: "Loose Seats as Arcs · Groups as Linked Constellations" */
+/* Star-Island Interior: glowing seat arcs + non-color geometric state shapes */
 .c-isl-celestial {
   pointer-events: none;
 }
-.c-const-group {
-  pointer-events: auto;
-  cursor: pointer;
-}
 .c-nebula-veil,
-.c-star-halo,
 .c-star-glyph,
 .c-seat-arc {
   pointer-events: none;
-}
-.c-const-nebula {
-  pointer-events: auto;
-  transition: fill-opacity 0.18s var(--ease);
-}
-.c-const-group:hover .c-const-nebula {
-  fill-opacity: 0.44;
-}
-.c-const-silk {
-  pointer-events: none;
-  transition: stroke-opacity 0.18s var(--ease);
-}
-.c-const-group:hover .c-const-silk {
-  stroke-opacity: 0.84;
-}
-@keyframes c-silk-shimmer {
-  0% {
-    stroke-dashoffset: 18;
-    opacity: 0.25;
-  }
-  45% {
-    opacity: 0.95;
-  }
-  100% {
-    stroke-dashoffset: 0;
-    opacity: 0.25;
-  }
-}
-.c-const-silk-pulse {
-  pointer-events: none;
-  stroke-dasharray: 4 14;
-  animation: c-silk-shimmer 1.6s linear infinite;
-}
-@keyframes c-star-breathe {
-  0%,
-  100% {
-    opacity: 0.68;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-.c-star-halo {
-  animation: c-star-breathe 2.4s ease-in-out infinite;
-}
-.c-star-halo.is-static {
-  animation: none;
 }
 .c-isl-actions {
   opacity: 0;
@@ -3938,7 +3886,8 @@ body.has-depth-layer main {
   font-size: 10.5px;
 }
 .c-isl-meta {
-  font: 600 9.5px var(--mono);
+  font: 600 8.8px var(--sans);
+  font-variant-numeric: tabular-nums;
   fill: #3c4657;
 }
 .c-seat-overflow {
@@ -4689,7 +4638,7 @@ body.has-depth-layer main {
   fill: var(--ink);
 }
 .c-res-sub {
-  font: 600 9.5px var(--mono);
+  font: 600 9px var(--mono);
   fill: var(--ink-3);
 }
 .c-res.is-near .c-res-sub {

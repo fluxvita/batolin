@@ -14,8 +14,6 @@ import type { SeatSignals } from "../src/local/signals.ts";
 import {
   classifyInteriorTier,
   fourPointStarD,
-  getConstellationTemplate,
-  pairKey,
   seatVisualState,
 } from "../src/ui/page/constellation-interior.js";
 import { keyedList } from "../src/ui/page/dom.js";
@@ -2521,50 +2519,39 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
     assert.equal(dropped[0]?.y, 100, "pinned lone island must stay at dropped Y");
   });
 
-  it("maps named constellations, 3-tier interior growth, and distinct visual states for non-color encoding", () => {
-    // 1. 4-point sparkle star path & named astronomical templates
+  it("classifies 3-tier seat-arc layouts purely by seat count and aligns working arcs with busy count", () => {
     const d = fourPointStarD(10, 20, 6);
     assert.ok(d.startsWith("M ") && d.includes(" Q ") && d.endsWith(" Z"));
-    assert.equal(getConstellationTemplate(2, "star").name, "Gemini");
-    assert.equal(getConstellationTemplate(3, "star").name, "Orion");
-    assert.equal(getConstellationTemplate(3, "mesh").name, "Triangulum");
-    assert.equal(getConstellationTemplate(4, "star").name, "Lyra");
-    assert.equal(getConstellationTemplate(5, "mesh").name, "Cassiopeia");
-    assert.equal(getConstellationTemplate(6, "star").name, "Cygnus");
-    assert.equal(getConstellationTemplate(7, "star").name, "Ursa Major");
-    assert.equal(getConstellationTemplate(12, "star").pts.length, 7, "caps linked core at 7 stars");
-    assert.equal(pairKey("ui", "hub"), "hub<->ui");
     assert.equal(seatVisualState({ state: "working" }), "working");
+    assert.equal(seatVisualState({ state: "running" }), "working");
+    assert.equal(
+      seatVisualState({ state: "starting" }),
+      "waiting",
+      "starting seats must not draw as working/busy arcs",
+    );
     assert.equal(seatVisualState({ state: "blocked" }), "blocked");
     assert.equal(seatVisualState({ state: "offline" }), "waiting");
     assert.equal(seatVisualState({ state: "failed" }), "failed");
+    assert.equal(seatVisualState({ state: "start_failed" }), "failed");
     assert.equal(seatVisualState({ state: "idle" }), "idle");
 
-    // 2. 3-tier classification & alpha lead sorting
-    const t1 = classifyInteriorTier([{ seat: "a", state: "idle" }], undefined, null);
+    const t1 = classifyInteriorTier([{ seat: "a", state: "idle" }]);
     assert.equal(t1.tier, 1);
-    const t2 = classifyInteriorTier(
-      [
-        { seat: "a", state: "idle" },
-        { seat: "b", state: "working" },
-        { seat: "c", state: "idle" },
-      ],
-      undefined,
-      null,
-    );
+    const t2 = classifyInteriorTier([
+      { seat: "a", state: "idle" },
+      { seat: "b", state: "working" },
+      { seat: "c", state: "blocked" },
+    ]);
     assert.equal(t2.tier, 2);
+    assert.equal(t2.seats[0]?.["seat"], "c", "blocked seat sorts ahead of working/idle");
     const t3 = classifyInteriorTier(
-      [
-        { seat: "b", state: "idle", signals: { group: "g1" } },
-        { seat: "hub", state: "working", signals: { group: "g1" } },
-        { seat: "loose", state: "idle" },
-      ],
-      [{ id: "g1", name: "Core" }],
-      "hub",
+      Array.from({ length: 9 }, (_, i) => ({
+        seat: `s-${i}`,
+        state: i === 8 ? "failed" : i === 7 ? "starting" : i === 6 ? "working" : "idle",
+      })),
     );
     assert.equal(t3.tier, 3);
-    assert.equal(t3.squadGroups[0]?.members[0]?.["seat"], "hub", "hub sorts first as alpha lead");
-    assert.equal(t3.looseSeats.length, 1);
+    assert.equal(t3.seats[0]?.["seat"], "s-8", "failed seat sorts first on 8+ seat dual ring");
   });
 
   it("reads real local-process SeatSignals and AccountStatus without fabricating percentages, account paths, or P1 tags (#646)", () => {
