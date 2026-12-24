@@ -1627,6 +1627,15 @@ export class Callers {
       stream.close();
       return { off: true };
     }
+    if (ctx.request.frame["due"] === true) {
+      // The hook at a turn's end: whether to remind the conversation that it waits no more. Not in
+      // an agy without a window, nor where it is not known to be the one it waited in.
+      stream.close();
+      const on = windowListens.of(WINDOW_HOST, instance.sessionId ?? "") !== null;
+      if (!on || windows.waits(line, seat)) return { due: false };
+      const there = await this.windowOf(conn, instance).catch(() => null);
+      return { due: there !== null && !windows.waits(line, seat) };
+    }
     const window = await this.windowOf(conn, instance);
     if (its()?.seq !== instance.seq) {
       throw new ProtocolError("caller_changed", "this connection's caller has changed");
@@ -1634,6 +1643,7 @@ export class Callers {
     if (windows.waits(line, seat)) {
       throw new ProtocolError("taken", "a command of this conversation waits already");
     }
+    const first = windowListens.of(WINDOW_HOST, instance.sessionId as string) === null;
     windowListens.on(WINDOW_HOST, instance.sessionId as string, window, Date.now());
     const gone = windows.wait(line, seat, (end) => {
       this.listening.delete(conn);
@@ -1643,7 +1653,7 @@ export class Callers {
     });
     if (windows.waits(line, seat)) this.listening.set(conn, gone);
     stream.onClose(gone);
-    return { allowed: this.o.batolinAllowed?.() === true };
+    return { allowed: this.o.batolinAllowed?.() === true, first };
   }
 
   /** A connection started retiring: its wait ends (seat.listen). */
@@ -1693,7 +1703,8 @@ export class Callers {
     const is =
       table === null ? undefined : (await this.o.snapshots.commandsOf(table, [pid])).get(pid);
     if (is === undefined || runsHeadless(is.args)) {
-      throw refuse("this agy runs without a window: there is none to wake");
+      const why = "this agy runs without a window: there is none to wake";
+      throw new ProtocolError("not_allowed", why, { reason: "no_window" });
     }
     const ran = this.hookTurns.of(pid, start);
     const before = this.o.windowListens?.of(WINDOW_HOST, sessionId) ?? null;

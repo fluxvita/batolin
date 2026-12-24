@@ -84,7 +84,9 @@ export type HookRequest =
     }
   | { op: "inbox.take"; at: "turn_start"; max_bytes: number }
   | { op: "seat.register"; name: string; via: "env" }
-  | { op: "session.cleared" };
+  | { op: "session.cleared" }
+  /** Whether to remind the conversation that it waits no more in its window (4.11, Antigravity). */
+  | { op: "seat.listen"; due: true };
 
 export interface HookPlan {
   hello: Hello;
