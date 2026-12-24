@@ -426,6 +426,13 @@ this device takes part in team (confirmed)
 
 `btl device lines` lists the lines a device takes part in; `btl device lines remove <line>` leaves one.
 
+**Remove a line.** `btl line remove <line>` takes a line away whole: its seats, their messages and its declarations in `config.json`. It lists what goes, how many messages still wait among it, and asks once; it cannot be undone. The rules file is moved to `~/.batolin/removed/`, not deleted. Sessions you have open go on, without a seat.
+
+- A line you shared goes from the hub as well, confirmed with your passphrase. Your other computers say in `btl status` which line was removed and when they clear their part, 7 days after they hear of it. `btl line keep <line>` there keeps it, as a line of that computer alone; `btl line remove <line>` there clears it at once.
+- Computers of other people only leave the line. Nothing on them is cleared.
+- A line another person shared with you goes from this computer only.
+- A line of yours on the hub that this computer takes no part in: `btl line remove <line> --on-hub`.
+
 ### 8.5 Sessions on both computers
 
 Have sessions join as in section 4, on each computer: for example "Join batolin's line team as dev" in a session on box, and as `ops` in one on the laptop. Sessions on a shared line reach each other across computers just as on one: in `dev`, `batolin send ops -` sends to the laptop's `ops`, and `ops` answers with `batolin reply <id>` (section 5).

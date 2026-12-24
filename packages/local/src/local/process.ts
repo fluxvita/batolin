@@ -1066,8 +1066,10 @@ export class LocalProcess {
         declared_elsewhere: (extra.config?.view().config?.seats ?? [])
           .filter((s) => extra.remote?.seats.isRemote(s.line, s.name) === true)
           .map((s) => {
-            const l = this.launcher?.view(s.line, s.name) ?? null;
-            const device = l?.code === "not_registered" ? l.device : null;
+            // From the hub's refusal, not the launcher's word of it: that has none for a seat a
+            // person starts (run: manual).
+            const refused = extra.declaredSeats?.lastError(s.line, s.name) ?? null;
+            const device = refused?.code === "name_taken" ? refused.device : null;
             return { line: s.line, seat: s.name, device_name: device };
           }),
         // The wildcard seats of the configuration in effect (4.8).

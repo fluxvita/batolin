@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
 import { EXIT } from "../../src/cli/command.ts";
@@ -97,4 +97,94 @@ it("only once the hub removed that very line; never one made again", {
   await box.seat("team", "again");
   assert.equal(await refusal(remove("team", team)), "not_allowed", "used already");
   assert.ok((await lines(box)).includes("team"));
+});
+
+// Fails if `batolin line remove`, as its owner runs it, does not take the line from the hub and
+// from this computer, with the list on standard error before; if laptop does not say which line
+// ends there, where it was removed and until when, or line keep there does not end that; or if
+// one this computer takes no part in is not removed on the hub alone.
+it("batolin line remove, line keep, --on-hub: as a person runs them", {
+  timeout: 240_000,
+}, async (t) => {
+  const box = await computer(t, "box");
+  const laptop = await computer(t, "laptop");
+  const port = await freePort();
+  const pass = (c: Computer) => ["--passphrase-file", c.passFile];
+  const run = async (c: Computer, args: string[]) => {
+    const r = await c.cli(args);
+    assert.equal(r.code, EXIT.ok, `${c.name} ${args.join(" ")}: ${r.stderr}`);
+    return r;
+  };
+  const hub = ["hub", "start", "--listen", `127.0.0.1:${port}`, "--admin", "julian"];
+  await run(box, [...hub, ...pass(box), "--same-user"]);
+  assert.ok(await box.connected(30_000), `box: ${box.cloudState()}`);
+  await joinTo(box, laptop, port, "laptop");
+  for (const line of ["team", "side"]) {
+    await run(box, ["line", "init", line]);
+    await run(box, ["line", "share", line, ...pass(box), "--timeout", "15"]);
+  }
+  await run(laptop, ["device", "lines", "add", "team", ...pass(laptop), "--timeout", "15"]);
+  await rulesHere(box);
+  await rulesHere(laptop);
+  await box.seat("team", "dev");
+  await laptop.seat("team", "ops");
+
+  // What would stop it on this computer stops it before the hub is asked: the line stays on both.
+  const onHub = async () => JSON.stringify(await box.request("cloud.control", ASK)).includes("ops");
+  const ASK = { operation: "line.contents", params: { line: "team" } };
+  await run(box, ["line", "use", "team"]);
+  const wrong = await box.cli([
+    "line",
+    "remove",
+    "team",
+    "--use",
+    "defalut",
+    "--yes",
+    ...pass(box),
+  ]);
+  assert.notEqual(wrong.code, EXIT.ok);
+  assert.match(wrong.stderr, /there is no line defalut/);
+  assert.equal(await onHub(), true, "--use wrong: still on the hub");
+  await run(box, ["line", "use", "default"]);
+  const config = join(box.home, "config.json");
+  const had = existsSync(config) ? readFileSync(config, "utf8") : null;
+  writeFileSync(config, "{ broken", { mode: 0o600 });
+  const broken = await box.cli(["line", "remove", "team", "--yes", ...pass(box)]);
+  assert.notEqual(broken.code, EXIT.ok);
+  assert.match(broken.stderr, /config\.json/);
+  assert.equal(await onHub(), true, "config.json broken: still on the hub");
+  if (had === null) rmSync(config);
+  else writeFileSync(config, had, { mode: 0o600 });
+
+  const gone = await run(box, ["line", "remove", "team", "--yes", ...pass(box), "--json"]);
+  const reply = JSON.parse(gone.stdout.trim().split("\n").at(-1) as string);
+  assert.deepEqual([reply.line, reply.seats, reply.current], ["team", ["dev"], null]);
+  assert.match(gone.stderr, /your other computer[^\n]*\n {4}laptop: seat ops\n/);
+  assert.match(gone.stderr, /1 seat: dev \(/);
+  assert.match(gone.stderr, /REMOVE line "team", for good/);
+  assert.doesNotMatch((await run(box, ["line", "ls"])).stdout, /team/);
+
+  // box's device goes by this machine's own name (its hub was started with none given).
+  const its = box.cloudFile()?.device_name as string;
+  const says = {
+    test: (s: string) =>
+      s.includes(`line team was removed on your computer “${its}”: `) &&
+      s.includes("batolin line keep team"),
+  };
+  const status = async () => (await run(laptop, ["status", "team"])).stdout;
+  assert.ok(await until(async () => says.test(await status()), 30_000), await status());
+  assert.deepEqual(JSON.parse((await run(laptop, ["line", "keep", "team", "--json"])).stdout), {
+    line: "team",
+  });
+  assert.equal(says.test(await status()), false);
+  assert.match(await status(), /ops/);
+
+  await run(box, ["device", "lines", "remove", "side"]);
+  const both = await box.cli(["line", "remove", "nowhere", "--on-hub", "--yes", ...pass(box)]);
+  assert.equal(both.code, EXIT.usage, both.stderr);
+  const only = await run(box, ["line", "remove", "side", "--on-hub", "--yes", ...pass(box)]);
+  assert.match(only.stdout, /line side is removed from the hub/);
+  assert.match((await run(box, ["line", "ls"])).stdout, /side/, "this computer's own is there");
+  const again = await box.cli(["line", "remove", "side", "--on-hub", "--yes", ...pass(box)]);
+  assert.match(again.stderr, /no line side of yours on the hub/);
 });
