@@ -90,8 +90,10 @@ async function rig(
     ...over,
   });
   const running = adapter.run();
+  // Its first list comes with a plugin or in its own time (the interval): asked for here.
   for (let i = 0; i < 50 && !sent.some((s) => s.op === "adapter.sessions"); i++) {
     await new Promise((r) => setTimeout(r, 5));
+    await adapter.scanOnce();
   }
   sent.length = 0;
   t.after(async () => {
@@ -300,6 +302,40 @@ test("an account taken out while an instance ends: read and listed no more", asy
   await r.adapter.onEvent({ event: "scan", scan: [] });
   await r.adapter.scanOnce();
   assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params, { sessions: [], listed: [] });
+});
+
+// Fails if a full list is sent as soon as the instances came, before a dsh that was open all along
+// has connected again: its sessions would count as closed, and those waiting lose their place.
+test("after the first instances: no list until its time, or a plugin's", async (t) => {
+  let lists = 0;
+  const closed = Promise.withResolvers<void>();
+  const adapter = new DshAdapter({
+    connect: async () => ({
+      request: async (op) => {
+        if (op === "adapter.sessions") lists += 1;
+        return null;
+      },
+      attach: async (onEvent) => {
+        await onEvent({ event: "instances", instances: [], scan: [{}] });
+      },
+      closed: closed.promise,
+      close: () => closed.resolve(),
+    }),
+    version: "0.0.0",
+    pid: 1,
+    log: () => {},
+    env: { DSH_HOME: home(t), HOME: "/nonexistent" },
+    scanIntervalMs: 200,
+  });
+  const running = adapter.run();
+  t.after(async () => {
+    adapter.stop();
+    await running;
+  });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(lists, 0);
+  for (let i = 0; i < 200 && lists === 0; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(lists > 0, true);
 });
 
 // Fails if the adapter lists before the local process has said which accounts to read: that list

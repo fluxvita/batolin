@@ -141,7 +141,6 @@ export class DshAdapter {
    * the instances are known: a list then would say no account could be listed (4.14 `listed`).
    */
   private told = false;
-  private onTold: () => void = () => {};
   /** The instances the adapter is responsible for, by session id. */
   private readonly owned = new Map<string, Instance>();
   /** How each batolin-started session runs, by session id. */
@@ -289,14 +288,13 @@ export class DshAdapter {
     }
     this.link = link;
     this.told = false;
-    const told = new Promise<void>((resolve) => {
-      this.onTold = resolve;
-    });
     try {
       await link.attach((event) => this.onEvent(event));
       if (this.stopped) return;
       this.scanTimer = setInterval(() => void this.scanOnce(), this.o.scanIntervalMs);
-      void told.then(() => this.scanOnce());
+      // The first list is not made at once: a dsh open all along connects again within a second or
+      // so (its plugin's connection says so, and lists), and a full list before that would have its
+      // sessions closed. Those that wait for a seat would lose their place (4.2).
       await link.closed;
     } finally {
       if (this.scanTimer !== null) clearInterval(this.scanTimer);
@@ -333,7 +331,6 @@ export class DshAdapter {
         }
         this.dropEnded();
         this.told = true;
-        this.onTold();
         this.channel?.recheck();
         return this.listenForPlugins();
       case "assigned":
