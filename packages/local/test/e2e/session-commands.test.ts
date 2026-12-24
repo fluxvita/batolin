@@ -55,6 +55,8 @@ describe("what a session runs, every part a process of its own", { skip: NOT_AMO
           ? /"checks":/
           : /\d+ errors?, \d+ warnings?, \d+ info/;
         if (!whole.test(said)) wrong.push(`batolin ${argv.join(" ")} did not get to its end`);
+        // Its own line alone: nothing it asked for refused it.
+        if (/could not be looked at/.test(said)) wrong.push(said);
       }
     });
     await all.step("a session's that is no seat", async () => {
