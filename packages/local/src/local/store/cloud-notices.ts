@@ -73,10 +73,12 @@ export const APPROVAL_RETENTION_MS = 30 * 24 * 3600 * 1000;
 export const NOTICE_RETENTION_MS = 90 * 24 * 3600 * 1000;
 
 export class CloudNotices {
+  private readonly db: DatabaseSync;
   private readonly now: () => number;
   private readonly stmt: Record<string, StatementSync>;
 
   constructor(db: DatabaseSync, now: () => number) {
+    this.db = db;
     this.now = now;
     this.stmt = {
       insert: db.prepare(
@@ -88,7 +90,10 @@ export class CloudNotices {
       seqsFrom: db.prepare(
         "SELECT seq FROM cloud_notices WHERE device_id = ? AND seq > ? ORDER BY seq",
       ),
-      lowest: db.prepare("SELECT MIN(seq) AS seq FROM cloud_notices WHERE device_id = ?"),
+      // From 1: below are those of an earlier numbering (renumbered).
+      lowest: db.prepare(
+        "SELECT MIN(seq) AS seq FROM cloud_notices WHERE device_id = ? AND seq > 0",
+      ),
       acked: db.prepare("SELECT acked FROM cloud_notice_cursor WHERE device_id = ?"),
       setAcked: db.prepare(
         `INSERT INTO cloud_notice_cursor (device_id, acked) VALUES (?, ?)
@@ -141,6 +146,44 @@ export class CloudNotices {
       detailOf(n),
     );
     return Number(r.changes) > 0;
+  }
+
+  /**
+   * The hub calls the numbering of its notices `id` (5.10 `notices_id`). Another than it said last:
+   * what is kept here is of the earlier one, and no new notice is taken for it, nor waited for
+   * after it. It stays, in its order, for what was not shown yet. Whether it was another.
+   */
+  renumbered(deviceId: string, id: string): boolean {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const said = this.db
+        .prepare("SELECT notices_id AS id FROM cloud_notice_numbering WHERE device_id = ?")
+        .get(deviceId) as { id: string } | undefined;
+      const other = said?.id !== id;
+      if (other) {
+        // All below 0, and below every number there now: no two meet on the way.
+        const { by } = this.db
+          .prepare(
+            "SELECT max(max(seq), max(seq) - min(seq)) + 1 AS by FROM cloud_notices WHERE device_id = ?",
+          )
+          .get(deviceId) as { by: number | null };
+        this.db
+          .prepare("UPDATE cloud_notices SET seq = seq - ? WHERE device_id = ?")
+          .run(by ?? 0, deviceId);
+        this.db.prepare("DELETE FROM cloud_notice_cursor WHERE device_id = ?").run(deviceId);
+        this.db
+          .prepare(
+            `INSERT INTO cloud_notice_numbering (device_id, notices_id) VALUES (?, ?)
+             ON CONFLICT (device_id) DO UPDATE SET notices_id = excluded.notices_id`,
+          )
+          .run(deviceId, id);
+      }
+      this.db.exec("COMMIT");
+      return other;
+    } catch (err) {
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      throw err;
+    }
   }
 
   /** Whether the notice `seq` is kept for `deviceId` already. */

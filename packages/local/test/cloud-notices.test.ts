@@ -133,6 +133,48 @@ describe("NoticeKeeper", () => {
     );
   });
 
+  // Fails if a hub gone back to an earlier storage gives its next notices to a device that drops them
+  // for ones it has, or never acknowledges them; if one not shown yet is lost, or shown again; or if
+  // a hub that says nothing of its numbering, or the same again, begins it anew.
+  it("numbered anew by the hub (notices_id): none taken for one it has", async (t) => {
+    const r = keeper(t);
+    const hello = (notices: unknown[], notices_id?: unknown) => {
+      const reply = { v: 1, notices, ...(notices_id === undefined ? {} : { notices_id }) };
+      r.k.first.hello(reply);
+      r.k.hello(reply);
+      return r.k.settled();
+    };
+    const store = r.store.cloudNotices;
+    const unshown = () => store.unshown(DEVICE).map((n) => n.event);
+    const events = ["passkey.added", "passkey.removed", "passkey.reset"];
+    await hello(events.map((e, i) => notice(i + 4, e)));
+    store.markShown(DEVICE, [4]);
+    assert.deepEqual([r.acks, store.acked(DEVICE)], [[6], 6]);
+    // Its first name for them, as a restored hub gives.
+    const [one, two] = ["1".repeat(22), "2".repeat(22)];
+    await hello([notice(5, "passkey.counter_regressed")], one);
+    assert.deepEqual([r.acks, store.acked(DEVICE)], [[6, 5], 5]);
+    assert.deepEqual(unshown(), [...events.slice(1), "passkey.counter_regressed"]);
+    // The same name, or none, or not one: as it was.
+    await hello([notice(5, "passkey.counter_regressed"), notice(6)], one);
+    await hello([notice(6)]);
+    await hello([notice(6)], "x");
+    assert.deepEqual([r.acks, unshown().length], [[6, 5, 6], 4]);
+    // Restored again; those kept from both earlier numberings stay, in their order.
+    await hello([notice(1, "passkey.reset")], two);
+    assert.deepEqual([r.acks, store.acked(DEVICE)], [[6, 5, 6, 1], 1]);
+    const all = [...events.slice(1), "passkey.counter_regressed", "passkey.added", "passkey.reset"];
+    assert.deepEqual(unshown(), all);
+    // Another device's stay as they are.
+    r.setDevice(OTHER);
+    await hello([notice(2)]);
+    r.setDevice(DEVICE);
+    await hello([], one);
+    r.setDevice(OTHER);
+    await hello([notice(2)]);
+    assert.deepEqual([store.acked(OTHER), store.unshown(OTHER).length], [2, 1]);
+  });
+
   // Fails if an ack with no answer (offline) or refused is recorded as acknowledged, or the
   // next hello does not acknowledge again.
   it("offline or refused: not recorded; the next hello acknowledges", async (t) => {
