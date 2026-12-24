@@ -49,6 +49,7 @@ import { guide, guideRules } from "./commands/guide.ts";
 import { hookAntigravity, hookClaudeCode } from "./commands/hook.ts";
 import { hookInstall, hookPrint, hookUninstall } from "./commands/hook-setup.ts";
 import { hubAccept, hubStart, hubStatusCommand, hubStop, hubUserReset } from "./commands/hub.ts";
+import { hubBackup } from "./commands/hub-backup.ts";
 import { hubHandoverCommand } from "./commands/hub-handover.ts";
 import { hubRemove } from "./commands/hub-remove.ts";
 import { join, leave } from "./commands/join.ts";
@@ -132,6 +133,7 @@ export const COMMANDS: readonly Command[] = [
   lineShare,
   localStatus,
   localStop,
+  hubBackup,
   hubRemove,
   hubStart,
   hubStop,

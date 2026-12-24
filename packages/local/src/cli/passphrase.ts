@@ -74,6 +74,8 @@ export interface PassphraseAsk {
   prompt: string;
   /** A new passphrase: typed twice, both the same. */
   fresh?: boolean;
+  /** What a new one is for, said before it is typed; by default this computer's batolin one. */
+  why?: string;
   /** The file given (--passphrase-file or the like), if any. */
   file?: string | undefined;
   /** The option naming the file, for the usage error. */
@@ -113,7 +115,7 @@ export async function askPassphrase(
     }
     return r === "eof" ? null : r;
   };
-  if (ask.fresh === true) ctx.stderr.write(`${WHY_A_PASSPHRASE}\n`);
+  if (ask.fresh === true) ctx.stderr.write(`${ask.why ?? WHY_A_PASSPHRASE}\n`);
   const first = await once(ask.prompt);
   if (first === null || ask.fresh !== true) return first;
   const again = await once(`${ask.prompt}, again`);

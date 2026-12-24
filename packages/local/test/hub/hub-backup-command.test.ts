@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { it, type TestContext } from "node:test";
+import { EXIT } from "../../src/cli/command.ts";
+import { hubBackupHooks } from "../../src/cli/commands/hub-backup.ts";
+import { main } from "../../src/cli/main.ts";
+import { HOME_ENV } from "../../src/home.ts";
+import { openBackup } from "../../src/hub/lan/backup.ts";
+import { hubDir, initializeHub } from "../../src/hub/lan/control.ts";
+import { readLastBackup } from "../../src/hub/lan/last-backup.ts";
+import { Sandbox, writeFileSync } from "../helpers.ts";
+import { TEST_COMMANDS } from "../test-commands.ts";
+import { confirmJwk } from "./confirm-jwk.ts";
+
+// `batolin hub backup` (5.11, decision 0052), on a hub made here and not running.
+
+function place(t: TestContext, o: { hub?: boolean } = {}) {
+  const sb = new Sandbox(t);
+  if (o.hub !== false) {
+    const listen = { address: null, explicit: true, interface: null, network: null, gateway: null };
+    initializeHub(sb.home, {
+      port: 7443,
+      listen,
+      admin: "julian",
+      device: { id: "A".repeat(43), name: "box", confirmKey: confirmJwk() },
+    });
+  }
+  const was = { ...hubBackupHooks };
+  t.after(() => Object.assign(hubBackupHooks, was));
+  const run = async (args: string[], env: NodeJS.ProcessEnv = {}) => {
+    const [stdout, stderr] = [new PassThrough(), new PassThrough()];
+    const code = await main(
+      ["hub", "backup", ...args],
+      {
+        env: { [HOME_ENV]: sb.home, PATH: "/usr/bin:/bin", ...env },
+        stdin: Readable.from([]),
+        stdout,
+        stderr,
+      },
+      TEST_COMMANDS,
+    );
+    return { code, out: String(stdout.read() ?? ""), err: String(stderr.read() ?? "") };
+  };
+  return { home: sb.home, dir: hubDir(sb.home), to: join(sb.home, "kept.backup"), run };
+}
+
+// Fails if the passphrase made is not the file's, is on standard output (a file, a log) or kept on
+// the disk, or if anyone else can read the file.
+it("in a terminal: a passphrase made, shown there once, and on no disk", async (t) => {
+  const p = place(t);
+  hubBackupHooks.interactive = () => true;
+  const r = await p.run([p.to]);
+  assert.equal(r.code, EXIT.ok, r.err);
+  const shown = /^ {2}([0-9A-Z-]{31})$/m.exec(r.err)?.[1] ?? "";
+  const b = openBackup(readFileSync(p.to, "utf8"), shown);
+  assert.equal(statSync(p.to).mode & 0o777, 0o600);
+  assert.ok(!r.out.includes(shown));
+  for (const e of readdirSync(p.home, { recursive: true, withFileTypes: true })) {
+    if (!e.isFile()) continue;
+    assert.ok(!readFileSync(join(e.parentPath, e.name)).includes(shown), e.name);
+  }
+  assert.deepEqual(readLastBackup(p.dir), {
+    at: b.at.toISOString(),
+    fingerprint: b.hub.certificate.fingerprint,
+  });
+});
+
+// Fails if a backup is made without a terminal with a passphrase nobody sees; if a short one is
+// taken; or if one's own does not open the file.
+it("a passphrase of one's own: from a file, or typed; 20 characters", async (t) => {
+  const p = place(t);
+  const none = await p.run([p.to]);
+  assert.equal(none.code, EXIT.usage);
+  assert.match(none.err, /--passphrase-file/);
+  const file = join(p.home, "pass");
+  writeFileSync(file, "nineteen characters\n", { mode: 0o600 });
+  const short = await p.run([p.to, "--passphrase-file", file]);
+  assert.equal(short.code, EXIT.usage);
+  assert.match(short.err, /at least 20/);
+  assert.equal(existsSync(p.to), false);
+  writeFileSync(file, "twenty characters it is\n", { mode: 0o600 });
+  const r = await p.run([p.to, "--passphrase-file", file]);
+  assert.equal(r.code, EXIT.ok, r.err);
+  openBackup(readFileSync(p.to, "utf8"), "twenty characters it is");
+  hubBackupHooks.passphrase = async () => "typed in the terminal, twice";
+  const typed = await p.run([`${p.to}2`, "--own-passphrase"]);
+  assert.equal(typed.code, EXIT.ok, typed.err);
+  openBackup(readFileSync(`${p.to}2`, "utf8"), "typed in the terminal, twice");
+  hubBackupHooks.passphrase = async () => null;
+  assert.match((await p.run([`${p.to}3`, "--own-passphrase"])).err, /nothing was backed up/);
+  assert.equal(existsSync(`${p.to}3`), false);
+  assert.equal(
+    (await p.run([p.to, "--own-passphrase", "--passphrase-file", file])).code,
+    EXIT.usage,
+  );
+});
+
+// Fails if a file there is replaced, a session makes a backup, or one is made of no hub.
+it("never over a file, never for a session, never of nothing", async (t) => {
+  const p = place(t);
+  hubBackupHooks.interactive = () => true;
+  writeFileSync(p.to, "mine", { mode: 0o600 });
+  const there = await p.run([p.to]);
+  assert.notEqual(there.code, EXIT.ok);
+  assert.match(there.err, /there already/);
+  assert.equal(readFileSync(p.to, "utf8"), "mine");
+  assert.equal(readLastBackup(p.dir), null);
+  const session = await p.run([`${p.to}2`], { CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: "s" });
+  assert.notEqual(session.code, EXIT.ok);
+  assert.match(session.err, /for an operator/);
+  assert.equal(existsSync(`${p.to}2`), false);
+  const empty = place(t, { hub: false });
+  hubBackupHooks.interactive = () => true;
+  const r = await empty.run([empty.to]);
+  assert.match(r.err, /no hub on this computer/);
+  assert.deepEqual([r.code === EXIT.ok, existsSync(empty.to)], [false, false]);
+});
