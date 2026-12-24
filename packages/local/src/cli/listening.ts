@@ -22,7 +22,7 @@ export function firstLines(allowed: boolean): string[] {
     ...(allowed
       ? []
       : [
-          "agy may ask before each batolin command, and with nobody there an answer waits for that; a person can allow them: batolin account allow-batolin --host antigravity",
+          "agy may ask before each batolin command, and with nobody there an answer waits for that",
         ]),
   ];
 }
@@ -91,11 +91,12 @@ const pause = (ms: number, signal: AbortSignal) =>
 export async function listenHere(ctx: CommandContext, sent = false): Promise<number> {
   const say = (reason: string, text: string) =>
     ctx.emit({ listen: reason }, () => `batolin: ${text}`);
-  let client = await ctx.connect();
+  let client: Client | null = null;
   /** When the connection went; null while there is one. */
   let lost: number | null = null;
   for (;;) {
     try {
+      client ??= await ctx.connect(sent ? { autospawn: false } : undefined);
       const end = await waitOn(
         client,
         (r) => {
@@ -134,6 +135,8 @@ export async function listenHere(ctx: CommandContext, sent = false): Promise<num
       }
       // Lost before it was answered, or its process stopping: as a connection that went.
       if (!(err instanceof LocalUnavailable || err instanceof RequestError)) throw err;
+      // Not there from the start: said as for any command.
+      if (client === null && !sent) throw err;
     }
     if (ctx.signal.aborted) return 130;
     lost ??= Date.now();
@@ -141,9 +144,10 @@ export async function listenHere(ctx: CommandContext, sent = false): Promise<num
       if (Date.now() - lost >= listenHooks.reconnectMs) {
         say(
           "unreachable",
-          `batolin is not running, for ${Math.round(listenHooks.reconnectMs / 60_000)} minutes now, and this no longer waits for messages; ${NOTHING} here`,
+          `${sent ? "sent; " : ""}batolin is not running, for ${Math.round(listenHooks.reconnectMs / 60_000)} minutes now, and this no longer waits for messages; ${NOTHING} here`,
         );
-        return EXIT.unreachable;
+        // What was sent has been: any other code, and it would be sent again.
+        return sent ? EXIT.ok : EXIT.unreachable;
       }
       await pause(listenHooks.everyMs, ctx.signal);
       if (ctx.signal.aborted) return 130;

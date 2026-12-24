@@ -98,6 +98,7 @@ Take part as a seat
   A shortcut: your user renames this session to "<line>:<name>"; renamed to another seat's name
   later, it becomes that seat.
   join only makes this session a seat: it is not how another seat comes to be.
+  Names are 1 to 64 characters: lowercase letters, digits, "-" and "_".
 
 In a window of agy (Antigravity's command line): have messages handled where your user sees them
   A message wakes you in another agy, which the window does not show, unless you wait in it.
@@ -113,7 +114,6 @@ In a window of agy (Antigravity's command line): have messages handled where you
   Keep the quotes around the first E: without them the shell runs what is in $(...) or backquotes
   in your answer, which may be another session's words. One such command alone, nothing joined to
   it. batolin listen --off ends it.
-  Names are 1 to 64 characters: lowercase letters, digits, "-" and "_".
 
 Whether a message is allowed, and how it is delivered, is decided by the rules of the line,
 which the person who set up batolin keeps. A refused send says why. When your user asks you to

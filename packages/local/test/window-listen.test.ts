@@ -269,6 +269,28 @@ describe("a conversation that waits in its window (4.11)", () => {
     }
   });
 
+  // Fails if, batolin started again while the host goes on saying that something is in the
+  // background (the wait that was), a message is never sent: the window closed meanwhile, or open
+  // and its command gone for good. Or if that holds for a conversation that does not wait so.
+  it("started again, the wait gone: sent all the same, soon if the window is closed", async (t) => {
+    for (const how of ["closed", "open", "off"] as const) {
+      const s = await rig(t, { takeInMs: how === "open" ? 600 : 10_000 });
+      const l = await s.listen();
+      ok(l.reply);
+      if (how === "off") ok(await (await s.inside(300)).request("seat.listen", { off: true }));
+      await s.host("background");
+      s.state.open = how === "open";
+      l.conn.close();
+      await s.restart();
+      await s.host("background");
+      assert.equal(s.stateOf(), how === "off" ? "working" : "idle", how);
+      if (how === "off") continue;
+      await s.send("m1");
+      if (how === "open") assert.equal(await s.pushed(200), null, "its command may come back");
+      assert.equal(await s.pushed(3000), "m1", how);
+    }
+  });
+
   // Fails if a window is woken, or another process started, while a turn runs in it; if its own
   // wait, still in the background at the turn's end, counts as work; or if work the host reports
   // is taken for idle when nothing waits.
@@ -381,7 +403,10 @@ describe("batolin listen, and --listen", () => {
       r.out,
       "batolin: there are messages for this seat; they come with the turn that starts now\n",
     );
-    assert.match(r.err, /one more model call for each[\s\S]*a person can allow them/);
+    assert.match(
+      r.err,
+      /one more model call for each[\s\S]*agy may ask before each batolin command/,
+    );
     await s.turn();
     await s.ended(0);
     s.state.allowed = true;
@@ -461,6 +486,21 @@ describe("batolin listen, and --listen", () => {
       gone.out,
       /batolin is not running.* no longer waits for messages; there is nothing to do about it here/,
     );
+  });
+
+  // Fails if a message that was sent is reported as a failure because batolin went away while the
+  // command waited after it: it would be sent again.
+  it("sent, and batolin does not come back: no failure", async (t) => {
+    const kept = { ...listenHooks };
+    t.after(() => Object.assign(listenHooks, kept));
+    Object.assign(listenHooks, { everyMs: 20, reconnectMs: 100 });
+    const s = await rig(t);
+    const one = s.btl(["send", "orch", "--listen", "-"], { input: "done" });
+    await until(s.waits);
+    await s.down();
+    const r = await one.ended;
+    assert.equal(r.exit, 0, r.err);
+    assert.match(r.out, /sent; batolin is not running.*nothing to do about it here/);
   });
 
   // Fails if another host's session, or a terminal, is let wait, or anything is sent for it first.

@@ -94,9 +94,10 @@ interface Tracked {
   hookTurns: boolean;
   /**
    * Its conversation waits for its messages in its window (4.11): that command is what the host
-   * says is still in the background. Until the next turn starts.
+   * says is still in the background. Until the next turn starts. Null: not known, this process
+   * has started since and heard of no turn of it yet.
    */
-  listened: boolean;
+  listened: boolean | null;
   /** Background tasks the hook reported at the end of the last turn (null: in a turn, or none). */
   tasksAtTurnEnd: number | null;
   /** When the host started reporting idle without a hook to confirm it. */
@@ -545,8 +546,9 @@ export class States {
     switch (a.hostStatus) {
       case "busy":
         // Only something in the background, and that is its own wait (4.11).
-        if (t.listened && a.hostState === "idle" && t.hostError === null)
+        if (a.hostState === "idle" && t.hostError === null && this.waitsItself(t)) {
           return this.idleOrRunning(t);
+        }
         this.clearIdleTimer(t);
         // A busy report from before the turn ended with a host error is behind it.
         return t.hostError !== null ? "blocked" : "working";
@@ -564,6 +566,19 @@ export class States {
         this.clearIdleTimer(t);
         return "unknown";
     }
+  }
+
+  /**
+   * Whether what the host says is in the background is the conversation's own wait (4.11). Not
+   * known, this process having started since: taken for it when the conversation has that on. The
+   * window may be closed by now, and then no turn of it would ever say otherwise; whether it is,
+   * or how long its command is given to connect again, WindowListening.gate sees to.
+   */
+  private waitsItself(t: Tracked): boolean {
+    if (t.listened !== null) return t.listened;
+    const i = this.o.store.identities.instance(t.seq);
+    if (i === null || i.host === null || i.sessionId === null) return false;
+    return this.o.store.windowListens.of(i.host, i.sessionId) !== null;
   }
 
   /**
@@ -601,7 +616,7 @@ export class States {
     }
     if (t.hookTurns) {
       this.clearIdleTimer(t);
-      return t.tasksAtTurnEnd === 0 || t.listened ? "idle" : "running";
+      return t.tasksAtTurnEnd === 0 || t.listened === true ? "idle" : "running";
     }
     const now = this.now();
     if (t.idleSince === null) t.idleSince = now;
@@ -756,7 +771,7 @@ export class States {
       adapter: null,
       own: null,
       hookTurns: false,
-      listened: false,
+      listened: null,
       tasksAtTurnEnd: null,
       idleSince: null,
       idleTimer: null,
