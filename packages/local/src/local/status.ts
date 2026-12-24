@@ -202,7 +202,7 @@ export interface StatusOptions {
   attachCommand?: (host: string) => readonly string[] | null;
   /** Sends a `$sys.seat` notice to the seats subscribed to it. */
   notify?: (n: SeatNotice) => void;
-  /** Told of each change of a state object followers hear of (the status reporter, 5.10). */
+  /** Told of each change of a state object followers hear of, as reportedSeat gives it (5.10). */
   changed?: (object: StatusObject) => void;
   /** Seats on other devices on lines on the cloud (5.10, cloud/status-link.ts). */
   remote?: {
@@ -561,7 +561,7 @@ export class Status {
         k.followed = followed;
         for (const f of [...k.followers]) f(object);
         try {
-          this.o.changed?.(object);
+          this.o.changed?.(this.asReported(object));
         } catch {
           // The reporter's failure does not hold back the notices and waiters.
         }
@@ -981,7 +981,15 @@ export class Status {
    */
   async reportedSeat(line: string, seat: string): Promise<SeatStatus | null> {
     const o = await this.currentSeat(line, seat);
-    return o === null ? null : (this.shownTo({ kind: "operator", line })(o) as SeatStatus);
+    return o === null ? null : (this.asReported(o) as SeatStatus);
+  }
+
+  /**
+   * `object` as this device reports it: whole at each change of state too, for the hub keeps the
+   * last report alone, and what one leaves out is unknown on the other devices.
+   */
+  private asReported(object: StatusObject): StatusObject {
+    return this.shownTo({ kind: "operator", line: object.line })(object);
   }
 
   /** The current object, computed in turn with the seat's other computations. */
