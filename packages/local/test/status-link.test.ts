@@ -758,29 +758,6 @@ describe("signals, attach and accounts reported (5.10, 0033)", () => {
     for (const k of ["signals", "attach_argv", "account_ref"]) assert.equal(k in bare, false, k);
   });
 
-  // Fails if a question's change is not reported at once, or a change of other signals right
-  // after is (it waits, at most once per SIGNALS_REPORT_MS); or one of a seat not held here is.
-  it("signalsChanged: a question at once; the rest waits", async () => {
-    let n = 0;
-    const { r, sent } = reporter();
-    r.useStatus(async (line, s) => seat(line, s, { waiting_for: `w${++n}` }));
-    await r.ready();
-    const before = sent.length;
-    r.signalsChanged("ops", "w-1", true);
-    await r.settled();
-    await new Promise((res) => setImmediate(res));
-    await r.settled();
-    assert.equal(sent.length, before + 1, "a question: at once");
-    r.signalsChanged("ops", "w-1", false);
-    await new Promise((res) => setImmediate(res));
-    await r.settled();
-    assert.equal(sent.length, before + 1, "the rest waits");
-    r.signalsChanged("ops", "w-2", true);
-    await new Promise((res) => setImmediate(res));
-    assert.equal(sent.length, before + 1, "not held here");
-    r.disconnected();
-  });
-
   // Fails if another device's signals are not checked again here: a collaborator's question
   // ({kind, since}) must stay a question with no text, control characters go, what is not a
   // signal becomes unknown, never refusing the seat.

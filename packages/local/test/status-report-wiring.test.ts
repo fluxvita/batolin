@@ -116,15 +116,21 @@ it("localParts: step 6 and a change reported on the cloud link", async (t) => {
   assert.equal((await conn.helloReply({ credential, line: "ops" }))["ok"], true);
   await until(() => reports.length >= 2, 10_000);
   assert.notEqual(reports.at(-1)?.["state"], before);
-  // The hub keeps the last report alone: one of a state carries the signals too.
+  // Its signals changing with the state as it was is reported (4.14), and the hub keeps the last
+  // report alone: one of a state carries them too.
   const context_window = { used_percentage: 42, context_window_size: 200_000 };
   let seq = Date.now();
+  const has42 = () => {
+    const signals = reports.at(-1)?.["signals"] as SeatSignals | undefined;
+    return signals?.context.state === "known" && signals.context.used_percent === 42;
+  };
   for (const told of [{ observed: { context_window } }, { state: "working" }]) {
+    const n = reports.length;
     assert.equal((await conn.request("seat.report", { seq: ++seq, ...told }))["ok"], true);
+    await until(() => reports.length > n, 10_000);
+    assert.ok(has42(), JSON.stringify(told));
   }
-  await until(() => reports.at(-1)?.["state"] === "working", 10_000);
-  const signals = reports.at(-1)?.["signals"] as SeatSignals | undefined;
-  assert.equal(signals?.context.state === "known" && signals.context.used_percent, 42);
+  assert.equal(reports.at(-1)?.["state"], "working");
   // The connection leaves connected (the link's handlers hear it): nothing more is reported.
   for (const h of handlers) h.state?.("offline");
   const sent = reports.length;
@@ -352,7 +358,7 @@ it("localParts: an account's quota level changes: every seat in it is told and r
       ["w-1", want],
       ["w-2", want],
     ]);
-    // Each at once: the second does not wait for SIGNALS_REPORT_MS, as other signals would.
+    // Each at once: the second does not wait for SIGNALS_EVENT_MS, as other signals would.
     await until(() => level("w-1") === want && level("w-2") === want, 10_000);
   }
   assert.equal(level("other"), "unknown", "not in that account");
