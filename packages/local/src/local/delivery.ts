@@ -32,6 +32,11 @@ import { NO_USAGE_LIMITS, type UsageLimits, wakes } from "./usage.ts";
 
 /** inbox.ack: this many failures in a row stop a delivery at `failed` (4.14, initial value). */
 export const MAX_ATTEMPTS = 3;
+/**
+ * How long nothing is pushed to the seat after a failed attempt, by how many the message has had
+ * (4.14 "送不进去", initial values): a host that takes nothing for a moment must not use them all up.
+ */
+export const RETRY_MS: readonly number[] = [5_000, 30_000];
 /** inbox.take's wait_ms at most (a client waits longer by calling again). */
 export const MAX_WAIT_MS = 10 * 60 * 1000;
 
@@ -104,6 +109,8 @@ export interface DeliveryOptions {
    * or null: a report observed after a push shows whether the state has caught up with it.
    */
   adapterObservedAt?: (line: string, seat: string) => number | null;
+  /** How long a seat's pushes wait after a failed attempt (default RETRY_MS; tests). */
+  retryMs?: readonly number[];
   /** The local process's log (a push that failed for an error of its own). */
   log?: (line: string) => void;
 }
@@ -167,6 +174,15 @@ export class Delivery {
    * what it observed after the push (idle still: the turn ran between two of its scans).
    */
   private readonly woken = new Map<string, number>();
+  /**
+   * Seats (line\0seat) whose pushes wait after a failed attempt (4.14 "送不进去"): to which
+   * instance, from when and how long, and the timer that looks at them again. In memory only: after
+   * a restart it is tried at once.
+   */
+  private readonly retrying = new Map<
+    string,
+    { instance: number; from: number; ms: number; timer: NodeJS.Timeout }
+  >();
 
   constructor(options: DeliveryOptions) {
     this.o = options;
@@ -195,6 +211,7 @@ export class Delivery {
    */
   stop(): void {
     this.stopped = true;
+    for (const k of [...this.retrying.keys()]) this.retryNow(k);
     this.endWaits();
   }
 
@@ -360,6 +377,7 @@ export class Delivery {
     if (this.o.store.identities.seat(line, seat) === null) {
       this.pushedTo.delete(k);
       this.woken.delete(k);
+      this.retryNow(k);
       return;
     }
     if (this.pushing.has(k)) {
@@ -384,6 +402,32 @@ export class Delivery {
     this.pushFor(line, seat);
   }
 
+  /** An attempt failed, the message's `attempts`th: nothing is pushed to the seat for a while. */
+  private retryLater(line: string, seat: string, attempts: number): void {
+    const instance = this.o.store.identities.seat(line, seat)?.instance?.seq;
+    const waits = this.o.retryMs ?? RETRY_MS;
+    const ms = waits[Math.min(attempts, waits.length) - 1];
+    if (instance === undefined || ms === undefined) return;
+    const k = `${line}\u0000${seat}`;
+    const from = this.now();
+    const before = this.retrying.get(k);
+    // Several failed: until the last of them may go again.
+    if (before?.instance === instance && before.from + before.ms >= from + ms) return;
+    this.retryNow(k);
+    const timer = setTimeout(() => {
+      this.retryNow(k);
+      this.pushFor(line, seat);
+    }, ms);
+    timer.unref();
+    this.retrying.set(k, { instance, from, ms, timer });
+  }
+
+  /** The seat's pushes no longer wait for a failed attempt. */
+  private retryNow(k: string): void {
+    clearTimeout(this.retrying.get(k)?.timer);
+    this.retrying.delete(k);
+  }
+
   private async pushLoop(line: string, seat: string): Promise<void> {
     const port = this.o.port as DeliveryPort;
     for (;;) {
@@ -394,6 +438,10 @@ export class Delivery {
       const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
       if (instance === null || instance.ended !== null) return;
       const k = `${line}\u0000${seat}`;
+      // 4.14 "送不进去": what failed goes first, after a while; to another instance, at once.
+      const retry = this.retrying.get(k);
+      if (retry?.instance === instance.seq) return;
+      if (retry !== undefined) this.retryNow(k);
       // Idle, and not already woken by a push the state has not caught up with.
       const wokenAt = this.woken.get(k);
       if (wokenAt !== undefined && (this.o.adapterObservedAt?.(line, seat) ?? -1) > wokenAt) {
@@ -627,6 +675,11 @@ export class Delivery {
       // if the connection has closed since; what a take hands over is in a turn already.
       if (!ok || this.stopped) return;
       this.handOver(line, r.handed, awaitsAck);
+      // The session takes what there is itself: nothing to wait for any more (4.14 "送不进去").
+      if (r.handed.length > 0 && this.retrying.has(`${line}\u0000${seat}`)) {
+        this.retryNow(`${line}\u0000${seat}`);
+        this.pushFor(line, seat);
+      }
       if (r.wakes.length > 0) this.usage.wake(line, seat, r.wakes);
     });
   }
@@ -800,6 +853,8 @@ export class Delivery {
     }
     const ts = new Date(this.now()).toISOString();
     const requeued = new Set<string>();
+    /** The most attempts a message that goes back to the queue has had. */
+    let attempts = 0;
     store.transaction(() => {
       for (const d of rows) {
         const { line, seat } = d;
@@ -827,6 +882,7 @@ export class Delivery {
         const now = store.messaging.failAttempt(d.messageId, seat, MAX_ATTEMPTS);
         if (now === "queued") {
           requeued.add(`${line}\u0000${seat}`);
+          attempts = Math.max(attempts, d.attempts + 1);
           continue;
         }
         this.o.messages.noticeInTransaction(line, {
@@ -838,6 +894,7 @@ export class Delivery {
         requeued.add(`${line}\u0000${seat}`); // the notice is new in the seat's queue
       }
     });
+    if (attempts > 0) this.retryLater(target.line, target.seat, attempts);
     for (const k of requeued) {
       const [line, seat] = k.split("\u0000") as [string, string];
       this.queued(line, [seat]);

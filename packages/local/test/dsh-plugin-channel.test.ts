@@ -116,6 +116,7 @@ test("hello, then sessions keyed by DSH_HOME and id, from several processes", as
     title: "default:review",
     status: "idle",
     cwd: "/w",
+    tool: null,
   });
   assert.equal(ch.sessions().get(sessionKey("/h/b", S1))?.status, "running");
   assert.ok(changes() >= 2);
