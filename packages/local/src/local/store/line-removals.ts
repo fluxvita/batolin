@@ -39,6 +39,7 @@ export const CLEARED: readonly string[] = [
   "deliveries",
   "departures",
   "ending_lines",
+  "former_lines",
   "instances",
   "joins",
   "launcher_launches",
@@ -46,7 +47,6 @@ export const CLEARED: readonly string[] = [
   "launcher_seats",
   "launches",
   "messages",
-  "removal_proposals",
   "seats",
   "sources",
   "subscriptions",
@@ -59,6 +59,7 @@ export const CLEARED: readonly string[] = [
  * (4.13); a credential stays, revoked, as its hash alone, so that a program that still has it is
  * refused as after seat.unregister; cloud_lines goes when the line is left, before this; and what
  * is said here. line_gone is what the line's sessions are still to be told (line-gone.ts).
+ * removal_proposals: done, so that the hub's late word of one is known for it.
  */
 export const KEPT: readonly string[] = [
   "cloud_lines",
@@ -66,6 +67,7 @@ export const KEPT: readonly string[] = [
   "events",
   "line_gone",
   "line_removals",
+  "removal_proposals",
   "removed_lines",
 ];
 
@@ -185,6 +187,10 @@ export class LineRemovals {
       .prepare("UPDATE credentials SET revoked = ? WHERE line = ? AND revoked IS NULL")
       .run(new Date(this.now()).toISOString(), line);
     for (const table of CLEARED) this.db.prepare(`DELETE FROM ${table} WHERE line = ?`).run(line);
+    // Kept, as done: the hub's word of it can come after this, when there is another of the name.
+    this.db
+      .prepare("UPDATE removal_proposals SET done = ? WHERE line = ? AND done IS NULL")
+      .run(this.now(), line);
     return dropped;
   }
 
@@ -208,12 +214,37 @@ export class LineRemovals {
       .run(proposal, line, this.now());
   }
 
-  /** The line `proposal`, submitted here, asked to remove, and when; null for any other. */
-  proposalOf(proposal: string): { line: string; at: number } | null {
+  /**
+   * The line `proposal`, submitted here, asked to remove, when, and whether the line has been
+   * cleared here by it since; null for any other.
+   */
+  proposalOf(proposal: string): { line: string; at: number; done: boolean } | null {
     const r = this.db
-      .prepare("SELECT line, at FROM removal_proposals WHERE proposal_id = ?")
-      .get(proposal) as { line: string; at: number } | undefined;
-    return r === undefined ? null : { line: r.line, at: Number(r.at) };
+      .prepare("SELECT line, at, done FROM removal_proposals WHERE proposal_id = ?")
+      .get(proposal) as { line: string; at: number; done: number | null } | undefined;
+    return r === undefined ? null : { line: r.line, at: Number(r.at), done: r.done !== null };
+  }
+
+  /**
+   * The last version of `line` on the hub, when it is one that was shared from here and is not any
+   * more (CloudLines keeps it); null for a line that never was, or not known.
+   */
+  formerVersion(line: string): number | null {
+    const r = this.db.prepare("SELECT version FROM former_lines WHERE line = ?").get(line) as
+      | { version: string | null }
+      | undefined;
+    const v: unknown = r?.version == null ? null : JSON.parse(r.version);
+    return typeof v === "number" ? v : null;
+  }
+
+  /**
+   * `line` went from here some other way (its directory deleted by hand): one made since under the
+   * name was never shared, and does not end.
+   */
+  notFormer(line: string): void {
+    for (const table of ["former_lines", "ending_lines"]) {
+      this.db.prepare(`DELETE FROM ${table} WHERE line = ?`).run(line);
+    }
   }
 
   /** `e.line` ends here from now on; false, and as it was, when it did already. */

@@ -228,6 +228,88 @@ describe("a line made again under the name", () => {
   });
 });
 
+describe("a line made here since, never shared", () => {
+  /** All that is here of `team` cleared, as a removal does; then one made anew under the name. */
+  const removedAndMadeAnew = (w: ReturnType<typeof world>) => {
+    const { lineRemovals: r } = w.store;
+    w.store.cloudLines.setJoined([]);
+    r.begin("team", null);
+    r.advance("team", "let_go");
+    w.store.clearLine("team");
+    r.advance("team", "undeclared");
+    r.advance("team", "moved");
+    w.store.finishRemoval("team");
+    r.madeAgain("team");
+  };
+  const untouched = async (w: ReturnType<typeof world>) => {
+    assert.deepEqual([w.did, w.ending.list()], [[], []]);
+    w.later(ENDING_KEEP_MS);
+    await w.ending.check();
+    assert.deepEqual(w.did, []);
+  };
+
+  // Fails if the hub's word of a removal done here already (it comes late: the computer was closed
+  // just after) ends the line a person has made since under the name; or if it is told as news.
+  it("removed by the command here, the notice late: the new one is left alone", async (t) => {
+    const w = world(t);
+    w.join(6);
+    w.store.lineRemovals.proposed(P, "team");
+    removedAndMadeAnew(w);
+    assert.deepEqual(w.ending.take(w.notice()), { own: true });
+    await untouched(w);
+  });
+
+  // Fails if so on another of the user's computers, where it was removed by hand meanwhile.
+  it("removed on another, and by hand here: the new one is left alone", async (t) => {
+    const w = world(t);
+    w.join(6);
+    removedAndMadeAnew(w);
+    assert.deepEqual(w.ending.take(w.notice()), { own: false });
+    await untouched(w);
+  });
+
+  // Fails if one deleted by hand (its directory) and made anew is taken for the shared one.
+  it("its directory deleted by hand: the new one is left alone", async (t) => {
+    const w = world(t);
+    w.join(6);
+    w.store.cloudLines.setJoined([]);
+    w.store.lineRemovals.notFormer("team");
+    w.ending.take(w.notice());
+    await untouched(w);
+  });
+
+  // Fails if so once its seven days have begun.
+  it("deleted by hand within the seven days: the new one is left alone", async (t) => {
+    const w = world(t);
+    w.join(6);
+    w.ending.take(w.notice());
+    w.store.lineRemovals.notFormer("team");
+    w.did.length = 0;
+    await untouched(w);
+  });
+
+  // Fails if a line shared again since, and left again, ends by the notice of the one before.
+  it("shared again since, and left: the notice is not of that one", async (t) => {
+    const w = world(t);
+    w.join(6);
+    w.store.cloudLines.setJoined([]);
+    w.join(9);
+    w.store.cloudLines.setJoined([]);
+    w.ending.take(w.notice());
+    await untouched(w);
+  });
+
+  // Fails if the line that was shared does not end when the hub's list of lines came before its
+  // notice (as it does while connected).
+  it("the list first, then the notice: the one that was shared ends", (t) => {
+    const w = world(t);
+    w.join(6);
+    w.store.cloudLines.setJoined([]);
+    w.ending.take(w.notice());
+    assert.deepEqual(w.did, [`told team ${ENDING_KEEP_MS}`]);
+  });
+});
+
 describe("removed from this computer", () => {
   // Fails if the clearing does not wait for the command that is about to do it, or never comes
   // when the command was cut short; or if a confirmation long after counts as this moment's.

@@ -4,8 +4,11 @@
 //
 // A notice is acted on before it is recorded and acknowledged, and before the lines the same
 // hello names are looked at: acted on twice it comes to the same, and one lost to a stop in
-// between is given again. Which line of a name a notice is about is told by the line's version
-// alone: one made again under the name goes on from the removed one's (5.10).
+// between is given again.
+//
+// A name can be used again before the notice comes, so which line it is about is never told by the
+// name: one on the hub by its version (one made again goes on from the removed one's, 5.10); one
+// here by that it was shared once, up to that version. A line made here since never was.
 
 import type { LineRemovedNotice } from "../cloud/notices.ts";
 import { ENDING_KEEP_MS } from "./line-removal.ts";
@@ -63,6 +66,8 @@ export class EndingLines {
     if (device === null || !n.removed.devices.includes(device)) return { own };
     // What waits to be sent to the removed line never goes to another of its name.
     this.o.lines.dropOutboxUpTo(line, version);
+    // Cleared here by this very proposal: what is here under the name now is another.
+    if (own && proposal.done) return { own };
     if (this.o.leaving.has(line)) {
       // It had left already, the hub not told yet: nothing is left to tell, nothing ends here.
       this.o.leaving.remove(line);
@@ -75,6 +80,8 @@ export class EndingLines {
       this.o.gone(line);
     }
     if (this.o.removals.get(line) !== null || !this.o.exists(line)) return { own };
+    const former = this.o.removals.formerVersion(line);
+    if (former === null || former > version) return { own };
     const learned = this.now();
     const soon = own && n.at * 1000 - (proposal?.at ?? 0) <= OWN_REMOVAL_MS;
     const clears_at = soon
