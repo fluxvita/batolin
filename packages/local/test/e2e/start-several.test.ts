@@ -124,7 +124,8 @@ describe("start --several, two computers from nothing", { skip: NOT_AMONG_FEW },
   // Fails if the step does not take box through its hub, the line shared and the other computer
   // approved, or laptop through joining at the address box shows, the same check code on both,
   // and the line; if a message then does not go each way on the line made current; or if the
-  // step, run again on both, asks for or does again anything that is done.
+  // step, run again on both, asks for or does again anything that is done; or if a plain start on
+  // a computer connected already still tells how several are used together (#547).
   it("set up on both, a message each way; run again, nothing is done twice", {
     timeout: 240_000,
   }, async (t) => {
@@ -172,6 +173,16 @@ describe("start --several, two computers from nothing", { skip: NOT_AMONG_FEW },
         [await cloud(box), await cloud(laptop)].map((c) => c.lines),
         before,
       );
+    });
+
+    await all.step("a plain start says nothing more of several computers", async () => {
+      const r = await laptop.cli(["start"], {
+        ms: 120_000,
+        answers: [{ when: /Add a path[\s\S]*$/, type: "\r" }],
+      });
+      assert.equal(r.code, 0, r.all);
+      assert.match(r.all, /Next: in each session/);
+      assert.doesNotMatch(r.all, /everal computers/);
     });
     all.done();
   });

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
@@ -108,12 +108,13 @@ describe("start's several-computers step", () => {
   // giving the question up (Ctrl-C) is taken for it.
   it("not now: kept, nothing run; given up: asked again", async (t) => {
     const r = rig(t, [[/Several computers/, "Not now"]]);
+    writeFileSync(join(r.sb.home, "start.json"), '{"version":1,"dsh_seat_profile":["/d"]}');
     assert.equal(await r.part(), null);
     assert.equal(answeredLater(r.sb.home), false);
     assert.equal((await r.go()).failed, false);
     assert.equal(answeredLater(r.sb.home), true);
     const kept = JSON.parse(readFileSync(join(r.sb.home, "start.json"), "utf8"));
-    assert.deepEqual(kept, { version: 1, several: "later" });
+    assert.deepEqual(kept, { version: 1, several: "later", dsh_seat_profile: ["/d"] });
     assert.deepEqual(r.ran, []);
     const up = rig(t, [[/Several computers/, null]]);
     assert.equal((await up.go()).failed, false);
