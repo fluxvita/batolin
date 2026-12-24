@@ -150,6 +150,21 @@ describe("a person's message", () => {
     );
   });
 
+  // Fails if whoever is not among the collaborators is taken for the owner, who may do the most: bob
+  // removed with a message of his waiting, or no longer the seat's, nothing of it is pushed.
+  it("one who is neither the owner nor a collaborator: nobody's", (t) => {
+    const s = rig(t, { a1: NEW, b1: NEW });
+    const own = { subject: "seat.bobs" };
+    assert.equal(reason(s.r.relay.send(B1, s.person("corp:bob", own))), "accepted");
+    // As if he were removed and the rest of it had not come yet: his seat reads as the owner's.
+    s.r.control().prepare("DELETE FROM collaborators").run();
+    assert.equal(reason(s.r.relay.send(B1, s.person("corp:bob", own))), "not_allowed");
+    s.r.relay.ready(s.connect("b1", NEW));
+    const got = (s.pushed["b1"] ?? []).filter((e) => e.event === "msg.deliver");
+    assert.deepEqual([got, s.to("b1").filter((x) => x !== undefined)], [[], []]);
+    assert.equal(s.r.cp.ownerOf("team"), "corp:alice");
+  });
+
   // Fails if a person's messages fill a seat's queue beyond their share, as any sender's.
   it("counted in the seat's queue", (t) => {
     const s = rig(t, { a1: NEW, a2: NEW }, { version: 1, limits: { queue_messages: 4 } });

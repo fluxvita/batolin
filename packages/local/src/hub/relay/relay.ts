@@ -427,7 +427,7 @@ export class Relay {
     const seat = parsed.ok && parsed.value.kind === "seat" ? parsed.value.seat : "";
     const parties = this.view.parties(env.line);
     const none = new Refused("not_allowed", `no seat ${seat} this sender may reach`);
-    if (partyOf(seat, parties) !== partyOfUser(user, parties)) throw none;
+    if (!this.isUsers(env.line, user, seat, parties)) throw none;
     const seatIn = (s: LineSnapshot) => s.names.find((n) => n.kind === "seat" && n.name === seat);
     const to = seatIn(snap) ?? seatIn(this.registerHeld(snap, seat, (d) => this.readsPeople(d)));
     if (to === undefined) throw none;
@@ -482,6 +482,16 @@ export class Relay {
     }
     for (const d of room) this.queueItem(c, snap, env, d, [], sender, byteSize(env), at);
     return limited.length > 0 ? { accepted: true, limited_devices: limited } : { accepted: true };
+  }
+
+  /**
+   * Whether the name `seat` is of `user` (6.2, a boundary): the line's owner by their own
+   * identifier, never whoever is no collaborator, as one removed since is neither.
+   */
+  private isUsers(line: string, user: string, seat: string, parties: Parties): boolean {
+    const party = partyOf(seat, parties);
+    if (party !== null) return party === user;
+    return this.view.ownerOf(line) === user;
   }
 
   /** Whether `device` is `user`'s, not revoked, and reads messages from and to people. */
@@ -1158,7 +1168,7 @@ export class Relay {
     /** Whether the sender may reach `seat`: a person their own only, whatever `open` says. */
     const reaches = (rules: Rules, seat: string) =>
       from.kind === "person"
-        ? partyOf(seat, parties) === partyOfUser(from.user, parties)
+        ? this.isUsers(row.line, from.user, seat, parties)
         : reachable(rules, parties, from.name, seat);
     const keep: string[] = [];
     for (const seat of payload.to) {
@@ -1240,11 +1250,6 @@ function envelopeOf(p: Record<string, unknown>): Envelope {
       err.message,
     );
   }
-}
-
-/** The party (rules.ts partyOf) of a user by their stable identifier: null for the owner. */
-function partyOfUser(user: string, parties: Parties): string | null {
-  return parties.collaborators.some((c) => c.user === user) ? user : null;
 }
 
 function refusal(reason: SendRefusal, message: string): SendResult {

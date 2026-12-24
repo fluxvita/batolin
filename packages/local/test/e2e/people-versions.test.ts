@@ -66,7 +66,9 @@ describe("a person's messages, with a computer that knows none", { skip: NOT_AMO
       const s = await seats(box);
       return s.has("old") && s.has("new") ? true : null;
     });
-    await box.ok(asPerson("old"), { input: "for old" });
+    const refused = await box.cli(asPerson("old"), { input: "for old" });
+    assert.notEqual(refused.code, 0, "not said to be sent");
+    assert.match(refused.stderr, /the batolin on laptop, where old is, .*upgrade it there/);
     await box.ok(asPerson("new"), { input: "for new" });
     await all.wait("the person's message is on tablet", async () =>
       (await waiting(tablet, "new")).some(([b, k]) => b === "for new" && k === "person")

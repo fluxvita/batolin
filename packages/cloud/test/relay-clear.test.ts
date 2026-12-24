@@ -97,6 +97,7 @@ describe("a released name (5.0, 5.10)", () => {
       devicesOf: (l) => cp.devicesOf(l),
       deviceInfo: (d) => cp.deviceInfo(d),
       stableUser: (u) => cp.stableUser(u),
+      ownerOf: (l) => cp.ownerOf(l),
       parties: (l) => cp.parties(l),
       onChange: (f) => cp.onChange(f),
       onReleased: (f) => cp.onReleased((l, rel) => late.push(() => f(l, rel))),
