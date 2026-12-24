@@ -186,11 +186,13 @@ export class NoticeKeeper {
   }
 
   /**
-   * As a CloudHandler that hears hello before any other: the line.removed notices in it are acted
-   * on before the lines it names are looked at (5.0).
+   * As a CloudHandler that hears hello before any other: whether the hub numbers its notices anew,
+   * before any of them is looked at; then the line.removed notices in it are acted on before the
+   * lines it names are looked at (5.0).
    */
   readonly first = {
     hello: (reply: Record<string, unknown>): void => {
+      this.numbering(reply["notices_id"]);
       const list = reply["notices"];
       if (!Array.isArray(list)) return;
       for (const f of list) {
@@ -199,6 +201,19 @@ export class NoticeKeeper {
       }
     },
   };
+
+  /** hello's `notices_id` (5.10): absent from a hub that never numbered them anew. */
+  private numbering(id: unknown): void {
+    const device = this.o.deviceId();
+    if (id === undefined || device === null) return;
+    if (typeof id !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(id)) {
+      this.o.log("cloud: hello's notices_id is not one: ignored");
+      return;
+    }
+    if (!this.o.notices.renumbered(device, id)) return;
+    this.gapsLogged.clear();
+    this.o.log("cloud: the hub numbers its notices anew: counted from the start here too");
+  }
 
   /** Whether `n` may be kept: a line.removed that could not be acted on may not. */
   private actOn(n: Notice | string): boolean {

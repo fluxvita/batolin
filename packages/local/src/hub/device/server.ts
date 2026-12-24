@@ -110,6 +110,8 @@ export interface ConnectionAuth {
 export interface DeviceNotices {
   /** Those the device has not acknowledged, oldest first (hello's `notices`). */
   noticesFor(device: string): unknown[];
+  /** What their numbering is called (hello's `notices_id`); null for the first one. */
+  numbering(): string | null;
   /** notice.ack: the device has recorded every notice up to `seq` (bad_request otherwise). */
   acknowledge(device: string, seq: unknown): void;
   /** Notices recorded after a position, with their users, and the position to go on from. */
@@ -784,11 +786,13 @@ export class DeviceServer {
     let standing: ReturnType<ConnectionAuth["standing"]> | undefined;
     let lines: string[] = [];
     let notices: unknown[] = [];
+    let numbering: string | null = null;
     try {
       standing = this.o.auth?.standing(c.device, { offline: false });
       if (standing !== null && typeof standing !== "string") {
         lines = this.o.control.linesOf(c.device);
         notices = this.o.notices?.noticesFor(c.device) ?? [];
+        numbering = this.o.notices?.numbering() ?? null;
       }
     } catch (err) {
       this.log(`hello of ${c.device} failed: ${String(err)}`);
@@ -866,6 +870,7 @@ export class DeviceServer {
       envelope_versions: ENVELOPE_VERSIONS,
       lines,
       notices,
+      ...(numbering === null ? {} : { notices_id: numbering }),
       ...(hub === null ? {} : { hub }),
     });
     // Its token's timers, auth_expiring among them now that the reply is out.
