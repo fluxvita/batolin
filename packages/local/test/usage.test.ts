@@ -156,10 +156,10 @@ describe("what is left (4.14 usage)", () => {
   it("seat and source", (t) => {
     const r = rig(t, { seat_hour: 5, line_day: 9, line_external_day: 4 });
     assert.deepEqual(r.usage.seatLeft("default", "dev"), [
-      { limit: "seat_hour", left: 5, resets_at: null },
-      { limit: "line_day", left: 9, resets_at: null },
-      { limit: "queue_messages", left: 1000, resets_at: null },
-      { limit: "queue_bytes", left: 32 * 1024 * 1024, resets_at: null },
+      { limit: "seat_hour", left: 5, max: 5, resets_at: null },
+      { limit: "line_day", left: 9, max: 9, resets_at: null },
+      { limit: "queue_messages", left: 1000, max: 1000, resets_at: null },
+      { limit: "queue_bytes", left: 32 * 1024 * 1024, max: 32 * 1024 * 1024, resets_at: null },
     ]);
     const first = new Date(r.now()).toISOString();
     r.usage.wake("default", "dev", ["source:gh"]);
@@ -167,12 +167,34 @@ describe("what is left (4.14 usage)", () => {
     r.usage.wake("default", "dev", ["seat:orch"]);
     const back = (ms: number) => new Date(Date.parse(first) + ms).toISOString();
     assert.deepEqual(r.usage.seatLeft("default", "dev").slice(0, 2), [
-      { limit: "seat_hour", left: 3, resets_at: back(HOUR_MS) },
-      { limit: "line_day", left: 7, resets_at: back(DAY_MS) },
+      { limit: "seat_hour", left: 3, max: 5, resets_at: back(HOUR_MS) },
+      { limit: "line_day", left: 7, max: 9, resets_at: back(DAY_MS) },
     ]);
     assert.deepEqual(r.usage.sourceLeft("default"), [
-      { limit: "line_external_day", left: 3, resets_at: back(DAY_MS) },
-      { limit: "line_day", left: 7, resets_at: back(DAY_MS) },
+      { limit: "line_external_day", left: 3, max: 4, resets_at: back(DAY_MS) },
+      { limit: "line_day", left: 7, max: 9, resets_at: back(DAY_MS) },
     ]);
+  });
+});
+
+describe("the line's day running out (4.10)", () => {
+  // Fails if it is said before 80 % is used, not said from there on, not taken back once the
+  // wakes leave the window, or said of a limit of 0 (set so that nothing wakes).
+  it("from 80 % used, until enough came back", (t) => {
+    const r = rig(t, { line_day: 10 });
+    wakeN(r.usage, 7, "dev", "seat:a");
+    assert.equal(r.usage.nearDay("default"), null);
+    r.advance(1000);
+    r.usage.wake("default", "ops", ["seat:a"]);
+    const back = new Date(r.now() - 1000 + DAY_MS).toISOString();
+    assert.deepEqual(r.usage.nearDay("default"), {
+      ...{ limit: "line_day", left: 2, max: 10, resets_at: back },
+    });
+    wakeN(r.usage, 2, "ops", "seat:b");
+    assert.equal(r.usage.nearDay("default")?.left, 0);
+    r.advance(DAY_MS - 1000);
+    assert.equal(r.usage.nearDay("default"), null, "the first seven came back");
+    r.setLimits({ line_day: 0 });
+    assert.equal(r.usage.nearDay("default"), null);
   });
 });

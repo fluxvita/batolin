@@ -4,7 +4,9 @@
 // The body from standard input, so the shell expands nothing in it.
 
 import { MODES } from "@fluxvita/batolin-protocol/rules.ts";
-import { type Command, UsageError } from "../command.ts";
+import type { Client } from "../../client.ts";
+import { type Sent, sentNotes } from "../../near-limit.ts";
+import { type Command, type CommandContext, UsageError } from "../command.ts";
 
 interface Delivery {
   seat: string;
@@ -19,6 +21,26 @@ interface Delivery {
 export function bodyOrRefused(body: string): string {
   if (body.trim() === "") throw new UsageError("the message body on standard input is empty");
   return body;
+}
+
+/** What msg.publish answers a sender (4.14). */
+export interface SentResult extends Sent {
+  id: string;
+  duplicate: boolean;
+  deliveries: Delivery[];
+}
+
+/** What send and reply print: the result, and on standard error what the limits do to it (4.10). */
+export function emitSent(
+  ctx: Pick<CommandContext, "emit" | "stderr">,
+  client: Pick<Client, "caller">,
+  result: SentResult,
+): void {
+  ctx.emit(result, () =>
+    [result.id, ...result.deliveries.map((d) => `${d.seat} ${d.mode}`)].join("\n"),
+  );
+  const line = "line" in client.caller ? client.caller.line : "default";
+  for (const note of sentNotes(result, line)) ctx.stderr.write(`batolin: ${note}\n`);
 }
 
 export const send: Command = {
@@ -53,12 +75,10 @@ export const send: Command = {
         ...(values["urgent"] === true ? { urgent: true } : {}),
       },
       { signal: ctx.signal },
-    )) as { id: string; duplicate: boolean; deliveries: Delivery[] };
+    )) as SentResult;
     // One recipient: it either gets the message (with the mode estimated at accept) or the
     // publish fails with queue_full. A message to oneself has no delivery.
-    ctx.emit(result, () =>
-      [result.id, ...result.deliveries.map((d) => `${d.seat} ${d.mode}`)].join("\n"),
-    );
+    emitSent(ctx, client, result);
     return undefined;
   },
 };

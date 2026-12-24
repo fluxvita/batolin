@@ -145,7 +145,7 @@ test("the declaration: per_batch, DSH_HOME, start_options, node running dsh, no 
   assert.deepEqual(d.skip_permission_modes, ["danger-full-access"]);
   assert.deepEqual(d.read_only_permission_modes, ["read-only"]);
   assert.deepEqual(d.session_permission_modes, ["read-only"]);
-  assert.deepEqual(d.default_capabilities.push, ["turn"]);
+  assert.deepEqual(d.default_capabilities.push, ["turn", "passive"]);
 });
 
 test("a launch: a new session with start.prompt and the preset, reported started", async (t) => {
@@ -163,7 +163,7 @@ test("a launch: a new session with start.prompt and the preset, reported started
     launch: "L1",
     session_id: S1,
     pid: null,
-    capabilities: { push: ["turn"], confirms: false },
+    capabilities: { push: ["turn", "passive"], confirms: false },
   });
   assert.deepEqual(r.adapter.instances(), [
     { line: "default", seat: "review", instance: "1.1", session_id: S1 },
@@ -396,6 +396,12 @@ test("the scan lists sessions still on disk, and a working then idle state", asy
     .ops("seat.report")
     .map((s) => (s.params["observed"] as { host_state: string }).host_state);
   assert.equal(states.at(-1), "idle");
+  // Told with each report, not at its start alone: one an older batolin started takes the passive
+  // messages too once this adapter runs (#566).
+  assert.deepEqual(r.ops("seat.report").at(-1)?.params["capabilities"], {
+    push: ["turn", "passive"],
+    confirms: false,
+  });
 });
 
 test("stop ends the running batch and reports the instance exited", async (t) => {
@@ -601,7 +607,7 @@ test("a plugin session titled <line>:<seat> is listed and claimed, now and turn,
     session_id: S2,
     pid: null,
     host_env: {},
-    capabilities: { push: ["now", "turn"], confirms: true },
+    capabilities: { push: ["now", "turn", "passive"], confirms: true },
   });
   const ref = { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0 };
   // What a person is shown is passed on as it came (4.14).
@@ -806,10 +812,10 @@ test("the plugin away: no push; back: now and turn again", async (t) => {
   p.drop();
   await new Promise((x) => setTimeout(x, 20));
   await p.adapter.scanOnce();
-  assert.deepEqual(pushes(p), ["now,turn", ""]);
+  assert.deepEqual(pushes(p), ["now,turn,passive", ""]);
   await again(t, p, [S]);
   await eventually(() => pushes(p).length === 3);
-  assert.deepEqual(pushes(p), ["now,turn", "", "now,turn"]);
+  assert.deepEqual(pushes(p), ["now,turn,passive", "", "now,turn,passive"]);
 });
 
 // Fails if a session without batolin's tool is claimed by its title, or not listed as one that
@@ -832,13 +838,13 @@ test("a session without batolin's tool: not claimed, not pushed to, listed so", 
   say(null);
   await listed(undefined);
   await eventually(() => p.ops("adapter.claim").length === 1);
-  await eventually(() => pushes(p).join("|") === "now,turn");
+  await eventually(() => pushes(p).join("|") === "now,turn,passive");
   say(false);
   await listed("no_tool");
   await eventually(() => pushes(p).length === 2);
   say(true);
   await eventually(() => pushes(p).length === 3);
-  assert.deepEqual(pushes(p), ["now,turn", "", "now,turn"]);
+  assert.deepEqual(pushes(p), ["now,turn,passive", "", "now,turn,passive"]);
 });
 
 // Fails if a batch for a session whose plugin is away is answered failed before the local process
@@ -875,7 +881,7 @@ test("a batch the plugin never answers: unconfirmed", async (t) => {
   const instances = [{ ...ref, host_env: {} }];
   await p.adapter.onEvent({ event: "instances", instances, scan: [{}] });
   p.send({ type: "sessions", sessions: [{ session_id: S2, title: "default:review" }] });
-  await eventually(() => pushes(p).at(-1) === "now,turn");
+  await eventually(() => pushes(p).at(-1) === "now,turn,passive");
   p.setAnswer(() => ({ type: "nothing" }));
   await p.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "one" });
   assert.equal(p.got.filter((m) => m["type"] === "deliver").length, 1);
@@ -944,7 +950,7 @@ test("the plugin back in the middle of a scan: pushes only after the next", asyn
   await scan;
   assert.deepEqual(pushes(p), [""], "not judged yet");
   await p.adapter.scanOnce();
-  assert.deepEqual(pushes(p), ["", "now,turn"]);
+  assert.deepEqual(pushes(p), ["", "now,turn,passive"]);
 });
 
 test("a plugin of a DSH_HOME not taken in is disconnected, unanswered", async (t) => {
@@ -1346,7 +1352,11 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
       // As msg.publish answers: each seat it goes to.
       const to = params["reply_to"] === undefined ? ["orch", "dev"] : ["orch"];
       const deliveries = to.map((seat) => ({ seat, mode: "turn" }));
-      return { id: "01JABCDEFGHJKMNPQRSTVWXYZ0", deliveries };
+      const near = { limit: "line_day", left: 5, max: 100, resets_at: null };
+      return {
+        ...{ id: "01JABCDEFGHJKMNPQRSTVWXYZ0", deliveries },
+        ...(to.length === 1 ? { near_limit: near } : {}),
+      };
     }
     return {};
   });
@@ -1387,6 +1397,11 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
   const reply = await publish({ session_id: S2, action: "reply", id: "WXYZ0", text: "done" });
   // Whom it went to, for the tool's card: one seat, never a guess among several.
   assert.deepEqual([reply["to"], several["to"]], ["orch", undefined]);
+  // What the usage limits do to it (4.10), in words; nothing when there is plenty.
+  assert.deepEqual(
+    [reply["note"], several["note"]],
+    ["This computer has 5 of 100 wake-ups left today on line default.", undefined],
+  );
   const asked = p.ops("adapter.publish").map((o) => o.params);
   assert.deepEqual(asked, [
     { line: "default", seat: "review", instance: "2.1", subject: "seat.orch", body: "hi" },
@@ -1465,7 +1480,7 @@ test("join and leave: through adapter.join and adapter.leave", async (t) => {
   assert.deepEqual([known[0]?.session_id, known[0]?.host_env], [S1, env], "reported first");
   await until(() => p.ops("seat.report").length > 0);
   const report = p.ops("seat.report").at(-1)?.params;
-  assert.deepEqual(report?.["capabilities"], { push: ["now", "turn"], confirms: true });
+  assert.deepEqual(report?.["capabilities"], { push: ["now", "turn", "passive"], confirms: true });
   assert.equal((await ask({ action: "send", to: "qa", text: "hi" }))["ok"], true);
   answer = () => ({ left: { line: "team", seat: "dev" } });
   assert.deepEqual((await ask({ action: "leave" }))["left"], { line: "team", seat: "dev" });

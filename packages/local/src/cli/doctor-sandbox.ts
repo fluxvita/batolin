@@ -1,7 +1,7 @@
 // doctor's check of the declared dsh seats whose sandbox does not keep them from changing what
 // they run by (4.13): their working directory, where they may write, covers the home directory,
-// batolin's data directory or program, dsh's program or the seat's account; or is inside one of
-// those two directories. From 0.3.0 on such a seat is not started (4.8); said one release before.
+// batolin's data directory or program, dsh's program or the seat's account; or is inside the data
+// directory, the account, or what holds the modules batolin runs. From 0.3.0 on such a seat is not started (4.8); said one release before.
 
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -33,6 +33,14 @@ const inside = (path: string, dir: string) => path.startsWith(dir === sep ? sep 
 
 /** This batolin's program: its package's directory, and the Node.js that runs it. */
 const PROGRAM = [fileURLToPath(new URL("../..", import.meta.url)), process.execPath];
+/**
+ * Where the modules it runs are, its own and its protocol package's: `dist` of what is installed,
+ * `src` of a checkout. A seat that works in one of them changes what batolin loads next.
+ */
+const MODULES = [
+  fileURLToPath(new URL("..", import.meta.url)),
+  dirname(fileURLToPath(import.meta.resolve("@fluxvita/batolin-protocol/names.ts"))),
+];
 
 /** What of a seat's own setting the check goes by, beside config.json. */
 export interface SandboxPlaces {
@@ -44,6 +52,8 @@ export interface SandboxPlaces {
   dsh: string | null;
   /** This batolin's program. */
   program?: readonly string[];
+  /** The directories of the modules it runs. */
+  modules?: readonly string[];
 }
 
 /** The executable a seat's `argv[0]` runs, and the node beside it, as far as they are there. */
@@ -64,7 +74,7 @@ function hostProgram(
 }
 
 export function sandboxChecks(config: Config | null, o: SandboxPlaces): SandboxCheck[] {
-  const { env, dataDir, dsh, program = PROGRAM } = o;
+  const { env, dataDir, dsh, program = PROGRAM, modules = MODULES } = o;
   const home = env["HOME"] || homedir();
   return (config?.seats ?? []).flatMap(({ line, name, kind, start }) => {
     if (kind !== "dsh" || start === null) return [];
@@ -82,9 +92,14 @@ export function sandboxChecks(config: Config | null, o: SandboxPlaces): SandboxC
     const cwd = real(start.cwd);
     const covers = (path: string) => path === cwd || inside(path, cwd);
     const at = (what: string, path: string) => ({ what, path });
-    const places = [
+    // Those a seat may not work inside of either.
+    const whole = [
       at("batolin's data directory", real(dataDir)),
       at("dsh's settings and sessions", account),
+      ...modules.map((p) => at("batolin's own program", real(p))),
+    ];
+    const places = [
+      ...whole,
       ...program.map((p) => at("batolin's own program", real(p))),
       ...hostProgram(start.cwd, start.argv[0] ?? "dsh", its("PATH") ?? env["PATH"], dsh).map((p) =>
         at("dsh's own program", real(p)),
@@ -97,7 +112,7 @@ export function sandboxChecks(config: Config | null, o: SandboxPlaces): SandboxC
     const covered = covers(homes.path)
       ? homes
       : (places.filter((p) => covers(p.path)).sort((a, b) => a.path.length - b.path.length)[0] ??
-        places.slice(0, 2).find((p) => within(p.path)));
+        whole.find((p) => within(p.path)));
     if (covered === undefined) return [];
     const { what, path } = covered;
     const how = path === cwd ? "is" : inside(path, cwd) ? "contains" : "is inside";

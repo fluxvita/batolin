@@ -84,7 +84,7 @@ describe("adapter.join, adapter.leave", () => {
     const instance = s.store.identities.seat("team", "dev")?.instance;
     assert.deepEqual(r, {
       ...{ joined: true, line: "team", seat: "dev", instance: instance?.instance },
-      ...{ recorded: true, push: ["turn"], seats: [], seats_more: 0 },
+      ...{ recorded: true, push: ["turn", "passive"], seats: [], seats_more: 0 },
     });
     assert.equal(s.held("team:dev"), "a");
     const waits = ok(await s.ask("join", "b")) as Frame;

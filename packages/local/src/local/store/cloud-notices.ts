@@ -31,6 +31,14 @@ export interface Notice {
   method: string | null;
   /** confirm_key.added: which key, when the hub said (an older one does not). */
   key?: NoticeKey;
+  /** device.added on a LAN hub: which device, by which proposal; an older hub does not say. */
+  approval?: NoticeApproval;
+}
+
+/** The approval a device.added notice is of (5.11). */
+export interface NoticeApproval {
+  device_id: string;
+  proposal_id: string;
 }
 
 /** The confirm key a confirm_key.added notice is of (5.11). */
@@ -48,6 +56,9 @@ export interface KeptNotice extends Notice {
   received_at: number;
   shown_at: number | null;
 }
+
+/** How long an approval made on this device is remembered (5.11, initial value). */
+export const APPROVAL_RETENTION_MS = 30 * 24 * 3600 * 1000;
 
 /** How long a notice is kept: as long as the cloud keeps it (5.10, 90 days). */
 export const NOTICE_RETENTION_MS = 90 * 24 * 3600 * 1000;
@@ -80,6 +91,16 @@ export class CloudNotices {
         "UPDATE cloud_notices SET shown_at = ? WHERE device_id = ? AND seq = ? AND shown_at IS NULL",
       ),
       sweep: db.prepare("DELETE FROM cloud_notices WHERE received_at < ?"),
+      approve: db.prepare(
+        "INSERT OR REPLACE INTO own_approvals (proposal_id, device_id, confirm_key, at) VALUES (?, ?, ?, ?)",
+      ),
+      approved: db.prepare(
+        "SELECT 1 FROM own_approvals WHERE proposal_id = ? AND device_id = ? AND at >= ?",
+      ),
+      approvedKey: db.prepare(
+        "SELECT 1 FROM own_approvals WHERE device_id = ? AND confirm_key = ? AND at >= ?",
+      ),
+      sweepApprovals: db.prepare("DELETE FROM own_approvals WHERE at < ?"),
       latest: db.prepare(
         "SELECT MAX(at) AS at FROM cloud_notices WHERE device_id = ? AND event = ?",
       ),
@@ -107,7 +128,7 @@ export class CloudNotices {
       n.device_name,
       n.method,
       this.now(),
-      n.key === undefined ? null : JSON.stringify(n.key),
+      n.key === undefined && n.approval === undefined ? null : JSON.stringify(n.key ?? n.approval),
     );
     return Number(r.changes) > 0;
   }
@@ -176,10 +197,32 @@ export class CloudNotices {
       at: r["at"] as number,
       device_name: (r["device_name"] as string | null) ?? null,
       method: (r["method"] as Notice["method"]) ?? null,
-      ...(typeof r["key_json"] === "string" ? { key: JSON.parse(r["key_json"]) as NoticeKey } : {}),
+      ...more(r["event"], r["key_json"]),
       received_at: r["received_at"] as number,
       shown_at: null,
     }));
+  }
+
+  /** `a.device`, with its confirm key, was approved by `proposal`, confirmed here (5.11). */
+  recordApproval(proposal: string, a: { device: string; confirmKey: string }): void {
+    this.st("sweepApprovals").run(this.now() - APPROVAL_RETENTION_MS);
+    this.st("approve").run(proposal, a.device, a.confirmKey, this.now());
+  }
+
+  /**
+   * Whether `n` tells of a device approved right here, or of its first confirm key: by this
+   * device's own record alone, never by what the hub says of who did it. A hub tampered with would
+   * say just that.
+   */
+  approvedHere(n: Notice): boolean {
+    const since = this.now() - APPROVAL_RETENTION_MS;
+    if (n.event === "confirm_key.added") {
+      if (n.key?.first !== true) return false;
+      return this.st("approvedKey").get(n.key.device_id, n.key.key, since) !== undefined;
+    }
+    if (n.event !== "device.added" || n.approval === undefined) return false;
+    const { proposal_id, device_id } = n.approval;
+    return this.st("approved").get(proposal_id, device_id, since) !== undefined;
   }
 
   /** Marks these notices of `deviceId` shown. */
@@ -199,4 +242,12 @@ export class CloudNotices {
     const r = this.st("sweep").run(this.now() - NOTICE_RETENTION_MS);
     return Number(r.changes);
   }
+}
+
+/** What key_json holds, by the notice's event. */
+function more(event: unknown, json: unknown): Pick<Notice, "key" | "approval"> {
+  if (typeof json !== "string") return {};
+  return event === "device.added"
+    ? { approval: JSON.parse(json) as NoticeApproval }
+    : { key: JSON.parse(json) as NoticeKey };
 }
