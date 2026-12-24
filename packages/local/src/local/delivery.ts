@@ -674,9 +674,10 @@ export class Delivery {
    * when push can do them (otherwise they are the taker's); passive ones only go along, while
    * the seat is idle and its taker can take them, or its push can have them (4.14: they are the
    * next turn's, and are never pushed on their own). One mode per batch, now before turn,
-   * `external` apart, within the batch limit. A number: how long still they wait for more to go
-   * along (not when `released`). `urgent`: it holds only what does not wait (4.6), the rest
-   * waiting on.
+   * `external` apart, within the batch limit. For a host whose push has the passive ones, those
+   * of the other kind go in a batch of their own after it, in the same push (4.6). A number: how
+   * long still they wait for more to go along (not when `released`). `urgent`: it holds only what
+   * does not wait (4.6), the rest waiting on.
    */
   private nextPush(
     line: string,
@@ -722,6 +723,31 @@ export class Delivery {
       // Short ids (4.6, 0037), unique among the seat's line's messages.
       ...shortIds(store, line, seat),
     };
+    /** One batch of the first of `from` that fit in `max` bytes of JSON; null when none does. */
+    const fill = (from: readonly Candidate[], mode: DeliveryMode, max: number) => {
+      const taken: Candidate[] = [];
+      const blocks: string[] = [];
+      let blocksSize = 0;
+      for (const c of from) {
+        const block = formatBlock(
+          { message: c.message, mode: c.mode, late: c.row.again === 2 },
+          { ...options, recipient: seat },
+        );
+        this.formatted++;
+        if (block === null) continue;
+        const size = Buffer.byteLength(JSON.stringify(block)) - 2;
+        if (batchJsonSize(seat, line, mode, taken.length + 1, blocksSize + size) > max) break;
+        taken.push(c);
+        blocks.push(block);
+        blocksSize += size;
+      }
+      if (taken.length === 0) return null;
+      return {
+        taken,
+        text: joinBlocks(seat, line, blocks) as string,
+        size: batchJsonSize(seat, line, mode, taken.length, blocksSize),
+      };
+    };
     for (const mode of ["now", "turn"] as const) {
       for (const external of [false, true]) {
         const pushable = going.filter(
@@ -736,43 +762,36 @@ export class Delivery {
                 c.mode === "passive" && (originCategory(c.message) === "external") === external,
             )
           : [];
-        const current: { c: Candidate; block: string }[] = [];
-        let blocksSize = 0;
-        for (const c of [...pushable, ...along]) {
-          const block = formatBlock(
-            { message: c.message, mode: c.mode, late: c.row.again === 2 },
-            { ...options, recipient: seat },
-          );
-          this.formatted++;
-          if (block === null) continue;
-          const size = Buffer.byteLength(JSON.stringify(block)) - 2;
-          if (
-            batchJsonSize(seat, line, mode, current.length + 1, blocksSize + size) > LIMITS.batch
-          ) {
-            break;
-          }
-          current.push({ c, block });
-          blocksSize += size;
-        }
-        if (current.length === 0) continue;
+        const first = fill([...pushable, ...along], mode, LIMITS.batch);
+        if (first === null) continue;
+        // 4.6: what may not go in the same batch goes along as one of its own, after it, where
+        // nothing takes the passive ones at the turn's start (a hook takes them in batches).
+        const other =
+          idle && caps.push.includes("passive")
+            ? fill(
+                candidates.filter(
+                  (c) =>
+                    c.mode === "passive" && (originCategory(c.message) === "external") !== external,
+                ),
+                "passive",
+                LIMITS.batch - first.size - BETWEEN_BATCHES_JSON,
+              )
+            : null;
+        const current = [...first.taken, ...(other?.taken ?? [])];
         return {
           batch: {
-            ids: current.map((x) => x.c.row.messageId),
+            ids: current.map((c) => c.row.messageId),
             mode,
-            text: joinBlocks(
-              seat,
-              line,
-              current.map((x) => x.block),
-            ) as string,
+            text: other === null ? first.text : `${first.text}${BETWEEN_BATCHES}${other.text}`,
             shown: shownOf(
               line,
-              current.map((x) => x.c.message),
+              current.map((c) => c.message),
               options,
             ),
           },
-          handed: current.map((x) => ({ messageId: x.c.row.messageId, seat, mode: x.c.mode })),
+          handed: current.map((c) => ({ messageId: c.row.messageId, seat, mode: c.mode })),
           senders: [
-            ...new Set(current.filter((x) => x.c.mode !== "passive").map((x) => x.c.row.sender)),
+            ...new Set(current.filter((c) => c.mode !== "passive").map((c) => c.row.sender)),
           ],
           urgent,
         };
@@ -1142,6 +1161,13 @@ function hurried(waiting: readonly Candidate[]): Candidate[] {
   if (last.size === 0) return [];
   return waiting.filter((c, i) => i <= (last.get(of(c)) ?? -1) || c.row.attempts > 0);
 }
+
+/**
+ * Between the batches of one push (4.14 `deliver`): an empty line, as a block ends with its line's
+ * end; and its size in JSON.
+ */
+const BETWEEN_BATCHES = "\n";
+const BETWEEN_BATCHES_JSON = 2;
 
 /** A batch's size as inbox.take sends it: its JSON encoding (4.14). */
 function sizeOf(batch: Batch): number {
