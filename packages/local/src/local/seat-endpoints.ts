@@ -23,6 +23,9 @@ export interface SeatEndpointsOptions {
   pathMax?: number;
 }
 
+/** Why there is no endpoint (4.14 `reply_blocked`). */
+export type NoEndpoint = { blocked: "socket_path" } | { blocked: "socket_failed"; cause: string };
+
 interface Endpoint {
   path: string;
   server: Server;
@@ -39,16 +42,15 @@ export class SeatEndpoints {
 
   /**
    * Opens the endpoint of a launch; its real path, as a sandbox compares it, or why there is none:
-   * the path would be too long, or it could not be made (logged).
+   * the path would be too long, or it could not be made, with the cause.
    */
-  start(launch: string): { path: string } | { blocked: "socket_path" | "failed" } {
+  start(launch: string): { path: string } | NoEndpoint {
     this.stop(launch);
     let path: string;
     try {
       path = join(this.dir(), `${randomBytes(9).toString("hex")}.sock`);
     } catch (error) {
-      this.o.log(`seat endpoint: ${(error as Error).message}`);
-      return { blocked: "failed" };
+      return { blocked: "socket_failed", cause: (error as Error).message };
     }
     if (Buffer.byteLength(path) > (this.o.pathMax ?? SOCKET_PATH_MAX)) {
       return { blocked: "socket_path" };
@@ -69,8 +71,7 @@ export class SeatEndpoints {
       chmodSync(path, 0o600);
     } catch (error) {
       server.close();
-      this.o.log(`seat endpoint: ${(error as Error).message}`);
-      return { blocked: "failed" };
+      return { blocked: "socket_failed", cause: (error as Error).message };
     }
     this.open.set(launch, { path, server, sockets });
     return { path };
@@ -109,7 +110,10 @@ export class SeatEndpoints {
     }
   }
 
-  /** The directory, made for its owner only; a link in its place, or another's, is not used. */
+  /**
+   * The directory, made for its owner only. One that is there and is a link, another's, or open to
+   * others is neither used nor changed: whoever made it so may have something in it.
+   */
   private dir(): string {
     const dir = join(realpathSync.native(this.o.home), SEAT_SOCKETS);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -117,7 +121,9 @@ export class SeatEndpoints {
     if (!st.isDirectory() || st.uid !== process.getuid?.()) {
       throw new Error(`${dir} is not a directory of this user`);
     }
-    if ((st.mode & 0o777) !== 0o700) chmodSync(dir, 0o700);
+    if ((st.mode & 0o777) !== 0o700) {
+      throw new Error(`${dir} has mode ${(st.mode & 0o777).toString(8)}, not 700`);
+    }
     return dir;
   }
 }

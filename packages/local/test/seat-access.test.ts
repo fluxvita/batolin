@@ -9,16 +9,18 @@ import {
   type SandboxedLaunch,
   SeatAccess,
 } from "../src/local/seat-access.ts";
+import type { NoEndpoint } from "../src/local/seat-endpoints.ts";
 
-function rig(over: { platform?: NodeJS.Platform; start?: "failed" | "socket_path" } = {}) {
+function rig(over: { platform?: NodeJS.Platform; start?: NoEndpoint } = {}) {
   const open = new Map<string, string>();
   const shared = new Set<string>();
   const closed: string[] = [];
+  const failed: string[] = [];
   let n = 0;
   const access = new SeatAccess({
     endpoints: {
       start: (launch) => {
-        if (over.start !== undefined) return { blocked: over.start };
+        if (over.start !== undefined) return over.start;
         open.set(launch, `/s/${++n}.sock`);
         return { path: open.get(launch) as string };
       },
@@ -29,12 +31,13 @@ function rig(over: { platform?: NodeJS.Platform; start?: "failed" | "socket_path
     ownOnly: (line) => !shared.has(line),
     platform: over.platform ?? "darwin",
     onClosed: (l, why) => closed.push(`${l.line}/${l.seat} ${why}`),
+    onFailed: (l, cause) => failed.push(`${l.line}/${l.seat} ${cause}`),
   });
   const l = (launch: string, more: Partial<SandboxedLaunch> = {}): SandboxedLaunch => ({
     ...{ launch, line: "own", seat: "coder", kind: "codex", permission_mode: null, options: {} },
     ...more,
   });
-  return { access, open, shared, closed, l };
+  return { access, open, shared, closed, failed, l };
 }
 const option = (batolin_socket: string) => ({ options: { batolin_socket } });
 
@@ -73,10 +76,18 @@ test("with other people on the line: none, but where the seat's declaration allo
 test("where it cannot be: the reason", () => {
   const linux = rig({ platform: "linux" });
   assert.equal(linux.access.open(linux.l("L1", option("allow")))?.blocked, "platform");
-  for (const start of ["failed", "socket_path"] as const) {
-    const r = rig({ start });
-    assert.deepEqual(r.access.open(r.l("L1")), { socket: null, blocked: "socket_path" });
+  const long = rig({ start: { blocked: "socket_path" } });
+  assert.deepEqual(long.access.open(long.l("L1")), { socket: null, blocked: "socket_path" });
+  assert.deepEqual(long.failed, []);
+  // Told once with its cause, and tried again at the next launch only.
+  const broken = rig({ start: { blocked: "socket_failed", cause: "no room" } });
+  for (let i = 0; i < 2; i++) {
+    const got = broken.access.open(broken.l("L1"));
+    assert.deepEqual(got, { socket: null, blocked: "socket_failed" });
   }
+  assert.deepEqual(broken.failed, ["own/coder no room"]);
+  broken.access.open(broken.l("L2"));
+  assert.equal(broken.failed.length, 2);
 });
 
 // Fails if somebody joins the line and the session can still send there, a seat elsewhere is cut

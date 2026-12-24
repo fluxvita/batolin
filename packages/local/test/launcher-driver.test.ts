@@ -364,6 +364,7 @@ function withAccess(w: World, over: { shared?: () => boolean } = {}) {
     ownOnly: () => over.shared?.() !== true,
     platform: "darwin",
     onClosed: () => {},
+    onFailed: () => {},
   });
   const l = w.launcher();
   l.useSeatAccess(access);

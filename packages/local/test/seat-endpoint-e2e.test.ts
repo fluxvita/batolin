@@ -250,4 +250,23 @@ test("a seat batolin starts: its launch's endpoint, until somebody joins the lin
   await until(() => session.closed && !existsSync(path));
   assert.deepEqual([batch()?.seat_socket, batch()?.reply_blocked], [null, "collaborators"]);
   assert.equal(local.launcher?.replyBlocked("default", "coder", instance), "collaborators");
+  // Said to the session, and recorded; not who joined, nor how it is allowed again.
+  const events = store.events().filter((e) => e.reason === "reply_blocked");
+  assert.deepEqual(
+    events.map((e) => [e.type, e.line, e.seat, e.message]),
+    [["degraded", "default", "coder", "collaborators"]],
+  );
+  const person = await sb.raw();
+  t.after(() => person.close());
+  await person.helloReply();
+  const queued = ok(await person.request("queue.list", { seat: "coder" })) as unknown as {
+    message: { body: string };
+  }[];
+  const told = queued.map((q) => q.message.body).filter((b) => b.includes("sandbox"));
+  assert.equal(told.length, 1);
+  assert.match(
+    told[0] ?? "",
+    /^other people take part in line default now\. .*allow it again\.\n$/,
+  );
+  assert.doesNotMatch(told[0] ?? "", /bob|batolin_socket|corp:/i);
 });

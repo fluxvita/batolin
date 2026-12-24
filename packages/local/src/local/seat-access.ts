@@ -7,7 +7,12 @@ import type { SeatEndpoints } from "./seat-endpoints.ts";
 import type { CloudLines } from "./store/cloud-lines.ts";
 
 /** Why such a session cannot reach batolin (4.14 `reply_blocked`). */
-export type ReplyBlocked = "declared" | "collaborators" | "platform" | "socket_path";
+export type ReplyBlocked =
+  | "declared"
+  | "collaborators"
+  | "platform"
+  | "socket_path"
+  | "socket_failed";
 
 /** `start.options.batolin_socket` (4.11): over the default, either way. */
 export const SOCKET_OPTION = "batolin_socket";
@@ -31,6 +36,8 @@ export interface SeatAccessOptions {
   platform?: NodeJS.Platform;
   /** One that was open is closed: other people are on its line now. */
   onClosed(l: SandboxedLaunch, why: ReplyBlocked): void;
+  /** One could not be made (`socket_failed`), and why. */
+  onFailed(l: SandboxedLaunch, cause: string): void;
 }
 
 export interface Access {
@@ -77,8 +84,8 @@ export class SeatAccess {
     }
     const policy = this.refusal(l);
     const r = policy === null ? this.o.endpoints.start(l.launch) : { blocked: policy };
-    // One that could not be made is, to the person, as one whose path will not do: the log has why.
-    const blocked = "path" in r ? null : r.blocked === "failed" ? "socket_path" : r.blocked;
+    const blocked = "path" in r ? null : r.blocked;
+    if ("cause" in r) this.o.onFailed(l, r.cause);
     this.known.set(l.launch, { l, blocked });
     return { socket: "path" in r ? r.path : null, blocked };
   }

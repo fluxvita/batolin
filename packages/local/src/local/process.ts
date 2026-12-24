@@ -1322,7 +1322,7 @@ export class LocalProcess {
       log: (line) => log.write(line),
     });
     if (store !== null && this.launcher != null) {
-      const access = this.seatAccess(store);
+      const access = this.seatAccess(store, messages);
       this.launcher.useSeatAccess(access);
       // Somebody joins a line: what a sandboxed session there could send, it no longer can (4.11).
       store.cloudLines.onLineChanged((line) => access.recheck(line));
@@ -1330,14 +1330,23 @@ export class LocalProcess {
   }
 
   /** When a sandboxed seat's session may reach batolin (4.11, decision 0044). */
-  private seatAccess(store: Store): SeatAccess {
+  private seatAccess(store: Store, messages: Messages | null): SeatAccess {
     const lines = store.cloudLines;
+    // Doctor reads the cause here (4.14).
+    const record = (l: { line: string; seat: string }, cause: string) =>
+      store.appendEvent({
+        ...{ ts: new Date().toISOString(), type: "degraded", line: l.line, seat: l.seat },
+        ...{ reason: "reply_blocked", message: cause },
+      });
     return new SeatAccess({
       endpoints: this.seatEndpoints,
       needs: (host, mode) => needsEndpoint(this.declarations.get(host)?.seat_socket_modes, mode),
       ownOnly: (line) => ownOnly(lines, line),
-      onClosed: (l, why) =>
-        this.log.write(`${l.line}/${l.seat}: its session no longer reaches batolin: ${why}`),
+      onClosed: (l, why) => {
+        record(l, why);
+        messages?.replyClosedNotice(l.line, l.seat);
+      },
+      onFailed: record,
     });
   }
 

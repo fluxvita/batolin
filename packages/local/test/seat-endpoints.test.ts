@@ -117,12 +117,20 @@ test("none where the path is too long, or its directory is not one of ours", (t)
   const r = rig(t);
   mkdirSync(join(r.home, "elsewhere"));
   symlinkSync(join(r.home, "elsewhere"), join(r.home, "s"));
-  assert.deepEqual(r.e.start("L1"), { blocked: "failed" });
-  assert.match(r.logs.join(), /is not a directory of this user/);
+  const refused = (x: ReturnType<typeof rig>, cause: RegExp) => {
+    const got = x.e.start("L1");
+    assert.ok("cause" in got, JSON.stringify(got));
+    assert.equal(got.blocked, "socket_failed");
+    assert.match(got.cause, cause);
+  };
+  refused(r, /is not a directory of this user/);
   assert.deepEqual(readdirSync(join(r.home, "elsewhere")), []);
+  // Left as it is found, and used once it is right.
   const open = rig(t);
   mkdirSync(join(open.home, "s"));
   chmodSync(join(open.home, "s"), 0o755);
+  refused(open, /has mode 755, not 700/);
+  assert.equal(statSync(join(open.home, "s")).mode & 0o777, 0o755);
+  chmodSync(join(open.home, "s"), 0o700);
   open.start("L1");
-  assert.equal(statSync(join(open.home, "s")).mode & 0o777, 0o700);
 });

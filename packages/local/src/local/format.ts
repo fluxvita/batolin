@@ -534,6 +534,11 @@ export type Notice =
     }
   /** Its line joined, this seat's name could not be registered there yet: retried (5.0). */
   | { kind: "registration_retrying"; seat: string; line: string; code: string }
+  /**
+   * Somebody else takes part in its line now, so its session, in a sandbox, no longer reaches
+   * batolin (4.11, decision 0044). Who, and how it is allowed again, is for the person.
+   */
+  | { kind: "reply_closed"; seat: string; line: string }
   /** A session was taken for this seat (4.6, 4.13 as of !270): which seat it is now. */
   | { kind: "claimed"; seat: string; line: string }
   /**
@@ -585,6 +590,16 @@ export function notice(
         body:
           `message ${n.id} could not be put into this session after ${n.attempts} attempts; ` +
           `it will not be delivered again. Read it with: batolin msg get ${n.id}\n`,
+      };
+    case "reply_closed":
+      if (!isName(n.line)) throw new Error(`not a line name: ${n.line}`);
+      return {
+        subject: inbox,
+        body:
+          `other people take part in line ${n.line} now. This session runs in a sandbox, and from ` +
+          "now on cannot reach batolin: messages still arrive, but batolin send, reply and every " +
+          "other batolin command fail. Do not look for another way to reach it. Say what you have " +
+          "to say in your answer here; your user decides whether to allow it again.\n",
       };
     case "subscription_removed":
       if (!isPattern(n.pattern)) throw new Error(`not a pattern: ${n.pattern}`);
