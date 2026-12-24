@@ -19,8 +19,10 @@ interface Shown {
   revoked: boolean;
 }
 
-/** A content's time (5.10: `created`, `exp` are Unix seconds), as RFC 3339. */
-/** A time as the person's clock shows it, with its date when that is not today. */
+/**
+ * A content's time (5.10: `created`, `exp` are Unix seconds) as the person's clock shows it, with
+ * its date when that is not today.
+ */
 const time = (s: unknown) => {
   if (typeof s !== "number" || !Number.isFinite(s)) return "?";
   const [at, today] = [new Date(s * 1000), new Date()];
