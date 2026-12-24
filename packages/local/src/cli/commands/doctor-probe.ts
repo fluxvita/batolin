@@ -22,6 +22,7 @@ import { BASE_VARIABLES } from "../../env.ts";
 import { readOwnFile } from "../../files.ts";
 import { checkHome, resolveHome } from "../../home.ts";
 import { validateConfig } from "../../protocol/config.ts";
+import { yesNo } from "../asking.ts";
 import { type CommandContext, EXIT, type OptionValues, UsageError } from "../command.ts";
 import { formatProblems } from "./rules.ts";
 
@@ -58,39 +59,6 @@ export function probeTimeouts(totalMs: number): ProbeTimeouts & { appearMs: numb
     // Fixed, whatever the budget: a hook slow to start must not let a late write pass.
     marginMs: PROBE_MARGIN_MS,
   };
-}
-
-/** Asks on the terminal; true for y or yes. */
-async function confirm(ctx: CommandContext): Promise<boolean> {
-  ctx.stderr.write(
-    "doctor --probe starts a test Claude Code session, which uses some of your usage. Continue? [y/N] ",
-  );
-  // Ctrl-C at the prompt is a no.
-  const line = await new Promise<string>((resolve) => {
-    let text = "";
-    const onData = (chunk: Buffer | string) => {
-      text += String(chunk);
-      if (text.includes("\n")) done();
-    };
-    const onAbort = () => {
-      text = "";
-      done();
-    };
-    const done = () => {
-      ctx.stdin.off("data", onData);
-      ctx.stdin.off("end", done);
-      ctx.signal.removeEventListener("abort", onAbort);
-      ctx.stdin.pause();
-      resolve(text);
-    };
-    if (ctx.signal.aborted) return resolve("");
-    ctx.stdin.on("data", onData);
-    ctx.stdin.on("end", done);
-    ctx.signal.addEventListener("abort", onAbort);
-    // One question before may have paused it, and listening alone does not start it again.
-    ctx.stdin.resume();
-  });
-  return /^\s*y(es)?\s*$/i.test(line.split("\n")[0] ?? "");
 }
 
 /** The outcomes of 4.11: passed 0, not_supported 5, step_failed 5, declined 0. */
@@ -157,7 +125,13 @@ export async function doctorProbe(ctx: CommandContext, values: OptionValues): Pr
   const interactive = (ctx.stdin as { isTTY?: boolean }).isTTY === true;
   if (values["yes"] !== true) {
     if (!interactive) throw new UsageError("--probe needs --yes when not run in a terminal");
-    if (!(await confirm(ctx))) return report({ outcome: "declined" });
+    if (
+      !(await yesNo(
+        ctx,
+        "doctor --probe starts a test Claude Code session, which uses some of your usage. Continue?",
+      ))
+    )
+      return report({ outcome: "declined" });
   }
 
   // Operators only (4.13): the local process identifies the caller.

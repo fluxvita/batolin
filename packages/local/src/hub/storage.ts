@@ -5,7 +5,7 @@
 // converts a database of the single chain from before (the public deployment's storage).
 
 import type { DatabaseSync } from "node:sqlite";
-import { StoreError } from "../sqlite.ts";
+import { runSteps, StoreError } from "../sqlite.ts";
 
 /** Version 1 records only when the database was created: the schemas come with their steps. */
 export const CREATED = `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
@@ -491,38 +491,36 @@ export interface MetaChain {
 }
 
 /**
- * Runs `chain` on `db` from its count on: each step and its count in one transaction. Throws
- * StoreError for a count newer than the steps, or a step that fails (rolled back).
+ * Runs `chain` on `db` from its count on (runSteps: all of it or nothing). Throws StoreError for
+ * a count newer than the steps, or a step that fails (rolled back).
  */
 export function migrateChain(db: DatabaseSync, path: string, chain: MetaChain): void {
-  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(chain.key) as
-    | { value: string }
-    | undefined;
-  const version = row === undefined ? 0 : Number(row.value);
-  // A count that is not a whole number from 0 (a meta row written by hand, say) is not skipped.
-  if (row !== undefined && (!/^(0|[1-9]\d*)$/.test(row.value) || !Number.isSafeInteger(version))) {
-    throw new StoreError(
-      `${path} has ${chain.name} schema version ${JSON.stringify(row.value)}, not a count of steps`,
-    );
-  }
-  if (version > chain.steps.length) {
-    throw new StoreError(
-      `${path} has ${chain.name} schema version ${version}, newer than this batolin knows`,
-    );
-  }
-  for (let v = version; v < chain.steps.length; v++) {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      db.exec(chain.steps[v] as string);
+  runSteps(db, path, {
+    steps: chain.steps,
+    count: () => {
+      const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(chain.key) as
+        | { value: string }
+        | undefined;
+      if (row === undefined) return 0;
+      const version = Number(row.value);
+      // A count that is not a whole number from 0 (a meta row written by hand, say) is not skipped.
+      if (!/^(0|[1-9]\d*)$/.test(row.value) || !Number.isSafeInteger(version)) {
+        throw new StoreError(
+          `${path} has ${chain.name} schema version ${JSON.stringify(row.value)}, not a count of steps`,
+        );
+      }
+      if (version > chain.steps.length) {
+        throw new StoreError(
+          `${path} has ${chain.name} schema version ${version}, newer than this batolin knows`,
+        );
+      }
+      return version;
+    },
+    ran: (version) => {
       db.prepare(
         "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-      ).run(chain.key, String(v + 1));
-      db.exec("COMMIT");
-    } catch (err) {
-      db.exec("ROLLBACK");
-      throw new StoreError(
-        `migrating ${path} to ${chain.name} version ${v + 1} failed: ${(err as Error).message}`,
-      );
-    }
-  }
+      ).run(chain.key, String(version));
+    },
+    named: `${chain.name} version`,
+  });
 }

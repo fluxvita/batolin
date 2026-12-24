@@ -16,6 +16,7 @@ import { dirname, join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { stripVTControlCharacters } from "node:util";
+import { declaration as dshDeclaration } from "../src/adapters/dsh/declaration.ts";
 import type { CommandContext } from "../src/cli/command.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { decline, isDeclined } from "../src/cli/commands/several.ts";
@@ -1254,10 +1255,46 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
     assert.equal(version(), VERSION);
     version("0.1.0");
     const said = (await cli(["start", "--yes", "--exe", `dsh=${dsh}`], s.env)).stdout;
+    assert.match(said, /plugin in web is updated from 0\.1\.0 to \S+\n/);
+    // One is open, and has not come back when start ends: it may go on with the old one (#630).
+    version("0.1.0");
+    const row = {
+      ...{ ppid: 1, uid: process.getuid?.() ?? 0, start: null, exe: "node" },
+      args: "node /x/node_modules/@deepseek-ai/dsh/lib/bin.js --profile web",
+    };
+    const seen: string[] = [];
+    const stdout = new PassThrough();
+    stdout.on("data", (d: Buffer) => seen.push(d.toString()));
+    const deps = {
+      ...NO_PROCESSES,
+      processes: async () => new Map([[101, row]]),
+      openAgainMs: 300,
+    };
+    const io = { env: s.env, stdin: Readable.from([]), stdout, stderr: new PassThrough() };
+    const commands = TEST_COMMANDS.map((c) => (c.name === "start" ? startCommand(deps) : c));
+    await main(["start", "--yes", "--exe", `dsh=${dsh}`], io, commands);
+    assert.match(seen.join(""), /a dsh that is open may still run batolin's older plugin: restart/);
+    // No dsh is open: nothing of restarting one. With one that goes on with the old plugin, a line.
+    assert.doesNotMatch(said, /restart/);
+    const conn = await s.sb.raw();
+    const hello = { client: { kind: "adapter", version: "1" }, adapter: dshDeclaration() };
+    assert.equal((await conn.helloReply(hello))["ok"], true);
+    assert.equal((await conn.request("adapter.attach"))["ok"], true);
+    const old = { version: "0.1.0", profile: "web", home: join(s.home, ".dsh"), refused: false };
+    const report = { sessions: [], listed: [], host_plugins: [old] };
+    assert.equal((await conn.request("adapter.sessions", report))["ok"], true);
+    const open = (await cli(["start", "--yes", "--exe", `dsh=${dsh}`], s.env)).stdout;
     assert.match(
-      said,
-      /plugin in web is updated from 0\.1\.0 to \S+: restart dsh with that profile/,
+      open,
+      /dsh \(profile web\) still runs batolin's plugin 0\.1\.0: restart it to load \S+\n/,
     );
+    const doctor = (await cli(["doctor", "--json"], s.env)).stdout;
+    const checks = JSON.parse(doctor).checks as { code: string; level: string }[];
+    assert.deepEqual(
+      checks.filter((c) => c.code.startsWith("plugin_not_reloaded")).map((c) => c.level),
+      ["info"],
+    );
+    conn.close();
     rmSync(join(profiles, "web", "node_modules"), { recursive: true });
     assert.deepEqual(await start(), { profiles: is("installed"), ran: "" }, "taken out by hand");
     // What dsh did, as found there afterwards and not as it says.
@@ -1691,8 +1728,8 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
         /Stopped here[\s\S]*Not done: the hub on this computer; a line to share/,
       );
       assert.doesNotMatch(term.out(), /has no hub|Next: /);
-      // Ctrl-C at a line typed is the signal's; in raw mode (the passphrase) it is a key.
-      assert.equal(code, what === "Ctrl-C at the question" ? 130 : EXIT.ok, term.out());
+      // In raw mode Ctrl-C is a key, at the question as at the passphrase.
+      assert.equal(code, EXIT.ok, term.out());
     });
   }
 
@@ -1712,6 +1749,11 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
     assert.ok(code === EXIT.ok || code === EXIT.problems, `${code}\n${term.out()}`);
     assert.match(s.calls(), /plugin --profile tui add file:/);
+    // Put in for the first time: an open dsh is not connected yet, so it is said right there.
+    assert.match(
+      flat(term.out()),
+      /plugin is in tui: a dsh that is open with it loads it once you/,
+    );
     assert.doesNotMatch(s.calls(), /--profile web/);
     // One no window is opened with is not offered, nor batolin's own (seat add does).
     assert.doesNotMatch(term.out(), /headless|for the seats batolin starts/);

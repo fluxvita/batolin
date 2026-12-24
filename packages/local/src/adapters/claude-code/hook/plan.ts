@@ -13,6 +13,7 @@
 //   answered `not_allowed` and the hook outputs nothing.
 // - Not inside a Claude Code session at all: do nothing.
 
+import { markersIn } from "../../../markers.ts";
 import { HOST, SESSION_ENV } from "../declaration.ts";
 import {
   type BackgroundByType,
@@ -81,10 +82,14 @@ export type HookRequest =
         tool_done?: string;
       };
       capabilities?: { take: ("passive" | "turn")[] };
+      /** With turn: start: the markers of the messages that went in (4.14 "结束"). */
+      entered?: string[];
     }
   | { op: "inbox.take"; at: "turn_start"; max_bytes: number }
   | { op: "seat.register"; name: string; via: "env" }
-  | { op: "session.cleared" };
+  | { op: "session.cleared" }
+  /** Whether to remind the conversation that it waits no more in its window (4.11, Antigravity). */
+  | { op: "seat.listen"; due: true };
 
 export interface HookPlan {
   hello: Hello;
@@ -223,7 +228,12 @@ export function planHook(ctx: PlanContext): HookPlan | null {
           // The hook is the side that takes, so it reports `take` (4.14 "能力": `take` is believed
           // only from the side that calls `inbox.take`; without it `passive` falls to `hold`,
           // 4.11). Never `push`: a seat's own connection may not report it. Once per turn.
-          { op: "seat.report", seq, observed, capabilities: { take: ["passive"] } },
+          // `entered`: which pushed messages went in, by their markers, never the text itself. The
+          // event fires also for what goes into a turn that is running (#613).
+          {
+            ...{ op: "seat.report", seq, observed, capabilities: { take: ["passive"] } },
+            ...(input.prompt === null ? {} : { entered: markersIn(input.prompt) }),
+          },
           { op: "inbox.take", at: "turn_start", max_bytes: ctx.maxTakeBytes },
         ],
       };

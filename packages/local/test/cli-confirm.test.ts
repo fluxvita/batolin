@@ -226,7 +226,7 @@ describe("the confirm page (5.10's contents, 5.11)", () => {
     }).join("\n");
     assert.ok(!page.includes("\u001b"), page);
     assert.match(page, /revoke device "lap\?top"/);
-    assert.match(page, /2027-01-15T08:00:00\.000Z/);
+    assert.match(page, /asked for at 2027-01-1\d \d\d:\d\d, open until 2027-/);
     const rules = (o: Record<string, unknown>) => JSON.stringify({ v: 2, ...o });
     const lines = confirmPage({
       proposal_id: "p",

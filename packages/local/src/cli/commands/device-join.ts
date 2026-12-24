@@ -33,11 +33,11 @@ import { readDeviceKey } from "../../device-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { DEFAULT_PORT } from "../../hub/lan/addresses.ts";
 import { discover, type Found } from "../../hub/lan/mdns/service.ts";
-import { CHECK_CODE, pickOne } from "../asking.ts";
+import { CHECK_CODE, pickOne, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import type { Question } from "../look.ts";
 import { askPassphrase } from "../passphrase.ts";
-import { type Terminal, typeLine, visible } from "../picker.ts";
+import { visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
 
 /** How long to wait for the local process to connect, by default (seconds). */
@@ -395,16 +395,10 @@ async function joinLanCommand(
         account,
         ...(had === undefined ? {} : { rejoin: had }),
         recognize: async (approvedInto) => {
-          const term: Terminal = {
-            input: ctx.stdin as Terminal["input"],
-            output: ctx.stdout,
-            signal: ctx.signal,
-          };
-          const answer = await typeLine(
-            term,
-            `This device was approved into the account ${approvedInto}. Is it yours? [y/N] `,
+          return yesNo(
+            ctx,
+            `This device was approved into the account ${approvedInto}. Is it yours?`,
           );
-          return typeof answer === "string" && /^y(es)?$/i.test(answer);
         },
         signal: ctx.signal,
         onPending: (p) => ctx.emit({ state: "pending", ...p }, () => lanPendingText(p)),

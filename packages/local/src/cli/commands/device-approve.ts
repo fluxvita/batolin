@@ -12,11 +12,11 @@
 // checked here against 5.10's form first, so a typo of the form is not one of them.
 
 import { RequestError } from "../../client.ts";
-import { CHECK_CODE, pickOne } from "../asking.ts";
+import { CHECK_CODE, pickOne, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, lanDevice, pendingContent } from "../confirming.ts";
-import { type Terminal, typeLine, visible } from "../picker.ts";
+import { visible } from "../picker.ts";
 
 /** A user code's letters (5.10): consonants only. */
 const LETTERS = /^[BCDFGHJKLMNPQRSTVWXZ]{8}$/;
@@ -41,17 +41,6 @@ export interface ApproveDeps {
 const tty = (ctx: CommandContext) =>
   (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
   (ctx.stdout as { isTTY?: boolean }).isTTY === true;
-
-/** Asks in the terminal: yes only for y or yes (any case); anything else, or giving up, is no. */
-export async function askInTerminal(ctx: CommandContext, question: string): Promise<boolean> {
-  const term: Terminal = {
-    input: ctx.stdin as Terminal["input"],
-    output: ctx.stdout,
-    signal: ctx.signal,
-  };
-  const answer = await typeLine(term, `${question} [y/N] `);
-  return typeof answer === "string" && /^y(es)?$/i.test(answer);
-}
 
 /** A user code as typed (any case, with or without the hyphen) in its shown form, or null. */
 export function userCodeOf(typed: string): string | null {
@@ -103,7 +92,7 @@ export function deviceApproveCommand(deps: ApproveDeps = {}): Command {
       if (positionals.length > 1) {
         throw new UsageError("takes the user code the new device shows, or nothing");
       }
-      const ask = deps.ask ?? (tty(ctx) ? askInTerminal : null);
+      const ask = deps.ask ?? (tty(ctx) ? yesNo : null);
       if (ask === null) {
         throw new UsageError(
           "not in a terminal: approving a device is comparing its check code, which a person does",
@@ -177,7 +166,7 @@ async function decideApproval(
 ): Promise<number> {
   // What is shown and asked about is the proposal's content: what is signed.
   const content = await pendingContent(d.control, id, "approve", "device.approve");
-  ctx.stderr.write(`${confirmPage(content).join("\n")}\n\n${CHECK_CODE}\n\n`);
+  ctx.stderr.write(`${confirmPage(content).join("\n")}\n\n${CHECK_CODE}\n`);
   const params = (content["params"] ?? {}) as Record<string, unknown>;
   let yes = false;
   try {
