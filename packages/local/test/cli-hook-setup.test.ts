@@ -1066,4 +1066,27 @@ describe("batolin account allow-batolin", () => {
     assert.deepEqual(results(back.stdout), ["taken_back"], back.stderr);
     assert.equal(allowIn(s.file), undefined);
   });
+
+  // Fails if the entry is written although it could not be recorded (--undo would then leave it as
+  // the person's); or if a record stays of one that was not written: the same entry, added by the
+  // person later, would be taken out as batolin's.
+  it("recorded first; no entry without its record, no record without its entry", async (t) => {
+    const s = await serve(t);
+    t.after(() => {
+      delete writeDirForTests.beforeWrite;
+    });
+    writeDirForTests.beforeWrite = () => writeFileSync(s.file, '{"model": "opus"}');
+    const changed = await run([...ALLOW, "--yes", "--json"], s.env);
+    assert.deepEqual([changed.code, results(changed.stdout)], [EXIT.error, ["failed"]]);
+    assert.deepEqual(file(s.sb.home, "allowed.json")?.["dirs"], []);
+    assert.equal(allowIn(s.file), undefined);
+    delete writeDirForTests.beforeWrite;
+    // Not to be written: its temporary file cannot be made in the data directory.
+    chmodSync(s.sb.home, 0o500);
+    const unrecorded = await run([...ALLOW, "--yes", "--json"], s.env);
+    chmodSync(s.sb.home, 0o700);
+    assert.deepEqual([unrecorded.code, results(unrecorded.stdout)], [EXIT.error, ["failed"]]);
+    assert.match(unrecorded.stdout, /could not be written first/);
+    assert.equal(allowIn(s.file), undefined);
+  });
 });
