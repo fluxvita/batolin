@@ -8,6 +8,8 @@ import { PassThrough, Readable } from "node:stream";
 import { type TestContext, test } from "node:test";
 import { declaration as agy } from "../src/adapters/antigravity/declaration.ts";
 import { main } from "../src/cli/main.ts";
+import type { Adapters } from "../src/local/adapters.ts";
+import { HookTurns } from "../src/local/look-for.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import type { Store } from "../src/local/store/store.ts";
@@ -107,12 +109,16 @@ async function rig(t: TestContext, adapterConfig: object = {}, declared = agy())
     return clock;
   };
   const snapshots = new ProcessSnapshots({ now, read: async () => table });
-  const local = inProcessWithStore(t, sb, (store) => ({
-    ...localParts(sb.paths, store, () => {}),
-    snapshots,
-  }));
-  await local.start(identity(sb.home));
-  const store = local.store as Store;
+  const up = async () => {
+    const local = inProcessWithStore(t, sb, (store) => ({
+      ...localParts(sb.paths, store, () => {}),
+      snapshots,
+    }));
+    await local.start(identity(sb.home));
+    return local;
+  };
+  let local = await up();
+  let store = local.store as Store;
   const attach = async () => {
     const conn = await sb.raw();
     t.after(() => conn.close());
@@ -134,7 +140,21 @@ async function rig(t: TestContext, adapterConfig: object = {}, declared = agy())
     return conn;
   };
   return {
-    ...{ store, attach, a, session, inside },
+    ...{ attach, a, session, inside },
+    get store() {
+      return store;
+    },
+    /** batolin stopped and started again: what it had in memory is gone. */
+    restart: async () => {
+      a.conn.close();
+      await local.stop();
+      local = await up();
+      store = local.store as Store;
+    },
+    /** As in use: what is not listed just after the adapter came is not known yet (4.2). */
+    settle: (ms: number) => {
+      (local.adapters as Adapters).settleMs = ms;
+    },
     list: async (...ids: string[]) =>
       ok(
         await a.conn.request("adapter.sessions", {
@@ -248,6 +268,58 @@ test("listed only later: not known yet, then as any other", async (t) => {
   await s.list(ID);
   ok(await (await s.inside(300, ID)).request("session.leave"));
   assert.equal(await attachAgain(), undefined);
+});
+
+// Fails if one that waits for a seat loses its place because batolin, or only its adapter, was
+// started again: the adapter's first list is without it, and it is asked for by its record alone,
+// whatever its process says by now.
+for (const what of ["batolin", "its adapter"]) {
+  test(`one that waits, ${what} started again: asked for again, its place kept`, async (t) => {
+    const s = await rig(t);
+    await s.list();
+    const first = s.join(300, ID);
+    await s.asked();
+    await s.list(ID);
+    ok(await first);
+    const second = s.join(310, OTHER);
+    await s.asked();
+    await s.list(ID, OTHER);
+    assert.equal((ok(await second) as Record<string, unknown>)["waiting"], true);
+    if (what === "batolin") await s.restart();
+    else {
+      s.a.conn.close();
+      await new Promise((x) => setTimeout(x, 50));
+    }
+    s.settle(60_000);
+    s.a.conn = await s.attach();
+    const asked = [await s.asked(), await s.asked()];
+    assert.deepEqual(asked.map((e) => [e?.["session_id"], e?.["by"], e?.["pid"]]).sort(), [
+      [OTHER, "joined", undefined],
+      [ID, "joined", undefined],
+    ]);
+    await s.list(ID);
+    await s.list(ID);
+    assert.equal(s.record(OTHER)?.supersededBy, null);
+    await s.list(ID, OTHER);
+    ok(await (await s.inside(300, ID)).request("session.leave"));
+    assert.equal(s.held(), OTHER);
+  });
+}
+
+// Fails if what batolin's hook said in a process is taken for another that has its pid by now; or if
+// a session batolin started is asked for (its adapter has it, and it stays the seat it is).
+test("not by a reused pid; not one that batolin started", async (t) => {
+  const turns = new HookTurns();
+  turns.ran(200, 1_000_000, ID);
+  assert.equal(turns.of(200, 1_000_500), ID);
+  assert.equal(turns.of(200, 1_060_000), null);
+  const s = await rig(t);
+  await s.list();
+  const { identities } = s.store;
+  const started = identities.startedSession.bind(identities);
+  identities.startedSession = (h, id) => id === ID || started(h, id);
+  await s.join(300, ID);
+  assert.equal(await s.asked(50), null);
 });
 
 // Fails if an adapter that leaves it out of two complete lists is not taken to decline (the join

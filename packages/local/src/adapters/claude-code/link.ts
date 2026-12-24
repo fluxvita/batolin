@@ -49,13 +49,14 @@ export type AdapterEvent =
   | { event: "transcript.close"; tid: string }
   | { event: "end"; reason?: string };
 
-/** 4.14 `look_for`; `by`: the local process knows from batolin's hook that the process runs it. */
-export interface LookForEvent {
-  session_id: string;
-  pid: number;
-  started_at: number;
-  by?: "hook";
-}
+/**
+ * 4.14 `look_for`: a session that joins, with its caller's host process; `by` "hook": the local
+ * process knows from batolin's hook that the process runs it. Or one that joined before ("joined"),
+ * its process checked then: it only has to be there still.
+ */
+export type LookForEvent =
+  | { session_id: string; pid: number; started_at: number; by?: "hook" }
+  | { session_id: string; by: "joined" };
 
 /** 4.14 `transcript.open`: read this instance's record, the last `tail` entries, then follow. */
 export interface TranscriptOpen {

@@ -15,6 +15,8 @@ export const LOOK_WAIT_MS = 3_000;
 const DECLINED_LISTS = 2;
 /** The most sessions asked for, and processes remembered, at a time; the oldest go first. */
 const MAX_KEPT = 256;
+/** The most of those that joined before asked for when an adapter attaches (4.14, initial). */
+const JOINED_MAX = 200;
 
 interface Asked {
   host: string;
@@ -62,18 +64,21 @@ export class LookFor {
   }
 
   /**
-   * The adapter attached: asked for what it has not listed, and again for what it had, while that
-   * is a seat or waits for one (`matters`).
+   * The adapter attached: asked for what it has not listed yet, and for those that `joined` a seat
+   * (4.2), the one seen last first. By their records, so over a restart of this process as well.
    */
-  attached(host: string, matters: (sessionId: string) => boolean): void {
+  attached(host: string, joined: readonly string[]): void {
     for (const [k, a] of [...this.asked]) {
       if (a.host !== host) continue;
-      if (a.found && !matters(a.event.session_id)) {
-        this.asked.delete(k);
-        continue;
+      if (a.found) this.asked.delete(k);
+      else {
+        a.missed = 0;
+        this.emit(host, a.event);
       }
-      a.missed = 0;
-      this.emit(host, a.event);
+    }
+    for (const session_id of joined.slice(0, JOINED_MAX)) {
+      if (this.asked.has(key(host, session_id))) continue;
+      void this.ask(host, { session_id, by: "joined" }, true, 0);
     }
   }
 

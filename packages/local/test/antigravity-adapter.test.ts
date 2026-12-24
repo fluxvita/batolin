@@ -944,7 +944,7 @@ test("look_for: listed only when that process runs it", async () => {
     conversations: [conv(id, "Notes on a parser")],
   };
   const ask = async (
-    e: { pid: number; by?: "hook"; started_at?: number },
+    e: { pid: number; by?: "hook"; started_at?: number } | { by: "joined" },
     l: Listing = listing,
   ) => {
     const r = await rig(
@@ -954,7 +954,11 @@ test("look_for: listed only when that process runs it", async () => {
       { listing: l },
     );
     const before = r.sent.length;
-    await r.adapter.onEvent({ event: "look_for", session_id: id, started_at, ...e });
+    await r.adapter.onEvent(
+      e.by === "joined"
+        ? { event: "look_for", session_id: id, by: e.by }
+        : { event: "look_for", session_id: id, started_at, ...e },
+    );
     await new Promise((x) => setTimeout(x, 10));
     const last = r.sent.slice(before).findLast((s) => s.op === "adapter.sessions");
     await r.done();
@@ -975,4 +979,6 @@ test("look_for: listed only when that process runs it", async () => {
   }
   const killed = { ...listing, conversations: [conv(id, "Notes", { killed: true })] };
   assert.deepEqual(await ask({ pid: 11 }, killed), []);
+  assert.deepEqual(await ask({ by: "joined" }), [[id, null]], "checked when it joined");
+  assert.deepEqual(await ask({ by: "joined" }, killed), []);
 });

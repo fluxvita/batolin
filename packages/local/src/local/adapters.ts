@@ -22,7 +22,7 @@ import type { AdapterListener, AdapterPort, InstanceRef, LaunchEvent } from "../
 import { type Config, wildcardMatches } from "../protocol/config.ts";
 import { type Capabilities, parseCapabilityParts, perBatch } from "../protocol/hello.ts";
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
-import { explicitDefault, openByStatus } from "./builtin-adapters.ts";
+import { explicitDefault, listsSome, openByStatus } from "./builtin-adapters.ts";
 import { ClearedSessions } from "./cleared-sessions.ts";
 import { type Away, ClosedHolders } from "./closed-holders.ts";
 import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
@@ -909,12 +909,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const scan = this.scanSet(host);
     stream.emit("instances", { instances: this.servedBy(host), scan });
     this.attached.set(host, { stream, since: this.now(), scan: JSON.stringify(scan) });
-    const { identities, joins } = this.o.store;
+    const some = listsSome(host, this.o.declarations.get(host));
+    const joined = this.o.store.joins.ofHost(host).filter((r) => r.supersededBy === null);
     this.looking.attached(
       host,
-      (id) =>
-        identities.liveInstanceOfSession(id) !== null ||
-        joins.ofHost(host).some((r) => r.sessionId === id),
+      some && this.o.launchedOnly?.(host) !== true
+        ? joined.sort((a, b) => b.seen - a.seen).map((r) => r.sessionId)
+        : [],
     );
     // Its instances can be pushed to again (push fell away when it went, 4.14): what each
     // instance's adapter reported for it (or its defaults, for a session handed to it), never

@@ -696,30 +696,40 @@ export class AntigravityAdapter {
 
   /**
    * 4.14 `look_for`: a conversation that joins a seat, listed from now on when it is here and the
-   * caller's process runs it: by batolin's hook (`by`), else by the command line that started it.
+   * caller's process runs it: by batolin's hook (`by`), else by the command line that started it;
+   * or one that joined before, when it is still here.
    * Never one of a process that runs several. Refused by not listing it.
    */
-  private async lookFor({ session_id: id, pid, started_at, by }: LookForEvent): Promise<void> {
+  private async lookFor(e: LookForEvent): Promise<void> {
+    const id = e.session_id;
     const listing = this.o.list(this.o.geminiDir);
     if (listing.listed && !listing.conversations.some((c) => c.id === id && !c.killed)) {
       this.o.log(`asked for conversation ${id}: not in Antigravity's lists`);
       return;
     }
+    // One that joined before: its process was checked then (4.14).
+    if (e.by !== "joined" && !(await this.runsIt(e))) return;
+    this.asked.add(id);
+    // A scan that runs may have read the indexes already: one after it.
+    if (this.scanning !== null) await this.scanning;
+    void this.scanOnce();
+  }
+
+  /** Whether the caller's process runs the conversation it says it is in (4.14 `look_for`). */
+  private async runsIt(e: Exclude<LookForEvent, { by: "joined" }>): Promise<boolean> {
+    const { session_id: id, pid, started_at, by } = e;
     const table = await this.o.snapshots.fresh();
     const is =
       table === null ? undefined : (await this.o.snapshots.commandsOf(table, [pid])).get(pid);
     if (is === undefined || !sameStart(is.start, started_at)) {
       this.o.log(`asked for conversation ${id}: process ${pid} is not there, or cannot be read`);
-      return;
+      return false;
     }
     if (runsSeveral(is.exe, is.args) || (by !== "hook" && !startedWith(is.args, id))) {
       this.o.log(`asked for conversation ${id}: process ${pid} does not say that it runs it`);
-      return;
+      return false;
     }
-    this.asked.add(id);
-    // A scan that runs may have read the indexes already: one after it.
-    if (this.scanning !== null) await this.scanning;
-    void this.scanOnce();
+    return true;
   }
 
   /**
