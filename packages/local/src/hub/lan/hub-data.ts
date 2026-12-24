@@ -15,6 +15,44 @@ import { isNetworkId } from "./network-id.ts";
 export const HUB_FILE = "hub.json";
 export const CERT_FILE = "cert.pem";
 export const KEY_FILE = "key.pem";
+/** A new certificate made, and not yet all in place (rekey.ts). */
+export const REKEY_FILE = "rekey.json";
+
+/** rekey.json: the hub's next certificate, for the proposal that asked for it. */
+export interface Rekeyed {
+  v: 1;
+  proposal_id: string;
+  /** Confirmed, the files being replaced: the hub is this one already. */
+  applying: boolean;
+  epoch: number;
+  fingerprint: string;
+  /** The certificate's DER, base64url. */
+  certificate: string;
+  /** Its private key, PEM. */
+  key: string;
+  moved: { content: string; signature: string };
+}
+
+/** rekey.json in `dir`; null when none, or not of its form. */
+export function readRekeyed(dir: string): Rekeyed | null {
+  try {
+    const r = JSON.parse(readOwnFile(join(dir, REKEY_FILE)) ?? "null") as Rekeyed | null;
+    return r?.v === 1 &&
+      typeof r.proposal_id === "string" &&
+      Number.isSafeInteger(r.epoch) &&
+      typeof r.key === "string" &&
+      typeof r.moved?.content === "string" &&
+      fingerprintOf(Buffer.from(r.certificate, "base64url")) === r.fingerprint
+      ? r
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeRekeyed(dir: string, r: Rekeyed): void {
+  replaceOwnFile(dir, REKEY_FILE, `${JSON.stringify(r)}\n`);
+}
 
 /** Where the hub listens: an address chosen (or written with --listen), and its network. */
 export interface Listen {
@@ -44,8 +82,8 @@ export interface HubFile {
   listen: Listen;
   certificate: {
     /**
-     * SHA-256 of the DER, base64url. It is never renewed: a new one comes with a hand-over or a
-     * restore, at a new epoch.
+     * SHA-256 of the DER, base64url. It is never renewed: a new one comes with a hand-over, a
+     * restore or a rekey, at a new epoch.
      */
     fingerprint: string;
   };
@@ -119,8 +157,8 @@ export function writeHubFile(dir: string, file: HubFile): void {
   replaceOwnFile(dir, HUB_FILE, `${JSON.stringify(file, null, 2)}\n`);
 }
 
-/** The hub's files, read and checked against each other; null when it is not initialized. */
-export function readHub(dir: string): Hub | null {
+/** hub.json alone, checked; null when the hub is not initialized. */
+export function readHubFile(dir: string): HubFile | null {
   const text = readOwnFile(join(dir, HUB_FILE));
   if (text === null) return null;
   const parsed = parseJson(text);
@@ -157,6 +195,22 @@ export function readHub(dir: string): Hub | null {
     throw new HubDataError(
       `${join(dir, HUB_FILE)}: listen.lost ${JSON.stringify(lost)}: not an address`,
     );
+  }
+  return file;
+}
+
+/** The hub's files, read and checked against each other; null when it is not initialized. */
+export function readHub(dir: string): Hub | null {
+  const file = readHubFile(dir);
+  if (file === null) return null;
+  // Its files being replaced (rekey.ts): some of each, and this says what they come to.
+  const next = readRekeyed(dir);
+  if (next?.applying === true) {
+    return {
+      file: { ...file, epoch: next.epoch, certificate: { fingerprint: next.fingerprint } },
+      der: Buffer.from(next.certificate, "base64url"),
+      keyPem: next.key,
+    };
   }
   const certPem = readOwnFile(join(dir, CERT_FILE));
   const keyPem = readOwnFile(join(dir, KEY_FILE));

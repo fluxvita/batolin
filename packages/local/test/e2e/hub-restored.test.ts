@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import type { CloudFile } from "../../src/cloud/cloud-file.ts";
 import { writeFileSync } from "../helpers.ts";
 import { bindable, freePort } from "../hub/ports.ts";
 import { type Device, devices, PASS } from "./devices.ts";
@@ -152,6 +153,47 @@ describe("a hub made again from its backup, every part a process of its own", {
         await connected(all, d);
         assert.deepEqual((await d.json<{ lines: string[] }>(["device", "lines"])).lines, ["team"]);
       }
+    });
+    all.done();
+  });
+
+  // Fails if box, laptop or tablet (off meanwhile) does not follow by itself; if box goes by its
+  // LAN address after; if tablet is not said to be missing, or laptop is.
+  it("a new certificate: those on follow at once, the one off when it is back", {
+    timeout: 300_000,
+  }, async (t) => {
+    const all = devices(t);
+    const [box, laptop, tablet] = ["box", "laptop", "tablet"].map((n) => all.device(n)) as [
+      Device,
+      Device,
+      Device,
+    ];
+    const on = (await bindable("::1", 0)) ? "::1" : "127.0.0.2";
+    const port = await freePort("127.0.0.1", on);
+    for (const d of [box, laptop, tablet]) {
+      d.also("./one-lan.ts", { BL_E2E_LAN_ON: on, BL_E2E_LAN_PORT: String(port) });
+    }
+    await localsUp(all, [box, laptop, tablet]);
+    await hubUp(all, box, port, LAN);
+    for (const d of [laptop, tablet]) await joined(all, box, d, port, LAN);
+    await teamShared(all, box, laptop);
+    const status = () =>
+      box.json<{ epoch: number; fingerprint: string; pid: number }>(["hub", "status"]);
+    const before = await status();
+    await tablet.ok(["local", "stop"]);
+    await all.step("rekeyed", async () => {
+      const r = await box.ok(["hub", "rekey"], { answers: CONFIRMED, ms: 90_000 });
+      assert.match(r.all, /Not back yet: tablet\./);
+    });
+    const after = await status();
+    assert.equal(after.epoch, before.epoch + 1);
+    assert.notEqual(after.fingerprint, before.fingerprint);
+    assert.equal(after.pid, before.pid, "the same process");
+    await all.step("all three in it", async () => {
+      await tablet.ok(["line", "ls"]);
+      for (const d of [box, laptop, tablet]) await connected(all, d);
+      const at = JSON.parse(readFileSync(join(box.home, "cloud.json"), "utf8")) as CloudFile;
+      assert.equal(at.origin, `https://127.0.0.1:${port}`);
     });
     all.done();
   });

@@ -615,7 +615,7 @@ export class DeviceServer {
     const moved = this.o.movedEvent?.() ?? null;
     if (moved !== null) {
       this.send(c, moved);
-      this.end(c, "hub_moving", "this hub was handed over: follow hub.moved");
+      this.end(c, "hub_moving", "this hub moved, or has a new certificate: follow hub.moved");
     }
     ws.start(head);
   }
@@ -628,7 +628,7 @@ export class DeviceServer {
     for (const c of [...this.all]) {
       if (c.ended) continue;
       this.send(c, event);
-      this.end(c, "hub_moving", "this hub was handed over: follow hub.moved");
+      this.end(c, "hub_moving", "this hub moved, or has a new certificate: follow hub.moved");
     }
   }
 

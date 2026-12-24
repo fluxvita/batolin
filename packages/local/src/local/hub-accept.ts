@@ -50,7 +50,7 @@ import { listenProblem } from "../hub/lan/addresses.ts";
 import { enableHub, hubDir, hubEnabled, runningHubAt, spawnHub } from "../hub/lan/control.ts";
 import { handedOverHub, isSetAside, setAside, settle } from "../hub/lan/hand-back.ts";
 import { chunkBytes, HANDED_OVER, TRANSFER_MS } from "../hub/lan/handover.ts";
-import { initHub, type Listen, readHub, writeHubFile } from "../hub/lan/hub-data.ts";
+import { initHub, type Listen, readHub, readHubFile, writeHubFile } from "../hub/lan/hub-data.ts";
 import {
   hubSchema,
   mismatch,
@@ -58,7 +58,7 @@ import {
   parseHubSchema,
   reportedVersion,
 } from "../hub/lan/hub-schema.ts";
-import { keepMoved } from "../hub/lan/kept-moved.ts";
+import { keepMoved, readKeptMoved } from "../hub/lan/kept-moved.ts";
 import {
   type AddressCheck,
   checkMoved,
@@ -673,6 +673,12 @@ export function ownMoved(
   addressCheck?: AddressCheck,
 ): string | null {
   const dir = hubDir(home);
+  // The hub here with a new certificate (hub.rekey): its own device stays on 127.0.0.1.
+  const kept = readKeptMoved(dir);
+  if (kept !== null && kept.content === (moved as { content?: unknown } | null)?.content) {
+    const port = readHubFile(dir)?.port;
+    if (port !== undefined) return `https://127.0.0.1:${port}`;
+  }
   const r = readAcceptRecord(dir);
   if (r === null || r.fingerprint !== content.fingerprint || r.address !== content.address) {
     return null;

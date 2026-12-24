@@ -124,6 +124,12 @@ export function confirmPage(content: Record<string, unknown>): string[] {
         "  until then it can be withdrawn (batolin confirm --reject)",
       );
       break;
+    case "hub.rekey":
+      lines.push(
+        "  the hub takes a new certificate, at the same address, and starts anew; what waits for a confirmation is cancelled",
+        "  the devices connected follow at once, the others within 30 days; every backup made before is of no use then",
+      );
+      break;
     case "device.rejoin":
       lines.push(
         `  mark device "${text(params["device_name"])}" of ${text(params["account"])} (${text(params["device"])}) to join again, for 24 hours`,
