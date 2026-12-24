@@ -33,9 +33,10 @@ interface Seat {
   same_name: { session_id: string }[];
 }
 
-async function oneComputer(t: TestContext) {
+async function oneComputer(t: TestContext, also?: string) {
   const all = devices(t);
   const box = all.device("box");
+  if (also !== undefined) box.also(also);
   await box.ok(["line", "init", "team"]);
   const h = await host(t, box);
   const seat = async (name: string) =>
@@ -132,7 +133,7 @@ describe("a session that joined a seat, every part a process of its own", {
   it("another took the seat meanwhile: opened again, it is not that seat", {
     timeout: 120_000,
   }, async (t) => {
-    const { all, h, held, listed } = await oneComputer(t);
+    const { all, h, held, listed } = await oneComputer(t, "./settled-soon.ts");
     const dev = await h.open("s-dev", "fixing the login");
     await register(dev, "dev");
     await dev.close();
@@ -331,6 +332,28 @@ describe("batolin join and leave, in a session of its own process", { skip: NOT_
     all.done();
   });
 
+  // Fails if a session that joined a seat does not go to another it is named for since, open or
+  // closed at that time; or if it leaves its seat for a name that is only a title.
+  it("named for another seat: that one from now on; a plain title: as it was", {
+    timeout: 120_000,
+  }, async (t) => {
+    const { all, h, held, listed } = await oneComputer(t);
+    let dev = await h.open("s-dev", "fixing the login");
+    await join(dev, "dev");
+    await dev.rename("team:docs");
+    await held("docs", "s-dev");
+    await held("dev", null);
+    await dev.rename("the login, still");
+    await listed();
+    await held("docs", "s-dev");
+    await dev.close();
+    await held("docs", null);
+    dev = await h.open("s-dev", "team:qa");
+    await held("qa", "s-dev");
+    await held("docs", null);
+    all.done();
+  });
+
   // Fails if a session that is a seat and joins another keeps the first, or loses it for one it
   // cannot have now; or if, closed and resumed, it is the first again.
   it("another seat joined: the first one free; one that is taken: nothing changed", {
@@ -356,6 +379,33 @@ describe("batolin join and leave, in a session of its own process", { skip: NOT_
   });
 });
 
+/** A computer with a dsh taken in, batolin's plugin in its profile `web`. */
+async function dshComputer(t: TestContext) {
+  const all = devices(t);
+  const box = all.device("box");
+  fakeDsh(box);
+  const dshHome = path(box.userHome, ".dsh");
+  mkdirSync(path(dshHome, "profiles", "web"), { recursive: true });
+  writeFileSync(path(dshHome, "profiles", "web", "package.json"), "{}");
+  box.configure({ adapters: { dsh: {} } });
+  await box.ok(["line", "init", "team"]);
+  await all.step("the plugin put into the profile", () =>
+    box.ok(["account", "add", dshHome, "--host", "dsh", "--profile", "web", "--yes"]),
+  );
+  const held = (id: string | null) =>
+    all.wait(`dev held by ${id ?? "nobody"}`, async () => {
+      const s = (await box.json<Seat[]>(["status", "team"])).find((x) => x.seat === "dev");
+      return s !== undefined && s.session_id === id ? s : null;
+    });
+  /** Once the plugin has reached batolin, which it does by itself. */
+  const tool = (w: DshWindow, session: string, args: Record<string, unknown>) =>
+    all.wait(`${JSON.stringify(args)} by ${session}`, async () => {
+      const r = await w.tool(session, args);
+      return /not reachable/.test(r.summary) ? null : r;
+    });
+  return { all, box, dshHome, held, tool };
+}
+
 describe("a dsh session joins a seat, batolin's plugin in it", { skip: NOT_AMONG_FEW }, () => {
   // Fails if the plugin, put in by batolin account add, does not make the session that calls its
   // tool the seat, or tells the model otherwise than it is; if what is sent to it does not come
@@ -365,45 +415,13 @@ describe("a dsh session joins a seat, batolin's plugin in it", { skip: NOT_AMONG
   it("joined; kept over dsh and batolin started again; left to who waits; closed for long", {
     timeout: 120_000,
   }, async (t) => {
-    const all = devices(t);
-    const box = all.device("box");
-    fakeDsh(box);
-    const dshHome = path(box.userHome, ".dsh");
-    mkdirSync(path(dshHome, "profiles", "web"), { recursive: true });
-    writeFileSync(path(dshHome, "profiles", "web", "package.json"), "{}");
-    box.configure({ adapters: { dsh: {} } });
-    await box.ok(["line", "init", "team"]);
-    await all.step("the plugin put into the profile", () =>
-      box.ok(["account", "add", dshHome, "--host", "dsh", "--profile", "web", "--yes"]),
-    );
-    const held = (id: string | null) =>
-      all.wait(`dev held by ${id ?? "nobody"}`, async () => {
-        const s = (await box.json<Seat[]>(["status", "team"])).find((x) => x.seat === "dev");
-        return s !== undefined && s.session_id === id ? s : null;
-      });
-    /** Once the plugin has reached batolin, which it does by itself. */
-    const tool = (w: DshWindow, session: string, args: Record<string, unknown>) =>
-      all.wait(`${JSON.stringify(args)} by ${session}`, async () => {
-        const r = await w.tool(session, args);
-        return /not reachable/.test(r.summary) ? null : r;
-      });
+    const { all, box, dshHome, held, tool } = await dshComputer(t);
     const [A, B] = [1, 2].map((n) => `session-0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7${n}`) as [
       string,
       string,
     ];
     const ops = await seat(box, "ops");
-    /**
-     * dsh opened once batolin's adapter listens to it and knows its account: one that connects in
-     * the moment before is refused, and does not try again until it is started again.
-     */
-    const window = async () => {
-      await all.wait("the dsh adapter attached", async () => {
-        const { adapters } = await box.json<{ adapters: { host: string }[] }>(["local", "status"]);
-        return adapters.some((x) => x.host === "dsh") ? true : null;
-      });
-      return dshWindow(box, dshHome, "web");
-    };
-    let w = await window();
+    let w = await dshWindow(box, dshHome, "web");
     const arrives = (session: string, body: string) =>
       all.wait(`"${body}" in ${session}`, async () =>
         (await w.got(session)).some((x) => x.includes(body)) ? true : null,
@@ -429,7 +447,7 @@ describe("a dsh session joins a seat, batolin's plugin in it", { skip: NOT_AMONG
       await box.ok(["send", "dev", "-"], { ...ops, input: "while closed" });
       await box.ok(["local", "stop"]);
       await box.ok(["line", "ls"]);
-      w = await window();
+      w = await dshWindow(box, dshHome, "web");
     };
     await all.step(
       "dsh and batolin started again: still its seat, the other still waits",
@@ -445,6 +463,12 @@ describe("a dsh session joins a seat, batolin's plugin in it", { skip: NOT_AMONG
         await arrives(A, "while closed");
       },
     );
+    await all.step("batolin alone started again, dsh open all along", async () => {
+      await box.ok(["local", "stop"]);
+      await box.ok(["send", "dev", "-"], { ...ops, input: "dsh was open" });
+      await arrives(A, "dsh was open");
+      await held(A);
+    });
     await all.step("left: the one that waits has it", async () => {
       assert.match((await tool(w, A, { action: "leave" })).summary, /left team:dev/);
       await held(B);
@@ -458,6 +482,61 @@ describe("a dsh session joins a seat, batolin's plugin in it", { skip: NOT_AMONG
       await w.open(B, "reviews");
       const status = await tool(w, B, { action: "status" });
       assert.equal(status.ok, false, status.summary);
+      await held(A);
+    });
+    all.done();
+  });
+
+  // Fails if a session that waits for a seat, open all along, loses its place because batolin comes
+  // back before its plugin tries again (it does so after 1, 2, 4, 8 … s), or because another dsh of
+  // the account is connected first (#574): the seat is then nobody's once it is left.
+  it("waiting, batolin away for a while, or its dsh connected late: its place kept", {
+    timeout: 180_000,
+  }, async (t) => {
+    const { all, box, dshHome, held, tool } = await dshComputer(t);
+    const [A, B] = [1, 2].map((n) => `session-0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7${n}`) as [
+      string,
+      string,
+    ];
+    const [w1, w2] = [
+      await dshWindow(box, dshHome, "web"),
+      await dshWindow(box, dshHome, "web"),
+    ] as const;
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const waits = async (session: string) =>
+      (await box.json<Seat[]>(["status", "team"]))
+        .find((s) => s.seat === "dev")
+        ?.same_name.some((x) => x.session_id === session) === true;
+    await all.step("one the seat, the other waiting, each in a dsh of its own", async () => {
+      await w1.open(A, "fixing the login");
+      await w2.open(B, "reviews");
+      await tool(w1, A, { action: "join", seat: "team:dev" });
+      await held(A);
+      await tool(w2, B, { action: "join", seat: "team:dev" });
+      await all.wait("B waits", async () => ((await waits(B)) ? true : null));
+    });
+    await all.step("batolin away for 9 s, longer than between two tries", async () => {
+      await box.ok(["local", "stop"]);
+      await sleep(9_000);
+      await box.ok(["line", "ls"]);
+      await tool(w2, B, { action: "status" });
+      await sleep(6_000);
+      await all.wait("B still waits", async () => ((await waits(B)) ? true : null));
+      await tool(w1, A, { action: "leave" });
+      await held(B);
+    });
+    await all.step("its dsh connected after the other's", async () => {
+      await tool(w1, A, { action: "join", seat: "team:dev" });
+      await all.wait("A waits", async () => ((await waits(A)) ? true : null));
+      w1.freeze();
+      await box.ok(["local", "stop"]);
+      await box.ok(["line", "ls"]);
+      await tool(w2, B, { action: "status" });
+      await sleep(6_000);
+      w1.thaw();
+      await tool(w1, A, { action: "status" });
+      await all.wait("A still waits", async () => ((await waits(A)) ? true : null));
+      await tool(w2, B, { action: "leave" });
       await held(A);
     });
     all.done();

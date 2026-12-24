@@ -135,7 +135,7 @@ function joinSummary(args, r) {
     ? \`Other seats on this line: \${r.seats.join(", ")}\${r.seats_more > 0 ? \`, and \${r.seats_more} more\` : ""}.\`
     : "No other seats on this line yet.";
   const from = r.taken_from
-    ? \` It was \${typeof r.taken_from.session_name === "string" ? \`"\${r.taken_from.session_name}"\` : "another session"}'s, closed since \${r.taken_from.closed_since}; \${r.taken_from.queued} message(s) wait for it.\`
+    ? \` It was \${typeof r.taken_from.session_name === "string" ? \`"\${r.taken_from.session_name}"\` : "another session"}'s, \${r.taken_from.reply_blocked ? "which could not answer" : "closed"} since \${r.taken_from.closed_since}; \${r.taken_from.queued} message(s) wait for it.\`
     : "";
   return \`This session is now seat \${r.seat} on line \${r.line}.\${from} \${others}\`;
 }
@@ -163,7 +163,8 @@ function summaryOf(args, r) {
     return \`This session is seat \${r.status?.seat} on line \${r.status?.line}; \${link}.\`;
   }
   if (args.action === "join" || args.action === "leave") return joinSummary(args, r);
-  return args.action === "reply" ? \`Replied (id \${r.id}).\` : \`Sent to \${args.to} (id \${r.id}).\`;
+  const note = typeof r.note === "string" ? \` \${r.note}\` : "";
+  return args.action === "reply" ? \`Replied (id \${r.id}).\${note}\` : \`Sent to \${args.to} (id \${r.id}).\${note}\`;
 }
 
 /** Characters a terminal would act on, or that are there without being seen: shown as "?". */
@@ -286,7 +287,27 @@ export function apply(ctx, config = {}) {
       return null;
     }
   };
+  /** Whether this plugin's tool is registered: before, no session has it, and none is told so. */
+  let registered = false;
+  /**
+   * Whether a session can call the tool batolin (4.11 "dsh"): by the tools its mode offers, never
+   * by the mode's name (dsh's Chat mode offers two of its own). dsh keeps the name run_code for its
+   * tool that runs code, through which the others are called. Null: it cannot be told.
+   */
+  const toolOf = (agent) => {
+    if (!registered) return null;
+    try {
+      const names = ctx.get("tools").getAll(agent).map((tool) => tool.name);
+      return names.includes(name) || names.includes("run_code");
+    } catch {
+      return null;
+    }
+  };
+  /** What was last told of each session's tool, to tell a change once. */
+  let toolsTold = "";
+  const toolsNow = () => JSON.stringify([...agents].map(([id, s]) => [id, toolOf(s.agent)]));
   const sessions = () => {
+    toolsTold = toolsNow();
     const list = [];
     for (const [id, s] of agents) {
       list.push({
@@ -294,6 +315,7 @@ export function apply(ctx, config = {}) {
         title: s.title,
         status: s.agent.status === "running" ? "running" : "idle",
         cwd: typeof s.agent.session?.cwd === "string" ? s.agent.session.cwd : null,
+        tool: toolOf(s.agent),
       });
     }
     send({ type: "sessions", sessions: list });
@@ -392,6 +414,15 @@ export function apply(ctx, config = {}) {
     }
   });
   ctx.on("agent/status", () => sessions());
+  // Which tools a session has may change while it is open: asked once dsh is through with it.
+  let asking = null;
+  ctx.on("tools/change", () => {
+    asking ??= setTimeout(() => {
+      asking = null;
+      if (toolsNow() !== toolsTold) sessions();
+    }, 0);
+    asking.unref?.();
+  });
   // The sessions already there when the plugin comes up (a profile composed after its first
   // session opened): agent/created was before it listened.
   try {
@@ -526,6 +557,8 @@ export function apply(ctx, config = {}) {
   const tools = ctx.get("tools");
   if (typeof tools?.register !== "function") throw new Error("this dsh gives the plugin no tools service");
   unregister = tools.register(tool);
+  registered = true;
+  sessions();
   } catch (error) {
     toolProblem = "the tool batolin is not registered: " + String(error?.message ?? error).slice(0, 300);
     send({ type: "problem", message: toolProblem });
@@ -535,6 +568,7 @@ export function apply(ctx, config = {}) {
     if (typeof unregister === "function") unregister();
     stopped = true;
     if (timer !== null) clearTimeout(timer);
+    if (asking !== null) clearTimeout(asking);
     socket?.destroy();
   });
 }

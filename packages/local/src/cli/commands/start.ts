@@ -49,6 +49,7 @@ import { validateConfig } from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
 import { workTreeOf } from "../../work-tree.ts";
+import { askAllow } from "../allow-question.ts";
 import {
   type Command,
   type CommandContext,
@@ -81,8 +82,19 @@ import {
   putPlugin,
   setUpdating,
 } from "./dsh-account.ts";
-import { ALLOW_MEANS, allowsBatolin, hookInstall, refuseAllow } from "./hook-setup.ts";
-import { answeredLater, partOf, SEVERAL, type SeveralDeps, severalComputers } from "./several.ts";
+import { allowsBatolin, hookInstall, refuseAllow } from "./hook-setup.ts";
+import {
+  allowAnswered,
+  answeredAllow,
+  answeredLater,
+  declineSeatProfile,
+  partOf,
+  SEVERAL,
+  type SeveralDeps,
+  seatProfileDeclined,
+  severalComputers,
+  sharesLine,
+} from "./several.ts";
 
 /** How an account was found (4.13 start --json `found_by`). */
 export type FoundBy = "default" | "scan" | "resident" | "env" | "home" | "given";
@@ -956,6 +968,32 @@ export function startCommand(deps: StartDeps = {}): Command {
           return EXIT.ok;
         }
       }
+      // Whether their sessions run batolin's commands unasked (4.13): apart from the list, and only
+      // of those neither allowed nor answered for.
+      let keepsAsking = 0;
+      if (interactive && !yes && !several && !allowGiven) {
+        const answered = allowAnswered(home);
+        const all = accounts
+          .filter((a) => a.selected && isDir(a.config_dir))
+          .map(({ config_dir: dir }) => ({
+            ...{ dir, allowed: allowsBatolin(dir), answered: answered.has(dir) },
+          }));
+        const answer = await askAllow(term, all, async (question) => {
+          ctx.stdout.write(question);
+          return lines.next();
+        });
+        if (answer === "interrupted") throw new AbortedError("batolin start", ctx.signal.reason);
+        if (answer === "aborted") {
+          lines.close();
+          say("nothing done: you gave up");
+          return EXIT.ok;
+        }
+        if (answer !== null) {
+          for (const a of accounts) if (answer.yes.includes(a.config_dir)) a.allow = true;
+          answeredAllow(home, answer.no);
+          keepsAsking = answer.no.length;
+        }
+      }
       // The executables found, recorded first (4.13: a change that cannot be recorded is not made).
       const exes = Object.entries(hosts).flatMap(([host, h]) =>
         h.exe === null || h.version === null || h.found_by === null
@@ -1070,6 +1108,7 @@ export function startCommand(deps: StartDeps = {}): Command {
             });
             if (dshPlugin.failed) failed = true;
             s.seat_profile = await dshSeatProfile(ctx, {
+              home,
               recorder,
               lines,
               ask: interactive && !yes,
@@ -1201,10 +1240,24 @@ export function startCommand(deps: StartDeps = {}): Command {
           };
           stopped = r.stopped;
           lineNow = r.line ?? now.current_line ?? line;
-        } else hint = before;
+        } else hint = before && !(await sharesLine(client, ctx.signal));
       }
 
       // 6. What next.
+      const unasked = accounts.filter((a) => a.allowed === "added").length;
+      const inThese = (n: number) => (n === 1 ? "1 account" : `${n} accounts`);
+      if (unasked > 0)
+        say(
+          `batolin's commands: sessions of ${inThese(unasked)} run them without asking (take it back: batolin account allow-batolin --undo)`,
+        );
+      if (keepsAsking > 0)
+        say(
+          `batolin's commands: Claude Code keeps asking in ${inThese(keepsAsking)} (change it: batolin account allow-batolin)`,
+        );
+      if (interactive && !yes && singles.some((s) => s.seat_profile === "skipped"))
+        say(
+          "A dsh profile for the seats batolin starts, if you want one: batolin start --dsh-seat-profile",
+        );
       if (hint) say(`Several computers used together: ${SEVERAL}`);
       if (!stopped)
         say(
@@ -1303,18 +1356,6 @@ async function pickAccounts(
       selected: a.selected,
       locked: a.found_by === "default",
     }));
-    // Each account's second entry (4.13): batolin's commands allowed in it too. Shown checked,
-    // and not to be taken back here, when its settings allow them already.
-    const allows = accounts.flatMap((a) => {
-      if (!isDir(a.config_dir)) return [];
-      const already = allowsBatolin(a.config_dir);
-      const label = `  also allow batolin's commands${already ? "  (allowed already)" : ""}`;
-      return [{ account: a, item: { label, selected: already || a.allow, locked: already } }];
-    });
-    const rows = accounts.flatMap((a, i) => [
-      items[i] as (typeof items)[number],
-      ...allows.filter((x) => x.account === a).map((x) => x.item),
-    ]);
     // A host with one login: its own group of one item, named by host (4.13).
     const singleItems = singles.map((s) => ({
       label: s.blocked === undefined ? s.label : `${s.label}: ${s.blocked}`,
@@ -1324,11 +1365,7 @@ async function pickAccounts(
     const r = await checklist(
       term,
       [
-        {
-          title: HOST_TITLE,
-          ...(allows.length > 0 ? { note: `also allow: ${ALLOW_MEANS}` } : {}),
-          items: rows,
-        },
+        { title: HOST_TITLE, items },
         ...singles.map((s, i) => ({
           title: s.label,
           items: [singleItems[i] as (typeof singleItems)[number]],
@@ -1340,7 +1377,6 @@ async function pickAccounts(
     items.forEach((it, i) => {
       (accounts[i] as Account).selected = it.selected;
     });
-    for (const x of allows) if (!x.item.locked) x.account.allow = x.item.selected;
     singleItems.forEach((it, i) => {
       (singles[i] as SingleHost).selected = it.selected;
     });
@@ -1404,15 +1440,6 @@ async function askEach(
       if (v === "y" || v === "yes") a.selected = true;
       else if (v === "n" || v === "no") a.selected = false;
     }
-    if (!a.selected || !isDir(a.config_dir) || allowsBatolin(a.config_dir)) continue;
-    term.output.write(
-      `Also allow batolin's commands in ${visible(a.config_dir)}? ${ALLOW_MEANS}. ${a.allow ? "[Y/n]" : "[y/N]"} `,
-    );
-    const answer = await lines.next();
-    if (answer === null) return "aborted";
-    const v = answer.toLowerCase();
-    if (v === "y" || v === "yes") a.allow = true;
-    else if (v === "n" || v === "no") a.allow = false;
   }
   return "done";
 }
@@ -1670,12 +1697,13 @@ async function dshProfiles(
  * 4.13 step 2 "dsh 的专用 profile" (decision 0041): for a dsh account taken in whose
  * `profiles/batolin` is not there, that profile made from dsh's `sdk` template for the seats
  * batolin starts, if chosen: asked in a terminal (no by default), else only with
- * --dsh-seat-profile. One there is never offered nor made again (dsh would replace it, a
- * person's changes lost). Null: not offered.
+ * --dsh-seat-profile; declined, it is not asked again for that account. One there is never
+ * offered nor made again (dsh would replace it, a person's changes lost). Null: not offered.
  */
 async function dshSeatProfile(
   ctx: CommandContext,
   o: {
+    home: string;
     recorder: SetupRecorder;
     lines: Lines;
     ask: boolean;
@@ -1693,12 +1721,15 @@ async function dshSeatProfile(
     return "failed";
   }
   let chosen = o.chosen;
-  if (!chosen && o.ask) {
+  const account = realOrSelf(o.dshHome);
+  if (!chosen && o.ask && !seatProfileDeclined(o.home, account)) {
     chosen = await askYes(
       ctx,
       o.lines,
       `Make the dsh profile ${name} in ${o.dshHome}, for the seats batolin starts? [y/N] `,
     );
+    // Asked once for each account (4.13 step 2); an input that ended (Ctrl-D) is no answer.
+    if (!chosen && !o.lines.over) declineSeatProfile(o.home, account);
   }
   if (!chosen) return "skipped";
   const dir = join(o.dshHome, "profiles", name);

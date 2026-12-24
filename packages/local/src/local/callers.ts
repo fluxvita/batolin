@@ -19,6 +19,7 @@ import {
   perBatch,
 } from "../protocol/hello.ts";
 import type { TakenFrom } from "./adapters.ts";
+import { listsSome, runsSeveralSessions } from "./builtin-adapters.ts";
 import {
   CONNECTION_CAPS,
   type ConnectionCounts,
@@ -36,6 +37,7 @@ import type { ClaimedHow } from "./format.ts";
 import { BUILTIN_HOST_PROCESS, hostByFeatures, type KnownHost } from "./host-process.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
 import type { JoinRefusal } from "./joined-sessions.ts";
+import { HookTurns, LOOK_WAIT_MS, type LookFor } from "./look-for.ts";
 import { NEAR_LINES_MAX, nearestFirst, othersThan } from "./near-names.ts";
 import type { NamePolicy } from "./policy.ts";
 import { type ProcessStart, type RecordedStart, sameStart } from "./process-start.ts";
@@ -258,6 +260,12 @@ export interface CallersOptions {
   ) => JoinRefusal | "unlisted" | "started" | null;
   stopWaiting?: (session: RecordedSession) => { line: string; seat: string } | null;
   hasLeft?: (session: RecordedSession) => boolean;
+  /** Asks a host's adapter for a session it does not list (4.14 `look_for`). */
+  looking?: LookFor;
+  /** Whether a host's adapter takes only what batolin starts, by the configuration (4.15 `claim`). */
+  launchedOnly?: (host: string) => boolean;
+  /** Seats of sessions listed by now become their adapter's (RecordedSessions.check). */
+  handOver?: () => Promise<void>;
   /** A conversation goes on under another id (Adapters.cleared). */
   cleared?: (
     host: string,
@@ -326,6 +334,8 @@ export class Callers {
   claimedNotice: ((line: string, seat: string, how?: ClaimedHow) => void) | null = null;
 
   private readonly o: CallersOptions;
+  /** What batolin's hooks said their processes run (4.14 `look_for`). */
+  private readonly hookTurns = new HookTurns();
   private readonly identities = new Map<Conn, Identity>();
   /** host kind → the adapter connection for it (one at a time, 4.14). */
   private readonly adapters = new Map<string, Conn>();
@@ -887,6 +897,12 @@ export class Callers {
         ...byFeatures,
       };
     }
+    if (hint !== null && within !== undefined && hello.client.kind === "hook") {
+      // Which conversation that process runs, by batolin's hook in it (4.14 `look_for`).
+      if (typeof within.start === "number" && (await this.runsOne(within))) {
+        this.hookTurns.ran(within.pid, within.start, hint.sessionId as string);
+      }
+    }
     if (hint !== null) {
       const listed = this.o.hostSessions.bySessionId(hint.host as string, hint.sessionId as string);
       if (listed?.claimed) {
@@ -1110,6 +1126,10 @@ export class Callers {
         "this session left its seat (batolin join takes one again)",
       );
     }
+    if (caller.kind === "unclaimed") {
+      const session = this.identities.get(ctx.conn)?.session ?? EMPTY_SESSION;
+      await this.lookFor(ctx.conn, session, via === "command", 0);
+    }
     // One registration of a name at a time (seat.register, seat.unregister, the declared
     // seats): the next waits, then is judged afresh. The cloud's answer can take up to 30 s.
     return this.locks().run(line, name, () =>
@@ -1191,6 +1211,57 @@ export class Callers {
   }
 
   /**
+   * Whether this process of a host that lists only some of its sessions runs one at a time (4.14
+   * `look_for`): not when its command line cannot be read.
+   */
+  private async runsOne({ host, pid }: HostProcessRef): Promise<boolean> {
+    const declared = this.o.declarations?.all().find((d) => d.host === host);
+    if (!listsSome(host, declared)) return false;
+    const table = await this.o.snapshots.current();
+    if (table === null) return false;
+    const is = (await this.o.snapshots.commandsOf(table, [pid])).get(pid);
+    return is !== undefined && !runsSeveralSessions(host, is, declared);
+  }
+
+  /**
+   * For a session known by its marker alone, of a host whose adapter lists only some (4.14
+   * `look_for`): the adapter is asked for it. True once its process has shown that it is that one,
+   * and it is listed: then it is as any session its adapter serves. Refused when batolin's hook in
+   * that process says that it runs another: its messages would go to who only names it.
+   */
+  private async lookFor(
+    conn: Conn,
+    session: RecordedSession,
+    joins: boolean,
+    waitMs: number,
+  ): Promise<boolean> {
+    const within = this.identities.get(conn)?.within;
+    const { host, sessionId, hostPid } = session;
+    if (host === null || sessionId === null || hostPid !== null || within?.host !== host) {
+      return false;
+    }
+    if (typeof within.start !== "number" || !(await this.runsOne(within))) return false;
+    const ran = this.hookTurns.of(within.pid, within.start);
+    if (ran !== null && ran !== sessionId) {
+      throw new ProtocolError(
+        "not_allowed",
+        "this command says it is in another conversation than the one its process runs (a subagent's is one of its own): run it in the conversation that is to be the seat, not in a subagent",
+      );
+    }
+    const { looking } = this.o;
+    if (looking === undefined || this.o.launchedOnly?.(host) === true) return false;
+    if (this.requireIdentities().startedSession(host, sessionId)) return false;
+    if (this.o.hostSessions.bySessionId(host, sessionId) !== null) {
+      return ran !== null || looking.foundJoining(host, sessionId);
+    }
+    const event = {
+      ...{ session_id: sessionId, pid: within.pid, started_at: within.start },
+      ...(ran === null ? {} : { by: "hook" as const }),
+    };
+    return looking.ask(host, event, joins, waitMs);
+  }
+
+  /**
    * `session.join` (4.13 "加入", 4.14): the session it comes from becomes the seat, or waits for it
    * while another session has it, and is that seat again when it is opened again (4.2). A session
    * that is another seat leaves that one only once the new one is to be had.
@@ -1204,7 +1275,21 @@ export class Callers {
       );
     }
     const { session, byProcess, instance } = await this.sessionOf(ctx);
-    return this.joinAs(ctx, { session, known: byProcess, instance });
+    const found = !byProcess && (await this.lookFor(ctx.conn, session, true, LOOK_WAIT_MS));
+    let its = instance;
+    if (found && caller.kind === "seat") {
+      // It was the seat by its marker alone: its adapter's from here on.
+      await this.o.handOver?.();
+      its = this.requireIdentities().seat(caller.line, caller.name)?.instance ?? null;
+      if (its !== null && its.sessionId !== session.sessionId) its = null;
+    }
+    const r = await this.joinAs(ctx, { session, known: byProcess || found, instance: its });
+    const { host, sessionId } = session;
+    if (host !== null && sessionId !== null && this.o.looking?.pending(host, sessionId)) {
+      // Kept once its adapter has it; not known yet whether it does (4.14).
+      if (r["recorded"] === false) return { ...r, recorded: null };
+    }
+    return r;
   }
 
   /**
@@ -1215,7 +1300,7 @@ export class Callers {
     ctx: RequestContext,
     who: { session: RecordedSession; known: boolean; instance: InstanceRecord | null },
     spokenFor?: Caller,
-  ): Promise<unknown> {
+  ): Promise<Record<string, unknown>> {
     const { session, known: byProcess, instance } = who;
     const caller = spokenFor ?? ctx.caller;
     const { line, name, new_line: create } = ctx.request.frame;

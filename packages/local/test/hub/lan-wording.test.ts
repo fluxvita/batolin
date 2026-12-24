@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 import { EXIT } from "../../src/cli/command.ts";
 import { noticesText } from "../../src/cli/notices.ts";
 import { upstreamOf } from "../../src/cloud/deployment.ts";
-import { type Computer, computer, freePort } from "./lan-network.ts";
+import { type Computer, computer, freePort, joinTo } from "./lan-network.ts";
 
 /** What a LAN hub's text never says. */
 const NOT_ON_A_LAN = [
@@ -118,7 +118,10 @@ describe("a LAN hub's commands say the hub (5.11)", () => {
     assert.equal(joined.code, EXIT.ok, joined.stderr);
     await Promise.all(approvals);
 
-    // box's next command shows the notice of laptop's joining.
+    // One approved on laptop: box's next command shows the notice of its joining (not laptop's,
+    // which was approved on box).
+    assert.ok(await laptop.connected(30_000), laptop.cloudState());
+    await joinTo(laptop, await computer(t, "desk"), port, "desk");
     const shared = await said(box, [
       "line",
       "share",
@@ -130,6 +133,9 @@ describe("a LAN hub's commands say the hub (5.11)", () => {
     ]);
     lanSays(shared, "line share and its notices");
     assert.match(shared, /notices from the hub about your account/);
+    assert.match(shared, /“desk” was registered/);
+    // Neither its joining nor its confirm key; its name is there as where desk was approved.
+    assert.doesNotMatch(shared, /device “laptop” was registered|for your device “laptop”/);
     assert.match(shared, /team is on the hub, and this device takes part in it/);
 
     // The hub stopped: what a request that needs it says.

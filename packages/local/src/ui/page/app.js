@@ -879,15 +879,7 @@ function selectLine(line) {
   if (page.line === line) return;
   const sel = /** @type {HTMLSelectElement} */ (el("line-select"));
   const palSel = /** @type {HTMLSelectElement} */ (el("pal-line-select"));
-  if (page.line !== null && !opsCtrl.hasInFlightRulesWrite() && opsCtrl.isRulesDirty()) {
-    const editLn = opsCtrl.getEditingLine() ?? page.line;
-    if (!window.confirm(`Discard unsaved rules changes for ${editLn}?`)) {
-      sel.value = page.line;
-      palSel.value = page.line;
-      syncLinePickerButton();
-      return;
-    }
-  }
+  opsCtrl.stashRulesDraft();
   page.line = line;
   sel.value = line;
   palSel.value = line;
@@ -1333,10 +1325,23 @@ function renderEntryDesk() {
   );
 }
 
+function syncCanvasModeVisibility() {
+  const cosmos = page.constellationMode;
+  el("constellation-view").hidden = !cosmos;
+  el("territory-viewport").hidden = cosmos;
+  el("overview-toggle-btn").classList.toggle("is-on", cosmos);
+  el("zoom-const-btn").classList.toggle("is-on", cosmos);
+  document.body.classList.toggle("is-constellation-mode", cosmos);
+}
+
 /** @param {boolean} on */
 function setEntryMode(on) {
   page.entryMode = on;
-  if (on) page.constellationMode = false;
+  if (on) {
+    page.constellationMode = false;
+    page.cosmosFocusKey = null;
+  }
+  syncCanvasModeVisibility();
   renderEntryDesk();
   draw();
 }
@@ -1345,8 +1350,8 @@ function setEntryMode(on) {
 function setConstellationMode(on) {
   page.constellationMode = on;
   if (on) page.entryMode = false;
-  el("constellation-view").hidden = !on;
-  el("overview-toggle-btn").classList.toggle("is-on", on);
+  else page.cosmosFocusKey = null;
+  syncCanvasModeVisibility();
   draw();
 }
 
@@ -1659,7 +1664,6 @@ function renderAll() {
         focusKey: page.cosmosFocusKey,
         onFocusChange: (k) => {
           page.cosmosFocusKey = k;
-          draw();
         },
         onSelectLine: (ln) => {
           selectLine(ln);

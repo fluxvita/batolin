@@ -1,4 +1,4 @@
-// `batolin reply <id>` (4.6, 4.13): the reply line of a delivered message. The body is read from
+// `batolin reply <id> [--urgent]` (4.6, 4.13): the reply line of a delivered message. The body is read from
 // standard input (so the shell expands nothing in it), and goes to the message's sending seat,
 // seat.<sender>, with reply_to: whether the message was sent to you or on a Thread (to answer on
 // the Thread, batolin send <subject>). The sender is read from the stored message (msg.get with
@@ -9,18 +9,14 @@
 
 import { RequestError } from "../../client.ts";
 import { type Command, UsageError } from "../command.ts";
-import { bodyOrRefused } from "./send.ts";
-
-interface Delivery {
-  seat: string;
-  mode: string | null;
-}
+import { bodyOrRefused, emitSent, type SentResult } from "./send.ts";
 
 export const reply: Command = {
   name: "reply",
   summary: "reply to a message's sending seat, the reply read from standard input",
-  usage: "batolin reply <id>",
-  async run(ctx, { positionals }) {
+  usage: "batolin reply <id> [--urgent]",
+  options: { urgent: { type: "boolean" } },
+  async run(ctx, { values, positionals }) {
     const [id, ...rest] = positionals;
     if (id === undefined || rest.length > 0) throw new UsageError("give one message id");
     const client = await ctx.connect();
@@ -46,14 +42,19 @@ export const reply: Command = {
       });
     }
     const body = bodyOrRefused(await ctx.readStdin());
-    let result: { id: string; duplicate: boolean; deliveries: Delivery[] };
+    let result: SentResult;
     try {
       result = (await client.request(
         "msg.publish",
         // The whole id the lookup found: `id` may be a short one (4.6, 0037).
-        { subject: `seat.${from.name}`, body, reply_to: message.id ?? id },
+        {
+          subject: `seat.${from.name}`,
+          body,
+          reply_to: message.id ?? id,
+          ...(values["urgent"] === true ? { urgent: true } : {}),
+        },
         { signal: ctx.signal },
-      )) as typeof result;
+      )) as SentResult;
     } catch (err) {
       if (err instanceof RequestError && err.code === "not_allowed") {
         throw new RequestError({
@@ -63,9 +64,7 @@ export const reply: Command = {
       }
       throw err;
     }
-    ctx.emit(result, () =>
-      [result.id, ...result.deliveries.map((d) => `${d.seat} ${d.mode}`)].join("\n"),
-    );
+    emitSent(ctx, client, result);
     return undefined;
   },
 };

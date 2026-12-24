@@ -82,7 +82,7 @@ import {
   type RequestHandler,
   type StreamHandler,
 } from "./connections.ts";
-import { Delivery, wakeSource } from "./delivery.ts";
+import { Delivery, type GatherMs, wakeSource } from "./delivery.ts";
 import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { hubAcceptHandlers, ownMoved } from "./hub-accept.ts";
@@ -397,6 +397,9 @@ export class LocalProcess {
       waitToJoin: (session, line, seat) =>
         this.adapters === null ? "unlisted" : this.adapters.waitToJoin(session, line, seat),
       stopWaiting: (session) => this.adapters?.stopWaiting(session) ?? null,
+      ...(this.adapters === null ? {} : { looking: this.adapters.looking }),
+      launchedOnly: (host) => extra.config?.view().config?.adapters.get(host)?.claim === "launched",
+      handOver: () => this.recorded?.check() ?? Promise.resolve(),
       hasLeft: (session) => this.adapters?.hasLeft(session) ?? false,
       cleared: (host, sessionId, above) => this.adapters?.cleared(host, sessionId, above) ?? [],
       judgeJoined: (host) => this.adapters?.joined.freed(host),
@@ -589,6 +592,7 @@ export class LocalProcess {
             rules: extra.rules ?? DEFAULT_RULES_SOURCE,
             sync: (line) => messages.sync(line),
             sessionOf: (conn) => this.callers.sessionIdOf(conn),
+            read: (line, seat, id) => this.delivery?.read(line, seat, id),
             ...(extra.frameBytes === undefined ? {} : { frameBytes: extra.frameBytes }),
             ...(this.states === null
               ? {}
@@ -609,12 +613,14 @@ export class LocalProcess {
             stateOf: (line, seat) => this.states?.deliveryState(line, seat) ?? null,
             pushed: (line, seat) => this.states?.pushed(line, seat),
             adapterObservedAt: (line, seat) => this.states?.adapterObservedAt(line, seat) ?? null,
+            ...(extra.gather === undefined ? {} : { gather: extra.gather }),
             log: (line) => log.write(line),
           });
     const delivery = this.delivery;
     // What can be pushed may change with a seat's state or its capabilities (4.14).
     if (delivery !== null) {
       this.states?.onChange((v) => delivery.stateChanged(v.line, v.seat, v.state));
+      this.states?.onReport((line, seat) => delivery.reported(line, seat));
       store?.identities.onSeatChange((line, seat) => delivery.pushFor(line, seat));
     }
     const states = this.states;
@@ -671,6 +677,8 @@ export class LocalProcess {
                     this.adapters?.sameName(line, seat) ?? [],
                   nameMismatch: (line: string, seat: string) =>
                     this.adapters?.nameMismatch(line, seat) ?? null,
+                  replyBlocked: (line: string, seat: string) =>
+                    this.adapters?.replyBlocked(line, seat) ?? null,
                   sessionName: (line: string, seat: string) =>
                     this.adapters?.sessionName(line, seat) ?? null,
                 }),
@@ -838,7 +846,16 @@ export class LocalProcess {
             hostSessions: adapters,
             declarations: this.declarations,
             snapshots,
-            assign: (line, seat, instance) => adapters.assign(line, seat, instance),
+            assign: (line, seat, instance) => {
+              adapters.assign(line, seat, instance);
+              // One that joined, found by its adapter only now (4.14 `look_for`): kept as joined.
+              const { host, sessionId } = instance;
+              if (host !== null && sessionId !== null) {
+                if (adapters.looking.foundJoining(host, sessionId)) {
+                  adapters.recordJoin(line, seat, "session", null);
+                }
+              }
+            },
             connected: (line, seat) => this.callers.connected("seat", line, seat),
             ended: () => this.launcher?.poke(),
             ...(extra.recordedCheckMs === undefined ? {} : { intervalMs: extra.recordedCheckMs }),
@@ -1169,6 +1186,9 @@ export class LocalProcess {
                 log: (l) => this.log.write(l),
               })),
           ...proposalHandlers({
+            ...(store === null
+              ? {}
+              : { approved: (p, a) => store.cloudNotices.recordApproval(p, a) }),
             home: this.paths.home,
             channel:
               cloud === null
@@ -1674,6 +1694,8 @@ export interface Registry {
   launchTimeoutMs: () => number;
   /** config.json's delivery.truncate_bytes (4.6). */
   truncateBytes: () => number;
+  /** How long messages wait to go together (4.6; default GATHER_MS; tests). */
+  gather: GatherMs;
   /** The timers the line events' periodic check runs on (tests; null: none). */
   lineCheckTimers: LineEventsOptions["timers"];
   /** The frame a page of msg.recent or log.query fits in (default LIMITS.frame; tests). */

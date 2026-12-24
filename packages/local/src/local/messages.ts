@@ -92,7 +92,7 @@ export interface MessagesOptions {
   /** Whether a seat is declared in the local configuration (4.1: such a name exists). */
   policy: Pick<NamePolicy, "isDeclared">;
   /** The usage limits, for what msg.publish estimates (4.6 item 5). */
-  usage?: Pick<UsageLimits, "limitedBy">;
+  usage?: Pick<UsageLimits, "limitedBy" | "nearDay">;
   /**
    * A seat here whose name is not registered on the cloud its line is on (5.0): declared, or
    * there before the line was joined and being registered ("pending": a little later it is).
@@ -296,6 +296,7 @@ export class Messages {
       refs,
       dedup_key: dedupKey,
       author,
+      urgent,
     } = messageFields(frame, caller.kind);
     const size = bytes(body);
 
@@ -428,6 +429,7 @@ export class Messages {
       // 4.14: filled by the sending device's local process (5.6), never taken from the caller
       // (an unknown parameter, ignored as 4.14 says); null on the local layer.
       sig: null,
+      ...(urgent === undefined ? {} : { urgent }),
       ...(typeof author === "string" ? { author } : {}),
       ...(typeof dedupKey === "string" ? { dedup_key: dedupKey } : {}),
     };
@@ -508,7 +510,8 @@ export class Messages {
         caller.name,
         seat,
       );
-      deliveries.push({ seat, sender, bytes: size, ceiling: top });
+      const hurry = urgentHere(message, seat, parties);
+      deliveries.push({ seat, sender, bytes: size, ceiling: top, urgent: hurry });
       reports.push({ seat, ...this.estimate(line, seat, top, sender) });
     }
     // 4.10: every recipient full is queue_full; for a Thread routed here while offline, unless
@@ -541,12 +544,16 @@ export class Messages {
       );
     }
     if (!accepted.duplicate && relayed) relay?.sent();
+    // 4.10: said to whoever sends to a seat here; one elsewhere spends that device's wake-ups.
+    const near =
+      accepted.duplicate || deliveries.length === 0 ? null : (this.o.usage?.nearDay(line) ?? null);
     return {
       id: accepted.id,
       duplicate: accepted.duplicate,
       deliveries: accepted.duplicate ? [] : reports,
       // 4.14 as of !233: what was handed to the relay is not listed in deliveries.
       relayed: !accepted.duplicate && relayed,
+      ...(near === null ? {} : { near_limit: near }),
     };
   }
 
@@ -997,6 +1004,16 @@ export class Messages {
     this.o.store.acceptInTransaction(message, [delivery]);
   }
 
+  /**
+   * The seat here that sent `messageId`, to be told what became of it at `recipient`; null when a
+   * source or the system did, the recipient itself, or a seat of another device.
+   */
+  senderHere(line: string, messageId: string, recipient: string): string | null {
+    const from = this.o.store.getMessage(messageId)?.from;
+    if (from?.kind !== "seat" || from.name === recipient) return null;
+    return this.seatExists(line, from.name) ? from.name : null;
+  }
+
   private noticeMessage(
     line: string,
     rules: Rules,
@@ -1097,12 +1114,11 @@ export class Messages {
   undelivered(line: string, seat: string, ids: readonly string[]): void {
     const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
     for (const id of ids) {
-      const from = this.o.store.getMessage(id)?.from;
-      if (from?.kind !== "seat" || from.name === seat || !this.seatExists(line, from.name))
-        continue;
+      const sender = this.senderHere(line, id, seat);
+      if (sender === null) continue;
       this.sendNotice(line, rules, {
         kind: "message_rejected",
-        seat: from.name,
+        seat: sender,
         id,
         reason: "unregistered",
         recipient: seat,
@@ -1207,7 +1223,8 @@ export class Messages {
         message.from.kind === "system" ? seat : message.from.name,
         seat,
       );
-      deliveries.push({ seat, sender, bytes: bytes(message.body), ceiling: top });
+      const urgent = urgentHere(message, seat, parties);
+      deliveries.push({ seat, sender, bytes: bytes(message.body), ceiling: top, urgent });
       records.push(seat);
     }
     store.transaction(() => {
@@ -1605,4 +1622,14 @@ function fromOf(caller: {
 
 function bad(message: string): ProtocolError {
   return new ProtocolError("bad_request", message);
+}
+
+/**
+ * Whether `seat` here takes the message as urgent (4.6): marked so, and from a seat of the same
+ * user. Whether a person's session is interrupted at once is not another user's to say (6.2).
+ */
+function urgentHere(message: StoredMessage, seat: string, parties: Parties): boolean {
+  const { from } = message;
+  if (message.urgent !== true || from.kind !== "seat") return false;
+  return partyOf(from.name, parties) === partyOf(seat, parties);
 }

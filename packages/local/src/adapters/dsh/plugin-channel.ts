@@ -5,7 +5,8 @@
 //
 //   plugin → adapter
 //     hello {version, dsh_home, profile, pid}           first; another major version is refused
-//     sessions {sessions: [{session_id, title, status, cwd}]}   the process's sessions, in full
+//     sessions {sessions: [{session_id, title, status, cwd, tool}]}   the process's sessions,
+//                                                                     in full
 //     turn/end {session_id, reason}
 //     approval/asked, approval/decided {session_id, tool, call_id}
 //     delivered {delivery_id, ok, error}                 the answer to a deliver
@@ -77,6 +78,8 @@ export type PublishAnswer =
       id: string | null;
       /** reply: the seat it went to, when it is one. */
       to?: string | null;
+      /** send, reply: what the usage limits do to it, in words (4.10). */
+      note?: string;
       status: { line: string; seat: string; connected: boolean } | null;
       /** join, leave: the local process's reply as it is. */
       more?: Record<string, unknown>;
@@ -89,6 +92,8 @@ export interface PluginSession {
   title: string | null;
   status: "running" | "idle" | null;
   cwd: string | null;
+  /** Whether it has batolin's tool (4.11 "dsh"): null when not known, or from an older plugin. */
+  tool: boolean | null;
 }
 
 export type PluginEvent =
@@ -474,6 +479,7 @@ export class PluginChannel {
               title: typeof s["title"] === "string" ? s["title"] : null,
               status: status === "running" || status === "idle" ? status : null,
               cwd: typeof s["cwd"] === "string" ? s["cwd"] : null,
+              tool: typeof s["tool"] === "boolean" ? s["tool"] : null,
             },
           ];
         });
@@ -547,6 +553,7 @@ export class PluginChannel {
               ...{ ...a.more, type: "published", request_id: requestId },
               ...{ ok: true, id: a.id, status: a.status },
               ...(a.to == null ? {} : { to: a.to }),
+              ...(a.note === undefined ? {} : { note: a.note }),
             }
           : {
               type: "published",

@@ -1,10 +1,12 @@
-// `batolin send <seat|subject> [--reply-to <id>] [--deliver <mode>] -` (4.6, 4.13): publishes
+// `batolin send <seat|subject> [--reply-to <id>] [--deliver <mode>] [--urgent] -` (4.6, 4.13): publishes
 // the standard input to seat.<seat>, or to a subject (a Thread's: 4.6 says to answer on a
 // Thread with batolin send <subject>). A seat's name has no dot, a subject has: no ambiguity.
 // The body from standard input, so the shell expands nothing in it.
 
 import { MODES } from "@fluxvita/batolin-protocol/rules.ts";
-import { type Command, UsageError } from "../command.ts";
+import type { Client } from "../../client.ts";
+import { type Sent, sentNotes } from "../../near-limit.ts";
+import { type Command, type CommandContext, UsageError } from "../command.ts";
 
 interface Delivery {
   seat: string;
@@ -21,13 +23,35 @@ export function bodyOrRefused(body: string): string {
   return body;
 }
 
+/** What msg.publish answers a sender (4.14). */
+export interface SentResult extends Sent {
+  id: string;
+  duplicate: boolean;
+  deliveries: Delivery[];
+}
+
+/** What send and reply print: the result, and on standard error what the limits do to it (4.10). */
+export function emitSent(
+  ctx: Pick<CommandContext, "emit" | "stderr">,
+  client: Pick<Client, "caller">,
+  result: SentResult,
+): void {
+  ctx.emit(result, () =>
+    [result.id, ...result.deliveries.map((d) => `${d.seat} ${d.mode}`)].join("\n"),
+  );
+  const line = "line" in client.caller ? client.caller.line : "default";
+  for (const note of sentNotes(result, line)) ctx.stderr.write(`batolin: ${note}\n`);
+}
+
 export const send: Command = {
   name: "send",
   summary: "send standard input to a seat, or to a subject (a Thread)",
-  usage: "batolin send <seat|subject> [--reply-to <id>] [--deliver now|turn|passive|hold] -",
+  usage:
+    "batolin send <seat|subject> [--reply-to <id>] [--deliver now|turn|passive|hold] [--urgent] -",
   options: {
     "reply-to": { type: "string" },
     deliver: { type: "string" },
+    urgent: { type: "boolean" },
   },
   async run(ctx, { values, positionals }) {
     const [seat, dash, ...rest] = positionals;
@@ -48,14 +72,13 @@ export const send: Command = {
         body,
         ...(typeof replyTo === "string" ? { reply_to: replyTo } : {}),
         ...(typeof deliver === "string" ? { deliver } : {}),
+        ...(values["urgent"] === true ? { urgent: true } : {}),
       },
       { signal: ctx.signal },
-    )) as { id: string; duplicate: boolean; deliveries: Delivery[] };
+    )) as SentResult;
     // One recipient: it either gets the message (with the mode estimated at accept) or the
     // publish fails with queue_full. A message to oneself has no delivery.
-    ctx.emit(result, () =>
-      [result.id, ...result.deliveries.map((d) => `${d.seat} ${d.mode}`)].join("\n"),
-    );
+    emitSent(ctx, client, result);
     return undefined;
   },
 };

@@ -525,9 +525,12 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
 
   private func showFloatingNonActivating(deferShrink: Bool = false, breakthrough: Bool = false) {
     if mutedNudges && !hasAlert && !breakthrough { return }
-    if smartSilenceEnabled && webAppInForeground && !hasAlert && !breakthrough && currentMode != "drop" {
-      panel.orderOut(nil)
-      return
+    if smartSilenceEnabled {
+      webAppInForeground = isBatolinWebAppFrontmost()
+      if webAppInForeground && !hasAlert && !breakthrough && currentMode != "drop" {
+        panel.orderOut(nil)
+        return
+      }
     }
     shrinkWorkItem?.cancel()
     shrinkWorkItem = nil
@@ -705,11 +708,80 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
     }
   }
 
+  private static let knownBrowserBundleIds: Set<String> = [
+    "com.apple.Safari",
+    "com.apple.SafariTechnologyPreview",
+    "com.google.Chrome",
+    "com.google.Chrome.canary",
+    "com.google.Chrome.beta",
+    "com.google.Chrome.dev",
+    "org.chromium.Chromium",
+    "company.thebrowser.Browser",
+    "company.thebrowser.dia",
+    "com.brave.Browser",
+    "com.brave.Browser.beta",
+    "com.brave.Browser.nightly",
+    "com.microsoft.edgemac",
+    "com.microsoft.edgemac.Beta",
+    "com.microsoft.edgemac.Dev",
+    "org.mozilla.firefox",
+    "org.mozilla.firefoxdeveloperedition",
+    "org.mozilla.nightly",
+    "com.vivaldi.Vivaldi",
+    "com.operasoftware.Opera",
+    "com.kagi.kagimacOS",
+    "app.zen-browser.zen",
+    "ai.perplexity.comet",
+  ]
+
+  private func isBrowserApplication(_ app: NSRunningApplication) -> Bool {
+    guard let bid = app.bundleIdentifier else { return false }
+    if Self.knownBrowserBundleIds.contains(bid) { return true }
+    if let defaultUrl = URL(string: "http://127.0.0.1/"),
+       let handlerUrl = NSWorkspace.shared.urlForApplication(toOpen: defaultUrl),
+       let handlerBid = Bundle(url: handlerUrl)?.bundleIdentifier,
+       bid == handlerBid
+    {
+      return true
+    }
+    if let openedBid = openedBrowserBundleId, bid == openedBid { return true }
+    return false
+  }
+
+  private func isBatolinWebConsoleTitle(_ rawTitle: String) -> Bool {
+    let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return false }
+    let lower = trimmed.lowercased()
+    if lower == "batolin" { return true }
+    if lower.hasPrefix("batolin - ") ||
+       lower.hasPrefix("batolin — ") ||
+       lower.hasPrefix("batolin – ") ||
+       lower.hasPrefix("batolin | ")
+    {
+      return true
+    }
+    if lower.contains(" pending) batolin") ||
+       lower.contains(" alert) batolin") ||
+       lower.contains("待拍板) batolin") ||
+       lower.contains("含预警) batolin")
+    {
+      return true
+    }
+    return false
+  }
+
   private func isBatolinWebAppFrontmost() -> Bool {
     guard let front = NSWorkspace.shared.frontmostApplication else { return false }
     if front.bundleIdentifier == Bundle.main.bundleIdentifier { return false }
 
-    // 1. Check active window title if accessible (matches dynamic Batolin titles)
+    // Only silence when a browser is frontmost; IDE / terminal / editor windows titled "batolin" must never silence beads.
+    guard isBrowserApplication(front) else {
+      if openedBrowserBundleId != nil { openedBrowserBundleId = nil }
+      return false
+    }
+
+    // 1. Inspect ONLY the frontmost layer-0 window of the active browser (CGWindowList is front-to-back).
+    var sawReadableWindowName = false
     if let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
       for win in info {
         guard let pid = win[kCGWindowOwnerPID as String] as? pid_t,
@@ -718,17 +790,20 @@ final class OverlayAppController: NSObject, NSApplicationDelegate, WKScriptMessa
               layer == 0
         else { continue }
         if let name = win[kCGWindowName as String] as? String {
-          let lower = name.lowercased()
-          if lower.contains("batolin") || name.contains("待拍板") || name.contains("含预警") {
-            return true
+          let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !trimmed.isEmpty {
+            sawReadableWindowName = true
+            let matched = isBatolinWebConsoleTitle(trimmed)
+            if !matched { openedBrowserBundleId = nil }
+            return matched
           }
         }
       }
     }
 
-    // 2. Zero-permission fallback: if user just opened full WebApp via BatolinOverlay, stay silent
-    // while that browser stays frontmost; clear the moment user switches away to IDE/Terminal/other app.
-    if let bid = openedBrowserBundleId {
+    // 2. Zero-permission fallback (only when CGWindowName is hidden):
+    // if user just opened full WebApp via BatolinOverlay, stay silent while that browser stays frontmost.
+    if !sawReadableWindowName, let bid = openedBrowserBundleId {
       if front.bundleIdentifier == bid { return true }
       openedBrowserBundleId = nil
     }

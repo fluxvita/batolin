@@ -209,10 +209,11 @@ test("the turn's error reason is kept", async (t) => {
 test("a turn that never ends is ended at the time limit; a process ignoring shutdown is ended", async (t) => {
   const f = fake(t, { hang: true, stay: true });
   const begun = Date.now();
-  const r = await runBatch({ ...base(f), first: true, timeoutMs: 300 });
+  const r = await runBatch({ ...base(f), first: true, timeoutMs: 3_000 });
+  // The limit is of the whole batch, the start of the stand-in (a Node process) within it.
   assert.equal(r.timedOut, true);
   assert.equal(r.read, true, "dsh took the batch before it hung");
-  assert.ok(Date.now() - begun < 5_000);
+  assert.ok(Date.now() - begun < 10_000);
   assert.ok(r.signal !== null || r.exit !== 0, "ended, not exited by itself");
 });
 
@@ -273,7 +274,7 @@ test("no signal after the process is gone", async (t) => {
   t.after(() => {
     process.kill = real;
   });
-  const r = await runBatch({ ...base(f), first: true, timeoutMs: 200, killGraceMs: 150 });
+  const r = await runBatch({ ...base(f), first: true, timeoutMs: 2_000, killGraceMs: 150 });
   assert.equal(r.timedOut, true);
   const after = sent.length;
   await new Promise((res) => setTimeout(res, 300));

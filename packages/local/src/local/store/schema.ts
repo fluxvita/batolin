@@ -486,10 +486,49 @@ const DEPARTED_SEAT = `
   ALTER TABLE departures ADD COLUMN why TEXT;
 `;
 
+// When a delivery was first queued here (4.6 "攒一下再送"): what it waits counts from then, across a
+// restart, and not anew when it failed and went back to the queue (`updated` moves then).
+const DELIVERY_QUEUED_AT = `
+  ALTER TABLE deliveries ADD COLUMN queued_at TEXT NOT NULL DEFAULT '';
+  UPDATE deliveries SET queued_at = updated;
+`;
+
+// `urgent` (4.6): as the message says it; per delivery, whether it is taken so here (not from
+// another user's seat); and in the run log's accepted and handed events.
+const URGENT = `
+  ALTER TABLE messages ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE deliveries ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE events ADD COLUMN urgent INTEGER;
+  ALTER TABLE events ADD COLUMN urgent_ignored INTEGER;
+`;
+
+// What stopped at `failed` because its session could not take it (4.14 "停在 failed 的"): `again` is
+// 1 while one more round is owed it, 2 once given; `failed_instance` the instance (seq) it stopped
+// at. `told`: its sender was told that it stopped (1), and how it ended (2).
+const FAILED_AGAIN = `
+  ALTER TABLE deliveries ADD COLUMN again INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE deliveries ADD COLUMN failed_instance INTEGER;
+  ALTER TABLE deliveries ADD COLUMN told INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX deliveries_again ON deliveries (line, seat) WHERE again = 1;
+  CREATE INDEX deliveries_told ON deliveries (line, seat) WHERE told = 1;
+`;
+
 // A confirm_key.added notice's key (5.11): JSON {device_id, key, first}, null when the hub did not
 // say (an older one), and for every other notice.
 const CLOUD_NOTICE_KEY = `
   ALTER TABLE cloud_notices ADD COLUMN key_json TEXT;
+`;
+
+// The devices approved on this one (5.11): the proposal confirmed here, the device in it and its
+// confirm key's thumbprint. The notices of these are not told of here; which device, proposal and
+// key a notice is of is in its key_json.
+const OWN_APPROVALS = `
+  CREATE TABLE own_approvals (
+    proposal_id TEXT PRIMARY KEY,
+    device_id   TEXT NOT NULL,
+    confirm_key TEXT NOT NULL,
+    at          INTEGER NOT NULL
+  ) STRICT;
 `;
 
 // What a launch started with, for the later batches of a per_batch host's instance (4.8, 4.14
@@ -790,6 +829,10 @@ export const MIGRATIONS: readonly string[] = [
   JOINS,
   LEFT_PROCESSES,
   DEPARTED_SEAT,
+  DELIVERY_QUEUED_AT,
+  URGENT,
+  OWN_APPROVALS,
+  FAILED_AGAIN,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */
@@ -817,6 +860,9 @@ export const MESSAGES_BY_TIME_INDEX = MIGRATIONS.indexOf(MESSAGES_BY_TIME);
 
 /** The index of DELIVERY in MIGRATIONS (tests build the store before it). */
 export const DELIVERY_INDEX = MIGRATIONS.indexOf(DELIVERY);
+
+/** The index of DELIVERY_QUEUED_AT in MIGRATIONS (tests build the store before it). */
+export const DELIVERY_QUEUED_AT_INDEX = MIGRATIONS.indexOf(DELIVERY_QUEUED_AT);
 
 /** The index of TURN_BOUNDARIES in MIGRATIONS (tests build the store before it). */
 export const TURN_BOUNDARIES_INDEX = MIGRATIONS.indexOf(TURN_BOUNDARIES);

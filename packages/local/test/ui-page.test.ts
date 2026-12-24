@@ -24,6 +24,7 @@ import {
   parseUiInfo,
 } from "../src/ui/page/capabilities.js";
 import { renderRelations } from "../src/ui/page/collab.js";
+import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
 import {
   claimPendingJoin,
   createInboxSheetController,
@@ -44,6 +45,7 @@ import {
   createOpsViewController,
   parseRulesCheckJudged,
 } from "../src/ui/page/ops-view.js";
+import { pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
 import { createPopoversController } from "../src/ui/page/popovers.js";
 import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
 import { formatDurationShort, renderPlainText, visible } from "../src/ui/page/text.js";
@@ -2707,6 +2709,924 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     } finally {
       if (prevWin === undefined) delete (globalThis as Record<string, unknown>)["window"];
       else (globalThis as Record<string, unknown>)["window"] = prevWin;
+      dom.restore();
+    }
+  });
+
+  it("keeps exact focused option node across updatePorcelainMenu refresh and falls back when removed", () => {
+    const dom = installFakeDom(["ui-menu", "line-picker-btn"]);
+    const prevWin = (globalThis as Record<string, unknown>)["window"];
+    try {
+      const trigger = dom.el("line-picker-btn") as unknown as Record<string, unknown> & {
+        focus: () => void;
+      };
+      const menu = dom.el("ui-menu") as unknown as Record<string, unknown> & {
+        hidden: boolean;
+        children: Record<string, unknown>[];
+        contains: (n: unknown) => boolean;
+      };
+      trigger["getBoundingClientRect"] = () => ({ left: 20, bottom: 44 });
+      trigger.focus = () => {
+        (dom.doc as unknown as Record<string, unknown>)["activeElement"] = trigger;
+      };
+      menu["style"] = {};
+      menu.hidden = true;
+      menu.contains = (n: unknown) => menu.children.includes(n as Record<string, unknown>);
+      (globalThis as Record<string, unknown>)["window"] = { innerWidth: 1280, innerHeight: 800 };
+      const ctrl = createPopoversController({
+        page: { line: "my-fleet" },
+        el: dom.el as never,
+        isOverlaySurface: false,
+        saveNotifyPrefs: () => {},
+        playNotificationChime: () => {},
+        showLiveNudge: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        renderSeatDrawer: () => {},
+        setQuietMode: () => {},
+      });
+
+      ctrl.openPorcelainMenu(trigger as never, [
+        { value: "my-fleet", label: "my-fleet", onSelect: () => {} },
+        { value: "starter", label: "starter", onSelect: () => {} },
+      ]);
+      const starterBtn = menu.children.find(
+        (c) => (c["dataset"] as Record<string, string>)?.["value"] === "starter",
+      );
+      assert.ok(starterBtn !== undefined);
+      for (const ch of menu.children) {
+        ch["focus"] = () => {
+          (dom.doc as unknown as Record<string, unknown>)["activeElement"] = ch;
+        };
+      }
+      (starterBtn["focus"] as () => void)();
+      assert.equal(dom.doc.activeElement, starterBtn);
+
+      // Refresh adds a new line -> exact starterBtn instance stays mounted and focused
+      ctrl.updatePorcelainMenu(trigger as never, [
+        { value: "alpha", label: "alpha", onSelect: () => {} },
+        { value: "my-fleet", label: "my-fleet", onSelect: () => {} },
+        { value: "starter", label: "starter", onSelect: () => {} },
+      ]);
+      assert.equal(dom.doc.activeElement, starterBtn);
+      assert.ok(menu.children.includes(starterBtn));
+
+      // Refresh removes focused line -> falls back cleanly to first remaining option
+      ctrl.updatePorcelainMenu(trigger as never, [
+        { value: "alpha", label: "alpha", onSelect: () => {} },
+        { value: "my-fleet", label: "my-fleet", onSelect: () => {} },
+      ]);
+      assert.equal(dom.doc.activeElement, menu.children[0]);
+    } finally {
+      if (prevWin === undefined) delete (globalThis as Record<string, unknown>)["window"];
+      else (globalThis as Record<string, unknown>)["window"] = prevWin;
+      dom.restore();
+    }
+  });
+
+  it("treats in-flight rules.check during Save as saving until text changes or finishes", async () => {
+    const dom = installFakeDom([
+      "rules",
+      "rules-verdict",
+      "rules-edit-btn",
+      "rules-save-btn",
+      "rules-cancel-btn",
+    ]);
+    try {
+      let releaseCheck!: () => void;
+      const checkGate = new Promise<void>((r) => {
+        releaseCheck = r;
+      });
+      const page = {
+        line: "line-a",
+        rules: { version: 3 },
+        rulesRev: 1,
+        rulesEditing: false,
+        rulesEditText: "",
+        rulesSourceHeading: "",
+        rulesRawJson: '{"version":3}',
+        rawAccountsList: [],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const ctrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string) => {
+          if (op === "rules.read") {
+            return {
+              ok: true as const,
+              result: {
+                path: "lines/line-a/rules.json",
+                text: '{"version":3}',
+                hash: "a".repeat(64),
+              },
+            };
+          }
+          if (op === "rules.check") {
+            await checkGate;
+            return {
+              ok: true as const,
+              result: {
+                ok: true,
+                problems: [],
+                widens: [],
+                lines: [],
+                takes_effect: true,
+                widens_sha256: null,
+              },
+            };
+          }
+          if (op === "rules.write") {
+            return { ok: true as const, result: { hash: "b".repeat(64) } };
+          }
+          if (op === "rules.show") {
+            return {
+              ok: true as const,
+              result: {
+                line: "line-a",
+                source: "rules.json",
+                rules: { version: 3 },
+                defaulted: [],
+              },
+            };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        showError: () => {},
+        showReceipt: () => {},
+        draw: () => {},
+      });
+
+      await ctrl.startRulesEdit();
+      const ed = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed !== null);
+      ed.value = '{"version":3,"note":"saving"}';
+      assert.equal(ctrl.hasInFlightRulesWrite(), false);
+      const saveP = ctrl.saveEditedRules();
+      assert.equal(ctrl.hasInFlightRulesWrite(), true);
+
+      // Modifying text after clicking Save makes it dirty again so line switch confirms
+      ed.value = '{"version":3,"note":"changed-again"}';
+      assert.equal(ctrl.hasInFlightRulesWrite(), false);
+      ed.value = '{"version":3,"note":"saving"}';
+      assert.equal(ctrl.hasInFlightRulesWrite(), true);
+
+      releaseCheck();
+      await saveP;
+      assert.equal(ctrl.hasInFlightRulesWrite(), false);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("retains widening draft and reports receipt naming original line on same-tick line switch, clearing on confirmed save", async () => {
+    const dom = installFakeDom([
+      "rules",
+      "rules-verdict",
+      "rules-edit-btn",
+      "rules-save-btn",
+      "rules-cancel-btn",
+    ]);
+    try {
+      const receipts: { msg: string; isError: boolean }[] = [];
+      const writes: Record<string, unknown>[] = [];
+      let releaseCheck!: () => void;
+      let releaseShowB!: () => void;
+      const checkGate = new Promise<void>((r) => {
+        releaseCheck = r;
+      });
+      const showBGate = new Promise<void>((r) => {
+        releaseShowB = r;
+      });
+      let firstCheck = true;
+      const originalA = '{"limits":{"seat_hour":57}}';
+      const widenedA = '{"limits":{"seat_hour":87}}';
+      const page = {
+        line: "line-a",
+        view: "dev",
+        rules: { limits: { seat_hour: 57 } },
+        rulesRev: 1,
+        rulesEditing: false,
+        rulesEditText: "",
+        rulesSourceHeading: "",
+        rulesRawJson: originalA,
+        rawAccountsList: [],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const ctrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>, line?: string | null) => {
+          if (op === "rules.read") {
+            return {
+              ok: true as const,
+              result: {
+                path: `lines/${line}/rules.json`,
+                text: line === "line-a" ? originalA : '{"limits":{"seat_hour":60}}',
+                hash: line === "line-a" ? "a".repeat(64) : "b".repeat(64),
+              },
+            };
+          }
+          if (op === "rules.check") {
+            if (firstCheck) {
+              firstCheck = false;
+              await checkGate;
+            }
+            return {
+              ok: true as const,
+              result: {
+                ok: true,
+                problems: [],
+                widens: ["limits.seat_hour: raised 57 -> 87"],
+                lines: [],
+                takes_effect: true,
+                widens_sha256: "WIDENS_SHA_87",
+              },
+            };
+          }
+          if (op === "rules.write") {
+            writes.push({ ...(params ?? {}), line });
+            return { ok: true as const, result: { hash: "c".repeat(64) } };
+          }
+          if (op === "rules.show") {
+            if (line === "line-b") await showBGate;
+            return {
+              ok: true as const,
+              result: {
+                line,
+                source: `lines/${line}/rules.json`,
+                rules:
+                  line === "line-a"
+                    ? { limits: { seat_hour: writes.length > 0 ? 87 : 57 } }
+                    : { limits: { seat_hour: 60 } },
+                defaulted: [],
+              },
+            };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        showError: () => {},
+        showReceipt: (msg: string, isError = false) => receipts.push({ msg, isError }),
+        draw: () => {},
+      });
+
+      await ctrl.startRulesEdit();
+      const edA = dom.doc.getElementById("rules-editor-input");
+      assert.ok(edA !== null);
+      edA.value = widenedA;
+
+      // Same tick: click Save on line-a, then switch to line-b before rules.check resolves.
+      const saveP = ctrl.saveEditedRules();
+      ctrl.stashRulesDraft();
+      page.line = "line-b";
+      const loadBP = ctrl.loadRules();
+
+      // Resolve line-a widening check BEFORE line-b's rules.show completes.
+      releaseCheck();
+      await saveP;
+
+      assert.equal(writes.length, 0, "widening check must not write without confirmation");
+      assert.ok(
+        receipts.some(
+          (r) =>
+            r.isError &&
+            r.msg.includes("line-a") &&
+            r.msg.toLowerCase().includes("widen") &&
+            r.msg.toLowerCase().includes("confirm"),
+        ),
+        `expected widening receipt naming line-a, got: ${JSON.stringify(receipts)}`,
+      );
+
+      releaseShowB();
+      await loadBP;
+      assert.equal(page.rulesEditing, false);
+      assert.equal(dom.el("rules-verdict").hidden, true);
+      assert.equal(dom.findAll(dom.el("rules"), (n) => n.className === "prop-widens").length, 0);
+
+      // Switch back to line-a: unsaved widening draft, widening warning box, and verdict are restored.
+      page.line = "line-a";
+      await ctrl.loadRules();
+      assert.equal(page.rulesEditing, true);
+      assert.equal(page.rulesEditText, widenedA);
+      assert.equal(dom.doc.getElementById("rules-editor-input")?.value, widenedA);
+      assert.equal(dom.findAll(dom.el("rules"), (n) => n.className === "prop-widens").length, 1);
+      assert.equal(dom.el("rules-verdict").hidden, false);
+      assert.equal(dom.el("rules-verdict").className, "rules-verdict is-bad");
+
+      // Second Save on line-a confirms widening -> rules.write succeeds and clears the retained draft.
+      await ctrl.saveEditedRules();
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0]?.["line"], "line-a");
+      assert.equal(writes[0]?.["widens_sha256"], "WIDENS_SHA_87");
+      assert.equal(page.rulesEditing, false);
+
+      // Switching away and back now stays in read-only mode (draft cleared on save success).
+      page.line = "line-b";
+      await ctrl.loadRules();
+      page.line = "line-a";
+      await ctrl.loadRules();
+      assert.equal(page.rulesEditing, false);
+      assert.equal(dom.doc.getElementById("rules-editor-input"), null);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("retains draft and reports receipt naming original line when rules.check fails after same-tick line switch, clearing on Cancel", async () => {
+    const dom = installFakeDom([
+      "rules",
+      "rules-verdict",
+      "rules-edit-btn",
+      "rules-save-btn",
+      "rules-cancel-btn",
+    ]);
+    try {
+      const receipts: { msg: string; isError: boolean }[] = [];
+      const writes: Record<string, unknown>[] = [];
+      let releaseCheck!: () => void;
+      const checkGate = new Promise<void>((r) => {
+        releaseCheck = r;
+      });
+      const originalA = '{"limits":{"seat_hour":57}}';
+      const brokenA = '{"limits":{"seat_hour":-1}}';
+      const page = {
+        line: "line-a",
+        view: "dev",
+        rules: { limits: { seat_hour: 57 } },
+        rulesRev: 1,
+        rulesEditing: false,
+        rulesEditText: "",
+        rulesSourceHeading: "",
+        rulesRawJson: originalA,
+        rawAccountsList: [],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const ctrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>, line?: string | null) => {
+          if (op === "rules.read") {
+            return {
+              ok: true as const,
+              result: {
+                path: `lines/${line}/rules.json`,
+                text: originalA,
+                hash: "a".repeat(64),
+              },
+            };
+          }
+          if (op === "rules.check") {
+            await checkGate;
+            return {
+              ok: true as const,
+              result: {
+                ok: false,
+                problems: [{ severity: "error", message: "seat_hour must be positive" }],
+                widens: null,
+                lines: null,
+                takes_effect: null,
+                widens_sha256: null,
+              },
+            };
+          }
+          if (op === "rules.write") {
+            writes.push({ ...(params ?? {}), line });
+            return { ok: true as const, result: { hash: "c".repeat(64) } };
+          }
+          if (op === "rules.show") {
+            return {
+              ok: true as const,
+              result: {
+                line,
+                source: `lines/${line}/rules.json`,
+                rules: { limits: { seat_hour: 57 } },
+                defaulted: [],
+              },
+            };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        showError: () => {},
+        showReceipt: (msg: string, isError = false) => receipts.push({ msg, isError }),
+        draw: () => {},
+      });
+
+      await ctrl.startRulesEdit();
+      const edA = dom.doc.getElementById("rules-editor-input");
+      assert.ok(edA !== null);
+      edA.value = brokenA;
+
+      // Same tick: click Save on line-a, then switch to line-b.
+      const saveP = ctrl.saveEditedRules();
+      ctrl.stashRulesDraft();
+      page.line = "line-b";
+      const loadBP = ctrl.loadRules();
+      await loadBP;
+
+      // Resolve line-a failing check after line-b is already shown.
+      releaseCheck();
+      await saveP;
+
+      assert.equal(writes.length, 0, "failed rules.check must not call rules.write");
+      assert.ok(
+        receipts.some(
+          (r) =>
+            r.isError && r.msg.includes("line-a") && r.msg.includes("seat_hour must be positive"),
+        ),
+        `expected failure receipt naming line-a, got: ${JSON.stringify(receipts)}`,
+      );
+      // line-b's UI was not polluted by line-a's error verdict.
+      assert.equal(page.rulesEditing, false);
+      assert.equal(dom.el("rules-verdict").hidden, true);
+
+      // Switch back to line-a: unsaved text and check error verdict are restored.
+      page.line = "line-a";
+      await ctrl.loadRules();
+      assert.equal(page.rulesEditing, true);
+      assert.equal(page.rulesEditText, brokenA);
+      assert.equal(dom.doc.getElementById("rules-editor-input")?.value, brokenA);
+      assert.equal(dom.el("rules-verdict").hidden, false);
+      assert.equal(dom.el("rules-verdict").className, "rules-verdict is-bad");
+      assert.ok(dom.el("rules-verdict").title.includes("seat_hour must be positive"));
+
+      // Explicit Cancel discards the draft so switching away and back stays read-only.
+      ctrl.cancelRulesEdit();
+      assert.equal(page.rulesEditing, false);
+      page.line = "line-b";
+      await ctrl.loadRules();
+      page.line = "line-a";
+      await ctrl.loadRules();
+      assert.equal(page.rulesEditing, false);
+      assert.equal(dom.doc.getElementById("rules-editor-input"), null);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("completes a valid non-widening save even when target line's rules.show resolves first, and surfaces errors on rejects/file_changed", async () => {
+    const dom = installFakeDom([
+      "rules",
+      "rules-verdict",
+      "rules-edit-btn",
+      "rules-save-btn",
+      "rules-cancel-btn",
+    ]);
+    try {
+      const receipts: { msg: string; isError: boolean }[] = [];
+      const writes: Record<string, unknown>[] = [];
+      let releaseCheck!: () => void;
+      const checkGate = new Promise<void>((r) => {
+        releaseCheck = r;
+      });
+      let mode: "ok" | "file_changed" | "throw" = "ok";
+      const page = {
+        line: "line-a",
+        view: "dev",
+        rules: { limits: { seat_hour: 60 } },
+        rulesRev: 1,
+        rulesEditing: false,
+        rulesEditText: "",
+        rulesSourceHeading: "",
+        rulesRawJson: '{"limits":{"seat_hour":60}}',
+        rawAccountsList: [],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const ctrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>, line?: string | null) => {
+          if (op === "rules.read") {
+            return {
+              ok: true as const,
+              result: {
+                path: `lines/${line}/rules.json`,
+                text: '{"limits":{"seat_hour":60}}',
+                hash: "a".repeat(64),
+              },
+            };
+          }
+          if (op === "rules.check") {
+            if (mode === "ok") {
+              await checkGate;
+              return {
+                ok: true as const,
+                result: {
+                  ok: true,
+                  problems: [],
+                  widens: [],
+                  lines: ["limits.seat_hour: lowered 60 -> 50"],
+                  takes_effect: true,
+                  widens_sha256: null,
+                },
+              };
+            }
+            if (mode === "file_changed") {
+              return {
+                ok: false as const,
+                error: { code: "file_changed", message: "changed on disk" },
+              };
+            }
+            throw new Error("network down");
+          }
+          if (op === "rules.write") {
+            writes.push({ ...(params ?? {}), line });
+            return { ok: true as const, result: { hash: "d".repeat(64) } };
+          }
+          if (op === "rules.show") {
+            return {
+              ok: true as const,
+              result: {
+                line,
+                source: `lines/${line}/rules.json`,
+                rules: { limits: { seat_hour: 50 } },
+                defaulted: [],
+              },
+            };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        showError: () => {},
+        showReceipt: (msg: string, isError = false) => receipts.push({ msg, isError }),
+        draw: () => {},
+      });
+
+      // 1. Valid non-widening save succeeds even if line-b finishes loadRules() before rules.check resolves.
+      await ctrl.startRulesEdit();
+      const ed1 = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed1 !== null);
+      ed1.value = '{"limits":{"seat_hour":50}}';
+      const saveP = ctrl.saveEditedRules();
+      ctrl.stashRulesDraft();
+      page.line = "line-b";
+      await ctrl.loadRules();
+      releaseCheck();
+      await saveP;
+
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0]?.["line"], "line-a");
+      assert.ok(receipts.some((r) => !r.isError && r.msg.includes("line-a")));
+      // Draft cleared after save succeeded
+      page.line = "line-a";
+      await ctrl.loadRules();
+      assert.equal(page.rulesEditing, false);
+
+      // 2. file_changed while switched away retains draft + reports line-a in receipt
+      mode = "file_changed";
+      await ctrl.startRulesEdit();
+      const ed2 = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed2 !== null);
+      const staleDraft = '{"limits":{"seat_hour":45}}';
+      ed2.value = staleDraft;
+      const saveFcP = ctrl.saveEditedRules();
+      ctrl.stashRulesDraft();
+      page.line = "line-b";
+      await ctrl.loadRules();
+      await saveFcP;
+      assert.ok(
+        receipts.some(
+          (r) => r.isError && r.msg.includes("line-a") && r.msg.includes("file_changed"),
+        ),
+      );
+      page.line = "line-a";
+      await ctrl.loadRules();
+      assert.equal(page.rulesEditing, true);
+      assert.equal(dom.doc.getElementById("rules-editor-input")?.value, staleDraft);
+
+      // 3. Rejected ask() while switched away retains draft + reports line-a in receipt
+      mode = "throw";
+      const ed3 = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed3 !== null);
+      const throwDraft = '{"limits":{"seat_hour":40}}';
+      ed3.value = throwDraft;
+      const saveThrowP = ctrl.saveEditedRules();
+      ctrl.stashRulesDraft();
+      page.line = "line-b";
+      await ctrl.loadRules();
+      await saveThrowP;
+      assert.ok(
+        receipts.some(
+          (r) => r.isError && r.msg.includes("line-a") && r.msg.includes("network down"),
+        ),
+      );
+      page.line = "line-a";
+      await ctrl.loadRules();
+      assert.equal(page.rulesEditing, true);
+      assert.equal(dom.doc.getElementById("rules-editor-input")?.value, throwDraft);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("keeps reopened editor base hash intact when an in-flight rules.write returns after Cancel -> Edit", async () => {
+    const dom = installFakeDom([
+      "rules",
+      "rules-verdict",
+      "rules-edit-btn",
+      "rules-save-btn",
+      "rules-cancel-btn",
+    ]);
+    try {
+      const receipts: { msg: string; isError: boolean }[] = [];
+      const checks: Record<string, unknown>[] = [];
+      const writes: Record<string, unknown>[] = [];
+      const initialText = '{"limits":{"seat_hour":60}}';
+      const initialHash = "a".repeat(64);
+      const textX = '{"limits":{"seat_hour":50}}';
+      const hashX = "b".repeat(64);
+      const textY = '{"limits":{"seat_hour":55}}';
+      let diskText = initialText;
+      let diskHash = initialHash;
+      let releaseWrite!: () => void;
+      let writeGate = new Promise<void>((r) => {
+        releaseWrite = r;
+      });
+      let writeStarted!: () => void;
+      let writeStartedP = new Promise<void>((r) => {
+        writeStarted = r;
+      });
+      let blockNextWrite = true;
+      let nextWriteHash = hashX;
+
+      const page = {
+        line: "line-a",
+        view: "dev",
+        rules: { limits: { seat_hour: 60 } },
+        rulesRev: 1,
+        rulesEditing: false,
+        rulesEditText: "",
+        rulesSourceHeading: "",
+        rulesRawJson: initialText,
+        rawAccountsList: [],
+        localAccounts: [],
+        localRawStatus: null,
+        doctorWarnings: [],
+      };
+      const ctrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async (op: string, params?: Record<string, unknown>, line?: string | null) => {
+          if (op === "rules.read") {
+            return {
+              ok: true as const,
+              result: {
+                path: `lines/${line}/rules.json`,
+                text: diskText,
+                hash: diskHash,
+              },
+            };
+          }
+          if (op === "rules.check") {
+            checks.push({ ...(params ?? {}), line });
+            if (params?.["base_hash"] !== diskHash) {
+              return {
+                ok: false as const,
+                error: { code: "file_changed", message: "rules file changed since rules.read" },
+              };
+            }
+            return {
+              ok: true as const,
+              result: {
+                ok: true,
+                problems: [],
+                widens: [],
+                lines: [],
+                takes_effect: true,
+                widens_sha256: null,
+              },
+            };
+          }
+          if (op === "rules.write") {
+            writes.push({ ...(params ?? {}), line });
+            if (blockNextWrite) {
+              blockNextWrite = false;
+              writeStarted();
+              await writeGate;
+            }
+            if (params?.["base_hash"] !== diskHash) {
+              return {
+                ok: false as const,
+                error: { code: "file_changed", message: "rules file changed since rules.read" },
+              };
+            }
+            diskText = String(params?.["text"] ?? "");
+            diskHash = nextWriteHash;
+            return { ok: true as const, result: { hash: diskHash } };
+          }
+          if (op === "rules.show") {
+            return {
+              ok: true as const,
+              result: {
+                line,
+                source: `lines/${line}/rules.json`,
+                rules: JSON.parse(diskText),
+                defaulted: [],
+              },
+            };
+          }
+          return { ok: false as const, error: { code: "not_listed" } };
+        }) as never,
+        showError: () => {},
+        showReceipt: (msg: string, isError = false) => receipts.push({ msg, isError }),
+        draw: () => {},
+      });
+
+      // 1. Change to X and click Save; pause while rules.write is in flight.
+      await ctrl.startRulesEdit();
+      const ed1 = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed1 !== null);
+      ed1.value = textX;
+      const saveXP = ctrl.saveEditedRules();
+      await writeStartedP;
+
+      // 2. Click Cancel, then Edit again: reads the old text and old base_hash.
+      ctrl.cancelRulesEdit();
+      assert.equal(page.rulesEditing, false);
+      await ctrl.startRulesEdit();
+      const ed2 = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed2 !== null);
+      assert.equal(ed2.value, initialText);
+      assert.equal(ctrl.isRulesDirty(), false);
+
+      // 3. First rules.write returns success (X is now on disk): must report saved receipt
+      //    but leave the reopened editor text, draft, and base_hash untouched.
+      releaseWrite();
+      await saveXP;
+
+      assert.ok(
+        receipts.some((r) => !r.isError && r.msg.includes("Saved rules for line-a")),
+        `expected saved receipt naming line-a, got: ${JSON.stringify(receipts)}`,
+      );
+      assert.equal(page.rulesEditing, true);
+      assert.equal(page.rulesEditText, initialText);
+      assert.equal(dom.doc.getElementById("rules-editor-input")?.value, initialText);
+      assert.equal(ctrl.isRulesDirty(), false);
+
+      // 4. Edit slightly to Y and Save: must still send initialHash and hit file_changed
+      //    instead of silently overwriting X on disk.
+      ed2.value = textY;
+      await ctrl.saveEditedRules();
+
+      assert.equal(checks.length, 2);
+      assert.equal(checks[1]?.["base_hash"], initialHash);
+      assert.equal(writes.length, 1, "second save must not overwrite X after file_changed");
+      assert.equal(diskText, textX);
+      assert.ok(
+        receipts.some(
+          (r) => r.isError && r.msg.includes("line-a") && r.msg.includes("file_changed"),
+        ),
+        `expected file_changed receipt naming line-a, got: ${JSON.stringify(receipts)}`,
+      );
+      assert.equal(dom.el("rules-verdict").hidden, false);
+      assert.equal(dom.el("rules-verdict").className, "rules-verdict is-bad");
+      assert.equal(dom.doc.getElementById("rules-editor-input")?.value, textY);
+
+      // 5. Cancel while rules.write is in flight without reopening Edit leaves read-only state intact.
+      ctrl.cancelRulesEdit();
+      await ctrl.startRulesEdit();
+      const ed3 = dom.doc.getElementById("rules-editor-input");
+      assert.ok(ed3 !== null);
+      assert.equal(ed3.value, textX);
+      writeGate = new Promise<void>((r) => {
+        releaseWrite = r;
+      });
+      writeStartedP = new Promise<void>((r) => {
+        writeStarted = r;
+      });
+      blockNextWrite = true;
+      nextWriteHash = "c".repeat(64);
+      ed3.value = textY;
+      const saveYP = ctrl.saveEditedRules();
+      await writeStartedP;
+      ctrl.cancelRulesEdit();
+      assert.equal(page.rulesEditing, false);
+      assert.equal(ctrl.getEditingLine(), null);
+      const receiptsBefore = receipts.length;
+      releaseWrite();
+      await saveYP;
+      assert.equal(page.rulesEditing, false);
+      assert.equal(ctrl.getEditingLine(), null);
+      assert.equal(dom.doc.getElementById("rules-editor-input"), null);
+      assert.ok(
+        receipts
+          .slice(receiptsBefore)
+          .some((r) => !r.isError && r.msg.includes("Saved rules for line-a")),
+        `expected saved receipt after Cancel-only, got: ${JSON.stringify(receipts.slice(receiptsBefore))}`,
+      );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("prunes stale overlay seenKeys and resolvedKeys once blockers leave active sets", () => {
+    const seen = new Set(["l1|dev|question|Approve", "l1|ops|permission|Run"]);
+    const resolved = new Set(["l1|ops|permission|Run", "l1|old|question|Gone"]);
+
+    // While backend still reports "l1|ops|permission|Run" (optimistically hidden from visible blockers),
+    // resolvedKeys keeps suppressing it, while seenKeys drops it so expiry/re-entry can re-nudge.
+    pruneOverlayDedupeKeys(
+      seen,
+      resolved,
+      new Set(["l1|dev|question|Approve"]),
+      new Set(["l1|dev|question|Approve", "l1|ops|permission|Run"]),
+    );
+    assert.deepEqual([...seen], ["l1|dev|question|Approve"]);
+    assert.deepEqual([...resolved], ["l1|ops|permission|Run"]);
+
+    // Once backend clears both blockers, both sets prune so identical future prompts trigger a fresh bead.
+    pruneOverlayDedupeKeys(seen, resolved, new Set(), new Set());
+    assert.equal(seen.size, 0);
+    assert.equal(resolved.size, 0);
+  });
+
+  it("updates constellation spotlight in place on hover and clears stale dim on SVG mouseleave", () => {
+    const dom = installFakeDom(["cosmos-viewport", "cosmos-stage", "cosmos-tooltip"]);
+    try {
+      const vp = dom.el("cosmos-viewport") as unknown as Record<string, unknown>;
+      const stage = dom.el("cosmos-stage");
+      const tip = dom.el("cosmos-tooltip") as unknown as Record<string, unknown>;
+      vp["clientWidth"] = 1200;
+      vp["getBoundingClientRect"] = () => ({ left: 0, top: 0, width: 1200, height: 560 });
+      tip["style"] = {};
+      tip["offsetWidth"] = 200;
+      tip["offsetHeight"] = 48;
+
+      const focusLog: (string | null)[] = [];
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: vp as never,
+        stageEl: stage as never,
+        tooltipEl: tip as never,
+        currentLine: "alpha",
+        islands: [
+          {
+            line: "alpha",
+            mode: "star",
+            team: false,
+            hubName: "hub",
+            seats: [{ seat: "hub", state: "working" }],
+            blockedCount: 0,
+            workingCount: 1,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+          {
+            line: "beta",
+            mode: "mesh",
+            team: false,
+            hubName: null,
+            seats: [{ seat: "qa", state: "blocked" }],
+            blockedCount: 1,
+            workingCount: 0,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: { devices: [], quotas: [] },
+        offsets: new Map(),
+        focusKey: "line:alpha",
+        onFocusChange: (k) => focusLog.push(k),
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+
+      const svg = stage.children[0];
+      assert.ok(svg !== undefined && svg.tag === "svg");
+      const islands = dom.findAll(svg, (n) => n.attrs["data-const-line"] !== undefined);
+      assert.equal(islands.length, 2);
+      const [alpha, beta] = islands;
+      assert.ok(alpha !== undefined && beta !== undefined);
+
+      // Initial stale focusKey dimmed beta; leaving the SVG root must clear spotlight & notify null.
+      assert.equal(beta.classList.contains("is-dim"), true);
+      svg.listeners["mouseleave"]?.[0]?.({});
+      assert.equal(beta.classList.contains("is-dim"), false);
+      assert.equal(alpha.classList.contains("is-hi"), false);
+      assert.deepEqual(focusLog, [null]);
+
+      // Hovering alpha highlights in-place without rebuilding the SVG node.
+      alpha.listeners["mouseenter"]?.[0]?.({ clientX: 400, clientY: 200 } as never);
+      assert.equal(stage.children[0], svg);
+      assert.equal(alpha.classList.contains("is-hi"), true);
+      assert.equal(beta.classList.contains("is-dim"), true);
+      assert.deepEqual(focusLog, [null, "line:alpha"]);
+
+      // Leaving alpha restores full opacity on all islands.
+      alpha.listeners["mouseleave"]?.[0]?.({});
+      assert.equal(beta.classList.contains("is-dim"), false);
+      assert.deepEqual(focusLog, [null, "line:alpha", null]);
+    } finally {
       dom.restore();
     }
   });

@@ -302,6 +302,9 @@ export function removeTree(path: string): void {
   rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 
+/** Messages pushed as they come, not gathered (4.6): for the tests that are not about that. */
+export const AT_ONCE = { idle: 0, busy: 0 };
+
 /**
  * A local process run inside the test process (to reach its internals). Whatever the test
  * does, it is stopped and the working directory restored when the test ends, so a failing
@@ -317,6 +320,7 @@ export function inProcess(
   // passes its ownership check (4.13) is not the test's to depend on.
   const local = new LocalProcess(sb.paths, new LocalLog(sb.paths.log), {
     hookEntry: null,
+    gather: AT_ONCE,
     ...extra,
   });
   t.after(() => {
@@ -343,9 +347,11 @@ export function inProcessWithStore(
   const local = new LocalProcess(
     sb.paths,
     new LocalLog(sb.paths.log),
-    { hookEntry: null, ...parts },
+    { hookEntry: null, gather: AT_ONCE, ...parts },
     store,
   );
+  // What a list leaves out counts at once; the tests of the time before that set it themselves.
+  if (local.adapters !== null) local.adapters.settleMs = 0;
   t.after(() => {
     local.stop();
     process.chdir(cwd);

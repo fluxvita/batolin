@@ -7,6 +7,7 @@
 
 import type { DeliveryMode, LimitName } from "@fluxvita/batolin-protocol/rules.ts";
 import { DEFAULT_RULES, limitsFor, NO_PARTIES } from "@fluxvita/batolin-protocol/rules.ts";
+import { nearStep } from "../near-limit.ts";
 import type { RulesSource } from "./messages.ts";
 import type { Store } from "./store/store.ts";
 import type { WakeScope } from "./store/usage.ts";
@@ -18,6 +19,8 @@ export const DAY_MS = 24 * HOUR_MS;
 export interface UsageLeft {
   limit: LimitName;
   left: number;
+  /** The limit in effect. */
+  max: number;
   /**
    * When the next spent wake comes back (the oldest one counted leaves the window); null when
    * nothing is spent, and always for the queue tiers.
@@ -46,6 +49,8 @@ export interface UsageLimits {
   seatLeft(line: string, seat: string): UsageLeft[];
   /** What is left for a source: line_external_day, line_day (4.14). */
   sourceLeft(line: string): UsageLeft[];
+  /** The line's day once 80 % of it is used, or all of it (4.10); null before. */
+  nearDay(line: string): UsageLeft | null;
 }
 
 export const NO_USAGE_LIMITS: UsageLimits = {
@@ -54,6 +59,7 @@ export const NO_USAGE_LIMITS: UsageLimits = {
   chargeStart: () => {},
   seatLeft: () => [],
   sourceLeft: () => [],
+  nearDay: () => null,
 };
 
 /** Whether a mode wakes the seat, and so counts against the usage limits (4.10). */
@@ -112,11 +118,13 @@ export class CountedUsage implements UsageLimits {
       {
         limit: "queue_messages",
         left: Math.max(0, limits.queue_messages - queue.messages),
+        max: limits.queue_messages,
         resets_at: null,
       },
       {
         limit: "queue_bytes",
         left: Math.max(0, limits.queue_bytes - queue.bytes),
+        max: limits.queue_bytes,
         resets_at: null,
       },
     ];
@@ -128,6 +136,11 @@ export class CountedUsage implements UsageLimits {
       this.left(LINE_EXTERNAL_DAY(line), limits.line_external_day),
       this.left(LINE_DAY(line), limits.line_day),
     ];
+  }
+
+  nearDay(line: string): UsageLeft | null {
+    const day = this.left(LINE_DAY(line), this.limits(line, null).line_day);
+    return nearStep(day) === null ? null : day;
   }
 
   /** The tiers a wake of `seat` by `senders` counts against, finest first. */
@@ -155,6 +168,7 @@ export class CountedUsage implements UsageLimits {
     return {
       limit: t.name,
       left: Math.max(0, limit - n),
+      max: limit,
       resets_at: oldest === null ? null : new Date(Date.parse(oldest) + t.windowMs).toISOString(),
     };
   }

@@ -17,6 +17,7 @@ import { lstatSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ProcessSnapshots } from "../../local/proctree.ts";
+import { type Sent, sentNotes } from "../../near-limit.ts";
 import { parseSeatName } from "../claude-code/discover.ts";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
@@ -98,8 +99,13 @@ interface Held {
   approval: string | null;
 }
 
-/** What a session's plugin takes: it steers a running one (now) and wakes an idle one (turn). */
-const PLUGIN_PUSH = ["now", "turn"] as const;
+/**
+ * What a session's plugin takes: it steers a running one (now) and wakes an idle one (turn), with
+ * the passive ones that go along (4.14: dsh has no hook that takes them at a turn's start).
+ */
+const PLUGIN_PUSH = ["now", "turn", "passive"] as const;
+/** What a session batolin runs a batch at a time takes: a turn, and what goes along with it. */
+const BATCH_PUSH = ["turn", "passive"] as const;
 
 /** How the batches of a batolin-started session run: its launch's start. */
 interface RunInfo {
@@ -136,6 +142,11 @@ export class DshAdapter {
   private wake: (() => void) | null = null;
   private scanTimer: ReturnType<typeof setInterval> | null = null;
   private scanning: Promise<void> | null = null;
+  /**
+   * Whether this connection's first `instances` came. Before it, neither the accounts to read nor
+   * the instances are known: a list then would say no account could be listed (4.14 `listed`).
+   */
+  private told = false;
   /** The instances the adapter is responsible for, by session id. */
   private readonly owned = new Map<string, Instance>();
   /** How each batolin-started session runs, by session id. */
@@ -282,11 +293,14 @@ export class DshAdapter {
       return;
     }
     this.link = link;
+    this.told = false;
     try {
       await link.attach((event) => this.onEvent(event));
       if (this.stopped) return;
       this.scanTimer = setInterval(() => void this.scanOnce(), this.o.scanIntervalMs);
-      void this.scanOnce();
+      // The first list is not made at once: a dsh open all along connects again within a second or
+      // so (its plugin's connection says so, and lists), and a full list before that would have its
+      // sessions closed. Those that wait for a seat would lose their place (4.2).
       await link.closed;
     } finally {
       if (this.scanTimer !== null) clearInterval(this.scanTimer);
@@ -322,6 +336,7 @@ export class DshAdapter {
           }
         }
         this.dropEnded();
+        this.told = true;
         this.channel?.recheck();
         return this.listenForPlugins();
       case "assigned":
@@ -446,7 +461,7 @@ export class DshAdapter {
       launch: event.launch,
       session_id: sessionId,
       pid: null,
-      capabilities: { push: ["turn"], confirms: false },
+      capabilities: { push: BATCH_PUSH, confirms: false },
     })) as { instance?: string } | undefined;
     if (typeof r?.instance === "string") {
       this.owned.set(sessionId, {
@@ -508,6 +523,8 @@ export class DshAdapter {
       ids: event.ids,
       stage,
       reason,
+      // No plugin to give it to now; there may be one later (4.14).
+      ...(stage === "failed" && reason === "no_plugin" ? { can_retry: true } : {}),
     });
   }
 
@@ -583,7 +600,7 @@ export class DshAdapter {
   /** One scan; scans do not overlap. */
   scanOnce(): Promise<void> {
     if (this.scanning !== null) return this.scanning;
-    if (this.link === null) return Promise.resolve();
+    if (this.link === null || !this.told) return Promise.resolve();
     const link = this.link;
     this.scanning = this.scan(link).finally(() => {
       this.scanning = null;
@@ -671,6 +688,8 @@ export class DshAdapter {
             status: s.status ?? "idle",
             state: null,
             host_env: this.envOf(s.dshHome),
+            // It would receive and not answer (4.11 "dsh").
+            ...(s.tool === false ? { reply_blocked: "no_tool" } : {}),
           })),
         ],
         // Each account whose sessions were read in full; one that could not be read lists no
@@ -681,11 +700,14 @@ export class DshAdapter {
       });
       this.channel?.reported(processes);
       // Reached through their plugin from here on: the local process has judged their titles.
-      this.reachable = pluginIds;
+      // One without batolin's tool is sent nothing: it could not answer.
+      this.reachable = new Set(fromPlugin.filter((s) => s.tool !== false).map((s) => s.sessionId));
       const { not_seats: not } = (answer ?? {}) as { not_seats?: unknown };
       this.notSeats = Array.isArray(not) ? (not as NotSeat[]) : [];
       for (const s of fromPlugin) {
-        if (!this.owned.has(s.sessionId)) await this.claim(link, s);
+        if (!this.owned.has(s.sessionId)) {
+          if (s.tool !== false) await this.claim(link, s);
+        }
         // Held already (an adapter restarted: the instance came back with the list): reached
         // through the plugin again.
         else if (!this.held.has(s.sessionId)) {
@@ -728,14 +750,20 @@ export class DshAdapter {
           ? { host_status: "busy" as const, host_state: "working" as const }
           : { host_status: "idle" as const, host_state: "idle" as const };
     const waitingFor = waiting === undefined ? null : `approval of ${waiting}`;
-    // A person's session: what can be sent to it now. A new instance (a rename) is told anew.
+    // What can be sent to it now: a person's session by its plugin; one batolin starts always the
+    // same, told as well, as an older batolin may have started it and said less. A new instance (a
+    // rename) is told anew.
     const push = this.launched.has(id)
-      ? null
+      ? { push: BATCH_PUSH, confirms: false }
       : { push: this.reachable.has(id) ? PLUGIN_PUSH : [], confirms: true };
     const state = JSON.stringify([observed, waitingFor, push, i.instance]);
     const seq = this.o.now();
     const last = this.reported.get(id);
     if (last !== undefined && last.state === state && seq - last.at < this.o.fullReportMs) return;
+    // Kept as it is sent, not once answered: a batch may begin or end before the answer, and its
+    // state is to be compared with this one, or it would pass for no change and not be sent.
+    const sent = { state, at: seq };
+    this.reported.set(id, sent);
     try {
       await this.link.request("seat.report", {
         line: i.line,
@@ -744,13 +772,13 @@ export class DshAdapter {
         seq,
         observed,
         ...(waitingFor === null ? {} : { waiting_for: waitingFor }),
-        ...(push === null ? {} : { capabilities: push }),
+        capabilities: push,
       });
-      this.reported.set(id, { state, at: seq });
     } catch (error) {
+      // Not taken: sent again the next time.
+      if (this.reported.get(id) === sent) this.reported.delete(id);
       if (error instanceof RequestError && error.code === "not_found") {
         this.owned.delete(id);
-        this.reported.delete(id);
         return;
       }
       this.o.log(`seat.report ${i.seat}: ${(error as Error).message}`);
@@ -937,11 +965,15 @@ export class DshAdapter {
         instance: i.instance,
         ...target,
         body: p.text,
-      })) as { id?: unknown; deliveries?: { seat?: unknown }[] };
+      })) as { id?: unknown } & Sent;
       // Whom a reply went to: its arguments name only the message, the tool's card the seat.
       const [d, more] = Array.isArray(r.deliveries) ? r.deliveries : [];
       const to = more === undefined && typeof d?.seat === "string" ? d.seat : null;
-      return { ok: true, id: typeof r.id === "string" ? r.id : null, to, status: null };
+      const note = sentNotes(r, i.line).join(". ");
+      return {
+        ...{ ok: true, id: typeof r.id === "string" ? r.id : null, to, status: null },
+        ...(note === "" ? {} : { note: `${note[0]?.toUpperCase()}${note.slice(1)}.` }),
+      };
     } catch (error) {
       if (error instanceof RequestError) {
         return { ok: false, code: error.code, message: error.message };
