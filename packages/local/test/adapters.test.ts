@@ -3955,9 +3955,11 @@ describe("adapter.publish (4.14, decision 0039)", () => {
         instance: dev,
         reply_to: sent.id,
         body: "done",
+        urgent: true,
       }),
     ) as { id: string };
     const r = s.store.getMessage(reply.id);
+    assert.deepEqual([stored?.urgent, r?.urgent], [undefined, true]);
     assert.equal(r?.subject, "seat.orch");
     assert.equal(r?.reply_to, sent.id);
     // A message orch sent elsewhere, by its whole id: dev never saw it, so not_found (its sender

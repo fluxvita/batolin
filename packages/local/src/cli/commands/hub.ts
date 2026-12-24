@@ -5,7 +5,7 @@
 import { existsSync, rmSync, unlinkSync } from "node:fs";
 import { hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
-import { AdvisedError, type Client, RequestError } from "../../client.ts";
+import { AdvisedError, RequestError } from "../../client.ts";
 import {
   certificateFingerprint,
   MAX_DEVICE_NAME_BYTES,
@@ -35,10 +35,18 @@ import {
   stopHub,
   userResetViaHub,
 } from "../../hub/lan/control.ts";
+import {
+  handedOverHub,
+  heldByHandedOver,
+  leftBehind,
+  notSeenSince,
+  setAsideDir,
+} from "../../hub/lan/hand-back.ts";
 import { HANDED_OVER_FILE, type HandedOver, readHandedOver } from "../../hub/lan/handed-over.ts";
 import { type Listen, readHub, setAllowIdleSleep, writeHubFile } from "../../hub/lan/hub-data.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
 import { hubStanding, leftHub } from "../../local/hub-standing.ts";
+import { drawn, readLine, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, inTerminal, pendingContent } from "../confirming.ts";
@@ -47,7 +55,6 @@ import { askWith, connectedWithin, oldHubWithin, viaHub, waitText } from "../hub
 import { askPassphrase } from "../passphrase.ts";
 import { visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
-import { askInTerminal } from "./device-approve.ts";
 
 function noArguments(positionals: string[]): void {
   if (positionals.length > 0) throw new UsageError(`unexpected argument ${positionals[0]}`);
@@ -65,7 +72,7 @@ export async function operatorHubDir(ctx: CommandContext, what: string): Promise
 }
 
 /** What hub stop asks; replaced by tests. */
-export const hubStopHooks = { ask: askInTerminal, waitMs: STOP_WAIT_MS };
+export const hubStopHooks = { ask: yesNo, waitMs: STOP_WAIT_MS };
 
 export const hubStop: Command = {
   name: "hub stop",
@@ -300,31 +307,6 @@ export const hubUserReset: Command = {
   },
 };
 
-/** A line typed on the terminal after `question` (on stderr); null at the input's end. */
-export async function readLine(ctx: CommandContext, question: string): Promise<string | null> {
-  ctx.stderr.write(question);
-  return new Promise<string | null>((done) => {
-    let text = "";
-    const onData = (chunk: Buffer | string) => {
-      text += chunk.toString();
-      if (text.includes("\n")) finish(text.slice(0, text.indexOf("\n")));
-    };
-    const onEnd = () => finish(text === "" ? null : text);
-    const onAbort = () => finish(null);
-    const finish = (a: string | null) => {
-      ctx.stdin.off("data", onData);
-      ctx.stdin.off("end", onEnd);
-      ctx.signal.removeEventListener("abort", onAbort);
-      ctx.stdin.pause();
-      done(a === null ? null : a.trim());
-    };
-    ctx.stdin.on("data", onData);
-    ctx.stdin.on("end", onEnd);
-    ctx.signal.addEventListener("abort", onAbort, { once: true });
-    ctx.stdin.resume();
-  });
-}
-
 export function interactive(ctx: CommandContext): boolean {
   return (
     (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
@@ -377,11 +359,18 @@ async function chooseListen(
         `several addresses could be listened on (${found.map((c) => `${c.address} on ${c.interface}`).join(", ")}): choose one with --listen`,
       );
     }
-    ctx.stderr.write(
-      `${found.map((c, i) => `  ${i + 1}. ${c.address} on ${c.interface} (${c.network})`).join("\n")}\n`,
+    const labels = found.map((c) => `${c.address} on ${c.interface} (${c.network})`);
+    const at = await drawn(
+      ctx,
+      { title: "Listen on which address?" },
+      labels.map((label) => ({ label })),
     );
-    const answer = await readLine(ctx, `Listen on which address? [1-${found.length}] `);
-    const n = answer === null ? Number.NaN : Number(answer);
+    let n = typeof at === "number" ? at + 1 : Number.NaN;
+    if (at === "no_raw") {
+      ctx.stderr.write(`${labels.map((l, i) => `  ${i + 1}. ${l}`).join("\n")}\n`);
+      const answer = await readLine(ctx, `Listen on which address? [1-${found.length}] `);
+      n = answer === null ? Number.NaN : Number(answer);
+    }
     if (!Number.isInteger(n) || n < 1 || n > found.length) {
       throw new UsageError("no address chosen: give one with --listen");
     }
@@ -639,7 +628,7 @@ async function firstStart(
     );
   }
   const passphrase = await askPassphrase(ctx, {
-    prompt: "Passphrase for this device's confirm key",
+    prompt: "New batolin passphrase for this computer",
     fresh: true,
     file: values["passphrase-file"] as string | undefined,
     option: "--passphrase-file",
@@ -693,12 +682,12 @@ async function sameUserConfirmed(
 ): Promise<boolean> {
   if (values["same-user"] === true || !(await attachedToHost(ctx))) return true;
   const consequence =
-    "the hub's data will be in this user's data directory, and this user's sessions (attached to a host account) can change it directly: approve devices, change rules (8.1). A separate operating system user for the hub is recommended.";
+    "Sessions of this user can change the hub's data directly: approve devices, change rules. Safer: run the hub as a separate user of this computer.";
   if (!interactive(ctx)) {
     throw new UsageError(`${consequence} To go on anyway, give --same-user.`);
   }
-  const answer = await readLine(ctx, `${consequence} Go on? [y/N] `);
-  if (answer === null || !["y", "yes"].includes(answer.toLowerCase())) {
+  ctx.stderr.write(`${consequence}\n`);
+  if (!(await yesNo(ctx, "Go on?"))) {
     ctx.stderr.write("batolin: nothing changed\n");
     return false;
   }
@@ -796,7 +785,9 @@ export const hubAccept: Command = {
     const left = readAcceptRecord(dir);
     if (left === null || left.stage === "initialized") {
       const busy = await hubAcceptHooks.probe(where.listen.address, where.port);
-      if (busy !== null) throw new UsageError(`${busy}: give another with --listen`);
+      // The hub handed over from here lets go of it when the network comes back (5.11).
+      const own = busy !== null && (await heldByHandedOver(home, where.listen.address, where.port));
+      if (busy !== null && !own) throw new UsageError(`${busy}: give another with --listen`);
     }
     const client = await ctx.connect();
     const control = async (op: string, params: Record<string, unknown> = {}) =>
@@ -838,6 +829,7 @@ export const hubAccept: Command = {
       if (refused !== null) {
         throw new RequestError({ code: "not_allowed", message: `${refused}: nothing sent` });
       }
+      await sayLeftBehind(ctx, control, dir);
       // Shown before the passphrase: what is typed for is what is on the screen.
       ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
       const decided = await decide(
@@ -863,6 +855,8 @@ export const hubAccept: Command = {
         return EXIT.error;
       }
     }
+    // Coming back to the machine it was handed over from (5.11 "移回来"): when it went.
+    const went = [hubDir(home), setAsideDir(home)].map(wentAt).find((at) => at !== null) ?? null;
     let r: { address: string; fingerprint: string; epoch: number; pid: number };
     try {
       r = (await client.request(
@@ -879,16 +873,64 @@ export const hubAccept: Command = {
       }
       throw err;
     }
-    ctx.emit({ state: "accepted", ...r }, () =>
+    const off =
+      went === null
+        ? []
+        : notSeenSince(hubDir(home), went)
+            .filter((d) => d.id !== me)
+            .map((d) => d.name);
+    ctx.emit({ state: "accepted", ...r, ...(went === null ? {} : { not_back_yet: off }) }, () =>
       [
         `this device is the hub now (pid ${r.pid}), at ${r.address}`,
         `certificate fingerprint: ${r.fingerprint}, epoch ${r.epoch}`,
         "the other devices follow it on their own (hub.moved)",
+        ...(off.length === 0
+          ? []
+          : [
+              `not seen since the hub went from here: ${off.map(visible).join(", ")}. They follow by themselves when they are next on, within 7 days; one with a batolin before 0.2.4 joins again (batolin device rejoin)`,
+            ]),
       ].join("\n"),
     );
     return EXIT.ok;
   },
 };
+
+/** When the hub in `dir` was handed over (Unix ms); null when it was not, or cannot be read. */
+function wentAt(dir: string): number | null {
+  try {
+    const over = handedOverHub(dir);
+    return over === null ? null : over.at * 1000;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Before a hub comes back here for the second time in a few days: the devices that then have to
+ * join again (hand-back.ts leftBehind), but for those the hub now says it has seen since. A person
+ * can wait for them first.
+ */
+export async function sayLeftBehind(
+  ctx: Pick<CommandContext, "stderr">,
+  control: (op: string) => Promise<Record<string, unknown>>,
+  dir: string,
+): Promise<void> {
+  if (wentAt(dir) === null) return;
+  const off = leftBehind(dir);
+  if (off.length === 0) return;
+  const seen = new Set<unknown>();
+  const { devices } = (await control("device.list")) as {
+    devices?: { device?: unknown; last_seen?: unknown }[];
+  };
+  for (const d of Array.isArray(devices) ? devices : []) {
+    if (typeof d.last_seen === "number" && d.last_seen >= (off[0]?.since ?? 0)) seen.add(d.device);
+  }
+  const names = off.filter((d) => !seen.has(d.id)).map((d) => visible(d.name));
+  if (names.length === 0) return;
+  ctx.stderr.write(
+    `batolin: off since before the hub first came back here: ${names.join(", ")}. Once it is here again they have to join again (batolin device rejoin). To spare them that, have them on and connected first\n`,
+  );
+}
 
 /** A hand-over to this machine, for hub status: its proposal and stage, and what to do next. */
 function handoverLines(h: { proposal_id: string; stage: string; next: string | null }): string[] {
@@ -932,8 +974,8 @@ async function abandon(
       if (!interactive(ctx)) {
         throw new UsageError(`${GONE_CONSEQUENCE} To give it up anyway, give --old-hub-gone.`);
       }
-      const answer = await readLine(ctx, `${GONE_CONSEQUENCE} Give it up? [y/N] `);
-      if (answer === null || !["y", "yes"].includes(answer.toLowerCase())) {
+      ctx.stderr.write(`${GONE_CONSEQUENCE}\n`);
+      if (!(await yesNo(ctx, "Give it up?"))) {
         ctx.stderr.write("batolin: nothing changed\n");
         return EXIT.ok;
       }

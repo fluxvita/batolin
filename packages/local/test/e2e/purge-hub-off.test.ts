@@ -63,7 +63,7 @@ describe("uninstall --purge with the hub off, every part a process of its own", 
       const r = await laptop.cli(["uninstall", "--purge"], {
         answers: [
           {
-            when: /batolin uninstall will:\n([\s\S]*)Go on\? \[y\/N\] $/,
+            when: /batolin uninstall will:\n([\s\S]*)Go on\?[^◇]*$/,
             type: (m) => {
               // Nothing outside this test's own directory, looked at before anything is deleted.
               const paths = (m[1] as string).match(/\/\S+/g)?.filter((x) => x !== "/") ?? [];

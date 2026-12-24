@@ -20,9 +20,10 @@ import {
 } from "../../local/hub-standing.ts";
 import { acquirePidLock, releasePidLock } from "../../local/lock.ts";
 import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
+import { readLine, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { visible } from "../picker.ts";
-import { interactive, operatorHubDir, readLine } from "./hub.ts";
+import { interactive, operatorHubDir } from "./hub.ts";
 
 /** Others registered, and the hub run within this long: they still use it (initial value). */
 const IN_USE_MS = 7 * 24 * 3600_000;
@@ -30,7 +31,7 @@ const IN_USE_MS = 7 * 24 * 3600_000;
 const TYPED = 8;
 
 /** Replaced by tests: what the person types, whether there is a person, and the time. */
-export const hubRemoveHooks = { ask: readLine, interactive, now: Date.now };
+export const hubRemoveHooks = { ask: readLine, yes: yesNo, interactive, now: Date.now };
 
 export const hubRemove: Command = {
   name: "hub remove",
@@ -134,14 +135,12 @@ async function agreed(
     }
     throw new UsageError("not in a terminal: give --yes");
   }
-  const want = s.network_id.slice(0, TYPED);
-  const answer = await hubRemoveHooks.ask(
-    ctx,
-    used
-      ? `Type the first ${TYPED} characters of its network's id to remove it: `
-      : "Remove it? [y/N] ",
-  );
-  const ok = used ? answer === want : answer !== null && /^y(es)?$/i.test(answer);
+  const ok = used
+    ? (await hubRemoveHooks.ask(
+        ctx,
+        `Type the first ${TYPED} characters of its network's id to remove it: `,
+      )) === s.network_id.slice(0, TYPED)
+    : await hubRemoveHooks.yes(ctx, "Remove it?");
   if (!ok) ctx.stderr.write("batolin: nothing changed\n");
   return ok;
 }
@@ -188,8 +187,7 @@ async function retire(
   );
   if (!yes) {
     if (!hubRemoveHooks.interactive(ctx)) throw new UsageError("not in a terminal: give --yes");
-    const answer = await hubRemoveHooks.ask(ctx, "Remove it? [y/N] ");
-    if (answer === null || !/^y(es)?$/i.test(answer)) {
+    if (!(await hubRemoveHooks.yes(ctx, "Remove it?"))) {
       ctx.stderr.write("batolin: nothing changed\n");
       return EXIT.ok;
     }

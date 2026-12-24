@@ -82,10 +82,35 @@ export interface ConfirmedOps {
   /** `collaborator.remove`, confirmed by `user` (5.10): the owner removes them, or they leave. */
   removeCollaborator(user: string, p: { line: string; user: string }): void;
   /**
+   * `line.remove`, confirmed by `user` (5.10, decision 0047): the line goes, with everything on
+   * it. Only while who takes part is as in `shown`: lines_changed otherwise. Returns what the
+   * notices say of it.
+   */
+  removeLine(user: string, p: { line: string; shown: ShownOfLine }): RemovedLine;
+  /**
    * Runs `fn` under a savepoint: if it throws, what it did is rolled back (and announces
    * nothing), the transaction goes on, and the error is thrown on.
    */
   attempt<T>(fn: () => T): T;
+}
+
+/**
+ * Who took part in a line when its removal was proposed, as its owner may know it (5.10, 6.2): the
+ * owner's own devices by id; of each collaborator, by stable identifier, only how many.
+ */
+export interface ShownOfLine {
+  devices: string[];
+  collaborators: { user: string; devices: number }[];
+}
+
+/** A line as it was when it was removed: whom to tell, and the version it had last. */
+export interface RemovedLine {
+  version: number;
+  owner: string;
+  /** The collaborators' user ids. */
+  collaborators: string[];
+  /** The devices that took part in it, with their users. */
+  devices: { device: string; user: string }[];
 }
 
 /** A device as the connection layer identified it. */
@@ -254,6 +279,8 @@ export interface ControlView {
    * devices sent there and is still queued, not pushed, goes (no notice: they are the sender).
    */
   onCollaboratorRemoved(listener: (line: string, devices: string[]) => void): () => void;
+  /** A line was removed (5.10 line.remove): whatever the relay still holds of it goes. */
+  onLineRemoved(listener: (line: string) => void): () => void;
 }
 
 /** A released name, as it was held. */
@@ -437,6 +464,7 @@ export class ControlPlane implements ControlView {
   private readonly releaseListeners = new Set<(line: string, released: ReleasedName[]) => void>();
   private readonly revokeListeners = new Set<(device: string) => void>();
   private readonly removedListeners = new Set<(line: string, devices: string[]) => void>();
+  private readonly lineRemovedListeners = new Set<(line: string) => void>();
   /** The seats' statuses, by line and seat (5.10: in memory, not kept). */
   private readonly statuses = new Map<string, SeatStatus>();
   /** By device: the accounts it reported (account.report), in memory only. */
@@ -560,6 +588,11 @@ export class ControlPlane implements ControlView {
       revokeInvite: (user, p) => this.revokeInviteIn(user, p),
       acceptInvite: (user, p) => after.push(this.acceptInviteIn(user, p)),
       removeCollaborator: (user, p) => after.push(this.removeCollaboratorIn(user, p)),
+      removeLine: (user, p) => {
+        const { removed, announce } = this.removeLineIn(user, p);
+        after.push(announce);
+        return removed;
+      },
       setDeviceLines: (device, lines) => after.push(this.setDeviceLinesIn(device, lines)),
       revokeDevice: (device, by) => after.push(this.revokeDeviceIn(device, by ?? null)),
       attempt: (fn) => {
@@ -597,11 +630,15 @@ export class ControlPlane implements ControlView {
     const taken = this.db.prepare("SELECT 1 FROM lines WHERE name = ?").get(line.name);
     // In use: whose is not said (5.10).
     if (taken !== undefined) throw new ControlError("line_taken", "the line name is in use");
+    // A name used before goes on from the removed line's version (decision 0047).
+    const before = this.db
+      .prepare("SELECT version FROM removed_lines WHERE line = ?")
+      .get(line.name) as { version: number } | undefined;
     this.db
       .prepare(
-        "INSERT INTO lines (name, owner, version, rules_version, created) VALUES (?, ?, 1, ?, ?)",
+        "INSERT INTO lines (name, owner, version, rules_version, created) VALUES (?, ?, ?, ?, ?)",
       )
-      .run(line.name, user, newRulesVersion(), ts);
+      .run(line.name, user, Number(before?.version ?? 0) + 1, newRulesVersion(), ts);
     this.db
       .prepare("INSERT INTO line_rules (line, text, adopted) VALUES (?, ?, ?)")
       .run(line.name, line.rules, ts);
@@ -887,6 +924,86 @@ export class ControlPlane implements ControlView {
           this.log(`a collaborator-removed listener failed: ${String(err)}`);
         }
       }
+    };
+  }
+
+  /**
+   * `line.remove`, in the confirmation's transaction (5.10, decision 0047): the confirming user
+   * still the owner, who takes part still as shown. Every row of the line goes
+   * but its names' last holder numbers (name_holders) and its last version (removed_lines): a
+   * line made later under the name goes on from both.
+   */
+  private removeLineIn(
+    user: string,
+    p: { line: string; shown: ShownOfLine },
+  ): { removed: RemovedLine; announce: () => void } {
+    this.ownerOnly(user, p.line);
+    const devices = this.db
+      .prepare(
+        `SELECT dl.device, d.user FROM device_lines dl JOIN devices d ON d.id = dl.device
+         WHERE dl.line = ? ORDER BY dl.device`,
+      )
+      .all(p.line) as { device: string; user: string }[];
+    const collaborators = collaboratorsOf(this.db, p.line);
+    const counted = (who: string, n: number) => `${n} ${who}`;
+    const same = (now: string[], shown: string[]) =>
+      new Set(shown).size === now.length && now.every((x) => shown.includes(x));
+    if (
+      !same(
+        devices.filter((d) => d.user === user).map((d) => d.device),
+        p.shown.devices,
+      ) ||
+      !same(
+        collaborators.map((c) =>
+          counted(c.user, devices.filter((d) => d.user === c.userId).length),
+        ),
+        p.shown.collaborators.map((c) => counted(c.user, c.devices)),
+      )
+    ) {
+      throw new ControlError(
+        "lines_changed",
+        `who takes part in ${p.line} changed since the proposal was made: submit it again`,
+      );
+    }
+    const released = devices.flatMap((d) => this.releaseNames(p.line, d.device));
+    const version = this.bump(p.line);
+    this.db
+      .prepare(
+        `INSERT INTO removed_lines (line, version, removed) VALUES (?, ?, ?)
+         ON CONFLICT (line) DO UPDATE SET version = excluded.version, removed = excluded.removed`,
+      )
+      .run(p.line, version, this.ts());
+    // Named one by one, the line itself last (foreign keys).
+    for (const table of [
+      "subscriptions",
+      "names",
+      "name_holds",
+      "device_lines",
+      "invites",
+      "collaborators",
+      "line_rules",
+    ]) {
+      this.db.prepare(`DELETE FROM ${table} WHERE line = ?`).run(p.line);
+    }
+    this.db.prepare("DELETE FROM lines WHERE name = ?").run(p.line);
+    const after = devices.map(({ device }) => ({ device, lines: this.linesOf(device) }));
+    return {
+      removed: {
+        version,
+        owner: user,
+        collaborators: collaborators.map((c) => c.userId),
+        devices: devices.map((d) => ({ device: d.device, user: d.user })),
+      },
+      announce: () => {
+        this.changed(p.line, version, released);
+        for (const a of after) {
+          this.endFollowsOf(a.device, a.lines, "not_joined");
+          this.deliver(a.device, { event: "lines.changed", lines: a.lines });
+        }
+        for (const listener of [...this.lineRemovedListeners]) {
+          this.guard(`a line-removed listener (${p.line})`, () => listener(p.line));
+        }
+      },
     };
   }
 
@@ -1685,6 +1802,11 @@ export class ControlPlane implements ControlView {
     return () => this.removedListeners.delete(listener);
   }
 
+  onLineRemoved(listener: (line: string) => void): () => void {
+    this.lineRemovedListeners.add(listener);
+    return () => this.lineRemovedListeners.delete(listener);
+  }
+
   // ---- helpers ----
 
   /** A user's stable identifier (`<provider>:<account>`, user_ids), or null: hello's `user`. */
@@ -1874,11 +1996,13 @@ export class ControlPlane implements ControlView {
    * as a released seat's are, an unknown status first, so that it looks as if it were gone.
    */
   private endUnseenFollows(line: string): void {
+    // A line that was removed has no rules to look in: nobody sees anything on it.
+    const there = this.versionOf(line) !== -1;
     for (const set of [...this.follows.values()]) {
       for (const f of [...set]) {
         if (f.line !== line) continue;
         const user = this.deviceInfo(f.device)?.user;
-        if (user !== undefined && this.seesSeat(user, line, f.seat)) continue;
+        if (there && user !== undefined && this.seesSeat(user, line, f.seat)) continue;
         const gone = unknownStatus(line, f.seat, this.ts());
         this.guard(`a status follow (${line} ${f.seat})`, () => f.listener.status(gone));
         this.endFollow(f, "released");
@@ -2251,7 +2375,7 @@ export function checkCloudRules(
   if (rules.star !== null && boundDevice(rules, rules.star.hub) === null) {
     throw new ControlError(
       "bad_request",
-      `/star/hub: the hub ${rules.star.hub} must be bound to a device in devices (5.0)`,
+      `/star/hub: the hub ${rules.star.hub} must be bound to a device in devices`,
     );
   }
   for (const [i, d] of rules.devices.entries()) {
@@ -2287,7 +2411,7 @@ export function checkRulesAgainstList(db: DatabaseSync, text: string, line: stri
     const first = validated.problems.find((p) => p.severity === "error");
     throw new ControlError(
       "bad_request",
-      `the rules are not valid (4.15): ${first?.path || "/"}: ${first?.message ?? "invalid"}`,
+      `the rules are not valid: ${first?.path || "/"}: ${first?.message ?? "invalid"}`,
       { problems: validated.problems },
     );
   }

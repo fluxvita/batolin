@@ -221,6 +221,49 @@ describe("hub accept: the target's half (5.11)", () => {
     );
   });
 
+  // Fails if the prefix a device holds for a wildcard seat does not go with the hub: until that
+  // device connects again, another could take it, and a message to a name under it finds nobody.
+  it("the prefixes held go with the hub, whoever is off meanwhile", async (t) => {
+    const r = await rig(t, { addressCheck: LOOPBACK_TOO });
+    const holder = r.members.admin.device.id;
+    const old = r.reopen();
+    const { user } = old.prepare("SELECT user FROM devices WHERE id = ?").get(holder) as {
+      user: string;
+    };
+    old
+      .prepare("INSERT INTO lines (name, owner, version, created) VALUES ('team', ?, 1, 'x')")
+      .run(user);
+    old
+      .prepare(
+        "INSERT INTO name_holds (line, prefix, device, max_names, held_at) VALUES ('team', 'job-', ?, 5, 'x')",
+      )
+      .run(holder);
+    const m = await moving(r);
+    const home = targetHome(t, r);
+    await acceptHandover(
+      {
+        home,
+        addressCheck: LOOPBACK_TOO,
+        hub: portOver(m.maria),
+        spawn: async () => ({ ok: true, pid: 4242 }),
+      },
+      m.id,
+      LISTEN,
+      PORT,
+    );
+    const fresh = openLanStores(hubDir(home));
+    try {
+      const held = fresh.control.prepare("SELECT * FROM name_holds").all();
+      assert.deepEqual(
+        held.map((h) => ({ ...h })),
+        [{ line: "team", prefix: "job-", device: holder, max_names: 5, held_at: "x" }],
+      );
+    } finally {
+      fresh.relay.close();
+      fresh.control.close();
+    }
+  });
+
   // Fails if a hub whose hand-over is not committed yet can be started (it would listen with no
   // hub.moved for it).
   it("not committed: the new hub does not start", async (t) => {

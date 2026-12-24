@@ -336,6 +336,29 @@ describe("across users, after review", () => {
     assert.equal(s.store.messaging.delivery(id, "b-dev")?.ceiling, "turn");
   });
 
+  // Fails if another user's seat can have its message put at once into this user's session (4.6
+  // `urgent`), the run log does not say so, or this user's own seats cannot.
+  it("urgent: this user's own seats' only", async (t) => {
+    const s = await serve(t);
+    await s.seat("b-dev");
+    await s.seat("b-two");
+    const messages = s.local.messages as NonNullable<LocalProcess["messages"]>;
+    for (const [from, id, taken] of [
+      ["a-open", "01JK0000000000000000000032", false],
+      ["b-two", "01JK0000000000000000000033", true],
+    ] as const) {
+      const m: StoredMessage = { ...relayed(from, id, "seat.b-dev", "now"), urgent: true };
+      assert.deepEqual(
+        messages.receiveRelayed(m, ["b-dev"], Date.now(), () => true),
+        [],
+      );
+      assert.equal(s.store.messaging.delivery(id, "b-dev")?.urgent, taken, from);
+      const accepted = s.store.events().find((e) => e.message_id === id && e.type === "accepted");
+      assert.equal(accepted?.urgent, true);
+      assert.equal(accepted?.urgent_ignored, taken ? undefined : true, from);
+    }
+  });
+
   // Fails if, the open entry that let a message in removed, the message still queued for the
   // seat is delivered (4.4, 6.2: what the rules no longer allow is dropped).
   it("open removed: what it let in and is still queued is dropped", async (t) => {

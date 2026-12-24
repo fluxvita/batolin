@@ -255,8 +255,9 @@ describe("the Antigravity adapter against a local process (4.11, 4.14)", () => {
       );
       assert.equal(b.env["SECRET"], undefined);
       await until(() => {
-        const stage = r.store.messaging.delivery(id, "fe")?.stage;
-        return read ? stage === "handed" : stage !== "handed" && stage !== "queued";
+        const d = r.store.messaging.delivery(id, "fe");
+        // Not read: an attempt that failed, back in the queue to be tried again (4.14).
+        return read ? d?.stage === "handed" : d?.stage === "queued" && d.attempts === 1;
       }, 5_000);
     }
   });

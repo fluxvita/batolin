@@ -31,6 +31,7 @@ import { AmbiguousRecord, TranscriptStreams } from "../transcript.ts";
 import { ACCOUNT_ENV, declaration, SESSION_ONLY_ENV } from "./declaration.ts";
 import { reconcile } from "./discover.ts";
 import { hookCommand } from "./hook/command.ts";
+import { CAN_RETRY } from "./inbox.ts";
 import {
   buildLaunchCommand,
   commandEnv,
@@ -700,17 +701,24 @@ export class ClaudeCodeAdapter {
     const observed: Record<string, string> = {};
     if (s.status !== null) observed["host_status"] = s.status;
     if (s.state !== null) observed["host_state"] = s.state;
-    await this.request("seat.report", {
-      line: ref.line,
-      seat: ref.seat,
-      instance: ref.instance,
-      seq,
-      observed,
-      ...(waitingFor === null ? {} : { waiting_for: waitingFor }),
-      ...(owned.reportedPush === pushKey ? {} : { capabilities: push }),
-    });
-    owned.lastStatus = status;
+    // Kept as it is sent, not once answered: a delivery written before the answer asks for the next
+    // report to be sent whatever it says (lastReportAt deleted), and that is to stand.
     owned.lastReportAt = seq;
+    try {
+      await this.request("seat.report", {
+        line: ref.line,
+        seat: ref.seat,
+        instance: ref.instance,
+        seq,
+        observed,
+        ...(waitingFor === null ? {} : { waiting_for: waitingFor }),
+        ...(owned.reportedPush === pushKey ? {} : { capabilities: push }),
+      });
+    } catch (error) {
+      delete owned.lastReportAt;
+      throw error;
+    }
+    owned.lastStatus = status;
     owned.reportedPush = pushKey;
   }
 
@@ -833,6 +841,8 @@ export class ClaudeCodeAdapter {
         ids: event.ids,
         stage: "failed",
         reason: result.reason,
+        // The session cannot take it now, and may later (4.14).
+        ...(CAN_RETRY.has(result.reason) ? { can_retry: true } : {}),
       });
     } catch (error) {
       // writeInbox never rejects; anything else is unexpected. Without knowing whether bytes

@@ -26,6 +26,7 @@ import { isStableUser, type Rules, validateRules } from "@fluxvita/batolin-proto
 import {
   collaboratorOn,
   collaboratorsOf,
+  devicesOn,
   stableIdOf,
   userOfStableId,
 } from "../control/collaborators.ts";
@@ -38,6 +39,7 @@ import {
   namesLost,
 } from "../control/plane.ts";
 import { rememberJti } from "../device/dpop.ts";
+import { addNotice } from "../device/notices.ts";
 import { registerDeviceIn } from "../device/register.ts";
 import { checkTimes, JwsError, verifyJws } from "../jws.ts";
 import { namedDevice } from "../lan/device-param.ts";
@@ -92,6 +94,7 @@ export const PROPOSAL_KINDS = [
   "invite.revoke",
   "invite.accept",
   "collaborator.remove",
+  "line.remove",
   "passkey.add",
   "passkey.remove",
   "hub.handover",
@@ -110,6 +113,7 @@ const DEVICE_KINDS: readonly string[] = [
   "join_key.issue",
   "invite.create",
   "collaborator.remove",
+  "line.remove",
   "hub.handover",
   "device.rejoin",
 ];
@@ -188,6 +192,16 @@ export interface CollaboratorRemoveParams {
   names_released: NameReleased[];
 }
 
+/** line.remove as the content holds it: the line, then the cloud's (5.10, decision 0047). */
+export interface LineRemoveParams {
+  line: string;
+  /** The owner's own devices that take part in it. */
+  devices_shown: { device: string; name: string }[];
+  /** `devices`: how many of theirs take part; which ones is not the owner's to see (6.2). */
+  collaborators_shown: { user: string; name: string | null; prefix: string; devices: number }[];
+  names_released: NameReleased[];
+}
+
 /** A user in a rules change, as shown when it was proposed (5.10 `users_shown`). */
 export interface UserShown {
   user: string;
@@ -252,6 +266,7 @@ export type ProposalRequest =
   | { kind: "invite.revoke"; params: { line: string; invite_id: string } }
   | { kind: "invite.accept"; params: { invite_id: string } }
   | { kind: "collaborator.remove"; params: { line: string; user: string } }
+  | { kind: "line.remove"; params: { line: string } }
   | { kind: "device.lines"; params: { device: string; lines: string[]; base: string[] } }
   | { kind: "join_key.issue"; params: { device_name: string | null; expires_in: number } }
   | { kind: "passkey.add"; params: PasskeyAddParams }
@@ -284,6 +299,7 @@ export type ProposalParams =
   | { kind: "invite.revoke"; params: { line: string; invite_id: string } }
   | { kind: "invite.accept"; params: InviteAcceptParams }
   | { kind: "collaborator.remove"; params: CollaboratorRemoveParams }
+  | { kind: "line.remove"; params: LineRemoveParams }
   | {
       kind: "device.lines";
       params: {
@@ -1031,6 +1047,7 @@ export class Proposals {
           name: content.params.device_name,
           by: "device_code",
           now,
+          ...(this.o.approvingIn === undefined ? {} : { proposal: proposalId }),
         });
         this.o.approvingIn?.(proposalId, content.params, by);
         return undefined;
@@ -1071,6 +1088,9 @@ export class Proposals {
         return undefined;
       case "collaborator.remove":
         ops.removeCollaborator(user, content.params);
+        return undefined;
+      case "line.remove":
+        this.removeLine(proposalId, content.params, user, ops, now, by);
         return undefined;
       case "device.lines": {
         // Compare and swap (0029), in this transaction: the device's lines now must be the ones
@@ -1166,6 +1186,56 @@ export class Proposals {
       ) === 1;
     if (done) this.notifyPendingChanged(proposalId);
     return done;
+  }
+
+  /**
+   * `line.remove`, confirmed (5.10, decision 0047), in the confirmation's transaction: the line
+   * goes; the proposals still waiting that are about it alone are void (line_removed); a notice
+   * for each of the owner's devices and each collaborator's, naming the devices of that user
+   * that took part in it.
+   */
+  private removeLine(
+    proposalId: string,
+    p: LineRemoveParams,
+    user: string,
+    ops: ConfirmedOps,
+    now: number,
+    by: string | null,
+  ): void {
+    const gone = ops.removeLine(user, {
+      line: p.line,
+      shown: {
+        devices: p.devices_shown.map((d) => d.device),
+        collaborators: p.collaborators_shown.map((c) => ({ user: c.user, devices: c.devices })),
+      },
+    });
+    const waiting = this.o.db
+      .prepare(
+        `UPDATE proposals SET state = 'cancelled', reason = 'line_removed', announced = 0, decided = ?
+         WHERE state = 'pending' AND id != ?
+           AND kind IN ('line.rules', 'invite.create', 'collaborator.remove', 'line.remove')
+           AND json_extract(content, '$.params.line') = ? RETURNING id`,
+      )
+      .all(now, proposalId, p.line) as { id: string }[];
+    for (const w of waiting) this.notifyPendingChanged(w.id);
+    for (const to of [gone.owner, ...gone.collaborators]) {
+      const owner = to === gone.owner;
+      addNotice(
+        this.o.db,
+        to,
+        {
+          event: "line.removed",
+          line: p.line,
+          version: gone.version,
+          proposal_id: proposalId,
+          // A device's name is its user's to see (6.2).
+          by: owner ? by : null,
+          owner,
+          devices: gone.devices.filter((d) => d.user === to).map((d) => d.device),
+        },
+        now,
+      );
+    }
   }
 
   /** Marks the device's pending proposals cancelled (initiator_revoked); their ids. */
@@ -1440,6 +1510,47 @@ export class Proposals {
             name: n.name,
             kind: n.kind,
             device_name: them.userId === user ? n.device_name : null,
+          })),
+        };
+      }
+      case "line.remove": {
+        // devices_shown, collaborators_shown and names_released are the cloud's to add.
+        only(["line"]);
+        const { line } = given;
+        if (typeof line !== "string" || !isName(line)) {
+          throw new ControlError("bad_request", "params.line is not a line name");
+        }
+        if (by.device === null) {
+          throw new ControlError("not_allowed", "a line is removed from a device only");
+        }
+        // The device need not take part in it (5.10); no such line is answered the same.
+        this.owned(user, line);
+        return {
+          line,
+          devices_shown: this.o.db
+            .prepare(
+              `SELECT d.id AS device, d.name FROM device_lines dl JOIN devices d ON d.id = dl.device
+               WHERE dl.line = ? AND d.user = ? ORDER BY d.name, d.id`,
+            )
+            .all(line, user)
+            .map((r) => ({ ...r })) as unknown as LineRemoveParams["devices_shown"],
+          collaborators_shown: collaboratorsOf(this.o.db, line).map((c) => ({
+            user: c.user,
+            name: c.name,
+            prefix: c.prefix,
+            devices: devicesOn(this.o.db, line, c.userId),
+          })),
+          names_released: (
+            this.o.db
+              .prepare(
+                `SELECT n.name, n.kind, d.name AS device_name, d.user FROM names n
+                 JOIN devices d ON d.id = n.device WHERE n.line = ? ORDER BY n.name`,
+              )
+              .all(line) as { name: string; kind: NameKind; device_name: string; user: string }[]
+          ).map((n) => ({
+            name: n.name,
+            kind: n.kind,
+            device_name: n.user === user ? n.device_name : null,
           })),
         };
       }
