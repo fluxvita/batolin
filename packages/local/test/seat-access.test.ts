@@ -142,8 +142,8 @@ test("a line joined and not pulled yet: none meanwhile, nothing said, and back w
   unsure.add("team");
   access.recheck("team");
   assert.deepEqual([open.size, closed], [0, []]);
-  assert.equal(access.open(l("L1", { line: "team" }))?.blocked, "collaborators");
-  assert.equal(access.blocked("L1"), "collaborators");
+  assert.equal(access.open(l("L1", { line: "team" }))?.blocked, "line_pending");
+  assert.equal(access.blocked("L1"), "line_pending");
   unsure.clear();
   access.recheck("team");
   assert.equal(access.blocked("L1"), null);

@@ -261,6 +261,7 @@ test("a seat batolin starts: its launch's endpoint, until somebody joins the lin
   // Shared with one's own other computer: nothing said, and an endpoint again.
   store.cloudLines.setJoined(["default"]);
   await until(() => session.closed && !existsSync(path));
+  assert.equal(local.launcher?.replyBlocked("default", "coder", instance), "line_pending");
   pulled([]);
   const now = batch()?.seat_socket as string;
   assert.ok(existsSync(now) && now !== path);
@@ -294,4 +295,37 @@ test("a seat batolin starts: its launch's endpoint, until somebody joins the lin
     /^other people take part in line default now\. .*allow it again\.\n$/,
   );
   assert.doesNotMatch(told[0] ?? "", /bob|batolin_socket|corp:/i);
+});
+
+// Fails if another seat's state is had one message at a time, or is marked as read by the refusal;
+// or a notice to the seat itself, or a message to it, is not.
+test("msg.get: of batolin's own subjects, the notices to the seat only", async (t) => {
+  const r = await rig(t);
+  const l = r.launch();
+  l.started();
+  const conn = await r.dial(l.path);
+  await conn.helloReply();
+  const message = (id: string, subject: string) => {
+    const from = { kind: "system" as const };
+    r.store.accept(
+      {
+        ...{ id, line: "default", ts: "2026-12-24T00:00:00.000Z", subject, from, origin: "system" },
+        ...{ deliver: "now", reply_to: null, refs: [], body: "said\n", sig: null },
+      },
+      [{ seat: "coder", sender: "system", bytes: 5, ceiling: "passive" }],
+    );
+    return id;
+  };
+  const state = message("01MAJY00000000000000000001", "$sys.seat.dev");
+  const notice = message("01MAJY00000000000000000002", "$sys.notice.coder");
+  for (const as of ["object", "text"]) {
+    assert.equal(code(await conn.request("msg.get", { message_id: state, as })), "not_allowed");
+  }
+  assert.notEqual(r.store.messaging.delivery(state, "coder")?.stage, "confirmed");
+  ok(await conn.request("msg.get", { message_id: notice }));
+  // On batolin's own endpoint it is as before.
+  const plain = await r.sb.raw();
+  t.after(() => plain.close());
+  await plain.helloReply({ credential: l.credential });
+  ok(await plain.request("msg.get", { message_id: state }));
 });

@@ -76,17 +76,22 @@ export function gate(
   }
   // batolin's own: only what it has said to this seat (4.6). Others' states, with status.*.
   const { subject } = frame;
-  if (op === "msg.recent" && typeof subject === "string" && subject.startsWith("$")) {
-    if (subject !== `$sys.notice.${seat.name}`) {
-      throw refused("msg.recent does not take a subject of batolin's own ($sys) but its notices");
-    }
-  }
+  if (op === "msg.recent" && typeof subject === "string") mayRead(subject, seat.name);
   // Others' states are asked for with status.*, which shows less. A wildcard matches no word that
   // begins with $ (4.4), so what is written out is all there is to see to.
   if (op === "sub.add" && typeof subject === "string" && subject.startsWith("$")) {
     throw refused("sub.add does not take a subject of batolin's own ($sys)");
   }
   return { ...frame };
+}
+
+/**
+ * Throws not_allowed for a message on one of batolin's own subjects that is not a notice to this
+ * seat: others' states are among them. For msg.recent, and for msg.get, once the id is a message.
+ */
+export function mayRead(subject: string, name: string): void {
+  if (!subject.startsWith("$") || subject === `$sys.notice.${name}`) return;
+  throw refused("of batolin's own subjects ($sys) only the notices to this seat are read");
 }
 
 /** A state object as this endpoint shows it: the seat's own whole, another's a few keys. */

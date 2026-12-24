@@ -10,6 +10,7 @@ import type { CloudLines } from "./store/cloud-lines.ts";
 export type ReplyBlocked =
   | "declared"
   | "collaborators"
+  | "line_pending"
   | "platform"
   | "socket_path"
   | "socket_failed";
@@ -144,8 +145,8 @@ export class SeatAccess {
     else if (said === "deny") k.blocked = "declared";
     else if (said === "allow" || others === false) k.blocked = null;
     else {
-      k.blocked = "collaborators";
       k.unsure = others === null;
+      k.blocked = k.unsure ? "line_pending" : "collaborators";
     }
   }
 }
