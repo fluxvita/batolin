@@ -160,7 +160,7 @@ export class UiInbox {
       throw new RequestError({
         code: "not_allowed",
         message:
-          "the hub's data will be in this user's data directory, and this user's sessions (attached to a host account) can change it directly: give same_user once the person has seen this (8.1)",
+          "the hub's data will be in this user's data directory, and this user's sessions (attached to a host account) can change it directly: give same_user once the person has seen this",
       });
     }
     const me = this.deviceId();

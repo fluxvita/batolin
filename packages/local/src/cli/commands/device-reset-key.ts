@@ -33,7 +33,7 @@ export type ResetKeyDeps = WaitDeps;
 /** The warning `--force` prints whenever the old device is left unrevoked (4.13, 8.2). */
 const unrevokedWarning = (upstream: string) =>
   "batolin: WARNING: the old device is not revoked. Until its revocation is confirmed, whoever " +
-  `has the old private key can still connect to ${upstream} as this device (8.2).`;
+  `has the old private key can still connect to ${upstream} as this device.`;
 
 export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
   return {

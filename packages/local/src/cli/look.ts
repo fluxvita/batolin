@@ -141,6 +141,11 @@ export class Steps {
     this.write(this.text(text));
   }
 
+  /** An empty line with nothing drawn: what comes next, or came, is not ours. */
+  apart(): void {
+    this.write([""]);
+  }
+
   /** An empty line between two parts. */
   pause(): void {
     this.write([this.gap()]);

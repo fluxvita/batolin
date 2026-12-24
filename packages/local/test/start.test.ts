@@ -1713,7 +1713,7 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
       [
         ["Go on?", "y\r"],
         ["administrator's account name", "julian\r"],
-        ["Passphrase", "\u0003"],
+        ["New batolin passphrase", "\u0003"],
       ],
     ],
   ] as [string, [string, string][]][]) {
@@ -1723,7 +1723,10 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
       await term.type("Several computers used together?", "\u001b[B\r");
       for (const [shown, typed] of keys) await term.type(shown, typed);
       const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
-      assert.match(term.out(), /stopped here/);
+      assert.match(
+        term.out(),
+        /Stopped here[\s\S]*Not done: the hub on this computer; a line to share/,
+      );
       assert.doesNotMatch(term.out(), /has no hub|Next: /);
       // Ctrl-C at a line typed is the signal's; in raw mode (the passphrase) it is a key.
       assert.equal(code, what === "Ctrl-C at the question" ? 130 : EXIT.ok, term.out());
@@ -1904,7 +1907,7 @@ describe("batolin start: several computers (4.13, decision 0041)", () => {
     const { code } = await run;
     assert.equal(code, EXIT.ok);
     assert.doesNotMatch(term.out(), /Add a path|The current line/);
-    assert.match(term.out(), /to go on: batolin start --several/);
+    assert.match(term.out(), /Go on: batolin start --several/);
     assert.equal(existsSync(join(s.home, ".claude-accounts", "work", "settings.json")), false);
   });
 
