@@ -1442,7 +1442,12 @@ describe("gathering what is pushed (4.6)", () => {
 
 describe("what cannot be put in is tried again after a while (4.14)", () => {
   /** dev pushed to through a port, its attempts acknowledged by the test. */
-  async function rig(t: TestContext, retryMs?: readonly number[], gather: GatherMs = AT_ONCE) {
+  async function rig(
+    t: TestContext,
+    retryMs?: readonly number[],
+    gather: GatherMs = AT_ONCE,
+    state = "working",
+  ) {
     const w = await world(t);
     const caps: Capabilities = { push: ["now"], take: ["passive"], confirms: false };
     const dev = await w.seat("dev", caps);
@@ -1459,7 +1464,7 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
           return true;
         },
       },
-      stateOf: () => "working",
+      stateOf: () => state,
       gather,
       ...(retryMs === undefined ? {} : { retryMs }),
     });
@@ -1500,6 +1505,24 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
     await r.fail();
     assert.equal(stageOf(r.w.store, id, "dev"), "failed");
     // A later message is not held up by the one given up.
+    const b = await r.send("b");
+    await until(() => r.pushed.length === 4);
+    assert.ok(r.pushed.at(-1)?.ids.includes(b));
+  });
+
+  // Fails if a session that a failed push did not reach counts as woken by it: the next attempt, or
+  // the next message once one was given up, would wait as for the end of a turn.
+  it("an idle session stays idle for what comes after a failure", async (t) => {
+    const r = await rig(t, [100, 200], { idle: 50, busy: 60_000 }, "idle");
+    await r.send("a");
+    await until(() => r.pushed.length === 1);
+    for (const ms of [100, 200]) {
+      const failed = Date.now();
+      await r.next(await r.fail());
+      const waited = (r.pushed.at(-1)?.at ?? 0) - failed;
+      assert.ok(waited >= ms - 5 && waited < ms + 250, `${waited} ms, not ${ms}`);
+    }
+    await r.fail();
     const b = await r.send("b");
     await until(() => r.pushed.length === 4);
     assert.ok(r.pushed.at(-1)?.ids.includes(b));

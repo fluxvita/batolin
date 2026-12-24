@@ -193,7 +193,7 @@ export class Delivery {
    * pushed as if to an idle seat. Until the state is seen to change, or the adapter reports
    * what it observed after the push (idle still: the turn ran between two of its scans).
    */
-  private readonly woken = new Map<string, number>();
+  private readonly woken = new Map<string, { at: number; ids: readonly string[] }>();
   private readonly gather: GatherMs;
   /** Seats (line\0seat) whose queued messages wait for more: when to look again. */
   private readonly gathering = new Map<string, NodeJS.Timeout>();
@@ -575,7 +575,7 @@ export class Delivery {
         this.retryNow(k);
       }
       // Idle, and not already woken by a push the state has not caught up with.
-      const wokenAt = this.woken.get(k);
+      const wokenAt = this.woken.get(k)?.at;
       if (wokenAt !== undefined && (this.o.adapterObservedAt?.(line, seat) ?? -1) > wokenAt) {
         this.woken.delete(k);
       }
@@ -615,7 +615,7 @@ export class Delivery {
       batches.push({ ids: next.handed.map((h) => h.messageId), at });
       this.pushedTo.set(k, { instance: instance.seq, batches, last: this.now() });
       // On the clock reports' seq is cut to (States'), to be compared with it.
-      if (idle) this.woken.set(k, (this.o.turnClock ?? this.now)());
+      if (idle) this.woken.set(k, { at: (this.o.turnClock ?? this.now)(), ids: next.batch.ids });
       // Every push counts as a wake (4.10), idle or busy, now or turn.
       this.usage.wake(line, seat, next.senders);
       this.o.pushed?.(line, seat);
@@ -1063,6 +1063,9 @@ export class Delivery {
           store.messaging.markUnconfirmed({ only: [{ messageId: d.messageId, seat }] });
           continue;
         }
+        // It never reached the session, so it woke nothing: what comes next waits as for an idle one.
+        const k = `${line}\u0000${seat}`;
+        if (this.woken.get(k)?.ids.includes(d.messageId) === true) this.woken.delete(k);
         const now = store.messaging.failAttempt(d.messageId, seat, MAX_ATTEMPTS, unable);
         if (now === "queued") {
           requeued.add(`${line}\u0000${seat}`);
