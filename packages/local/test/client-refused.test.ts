@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { Client, NotLetThroughError } from "../src/client.ts";
+import { Client, LocalUnavailable, NotLetThroughError } from "../src/client.ts";
 import { assertNotRoot, localPids, Sandbox } from "./helpers.ts";
 
 assertNotRoot();
@@ -51,6 +51,24 @@ describe("refused by the system", () => {
     const e = await Client.connect({ client: { kind: "cli" }, home }).catch((x: unknown) => x);
     assert.match(String(e), /cannot create the data directory .*above\/home: EACCES/);
     assert.doesNotMatch(String(e), /sandbox/);
+  });
+
+  // Fails if a data directory that may not be looked at, the one above it being shut, is taken for
+  // one that is not there: `local stop` would say that nothing runs.
+  it("a data directory out of sight is not a missing one", async (t) => {
+    const sb = new Sandbox(t);
+    const above = join(sb.home, "above");
+    const home = join(above, "home");
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    const asked = () =>
+      Client.connect({ client: { kind: "cli" }, home, autospawn: false }).catch((x: unknown) => x);
+    assert.match(String(await asked()), /the local process is not running/);
+    chmodSync(above, 0o000);
+    t.after(() => chmodSync(above, 0o700));
+    const e = await asked();
+    chmodSync(above, 0o700);
+    assert.match(String(e), /cannot resolve the data directory .*EACCES/);
+    assert.ok(!(e instanceof LocalUnavailable));
   });
 
   // Fails if a socket left behind by a local process that is gone (nobody answers: ECONNREFUSED) is
