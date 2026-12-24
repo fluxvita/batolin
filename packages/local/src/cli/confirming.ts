@@ -7,9 +7,9 @@
 
 import { createHash, type KeyObject } from "node:crypto";
 import { RequestError } from "../client.ts";
-import { readCloudFile } from "../cloud/cloud-file.ts";
 import { confirmByOf } from "../cloud/confirm-by.ts";
 import { SUBMISSION_MAX_S } from "../cloud/proofs.ts";
+import { theRegistration } from "../cloud/registrations.ts";
 import {
   ConfirmKeyError,
   type ConfirmKind,
@@ -58,7 +58,7 @@ export async function lanDevice(
     });
   }
   const home = prepareHome(resolveHome(ctx.env)).path;
-  const cloud = readCloudFile(home);
+  const { dir, cloud } = theRegistration(home);
   if (cloud.kind !== "present" || cloud.file.mode !== "lan" || !cloud.file.network_id) {
     throw new RequestError({
       code: "not_found",
@@ -66,7 +66,7 @@ export async function lanDevice(
         "this device has not joined a LAN hub: proposals are confirmed with a confirm key on a LAN hub only (on a public deployment, on its web page)",
     });
   }
-  if (needsKey && readConfirmKey(home) === null) {
+  if (needsKey && readConfirmKey(dir) === null) {
     throw new RequestError({
       code: "not_found",
       message:

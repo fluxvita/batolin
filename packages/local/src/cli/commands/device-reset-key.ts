@@ -11,9 +11,10 @@
 // until the revocation is confirmed (8.2).
 
 import { AbortedError, type Client, RequestError } from "../../client.ts";
-import { type CloudFile, readCloudFile } from "../../cloud/cloud-file.ts";
+import type { CloudFile } from "../../cloud/cloud-file.ts";
 import { lookForIt, upstreamForEnv } from "../../cloud/deployment.ts";
 import { ownHub } from "../../cloud/own-hub.ts";
+import { theRegistration } from "../../cloud/registrations.ts";
 import { type CloudStatus, resetKey } from "../../cloud/reset-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -59,7 +60,7 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
       let client: Client | null = null;
       let unreachable: string | null = null;
       let cloud: CloudStatus | null = null;
-      if (readCloudFile(home).kind === "present") {
+      if (theRegistration(home).cloud.kind === "present") {
         try {
           client = await ctx.connect();
           const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
@@ -71,7 +72,7 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
           unreachable = (err as Error).message;
         }
       }
-      const before = readCloudFile(home);
+      const before = theRegistration(home).cloud;
       const own = before.kind === "present" && ownHub(home, before.file) !== null;
       const reset = await resetKey({
         home,

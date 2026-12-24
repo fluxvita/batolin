@@ -11,7 +11,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { RequestError } from "../../client.ts";
 import { CloudAddressError, cloudAddress } from "../../cloud/address.ts";
-import { type CloudFile, readCloudFile } from "../../cloud/cloud-file.ts";
+import type { CloudFile } from "../../cloud/cloud-file.ts";
 import {
   abortableSleep,
   deviceNameProblem,
@@ -20,6 +20,7 @@ import {
   type Pending,
 } from "../../cloud/join.ts";
 import { joinedAlready, joinLan, type LanJoined } from "../../cloud/lan-join.ts";
+import { theRegistration } from "../../cloud/registrations.ts";
 import {
   CONFIRM_KEY_FILE,
   ConfirmKeyError,
@@ -296,8 +297,8 @@ const isTerminal = (ctx: CommandContext) =>
  * and a confirm key (the one the hub has for it). Else a refusal: nothing is sent.
  */
 function rejoining(home: string): CloudFile {
-  const state = readCloudFile(home);
-  const key = readDeviceKey(home);
+  const { dir, cloud: state } = theRegistration(home);
+  const key = readDeviceKey(dir);
   if (
     state.kind !== "present" ||
     state.file.mode !== "lan" ||
@@ -310,7 +311,7 @@ function rejoining(home: string): CloudFile {
         "this device has not joined a LAN hub: nothing to rejoin (batolin device join --lan)",
     });
   }
-  if (readConfirmKey(home) === null) {
+  if (readConfirmKey(dir) === null) {
     throw new RequestError({
       code: "not_found",
       message: "this device has no confirm key: it joins anew (batolin device join --lan)",

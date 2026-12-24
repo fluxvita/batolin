@@ -9,7 +9,7 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { AbortedError, AdvisedError, Client, RequestError } from "../../client.ts";
-import { readCloudFile } from "../../cloud/cloud-file.ts";
+import { theRegistration } from "../../cloud/registrations.ts";
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { hubDir, hubStatus, runningHub } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
@@ -576,7 +576,7 @@ class Step {
       const address = await this.hubAddress();
       this.doing = {
         what: "this computer has joined the hub",
-        done: async () => readCloudFile(this.o.home).kind === "present",
+        done: async () => theRegistration(this.o.home).cloud.kind === "present",
         next: "batolin device lines add <line>",
       };
       await this.run(deviceJoin, { lan: true }, [address]);

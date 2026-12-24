@@ -9,9 +9,9 @@ import { AdvisedError, RequestError } from "../../client.ts";
 import {
   certificateFingerprint,
   MAX_DEVICE_NAME_BYTES,
-  readCloudFile,
   writeCloudFile,
 } from "../../cloud/cloud-file.ts";
+import { theRegistration } from "../../cloud/registrations.ts";
 import { CONFIRM_KEY_FILE, ConfirmKeyError, createConfirmKey } from "../../confirm-key.ts";
 import { readResetFile } from "../../confirm-key-reset.ts";
 import { deviceKey } from "../../device-key.ts";
@@ -489,13 +489,13 @@ export const hubStart: Command = {
     // The hub machine's own device reaches its hub through 127.0.0.1 (5.11), its certificate
     // pinned: cloud.json written once the port is known (the system's pick, for port 0).
     const hub = readHub(dir);
-    const key = deviceKey(home);
-    const cloud = readCloudFile(home);
+    const { dir: place, cloud } = theRegistration(home);
+    const key = deviceKey(place);
     // Only for a device the hub knows: with a new key since (device reset-key) it is none.
     const standing = hubStanding(home);
     const member = standing.state === "ours" ? standing.member : null;
     if (hub !== null && cloud.kind === "absent" && member === true) {
-      writeCloudFile(home, {
+      writeCloudFile(place, {
         origin: `https://127.0.0.1:${s.port}`,
         device_id: key.thumbprint,
         device_name: machineName(),
@@ -563,10 +563,10 @@ async function relisten(
   }
   writeHubFile(dir, { ...hub.file, port, listen: where.listen });
   if (port !== hub.file.port) {
-    const cloud = readCloudFile(home);
+    const { dir: place, cloud } = theRegistration(home);
     const own = `https://127.0.0.1:${hub.file.port}`;
     if (cloud.kind === "present" && cloud.file.origin === own) {
-      writeCloudFile(home, { ...cloud.file, origin: `https://127.0.0.1:${port}` });
+      writeCloudFile(place, { ...cloud.file, origin: `https://127.0.0.1:${port}` });
     }
   }
 }
@@ -588,7 +588,7 @@ async function firstStart(
   values: Record<string, unknown>,
 ): Promise<boolean> {
   // One cloud per device (5.10): a device already joined elsewhere does not become a hub.
-  const cloud = readCloudFile(home);
+  const cloud = theRegistration(home).cloud;
   if (cloud.kind === "present") {
     throw new AdvisedError(
       "not_allowed",
@@ -762,7 +762,7 @@ export const hubAccept: Command = {
     }
     const dir = await operatorHubDir(ctx, "hub accept");
     const home = prepareHome(resolveHome(ctx.env)).path;
-    const cloud = readCloudFile(home);
+    const cloud = theRegistration(home).cloud;
     if (cloud.kind !== "present" || cloud.file.mode !== "lan" || !cloud.file.network_id) {
       throw new RequestError({
         code: "not_found",

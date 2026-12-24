@@ -24,12 +24,13 @@ import { type AddressCheck, checkMoved } from "../hub/lan/moved.ts";
 import { isNetworkId } from "../hub/lan/network-id.ts";
 import { VERSION } from "../version.ts";
 import { type CloudAddress, cloudAddress } from "./address.ts";
-import { type CloudFile, readCloudFile, writeCloudFile } from "./cloud-file.ts";
+import { type CloudFile, writeCloudFile } from "./cloud-file.ts";
 import { abortableSleep, CLIENT_ID, DEVICE_CODE_GRANT, type Pending } from "./join.ts";
 import { publicJwk } from "./jws.ts";
 import { leaveFirst, listensAt, ownHub, shownAddress } from "./own-hub.ts";
 import { observingFetch, type Pin, pinnedFetch, pinnedTls } from "./pinned.ts";
 import { dpopProof } from "./proofs.ts";
+import { theRegistration } from "./registrations.ts";
 import { type OAuthReply, TokenClient, tokenFrom } from "./token-client.ts";
 import { dial } from "./websocket.ts";
 
@@ -124,13 +125,13 @@ export function joinedAlready(
   account: string | null = null,
 ): LanJoined | null {
   const address = cloudAddress(origin);
-  const state = readCloudFile(home);
+  const { dir, cloud: state } = theRegistration(home);
   if (state.kind === "unusable") {
     throw new LanJoinError({ code: "bad_request", message: state.reason });
   }
   if (state.kind !== "present") return null;
   const had = state.file;
-  const key = readDeviceKey(home);
+  const key = readDeviceKey(dir);
   const mine = key.kind === "present" ? key.key.thumbprint : null;
   const own = ownHub(home, had);
   // Its own hub by any address it listens on: 127.0.0.1 is what cloud.json has there.

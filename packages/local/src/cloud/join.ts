@@ -12,9 +12,10 @@
 import { AbortedError, RequestError } from "../client.ts";
 import { type DeviceKey, deviceKey, readDeviceKey } from "../device-key.ts";
 import type { CloudAddress } from "./address.ts";
-import { type CloudFile, readCloudFile, writeCloudFile } from "./cloud-file.ts";
+import { type CloudFile, writeCloudFile } from "./cloud-file.ts";
 import { publicJwk } from "./jws.ts";
 import { leaveFirst } from "./own-hub.ts";
+import { theRegistration } from "./registrations.ts";
 import { type OAuthReply, TokenClient, tokenFrom } from "./token-client.ts";
 
 export const DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
@@ -102,13 +103,13 @@ export interface Joined {
  * (access_denied with its batolin_error, expired_token, invalid_grant, …), unreachable.
  */
 export async function joinCloud(o: JoinOptions): Promise<Joined> {
-  const state = readCloudFile(o.home);
+  const { dir, cloud: state } = theRegistration(o.home);
   if (state.kind === "unusable") {
     throw new RequestError({ code: "bad_request", message: state.reason });
   }
   if (state.kind === "present") {
     const had = state.file;
-    const key = readDeviceKey(o.home);
+    const key = readDeviceKey(dir);
     if (key.kind === "unusable") {
       throw new RequestError({
         code: "bad_request",
@@ -121,7 +122,7 @@ export async function joinCloud(o: JoinOptions): Promise<Joined> {
     }
     throw leaveFirst(o.home, had, `batolin device join ${o.address.origin}`);
   }
-  const key = deviceKey(o.home);
+  const key = deviceKey(dir);
   const client = new TokenClient({
     key,
     address: o.address,
@@ -134,7 +135,7 @@ export async function joinCloud(o: JoinOptions): Promise<Joined> {
   // Interrupted, even with the token in hand: nothing is written (4.13).
   stopIfAborted(o.signal);
   // Atomic, 0600, opened as 4.2 says (cloud-file.ts); the token itself is not kept.
-  writeCloudFile(o.home, file);
+  writeCloudFile(dir, file);
   return { file, already: false };
 }
 

@@ -18,7 +18,7 @@ import { doctorReport } from "../cli/commands/doctor.ts";
 import { visible } from "../cli/picker.ts";
 import { sessionHint } from "../cli/session-env.ts";
 import { Client, DisabledError, RequestError } from "../client.ts";
-import { readCloudFile } from "../cloud/cloud-file.ts";
+import { theRegistration } from "../cloud/registrations.ts";
 import { readOwnFile } from "../files.ts";
 import { isDisabled } from "../home.ts";
 import { listenProblemNow } from "../local/hub-accept.ts";
@@ -552,7 +552,7 @@ export class CliBackend implements UiBackend {
   /** This device's name (cloud.json's), or null when it has joined nothing. */
   private deviceName(): string | null {
     if (this.o.home === null) return null;
-    const c = readCloudFile(this.o.home);
+    const c = theRegistration(this.o.home).cloud;
     return c.kind === "present" ? c.file.device_name : null;
   }
 
