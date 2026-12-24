@@ -877,6 +877,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     hidden: boolean;
     disabled: boolean;
     checked: boolean;
+    open: boolean;
     tabIndex: number;
     scrollTop: number;
     dataset: Record<string, string>;
@@ -934,6 +935,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         hidden: false,
         disabled: false,
         checked: false,
+        open: false,
         tabIndex: 0,
         scrollTop: 0,
         dataset: {},
@@ -2164,7 +2166,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
-  it("renders read-only drafting-line transcript turns with collapsible steps, commentary, copy button, and filter switching", async () => {
+  it("renders drafting-line transcript turns: separates batolin from user, surfaces unknown gaps in every view, labels folded messages+tools, promotes substantive mid-turn replies, shows waiting_for, formats cross-day dates, and preserves expanded folds across live updates", async () => {
     const dom = installFakeDom([
       "seat-drawer",
       "drawer-backdrop",
@@ -2200,59 +2202,89 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     ]);
     try {
       const copied: string[] = [];
+      const yesterdayIso = new Date(Date.now() - 36 * 60 * 60_000).toISOString();
+      const todayBase = Date.now() - 60_000;
+      const substantiveReply =
+        "Root cause identified in transcript layout: unknown markers were folded inside details and batolin deliveries shared the user role. Fixed both and verified scrolling.";
+      const devObj: Record<string, unknown> = {
+        seat: "dev",
+        state: "idle",
+        host: "codex",
+        user: "alice",
+        device_name: "laptop-a",
+        waiting_for: "",
+        signals: {
+          transcript: [
+            {
+              at: yesterdayIso,
+              kind: "batolin",
+              text: "[from orch] Audit the transcript view.",
+            },
+            {
+              at: new Date(todayBase).toISOString(),
+              kind: "assistant",
+              text: "Inspecting CSS first.",
+            },
+            {
+              at: new Date(todayBase + 1000).toISOString(),
+              kind: "tool_call",
+              tool: "read_file",
+              text: "app.css",
+            },
+            {
+              at: new Date(todayBase + 2000).toISOString(),
+              kind: "tool_result",
+              tool: "read_file",
+              text: "ok",
+            },
+            {
+              at: new Date(todayBase + 3000).toISOString(),
+              kind: "unknown",
+              text: "Skipped 1 host frame",
+            },
+            {
+              at: new Date(todayBase + 4000).toISOString(),
+              kind: "assistant",
+              text: substantiveReply,
+            },
+            {
+              at: new Date(todayBase + 5000).toISOString(),
+              kind: "tool_call",
+              tool: "run_command",
+              text: "git status",
+            },
+            {
+              at: new Date(todayBase + 6000).toISOString(),
+              kind: "tool_result",
+              tool: "run_command",
+              text: "clean",
+            },
+            {
+              at: new Date(todayBase + 7000).toISOString(),
+              kind: "assistant",
+              text: "Done.",
+            },
+            {
+              at: new Date(todayBase + 20_000).toISOString(),
+              kind: "user",
+              text: "Run the deploy script next.",
+            },
+            {
+              at: new Date(todayBase + 21_000).toISOString(),
+              kind: "tool_call",
+              tool: "shell_exec",
+              text: "deploy.sh",
+            },
+          ],
+        },
+      };
       const page: Record<string, unknown> = {
         line: "line-a",
         connected: false,
         nextId: 1,
         me: "alice",
         localDevice: "laptop-a",
-        status: {
-          objects: new Map([
-            [
-              "dev",
-              {
-                seat: "dev",
-                state: "idle",
-                host: "codex",
-                user: "alice",
-                device_name: "laptop-a",
-                signals: {
-                  transcript: [
-                    { at: "2026-12-24T10:00:00Z", kind: "user", text: "Fix the transcript view." },
-                    {
-                      at: "2026-12-24T10:00:02Z",
-                      kind: "assistant",
-                      text: "Inspecting CSS first.",
-                    },
-                    {
-                      at: "2026-12-24T10:00:03Z",
-                      kind: "tool_call",
-                      tool: "read_file",
-                      text: "app.css",
-                    },
-                    {
-                      at: "2026-12-24T10:00:04Z",
-                      kind: "tool_result",
-                      tool: "read_file",
-                      text: "ok",
-                    },
-                    {
-                      at: "2026-12-24T10:00:06Z",
-                      kind: "assistant",
-                      phase: "commentary",
-                      text: "Updated the drafting-line styles; running tests.",
-                    },
-                    {
-                      at: "2026-12-24T10:00:10Z",
-                      kind: "assistant",
-                      text: "Transcript updated and verified.",
-                    },
-                  ],
-                },
-              },
-            ],
-          ]),
-        },
+        status: { objects: new Map([["dev", devObj]]) },
         allLines: new Map(),
         queueSeat: null,
         queueLine: null,
@@ -2279,6 +2311,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         draw: () => {},
       });
 
+      devObj["waiting_for"] = "Approve deploy.sh before continuing";
       drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
       await flush();
 
@@ -2288,39 +2321,137 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
 
       const list = dom.el("drawer-tx-list");
       const turns = dom.findAll(list, (n) => n.tag === "li" && n.className === "tx-turn");
-      assert.equal(turns.length, 1);
+      assert.equal(turns.length, 2);
 
-      const fold = dom.findAll(
-        list,
+      // 1. batolin vs user separation
+      const batolinRow = dom.findAll(list, (n) => n.className.includes("tx-batolin"))[0];
+      assert.ok(batolinRow !== undefined, "batolin entry renders with tx-batolin class");
+      assert.equal(
+        batolinRow.className.includes("is-batolin"),
+        true,
+        "batolin entry carries distinct is-batolin styling class",
+      );
+      assert.equal(
+        batolinRow.className.includes("is-user"),
+        false,
+        "batolin entry must not be styled as is-user",
+      );
+      const batolinRole = dom.findAll(batolinRow, (n) => n.className === "tx-role")[0];
+      assert.equal(
+        batolinRole?.textContent,
+        "Message via batolin",
+        "batolin entry must not be labelled You",
+      );
+      const userRow = dom.findAll(list, (n) => n.className.includes("tx-user"))[0];
+      assert.ok(userRow !== undefined);
+      assert.ok(userRow.className.includes("is-user"));
+      assert.equal(dom.findAll(userRow, (n) => n.className === "tx-role")[0]?.textContent, "You");
+
+      // 2. Cross-day date shown on yesterday's batolin timestamp; same-day user timestamp has no date
+      const batolinAt =
+        dom.findAll(batolinRow, (n) => n.className === "tx-at")[0]?.textContent ?? "";
+      assert.match(batolinAt, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+      const userAt = dom.findAll(userRow, (n) => n.className === "tx-at")[0]?.textContent ?? "";
+      assert.match(userAt, /^\d{2}:\d{2}:\d{2}$/);
+
+      // 3. Unknown gap is visible in-place OUTSIDE any <details> fold in Chat
+      const firstTurn = turns[0];
+      assert.ok(firstTurn !== undefined);
+      const directGap = firstTurn.children.find((n) => n.className.includes("tx-unknown"));
+      assert.ok(
+        directGap !== undefined,
+        "unknown gap must render directly in the turn, not inside a fold",
+      );
+      const foldsInFirstTurn = dom.findAll(
+        firstTurn,
         (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      );
+      assert.equal(foldsInFirstTurn.length, 2);
+      for (const f of foldsInFirstTurn) {
+        assert.equal(
+          dom.findAll(f, (n) => n.className.includes("tx-unknown")).length,
+          0,
+          "unknown gap must never be buried inside a details fold",
+        );
+      }
+
+      // 4. Explicit fold label states messages + tool calls; substantive mid-turn answer is promoted visibly
+      const fold0 = foldsInFirstTurn[0];
+      const fold1 = foldsInFirstTurn[1];
+      assert.ok(fold0 !== undefined && fold1 !== undefined);
+      assert.equal(
+        dom.findAll(fold0, (n) => n.className === "tx-fold-lbl")[0]?.textContent,
+        "1 message · 1 tool call",
+      );
+      assert.equal(
+        dom.findAll(fold0, (n) => n.className === "tx-fold-tools")[0]?.textContent,
+        "read_file",
+      );
+      assert.equal(
+        dom.findAll(fold1, (n) => n.className === "tx-fold-lbl")[0]?.textContent,
+        "1 tool call",
+      );
+      const promotedRow = firstTurn.children.find((n) => n.className.includes("is-promoted"));
+      assert.ok(promotedRow !== undefined);
+      assert.ok(
+        dom.findAll(promotedRow, (n) => n.textContent.includes("Root cause identified")).length > 0,
+        "substantive earlier assistant answer must surface visibly before brief 'Done.'",
+      );
+      const copyBtns = dom.findAll(firstTurn, (n) => n.className === "tx-copy-btn");
+      assert.equal(copyBtns.length, 2, "both promoted and final replies expose copy button");
+      copyBtns[1]?.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      assert.deepEqual(copied, ["Done."]);
+
+      // 5. Stalled turn waiting on the user renders waiting_for line
+      const secondTurn = turns[1];
+      assert.ok(secondTurn !== undefined);
+      const waitingRow = dom.findAll(secondTurn, (n) => n.className.includes("tx-waiting"))[0];
+      assert.ok(waitingRow !== undefined, "stalled turn must show waiting_for line");
+      assert.ok(
+        dom.findAll(waitingRow, (n) =>
+          n.textContent.includes("Approve deploy.sh before continuing"),
+        ).length > 0,
+      );
+
+      // 6. Expanding a <details> fold persists across subsequent live transcript updates
+      const targetFold = foldsInFirstTurn[0];
+      assert.ok(targetFold !== undefined);
+      targetFold.open = true;
+      targetFold.listeners["toggle"]?.[0]?.({});
+      devObj["state"] = "working";
+      page["transcriptEntries"] = [
+        ...(devObj["signals"] as { transcript: Record<string, unknown>[] }).transcript,
+        {
+          at: new Date(todayBase + 25_000).toISOString(),
+          kind: "tool_result",
+          tool: "shell_exec",
+          text: "running...",
+        },
+      ];
+      drawerCtrl.renderSeatTranscript();
+      const rebuiltFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.attrs["data-fold-id"] === targetFold.attrs["data-fold-id"],
       )[0];
-      assert.ok(fold !== undefined, "chat mode folds intermediate tool & progress steps");
-      const foldLbl = dom.findAll(fold, (n) => n.className === "tx-fold-lbl")[0];
-      assert.equal(foldLbl?.textContent, "3 steps");
-      const foldTools = dom.findAll(fold, (n) => n.className === "tx-fold-tools")[0];
-      assert.equal(foldTools?.textContent, "read_file");
+      assert.equal(
+        rebuiltFold?.open,
+        true,
+        "expanded details fold must remain open after live transcript updates rebuild the list",
+      );
 
-      const pubLines = dom.findAll(list, (n) => n.className === "tx-public-line");
-      assert.equal(pubLines.length, 1);
-
-      const copyBtn = dom.findAll(list, (n) => n.className === "tx-copy-btn")[0];
-      assert.ok(copyBtn !== undefined, "final reply includes a hover copy button");
-      copyBtn.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
-      assert.deepEqual(copied, ["Transcript updated and verified."]);
-
-      // Switch to tools filter: renders flat progress/tool entries without final reply
+      // 7. Tools and All filters both preserve unknown gap markers in place
       page["transcriptFilter"] = "tools";
       drawerCtrl.renderSeatTranscript();
-      const flatRows = dom.findAll(
-        list,
-        (n) => n.tag === "li" && n.className === "tx-turn is-flat",
+      assert.equal(
+        dom.findAll(list, (n) => n.className.includes("tx-unknown")).length,
+        1,
+        "tools view must still surface unknown gap markers",
       );
-      assert.equal(flatRows.length, 4);
 
-      // Switch to all filter: renders turn chronologically without collapsed <details>
       page["transcriptFilter"] = "all";
       drawerCtrl.renderSeatTranscript();
       assert.equal(dom.findAll(list, (n) => n.tag === "details").length, 0);
+      assert.equal(dom.findAll(list, (n) => n.className.includes("tx-unknown")).length, 1);
       assert.equal(dom.findAll(list, (n) => n.className.includes("is-final")).length, 1);
     } finally {
       dom.restore();

@@ -252,7 +252,6 @@ const fleet = line(
           {
             at: new Date(Date.now() - 60_000).toISOString(),
             kind: "assistant",
-            phase: "commentary",
             text: "Replaced structuredClone transfer fallback; running final Safari 17 verification.",
           },
           {
@@ -359,13 +358,24 @@ const fleet = line(
           {
             at: new Date(Date.now() - 3 * 60_000).toISOString(),
             kind: "assistant",
-            phase: "commentary",
-            text: "Drafted two headline candidates and verified responsive line breaks.",
+            text: "Drafted two headline candidates and verified responsive line breaks across desktop and 390px mobile viewports.",
+          },
+          {
+            at: new Date(Date.now() - 2.5 * 60_000).toISOString(),
+            kind: "tool_call",
+            tool: "run_command",
+            text: "pnpm check:copy",
+          },
+          {
+            at: new Date(Date.now() - 2.2 * 60_000).toISOString(),
+            kind: "tool_result",
+            tool: "run_command",
+            text: "ok",
           },
           {
             at: new Date(Date.now() - 2 * 60_000).toISOString(),
             kind: "assistant",
-            text: "Prepared two hero copy options and sent a decision prompt for your pick.",
+            text: "Done.",
           },
         ],
       },

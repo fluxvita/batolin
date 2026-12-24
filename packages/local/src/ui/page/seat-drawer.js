@@ -10,6 +10,7 @@ import { parseSeatEnterResult, SENDING_UNAVAILABLE_MESSAGE } from "./capabilitie
 import {
   context,
   contextHealth,
+  formatTranscriptTime,
   groupTranscriptTurns,
   hostCapabilities,
   normalizeTranscript,
@@ -58,6 +59,8 @@ export function createSeatDrawerController(deps) {
   let lastTxSig = "";
   /** @type {string | null} */
   let lastTxSeat = null;
+  /** @type {Set<string>} */
+  const expandedFoldIds = new Set();
 
   function stopSeatTranscript() {
     if (page.transcriptId !== null) {
@@ -69,6 +72,7 @@ export function createSeatDrawerController(deps) {
     page.transcriptError = null;
     lastTxSig = "";
     lastTxSeat = null;
+    expandedFoldIds.clear();
   }
 
   /** Resolves the line currently held by the drawer (defaults to the active canvas line). */
@@ -276,18 +280,19 @@ export function createSeatDrawerController(deps) {
     );
   }
 
-  /** Formats an ISO timestamp into local `HH:MM:SS` for transcript lines.
-   * @param {string} rawAt
-   */
-  function fmtTxTime(rawAt) {
-    if (!rawAt) return "";
-    const ms = Date.parse(rawAt);
-    if (Number.isFinite(ms)) {
-      const d = new Date(ms);
-      const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
-      return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  /** @param {{ messageCount: number, toolCount: number, active: boolean }} seg */
+  function formatFoldLabel(seg) {
+    /** @type {string[]} */
+    const parts = [];
+    if (seg.messageCount > 0) {
+      parts.push(seg.messageCount === 1 ? "1 message" : `${seg.messageCount} messages`);
     }
-    return rawAt.slice(11, 19) || rawAt;
+    if (seg.toolCount > 0) {
+      parts.push(seg.toolCount === 1 ? "1 tool call" : `${seg.toolCount} tool calls`);
+    }
+    const detail = parts.join(" · ");
+    if (seg.active) return detail ? `Working · ${detail}` : "Working";
+    return detail || "Steps";
   }
 
   /** @param {{ forceScrollBottom?: boolean }} [renderOpts] */
@@ -364,8 +369,9 @@ export function createSeatDrawerController(deps) {
 
     const filter = page.transcriptFilter;
     const isWorking = stateClass(o?.["state"]) === "working";
+    const waitingFor = typeof o?.["waiting_for"] === "string" ? o["waiting_for"].trim() : "";
     const lastEntry = rawEntries[rawEntries.length - 1];
-    const nextSig = `${line ?? ""}|${seat}|${filter}|${isWorking ? 1 : 0}|${rawEntries.length}|${lastEntry?.at ?? ""}|${lastEntry?.kind ?? ""}|${lastEntry?.tool ?? ""}|${lastEntry?.phase ?? ""}|${lastEntry?.text.length ?? 0}`;
+    const nextSig = `${line ?? ""}|${seat}|${filter}|${isWorking ? 1 : 0}|${waitingFor}|${rawEntries.length}|${lastEntry?.at ?? ""}|${lastEntry?.kind ?? ""}|${lastEntry?.tool ?? ""}|${lastEntry?.text.length ?? 0}`;
     if (!renderOpts.forceScrollBottom && nextSig === lastTxSig) return;
 
     const scrollH = typeof list.scrollHeight === "number" ? list.scrollHeight : 0;
@@ -378,15 +384,25 @@ export function createSeatDrawerController(deps) {
     lastTxSig = nextSig;
     lastTxSeat = seat;
 
+    // Capture live <details> open states before rebuilding DOM (guards against Chromium's async toggle task).
+    if (typeof list.querySelectorAll === "function") {
+      for (const existing of list.querySelectorAll("details.tx-fold[data-fold-id]")) {
+        const fid = existing.getAttribute("data-fold-id");
+        if (!fid) continue;
+        if (/** @type {HTMLDetailsElement} */ (existing).open) expandedFoldIds.add(fid);
+        else expandedFoldIds.delete(fid);
+      }
+    }
+
     const turns = groupTranscriptTurns(rawEntries, { isWorking });
     const kindLabel = {
-      batolin: "You",
+      batolin: "Message via batolin",
       user: "You",
       assistant: "Agent",
       tool_call: "Tool",
       tool_result: "Output",
-      progress: "Progress",
-      unknown: "System",
+      progress: "Agent",
+      unknown: "Skipped",
     };
 
     /**
@@ -396,12 +412,25 @@ export function createSeatDrawerController(deps) {
      */
     const buildEntryNode = (entry, overrideKind, extraCls = "") => {
       const k = overrideKind ?? entry.kind;
-      const isUser = k === "user" || k === "batolin";
+      const isUser = k === "user";
+      const isBatolin = k === "batolin";
       const isAgent = k === "assistant";
       const row = document.createElement("div");
-      row.className = `tx-row tx-${k}${isUser ? " is-user" : isAgent ? " is-agent" : " is-step"}${extraCls ? ` ${extraCls}` : ""}`;
+      row.className = `tx-row tx-${k}${
+        isUser ? " is-user" : isBatolin ? " is-batolin" : isAgent ? " is-agent" : " is-step"
+      }${extraCls ? ` ${extraCls}` : ""}`;
       if (k === "unknown") {
+        const head = document.createElement("div");
+        head.className = "tx-head";
+        head.append(t("span", kindLabel.unknown, { className: "tx-role" }));
+        if (entry.tool !== null) {
+          head.append(t("span", entry.tool, { className: "tx-tool" }));
+        }
+        if (entry.at !== "") {
+          head.append(t("span", formatTranscriptTime(entry.at), { className: "tx-at" }));
+        }
         row.append(
+          head,
           t("span", entry.text || `Skipped host frame${entry.tool ? ` (${entry.tool})` : ""}`, {
             className: "tx-step-text",
           }),
@@ -419,9 +448,9 @@ export function createSeatDrawerController(deps) {
         head.append(t("span", entry.tool, { className: "tx-tool" }));
       }
       if (entry.at !== "") {
-        head.append(t("span", fmtTxTime(entry.at), { className: "tx-at" }));
+        head.append(t("span", formatTranscriptTime(entry.at), { className: "tx-at" }));
       }
-      if (isAgent && extraCls.includes("is-final")) {
+      if (isAgent && (extraCls.includes("is-final") || extraCls.includes("is-promoted"))) {
         const cpBtn = document.createElement("button");
         cpBtn.type = "button";
         cpBtn.className = "tx-copy-btn";
@@ -442,34 +471,46 @@ export function createSeatDrawerController(deps) {
       return row;
     };
 
-    /** @param {import("./graph.js").TranscriptTurn} turn */
-    const buildActivityFold = (turn) => {
+    /** @param {string} waitText */
+    const buildWaitingRow = (waitText) => {
+      const row = document.createElement("div");
+      row.className = "tx-row tx-waiting";
+      row.append(
+        t("span", "Waiting for you", { className: "tx-waiting-lbl" }),
+        renderPlainText(document, waitText, { className: "tx-waiting-text" }),
+      );
+      return row;
+    };
+
+    /** @param {import("./graph.js").TranscriptFoldSegment} seg */
+    const buildActivityFold = (seg) => {
       const det = document.createElement("details");
-      det.className = `tx-fold${turn.active ? " is-live" : ""}`;
+      det.className = `tx-fold${seg.active ? " is-live" : ""}`;
+      det.setAttribute("data-fold-id", seg.id);
+      if (expandedFoldIds.has(seg.id)) {
+        det.open = true;
+      }
+      det.addEventListener("toggle", () => {
+        if (det.open) expandedFoldIds.add(seg.id);
+        else expandedFoldIds.delete(seg.id);
+      });
       const sum = document.createElement("summary");
       sum.className = "tx-fold-sum";
-      const totalSteps = turn.toolCount + turn.progressCount || turn.activities.length;
-      const stepUnit = totalSteps === 1 ? "step" : "steps";
-      const label = turn.active
-        ? totalSteps > 0
-          ? `Working · ${totalSteps} ${stepUnit}`
-          : "Working"
-        : `${totalSteps} ${stepUnit}`;
-      if (turn.active) {
+      if (seg.active) {
         const dot = document.createElement("span");
         dot.className = "tx-live-dot";
         sum.append(dot);
       }
-      sum.append(t("span", label, { className: "tx-fold-lbl" }));
-      if (turn.toolNames.length > 0) {
-        sum.append(t("span", turn.toolNames.join(" / "), { className: "tx-fold-tools" }));
+      sum.append(t("span", formatFoldLabel(seg), { className: "tx-fold-lbl" }));
+      if (seg.toolNames.length > 0) {
+        sum.append(t("span", seg.toolNames.join(" / "), { className: "tx-fold-tools" }));
       }
       det.append(sum);
 
-      if (turn.activities.length > 0) {
+      if (seg.steps.length > 0) {
         const inner = document.createElement("div");
         inner.className = "tx-fold-list";
-        for (const act of turn.activities) {
+        for (const act of seg.steps) {
           inner.append(
             buildEntryNode(
               act.entry,
@@ -487,7 +528,8 @@ export function createSeatDrawerController(deps) {
     const items = [];
 
     if (filter === "chat") {
-      for (const turn of turns) {
+      for (let ti = 0; ti < turns.length; ti++) {
+        const turn = /** @type {import("./graph.js").TranscriptTurn} */ (turns[ti]);
         const turnLi = document.createElement("li");
         turnLi.className = "tx-turn";
         let hasItems = false;
@@ -495,36 +537,51 @@ export function createSeatDrawerController(deps) {
           turnLi.append(buildEntryNode(turn.prompt));
           hasItems = true;
         }
-        if (turn.activities.length > 0 || turn.active) {
-          turnLi.append(buildActivityFold(turn));
-          hasItems = true;
+        for (const seg of turn.segments) {
+          if (seg.type === "fold") {
+            turnLi.append(buildActivityFold(seg));
+            hasItems = true;
+          } else if (seg.type === "gap") {
+            turnLi.append(buildEntryNode(seg.entry, "unknown"));
+            hasItems = true;
+          } else if (seg.type === "promoted") {
+            turnLi.append(buildEntryNode(seg.entry, "assistant", "is-promoted"));
+            hasItems = true;
+          } else {
+            turnLi.append(buildEntryNode(seg.entry, "assistant", "is-final"));
+            hasItems = true;
+          }
         }
-        for (const note of turn.publicNotes) {
-          const pNote = document.createElement("div");
-          pNote.className = "tx-public-line";
-          pNote.append(renderPlainText(document, note.text, { className: "tx-body" }));
-          turnLi.append(pNote);
-          hasItems = true;
-        }
-        if (turn.finalReply !== null) {
-          turnLi.append(buildEntryNode(turn.finalReply, "assistant", "is-final"));
+        if (
+          ti === turns.length - 1 &&
+          !turn.active &&
+          turn.finalReply === null &&
+          waitingFor !== ""
+        ) {
+          turnLi.append(buildWaitingRow(waitingFor));
           hasItems = true;
         }
         if (hasItems) items.push(turnLi);
       }
     } else if (filter === "tools") {
       for (const turn of turns) {
-        for (const act of turn.activities) {
+        for (const entry of turn.raw) {
+          if (entry === turn.finalReply || entry === turn.promotedReply) continue;
           const li = document.createElement("li");
           li.className = "tx-turn is-flat";
-          li.append(
-            buildEntryNode(act.entry, act.stepKind === "progress" ? "progress" : act.entry.kind),
-          );
+          const override =
+            entry.kind === "assistant"
+              ? "progress"
+              : entry.kind === "unknown"
+                ? "unknown"
+                : entry.kind;
+          li.append(buildEntryNode(entry, override));
           items.push(li);
         }
       }
     } else {
-      for (const turn of turns) {
+      for (let ti = 0; ti < turns.length; ti++) {
+        const turn = /** @type {import("./graph.js").TranscriptTurn} */ (turns[ti]);
         const turnLi = document.createElement("li");
         turnLi.className = "tx-turn";
         let hasItems = false;
@@ -532,18 +589,27 @@ export function createSeatDrawerController(deps) {
           turnLi.append(buildEntryNode(turn.prompt));
           hasItems = true;
         }
-        for (const act of turn.activities) {
-          turnLi.append(
-            buildEntryNode(
-              act.entry,
-              act.stepKind === "progress" ? "progress" : act.entry.kind,
-              "is-nested",
-            ),
-          );
+        for (const entry of turn.raw) {
+          if (entry === turn.finalReply) {
+            turnLi.append(buildEntryNode(entry, "assistant", "is-final"));
+          } else if (entry === turn.promotedReply) {
+            turnLi.append(buildEntryNode(entry, "assistant", "is-promoted"));
+          } else if (entry.kind === "unknown") {
+            turnLi.append(buildEntryNode(entry, "unknown"));
+          } else if (entry.kind === "assistant") {
+            turnLi.append(buildEntryNode(entry, "progress", "is-nested"));
+          } else {
+            turnLi.append(buildEntryNode(entry, entry.kind, "is-nested"));
+          }
           hasItems = true;
         }
-        if (turn.finalReply !== null) {
-          turnLi.append(buildEntryNode(turn.finalReply, "assistant", "is-final"));
+        if (
+          ti === turns.length - 1 &&
+          !turn.active &&
+          turn.finalReply === null &&
+          waitingFor !== ""
+        ) {
+          turnLi.append(buildWaitingRow(waitingFor));
           hasItems = true;
         }
         if (hasItems) items.push(turnLi);
