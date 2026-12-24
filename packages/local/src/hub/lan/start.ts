@@ -61,6 +61,7 @@ import { ownStart } from "./holder.ts";
 import { type Listen, readHub, writeHubFile } from "./hub-data.ts";
 import { hubSchema } from "./hub-schema.ts";
 import { Joining } from "./joining.ts";
+import { LineContentsOps } from "./line-contents.ts";
 import { LinesAvailable } from "./lines-available.ts";
 import { LocalResetRefused, resetAdminLocally } from "./local-reset.ts";
 import { Advertiser, advertisable, type MdnsTransport } from "./mdns/service.ts";
@@ -411,10 +412,20 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       onAccountsChanged: (listener) => controlPlane.onAccountsChanged(listener),
       control: controlPlane,
       channel: controlPlane,
-      lanOps: lanOpsOf(confirming, joining, new LinesAvailable(db), {
-        ops: HANDOVER_OPS,
-        handle: (c, op, params, streams) => handOver.handle(c, op, params, streams),
-      }),
+      lanOps: lanOpsOf(
+        confirming,
+        joining,
+        new LinesAvailable(db),
+        new LineContentsOps({
+          db,
+          connected: (device) => deviceServer.connectionOf(device) !== null,
+          queued: (line) => relay.queuedOn(line),
+        }),
+        {
+          ops: HANDOVER_OPS,
+          handle: (c, op, params, streams) => handOver.handle(c, op, params, streams),
+        },
+      ),
       // What each device says of the hub's storage version, and the hub's own (0040).
       lanHello: {
         hub: () => ({

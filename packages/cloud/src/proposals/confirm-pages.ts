@@ -404,6 +404,39 @@ function render(c: ProposalContent, userShown: UserShown): string {
         `<dt>Names released</dt><dd><p>As registered when proposed; what is released is decided by the names registered when confirmed.</p>${released}</dd>`;
       break;
     }
+    case "line.remove": {
+      const k = c.params;
+      what =
+        "<h2>Remove a line</h2><p>When confirmed, this cannot be undone: the line's rules, names " +
+        "and collaborator list are deleted, what still waits in its queues is dropped, and " +
+        "every device leaves it. Your own devices also delete their seats and queues on it 7 " +
+        "days after they learn of it; a collaborator's devices only leave. The line's name can " +
+        "be used again.</p>";
+      const list = (items: string[]) =>
+        items.length === 0
+          ? "<p>None.</p>"
+          : `<ul>${items.map((i) => `<li>${i}</li>`).join("")}</ul>`;
+      data =
+        `<dt>Line</dt><dd><code>${shown(k.line)}</code></dd>` +
+        `<dt>Devices taking part</dt><dd>${list(
+          k.devices_shown.map(
+            (d) =>
+              `${device(d.name, d.device)}${d.user === null ? "" : ` of <code>${shown(d.user)}</code>`}`,
+          ),
+        )}</dd>` +
+        `<dt>Collaborators</dt><dd>${list(
+          k.collaborators_shown.map(
+            (x) =>
+              `${x.name === null ? "" : `“${shown(x.name)}” `}<code>${shown(x.user)}</code>, prefix <code>${shown(x.prefix)}</code>`,
+          ),
+        )}</dd>` +
+        `<dt>Names released</dt><dd><p>As registered when proposed; what is released is decided by the names registered when confirmed.</p>${list(
+          k.names_released.map(
+            (n) => `The ${n.kind} <code>${shown(n.name)}</code> ${releasedFrom(n.device_name)}`,
+          ),
+        )}</dd>`;
+      break;
+    }
     case "invite.revoke":
       what = "<h2>Revoke an invitation</h2><p>The invitation can no longer be accepted.</p>";
       data =

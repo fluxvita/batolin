@@ -36,6 +36,7 @@ export const DEVICE_PROPOSAL_KINDS: readonly string[] = [
   "device.lines",
   "invite.create",
   "collaborator.remove",
+  "line.remove",
   // A LAN hub's (5.11 "移交中枢"); a public deployment refuses them.
   "device.rejoin",
   "hub.handover",
@@ -61,6 +62,7 @@ export const CONTROL_OPS: readonly string[] = [
   "proposal.confirm",
   "proposal.reject",
   "line.available",
+  "line.contents",
 ];
 
 /** The operations that answer a challenge: on the connection it was given on only. */

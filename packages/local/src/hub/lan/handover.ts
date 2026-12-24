@@ -97,6 +97,7 @@ export const HANDED_OVER: readonly { db: "control" | "relay"; table: string; whe
   { db: "control", table: "device_lines" },
   { db: "control", table: "names" },
   { db: "control", table: "name_holders" },
+  { db: "control", table: "removed_lines" },
   { db: "control", table: "subscriptions" },
   { db: "control", table: "user_notices" },
   { db: "control", table: "notice_counters" },
