@@ -486,6 +486,14 @@ export class Connections {
     this.fail(over, null, limitReached("not answered yet", CONNECTION_CAPS.waiting));
   }
 
+  /** A seat's launch is over: a hello there still waiting for it is answered, not cut off. */
+  endSeat(launch: string): void {
+    for (const conn of this.conns) {
+      if (conn.launch !== launch || conn.caller !== null || !conn.helloSeen) continue;
+      this.fail(conn, null, new ProtocolError("not_allowed", "its seat's session did not start"));
+    }
+  }
+
   private accept(socket: Socket, launch: string | null = null): Conn | null {
     if (this.closing) {
       socket.on("error", () => {});

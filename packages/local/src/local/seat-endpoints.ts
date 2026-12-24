@@ -18,6 +18,8 @@ export interface SeatEndpointsOptions {
   home: string;
   /** A connection on the endpoint of `launch`. */
   accept(socket: Socket, launch: string): void;
+  /** The endpoint of `launch` is closed next, and the connections on it with it. */
+  ending?(launch: string): void;
   log(line: string): void;
   /** For tests. */
   pathMax?: number;
@@ -89,6 +91,7 @@ export class SeatEndpoints {
     this.open.delete(launch);
     // Its file goes with it.
     e.server.close();
+    this.o.ending?.(launch);
     for (const s of e.sockets) s.destroySoon();
   }
 

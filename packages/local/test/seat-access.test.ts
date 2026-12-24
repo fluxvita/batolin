@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   needsEndpoint,
-  ownOnly,
+  othersOn,
   type SandboxedLaunch,
   SeatAccess,
 } from "../src/local/seat-access.ts";
@@ -14,6 +14,7 @@ import type { NoEndpoint } from "../src/local/seat-endpoints.ts";
 function rig(over: { platform?: NodeJS.Platform; start?: NoEndpoint } = {}) {
   const open = new Map<string, string>();
   const shared = new Set<string>();
+  const unsure = new Set<string>();
   const closed: string[] = [];
   const failed: string[] = [];
   let n = 0;
@@ -28,7 +29,7 @@ function rig(over: { platform?: NodeJS.Platform; start?: NoEndpoint } = {}) {
       path: (launch) => open.get(launch) ?? null,
     },
     needs: (host, mode) => host === "codex" && mode !== "danger-full-access",
-    ownOnly: (line) => !shared.has(line),
+    others: (line) => (unsure.has(line) ? null : shared.has(line)),
     platform: over.platform ?? "darwin",
     onClosed: (l, why) => closed.push(`${l.line}/${l.seat} ${why}`),
     onFailed: (l, cause) => failed.push(`${l.line}/${l.seat} ${cause}`),
@@ -37,7 +38,7 @@ function rig(over: { platform?: NodeJS.Platform; start?: NoEndpoint } = {}) {
     ...{ launch, line: "own", seat: "coder", kind: "codex", permission_mode: null, options: {} },
     ...more,
   });
-  return { access, open, shared, closed, failed, l };
+  return { access, open, shared, unsure, closed, failed, l };
 }
 const option = (batolin_socket: string) => ({ options: { batolin_socket } });
 
@@ -133,16 +134,42 @@ test("which seats need one: by the modes the host declares", () => {
   }
 });
 
+// Fails if a line shared with one's own other computer is taken for one with other people on it: the
+// session told so, or cut off for good; or, while it is not known, one is open.
+test("a line joined and not pulled yet: none meanwhile, nothing said, and back when one's own", () => {
+  const { access, open, unsure, shared, closed, l } = rig();
+  access.open(l("L1", { line: "team" }));
+  unsure.add("team");
+  access.recheck("team");
+  assert.deepEqual([open.size, closed], [0, []]);
+  assert.equal(access.open(l("L1", { line: "team" }))?.blocked, "collaborators");
+  assert.equal(access.blocked("L1"), "collaborators");
+  unsure.clear();
+  access.recheck("team");
+  assert.equal(access.blocked("L1"), null);
+  assert.deepEqual(access.open(l("L1", { line: "team" })), { socket: "/s/2.sock", blocked: null });
+  // Not one's own after all: said now, once, to the session that had one.
+  unsure.add("team");
+  access.open(l("L2", { line: "team", seat: "never" }));
+  access.recheck("team");
+  unsure.clear();
+  shared.add("team");
+  access.recheck("team");
+  access.recheck("team");
+  assert.deepEqual(closed, ["team/coder collaborators"]);
+  assert.equal(access.blocked("L2"), "collaborators");
+});
+
 // Fails if a line on the cloud not pulled yet, or one that does not say whose it is, passes for
-// one's own; or one with collaborators, or another's, does.
-test("whose a line is: one's own only when that is known", () => {
+// one's own or for another's; or one with collaborators, or another's, for one's own.
+test("who is on a line: other people, nobody else, or not known", () => {
   type Line = { view?: string; owner: string | null; collaborators: object[] };
-  const own = (joined: boolean, cached: Line | null) =>
-    ownOnly({ isJoined: () => joined, get: () => cached } as never, "team");
-  assert.equal(own(false, null), true, "only here");
-  assert.equal(own(true, { view: "owner", owner: "corp:alice", collaborators: [] }), true);
-  assert.equal(own(true, null), false, "not pulled yet");
-  assert.equal(own(true, { owner: null, collaborators: [] }), false, "does not say");
-  assert.equal(own(true, { view: "owner", owner: "corp:alice", collaborators: [{}] }), false);
-  assert.equal(own(true, { view: "collaborator", owner: "corp:bob", collaborators: [] }), false);
+  const others = (joined: boolean, cached: Line | null) =>
+    othersOn({ isJoined: () => joined, get: () => cached } as never, "team");
+  assert.equal(others(false, null), false, "only here");
+  assert.equal(others(true, { view: "owner", owner: "corp:alice", collaborators: [] }), false);
+  assert.equal(others(true, null), null, "not pulled yet");
+  assert.equal(others(true, { owner: null, collaborators: [] }), null, "does not say");
+  assert.equal(others(true, { view: "owner", owner: "corp:alice", collaborators: [{}] }), true);
+  assert.equal(others(true, { view: "collaborator", owner: "corp:bob", collaborators: [] }), true);
 });

@@ -361,7 +361,7 @@ function withAccess(w: World, over: { shared?: () => boolean } = {}) {
       path: (launch) => open.get(launch) ?? null,
     },
     needs: (host) => host === "claude-code",
-    ownOnly: () => over.shared?.() !== true,
+    others: () => over.shared?.() === true,
     platform: "darwin",
     onClosed: () => {},
     onFailed: () => {},

@@ -107,7 +107,7 @@ import {
 } from "./resident.ts";
 import { rulesDraftHandlers } from "./rules-draft.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
-import { needsEndpoint, ownOnly, SeatAccess } from "./seat-access.ts";
+import { needsEndpoint, othersOn, SeatAccess } from "./seat-access.ts";
 import { seatControlHandlers } from "./seat-control.ts";
 import { SeatEndpoints } from "./seat-endpoints.ts";
 import { setupHandlers } from "./setup.ts";
@@ -1319,6 +1319,7 @@ export class LocalProcess {
     this.seatEndpoints = new SeatEndpoints({
       home: paths.home,
       accept: (socket, launch) => net.acceptSeat(socket, launch),
+      ending: (launch) => net.endSeat(launch),
       log: (line) => log.write(line),
     });
     if (store !== null && this.launcher != null) {
@@ -1341,7 +1342,7 @@ export class LocalProcess {
     return new SeatAccess({
       endpoints: this.seatEndpoints,
       needs: (host, mode) => needsEndpoint(this.declarations.get(host)?.seat_socket_modes, mode),
-      ownOnly: (line) => ownOnly(lines, line),
+      others: (line) => othersOn(lines, line),
       onClosed: (l, why) => {
         record(l, why);
         messages?.replyClosedNotice(l.line, l.seat);

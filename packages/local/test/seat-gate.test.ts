@@ -115,6 +115,12 @@ describe("what a seat's own endpoint takes", () => {
     for (const subject of ["$sys.seat.dev", "$sys.seat.*", "$sys.>", "$sys", "$other.x"]) {
       assert.equal(ask("sub.add", { subject }), "not_allowed", subject);
     }
+    for (const subject of ["$sys.seat.dev", "$sys.notice.other", "$sys.notice.coder.x"]) {
+      assert.equal(ask("msg.recent", { subject }), "not_allowed", subject);
+    }
+    for (const subject of ["$sys.notice.coder", "t.bugs", "seat.coder"]) {
+      assert.deepEqual(ask("msg.recent", { subject }), { subject });
+    }
     for (const subject of ["t.bugs", "t.>", ">", "*.seat.dev"]) {
       assert.deepEqual(ask("sub.add", { subject }), { subject });
     }

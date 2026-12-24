@@ -31,8 +31,8 @@ export interface SeatAccessOptions {
   endpoints: Pick<SeatEndpoints, "start" | "stop" | "path">;
   /** Whether this host's sandbox keeps a session in this mode from batolin's own endpoint. */
   needs(host: string, mode: string | null): boolean;
-  /** Whether only this user's devices are on the line; false too when that is not known. */
-  ownOnly(line: string): boolean;
+  /** Whether other people are on the line; null when that is not known yet. */
+  others(line: string): boolean | null;
   platform?: NodeJS.Platform;
   /** One that was open is closed: other people are on its line now. */
   onClosed(l: SandboxedLaunch, why: ReplyBlocked): void;
@@ -54,18 +54,29 @@ export function needsEndpoint(modes: readonly string[] | undefined, mode: string
 }
 
 /**
- * Whether only this user's devices are on a line: one only here, or one on the cloud that says
- * whose it is and has no collaborators. One not pulled yet says nothing: not known, so no.
+ * Whether other people take part in a line: not in one only here, nor in one on the cloud that says
+ * whose it is and has no collaborators. Null for one that does not say, as one not pulled yet.
  */
-export function ownOnly(lines: Pick<CloudLines, "isJoined" | "get">, line: string): boolean {
-  if (!lines.isJoined(line)) return true;
-  return lines.get(line)?.owner != null && !shared({ lines: lines as CloudLines }, line);
+export function othersOn(lines: Pick<CloudLines, "isJoined" | "get">, line: string) {
+  if (!lines.isJoined(line)) return false;
+  if (lines.get(line)?.owner == null) return null;
+  return shared({ lines: lines as CloudLines }, line);
+}
+
+/** What became of a launch that needs an endpoint. */
+interface Known {
+  l: SandboxedLaunch;
+  blocked: ReplyBlocked | null;
+  /** Blocked only until it is known who is on its line. */
+  unsure: boolean;
+  /** Its session has had one: it is told when it is taken away for good. */
+  had: boolean;
 }
 
 export class SeatAccess {
   private readonly o: SeatAccessOptions;
   /** By launch: those that need an endpoint, and what became of it. */
-  private readonly known = new Map<string, { l: SandboxedLaunch; blocked: ReplyBlocked | null }>();
+  private readonly known = new Map<string, Known>();
 
   constructor(o: SeatAccessOptions) {
     this.o = o;
@@ -73,21 +84,25 @@ export class SeatAccess {
 
   /**
    * The endpoint of a launch, opened now unless it is; null when this seat has no use for one. One
-   * once refused stays so until the next launch.
+   * once refused stays so until the next launch, but where it was only not known who is there.
    */
   open(l: SandboxedLaunch): Access | null {
     if (!this.o.needs(l.kind, l.permission_mode)) return null;
-    const had = this.known.get(l.launch);
+    const k = this.known.get(l.launch) ?? { l, blocked: null, unsure: false, had: false };
+    this.known.set(l.launch, k);
     const path = this.o.endpoints.path(l.launch);
-    if (had !== undefined && (had.blocked !== null || path !== null)) {
-      return { socket: path, blocked: had.blocked };
+    if (path !== null) return { socket: path, blocked: null };
+    // What was not known is judged again once the line changes (recheck).
+    if (k.blocked === null) this.judge(k);
+    if (k.blocked !== null) return { socket: null, blocked: k.blocked };
+    const got = this.o.endpoints.start(l.launch);
+    if ("path" in got) {
+      k.had = true;
+      return { socket: got.path, blocked: null };
     }
-    const policy = this.refusal(l);
-    const r = policy === null ? this.o.endpoints.start(l.launch) : { blocked: policy };
-    const blocked = "path" in r ? null : r.blocked;
-    if ("cause" in r) this.o.onFailed(l, r.cause);
-    this.known.set(l.launch, { l, blocked });
-    return { socket: "path" in r ? r.path : null, blocked };
+    k.blocked = got.blocked;
+    if ("cause" in got) this.o.onFailed(l, got.cause);
+    return { socket: null, blocked: k.blocked };
   }
 
   /** Why a launch's session cannot reach batolin; null when it can, or needs nothing for it. */
@@ -105,24 +120,32 @@ export class SeatAccess {
     }
   }
 
-  /** The people on a line may have changed: what is open there and may not be is closed at once. */
+  /**
+   * The people on a line may have changed: what is open there and may not be is closed at once.
+   * While it is not known who is there (a line joined, not pulled yet) nothing is said of it; one's
+   * own after all, there is an endpoint again from the next batch on.
+   */
   recheck(line: string): void {
     for (const k of this.known.values()) {
-      if (k.l.line !== line || k.blocked !== null) continue;
-      const why = this.refusal(k.l);
-      if (why === null) continue;
-      k.blocked = why;
+      if (k.l.line !== line || (k.blocked !== null && !k.unsure)) continue;
+      this.judge(k);
+      if (k.blocked === null) continue;
       this.o.endpoints.stop(k.l.launch);
-      this.o.onClosed(k.l, why);
+      if (!k.unsure && k.had) this.o.onClosed(k.l, k.blocked);
     }
   }
 
-  private refusal(l: SandboxedLaunch): ReplyBlocked | null {
+  private judge(k: Known): void {
+    const others = this.o.others(k.l.line);
+    k.unsure = false;
     // Only macOS's sandbox has been seen to let one socket through and no other (4.11).
-    if ((this.o.platform ?? process.platform) !== "darwin") return "platform";
-    const said = l.options[SOCKET_OPTION];
-    if (said === "deny") return "declared";
-    if (said === "allow") return null;
-    return this.o.ownOnly(l.line) ? null : "collaborators";
+    const said = k.l.options[SOCKET_OPTION];
+    if ((this.o.platform ?? process.platform) !== "darwin") k.blocked = "platform";
+    else if (said === "deny") k.blocked = "declared";
+    else if (said === "allow" || others === false) k.blocked = null;
+    else {
+      k.blocked = "collaborators";
+      k.unsure = others === null;
+    }
   }
 }

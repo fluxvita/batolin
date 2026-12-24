@@ -32,9 +32,9 @@ async function rig(t: TestContext) {
       ...{ host: null, sessionId: null, hostPid: null, hostStart: null },
     });
   for (const name of ["dev", "coder"]) seat(name);
-  /** A launch of coder with its endpoint; `started` binds its instance. */
-  const launch = () => {
-    const issued = identities.issueLaunchCredential("default", "coder", null);
+  /** A launch of a seat with its endpoint; `started` binds its instance. */
+  const launch = (name = "coder") => {
+    const issued = identities.issueLaunchCredential("default", name, null);
     const r = local.seatEndpoints.start(issued.launch);
     assert.ok("path" in r, JSON.stringify(r));
     const started = (sessionId = "s-1") =>
@@ -165,6 +165,18 @@ test("a hello before the launch has started waits for it", async (t) => {
   await until(() => r.local.callers.heldHellos() === 1);
   r.store.identities.failLaunch(second.launch, "failed");
   assert.equal(((await refused)["error"] as { code: string }).code, "not_allowed");
+  // Also when its endpoint goes in the same breath, as the launcher does it.
+  // Another launch's, which waits too, goes on waiting.
+  const third = r.launch();
+  const fourth = r.launch("dev");
+  const answered = (await r.dial(third.path)).helloReply();
+  const waits = (await r.dial(fourth.path)).helloReply();
+  await until(() => r.local.callers.heldHellos() === 2);
+  r.store.identities.failLaunch(third.launch, "timeout");
+  r.local.seatEndpoints.stop(third.launch);
+  assert.equal(((await answered)["error"] as { code: string }).code, "not_allowed");
+  fourth.started("s-4");
+  assert.equal(((await waits)["caller"] as { name: string }).name, "dev");
 });
 
 // Fails if what an ended or replaced instance left behind can still speak for the seat.
@@ -240,14 +252,27 @@ test("a seat batolin starts: its launch's endpoint, until somebody joins the lin
   const batch = () => local.launcher?.perBatchLaunch("default", "coder", instance);
   assert.equal(batch()?.seat_socket, path);
 
+  const pulled = (collaborators: { user: string; name: string; prefix: string }[]) =>
+    store.cloudLines.put({
+      ...{ line: "default", version: 1, retention_days: 14, rulesProblem: null },
+      ...{ rulesText: JSON.stringify({ version: 1 }), names: [], subscriptions: [] },
+      ...{ view: "owner" as const, owner: "corp:alice", collaborators },
+    });
+  // Shared with one's own other computer: nothing said, and an endpoint again.
   store.cloudLines.setJoined(["default"]);
-  store.cloudLines.put({
-    ...{ line: "default", version: 1, retention_days: 14, rulesProblem: null },
-    ...{ rulesText: JSON.stringify({ version: 1 }), names: [], subscriptions: [] },
-    ...{ view: "owner", owner: "corp:alice" },
-    collaborators: [{ user: "corp:bob", name: "Bob", prefix: "b-" }],
-  });
   await until(() => session.closed && !existsSync(path));
+  pulled([]);
+  const now = batch()?.seat_socket as string;
+  assert.ok(existsSync(now) && now !== path);
+  assert.deepEqual(
+    store.events().filter((e) => e.reason === "reply_blocked"),
+    [],
+  );
+  const later = await RawConn.open(now);
+  t.after(() => later.close());
+  assert.equal(((await later.helloReply())["caller"] as { name: string }).name, "coder");
+  pulled([{ user: "corp:bob", name: "Bob", prefix: "b-" }]);
+  await until(() => later.closed && !existsSync(now));
   assert.deepEqual([batch()?.seat_socket, batch()?.reply_blocked], [null, "collaborators"]);
   assert.equal(local.launcher?.replyBlocked("default", "coder", instance), "collaborators");
   // Said to the session, and recorded; not who joined, nor how it is allowed again.

@@ -74,9 +74,15 @@ export function gate(
     }
     return { ...frame, line: seat.line };
   }
+  // batolin's own: only what it has said to this seat (4.6). Others' states, with status.*.
+  const { subject } = frame;
+  if (op === "msg.recent" && typeof subject === "string" && subject.startsWith("$")) {
+    if (subject !== `$sys.notice.${seat.name}`) {
+      throw refused("msg.recent does not take a subject of batolin's own ($sys) but its notices");
+    }
+  }
   // Others' states are asked for with status.*, which shows less. A wildcard matches no word that
   // begins with $ (4.4), so what is written out is all there is to see to.
-  const { subject } = frame;
   if (op === "sub.add" && typeof subject === "string" && subject.startsWith("$")) {
     throw refused("sub.add does not take a subject of batolin's own ($sys)");
   }
