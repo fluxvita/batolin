@@ -417,6 +417,18 @@ export const NAME_HOLDS_HANDED_OVER = `
 `;
 
 /**
+ * What the notices' numbering is called (5.10 hello's `notices_id`): at most one row, none while
+ * the numbers have gone on from the first. A hub whose storage has gone back, restored from a
+ * backup, gives some of its numbers again: it takes a new name for them, and its devices begin anew.
+ */
+export const NOTICES_NUMBERING = `
+  CREATE TABLE notices_numbering (
+    one INTEGER PRIMARY KEY CHECK (one = 1),
+    id  TEXT NOT NULL
+  ) STRICT;
+`;
+
+/**
  * control.db's core chain (decision 0028): what the hub needs, LAN or public; counted in
  * user_version. Its third step marks the database as having two chains.
  */
@@ -437,6 +449,7 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   NAME_HOLDS,
   REMOVED_LINES,
   NAME_HOLDS_HANDED_OVER,
+  NOTICES_NUMBERING,
 ];
 
 /**

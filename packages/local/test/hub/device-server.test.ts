@@ -52,6 +52,7 @@ async function rig(t: TestContext, o: Partial<DeviceServerOptions> = {}) {
       stableUser: (u) => `corp:${u}`,
     },
     notices: {
+      numbering: () => null,
       noticesFor: () => [
         { event: "device.added", at: "x", device_name: "desktop", method: "device_code" },
       ],
@@ -544,6 +545,7 @@ describe("notices (5.10)", () => {
     const seen: number[] = [];
     const r = await rig(t, {
       notices: {
+        numbering: () => null,
         noticesFor: () => [],
         acknowledge: () => {},
         latest: () => 7,
@@ -571,6 +573,7 @@ describe("notices (5.10)", () => {
   ) => {
     let polls = 0;
     return {
+      numbering: () => "n".repeat(22),
       noticesFor: () => [],
       acknowledge: (device: string, seq: unknown) => {
         acks.push([device, seq]);
@@ -608,6 +611,7 @@ describe("notices (5.10)", () => {
     await a1.frames(2);
     await a2.frames(2);
     await tick(30);
+    assert.equal(a1.got[0]?.["notices_id"], "n".repeat(22), "its numbering's name, in hello");
     assert.deepEqual(a1.got[1], notice);
     assert.deepEqual(a2.got[1], notice);
     assert.equal(b1.got.length, 1, "another user's device: nothing");
