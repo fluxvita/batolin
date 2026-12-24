@@ -1,4 +1,11 @@
-import { type BigIntStats, chmodSync, lstatSync, readdirSync, renameSync } from "node:fs";
+import {
+  type BigIntStats,
+  chmodSync,
+  existsSync,
+  lstatSync,
+  readdirSync,
+  renameSync,
+} from "node:fs";
 import type { Socket } from "node:net";
 import { userInfo } from "node:os";
 import { join } from "node:path";
@@ -16,7 +23,7 @@ import { CloudInbox } from "../cloud/inbox.ts";
 import { LanInbox } from "../cloud/lan-inbox.ts";
 import { LeavingLines } from "../cloud/leaving.ts";
 import { CloudNames } from "../cloud/names.ts";
-import { helloNotices, makeNoticeKeeper } from "../cloud/notices.ts";
+import { helloNotices, type LineRemovedNotice, makeNoticeKeeper } from "../cloud/notices.ts";
 import { CloudOutbox } from "../cloud/outbox.ts";
 import { partiesFor, shared } from "../cloud/parties.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
@@ -46,7 +53,7 @@ import { perBatch } from "../protocol/hello.ts";
 import { readRulesFile } from "../rules-text.ts";
 import { VERSION } from "../version.ts";
 import { AccountRefs } from "./account-refs.ts";
-import { accountHandlers } from "./accounts.ts";
+import { accountHandlers, configEditor } from "./accounts.ts";
 import { AdapterDeclarations, hostFacts } from "./adapter-declarations.ts";
 import { Adapters } from "./adapters.ts";
 import {
@@ -73,7 +80,7 @@ import {
 import { Callers } from "./callers.ts";
 import { Cleanup, DAY_MS, type Retention } from "./cleanup.ts";
 import { cloudLeaveHandlers } from "./cloud-leave.ts";
-import { proposalHandlers } from "./cloud-proposals.ts";
+import { proposalHandlers, proposalState } from "./cloud-proposals.ts";
 import { guardConfig, readOnlyModes } from "./config-guard.ts";
 import { ConfigStore, type DeclaredPart } from "./config-store.ts";
 import {
@@ -83,6 +90,7 @@ import {
   type StreamHandler,
 } from "./connections.ts";
 import { Delivery, type GatherMs, wakeSource } from "./delivery.ts";
+import { EndingLines } from "./ending-lines.ts";
 import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { hubAcceptHandlers, keepSettled, ownMoved } from "./hub-accept.ts";
@@ -92,11 +100,18 @@ import { sweepLaunchSettings } from "./launch-settings-files.ts";
 import { LineEvents, type LineEventsOptions } from "./line-events.ts";
 import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
 import { LineGone } from "./line-gone.ts";
+import { HAND_OVER_MS, LineRemoval, removalPreflight, undeclareLine } from "./line-removal.ts";
+import { type LineRemoveOptions, lineRemoveHandlers } from "./line-remove-requests.ts";
 import { lineRequestHandlers } from "./line-requests.ts";
 import { ChangeSignal, LocalFollow } from "./local-follow.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
-import { DEFAULT_RULES_SOURCE, Messages, type SeatStateNotice } from "./messages.ts";
-import { DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
+import {
+  DEFAULT_RULES_SOURCE,
+  Messages,
+  refuseWhileRemoving,
+  type SeatStateNotice,
+} from "./messages.ts";
+import { closedWhileRemoving, DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
 import { sameStart } from "./process-start.ts";
 import { ProcessSnapshots } from "./proctree.ts";
 import { Queries } from "./queries.ts";
@@ -200,6 +215,10 @@ export class LocalProcess {
   localFollow: LocalFollow | null = null;
   /** The run log's line events (4.14): lines appearing, removed, the current one changed. */
   private readonly lineEvents: LineEvents | null;
+  /** Lines being removed from this device (4.13, decision 0047). */
+  private readonly lineRemoval: LineRemoval | null;
+  /** Lines removed on another of the user's computers, still here (5.0). */
+  private readonly endingLines: EndingLines | null;
   /** Resolves once the local process has stopped after `local.stop` (4.13). */
   readonly stopped: Promise<void>;
   private resolveStopped: () => void = () => {};
@@ -233,6 +252,13 @@ export class LocalProcess {
     this.signals = extra.signals ?? null;
     this.rules = extra.rules ?? null;
     this.extraConfig = extra.config ?? null;
+    /** A line being removed from this device (4.13): nothing new comes to it. */
+    const isRemoving = (line: string) => (store?.lineRemovals.get(line) ?? null) !== null;
+    const policy = closedWhileRemoving(
+      extra.policy ?? DEFAULT_POLICY,
+      isRemoving,
+      (line) => store?.lineRemovals.wasRemoved(line) === true && !this.lineExists(line),
+    );
     const rulesStore = this.rules;
     this.defaultRules =
       rulesStore === null || store === null
@@ -300,7 +326,6 @@ export class LocalProcess {
       store.cloudLines.onLineChanged((line) => this.adapters?.lineChanged(line));
       // 6.2: whose the names on a line on the cloud are, for every decision on its rules. This
       // device's own names (held, or declared and not in the cache yet) are its user's.
-      const policy = extra.policy ?? DEFAULT_POLICY;
       this.rules?.setParties((line) =>
         partiesFor(
           {
@@ -316,7 +341,6 @@ export class LocalProcess {
     }
     // The wildcard seats of the lines not on the cloud (4.8): names registered under them.
     const config = extra.config;
-    const policy = extra.policy ?? DEFAULT_POLICY;
     const wildcards =
       store === null || config === undefined
         ? null
@@ -418,7 +442,7 @@ export class LocalProcess {
       hostSessions: extra.hostSessions ?? this.adapters ?? NO_HOST_SESSIONS,
       ...(this.builtin === null ? {} : { builtin: this.builtin }),
       snapshots,
-      policy: extra.policy ?? DEFAULT_POLICY,
+      policy,
       configInvalid: extra.configInvalid ?? (() => false),
       ...(extra.launchTimeoutMs === undefined ? {} : { launchTimeoutMs: extra.launchTimeoutMs }),
       record: (event) => store?.appendEvent(event),
@@ -502,8 +526,8 @@ export class LocalProcess {
         : new Messages({
             upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
             store,
-            rules: extra.rules ?? DEFAULT_RULES_SOURCE,
-            policy: extra.policy ?? DEFAULT_POLICY,
+            rules: refuseWhileRemoving(extra.rules ?? DEFAULT_RULES_SOURCE, isRemoving),
+            policy,
             ...(extra.usage === undefined ? {} : { usage: extra.usage }),
             ...(extra.declaredSeats === undefined
               ? {}
@@ -511,7 +535,7 @@ export class LocalProcess {
                   notRegistered: (line: string, seat: string) => {
                     if (cloudNames?.holds(line, "seat", seat) === true) return null;
                     const ds = extra.declaredSeats as DeclaredSeats;
-                    const declared = (extra.policy ?? DEFAULT_POLICY).isDeclared(line, seat);
+                    const declared = policy.isDeclared(line, seat);
                     // Tried already and refused: a declared one is not in a moment.
                     const refused = declared && ds.lastError(line, seat) !== null;
                     if (!refused && extra.existingSeats?.pending(line, seat) === true) {
@@ -552,6 +576,7 @@ export class LocalProcess {
                 }),
           });
     const messages = this.messages;
+    if (this.adapters !== null) this.adapters.policy = policy;
     // A session taken for a seat by its name is told which seat it now is (4.13 as of !270).
     if (this.adapters !== null && messages !== null) {
       this.adapters.onClaimed = (line, seat, how) => messages.claimedNotice(line, seat, how);
@@ -862,8 +887,19 @@ export class LocalProcess {
       store === null || status === null
         ? null
         : new LineEvents({
-            lines: () => status.listedLines(),
+            // One being removed is there until it is all gone (its event is written then).
+            lines: () => [
+              ...new Set([
+                ...status.listedLines(),
+                ...store.lineRemovals.underWay().map((x) => x.line),
+              ]),
+            ],
             append: (event) => store.appendEvent(event),
+            // Only what is asked for makes a removed line again (4.2): once there, it is a line
+            // like any other.
+            there: (line) => store.lineRemovals.madeAgain(line),
+            // One made later under its name is not what was shared once (5.0).
+            gone: (line) => store.lineRemovals.notFormer(line),
             ...(extra.lineCheckTimers === undefined ? {} : { timers: extra.lineCheckTimers }),
           });
     const lineEvents = this.lineEvents;
@@ -878,6 +914,34 @@ export class LocalProcess {
         if (e.type === "files") lineEvents.check();
       });
     }
+    this.lineRemoval =
+      store === null || extra.config === undefined || this.rules === null
+        ? null
+        : this.lineRemovalOver(store, extra.config, this.rules);
+    this.endingLines =
+      store === null || this.lineRemoval === null
+        ? null
+        : this.endingLinesOver(store, this.lineRemoval, extra);
+    if (extra.lineRemovedSink !== undefined && this.endingLines !== null) {
+      const ending = this.endingLines;
+      extra.lineRemovedSink.take = (n) => ending.take(n);
+      // Joined again, by a person: it does not end (5.0).
+      store?.cloudLines.onLineChanged((line) => {
+        if (store.cloudLines.isJoined(line)) ending.keep(line);
+      });
+    }
+    // Cut short by a config.json that could not be changed: on with it once that is mended.
+    store?.onEvent((e) => {
+      if (e.type !== "files" || e.line !== undefined) return;
+      queueMicrotask(() => {
+        try {
+          this.lineRemoval?.resume();
+        } catch (err) {
+          // The store closed meanwhile (stopping): the next start goes on with it.
+          log.write(`removing lines: going on failed: ${String(err)}`);
+        }
+      });
+    });
     extra.planned?.on(() => {
       status?.launcherPlanned();
       // A host with one login turned off: its instances end (4.13 `account rm --host`); so do
@@ -988,6 +1052,8 @@ export class LocalProcess {
         ...(caller.kind === "operator"
           ? {
               joins_refused: this.adapters?.joined.refused().slice(0, REFUSED_MAX) ?? [],
+              ending_lines: this.endingLines?.list() ?? [],
+              stopped_removals: this.lineRemoval?.stopped() ?? [],
               unclaimed_names: this.adapters?.unclaimedNames() ?? [],
             }
           : {}),
@@ -1254,7 +1320,10 @@ export class LocalProcess {
           ...proposalHandlers({
             ...(store === null
               ? {}
-              : { approved: (p, a) => store.cloudNotices.recordApproval(p, a) }),
+              : {
+                  approved: (p, a) => store.cloudNotices.recordApproval(p, a),
+                  removing: (p, line) => store.lineRemovals.proposed(p, line),
+                }),
             home: this.paths.home,
             channel:
               cloud === null
@@ -1367,12 +1436,26 @@ export class LocalProcess {
                     ? null
                     : (line: string) => (extra.cloudSync as CloudSyncPort).pull(line),
               })),
+          ...(this.lineRemoval === null || store === null || extra.config === undefined
+            ? []
+            : lineRemoveHandlers({
+                ...this.lineRemoveOptions(this.lineRemoval, store, extra.config),
+                gone: (line) => extra.cloudSync?.gone?.(line),
+                leave: async (line) => {
+                  // As cloud.leave: recorded first, then left here; the hub told when it can be.
+                  if (extra.leaving === undefined || extra.cloudSync?.leave === undefined) {
+                    throw new ProtocolError("internal", "no hub to leave");
+                  }
+                  if (!extra.leaving.has(line)) extra.leaving.add(line);
+                  await extra.cloudSync.leave(line);
+                },
+              })),
           ...seatControlHandlers({
             launcher: this.launcher,
             config: extra.config ?? null,
             records: store?.launcher ?? null,
             identities: store?.identities ?? null,
-            policy: extra.policy ?? DEFAULT_POLICY,
+            policy,
           }),
           ...(this.delivery?.handlers() ?? []),
           ...(this.states?.handlers() ?? []),
@@ -1542,6 +1625,9 @@ export class LocalProcess {
     this.log.write(`local process ${VERSION} started (pid ${process.pid})`);
     this.pointHookEntry();
     this.launcher?.start();
+    // A line whose removal was cut short (4.13): from where it stopped.
+    this.lineRemoval?.resume();
+    this.endingLines?.start();
     // Expiry and history now, then every hour (4.10, 4.12).
     this.cleanup?.start();
     this.wildcards?.start();
@@ -1693,6 +1779,132 @@ export class LocalProcess {
     return [...new Set([...(this.status?.listedLines() ?? []), ...more])];
   }
 
+  /** The way this process changes config.json for a line removed: as seat.add does. */
+  private editsOf(config: ConfigStore, rules: RulesStore) {
+    return configEditor({ home: this.paths.home, config, adoption: rules.adoption }).editDoc;
+  }
+
+  private lineRemovalOver(store: Store, config: ConfigStore, rules: RulesStore): LineRemoval {
+    return new LineRemoval({
+      home: this.paths.home,
+      store,
+      letGo: async (line) => {
+        // Instances of ours only; a session a person opened goes on (4.13, step 2).
+        const until = Date.now() + HAND_OVER_MS;
+        for (;;) {
+          // Not done: the next process asks again, and only then goes on.
+          if (this.isStopped) throw new Error("the local process is stopping");
+          const left = this.launcher?.stopLine(line) ?? 0;
+          if (left === 0) break;
+          if (Date.now() >= until) {
+            this.log.write(
+              `removing the line ${line}: ${left} of its instances did not stop in time`,
+            );
+            break;
+          }
+          await new Promise((res) => setTimeout(res, 100));
+        }
+        // Said to each once it has to do with batolin again; noted while its seat is known.
+        this.lineGone?.note(line);
+      },
+      cleared: (line) => this.callers.lineRemoved(line),
+      undeclare: (line) => undeclareLine(this.editsOf(config, rules), line),
+      forgetRules: (line) => rules.forget(line),
+      finished: (line, current) => {
+        this.lineEvents?.gone(line);
+        if (current !== null) this.lineEvents?.current(current);
+      },
+      log: (l) => this.log.write(l),
+    });
+  }
+
+  private endingLinesOver(
+    store: Store,
+    removal: LineRemoval,
+    extra: Partial<Registry>,
+  ): EndingLines {
+    return new EndingLines({
+      removals: store.lineRemovals,
+      lines: store.cloudLines,
+      deviceId: () => this.cloud?.deviceId() ?? null,
+      leaving: {
+        has: (line) => extra.leaving?.has(line) ?? false,
+        remove: (line) => extra.leaving?.remove(line),
+      },
+      gone: (line) => extra.cloudSync?.gone?.(line),
+      exists: (line) => this.lineExists(line),
+      tell: (line, clearsAt) => this.messages?.lineEndingNotice(line, clearsAt),
+      clear: async (line) => {
+        if (!removal.isRemoving(line)) {
+          removalPreflight(
+            this.paths.home,
+            this.editsOf(extra.config as ConfigStore, this.rules as RulesStore),
+            line,
+          );
+        }
+        await removal.remove(line, null);
+      },
+      changed: () => extra.localChanges?.touch(),
+      log: (l) => this.log.write(l),
+    });
+  }
+
+  private lineRemoveOptions(
+    removal: LineRemoval,
+    store: Store,
+    config: ConfigStore,
+  ): Omit<LineRemoveOptions, "gone" | "leave"> {
+    const rules = this.rules as RulesStore;
+    return {
+      removal,
+      keep: (line) => this.endingLines?.keep(line) ?? false,
+      exists: (line) => this.lineExists(line),
+      joined: (line) =>
+        store.cloudLines.isJoined(line) ? { view: store.cloudLines.get(line)?.view ?? null } : null,
+      currentLine: () => store.currentLine() ?? "default",
+      proposedFor: (proposal) => {
+        const p = store.lineRemovals.proposalOf(proposal);
+        return p === null || p.done ? null : p.line;
+      },
+      proposalState: (proposal) => {
+        const cloud = this.cloud;
+        const channel =
+          cloud === null
+            ? null
+            : {
+                request: (op: string, params: Record<string, unknown>) => cloud.request(op, params),
+                connectionId: () => cloud.connectionId(),
+                upstream: () => cloud.upstream(),
+              };
+        return proposalState(this.paths.home, channel, proposal);
+      },
+      preflight: (line) => removalPreflight(this.paths.home, this.editsOf(config, rules), line),
+      contents: (line) => {
+        const view = config.view().config;
+        const declared = new Set(
+          (view?.seats ?? []).filter((d) => d.line === line).map((d) => d.name),
+        );
+        const ours = new Set(
+          store.launcher.active().flatMap((l) => (l.line === line ? [l.seat] : [])),
+        );
+        const file = join(this.paths.home, LINES_DIR, line, "rules.json");
+        const names = [...new Set([...store.identities.seatsOf(line), ...declared])].sort();
+        return {
+          seats: names.map((seat) => ({
+            seat,
+            state: this.states?.view(line, seat)?.state ?? "offline",
+            started: ours.has(seat),
+            declared: declared.has(seat),
+          })),
+          sources: store.identities.sourcesOf(line),
+          queued: store.messaging.unfinishedOn(line),
+          declared: declared.size + (view?.wildcards ?? []).filter((d) => d.line === line).length,
+          rules_file: existsSync(file) ? file : null,
+        };
+      },
+    };
+  }
+
   /**
    * Whether a line exists here (4.15): a declared seat, a registered seat or source, or its
    * directory under lines/.
@@ -1728,6 +1940,7 @@ export class LocalProcess {
     this.wildcards?.stop();
     this.recorded?.stop();
     this.lineEvents?.stop();
+    this.endingLines?.stop();
     this.states?.stop();
     this.status?.stop();
     this.adapters?.shutdown();
@@ -1826,6 +2039,8 @@ export interface Registry {
   accountLink: AccountLink;
   /** Pulls a line on the cloud (CloudSync.pull), for rules.pull (4.14). */
   cloudSync: CloudSyncPort;
+  /** Where the hub's line.removed notices go: set by the local process (5.0). */
+  lineRemovedSink: LineRemovedSink;
   /** The lines this device is leaving without the hub (0035). */
   leaving: LeavingLines;
   /**
@@ -1848,10 +2063,16 @@ export interface Registry {
 }
 
 /** What rules.pull needs of the cloud's sync (CloudSync). */
+export interface LineRemovedSink {
+  take: (n: LineRemovedNotice) => { own: boolean };
+}
+
 export interface CloudSyncPort {
   pull(line: string): Promise<void>;
   /** Leaves `line` here and tells the hub if it is there (0035); absent in some tests. */
   leave?(line: string): Promise<boolean>;
+  /** `line` is on the hub no more: not taken part in from now on; absent in some tests. */
+  gone?(line: string): void;
 }
 
 /** Something that happened, for whoever listens. */
@@ -2014,6 +2235,7 @@ export function openLauncher(
 ): Launcher {
   return new Launcher({
     disabled: () => isDisabled(paths.home),
+    closed: (line) => store.lineRemovals.get(line) !== null,
     config: stores.config,
     rules: stores.rules,
     ...(shared.notRegistered === undefined ? {} : { notRegistered: shared.notRegistered }),
@@ -2141,6 +2363,7 @@ export function localParts(
   | "statusReporter"
   | "accountLink"
   | "cloudSync"
+  | "lineRemovedSink"
   | "leaving"
   | "confirmable"
   | "lanInbox"
@@ -2281,7 +2504,18 @@ export function localParts(
   });
   // The cloud's notices to this user's devices (5.10): kept once, acknowledged, recorded in the
   // run log (notice), shown to the operator (helloExtra). On the cloud link made just below.
-  const notices = makeNoticeKeeper(store, () => cloud, log);
+  // What a line.removed notice does here is the local process's (EndingLines, set there).
+  const lineRemovedSink: LineRemovedSink = {
+    take: () => {
+      throw new Error("the local process is not ready");
+    },
+  };
+  const notices = makeNoticeKeeper(
+    store,
+    () => cloud,
+    log,
+    (n) => lineRemovedSink.take(n),
+  );
   // This device's seat states (5.10 status.report): each change while ready, and every seat
   // held here once after sync.ready (step 6, a ready hook). The state objects come from the
   // local process's Status, made later (useStatus).
@@ -2378,6 +2612,8 @@ export function localParts(
     // (notices, messages, status) hang on the same list.
     cache: sync,
     handlers: [
+      // Before sync: a line removed is known to be before the lines of the same hello (5.0).
+      notices.first,
       sync,
       notices,
       { state: (s) => statusReporter.state(s) },
@@ -2508,6 +2744,7 @@ export function localParts(
     statusReporter,
     accountLink,
     cloudSync: sync,
+    lineRemovedSink,
     leaving,
     remote,
     confirmable,

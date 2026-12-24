@@ -1135,7 +1135,10 @@ export class Callers {
       throw new ProtocolError("bad_request", "via must be command or env");
     }
     const line = caller.line;
-    if (via === "command") this.lineThere(line, frame["new_line"]);
+    // One removed here is not made anew by an environment that still says it (4.2).
+    if (via === "command" || this.o.policy.removed?.(line) === true) {
+      this.lineThere(line, frame["new_line"]);
+    }
     // 4.2 "离开": its environment says a seat for this run, which it left since.
     if (
       via === "env" &&
@@ -2277,6 +2280,8 @@ export class Callers {
         `line ${caller.line} is on ${this.o.upstream?.() ?? "the cloud"}, whose rules list no sources yet`,
       );
     }
+    const closed = this.o.policy.closed?.(caller.line) ?? null;
+    if (closed !== null) throw new ProtocolError("not_allowed", closed);
     if (!this.o.policy.sourceListed(caller.line, name)) {
       throw new ProtocolError(
         "not_allowed",
@@ -2291,6 +2296,8 @@ export class Callers {
   /** 4.1, 4.2 "names sessions cannot take", 4.14 declared seats and source names. */
   private checkName(line: string, name: string, bySession: boolean): void {
     const p = this.o.policy;
+    const closed = p.closed?.(line) ?? null;
+    if (closed !== null) throw new ProtocolError("not_allowed", closed);
     if (p.isDeclared(line, name)) {
       throw new ProtocolError(
         "not_allowed",
@@ -2354,6 +2361,14 @@ export class Callers {
     });
     this.retireCredentials(revoked);
     this.retireSeat(line, name, "");
+  }
+
+  /** A line was removed (4.13): every connection that was a seat or a source of it is retired. */
+  lineRemoved(line: string): void {
+    for (const [conn, identity] of this.identities) {
+      const c = identity.caller;
+      if ((c.kind === "seat" || c.kind === "source") && c.line === line) this.o.retire(conn);
+    }
   }
 
   /** A seat got a new instance elsewhere (an adapter's claim or start): its earlier go. */

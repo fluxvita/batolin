@@ -14,7 +14,8 @@ export type NoticeEvent =
   // A LAN hub's (5.11).
   | "confirm_key.added"
   | "confirm_key.revoked"
-  | "user.reset";
+  | "user.reset"
+  | "line.removed";
 
 /** A notice as the cloud sent it, checked. */
 export interface Notice {
@@ -33,6 +34,14 @@ export interface Notice {
   key?: NoticeKey;
   /** device.added on a LAN hub: which device, by which proposal; an older hub does not say. */
   approval?: NoticeApproval;
+  /** line.removed: which line, and whether it was asked for on this computer (5.10). */
+  removed?: NoticeRemoved;
+}
+
+/** The line a line.removed notice is of, as it is kept. */
+export interface NoticeRemoved {
+  line: string;
+  own: boolean;
 }
 
 /** The approval a device.added notice is of (5.11). */
@@ -75,6 +84,7 @@ export class CloudNotices {
            (device_id, seq, event, at, device_name, method, received_at, key_json)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       ),
+      isKept: db.prepare("SELECT 1 FROM cloud_notices WHERE device_id = ? AND seq = ?"),
       seqsFrom: db.prepare(
         "SELECT seq FROM cloud_notices WHERE device_id = ? AND seq > ? ORDER BY seq",
       ),
@@ -128,9 +138,14 @@ export class CloudNotices {
       n.device_name,
       n.method,
       this.now(),
-      n.key === undefined && n.approval === undefined ? null : JSON.stringify(n.key ?? n.approval),
+      detailOf(n),
     );
     return Number(r.changes) > 0;
+  }
+
+  /** Whether the notice `seq` is kept for `deviceId` already. */
+  isKept(deviceId: string, seq: number): boolean {
+    return this.st("isKept").get(deviceId, seq) !== undefined;
   }
 
   /**
@@ -215,6 +230,7 @@ export class CloudNotices {
    * say just that.
    */
   approvedHere(n: Notice): boolean {
+    if (n.event === "line.removed") return n.removed?.own === true;
     const since = this.now() - APPROVAL_RETENTION_MS;
     if (n.event === "confirm_key.added") {
       if (n.key?.first !== true) return false;
@@ -244,9 +260,15 @@ export class CloudNotices {
   }
 }
 
+function detailOf(n: Notice): string | null {
+  const detail = n.key ?? n.approval ?? n.removed;
+  return detail === undefined ? null : JSON.stringify(detail);
+}
+
 /** What key_json holds, by the notice's event. */
-function more(event: unknown, json: unknown): Pick<Notice, "key" | "approval"> {
+function more(event: unknown, json: unknown): Pick<Notice, "key" | "approval" | "removed"> {
   if (typeof json !== "string") return {};
+  if (event === "line.removed") return { removed: JSON.parse(json) as NoticeRemoved };
   return event === "device.added"
     ? { approval: JSON.parse(json) as NoticeApproval }
     : { key: JSON.parse(json) as NoticeKey };
