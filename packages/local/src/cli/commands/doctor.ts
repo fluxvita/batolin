@@ -59,6 +59,12 @@ import {
 import { sandboxChecks } from "../doctor-sandbox.ts";
 import { seatKey, type UntrustedSeat, untrustedSeats } from "../doctor-trust.ts";
 import { wildcardChecks } from "../doctor-wildcard.ts";
+import {
+  endingLines,
+  endingLineText,
+  stoppedRemovals,
+  stoppedRemovalText,
+} from "../ending-lines.ts";
 import { hookChecks } from "../hook-check.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { blockedFinding } from "../reply-blocked.ts";
@@ -919,6 +925,21 @@ export async function doctorReport(
 
   // turn not available on the host's version (4.11).
   checks.push(...turnChecks(adapters));
+
+  // Lines removed on another computer, still here (5.0): one that goes by itself is warned of.
+  for (const e of endingLines(local)) {
+    checks.push({
+      level: e.clears_at === null ? "info" : "warning",
+      code: "line_removed_elsewhere",
+      host: "local",
+      message: endingLineText(e),
+    });
+  }
+  // A removal that stopped half-way (4.13): the line takes nothing meanwhile.
+  for (const r of stoppedRemovals(local)) {
+    const message = stoppedRemovalText(r);
+    checks.push({ level: "error", code: "line_removal_stopped", host: "local", message });
+  }
 
   // Sessions that joined a seat and are not that seat (4.2): one whose seat went to another is
   // nothing wrong.

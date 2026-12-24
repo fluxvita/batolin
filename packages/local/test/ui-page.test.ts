@@ -8,6 +8,8 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import type { AccountStatus } from "../src/local/admin.ts";
+import type { SeatSignals } from "../src/local/signals.ts";
 import { uiAssets } from "../src/ui/assets.ts";
 import {
   call,
@@ -46,10 +48,15 @@ import {
   parseRulesCheckJudged,
 } from "../src/ui/page/ops-view.js";
 import { pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
+import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
 import { createPopoversController } from "../src/ui/page/popovers.js";
 import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
 import { formatDurationShort, renderPlainText, visible } from "../src/ui/page/text.js";
-import { normalizeDecisionInbox } from "../src/ui/page/threads.js";
+import {
+  formatQuotaObservedAt,
+  normalizeDecisionInbox,
+  sharedResourceGraph,
+} from "../src/ui/page/threads.js";
 import { renderTimelineRail } from "../src/ui/page/timeline-rail.js";
 import { renderTriageDock } from "../src/ui/page/triage-dock.js";
 
@@ -899,6 +906,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       toggle: (c: string, force?: boolean) => void;
     };
     parentNode: FakeEl | null;
+    style: Record<string, string>;
     readonly nextElementSibling: FakeEl | null;
     appendChild: (n: FakeEl) => FakeEl;
     append: (...ns: FakeEl[]) => void;
@@ -942,6 +950,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         tabIndex: 0,
         scrollTop: 0,
         dataset: {},
+        style: {},
         attrs: {},
         children: [],
         get childNodes() {
@@ -2835,6 +2844,265 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
+  it("preserves pre-toggle fold open/close state across fallback-to-live and live-to-fallback source transitions (#622)", async () => {
+    const dom = installFakeDom([
+      "drawer-tx-list",
+      "drawer-tx-notice",
+      "drawer-tx-scope",
+      "drawer-tx-badge",
+    ]);
+    try {
+      const { createSeatDrawerController } = await import("../src/ui/page/seat-drawer.js");
+      const rawFallback = [
+        { at: "2026-12-24T10:00:00Z", kind: "user", text: "Check build" },
+        { at: "2026-12-24T10:00:05Z", kind: "tool_call", tool: "run_command", text: "pnpm build" },
+        { at: "2026-12-24T10:00:08Z", kind: "tool_result", tool: "run_command", text: "ok" },
+        { at: "2026-12-24T10:00:10Z", kind: "assistant", text: "Build succeeded." },
+      ];
+      /** @type {Array<{ at: string, kind: string, tool: string | null, text: string }>} */
+      const liveEntries: Array<{ at: string; kind: string; tool: string | null; text: string }> =
+        [];
+      const seatObj = {
+        seat: "coder",
+        state: "working",
+        device_name: "mac",
+        user: "alice",
+        signals: { transcript: rawFallback },
+      };
+      const page = {
+        line: "line-a",
+        queueLine: "line-a",
+        queueSeat: "coder",
+        localDevice: "mac",
+        me: "alice",
+        transcriptFilter: "chat",
+        transcriptEntries: liveEntries,
+        transcriptError: null,
+        transcriptId: null,
+        transcriptSeat: "coder",
+        nextId: 1,
+        connected: true,
+        status: { objects: new Map([["coder", seatObj]]) },
+        allLines: new Map(),
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        sendWs: () => true,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      const list = dom.el("drawer-tx-list");
+      // 1. Initial render from non-live status fallback (`page.transcriptEntries` is empty).
+      drawerCtrl.renderSeatTranscript();
+      const fallbackFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.ok(fallbackFold !== undefined);
+      assert.equal(fallbackFold.open, false);
+
+      // 2. Simulate a user click opening the fold BEFORE Chromium fires the async `toggle` event.
+      fallbackFold.open = true;
+
+      // 3. Live entries arrive one-by-one from `seat.transcript.follow` (`user` first, before fold steps).
+      // Fallback keys must survive the initial `user`-only redraw until explicit `synced`.
+      liveEntries.push({
+        at: "2026-12-24T10:00:00Z",
+        kind: "user",
+        tool: null,
+        text: "Check build",
+      });
+      drawerCtrl.renderSeatTranscript();
+      const userOnlyFolds = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      );
+      assert.equal(
+        userOnlyFolds.every((f) => !f.open),
+        true,
+        "user-only live prefix has no matching step yet so its fold starts closed",
+      );
+
+      liveEntries.push({
+        at: "2026-12-24T10:00:05Z",
+        kind: "tool_call",
+        tool: "run_command",
+        text: "pnpm build",
+      });
+      drawerCtrl.renderSeatTranscript();
+      const foldAfterToolCall = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.ok(foldAfterToolCall !== undefined);
+      assert.equal(
+        foldAfterToolCall.open,
+        true,
+        "pre-toggle fallback click must survive entry-by-entry replay when tool_call arrives after user",
+      );
+
+      liveEntries.push({
+        at: "2026-12-24T10:00:08Z",
+        kind: "tool_result",
+        tool: "run_command",
+        text: "ok",
+      });
+      drawerCtrl.renderSeatTranscript();
+      liveEntries.push({
+        at: "2026-12-24T10:00:10Z",
+        kind: "assistant",
+        tool: null,
+        text: "Build succeeded.",
+      });
+      drawerCtrl.renderSeatTranscript();
+
+      // Explicit `synced` redraw retires fallback keys once replay completes.
+      drawerCtrl.renderSeatTranscript({ forceScrollBottom: true, replaySynced: true });
+
+      const liveFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.ok(liveFold !== undefined);
+      assert.equal(
+        liveFold.open,
+        true,
+        "replayed fold must remain open after explicit synced redraw",
+      );
+
+      // 4. Stale delayed `toggle` firing on the detached fallback <details> must not overwrite live state.
+      fallbackFold.open = false;
+      fallbackFold.listeners["toggle"]?.[0]?.({});
+
+      // 5. Subsequent live append must still keep the fold open.
+      liveEntries.push({ at: "2026-12-24T10:00:15Z", kind: "user", tool: null, text: "Run tests" });
+      drawerCtrl.renderSeatTranscript();
+      const liveFoldAfterAppend = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(
+        liveFoldAfterAppend?.open,
+        true,
+        "fold relayed from fallback to live must stay open across subsequent live appends",
+      );
+
+      // 5b. Collapsing after `synced` stays closed on subsequent appends (fallback keys were cleared).
+      assert.ok(liveFoldAfterAppend !== undefined);
+      liveFoldAfterAppend.open = false;
+      liveEntries.push({
+        at: "2026-12-24T10:00:16Z",
+        kind: "assistant",
+        tool: null,
+        text: "All green.",
+      });
+      drawerCtrl.renderSeatTranscript();
+      const collapsedAfterSynced = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(
+        collapsedAfterSynced?.open,
+        false,
+        "collapsing fold after synced must stay closed on subsequent appends",
+      );
+
+      // Re-open live fold before testing live-to-fallback transition.
+      assert.ok(collapsedAfterSynced !== undefined);
+      collapsedAfterSynced.open = true;
+
+      // 6. Live-to-fallback transition (e.g. reconnect clearing live entries) also preserves open state.
+      liveEntries.length = 0;
+      drawerCtrl.renderSeatTranscript();
+      const backToFallbackFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(
+        backToFallbackFold?.open,
+        true,
+        "open live fold must stay open when source falls back to status transcript",
+      );
+
+      // 6b. Mid-replay collapse before `synced` must stay closed when later steps of the same fold arrive.
+      liveEntries.push({
+        at: "2026-12-24T10:00:00Z",
+        kind: "user",
+        tool: null,
+        text: "Check build",
+      });
+      drawerCtrl.renderSeatTranscript();
+      liveEntries.push({
+        at: "2026-12-24T10:00:05Z",
+        kind: "tool_call",
+        tool: "run_command",
+        text: "pnpm build",
+      });
+      drawerCtrl.renderSeatTranscript();
+      const midReplayFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(midReplayFold?.open, true);
+      assert.ok(midReplayFold !== undefined);
+      midReplayFold.open = false;
+      liveEntries.push({
+        at: "2026-12-24T10:00:08Z",
+        kind: "tool_result",
+        tool: "run_command",
+        text: "ok",
+      });
+      drawerCtrl.renderSeatTranscript();
+      const stillClosedMidReplay = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(
+        stillClosedMidReplay?.open,
+        false,
+        "mid-replay collapse must stay closed even when sibling step fallback key arrives",
+      );
+      drawerCtrl.renderSeatTranscript({ replaySynced: true });
+
+      // 7. Live-to-fallback collapse survives returning to live entry-by-entry again.
+      liveEntries.length = 0;
+      drawerCtrl.renderSeatTranscript();
+      const fallbackBeforeFinalReplay = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.ok(fallbackBeforeFinalReplay !== undefined);
+      fallbackBeforeFinalReplay.open = false;
+      liveEntries.push(
+        { at: "2026-12-24T10:00:00Z", kind: "user", tool: null, text: "Check build" },
+        { at: "2026-12-24T10:00:05Z", kind: "tool_call", tool: "run_command", text: "pnpm build" },
+        { at: "2026-12-24T10:00:08Z", kind: "tool_result", tool: "run_command", text: "ok" },
+        { at: "2026-12-24T10:00:10Z", kind: "assistant", tool: null, text: "Build succeeded." },
+      );
+      drawerCtrl.renderSeatTranscript();
+      drawerCtrl.renderSeatTranscript({ forceScrollBottom: true, replaySynced: true });
+      const closedLiveFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(
+        closedLiveFold?.open,
+        false,
+        "pre-toggle collapse on fallback must stay closed after returning to live",
+      );
+    } finally {
+      dom.restore();
+    }
+  });
+
   it("escapes control and bidi characters in dynamic titles across views", async () => {
     const dom = installFakeDom(["accounts", "triage-dock", "needs-pill"]);
     try {
@@ -4607,6 +4875,839 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const win = g["window"] as Record<string, unknown> | undefined;
       if (win !== undefined && prevMatchMedia !== undefined) win["matchMedia"] = prevMatchMedia;
       g["requestAnimationFrame"] = prevRaf;
+      dom.restore();
+    }
+  });
+
+  it("shows unreported with zero percentages and zero bars across overview, resource cards, and Ops when no quota source exists, and omits P1 on unprioritized blocked seats (#646)", () => {
+    const dom = installFakeDom([
+      "territory-viewport",
+      "territory-graph",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "attention-swimlane",
+      "canvas-stage",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+      "cosmos-viewport",
+      "cosmos-stage",
+      "cosmos-tooltip",
+      "accounts",
+    ]);
+    try {
+      const tvp = dom.el("territory-viewport") as unknown as Record<string, unknown>;
+      tvp["clientWidth"] = 1200;
+      tvp["getBoundingClientRect"] = () => ({ left: 0, top: 0, width: 1200, height: 600 });
+      const cvp = dom.el("cosmos-viewport") as unknown as Record<string, unknown>;
+      cvp["clientWidth"] = 1200;
+      cvp["clientHeight"] = 600;
+      cvp["getBoundingClientRect"] = () => ({ left: 0, top: 0, width: 1200, height: 600 });
+      const tip = dom.el("cosmos-tooltip") as unknown as Record<string, unknown>;
+      tip["style"] = {};
+      tip["offsetWidth"] = 200;
+      tip["offsetHeight"] = 48;
+
+      const atSig: SeatSignals = {
+        question: null,
+        context: { state: "unknown", reason: "not_read" },
+        background: { state: "unknown", reason: "not_read" },
+        quota_level: "at",
+      };
+      const blockedSig: SeatSignals = {
+        question: {
+          kind: "permission",
+          tool: "Bash",
+          text: "Run command?",
+          options: null,
+          since: "2026-12-24T11:59:00Z",
+        },
+        context: { state: "unknown", reason: "not_read" },
+        background: { state: "unknown", reason: "not_read" },
+        quota_level: "ok",
+      };
+      const unknownSig: SeatSignals = {
+        question: null,
+        context: { state: "unknown", reason: "not_read" },
+        background: { state: "unknown", reason: "not_read" },
+        quota_level: "unknown",
+      };
+
+      const objs = new Map<string, Record<string, unknown>>([
+        [
+          "hub",
+          {
+            seat: "hub",
+            user: "alice",
+            host: "claude-code",
+            account: "~/.claude-work",
+            state: "working",
+            instance: "i0",
+            signals: atSig,
+          },
+        ],
+        [
+          "s1",
+          {
+            seat: "s1",
+            user: "alice",
+            host: "claude-code",
+            account: "~/.claude-work",
+            state: "blocked",
+            instance: "i1",
+            signals: blockedSig,
+          },
+        ],
+        [
+          "s2",
+          {
+            seat: "s2",
+            user: "alice",
+            host: "dsh",
+            account: "~/.dsh",
+            state: "idle",
+            instance: "i2",
+            signals: unknownSig,
+          },
+        ],
+        [
+          "s3",
+          {
+            seat: "s3",
+            user: "alice",
+            host: "codex",
+            account: null,
+            state: "idle",
+            instance: "i3",
+            signals: unknownSig,
+          },
+        ],
+        [
+          "s4",
+          {
+            seat: "s4",
+            user: "alice",
+            host: "claude-code",
+            account: "~/.claude-work",
+            state: "idle",
+            instance: "i4",
+            signals: unknownSig,
+          },
+        ],
+        [
+          "s5",
+          {
+            seat: "s5",
+            user: "alice",
+            host: "claude-code",
+            account: "~/.claude-work",
+            state: "idle",
+            instance: "i5",
+            signals: unknownSig,
+          },
+        ],
+      ]);
+
+      // --- A. Without any local.status.accounts[].quota source ---
+      renderTerritoryCanvas({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: tvp as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        swimlaneEl: dom.el("attention-swimlane") as never,
+        stageEl: dom.el("canvas-stage") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        objects: objs,
+        line: "alpha",
+        rules: { version: 2, star: { hub: "hub" } },
+        messages: new Map(),
+        threads: new Map(),
+        seenPairs: new Set(),
+        localDevice: "mac-mini",
+        me: "alice",
+        localAccounts: [],
+        lens: "flow",
+        permActor: "__person__",
+        permDryVerdict: null,
+        showRules: false,
+        activeOnly: false,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Set(),
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+
+      const rail = dom.el("account-rail");
+      const railText = dom
+        .findAll(rail, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        railText.includes("quota reached"),
+        `overview rail must show level in words for quota_level=at without percentage, got: ${railText}`,
+      );
+      assert.ok(
+        railText.includes("unreported"),
+        `overview rail must say unreported for quota_level=unknown, got: ${railText}`,
+      );
+      assert.equal(
+        /\d+%/.test(railText),
+        false,
+        `overview rail must show zero percentage digits without a source, got: ${railText}`,
+      );
+      assert.equal(
+        dom.findAll(rail, (n) => n.className.includes("ar-meter")).length,
+        0,
+        "overview rail must render zero bars when unreported",
+      );
+      assert.equal(
+        railText.includes("~/.codex"),
+        false,
+        "overview rail must not fabricate ~/.codex for unknown account",
+      );
+
+      // Blocked seat with no priority must not show a P1 tag in attention swimlane
+      const lane = dom.el("attention-swimlane");
+      const laneTags = dom
+        .findAll(lane, (n) => n.className.includes("attn-tag"))
+        .map((n) => n.textContent);
+      assert.equal(
+        laneTags.includes("P1"),
+        false,
+        `unprioritized blocked seat must not render P1 tag, got: ${JSON.stringify(laneTags)}`,
+      );
+
+      // Star-Island resource cards with no quota source: at-level says "quota reached", unknown says "unreported", 0 percentages, 0 bars
+      const resNoSource = sharedResourceGraph(
+        [{ line: "alpha", objects: objs }],
+        "mac-mini",
+        "alice",
+        [],
+      );
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: cvp as never,
+        stageEl: dom.el("cosmos-stage") as never,
+        tooltipEl: tip as never,
+        currentLine: "alpha",
+        islands: [
+          {
+            line: "alpha",
+            mode: "star",
+            team: false,
+            hubName: "hub",
+            seats: [...objs.values()],
+            blockedCount: 1,
+            workingCount: 1,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: resNoSource,
+        offsets: new Map(),
+        focusKey: null,
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+      const cosmosSvg = dom.el("cosmos-stage").children[0];
+      assert.ok(cosmosSvg !== undefined);
+      const quotaCards = dom.findAll(cosmosSvg, (n) =>
+        (n.attrs["data-cosmos-res"] ?? "").startsWith("quota:"),
+      );
+      assert.ok(quotaCards.length >= 2);
+      const atCard = dom.findAll(
+        cosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:claude-code|~/.claude-work",
+      )[0];
+      const unkCard = dom.findAll(
+        cosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:dsh|~/.dsh",
+      )[0];
+      assert.ok(atCard !== undefined && unkCard !== undefined);
+      const atCardText = dom
+        .findAll(atCard, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        atCardText.includes("quota reached") && !atCardText.includes("unreported"),
+        `level-only at card must say "quota reached" (never "unreported"), got: ${atCardText}`,
+      );
+      const unkCardText = dom
+        .findAll(unkCard, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        unkCardText.includes("unreported"),
+        `unknown card must say unreported, got: ${unkCardText}`,
+      );
+      for (const qc of quotaCards) {
+        const cardText = dom
+          .findAll(qc, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.equal(
+          /\d+%/.test(cardText),
+          false,
+          `resource card must show zero percentages without source, got: ${cardText}`,
+        );
+        assert.equal(
+          dom.findAll(
+            qc,
+            (n) =>
+              (n.attrs["class"] ?? "").includes("t-ctx-track") ||
+              (n.attrs["class"] ?? "").includes("t-ctx-fill"),
+          ).length,
+          0,
+          "resource card must render zero bars when no percentage exists",
+        );
+      }
+      // Hovering level-only at card must NOT produce contradictory "unreported · quota reached" tooltip
+      atCard.listeners["mouseenter"]?.[0]?.({});
+      const atTipText = dom
+        .findAll(dom.el("cosmos-tooltip"), () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        atTipText.includes("quota reached") && !atTipText.includes("unreported"),
+        `tooltip must not contradict itself, got: ${atTipText}`,
+      );
+
+      // Ops accounts rack with no quota source
+      const opsPage = {
+        line: "alpha",
+        rawAccountsList: [
+          {
+            host: "claude-code",
+            config_dir: "~/.claude-work",
+            default: true,
+            hook: "installed",
+            sessions: "2",
+          },
+          {
+            host: "codex",
+            config_dir: "~/.codex",
+            default: false,
+            hook: "installed",
+            sessions: "1",
+          },
+          { host: "dsh", config_dir: "~/.dsh", default: false, hook: "installed", sessions: "1" },
+        ],
+        localRawStatus: { adapters: [], accounts: [] as AccountStatus[] },
+      };
+      const ops = createOpsViewController({
+        page: opsPage as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        showError: () => {},
+        showReceipt: () => {},
+        draw: () => {},
+      });
+      ops.renderAccountsRack();
+      const opsQuotaTags = dom.findAll(
+        dom.el("accounts"),
+        (n) => n.attrs["data-acct-quota"] === "1",
+      );
+      assert.equal(opsQuotaTags.length, 3);
+      for (const tag of opsQuotaTags) {
+        assert.equal(tag.textContent, "unreported");
+        assert.equal(/\d+%/.test(tag.textContent), false);
+      }
+
+      // --- B. With real local.status.accounts[].quota telemetry (known + absolute time, limited + absolute time, unknown) ---
+      const now = Date.now();
+      const workObsIso = new Date(now - 5 * 60_000).toISOString();
+      const limSinceIso = new Date(now - 12 * 60_000).toISOString();
+      const workObsTime = formatQuotaObservedAt(workObsIso, now);
+      const limSinceTime = formatQuotaObservedAt(limSinceIso, now);
+      const liveAccounts: AccountStatus[] = [
+        {
+          account_ref: "ref_work",
+          host: "claude-code",
+          account_label: "~/.claude-work",
+          config_dir: "~/.claude-work",
+          quota: {
+            state: "known",
+            level: "ok",
+            source: "statusline",
+            observed_at: workObsIso,
+            windows: [{ group: null, name: "five_hour", used_percent: 62, resets_at: null }],
+          },
+        },
+        {
+          account_ref: "ref_codex",
+          host: "codex",
+          account_label: "~/.codex",
+          config_dir: "~/.codex",
+          quota: {
+            state: "limited",
+            since: limSinceIso,
+            source: "hook",
+          },
+        },
+        {
+          account_ref: "ref_dsh",
+          host: "dsh",
+          account_label: "~/.dsh",
+          config_dir: "~/.dsh",
+          quota: { state: "unknown", reason: "unsupported_host" },
+        },
+      ];
+
+      opsPage.localRawStatus = { adapters: [], accounts: liveAccounts };
+      ops.renderAccountsRack();
+      const liveOpsTexts = dom
+        .findAll(dom.el("accounts"), (n) => n.attrs["data-acct-quota"] === "1")
+        .map((n) => n.textContent);
+      assert.ok(
+        liveOpsTexts.includes(`62% · ${workObsTime}`),
+        `Ops must show real % and absolute time, got: ${JSON.stringify(liveOpsTexts)}`,
+      );
+      assert.ok(
+        liveOpsTexts.includes(`limited · ${limSinceTime}`),
+        `Ops must show limited + absolute time without fake 100%, got: ${JSON.stringify(liveOpsTexts)}`,
+      );
+      assert.ok(
+        liveOpsTexts.includes("unreported"),
+        `Ops must show unreported for unknown host, got: ${JSON.stringify(liveOpsTexts)}`,
+      );
+
+      renderTerritoryCanvas({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: tvp as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        swimlaneEl: dom.el("attention-swimlane") as never,
+        stageEl: dom.el("canvas-stage") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        objects: objs,
+        line: "alpha",
+        rules: { version: 2, star: { hub: "hub" } },
+        messages: new Map(),
+        threads: new Map(),
+        seenPairs: new Set(),
+        localDevice: "mac-mini",
+        me: "alice",
+        localAccounts: liveAccounts as never,
+        lens: "flow",
+        permActor: "__person__",
+        permDryVerdict: null,
+        showRules: false,
+        activeOnly: false,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Set(),
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+      const liveRailText = dom
+        .findAll(rail, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        liveRailText.includes(`62% · ${workObsTime}`),
+        `overview rail must render live 62% · ${workObsTime}, got: ${liveRailText}`,
+      );
+      assert.equal(
+        dom.findAll(rail, (n) => n.className.includes("ar-meter")).length,
+        1,
+        "only the known account renders a bar",
+      );
+
+      // Star-Island resource cards with live AccountStatus[]: known renders 62% · HH:MM + bar, unknown renders unreported + 0 bars
+      const resLive = sharedResourceGraph(
+        [{ line: "alpha", objects: objs }],
+        "mac-mini",
+        "alice",
+        liveAccounts as never,
+        now,
+      );
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: cvp as never,
+        stageEl: dom.el("cosmos-stage") as never,
+        tooltipEl: tip as never,
+        currentLine: "alpha",
+        islands: [
+          {
+            line: "alpha",
+            mode: "star",
+            team: false,
+            hubName: "hub",
+            seats: [...objs.values()],
+            blockedCount: 1,
+            workingCount: 1,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: resLive,
+        offsets: new Map(),
+        focusKey: null,
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+      const liveCosmosSvg = dom.el("cosmos-stage").children[0];
+      assert.ok(liveCosmosSvg !== undefined);
+      const knownCard = dom.findAll(
+        liveCosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:claude-code|~/.claude-work",
+      )[0];
+      const unknownCard = dom.findAll(
+        liveCosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:dsh|~/.dsh",
+      )[0];
+      assert.ok(knownCard !== undefined && unknownCard !== undefined);
+      const knownCardText = dom
+        .findAll(knownCard, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        knownCardText.includes(`62% · ${workObsTime}`),
+        `known resource card must show 62% · ${workObsTime}, got: ${knownCardText}`,
+      );
+      assert.ok(
+        dom.findAll(knownCard, (n) => (n.attrs["class"] ?? "").includes("t-ctx-fill")).length === 1,
+        "known resource card renders its quota bar",
+      );
+      const unknownCardText = dom
+        .findAll(unknownCard, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(unknownCardText.includes("unreported"));
+      assert.equal(/\d+%/.test(unknownCardText), false);
+      assert.equal(
+        dom.findAll(unknownCard, (n) => (n.attrs["class"] ?? "").includes("t-ctx-fill")).length,
+        0,
+        "unknown resource card renders zero bar",
+      );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("displays account_label on cards, chips, and Ops rows while keeping full paths in tooltips (#649)", async () => {
+    const dom = installFakeDom([
+      "territory-graph",
+      "canvas-viewport",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "attention-swimlane",
+      "canvas-stage",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+      "cosmos-viewport",
+      "cosmos-stage",
+      "cosmos-tooltip",
+      "accounts",
+    ]);
+    try {
+      const tvp = Object.assign(dom.el("canvas-viewport"), {
+        clientWidth: 1100,
+        clientHeight: 620,
+      });
+      const cvp = Object.assign(dom.el("cosmos-viewport"), {
+        clientWidth: 1100,
+        clientHeight: 620,
+      });
+
+      const now = Date.now();
+      const obsIso = new Date(now - 3 * 60_000).toISOString();
+      const workPath = "/Users/alice/.claude-work";
+      const personalPath = "/Users/alice/.claude-personal";
+      const liveAccounts: AccountStatus[] = [
+        {
+          account_ref: "ref_work",
+          host: "claude-code",
+          account_label: "work",
+          config_dir: workPath,
+          quota: {
+            state: "known",
+            level: "near",
+            source: "statusline",
+            observed_at: obsIso,
+            windows: [{ group: null, name: "five_hour", used_percent: 82, resets_at: null }],
+          },
+        },
+        {
+          account_ref: "ref_personal",
+          host: "claude-code",
+          account_label: "personal",
+          config_dir: personalPath,
+          quota: {
+            state: "known",
+            level: "ok",
+            source: "statusline",
+            observed_at: obsIso,
+            windows: [{ group: null, name: "five_hour", used_percent: 25, resets_at: null }],
+          },
+        },
+      ];
+      const objs = new Map<string, Record<string, unknown>>([
+        [
+          "s-work",
+          {
+            seat: "s-work",
+            user: "alice",
+            host: "claude-code",
+            account: workPath,
+            account_label: "work",
+            account_ref: "ref_work",
+            state: "working",
+            instance: "i1",
+          },
+        ],
+        [
+          "s-personal",
+          {
+            seat: "s-personal",
+            user: "alice",
+            host: "claude-code",
+            account: personalPath,
+            account_label: "personal",
+            account_ref: "ref_personal",
+            state: "idle",
+            instance: "i2",
+          },
+        ],
+      ]);
+
+      // 1. Overview #account-rail chips display "work" & "personal" (never "/Users/…") and keep full paths in title
+      renderTerritoryCanvas({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: tvp as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        swimlaneEl: dom.el("attention-swimlane") as never,
+        stageEl: dom.el("canvas-stage") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        objects: objs,
+        line: "alpha",
+        rules: null,
+        messages: new Map(),
+        threads: new Map(),
+        seenPairs: new Set(),
+        localDevice: "mac-mini",
+        me: "alice",
+        localAccounts: liveAccounts as never,
+        lens: "flow",
+        permActor: "__person__",
+        permDryVerdict: null,
+        showRules: false,
+        activeOnly: false,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Set(),
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+      const chips = dom.findAll(dom.el("account-rail"), (n) => n.className.includes("ar-chip"));
+      assert.equal(chips.length, 2);
+      const chipLabels = chips.map((c) => c.children[1]?.textContent ?? "");
+      assert.deepEqual(chipLabels, ["work", "personal"]);
+      assert.equal(
+        chipLabels.some((s) => s.includes("/Users")),
+        false,
+      );
+      assert.ok(
+        chips[0]?.title.includes(workPath),
+        `work chip tooltip must include full path: ${chips[0]?.title}`,
+      );
+      assert.ok(
+        chips[1]?.title.includes(personalPath),
+        `personal chip tooltip must include full path: ${chips[1]?.title}`,
+      );
+
+      // 2. Star-Island .c-res cards display "work" & "personal" and hover tooltip includes the full path
+      const resLive = sharedResourceGraph(
+        [{ line: "alpha", objects: objs }],
+        "mac-mini",
+        "alice",
+        liveAccounts as never,
+        now,
+      );
+      const cosmosTip = dom.el("cosmos-tooltip");
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: cvp as never,
+        stageEl: dom.el("cosmos-stage") as never,
+        tooltipEl: cosmosTip as never,
+        currentLine: "alpha",
+        islands: [
+          {
+            line: "alpha",
+            mode: "mesh",
+            team: false,
+            hubName: null,
+            seats: [...objs.values()],
+            blockedCount: 0,
+            workingCount: 1,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: resLive,
+        offsets: new Map(),
+        focusKey: null,
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+      const cosmosSvg = dom.el("cosmos-stage").children[0];
+      assert.ok(cosmosSvg !== undefined);
+      const workCard = dom.findAll(
+        cosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:claude-code|ref_work",
+      )[0];
+      const personalCard = dom.findAll(
+        cosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:claude-code|ref_personal",
+      )[0];
+      assert.ok(workCard !== undefined && personalCard !== undefined);
+      const workCardName = dom.findAll(workCard, (n) => n.attrs["class"] === "c-res-name")[0];
+      const personalCardName = dom.findAll(
+        personalCard,
+        (n) => n.attrs["class"] === "c-res-name",
+      )[0];
+      assert.equal(workCardName?.textContent, "work");
+      assert.equal(personalCardName?.textContent, "personal");
+      workCard.dispatch("mouseenter");
+      const workTipText = dom
+        .findAll(cosmosTip, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        workTipText.includes(workPath),
+        `cosmos quota tooltip must include full path ${workPath}, got: ${workTipText}`,
+      );
+      personalCard.dispatch("mouseenter");
+      const personalTipText = dom
+        .findAll(cosmosTip, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        personalTipText.includes(personalPath),
+        `cosmos quota tooltip must include full path ${personalPath}, got: ${personalTipText}`,
+      );
+
+      // 3. Ops #accounts rows display "work" & "personal" while row.title preserves full paths
+      const opsPage = {
+        line: "alpha",
+        rawAccountsList: [
+          {
+            host: "claude-code",
+            config_dir: workPath,
+            default: true,
+            hook: "installed",
+            sessions: "listed",
+            account_ref: "ref_work",
+            label: "work",
+          },
+          {
+            host: "claude-code",
+            config_dir: personalPath,
+            default: false,
+            hook: "installed",
+            sessions: "listed",
+            account_ref: "ref_personal",
+          },
+        ],
+        localRawStatus: { adapters: [], accounts: liveAccounts },
+      };
+      const opsCtrl = createOpsViewController({
+        page: opsPage as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        showError: () => {},
+        showReceipt: () => {},
+        draw: () => {},
+      });
+      opsCtrl.renderAccountsRack();
+      const rows = dom.findAll(dom.el("accounts"), (n) => n.className === "acct-row-item");
+      assert.equal(rows.length, 2);
+      const rowLabels = rows.map(
+        (r) => dom.findAll(r, (n) => n.className === "acct-dir")[0]?.textContent ?? "",
+      );
+      assert.deepEqual(rowLabels, ["work", "personal"]);
+      assert.ok(rows[0]?.title.includes(workPath), `ops row title must include ${workPath}`);
+      assert.ok(
+        rows[1]?.title.includes(personalPath),
+        `ops row title must include ${personalPath}`,
+      );
+    } finally {
       dom.restore();
     }
   });
