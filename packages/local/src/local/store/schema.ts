@@ -513,6 +513,24 @@ const FAILED_AGAIN = `
   CREATE INDEX deliveries_told ON deliveries (line, seat) WHERE told = 1;
 `;
 
+// The sessions a line was removed under (4.13 "清掉什么", step 2), each by the instance (seq) it was
+// there: told once that it is a seat no more, whatever is cleared of the line.
+const LINE_GONE = `
+  CREATE TABLE line_gone (
+    instance   INTEGER PRIMARY KEY,
+    line       TEXT NOT NULL,
+    seat       TEXT NOT NULL,
+    host       TEXT,
+    session_id TEXT,
+    host_pid   INTEGER,
+    host_start TEXT,
+    noted      INTEGER NOT NULL,
+    told       INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  CREATE INDEX line_gone_by_session ON line_gone (session_id);
+  CREATE INDEX line_gone_by_pid ON line_gone (host_pid);
+`;
+
 // A confirm_key.added notice's key (5.11): JSON {device_id, key, first}, null when the hub did not
 // say (an older one), and for every other notice.
 const CLOUD_NOTICE_KEY = `
@@ -833,6 +851,7 @@ export const MIGRATIONS: readonly string[] = [
   URGENT,
   OWN_APPROVALS,
   FAILED_AGAIN,
+  LINE_GONE,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

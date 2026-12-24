@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { lineGoneOf } from "../../line-gone.ts";
 import type { ProcessSnapshots } from "../../local/proctree.ts";
 import { type Sent, sentNotes } from "../../near-limit.ts";
 import { parseSeatName } from "../claude-code/discover.ts";
@@ -933,7 +934,7 @@ export class DshAdapter {
       return {
         ok: false,
         code: "not_seat",
-        message: this.whyNoSeat(p.sessionId),
+        message: `${await this.lineGone(p)}${this.whyNoSeat(p.sessionId)}`,
       };
     }
     // 4.11: which seat on which line, and whether batolin's local process is reached.
@@ -989,6 +990,20 @@ export class DshAdapter {
     const its = [...this.owned.values()].find((i) => i.line === line && i.seat === seat);
     if (its === undefined || this.reachable.has(its.session_id)) return false;
     return this.channel?.mayBeOpen(this.homeOf(its.session_id)) === true;
+  }
+
+  /**
+   * The line removed under this session (4.13), said once, before why it is no seat; "" when there
+   * is nothing, or a local process from before it does not know the request.
+   */
+  private async lineGone(p: PluginPublish): Promise<string> {
+    try {
+      const who = { session_id: p.sessionId, host_env: this.envOf(p.dshHome) };
+      const gone = lineGoneOf(await this.link?.request("adapter.line_gone", who));
+      return gone === null ? "" : `${gone}. `;
+    } catch {
+      return "";
+    }
   }
 
   private whyNoSeat(id: string): string {

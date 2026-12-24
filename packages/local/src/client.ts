@@ -284,6 +284,8 @@ export class Client {
   readonly lineChoice: LineChoice;
   /** The seat this session joined, which went to another while it was closed (4.2); as it came. */
   readonly superseded: unknown;
+  /** This session's line and seat, removed under it and said once (4.13 `line_removed`); as it came. */
+  readonly lineRemoved: unknown;
   private readonly conn: Connection;
 
   private constructor(
@@ -295,6 +297,7 @@ export class Client {
     reserved: boolean,
     lineChoice: LineChoice,
     superseded: unknown,
+    lineRemoved: unknown,
   ) {
     this.conn = conn;
     this.caller = caller;
@@ -304,6 +307,7 @@ export class Client {
     this.reserved = reserved;
     this.lineChoice = lineChoice;
     this.superseded = superseded;
+    this.lineRemoved = lineRemoved;
   }
 
   /**
@@ -390,6 +394,7 @@ export class Client {
           : null,
       },
       reply["superseded"] ?? null,
+      reply["line_removed"] ?? null,
     );
   }
 
