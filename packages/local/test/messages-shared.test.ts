@@ -440,7 +440,7 @@ describe("requests on a shared line", () => {
     const bob = ok(await owner.op.request("rules.explain", { seat: "b-two" }));
     assert.match(
       String(bob["text"]),
-      /may publish to: seat\.\*\n/,
+      /may publish to: seat\.\*, person\.\*\n/,
       "a grantless collaborator: seats",
     );
   });
@@ -495,7 +495,7 @@ describe("after #107's review", () => {
     const mine = String(ok(await s.op.request("rules.explain", { seat: "a-newseat" }))["text"]);
     assert.match(mine, /may publish to: seat\.\*, t\.>/);
     const bobs = String(ok(await s.op.request("rules.explain", { seat: "b-newseat" }))["text"]);
-    assert.match(bobs, /may publish to: seat\.\*\n/);
+    assert.match(bobs, /may publish to: seat\.\*, person\.\*\n/);
     assert.ok(!`${mine}${bobs}`.includes("\u0000"), "no sentinel shown");
   });
 

@@ -492,7 +492,10 @@ test("publish: defaults, unions across matched entries, deny first, allow: []", 
     "deny with the default allow",
   );
   assert.equal(ok(mayPublishByRules(r, seat("solo"), "t.x.y")), true);
-  assert.deepEqual(listsFor(r, "solo", "publish"), { allow: ["seat.*", "t.>"], deny: ["seat.*"] });
+  assert.deepEqual(listsFor(r, "solo", "publish"), {
+    allow: ["seat.*", "t.>", "person.*"],
+    deny: ["seat.*"],
+  });
 });
 
 test("publish: the star preset, the hard-coded rules, sources", () => {
@@ -550,7 +553,7 @@ test("subscribe: containment by a single allow, deny containment vs intersection
   assert.deepEqual(sub("foo.>"), {
     ok: false,
     code: "bad_request",
-    reason: "foo.> matches no subject of the four forms of 4.3",
+    reason: "foo.> matches no subject of the five forms of 4.3",
   });
   const open = rules({ version: 1, seats: [{ match: ["dev"], subscribe: { allow: [">"] } }] });
   assert.equal(

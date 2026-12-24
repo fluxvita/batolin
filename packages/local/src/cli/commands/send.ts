@@ -2,6 +2,10 @@
 // the standard input to seat.<seat>, or to a subject (a Thread's: 4.6 says to answer on a
 // Thread with batolin send <subject>). A seat's name has no dot, a subject has: no ambiguity.
 // The body from standard input, so the shell expands nothing in it.
+//
+// Run by a person, outside any session, it is their own message (0042): in a terminal, or with
+// --as-person where there is none, so that a script does not speak for them without being told to
+// (it is a source's to send: batolin publish).
 
 import { MODES } from "@fluxvita/batolin-protocol/rules.ts";
 import type { Client } from "../../client.ts";
@@ -44,12 +48,31 @@ export function emitSent(
   for (const note of sentNotes(result, line)) ctx.stderr.write(`batolin: ${note}\n`);
 }
 
+/** Refuses to send as a person what nobody at a terminal, or --as-person, says is one's. */
+function asWhom(
+  ctx: Pick<CommandContext, "stderr">,
+  client: Pick<Client, "caller">,
+  asPerson: boolean,
+): void {
+  const { kind } = client.caller;
+  if (kind !== "operator") {
+    if (asPerson) throw new UsageError(`--as-person is for a person's own terminal, not a ${kind}`);
+    return;
+  }
+  // The body is often piped in: it is where the command reports to that tells a person is there.
+  if (asPerson || (ctx.stderr as { isTTY?: boolean }).isTTY === true) return;
+  throw new UsageError(
+    "this would be sent as your own message (from your user): say --as-person where there is no terminal; a script sends as a source",
+  );
+}
+
 export const send: Command = {
   name: "send",
   summary: "send standard input to a seat, or to a subject (a Thread)",
   usage:
-    "batolin send <seat|subject> [--reply-to <id>] [--deliver now|turn|passive|hold] [--urgent] [--listen] -",
+    "batolin send <seat|subject> [--reply-to <id>] [--deliver now|turn|passive|hold] [--urgent] [--as-person] [--listen] -",
   options: {
+    "as-person": { type: "boolean" },
     listen: { type: "boolean" },
     "reply-to": { type: "string" },
     deliver: { type: "string" },
@@ -68,6 +91,7 @@ export const send: Command = {
     const replyTo = values["reply-to"];
     const body = bodyOrRefused(await ctx.readStdin());
     const client = await ctx.connect();
+    asWhom(ctx, client, values["as-person"] === true);
     const result = (await client.request(
       "msg.publish",
       {

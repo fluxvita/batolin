@@ -279,6 +279,28 @@ describe("msg.publish on a line on the cloud", () => {
     assert.deepEqual(theirs["deliveries"], []);
   });
 
+  // Fails if, before envelope version 2 (0042) is spoken with the hub, a person's message is taken on
+  // a line shared with other computers, for a seat of this one too, or a seat's answer to a person;
+  // if any of it is sent, or it is not said why. A seat's own message goes on as before.
+  it("a person's message, and an answer to one: refused here, and said why", async (t) => {
+    const s = await serve(t, () => ({ accepted: true }));
+    const dev = await s.seat("dev");
+    await s.seat("dev2");
+    const op = await s.raw({ line: "ops" });
+    for (const [conn, subject] of [
+      [op, "seat.dev"],
+      [op, "seat.far"],
+      [dev, "person.local"],
+      [dev, "person.lan_3aalice"],
+    ] as const) {
+      const r = await conn.request("msg.publish", { subject, body: "x" });
+      assert.equal(code(r), "not_allowed", subject);
+      assert.match(JSON.stringify(r), /shared with other computers/, subject);
+    }
+    ok(await dev.request("msg.publish", { subject: "seat.dev2", body: "x" }));
+    assert.deepEqual(s.sent, []);
+  });
+
   // Fails if a Thread is delivered here while connected (the relay decides, 5.3), or is not
   // delivered to the subscribers here while the relay cannot be reached (still kept for it).
   it("a Thread: the relay's; offline, also the subscribers here", async (t) => {

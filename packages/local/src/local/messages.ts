@@ -17,6 +17,7 @@ import {
   exists,
   type LimitName,
   limitsFor,
+  type MessageOrigin,
   MODES,
   mayAskExists,
   mayPublishByRules,
@@ -32,7 +33,14 @@ import {
   routeAcrossUsers,
   type Subscription,
 } from "@fluxvita/batolin-protocol/rules.ts";
-import { isPattern, matches, parseSubject } from "@fluxvita/batolin-protocol/subjects.ts";
+import {
+  type Actor,
+  encodeSegment,
+  isPattern,
+  LOCAL_PERSON,
+  matches,
+  parseSubject,
+} from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import type { OutboxOutcome } from "../cloud/outbox.ts";
@@ -249,10 +257,9 @@ export class Messages {
     if (frame["subject"] === undefined && typeof frame["reply_to"] === "string") {
       const id = this.replyTarget(line, seat, frame["reply_to"]);
       const from = this.o.store.getMessage(id)?.from;
-      if (from?.kind !== "seat") {
-        throw bad("a message from a source or the system cannot be replied to");
-      }
-      frame["subject"] = `seat.${from.name}`;
+      const back = from === undefined ? null : answerTo(from);
+      if (back === null) throw bad("a message from a source or the system cannot be replied to");
+      frame["subject"] = back;
       frame["reply_to"] = id;
     }
     return this.publish({ ...ctx, caller: as, request: { ...ctx.request, frame } });
@@ -293,13 +300,15 @@ export class Messages {
    * body's size (`body_too_large`), on a shared line on the cloud whether the recipient is seen
    * (`not_allowed`, 6.2), the rules (`not_allowed`), the recipient's name
    * (`unknown_name`), dedup (the original's id, `duplicate: true`), the recipients' queues
-   * (`queue_full` only when every recipient is full, 4.10).
+   * (`queue_full` only when every recipient is full, 4.10). An operator's is a person's (0042): to a
+   * seat only, `from` and `origin` filled in here, whatever the request says.
    */
   private publish(ctx: RequestContext): unknown {
-    const caller = ctx.caller;
-    if (caller.kind !== "seat" && caller.kind !== "source") {
+    const { caller } = ctx;
+    if (caller.kind !== "seat" && caller.kind !== "source" && caller.kind !== "operator") {
       throw new ProtocolError("not_allowed", `a caller of kind ${caller.kind} cannot publish`);
     }
+    const person = caller.kind === "operator";
     const frame = { ...ctx.request.frame };
     // A short reply_to (4.6, 0037): among the messages the seat was handed or sent.
     if (caller.kind === "seat" && typeof frame["reply_to"] === "string") {
@@ -314,12 +323,22 @@ export class Messages {
       dedup_key: dedupKey,
       author,
       urgent,
-    } = messageFields(frame, caller.kind);
+    } = messageFields(frame, person ? "person" : caller.kind);
     const size = bytes(body);
 
     const line = caller.line;
+    const toPerson = subject.startsWith("person.");
+    // Envelope version 2 (0042) is not spoken with the hub yet: a person's messages stay on lines
+    // that are only here, also those to a seat of this computer, whose answer could not come back
+    // to the person on their others.
+    if ((person || toPerson) && this.o.relay?.isJoined(line) === true) {
+      throw new ProtocolError(
+        "not_allowed",
+        `line ${line} is shared with other computers: this version of batolin does not carry messages from or to a person on such a line yet`,
+      );
+    }
     if (caller.kind === "seat") this.registered(line, caller.name);
-    else this.sourceRegistered(line, caller.name);
+    else if (caller.kind === "source") this.sourceRegistered(line, caller.name);
     // 4.15 "发布的判断顺序", 6.2: on a line on the cloud shared with collaborators, a recipient
     // name not in the cache is not seen, answered as not there (not_allowed, before the rules,
     // never unknown_name). A name this device holds, or declares, is not this step's.
@@ -342,7 +361,10 @@ export class Messages {
     }
     const rules = this.rulesOf(line);
     const parties = this.partiesOf(line);
-    const actor = { kind: caller.kind, name: caller.name };
+    const from = fromOf(caller);
+    const actor: Actor = person
+      ? { kind: "operator" }
+      : { kind: caller.kind as "seat" | "source", name: caller.name };
     const verdict = mayPublishByRules(rules, actor, subject, parties);
     if (!verdict.ok) {
       this.record({
@@ -350,10 +372,14 @@ export class Messages {
         type: "rejected",
         line,
         subject,
-        from: fromOf(caller),
+        from,
         reason: verdict.reason,
       });
       throw new ProtocolError("not_allowed", verdict.reason);
+    }
+    // Only to its own user (6.2), who on a line only here is this one.
+    if (toPerson && subject !== LOCAL_PERSON) {
+      throw new ProtocolError("not_allowed", `on line ${line} a person is ${LOCAL_PERSON}`);
     }
     const parsed = parseSubject(subject);
     const inbox = parsed.ok && parsed.value.kind === "seat" ? parsed.value.seat : null;
@@ -437,8 +463,8 @@ export class Messages {
       line,
       ts,
       subject,
-      from: fromOf(caller),
-      origin: caller.kind === "seat" ? "session" : "external",
+      from,
+      origin: ORIGIN[from.kind],
       deliver: deliver as DeliveryMode,
       reply_to: replyTo as string | null,
       refs: refs as string[],
@@ -458,19 +484,22 @@ export class Messages {
 
     this.sync(line);
     const publisher = caller.kind === "seat" ? caller.name : null;
+    const name = caller.kind === "operator" ? "" : caller.name;
     // A Thread on a line on the cloud while the relay cannot be reached: routed by the whole
     // cached table (as the relay would, fallbacks included), then delivered to the seats held
     // here only; the others are the relay's, once it can be reached.
     let elsewhere = 0;
     let recipients: string[];
-    if (here) recipients = [inbox as string];
+    // To a person: kept in the run log and for the page to read; nobody is woken (4.3).
+    if (toPerson) recipients = [];
+    else if (here) recipients = [inbox as string];
     else if (inbox !== null || (relay !== null && relay.connected())) recipients = [];
     else if (relay !== null) {
       const all = this.route(
         rules,
         subject,
         this.subscriptionsOf(line),
-        caller.name,
+        name,
         publisher,
         parties,
       ).filter((s) => s !== publisher);
@@ -481,11 +510,11 @@ export class Messages {
         rules,
         subject,
         this.liveSubscriptions(line),
-        caller.name,
+        name,
         publisher,
         parties,
       );
-    const sender: Sender = `${caller.kind}:${caller.name}`;
+    const sender: Sender = person ? "person:local" : `${caller.kind as "seat" | "source"}:${name}`;
     const deliveries: NewDelivery[] = [];
     const reports: DeliveryReport[] = [];
     const limited: RunEvent[] = [];
@@ -493,7 +522,7 @@ export class Messages {
     // this device's user's, as is the publisher, so none is another user's to need `open`; were
     // one to be (a name not in the cache, taken as nobody's known), it is not delivered here.
     for (const seat of recipients.filter(
-      (s) => s !== publisher && reachable(rules, parties, caller.name, s),
+      (s) => s !== publisher && (person || reachable(rules, parties, name, s)),
     )) {
       const full = this.queueFull(line, seat, sender, rules, parties);
       if (full !== null) {
@@ -517,14 +546,15 @@ export class Messages {
           subject,
           {
             deliver: message.deliver as DeliveryMode,
-            origin: message.origin as "session" | "external",
+            origin: message.origin as MessageOrigin,
             capSet: store.messaging.caps(line, seat),
           },
           parties,
         ),
         rules,
         parties,
-        caller.name,
+        // A person's are to their own seats (6.2).
+        person ? seat : name,
         seat,
       );
       const hurry = urgentHere(message, seat, parties);
@@ -1234,11 +1264,17 @@ export class Messages {
   ): { seat: string; reason: string }[] {
     const store = this.o.store;
     const line = message.line;
+    const { from } = message;
+    // A person's is envelope version 2, which this device has not said it takes (5.10, 0042).
+    if (from.kind === "person") {
+      const none = [...new Set(to)].map((seat) => ({ seat, reason: "bad_request" }));
+      store.transaction(() => also?.(none));
+      return none;
+    }
     const refused: { seat: string; reason: string }[] = [];
     const { rules, parties = NO_PARTIES } = this.o.rules.rules(line);
     const window = store.cloudLines.deliveredWindow(line, store.retention().dedupMs);
-    const sender: Sender =
-      message.from.kind === "system" ? "system" : `${message.from.kind}:${message.from.name}`;
+    const sender: Sender = from.kind === "system" ? "system" : `${from.kind}:${from.name}`;
     const deliveries: NewDelivery[] = [];
     const records: string[] = [];
     if (rules !== null) this.sync(line);
@@ -1272,7 +1308,7 @@ export class Messages {
         rules as Rules,
         parties,
         // A notice of the system's is no user's to cap across (refused above if not here).
-        message.from.kind === "system" ? seat : message.from.name,
+        from.kind === "system" ? seat : from.name,
         seat,
       );
       const urgent = urgentHere(message, seat, parties);
@@ -1330,15 +1366,14 @@ export class Messages {
     if (rules === null || !mayReceive(rules, seat, message.subject, parties)) return "not_allowed";
     // Across users only where an open entry lets this sender reach this seat (6.2): a name not
     // known is nobody's known, so it reaches no one of another user.
-    if (message.from.kind !== "system" && !reachable(rules, parties, message.from.name, seat)) {
+    const by = "name" in message.from ? message.from.name : null;
+    if (by !== null && !reachable(rules, parties, by, seat)) {
       return "not_allowed";
     }
     // The sender's own rules, except across users on a collaborator's device: its view has no
     // rules of another user's names (they allow nothing there), and what lets them in is `open`
     // alone, checked below (6.2).
-    const across =
-      message.from.kind !== "system" &&
-      partyOf(message.from.name, parties) !== partyOf(seat, parties);
+    const across = by !== null && partyOf(by, parties) !== partyOf(seat, parties);
     if (!(across && rules.view === "collaborator") && !senderMay(rules, message, parties)) {
       return "not_allowed";
     }
@@ -1645,14 +1680,15 @@ function stillReaches(
   parties: Parties,
   d: { sender: Sender; seat: string },
 ): boolean {
-  if (d.sender === "system") return true;
+  // A person writes to their own seats only (6.2).
+  if (d.sender === "system" || d.sender.startsWith("person:")) return true;
   const name = d.sender.slice(d.sender.indexOf(":") + 1);
   return reachable(rules, parties, name, d.seat);
 }
 
 function senderMay(rules: Rules, message: StoredMessage, parties: Parties): boolean {
   const f = message.from;
-  if (f.kind === "system") return false;
+  if (f.kind === "system" || f.kind === "person") return false;
   return mayPublishByRules(rules, { kind: f.kind, name: f.name }, message.subject, parties).ok;
 }
 
@@ -1664,14 +1700,26 @@ function mayReceive(rules: Rules, seat: string, subject: string, parties: Partie
   );
 }
 
-function fromOf(caller: {
-  kind: "seat" | "source";
-  name: string;
-  instance?: string;
-}): StoredMessage["from"] {
+/** `origin` as the kind of sender gives it (4.14). */
+const ORIGIN: Record<StoredMessage["from"]["kind"], MessageOrigin> = {
+  ...{ seat: "session", source: "external", person: "person", system: "system" },
+};
+
+function fromOf(
+  caller: { kind: "seat" | "source"; name: string; instance?: string } | { kind: "operator" },
+): StoredMessage["from"] {
+  // Not the operating system's user name: on a line only here it is nobody else's (0042).
+  if (caller.kind === "operator") return { kind: "person", user: null };
   return caller.kind === "seat"
     ? { kind: "seat", name: caller.name, instance: caller.instance ?? "" }
     : { kind: "source", name: caller.name };
+}
+
+/** The subject an answer to a message goes to (4.6): its sender's; null for one that takes none. */
+export function answerTo(from: StoredMessage["from"]): string | null {
+  if (from.kind === "seat") return `seat.${from.name}`;
+  if (from.kind !== "person") return null;
+  return from.user === null ? LOCAL_PERSON : `person.${encodeSegment(from.user)}`;
 }
 
 function bad(message: string): ProtocolError {
@@ -1680,10 +1728,13 @@ function bad(message: string): ProtocolError {
 
 /**
  * Whether `seat` here takes the message as urgent (4.6): marked so, and from a seat of the same
- * user. Whether a person's session is interrupted at once is not another user's to say (6.2).
+ * user, or the person themselves (0042). Whether a person's session is interrupted at once is not another user's to say (6.2).
  */
 function urgentHere(message: StoredMessage, seat: string, parties: Parties): boolean {
   const { from } = message;
-  if (message.urgent !== true || from.kind !== "seat") return false;
+  if (message.urgent !== true) return false;
+  // A person writes to their own seats only (6.2).
+  if (from.kind === "person") return true;
+  if (from.kind !== "seat") return false;
   return partyOf(from.name, parties) === partyOf(seat, parties);
 }

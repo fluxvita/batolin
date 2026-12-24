@@ -54,7 +54,7 @@ export interface SeatRule {
   publish: Lists;
   subscribe: Lists;
   caps: { pattern: string; mode: DeliveryMode }[];
-  limits: { seat_hour?: number; sender_seat_hour?: number };
+  limits: { seat_hour?: number; sender_seat_hour?: number; person_seat_hour?: number };
 }
 
 export interface StaticSubscription {
@@ -66,6 +66,7 @@ export interface StaticSubscription {
 export type LimitName =
   | "seat_hour"
   | "sender_seat_hour"
+  | "person_seat_hour"
   | "line_external_day"
   | "line_day"
   | "queue_messages"
@@ -97,7 +98,7 @@ export interface Grant {
   publish: Lists;
   subscribe: Lists;
   caps: { pattern: string; mode: DeliveryMode }[];
-  limits: { seat_hour?: number; sender_seat_hour?: number };
+  limits: { seat_hour?: number; sender_seat_hour?: number; person_seat_hour?: number };
   sources: Map<string, string[]>;
 }
 
@@ -155,7 +156,7 @@ export const DEFAULT_RULES: Rules = {
   view: "full",
 };
 
-export const DEFAULT_PUBLISH_ALLOW: readonly string[] = ["seat.*", "t.>"];
+export const DEFAULT_PUBLISH_ALLOW: readonly string[] = ["seat.*", "t.>", "person.*"];
 export const DEFAULT_SUBSCRIBE_ALLOW: readonly string[] = ["t.>", "$sys.seat.*"];
 
 /** One problem found in a file (4.14 `rules.check`). */
@@ -355,7 +356,7 @@ class Checker {
     return out;
   }
 
-  /** A subscription pattern that can match one of the four forms of 4.3. */
+  /** A subscription pattern that can match one of the five forms of 4.3. */
   pattern(value: JsonValue | undefined, path: Path): string | null {
     if (typeof value !== "string") {
       this.error(path, "must be a subject pattern (a string)");
@@ -367,7 +368,7 @@ class Checker {
       return null;
     }
     if (!intersects(value, value)) {
-      this.error(path, "matches no subject of the four forms of 4.3");
+      this.error(path, "matches no subject of the five forms of 4.3");
       return null;
     }
     return value;
@@ -452,6 +453,7 @@ function entryOf(
         }
         if (which === "subscribe") {
           const segs = p.split(".");
+          if (segs[0] === "person") c.error(where, "no seat subscribes to person.… (4.3)");
           if (segs[0] === "seat" || (segs[0] === "$sys" && segs[1] === "notice")) {
             c.error(
               where,
@@ -1060,8 +1062,8 @@ export function rulesFor(rules: Rules, name: string, parties: Parties = NO_PARTI
   };
 }
 
-/** A collaborator's default publish allow list (4.15 `grants`): seats only, no Threads. */
-export const COLLABORATOR_PUBLISH_ALLOW: readonly string[] = ["seat.*"];
+/** A collaborator's default publish allow list (4.15 `grants`): seats and people, no Threads. */
+export const COLLABORATOR_PUBLISH_ALLOW: readonly string[] = ["seat.*", "person.*"];
 
 /** A name and the user it belongs to (null: the owner), one end of a message (6.2). */
 export interface PartyName {
@@ -1142,7 +1144,8 @@ export function mayPublishByRules(
       ? allowed
       : deny(`${subject} is not in the publish list of the source ${actor.name}`);
   }
-  if (actor.kind !== "seat") return allowed; // the local process: $sys only, checked above
+  // The local process ($sys only) and a person (seats only), both checked above.
+  if (actor.kind !== "seat") return allowed;
   const lists = listsOf(rules, actor.name, "publish");
   if (!lists.allow.some((p) => matches(p, subject)))
     return deny(`${subject} is not in the publish allow list of ${actor.name}`);
@@ -1164,7 +1167,7 @@ export type SubscribeVerdict =
 
 /**
  * Whether seat `seat` may subscribe to `pattern` (4.15 "订阅的判断"): the pattern must be able
- * to match one of the four forms (`bad_request` otherwise); the hard-coded parts (4.3); then
+ * to match one of the five forms (`bad_request` otherwise); the hard-coded parts (4.3); then
  * `seat.<self>` and `$sys.notice.<self>` bypass the lists; otherwise one `allow` must contain the
  * pattern and no `deny` may contain it.
  */
@@ -1179,7 +1182,7 @@ export function maySubscribeByRules(
     return {
       ok: false,
       code: "bad_request",
-      reason: `${pattern} matches no subject of the four forms of 4.3`,
+      reason: `${pattern} matches no subject of the five forms of 4.3`,
     };
   }
   const hard = maySubscribe({ kind: "seat", name: seat }, pattern);
@@ -1349,20 +1352,21 @@ function lessIntrusive(a: DeliveryMode, b: DeliveryMode): DeliveryMode {
 }
 
 /**
- * The origin's default ceiling (4.6 item 3): `session` to `seat.` is `now`; everything else
- * `passive`.
+ * The origin's default ceiling (4.6 item 3): `session` and `person` to `seat.` are `now`; everything
+ * else `passive`.
  */
-export function originDefault(
-  origin: "session" | "external" | "system",
-  subject: string,
-): DeliveryMode {
-  return origin === "session" && subject.startsWith("seat.") ? "now" : "passive";
+export function originDefault(origin: MessageOrigin, subject: string): DeliveryMode {
+  const wakes = origin === "session" || origin === "person";
+  return wakes && subject.startsWith("seat.") ? "now" : "passive";
 }
+
+/** What kind of sender a message is from (4.14 `origin`). */
+export type MessageOrigin = "session" | "person" | "external" | "system";
 
 export interface CeilingInput {
   /** The sender's `deliver` (4.6 item 1). */
   deliver: DeliveryMode;
-  origin: "session" | "external" | "system";
+  origin: MessageOrigin;
   /** The recipient seat's own `cap.set` entries. */
   capSet?: readonly { pattern: string; mode: DeliveryMode }[];
 }
@@ -1396,6 +1400,7 @@ export function ceiling(
 export const INITIAL_LIMITS: Readonly<Record<LimitName, number>> = {
   seat_hour: 30,
   sender_seat_hour: 10,
+  person_seat_hour: 30,
   line_external_day: 200,
   line_day: 1000,
   queue_messages: 1000,
@@ -1420,7 +1425,7 @@ export function limitsFor(
 function limitsOf(rules: Rules, seat: string): Record<LimitName, number> {
   const out: Record<LimitName, number> = { ...INITIAL_LIMITS, ...rules.limits };
   for (const r of entriesFor(rules, seat)) {
-    for (const k of ["seat_hour", "sender_seat_hour"] as const) {
+    for (const k of ["seat_hour", "sender_seat_hour", "person_seat_hour"] as const) {
       const v = r.limits[k];
       if (v !== undefined) out[k] = Math.min(out[k], v);
     }

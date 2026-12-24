@@ -10,13 +10,15 @@ import { visible } from "./picker.ts";
 export type From =
   | { kind: "seat"; name: string; instance?: string }
   | { kind: "source"; name: string }
+  | { kind: "person"; user: string | null }
   | { kind: "system" };
 
-/** `seat dev (1.7)`, `source gh`, `system`. */
+/** `seat dev (1.7)`, `source gh`, `person local`, `system`. */
 export function fromText(from: From | undefined): string {
   if (from === undefined) return "-";
   if (from.kind === "seat") return `seat ${from.name}${from.instance ? ` (${from.instance})` : ""}`;
   if (from.kind === "source") return `source ${from.name}`;
+  if (from.kind === "person") return `person ${from.user === null ? "local" : visible(from.user)}`;
   return "system";
 }
 

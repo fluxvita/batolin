@@ -22,7 +22,7 @@ export interface MessageFields {
   subject: string;
   body: string;
   deliver: DeliveryMode;
-  /** Only when true (4.6): the sending seat asks that it not wait to go along with others. */
+  /** Only when true (4.6): the sender (a seat, a person) asks that it not wait to go with others. */
   urgent?: true;
   reply_to: string | null;
   refs: string[];
@@ -33,17 +33,22 @@ export interface MessageFields {
 /**
  * Checks a message's fields for a publisher of `kind` in 4.15's order: the subject's shape and
  * `$sys` (`bad_request`), the body, `deliver`, `reply_to`, `refs`, `dedup_key` and `author` (a
- * source's only), `urgent` (a seat's, to a seat), then the body's size (`body_too_large`). Throws ProtocolError.
+ * source's only), `urgent` (a seat's or a person's, to a seat), then the body's size
+ * (`body_too_large`). `deliver` not written is now, a person's turn (0042) unless it is urgent.
+ * Throws ProtocolError.
  */
-export function messageFields(p: Record<string, unknown>, kind: "seat" | "source"): MessageFields {
+export function messageFields(
+  p: Record<string, unknown>,
+  kind: "seat" | "source" | "person",
+): MessageFields {
   const subject = p["subject"];
   if (typeof subject !== "string" || !isSubject(subject)) {
-    throw bad("subject must be a subject of one of the four forms of 4.3");
+    throw bad("subject must be a subject of one of the five forms of 4.3");
   }
   if (subject.startsWith("$sys.")) throw bad("only the local process publishes to $sys");
   const body = p["body"];
   if (typeof body !== "string") throw bad("body must be a string");
-  const deliver = p["deliver"] ?? "now";
+  const deliver = p["deliver"] ?? (kind === "person" && p["urgent"] !== true ? "turn" : "now");
   if (!MODES.includes(deliver as DeliveryMode))
     throw bad("deliver must be now, turn, passive or hold");
   const replyTo = p["reply_to"] ?? null;
@@ -60,7 +65,7 @@ export function messageFields(p: Record<string, unknown>, kind: "seat" | "source
   }
   const dedupKey = p["dedup_key"];
   const author = p["author"];
-  if (kind === "seat") {
+  if (kind !== "source") {
     if (dedupKey !== undefined || author !== undefined) {
       throw bad("dedup_key and author are for sources");
     }
@@ -74,10 +79,10 @@ export function messageFields(p: Record<string, unknown>, kind: "seat" | "source
   }
   const urgent = p["urgent"];
   if (urgent !== undefined) {
-    if (kind !== "seat") throw bad("urgent is for seats");
+    if (kind === "source") throw bad("urgent is for seats and people");
     if (typeof urgent !== "boolean") throw bad("urgent must be true or false");
     if (urgent && !subject.startsWith("seat.")) {
-      throw bad("urgent is for a message to a seat, not to a Thread");
+      throw bad("urgent is for a message to a seat");
     }
   }
   const size = bytes(body);
@@ -155,6 +160,10 @@ export function parseEnvelope(p: Record<string, unknown>): Envelope {
     from = { kind, name, instance };
   } else {
     from = { kind, name };
+  }
+  // A person's messages are envelope version 2 (0042), which this relay and this check do not take.
+  if (typeof p["subject"] === "string" && p["subject"].startsWith("person.")) {
+    throw bad("person.… needs envelope version 2");
   }
   const sig = p["sig"] ?? null;
   if (sig !== null && typeof sig !== "string") throw bad("sig must be a string or null");
