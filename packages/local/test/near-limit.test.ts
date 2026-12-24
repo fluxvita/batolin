@@ -11,7 +11,7 @@ import { CountedUsage } from "../src/local/usage.ts";
 import { nearStep, sentNotes } from "../src/near-limit.ts";
 import { seatRow } from "../src/ui/page/model.js";
 import { assertNotRoot } from "./helpers.ts";
-import { world } from "./world.ts";
+import { GH, ok, world } from "./world.ts";
 
 assertNotRoot();
 
@@ -102,10 +102,14 @@ it("a seat's hour: in status's note and on the page", () => {
 describe("through a local process", () => {
   async function setup(t: TestContext, spent: number) {
     const rules = { ...DEFAULT_RULES, limits: { line_day: 10 } };
-    const w = await world(t, { version: 1, limits: { line_day: 10 } }, (store: Store) => ({
-      usage: new CountedUsage({ store, rules: { rules: () => ({ rules, refusal: "" }) } }),
-    }));
-    await w.seat("dev", { push: ["now", "turn"], take: [], confirms: false });
+    const w = await world(
+      t,
+      { version: 1, sources: GH, limits: { line_day: 10 } },
+      (store: Store) => ({
+        usage: new CountedUsage({ store, rules: { rules: () => ({ rules, refusal: "" }) } }),
+      }),
+    );
+    const dev = await w.seat("dev", { push: ["now", "turn"], take: [], confirms: false });
     await w.seat("orch");
     for (let i = 0; i < spent; i++) w.store.usage.record("default", "other", [], false);
     const env = { BATOLIN_HOME: w.sb.home } as NodeJS.ProcessEnv;
@@ -120,7 +124,7 @@ describe("through a local process", () => {
       });
       return { code, out: String(stdout.read() ?? ""), err: String(stderr.read() ?? "") };
     };
-    return { cli, orch: { ...env, BATOLIN_CREDENTIAL: credential } };
+    return { w, dev, cli, orch: { ...env, BATOLIN_CREDENTIAL: credential } };
   }
 
   // Fails if msg.publish leaves near_limit out from 80 % on or gives it before, send does not
@@ -149,5 +153,18 @@ describe("through a local process", () => {
       held.err,
       /^batolin: accepted, but it does not wake dev: .*all 10 .*comes back at/,
     );
+  });
+
+  // Fails if the reply to a message taken for one published before has near_limit: nothing was
+  // delivered for it.
+  it("a duplicate has none", async (t) => {
+    const few = await setup(t, 8);
+    ok(await few.dev.request("sub.add", { subject: "t.gh.>" }));
+    const gh = await few.w.source("gh");
+    const publish = async () =>
+      ok(await gh.request("msg.publish", { subject: "t.gh.a.b", body: "x", dedup_key: "1" }));
+    const [first, again] = [await publish(), await publish()];
+    assert.deepEqual([first["duplicate"], "near_limit" in first], [false, true]);
+    assert.deepEqual([again["duplicate"], "near_limit" in again], [true, false]);
   });
 });

@@ -592,6 +592,7 @@ export class LocalProcess {
             rules: extra.rules ?? DEFAULT_RULES_SOURCE,
             sync: (line) => messages.sync(line),
             sessionOf: (conn) => this.callers.sessionIdOf(conn),
+            read: (line, seat, id) => this.delivery?.read(line, seat, id),
             ...(extra.frameBytes === undefined ? {} : { frameBytes: extra.frameBytes }),
             ...(this.states === null
               ? {}

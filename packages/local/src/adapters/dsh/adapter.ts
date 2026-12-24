@@ -523,6 +523,8 @@ export class DshAdapter {
       ids: event.ids,
       stage,
       reason,
+      // No plugin to give it to now; there may be one later (4.14).
+      ...(stage === "failed" && reason === "no_plugin" ? { can_retry: true } : {}),
     });
   }
 

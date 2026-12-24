@@ -81,6 +81,8 @@ export interface SeatStatus {
   capabilities: Capabilities | null;
   undelivered: number;
   unconfirmed: number;
+  /** Messages stopped at `failed`: they could not be put into its session (4.14). */
+  failed_deliveries: number;
   /** What is left of the usage limits (4.10). */
   usage: UsageLeft[];
   waiting_for: string | null;
@@ -331,6 +333,7 @@ function unknownObject(line: string, seat: string, kind: "seat" | "source"): unk
     capabilities: null,
     undelivered: null,
     unconfirmed: null,
+    failed_deliveries: null,
     usage: null,
     waiting_for: null,
     same_name: null,
@@ -637,6 +640,7 @@ export class Status {
       capabilities: instance?.capabilities ?? null,
       undelivered: counts.undelivered,
       unconfirmed: counts.unconfirmed,
+      failed_deliveries: counts.failed,
       usage: this.o.usage?.seatLeft(line, seat) ?? [],
       waiting_for: state === "blocked" ? (view?.waitingFor ?? null) : null,
       same_name: this.o.sameName?.(line, seat) ?? [],
