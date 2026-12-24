@@ -253,7 +253,9 @@ export interface ControlView {
   /** The devices taking part in the line (a revoked one takes part in none). */
   devicesOf(line: string): string[];
   /** A device's user and whether it is revoked, or null if there is no such device. */
-  deviceInfo(device: string): { user: string; revoked: boolean } | null;
+  deviceInfo(device: string): { user: string; revoked: boolean; name: string } | null;
+  /** A user's stable identifier (`<provider>:<account>`), or null: who a person is (0042). */
+  stableUser(user: string): string | null;
   /** A line's collaborators, as the rules functions take them (6.1): whose names are whose. */
   parties(line: string): Parties;
   /** A line's version changed (rules, names, subscriptions, retention). */
@@ -1784,11 +1786,11 @@ export class ControlPlane implements ControlView {
     return partiesOf(this.db, line);
   }
 
-  deviceInfo(device: string): { user: string; revoked: boolean } | null {
-    const d = this.db.prepare("SELECT user, revoked_at FROM devices WHERE id = ?").get(device) as
-      | { user: string; revoked_at: string | null }
-      | undefined;
-    return d === undefined ? null : { user: d.user, revoked: d.revoked_at !== null };
+  deviceInfo(device: string): { user: string; revoked: boolean; name: string } | null {
+    const d = this.db
+      .prepare("SELECT user, revoked_at, name FROM devices WHERE id = ?")
+      .get(device) as { user: string; revoked_at: string | null; name: string } | undefined;
+    return d === undefined ? null : { user: d.user, revoked: d.revoked_at !== null, name: d.name };
   }
 
   onChange(listener: (line: string, version: number) => void): () => void {

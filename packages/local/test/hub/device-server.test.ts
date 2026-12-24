@@ -170,6 +170,7 @@ describe("hello (5.10)", () => {
       user: "corp:alice",
       server_time: NOW,
       limits: { frame: 4194304, body: 262144, batch: 1048576, inflight_sends: 64 },
+      envelope_versions: [1, 2],
       lines: ["team"],
       notices: [{ event: "device.added", at: "x", device_name: "desktop", method: "device_code" }],
     });
@@ -221,6 +222,7 @@ describe("hello (5.10)", () => {
       [{ ...hello(), device: { version: "1", rules_versions: [] } }, "bad_request"],
       [{ ...hello(), device: { version: "1", rules_versions: [0] } }, "bad_request"],
       [{ ...hello(), device: { version: "1", rules_versions: "2" } }, "bad_request"],
+      [{ ...hello(), device: { version: "1", envelope_versions: [] } }, "bad_request"],
     ];
     for (const [frame, code] of cases) {
       const c = await client(r, "a1");
