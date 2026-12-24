@@ -14,6 +14,7 @@
 // Guardrails, not boundaries: a session injected on this device can suppress what the command
 // line shows (it can run the command line, or change the data directory).
 
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { CloudNotices, Notice, NoticeEvent, NoticeKey } from "../local/store/cloud-notices.ts";
 import type { RunEvent, Store } from "../local/store/store.ts";
 import { deviceNameProblem } from "./join.ts";
@@ -30,6 +31,7 @@ export const NOTICE_EVENTS: readonly NoticeEvent[] = [
   "confirm_key.added",
   "confirm_key.revoked",
   "user.reset",
+  "line.removed",
 ];
 
 /**
@@ -56,6 +58,50 @@ function noticeKey(f: Record<string, unknown>): NoticeKey | null {
   return { device_id: device, key, first };
 }
 
+/** A line.removed notice as the hub gave it (5.10), before it is kept. */
+export interface LineRemovedNotice extends Notice {
+  event: "line.removed";
+  removed: {
+    line: string;
+    own: boolean;
+    /** The line's version when it was removed. */
+    version: number;
+    proposal_id: string;
+    /** Whether it was this user's line. */
+    owner: boolean;
+    /** This user's devices that took part in it. */
+    devices: string[];
+  };
+}
+
+function lineRemoved(f: Record<string, unknown>, seq: number, at: number): Notice | string {
+  const { line, version, proposal_id, by, owner, devices } = f;
+  const why = (what: string) => `line.removed ${seq}: ${what}`;
+  if (!isName(line)) return why("line is not a line name");
+  if (typeof version !== "number" || !Number.isSafeInteger(version)) {
+    return why("version is not a whole number");
+  }
+  if (typeof proposal_id !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(proposal_id)) {
+    return why("proposal_id is not a proposal's");
+  }
+  if (by !== null && (typeof by !== "string" || deviceNameProblem(by) !== null)) {
+    return why("by is not a device name, nor null");
+  }
+  if (typeof owner !== "boolean") return why("owner is not true or false");
+  if (!Array.isArray(devices) || devices.some((d) => typeof d !== "string")) {
+    return why("devices is not a list of devices");
+  }
+  const removed: LineRemovedNotice["removed"] = {
+    line,
+    own: false,
+    version,
+    proposal_id,
+    owner,
+    devices: devices as string[],
+  };
+  return { seq, event: "line.removed", at, device_name: by, method: null, removed };
+}
+
 /** A notice from its frame (an event, or an item of hello's notices), or why it is not one. */
 export function parseNotice(f: Record<string, unknown>): Notice | string {
   const event = f["event"];
@@ -71,6 +117,7 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
   if (typeof at !== "number" || !Number.isSafeInteger(at) || at < 0 || at > MAX_AT_S) {
     return `${event} ${seq}: at must be Unix seconds`;
   }
+  if (event === "line.removed") return lineRemoved(f, seq, at);
   if (event === "confirm_key.added" || event === "confirm_key.revoked" || event === "user.reset") {
     // by: the device it was confirmed on, by its name; null when none (5.11).
     const by = f["by"];
@@ -118,6 +165,11 @@ export interface NoticeKeeperOptions {
    */
   ack(seq: number): Promise<Record<string, unknown>>;
   log(line: string): void;
+  /**
+   * Acts on a line.removed notice, before it is kept (5.0): whether it was asked for on this
+   * computer. One it throws for is not kept, so not acknowledged, and is given again.
+   */
+  lineRemoved?(n: LineRemovedNotice): { own: boolean };
   /** Told of each notice kept for the first time (for the run log). */
   kept?(deviceId: string, n: Notice): void;
 }
@@ -131,6 +183,37 @@ export class NoticeKeeper {
 
   constructor(o: NoticeKeeperOptions) {
     this.o = o;
+  }
+
+  /**
+   * As a CloudHandler that hears hello before any other: the line.removed notices in it are acted
+   * on before the lines it names are looked at (5.0).
+   */
+  readonly first = {
+    hello: (reply: Record<string, unknown>): void => {
+      const list = reply["notices"];
+      if (!Array.isArray(list)) return;
+      for (const f of list) {
+        const event = (f as Record<string, unknown> | null)?.["event"];
+        if (event === "line.removed") this.actOn(parseNotice(f as Record<string, unknown>));
+      }
+    },
+  };
+
+  /** Whether `n` may be kept: a line.removed that could not be acted on may not. */
+  private actOn(n: Notice | string): boolean {
+    if (typeof n === "string" || n.event !== "line.removed") return true;
+    const device = this.o.deviceId();
+    if (device !== null && this.o.notices.isKept(device, n.seq)) return true;
+    const notice = n as LineRemovedNotice;
+    try {
+      const { own } = this.o.lineRemoved?.(notice) ?? { own: false };
+      notice.removed.own = own;
+      return true;
+    } catch (err) {
+      this.o.log(`cloud: notice ${n.seq} not acted on, to be given again: ${String(err)}`);
+      return false;
+    }
   }
 
   /** hello's reply: the notices not acknowledged yet. */
@@ -181,7 +264,8 @@ export class NoticeKeeper {
       return;
     }
     if (device === null) return;
-    if (!this.o.notices.keep(device, n)) return;
+    if (!this.actOn(n)) return;
+    if (!this.o.notices.keep(device, n.event === "line.removed" ? keptRemoved(n) : n)) return;
     try {
       this.o.kept?.(device, n);
     } catch (err) {
@@ -221,6 +305,12 @@ export class NoticeKeeper {
   }
 }
 
+/** What is kept of a line.removed notice: not the devices, which are of no use later. */
+function keptRemoved(n: Notice): Notice {
+  const { line, own } = (n as LineRemovedNotice).removed;
+  return { ...n, removed: { line, own } };
+}
+
 /** A notice as the run log records it (4.14 `notice`): action, device and reason. */
 export function noticeRunEvent(n: Notice, ts: string): RunEvent {
   return {
@@ -229,6 +319,7 @@ export function noticeRunEvent(n: Notice, ts: string): RunEvent {
     action: n.event,
     ...(n.device_name === null ? {} : { device: n.device_name }),
     ...(n.method === null ? {} : { reason: n.method }),
+    ...(n.removed === undefined ? {} : { line: n.removed.line }),
   };
 }
 
@@ -243,6 +334,8 @@ export interface HelloNotice {
   device_id?: string;
   key?: string;
   first?: boolean;
+  /** line.removed: which line. */
+  line?: string;
 }
 
 /**
@@ -264,6 +357,7 @@ export function helloNotices(
         device: n.device_name,
         reason: n.method,
         ...n.key,
+        ...(n.removed === undefined ? {} : { line: n.removed.line }),
         // Done on this device: the command line does not warn of it (5.11).
         ...(notices.approvedHere(n) ? { approved_here: true } : {}),
       })),
@@ -293,6 +387,7 @@ export function makeNoticeKeeper(
   store: Store,
   link: () => NoticeLink | null,
   log: (line: string) => void,
+  lineRemoved?: NoticeKeeperOptions["lineRemoved"],
 ): NoticeKeeper {
   return new NoticeKeeper({
     notices: store.cloudNotices,
@@ -303,6 +398,7 @@ export function makeNoticeKeeper(
       return l.request("notice.ack", { seq });
     },
     log,
+    ...(lineRemoved === undefined ? {} : { lineRemoved }),
     kept: (_device, n) => store.appendEvent(noticeRunEvent(n, new Date().toISOString())),
   });
 }

@@ -140,14 +140,17 @@ function fake(
       by?: { account: string; device_name: string | null } | null;
       file?: boolean;
       ask?: ((q: string) => Promise<Choice>) | null;
+      /** Typed in a terminal, no passphrase file given. */
+      typed?: string | null;
     } = {},
   ) =>
     confirmHere(ctx, {
       command: "batolin rules push",
       submitted: { proposal_id: ID, confirm_url: h.url ?? null, confirm_by: h.by ?? null },
       kind: o.expect ?? "line.rules",
-      passphraseFile: h.file === false ? undefined : passFile,
-      ask: h.ask ?? null,
+      passphraseFile: h.file === false || h.typed !== undefined ? undefined : passFile,
+      ask: h.typed === undefined ? (h.ask ?? null) : async () => assert.fail("asked besides"),
+      ...(h.typed === undefined ? {} : { passphrase: async () => h.typed ?? null }),
     });
   const push = (values: Record<string, unknown>, ask?: () => Promise<Choice>) =>
     rulesPushCommand({ sleep: async () => {}, ...(ask === undefined ? {} : { ask }) }).run(ctx, {
@@ -170,7 +173,7 @@ function fake(
         doing: "put team on the hub",
         what: "putting team on the hub",
         unchanged: "team stays this device's own",
-        values: {},
+        values: { "passphrase-file": passFile },
       },
       { sleep: async () => {}, ask },
     );
@@ -201,7 +204,29 @@ describe("confirmed right here on a LAN hub (4.13)", () => {
     ]);
   });
 
-  // Fails if the person's choice in the terminal is not followed: reject signs a rejection,
+  // Fails if the person, who has just asked for this change, is asked whether they want it besides
+  // their passphrase; if Enter alone or giving up signs anything, or does not say how to confirm it
+  // later; or if a wrong passphrase leaves them without a word of the proposal that is there (0049).
+  it("in a terminal: the passphrase is the confirmation, Enter alone is not now", async (t) => {
+    const f = fake(t);
+    assert.equal(await f.here({ typed: PASS }), "confirmed");
+    assert.match(f.err(), /Proposal /, "its page first");
+    for (const typed of ["", null]) {
+      const n = fake(t);
+      assert.equal(await n.here({ typed }), "leave");
+      assert.ok(!n.ops.includes("proposal.challenge"), "nothing signed");
+      assert.match(n.err(), /Left pending: confirm it later with: batolin confirm /);
+      assert.match(n.err(), /or reject it with: batolin confirm --reject \S+\n$/);
+    }
+    const w = fake(t);
+    await assert.rejects(w.here({ typed: "not the passphrase at all" }), {
+      message: /not the batolin passphrase of this computer.*still pending: batolin confirm /,
+    });
+    assert.ok(!w.ops.includes("proposal.challenge"));
+  });
+
+  // Fails if, with a passphrase file, where nothing is typed, the person's choice in the terminal is
+  // not followed: reject signs a rejection,
   // anything else (or an interruption) leaves it pending and signs nothing.
   it("in a terminal: confirm, reject, or leave it", async (t) => {
     const r = fake(t);

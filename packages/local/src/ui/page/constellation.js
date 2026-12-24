@@ -930,10 +930,11 @@ export function renderConstellationCosmos(ctx) {
 
     const lineUnit = res.lines.length === 1 ? "line" : "lines";
     const sub = svgEl(doc, "text", { x: res.x + 27, y: res.y + 35, class: "c-res-sub" });
+    const quotaSub = res.observedLabel ? `${res.sub} · ${res.observedLabel}` : res.sub;
     sub.textContent =
       res.kind === "device"
         ? `${res.lines.length} ${lineUnit} · ${res.sub}`
-        : `${res.sub} · ${res.lines.length} ${lineUnit}`;
+        : `${quotaSub} · ${res.lines.length} ${lineUnit}`;
     rg.append(sub);
 
     if (res.kind === "quota" && typeof res.usedPct === "number") {
@@ -970,10 +971,22 @@ export function renderConstellationCosmos(ctx) {
 
     const lineDesc = res.lines.map((l) => `${l.line} (${l.seats})`).join(" · ");
     const tipTitle =
-      res.kind === "quota" && res.level === "at"
-        ? `${res.label} · ${res.sub} quota full`
+      res.kind === "quota" &&
+      res.level === "at" &&
+      res.sub !== "limited" &&
+      !res.sub.includes("reached")
+        ? `${res.label} · ${res.sub} · quota reached`
         : `${res.label} (${res.sub})`;
-    const tipSub = `Lines: ${lineDesc} · Drag to reposition`;
+    const pathNote =
+      res.kind === "quota" && res.accountPath && res.accountPath !== res.label
+        ? res.accountPath
+        : "";
+    /** @type {string[]} */
+    const tipSubParts = [];
+    if (pathNote !== "") tipSubParts.push(pathNote);
+    if (res.kind === "quota" && res.quotaDetail) tipSubParts.push(res.quotaDetail);
+    tipSubParts.push(`Lines: ${lineDesc}`, "Drag to reposition");
+    const tipSub = tipSubParts.join(" · ");
     rg.addEventListener("mouseenter", () => {
       if (runtime.draggedIdx >= 0 || runtime.draggedResId !== null) return;
       runtime.hoverFocus = res.id;

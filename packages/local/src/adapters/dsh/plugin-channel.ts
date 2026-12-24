@@ -37,6 +37,8 @@ import { HOST_PROCESS } from "./declaration.ts";
 const LINE_MAX = 1024 * 1024;
 /** The most sessions one `sessions` message may list; the rest are dropped. */
 export const SESSIONS_MAX = 256;
+/** What a plugin says of itself is kept up to this length (a version, a profile's name). */
+const PLUGIN_TEXT_MAX = 100;
 /** The most plugins (connections past hello) at once; one more is refused at its hello. */
 export const CONNECTIONS_MAX = 16;
 /**
@@ -137,7 +139,12 @@ interface Conn {
    * (dshProcess); null until then, or when it fails. Read again at each report, its start would
    * be that of whatever has the id by then.
    */
-  hello: { dshHome: string; profile: string | null; process: DshProcess | null } | null;
+  hello: {
+    dshHome: string;
+    profile: string | null;
+    version: string;
+    process: DshProcess | null;
+  } | null;
   sessions: PluginSession[];
   waiting: Map<string, (r: { ok: boolean; error: string | null }) => void>;
   /** Its publish requests in flight. */
@@ -146,6 +153,16 @@ interface Conn {
   problems: Set<string>;
   /** The session ids it reported that are not dsh's shape, each logged once (at most 16). */
   badIds: Set<string>;
+}
+
+/** batolin's plugin as a dsh that runs has it loaded (4.14 `host_plugins`). */
+export interface LoadedPlugin {
+  version: string;
+  /** The profile dsh was started with; null when the plugin did not say. */
+  profile: string | null;
+  home: string;
+  /** Turned away for its version: nothing goes through it. */
+  refused: boolean;
 }
 
 /** A process that runs dsh: its id, and when it started (4.14 `started_at`), if ps said a time. */
@@ -441,14 +458,17 @@ export class PluginChannel {
         );
         return;
       }
+      const profile =
+        typeof m["profile"] === "string" ? m["profile"].slice(0, PLUGIN_TEXT_MAX) : null;
       if (major(version) !== major(this.o.version)) {
         this.refuse(conn, `plugin ${version}, adapter ${this.o.version}: reinstall the plugin`);
-        this.outOfReach(dshHome, m["pid"]);
+        this.outOfReach({ version, profile, home: dshHome, refused: true }, m["pid"]);
         return;
       }
       conn.hello = {
         dshHome,
-        profile: typeof m["profile"] === "string" ? m["profile"] : null,
+        profile,
+        version,
         process: null,
       };
       send(conn.socket, { type: "hello", ok: true, version: this.o.version });
@@ -618,13 +638,16 @@ export class PluginChannel {
     }
   }
 
-  /** The dsh processes whose plugin was refused for its version, with their DSH_HOME. */
-  private readonly unheard = new Map<number, { dshHome: string; process: DshProcess | null }>();
+  /** The dsh processes whose plugin was refused for its version, and that plugin. */
+  private readonly unheard = new Map<
+    number,
+    { plugin: LoadedPlugin; process: DshProcess | null }
+  >();
 
-  private outOfReach(dshHome: string, pid: unknown): void {
+  private outOfReach(plugin: LoadedPlugin, pid: unknown): void {
     if (typeof pid !== "number" || this.unheard.size >= GONE_PIDS_MAX) return;
     // From now on, also until it is checked: a plugin refused does not connect again.
-    this.unheard.set(pid, { dshHome, process: null });
+    this.unheard.set(pid, { plugin, process: null });
     void this.lookUnheard();
   }
 
@@ -633,10 +656,10 @@ export class PluginChannel {
     if (this.unheard.size === 0) return;
     const table = await this.snapshots.current();
     if (table === null) return;
-    for (const [pid, { dshHome, process }] of this.unheard) {
+    for (const [pid, { plugin, process }] of this.unheard) {
       if (process === null) {
         const its = await dshProcess(pid, this.snapshots);
-        if (its !== null) this.unheard.set(pid, { dshHome, process: its });
+        if (its !== null) this.unheard.set(pid, { plugin, process: its });
         // Not a dsh's; when the table could not be read just now, looked at again.
         else if ((await this.snapshots.current()) !== null) this.unheard.delete(pid);
       } else if (!sameStart(table.get(pid)?.start ?? null, process.started_at))
@@ -649,7 +672,24 @@ export class PluginChannel {
    * it has open is not known, so none of that home's is said to be closed (4.2).
    */
   mayBeOpen(dshHome: string): boolean {
-    return [...this.unheard.values()].some((u) => u.dshHome === dshHome);
+    return [...this.unheard.values()].some((u) => u.plugin.home === dshHome);
+  }
+
+  /** The plugins loaded in the dsh that run now, connected or turned away, as each said of itself. */
+  plugins(): LoadedPlugin[] {
+    const connected = [...this.conns].flatMap(({ hello }) =>
+      hello === null
+        ? []
+        : [
+            {
+              version: hello.version,
+              profile: hello.profile,
+              home: hello.dshHome,
+              refused: false,
+            },
+          ],
+    );
+    return [...connected, ...[...this.unheard.values()].map((u) => u.plugin)];
   }
 
   /** What was put off, each logged once until the accounts change. */

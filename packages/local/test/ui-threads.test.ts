@@ -8,6 +8,9 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { RemoteAccount } from "../src/cloud/account-link.ts";
+import type { AccountStatus } from "../src/local/admin.ts";
+import type { SeatSignals } from "../src/local/signals.ts";
 import {
   classifyInteriorTier,
   fourPointStarD,
@@ -67,12 +70,16 @@ import {
   filterThreads,
   findMatchingWildcard,
   fleetTier,
+  formatQuotaObservedAt,
+  formatQuotaResetShort,
   isStaleQuiet,
   isThreadRelevantToMe,
   isValidSeatName,
   MAX_SAFE_LINK_LENGTH,
+  matchLocalAccountQuota,
   nextPriority,
   nextWildcardSeatName,
+  normalizeAccountQuota,
   normalizeDecisionInbox,
   normalizeWildcardPools,
   openGates,
@@ -82,6 +89,7 @@ import {
   parseSafeLinkUrl,
   participantsExcludingHub,
   priorityRank,
+  quotaLevel,
   recipient,
   relations,
   rootOf,
@@ -106,6 +114,16 @@ type MsgInput = {
   refs?: string[];
   body?: string;
 };
+
+function knownCtx(used_percent: number, window_tokens = 200_000): SeatSignals["context"] {
+  return {
+    state: "known",
+    used_percent,
+    window_tokens,
+    source: "statusline",
+    observed_at: "2026-12-24T11:58:00Z",
+  };
+}
 
 function msg(m: MsgInput) {
   return {
@@ -481,7 +499,7 @@ describe("batolin ui: fleet density, coverage, attention, and dispatch guard", (
           seat: "worker",
           device_name: "linux-box",
           state: "idle",
-          signals: { quota: { level: "at" } },
+          signals: { quota_level: "at" },
           instance: {},
         },
       ],
@@ -771,6 +789,25 @@ describe("batolin ui: die-face fleet tiles, offline link parser, and scope filte
 
 describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
   it("groups owned account quota pools and strictly excludes foreign collaborators (§6.2)", () => {
+    const now = Date.parse("2026-12-24T12:00:00Z");
+    const nearSig: SeatSignals = {
+      question: null,
+      context: { state: "unknown", reason: "not_read" },
+      background: { state: "unknown", reason: "not_read" },
+      quota_level: "near",
+    };
+    const okSig: SeatSignals = {
+      question: null,
+      context: { state: "unknown", reason: "not_read" },
+      background: { state: "unknown", reason: "not_read" },
+      quota_level: "ok",
+    };
+    const atSig: SeatSignals = {
+      question: null,
+      context: { state: "unknown", reason: "not_read" },
+      background: { state: "unknown", reason: "not_read" },
+      quota_level: "at",
+    };
     const objs = [
       {
         seat: "orch",
@@ -778,7 +815,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
         host: "claude-code",
         account: "~/.claude-work",
         instance: {},
-        signals: { quota: { level: "near", used: 0.84 } },
+        signals: nearSig,
       },
       {
         seat: "ios",
@@ -786,7 +823,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
         host: "claude-code",
         account: "~/.claude-work",
         instance: {},
-        signals: { quota: { level: "ok", used: 0.4 } },
+        signals: okSig,
       },
       {
         seat: "sam-core",
@@ -794,13 +831,30 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
         host: "claude-code",
         account: "secret-foreign-acct",
         instance: {},
-        signals: { quota: { level: "at", used: 1.0 } },
+        signals: atSig,
       },
     ];
-    const pools = accountQuotaPools(objs, "alice");
+    const localAccts: AccountStatus[] = [
+      {
+        account_ref: "ref_work",
+        host: "claude-code",
+        account_label: "~/.claude-work",
+        config_dir: "~/.claude-work",
+        quota: {
+          state: "known",
+          level: "near",
+          source: "statusline",
+          observed_at: "2026-12-24T11:55:00Z",
+          windows: [{ group: null, name: "five_hour", used_percent: 84, resets_at: null }],
+        },
+      },
+    ];
+    const pools = accountQuotaPools(objs, "alice", localAccts as never, now);
     assert.equal(pools.length, 1);
     assert.equal(pools[0]?.label, "~/.claude-work");
     assert.equal(pools[0]?.level, "near");
+    assert.equal(pools[0]?.usedPct, 84);
+    assert.equal(pools[0]?.observedLabel, formatQuotaObservedAt("2026-12-24T11:55:00Z", now));
     assert.deepEqual(pools[0]?.seats, ["orch", "ios"]);
   });
 
@@ -996,7 +1050,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
         session_name: "高载席",
         state: "working",
         instance: {},
-        signals: { context_window: { used_percentage: 95 } },
+        signals: { context: knownCtx(95) },
       },
       {
         seat: "f-p1",
@@ -1233,7 +1287,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
               account: "~/.claude-work",
               state: "working",
               instance: {},
-              signals: { quota: { level: "near", used: 0.84 } },
+              signals: { quota_level: "near" },
             },
           ],
           [
@@ -1334,7 +1388,7 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
       state: "working",
       instance: { pid: 501 },
       signals: {
-        context_window: { used_percentage: 47, context_window_size: 131072 },
+        context: knownCtx(47, 131_072),
         question: {
           kind: "permission",
           tool: "Bash",
@@ -1516,21 +1570,21 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
 });
 
 describe("batolin ui: priority P0/P1/P2, context health, multi-option decisions & quiet mode", () => {
-  it("grades context_window into 3 honest health tiers and returns null when unreported", () => {
+  it("grades SeatSignals context into 3 honest health tiers and returns null when unreported", () => {
     assert.equal(contextHealth({ seat: "a", instance: {} }), null);
-    assert.deepEqual(contextHealth({ signals: { context_window: { used_percentage: 47 } } }), {
+    assert.deepEqual(contextHealth({ signals: { context: knownCtx(47) } }), {
       pct: 47,
       ratio: 0.47,
       tier: "healthy",
       label: "healthy",
     });
-    assert.deepEqual(contextHealth({ signals: { context: { used: 0.71 } } }), {
+    assert.deepEqual(contextHealth({ signals: { context: knownCtx(71) } }), {
       pct: 71,
       ratio: 0.71,
       tier: "warm",
       label: "warm",
     });
-    assert.deepEqual(contextHealth({ signals: { context: { used: 0.86 } } }), {
+    assert.deepEqual(contextHealth({ signals: { context: knownCtx(86) } }), {
       pct: 86,
       ratio: 0.86,
       tier: "critical",
@@ -1545,7 +1599,7 @@ describe("batolin ui: priority P0/P1/P2, context health, multi-option decisions 
       state: "blocked",
       instance: { pid: 901 },
       signals: {
-        context: { used: 0.84 },
+        context: knownCtx(84),
         question: {
           kind: "question",
           priority: "P2",
@@ -1768,7 +1822,7 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
         y: 80,
         w: 160,
         h: 52,
-        obj: { seat: "idle-a", state: "idle", signals: { context: { used: 0.2 } } },
+        obj: { seat: "idle-a", state: "idle", signals: { context: knownCtx(20) } },
       },
       {
         name: "heavy-b",
@@ -1776,7 +1830,7 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
         y: 180,
         w: 160,
         h: 52,
-        obj: { seat: "heavy-b", state: "idle", signals: { context: { used: 0.9 } } },
+        obj: { seat: "heavy-b", state: "idle", signals: { context: knownCtx(90) } },
       },
       {
         name: "blocked-c",
@@ -1784,7 +1838,7 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
         y: 280,
         w: 160,
         h: 52,
-        obj: { seat: "blocked-c", state: "blocked", signals: { context: { used: 0.5 } } },
+        obj: { seat: "blocked-c", state: "blocked", signals: { context: knownCtx(50) } },
       },
     ];
     const offsets = computeUrgencyLayoutOffsets(nodes, "router");
@@ -1933,7 +1987,7 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
           session_name: "热点传播",
           state: "idle",
           instance: {},
-          signals: { context_window: { used_percentage: 27 } },
+          signals: { context: knownCtx(27) },
         },
       ],
       [
@@ -1943,7 +1997,7 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
           session_name: "增长与官网",
           state: "working",
           instance: {},
-          signals: { context_window: { used_percentage: 99 } },
+          signals: { context: knownCtx(99) },
         },
       ],
     ]);
@@ -2009,7 +2063,7 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
           session_id: "11387a25-b7ad-4475-a010-ced33db37cde",
           state: "working",
           instance: {},
-          signals: { context_window: { used_percentage: 49 } },
+          signals: { context: knownCtx(49) },
         },
       ],
     ]);
@@ -2511,5 +2565,499 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
     assert.equal(t3.tier, 3);
     assert.equal(t3.squadGroups[0]?.members[0]?.["seat"], "hub", "hub sorts first as alpha lead");
     assert.equal(t3.looseSeats.length, 1);
+  });
+
+  it("reads real local-process SeatSignals and AccountStatus without fabricating percentages, account paths, or P1 tags (#646)", () => {
+    const now = Date.parse("2026-12-24T12:00:00Z");
+
+    // 1. Real SeatSignals: quota_level === "at" triggers "Quota reached", context.used_percent === 91 triggers critical,
+    //    and context.state === "unknown" returns null.
+    const atSignals: SeatSignals = {
+      question: null,
+      context: {
+        state: "known",
+        used_percent: 91,
+        window_tokens: 200_000,
+        source: "statusline",
+        observed_at: "2026-12-24T11:58:00Z",
+      },
+      background: { state: "unknown", reason: "not_read" },
+      quota_level: "at",
+    };
+    const unknownSignals: SeatSignals = {
+      question: null,
+      context: { state: "unknown", reason: "not_read" },
+      background: { state: "unknown", reason: "not_read" },
+      quota_level: "unknown",
+    };
+
+    const atSeat = {
+      seat: "coder",
+      user: "alice",
+      host: "claude-code",
+      account: "~/.claude-work",
+      account_ref: "ref_work",
+      state: "working",
+      instance: "inst_1",
+      signals: atSignals,
+    };
+    const unknownSeat = {
+      seat: "helper",
+      user: "alice",
+      host: "codex",
+      account: null,
+      state: "idle",
+      instance: "inst_2",
+      signals: unknownSignals,
+    };
+
+    assert.equal(quotaLevel(atSeat), "at");
+    assert.equal(quotaLevel(unknownSeat), null);
+    assert.equal(context(atSeat), 0.91);
+    assert.deepEqual(contextHealth(atSeat), {
+      pct: 91,
+      ratio: 0.91,
+      tier: "critical",
+      label: "critical",
+    });
+    assert.equal(context(unknownSeat), null);
+    assert.equal(contextHealth(unknownSeat), null);
+
+    // "Quota reached" attention card fires for real signals.quota_level === "at"
+    const attn = attentionItems(
+      new Map<string, Record<string, unknown>>([
+        ["coder", atSeat],
+        ["helper", unknownSeat],
+      ]),
+      new Map(),
+      "mac-mini",
+    );
+    assert.equal(attn.length, 1);
+    assert.equal(attn[0]?.kind, "quota");
+    assert.equal(attn[0]?.badge, "Quota reached");
+
+    // 2. Without local.status.accounts[].quota, ZERO percentages (no 36/38/82/84/100) are invented;
+    //    seats with only quota_level express that level in words ("quota reached", "near limit", "ok"),
+    //    and only quota_level === "unknown" says "unreported".
+    const nearOnlySig: SeatSignals = {
+      question: null,
+      context: { state: "unknown", reason: "not_read" },
+      background: { state: "unknown", reason: "not_read" },
+      quota_level: "near",
+    };
+    const remoteNearSeat = {
+      seat: "remote-worker",
+      user: "alice",
+      device_name: "linux-box",
+      host: "claude-code",
+      account: "work-remote",
+      state: "working",
+      instance: "inst_r",
+      signals: nearOnlySig,
+    };
+
+    const poolsNoSource = accountQuotaPools(
+      [atSeat, remoteNearSeat, unknownSeat],
+      "alice",
+      [],
+      now,
+    );
+    const workNoSource = poolsNoSource.find((p) => p.label === "~/.claude-work");
+    assert.equal(workNoSource?.level, "at");
+    assert.equal(workNoSource?.usedPct, null, "must not invent 100% from quota_level alone");
+    assert.equal(workNoSource?.sub, "quota reached");
+    const nearNoSource = poolsNoSource.find((p) => p.label === "work-remote");
+    assert.equal(nearNoSource?.level, "near");
+    assert.equal(nearNoSource?.usedPct, null, "must not invent 84% from quota_level alone");
+    assert.equal(nearNoSource?.sub, "near limit");
+    const unkNoSource = poolsNoSource.find((p) => p.label === "unknown");
+    assert.equal(unkNoSource?.sub, "unreported");
+
+    const resNoSource = sharedResourceGraph(
+      [
+        {
+          line: "alpha",
+          objects: new Map<string, Record<string, unknown>>([
+            ["coder", atSeat],
+            ["remote-worker", remoteNearSeat],
+            ["helper", unknownSeat],
+          ]),
+        },
+      ],
+      "mac-mini",
+      "alice",
+      [],
+      now,
+    );
+    const cardNoSource = resNoSource.quotas.find((q) => q.label === "~/.claude-work");
+    assert.equal(cardNoSource?.level, "at");
+    assert.equal(cardNoSource?.usedPct, undefined, "must not invent 100%/82%/38% on resource card");
+    assert.equal(cardNoSource?.sub, "quota reached");
+    const nearCardNoSource = resNoSource.quotas.find((q) => q.label === "work-remote");
+    assert.equal(nearCardNoSource?.level, "near");
+    assert.equal(nearCardNoSource?.usedPct, undefined);
+    assert.equal(nearCardNoSource?.sub, "near limit");
+
+    // Dead legacy fields (signals.context.used, signals.context_window, signals.quota.level) are ignored
+    assert.equal(context({ signals: { context: { used: 0.75 } } }), null);
+    assert.equal(context({ signals: { context_window: { used_percentage: 75 } } }), null);
+    assert.equal(quotaLevel({ signals: { quota: { level: "at" } } }), null);
+
+    // 3. Unknown accounts are never fabricated as ~/.claude, ~/.codex, antigravity, or ~/.dsh
+    const unknownHostSeats = [
+      {
+        seat: "s1",
+        user: "alice",
+        host: "claude-code",
+        account: null,
+        instance: "i1",
+        signals: unknownSignals,
+      },
+      {
+        seat: "s2",
+        user: "alice",
+        host: "codex",
+        account: null,
+        instance: "i2",
+        signals: unknownSignals,
+      },
+      {
+        seat: "s3",
+        user: "alice",
+        host: "dsh",
+        account: null,
+        instance: "i3",
+        signals: unknownSignals,
+      },
+      {
+        seat: "s4",
+        user: "alice",
+        host: "antigravity",
+        account: null,
+        instance: "i4",
+        signals: unknownSignals,
+      },
+    ];
+    const unknownPools = accountQuotaPools(unknownHostSeats, "alice", [], now);
+    assert.equal(unknownPools.length, 4);
+    for (const p of unknownPools) {
+      assert.equal(
+        p.label,
+        "unknown",
+        `host ${p.host} must not invent path default, got ${p.label}`,
+      );
+      assert.equal(p.usedPct, null);
+      assert.equal(p.sub, "unreported");
+    }
+
+    // 4. Real AccountStatus[] & RemoteAccount[] surface exact used_percent + absolute observation time,
+    //    never round <100 up to 100%, trust local process `level` as-is, and mark past resets_at honestly.
+    const localAccts: AccountStatus[] = [
+      {
+        account_ref: "ref_work",
+        host: "claude-code",
+        account_label: "~/.claude-work",
+        config_dir: "~/.claude-work",
+        quota: {
+          state: "known",
+          level: "near",
+          source: "statusline",
+          observed_at: "2026-12-24T11:55:00Z",
+          windows: [
+            { group: null, name: "five_hour", used_percent: 45, resets_at: "2026-12-24T11:00:00Z" },
+            {
+              group: null,
+              name: "weekly",
+              used_percent: 99.6,
+              resets_at: "2026-12-24T14:30:00Z",
+            },
+          ],
+        },
+      },
+      {
+        account_ref: "ref_lim",
+        host: "codex",
+        account_label: "~/.codex",
+        config_dir: "~/.codex",
+        quota: {
+          state: "limited",
+          since: "2026-12-24T11:48:00Z",
+          source: "hook",
+        },
+      },
+      {
+        account_ref: "ref_dsh",
+        host: "dsh",
+        account_label: "~/.dsh",
+        config_dir: "~/.dsh",
+        quota: { state: "unknown", reason: "unsupported_host" },
+      },
+    ];
+    const remoteAccts: RemoteAccount[] = [
+      {
+        account_ref: "ref_remote_work",
+        device_name: "linux-box",
+        host: "claude-code",
+        account_label: "work-remote",
+        quota: {
+          state: "known",
+          level: "near",
+          source: "statusline",
+          observed_at: "2026-12-24T11:50:00Z",
+          windows: [{ group: null, name: "five_hour", used_percent: 87, resets_at: null }],
+        },
+      },
+    ];
+
+    const expectedObsSameDay = formatQuotaObservedAt("2026-12-24T11:55:00Z", now);
+    assert.match(expectedObsSameDay, /^\d{2}:\d{2}$/, "same-day observed_at formats as HH:MM");
+    const prevDayIso = new Date(now - 36 * 3600_000).toISOString();
+    assert.match(
+      formatQuotaObservedAt(prevDayIso, now),
+      /^\d{2}-\d{2} \d{2}:\d{2}$/,
+      "cross-day same-year observed_at includes MM-DD",
+    );
+    assert.equal(formatQuotaResetShort("2026-12-24T14:30:00Z", now), "resets in 2h30m");
+    assert.equal(
+      formatQuotaResetShort("2026-12-24T11:00:00Z", now),
+      "from before reset",
+      "past resets_at must say from before reset, never resets soon",
+    );
+
+    // 99.6 with level: "near" must stay level === "near" AND display 99% (never rounded to 100% / "at")
+    const knownNorm = normalizeAccountQuota(localAccts[0]?.quota, now);
+    assert.equal(knownNorm?.usedPct, 99, "99.6 must not round up to 100%");
+    assert.equal(knownNorm?.summary, "99%");
+    assert.equal(
+      knownNorm?.level,
+      "near",
+      "must trust local process level as-is without overriding",
+    );
+    assert.equal(knownNorm?.observedLabel, expectedObsSameDay);
+    assert.ok(
+      knownNorm?.detail.includes("weekly 99%") &&
+        knownNorm?.detail.includes("five_hour 45% (from before reset)") &&
+        knownNorm?.detail.includes(`as of ${expectedObsSameDay}`),
+    );
+
+    const limNorm = normalizeAccountQuota(localAccts[1]?.quota, now);
+    assert.equal(limNorm?.state, "limited");
+    assert.equal(limNorm?.level, "at");
+    assert.equal(limNorm?.usedPct, null, "limited state has no measured percentage");
+    assert.equal(limNorm?.summary, "limited");
+    assert.equal(limNorm?.observedLabel, formatQuotaObservedAt("2026-12-24T11:48:00Z", now));
+
+    const matchedRef = matchLocalAccountQuota(
+      "claude-code",
+      null,
+      "ref_work",
+      localAccts as never,
+      now,
+    );
+    assert.equal(matchedRef?.usedPct, 99);
+
+    // RemoteAccount matching surfaces remote device account percentage cleanly
+    const poolsWithRemote = accountQuotaPools(
+      [remoteNearSeat],
+      "alice",
+      [...localAccts, ...remoteAccts] as never,
+      now,
+    );
+    assert.equal(poolsWithRemote[0]?.usedPct, 87);
+    assert.equal(poolsWithRemote[0]?.level, "near");
+    assert.equal(
+      poolsWithRemote[0]?.observedLabel,
+      formatQuotaObservedAt("2026-12-24T11:50:00Z", now),
+    );
+
+    // 5. Blocked seat with no priority given has priority === null in attentionLane (never defaulted to P1)
+    const blockedNoPriority: SeatSignals = {
+      question: {
+        kind: "permission",
+        tool: "Bash",
+        text: "Approve command?",
+        options: null,
+        since: "2026-12-24T11:59:00Z",
+      },
+      context: { state: "unknown", reason: "not_read" },
+      background: { state: "unknown", reason: "not_read" },
+      quota_level: "ok",
+    };
+    const lay = territoryLayout({
+      objects: [
+        { seat: "hub", user: "alice", state: "idle", instance: "i0", signals: unknownSignals },
+        { seat: "s1", user: "alice", state: "blocked", instance: "i1", signals: blockedNoPriority },
+        { seat: "s2", user: "alice", state: "idle", instance: "i2", signals: unknownSignals },
+        { seat: "s3", user: "alice", state: "idle", instance: "i3", signals: unknownSignals },
+        { seat: "s4", user: "alice", state: "idle", instance: "i4", signals: unknownSignals },
+        { seat: "s5", user: "alice", state: "idle", instance: "i5", signals: unknownSignals },
+      ],
+      rules: { version: 2, star: { hub: "hub" } },
+      localDevice: "mac-mini",
+      me: "alice",
+      width: 1100,
+    });
+    const blockedLaneItem = lay.attentionLane?.items.find((it) => it.seat === "s1");
+    assert.ok(blockedLaneItem !== undefined, "blocked seat appears in attention lane");
+    assert.equal(
+      blockedLaneItem.priority,
+      null,
+      "blocked seat without priority must not default to P1",
+    );
+  });
+
+  it("prefers account_label over full config_dir path while preserving accountPath for tooltips (#649)", () => {
+    const now = Date.parse("2026-12-24T12:00:00Z");
+    const liveAccounts: AccountStatus[] = [
+      {
+        account_ref: "acct_work",
+        host: "claude-code",
+        account_label: "work",
+        config_dir: "/Users/alice/.claude-work",
+        quota: {
+          state: "known",
+          level: "near",
+          source: "statusline",
+          observed_at: "2026-12-24T11:55:00Z",
+          windows: [
+            {
+              group: null,
+              name: "five_hour",
+              used_percent: 84,
+              resets_at: "2026-12-24T14:00:00Z",
+            },
+          ],
+        },
+      },
+      {
+        account_ref: "acct_personal",
+        host: "claude-code",
+        account_label: "personal",
+        config_dir: "/Users/alice/.claude-personal",
+        quota: {
+          state: "known",
+          level: "ok",
+          source: "statusline",
+          observed_at: "2026-12-24T11:56:00Z",
+          windows: [
+            {
+              group: null,
+              name: "five_hour",
+              used_percent: 22,
+              resets_at: "2026-12-24T15:00:00Z",
+            },
+          ],
+        },
+      },
+    ];
+    const remoteAccounts: RemoteAccount[] = [
+      {
+        account_ref: "acct_remote_lab",
+        host: "codex",
+        device_name: "lab-linux",
+        account_label: "lab-codex",
+        quota: {
+          state: "known",
+          level: "ok",
+          source: "codex",
+          observed_at: "2026-12-24T11:57:00Z",
+          windows: [{ group: null, name: "five_hour", used_percent: 31, resets_at: null }],
+        },
+      },
+    ];
+
+    const objs = new Map<string, Record<string, unknown>>([
+      [
+        "s-work",
+        {
+          seat: "s-work",
+          user: "alice",
+          host: "claude-code",
+          account: "/Users/alice/.claude-work",
+          account_label: "work",
+          account_ref: "acct_work",
+          state: "working",
+          instance: "i1",
+          signals: {
+            question: null,
+            context: { state: "unknown", reason: "not_read" },
+            background: { state: "unknown", reason: "not_read" },
+            quota_level: "at",
+          },
+        },
+      ],
+      [
+        "s-personal",
+        {
+          seat: "s-personal",
+          user: "alice",
+          host: "claude-code",
+          // Even when the seat carries only the full path, matched AccountStatus supplies account_label.
+          account: "/Users/alice/.claude-personal",
+          account_ref: "acct_personal",
+          state: "idle",
+          instance: "i2",
+        },
+      ],
+      [
+        "s-remote",
+        {
+          seat: "s-remote",
+          user: "alice",
+          host: "codex",
+          device_name: "lab-linux",
+          account: null,
+          account_label: null,
+          account_ref: "acct_remote_lab",
+          state: "idle",
+          instance: null,
+        },
+      ],
+    ]);
+
+    const allAccts = [...liveAccounts, ...remoteAccounts];
+    const pools = accountQuotaPools(objs.values(), "alice", allAccts as never, now);
+    const workPool = pools.find((p) => p.id === "claude-code|acct_work");
+    const personalPool = pools.find((p) => p.id === "claude-code|acct_personal");
+    const remotePool = pools.find((p) => p.id === "codex|acct_remote_lab");
+    assert.equal(workPool?.label, "work");
+    assert.equal(workPool?.accountPath, "/Users/alice/.claude-work");
+    assert.equal(personalPool?.label, "personal");
+    assert.equal(personalPool?.accountPath, "/Users/alice/.claude-personal");
+    assert.equal(remotePool?.label, "lab-codex");
+    assert.equal(remotePool?.accountPath, null);
+
+    const graph = sharedResourceGraph(
+      [{ line: "alpha", objects: objs }],
+      "mac-mini",
+      "alice",
+      allAccts as never,
+      now,
+    );
+    const qWork = graph.quotas.find((q) => q.id === "quota:claude-code|acct_work");
+    const qPersonal = graph.quotas.find((q) => q.id === "quota:claude-code|acct_personal");
+    const qRemote = graph.quotas.find((q) => q.id === "quota:codex|acct_remote_lab");
+    assert.equal(qWork?.label, "work");
+    assert.equal(qWork?.accountPath, "/Users/alice/.claude-work");
+    assert.equal(qPersonal?.label, "personal");
+    assert.equal(qPersonal?.accountPath, "/Users/alice/.claude-personal");
+    assert.equal(qRemote?.label, "lab-codex");
+    assert.equal(qRemote?.accountPath, undefined);
+
+    const lay = constellationLayout({
+      islands: [],
+      devices: graph.devices,
+      quotas: graph.quotas,
+      width: 1100,
+      height: 620,
+    });
+    assert.equal(
+      lay.quotas.find((q) => q.id === "quota:claude-code|acct_work")?.accountPath,
+      "/Users/alice/.claude-work",
+    );
+
+    const attn = attentionItems(objs, new Map(), "mac-mini");
+    const quotaAlert = attn.find((a) => a.kind === "quota");
+    assert.equal(quotaAlert?.title, "s-work · work");
   });
 });

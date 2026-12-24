@@ -1320,12 +1320,19 @@ describe("gathering what is pushed (4.6)", () => {
   // Fails if a turn that does not end (someone is waited for) keeps the messages for good, or
   // only the first kind goes when the time is up.
   it("a turn that does not end: they go when the time is up, every kind", async (t) => {
-    const r = await rig(t, { idle: 0, busy: 1000 });
+    const r = await rig(t, { idle: 0, busy: LONG });
     r.at.state = "blocked";
-    const start = Date.now();
     const now = await r.send("n", "now");
-    await sleep(500);
     const turn = await r.send("t", "turn");
+    await sleep(50);
+    assert.equal(r.pushed.length, 0);
+    // The first one's time is up in a moment; the second's own a minute later, so that it goes only
+    // along with the first, however slow the computer is.
+    raw(r.w.store)
+      .prepare("UPDATE deliveries SET queued_at = ? WHERE message_id = ?")
+      .run(new Date(Date.now() - LONG + 200).toISOString(), now);
+    r.d.pushFor("default", "dev");
+    assert.equal(r.pushed.length, 0, "not before");
     await until(() => r.pushed.length === 2);
     assert.deepEqual(
       r.pushed.map((p) => [p.mode, p.ids]),
@@ -1333,12 +1340,6 @@ describe("gathering what is pushed (4.6)", () => {
         ["now", [now]],
         ["turn", [turn]],
       ],
-    );
-    const waited = r.pushed.map((p) => p.at - start);
-    // On its own the second would go at 1500 ms.
-    assert.ok(
-      waited.every((ms) => ms >= 990 && ms < 1450),
-      `after ${waited} ms`,
     );
   });
 
