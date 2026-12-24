@@ -664,6 +664,16 @@ describe("a person on a shared line (0042)", () => {
     const here = ok(await s.op.request("msg.publish", { subject: "seat.b-dev", body: "x" }));
     assert.deepEqual(await state(here["id"]), { state: "taken" });
     assert.equal(code(await dev.request("msg.sent", { message_id: refused })), "not_allowed");
+    // Not among those this process gave to the hub: not said to be there. And one that never went.
+    const id = "01JK0000000000000000000009";
+    const lone = { ...person(BOB, id, "seat.b-two") };
+    s.store.transaction(() => s.store.acceptInTransaction(lone, []));
+    assert.deepEqual(await state(id), { state: "unknown" });
+    (s.local.messages as NonNullable<LocalProcess["messages"]>).relayOutcome({
+      kind: "expired",
+      message: lone,
+    });
+    assert.deepEqual(await state(id), { state: "refused", reason: "expired" });
     const seats = ok(await dev.request("msg.publish", { subject: "seat.b-two", body: "x" }));
     assert.equal(code(await s.op.request("msg.sent", { message_id: seats["id"] })), "not_found");
   });

@@ -163,7 +163,7 @@ export async function settled(
       );
       return;
     }
-    if (Date.now() >= end) {
+    if (r.state === "unknown" || Date.now() >= end) {
       ctx.stderr.write("batolin: accepted here; the hub has not answered yet, see batolin log\n");
       return;
     }

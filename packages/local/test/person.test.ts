@@ -325,6 +325,9 @@ describe("batolin send by a person", () => {
     const slow = await wait(Array(20).fill(waiting));
     assert.equal(slow.failed, null);
     assert.match(slow.err, /accepted here; the hub has not answered yet, see batolin log/);
+    const forgot = await wait([{ state: "unknown" }]);
+    assert.deepEqual([forgot.failed, forgot.asked], [null, 1]);
+    assert.match(forgot.err, /accepted here; .* see batolin log/);
     const off = await wait([{ state: "waiting", connected: false }]);
     assert.equal(off.asked, 1, "nothing to wait for");
     assert.match(off.err, /cannot be reached now/);

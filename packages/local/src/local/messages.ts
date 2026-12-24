@@ -162,8 +162,8 @@ function notifyAsked(value: unknown, caller: { kind: string; name: string }, sub
   return true;
 }
 
-/** How many of a person's refused messages msg.sent can tell of: it is asked right after. */
-const REFUSED_KEPT = 256;
+/** How many of a person's messages msg.sent can tell of: it is asked right after. */
+const OF_PERSON_KEPT = 256;
 
 /** What msg.publish needs of the relay (5.3 "谁决定一条消息投给谁"). */
 export interface RelayPort {
@@ -319,13 +319,26 @@ export class Messages {
 
   // ---- msg.sent ----
 
-  /** What the relay refused of a person's messages, lately: no notice tells a person of it. */
-  private readonly refusedOfPerson = new Map<string, string>();
+  /**
+   * A person's messages given to the relay since this process started, the last ones: why each did
+   * not go, or null (none known). No notice tells a person of it.
+   */
+  private readonly ofPerson = new Map<string, string | null>();
+
+  /** Kept of a person's message `id`: given to the relay (null), or why it did not go. */
+  private noteOfPerson(id: string, reason: string | null): void {
+    const [oldest] = this.ofPerson.keys();
+    if (oldest !== undefined && !this.ofPerson.has(id) && this.ofPerson.size >= OF_PERSON_KEPT) {
+      this.ofPerson.delete(oldest);
+    }
+    this.ofPerson.set(id, reason);
+  }
 
   /**
    * msg.sent (4.14, 0042): what became of a person's message on its way to another computer. An
    * operator asks, as no seat of theirs is told: `waiting` for the hub's answer (`connected`:
-   * whether it can come now), `taken`, or `refused` with its reason.
+   * whether it can come now), `taken`, `refused` with its reason (never sent, too: `expired`,
+   * `not_sent`), or `unknown`: given to it before this process started, or too long ago.
    */
   private sent(ctx: RequestContext): unknown {
     const { caller } = ctx;
@@ -336,11 +349,14 @@ export class Messages {
     if (m === null || m.line !== caller.line || m.from.kind !== "person") {
       throw new ProtocolError("not_found", `no message ${id} of yours`);
     }
-    const reason = this.refusedOfPerson.get(id);
-    if (reason !== undefined) return { state: "refused", reason };
-    return this.o.store.cloudLines.outbox().some((i) => i.messageId === id)
-      ? { state: "waiting", connected: this.o.relay?.connected() === true }
-      : { state: "taken" };
+    const reason = this.ofPerson.get(id);
+    if (typeof reason === "string") return { state: "refused", reason };
+    if (this.o.store.cloudLines.outbox().some((i) => i.messageId === id)) {
+      return { state: "waiting", connected: this.o.relay?.connected() === true };
+    }
+    // Delivered to a seat here, it was never the relay's to take.
+    const here = this.o.store.messaging.deliveriesOf(id).length > 0;
+    return { state: reason === null || here ? "taken" : "unknown" };
   }
 
   // ---- msg.publish ----
@@ -677,6 +693,7 @@ export class Messages {
         deliveries.map((d) => d.seat),
       );
     }
+    if (!accepted.duplicate && relayed && person) this.noteOfPerson(message.id, null);
     if (!accepted.duplicate && relayed) relay?.sent();
     // 4.10: said to whoever sends to a seat here; one elsewhere spends that device's wake-ups.
     const near =
@@ -1621,11 +1638,7 @@ export class Messages {
         from: m.from,
         reason: `the relay refused it: ${reason}`,
       });
-      if (m.from.kind === "person") {
-        const [oldest] = this.refusedOfPerson.keys();
-        if (this.refusedOfPerson.size >= REFUSED_KEPT) this.refusedOfPerson.delete(oldest ?? "");
-        this.refusedOfPerson.set(m.id, reason);
-      }
+      if (m.from.kind === "person") this.noteOfPerson(m.id, reason);
       if (seat !== null) {
         this.sendNotice(m.line, rules, {
           kind: "message_rejected",
@@ -1649,6 +1662,7 @@ export class Messages {
         // Which way it was left: the cloud (its cache forgotten), or its line (0035).
         reason: o.why ?? "left_cloud",
       });
+      if (m.from.kind === "person") this.noteOfPerson(m.id, "not_sent");
       if (seat !== null) {
         this.sendNotice(m.line, rules, {
           kind: "not_sent",
@@ -1670,6 +1684,7 @@ export class Messages {
         from: m.from,
         reason: "not sent to the relay within the line's retention",
       });
+      if (m.from.kind === "person") this.noteOfPerson(m.id, "expired");
       if (seat !== null) {
         this.sendNotice(m.line, rules, {
           kind: "expired",
