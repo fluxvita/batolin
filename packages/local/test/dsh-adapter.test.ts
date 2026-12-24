@@ -51,7 +51,8 @@ function home(t: TestContext): string {
 async function rig(
   t: TestContext,
   answer: (op: string, params: Record<string, unknown>) => unknown,
-  over: Partial<DshOptions> = {},
+  // `accounts`: when the local process says which they are; at once if not given.
+  { accounts, ...over }: Partial<DshOptions> & { accounts?: Promise<void> } = {},
 ) {
   const sent: { op: string; params: Record<string, unknown> }[] = [];
   let closed: () => void = () => {};
@@ -61,6 +62,7 @@ async function rig(
       return answer(op, params);
     },
     attach: async (onEvent) => {
+      await accounts;
       await onEvent({ event: "instances", instances: [], scan: [{}] });
     },
     closed: new Promise((resolve) => {
@@ -839,13 +841,14 @@ test("the plugin back in the middle of a scan: pushes only after the next", asyn
   assert.deepEqual(pushes(p), ["", "now,turn"]);
 });
 
-test("a plugin of a DSH_HOME not taken in is refused", async (t) => {
+test("a plugin of a DSH_HOME not taken in is disconnected, unanswered", async (t) => {
   const { connect } = await import("node:net");
   const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
   await rig(t, () => ({}), { pluginSocket: sock });
   const socket = connect(sock);
   t.after(() => socket.destroy());
   let got = "";
+  const closed = new Promise<void>((res) => socket.once("close", () => res()));
   socket.setEncoding("utf8");
   socket.on("data", (d: string) => {
     got += d;
@@ -854,8 +857,8 @@ test("a plugin of a DSH_HOME not taken in is refused", async (t) => {
   socket.write(
     `${JSON.stringify({ type: "hello", version: "0.0.0", dsh_home: "/elsewhere", profile: "web", pid: 1 })}\n`,
   );
-  for (let i = 0; i < 200 && !got.includes("\n"); i++) await new Promise((x) => setTimeout(x, 2));
-  assert.match(got, /"ok":false/);
+  await closed;
+  assert.equal(got, "");
 });
 
 // Fails if a batolin-started session under another DSH_HOME is looked for under the adapter's
@@ -1117,53 +1120,6 @@ test("an account taken out: its plugin is closed and its sessions no longer list
   assert.deepEqual(listed, []);
 });
 
-// Fails if, before the local process has said which accounts are taken in (no scan list yet), a
-// plugin of the adapter's own default DSH_HOME is taken for an account.
-test("no scan list yet: no account, a plugin is refused", async (t) => {
-  const { connect } = await import("node:net");
-  const dir = mkdtempSync(join(tmpdir(), "bl-dshp-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const sock = join(dir, "dsh-plugin.sock");
-  const adapter = new DshAdapter({
-    connect: () => new Promise(() => {}),
-    version: "0.0.0",
-    pid: 1,
-    log: () => {},
-    env: { DSH_HOME: dir, HOME: "/nonexistent" },
-    pluginSocket: sock,
-  });
-  const running = adapter.run();
-  t.after(async () => {
-    adapter.stop();
-    await running;
-  });
-  let socket: ReturnType<typeof connect> | null = null;
-  for (let i = 0; i < 200 && socket === null; i++) {
-    try {
-      const s = connect(sock);
-      await new Promise<void>((res, rej) => {
-        s.once("connect", () => res());
-        s.once("error", rej);
-      });
-      socket = s;
-    } catch {
-      await new Promise((x) => setTimeout(x, 5));
-    }
-  }
-  assert.ok(socket);
-  t.after(() => socket?.destroy());
-  let got = "";
-  socket.setEncoding("utf8");
-  socket.on("data", (d: string) => {
-    got += d;
-  });
-  socket.write(
-    `${JSON.stringify({ type: "hello", version: "0.0.0", dsh_home: dir, profile: "web", pid: 1 })}\n`,
-  );
-  for (let i = 0; i < 200 && !got.includes("\n"); i++) await new Promise((x) => setTimeout(x, 2));
-  assert.match(got, /"ok":false/);
-});
-
 // --- signals (4.11 "dsh", 4.14 observed.question and context_window) ----------------------------
 
 test("contextOf: input and the cached part over the window; null without an input count", () => {
@@ -1281,7 +1237,10 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
       if (params["subject"] === "seat.nobody") {
         throw new RequestError("unknown_name", "no seat nobody on line default");
       }
-      return { id: "01JABCDEFGHJKMNPQRSTVWXYZ0" };
+      // As msg.publish answers: each seat it goes to.
+      const to = params["reply_to"] === undefined ? ["orch", "dev"] : ["orch"];
+      const deliveries = to.map((seat) => ({ seat, mode: "turn" }));
+      return { id: "01JABCDEFGHJKMNPQRSTVWXYZ0", deliveries };
     }
     return {};
   });
@@ -1318,8 +1277,10 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
   });
   const sent = await publish({ session_id: S2, action: "send", to: "orch", text: "hi" });
   assert.equal(sent["id"], "01JABCDEFGHJKMNPQRSTVWXYZ0");
-  await publish({ session_id: S2, action: "send", to: "topic.build", text: "hi" });
-  await publish({ session_id: S2, action: "reply", id: "WXYZ0", text: "done" });
+  const several = await publish({ session_id: S2, action: "send", to: "topic.build", text: "hi" });
+  const reply = await publish({ session_id: S2, action: "reply", id: "WXYZ0", text: "done" });
+  // Whom it went to, for the tool's card: one seat, never a guess among several.
+  assert.deepEqual([reply["to"], several["to"]], ["orch", undefined]);
   const asked = p.ops("adapter.publish").map((o) => o.params);
   assert.deepEqual(asked, [
     { line: "default", seat: "review", instance: "2.1", subject: "seat.orch", body: "hi" },
@@ -1478,6 +1439,47 @@ test("a plugin of another version: its sessions may be open, while its dsh runs"
   assert.equal((await ask("u2", { action: "join", seat: "team:dev" }))["may_be_open"], true);
   start = "Wed Dec 23 11:00:00 2026";
   assert.equal(await doubted(), undefined, "ended, its id another's");
+});
+
+// Fails if a plugin that connects as the adapter comes up, before it knows the accounts, is told it
+// is refused (it would not try again until its dsh starts again) or is not heard afterwards.
+test("a plugin there before the accounts are known: not refused, heard once they are", async (t) => {
+  const { connect } = await import("node:net");
+  const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
+  t.after(() => rmSync(dirname(sock), { recursive: true, force: true }));
+  let known = () => {};
+  const accounts = new Promise<void>((r) => {
+    known = r;
+  });
+  const logs: string[] = [];
+  const log = (l: string) => logs.push(l);
+  const r = await rig(t, () => ({}), { pluginSocket: sock, accounts, log });
+  const got: string[] = [];
+  /** As the plugin: tries until it is answered. */
+  const tries = async () => {
+    for (let i = 0; i < 300 && got.length === 0; i++) {
+      const socket = connect(sock);
+      socket.on("data", (d) => got.push(d.toString()));
+      const over = new Promise<void>((res) => socket.once("close", () => res()));
+      socket.on("error", () => {});
+      const hello = { type: "hello", version: "0.0.0", dsh_home: r.dshHome, pid: 7 };
+      socket.on("connect", () => socket.write(`${JSON.stringify(hello)}\n`));
+      t.after(() => socket.destroy());
+      await Promise.race([over, new Promise((x) => setTimeout(x, 200))]);
+      await new Promise((x) => setTimeout(x, 10));
+    }
+  };
+  const trying = tries();
+  await new Promise((x) => setTimeout(x, 80));
+  assert.deepEqual(got, [], "no answer while the accounts are not known");
+  known();
+  await trying;
+  assert.match(got[0] ?? "", /"ok":true/);
+  assert.deepEqual(
+    logs.filter((l) => /not a dsh account/.test(l)),
+    [],
+    "nor said to doctor to be none",
+  );
 });
 
 // Fails if a session batolin launched, reported by the plugin as well, may publish through the

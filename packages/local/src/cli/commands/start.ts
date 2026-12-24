@@ -13,7 +13,7 @@
 // 3. The current line: asked for, its default rules file written when it is a line here without
 //    one (line init), set as the current line (line use).
 // 4. doctor.
-// 5. What next: rename each session to <line>:<name>.
+// 5. What next: each session joins the line, or is renamed to <line>:<name>.
 //
 // Not in a terminal it asks nothing: --yes, --account, --line instead. Operators only.
 
@@ -76,6 +76,7 @@ import {
   isOlder,
   isUpdating,
   pluginVersion,
+  profileNames,
   putBack,
   putPlugin,
   setUpdating,
@@ -1207,7 +1208,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       if (hint) say(`Several computers used together: ${SEVERAL}`);
       if (!stopped)
         say(
-          `Next: in each session (other accounts' too), rename it to ${lineNow}:<name> (in Claude Code, /rename ${lineNow}:<name>); in a session, batolin guide shows how to use batolin.`,
+          `Next: in each session (other accounts' too), say "join batolin's line ${lineNow} as <name>", or rename it to ${lineNow}:<name> (in Claude Code, /rename ${lineNow}:<name>); in a session, batolin guide shows how to use batolin.`,
         );
       const json = {
         local: { pid: status.pid, version: status.version, replaced },
@@ -1580,21 +1581,7 @@ async function dshProfiles(
   },
 ): Promise<DshPluginStep> {
   const profilesDir = join(o.dshHome, "profiles");
-  let names: string[] = [];
-  try {
-    names = readdirSync(profilesDir)
-      .filter((n) => PROFILE_NAME.test(n))
-      .filter((n) => {
-        try {
-          return lstatSync(join(profilesDir, n)).isDirectory();
-        } catch {
-          return false;
-        }
-      })
-      .sort();
-  } catch {
-    // No profiles yet.
-  }
+  const names = profileNames(o.dshHome);
   for (const n of o.named) {
     if (!names.includes(n))
       throw new UsageError(`${o.dshHome} has no profile ${n}: start dsh with it once first`);

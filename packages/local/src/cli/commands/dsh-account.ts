@@ -11,7 +11,15 @@
 // not take this plugin.
 
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { PLUGIN_PACKAGE, pluginFiles } from "../../adapters/dsh/plugin-files.ts";
@@ -119,6 +127,30 @@ export function runDsh(
 /** How long making a profile may take (4.13 "dsh 的专用 profile": 60 s, initial value). */
 export const PROFILE_TIMEOUT_MS = 60_000;
 
+/**
+ * The profiles of a dsh account, by dsh's own rule: a directory with a package.json (dsh writes it
+ * when it makes one), node_modules, which dsh links its packages in, never.
+ */
+export function profileNames(dshHome: string): string[] {
+  const dir = join(dshHome, "profiles");
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return []; // None yet.
+  }
+  return names
+    .filter((n) => PROFILE_NAME.test(n))
+    .filter((n) => {
+      try {
+        return lstatSync(join(dir, n)).isDirectory() && existsSync(join(dir, n, "package.json"));
+      } catch {
+        return false;
+      }
+    })
+    .sort();
+}
+
 /** Whether `<dshHome>/profiles/<profile>` is there. */
 export function hasDshProfile(dshHome: string, profile: string): boolean {
   return isDir(join(dshHome, "profiles", profile));
@@ -145,7 +177,7 @@ export async function createDshProfile(
     PROFILE_TIMEOUT_MS,
   );
   if (r.code !== 0) {
-    return `dsh did not make profile ${profile} (exit ${r.code ?? "none"}): ${r.output.trim().split("\n")[0] ?? ""}`;
+    return `dsh did not make profile ${profile} (exit ${r.code ?? "none"}): ${lastSaid(r.output)}`;
   }
   return hasDshProfile(dshHome, profile)
     ? null
@@ -166,12 +198,27 @@ export async function dshVersion(
   };
 }
 
-/** What dsh said of its failure, on one line: it goes into a line of ours. */
+/**
+ * The sentence for a person in what a program printed as it failed: the last error's message, when
+ * Node.js printed it with its source and stack; else all of it, on one line. Empty when it said
+ * nothing.
+ */
+export function lastSaid(output: string): string {
+  const lines = output
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "" && !/^at .+(:\d+:\d+\)?|\(native\)|<anonymous>\)?)$/.test(l));
+  const errors = lines.flatMap((l) => {
+    const m = /^(?:Uncaught |\[cause\]: )?(?:\w*Error|AggregateError)(?: \[\w+\])?: (.+)$/.exec(l);
+    return m === null ? [] : [(m[1] as string).replace(/ \{$/, "")];
+  });
+  const plain = lines.filter((l) => !/^Node\.js v\d|^[\^~{}[\],;]+$/.test(l));
+  return (errors.at(-1) ?? plain.join(" ")).slice(0, 400);
+}
+
+/** What dsh said of its failure: it goes into a line of ours. */
 const saidBy = (r: { code: number | null; output: string }) =>
-  r.output
-    .trim()
-    .replace(/\s*\n\s*/g, " ")
-    .slice(0, 400) || `dsh exited ${r.code}`;
+  lastSaid(r.output) || `dsh exited ${r.code}`;
 
 /** Takes batolin's plugin out of a profile with dsh's own command; null, or what went wrong. */
 export async function removePlugin(
