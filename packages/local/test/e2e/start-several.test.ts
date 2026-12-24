@@ -13,7 +13,7 @@ import { CHECK_CODE, cloud, seat, seats } from "./steps.ts";
 const DOWN = "\x1b[B";
 /** The first question, answered with its `n`th choice (0: not now). */
 const several = (n: number): Answer => ({
-  when: /Several computers used together\?\n(.*\n){3}$/,
+  when: /Several computers used together\?\n(.*\n){4}$/,
   type: DOWN.repeat(n),
 });
 /** A passphrase asked; what is said beside the prompt may come after it. */
