@@ -1425,6 +1425,18 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
     assert.ok(r.pushed.at(-1)?.ids.includes(b));
   });
 
+  // Fails if stop() leaves the wait after a failed attempt, or that for more messages, behind.
+  it("stopped: nothing waits any more", async (t) => {
+    const r = await rig(t, [60_000]);
+    const waits = r.d as unknown as Record<"retrying" | "gathering", Map<string, unknown>>;
+    await r.send("a");
+    await until(() => r.pushed.length === 1);
+    await r.fail();
+    assert.equal(waits.retrying.size, 1);
+    r.d.stop();
+    assert.equal(waits.retrying.size + waits.gathering.size, 0);
+  });
+
   // Fails if a later message goes ahead of the one that waits to be tried again.
   it("the order is kept: a later one waits too, and goes along", async (t) => {
     const r = await rig(t, [300, 300]);
