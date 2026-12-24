@@ -93,6 +93,8 @@ export const CHANGES: ReadonlySet<string> = new Set([
   "seat.enter",
   "seat.add",
   "seat.remove",
+  // A person's message to a seat (0042): the local process holds it to that.
+  "msg.publish",
 ]);
 
 /**

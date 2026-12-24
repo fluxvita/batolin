@@ -183,11 +183,12 @@ The keys of a line's rules
   star         {"hub": "<seat>"}: seats other than the hub may send to seat.<hub> only, as far
                as seat. subjects go.
   seats        rules by group of seats ("match": names), all those a seat matches together:
-                 publish     allow and deny lists of subjects (default allow: seat.* and t.>)
+                 publish     allow and deny lists of subjects (default allow: seat.*, t.> and
+                             person.*, by which a seat answers the person who writes to it)
                  subscribe   allow and deny lists (default allow: t.> and $sys.seat.*)
                  caps        the most a subject's messages may interrupt the seat: now, turn,
                              passive or hold
-                 limits      seat_hour and sender_seat_hour, tightening only
+                 limits      seat_hour, sender_seat_hour and person_seat_hour, tightening only
   subscriptions  static subscriptions: {"seat", "subject", "fallback"}.
   limits       seat_hour, sender_seat_hour, line_external_day, line_day, queue_messages and
                queue_bytes; those not written take their initial values.
@@ -195,6 +196,9 @@ The keys of a line's rules
   devices      (version 2, a shared line) which device alone may register which names.
   grants, open (version 3, a line with collaborators) what each collaborator's names may do,
                and which messages may cross between users.
+  person.*, person_seat_hour (version 4) in a publish list, that a seat may answer its person
+               where the list is written out; in limits, how often the person's own messages
+               may wake each seat an hour (30 when not written).
   Subjects are words between dots: "*" matches one word, ">" the rest. seat.<name> is a seat's
   own inbox; threads start with t.
 

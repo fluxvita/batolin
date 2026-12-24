@@ -52,6 +52,14 @@ describe("rulesDocument", () => {
     );
   });
 
+  // Fails if rules of version 4 leave a person's limit out, or say it cannot be written.
+  it("version 4: a person's limit written out with the others", () => {
+    const r = rulesDocument({ ...DEFAULT_RULES, version: 4 });
+    assert.deepEqual(r.rules, { version: 4, limits: INITIAL_LIMITS });
+    const its = r.defaulted.find((d) => d.path === "/limits/person_seat_hour");
+    assert.deepEqual(its, { path: "/limits/person_seat_hour", written: true });
+  });
+
   // Fails if a document with every kind of key does not read back as the same rules (only the
   // limits filled in), or a key written is reported defaulted.
   it("reads back as the same rules", () => {

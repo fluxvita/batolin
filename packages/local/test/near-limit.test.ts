@@ -168,3 +168,10 @@ describe("through a local process", () => {
     assert.deepEqual([again["duplicate"], "near_limit" in again], [true, false]);
   });
 });
+
+// Fails if a seat (by batolin reply, or a host's tool: both say these) is not told that its answer to
+// its person stays on this computer.
+it("an answer kept here: said", () => {
+  assert.match(sentNotes({ kept_here: true }, "ops").join(), /kept on this computer only/);
+  assert.deepEqual(sentNotes({ kept_here: false }, "ops"), []);
+});

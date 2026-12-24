@@ -11,7 +11,15 @@ import { encodeSegment, LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects
 import { RequestError } from "../../client.ts";
 import { type Command, UsageError } from "../command.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
-import { asWhom, bodyOrRefused, emitSent, type SentResult, whereAnswered } from "./send.ts";
+import {
+  asWhom,
+  bodyOrRefused,
+  emitSent,
+  type SentResult,
+  sayNoAnswer,
+  settled,
+  whereAnswered,
+} from "./send.ts";
 
 /** Where an answer goes: the sending seat's inbox, or the person's subject; null: it takes none. */
 function answered(
@@ -60,6 +68,7 @@ export const reply: Command = {
       });
     }
     const body = bodyOrRefused(await ctx.readStdin());
+    if (from?.kind === "seat") await sayNoAnswer(ctx, client, from.name ?? "");
     let result: SentResult;
     try {
       result = (await client.request(
@@ -82,8 +91,9 @@ export const reply: Command = {
       }
       throw err;
     }
+    if (from?.kind === "seat") await settled(ctx, client, result, from.name ?? "");
     emitSent(ctx, client, result);
-    whereAnswered(ctx, client);
+    await whereAnswered(ctx, client, result.id);
     return values["listen"] === true ? listenHere(ctx, true) : undefined;
   },
 };

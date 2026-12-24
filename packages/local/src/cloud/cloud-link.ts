@@ -95,6 +95,8 @@ export interface Link {
   connectNow(): void;
   /** A LAN hub's `hub` in the last hello reply (0040, CloudConnection). */
   hubOfHello?(): unknown;
+  /** Whether the last hello reply says messages from and to people are taken (0042). */
+  takesPeople?(): boolean;
   /** Dropped and made again after `afterMs` at the least, backing off (CloudConnection). */
   reconnectLater?(why: string, afterMs: number): void;
   /**
@@ -603,6 +605,11 @@ export class CloudLink {
     const link = this.current?.link;
     // Kept apart: null (no reply yet) and undefined (a reply without `hub`).
     return link?.hubOfHello === undefined ? null : link.hubOfHello();
+  }
+
+  /** Whether the hub said, on the last connection, that it takes people's messages (0042). */
+  takesPeople(): boolean {
+    return this.current?.link?.takesPeople?.() === true;
   }
 
   status(): CloudStatus {

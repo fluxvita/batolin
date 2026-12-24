@@ -8,11 +8,12 @@
 // (it is a source's to send: batolin publish).
 
 import { MODES } from "@fluxvita/batolin-protocol/rules.ts";
-import { LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
-import type { Client } from "../../client.ts";
+import { encodeSegment, LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
+import { type Client, RequestError } from "../../client.ts";
 import { type Sent, sentNotes } from "../../near-limit.ts";
 import { type Command, type CommandContext, UsageError } from "../command.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
+import { visible } from "../picker.ts";
 
 interface Delivery {
   seat: string;
@@ -33,6 +34,8 @@ export function bodyOrRefused(body: string): string {
 export interface SentResult extends Sent {
   id: string;
   duplicate: boolean;
+  /** Given to the hub for other computers (4.14). */
+  relayed?: boolean;
   deliveries: Delivery[];
   /** Its sender will be told how it ended (4.14). Absent from a batolin that does not know it. */
   notify?: true;
@@ -72,17 +75,123 @@ export function asWhom(
   );
 }
 
-/** Tells a person at a terminal where the answer will be: no session of theirs is told of it. */
-export function whereAnswered(
-  ctx: Pick<CommandContext, "stderr" | "json">,
-  client: Pick<Client, "caller">,
-): void {
+/**
+ * Tells a person at a terminal where the answer will be: no session of theirs is told of it. On a
+ * line shared with other computers they have a subject of their own, which the message sent says.
+ */
+export async function whereAnswered(
+  ctx: Pick<CommandContext, "stderr" | "json" | "signal">,
+  client: Pick<Client, "caller" | "request">,
+  id: string,
+): Promise<void> {
   const { caller } = client;
   if (caller.kind !== "operator" || ctx.json) return;
   if ((ctx.stderr as { isTTY?: boolean }).isTTY !== true) return;
+  let user: string | null = null;
+  try {
+    const p = { message_id: id, as: "object", mark_read: false };
+    const m = (await client.request("msg.get", p, { signal: ctx.signal })) as {
+      from?: { user?: string | null };
+    };
+    user = m.from?.user ?? null;
+  } catch {
+    // Sent all the same: a wrong place to look would be worse than none.
+    return;
+  }
+  const subject = user === null ? LOCAL_PERSON : `person.${encodeSegment(user)}`;
   ctx.stderr.write(
-    `batolin: an answer to you is kept here: batolin msg recent ${LOCAL_PERSON} --line ${caller.line}\n`,
+    `batolin: an answer to you is kept here: batolin msg recent ${subject} --line ${caller.line}\n`,
   );
+}
+
+/** How long a person waits for the hub's answer to a message for another computer (4.13). */
+export const HUB_ANSWER_MS = 3000;
+const ASK_EVERY_MS = 100;
+
+/**
+ * Says, before a person's message goes, that the seat may not answer it (4.13, 0042): sent all the
+ * same. Nothing when it is not known (rules not read, an earlier batolin running).
+ */
+export async function sayNoAnswer(
+  ctx: Pick<CommandContext, "stderr" | "signal">,
+  client: Pick<Client, "caller" | "request">,
+  seat: string,
+): Promise<void> {
+  if (client.caller.kind !== "operator") return;
+  const shown = await client
+    .request("rules.show", {}, { signal: ctx.signal })
+    .catch((err: unknown) => {
+      if (err instanceof RequestError) return {};
+      throw err;
+    });
+  const none = (shown as { cannot_answer?: string[] } | undefined)?.cannot_answer ?? [];
+  if (!none.includes(seat)) return;
+  ctx.stderr.write(
+    `batolin: the rules of ${seat} do not let it answer you: to allow it, add person.* to its publish.allow, in rules of version 4 (batolin rules show)\n`,
+  );
+}
+
+/**
+ * Waits for the hub's answer to a person's message for another computer (4.13): refused, it is an
+ * error, naming what to do; not come in time, or the hub not reached, that is said. A seat is told
+ * by a notice instead, and does not wait.
+ */
+export async function settled(
+  ctx: Pick<CommandContext, "stderr" | "signal">,
+  client: Pick<Client, "caller" | "request">,
+  result: SentResult,
+  seat: string,
+  waitMs = HUB_ANSWER_MS,
+): Promise<void> {
+  if (client.caller.kind !== "operator" || result.relayed !== true) return;
+  const end = Date.now() + waitMs;
+  for (;;) {
+    let r: { state: string; reason?: string; connected?: boolean };
+    try {
+      r = (await client.request("msg.sent", { message_id: result.id }, { signal: ctx.signal })) as {
+        state: string;
+      };
+    } catch (err) {
+      if (err instanceof RequestError) return;
+      throw err;
+    }
+    if (r.state === "taken") return;
+    if (r.state === "refused") throw await refusedBy(ctx, client, r.reason ?? "unknown", seat);
+    if (r.connected === false) {
+      ctx.stderr.write(
+        "batolin: accepted here; the hub cannot be reached now, and it goes there once it can\n",
+      );
+      return;
+    }
+    if (r.state === "unknown" || Date.now() >= end) {
+      ctx.stderr.write("batolin: accepted here; the hub has not answered yet, see batolin log\n");
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, ASK_EVERY_MS));
+  }
+}
+
+/** The error of a person's message the hub refused: which computer to upgrade, where that is it. */
+async function refusedBy(
+  ctx: Pick<CommandContext, "signal">,
+  client: Pick<Client, "request">,
+  reason: string,
+  seat: string,
+): Promise<RequestError> {
+  if (reason !== "unsupported_target") {
+    return new RequestError({
+      code: "not_allowed",
+      message: `not sent: the hub refused it (${reason})`,
+    });
+  }
+  const at = (await client
+    .request("status.get", { seat }, { signal: ctx.signal })
+    .catch(() => [])) as { device_name?: string }[];
+  const where = at[0]?.device_name === undefined ? "the computer" : visible(at[0].device_name);
+  return new RequestError({
+    code: "not_allowed",
+    message: `not sent: the batolin on ${where}, where ${seat} is, does not take a person's messages yet: upgrade it there`,
+  });
 }
 
 export const send: Command = {
@@ -112,6 +221,8 @@ export const send: Command = {
     const body = bodyOrRefused(await ctx.readStdin());
     const client = await ctx.connect();
     asWhom(ctx, client, values["as-person"] === true);
+    const to = seat.startsWith("seat.") ? seat.slice("seat.".length) : seat;
+    await sayNoAnswer(ctx, client, to);
     const result = (await client.request(
       "msg.publish",
       {
@@ -124,10 +235,11 @@ export const send: Command = {
       },
       { signal: ctx.signal },
     )) as SentResult;
+    await settled(ctx, client, result, to);
     // One recipient: it either gets the message (with the mode estimated at accept) or the
     // publish fails with queue_full. A message to oneself has no delivery.
     emitSent(ctx, client, result);
-    whereAnswered(ctx, client);
+    await whereAnswered(ctx, client, result.id);
     if (values["notify"] === true && result.notify !== true) {
       ctx.stderr.write(
         "batolin: sent, but you will not be told when it is finished: the batolin that runs is older than this command; batolin start replaces it\n",
