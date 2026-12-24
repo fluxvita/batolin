@@ -65,7 +65,17 @@ export class LineGone {
     };
   }
 
+  /**
+   * By its process, which goes on under another id once cleared; or by its host's id for it, which
+   * goes on in another process once closed and resumed. sameSession alone goes by the process
+   * whenever both are known.
+   */
   private notes(session: RecordedSession) {
-    return this.store.lineGone.of(session, (noted) => sameSession(noted, session), this.now());
+    const same = (noted: RecordedSession) =>
+      sameSession(noted, session) ||
+      (noted.sessionId !== null &&
+        noted.sessionId === session.sessionId &&
+        noted.host === session.host);
+    return this.store.lineGone.of(session, same, this.now());
   }
 }

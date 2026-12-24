@@ -141,9 +141,10 @@ describe("a session whose line was removed (4.13)", () => {
     assert.deepEqual(db.prepare("SELECT seat FROM line_gone").all(), []);
   });
 
-  // Fails if one cleared since (/clear: another id, the same process) is not told; or if another
-  // process that has its pid now is.
-  it("the same process under another id: told; another with its pid: not", async (t) => {
+  // Fails if one cleared since (/clear: another id, the same process), or closed and resumed (the
+  // same id, another process), is not told; or if another session that has its pid now is, or one
+  // of another host with its id.
+  it("cleared, or closed and resumed: told; another with its pid: not", async (t) => {
     const s = await rig(t);
     ok(await s.join("a", "team:dev"));
     const its = s.store.identities.seat("team", "dev")?.instance;
@@ -152,10 +153,29 @@ describe("a session whose line was removed (4.13)", () => {
     const as = (sessionId: string, start = its.hostStart) => ({
       ...{ host: its.host, sessionId, hostPid: its.hostPid, hostStart: start },
     });
+    const later = (its.hostStart as number) + 100_000;
+    assert.equal(s.gone.take(as("another", later)), null, "another session with that pid");
+    assert.equal(s.gone.take({ ...as("a", later), host: "dsh" }), null, "another host's");
+    const cleared = s.gone.take(as("cleared"));
+    assert.deepEqual([cleared?.line, cleared?.seat], ["team", "dev"]);
+    cleared?.written(false);
+    // Closed and opened again: another process, as its hook then finds it.
     s.state.start = LATER;
-    assert.equal(await s.take("a"), "not_allowed", "another process with that pid");
-    const told = s.gone.take(as("cleared"));
-    assert.deepEqual([told?.line, told?.seat], ["team", "dev"]);
+    await s.list(s.sessions.b, s.sessions.c);
+    await s.list(...Object.values(s.sessions));
+    assert.equal(((await s.take("a")) as string[]).length, 1, "resumed");
+  });
+
+  // Fails if one resumed, and a seat again, is told later that it has none.
+  it("resumed and a seat again: not told", async (t) => {
+    const s = await rig(t);
+    ok(await s.join("a", "team:dev"));
+    s.removed("team");
+    s.state.start = LATER;
+    await s.list(...Object.values(s.sessions));
+    ok(await s.join("a", "ops:web"));
+    ok(await s.from("a", "session.leave"));
+    assert.equal(await s.take("a"), "not_allowed");
   });
 
   // Fails if one whose reply could not be written counts as told, or is told on two connections
