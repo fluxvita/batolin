@@ -7,6 +7,7 @@ import { MODES } from "@fluxvita/batolin-protocol/rules.ts";
 import type { Client } from "../../client.ts";
 import { type Sent, sentNotes } from "../../near-limit.ts";
 import { type Command, type CommandContext, UsageError } from "../command.ts";
+import { listenHere, onlyAgy } from "../listening.ts";
 
 interface Delivery {
   seat: string;
@@ -47,8 +48,9 @@ export const send: Command = {
   name: "send",
   summary: "send standard input to a seat, or to a subject (a Thread)",
   usage:
-    "batolin send <seat|subject> [--reply-to <id>] [--deliver now|turn|passive|hold] [--urgent] -",
+    "batolin send <seat|subject> [--reply-to <id>] [--deliver now|turn|passive|hold] [--urgent] [--listen] -",
   options: {
+    listen: { type: "boolean" },
     "reply-to": { type: "string" },
     deliver: { type: "string" },
     urgent: { type: "boolean" },
@@ -62,6 +64,7 @@ export const send: Command = {
     if (deliver !== undefined && !MODES.includes(deliver as (typeof MODES)[number])) {
       throw new UsageError("--deliver is one of now, turn, passive, hold");
     }
+    if (values["listen"] === true) onlyAgy(ctx, "--listen");
     const replyTo = values["reply-to"];
     const body = bodyOrRefused(await ctx.readStdin());
     const client = await ctx.connect();
@@ -79,6 +82,6 @@ export const send: Command = {
     // One recipient: it either gets the message (with the mode estimated at accept) or the
     // publish fails with queue_full. A message to oneself has no delivery.
     emitSent(ctx, client, result);
-    return undefined;
+    return values["listen"] === true ? listenHere(ctx, true) : undefined;
   },
 };

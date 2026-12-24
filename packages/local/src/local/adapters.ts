@@ -279,6 +279,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    * connection must not make a session an operator.
    */
   private readonly running = new Map<string, Map<number, RunningProcess>>();
+  /** By host: batolin's plugins in its processes, as the adapter last reported. */
+  private readonly plugins = new Map<string, HostPlugin[]>();
   /** The reports of them, taken one after another. */
   private taking: Promise<void> = Promise.resolve();
   /** The hosts told of in the log for having too many of them; until one is taken again. */
@@ -1476,8 +1478,11 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   /** 4.14 adapter.sessions; answered once the processes reported with it are checked. */
   private async sessions(ctx: RequestContext): Promise<unknown> {
     const processes = parseProcesses(ctx.request.frame["session_processes"]);
+    const plugins = parsePlugins(ctx.request.frame["host_plugins"]);
     const result = this.takeSessions(ctx);
-    await this.takeProcesses(adapterHost(ctx.caller), processes);
+    const host = adapterHost(ctx.caller);
+    this.plugins.set(host, plugins);
+    await this.takeProcesses(host, processes);
     return result;
   }
 
@@ -1543,6 +1548,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         `${host}: ${SESSION_PROCESSES_MAX} processes running its sessions are known; ${left} more left out`,
       );
     }
+  }
+
+  /** 4.14 local.status `host_plugins`: of the adapters attached now, as each last reported. */
+  hostPlugins(): (HostPlugin & { host: string })[] {
+    return [...this.plugins].flatMap(([host, list]) =>
+      this.attached.has(host) ? list.map((p) => ({ host, ...p })) : [],
+    );
   }
 
   /** HostSessions: the host whose sessions this process runs, as its adapter reported. */
@@ -2376,6 +2388,35 @@ function adapterHost(caller: Caller): string {
     throw new ProtocolError("not_allowed", "only an adapter can use this request");
   }
   return caller.host;
+}
+
+/** The most plugins of a host that are kept (guardrail). */
+const PLUGINS_MAX = 50;
+
+/** batolin's plugin as loaded in a host's process that runs (4.14 `host_plugins`). */
+export interface HostPlugin {
+  version: string;
+  profile: string | null;
+  home: string;
+  refused: boolean;
+}
+
+/** adapter.sessions `host_plugins` (4.14), optional: what is not of its shape is left out. */
+function parsePlugins(value: unknown): HostPlugin[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, PLUGINS_MAX).flatMap((p: unknown) => {
+    if (typeof p !== "object" || p === null) return [];
+    const { version, profile, home, refused } = p as Record<string, unknown>;
+    if (typeof version !== "string" || typeof home !== "string") return [];
+    return [
+      {
+        version,
+        profile: typeof profile === "string" ? profile : null,
+        home,
+        refused: refused === true,
+      },
+    ];
+  });
 }
 
 /** A listed session's `reply_blocked` (4.14): a value not known here still says that it is. */

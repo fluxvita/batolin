@@ -643,7 +643,10 @@ export class DshAdapter {
       // The processes a person's sessions run in, whatever they are named (4.2: a command under
       // one is a session's, never the operator's). A local process without the field ignores it.
       const processes = this.channel?.processes() ?? [];
+      // Which version each dsh that runs has loaded: doctor says which are old (4.13).
+      const plugins = this.channel?.plugins() ?? [];
       const answer = await link.request("adapter.sessions", {
+        ...(plugins.length === 0 ? {} : { host_plugins: plugins }),
         ...(processes.length === 0
           ? {}
           : {
