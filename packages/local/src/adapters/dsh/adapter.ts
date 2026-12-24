@@ -965,6 +965,7 @@ export class DshAdapter {
         instance: i.instance,
         ...target,
         body: p.text,
+        ...(p.urgent ? { urgent: true } : {}),
       })) as { id?: unknown } & Sent;
       // Whom a reply went to: its arguments name only the message, the tool's card the seat.
       const [d, more] = Array.isArray(r.deliveries) ? r.deliveries : [];
@@ -972,6 +973,7 @@ export class DshAdapter {
       const note = sentNotes(r, i.line).join(". ");
       return {
         ...{ ok: true, id: typeof r.id === "string" ? r.id : null, to, status: null },
+        ...(p.urgent ? { urgent: true as const } : {}),
         ...(note === "" ? {} : { note: `${note[0]?.toUpperCase()}${note.slice(1)}.` }),
       };
     } catch (error) {

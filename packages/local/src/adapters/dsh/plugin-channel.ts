@@ -10,14 +10,14 @@
 //     turn/end {session_id, reason}
 //     approval/asked, approval/decided {session_id, tool, call_id}
 //     delivered {delivery_id, ok, error}                 the answer to a deliver
-//     publish {request_id, session_id, action, to, id, text, seat, new_line}   the tool `batolin`
-//                                                        (decisions 0039 and 0045)
+//     publish {request_id, session_id, action, to, id, text, urgent, seat, new_line}
+//                                                        the tool `batolin` (decisions 0039, 0045)
 //     problem {message}                                  what the plugin could not do (its tool not
 //                                                        registered, say): logged for doctor
 //   adapter → plugin
 //     hello {ok, version} | {ok: false, error}
 //     deliver {session_id, mode, text, delivery_id, shown?}   steer (now) or followup (turn), flush
-//     published {request_id, ok, id, to?, status, error: {code, message, lines?}}   the answer to
+//     published {request_id, ok, id, to?, urgent?, status, error: {code, message, lines?}}   the answer to
 //                                                        a publish; of join and leave also what
 //                                                        adapter.join, adapter.leave answered
 //
@@ -66,6 +66,8 @@ export interface PluginPublish {
   to: string | null;
   id: string | null;
   text: string | null;
+  /** send, reply: not to wait for the recipient's turn to end (4.6). */
+  urgent: boolean;
   /** join: `<line>:<name>`, and whether a line that is not there is made. */
   seat: string | null;
   newLine: boolean;
@@ -80,6 +82,8 @@ export type PublishAnswer =
       to?: string | null;
       /** send, reply: what the usage limits do to it, in words (4.10). */
       note?: string;
+      /** send, reply: sent as urgent (4.6). Absent from an adapter that does not know it. */
+      urgent?: true;
       status: { line: string; seat: string; connected: boolean } | null;
       /** join, leave: the local process's reply as it is. */
       more?: Record<string, unknown>;
@@ -554,6 +558,7 @@ export class PluginChannel {
               ...{ ok: true, id: a.id, status: a.status },
               ...(a.to == null ? {} : { to: a.to }),
               ...(a.note === undefined ? {} : { note: a.note }),
+              ...(a.urgent === undefined ? {} : { urgent: a.urgent }),
             }
           : {
               type: "published",
@@ -603,6 +608,7 @@ export class PluginChannel {
           action: action as PublishAction,
           ...{ to: text("to"), id: text("id"), text: text("text"), seat: text("seat") },
           newLine: m["new_line"] === true,
+          urgent: m["urgent"] === true,
         }),
       );
     } catch (error) {
