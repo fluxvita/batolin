@@ -52,6 +52,7 @@ import { hubAccept, hubStart, hubStatusCommand, hubStop, hubUserReset } from "./
 import { hubBackup } from "./commands/hub-backup.ts";
 import { hubHandoverCommand } from "./commands/hub-handover.ts";
 import { hubRemove } from "./commands/hub-remove.ts";
+import { hubRestore } from "./commands/hub-restore.ts";
 import { join, leave } from "./commands/join.ts";
 import { lineInit, lineLs, lineUse } from "./commands/line.ts";
 import { lineKeep, lineRemove } from "./commands/line-remove.ts";
@@ -134,6 +135,7 @@ export const COMMANDS: readonly Command[] = [
   localStatus,
   localStop,
   hubBackup,
+  hubRestore,
   hubRemove,
   hubStart,
   hubStop,

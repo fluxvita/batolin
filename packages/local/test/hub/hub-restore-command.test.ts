@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { PassThrough, Readable } from "node:stream";
+import { describe, it, type TestContext } from "node:test";
+import { hubRestoreHooks } from "../../src/cli/commands/hub-restore.ts";
+import { main } from "../../src/cli/main.ts";
+import { type CloudFile, writeCloudFile } from "../../src/cloud/cloud-file.ts";
+import type { ObservedHub } from "../../src/cloud/pinned.ts";
+import { deviceKey } from "../../src/device-key.ts";
+import { HOME_ENV } from "../../src/home.ts";
+import { makeBackup, openBackup } from "../../src/hub/lan/backup.ts";
+import { hubDir, initializeHub } from "../../src/hub/lan/control.ts";
+import { readHub } from "../../src/hub/lan/hub-data.ts";
+import { certificateCode } from "../../src/hub/lan/join-check-code.ts";
+import { readKeptMoved } from "../../src/hub/lan/kept-moved.ts";
+import { installRestored, restoreHub } from "../../src/hub/lan/restore.ts";
+import { Sandbox, writeFileSync } from "../helpers.ts";
+import { TEST_COMMANDS } from "../test-commands.ts";
+import { confirmJwk } from "./confirm-jwk.ts";
+
+// What `batolin hub restore` (5.11, decision 0052) refuses or asks before it changes anything; the
+// restore itself, by processes of its own: ../e2e/hub-restored.test.ts.
+
+const PASS = "correct horse battery staple";
+const BOX = "A".repeat(43);
+const REAL = { ...hubRestoreHooks };
+const LISTEN = {
+  address: "192.0.2.7",
+  explicit: true,
+  interface: null,
+  network: null,
+  gateway: null,
+};
+
+/** box's hub, its backup, and another computer to restore on, the network and the person faked. */
+function place(t: TestContext, change: (db: DatabaseSync, here: string) => void = () => {}) {
+  const [box, spare] = [new Sandbox(t), new Sandbox(t)];
+  mkdirSync(spare.home, { recursive: true, mode: 0o700 });
+  initializeHub(box.home, {
+    port: 7443,
+    listen: LISTEN,
+    admin: "julian",
+    device: { id: BOX, name: "box", confirmKey: confirmJwk() },
+  });
+  const here = deviceKey(spare.home).thumbprint;
+  const db = new DatabaseSync(join(hubDir(box.home), "control.db"));
+  change(db, here);
+  db.close();
+  const text = makeBackup(hubDir(box.home), PASS);
+  const files = { backup: join(box.home, "kept.backup"), pass: join(box.home, "pass") };
+  writeFileSync(files.backup, text, { mode: 0o600 });
+  writeFileSync(files.pass, `${PASS}\n`, { mode: 0o600 });
+  const backup = openBackup(text, PASS);
+  t.after(() => Object.assign(hubRestoreHooks, REAL));
+  const asked: string[] = [];
+  /** At which origins a hub answers, and as what. */
+  const net = new Map<string, { certificate: Buffer; moved?: unknown }>();
+  Object.assign(hubRestoreHooks, {
+    discover: async () => [],
+    observe: async (origin: string): Promise<ObservedHub> => {
+      const at = net.get(origin);
+      if (at === undefined) throw new Error("nobody there");
+      const { certificate, moved = null } = at;
+      return { certificate, moved: async () => moved, close: () => {} };
+    },
+  });
+  /** In a terminal, each question answered as `answers` says (by a part of it); others, no. */
+  const terminal = (answers: Record<string, boolean>) =>
+    Object.assign(hubRestoreHooks, {
+      interactive: () => true,
+      yes: async (_: unknown, question: string) => {
+        asked.push(question);
+        return Object.entries(answers).find(([part]) => question.includes(part))?.[1] ?? false;
+      },
+      line: async (_: unknown, question: string) => {
+        asked.push(question);
+        return null;
+      },
+    });
+  const files0 = () => readdirSync(spare.home).sort();
+  const run = async (args: string[] = [], env: NodeJS.ProcessEnv = {}) => {
+    const before = files0();
+    const [stdout, stderr] = [new PassThrough(), new PassThrough()];
+    const code = await main(
+      ["hub", "restore", files.backup, "--backup-passphrase-file", files.pass, ...args],
+      {
+        env: { [HOME_ENV]: spare.home, PATH: "/usr/bin:/bin", ...env },
+        stdin: Readable.from([]),
+        stdout,
+        stderr,
+      },
+      TEST_COMMANDS,
+    );
+    // Whatever it said, none of these restores anything.
+    assert.deepEqual(files0(), before, "nothing changed");
+    return { code, err: String(stderr.read() ?? "") };
+  };
+  return { spare: spare.home, here, backup, net, terminal, asked, run };
+}
+type Place = ReturnType<typeof place>;
+
+const member = (p: Place, o: Partial<CloudFile> = {}) =>
+  writeCloudFile(p.spare, {
+    origin: "https://192.0.2.7:7443",
+    device_id: p.here,
+    device_name: "spare",
+    mode: "lan",
+    certificate: p.backup.der.toString("base64url"),
+    fingerprint: p.backup.hub.certificate.fingerprint,
+    network_id: p.backup.hub.network_id,
+    epoch: p.backup.hub.epoch,
+    ...o,
+  });
+
+/** A hub made from the same backup already, at 192.0.2.9: its certificate's code. */
+function another(t: TestContext, p: Place): string {
+  const sb = new Sandbox(t);
+  mkdirSync(sb.home, { recursive: true, mode: 0o700 });
+  restoreHub(sb.home, p.backup, { listen: { ...LISTEN, address: "192.0.2.9" }, port: 7443 });
+  const dir = installRestored(sb.home);
+  const hub = readHub(dir);
+  assert.ok(hub !== null);
+  p.net.set("https://192.0.2.7:7443", { certificate: hub.der, moved: readKeptMoved(dir) });
+  return certificateCode(hub.file.certificate.fingerprint);
+}
+
+const device = (db: DatabaseSync, id: string, user: string, revoked: string | null = null) =>
+  db
+    .prepare("INSERT INTO devices (id, user, name, created, revoked_at) VALUES (?, ?, ?, ?, ?)")
+    .run(id, user, "spare", "2026-01-01T00:00:00.000Z", revoked);
+const admin = (db: DatabaseSync) =>
+  (db.prepare("SELECT value FROM meta WHERE key = 'lan_admin'").get() as { value: string }).value;
+
+describe("batolin hub restore, before anything is changed", () => {
+  it("is the operator's, not a session's", async (t) => {
+    const p = place(t);
+    const r = await p.run([], { CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: "s" });
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /is for an operator/);
+  });
+
+  it("refuses a computer in another network, and one that has a later hub's certificate", async (t) => {
+    const p = place(t);
+    member(p, { network_id: "A".repeat(22) });
+    assert.match((await p.run()).err, /belongs to another hub/);
+    member(p, { epoch: p.backup.hub.epoch + 1 });
+    assert.match((await p.run()).err, /has had another hub since this backup/);
+    // With --stale it goes on, to the next thing to say.
+    assert.match((await p.run(["--stale"])).err, /give --old-hub-gone/);
+  });
+
+  it("refuses this computer's device when revoked, or a collaborator's", async (t) => {
+    const p = place(t, (db, here) => device(db, here, admin(db), "2026-01-02T00:00:00.000Z"));
+    assert.match((await p.run()).err, /was revoked in the backup/);
+    const q = place(t, (db, here) => {
+      db.prepare("INSERT INTO users (id, created) VALUES ('u-other', '2026-01-01')").run();
+      device(db, here, "u-other");
+    });
+    assert.match((await q.run()).err, /is a collaborator's/);
+  });
+
+  it("refuses while the old hub answers, whatever is said", async (t) => {
+    const p = place(t);
+    p.net.set("https://192.0.2.7:7443", { certificate: p.backup.der });
+    p.terminal({ "": true });
+    const r = await p.run(["--stale", "--old-hub-gone"]);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /the hub is still there, at https:\/\/192\.0\.2\.7:7443/);
+  });
+
+  it("one made from the backup already: shows its code, and asks whose it is", async (t) => {
+    const p = place(t);
+    const code = another(t, p);
+    const off = await p.run(["--old-hub-gone"]);
+    assert.ok(off.err.includes(code), off.err);
+    assert.match(off.err, /another hub of this network is running: nothing changed/);
+    p.terminal({ "one of them yours": true });
+    assert.match((await p.run()).err, /the network has its hub already/);
+    // Not theirs: asked whether to go on, then what is asked anyway.
+    p.asked.length = 0;
+    p.terminal({ "one of them yours": false, "all the same": true });
+    const r = await p.run();
+    assert.equal(r.code, 0);
+    assert.deepEqual(
+      p.asked.map((q) => /yours \(|all the same|stopped for good/.exec(q)?.[0]),
+      ["yours (", "all the same", "stopped for good"],
+    );
+  });
+
+  // Fails if any hub with a word of its own is taken for one made from the backup.
+  it("one that only copies another's hub.moved is not taken for it", async (t) => {
+    // First: the last place's network is the one looked at.
+    const other = place(t).backup.der;
+    const p = place(t);
+    another(t, p);
+    const at = p.net.get("https://192.0.2.7:7443");
+    p.net.set("https://192.0.2.7:7443", { certificate: other, moved: at?.moved });
+    const r = await p.run();
+    assert.doesNotMatch(r.err, /Another hub of this network/);
+    assert.match(r.err, /give --old-hub-gone/);
+  });
+
+  it("asks about a clock behind the backup, and refuses off a terminal", async (t) => {
+    const p = place(t);
+    Object.assign(hubRestoreHooks, { now: () => new Date(p.backup.at.getTime() - 1000) });
+    assert.match((await p.run(["--old-hub-gone"])).err, /clock .* is behind/);
+    p.terminal({});
+    assert.equal((await p.run()).code, 0);
+    assert.deepEqual(p.asked, ["Go on with this clock?"]);
+  });
+
+  it("names a device with a batolin that takes part again in a line removed", async (t) => {
+    const p = place(t, (db) => {
+      for (const [id, name, version] of [
+        ["B".repeat(43), "old", "0.3.1"],
+        ["C".repeat(43), "new", "0.4.0"],
+      ] as const) {
+        device(db, id, admin(db));
+        db.prepare("UPDATE devices SET name = ? WHERE id = ?").run(name, id);
+        const cols = (
+          db.prepare("PRAGMA table_info(lan_device_schemas)").all() as { name: string }[]
+        ).map((c) => c.name);
+        db.prepare(
+          `INSERT INTO lan_device_schemas (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`,
+        ).run(...cols.map((c) => (c === "device" ? id : c === "version" ? version : 1)));
+      }
+    });
+    const { err } = await p.run();
+    const said = /With a batolin before 0\.4\.0, or not known which: ([^.]*)\./.exec(err)?.[1];
+    assert.ok(said?.split(", ").includes("old"), err);
+    assert.ok(!said?.split(", ").includes("new"), err);
+  });
+});

@@ -17,16 +17,19 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import { openOwnFile, syncDirectory } from "../../files.ts";
 import { prepareHome } from "../../home.ts";
 import { ControlPlane } from "../control/plane.ts";
 import { renumberNotices } from "../device/notices.ts";
+import { registerDeviceIn } from "../device/register.ts";
+import { lanAdmin } from "./accounts.ts";
 import type { Backup } from "./backup.ts";
-import { revokeConfirmKeysOfDevice } from "./confirm-keys.ts";
+import { currentConfirmKey, replaceConfirmKey, revokeConfirmKeysOfDevice } from "./confirm-keys.ts";
 import { enableHub, hubDir } from "./control.ts";
 import { type Hub, initHub, type Listen, writeHubFile } from "./hub-data.ts";
 import { keepMoved } from "./kept-moved.ts";
-import { MOVED_LONGEST_S, movedAddressProblem, signMoved } from "./moved.ts";
+import { type AddressCheck, MOVED_LONGEST_S, movedAddressProblem, signMoved } from "./moved.ts";
 import { openLanStores } from "./start.ts";
 
 /** Where a hub is made before it is `hub/`. */
@@ -41,9 +44,15 @@ export interface RestoreOptions {
   port: number;
   /** The devices (ids) revoked before the hub is ever started. */
   revoke?: readonly string[];
+  /**
+   * This computer's device, when the backup does not know it: registered as the administrator's.
+   * Whoever opened the backup has the whole hub, so nobody is asked to approve it.
+   */
+  register?: { device: string; name: string; confirmKey: unknown };
   now?: Date;
   /** The latest time known otherwise (Unix ms), should this computer's clock be behind it. */
   seen?: number;
+  addressCheck?: AddressCheck;
 }
 
 /**
@@ -74,6 +83,7 @@ function goOn(db: DatabaseSync, revoke: readonly string[], now: Date, at: number
   db.exec("BEGIN IMMEDIATE");
   try {
     raise(db, at);
+    db.exec("DELETE FROM lan_device_schemas");
     // The notices' numbers cannot have a gap: they get a new name instead (notices_id).
     renumberNotices(db);
     // Not away since the backup, for all the hub knows: none is made to join again for that. One
@@ -105,6 +115,23 @@ function goOn(db: DatabaseSync, revoke: readonly string[], now: Date, at: number
   }
 }
 
+/** `d` registered as one of the administrator's devices, whose others are told. */
+function register(db: DatabaseSync, d: NonNullable<RestoreOptions["register"]>, now: Date): void {
+  const user = lanAdmin(db);
+  if (user === null) throw new RestoreError("the backup has no administrator");
+  const plane = new ControlPlane({ db, log: () => {}, now: () => now.getTime() });
+  plane.inTransaction((ops) => {
+    const { device, name } = d;
+    const had = db.prepare("SELECT 1 FROM devices WHERE id = ?").get(device) !== undefined;
+    if (!had) {
+      registerDeviceIn(db, ops, { device, user, name, by: "device_code", now: now.getTime() });
+    }
+    const jwk = d.confirmKey;
+    const same = isDeepStrictEqual(currentConfirmKey(db, device)?.jwk, jwk);
+    if (!same) replaceConfirmKey(db, { device, jwk, now });
+  });
+}
+
 /**
  * Makes the hub of `backup` in `hub.restoring/` of the data directory `home`; nothing else there
  * is touched. installRestored makes it the hub. The backup's private key is not kept in it.
@@ -119,7 +146,7 @@ export function restoreHub(home: string, backup: Backup, o: RestoreOptions): Hub
   if (origin === null || o.port === 0) {
     throw new RestoreError("the hub needs an address other devices reach, and a port (not 0)");
   }
-  const problem = movedAddressProblem(origin);
+  const problem = (o.addressCheck ?? movedAddressProblem)(origin);
   if (problem !== null) throw new RestoreError(problem);
   const dir = join(home, RESTORING_DIR);
   rmSync(dir, { recursive: true, force: true });
@@ -142,8 +169,9 @@ export function restoreHub(home: string, backup: Backup, o: RestoreOptions): Hub
         stores.control,
         o.revoke ?? [],
         now,
-        Math.max(now.getTime(), backup.at.getTime(), o.seen ?? 0),
+        Math.floor(Math.max(now.getTime(), backup.at.getTime(), o.seen ?? 0)),
       );
+      if (o.register !== undefined) register(stores.control, o.register, now);
     } finally {
       stores.relay.close();
       stores.control.close();

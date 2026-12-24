@@ -15,7 +15,7 @@ import {
   randomBytes,
   X509Certificate,
 } from "node:crypto";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseJson } from "@fluxvita/batolin-protocol/json-strict.ts";
 import {
@@ -27,6 +27,7 @@ import {
   type Kdf,
   PASSPHRASE_MAX,
 } from "../../confirm-key.ts";
+import { readDeviceKey } from "../../device-key.ts";
 import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
 import { VERSION } from "../../version.ts";
 import { canonicalize } from "../proposals/jcs.ts";
@@ -46,6 +47,8 @@ export const BACKED_UP: ReadonlySet<string> = new Set([
   ...["lines", "line_rules", "collaborators", "device_lines", "removed_lines", "versions_floor"],
   ...["names", "name_holders", "name_holds", "subscriptions"],
   ...["user_notices", "notice_counters", "device_notice_cursors", "notices_numbering"],
+  // Each device's batolin, for the restore to say which are too old for it; it is dropped there.
+  "lan_device_schemas",
 ]);
 
 /**
@@ -55,7 +58,7 @@ export const BACKED_UP: ReadonlySet<string> = new Set([
 export const NOT_BACKED_UP: ReadonlySet<string> = new Set([
   ...["access_tokens", "dpop_jti", "rate_counts", "code_failures", "device_authorizations"],
   ...["join_keys", "invites", "proposals", "lan_joins"],
-  ...["lan_handovers", "lan_rejoins", "lan_device_schemas"],
+  ...["lan_handovers", "lan_rejoins"],
 ]);
 
 /** The least characters of a passphrase of one's own: more than a confirm key's, as the file travels. */
@@ -99,6 +102,8 @@ export interface Backup {
   at: Date;
   /** The batolin that made it. */
   batolin: string;
+  /** The hub machine's own device (its id), when it was one. */
+  own: string | null;
   hub: HubFile;
   /** The certificate's DER, and its private key. */
   der: Buffer;
@@ -166,6 +171,7 @@ export function makeBackup(dir: string, passphrase: string, now: Date = new Date
   const content = {
     at: now.toISOString(),
     batolin: VERSION,
+    own: ownDevice(dir),
     hub: hub.file,
     certificate: hub.der.toString("base64url"),
     key: hub.keyPem,
@@ -188,6 +194,12 @@ export function makeBackup(dir: string, passphrase: string, now: Date = new Date
     ...{ version: 1, kdf, nonce: nonce.toString("base64url") },
     ciphertext: ciphertext.toString("base64url"),
   })}\n`;
+}
+
+/** This machine's device id, from its key: read here, as hubDeviceName (start.ts) reads its name. */
+function ownDevice(dir: string): string | null {
+  const key = readDeviceKey(dirname(dir));
+  return key.kind === "present" ? key.key.thumbprint : null;
 }
 
 const aad = (kdf: Kdf) => Buffer.from(canonicalize({ version: 1, kdf }), "utf8");
@@ -252,6 +264,10 @@ function checked(c: unknown): Backup {
   if (Number.isNaN(at.getTime()) || typeof c["batolin"] !== "string" || schema === null) {
     throw bad("it does not say when it was made, or by which batolin");
   }
+  const own = c["own"];
+  if (own !== null && (typeof own !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(own))) {
+    throw bad("it does not say which device had the hub");
+  }
   if (!isNetworkId(hub.network_id)) throw bad("it names no network");
   // One more than this is the restored hub's.
   if (!Number.isSafeInteger(hub.epoch) || hub.epoch < 1 || !Number.isSafeInteger(hub.epoch + 1)) {
@@ -283,7 +299,7 @@ function checked(c: unknown): Backup {
   } finally {
     db.close();
   }
-  return { at, batolin: c["batolin"], hub, der, keyPem, schema, control };
+  return { at, batolin: c["batolin"], own, hub, der, keyPem, schema, control };
 }
 
 function isKeyOf(pem: string, der: Buffer): boolean {

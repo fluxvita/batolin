@@ -44,6 +44,7 @@ import {
 } from "../../hub/lan/hand-back.ts";
 import { HANDED_OVER_FILE, type HandedOver, readHandedOver } from "../../hub/lan/handed-over.ts";
 import { type Listen, readHub, setAllowIdleSleep, writeHubFile } from "../../hub/lan/hub-data.ts";
+import { certificateCode } from "../../hub/lan/join-check-code.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
 import { hubStanding, leftHub } from "../../local/hub-standing.ts";
 import { drawn, readLine, yesNo } from "../asking.ts";
@@ -175,7 +176,7 @@ const CONNECT_WAIT_MS = 5_000;
  * it now and is waited for a little: the next command (device approve, line share) goes through
  * it. What is in the way is said on standard error; the hub runs all the same.
  */
-async function connectHere(ctx: CommandContext): Promise<void> {
+export async function connectHere(ctx: CommandContext): Promise<void> {
   try {
     if (
       await connectedWithin(askWith(ctx, await ctx.connect()), CONNECT_WAIT_MS, { stopped: true })
@@ -202,6 +203,7 @@ export function hubStatusLines(s: HubStatus): string[] {
     ...movedAwayLines(s.moved_away),
     `listening on: ${s.listen.join(", ")}`,
     `certificate fingerprint: ${s.fingerprint}`,
+    `certificate code: ${certificateCode(s.fingerprint)}`,
     `network: ${s.network_id}, epoch ${s.epoch}`,
     `administrator: ${s.admin ?? (s.storage_unread ? "not known" : "none yet")}`,
     ...(s.storage_unread
@@ -315,7 +317,7 @@ export function interactive(ctx: CommandContext): boolean {
 }
 
 /** The address and port to listen on (5.11 "地址与监听"): --listen, or a candidate. */
-async function chooseListen(
+export async function chooseListen(
   ctx: CommandContext,
   given: string | undefined,
 ): Promise<{ port: number; listen: Listen }> {
@@ -402,7 +404,7 @@ export function joinCommand(listen: readonly string[], port: number): string | n
 }
 
 /** This machine's name as a device name: at most MAX_DEVICE_NAME_BYTES bytes. */
-function machineName(): string {
+export function machineName(): string {
   let name = hostname().replace(/\.local$/, "") || "hub";
   while (Buffer.byteLength(name) > MAX_DEVICE_NAME_BYTES) name = name.slice(0, -1);
   return name;
@@ -572,7 +574,7 @@ async function relisten(
 }
 
 /** Whether `--listen`'s value names a port ([<IPv6>]:<port>, <IPv4>:<port>). */
-function portGiven(value: string): boolean {
+export function portGiven(value: string): boolean {
   return /^\[[^\]]+\]:\d+$/.test(value) || /^[^:[\]]+:\d+$/.test(value);
 }
 
@@ -662,7 +664,7 @@ async function firstStart(
 }
 
 /** Removes a confirm key just made and registered nowhere (a first start that failed). */
-function removeConfirmKey(home: string): void {
+export function removeConfirmKey(home: string): void {
   try {
     unlinkSync(join(home, CONFIRM_KEY_FILE));
   } catch {
@@ -676,7 +678,7 @@ function removeConfirmKey(home: string): void {
  * terminal, else --same-user; a usage error without either off a terminal. False when the person
  * said no ("nothing changed" said).
  */
-async function sameUserConfirmed(
+export async function sameUserConfirmed(
   ctx: CommandContext,
   values: Record<string, unknown>,
 ): Promise<boolean> {

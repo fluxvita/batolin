@@ -75,10 +75,10 @@ describe("a hub's backup", () => {
     const { dir } = await rig(t);
     const secret = "only-for-now-".repeat(20);
     onControl(dir, (db) => {
-      db.exec(`UPDATE lan_device_schemas SET version = '${secret}'`);
+      db.prepare("INSERT INTO rate_counts VALUES (?, 'k', 0, 1)").run(secret);
     });
     const b = openBackup(makeBackup(dir, PASS), PASS);
-    assert.equal(rowsOf(b, "lan_device_schemas").length, 0);
+    assert.equal(rowsOf(b, "rate_counts").length, 0);
     assert.ok(!b.control.includes("only-for-now-"));
   });
 
