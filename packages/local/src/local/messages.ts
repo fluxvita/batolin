@@ -991,6 +991,12 @@ export class Messages {
     this.sendNotice(line, rules, { kind: "claimed", seat, line, ...how });
   }
 
+  /** A sandboxed seat's session no longer reaches batolin: somebody joined its line (4.11). */
+  replyClosedNotice(line: string, seat: string): void {
+    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
+    this.sendNotice(line, rules, { kind: "reply_closed", seat, line });
+  }
+
   /**
    * A seat's state changed (4.7): a `$sys.seat.<seat>` notice to the seats whose subscriptions
    * the rules let it reach (`to`: only these, for a new subscriber's current value). Not limited

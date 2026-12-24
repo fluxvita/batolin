@@ -75,6 +75,11 @@ export interface AdapterDeclaration {
    */
   read_only_permission_modes?: string[];
   /**
+   * 4.14 `seat_socket_modes`, optional, each in `permission_modes`: the modes whose sandbox keeps a
+   * session from batolin's endpoint, and can let it reach one of its own.
+   */
+  seat_socket_modes?: string[];
+  /**
    * 4.14 `sandbox_write_modes`, optional, each in `permission_modes`: those that are a sandbox which
    * can write the working directory (4.8). Absent means none; kept absent when left out.
    */
@@ -409,6 +414,13 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   }
   within("session_env", "session_only_env");
   within("skip_permission_modes", "permission_modes");
+  const socketModes = optionalStrings(value, "seat_socket_modes", "adapter.seat_socket_modes");
+  const notOne = socketModes?.find((mode) => !lists.permission_modes.includes(mode));
+  if (notOne !== undefined) {
+    throw bad(
+      `adapter.seat_socket_modes has ${echo(notOne)}, which adapter.permission_modes does not list`,
+    );
+  }
   const readOnly = optionalStrings(
     value,
     "read_only_permission_modes",
@@ -491,6 +503,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     ),
     ...lists,
     ...(readOnly === undefined ? {} : { read_only_permission_modes: readOnly }),
+    ...(socketModes === undefined ? {} : { seat_socket_modes: socketModes }),
     ...(writeModes === undefined ? {} : { sandbox_write_modes: writeModes }),
     ...(usual === undefined ? {} : { default_permission_mode: usual }),
     open_command: openCommand(value["open_command"], Object.hasOwn(value, "open_command")),

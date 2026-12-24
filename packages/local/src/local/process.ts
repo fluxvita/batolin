@@ -125,7 +125,9 @@ import {
 import { rulesDraftHandlers } from "./rules-draft.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
 import { guardedBy, sandboxCovers } from "./sandbox-cover.ts";
+import { needsEndpoint, othersOn, SeatAccess } from "./seat-access.ts";
 import { seatControlHandlers } from "./seat-control.ts";
+import { SeatEndpoints } from "./seat-endpoints.ts";
 import { sandboxFacts } from "./seat-session.ts";
 import { setupHandlers } from "./setup.ts";
 import { Signals } from "./signals.ts";
@@ -165,6 +167,8 @@ export class LocalProcess {
   private readonly net: Connections;
   /** The local store; null for in-process test instances that do not open one. */
   readonly store: Store | null;
+  /** The endpoints of sandboxed seats (4.14, decision 0044). */
+  readonly seatEndpoints: SeatEndpoints;
   /** local.stop with instances under way: what it answered (asked again, the same). */
   private stoppingInstances: { line: string; seat: string; instance: string }[] | null = null;
 
@@ -581,7 +585,10 @@ export class LocalProcess {
     if (this.adapters !== null) this.adapters.policy = policy;
     // A session taken for a seat by its name is told which seat it now is (4.13 as of !270).
     if (this.adapters !== null && messages !== null) {
-      this.adapters.onClaimed = (line, seat, how) => messages.claimedNotice(line, seat, how);
+      this.adapters.onClaimed = (line, seat, how) => {
+        const ownEndpoint = this.launcher?.ownEndpoint(line, seat) === true;
+        messages.claimedNotice(line, seat, { ...how, ...(ownEndpoint ? { ownEndpoint } : {}) });
+      };
       this.adapters.listedLines = () => this.status?.listedLines() ?? [];
       this.adapters.knownLines = () => (store === null ? [] : this.knownLines(store));
       this.adapters.lineExists = (line) => line === "default" || this.lineExists(line);
@@ -1486,6 +1493,47 @@ export class LocalProcess {
       extra.helloTimeoutMs === undefined ? {} : { helloTimeoutMs: extra.helloTimeoutMs },
     );
     this.net = net;
+    this.seatEndpoints = new SeatEndpoints({
+      home: paths.home,
+      accept: (socket, launch) => net.acceptSeat(socket, launch),
+      ending: (launch) => net.endSeat(launch),
+      log: (line) => log.write(line),
+    });
+    if (store !== null && this.launcher != null) {
+      const access = this.seatAccess(store, messages);
+      this.launcher.useSeatAccess(access);
+      // Somebody joins a line: what a sandboxed session there could send, it no longer can (4.11).
+      store.cloudLines.onLineChanged((line) => access.recheck(line));
+    }
+  }
+
+  /** When a sandboxed seat's session may reach batolin (4.11, decision 0044). */
+  private seatAccess(store: Store, messages: Messages | null): SeatAccess {
+    const lines = store.cloudLines;
+    // Doctor reads the cause here (4.14).
+    const record = (l: { line: string; seat: string }, cause: string) =>
+      store.appendEvent({
+        ...{ ts: new Date().toISOString(), type: "degraded", line: l.line, seat: l.seat },
+        ...{ reason: "reply_blocked", message: cause },
+      });
+    return new SeatAccess({
+      endpoints: this.seatEndpoints,
+      needs: (host, mode) => {
+        const d = this.declarations.get(host);
+        return needsEndpoint(
+          d?.seat_socket_modes,
+          mode,
+          sandboxFacts(host, d).default_permission_mode,
+        );
+      },
+      others: (line) => othersOn(lines, line),
+      onClosed: (l, why) => {
+        record(l, why);
+        messages?.replyClosedNotice(l.line, l.seat);
+      },
+      onChanged: (host) => this.adapters?.instancesAnew(host),
+      onFailed: record,
+    });
   }
 
   /**
@@ -1630,6 +1678,7 @@ export class LocalProcess {
       this.net.close();
       throw err;
     }
+    this.seatEndpoints.clean();
     this.startedAt = new Date().toISOString();
     this.log.write(`local process ${VERSION} started (pid ${process.pid})`);
     this.pointHookEntry();
@@ -1962,6 +2011,7 @@ export class LocalProcess {
     // name) and the lock is released.
     this.store?.close();
     this.unlinkOwnSocket();
+    this.seatEndpoints.stopAll();
     this.net.close();
     releaseLock(this.paths);
     this.log.write("local process stopped");
