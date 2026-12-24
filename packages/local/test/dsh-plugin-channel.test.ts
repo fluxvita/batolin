@@ -217,14 +217,31 @@ test("a plugin that answers not ok, or goes, fails the delivery", async (t) => {
   assert.deepEqual(await pending, { ok: false, error: "plugin_gone" });
 });
 
-test("a plugin of a DSH_HOME that is not a dsh account taken in is refused", async (t) => {
-  const { ch, path } = await channel(t);
-  const p = await plugin(t, path);
-  p.send({ type: "hello", version: "0.3.0", dsh_home: "/not-taken-in", profile: "web", pid: 1 });
-  await until(() => p.got.length > 0);
-  assert.equal(p.got[0]?.["ok"], false);
-  assert.match(String(p.got[0]?.["error"]), /not a dsh account taken in/);
+// Fails if a plugin whose account is not taken in, or one connection too many, is answered (told
+// ok: false, a plugin does not try again until its dsh starts again), is heard, or is said to
+// doctor at each try.
+test("not an account taken in, or too many: disconnected without an answer, said once", async (t) => {
+  const { ch, path, logs } = await channel(t);
+  const tried = async (dsh_home: string) => {
+    const p = await plugin(t, path);
+    const closed = new Promise<void>((r) => p.socket.once("close", () => r()));
+    p.send({ type: "hello", version: "0.3.0", dsh_home, profile: "web", pid: 1 });
+    await closed;
+    assert.deepEqual(p.got, []);
+  };
+  for (let i = 0; i < 3; i++) await tried("/not-taken-in");
   assert.equal(ch.sessions().size, 0);
+  assert.equal(ch.refusals.filter((r) => /not a dsh account taken in/.test(r)).length, 1);
+  assert.equal(logs.filter((l) => /not a dsh account taken in/.test(l)).length, 1);
+  ch.recheck();
+  await tried("/not-taken-in");
+  assert.equal(ch.refusals.length, 2, "said again once the accounts have changed");
+  for (let i = 0; i < CONNECTIONS_MAX; i++) {
+    const p = await plugin(t, path);
+    p.send({ type: "hello", version: "0.3.0", dsh_home: "/h", profile: "web", pid: 1 });
+    await until(() => p.got.length > 0);
+  }
+  await tried("/h");
 });
 
 test("a session two processes report is held by the first; messages go to it alone", async (t) => {
@@ -266,9 +283,10 @@ test("limits: 16 plugins past hello, 256 sessions in one message", async (t) => 
     ps.push(p);
   }
   const extra = await plugin(t, path);
+  const over = new Promise<void>((r) => extra.socket.once("close", () => r()));
   extra.send({ type: "hello", version: "0.3.0", dsh_home: "/h", profile: "x", pid: 99 });
-  await until(() => extra.got.length > 0);
-  assert.equal(extra.got[0]?.["ok"], false, "the 17th plugin is refused at its hello");
+  await over;
+  assert.deepEqual(extra.got, [], "the 17th is disconnected at its hello, and may try again");
   const p = ps[0];
   assert.ok(p);
   const many = Array.from({ length: SESSIONS_MAX + 10 }, (_, i) => ({
