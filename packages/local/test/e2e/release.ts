@@ -15,9 +15,8 @@ const REPO = fileURLToPath(new URL("../../../../", import.meta.url));
  */
 const RELEASES: Readonly<Record<string, string>> = {
   "v0.2.0": "4a2bd76e934ccebae0b8130893825c3f12536683",
-  "v0.2.1-rc.3": "82836122ac083df31aea31dd37cb5cd16cb3adf2",
-  "v0.2.1-rc.4": "bd3119b9d330cf6ecb21e07da4df75029ff55733",
   "v0.2.1": "2d1eefe91dd83708156129aa2431c7f08b7f70ff",
+  "v0.2.2": "33a9405b7ef8fc17b66858f8ef04cb9d6746e091",
 };
 
 /** The commit `tag` is on in this clone; null without the tag (a shallow one's, as CI's). */
