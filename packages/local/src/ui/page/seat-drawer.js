@@ -70,9 +70,12 @@ export function createSeatDrawerController(deps) {
   const expandedStepEntries = new Set();
   /** @type {Set<string>} */
   const expandedFallbackKeys = new Set();
+  /** @type {Set<import("./graph.js").TranscriptItem>} */
+  const collapsedLiveEntries = new Set();
   /** @type {Map<HTMLDetailsElement, import("./graph.js").TranscriptItem[]>} */
   let renderedFoldSteps = new Map();
   let lastRenderWasLive = false;
+  let transcriptReplaySynced = false;
   let txRenderGen = 0;
   /** @type {HTMLElement | null} */
   let lastFocusBeforeLinkConfirm = null;
@@ -273,8 +276,10 @@ export function createSeatDrawerController(deps) {
     lastTailEntry = null;
     expandedStepEntries.clear();
     expandedFallbackKeys.clear();
+    collapsedLiveEntries.clear();
     renderedFoldSteps.clear();
     lastRenderWasLive = false;
+    transcriptReplaySynced = false;
     txRenderGen += 1;
   }
 
@@ -500,7 +505,7 @@ export function createSeatDrawerController(deps) {
     return detail || "Steps";
   }
 
-  /** @param {{ forceScrollBottom?: boolean }} [renderOpts] */
+  /** @param {{ forceScrollBottom?: boolean, replaySynced?: boolean }} [renderOpts] */
   function renderSeatTranscript(renderOpts = {}) {
     const seat = page.queueSeat;
     const list = el("drawer-tx-list");
@@ -537,7 +542,9 @@ export function createSeatDrawerController(deps) {
       lastTxSig = nextSig;
       lastTxSeat = seat;
       renderedFoldSteps.clear();
+      collapsedLiveEntries.clear();
       lastRenderWasLive = false;
+      transcriptReplaySynced = false;
       txRenderGen += 1;
       notice.hidden = false;
       notice.className = "tx-notice is-warn";
@@ -558,7 +565,9 @@ export function createSeatDrawerController(deps) {
       lastTxSig = nextSig;
       lastTxSeat = seat;
       renderedFoldSteps.clear();
+      collapsedLiveEntries.clear();
       lastRenderWasLive = false;
+      transcriptReplaySynced = false;
       txRenderGen += 1;
       notice.hidden = false;
       notice.className = "tx-notice";
@@ -585,7 +594,35 @@ export function createSeatDrawerController(deps) {
     const lastEntry = rawEntries[rawEntries.length - 1] ?? null;
     const nextSig = `${line ?? ""}|${seat}|${filter}|${isWorking ? 1 : 0}|${waitingFor}|${rawEntries.length}|${lastEntry?.at ?? ""}|${lastEntry?.kind ?? ""}|${lastEntry?.tool ?? ""}|${lastEntry?.text.length ?? 0}`;
     const sameEndpoints = firstEntry === lastFirstEntry && lastEntry === lastTailEntry;
-    if (!renderOpts.forceScrollBottom && nextSig === lastTxSig && sameEndpoints) return;
+    if (renderOpts.replaySynced === true) {
+      transcriptReplaySynced = true;
+    } else if (!usingLiveEntries && lastRenderWasLive) {
+      transcriptReplaySynced = false;
+    }
+    if (!renderOpts.forceScrollBottom && nextSig === lastTxSig && sameEndpoints) {
+      if (
+        usingLiveEntries &&
+        transcriptReplaySynced &&
+        filter === "chat" &&
+        expandedFallbackKeys.size > 0
+      ) {
+        for (const [detEl, foldEntries] of renderedFoldSteps) {
+          if (detEl.open) {
+            for (const e of foldEntries) {
+              expandedStepEntries.add(e);
+              collapsedLiveEntries.delete(e);
+            }
+          } else {
+            for (const e of foldEntries) {
+              expandedStepEntries.delete(e);
+            }
+          }
+        }
+        expandedFallbackKeys.clear();
+        collapsedLiveEntries.clear();
+      }
+      return;
+    }
 
     const scrollH = typeof list.scrollHeight === "number" ? list.scrollHeight : 0;
     const clientH = typeof list.clientHeight === "number" ? list.clientHeight : 0;
@@ -611,19 +648,24 @@ export function createSeatDrawerController(deps) {
       if (detEl.open) {
         for (const e of foldEntries) {
           expandedStepEntries.add(e);
+          collapsedLiveEntries.delete(e);
           if (snapshotUsesFallbackKeys) expandedFallbackKeys.add(fallbackKeyOf(e));
         }
       } else {
         for (const e of foldEntries) {
           expandedStepEntries.delete(e);
           expandedFallbackKeys.delete(fallbackKeyOf(e));
+          if (lastRenderWasLive && !transcriptReplaySynced) collapsedLiveEntries.add(e);
         }
       }
     }
-    if (usingLiveEntries && expandedStepEntries.size > 0) {
+    if (usingLiveEntries && (expandedStepEntries.size > 0 || collapsedLiveEntries.size > 0)) {
       const liveSet = new Set(rawEntries);
       for (const e of expandedStepEntries) {
         if (!liveSet.has(e)) expandedStepEntries.delete(e);
+      }
+      for (const e of collapsedLiveEntries) {
+        if (!liveSet.has(e)) collapsedLiveEntries.delete(e);
       }
     }
     renderedFoldSteps = new Map();
@@ -724,16 +766,24 @@ export function createSeatDrawerController(deps) {
       det.className = `tx-fold${seg.active ? " is-live" : ""}`;
       det.setAttribute("data-fold-id", seg.id);
       const foldEntries = seg.steps.map((act) => act.entry);
-      const shouldOpen = foldEntries.some(
-        (e) =>
-          expandedStepEntries.has(e) ||
-          (expandedFallbackKeys.size > 0 && expandedFallbackKeys.has(fallbackKeyOf(e))),
-      );
+      const foldCollapsedMidReplay =
+        usingLiveEntries &&
+        !transcriptReplaySynced &&
+        collapsedLiveEntries.size > 0 &&
+        foldEntries.some((e) => collapsedLiveEntries.has(e));
+      const shouldOpen =
+        !foldCollapsedMidReplay &&
+        foldEntries.some(
+          (e) =>
+            expandedStepEntries.has(e) ||
+            (expandedFallbackKeys.size > 0 && expandedFallbackKeys.has(fallbackKeyOf(e))),
+        );
       if (shouldOpen) {
         det.open = true;
         // Relay newly appended steps into expandedStepEntries so single turns past the 200-entry cap stay open.
         for (const e of foldEntries) {
           expandedStepEntries.add(e);
+          collapsedLiveEntries.delete(e);
           if (!usingLiveEntries) expandedFallbackKeys.add(fallbackKeyOf(e));
         }
       }
@@ -743,12 +793,14 @@ export function createSeatDrawerController(deps) {
         if (det.open) {
           for (const e of foldEntries) {
             expandedStepEntries.add(e);
+            collapsedLiveEntries.delete(e);
             if (!usingLiveEntries) expandedFallbackKeys.add(fallbackKeyOf(e));
           }
         } else {
           for (const e of foldEntries) {
             expandedStepEntries.delete(e);
             expandedFallbackKeys.delete(fallbackKeyOf(e));
+            if (usingLiveEntries && !transcriptReplaySynced) collapsedLiveEntries.add(e);
           }
         }
       });
@@ -821,8 +873,9 @@ export function createSeatDrawerController(deps) {
         }
         if (hasItems) items.push(turnLi);
       }
-      if (usingLiveEntries && expandedFallbackKeys.size > 0) {
+      if (usingLiveEntries && transcriptReplaySynced && expandedFallbackKeys.size > 0) {
         expandedFallbackKeys.clear();
+        collapsedLiveEntries.clear();
       }
     } else if (filter === "tools") {
       for (const turn of turns) {

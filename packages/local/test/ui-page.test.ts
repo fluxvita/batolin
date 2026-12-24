@@ -2903,14 +2903,60 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       // 2. Simulate a user click opening the fold BEFORE Chromium fires the async `toggle` event.
       fallbackFold.open = true;
 
-      // 3. First live batch arrives from `seat.transcript.follow` with fresh object references.
-      liveEntries.push(
-        { at: "2026-12-24T10:00:00Z", kind: "user", tool: null, text: "Check build" },
-        { at: "2026-12-24T10:00:05Z", kind: "tool_call", tool: "run_command", text: "pnpm build" },
-        { at: "2026-12-24T10:00:08Z", kind: "tool_result", tool: "run_command", text: "ok" },
-        { at: "2026-12-24T10:00:10Z", kind: "assistant", tool: null, text: "Build succeeded." },
-      );
+      // 3. Live entries arrive one-by-one from `seat.transcript.follow` (`user` first, before fold steps).
+      // Fallback keys must survive the initial `user`-only redraw until explicit `synced`.
+      liveEntries.push({
+        at: "2026-12-24T10:00:00Z",
+        kind: "user",
+        tool: null,
+        text: "Check build",
+      });
       drawerCtrl.renderSeatTranscript();
+      const userOnlyFolds = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      );
+      assert.equal(
+        userOnlyFolds.every((f) => !f.open),
+        true,
+        "user-only live prefix has no matching step yet so its fold starts closed",
+      );
+
+      liveEntries.push({
+        at: "2026-12-24T10:00:05Z",
+        kind: "tool_call",
+        tool: "run_command",
+        text: "pnpm build",
+      });
+      drawerCtrl.renderSeatTranscript();
+      const foldAfterToolCall = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.ok(foldAfterToolCall !== undefined);
+      assert.equal(
+        foldAfterToolCall.open,
+        true,
+        "pre-toggle fallback click must survive entry-by-entry replay when tool_call arrives after user",
+      );
+
+      liveEntries.push({
+        at: "2026-12-24T10:00:08Z",
+        kind: "tool_result",
+        tool: "run_command",
+        text: "ok",
+      });
+      drawerCtrl.renderSeatTranscript();
+      liveEntries.push({
+        at: "2026-12-24T10:00:10Z",
+        kind: "assistant",
+        tool: null,
+        text: "Build succeeded.",
+      });
+      drawerCtrl.renderSeatTranscript();
+
+      // Explicit `synced` redraw retires fallback keys once replay completes.
+      drawerCtrl.renderSeatTranscript({ forceScrollBottom: true, replaySynced: true });
 
       const liveFold = dom.findAll(
         list,
@@ -2920,7 +2966,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(
         liveFold.open,
         true,
-        "pre-toggle fallback click must survive fallback-to-live redraw with fresh live entry objects",
+        "replayed fold must remain open after explicit synced redraw",
       );
 
       // 4. Stale delayed `toggle` firing on the detached fallback <details> must not overwrite live state.
@@ -2940,6 +2986,30 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         "fold relayed from fallback to live must stay open across subsequent live appends",
       );
 
+      // 5b. Collapsing after `synced` stays closed on subsequent appends (fallback keys were cleared).
+      assert.ok(liveFoldAfterAppend !== undefined);
+      liveFoldAfterAppend.open = false;
+      liveEntries.push({
+        at: "2026-12-24T10:00:16Z",
+        kind: "assistant",
+        tool: null,
+        text: "All green.",
+      });
+      drawerCtrl.renderSeatTranscript();
+      const collapsedAfterSynced = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(
+        collapsedAfterSynced?.open,
+        false,
+        "collapsing fold after synced must stay closed on subsequent appends",
+      );
+
+      // Re-open live fold before testing live-to-fallback transition.
+      assert.ok(collapsedAfterSynced !== undefined);
+      collapsedAfterSynced.open = true;
+
       // 6. Live-to-fallback transition (e.g. reconnect clearing live entries) also preserves open state.
       liveEntries.length = 0;
       drawerCtrl.renderSeatTranscript();
@@ -2953,9 +3023,55 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         "open live fold must stay open when source falls back to status transcript",
       );
 
-      // 7. Pre-toggle collapse on fallback survives returning to live again.
-      assert.ok(backToFallbackFold !== undefined);
-      backToFallbackFold.open = false;
+      // 6b. Mid-replay collapse before `synced` must stay closed when later steps of the same fold arrive.
+      liveEntries.push({
+        at: "2026-12-24T10:00:00Z",
+        kind: "user",
+        tool: null,
+        text: "Check build",
+      });
+      drawerCtrl.renderSeatTranscript();
+      liveEntries.push({
+        at: "2026-12-24T10:00:05Z",
+        kind: "tool_call",
+        tool: "run_command",
+        text: "pnpm build",
+      });
+      drawerCtrl.renderSeatTranscript();
+      const midReplayFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(midReplayFold?.open, true);
+      assert.ok(midReplayFold !== undefined);
+      midReplayFold.open = false;
+      liveEntries.push({
+        at: "2026-12-24T10:00:08Z",
+        kind: "tool_result",
+        tool: "run_command",
+        text: "ok",
+      });
+      drawerCtrl.renderSeatTranscript();
+      const stillClosedMidReplay = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(
+        stillClosedMidReplay?.open,
+        false,
+        "mid-replay collapse must stay closed even when sibling step fallback key arrives",
+      );
+      drawerCtrl.renderSeatTranscript({ replaySynced: true });
+
+      // 7. Live-to-fallback collapse survives returning to live entry-by-entry again.
+      liveEntries.length = 0;
+      drawerCtrl.renderSeatTranscript();
+      const fallbackBeforeFinalReplay = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.ok(fallbackBeforeFinalReplay !== undefined);
+      fallbackBeforeFinalReplay.open = false;
       liveEntries.push(
         { at: "2026-12-24T10:00:00Z", kind: "user", tool: null, text: "Check build" },
         { at: "2026-12-24T10:00:05Z", kind: "tool_call", tool: "run_command", text: "pnpm build" },
@@ -2963,6 +3079,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         { at: "2026-12-24T10:00:10Z", kind: "assistant", tool: null, text: "Build succeeded." },
       );
       drawerCtrl.renderSeatTranscript();
+      drawerCtrl.renderSeatTranscript({ forceScrollBottom: true, replaySynced: true });
       const closedLiveFold = dom.findAll(
         list,
         (n) => n.tag === "details" && n.className.includes("tx-fold"),
