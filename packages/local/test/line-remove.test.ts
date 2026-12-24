@@ -175,6 +175,24 @@ describe("line.remove", () => {
     assert.equal(readFileSync(join(w.sb.home, "config.json"), "utf8"), "{ broken");
   });
 
+  // Fails if the check lets through what the removal itself refuses: a shared line's command goes
+  // by it before the hub removes its half, which cannot be taken back. Or if it refuses a current
+  // line for want of a use: the command shows the list first, then asks for one.
+  it("check: refuses what the removal would", async (t) => {
+    const w = await setUp(t);
+    const check = async (params: Record<string, unknown>) =>
+      w.op.request("line.remove", { check: true, ...params });
+    assert.equal(ok(await check({ line: "old" }))["current"], true);
+    ok(await check({ line: "old", use: "other" }));
+    ok(await check({ line: "old", use: "default" }));
+    assert.equal(code(await check({ line: "old", use: "none" })), "bad_request");
+    assert.equal(code(await check({ line: "old", use: "old" })), "bad_request");
+    writeFileSync(join(w.sb.home, "config.json"), "{ broken", { mode: 0o600 });
+    assert.equal(code(await check({ line: "old", use: "other" })), "bad_request");
+    assert.equal(code(await check({ line: "other" })), "bad_request");
+    assert.deepEqual(w.store.lineRemovals.underWay(), []);
+  });
+
   // Fails if one waiting for config.json to be mended does not go on once it is.
   it("config.json broken meanwhile: goes on once mended", async (t) => {
     const w = await setUp(t);
