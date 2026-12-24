@@ -26,6 +26,7 @@ import type { Conn, RequestContext, StreamHandler } from "./connections.ts";
 import { formatRetrieved, shortIds } from "./format.ts";
 import { resolveMessageId } from "./message-ids.ts";
 import { currentMode, type RulesSource } from "./messages.ts";
+import { mayRead } from "./seat-gate.ts";
 import { ownSetupEvent, type SessionOf } from "./setup.ts";
 import type { Stage } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
@@ -135,6 +136,8 @@ export class Queries {
         `${message.subject} is another seat's; only its own can read it`,
       );
     }
+    // On a sandboxed seat's own endpoint (4.14); before anything is marked as read.
+    if (ctx.conn.launch !== null && caller.kind === "seat") mayRead(message.subject, caller.name);
     // A recipient reading it: the read receipt (4.14), and how a held message leaves the queue;
     // not with mark_read false (batolin reply looking up the sender, 4.6).
     if (caller.kind === "seat" && markRead) this.confirm(message, caller.name);

@@ -744,7 +744,7 @@ stateDiagram-v2
     - 有协作者的 line（这台设备的用户是所有者而 `collaborators` 非空，或者他自己是协作者）默认不放行，还没从控制面拉到这条 line 的情况时也不放行；人在声明里写 `allow` 才放行。
     - 正在跑的席位，它的 line 后来有了协作者（`lines.changed` 之后拉到的），本机进程当场关掉它的端点、断开连着的，`reply_blocked` 为 `collaborators`，写一条 `degraded` 运行记录（`reason` 为 `reply_blocked`，`message` 写原因），`doctor` 报 `warning`，写明怎么打开；给席位一条系统通知，说明 line 上有了别的人、从现在起只收得到消息、`batolin` 的命令都会失败、不要另找办法连，要说的写在自己的回答里，由人决定要不要放行。协作者都走了，下次启动恢复放行。line 刚联网、还没拉到谁在上面时，开着的端点也先关掉，`reply_blocked` 为 `line_pending`，不发通知；拉到只有本人的，从下一批起放行。代价是那一刻正在跑的那一批回不了消息；反过来等拉到再关，万一有别人，那几秒的消息收不回来。
   - 不瞒着人，也能关：`seat add` 在问之前写明「沙箱里的这个席位能连 batolin：能把它读得到的内容（包括你的文件）发给这条 line 上的席位，也能请没在沙箱里的席位做事；别的网络仍不通」。`start.options.batolin_socket`：不写照上面的默认；`allow` 是有协作者也放行；`deny` 是一律不放行，沙箱选项退回 `-s`。会话声明席位时不能给这一项。人自己打开的 Codex 会话不碰。
-  - **不放行、只能收的情形**：席位照常启动、照常收，状态对象的 `reply_blocked` 写明原因，`status` 显示，`doctor` 报 `warning` 和怎么办：`declared`（声明里关掉了）；`collaborators`（上面）；`policy`（用户的管理策略不许自定义权限档案）；`host_version`（这个版本的 Codex 不支持）；`platform`（Linux 没有实测过，在测过之前不放行）；`socket_path`（端点的路径超过系统上限）；`socket_failed`（端点因为别的原因建不出来，例如 `s/` 不是只有属主能进的目录、磁盘满）；`line_pending`（还不知道这条 line 上有没有别人，上面；`doctor` 只报 `info`）。因为策略或版本没起来的，去掉这几个选项、改用 `-s` 再起一次，不放宽别的；认不出是这个原因时按 `bad_start`，说明里写可以用 `deny`。这两种失败各是什么样子，待测。
+  - **不放行、只能收的情形**：席位照常启动、照常收，状态对象的 `reply_blocked` 写明原因，`status` 显示，`doctor` 报 `warning` 和怎么办：`declared`（声明里关掉了）；`collaborators`（上面）；`platform`（Linux 没有实测过，在测过之前不放行）；`socket_path`（端点的路径超过系统上限）；`socket_failed`（端点因为别的原因建不出来，例如 `s/` 不是只有属主能进的目录、磁盘满）；`line_pending`（还不知道这条 line 上有没有别人，上面；`doctor` 只报 `info`）。Codex 不认这份权限档案的（版本不支持，或者用户的管理策略不许），这一次启动按 `bad_start`，说明里写可以把 `batolin_socket` 写成 `deny`，席位就照常启动、只能收。不自己去掉这几个选项再起：该有的没有就不启动，由人决定。
   - 实测（0.179.0，macOS，真的 `codex exec`，模型是本机的假服务）：会话里放行的那个 socket 连得上，`batolin status` 成功；没放行的平常的端点连不上。还没测的：真的模型自己执行 `batolin reply`；Linux。
 - **只在 git 版本库里跑**：`codex exec` 在版本库之外直接退出，在 Codex 里信任这个目录也不改变这一点，所以是 `bad_start`，不是 `host_untrusted`。说明写两个办法：把 `start.cwd` 换成版本库里的目录，或者人自己在 `start.argv` 里加 `--skip-git-repo-check`；batolin 不替人加，这是宿主自己的检查（4.8）。`doctor` 事先提醒：声明了的 Codex 席位，`start.cwd` 按真实路径往上找不到 `.git`（目录或文件）、`start.argv` 里又没有这个选项的，报 `warning`，内容相同；`seat add` 写完声明时同样提醒。提醒只是估计，以 Codex 自己的检查为准。
 - **没有登录**：一批没开始就因为没登录退出的，`adapter.failed` 的 `code` 是 `not_logged_in`（4.14），说明写要执行的那一行：`CODEX_HOME='<配置目录>' codex login`。登录由人做，batolin 不读、不写它的凭据文件。
@@ -1356,7 +1356,7 @@ flowchart LR
 - `waiting_for` 是字符串（例如 `permission prompt`）或 `null`。
 - `attention` 是席位停在什么要人处理的事上，`account_paused` 是席位所在的账号是否在暂停中（4.16），没有时为 `null`。
 - `same_name` 是没有被认领的同名会话（4.2）：`[{session_id, pid, name}]`。
-- `reply_blocked`：这个席位的会话连不上 batolin，只能收、不能回时的原因：`declared`、`collaborators`、`policy`、`host_version`、`platform`、`socket_path`、`socket_failed`、`line_pending`（4.11「Codex」）、`no_tool`（dsh 会话没有 batolin 的工具，4.11「dsh」）；别的情形为 `null`。
+- `reply_blocked`：这个席位的会话连不上 batolin，只能收、不能回时的原因：`declared`、`collaborators`、`platform`、`socket_path`、`socket_failed`、`line_pending`（4.11「Codex」）、`no_tool`（dsh 会话没有 batolin 的工具，4.11「dsh」）；别的情形为 `null`。
 - `name_mismatch` 是这个实例的会话名和它的席位对不上时的会话名（字符串，4.2「认领之后改名」），对得上、或者宿主不给会话名时为 `null`。
 - `batches_full`：这个实例上交出、还没结束的批到了上限（「送入」的 8 批）、因此暂停送入时，是 `{batches, since, launched}`：这些批的数目，从什么时候起不再送入（最近一批送入的时刻），这个实例是不是 batolin 启动的；没到时为 `null`。`doctor` 对这样的席位报 `warning`：写出席位、批数和起始时刻，说明在其中有批结束之前收不到新消息；宿主一直不报结束的，写明怎么恢复：batolin 启动的用 `seat stop` 再 `seat start`，人自己打开的关掉再打开，等着的消息到时送入，之前交出的标为未确认。
 - `failed_deliveries`：停在 `failed` 的条数（「收件的各步」）。`status` 在它不是 0 时显示；`doctor` 对这样的席位报 `warning`，写出 `batolin queue <席位>`。
