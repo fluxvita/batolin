@@ -19,6 +19,7 @@ import {
   type LimitName,
   type Lists,
   type NameEntry,
+  PERSON_VERSION,
   type Problem,
   type Rules,
 } from "@fluxvita/batolin-protocol/rules.ts";
@@ -44,6 +45,7 @@ const GRANT_KEYS = ["publish", "subscribe", "caps", "limits", "sources"];
 const LIMIT_ORDER: readonly LimitName[] = [
   "seat_hour",
   "sender_seat_hour",
+  "person_seat_hour",
   "line_external_day",
   "line_day",
   "queue_messages",
@@ -100,7 +102,10 @@ export function rulesDocument(rules: Rules): {
     }));
   }
   const limits: Record<string, number> = {};
+  const people = rules.version >= PERSON_VERSION;
   for (const k of LIMIT_ORDER) {
+    // Below version 4 it cannot be written (0042): only leaving it out says its default.
+    if (k === "person_seat_hour" && !people) continue;
     const v = rules.limits[k];
     if (v === undefined) {
       limits[k] = INITIAL_LIMITS[k];
@@ -110,8 +115,7 @@ export function rulesDocument(rules: Rules): {
     }
   }
   doc["limits"] = limits;
-  // Written from version 4 on (0042): below it, only leaving it out says its default.
-  defaulted.push({ path: "/limits/person_seat_hour", written: false });
+  if (!people) defaulted.push({ path: "/limits/person_seat_hour", written: false });
   if (rules.devices.length > 0) {
     doc["devices"] = rules.devices.map((d) => ({ device: d.device, match: d.match.map(entry) }));
   }

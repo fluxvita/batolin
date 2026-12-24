@@ -78,7 +78,8 @@ export class Channel {
       w(f);
     });
   }
-  hello(): Promise<Record<string, unknown>> {
+  /** `more`: what else the device says of itself (`rules_versions`). */
+  hello(more: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
     return new Promise((resolve) => {
       this.waiting.set("hello", resolve);
       this.ws.send(
@@ -86,7 +87,7 @@ export class Channel {
         JSON.stringify({
           op: "hello",
           v: 1,
-          device: { version: "0.2.0", hub_schema: hubSchema() },
+          device: { version: "0.2.0", hub_schema: hubSchema(), ...more },
           queue: null,
         }),
       );

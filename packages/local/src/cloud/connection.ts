@@ -36,7 +36,7 @@ import type { DeviceKey } from "../device-key.ts";
 import { hubSchema } from "../hub/lan/hub-schema.ts";
 
 /** The rules versions this device acts on, reported in hello (5.10 rules_versions). */
-export const DEVICE_RULES_VERSIONS: readonly number[] = [1, 2, 3];
+export const DEVICE_RULES_VERSIONS: readonly number[] = [1, 2, 3, 4];
 
 import type { CloudAddress } from "./address.ts";
 import { dpopProof } from "./proofs.ts";
