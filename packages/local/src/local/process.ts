@@ -627,9 +627,11 @@ export class LocalProcess {
             stateOf: (line, seat) => this.states?.deliveryState(line, seat) ?? null,
             pushed: (line, seat) => this.states?.pushed(line, seat),
             saysEntered: (line, seat) => this.states?.saysEntered(line, seat) === true,
+            noTurnOpen: (line, seat) => this.states?.noTurnOpen(line, seat) === true,
             adapterObservedAt: (line, seat) => this.states?.adapterObservedAt(line, seat) ?? null,
             lineGone: (conn) => this.lineGone?.take(this.callers.hostSessionOf(conn)) ?? null,
             ...(extra.gather === undefined ? {} : { gather: extra.gather }),
+            ...(extra.fullMs === undefined ? {} : { fullMs: extra.fullMs }),
             log: (line) => log.write(line),
           });
     const delivery = this.delivery;
@@ -1729,6 +1731,8 @@ export interface Registry {
   truncateBytes: () => number;
   /** How long messages wait to go together (4.6; default GATHER_MS; tests). */
   gather: GatherMs;
+  /** How long a seat at the limit of batches is waited for (4.14; tests). */
+  fullMs: number;
   /** The timers the line events' periodic check runs on (tests; null: none). */
   lineCheckTimers: LineEventsOptions["timers"];
   /** The frame a page of msg.recent or log.query fits in (default LIMITS.frame; tests). */

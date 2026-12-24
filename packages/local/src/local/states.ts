@@ -713,6 +713,20 @@ export class States {
   }
 
   /**
+   * Whether it is known that no turn of the seat's session is open: idle, or the host idle and its
+   * hook has told the end of the last turn (only background tasks go on). Not known while running
+   * otherwise: a turn may be, as after one that was cut short.
+   */
+  noTurnOpen(line: string, seat: string): boolean {
+    const state = this.deliveryState(line, seat);
+    if (state !== "running") return state === "idle";
+    const seq = this.o.store.identities.seat(line, seat)?.instance?.seq;
+    const t = seq === undefined ? undefined : this.tracked.get(seq);
+    if (t === undefined || t.lastTurnEnd === null) return false;
+    return t.lastTurnStart === null || t.lastTurnEnd > t.lastTurnStart;
+  }
+
+  /**
    * take expiry (4.14 "能力"): a whole idle → busy → idle from the adapter with no turn:start
    * from the hook in it means the hook is gone: take is cleared, with a run log entry. Called
    * only when the adapter's raw status changes.

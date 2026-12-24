@@ -75,6 +75,7 @@ async function rig(t: TestContext, fullMs?: number) {
     },
     stateOf: (line, seat) => states.view(line, seat)?.state ?? null,
     saysEntered: (line, seat) => states.saysEntered(line, seat),
+    noTurnOpen: (line, seat) => states.noTurnOpen(line, seat),
   });
   states.onChange((v) => d.stateChanged(v.line, v.seat, v.state));
   states.onReport((line, seat) => d.reported(line, seat));
@@ -298,6 +299,23 @@ describe("what entered, as the hook says it", () => {
       assert.equal(r.entered(all[0]?.id as string), true, "said to be in after all");
     });
   }
+
+  // Fails if running counts as no turn open also when the hook has not told the turn's end: whether
+  // one goes on is not known then.
+  it("as many as may wait, and no end of the turn told: not given up", async (t) => {
+    const r = await rig(t, 100);
+    r.prompt([]);
+    r.stop(); // the end told is that of the turn before
+    r.prompt([]);
+    r.list("busy");
+    const all: Awaited<ReturnType<typeof r.out>>[] = [];
+    for (let i = 0; i < MAX_PENDING_BATCHES; i++) all.push(await r.out());
+    await r.send();
+    r.list("idle");
+    assert.equal(r.state(), "running");
+    await sleep(300);
+    assert.ok(all.every((x) => r.row(x.id)?.stage === "handed"));
+  });
 
   // Fails if a turn begun in the meantime does not start the wait anew.
   it("as many as may wait, and a turn begins: not given up", async (t) => {

@@ -119,6 +119,8 @@ export interface DeliveryOptions {
   gather?: GatherMs;
   /** Whether the seat's hook says which messages entered its session (States.saysEntered). */
   saysEntered?: (line: string, seat: string) => boolean;
+  /** Whether no turn is known to be open in the seat's session (States.noTurnOpen). */
+  noTurnOpen?: (line: string, seat: string) => boolean;
   /** How long a seat at the limit of batches, no turn open, is waited for (default FULL_MS; tests). */
   fullMs?: number;
   /** How long a seat's pushes wait after a failed attempt (default RETRY_MS; tests). */
@@ -614,10 +616,9 @@ export class Delivery {
    * turn was open for FULL_MS, when its hook says what enters (else the turns' own ends finish
    * them). Until then it is looked at again.
    */
-  private fullGivenUp(line: string, seat: string, instance: number, state: string): boolean {
+  private fullGivenUp(line: string, seat: string, instance: number): boolean {
     const k = `${line}\u0000${seat}`;
-    // running: the turn has ended, only its background tasks go on.
-    const open = state !== "idle" && state !== "running";
+    const open = this.o.noTurnOpen?.(line, seat) !== true;
     const out = this.out.get(k);
     if (open || out === undefined || this.o.saysEntered?.(line, seat) !== true) {
       this.fullSince.delete(k);
@@ -845,7 +846,7 @@ export class Delivery {
       const pending = this.pendingBatches(line, seat, instance.seq);
       this.tryAgain(line, seat, instance.seq);
       if (pending >= MAX_PENDING_BATCHES) {
-        if (this.fullGivenUp(line, seat, instance.seq, state)) continue;
+        if (this.fullGivenUp(line, seat, instance.seq)) continue;
         return;
       }
       this.fullSince.delete(k);

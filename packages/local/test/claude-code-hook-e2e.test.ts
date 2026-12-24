@@ -11,6 +11,7 @@ import { describe, it, type TestContext } from "node:test";
 import { type HookDeps, runHook } from "../src/adapters/claude-code/hook/run.ts";
 import { clientExchange } from "../src/adapters/claude-code/wire.ts";
 import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
+import { MAX_PENDING_BATCHES } from "../src/local/delivery.ts";
 import { claudeCodeRig } from "./claude-code-rig.ts";
 import { Sandbox, until } from "./helpers.ts";
 import { ok, world } from "./world.ts";
@@ -222,9 +223,11 @@ describe("the hook against a real local process", () => {
   });
 
   // Fails if what the hook found in the prompt does not reach the deliveries in the local process
-  // as it runs, or the rest counts as in with it (4.14 "结束" `entered`).
+  // as it runs, or the rest counts as in with it (4.14 "结束" `entered`); or if there a session that
+  // lost as many as may wait keeps them for good once its turn has ended.
   it("UserPromptSubmit: the pushed messages in the prompt are finished, no others", async (t) => {
-    const { sb, store, host, adapter, instance: seat } = await claudeCodeRig(t, () => []);
+    const rig = await claudeCodeRig(t, () => [], { fullMs: 100 });
+    const { sb, store, host, adapter, instance: seat } = rig;
     const session = {
       ...{ sessionId: SESSION, pid: 4343, kind: "interactive", name: "default:dev" },
       ...{ status: "busy", state: null, shortId: null },
@@ -259,5 +262,13 @@ describe("the hook against a real local process", () => {
     assert.deepEqual(seen(), [true, false]);
     await hook("UserPromptSubmit", {}, sb.home, SESSION, `A message:\n${two.text}\n`);
     assert.deepEqual(seen(), [true, true]);
+    const lost: string[] = [];
+    for (let i = 0; i < MAX_PENDING_BATCHES; i++) lost.push((await out(`lost ${i}.`)).id);
+    host.sessions = [{ ...session, status: "idle" }];
+    await hook("Stop", {}, sb.home);
+    await adapter.scanOnce();
+    const stages = () => new Set(lost.map((id) => store.messaging.delivery(id, "dev")?.stage));
+    await until(() => stages().has("unconfirmed"), 10_000);
+    assert.deepEqual([...stages()], ["unconfirmed"]);
   });
 });
