@@ -6,6 +6,7 @@
 
 import { lstatSync, mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { checkOwnDir, syncDirectory } from "../files.ts";
 import type { configEditor } from "./accounts.ts";
 import { LINES_DIR } from "./line-files.ts";
@@ -178,6 +179,23 @@ export function undeclareLine(
     undefined,
     dry,
   );
+}
+
+/**
+ * What would stop the removal of `line` half way, looked at before it begins: config.json not
+ * adopted as it is, or its directory not batolin's to move. Throws it.
+ */
+export function removalPreflight(
+  home: string,
+  editDoc: ReturnType<typeof configEditor>["editDoc"],
+  line: string,
+): void {
+  undeclareLine(editDoc, line, true);
+  try {
+    checkOwnDir(join(home, LINES_DIR, line));
+  } catch (err) {
+    throw new ProtocolError("bad_request", (err as Error).message);
+  }
 }
 
 function there(path: string): boolean {

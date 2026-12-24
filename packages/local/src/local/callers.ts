@@ -2210,6 +2210,14 @@ export class Callers {
     this.retireSeat(line, name, "");
   }
 
+  /** A line was removed (4.13): every connection that was a seat or a source of it is retired. */
+  lineRemoved(line: string): void {
+    for (const [conn, identity] of this.identities) {
+      const c = identity.caller;
+      if ((c.kind === "seat" || c.kind === "source") && c.line === line) this.o.retire(conn);
+    }
+  }
+
   /** A seat got a new instance elsewhere (an adapter's claim or start): its earlier go. */
   instanceReplaced(line: string, seat: string, current: string): void {
     this.retireSeat(line, seat, current);

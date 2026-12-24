@@ -69,6 +69,11 @@ export class LineEvents {
     this.known = now;
   }
 
+  /** `line` was removed, and its event written with it (Store.finishRemoval): not told again. */
+  gone(line: string): void {
+    this.known.delete(line);
+  }
+
   /** The current line became `line` (4.13 line.use). */
   current(line: string): void {
     this.o.append({ ts: this.ts(), type: "line", line, action: "current" });

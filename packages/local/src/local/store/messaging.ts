@@ -374,6 +374,17 @@ export class Messaging {
     return rows;
   }
 
+  /** How many messages on `line` have a delivery not finished (line.remove's `queued`). */
+  unfinishedOn(line: string): number {
+    const r = this.db
+      .prepare(
+        `SELECT count(DISTINCT message_id) AS n FROM deliveries
+         WHERE line = ? AND stage IN ('queued', 'handed', 'unconfirmed', 'failed')`,
+      )
+      .get(line) as { n: number };
+    return Number(r.n);
+  }
+
   /** Removes deliveries (the rules no longer allow them, 4.4); inside the caller's transaction. */
   dropDeliveries(rows: readonly { messageId: string; seat: string }[]): void {
     const del = this.db.prepare("DELETE FROM deliveries WHERE message_id = ? AND seat = ?");

@@ -600,6 +600,11 @@ export class Store {
    * run log for each message that will not be delivered (as seat.unregister's).
    */
   clearLine(line: string): void {
+    const live = (
+      this.db.prepare("SELECT seq FROM instances WHERE line = ? AND ended IS NULL").all(line) as {
+        seq: number;
+      }[]
+    ).map((r) => Number(r.seq));
     this.transaction(() => {
       const ts = new Date(this.now()).toISOString();
       const dropped = this.lineRemovals.clear(line);
@@ -616,7 +621,7 @@ export class Store {
       }
       storeFaults.midClear?.();
     });
-    this.identities.lineCleared();
+    this.identities.lineCleared(line, this.lineRemovals.get(line)?.seats ?? [], live);
   }
 
   /**

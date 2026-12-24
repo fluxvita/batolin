@@ -1,4 +1,11 @@
-import { type BigIntStats, chmodSync, lstatSync, readdirSync, renameSync } from "node:fs";
+import {
+  type BigIntStats,
+  chmodSync,
+  existsSync,
+  lstatSync,
+  readdirSync,
+  renameSync,
+} from "node:fs";
 import type { Socket } from "node:net";
 import { userInfo } from "node:os";
 import { join } from "node:path";
@@ -46,7 +53,7 @@ import { perBatch } from "../protocol/hello.ts";
 import { readRulesFile } from "../rules-text.ts";
 import { VERSION } from "../version.ts";
 import { AccountRefs } from "./account-refs.ts";
-import { accountHandlers } from "./accounts.ts";
+import { accountHandlers, configEditor } from "./accounts.ts";
 import { AdapterDeclarations, hostFacts } from "./adapter-declarations.ts";
 import { Adapters } from "./adapters.ts";
 import {
@@ -92,6 +99,8 @@ import { sweepLaunchSettings } from "./launch-settings-files.ts";
 import { LineEvents, type LineEventsOptions } from "./line-events.ts";
 import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
 import { LineGone } from "./line-gone.ts";
+import { HAND_OVER_MS, LineRemoval, removalPreflight, undeclareLine } from "./line-removal.ts";
+import { type LineRemoveOptions, lineRemoveHandlers } from "./line-remove-requests.ts";
 import { lineRequestHandlers } from "./line-requests.ts";
 import { ChangeSignal, LocalFollow } from "./local-follow.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
@@ -201,6 +210,8 @@ export class LocalProcess {
   localFollow: LocalFollow | null = null;
   /** The run log's line events (4.14): lines appearing, removed, the current one changed. */
   private readonly lineEvents: LineEvents | null;
+  /** Lines being removed from this device (4.13, decision 0047). */
+  private readonly lineRemoval: LineRemoval | null;
   /** Resolves once the local process has stopped after `local.stop` (4.13). */
   readonly stopped: Promise<void>;
   private resolveStopped: () => void = () => {};
@@ -828,7 +839,13 @@ export class LocalProcess {
       store === null || status === null
         ? null
         : new LineEvents({
-            lines: () => status.listedLines(),
+            // One being removed is there until it is all gone (its event is written then).
+            lines: () => [
+              ...new Set([
+                ...status.listedLines(),
+                ...store.lineRemovals.underWay().map((x) => x.line),
+              ]),
+            ],
             append: (event) => store.appendEvent(event),
             ...(extra.lineCheckTimers === undefined ? {} : { timers: extra.lineCheckTimers }),
           });
@@ -844,6 +861,16 @@ export class LocalProcess {
         if (e.type === "files") lineEvents.check();
       });
     }
+    this.lineRemoval =
+      store === null || extra.config === undefined || this.rules === null
+        ? null
+        : this.lineRemovalOver(store, extra.config, this.rules);
+    // Cut short by a config.json that could not be changed: on with it once that is mended.
+    store?.onEvent((e) => {
+      if (e.type === "files" && e.line === undefined && !this.isStopped) {
+        queueMicrotask(() => this.lineRemoval?.resume());
+      }
+    });
     extra.planned?.on(() => {
       status?.launcherPlanned();
       // A host with one login turned off: its instances end (4.13 `account rm --host`); so do
@@ -1332,6 +1359,9 @@ export class LocalProcess {
                     ? null
                     : (line: string) => (extra.cloudSync as CloudSyncPort).pull(line),
               })),
+          ...(this.lineRemoval === null || store === null || extra.config === undefined
+            ? []
+            : lineRemoveHandlers(this.lineRemoveOptions(this.lineRemoval, store, extra.config))),
           ...seatControlHandlers({
             launcher: this.launcher,
             config: extra.config ?? null,
@@ -1506,6 +1536,8 @@ export class LocalProcess {
     this.log.write(`local process ${VERSION} started (pid ${process.pid})`);
     this.pointHookEntry();
     this.launcher?.start();
+    // A line whose removal was cut short (4.13): from where it stopped.
+    this.lineRemoval?.resume();
     // Expiry and history now, then every hour (4.10, 4.12).
     this.cleanup?.start();
     this.wildcards?.start();
@@ -1654,6 +1686,80 @@ export class LocalProcess {
   private knownLines(store: Store): string[] {
     const more = ["default", store.currentLine() ?? "default"];
     return [...new Set([...(this.status?.listedLines() ?? []), ...more])];
+  }
+
+  /** The way this process changes config.json for a line removed: as seat.add does. */
+  private editsOf(config: ConfigStore, rules: RulesStore) {
+    return configEditor({ home: this.paths.home, config, adoption: rules.adoption }).editDoc;
+  }
+
+  private lineRemovalOver(store: Store, config: ConfigStore, rules: RulesStore): LineRemoval {
+    return new LineRemoval({
+      home: this.paths.home,
+      store,
+      letGo: async (line) => {
+        // Instances of ours only; a session a person opened goes on (4.13, step 2).
+        const until = Date.now() + HAND_OVER_MS;
+        for (;;) {
+          const left = this.launcher?.stopLine(line) ?? 0;
+          if (left === 0 || this.isStopped) return;
+          if (Date.now() >= until) {
+            this.log.write(
+              `removing the line ${line}: ${left} of its instances did not stop in time`,
+            );
+            return;
+          }
+          await new Promise((res) => setTimeout(res, 100));
+        }
+      },
+      cleared: (line) => this.callers.lineRemoved(line),
+      undeclare: (line) => undeclareLine(this.editsOf(config, rules), line),
+      forgetRules: (line) => rules.forget(line),
+      finished: (line, current) => {
+        this.lineEvents?.gone(line);
+        if (current !== null) this.lineEvents?.current(current);
+      },
+      log: (l) => this.log.write(l),
+    });
+  }
+
+  private lineRemoveOptions(
+    removal: LineRemoval,
+    store: Store,
+    config: ConfigStore,
+  ): LineRemoveOptions {
+    const rules = this.rules as RulesStore;
+    return {
+      removal,
+      exists: (line) => this.lineExists(line),
+      joined: (line) =>
+        store.cloudLines.isJoined(line) ? { view: store.cloudLines.get(line)?.view ?? null } : null,
+      currentLine: () => store.currentLine() ?? "default",
+      preflight: (line) => removalPreflight(this.paths.home, this.editsOf(config, rules), line),
+      contents: (line) => {
+        const view = config.view().config;
+        const declared = new Set(
+          (view?.seats ?? []).filter((d) => d.line === line).map((d) => d.name),
+        );
+        const ours = new Set(
+          store.launcher.active().flatMap((l) => (l.line === line ? [l.seat] : [])),
+        );
+        const file = join(this.paths.home, LINES_DIR, line, "rules.json");
+        const names = [...new Set([...store.identities.seatsOf(line), ...declared])].sort();
+        return {
+          seats: names.map((seat) => ({
+            seat,
+            state: this.states?.view(line, seat)?.state ?? "offline",
+            started: ours.has(seat),
+            declared: declared.has(seat),
+          })),
+          sources: store.identities.sourcesOf(line),
+          queued: store.messaging.unfinishedOn(line),
+          declared: declared.size + (view?.wildcards ?? []).filter((d) => d.line === line).length,
+          rules_file: existsSync(file) ? file : null,
+        };
+      },
+    };
   }
 
   /**
