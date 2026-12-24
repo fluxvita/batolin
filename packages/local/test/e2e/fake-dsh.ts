@@ -159,6 +159,9 @@ export interface DshWindow {
   got(session: string): Promise<string[]>;
   /** The program ended, all of its sessions with it. */
   quit(): Promise<void>;
+  /** It does nothing until thaw(): its sessions are open, and its plugin does not connect. */
+  freeze(): void;
+  thaw(): void;
 }
 
 /** The stand-in dsh open as a person has it, with `profile` of `dshHome`. */
@@ -194,5 +197,7 @@ export async function dshWindow(d: Device, dshHome: string, profile: string): Pr
       child.stdin.end();
       await gone;
     },
+    freeze: () => child.kill("SIGSTOP"),
+    thaw: () => child.kill("SIGCONT"),
   };
 }

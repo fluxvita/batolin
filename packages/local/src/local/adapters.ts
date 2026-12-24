@@ -29,7 +29,7 @@ import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { Batch, DeliveryPort } from "./delivery.ts";
 import type { ClaimedHow } from "./format.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
-import { JoinedSessions, type JoinPort, type JoinRefusal } from "./joined-sessions.ts";
+import { JoinedSessions, type JoinPort, type JoinRefusal, SETTLE_MS } from "./joined-sessions.ts";
 import { seatNamed, stillLeft } from "./joins.ts";
 import { LookFor } from "./look-for.ts";
 import { editDistance, othersThan } from "./near-names.ts";
@@ -302,6 +302,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   /** The sessions that joined a seat (4.2 "加入记录"): back in it when opened again. */
   readonly joined: JoinedSessions;
 
+  /** SETTLE_MS; tests wait less. */
+  settleMs = SETTLE_MS;
   /** The seats of sessions a person closed, which keep them (4.2). */
   private readonly closed: ClosedHolders;
 
@@ -1716,7 +1718,10 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
           ...{ host, account: this.accountOf(host, s), sessionId: s.session_id },
           ...{ name: s.name, pid: s.pid },
         })),
-      listedEnvs,
+      // Not in the list tells nothing yet of one that joined, just after the adapter came (4.2).
+      this.now() - (this.attached.get(host)?.since ?? this.now()) < this.settleMs
+        ? new Set()
+        : listedEnvs,
     );
     this.looking.listed(host, (id) => list.some((s) => s.session_id === id), listedEnvs.size > 0);
     this.onListed(host);
