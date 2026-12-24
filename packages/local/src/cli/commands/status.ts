@@ -251,7 +251,9 @@ const GONE_REASONS: ReadonlySet<string> = new Set(["released", "not_joined"]);
  * a line for one gone, a line saying it waits while the line has none; a `lost` on standard
  * error, and once the current states have come again (`synced`), a gone line (`unknown`) for
  * each name shown before and not sent again: the stream says nothing of those (4.14), and a
- * person should not see a seat vanish without a word. --json: every event as it is.
+ * person should not see a seat vanish without a word. A state whose line would be the one last
+ * printed of that name is not printed: an event may be of what a line does not show (4.14), and a
+ * session pays for each. After a lost, all are. --json: every event as it is.
  */
 export function followPrinter(
   ctx: Pick<CommandContext, "json" | "emit" | "stdout" | "stderr">,
@@ -260,6 +262,8 @@ export function followPrinter(
   /** The names shown and not gone; after a lost, those sent again (the rest are gone). */
   const shown = new Set<string>();
   let resent: Set<string> | null = null;
+  /** The line last printed of each name. */
+  const printed = new Map<string, string>();
   let waiting = false;
   const wait = () => {
     if (shown.size > 0 || waiting) return;
@@ -279,12 +283,16 @@ export function followPrinter(
       const r = row(o);
       const cell = (name: string) => r[HEADER.indexOf(name)] ?? "";
       const parts = [cell("SINCE"), cell("SEAT"), cell("STATE"), cell("INSTANCE"), cell("NOTE")];
-      ctx.stdout.write(`${parts.filter((c) => c !== "").join("  ")}\n`);
+      const text = parts.filter((c) => c !== "").join("  ");
+      if (printed.get(o.seat) === text) return;
+      printed.set(o.seat, text);
+      ctx.stdout.write(`${text}\n`);
     } else if (event["event"] === "gone") {
       const seat = String(event["seat"]);
       const reason = String(event["reason"]);
       shown.delete(seat);
       resent?.delete(seat);
+      printed.delete(seat);
       ctx.stdout.write(`${seat}  gone (${GONE_REASONS.has(reason) ? reason : "unknown"})\n`);
       wait();
     } else if (event["event"] === "synced") {
@@ -299,6 +307,7 @@ export function followPrinter(
       wait();
     } else if (event["event"] === "lost") {
       resent = new Set();
+      printed.clear();
       ctx.stderr.write(
         `batolin: ${String(event["count"])} updates were dropped: this reader fell behind; the current states follow\n`,
       );
@@ -453,7 +462,8 @@ const TRANSCRIPT_TAIL_MAX = 200;
  * `seat show --follow [--transcript]`: the seat's state object printed again each time it
  * changes (status.follow for this one seat); with `tail`, its session's own conversation too
  * (seat.transcript.follow), opened again when the seat's instance changes. Text: the state in
- * full, then each entry on a line; --json: each event as it comes, a JSON document per line.
+ * full (not again when only its last active would read otherwise, 4.14), then each entry on a
+ * line; --json: each event as it comes, a JSON document per line.
  */
 async function followSeat(
   ctx: CommandContext,
@@ -507,6 +517,7 @@ async function followSeat(
       opening = false;
     }
   };
+  let printed: string | null = null;
   const state = await client.stream(
     "status.follow",
     { seats: [seat] },
@@ -514,7 +525,9 @@ async function followSeat(
       if (ctx.json) ctx.emit(event, () => "");
       if (event["event"] !== "state") return;
       const o = event["status"] as StateObject;
-      if (!ctx.json) say(`${onLine(client, showSeat(o))}\n`);
+      const same = showSeat({ ...o, last_active: null });
+      if (!ctx.json && same !== printed) say(`${onLine(client, showSeat(o))}\n`);
+      printed = same;
       const instance = o["instance"];
       if (typeof instance === "string") void openRecord(instance);
     },

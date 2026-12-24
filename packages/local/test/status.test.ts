@@ -13,13 +13,16 @@ import { notice } from "../src/local/format.ts";
 import { DEFAULT_RULES_SOURCE } from "../src/local/messages.ts";
 import { fileParts, openFileStores } from "../src/local/process.ts";
 import { Queries } from "../src/local/queries.ts";
+import type { SeatSignals } from "../src/local/signals.ts";
 import { States } from "../src/local/states.ts";
 import {
   type SeatNotice,
+  SIGNALS_EVENT_MS,
   STATUS_HISTORY_MAX,
   STATUS_HISTORY_MS,
   Status,
   type StatusOptions,
+  signalsMoved,
 } from "../src/local/status.ts";
 import type { Store } from "../src/local/store/store.ts";
 import {
@@ -332,6 +335,258 @@ describe("status.follow (4.14)", () => {
   });
 });
 
+/** A Status whose declared seats the test sets, and a whole-line follow on a fake stream. */
+async function lineFollow(
+  t: TestContext,
+  remote?: StatusOptions["remote"],
+  over: Partial<StatusOptions> = {},
+) {
+  const w = await world(t, { version: 1, sources: GH });
+  let declared: string[] = [];
+  const status = new Status({
+    store: w.store,
+    states: w.local.states as States,
+    live: async () => true,
+    connected: () => false,
+    launcher: () => null,
+    declared: () => declared,
+    declaredLines: () => ["default"],
+    ...(remote === undefined ? {} : { remote }),
+    ...over,
+  });
+  t.after(() => status.stop());
+  const sent: { event: string; fields: Record<string, unknown> }[] = [];
+  let lost: (() => void) | null = null;
+  let close: (() => void) | null = null;
+  const stream = {
+    closed: false,
+    emit: (event: string, fields: Record<string, unknown>) => sent.push({ event, fields }),
+    onClose: (h: () => void) => {
+      close = h;
+    },
+    onLost: (h: () => void) => {
+      lost = h;
+    },
+  } as unknown as Stream & { closed: boolean };
+  const open = () =>
+    status.streams()[0]?.[1].open(
+      {
+        conn: {} as Conn,
+        caller: { kind: "operator", line: "default" },
+        request: { id: "f", op: "status.follow", frame: {} },
+      } as unknown as RequestContext,
+      stream,
+    );
+  /** The events so far, as `state:<name>`, `gone:<name>:<reason>` and `synced`. */
+  const seen = () =>
+    sent.map(({ event, fields }) =>
+      event === "state"
+        ? `state:${(fields["status"] as Record<string, unknown>)["seat"]}`
+        : event === "gone"
+          ? `gone:${fields["seat"]}:${fields["reason"]}`
+          : event,
+    );
+  return {
+    w,
+    status,
+    open,
+    seen,
+    sent,
+    declare: (names: string[]) => {
+      declared = names;
+      status.launcherPlanned();
+    },
+    lose: () => (lost as unknown as () => void)(),
+    close: () => {
+      stream.closed = true;
+      (close as unknown as () => void)();
+    },
+  };
+}
+
+describe("events for signals alone (4.14)", () => {
+  const known = { source: "test", observed_at: "2026-12-25T00:00:00.000Z" };
+  const used = (used_percent: number) => ({
+    context: { state: "known" as const, used_percent, window_tokens: 200_000, ...known },
+  });
+  const tasks = (shell: number, subagent: number) => ({
+    background: {
+      ...{ state: "known" as const, count: shell + subagent, ...known },
+      by_type: { shell, subagent, other: 0 },
+    },
+  });
+  const unread = { state: "unknown" as const, reason: "not_read" };
+  const base: SeatSignals = {
+    question: null,
+    ...{ context: unread, background: unread, quota_level: "ok" },
+  };
+  const question = {
+    question: {
+      ...{ kind: "permission" as const, tool: "Bash", text: null, options: null },
+      since: "2026-12-25T00:00:00.000Z",
+    },
+  };
+
+  // Fails if a threshold is off, one way only, or not finer from 80 % on; a fraction makes 5
+  // points less than 5; the kinds of background tasks do not count when their number stays; or
+  // the time something was read, or why it is unknown, counts.
+  it("what counts as a change", () => {
+    const later = { ...known, observed_at: "2026-12-25T01:00:00.000Z" };
+    const cases: [Partial<SeatSignals>, Partial<SeatSignals>, "now" | "later" | null][] = [
+      [used(40), used(44.9), null],
+      [used(40), used(45), "later"],
+      [used(42.1), used(47.1), "later"],
+      [used(45), used(40), "later"],
+      [used(78), used(79.9), null],
+      [used(79), used(80), "later"],
+      [used(80), used(79), "later"],
+      [used(90), used(90.9), null],
+      [used(90), used(91), "later"],
+      [{}, used(1), "later"],
+      [used(1), {}, "later"],
+      [{}, { context: { state: "unknown", reason: "not_valid" } }, null],
+      [{}, tasks(0, 0), "later"],
+      [tasks(1, 0), tasks(2, 0), "later"],
+      [tasks(1, 0), tasks(0, 1), "later"],
+      [tasks(1, 0), { background: { ...tasks(1, 0).background, ...later } }, null],
+      [used(40), { context: { ...used(40).context, ...later } }, null],
+      [{}, question, "now"],
+      [question, {}, "now"],
+      [used(40), { ...used(60), quota_level: "at" }, "now"],
+    ];
+    for (const [was, now, want] of cases) {
+      const said = `${JSON.stringify(was)} then ${JSON.stringify(now)}`;
+      assert.equal(signalsMoved({ ...base, ...was }, { ...base, ...now }), want, said);
+    }
+  });
+
+  /** A follow of the line's seat dev, whose signals the test sets, on a clock it moves. */
+  async function following(t: TestContext) {
+    let signals = base;
+    let view: LauncherView | null = null;
+    const reports: SeatSignals[] = [];
+    const notices: SeatNotice[] = [];
+    const f = await lineFollow(t, undefined, {
+      signalsOf: () => signals,
+      launcher: () => view,
+      changed: (o) => reports.push((o as { signals: SeatSignals }).signals),
+      notify: (n) => notices.push(n),
+    });
+    f.declare(["dev"]);
+    await f.open();
+    const settled = async () => {
+      for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    };
+    await settled();
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    reports.length = 0;
+    const percent = (s: SeatSignals) => (s.context.state === "known" ? s.context.used_percent : -1);
+    const from = f.sent.length;
+    return {
+      ...f,
+      notices,
+      set: async (s: Partial<SeatSignals>) => {
+        signals = { ...signals, ...s };
+        f.status.signalsChanged("default", "dev");
+        await settled();
+      },
+      launcher: async (v: LauncherView) => {
+        view = v;
+        f.status.launcherPlanned();
+        await settled();
+      },
+      pass: async (ms: number) => {
+        t.mock.timers.tick(ms);
+        await settled();
+      },
+      /** The context use in each event since, and in each report. */
+      told: () =>
+        f.sent
+          .slice(from)
+          .filter((e) => e.event === "state")
+          .map((e) => percent((e.fields["status"] as never)["signals"])),
+      reported: () => reports.map(percent),
+      settled,
+    };
+  }
+
+  // Fails if a change is not an event and a report alike; one within the interval is one, or is
+  // lost at its end; one that went back by then is told; or a notice comes of any.
+  it("at most one in the interval, then the values of its end", async (t) => {
+    const f = await following(t);
+    await f.set(used(10));
+    assert.deepEqual(f.told(), [10]);
+    await f.set(used(20));
+    await f.set(used(30));
+    await f.pass(SIGNALS_EVENT_MS - 1);
+    assert.deepEqual(f.told(), [10], "within the interval");
+    await f.pass(1);
+    assert.deepEqual(f.told(), [10, 30], "the last value, once");
+    await f.set(used(50));
+    await f.set(used(31));
+    await f.pass(SIGNALS_EVENT_MS);
+    assert.deepEqual(f.told(), [10, 30], "back near what was told");
+    await f.set(used(34));
+    await f.set(used(36));
+    assert.deepEqual(f.told(), [10, 30, 36], "small steps add up; at once after a rest");
+    assert.deepEqual(f.reported(), f.told(), "another device is told the same");
+    assert.deepEqual(f.notices, []);
+  });
+
+  // Fails if a question or the quota level waits for the interval, or an event for another
+  // reason does not count the signals anew.
+  it("a question at once; any other event counts anew", async (t) => {
+    const f = await following(t);
+    await f.set(used(10));
+    await f.set(used(20));
+    await f.set(question);
+    assert.deepEqual(f.told(), [10, 20], "the question, with the newest context");
+    await f.pass(SIGNALS_EVENT_MS);
+    assert.deepEqual(f.told(), [10, 20], "nothing left to tell");
+    await f.set(used(24));
+    await f.launcher({ code: "backoff", until: "2026-12-25T01:00:00.000Z", restarts: 1 });
+    assert.deepEqual(f.told(), [10, 20, 24]);
+    await f.set(used(28));
+    assert.deepEqual(f.told(), [10, 20, 24], "4 from what the launcher's event had");
+  });
+
+  // Fails if one who began to follow later is left with what it was first given: 9 points off,
+  // while the others, told an older value, are not.
+  it("the first value of a later follow counts too", async (t) => {
+    const f = await following(t);
+    await f.set(used(20));
+    await f.pass(SIGNALS_EVENT_MS);
+    await f.set(used(24));
+    await f.open();
+    await f.settled();
+    const before = f.told().length;
+    await f.set(used(19));
+    assert.ok(f.told().length > before, "5 from the 24 given to the second");
+  });
+
+  // Fails if what the reporter took by itself (at a new connection, 5.10) does not count: other
+  // devices would be left with it.
+  it("what is reported at a new connection counts too", async (t) => {
+    const f = await following(t);
+    await f.set(used(20));
+    await f.pass(SIGNALS_EVENT_MS);
+    await f.set(used(24));
+    await f.status.reportedSeat("default", "dev");
+    await f.set(used(19));
+    assert.deepEqual(f.reported(), [20, 19]);
+  });
+
+  // Fails if a timer of a stopped Status runs on.
+  it("stopped: nothing more", async (t) => {
+    const f = await following(t);
+    await f.set(used(10));
+    await f.set(used(20));
+    f.status.stop();
+    await f.pass(SIGNALS_EVENT_MS);
+    assert.deepEqual(f.told(), [10]);
+  });
+});
+
 describe("status.follow of a whole line (4.14, no seats)", () => {
   /** The events of stream `id` on `conn`, other than end, in order. */
   const events = (conn: RawConn, id: unknown) => async () =>
@@ -375,70 +630,6 @@ describe("status.follow of a whole line (4.14, no seats)", () => {
     assert.equal(code(await op.request("status.follow", { seats: [] })), "bad_request");
     assert.equal(code(await op.request("status.follow", { seats: null })), "bad_request");
   });
-
-  /** A Status whose declared seats the test sets, and a whole-line follow on a fake stream. */
-  async function lineFollow(t: TestContext, remote?: StatusOptions["remote"]) {
-    const w = await world(t, { version: 1, sources: GH });
-    let declared: string[] = [];
-    const status = new Status({
-      store: w.store,
-      states: w.local.states as States,
-      live: async () => true,
-      connected: () => false,
-      launcher: () => null,
-      declared: () => declared,
-      declaredLines: () => ["default"],
-      ...(remote === undefined ? {} : { remote }),
-    });
-    t.after(() => status.stop());
-    const sent: { event: string; fields: Record<string, unknown> }[] = [];
-    let lost: (() => void) | null = null;
-    let close: (() => void) | null = null;
-    const stream = {
-      closed: false,
-      emit: (event: string, fields: Record<string, unknown>) => sent.push({ event, fields }),
-      onClose: (h: () => void) => {
-        close = h;
-      },
-      onLost: (h: () => void) => {
-        lost = h;
-      },
-    } as unknown as Stream & { closed: boolean };
-    const open = () =>
-      status.streams()[0]?.[1].open(
-        {
-          conn: {} as Conn,
-          caller: { kind: "operator", line: "default" },
-          request: { id: "f", op: "status.follow", frame: {} },
-        } as unknown as RequestContext,
-        stream,
-      );
-    /** The events so far, as `state:<name>`, `gone:<name>:<reason>` and `synced`. */
-    const seen = () =>
-      sent.map(({ event, fields }) =>
-        event === "state"
-          ? `state:${(fields["status"] as Record<string, unknown>)["seat"]}`
-          : event === "gone"
-            ? `gone:${fields["seat"]}:${fields["reason"]}`
-            : event,
-      );
-    return {
-      w,
-      status,
-      open,
-      seen,
-      sent,
-      declare: (names: string[]) => {
-        declared = names;
-        status.launcherPlanned();
-      },
-      lose: () => (lost as unknown as () => void)(),
-      close: () => {
-        stream.closed = true;
-        (close as unknown as () => void)();
-      },
-    };
-  }
 
   // Fails if the current value of every seat and source does not come before synced, a seat
   // declared in the local configuration later is not followed, or one no longer declared (and
