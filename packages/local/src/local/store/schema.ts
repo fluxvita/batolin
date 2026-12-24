@@ -691,6 +691,50 @@ const CLOUD_INBOX = `
   CREATE INDEX cloud_relay_notices_by_at ON cloud_relay_notices (at);
 `;
 
+// Removing a line from this device (4.13, decision 0047): the removals under way, each with the
+// last step done (line-removals.ts REMOVAL_STEPS) and what it took away so far (JSON), to go on
+// after a restart; the lines removed here, which no session's name alone makes again (4.2); and the
+// line.remove proposals this device submitted, with the line each is about: a hub says of a
+// proposal that it was confirmed, not what it was.
+const LINE_REMOVALS = `
+  CREATE TABLE line_removals (
+    line     TEXT PRIMARY KEY,
+    step     TEXT NOT NULL
+             CHECK (step IN ('begun', 'let_go', 'cleared', 'undeclared', 'moved')),
+    use_line TEXT,
+    since    INTEGER NOT NULL,
+    result   TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE removed_lines (
+    line TEXT PRIMARY KEY,
+    at   INTEGER NOT NULL
+  ) STRICT;
+  -- Removed on another of the user's computers (5.0): still here, until clears_at (null: for good).
+  CREATE TABLE ending_lines (
+    line       TEXT PRIMARY KEY,
+    removed_by TEXT,
+    at         INTEGER NOT NULL,
+    learned_at INTEGER NOT NULL,
+    clears_at  INTEGER
+  ) STRICT;
+  -- The line's version when the message was queued (JSON), to tell it from one made again.
+  ALTER TABLE cloud_outbox ADD COLUMN line_version TEXT;
+  -- done: when this computer had cleared the line by it; it is good for no other after that.
+  CREATE TABLE removal_proposals (
+    proposal_id TEXT PRIMARY KEY,
+    line        TEXT NOT NULL,
+    at          INTEGER NOT NULL,
+    done        INTEGER
+  ) STRICT;
+  -- The lines here that were shared once and are not any more, each with its last version (JSON):
+  -- only such a one can be what a hub's line.removed is about. Gone with the line, so that one
+  -- made since under its name is not taken for it.
+  CREATE TABLE former_lines (
+    line    TEXT PRIMARY KEY,
+    version TEXT
+  ) STRICT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -852,6 +896,7 @@ export const MIGRATIONS: readonly string[] = [
   OWN_APPROVALS,
   FAILED_AGAIN,
   LINE_GONE,
+  LINE_REMOVALS,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */
