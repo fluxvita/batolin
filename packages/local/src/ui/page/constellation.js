@@ -973,10 +973,7 @@ export function renderConstellationCosmos(ctx) {
       res.kind === "quota" && res.level === "at"
         ? `${res.label} · ${res.sub} quota full`
         : `${res.label} (${res.sub})`;
-    const tipSub =
-      res.kind === "quota" && res.quotaDetail
-        ? `${res.quotaDetail} · Lines: ${lineDesc} · Drag to reposition`
-        : `Lines: ${lineDesc} · Drag to reposition`;
+    const tipSub = `Lines: ${lineDesc} · Drag to reposition`;
     rg.addEventListener("mouseenter", () => {
       if (runtime.draggedIdx >= 0 || runtime.draggedResId !== null) return;
       runtime.hoverFocus = res.id;

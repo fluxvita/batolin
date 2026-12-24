@@ -12,7 +12,6 @@ import { hostIconName, iconEl } from "./icons.js";
 import { doctorGroups, lineChange, logRow, queueStale, rulesView } from "./model.js";
 import { triggerShake } from "./motion.js";
 import { textElement, visible } from "./text.js";
-import { matchLocalAccountQuota } from "./threads.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -1026,9 +1025,6 @@ export function createOpsViewController(deps) {
     const adapters = Array.isArray(page.localRawStatus?.["adapters"])
       ? page.localRawStatus["adapters"]
       : [];
-    const liveStatusAccounts = Array.isArray(page.localRawStatus?.["accounts"])
-      ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["accounts"])
-      : [];
 
     const nodes = [];
     for (const [host, items] of byHost) {
@@ -1040,12 +1036,11 @@ export function createOpsViewController(deps) {
         const hookStr = typeof acc.hook === "string" ? acc.hook : "";
         const hookOk = hookStr.includes("installed") && !hookStr.includes("not");
         const sessRaw = acc.sessions !== undefined ? String(acc.sessions) : "";
-        const quotaInfo = matchLocalAccountQuota(host, dir || null, null, liveStatusAccounts);
 
         const row = document.createElement("div");
         row.className = "acct-row-item";
         row.title = visible(
-          `${host} · ${dir || "single"} · ${hookStr || "unknown"} · ${sessRaw || "none"}${quotaInfo?.detail ? ` · ${quotaInfo.detail}` : ""}`,
+          `${host} · ${dir || "single"} · ${hookStr || "unknown"} · ${sessRaw || "none"}`,
         );
 
         const left = document.createElement("div");
@@ -1073,19 +1068,6 @@ export function createOpsViewController(deps) {
           warnTag.title = visible(hookStr || "Hook not installed");
           warnTag.append(iconEl(document, "alert", { size: 9 }));
           right.append(warnTag);
-        }
-        if (quotaInfo !== null) {
-          const qCls =
-            quotaInfo.level === "at"
-              ? "acct-tag is-bad"
-              : quotaInfo.level === "near"
-                ? "acct-tag is-warn"
-                : quotaInfo.state === "known"
-                  ? "acct-tag is-ok"
-                  : "acct-tag is-muted";
-          const qTag = t("span", quotaInfo.summary, { className: qCls });
-          qTag.title = visible(quotaInfo.detail);
-          right.append(qTag);
         }
         right.append(t("span", sessRaw || "—", { className: "acct-tag" }));
 

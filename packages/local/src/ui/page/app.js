@@ -1204,7 +1204,6 @@ function applyLocalStatus(raw) {
   if (typeof raw["device_name"] === "string" && raw["device_name"] !== "") {
     page.localDevice = raw["device_name"];
   }
-  if (Array.isArray(raw["accounts"])) opsCtrl.renderAccountsRack();
   draw();
 }
 
@@ -1670,10 +1669,7 @@ function renderAll() {
 
     if (page.constellationMode) {
       const snaps = collectAllLineSnapshots();
-      const liveQuotaAccounts = Array.isArray(page.localRawStatus?.["accounts"])
-        ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["accounts"])
-        : [];
-      const resources = sharedResourceGraph(snaps, page.localDevice, page.me, liveQuotaAccounts);
+      const resources = sharedResourceGraph(snaps, page.localDevice, page.me);
       const nowMs = Date.now();
       const islands = snaps.map((s) => {
         const objs = [...s.objects.values()];
@@ -1768,9 +1764,6 @@ function renderAll() {
         objects: page.status.objects,
         line: page.line,
         rules: page.rules,
-        localAccounts: Array.isArray(page.localRawStatus?.["accounts"])
-          ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["accounts"])
-          : [],
         messages: page.messages,
         threads: page.threads,
         seenPairs: page.seenPairs,

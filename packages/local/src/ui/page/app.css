@@ -3884,14 +3884,6 @@ body.has-depth-layer main {
   opacity: 1;
   pointer-events: auto;
 }
-.acct-tag.is-bad {
-  background: var(--bad-bg);
-  color: var(--bad);
-}
-.acct-tag.is-muted {
-  background: rgba(17, 19, 24, 0.05);
-  color: var(--ink-3);
-}
 /* Adaptive outer star-orbit + enclosed inner-orbit relay */
 .c-isl-outer-orbit {
   pointer-events: none;

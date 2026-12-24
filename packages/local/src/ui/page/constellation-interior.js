@@ -8,6 +8,7 @@ import { appendSvgIcon } from "./icons.js";
 import { visible } from "./text.js";
 
 const BUSY_ORANGE = "#E06D34";
+const BLOCKED_AMBER = "#C2410C";
 const FAILED_RED = "#DC2626";
 const MAX_LINKED_STARS = 7;
 
@@ -192,18 +193,21 @@ export function getConstellationTemplate(count, mode) {
 
 /**
  * Classifies a seat's visual runtime state for constellation stars and glowing arcs.
+ * Keeps `failed`, `blocked`, `working`, `waiting`, and `idle` distinct so every critical state
+ * can carry its own non-color geometric shape cue.
  * @param {Record<string, unknown>} obj
- * @returns {"working" | "waiting" | "failed" | "idle"}
+ * @returns {"failed" | "blocked" | "working" | "waiting" | "idle"}
  */
 export function seatVisualState(obj) {
   const st = stateClass(obj["state"]);
-  if (st === "working" || st === "starting") return "working";
   if (st === "failed" || st === "start_failed") return "failed";
+  if (st === "blocked") return "blocked";
+  if (st === "working" || st === "starting") return "working";
   const rawState = String(obj["state"] ?? "").toLowerCase();
   const hasWait = typeof obj["waiting_for"] === "string" && obj["waiting_for"].trim() !== "";
   if (
-    st === "blocked" ||
     st === "offline" ||
+    rawState === "offline" ||
     rawState === "waiting" ||
     rawState === "sleeping" ||
     rawState === "suspended" ||
@@ -212,6 +216,17 @@ export function seatVisualState(obj) {
     return "waiting";
   }
   return "idle";
+}
+
+/** @param {Record<string, unknown>[]} seats */
+function sortSeatsByUrgency(seats) {
+  const rank = { failed: 0, blocked: 1, working: 2, waiting: 3, idle: 4 };
+  return [...seats].sort((a, b) => {
+    const ra = rank[seatVisualState(a)];
+    const rb = rank[seatVisualState(b)];
+    if (ra !== rb) return ra - rb;
+    return String(a["seat"] ?? "").localeCompare(String(b["seat"] ?? ""));
+  });
 }
 
 /** @param {string} a @param {string} b */
@@ -332,6 +347,85 @@ function ensureInteriorHaloDefs(doc, defs) {
 }
 
 /**
+ * Appends a crisp geometric `×` cross glyph (for failed seats) with a subtle contrast halo.
+ * @param {Document} doc
+ * @param {SVGElement} parent
+ * @param {number} x
+ * @param {number} y
+ * @param {number} halfSpan
+ * @param {string} stroke
+ */
+function appendCrossPaths(doc, parent, x, y, halfSpan, stroke) {
+  const f = (/** @type {number} */ v) => v.toFixed(2);
+  const d = `M ${f(x - halfSpan)} ${f(y - halfSpan)} L ${f(x + halfSpan)} ${f(y + halfSpan)} M ${f(x + halfSpan)} ${f(y - halfSpan)} L ${f(x - halfSpan)} ${f(y + halfSpan)}`;
+  parent.append(
+    svgEl(doc, "path", {
+      d,
+      fill: "none",
+      stroke: "#FFFFFF",
+      "stroke-width": "2.9",
+      "stroke-opacity": "0.78",
+      "stroke-linecap": "round",
+    }),
+    svgEl(doc, "path", {
+      d,
+      fill: "none",
+      stroke,
+      "stroke-width": "1.65",
+      "stroke-linecap": "round",
+    }),
+  );
+}
+
+/**
+ * Appends a crisp geometric `!` exclamation glyph (for blocked seats — vertical stem + diamond tick, zero `<circle>`).
+ * @param {Document} doc
+ * @param {SVGElement} parent
+ * @param {number} x
+ * @param {number} y
+ * @param {number} halfH
+ * @param {string} stroke
+ */
+function appendExclamationPaths(doc, parent, x, y, halfH, stroke) {
+  const f = (/** @type {number} */ v) => v.toFixed(2);
+  const stemD = `M ${f(x)} ${f(y - halfH)} L ${f(x)} ${f(y + halfH * 0.12)}`;
+  const tickY = y + halfH * 0.82;
+  const tw = Math.max(0.95, halfH * 0.34);
+  const tickD = `M ${f(x)} ${f(tickY - tw)} L ${f(x + tw)} ${f(tickY)} L ${f(x)} ${f(tickY + tw)} L ${f(x - tw)} ${f(tickY)} Z`;
+  parent.append(
+    svgEl(doc, "path", {
+      d: stemD,
+      fill: "none",
+      stroke: "#FFFFFF",
+      "stroke-width": "2.9",
+      "stroke-opacity": "0.78",
+      "stroke-linecap": "round",
+    }),
+    svgEl(doc, "path", {
+      d: stemD,
+      fill: "none",
+      stroke,
+      "stroke-width": "1.7",
+      "stroke-linecap": "round",
+    }),
+    svgEl(doc, "path", {
+      d: tickD,
+      fill: stroke,
+      stroke: "#FFFFFF",
+      "stroke-width": "0.7",
+      "stroke-opacity": "0.85",
+    }),
+  );
+}
+
+/**
+ * Renders one loose seat slot around the island core using distinct non-color geometry per state:
+ * - `failed`  -> `×` cross (`data-seat-shape="cross"`)
+ * - `blocked` -> `!` exclamation (`data-seat-shape="exclamation"`)
+ * - `working` -> thick solid glowing arc + midpoint 4-point spark (`data-seat-shape="solid-arc"`)
+ * - `waiting` -> dashed dim arc (`data-seat-shape="dashed-arc"`)
+ * - `idle`    -> slim plain smooth arc (`data-seat-shape="open-arc"`)
+ *
  * @param {Document} doc
  * @param {SVGElement} parent
  * @param {number} cx
@@ -339,19 +433,72 @@ function ensureInteriorHaloDefs(doc, defs) {
  * @param {number} r
  * @param {number} startRad
  * @param {number} endRad
- * @param {"working" | "waiting" | "failed" | "idle"} st
+ * @param {"failed" | "blocked" | "working" | "waiting" | "idle"} st
  * @param {{ hi: string, orbit: string }} hue
  * @param {{ idleWidth: number, busyWidth: number }} widths
  * @param {string} seatLabel
  */
 function appendSeatArc(doc, parent, cx, cy, r, startRad, endRad, st, hue, widths, seatLabel) {
+  const midRad = (startRad + endRad) / 2;
+  const mx = cx + Math.cos(midRad) * r;
+  const my = cy + Math.sin(midRad) * r;
+
+  if (st === "failed" || st === "blocked") {
+    const isFail = st === "failed";
+    const grp = svgEl(doc, "g", {
+      class: `c-seat-arc ${isFail ? "is-fail" : "is-blocked"}`,
+      "data-seat-arc": seatLabel,
+      "data-seat-state": st,
+      "data-seat-shape": isFail ? "cross" : "exclamation",
+    });
+    if (isFail) {
+      appendCrossPaths(doc, grp, mx, my, 2.8, FAILED_RED);
+    } else {
+      appendExclamationPaths(doc, grp, mx, my, 3.3, BLOCKED_AMBER);
+    }
+    parent.append(grp);
+    return;
+  }
+
   const isBusy = st === "working";
-  const isFail = st === "failed";
   const isWait = st === "waiting";
-  const stroke = isBusy ? BUSY_ORANGE : isFail ? FAILED_RED : isWait ? hue.orbit : hue.hi;
-  const strokeWidth =
-    isBusy || isFail ? widths.busyWidth : isWait ? widths.idleWidth * 0.85 : widths.idleWidth;
-  const strokeOpacity = isBusy ? "0.96" : isFail ? "0.94" : isWait ? "0.38" : "0.78";
+  const stroke = isBusy ? BUSY_ORANGE : isWait ? hue.orbit : hue.hi;
+  const strokeWidth = isBusy
+    ? widths.busyWidth
+    : isWait
+      ? Math.max(1.35, widths.idleWidth * 0.78)
+      : Math.max(1.5, widths.idleWidth * 0.85);
+  const strokeOpacity = isBusy ? "0.96" : isWait ? "0.46" : "0.76";
+  const shape = isBusy ? "solid-arc" : isWait ? "dashed-arc" : "open-arc";
+
+  if (isBusy) {
+    const grp = svgEl(doc, "g", {
+      class: "c-seat-arc is-busy",
+      "data-seat-arc": seatLabel,
+      "data-seat-state": st,
+      "data-seat-shape": shape,
+    });
+    grp.append(
+      svgEl(doc, "path", {
+        d: arcPathD(cx, cy, r, startRad, endRad),
+        fill: "none",
+        stroke,
+        "stroke-width": strokeWidth.toFixed(2),
+        "stroke-opacity": strokeOpacity,
+        "stroke-linecap": "round",
+      }),
+      svgEl(doc, "path", {
+        d: fourPointStarD(mx, my, 2.8),
+        fill: "#FFFFFF",
+        stroke: BUSY_ORANGE,
+        "stroke-width": "0.65",
+        class: "c-arc-spark",
+      }),
+    );
+    parent.append(grp);
+    return;
+  }
+
   parent.append(
     svgEl(doc, "path", {
       d: arcPathD(cx, cy, r, startRad, endRad),
@@ -360,9 +507,11 @@ function appendSeatArc(doc, parent, cx, cy, r, startRad, endRad, st, hue, widths
       "stroke-width": strokeWidth.toFixed(2),
       "stroke-opacity": strokeOpacity,
       "stroke-linecap": "round",
-      class: `c-seat-arc${isBusy ? " is-busy" : isWait ? " is-wait" : isFail ? " is-fail" : ""}`,
+      ...(isWait ? { "stroke-dasharray": "2.2 2.4" } : {}),
+      class: `c-seat-arc${isWait ? " is-wait" : ""}`,
       "data-seat-arc": seatLabel,
       "data-seat-state": st,
+      "data-seat-shape": shape,
     }),
   );
 }
@@ -403,24 +552,26 @@ function appendSeatArcRing(doc, parent, cx, cy, r, seats, hue, opts) {
 }
 
 /**
- * Appends a concave 4-point star glyph (with soft radial halo when busy/failed, zero solid dots).
+ * Appends a concave 4-point star glyph (or non-color cross/exclamation shape for failed/blocked
+ * seat vertices, with soft radial halo when busy/blocked/failed; zero solid circle dots).
  * @param {Document} doc
  * @param {SVGElement} parent
  * @param {number} cx
  * @param {number} cy
  * @param {number} r
- * @param {"working" | "waiting" | "failed" | "idle"} st
+ * @param {"failed" | "blocked" | "working" | "waiting" | "idle"} st
  * @param {{ depth: string }} hue
- * @param {{ isLead?: boolean, reducedMotion?: boolean }} [opts]
+ * @param {{ isLead?: boolean, isEmblem?: boolean, reducedMotion?: boolean }} [opts]
  */
 function appendStarGlyph(doc, parent, cx, cy, r, st, hue, opts = {}) {
   const isBusy = st === "working";
   const isFail = st === "failed";
+  const isBlocked = st === "blocked";
   const isWait = st === "waiting";
   const scale = opts.isLead ? 1.4 : 1;
   const effR = r * scale;
 
-  if (isBusy || isFail) {
+  if (isBusy || isFail || isBlocked) {
     const haloR = (r >= 5.5 ? 7.5 : 6.2) * scale;
     parent.append(
       svgEl(doc, "circle", {
@@ -433,35 +584,78 @@ function appendStarGlyph(doc, parent, cx, cy, r, st, hue, opts = {}) {
     );
   }
 
-  const fill = isBusy ? BUSY_ORANGE : isFail ? FAILED_RED : "#FFFFFF";
-  const fillOpacity = isWait ? "0.35" : "0.98";
+  if (opts.isEmblem === true) {
+    parent.append(
+      svgEl(doc, "path", {
+        d: fourPointStarD(cx, cy, effR),
+        fill: "#FFFFFF",
+        "fill-opacity": "0.98",
+        stroke: hue.depth,
+        "stroke-opacity": "0.26",
+        "stroke-width": "0.55",
+        class: "c-star-glyph is-emblem",
+      }),
+    );
+    return;
+  }
+
+  if (isFail || isBlocked) {
+    const grp = svgEl(doc, "g", {
+      class: `c-star-glyph ${isFail ? "is-fail" : "is-blocked"}${opts.isLead ? " is-lead" : ""}`,
+      "data-seat-state": st,
+      "data-seat-shape": isFail ? "cross" : "exclamation",
+    });
+    if (isFail) {
+      appendCrossPaths(doc, grp, cx, cy, Math.max(2.7, effR * 0.6), FAILED_RED);
+    } else {
+      appendExclamationPaths(doc, grp, cx, cy, Math.max(3.1, effR * 0.68), BLOCKED_AMBER);
+    }
+    parent.append(grp);
+    return;
+  }
+
+  if (isBusy) {
+    parent.append(
+      svgEl(doc, "path", {
+        d: fourPointStarD(cx, cy, effR),
+        fill: BUSY_ORANGE,
+        "fill-opacity": "0.98",
+        class: `c-star-glyph is-busy${opts.isLead ? " is-lead" : ""}`,
+        "data-seat-state": st,
+        "data-seat-shape": "filled-star",
+      }),
+    );
+    return;
+  }
+
+  // Idle / waiting seat vertices use an outlined hollow star silhouette (distinct from solid busy star in monochrome).
   parent.append(
     svgEl(doc, "path", {
       d: fourPointStarD(cx, cy, effR),
-      fill,
-      "fill-opacity": fillOpacity,
-      ...(isBusy || isFail
-        ? {}
-        : {
-            stroke: hue.depth,
-            "stroke-opacity": isWait ? "0.14" : "0.26",
-            "stroke-width": "0.55",
-          }),
-      class: `c-star-glyph${isBusy ? " is-busy" : isWait ? " is-wait" : isFail ? " is-fail" : ""}${opts.isLead ? " is-lead" : ""}`,
+      fill: "#FFFFFF",
+      "fill-opacity": isWait ? "0.20" : "0.42",
+      stroke: hue.depth,
+      "stroke-opacity": isWait ? "0.48" : "0.86",
+      "stroke-width": isWait ? "0.9" : "1.05",
+      ...(isWait ? { "stroke-dasharray": "1.5 1.2" } : {}),
+      class: `c-star-glyph${isWait ? " is-wait" : " is-hollow"}${opts.isLead ? " is-lead" : ""}`,
       "data-seat-state": st,
+      "data-seat-shape": isWait ? "dim-star" : "hollow-star",
     }),
   );
 }
 
-/** @param {"working" | "waiting" | "failed" | "idle"} st */
+/** @param {"failed" | "blocked" | "working" | "waiting" | "idle"} st */
 function stateShortEn(st) {
   return st === "working"
     ? "busy"
-    : st === "waiting"
-      ? "wait"
-      : st === "failed"
-        ? "failed"
-        : "idle";
+    : st === "blocked"
+      ? "blocked"
+      : st === "waiting"
+        ? "wait"
+        : st === "failed"
+          ? "failed"
+          : "idle";
 }
 
 /**
@@ -562,10 +756,11 @@ export function renderStarIslandInterior(opts) {
         class: "c-nebula-veil",
       }),
     );
-    appendStarGlyph(doc, celGroup, 0, coreY, 6, "idle", hue, { reducedMotion });
+    appendStarGlyph(doc, celGroup, 0, coreY, 6, "idle", hue, { isEmblem: true, reducedMotion });
 
-    if (isl.seats.length === 1) {
-      const s0 = /** @type {Record<string, unknown>} */ (isl.seats[0]);
+    const orderedT1 = sortSeatsByUrgency(isl.seats);
+    if (orderedT1.length === 1) {
+      const s0 = /** @type {Record<string, unknown>} */ (orderedT1[0]);
       appendSeatArc(
         doc,
         celGroup,
@@ -579,9 +774,9 @@ export function renderStarIslandInterior(opts) {
         { idleWidth: 2, busyWidth: 2.6 },
         String(s0["seat"] ?? ""),
       );
-    } else if (isl.seats.length === 2) {
-      const s0 = /** @type {Record<string, unknown>} */ (isl.seats[0]);
-      const s1 = /** @type {Record<string, unknown>} */ (isl.seats[1]);
+    } else if (orderedT1.length === 2) {
+      const s0 = /** @type {Record<string, unknown>} */ (orderedT1[0]);
+      const s1 = /** @type {Record<string, unknown>} */ (orderedT1[1]);
       appendSeatArc(
         doc,
         celGroup,
@@ -632,8 +827,8 @@ export function renderStarIslandInterior(opts) {
         class: "c-nebula-veil",
       }),
     );
-    appendStarGlyph(doc, celGroup, 0, coreY, 5.5, "idle", hue, { reducedMotion });
-    appendSeatArcRing(doc, celGroup, 0, coreY, ringR, isl.seats, hue, {
+    appendStarGlyph(doc, celGroup, 0, coreY, 5.5, "idle", hue, { isEmblem: true, reducedMotion });
+    appendSeatArcRing(doc, celGroup, 0, coreY, ringR, sortSeatsByUrgency(isl.seats), hue, {
       idleWidth: 2,
       busyWidth: 2.7,
       gapDeg: 14,
@@ -645,32 +840,34 @@ export function renderStarIslandInterior(opts) {
     const hasSquads = visibleSquads.length > 0;
     const singleSquad = visibleSquads.length === 1;
     let outerEscortR = Math.min(maxUpperR, Math.max(24, Math.round(R * (hasBadge ? 0.31 : 0.35))));
+    const orderedLoose = sortSeatsByUrgency(looseSeats);
 
-    if (looseSeats.length > 0) {
-      if (looseSeats.length > 8) {
-        const innerCount = Math.ceil(looseSeats.length / 2);
+    if (orderedLoose.length > 0) {
+      if (orderedLoose.length > 8) {
+        // Place urgency-sorted seats (failed ×, blocked !, working) on the wider outer ring first.
+        const outerCount = Math.ceil(orderedLoose.length / 2);
         const rInner = Math.max(
           21,
           Math.min(maxUpperR - 6, Math.round(R * (hasBadge ? 0.27 : 0.3))),
         );
         const rOuter = Math.min(maxUpperR, rInner + 6);
-        appendSeatArcRing(doc, celGroup, 0, coreY, rInner, looseSeats.slice(0, innerCount), hue, {
+        appendSeatArcRing(doc, celGroup, 0, coreY, rOuter, orderedLoose.slice(0, outerCount), hue, {
           idleWidth: 1.85,
           busyWidth: 2.5,
           gapDeg: 15,
         });
-        appendSeatArcRing(doc, celGroup, 0, coreY, rOuter, looseSeats.slice(innerCount), hue, {
+        appendSeatArcRing(doc, celGroup, 0, coreY, rInner, orderedLoose.slice(outerCount), hue, {
           idleWidth: 1.85,
           busyWidth: 2.5,
           gapDeg: 15,
-          startOffsetRad: -Math.PI / 2 + Math.PI / Math.max(1, looseSeats.length - innerCount),
+          startOffsetRad: -Math.PI / 2 + Math.PI / Math.max(1, orderedLoose.length - outerCount),
         });
         outerEscortR = rOuter;
       } else {
         const escortR = hasSquads
           ? Math.min(maxUpperR, Math.max(24, Math.round(R * (hasBadge ? 0.31 : 0.34))))
           : Math.min(maxUpperR, Math.max(20, Math.round(R * 0.3)));
-        appendSeatArcRing(doc, celGroup, 0, coreY, escortR, looseSeats, hue, {
+        appendSeatArcRing(doc, celGroup, 0, coreY, escortR, orderedLoose, hue, {
           idleWidth: 2,
           busyWidth: 2.65,
           gapDeg: 14,
@@ -681,7 +878,7 @@ export function renderStarIslandInterior(opts) {
     }
 
     if (!hasSquads) {
-      appendStarGlyph(doc, celGroup, 0, coreY, 6.2, "idle", hue, { reducedMotion });
+      appendStarGlyph(doc, celGroup, 0, coreY, 6.2, "idle", hue, { isEmblem: true, reducedMotion });
     } else {
       const sqCount = visibleSquads.length;
       const innerClearR =

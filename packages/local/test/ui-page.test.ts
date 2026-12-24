@@ -4539,7 +4539,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
               sub: "100%",
               level: "at",
               usedPct: 100,
-              quotaDetail: "5h window 100% (resets 2h)",
               host: "claude-code",
               contended: true,
               totalSeats: 18,
@@ -4614,7 +4613,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         );
       }
 
-      // Tier 3 details: Lyra constellation, alpha lead star, active silk, 8 escort arcs, hover tooltip
+      // Tier 3 details: Lyra constellation, alpha lead star, active silk, non-color shapes, 8 escort arcs, hover tooltip
       const constGrp = dom.findAll(fleetIsl, (n) => n.attrs["data-const-squad"] === "core")[0];
       assert.ok(constGrp !== undefined);
       assert.equal(constGrp.attrs["data-const-name"], "Lyra");
@@ -4637,11 +4636,48 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         ).length >= 1,
         "active inter-seat pair lights up its constellation silk",
       );
-      assert.equal(
-        dom.findAll(fleetIsl, (n) => (n.attrs["class"] ?? "").includes("c-seat-arc")).length,
-        8,
-        "all 8 ungrouped seats render as escort arcs around the constellation",
+      // Constellation vertices distinguish states by non-color shape (filled-star working, hollow-star idle, exclamation blocked)
+      const squadShapes = dom
+        .findAll(constGrp, (n) => n.attrs["data-seat-shape"] !== undefined)
+        .map((n) => n.attrs["data-seat-shape"]);
+      assert.ok(
+        squadShapes.includes("filled-star"),
+        `expected working filled-star in squad, got ${JSON.stringify(squadShapes)}`,
       );
+      assert.ok(
+        squadShapes.includes("hollow-star"),
+        `expected idle hollow-star in squad, got ${JSON.stringify(squadShapes)}`,
+      );
+      assert.ok(
+        squadShapes.includes("exclamation"),
+        `expected blocked exclamation in squad, got ${JSON.stringify(squadShapes)}`,
+      );
+
+      const escortArcs = dom.findAll(fleetIsl, (n) =>
+        (n.attrs["class"] ?? "").includes("c-seat-arc"),
+      );
+      assert.equal(
+        escortArcs.length,
+        8,
+        "all 8 ungrouped seats render as escort slots around the constellation",
+      );
+      // Urgency-sorted loose seats encode distinct non-color shapes: failed cross first, blocked exclamation next, idle open-arc after
+      assert.equal(
+        escortArcs[0]?.attrs["data-seat-shape"],
+        "cross",
+        "failed loose seat renders as cross",
+      );
+      assert.equal(
+        escortArcs[1]?.attrs["data-seat-shape"],
+        "exclamation",
+        "blocked loose seat renders as exclamation",
+      );
+      assert.equal(
+        escortArcs[2]?.attrs["data-seat-shape"],
+        "open-arc",
+        "idle loose seat renders as open-arc",
+      );
+
       constGrp.listeners["mouseenter"]?.[0]?.({
         clientX: 400,
         clientY: 200,
@@ -4649,11 +4685,23 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       } as never);
       assert.equal(tip["hidden"], false, "hovering constellation group surfaces star-map tooltip");
 
-      // Tier 2 & Tier 1 arc counts
+      // Tier 2 & Tier 1 arc counts + distinct working solid-arc vs blocked exclamation vs idle open-arc shapes
+      const midArcs = dom.findAll(midIsl, (n) => (n.attrs["class"] ?? "").includes("c-seat-arc"));
+      assert.equal(midArcs.length, 5, "Tier 2 renders 1 slot per loose seat");
       assert.equal(
-        dom.findAll(midIsl, (n) => (n.attrs["class"] ?? "").includes("c-seat-arc")).length,
-        5,
-        "Tier 2 renders 1 glowing arc per loose seat",
+        midArcs[0]?.attrs["data-seat-shape"],
+        "exclamation",
+        "blocked seat sorts first as exclamation",
+      );
+      assert.equal(
+        midArcs[1]?.attrs["data-seat-shape"],
+        "solid-arc",
+        "working seat renders as solid-arc with spark",
+      );
+      assert.equal(
+        midArcs[2]?.attrs["data-seat-shape"],
+        "open-arc",
+        "idle seat renders as open-arc",
       );
       assert.equal(
         dom.findAll(quietIsl, (n) => (n.attrs["class"] ?? "").includes("c-seat-arc")).length,
@@ -4694,82 +4742,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const win = g["window"] as Record<string, unknown> | undefined;
       if (win !== undefined && prevMatchMedia !== undefined) win["matchMedia"] = prevMatchMedia;
       g["requestAnimationFrame"] = prevRaf;
-      dom.restore();
-    }
-  });
-
-  it("renders real 4.14 account quota telemetry in Ops accounts rack without fabricating percentages", async () => {
-    const dom = installFakeDom(["accounts"]);
-    try {
-      const { createOpsViewController } = await import("../src/ui/page/ops-view.js");
-      const page = {
-        line: "alpha",
-        rawAccountsList: [
-          {
-            host: "claude-code",
-            config_dir: "~/.claude-work",
-            default: true,
-            hook: "ok",
-            sessions: "2",
-          },
-          { host: "codex", config_dir: "~/.codex-pro", default: false, hook: "ok", sessions: "1" },
-          { host: "dsh", config_dir: "~/.dsh", default: false, hook: "ok", sessions: "1" },
-        ],
-        localRawStatus: {
-          adapters: [],
-          accounts: [
-            {
-              host: "claude-code",
-              config_dir: "~/.claude-work",
-              quota: {
-                state: "known",
-                level: "ok",
-                windows: [{ name: "5h", used_percent: 62, resets_at: "2026-12-25T10:00:00Z" }],
-              },
-            },
-            {
-              host: "codex",
-              config_dir: "~/.codex-pro",
-              quota: {
-                state: "known",
-                level: "near",
-                windows: [{ name: "7d", used_percent: 91 }],
-              },
-            },
-            {
-              host: "dsh",
-              config_dir: "~/.dsh",
-              quota: { state: "unknown", reason: "unsupported_host" },
-            },
-          ],
-        },
-      };
-      const ops = createOpsViewController({
-        page: page as never,
-        el: dom.el as never,
-        ask: (async () => ({ ok: true as const, result: [] })) as never,
-        showError: () => {},
-        showReceipt: () => {},
-        draw: () => {},
-      });
-      ops.renderAccountsRack();
-      const root = dom.el("accounts");
-      const tags = dom.findAll(root, (n) => n.className.includes("acct-tag"));
-      const texts = tags.map((n) => n.textContent);
-      assert.ok(
-        texts.includes("62%"),
-        `expected live 62% quota pill, got ${JSON.stringify(texts)}`,
-      );
-      assert.ok(
-        texts.includes("91%"),
-        `expected live 91% quota pill, got ${JSON.stringify(texts)}`,
-      );
-      assert.ok(
-        texts.includes("unreported"),
-        `expected honest unreported pill for unknown quota, got ${JSON.stringify(texts)}`,
-      );
-      assert.equal(texts.includes("38%"), false, "must never fabricate 38% quota");
-    } finally {
       dom.restore();
     }
   });

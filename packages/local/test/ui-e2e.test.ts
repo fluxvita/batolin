@@ -1099,6 +1099,15 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
             if (celestialEl.querySelectorAll(".c-star-glyph").length < 1) {
               geometryIssues.push(line + ": missing .c-star-glyph inside celestial interior");
             }
+            // Verify non-color geometric shape cues appear for failed (cross) and blocked (exclamation) seats
+            if (line === "scale-fleet") {
+              const shapes = new Set(Array.from(celestialEl.querySelectorAll("[data-seat-shape]")).map((el) => el.getAttribute("data-seat-shape")));
+              for (const need of ["cross", "exclamation", "solid-arc", "open-arc"]) {
+                if (!shapes.has(need)) {
+                  geometryIssues.push(line + ": missing non-color shape " + need + " (got " + [...shapes].join(",") + ")");
+                }
+              }
+            }
             for (const c of celestialEl.querySelectorAll("circle")) {
               if (!c.classList.contains("c-const-nebula") && !c.classList.contains("c-nebula-veil") && !c.classList.contains("c-star-halo")) {
                 geometryIssues.push(line + ": unexpected solid circle inside celestial interior");
