@@ -163,7 +163,11 @@ function summaryOf(args, r) {
     return \`This session is seat \${r.status?.seat} on line \${r.status?.line}; \${link}.\`;
   }
   if (args.action === "join" || args.action === "leave") return joinSummary(args, r);
-  const note = typeof r.note === "string" ? \` \${r.note}\` : "";
+  // An adapter from before urgent passes it over: said, or the model takes it for urgent.
+  const plain = args.urgent === true && r.urgent !== true
+    ? " It was not sent as urgent: the batolin that runs is older than this plugin. Ask your user to run batolin start."
+    : "";
+  const note = (typeof r.note === "string" ? \` \${r.note}\` : "") + plain;
   return args.action === "reply" ? \`Replied (id \${r.id}).\${note}\` : \`Sent to \${args.to} (id \${r.id}).\${note}\`;
 }
 
@@ -483,6 +487,7 @@ export function apply(ctx, config = {}) {
         text: typeof args.text === "string" ? args.text : null,
         seat: typeof args.seat === "string" ? args.seat : null,
         new_line: args.new_line === true,
+        urgent: args.urgent === true,
       });
     });
 
@@ -504,6 +509,7 @@ export function apply(ctx, config = {}) {
       to: { type: "string", description: "send: a seat name, or a subject." },
       id: { type: "string", description: "reply: the id of the message answered." },
       text: { type: "string", description: "send and reply: the message's text." },
+      urgent: { type: "boolean", description: "send and reply, to a seat: do not wait for its turn to end. It interrupts: only when it must stop or is doing the wrong thing now, and say in full what is to stop." },
     },
     output: {
       schema: {

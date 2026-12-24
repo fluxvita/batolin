@@ -70,6 +70,17 @@ export function collaboratorsOf(db: DatabaseSync, line: string): Collaborator[] 
   }));
 }
 
+/** How many of `userId`'s devices take part in `line`: all the owner is told of them (6.2). */
+export function devicesOn(db: DatabaseSync, line: string, userId: string): number {
+  const r = db
+    .prepare(
+      `SELECT count(*) AS n FROM device_lines dl JOIN devices d ON d.id = dl.device
+       WHERE dl.line = ? AND d.user = ?`,
+    )
+    .get(line, userId) as { n: number };
+  return Number(r.n);
+}
+
 /** Who a line's names belong to, as the rules code takes it (6.1). */
 export function partiesOf(db: DatabaseSync, line: string): Parties {
   const collaborators = collaboratorsOf(db, line).map((c) => ({
